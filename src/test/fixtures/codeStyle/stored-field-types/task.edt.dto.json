@@ -1,0 +1,62 @@
+{
+  "kind": "task",
+  "internalName": "Поручение",
+  "attributes": [
+    {
+      "name": "Ссылка",
+      "type": {
+        "types": [],
+        "typeSets": [
+          "cfg:AnyIBRef"
+        ]
+      }
+    },
+    {
+      "name": "Основание",
+      "type": {
+        "types": [
+          "xs:boolean"
+        ],
+        "typeSets": [
+          "cfg:CatalogRef"
+        ]
+      }
+    }
+  ],
+  "tabularSections": [
+    {
+      "name": "Товары",
+      "attributes": [
+        {
+          "name": "Ссылка",
+          "type": {
+            "types": [
+              "cfg:CatalogRef.Номенклатура",
+              "xs:string"
+            ],
+            "typeSets": [],
+            "stringQualifiers": {
+              "length": "30",
+              "allowedLength": "VARIABLE"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Резерв",
+      "attributes": []
+    }
+  ],
+  "addressingAttributes": [
+    {
+      "name": "Исполнитель",
+      "type": {
+        "types": [],
+        "typeSets": [
+          "cfg:DefinedType.Сотрудник"
+        ]
+      }
+    }
+  ]
+}

@@ -11,7 +11,8 @@
 import * as vscode from 'vscode';
 import { registerFocusedSave, SAVE_REQUEST_MESSAGE } from '../editors/formPanels';
 import { loadPropertyWebviewHtml } from './propertyWebviewHtml';
-import type { PresentationTarget, PropertyDiagnostics } from '../codeStyle/presentation/metadataPresentation';
+import type { PalettePresentationTarget } from '../codeStyle/presentation/metadataPaletteAdapter';
+import type { PropertyDiagnostics } from '../codeStyle/presentation/metadataPresentation';
 
 export const PROPERTY_PALETTE_VIEW_ID = '1c-platform-tools-properties-palette';
 
@@ -67,7 +68,7 @@ export interface PropertyGroup {
 
 /** Состояние панели: что выделено и какие у него свойства. */
 export interface PropertyPaletteState {
-	readonly diagnostics?: { readonly target: PresentationTarget; readonly version?: string; readonly fields: PropertyDiagnostics };
+	readonly diagnostics?: { readonly target: PalettePresentationTarget; readonly version?: string; readonly fields: PropertyDiagnostics };
 	/** Кто выделен: имя элемента, объекта, реквизита. */
 	readonly title: string;
 	/** Вид выделенного: тип элемента формы, вид объекта метаданных. */
@@ -84,6 +85,7 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 	private _ownerId: string | undefined;
 	private _onApply: PropertyApplyHandler | undefined;
 	private _onPreview: PropertyPreviewHandler | undefined;
+	private _previewRequest = 0;
 	private readonly _onDidChangeVisibility = new vscode.EventEmitter<void>();
 	/** Фокус в этой панели. */
 	private _inputFocused = false;
@@ -107,7 +109,7 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 		return this._state?.diagnostics;
 	}
 
-	updateDiagnostics(target: PresentationTarget, fields: PropertyDiagnostics, version = this.diagnostics?.version): void {
+	updateDiagnostics(target: PalettePresentationTarget, fields: PropertyDiagnostics, version = this.diagnostics?.version): void {
 		if (!this._state?.diagnostics || this._state.diagnostics.target !== target) { return; }
 		this._state = { ...this._state, diagnostics: { target, version, fields } };
 		this.pushDiagnostics();
@@ -122,6 +124,7 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 
 	updateSavedValues(state: PropertyPaletteState): void {
 		if (!state.diagnostics || state.diagnostics.target !== this.diagnostics?.target) { return; }
+		this._previewRequest++;
 		this._state = state;
 		void this._view?.webview.postMessage({ type: 'savedFieldValues', state });
 	}
@@ -157,6 +160,7 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 			}
 		});
 		view.onDidDispose(() => {
+			this._previewRequest++;
 			this._view = undefined;
 			this._onDidChangeVisibility.fire();
 			this._focusedSave?.dispose();
@@ -180,6 +184,7 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 		onApply?: PropertyApplyHandler,
 		onPreview?: PropertyPreviewHandler
 	): void {
+		this._previewRequest++;
 		this._ownerId = ownerId;
 		this._state = state;
 		this._onApply = onApply;
@@ -208,6 +213,7 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 
 	/** Убирает свойства, чьи бы они ни были: так панель гаснет при смене проекта. */
 	reset(): void {
+		this._previewRequest++;
 		this._ownerId = undefined;
 		this._state = undefined;
 		this._onApply = undefined;
@@ -224,9 +230,10 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 		if (!handler) {
 			return;
 		}
+		const request = ++this._previewRequest;
 		try {
 			const state = await handler(edits);
-			if (state && handler === this._onPreview) {
+			if (state && request === this._previewRequest) {
 				this._state = state;
 				void this._view?.webview.postMessage({ type: 'rebuilt', state, edits });
 			}
@@ -242,9 +249,11 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 			void this._view?.webview.postMessage({ type: 'applied', ok: false, error: 'Свойства только для чтения' });
 			return;
 		}
+		this._previewRequest++;
 		try {
 			const state = await handler(edits);
 			if (handler !== this._onApply) { return; }
+			this._previewRequest++;
 			if (state) {
 				this._state = state;
 			}

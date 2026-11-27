@@ -1,5 +1,5 @@
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, SOURCE_KINDS } from './types';
-import type { RuleDefinition, RuleArea, RuleCategory, SourceKind, ProjectSettings } from './types';
+import type { RuleDefinition, RuleArea, RuleCategory, SourceKind, ProjectSettings, TargetDescriptor } from './types';
 import { compareText } from './identity';
 
 const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T =>
@@ -38,6 +38,8 @@ export class RuleRegistry {
 			!Array.from(definition.sourceKinds).every((kind) => oneOf(SOURCE_KINDS, kind)) ||
 			new Set(definition.sourceKinds).size !== definition.sourceKinds.length ||
 			typeof definition.check !== 'function' ||
+			(definition.showSuccessBadge !== undefined && typeof definition.showSuccessBadge !== 'boolean') ||
+			(definition.supportsMetadataObjectType !== undefined && typeof definition.supportsMetadataObjectType !== 'function') ||
 			(definition.supportsTarget !== undefined && typeof definition.supportsTarget !== 'function') ||
 			(definition.fix !== undefined && typeof definition.fix !== 'function') ||
 			(definition.options !== undefined && (!record(definition.options) ||
@@ -51,6 +53,10 @@ export class RuleRegistry {
 	}
 
 	get(id: string): RuleDefinition | undefined { return this.entries.get(id); }
+	supportsTarget(id: string, target: TargetDescriptor): boolean {
+		const rule = this.get(id);
+		return !!rule && rule.sourceKinds.includes(target.sourceKind) && rule.supportsTarget?.(target) !== false;
+	}
 	list(): readonly RuleDefinition[] { return [...this.entries.values()].sort((a, b) => compareText(a.id, b.id)); }
 	select(settings: ProjectSettings, filters: {
 		ruleIds?: readonly string[];

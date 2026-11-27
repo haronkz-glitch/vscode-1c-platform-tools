@@ -7,7 +7,13 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { prepareMetadataPropertiesAdapter } from '../codeStyle/presentation/metadataPropertiesAdapter';
+import {
+	metadataStructurePropertyKeys,
+	prepareMetadataPropertiesAdapter,
+	type PresentationTarget,
+	withStructurePropertyKeys,
+	withTabularPropertyKeys,
+} from '../codeStyle/presentation/metadataPropertiesAdapter';
 import { registerFormPanel } from '../editors/formPanels';
 import { loadPropertyWebviewHtml } from '../properties/propertyWebviewHtml';
 import { beginOpenPanel, endOpenPanel, revealOpenPanel, trackOpenPanel } from '../editors/openPanels';
@@ -78,6 +84,7 @@ import {
 import {
 	METADATA_OBJECT_SECTION_SOURCES_BY_TYPE,
 	METADATA_SECTION_TITLE_BY_SOURCE,
+	normalizeMetadataObjectType,
 	type MetadataObjectSectionSource,
 } from './metadataObjectSectionProfiles';
 import {
@@ -161,6 +168,7 @@ interface MetadataPanelTab {
 		| 'objectRights'
 		| 'edit';
 	data?: unknown;
+	propertyKeys?: Record<string, string>;
 }
 
 interface MetadataPanelEditableModel {
@@ -197,6 +205,7 @@ interface MetadataNamedRow {
 	name: string;
 	synonym: string;
 	comment: string;
+	propertyKey?: string;
 }
 
 interface MetadataTabularSectionRow {
@@ -354,7 +363,7 @@ interface MetadataPanelLabels {
 
 interface OpenMetadataObjectPropertiesParams {
 	objectXmlFsPath: string;
-	projectRoot?: string;
+	presentationTarget?: PresentationTarget;
 	cwd: string;
 	cfgPath?: string;
 	schemaFlag?: string;
@@ -364,32 +373,6 @@ interface OpenMetadataObjectPropertiesParams {
 	/** Общая очередь мутаций md-sparrow; без неё сохранение выполняется вне очереди. */
 	enqueueMutation?: <T>(fn: () => Promise<T>) => Promise<T>;
 }
-
-const OBJECT_TYPE_ALIASES: Record<string, string> = {
-	BusinessProcesses: 'BusinessProcess',
-	Catalogs: 'Catalog',
-	Documents: 'Document',
-	DocumentJournals: 'DocumentJournal',
-	Enums: 'Enum',
-	Reports: 'Report',
-	DataProcessors: 'DataProcessor',
-	ChartsOfCharacteristicTypes: 'ChartOfCharacteristicTypes',
-	ChartsOfAccounts: 'ChartOfAccounts',
-	ChartsOfCalculationTypes: 'ChartOfCalculationTypes',
-	InformationRegisters: 'InformationRegister',
-	AccumulationRegisters: 'AccumulationRegister',
-	AccountingRegisters: 'AccountingRegister',
-	CalculationRegisters: 'CalculationRegister',
-	Tasks: 'Task',
-	ExternalDataSources: 'ExternalDataSource',
-	ExchangePlans: 'ExchangePlan',
-	FilterCriteria: 'FilterCriterion',
-	SettingsStorages: 'SettingsStorage',
-	WebServices: 'WebService',
-	HTTPServices: 'HTTPService',
-	IntegrationServices: 'IntegrationService',
-	Queues: 'Queue',
-};
 
 type PanelSectionKey = MetadataObjectSectionSource | MetadataPropertySpecialSection;
 
@@ -543,10 +526,6 @@ export async function ensureMdObjectKindLabels(
 		return;
 	}
 	await loadValueLabels(runtime, cwd);
-}
-
-function normalizeObjectType(type: string): string {
-	return OBJECT_TYPE_ALIASES[type] ?? type;
 }
 
 function objectTypeFromKind(kind: string): string {
@@ -1131,7 +1110,7 @@ function buildAttributesSectionTab(props: MdObjectPropertiesDto | null, structur
 		title: 'Реквизиты',
 		count: rows.length > 0 ? rows.length : undefined,
 		render: 'named',
-		data: rows,
+		data: withStructurePropertyKeys(rows, 'attributes'),
 	};
 }
 
@@ -1145,14 +1124,17 @@ function buildTabularSectionsSectionTab(
 		title: 'Табличные части',
 		count: rows.length > 0 ? rows.length : undefined,
 		render: 'tabular',
-		data: rows,
+		data: withTabularPropertyKeys(rows),
 	};
 }
 
 function buildStructureSectionTab(sectionKey: MetadataObjectSectionSource, structure: MdObjectStructureDto | null): MetadataPanelTab {
 	const structureRecord = isRecord(structure) ? structure : null;
 	const list = toSortedRu(asStringList(structureRecord ? structureRecord[sectionKey] : undefined));
-	return makeListTab(`section_${sectionKey}`, sectionTitleByKey(sectionKey), list);
+	return {
+		...makeListTab(`section_${sectionKey}`, sectionTitleByKey(sectionKey), list),
+		propertyKeys: metadataStructurePropertyKeys(sectionKey, list),
+	};
 }
 
 function appendSectionTab(
@@ -1882,7 +1864,7 @@ export function buildMetadataObjectPropertiesTabsForTest(
 	structure: unknown,
 	labels: EnumValueLabels = {}
 ): MetadataPanelTab[] {
-	const normalizedType = normalizeObjectType(objectType);
+	const normalizedType = normalizeMetadataObjectType(objectType);
 	const propsDto = isRecord(props) ? (props as unknown as MdObjectPropertiesDto) : null;
 	const structureDto = isRecord(structure) ? (structure as unknown as MdObjectStructureDto) : null;
 	const editable = buildEditableModel(propsDto, structureDto, propsDto?.internalName ?? '');
@@ -1913,10 +1895,10 @@ function buildViewModel(
 	origin?: MetadataPanelOriginModel,
 	refTypes: MetadataRefTypeDictionary = {}
 ): MetadataPanelViewModel {
-	const declaredObjectType = normalizeObjectType(params.objectType ?? '');
+	const declaredObjectType = normalizeMetadataObjectType(params.objectType ?? '');
 	const internalName = props?.internalName || structure?.internalName || path.parse(params.objectXmlFsPath).name;
 	const objectKind = props?.kind || structure?.kind || declaredObjectType || 'object';
-	const objectType = declaredObjectType || normalizeObjectType(objectTypeFromKind(objectKind));
+	const objectType = declaredObjectType || normalizeMetadataObjectType(objectTypeFromKind(objectKind));
 	const editable = buildEditableModel(props, structure, internalName, candidates, enums, origin, refTypes);
 	const structureLists = editable ? buildStructureLists(props, structure) : undefined;
 	return {
@@ -2020,7 +2002,7 @@ function buildStructureLists(
 			title: METADATA_SECTION_TITLE_BY_SOURCE[source],
 			addLabel: meta.addLabel ?? '',
 			editable: meta.addLabel !== undefined,
-			rows,
+			rows: withStructurePropertyKeys(rows, propsKey),
 		});
 	}
 	const supportsTabularSections = sections.includes('tabularSections');
@@ -2042,7 +2024,7 @@ function buildStructureLists(
 	return {
 		lists,
 		tabularSections: supportsTabularSections
-			? mergeTabularSections(props?.tabularSections, structure?.tabularSections)
+			? withTabularPropertyKeys(mergeTabularSections(props?.tabularSections, structure?.tabularSections))
 			: [],
 		supportsTabularSections,
 	};
@@ -2525,7 +2507,7 @@ function buildSubsystemsModel(
 	props: MdObjectPropertiesDto | null,
 	structure: MdObjectStructureDto | null
 ): MetadataPanelSubsystemsModel | undefined {
-	const objectType = normalizeObjectType(params.objectType ?? '') || objectTypeFromKind(props?.kind ?? '');
+	const objectType = normalizeMetadataObjectType(params.objectType ?? '') || objectTypeFromKind(props?.kind ?? '');
 	const internalName = props?.internalName || structure?.internalName || '';
 	if (!nodes || nodes.length === 0 || !objectType || !internalName || objectType === 'Subsystem') {
 		return undefined;
@@ -2703,9 +2685,9 @@ async function openMetadataObjectPropertiesEditorInner(
 	}
 
 	const runtime = await ensureMdSparrowRuntime(context);
-	const editableType = normalizeObjectType(params.objectType ?? '');
+	const editableType = normalizeMetadataObjectType(params.objectType ?? '');
 	const wantsCandidates = Boolean(params.cfgPath) && EDITABLE_CANDIDATE_TYPES.includes(editableType);
-	const diagnostics = await prepareMetadataPropertiesAdapter(params.projectRoot, params.objectXmlFsPath, editableType);
+	const diagnostics = await prepareMetadataPropertiesAdapter(params.presentationTarget, params.objectXmlFsPath);
 	const version = await metadataFileVersion(params.objectXmlFsPath);
 	const [propsResult, structureResult, candidates, enums] = await Promise.all([
 		runMdSparrowJson<MdObjectPropertiesDto>(

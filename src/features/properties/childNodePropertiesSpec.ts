@@ -2,7 +2,7 @@
  * Свойства дочерних узлов объекта метаданных: реквизитов, табличных частей, значений и прочего.
  *
  * Правится то, что умеет писать `cf-md-object-set`: синоним, комментарий и свойства палитры узла.
- * Тип показывается строкой: пикер составного типа живёт в панели-вкладке.
+ * Составной тип и множества типов показываются строкой.
  *
  * @module childNodePropertiesSpec
  */
@@ -252,6 +252,7 @@ function nodeFrom(
 		return undefined;
 	}
 	const types = typeList(found.type);
+	const typeSets = typeList(found.type, 'typeSets');
 	const node: ChildNodeDto = {
 		name,
 		synonym: typeof found.synonym === 'string' ? found.synonym : '',
@@ -267,11 +268,12 @@ function nodeFrom(
 		node.extendable = found.extendable.filter((item): item is string => typeof item === 'string');
 	}
 	// Один тип правится списком, составной показывается строкой: список его не выражает
-	if (types.length === 1) {
+	if (isSingleType(found.type, types, typeSets)) {
 		node.typeSingle = types[0];
 		readQualifiers(found.type, node);
-	} else if (types.length > 1) {
-		node.typeText = typeText(found.type, kindLabels);
+	} else if (types.length > 0 || typeSets.length > 0) {
+		node.typeText = [...new Set([...types, ...typeSets])]
+			.map((item) => typeDisplayText(item, kindLabels)).join(', ');
 	}
 	for (const field of PALETTE_FIELDS) {
 		const value = found[field.path];
@@ -346,20 +348,6 @@ function choiceParameterLinksText(value: unknown): string {
 		.join('; ');
 }
 
-/**
- * Тип реквизита строкой: примитивы по-русски, ссылочные видом и именем.
- *
- * Подписи видов приходят от md-sparrow, поэтому в палитру не попадает служебное
- * `cfg:CatalogRef.…` - для человека это шум.
- */
-function typeText(type: unknown, kindLabels: Readonly<Record<string, string>>): string | undefined {
-	const types = typeList(type);
-	if (types.length === 0) {
-		return undefined;
-	}
-	return types.map((item) => typeDisplayText(item, kindLabels)).join(', ');
-}
-
 /** Квалификаторы примитива в плоские поля палитры: у платформы они лежат рядом с типом. */
 function readQualifiers(type: unknown, node: ChildNodeDto): void {
 	const record = (type ?? {}) as Record<string, unknown>;
@@ -432,9 +420,14 @@ function qualifierFields(type: string | undefined): MetadataEditField[] {
 }
 
 /** Типы значения списком. */
-function typeList(type: unknown): string[] {
-	const types = (type as { types?: unknown })?.types;
+function typeList(type: unknown, key: 'types' | 'typeSets' = 'types'): string[] {
+	const types = (type as { types?: unknown; typeSets?: unknown })?.[key];
 	return Array.isArray(types) ? types.filter((item): item is string => typeof item === 'string') : [];
+}
+
+function isSingleType(type: unknown, types: readonly string[], typeSets = typeList(type, 'typeSets')): boolean {
+	const typeIds = (type as { typeIds?: unknown })?.typeIds;
+	return types.length === 1 && typeSets.length === 0 && !(Array.isArray(typeIds) && typeIds.length > 0);
 }
 
 /**
@@ -463,13 +456,25 @@ export function applyChildNodeEdits(
 			found[key] = edits[key];
 		}
 	}
-	const currentTypes = typeList(found.type);
-	const nextType = edits.typeSingle !== undefined && edits.typeSingle !== '' ? edits.typeSingle : currentTypes[0];
-	if (nextType !== undefined) {
-		const typeChanged = edits.typeSingle !== undefined && edits.typeSingle !== currentTypes[0];
-		found.type = typeChanged
-			? typeValue(nextType)
-			: withQualifiers(nextType, found.type as Record<string, unknown> | undefined, edits);
+	const editedTypeKeys = Object.keys(edits).filter(key => key.startsWith('type'));
+	if (editedTypeKeys.length) {
+		const currentTypes = typeList(found.type);
+		if (!isSingleType(found.type, currentTypes)) {
+			throw new Error('Тип реквизита в файле изменился. Откройте свойства заново, чтобы проверить тип перед сохранением.');
+		}
+		const current = currentTypes[0];
+		if (edits.typeSingle && edits.typeSingle !== current) {
+			found.type = typeValue(edits.typeSingle);
+		} else {
+			const qualifiers = editedTypeKeys.filter(key => key !== 'typeSingle');
+			const allowed = qualifierFields(current);
+			if (qualifiers.some(key => !allowed.some(field => field.path === key))) {
+				throw new Error('Квалификаторы типа в файле изменились. Откройте свойства заново, чтобы проверить тип перед сохранением.');
+			}
+			if (qualifiers.length) {
+				found.type = withQualifiers(current, found.type as Record<string, unknown>, edits);
+			}
+		}
 	}
 	return next;
 }
@@ -480,10 +485,10 @@ export function applyChildNodeEdits(
  */
 function withQualifiers(
 	type: string,
-	current: Record<string, unknown> | undefined,
+	current: Record<string, unknown>,
 	edits: Readonly<Record<string, string>>
 ): Record<string, unknown> {
-	const value: Record<string, unknown> = { ...(current ?? {}), types: [type] };
+	const value = { ...current };
 	if (type === 'xs:string') {
 		const qualifiers = { ...((value.stringQualifiers as Record<string, unknown>) ?? {}) };
 		applyEdit(qualifiers, 'length', edits.typeLength);

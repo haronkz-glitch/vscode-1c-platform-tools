@@ -5,6 +5,7 @@ import {
 	childNodeKindLabel,
 	childNodeTabs,
 	findChildNode,
+	findTabularAttribute,
 } from '../../features/properties/childNodePropertiesSpec';
 import { paletteGroupsFromSpec } from '../../features/properties/propertyPaletteSpec';
 
@@ -92,5 +93,47 @@ suite('Свойства узлов состава объекта', () => {
 	test('пропавший узел даёт пустой результат, а не порчу DTO', () => {
 		assert.strictEqual(applyChildNodeEdits(objectDto, 'attributes', 'Нету', { synonym: 'X' }), undefined);
 		assert.strictEqual(applyChildNodeEdits(objectDto, 'enumValues', 'Наценка', { synonym: 'X' }), undefined);
+	});
+
+	test('множество типов видно в поле «Тип» и не выдаётся за редактируемый одиночный тип', () => {
+		const dto = {
+			attributes: [
+				{ name: 'Получатель', type: { types: [], typeSets: ['cfg:AnyIBRef'] } },
+				{ name: 'Значение', type: { types: ['xs:string', 'cfg:CatalogRef.Валюты'], typeSets: ['cfg:CatalogRef'] } },
+			],
+		};
+		for (const [name, text] of [['Получатель', 'AnyIBRef'], ['Значение', 'Строка, Справочник: Валюты, CatalogRef']]) {
+			const node = findChildNode(dto, 'attributes', name, { CatalogRef: 'Справочник' });
+			assert.strictEqual(node?.typeSingle, undefined);
+			assert.strictEqual(node?.typeText, text);
+			const rows = paletteGroupsFromSpec(childNodeTabs(true, node), node).flatMap(group => group.rows);
+			assert.strictEqual(rows.find(row => row.key === 'typeText')?.readonly, true);
+		}
+	});
+
+	test('правка другого свойства сохраняет типы, множества, идентификаторы и квалификаторы', () => {
+		const type = {
+			types: ['xs:string', 'xs:boolean'],
+			typeSets: ['cfg:AnyIBRef'],
+			typeIds: ['opaque'],
+			stringQualifiers: { length: 45, allowedLength: 'VARIABLE' },
+		};
+		const dto = { attributes: [{ name: 'Значение', synonym: '', type }] };
+		const next = applyChildNodeEdits(dto, 'attributes', 'Значение', {
+			synonym: 'Новое значение',
+		}) as typeof dto;
+		assert.strictEqual(next.attributes[0].synonym, 'Новое значение');
+		assert.deepStrictEqual(next.attributes[0].type, type);
+		assert.throws(() => applyChildNodeEdits(dto, 'attributes', 'Значение', { typeLength: '10' }), /Тип реквизита в файле изменился/);
+	});
+
+	test('палитра читает тип реквизита из выбранной табличной части', () => {
+		const dto = {
+			tabularSections: [['Товары', 'cfg:AnyIBRef'], ['Услуги', 'cfg:CatalogRef']].map(([name, typeSet]) => ({
+				name, attributes: [{ name: 'Объект', synonym: '', type: { types: [], typeSets: [typeSet] } }],
+			})),
+		};
+		assert.strictEqual(findTabularAttribute(dto, 'Товары', 'Объект')?.typeText, 'AnyIBRef');
+		assert.strictEqual(findTabularAttribute(dto, 'Услуги', 'Объект')?.typeText, 'CatalogRef');
 	});
 });

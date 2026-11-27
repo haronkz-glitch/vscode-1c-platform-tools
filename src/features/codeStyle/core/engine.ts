@@ -4,18 +4,17 @@ import { canonicalFileUri, compareText, issueLocationValid, stableIssueId } from
 import { assertSaved, freezeSnapshot, persistedVersion, readPersisted, verifyDescriptorVersion, SourceDataError, sourceError } from './sourceVersion';
 import type {
 	CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue, ProjectRef, RuleDefinition,
-	RuleContext, RuleIssue, SourceProvider, TargetDescriptor, TargetSnapshot, PairStatus,
+	RuleContext, RuleIssue, SourceProvider, TargetDescriptor, TargetSnapshot, PairStatus, PropertyCoverage,
 } from './types';
 import { ensureOwnedUri, fileUri } from '../sources/projectSource';
 
 const log = logger.scope('code-style');
 
-export interface EnginePair {
+export interface EnginePair extends PropertyCoverage {
 	readonly ruleId: string;
 	readonly target: TargetDescriptor;
 	readonly status: PairStatus;
 	readonly issues: readonly Issue[];
-	readonly checkedPropertyKeys?: readonly string[];
 	readonly sourceVersion: string;
 	readonly dependencies: readonly { uri: string; version: string; generation: number }[];
 	readonly error?: CodeStyleError;
@@ -166,13 +165,21 @@ export class CodeStyleEngine {
 					continue;
 				}
 				const checkedPropertyKeys = 'checkedPropertyKeys' in raw ? raw.checkedPropertyKeys : undefined;
+				const unverifiedPropertyKeys = 'unverifiedPropertyKeys' in raw ? raw.unverifiedPropertyKeys : undefined;
 				const entries = 'issues' in raw ? raw.issues : raw;
-				if (!Array.isArray(entries) || (checkedPropertyKeys !== undefined && (!Array.isArray(checkedPropertyKeys) ||
-					!checkedPropertyKeys.every(key => typeof key === 'string' && key.trim())))) {
+				if (!Array.isArray(entries) || [checkedPropertyKeys, unverifiedPropertyKeys].some(keys =>
+					keys !== undefined && (!Array.isArray(keys) || !keys.every(key => typeof key === 'string' && key.trim())))) {
 					throw new Error('Некорректный результат проверки правила.');
+				}
+				const checked = new Set(checkedPropertyKeys);
+				if (unverifiedPropertyKeys?.some(key => checked.has(key))) {
+					throw new Error('Проверенное свойство помечено как непроверенное.');
 				}
 				const issues = await this.normalize(entries, rule, target, settings[rule.id].severity, project, sourceVersion);
 				for (const issue of issues) {
+					if (issue.propertyFindings?.some(finding => !checked.has(finding.propertyKey))) {
+						throw new Error('Замечание относится к непроверенному свойству.');
+					}
 					for (const location of issue.relatedLocations ?? []) {
 						if (location.uri !== target.uri) { capture(location.uri); }
 					}
@@ -194,7 +201,8 @@ export class CodeStyleEngine {
 				if (detailedFailure && usedDetail) { throw detailedFailure; }
 				if (token.isCancellationRequested || cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 				results.push({ ruleId: rule.id, target, status: 'completed', issues,
-					checkedPropertyKeys: checkedPropertyKeys && [...checkedPropertyKeys], sourceVersion, dependencies });
+					checkedPropertyKeys: checkedPropertyKeys && [...checked],
+					unverifiedPropertyKeys: unverifiedPropertyKeys && [...new Set(unverifiedPropertyKeys)], sourceVersion, dependencies });
 			} catch (error) {
 				const resolved = token.isCancellationRequested || cancellation.isCancellationRequested
 					? new SourceDataError('cancelled', 'Операция отменена.')
@@ -231,7 +239,10 @@ export class CodeStyleEngine {
 				!issue.fix.kind.trim() || (issue.fix.description !== undefined && typeof issue.fix.description !== 'string'))) {
 				throw new Error('Правило вернуло недопустимое описание исправления.');
 			}
-			if ((issue.profileId !== undefined && (typeof issue.profileId !== 'string' || !issue.profileId.trim())) ||
+			if ((issue.propertyFindings !== undefined && (!Array.isArray(issue.propertyFindings) ||
+				issue.propertyFindings.some(f => !f || typeof f.propertyKey !== 'string' || !f.propertyKey.trim() ||
+					typeof f.message !== 'string' || !f.message.trim()))) ||
+				(issue.profileId !== undefined && (typeof issue.profileId !== 'string' || !issue.profileId.trim())) ||
 				(issue.propertyDifferences !== undefined && (!Array.isArray(issue.propertyDifferences) ||
 					issue.propertyDifferences.some(d => !d || typeof d.propertyKey !== 'string' || !d.propertyKey.trim() ||
 						typeof d.message !== 'string' || !d.message.trim() || ![d.actual, d.expected].every(value =>
@@ -241,6 +252,7 @@ export class CodeStyleEngine {
 			validated.push({
 				message: issue.message, anchor: issue.anchor, fix: issue.fix && { ...issue.fix },
 				profileId: issue.profileId,
+				propertyFindings: issue.propertyFindings?.map(({ propertyKey, message }) => ({ propertyKey, message })),
 				propertyDifferences: issue.propertyDifferences?.map(({ propertyKey, actual, expected, message }) =>
 					({ propertyKey, actual, expected, message })),
 				location: { ...issue.location, uri: canonicalFileUri(issue.location.uri) },

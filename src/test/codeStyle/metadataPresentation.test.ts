@@ -2,14 +2,17 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { MetadataLeafTreeItem, MetadataTreeDataProvider } from '../../features/metadata/metadataTreeView';
-import { composeBadgeSvg, type ThemedIcon } from '../../features/metadata/objectBelonging';
+import { MetadataLeafTreeItem, MetadataMdGroupTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSectionTreeItem,
+	MetadataTreeDataProvider } from '../../features/metadata/metadataTreeView';
+import { type ThemedIcon } from '../../features/metadata/objectBelonging';
+import { composeMetadataBadge } from '../../features/codeStyle/presentation/metadataBadge';
 import { metadataPresentation, savedPropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
 import { prepareMetadataPropertiesAdapter } from '../../features/codeStyle/presentation/metadataPropertiesAdapter';
 import { getCodeStyleService, registerCodeStyleFeature } from '../../features/codeStyle/registerCodeStyleFeature';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
+import { storedFieldTypeKey } from '../../features/codeStyle/core/metadataPropertyKeys';
 import { sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
@@ -22,6 +25,75 @@ import { loadPropertyWebviewHtml } from '../../features/properties/propertyWebvi
 import { metadataFileVersion, notifyMetadataFilesChanged, watchMetadataFile } from '../../features/metadata/metadataFileChanges';
 
 suite('Code Style: отображение результатов', () => {
+	test('свёрнутый документ и его вложенные строки получают только актуальные замечания своего владельца', async () => {
+		const env = await environment();
+		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
+			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
+		const registration = registerCodeStyleFeature(context);
+		const service = getCodeStyleService()!;
+		const { store } = service as unknown as { store: IssueStore };
+		const tree = new MetadataTreeDataProvider(context);
+		const uri = vscode.Uri.file(await env.write('Documents/Test.xml', '<Document/>'));
+		const ruleIds = ['db-object-anyref-type', 'db-object-ref-non-ref-type'];
+		const settings = service.getSettings(env.root)!;
+		const target = { ...env.target, uri: uri.toString(), objectType: 'Document', sourceKind: 'metadata' as const,
+			targetKey: targetKeyOf(sourceRoots(env.project)[0], 'metadata', uri.fsPath) };
+		const object = new MetadataLeafTreeItem('main', 'documents', undefined, 'Document', 'Test',
+			path.relative(env.root, uri.fsPath), undefined, env.root, context.extensionUri, undefined, env.dir);
+		const key = storedFieldTypeKey('attributes', 'Склад', 'Товары');
+		try {
+			const version = await persistedVersion(target.uri);
+			store.setRuleRevisions(env.project.key, Object.fromEntries(ruleIds.map(id => [id, settings.rules[id].revision])));
+			assert.equal(tree.getTreeItem(object), object);
+			for (const ruleId of ruleIds) {
+				const issue = { ...env.issue(ruleId, ruleId), ...target, area: 'metadata' as const, category: 'performance' as const,
+					location: { ...env.issue().location, uri: target.uri }, propertyFindings: [{ propertyKey: key, message: ruleId }] };
+				const ticket = store.ticket({ sequence: 1, runId: 'nested', ruleId, project: env.project, projectKey: env.project.key,
+					target, settingsRevision: settings.rules[ruleId].revision, sourceVersion: version, area: issue.area,
+					category: issue.category, severity: issue.severity, cancellation: token });
+				assert.ok(await store.commit(ticket, [issue], [key]));
+			}
+			const badged = (item: vscode.TreeItem) => {
+				const decorated = tree.getTreeItem(item);
+				assert.notEqual(decorated.iconPath, item.iconPath);
+				for (const id of ruleIds) { assert.ok(String(decorated.tooltip).includes(id)); }
+			};
+			badged(object);
+			const reassigned = new MetadataLeafTreeItem('extension', 'documents', undefined, 'Document', 'Test',
+				path.relative(env.root, uri.fsPath), undefined, env.root, context.extensionUri, undefined, env.dir);
+			assert.equal(reassigned.presentationTarget!.uri, object.presentationTarget!.uri);
+			assert.notEqual(reassigned.presentationTarget!.sourceKey, object.presentationTarget!.sourceKey);
+			assert.notEqual(reassigned.presentationTarget!.targetKey, object.presentationTarget!.targetKey);
+			assert.equal(tree.getTreeItem(reassigned), reassigned);
+			assert.deepEqual(savedPropertyDiagnostics(reassigned.presentationTarget!, version), {});
+			const problems = () => vscode.languages.getDiagnostics(uri).filter(d => d.source === '1C Code Style');
+			assert.deepEqual(problems().map(d => d.code).sort(), ruleIds);
+			const section = new MetadataObjectSectionTreeItem('ts', 'tabularSections', 'Табличные части', true, context.extensionUri, object);
+			const table = new MetadataObjectNodeTreeItem('a', 'tabularSection', 'Товары', 'Товары', true, context.extensionUri, object);
+			const field = new MetadataObjectNodeTreeItem('b', 'tabularAttribute', 'Склад', 'Склад', false, context.extensionUri, object, 'Товары');
+			for (const item of [section, table, field]) { badged(item); }
+			const other = new MetadataObjectNodeTreeItem('c', 'tabularAttribute', 'Склад', 'Склад', false, context.extensionUri, object, 'Услуги');
+			assert.equal(tree.getTreeItem(other), other);
+			const group = new MetadataMdGroupTreeItem('main', 'documents', 'Документы', '', true, false, undefined, env.dir);
+			assert.equal(tree.getTreeItem(group), group);
+			for (const ruleId of ruleIds) {
+				const ticket = store.ticket({ sequence: 2, runId: 'corrected', ruleId, project: env.project, projectKey: env.project.key,
+					target, settingsRevision: settings.rules[ruleId].revision, sourceVersion: version, area: 'metadata',
+					category: 'performance', severity: 'warning', cancellation: token });
+				assert.ok(await store.commit(ticket, [], [key]));
+			}
+			assert.equal(metadataPresentation(object.presentationTarget!).fields[key].state, 'valid');
+			for (const item of [object, section, table, field]) { assert.equal(tree.getTreeItem(item), item); }
+			store.invalidateUri(target.uri);
+			assert.deepEqual(problems(), []);
+			for (const item of [object, section, table, field]) { assert.equal(tree.getTreeItem(item), item); }
+		} finally {
+			for (const subscription of context.subscriptions) { subscription.dispose(); }
+			store.removeProject(env.project.key);
+			registration.dispose();
+			await env.cleanup();
+		}
+	});
 	test('дерево, поля и Problems обновляются при сохранении и инвалидации одного модуля', async () => {
 		const env = await environment();
 		const extensionRoot = fixturePath('..', '..', '..');
@@ -70,7 +142,7 @@ suite('Code Style: отображение результатов', () => {
 				postMessage: (message: unknown) => { tabMessages.push(message); return Promise.resolve(true); },
 			},
 		} as unknown as vscode.WebviewPanel;
-		const tabDiagnostics = (await prepareMetadataPropertiesAdapter(env.root, uri.fsPath, 'CommonModule'))!.attach(tab);
+		const tabDiagnostics = (await prepareMetadataPropertiesAdapter(target, uri.fsPath))!.attach(tab);
 		const tabMessage = () => tabMessages.at(-1);
 		try {
 			store.setRuleRevisions(env.project.key, { [ruleId]: settings.revision });
@@ -94,45 +166,42 @@ suite('Code Style: отображение результатов', () => {
 			const invalid = metadataPresentation(target);
 			assert.deepEqual(savedPropertyDiagnostics(target, 'previous-save'), {});
 			assert.deepEqual(savedPropertyDiagnostics(target, invalid.sourceVersion), invalid.fields);
-			assert.equal(invalid.state, 'invalid');
+			assert.equal(invalid.state, 'error');
 			assert.deepEqual(Object.keys(invalid.fields), fields);
 			assert.equal(invalid.fields[fields[0]].state, 'valid');
 			assert.match(invalid.fields[fields[1]].tooltip, /Да → Нет/);
-			assert.equal(invalid.fields[fields[1]].state, 'invalid');
+			assert.equal(invalid.fields[fields[1]].state, 'error');
 			assert.equal(invalid.fields[fields[2]].state, 'valid');
 			assert.equal(invalid.fields['commonModule.client'], undefined);
 			assert.deepEqual(palette.diagnostics?.fields, invalid.fields);
 			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: invalid.fields });
-			for (const state of ['invalid', 'valid'] as const) {
-				if (state === 'valid') {
-					await fs.writeFile(uri.fsPath, '<CommonModule corrected="true"/>');
-					store.invalidateUri(uri.toString());
-					assert.equal(tree.getTreeItem(module).iconPath, module.iconPath);
-					assert.deepEqual(metadataPresentation(target).fields, {});
-					assert.deepEqual(palette.diagnostics?.fields, {});
-					assert.equal(problems().length, 0);
-					assert.ok(await store.commit(await ticket(2), [], fields));
-					const valid = metadataPresentation(target);
-					assert.equal(valid.fields[fields[1]].state, 'valid');
-					assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
-					tabDiagnostics.onReadVersion(valid.sourceVersion!);
-					assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: valid.fields });
-				}
-				const item = tree.getTreeItem(module);
-				assert.ok(String(item.tooltip).includes(String(module.tooltip)));
-				assert.ok(String(item.tooltip).includes(state === 'valid' ? 'проверены' : wrong.message));
-				assert.equal(item.command, module.command);
-				for (const theme of ['light', 'dark'] as const) {
-					const sourceSvg = await fs.readFile(path.join(extensionRoot, 'resources', 'metadata-tree-icons',
-						theme === 'dark' ? 'dark' : '', 'commonModule.svg'), 'utf8');
-					const file = (item.iconPath as ThemedIcon)[theme].fsPath;
-					const tinted = await fs.readFile(path.join(context.globalStorageUri.fsPath, 'metadata-tree-icons',
-						'code-style', theme, `commonModule-${state}.svg`), 'utf8');
-					assert.notEqual(tinted, sourceSvg);
-					assert.equal(tinted.replace(/fill="[^"]+"/, 'fill="COLOR"'), sourceSvg.replace(/fill="[^"]+"/, 'fill="COLOR"'));
-					assert.equal(await fs.readFile(file, 'utf8'), composeBadgeSvg(tinted, ['support', 'locked'], theme));
-				}
+			const item = tree.getTreeItem(module);
+			assert.ok(String(item.tooltip).includes(String(module.tooltip)));
+			assert.ok(String(item.tooltip).includes(wrong.message));
+			assert.equal(item.command, module.command);
+			for (const theme of ['light', 'dark'] as const) {
+				const original = await fs.readFile((module.iconPath as ThemedIcon)[theme].fsPath, 'utf8');
+				const file = (item.iconPath as ThemedIcon)[theme].fsPath;
+				assert.ok(file.startsWith(context.globalStorageUri.fsPath));
+				assert.equal(await fs.readFile(file, 'utf8'), composeMetadataBadge(original, 'error', theme));
 			}
+			await fs.writeFile(uri.fsPath, '<CommonModule corrected="true"/>');
+			store.invalidateUri(uri.toString());
+			assert.equal(tree.getTreeItem(module), module);
+			assert.deepEqual(metadataPresentation(target).fields, {});
+			assert.deepEqual(palette.diagnostics?.fields, {});
+			assert.equal(problems().length, 0);
+			assert.ok(await store.commit(await ticket(2), [], fields));
+			const valid = metadataPresentation(target);
+			const cleanIcon = tree.getTreeItem(module).iconPath as ThemedIcon;
+			for (const theme of ['light', 'dark'] as const) {
+				const original = await fs.readFile((module.iconPath as ThemedIcon)[theme].fsPath, 'utf8');
+				assert.equal(await fs.readFile(cleanIcon[theme].fsPath, 'utf8'), composeMetadataBadge(original, 'valid', theme));
+			}
+			assert.equal(valid.fields[fields[1]].state, 'valid');
+			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
+			tabDiagnostics.onReadVersion(valid.sourceVersion!);
+			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: valid.fields });
 			tabMessages.length = 0;
 			tabClosed.fire();
 			tabInput.fire({ type: 'ready' });
@@ -165,9 +234,9 @@ suite('Code Style: отображение результатов', () => {
 				onDidReceiveMessage: () => undefined, postMessage: (message: unknown) => { messages.push(message); } } };
 		try {
 			await palette.resolveWebviewView(view as unknown as vscode.WebviewView);
-			const target = { projectKey: 'project', uri: 'file:///module.xml' };
+			const target = { projectKey: 'project', sourceKey: 'source', targetKey: 'module', uri: 'file:///module.xml' };
 			palette.show('metadataTree', { title: 'Test', groups: [], diagnostics: {
-				target, fields: { 'commonModule.server': { state: 'invalid', tooltip: 'Сервер: Нет → Да' } },
+				target, fields: { 'commonModule.server': { state: 'error', tooltip: 'Сервер: Нет → Да' } },
 			} });
 			view.visible = false;
 			visibility.fire();
@@ -260,7 +329,7 @@ suite('Code Style: отображение результатов', () => {
 						const reuse = control('commonModule.returnValuesReuse');
 						const comment = control('comment');
 						const client = control('commonModule.client');
-						const good = { state:'valid', tooltip:'Проверено' }, bad = { state:'invalid', tooltip:'Да → Нет' };
+						const good = { state:'valid', tooltip:'Проверено' }, bad = { state:'error', tooltip:'Да → Нет' };
 						const fields = {'commonModule.server': good, 'commonModule.serverCall': bad, 'commonModule.global': good, 'commonModule.returnValuesReuse': bad};
 						comment.focus();
 						comment.value = 'Несохранённая правка';
@@ -268,10 +337,10 @@ suite('Code Style: отображение результатов', () => {
 						send({type:'propertyDiagnostics', target, fields});
 						ensure(server.checked && server.dataset.codeStyle === 'valid', 'отмеченный флажок');
 						if (!palette) ensure(server.disabled && getComputedStyle(server).boxShadow !== 'none', 'контур отмеченного недоступного флажка');
-						ensure(!empty.checked && empty.dataset.codeStyle === 'invalid' && empty.title === bad.tooltip, 'пустой неверный флажок');
+						ensure(!empty.checked && empty.dataset.codeStyle === 'error' && empty.title === bad.tooltip, 'пустой неверный флажок');
 						ensure(!global.checked && global.dataset.codeStyle === 'valid', 'пустой верный флажок');
 						ensure(getComputedStyle(empty).boxShadow !== 'none', 'контур пустого флажка');
-						ensure(reuse.tagName === 'SELECT' && reuse.dataset.codeStyle === 'invalid'
+						ensure(reuse.tagName === 'SELECT' && reuse.dataset.codeStyle === 'error'
 							&& getComputedStyle(reuse).borderTopColor === getComputedStyle(empty).accentColor, 'рамка списка');
 						ensure(!client.dataset.codeStyle && !comment.dataset.codeStyle, 'поля вне правила');
 						send({type:'propertyDiagnostics', target, fields:{}});
@@ -280,8 +349,8 @@ suite('Code Style: отображение результатов', () => {
 						else send({type:'savedFieldValues', props:saved});
 						fields['commonModule.global'] = bad;
 						send({type:'propertyDiagnostics', target, fields});
-						ensure(global.checked && global.dataset.codeStyle === 'invalid', 'сохранённый флажок');
-						ensure(reuse.value === 'DURING_REQUEST' && reuse.dataset.codeStyle === 'invalid', 'сохранённый список');
+						ensure(global.checked && global.dataset.codeStyle === 'error', 'сохранённый флажок');
+						ensure(reuse.value === 'DURING_REQUEST' && reuse.dataset.codeStyle === 'error', 'сохранённый список');
 						ensure(control('comment') === comment && document.activeElement === comment && comment.value === 'Несохранённая правка', 'черновик и фокус');
 						reuse.focus();
 						ensure(getComputedStyle(reuse).outlineOffset === '3px', 'контур фокуса списка');
@@ -294,11 +363,11 @@ suite('Code Style: отображение результатов', () => {
 						ensure(control('commonModule.returnValuesReuse').title === bad.tooltip, 'возврат к сохранённому значению');
 						if (palette) {
 							send({type:'propertyDiagnostics', target:{...target, uri:'file:///two/Test.xml'}, fields:{}});
-							ensure(global.dataset.codeStyle === 'invalid', 'чужой объект');
+							ensure(global.dataset.codeStyle === 'error', 'чужой объект');
 							send({type:'state', state, editable:false});
 							send({type:'propertyDiagnostics', target, fields});
 							const locked = control('commonModule.serverCall');
-							ensure(locked.tagName === 'DIV' && locked.dataset.codeStyle === 'invalid' && locked.textContent === 'Нет'
+							ensure(locked.tagName === 'DIV' && locked.dataset.codeStyle === 'error' && locked.textContent === 'Нет'
 								&& getComputedStyle(locked).boxShadow !== 'none', 'контур значения только для чтения');
 						}
 						testBridge.postMessage({ result:'ok' });

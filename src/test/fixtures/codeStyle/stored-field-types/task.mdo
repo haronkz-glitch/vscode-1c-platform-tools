@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:Task xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab001">
+	<name>Поручение</name>
+	<attributes uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab002">
+		<name>Ссылка</name>
+		<type><types>AnyRef</types></type>
+	</attributes>
+	<attributes uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab003">
+		<name>Основание</name>
+		<type><types>Boolean</types><types>CatalogRef</types></type>
+	</attributes>
+	<tabularSections uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab004">
+		<name>Товары</name>
+		<attributes uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab005">
+			<name>Ссылка</name>
+			<type>
+				<types>CatalogRef.Номенклатура</types><types>String</types>
+				<stringQualifiers><length>30</length></stringQualifiers>
+			</type>
+		</attributes>
+	</tabularSections>
+	<tabularSections uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab006">
+		<name>Резерв</name>
+	</tabularSections>
+	<addressingAttributes uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab007">
+		<name>Исполнитель</name>
+		<type><types>DefinedType.Сотрудник</types></type>
+	</addressingAttributes>
+</mdclass:Task>

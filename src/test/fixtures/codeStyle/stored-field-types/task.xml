@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+	xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config"
+	xmlns:v8="http://v8.1c.ru/8.1/data/core"
+	xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.21">
+	<Task uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab001">
+		<Properties><Name>Поручение</Name></Properties>
+		<ChildObjects>
+			<Attribute uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab002">
+				<Properties><Name>Ссылка</Name><Type><v8:TypeSet>cfg:AnyIBRef</v8:TypeSet></Type></Properties>
+			</Attribute>
+			<Attribute uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab003">
+				<Properties>
+					<Name>Основание</Name>
+					<Type><v8:Type>xs:boolean</v8:Type><v8:TypeSet>cfg:CatalogRef</v8:TypeSet></Type>
+				</Properties>
+			</Attribute>
+			<TabularSection uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab004">
+				<Properties><Name>Товары</Name></Properties>
+				<ChildObjects>
+					<Attribute uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab005">
+						<Properties>
+							<Name>Ссылка</Name>
+							<Type><v8:Type>cfg:CatalogRef.Номенклатура</v8:Type><v8:Type>xs:string</v8:Type>
+								<v8:StringQualifiers><v8:Length>30</v8:Length><v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers>
+							</Type>
+						</Properties>
+					</Attribute>
+				</ChildObjects>
+			</TabularSection>
+			<TabularSection uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab006">
+				<Properties><Name>Резерв</Name></Properties>
+			</TabularSection>
+			<AddressingAttribute uuid="ad8a62bc-516f-4e1b-b2b6-8846993ab007">
+				<Properties><Name>Исполнитель</Name><Type><v8:TypeSet>cfg:DefinedType.Сотрудник</v8:TypeSet></Type></Properties>
+			</AddressingAttribute>
+		</ChildObjects>
+	</Task>
+</MetaDataObject>

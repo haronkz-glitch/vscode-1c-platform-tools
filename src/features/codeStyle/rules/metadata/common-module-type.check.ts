@@ -151,6 +151,8 @@ export const commonModuleTypeRule: RuleDefinition = {
 	defaultEnabled: true,
 	defaultSeverity: 'error',
 	supportsTarget,
+	supportsMetadataObjectType: isCommonModule,
+	showSuccessBadge: true,
 	async check(context) {
 		if (!supportsTarget(context.target)) { return { status: 'skipped' }; }
 		const { dto } = await context.read();

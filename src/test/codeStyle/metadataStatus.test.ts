@@ -1,0 +1,83 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { SEVERITIES, type PairState } from '../../features/codeStyle/core/types';
+import { storedFieldTypeKey, tabularSectionPath } from '../../features/codeStyle/core/metadataPropertyKeys';
+import { aggregateMetadataStatus, subtreeStatus } from '../../features/codeStyle/presentation/metadataStatus';
+import { composeMetadataBadge, MetadataBadgeCache } from '../../features/codeStyle/presentation/metadataBadge';
+import { composeBadgeSvg } from '../../features/metadata/objectBelonging';
+import { environment } from './helpers';
+
+suite('Code Style: сводное состояние метаданных', () => {
+	test('две причины поля, пределы табличной части и приоритет четырёх уровней', async () => {
+		const env = await environment();
+		try {
+			const simple = storedFieldTypeKey('attributes', 'Поле');
+			const nested = storedFieldTypeKey('attributes', 'Поле', 'Товары');
+			const opaque = storedFieldTypeKey('attributes', 'Поле', 'Услуги');
+			const pair: PairState = { ...await env.ticket(), ...env.target, status: 'completed', stale: false,
+				checkedPropertyKeys: [simple, nested], unverifiedPropertyKeys: [opaque] };
+			const pairs = SEVERITIES.map(ruleId => ({ ...pair, ruleId }));
+			const findings = SEVERITIES.map(severity => ({ ...env.issue(severity, severity), severity,
+				propertyFindings: [{ propertyKey: nested, message: severity }] }));
+			for (let i = 0; i < SEVERITIES.length; i++) {
+				const active = SEVERITIES.slice(i);
+				const status = aggregateMetadataStatus(active, pairs, findings);
+				for (const node of [status, subtreeStatus(status, 'tabularSections'), subtreeStatus(status, tabularSectionPath('Товары')),
+					status.fields[nested]]) {
+					assert.equal(node.state, active[0]);
+					assert.deepEqual(node.tooltip.split('\n'), active);
+				}
+				assert.equal(status.fields[simple]?.state, 'valid');
+				assert.equal(subtreeStatus(status, 'attributes').state, 'valid');
+				assert.equal(subtreeStatus(status, tabularSectionPath('Услуги')).state, 'neutral');
+				assert.equal(status.fields[opaque], undefined);
+			}
+			const partial = aggregateMetadataStatus(SEVERITIES, pairs.slice(1), findings);
+			assert.equal(partial.state, 'warning');
+			assert.equal(partial.fields[simple], undefined);
+			assert.equal(subtreeStatus(partial, 'attributes').state, 'neutral');
+			assert.equal(aggregateMetadataStatus(SEVERITIES, pairs, []).state, 'neutral');
+			const clean = aggregateMetadataStatus(SEVERITIES, pairs.map(p => ({ ...p, unverifiedPropertyKeys: [] })), []);
+			assert.equal(clean.state, 'valid');
+			assert.equal(subtreeStatus(clean, 'forms').state, 'neutral');
+			assert.equal(aggregateMetadataStatus(['error', 'warning'], [pairs[0], { ...pairs[1], status: 'cancelled' }], []).state, 'neutral');
+		} finally { await env.cleanup(); }
+	});
+
+	test('SVG сохраняет пиктограмму и три значка поставщика, кеш учитывает источник, тему и уровень', async () => {
+		const env = await environment();
+		try {
+			const original = '<svg viewBox="2 3 32 32"><path fill="#abcdef" d="M2 3h2v2z"/></svg>';
+			const base = composeBadgeSvg(original, ['support', 'locked', 'editingOff'], 'light');
+			const storage = vscode.Uri.file(path.join(env.root, 'globalStorage'));
+			const cache = new MetadataBadgeCache(storage);
+			const paths = new Set<string>();
+			for (const directory of ['first', 'second']) {
+				const file = vscode.Uri.file(await env.write(directory + '/base.svg', base));
+				const icon = { light: file, dark: file };
+				for (const level of [...SEVERITIES, 'valid'] as const) {
+					const composed = cache.decorate(icon, level);
+					for (const theme of ['light', 'dark'] as const) {
+						const dest = composed[theme].fsPath;
+						assert.ok(dest.startsWith(storage.fsPath + path.sep));
+						assert.ok(!paths.has(dest));
+						paths.add(dest);
+						const svg = await fs.readFile(dest, 'utf8');
+						assert.equal(svg, composeMetadataBadge(base, level, theme));
+						assert.ok(svg.startsWith(base.slice(0, base.indexOf('</svg>'))));
+						assert.match(svg, /translate\(2 3\) scale\(2\)/);
+						const ids = [...svg.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+						assert.equal(new Set(ids).size, ids.length);
+						assert.equal(cache.decorate(icon, level)[theme].fsPath, dest);
+					}
+				}
+				assert.equal(await fs.readFile(file.fsPath, 'utf8'), base);
+			}
+			const broken = vscode.Uri.file(await env.write('broken.svg', '<svg/>'));
+			const icon = { light: broken, dark: broken };
+			assert.equal(cache.decorate(icon, 'error'), icon);
+		} finally { await env.cleanup(); }
+	});
+});

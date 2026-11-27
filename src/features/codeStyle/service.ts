@@ -15,7 +15,7 @@ import { ActionRegistry } from './actions/registry';
 import { ActionDispatcher } from './actions/dispatcher';
 import { registerActions } from './actions/registerActions';
 import type { JsonValue, ActionContext, ActionResult } from './actions/types';
-import type { IssueFilter, IssueQueryResult, ProjectSettings, RuleDescriptor, ScanResult, ScanScope } from './core/types';
+import type { IssueFilter, IssueQueryResult, PairState, ProjectSettings, RuleDefinition, RuleDescriptor, ScanResult, ScanScope } from './core/types';
 
 /** Sole internal facade for future panel and MCP adapters; no new VS Code commands. */
 export class CodeStyleService implements vscode.Disposable {
@@ -24,7 +24,7 @@ export class CodeStyleService implements vscode.Disposable {
 	private readonly sources = new SourceRegistry();
 	private readonly settings: SettingsProvider;
 	private readonly engine = new CodeStyleEngine();
-	private readonly store = new IssueStore();
+	private readonly store = new IssueStore((id, target) => this.rules.supportsTarget(id, target));
 	private readonly planner: ScanPlanner;
 	private readonly scheduler: ScanScheduler;
 	private readonly dispatcher: ActionDispatcher;
@@ -72,6 +72,19 @@ export class CodeStyleService implements vscode.Disposable {
 	}
 	getSettings(projectRoot: string): ProjectSettings | undefined {
 		return this.settings.safeRead(projectRoot).settings;
+	}
+	mayCheckMetadataObject(objectType: string): boolean {
+		return this.rules.list().some(rule => rule.sourceKinds.includes('metadata') &&
+			rule.supportsMetadataObjectType?.(objectType) !== false);
+	}
+	/** Reuse the engine's verified descriptor, including for rules that have yet to finish. */
+	applicableMetadataRules(pair: PairState): readonly Pick<RuleDefinition, 'id' | 'showSuccessBadge'>[] {
+		const descriptor = this.store.getTarget(pair);
+		const settings = this.getSettings(pair.projectKey);
+		if (!settings?.enabled || descriptor?.sourceKind !== 'metadata') { return []; }
+		return this.rules.list().filter(rule => settings.categories[rule.category] &&
+			settings.rules[rule.id]?.enabled !== false && this.rules.supportsTarget(rule.id, descriptor))
+			.map(({ id, showSuccessBadge }) => ({ id, showSuccessBadge }));
 	}
 	getIssues(filter?: IssueFilter): IssueQueryResult;
 	getIssues(filter: IssueFilter, options: { includeScans: false }): Pick<IssueQueryResult, 'issues' | 'pairStates'>;

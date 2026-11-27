@@ -63,6 +63,10 @@ suite('Code Style: движок', () => {
 			[good, { ...good, location: { ...good.location, uri: fileUri(e.root + '-outside/Module.bsl') } }],
 			[good, { ...good, sourceKey: 'foreign' }],
 			[good, { ...good, fix: { kind: 'write' } }], { issues: [], checkedPropertyKeys: [false] },
+			{ issues: [], unverifiedPropertyKeys: [''] },
+			{ issues: [], checkedPropertyKeys: ['field'], unverifiedPropertyKeys: ['field'] },
+			{ issues: [{ ...good, propertyFindings: [{ propertyKey: 'field', message: 'Bad' }] }], checkedPropertyKeys: [] },
+			{ issues: [{ ...good, propertyFindings: [{ propertyKey: 'field', message: '' }] }], checkedPropertyKeys: ['field'] },
 			[{ ...good, propertyDifferences: [{ propertyKey: 'field', actual: null, expected: false, message: 'field' }] }]];
 		for (const answer of invalid) {
 			const result = await run([rule('test-a', { check: () => answer as RuleIssue[] }), rule('test-b')]);
@@ -74,12 +78,15 @@ suite('Code Style: движок', () => {
 	test('Структурированное замечание, проверенные поля и пропуск после чтения', async () => {
 		const difference = { propertyKey: 'field', actual: true, expected: false, message: 'Поле' };
 		const { pairs } = await run([
-			rule('test-a', { check: () => ({ issues: [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference] }],
-				checkedPropertyKeys: ['field'] }) }),
+			rule('test-a', { check: () => ({ issues: [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference],
+				propertyFindings: [{ propertyKey: 'type', message: 'Тип' }] }],
+				checkedPropertyKeys: ['field', 'type'], unverifiedPropertyKeys: ['opaque'] }) }),
 			rule('test-b', { check: async context => { await context.read(); return { status: 'skipped' }; } }),
 		]);
 		assert.deepStrictEqual(pairs.map(pair => pair.status), ['completed', 'skipped']);
-		assert.deepStrictEqual(pairs[0].checkedPropertyKeys, ['field']);
+		assert.deepStrictEqual(pairs[0].checkedPropertyKeys, ['field', 'type']);
+		assert.deepStrictEqual(pairs[0].unverifiedPropertyKeys, ['opaque']);
+		assert.deepStrictEqual(pairs[0].issues[0].propertyFindings, [{ propertyKey: 'type', message: 'Тип' }]);
 		assert.strictEqual(pairs[0].issues[0].profileId, 'profile');
 		assert.deepStrictEqual(pairs[0].issues[0].propertyDifferences, [difference]);
 		assert.strictEqual(pairs[1].checkedPropertyKeys, undefined);

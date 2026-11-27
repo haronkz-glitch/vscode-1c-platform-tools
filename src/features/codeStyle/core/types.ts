@@ -117,14 +117,21 @@ export interface RuleIssue {
 	readonly fix?: FixAvailability;
 	readonly profileId?: string;
 	readonly propertyDifferences?: readonly PropertyDifference[];
+	readonly propertyFindings?: readonly PropertyFinding[];
 }
-export interface PropertyDifference {
+export interface PropertyFinding {
 	readonly propertyKey: string;
-	readonly actual: boolean | string;
-	readonly expected: boolean | string;
 	readonly message: string;
 }
-export type RuleCheckResult = readonly RuleIssue[] | { readonly issues: readonly RuleIssue[]; readonly checkedPropertyKeys?: readonly string[] }
+export interface PropertyDifference extends PropertyFinding {
+	readonly actual: boolean | string;
+	readonly expected: boolean | string;
+}
+export interface PropertyCoverage {
+	readonly checkedPropertyKeys?: readonly string[];
+	readonly unverifiedPropertyKeys?: readonly string[];
+}
+export type RuleCheckResult = readonly RuleIssue[] | (PropertyCoverage & { readonly issues: readonly RuleIssue[] })
 	| { readonly status: 'skipped' };
 export interface Issue extends RuleIssue {
 	readonly id: string;
@@ -182,6 +189,9 @@ export interface RuleDefinition {
 	readonly defaultSeverity: Severity;
 	readonly sourceKinds: readonly SourceKind[];
 	readonly options?: Readonly<Record<string, RuleOptionDefinition>>;
+	/** Optional coarse filter for views that know the object kind before inventory is available. */
+	readonly supportsMetadataObjectType?: (type: string) => boolean;
+	readonly showSuccessBadge?: boolean;
 	readonly supportsTarget?: (target: TargetDescriptor) => boolean;
 	readonly check: (context: RuleContext) => RuleCheckResult | Promise<RuleCheckResult>;
 	/** Declaration only: no fix execution exists in Task 1. */
@@ -254,7 +264,7 @@ export interface IssueQueryResult {
 	readonly errors: readonly CodeStyleError[];
 	readonly complete: boolean;
 }
-export interface PairState {
+export interface PairState extends PropertyCoverage {
 	readonly projectKey: string;
 	readonly ruleId: string;
 	readonly targetKey: string;
@@ -266,7 +276,6 @@ export interface PairState {
 	readonly severity: Severity;
 	readonly status: PairStatus;
 	readonly stale: boolean;
-	readonly checkedPropertyKeys?: readonly string[];
 	readonly error?: CodeStyleError;
 }
 export interface StoreChange {

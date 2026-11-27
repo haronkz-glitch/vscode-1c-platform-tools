@@ -71,8 +71,11 @@ suite('Code Style: common-module-type', () => {
 	test('Регистрирует правило с заданными настройками и проверяет только общие модули', async () => {
 		const registry = new RuleRegistry();
 		registerRules(registry);
-		assert.deepStrictEqual(registry.list().map((rule) => rule.id), ['common-module-type']);
-		const [rule] = registry.list();
+		assert.deepStrictEqual(registry.list().map((rule) => rule.id), [
+			'common-module-type', 'db-object-anyref-type', 'db-object-ref-non-ref-type',
+		]);
+		const rule = registry.get('common-module-type');
+		assert.ok(rule);
 		assert.strictEqual(rule.title, 'Некорректный тип общего модуля');
 		assert.strictEqual(rule.area, 'metadata');
 		assert.strictEqual(rule.category, 'metadata');

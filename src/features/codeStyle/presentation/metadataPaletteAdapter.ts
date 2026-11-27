@@ -2,12 +2,45 @@ import type { Disposable } from 'vscode';
 import { logger } from '../../../shared/logger';
 import { watchMetadataFile, type MetadataFileWatch } from '../../metadata/metadataFileChanges';
 import type { PropertyPaletteState, PropertyPaletteViewProvider } from '../../properties/propertyPaletteView';
+import { storedFieldCollection, storedFieldTypeKey } from '../core/metadataPropertyKeys';
 import { onMetadataPresentationChange, savedPropertyDiagnostics, type PresentationTarget } from './metadataPresentation';
 
 const log = logger.scope('metadata');
 
-export function metadataPaletteDiagnostics(target: PresentationTarget, version?: string): NonNullable<PropertyPaletteState['diagnostics']> {
-	return { target, version, fields: savedPropertyDiagnostics(target, version) };
+export interface PalettePresentationTarget extends PresentationTarget {
+	readonly propertyKey?: string;
+}
+
+const childTargets = new WeakMap<object, PalettePresentationTarget>();
+
+export function metadataChildPaletteTarget(owner: PresentationTarget | undefined, child: {
+	readonly nodeKind: string;
+	readonly name: string;
+	readonly tabularSectionName?: string;
+}): PalettePresentationTarget | undefined {
+	const collection = storedFieldCollection(child.nodeKind);
+	if (!owner || !collection || (child.nodeKind === 'tabularAttribute' && !child.tabularSectionName)) {
+		return undefined;
+	}
+	const existing = childTargets.get(child);
+	if (existing) {
+		return existing;
+	}
+	const target = {
+		...owner,
+		propertyKey: storedFieldTypeKey(collection, child.name, child.tabularSectionName),
+	};
+	childTargets.set(child, target);
+	return target;
+}
+
+export function metadataPaletteDiagnostics(target: PalettePresentationTarget, version?: string): NonNullable<PropertyPaletteState['diagnostics']> {
+	const fields = savedPropertyDiagnostics(target, version);
+	if (!target.propertyKey) {
+		return { target, version, fields };
+	}
+	const type = fields[target.propertyKey];
+	return { target, version, fields: type ? { typeSingle: type, typeText: type } : {} };
 }
 
 export class MetadataPaletteAdapter implements Disposable {
@@ -22,7 +55,7 @@ export class MetadataPaletteAdapter implements Disposable {
 			}
 			const { target, version } = snapshot;
 			if (event.projectKeys.includes(target.projectKey) && uris.has(target.uri)) {
-				palette.updateDiagnostics(target, savedPropertyDiagnostics(target, version));
+				palette.updateDiagnostics(target, metadataPaletteDiagnostics(target, version).fields);
 			}
 		});
 	}
@@ -41,7 +74,7 @@ export class MetadataPaletteAdapter implements Disposable {
 		const watch = watchMetadataFile(filePath, contentVersion, undefined, {
 			known: version,
 			onIdenticalContent: (revision) => {
-				this.palette.updateDiagnostics(target, savedPropertyDiagnostics(target, revision), revision);
+				this.palette.updateDiagnostics(target, metadataPaletteDiagnostics(target, revision).fields, revision);
 			},
 		});
 		this.watch = watch;

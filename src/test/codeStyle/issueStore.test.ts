@@ -3,11 +3,34 @@ import * as vscode from 'vscode';
 import { environment, type Environment, deferred } from './helpers';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { fileUri } from '../../features/codeStyle/sources/projectSource';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { IssueStore } from '../../features/codeStyle/core/issueStore';
+import { registerRules } from '../../features/codeStyle/rules/registerRules';
 import type { ScanResult } from '../../features/codeStyle/core/types';
 suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('смена настройки обновляет только применимые цели, включая правило без сохранённой пары', async () => {
+		const registry = new RuleRegistry();
+		registerRules(registry);
+		const store = new IssueStore((id, target) => registry.supportsTarget(id, target));
+		const broad = 'db-object-anyref-type', mixed = 'db-object-ref-non-ref-type', module = 'common-module-type';
+		try {
+			store.setRuleRevisions(e.project.key, { [broad]: 'r1', [mixed]: 'r1', [module]: 'r1' });
+			const base = await e.ticket();
+			const target = { ...e.target, uri: fileUri(await e.write('Documents/Test.xml')),
+				objectType: 'Document', sourceKind: 'metadata' as const };
+			assert.ok(await store.commit(store.ticket({ ...base, target, ruleId: broad, sourceVersion: await persistedVersion(target.uri) }), []));
+			const uris: string[] = [];
+			store.onDidChange(change => uris.push(...change.uris));
+			store.setRuleRevisions(e.project.key, { [module]: 'r2' });
+			assert.deepStrictEqual(uris, []);
+			store.setRuleRevisions(e.project.key, { [mixed]: 'r2' });
+			assert.deepStrictEqual(uris, [target.uri]);
+			assert.equal(store.getPairStates()[0].stale, false);
+		} finally { store.dispose(); }
+	});
 	test('0037: Атомарная замена набора', async () => {
 		assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
 		assert.ok(await e.store.commit(await e.ticket(2), [e.issue('two'), e.issue('three')]));
@@ -33,23 +56,34 @@ suite('Code Style: хранилище', () => {
 	});
 	test('Снимок проверенных полей и различий защищён от мутации и отзывается при инвалидации', async () => {
 		const keys = ['flag'], difference = { propertyKey: 'flag', actual: false, expected: true, message: 'Флаг' };
+		const unverified = ['other'], finding = { propertyKey: 'flag', message: 'Тип' };
 		const changes: string[][] = [];
 		e.store.onDidChange(change => changes.push([...change.uris]));
 		const ticket = await e.ticket();
-		await e.store.commit(ticket, [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference] }], keys);
+		await e.store.commit(ticket, [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference],
+			propertyFindings: [finding] }], keys, unverified);
+		unverified.pop();
+		finding.message = '';
 		keys.push('other');
 		difference.actual = true;
 		const filter = { targetKey: ticket.target.targetKey };
 		const first = e.store.query(filter);
 		assert.deepStrictEqual(first.pairStates[0].checkedPropertyKeys, ['flag']);
+		assert.deepStrictEqual(first.pairStates[0].unverifiedPropertyKeys, ['other']);
+		assert.strictEqual(first.issues[0].propertyFindings![0].message, 'Тип');
+		(first.pairStates[0].unverifiedPropertyKeys as string[]).pop();
+		(first.issues[0].propertyFindings![0] as typeof finding).message = '';
+		assert.deepStrictEqual(e.store.query(filter).pairStates[0].unverifiedPropertyKeys, ['other']);
+		assert.strictEqual(e.store.query(filter).issues[0].propertyFindings![0].message, 'Тип');
 		assert.strictEqual(first.issues[0].propertyDifferences![0].actual, false);
 		(first.pairStates[0].checkedPropertyKeys as string[]).pop();
 		(first.issues[0].propertyDifferences![0] as typeof difference).actual = true;
 		assert.deepStrictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, ['flag']);
 		assert.strictEqual(e.store.query(filter).issues[0].propertyDifferences![0].actual, false);
-		await e.store.commit(await e.ticket(2), [], ['flag']);
+		await e.store.commit(await e.ticket(2), [], ['flag'], ['other']);
 		e.store.invalidateUri(e.target.uri);
 		assert.strictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, undefined);
+		assert.strictEqual(e.store.query(filter).pairStates[0].unverifiedPropertyKeys, undefined);
 		assert.ok(changes.every(uris => uris.includes(e.target.uri)));
 	});
 	test('0039: Инвалидация исходника и зависимости', async () => {

@@ -156,7 +156,6 @@
 		margin: 0;
 		vertical-align: middle;
 	}
-	.row-value[data-code-style] { box-shadow: inset 0 -2px var(--property-status); }
 	.save-bar {
 		display: none;
 		gap: 8px;
@@ -276,18 +275,44 @@
 			return draft.has(row.key) ? draft.get(row.key) : (row.value || '');
 		}
 
+		let pendingSavedState;
+
+		function isTypeProperty(key) {
+			return Boolean(current?.diagnostics?.target.propertyKey && key.startsWith('type'));
+		}
+
+		function hasTypeDraft() {
+			return Array.from(draft.keys()).some(isTypeProperty);
+		}
+
 		function paintDiagnostic(control) {
 			const key = control.dataset.propertyKey;
-			renderPropertyDiagnostic(control, draft.has(key) ? undefined : current?.diagnostics?.fields[key]);
+			const typeDirty = isTypeProperty(key) && hasTypeDraft();
+			renderPropertyDiagnostic(control, draft.has(key) || typeDirty ? undefined : current?.diagnostics?.fields[key]);
 		}
 
 		// Keep the row objects captured by input handlers; update only the baseline and clean controls.
 		function updateSavedValues(state) {
 			const target = current?.diagnostics?.target;
 			const fresh = state.diagnostics;
-			if (!target || fresh.target.uri !== target.uri || fresh.target.projectKey !== target.projectKey) { return; }
-			current.diagnostics = fresh;
+			if (!samePaletteDiagnosticTarget(target, fresh?.target)) { return; }
 			const incoming = new Map(state.groups.flatMap(group => group.rows.map(row => [row.key, row.value])));
+			const keys = current.groups.flatMap(group => group.rows.map(row => row.key));
+			const typeChanged = keys.some(key => isTypeProperty(key) && !incoming.has(key)) ||
+				Array.from(incoming.keys()).some(key => isTypeProperty(key) && !keys.includes(key));
+			if (typeChanged && hasTypeDraft()) {
+				pendingSavedState = state;
+				return;
+			}
+			pendingSavedState = undefined;
+			current.diagnostics = fresh;
+			if (keys.length !== incoming.size || keys.some(key => !incoming.has(key))) {
+				const previous = current;
+				current = state;
+				renderKeepingFocus(previous);
+				syncSaveBar();
+				return;
+			}
 			const controls = new Map(Array.from(list.querySelectorAll('[data-property-key]'), el => [el.dataset.propertyKey, el]));
 			for (const group of current.groups) {
 				for (const row of group.rows) {
@@ -318,9 +343,18 @@
 			} else {
 				draft.set(row.key, value);
 			}
+			if (pendingSavedState && !hasTypeDraft()) {
+				updateSavedValues(pendingSavedState);
+				return;
+			}
 			line.classList.toggle('is-changed', draft.has(row.key));
 			const control = line.querySelector('[data-property-key]');
 			if (control) { paintDiagnostic(control); }
+			if (isTypeProperty(row.key)) {
+				for (const type of list.querySelectorAll('[data-property-key="typeSingle"], [data-property-key="typeText"]')) {
+					paintDiagnostic(type);
+				}
+			}
 			syncSaveBar();
 			if (row.rebuilds) {
 				// Состав строк зависит от значения: просим пересобрать показ, файл не трогаем
@@ -359,7 +393,7 @@
 			const field = element('input');
 			field.type = 'text';
 			field.value = draftValue(row);
-			field.addEventListener('change', () => edit(row, line, field.value));
+			field.addEventListener(isTypeProperty(row.key) ? 'input' : 'change', () => edit(row, line, field.value));
 			return field;
 		}
 
@@ -440,6 +474,24 @@
 			if (shown === 0) { list.append(element('div', 'empty', 'Ничего не найдено')); }
 		}
 
+		function renderKeepingFocus(previous) {
+			const active = document.activeElement;
+			const key = active?.dataset.propertyKey;
+			const start = active?.selectionStart;
+			const end = active?.selectionEnd;
+			const saved = previous?.groups.flatMap(group => group.rows).find(row => row.key === key)?.value || '';
+			const value = active?.type === 'text' && active.value !== saved ? active.value : undefined;
+			const scrollTop = list.scrollTop;
+			render();
+			const control = key && list.querySelector(`[data-property-key="${CSS.escape(key)}"]`);
+			if (control && control.tagName === active.tagName && control.type === active.type) {
+				if (value !== undefined) { control.value = value; }
+				control.focus({ preventScroll: true });
+				if (start != null && end != null) { control.setSelectionRange(start, end); }
+			}
+			list.scrollTop = scrollTop;
+		}
+
 		search.addEventListener('input', render);
 		sortToggle.addEventListener('click', () => {
 			alphabetical = !alphabetical;
@@ -457,6 +509,7 @@
 
 		function reset(state, canEdit) {
 			current = state;
+			pendingSavedState = undefined;
 			editable = canEdit;
 			draft.clear();
 			selectedKey = undefined;
@@ -472,16 +525,17 @@
 				reset(message.state, message.editable === true);
 				saveStatus.textContent = '';
 			} else if (message.type === 'propertyDiagnostics') {
-				const target = current?.diagnostics?.target;
-				if (!target || target.uri !== message.target.uri || target.projectKey !== message.target.projectKey) { return; }
-				current.diagnostics.fields = message.fields;
+				const snapshot = (pendingSavedState ?? current)?.diagnostics;
+				if (!samePaletteDiagnosticTarget(snapshot?.target, message.target)) { return; }
+				snapshot.fields = message.fields;
 				for (const control of list.querySelectorAll('[data-property-key]')) { paintDiagnostic(control); }
 			} else if (message.type === 'savedFieldValues') {
 				updateSavedValues(message.state);
 			} else if (message.type === 'rebuilt') {
 				// Черновик держим: пересобрался только состав строк
+				const previous = current;
 				current = message.state;
-				render();
+				renderKeepingFocus(previous);
 				syncSaveBar();
 			} else if (message.type === 'saveRequested') {
 				const active = document.activeElement;

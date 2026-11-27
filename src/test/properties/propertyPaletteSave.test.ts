@@ -96,6 +96,27 @@ suite('панель свойств: запись по Ctrl+S', () => {
 		}
 	});
 
+	test('поздняя пересборка палитры не заменяет сохранённые значения', async () => {
+		const provider = new PropertyPaletteViewProvider(EXTENSION_ROOT);
+		const { view, posted, receive, dispose } = fakeView();
+		const saved = { title: 'Записано', groups: [] };
+		let resolvePreview!: (state: typeof saved) => void;
+		const preview = new Promise<typeof saved>(resolve => { resolvePreview = resolve; });
+		await provider.resolveWebviewView(view);
+		try {
+			provider.show('metadata', { title: 'Показано', groups: [] }, async () => saved, () => preview);
+			posted.length = 0;
+			receive({ type: 'preview', edits: { typeSingle: 'xs:string' } });
+			receive({ type: 'apply', edits: { typeSingle: 'xs:string' } });
+			await new Promise<void>(resolve => setImmediate(resolve));
+			resolvePreview({ title: 'Черновик', groups: [] });
+			await new Promise<void>(resolve => setImmediate(resolve));
+			assert.deepStrictEqual(posted, [{ type: 'applied', ok: true, state: saved }]);
+		} finally {
+			dispose();
+		}
+	});
+
 	test('Ctrl+S панели свойств идёт той же командой, что и у вкладки', () => {
 		const pkg = JSON.parse(
 			fs.readFileSync(path.resolve(__dirname, '../../../package.json'), 'utf8')

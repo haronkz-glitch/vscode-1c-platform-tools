@@ -39,6 +39,7 @@
 			: null;
 	let editFilter = '';
 	let propertyDiagnostics = {};
+	let structureDiagnosticsCurrent = true;
 
 	function paintDiagnostic(input) {
 		const path = input.getAttribute('data-path');
@@ -46,10 +47,25 @@
 		renderPropertyDiagnostic(input, diagnostic && !fieldChanged(path) ? diagnostic : undefined);
 	}
 
+	function paintStructureDiagnostics() {
+		for (const control of contentRoot?.querySelectorAll('[data-property-diagnostic]') || []) {
+			const input = control.querySelector('[data-spath][data-sfield="name"]');
+			let key = control.dataset.propertyDiagnostic;
+			if (input) {
+				const path = input.dataset.spath;
+				const row = structRowByPath(path);
+				const parent = path.startsWith('t.') ? structRowByPath(path.split('.').slice(0, 2).join('.')) : undefined;
+				key = row && savedStructureDiagnosticKey(row, parent);
+			}
+			renderPropertyDiagnostic(control, key && structureDiagnosticsCurrent ? propertyDiagnostics[key] : undefined);
+		}
+	}
+
 	window.addEventListener('message', function (event) {
 		if (event.data?.type !== 'propertyDiagnostics') { return; }
 		propertyDiagnostics = event.data.fields;
 		for (const input of contentRoot?.querySelectorAll('[data-path]') || []) { paintDiagnostic(input); }
+		paintStructureDiagnostics();
 	});
 
 	/** Синоним из имени по правилу 1С: «ВалютаБанка» → «Валюта банка», «БИКБанка» → «БИК банка». */
@@ -114,6 +130,7 @@
 			synonym: typeof item.synonym === 'string' ? item.synonym : '',
 			baselineSynonym: typeof item.synonym === 'string' ? item.synonym : '',
 			comment: typeof item.comment === 'string' ? item.comment : '',
+			propertyKey: item.propertyKey,
 			deleted: false,
 		};
 	}
@@ -848,7 +865,7 @@
 				renderTabular(tab);
 				return;
 			case 'list':
-				renderList(tab.data);
+				renderList(tab.data, tab.propertyKeys);
 				return;
 			case 'kv':
 				renderKv(tab.data);
@@ -2763,6 +2780,7 @@
 			bindEditInputs(spec);
 			bindStructEditInputs(spec);
 			bindEditFilter();
+			paintStructureDiagnostics();
 			return;
 		}
 		contentRoot.innerHTML = `${filterHtml}<div class="edit-columns">${groupsHtml}</div>`;
@@ -2873,6 +2891,7 @@
 				}
 				void field;
 				markRowChanged(input, path);
+				paintDiagnostic(input);
 				renderSaveBar();
 			};
 			input.addEventListener(control === 'check' || control === 'select' ? 'change' : 'input', handler);
@@ -3118,6 +3137,8 @@
 			}
 			if (msg && msg.type === 'externalChange') {
 				externalStale = true;
+				structureDiagnosticsCurrent = false;
+				paintStructureDiagnostics();
 				// Без правок объект перечитывается сразу, с правками решает пользователь
 				if (saving || isDirty()) {
 					externalNotice = 'changed';
@@ -3248,6 +3269,8 @@
 		window.addEventListener('message', function (event) {
 			const msg = event.data;
 			if (msg && msg.type === 'modelUpdated') {
+				propertyDiagnostics = {};
+				structureDiagnosticsCurrent = true;
 				externalStale = false;
 				externalNotice = '';
 				reloading = false;
@@ -3363,7 +3386,7 @@
 		const moduleButton = options && options.commandModule && !deleted && row.originalName
 			? `<button type="button" class="struct-btn" data-command-open="${escapeHtml(row.originalName)}" title="Открыть модуль команды">⌘</button>`
 			: '';
-		return `<div class="struct-item${deleted ? ' struct-item-deleted' : ''}"${row.comment ? ` title="${escapeHtml(row.comment)}"` : ''}>
+		return `<div class="struct-item${deleted ? ' struct-item-deleted' : ''}"${diagnosticAttribute(row.propertyKey)}${row.comment ? ` title="${escapeHtml(row.comment)}"` : ''}>
 			<input class="edit-input struct-input struct-input-name${invalid}" data-spath="${spath}" data-sfield="name" value="${escapeHtml(row.name)}" placeholder="Имя" spellcheck="false"${dis} />
 			<input class="edit-input struct-input" data-spath="${spath}" data-sfield="synonym" value="${escapeHtml(row.synonym)}" placeholder="Синоним"${dis} />
 			<span class="struct-actions-inline">${moduleButton}
@@ -3413,7 +3436,7 @@
 				const synonym = row.synonym && row.synonym !== row.name
 					? `<span class="struct-item-syn">${escapeHtml(row.synonym)}</span>`
 					: '';
-				return `<div class="struct-item"><span class="struct-item-name">${escapeHtml(row.name)}</span>${synonym}</div>`;
+				return `<div class="struct-item"${diagnosticAttribute(row.propertyKey)}${row.comment ? ` title="${escapeHtml(row.comment)}"` : ''}><span class="struct-item-name">${escapeHtml(row.name)}</span>${synonym}</div>`;
 			})
 			.join('');
 		return `<div class="struct-list">${rows || '<div class="edit-ref-empty">(пусто)</div>'}</div>`;
@@ -3484,6 +3507,7 @@
 							synInput.value = row.synonym;
 						}
 					}
+					paintStructureDiagnostics();
 				} else {
 					row[field] = input.value;
 				}
@@ -3588,7 +3612,7 @@
 		const synonymRaw = typeof item.synonym === 'string' ? item.synonym.trim() : '';
 		const synonym = synonymRaw && synonymRaw !== item.name ? synonymRaw : '';
 		const comment = typeof item.comment === 'string' ? item.comment.trim() : '';
-		return `<div class="struct-item"${comment ? ` title="${escapeHtml(comment)}"` : ''}>
+		return `<div class="struct-item"${diagnosticAttribute(item.propertyKey)}${comment ? ` title="${escapeHtml(comment)}"` : ''}>
 			<span class="struct-item-name">${escapeHtml(name)}</span>
 			<span class="struct-item-syn">${escapeHtml(synonym)}</span>
 		</div>`;
@@ -3601,6 +3625,7 @@
 		const items = Array.isArray(tab.data) ? tab.data.map((x) => asObject(x)).filter((x) => x.name) : [];
 		const rows = items.map((item) => readonlyStructRowHtml(item)).join('');
 		contentRoot.innerHTML = `<div class="struct-list">${rows || '<div class="edit-ref-empty">(пусто)</div>'}</div>`;
+		paintStructureDiagnostics();
 	}
 
 	function renderTabular(tab) {
@@ -3618,6 +3643,7 @@
 			})
 			.join('');
 		contentRoot.innerHTML = blocks || '<div class="empty">Нет данных.</div>';
+		paintStructureDiagnostics();
 	}
 
 	function renderSubsystemContent(data) {
@@ -3672,7 +3698,7 @@
 		});
 	}
 
-	function renderList(data) {
+	function renderList(data, propertyKeys) {
 		if (!contentRoot) {
 			return;
 		}
@@ -3687,7 +3713,7 @@
 			</div>
 			<div id="listRoot" class="list">${items
 			.map(
-				(item, index) => `<div class="list-item">
+				(item, index) => `<div class="list-item"${diagnosticAttribute(propertyKeys && Object.hasOwn(propertyKeys, item) ? propertyKeys[item] : undefined)}>
 					<div class="list-index">${index + 1}.</div>
 					<div class="list-text">${escapeHtml(item)}</div>
 				</div>`
@@ -3695,6 +3721,7 @@
 			.join('')}</div>`;
 		const filterInput = /** @type {HTMLInputElement | null} */ (document.getElementById('listFilterInput'));
 		const listRoot = document.getElementById('listRoot');
+		paintStructureDiagnostics();
 		if (!filterInput || !listRoot) {
 			return;
 		}

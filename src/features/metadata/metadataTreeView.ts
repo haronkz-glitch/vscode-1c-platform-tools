@@ -50,6 +50,7 @@ import {
 	METADATA_OBJECT_NON_EXPANDABLE_TYPES,
 	METADATA_SECTION_TITLE_BY_SOURCE,
 	METADATA_OBJECT_SECTION_SOURCES_BY_TYPE,
+	normalizeMetadataObjectType,
 	type MetadataObjectSectionSource,
 } from './metadataObjectSectionProfiles';
 import {
@@ -90,36 +91,6 @@ interface MdObjectStructureDto {
 	readonly tables?: unknown[];
 	readonly cubes?: unknown[];
 	readonly functions?: unknown[];
-}
-
-const METADATA_OBJECT_TYPE_ALIASES: Record<string, string> = {
-	BusinessProcesses: 'BusinessProcess',
-	Catalogs: 'Catalog',
-	Documents: 'Document',
-	DocumentJournals: 'DocumentJournal',
-	Enums: 'Enum',
-	Reports: 'Report',
-	DataProcessors: 'DataProcessor',
-	ChartsOfCharacteristicTypes: 'ChartOfCharacteristicTypes',
-	ChartsOfAccounts: 'ChartOfAccounts',
-	ChartsOfCalculationTypes: 'ChartOfCalculationTypes',
-	InformationRegisters: 'InformationRegister',
-	AccumulationRegisters: 'AccumulationRegister',
-	AccountingRegisters: 'AccountingRegister',
-	CalculationRegisters: 'CalculationRegister',
-	Tasks: 'Task',
-	ExternalDataSources: 'ExternalDataSource',
-	ExchangePlans: 'ExchangePlan',
-	FilterCriteria: 'FilterCriterion',
-	SettingsStorages: 'SettingsStorage',
-	WebServices: 'WebService',
-	HTTPServices: 'HTTPService',
-	IntegrationServices: 'IntegrationService',
-	Queues: 'Queue',
-};
-
-function normalizeMetadataObjectType(objectType: string): string {
-	return METADATA_OBJECT_TYPE_ALIASES[objectType] ?? objectType;
 }
 
 /** Общая форма — сама объект, не узел «Формы» у справочника. */
@@ -488,7 +459,8 @@ export class MetadataLeafTreeItem extends vscode.TreeItem {
 		public readonly supportGeneration?: string,
 		/** Синоним объекта: по нему ищут в дереве, в подписи он не показывается. */
 		public readonly synonym?: string,
-		templateContentKind?: string
+		templateContentKind?: string,
+		sourceKind = sourceId
 	) {
 		const absFromRelativePath =
 			relativePath && relativePath.length > 0
@@ -512,7 +484,7 @@ export class MetadataLeafTreeItem extends vscode.TreeItem {
 			this.resourceUri = vscode.Uri.file(abs);
 			this.tooltip = abs;
 		}
-		this.presentationTarget = metadataPresentationTarget(workspaceRoot, this.resourceUri, normalizedObjectType, objectBelonging);
+		this.presentationTarget = metadataPresentationTarget(workspaceRoot, this.resourceUri, normalizedObjectType, objectBelonging, sourceKind, metadataRootAbs);
 		if (
 			abs &&
 			(normalizedObjectType === 'ExternalReport' || normalizedObjectType === 'ExternalDataProcessor')
@@ -2092,7 +2064,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 					for (const it of g.items) {
 						flat.push(
 							createMetadataLeaf(
-								src.id,
+								src,
 								g.id,
 								undefined,
 								it,
@@ -2160,7 +2132,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 						const leaves: MetadataLeafTreeItem[] = [];
 						for (const it of sg.items) {
 							const leaf = createMetadataLeaf(
-								src.id,
+								src,
 								g.id,
 								sg.id,
 								it,
@@ -2183,7 +2155,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 					for (const it of g.items) {
 						flatLeaves.push(
 							createMetadataLeaf(
-								src.id,
+								src,
 								g.id,
 								undefined,
 								it,
@@ -2202,7 +2174,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 					for (const it of g.items) {
 						leaves.push(
 							createMetadataLeaf(
-								src.id,
+								src,
 								g.id,
 								undefined,
 								it,
@@ -2224,7 +2196,8 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 	}
 
 	getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
-		return element instanceof MetadataLeafTreeItem ? this.presentation.decorate(element) : element;
+		return element instanceof MetadataLeafTreeItem || element instanceof MetadataObjectNodeTreeItem ||
+			element instanceof MetadataObjectSectionTreeItem ? this.presentation.decorate(element) : element;
 	}
 
 	/** Сохранение объектного модуля меняет подпись внешнего объекта. */
@@ -3024,7 +2997,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 }
 
 function createMetadataLeaf(
-	sourceId: string,
+	source: MetadataSourceDto,
 	groupId: string,
 	subgroupId: string | undefined,
 	item: MetadataItemDto,
@@ -3037,7 +3010,7 @@ function createMetadataLeaf(
 ): MetadataLeafTreeItem {
 	const rel = item.relativePath?.length ? item.relativePath : undefined;
 	return new MetadataLeafTreeItem(
-		sourceId,
+		source.id,
 		groupId,
 		subgroupId,
 		item.objectType,
@@ -3053,7 +3026,8 @@ function createMetadataLeaf(
 		supportRulesOpen,
 		supportGeneration,
 		item.synonym,
-		item.templateContentKind
+		item.templateContentKind,
+		source.kind
 	);
 }
 

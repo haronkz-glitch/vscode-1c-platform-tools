@@ -12,9 +12,9 @@ export function canonicalFileUri(uri: string): string {
 	return vscode.Uri.file(directoryKey(parsed.fsPath)).toString();
 }
 export const projectKeyOf = (root: string): string => directoryKey(root);
-export const sourceKeyOf = (project: ProjectRef, root: Pick<SourceRef, 'kind' | 'format' | 'root'>): string =>
+export const sourceKeyOf = (project: Pick<ProjectRef, 'key'>, root: Pick<SourceRef, 'kind' | 'format' | 'root'>): string =>
 	`${project.key}|${root.kind}|${root.format}|${keyOfPath(root.root)}`;
-export const targetKeyOf = (source: SourceRef, kind: string, uri: string): string =>
+export const targetKeyOf = (source: Pick<SourceRef, 'key'>, kind: string, uri: string): string =>
 	`${source.key}|${kind}|${keyOfPath(uri)}`;
 
 export function within(file: string, root: string): boolean {

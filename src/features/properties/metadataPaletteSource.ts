@@ -31,8 +31,12 @@ import { runMdSparrowParamsMutation, runMdSparrowParamsRead, type MdSparrowOp } 
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../metadata/mdSparrowSchemaVersion';
 import { logger } from '../../shared/logger';
 import { fileStatVersion } from '../../shared/fileVersion';
-import { MetadataPaletteAdapter, metadataPaletteDiagnostics } from '../codeStyle/presentation/metadataPaletteAdapter';
-import type { PresentationTarget } from '../codeStyle/presentation/metadataPresentation';
+import {
+	MetadataPaletteAdapter,
+	metadataChildPaletteTarget,
+	metadataPaletteDiagnostics,
+	type PalettePresentationTarget,
+} from '../codeStyle/presentation/metadataPaletteAdapter';
 import { metadataFileVersion } from '../metadata/metadataFileChanges';
 import { onDidChangeCurrentProject } from '../../shared/workspaceProjects';
 import { applyPaletteEdits, paletteGroupsFromSpec } from './propertyPaletteSpec';
@@ -169,7 +173,7 @@ function childNodeTypeOptions(
 
 /** Что выделено: чем читать свойства и чем их записывать. */
 interface PaletteTarget {
-	readonly presentationTarget?: PresentationTarget;
+	readonly presentationTarget?: PalettePresentationTarget;
 	readonly title: string;
 	readonly subtitle: string;
 	readonly readOp: MdSparrowOp;
@@ -226,6 +230,7 @@ function targetFor(item: vscode.TreeItem): PaletteTarget | undefined {
 			};
 		}
 		return {
+			presentationTarget: metadataChildPaletteTarget(owner.presentationTarget, item),
 			title: item.name,
 			subtitle: childNodeKindLabel(item.nodeKind),
 			readOp: 'cf-md-object-get',
@@ -455,6 +460,7 @@ async function readProperties(
 				node?.extendable
 			),
 			schema,
+			version,
 		};
 	}
 	const [structure, enums] = await Promise.all([

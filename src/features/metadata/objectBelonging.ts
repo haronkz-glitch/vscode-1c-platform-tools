@@ -81,7 +81,7 @@ export const SUPPORT_HINTS: Readonly<Record<'editable' | 'locked', string>> = {
 };
 
 /** Размеры холста пиктограммы из `viewBox`. */
-function viewBox(svg: string): { x: number; y: number; width: number; height: number } | undefined {
+export function viewBox(svg: string): { x: number; y: number; width: number; height: number } | undefined {
 	const parts = /viewBox="\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*"/.exec(svg);
 	if (!parts) {
 		return undefined;

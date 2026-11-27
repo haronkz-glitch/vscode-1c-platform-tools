@@ -2,8 +2,20 @@
 	--property-status: var(--vscode-testing-iconPassed, #258244);
 }
 
-[data-code-style="invalid"] {
+[data-code-style="error"] {
 	--property-status: var(--vscode-testing-iconFailed, #cb3737);
+}
+
+[data-code-style="warning"] {
+	--property-status: var(--vscode-editorWarning-foreground, #b27600);
+}
+
+[data-code-style="information"] {
+	--property-status: var(--vscode-editorInfo-foreground, #3794ff);
+}
+
+[data-code-style="hint"] {
+	--property-status: var(--vscode-editorHint-foreground, #8c8c8c);
 }
 
 input[type="checkbox"][data-code-style] {
@@ -17,6 +29,12 @@ input[type="checkbox"][data-code-style]:is(:not(:checked), :disabled) {
 .row-value select[data-code-style],
 select.edit-input[data-code-style] {
 	border-color: var(--property-status);
+}
+
+.row-value[data-code-style],
+.row-value input[type="text"][data-code-style],
+[data-property-diagnostic][data-code-style] {
+	box-shadow: inset 0 -2px var(--property-status);
 }
 
 .row-value [data-code-style]:focus-visible,

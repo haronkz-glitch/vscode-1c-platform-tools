@@ -253,7 +253,7 @@ export class ScanPlanner {
 						continue;
 					}
 					const accepted = await this.store.commit({ ...original, sourceVersion: pair.sourceVersion,
-						dependencies: pair.dependencies }, pair.issues, pair.checkedPropertyKeys);
+						dependencies: pair.dependencies }, pair.issues, pair.checkedPropertyKeys, pair.unverifiedPropertyKeys);
 					pairs.push({ ruleId: pair.ruleId, targetKey: target.targetKey,
 						status: accepted ? 'completed' : 'stale', issues: accepted ? pair.issues.length : 0 });
 					if (accepted) { checkedTargets.add(target.targetKey); acceptedCount += pair.issues.length; }

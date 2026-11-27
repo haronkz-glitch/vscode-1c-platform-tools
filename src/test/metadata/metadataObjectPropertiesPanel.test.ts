@@ -134,10 +134,25 @@ suite('metadataObjectPropertiesPanel: состав объекта', () => {
 		const addressing = lists.lists[0];
 		assert.strictEqual(addressing.title, 'Реквизиты адресации');
 		assert.strictEqual(addressing.editable, false);
+		assert.strictEqual(addressing.rows[0].propertyKey, 'addressingAttributes["исполнитель"].type');
 		assert.deepStrictEqual(
 			addressing.rows.map((row) => row.name),
 			['Исполнитель', 'РольИсполнителя']
 		);
+	});
+
+	test('строки состава несут ключ сохранённого имени с учётом табличной части', () => {
+		const props = {
+			kind: 'catalog', internalName: 'Номенклатура', catalog: {},
+			attributes: [{ name: 'Объект' }],
+			tabularSections: ['Товары', 'Услуги'].map(name => ({ name, attributes: [{ name: 'Объект' }] })),
+		};
+		const lists = buildStructureListsForTest(props, null);
+		assert.strictEqual(lists.lists.find(list => list.key === 'attributes')?.rows[0].propertyKey, 'attributes["объект"].type');
+		assert.deepStrictEqual(lists.tabularSections.map(section => section.attributes[0].propertyKey), [
+			'tabularSections["товары"].attributes["объект"].type',
+			'tabularSections["услуги"].attributes["объект"].type',
+		]);
 	});
 });
 

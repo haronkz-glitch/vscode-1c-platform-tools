@@ -1,0 +1,36 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import type { MetadataProperties, RuleContext, RuleDefinition, TargetDescriptor } from '../../features/codeStyle/core/types';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { effective, token } from './helpers';
+
+export function typeDto(types: string[] = [], typeSets: string[] = [], typeIds?: string[]) {
+	return { types, typeSets, typeIds };
+}
+
+export function ownerDto(attributes: readonly unknown[] = [], patch: Readonly<Record<string, unknown>> = {}): MetadataProperties {
+	return { kind: 'document', internalName: 'Заказ', attributes, tabularSections: [], ...patch };
+}
+
+export function context(dto: MetadataProperties, targetPatch: Partial<TargetDescriptor> = {}): RuleContext {
+	const target: TargetDescriptor = {
+		projectKey: 'test', sourceKey: 'test-source', targetKey: 'test-target', sourceKind: 'metadata',
+		format: 'designer', uri: 'file:///Documents/Order.xml', sourceRoot: '/', objectType: 'Document', ...targetPatch,
+	};
+	return {
+		project: {} as RuleContext['project'], target, settings: effective, cancellation: token, sourceVersion: '1',
+		read: async () => ({ kind: 'metadata', uri: target.uri, version: '1', dto }),
+		readConfiguration: async () => assert.fail('Запрошены свойства конфигурации'),
+		readRelated: async () => assert.fail('Запрошен посторонний файл'),
+	};
+}
+
+export async function checked(rule: RuleDefinition, input: RuleContext) {
+	const result = await rule.check(input);
+	assert.ok('issues' in result);
+	return result;
+}
+
+export async function taskDto(format: TargetDescriptor['format']): Promise<MetadataProperties> {
+	return JSON.parse(await fs.readFile(fixturePath('codeStyle', 'stored-field-types', `task.${format}.dto.json`), 'utf8'));
+}

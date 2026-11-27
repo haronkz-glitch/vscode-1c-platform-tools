@@ -6,7 +6,7 @@ import { persistedVersion } from './sourceVersion';
 import { summarizeScans } from './scanSummary';
 import type {
 	CodeStyleError, Issue, IssueFilter, IssueQueryResult, PairStatus, RuleArea, RuleCategory, Severity, ScanResult, SourceKind, StoreChange,
-	PairState, ProjectRef, TargetDescriptor,
+	PairState, ProjectRef, TargetDescriptor, PropertyCoverage,
 } from './types';
 
 export interface CommitTicket {
@@ -35,10 +35,9 @@ export interface AffectedPair {
 	readonly targetUri: string;
 	readonly sourceKind: SourceKind;
 }
-interface StoredPair {
+interface StoredPair extends PropertyCoverage {
 	readonly ticket: CommitTicket;
 	readonly issues: readonly Issue[];
-	readonly checkedPropertyKeys?: readonly string[];
 	status: PairStatus;
 	lastSequence: number;
 	stale: boolean;
@@ -56,6 +55,7 @@ const presentationUris = (pair: StoredPair): string[] =>
 const copyIssues = (issues: readonly Issue[]): Issue[] =>
 	issues.map((issue) => ({
 		...issue,
+		propertyFindings: issue.propertyFindings?.map(finding => ({ ...finding })),
 		propertyDifferences: issue.propertyDifferences?.map(difference => ({ ...difference })),
 		location: { uri: issue.location.uri, range: { start: { ...issue.location.range.start }, end: { ...issue.location.range.end } } },
 		relatedLocations: issue.relatedLocations?.map((related) => ({
@@ -78,6 +78,8 @@ export class IssueStore implements vscode.Disposable {
 	private readonly scans = new Map<string, ScanResult>();
 	private disposed = false;
 	private revisionResolver?: (projectKey: string, ruleId: string) => string | undefined;
+
+	constructor(private readonly appliesToTarget?: (ruleId: string, target: TargetDescriptor) => boolean) {}
 
 	readonly onDidChange = this.emitter.event;
 	setRevisionResolver(resolve: (projectKey: string, ruleId: string) => string | undefined): void {
@@ -127,7 +129,7 @@ export class IssueStore implements vscode.Disposable {
 	}
 
 	setRuleRevisions(projectKey: string, revisions: Readonly<Record<string, string | undefined>>): readonly string[] {
-		const affected = new Set<string>(), uris = new Set<string>(), rules = new Set<string>();
+		const uris = new Set<string>(), rules = new Set<string>();
 		for (const [ruleId, revision] of Object.entries(revisions)) {
 			const key = configKey(projectKey, ruleId);
 			const previous = this.settings.get(key);
@@ -138,14 +140,22 @@ export class IssueStore implements vscode.Disposable {
 			if (!changed) { continue; }
 			this.settingsEpoch.set(key, this.ruleGeneration(projectKey, ruleId) + 1);
 			rules.add(ruleId);
-			for (const [pairId, pair] of this.pairs) {
-				if (pair.ticket.projectKey !== projectKey || pair.ticket.ruleId !== ruleId || pair.stale) { continue; }
-				pair.stale = true;
-				affected.add(pairId);
-				for (const uri of presentationUris(pair)) { uris.add(uri); }
-			}
 		}
-		if (affected.size) { this.fire('settings', uris, [projectKey], rules); }
+		if (rules.size) {
+			const changedIds = [...rules];
+			for (const pair of this.pairs.values()) {
+				if (pair.ticket.projectKey !== projectKey || pair.stale) { continue; }
+				if (rules.has(pair.ticket.ruleId)) {
+					pair.stale = true;
+					for (const uri of presentationUris(pair)) { uris.add(uri); }
+				} else if (pair.ticket.target.sourceKind === 'metadata' && !uris.has(pair.ticket.target.uri) &&
+					changedIds.some(id => this.appliesToTarget?.(id, pair.ticket.target))) {
+					// Enabling a rule with no stored pair can invalidate a sibling's green badge.
+					uris.add(pair.ticket.target.uri);
+				}
+			}
+			if (uris.size) { this.fire('settings', uris, [projectKey], rules); }
+		}
 		return [...rules];
 	}
 
@@ -214,12 +224,14 @@ export class IssueStore implements vscode.Disposable {
 			this.emitter.fire({ reason, uris: [...new Set(uris)], projectKeys: [...new Set(projects)], ruleIds: [...new Set(rules)] });
 		} catch { /* Subscriber failures cannot roll back commits. */ }
 	}
-	async commit(ticket: CommitTicket, issues: readonly Issue[], checkedPropertyKeys?: readonly string[]): Promise<boolean> {
+	async commit(ticket: CommitTicket, issues: readonly Issue[], checkedPropertyKeys?: readonly string[],
+		unverifiedPropertyKeys?: readonly string[]): Promise<boolean> {
 		if (!this.isTicketCurrent(ticket) || !(await this.verifyCurrentVersions(ticket)) ||
 			!this.isTicketCurrent(ticket)) { return false; }
 		const key = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
 		const previous = this.pairs.get(key);
-		const next: StoredPair = { ticket, issues: copyIssues(issues), checkedPropertyKeys: checkedPropertyKeys && [...checkedPropertyKeys], status: 'completed',
+		const next: StoredPair = { ticket, issues: copyIssues(issues), checkedPropertyKeys: checkedPropertyKeys && [...checkedPropertyKeys],
+			unverifiedPropertyKeys: unverifiedPropertyKeys && [...unverifiedPropertyKeys], status: 'completed',
 			lastSequence: ticket.sequence, stale: false };
 		this.reindex(key, previous, next);
 		this.removedAt.delete(key);
@@ -444,6 +456,10 @@ export class IssueStore implements vscode.Disposable {
 			compareText(a.ruleId, b.ruleId) || compareText(a.id, b.id));
 		return copyIssues(found);
 	}
+	getTarget(pair: PairState): TargetDescriptor | undefined {
+		const target = this.pairs.get(pairKey(pair.projectKey, pair.ruleId, pair.targetKey))?.ticket.target;
+		return target && { ...target, metadata: target.metadata && { ...target.metadata } };
+	}
 	getPairStates(filter: IssueFilter = {}): readonly PairState[] {
 		return [...this.pairsForUri(filter.uri)].filter((pair) =>
 			(!filter.projectKey || filter.projectKey === pair.ticket.projectKey) &&
@@ -462,6 +478,7 @@ export class IssueStore implements vscode.Disposable {
 			uri: canonicalFileUri(pair.ticket.target.uri),
 			sourceVersion: pair.ticket.sourceVersion,
 			checkedPropertyKeys: pair.status === 'completed' && !pair.stale && pair.checkedPropertyKeys ? [...pair.checkedPropertyKeys] : undefined,
+			unverifiedPropertyKeys: pair.status === 'completed' && !pair.stale && pair.unverifiedPropertyKeys ? [...pair.unverifiedPropertyKeys] : undefined,
 			error: pair.error ? { ...pair.error } : undefined,
 		})).sort((a, b) => compareText(a.projectKey, b.projectKey) ||
 			compareText(a.targetKey, b.targetKey) || compareText(a.ruleId, b.ruleId));

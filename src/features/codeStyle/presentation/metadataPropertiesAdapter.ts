@@ -1,6 +1,31 @@
 import * as vscode from 'vscode';
 import { metadataFileVersion } from '../../metadata/metadataFileChanges';
-import { metadataPresentationTarget, onMetadataPresentationChange, savedPropertyDiagnostics } from './metadataPresentation';
+import { isStoredFieldCollection, storedFieldTypeKey } from '../core/metadataPropertyKeys';
+import { canonicalFileUri, targetKeyOf } from '../core/identity';
+import { onMetadataPresentationChange, savedPropertyDiagnostics, type PresentationTarget } from './metadataPresentation';
+export type { PresentationTarget } from './metadataPresentation';
+
+export function metadataStructurePropertyKey(collection: string, name: string, tabularSection?: string): string | undefined {
+	return isStoredFieldCollection(collection) ? storedFieldTypeKey(collection, name, tabularSection) : undefined;
+}
+
+export function withStructurePropertyKeys<Row extends { name: string }>(
+	rows: Row[], collection: string, section?: string,
+): Array<Row & { propertyKey?: string }> {
+	if (!isStoredFieldCollection(collection)) { return rows; }
+	return rows.map((row) => ({ ...row, propertyKey: metadataStructurePropertyKey(collection, row.name, section) }));
+}
+
+export function withTabularPropertyKeys<Row extends { name: string }, Section extends { name: string; attributes: Row[] }>(
+	rows: Section[],
+): Section[] {
+	return rows.map((row) => ({ ...row, attributes: withStructurePropertyKeys(row.attributes, 'attributes', row.name) }));
+}
+
+export function metadataStructurePropertyKeys(collection: string, names: string[]): Record<string, string> | undefined {
+	if (!isStoredFieldCollection(collection)) { return undefined; }
+	return Object.fromEntries(names.map((name) => [name, storedFieldTypeKey(collection, name)]));
+}
 
 interface MetadataPropertiesAdapter {
 	attach(panel: vscode.WebviewPanel): {
@@ -10,12 +35,11 @@ interface MetadataPropertiesAdapter {
 }
 
 /** Запоминает ревизию до чтения свойств и связывает диагностику с открытой вкладкой. */
-export async function prepareMetadataPropertiesAdapter(projectRoot: string | undefined, file: string,
-	objectType: string): Promise<MetadataPropertiesAdapter | undefined> {
-	const target = projectRoot && metadataPresentationTarget(projectRoot, vscode.Uri.file(file), objectType);
-	if (!target) {
-		return undefined;
-	}
+export async function prepareMetadataPropertiesAdapter(owner: PresentationTarget | undefined, file: string): Promise<MetadataPropertiesAdapter | undefined> {
+	if (!owner) { return undefined; }
+	// The editor follows an object renamed inside its source.
+	const target = { ...owner, uri: canonicalFileUri(vscode.Uri.file(file).toString()),
+		targetKey: targetKeyOf({ key: owner.sourceKey }, 'metadata', file) };
 	const initialRevision = await metadataFileVersion(file, true);
 	return {
 		attach(panel) {

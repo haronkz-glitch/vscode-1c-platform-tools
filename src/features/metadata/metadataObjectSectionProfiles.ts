@@ -25,6 +25,36 @@ export type MetadataObjectSectionSource =
 	| 'cubes'
 	| 'functions';
 
+const METADATA_OBJECT_TYPE_ALIASES: Readonly<Record<string, string>> = {
+	BusinessProcesses: 'BusinessProcess',
+	Catalogs: 'Catalog',
+	Documents: 'Document',
+	DocumentJournals: 'DocumentJournal',
+	Enums: 'Enum',
+	Reports: 'Report',
+	DataProcessors: 'DataProcessor',
+	ChartsOfCharacteristicTypes: 'ChartOfCharacteristicTypes',
+	ChartsOfAccounts: 'ChartOfAccounts',
+	ChartsOfCalculationTypes: 'ChartOfCalculationTypes',
+	InformationRegisters: 'InformationRegister',
+	AccumulationRegisters: 'AccumulationRegister',
+	AccountingRegisters: 'AccountingRegister',
+	CalculationRegisters: 'CalculationRegister',
+	Tasks: 'Task',
+	ExternalDataSources: 'ExternalDataSource',
+	ExchangePlans: 'ExchangePlan',
+	FilterCriteria: 'FilterCriterion',
+	SettingsStorages: 'SettingsStorage',
+	WebServices: 'WebService',
+	HTTPServices: 'HTTPService',
+	IntegrationServices: 'IntegrationService',
+	Queues: 'Queue',
+};
+
+export function normalizeMetadataObjectType(objectType: string): string {
+	return Object.hasOwn(METADATA_OBJECT_TYPE_ALIASES, objectType) ? METADATA_OBJECT_TYPE_ALIASES[objectType] : objectType;
+}
+
 export const METADATA_OBJECT_SECTION_SOURCE_ORDER: readonly MetadataObjectSectionSource[] = [
 	'attributes',
 	'tabularSections',

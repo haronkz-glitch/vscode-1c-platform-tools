@@ -15,9 +15,11 @@ suite('Code Style: сервис', () => {
 	const open = () => { service = new CodeStyleService(createMockExtensionContext(e.root)); };
 	setup(async () => { e = await environment(); });
 	teardown(async () => { service?.dispose(); await e.cleanup(); });
-	test('0062: Сервис регистрирует единственное правило и сохраняет пустой реестр действий', async () => {
+	test('0062: Сервис регистрирует три правила метаданных и сохраняет пустой реестр действий', async () => {
 		open();
-		assert.deepStrictEqual(service.listRules().map(rule => rule.id), ['common-module-type']);
+		assert.deepStrictEqual(service.listRules().map(rule => rule.id), [
+			'common-module-type', 'db-object-anyref-type', 'db-object-ref-non-ref-type',
+		]);
 		assert.deepStrictEqual(service.getIssues().issues, []);
 		assert.strictEqual((await service.dispatch('missing', {})).error?.code, 'unknownAction');
 	});
