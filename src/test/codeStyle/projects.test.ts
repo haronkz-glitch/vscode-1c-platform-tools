@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
+import { sourceDirectory } from '../../shared/objectPaths';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as projectSource from '../../features/codeStyle/sources/projectSource';
 import { loadSubject } from './loadSubject';
@@ -8,7 +9,8 @@ import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { ensureOwnedUri, sourceRoots, sourceForFile, fileUri, projectForFile } from '../../features/codeStyle/sources/projectSource';
 import { safeResolve, targetKeyOf } from '../../features/codeStyle/core/identity';
-import { environment, type Environment } from './helpers';
+import { environment, token, type Environment } from './helpers';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 suite('Code Style: проекты', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
@@ -19,6 +21,7 @@ suite('Code Style: проекты', () => {
 		const subject = await loadSubject<typeof projectSource>('sources/projectSource.ts', {
 			'node:fs/promises': fs, 'node:path': path, vscode,
 			'../../../shared/projectLayout': { ...layout, resolveProjectLayout: async () => e.project.layout },
+			'../../../shared/objectPaths': { sourceDirectory },
 			'../../../shared/workspaceProjects': {
 				projectsSnapshot: () => ({ complete: false, projects: [], candidates: [] }),
 				listProjects: async () => { requests++; return []; }, listCandidates: async () => { requests++; return [known]; },
@@ -72,5 +75,17 @@ suite('Code Style: проекты', () => {
 			throw error;
 		}
 		await assert.rejects(() => ensureOwnedUri(e.project, fileUri(path.join(link, 'Module.bsl'))));
+	});
+	test('0022: EDT проверяет BSL только внутри src', async () => {
+		const configuration = { ...e.project.layout.configuration!, dir: e.dir, format: 'edt' as const };
+		const project = { ...e.project, layout: { ...e.project.layout, configuration } };
+		const moduleUri = fileUri(await e.write('src/CommonModules/Пример/Module.bsl'));
+		const scriptUri = fileUri(await e.write('scripts/build.bsl'));
+		const provider = new BslSourceProvider();
+		const full = await provider.enumerate(project, {}, token);
+		assert.deepStrictEqual(full.targets.map(target => target.uri), [moduleUri]);
+		const partial = await provider.enumerate(project, { files: [scriptUri] }, token);
+		assert.deepStrictEqual(partial.targets, []);
+		await assert.rejects(() => ensureOwnedUri(project, scriptUri));
 	});
 });

@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { environment, type Environment, deferred } from './helpers';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { fileUri } from '../../features/codeStyle/sources/projectSource';
+import type { ScanResult } from '../../features/codeStyle/core/types';
 suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
@@ -84,6 +85,45 @@ suite('Code Style: хранилище', () => {
 			source.dispose();
 			subscription.dispose();
 		}
+	});
+	test('0042: Настройки A → B → A инвалидируют старый ticket только своего правила', async () => {
+		const original = await e.ticket(), independent = await e.ticket(1, 'test-b');
+		e.store.setRuleRevisions(e.project.key, { 'test-a': 'r2' });
+		e.store.setRuleRevisions(e.project.key, { 'test-a': 'r1' });
+		assert.strictEqual(await e.store.commit(original, [e.issue()]), false);
+		assert.ok(await e.store.commit(independent, [e.issue('b', 'test-b')]));
+		assert.ok(await e.store.commit(await e.ticket(2), [e.issue('fresh')]));
+		assert.deepStrictEqual(e.store.getIssues().map((issue) => issue.id), ['fresh', 'b']);
+	});
+	test('0044: Проверка выбранного правила или пары не удостоверяет весь проект или цель', async () => {
+		const targetKey = e.target.targetKey, ruleId = 'test-a', projectKey = e.project.key;
+		assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
+		const scan: ScanResult = { runId: 'scan-1', projectKey,
+			requested: { mode: 'partial', projectRoot: e.root, pairs: [{ targetKey, ruleId }] },
+			selectedRules: [{ id: ruleId, area: 'bsl', category: 'style', severity: 'warning', sourceKinds: ['bsl'] }],
+			ruleRevisions: { [ruleId]: 'r1' }, ruleEpochs: { [ruleId]: 0 },
+			actualTargets: [targetKey], pairs: [{ targetKey, ruleId, status: 'completed', issues: 1 }],
+			inventoryEpoch: 0, inventoryCurrent: true, sourceCompleteness: { bsl: true },
+			complete: true, status: 'completed', issues: 1, errors: [] };
+		e.store.recordScan(scan);
+		assert.strictEqual(e.store.query({ projectKey, ruleId, targetKey }).complete, true);
+		assert.strictEqual(e.store.query({ projectKey, targetKey }).complete, false);
+		assert.strictEqual(e.store.query({ projectKey, uri: e.target.uri }).complete, false);
+		assert.strictEqual(e.store.query({ projectKey, ruleId }).complete, false);
+		e.store.recordScan({ ...scan, runId: 'scan-2', requested: { mode: 'full', projectRoot: e.root, ruleIds: [ruleId] },
+			status: 'noApplicableRules', selectedRules: [], pairs: [], actualTargets: [] });
+		assert.strictEqual(e.store.query({ projectKey }).complete, false);
+	});
+	test('0044: История удалённого проекта очищена, опоздавшее событие не восстанавливает её', () => {
+		const epoch = e.store.projectGeneration(e.project.key);
+		const scan: ScanResult = { runId: 'scan-1', projectKey: e.project.key,
+			requested: { mode: 'full', projectRoot: e.root }, actualTargets: [], pairs: [],
+			complete: false, status: 'running', issues: 0, errors: [] };
+		assert.ok(e.store.recordScan(scan, epoch));
+		assert.strictEqual(e.store.query().scans.length, 1);
+		e.store.removeProject(e.project.key);
+		assert.strictEqual(e.store.recordScan({ ...scan, status: 'completed', complete: true }, epoch), false);
+		assert.deepStrictEqual(e.store.query().scans, []);
 	});
 	test('0043: Очистка полного обхода ограничена scope', async () => {
 		await e.store.commit(await e.ticket(), [e.issue()]);

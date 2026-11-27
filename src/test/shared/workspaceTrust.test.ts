@@ -455,6 +455,7 @@ suite('настройки, которые задают программу или
 		'metadata.er.path.export': 'каталог выгрузки диаграммы',
 		'metadata.er.defaultExportFormat': 'формат выгрузки диаграммы',
 		'metadata.supportEnabled': 'показ замка поддержки в дереве',
+		'codeStyle.enabled': 'включает встроенный анализ исходников, не задаёт внешнюю программу',
 		'components.autoload.adapter': 'загрузка компонента, а не его путь',
 		'components.autoload.metadataJar': 'загрузка компонента, а не его путь',
 		'components.autoload.java': 'загрузка компонента, а не его путь',

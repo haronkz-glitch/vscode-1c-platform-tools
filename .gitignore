@@ -34,6 +34,7 @@ Thumbs.db
 .claude/
 .vscode/settings.json
 *.code-workspace
+!src/test/fixtures/codeStyle/projects.code-workspace
 
 # Локальные конфигурации
 .env

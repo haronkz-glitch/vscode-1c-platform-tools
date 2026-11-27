@@ -55,6 +55,9 @@ export interface TargetDescriptor {
 		readonly objectFile: string;
 		readonly schemaVersion?: string;
 		readonly schemaSupported?: boolean;
+		/** Persisted revisions observed by the tree reader, before any rule sees this descriptor. */
+		readonly targetVersion?: string;
+		readonly configurationVersion?: string;
 	};
 }
 
@@ -63,8 +66,12 @@ export interface TargetSnapshot {
 	readonly uri: string;
 	readonly version: string;
 	readonly text?: string;
-	readonly dto?: unknown;
+	readonly dto?: MetadataProperties;
 }
+export type MetadataProperties = Readonly<Record<string, unknown>> & (
+	{ readonly name: string; readonly version: string } |
+	{ readonly kind: string; readonly internalName: string; readonly commonModule?: Readonly<Record<string, unknown>> }
+);
 export interface DependencySnapshot {
 	readonly uri: string;
 	readonly version: string;
@@ -177,7 +184,7 @@ export interface ScanScope {
 export type RuleSummary = Pick<RuleDefinition, 'id' | 'area' | 'category' | 'sourceKinds'> & { readonly severity: Severity };
 export type RuleDescriptor = Pick<RuleDefinition, 'id' | 'title' | 'description' | 'area' |
 	'category' | 'defaultSeverity' | 'defaultEnabled' | 'sourceKinds'>;
-export type ScanStatus = 'completed' | 'partial' | 'noApplicableRules' | 'cancelled' | 'stale' | 'error' | 'unsupported';
+export type ScanStatus = 'queued' | 'running' | 'completed' | 'partial' | 'noApplicableRules' | 'cancelled' | 'stale' | 'error' | 'unsupported';
 export type PairStatus = 'completed' | 'error' | 'cancelled' | 'stale' | 'unsupported' | 'skipped';
 export interface PairResult {
 	readonly ruleId: string;
@@ -192,8 +199,11 @@ export interface ScanResult {
 	readonly requested: ScanScope;
 	readonly selectedRules?: readonly RuleSummary[];
 	readonly ruleRevisions?: Readonly<Record<string, string>>;
+	readonly ruleEpochs?: Readonly<Record<string, number>>;
 	/** Per-kind inventory completeness for filtered result summaries. */
 	readonly sourceCompleteness?: Partial<Record<SourceKind, boolean>>;
+	/** The requested partial selectors included every relevant source kind. */
+	readonly allTargetKinds?: boolean;
 	readonly inventoryCurrent?: boolean;
 	/** Store inventory generation captured for this run. */
 	readonly inventoryEpoch?: number;

@@ -1,0 +1,119 @@
+import { canonicalFileUri } from './identity';
+import type { CodeStyleError, IssueFilter, IssueQueryResult, RuleSummary, ScanResult } from './types';
+
+type States = IssueQueryResult['pairStates'];
+interface Revisions {
+	inventory(projectKey: string): number;
+	ruleCurrent(scan: ScanResult, ruleId: string): boolean;
+}
+interface Selection {
+	filter: IssueFilter;
+	targetKeys: ReadonlySet<string>;
+	uri?: string;
+	byTarget: boolean;
+	byRule: boolean;
+}
+
+function matchesRule(filter: IssueFilter, rule: RuleSummary): boolean {
+	return (!filter.ruleId || rule.id === filter.ruleId) &&
+		(!filter.area || rule.area === filter.area) &&
+		(!filter.category || rule.category === filter.category) &&
+		(!filter.severity || rule.severity === filter.severity);
+}
+function sameUri(file: string, normalized: string): boolean {
+	try { return canonicalFileUri(file) === normalized; } catch { return false; }
+}
+function includesDirectTarget(scan: ScanResult, selection: Selection): boolean {
+	const { targetKeys, uri } = selection;
+	const { targetKeys: requested, files, pairs } = scan.requested;
+	if (requested?.some((key) => targetKeys.has(key))) { return true; }
+	if (!files?.length) { return false; }
+	if (uri) { return files.some((file) => sameUri(file, uri)); }
+	// In a mixed request the matching pair may come from an explicit rule-target selector.
+	return !pairs?.length && scan.actualTargets.some((target) => targetKeys.has(target));
+}
+function intersects(scan: ScanResult, selection: Selection): boolean {
+	const { filter, targetKeys } = selection, scope = scan.requested;
+	if (filter.projectKey && scan.projectKey !== filter.projectKey) { return false; }
+	if (filter.sourceKey && [scope.sourceKeys, scan.inventorySources].some((keys) =>
+		keys && !keys.includes(filter.sourceKey!))) { return false; }
+	if (scope.mode === 'partial' && scope.pairs?.length && !scope.files?.length && !scope.targetKeys?.length &&
+		!scope.pairs.some((pair) => (!filter.ruleId || pair.ruleId === filter.ruleId) &&
+			(!selection.byTarget || targetKeys.has(pair.targetKey)))) { return false; }
+	if (filter.ruleId && scope.ruleIds && !scope.ruleIds.includes(filter.ruleId) &&
+		!scope.pairs?.some((pair) => pair.ruleId === filter.ruleId)) { return false; }
+	if (selection.byRule && scan.selectedRules && !scan.selectedRules.some((rule) => matchesRule(filter, rule)) &&
+		!scan.errors.some((error) => filter.ruleId && error.ruleId === filter.ruleId)) { return false; }
+	if (!selection.byTarget || scope.mode === 'full' || includesDirectTarget(scan, selection)) { return true; }
+	return Boolean(scope.pairs?.some((pair) => targetKeys.has(pair.targetKey))) ||
+		scan.actualTargets.some((target) => targetKeys.has(target));
+}
+/** A scan can overlap a query for state display without covering every rule and target it asks about. */
+function covers(scan: ScanResult, selection: Selection): boolean {
+	const { filter, targetKeys } = selection, scope = scan.requested;
+	if (scope.sourceKeys && (!filter.sourceKey || !scope.sourceKeys.includes(filter.sourceKey))) { return false; }
+	if (scope.sourceKinds && !(selection.byTarget && scan.allTargetKinds)) {
+		const rule = scan.selectedRules?.find((item) => item.id === filter.ruleId);
+		if (!rule || !rule.sourceKinds.every((kind) => scope.sourceKinds!.includes(kind))) { return false; }
+	}
+	const directRules = !scope.ruleIds || Boolean(filter.ruleId && scope.ruleIds.includes(filter.ruleId));
+	if (scope.mode === 'full') { return directRules; }
+	if (!selection.byTarget) { return false; }
+	if (directRules && includesDirectTarget(scan, selection)) { return true; }
+	return Boolean(filter.ruleId && scope.pairs?.some((pair) => pair.ruleId === filter.ruleId && targetKeys.has(pair.targetKey)));
+}
+function matchesError(error: CodeStyleError, scan: ScanResult, selection: Selection): boolean {
+	const { filter } = selection;
+	if (filter.sourceKey && error.sourceKey && error.sourceKey !== filter.sourceKey) { return false; }
+	if (selection.byTarget && error.targetKey && selection.targetKeys.size &&
+		!selection.targetKeys.has(error.targetKey)) { return false; }
+	if (filter.ruleId && error.ruleId) { return filter.ruleId === error.ruleId; }
+	if (!selection.byRule || !scan.selectedRules || (!error.ruleId && !error.sourceKind)) { return true; }
+	return scan.selectedRules.some((rule) => matchesRule(filter, rule) &&
+		(!error.ruleId || error.ruleId === rule.id) && (!error.sourceKind || rule.sourceKinds.includes(error.sourceKind)));
+}
+function completeFor(scan: ScanResult, selection: Selection, states: States, revisions: Revisions): boolean {
+	if (scan.status === 'cancelled' || scan.status === 'stale') { return false; }
+	if (scan.requested.mode === 'full' && scan.inventoryEpoch !== undefined &&
+		revisions.inventory(scan.projectKey) !== scan.inventoryEpoch) { return false; }
+	const rules = scan.selectedRules?.filter((rule) => matchesRule(selection.filter, rule)) ?? [];
+	let ids = Object.keys(scan.ruleEpochs ?? {});
+	if (selection.byRule && rules.length) { ids = rules.map((rule) => rule.id); }
+	else if (selection.filter.ruleId) { ids = [selection.filter.ruleId]; }
+	if (ids.some((id) => !revisions.ruleCurrent(scan, id))) { return false; }
+	if (selection.byTarget && scan.requested.mode === 'full' && !states.some((state) => state.projectKey === scan.projectKey) &&
+		!scan.actualTargets.some((target) => selection.targetKeys.has(target))) { return false; }
+	if (scan.complete) { return true; }
+	// Incomplete neighboring rule/kind scopes do not invalidate successful selected rules.
+	if (!selection.byRule || !rules.length || !scan.inventoryCurrent) { return false; }
+	if (!rules.every((rule) => rule.sourceKinds.every((kind) => scan.sourceCompleteness?.[kind]))) { return false; }
+	const relevant = scan.pairs.filter((pair) => rules.some((rule) => rule.id === pair.ruleId) &&
+		(!selection.byTarget || selection.targetKeys.has(pair.targetKey)));
+	return relevant.every((pair) => pair.status === 'completed' || pair.status === 'skipped');
+}
+const order = (scan: ScanResult) => Number(scan.runId.split('-').at(-1)) || 0;
+const live = (scan: ScanResult) => scan.status === 'queued' || scan.status === 'running';
+
+export function summarizeScans(history: Iterable<ScanResult>, states: States, filter: IssueFilter, revisions: Revisions):
+	Pick<IssueQueryResult, 'scans' | 'errors' | 'complete'> {
+	const selection: Selection = { filter, uri: filter.uri && canonicalFileUri(filter.uri),
+		targetKeys: new Set(filter.targetKey ? [filter.targetKey] : states.map((pair) => pair.targetKey)),
+		byTarget: Boolean(filter.targetKey || filter.uri), byRule: Boolean(filter.ruleId || filter.area || filter.category || filter.severity) };
+	const recent = [...history].filter((scan) => intersects(scan, selection)).sort((a, b) => order(b) - order(a));
+	const latest = new Map<string, ScanResult>(), covering = new Map<string, ScanResult>();
+	for (const scan of recent) {
+		if (!latest.has(scan.projectKey)) { latest.set(scan.projectKey, scan); }
+		if (!covering.has(scan.projectKey) && covers(scan, selection)) { covering.set(scan.projectKey, scan); }
+	}
+	const scans = recent.filter((scan) => live(scan) || scan === latest.get(scan.projectKey) || scan === covering.get(scan.projectKey));
+	const errors = [...states.flatMap((state) => state.error ? [state.error] : []),
+		...scans.flatMap((scan) => scan.errors.filter((error) => matchesError(error, scan, selection)))];
+	const projects = new Set([...latest.keys(), ...states.map((state) => state.projectKey)]);
+	const complete = projects.size > 0 && !errors.length && !scans.some(live) &&
+		!states.some((state) => state.status !== 'skipped' && (state.stale || state.status !== 'completed')) &&
+		[...projects].every((key) => {
+			const scan = covering.get(key);
+			return scan !== undefined && completeFor(scan, selection, states, revisions);
+		});
+	return { scans: scans.map((scan) => JSON.parse(JSON.stringify(scan)) as ScanResult), errors, complete };
+}

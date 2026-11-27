@@ -14,8 +14,12 @@ suite('Code Style: действия', () => {
 		r.register(a);
 		assert.throws(() => r.register(action()));
 		assert.throws(() => r.register(action({ id: 'invalid', title: '' })));
-		assert.strictEqual(r.get(a.id), a);
+		assert.deepStrictEqual(r.get(a.id), a);
 		assert.deepStrictEqual(r.list(), [a]);
+		for (const id of [undefined, null, 1, { toString: () => 'test' }]) {
+			assert.throws(() => r.register(action({ id: id as string })), /Некорректное определение/);
+		}
+		assert.ok(Object.isFrozen(r.get(a.id)));
 	});
 	test('0016: Неизвестное действие', async () => {
 		const result = await new ActionDispatcher(new ActionRegistry(), context).dispatch('missing', {});
@@ -28,6 +32,7 @@ suite('Code Style: действия', () => {
 		const d = new ActionDispatcher(r, context);
 		assert.deepStrictEqual((await d.dispatch('test.read', { value: 1 })).data, { rules: 0, input: { value: 1 } });
 		assert.strictEqual((await d.dispatch('test.read', { bad: undefined } as unknown as JsonValue)).error?.code, 'actionFailed');
+		assert.strictEqual((await d.dispatch('test.read', Object.assign(['ok'], { extra: true }))).error?.code, 'actionFailed');
 		r.register(action({ id: 'test.throw', validate: () => { throw new Error('Тестовые данные'); } }));
 		r.register(action({ id: 'test.handle', handle: () => { throw new Error('Тестовые данные'); } }));
 		for (const id of ['test.throw', 'test.handle']) {
@@ -39,5 +44,19 @@ suite('Code Style: действия', () => {
 			r.register(action({ id: 'test.' + effect, effect, handle: () => { assert.fail('Тестовые данные'); } }));
 			assert.strictEqual((await d.dispatch('test.' + effect, null)).error?.code, 'forbidden');
 		}
+	});
+	test('0017: схема проверяется до политики, сбой политики возвращается вызывающему', async () => {
+		const r = new ActionRegistry();
+		const calls: string[] = [];
+		r.register(action({ validate: input => {
+			calls.push('schema');
+			if (typeof input !== 'string') { throw new Error('Ожидалась строка'); }
+			return input;
+		}, handle: () => assert.fail('Обработчик вызван без разрешения') }));
+		const d = new ActionDispatcher(r, context, () => { calls.push('policy'); throw new Error('Сбой политики'); });
+		assert.strictEqual((await d.dispatch('test.read', null)).error?.message, 'Ожидалась строка');
+		assert.deepStrictEqual(calls, ['schema']);
+		assert.deepStrictEqual((await d.dispatch('test.read', 'ok')).error, { code: 'actionFailed', message: 'Сбой политики' });
+		assert.deepStrictEqual(calls, ['schema', 'schema', 'policy']);
 	});
 });

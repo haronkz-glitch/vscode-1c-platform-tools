@@ -11,6 +11,8 @@ import * as identity from '../../features/codeStyle/core/identity';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import * as layout from '../../shared/projectLayout';
 import { logger } from '../../shared/logger';
+import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
+import type { ProjectRef } from '../../features/codeStyle/core/types';
 suite('Code Style: события', () => {
 	let e: Environment;
 	let events: CodeStyleEvents;
@@ -19,6 +21,22 @@ suite('Code Style: события', () => {
 	let saved: vscode.EventEmitter<vscode.TextDocument>;
 	let metadata: vscode.EventEmitter<string[]>;
 	let watcher: vscode.EventEmitter<vscode.Uri>;
+	let created: vscode.EventEmitter<vscode.Uri>;
+	let deleted: vscode.EventEmitter<vscode.Uri>;
+	let renamed: vscode.EventEmitter<vscode.FileRenameEvent>;
+	let configuration: vscode.EventEmitter<vscode.ConfigurationChangeEvent>;
+	let layoutChanged: vscode.EventEmitter<void>;
+	let projectsNow: ProjectRef[];
+	let complete: boolean;
+	let resolutions: number;
+	let version: string;
+	let unreadable: boolean;
+	let markerError: string | undefined;
+	let newDirectory: string | undefined;
+	let cancelledRules: string[][];
+	let settingsEvents: string[];
+	let rules: RuleRegistry;
+	let createEvents: (rules: RuleRegistry) => CodeStyleEvents;
 	let settings: SettingsProvider;
 	let auto: boolean;
 	let scopes: unknown[][];
@@ -36,33 +54,67 @@ suite('Code Style: события', () => {
 		saved = new vscode.EventEmitter();
 		metadata = new vscode.EventEmitter();
 		watcher = new vscode.EventEmitter();
-		signals.push(dirty, saved, metadata, watcher);
+		created = new vscode.EventEmitter();
+		deleted = new vscode.EventEmitter();
+		renamed = new vscode.EventEmitter();
+		configuration = new vscode.EventEmitter();
+		layoutChanged = new vscode.EventEmitter();
+		signals.push(dirty, saved, metadata, watcher, created, deleted, renamed, configuration, layoutChanged);
+		projectsNow = [e.project];
+		complete = true;
+		resolutions = 0;
+		version = 'changed-version';
+		unreadable = false;
+		markerError = undefined;
+		newDirectory = undefined;
+		cancelledRules = [];
+		settingsEvents = [];
 		const noEvent = () => new vscode.Disposable(() => undefined);
-		const rules = new RuleRegistry();
+		rules = new RuleRegistry();
 		rules.register(rule('test-a', { sourceKinds: ['bsl', 'metadata'] }));
+		rules.register(rule('test-b'));
 		settings = new SettingsProvider(rules);
 		const read = settings.safeRead.bind(settings);
-		settings.safeRead = root => { const result = read(root); return result.settings ? { settings: { ...result.settings, scanOnSave: auto } } : result; };
+		settings.safeRead = root => {
+			const result = read(root);
+			return result.settings ? { settings: { ...result.settings, scanOnSave: auto,
+				rules: Object.fromEntries(Object.entries(result.settings.rules).map(([id, value]) => [id, { ...value, revision: 'r1' }])) } } : result;
+		};
 		const queue = { cancelForFile: () => undefined, cancelProject: () => undefined,
+			cancelRules: (_root: string, ids: string[]) => cancelledRules.push(ids),
 			schedule: (...scope: unknown[]) => { scopes.push(scope); }, scheduleSource: (...scope: unknown[]) => { scopes.push(scope); }, schedulePairs: (...scope: unknown[]) => { scopes.push(scope); } } as unknown as ScanScheduler;
 		const workspace = Object.create(vscode.workspace);
-		Object.defineProperties(workspace, Object.fromEntries(Object.entries({ textDocuments: [],
+		Object.defineProperties(workspace, Object.fromEntries(Object.entries({ textDocuments: [], workspaceFolders: [],
+			fs: { stat: async (uri: vscode.Uri) => ({
+				type: uri.fsPath === newDirectory ? vscode.FileType.Directory : vscode.FileType.File, ctime: 10, mtime: 20,
+			}) },
 			onDidChangeTextDocument: dirty.event, onDidSaveTextDocument: saved.event,
-			onDidCloseTextDocument: noEvent, onDidDeleteFiles: noEvent, onDidRenameFiles: noEvent, onDidChangeConfiguration: noEvent,
-			createFileSystemWatcher: () => ({ onDidChange: watcher.event, onDidCreate: noEvent, onDidDelete: noEvent, dispose: () => undefined }),
+			onDidCloseTextDocument: noEvent, onDidDeleteFiles: noEvent, onDidRenameFiles: renamed.event, onDidChangeConfiguration: configuration.event,
+			createFileSystemWatcher: () => ({ onDidChange: watcher.event, onDidCreate: created.event, onDidDelete: deleted.event, dispose: () => undefined }),
 		}).map(([key, value]) => [key, { value, configurable: true }])));
 		const api = { ...vscode, workspace };
-		const subject = await loadSubject<{
-			CodeStyleEvents: typeof CodeStyleEvents;
-		}>('core/events.ts', {
+		const dependencies = {
+			'node:fs/promises': { stat: async () => {
+				if (markerError) { throw Object.assign(new Error(markerError), { code: markerError }); }
+				return { isFile: () => true };
+			} },
 			vscode: api, '../../../shared/projectLayout': layout, './identity': identity, '../../../shared/logger': { logger },
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: metadata.event },
-			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent }, '../../../shared/workspaceProjects': { onDidChangeProjects: noEvent },
+			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: layoutChanged.event },
+			'../../../shared/workspaceProjects': { onDidChangeProjects: noEvent,
+				projectsSnapshot: () => ({ projects: projectsNow, candidates: [], complete }) },
 			'./ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider }, './issueStore': { IssueStore }, './scheduler': { ScanScheduler },
-			'../sources/projectSource': { ...projects, projectForFile: async () => e.project, projectsForWorkspace: async () => [e.project] },
-			'../sources/bslSource': { fileFingerprint: async () => 'changed-version' },
-		});
-		events = new subject.CodeStyleEvents(rules, settings, e.store, queue, () => undefined);
+			'../sources/projectSource': { ...projects, projectsForWorkspace: async () => { resolutions++; return projectsNow; } },
+			'../sources/bslSource': { fileFingerprint: async () => {
+				if (unreadable) { throw new Error('Временный отказ доступа'); }
+				return version;
+			} },
+		};
+		const projectEvents = await loadSubject('core/eventProjects.ts', dependencies);
+		const subject = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>(
+			'core/events.ts', { ...dependencies, './eventProjects': projectEvents });
+		createEvents = registry => new subject.CodeStyleEvents(registry, settings, e.store, queue, event => settingsEvents.push(event.projectKey));
+		events = createEvents(rules);
 		await settle();
 	});
 	teardown(async () => {
@@ -85,11 +137,161 @@ suite('Code Style: события', () => {
 		await settle();
 		assert.strictEqual(scopes.length, count);
 		auto = false;
+		configuration.fire({ affectsConfiguration: () => true });
 		dirty.fire({ document } as vscode.TextDocumentChangeEvent);
 		saved.fire({ ...document, isDirty: false } as vscode.TextDocument);
 		await settle();
 		assert.strictEqual(scopes.length, count);
 		assert.deepStrictEqual(e.store.getIssues(), []);
+	});
+	test('0057: создание и переименование одной версии дают одну проверку, новая версия проверяется заново', async () => {
+		const file = vscode.Uri.file(e.dir + '/New.bsl');
+		const initial = e.store.inventoryRevision(e.project.key);
+		created.fire(file);
+		assert.strictEqual(e.store.inventoryRevision(e.project.key), initial + 1);
+		renamed.fire({ files: [{ oldUri: vscode.Uri.parse(e.target.uri), newUri: file }] });
+		assert.strictEqual(e.store.inventoryRevision(e.project.key), initial + 2);
+		await settle();
+		assert.strictEqual(scopes.length, 1);
+		deleted.fire(vscode.Uri.parse(e.target.uri));
+		created.fire(file);
+		watcher.fire(file);
+		await settle();
+		assert.strictEqual(scopes.length, 1);
+		assert.strictEqual(e.store.inventoryRevision(e.project.key), initial + 2);
+		version = 'next-version';
+		watcher.fire(file);
+		await settle();
+		assert.strictEqual(scopes.length, 2);
+		for (const outside of [e.root + '/outside.bsl', e.dir + '/build/compiled.bsl']) {
+			created.fire(vscode.Uri.file(outside));
+			deleted.fire(vscode.Uri.file(outside));
+		}
+		await settle();
+		assert.strictEqual(e.store.inventoryRevision(e.project.key), initial + 2);
+		assert.strictEqual(scopes.length, 2);
+	});
+	test('0058: внешняя правка прочитанного JSON скрывает и назначает только зависимую пару', async () => {
+		const uri = vscode.Uri.file(await e.write('settings.json', '{}'));
+		const dependency = { uri: uri.toString(), version: await persistedVersion(uri.toString()), generation: 0 };
+		assert.ok(await e.store.commit({ ...await e.ticket(), dependencies: [dependency] }, [e.issue()]));
+		assert.ok(await e.store.commit(await e.ticket(2, 'test-b'), [e.issue('neighbor', 'test-b')]));
+		watcher.fire(uri);
+		await settle();
+		assert.deepStrictEqual(e.store.getIssues().map(issue => issue.ruleId), ['test-b']);
+		assert.deepStrictEqual(scopes, [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }]]]);
+	});
+	test('0058: новая раскладка и неполный список проектов сохраняют независимые замечания', async () => {
+		assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
+		projectsNow = [{ ...e.project, layout: { ...e.project.layout, extensions: [{
+			dir: e.root + '/extension', name: 'Extension', format: 'designer', isExtension: true,
+		}] } }];
+		layoutChanged.fire();
+		await settle();
+		assert.deepStrictEqual(e.store.getIssues().map(issue => issue.id), ['one']);
+		complete = false;
+		projectsNow = [];
+		layoutChanged.fire();
+		await settle();
+		assert.deepStrictEqual(e.store.getIssues().map(issue => issue.id), ['one']);
+		complete = true;
+		layoutChanged.fire();
+		await settle();
+		assert.deepStrictEqual(e.store.getIssues(), []);
+	});
+	test('0058: удаление маркера скрывает цели и зависимости ушедшего источника, отказ доступа сохраняет их', async () => {
+		auto = false;
+		configuration.fire({ affectsConfiguration: () => true });
+		const dir = vscode.Uri.joinPath(vscode.Uri.file(e.dir), 'Extra').fsPath;
+		const file = await e.write('Extra/Module.bsl');
+		const project = { ...e.project, layout: { ...e.project.layout, extensions: [{
+			dir, name: 'Extra', format: 'designer' as const, isExtension: true,
+		}] } };
+		projectsNow = [project];
+		layoutChanged.fire();
+		await settle();
+		const source = projects.sourceForFile(project, file)!;
+		const uri = vscode.Uri.file(file).toString();
+		const target = { ...e.target, sourceKey: source.key, sourceRoot: dir, uri, targetKey: identity.targetKeyOf(source, 'bsl', file) };
+		const sourceVersion = await persistedVersion(uri);
+		assert.ok(await e.store.commit({ ...await e.ticket(), project, target, sourceVersion }, [{
+			...e.issue('extension'), sourceKey: source.key, targetKey: target.targetKey, location: { ...e.issue().location, uri },
+		}]));
+		assert.ok(await e.store.commit({ ...await e.ticket(2), project, dependencies: [{ uri, version: sourceVersion, generation: 0 }] },
+			[e.issue('dependent')]));
+		assert.ok(await e.store.commit({ ...await e.ticket(3, 'test-b'), project }, [e.issue('independent', 'test-b')]));
+		projectsNow = [e.project];
+		markerError = 'EACCES';
+		layoutChanged.fire();
+		await settle();
+		assert.deepStrictEqual(e.store.getIssues().map(issue => issue.id).sort(), ['dependent', 'extension', 'independent']);
+		markerError = 'ENOENT';
+		layoutChanged.fire();
+		await settle();
+		assert.deepStrictEqual(e.store.getIssues().map(issue => issue.id), ['independent']);
+		assert.deepStrictEqual(scopes, []);
+	});
+	test('0058: внешний перенос каталога порождает один ограниченный обход исходника', async () => {
+		const file = await e.write('Imported/Module.bsl');
+		const directory = vscode.Uri.joinPath(vscode.Uri.file(file), '..');
+		newDirectory = directory.fsPath;
+		const before = e.store.inventoryRevision(e.project.key);
+		created.fire(directory);
+		await settle();
+		assert.deepStrictEqual(scopes, [[e.root, e.target.sourceKey]]);
+		created.fire(directory);
+		await settle();
+		assert.strictEqual(scopes.length, 1);
+		assert.strictEqual(e.store.inventoryRevision(e.project.key), before + 1);
+	});
+	test('0058: та же версия после ошибки чтения повторно назначает зависимую пару', async () => {
+		const uri = vscode.Uri.file(await e.write('settings.json', '{}'));
+		const sourceVersion = await persistedVersion(uri.toString());
+		const commit = async (sequence: number) => e.store.commit({ ...await e.ticket(sequence), dependencies: [{
+			uri: uri.toString(), version: sourceVersion, generation: e.store.fileGeneration(uri.toString()),
+		}] }, [e.issue()]);
+		assert.ok(await commit(1));
+		watcher.fire(uri);
+		await settle();
+		assert.ok(await commit(2));
+		assert.ok(await e.store.commit(await e.ticket(3, 'test-b'), [e.issue('independent', 'test-b')]));
+		scopes.length = 0;
+		unreadable = true;
+		watcher.fire(uri);
+		await settle();
+		assert.deepStrictEqual(e.store.getIssues().map(issue => issue.id), ['independent']);
+		assert.deepStrictEqual(scopes, []);
+		unreadable = false;
+		watcher.fire(uri);
+		await settle();
+		assert.deepStrictEqual(scopes, [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }]]]);
+	});
+	for (const invalid of [true, false]) {
+		test('0061: отмена только ' + (invalid ? 'некорректного' : 'отключённого') + ' правила', async () => {
+			assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
+			assert.ok(await e.store.commit(await e.ticket(2, 'test-b'), [e.issue('neighbor', 'test-b')]));
+			const previous = settings.safeRead(e.root).settings!;
+			const nextRules = { ...previous.rules };
+			if (invalid) { delete nextRules['test-a']; }
+			else { nextRules['test-a'] = { ...previous.rules['test-a'], enabled: false, revision: 'disabled' }; }
+			settings.safeRead = () => ({ settings: { ...previous, rules: nextRules } });
+			const before = resolutions;
+			configuration.fire({ affectsConfiguration: () => true });
+			assert.deepStrictEqual(e.store.getIssues().map(issue => issue.ruleId), ['test-b']);
+			assert.deepStrictEqual(cancelledRules, [['test-a']]);
+			assert.deepStrictEqual(scopes, []);
+			assert.strictEqual(resolutions, before);
+			assert.deepStrictEqual(settingsEvents, [e.project.key]);
+		});
+	}
+	test('0064: пустой реестр сообщает об изменении настроек без обнаружения проектов', () => {
+		events.dispose();
+		const before = resolutions;
+		events = createEvents(new RuleRegistry());
+		configuration.fire({ affectsConfiguration: () => true });
+		assert.deepStrictEqual(settingsEvents, [e.project.key]);
+		assert.strictEqual(resolutions, before);
+		assert.deepStrictEqual(scopes, []);
 	});
 	test('0058: штатный metadata-сигнал и watcher ограничены одним source', async () => {
 		const uri = vscode.Uri.file(e.dir + '/Configuration.xml');

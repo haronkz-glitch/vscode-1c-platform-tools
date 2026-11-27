@@ -40,12 +40,19 @@ function requestedErrors(scope: ScanScope, targets: readonly TargetDescriptor[],
 	}
 	return errors;
 }
+function matchesSelectors(scope: ScanScope, kind: SourceKind): boolean {
+	if (scope.mode !== 'partial' || scope.targetKeys?.length || scope.sourceKeys?.length) { return true; }
+	if (scope.pairs?.some((pair) => pair.targetKey.includes('|' + kind + '|'))) { return true; }
+	if (!scope.files?.length) { return !scope.pairs?.length; }
+	if (kind === 'bsl') { return scope.files.some((uri) => filePath(uri)?.toLowerCase().endsWith('.bsl')); }
+	if (kind === 'metadata') { return scope.files.some((uri) => /\.(xml|mdo)$/i.test(filePath(uri) ?? '')); }
+	return true;
+}
 function checkRules(target: TargetDescriptor, selected: readonly RuleDefinition[], scope: ScanScope): readonly RuleDefinition[] {
 	const fromFile = scope.files?.some((uri) => {
 		try { return canonicalFileUri(uri) === canonicalFileUri(target.uri); } catch { return false; }
 	}) ?? false;
-	const direct = scope.mode === 'full' || fromFile || (scope.targetKeys?.includes(target.targetKey) ?? false) ||
-		(!scope.files?.length && !scope.targetKeys?.length && !scope.pairs?.length);
+	const direct = scope.mode === 'full' || fromFile || scope.targetKeys?.includes(target.targetKey);
 	return selected.filter((rule) =>
 		rule.sourceKinds.includes(target.sourceKind) &&
 		((direct && (!scope.ruleIds || scope.ruleIds.includes(rule.id))) ||
@@ -54,6 +61,8 @@ function checkRules(target: TargetDescriptor, selected: readonly RuleDefinition[
 }
 /** Maps a scope to descriptors once, runs independent targets, and delegates commit to Store. */
 export class ScanPlanner {
+	private readonly waiting: { limit: number; start: () => void }[] = [];
+	private readonly active = new Set<{ limit: number }>();
 	constructor(
 		private readonly rules: RuleRegistry,
 		private readonly sources: SourceRegistry,
@@ -62,9 +71,35 @@ export class ScanPlanner {
 		private readonly store: IssueStore
 	) {}
 
-	async scan(scope: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken): Promise<ScanResult> {
+	private grantPermits(): void {
+		while (this.waiting.length) {
+			const next = this.waiting[0];
+			if (this.active.size >= Math.min(next.limit, ...Array.from(this.active, (work) => work.limit))) { return; }
+			this.waiting.shift();
+			this.active.add(next);
+			next.start();
+		}
+	}
+	private async withPermit<T>(limit: number, work: () => Promise<T>): Promise<T> {
+		let start!: () => void;
+		const turn = new Promise<void>((resolve) => { start = resolve; });
+		const entry = { limit, start };
+		this.waiting.push(entry);
+		this.grantPermits();
+		await turn;
+		try { return await work(); }
+		finally { this.active.delete(entry); this.grantPermits(); }
+	}
+
+	async scan(scope: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken,
+		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token): Promise<ScanResult> {
 		const key = projectKeyOf(scope.projectRoot);
 		if (token.isCancellationRequested) { return result(scope, runId, key, 'cancelled'); }
+		if (scope.mode === 'partial' && !scope.files?.length && !scope.targetKeys?.length && !scope.pairs?.length) {
+			return result(scope, runId, key, 'unsupported', [{
+				code: 'emptyScope', projectKey: key, message: 'Для частичной проверки укажите файл, цель или пару.',
+			}]);
+		}
 		if (this.rules.list().length === 0) { return result(scope, runId, key, 'noApplicableRules'); }
 
 		// Capture settings and register the current revision BEFORE any project-resolution await.
@@ -76,16 +111,25 @@ export class ScanPlanner {
 			}]);
 		}
 		const effective = configured.settings;
-		this.store.setRuleRevisions(key, Object.fromEntries(
-			Object.entries(effective.rules).map(([id, value]) => [id, value.revision])
-		));
+		const registry = this.rules.list();
+		const revisions = Object.fromEntries(registry.map((rule) => [rule.id, effective.rules[rule.id]?.revision]));
+		this.store.setRuleRevisions(key, revisions);
 		const pairsOnly = scope.mode === 'partial' && (scope.pairs?.length ?? 0) > 0 &&
 			!scope.files?.length && !scope.targetKeys?.length;
 		const requestedIds = scope.ruleIds
 			? [...new Set([...scope.ruleIds, ...(scope.pairs ?? []).map((pair) => pair.ruleId)])]
 			: pairsOnly ? [...new Set((scope.pairs ?? []).map((pair) => pair.ruleId))] : undefined;
 		const selected = this.rules.select(effective, { ruleIds: requestedIds, kinds: scope.sourceKinds });
-		if (selected.length === 0) { return result(scope, runId, key, 'noApplicableRules'); }
+		const relevant = registry.filter((rule) => (!requestedIds || requestedIds.includes(rule.id)) &&
+			(!scope.sourceKinds || rule.sourceKinds.some((kind) => scope.sourceKinds!.includes(kind))));
+		const errors: CodeStyleError[] = relevant.flatMap((rule) => configured.ruleErrors?.[rule.id] ?
+			[{ code: 'invalidSettings', projectKey: key, ruleId: rule.id, message: configured.ruleErrors[rule.id] }] : []);
+		const ruleEpochs = Object.fromEntries(relevant.map((rule) => [rule.id, this.store.ruleGeneration(key, rule.id)]));
+		if (selected.length === 0) {
+			return { ...result(scope, runId, key, errors.length ? 'error' : 'noApplicableRules', errors), ruleEpochs };
+		}
+		const inventoryEpoch = this.store.inventoryRevision(key);
+		const projectEpoch = this.store.projectGeneration(key);
 
 		let resolvedProject: Awaited<ReturnType<typeof projectByExplicitRoot>>;
 		try { resolvedProject = await projectByExplicitRoot(scope.projectRoot); }
@@ -119,17 +163,10 @@ export class ScanPlanner {
 		const ruleRevisions = Object.fromEntries(selected.map((rule) => [
 			rule.id, effective.rules[rule.id].revision,
 		]));
-		const kinds = [...new Set(selected.flatMap((rule) => rule.sourceKinds)
-			.filter((kind) => !scope.sourceKinds || scope.sourceKinds.includes(kind))
-			.filter((kind) => {
-				if (scope.mode !== 'partial' || scope.targetKeys?.length || scope.sourceKeys?.length) { return true; }
-				// Explicit dependent pairs retain their own SourceKind even when merged with a file event.
-				if (scope.pairs?.some((pair) => pair.targetKey.includes('|' + kind + '|'))) { return true; }
-				if (!scope.files?.length) { return !scope.pairs?.length; }
-				if (kind === 'bsl') { return scope.files.some((uri) => filePath(uri)?.toLowerCase().endsWith('.bsl')); }
-				if (kind === 'metadata') { return scope.files.some((uri) => /\.(xml|mdo)$/i.test(filePath(uri) ?? '')); }
-				return true;
-			}))].sort(compareText);
+		const kinds = [...new Set(selected.flatMap((rule) => rule.sourceKinds).filter((kind) =>
+			(!scope.sourceKinds || scope.sourceKinds.includes(kind)) && matchesSelectors(scope, kind)))].sort(compareText);
+		const allTargetKinds = scope.mode === 'partial' && scope.sourceKinds !== undefined &&
+			registry.every((rule) => rule.sourceKinds.every((kind) => !matchesSelectors(scope, kind) || scope.sourceKinds!.includes(kind)));
 		if (kinds.length === 0) {
 			const explicit = scope.mode === 'partial' && Boolean(scope.files?.length || scope.targetKeys?.length || scope.pairs?.length);
 			return { ...result(scope, runId, key, explicit ? 'unsupported' : 'noApplicableRules',
@@ -139,11 +176,8 @@ export class ScanPlanner {
 		const inventorySources = sourceRoots(project)
 			.filter((source) => !scope.sourceKeys || scope.sourceKeys.includes(source.key))
 			.map((source) => source.key);
-		const inventoryEpoch = this.store.inventoryRevision(key);
-		const projectEpoch = this.store.projectGeneration(key);
 		const inventories = new Map<SourceKind, SourceInventory>();
 		const sourceCompleteness: Partial<Record<SourceKind, boolean>> = {};
-		const errors: CodeStyleError[] = [];
 		let enumerateComplete = true, unsupported = false;
 		for (const kind of kinds) {
 			if (token.isCancellationRequested) { enumerateComplete = false; sourceCompleteness[kind] = false; break; }
@@ -156,11 +190,11 @@ export class ScanPlanner {
 			}
 			try {
 				const directTargets = [...(scope.targetKeys ?? []), ...(scope.pairs ?? []).map((pair) => pair.targetKey)];
-				const inventory = await provider.enumerate(project, {
+				const inventory = await this.withPermit(effective.maxConcurrency, () => provider.enumerate(project, {
 					files: scope.mode === 'partial' ? scope.files : undefined,
 					targetKeys: scope.mode === 'partial' && directTargets.length ? [...new Set(directTargets)] : undefined,
 					sourceKeys: scope.sourceKeys,
-				}, token);
+				}, token));
 				inventories.set(kind, inventory);
 				sourceCompleteness[kind] = inventory.complete && inventory.errors.length === 0;
 				errors.push(...inventory.errors.map((error) => ({ ...error, sourceKind: kind })));
@@ -188,24 +222,26 @@ export class ScanPlanner {
 			const tickets = new Map<string, CommitTicket>();
 			for (const rule of rules) {
 				tickets.set(rule.id, this.store.ticket({
-					runId, sequence, projectKey: key, ruleId: rule.id,
+					runId, sequence, project, projectKey: key, projectGeneration: projectEpoch,
+					ruleId: rule.id, settingsGeneration: ruleEpochs[rule.id],
 					area: rule.area, category: rule.category, severity: effective.rules[rule.id].severity,
 					target, settingsRevision: effective.rules[rule.id].revision,
-					sourceVersion: '', cancellation: token,
+					sourceVersion: '', cancellation: cancellationForRule(rule.id),
 				}));
 			}
 			try {
 				const provider = this.sources.get(target.sourceKind)!;
 				const executed = await this.engine.checkTarget(project, target, provider, rules,
-					effective.rules, token, (uri) => this.store.fileGeneration(uri));
+					effective.rules, token, (uri) => this.store.fileGeneration(uri), cancellationForRule);
 				for (const pair of executed.pairs) {
 					const original = tickets.get(pair.ruleId)!;
 					if (pair.status !== 'skipped') {
 						applicable.add(IssueStore.pairId(key, pair.ruleId, target.targetKey));
 					}
 					if (pair.status === 'skipped') {
-						this.store.deactivatePair(original);
-						pairs.push({ ruleId: pair.ruleId, targetKey: target.targetKey, status: 'skipped', issues: 0 });
+						const skipped = await this.store.deactivatePair(original);
+						if (!skipped) { applicable.add(IssueStore.pairId(key, pair.ruleId, target.targetKey)); }
+						pairs.push({ ruleId: pair.ruleId, targetKey: target.targetKey, status: skipped ? 'skipped' : 'stale', issues: 0 });
 						continue;
 					}
 					if (pair.status !== 'completed') {
@@ -241,21 +277,27 @@ export class ScanPlanner {
 		await Promise.all(Array.from({ length: count }, async () => {
 			while (!token.isCancellationRequested && nextIndex < allTargets.length) {
 				const target = allTargets[nextIndex++];
-				await checkTarget(target);
+				await this.withPermit(effective.maxConcurrency, () => checkTarget(target));
 			}
 		}));
 		pairs.sort((a, b) => compareText(a.targetKey, b.targetKey) || compareText(a.ruleId, b.ruleId));
 
-		let inventoryCurrent = this.store.inventoryRevision(key) === inventoryEpoch &&
-			this.store.projectGeneration(key) === projectEpoch;
+		let inventoryCurrent = this.store.projectGeneration(key) === projectEpoch &&
+			(scope.mode === 'partial' || this.store.inventoryRevision(key) === inventoryEpoch);
 		if (scope.mode === 'full' && enumerateComplete && !token.isCancellationRequested && inventoryCurrent) {
 			inventoryCurrent = this.store.reconcileFull({
 				projectKey: key, projectGeneration: projectEpoch, inventoryGeneration: inventoryEpoch, sequence,
-				ruleIds: selected.map((rule) => rule.id), kinds, sourceKeys: scope.sourceKeys, applicablePairs: applicable,
+				ruleIds: selected.filter((rule) => !cancellationForRule(rule.id).isCancellationRequested)
+					.map((rule) => rule.id), ruleEpochs, kinds, sourceKeys: inventorySources, applicablePairs: applicable,
 			});
 		}
 		if (!inventoryCurrent) {
 			errors.push({ code: 'staleInventory', message: 'Состав источников изменился во время обхода.', projectKey: key });
+		}
+		for (const [id, epoch] of Object.entries(ruleEpochs)) {
+			if (epoch !== this.store.ruleGeneration(key, id)) {
+				errors.push({ code: 'staleSettings', projectKey: key, ruleId: id, message: 'Настройки правила изменились.' });
+			}
 		}
 		const pairSuccessful = pairs.every((pair) => pair.status === 'completed' || pair.status === 'skipped');
 		const allSkipped = pairs.every((pair) => pair.status === 'skipped');
@@ -264,21 +306,27 @@ export class ScanPlanner {
 		const staleOnly = !token.isCancellationRequested &&
 			(!inventoryCurrent || pairs.some((pair) => pair.status === 'stale')) &&
 			pairs.every((pair) => pair.status === 'stale' || pair.status === 'skipped') &&
-			errors.every((error) => ['staleInventory', 'staleSource', 'dirtySource'].includes(error.code));
+			errors.every((error) => ['staleInventory', 'staleSource', 'dirtySource', 'staleSettings'].includes(error.code));
 		let status: ScanResult['status'];
 		if (token.isCancellationRequested) { status = 'cancelled'; }
 		else if (staleOnly) { status = 'stale'; }
 		else if (unsupported && inventories.size === 0) { status = 'unsupported'; }
 		else if (missing.length > 0 && checkedTargets.size === 0) { status = 'unsupported'; }
-		else if (pairs.length && pairs.every((pair) => pair.status === 'unsupported' || pair.status === 'skipped')) {
+		else if (finished && allSkipped) { status = 'noApplicableRules'; }
+		else if (pairs.some((pair) => pair.status === 'unsupported') &&
+			pairs.every((pair) => pair.status === 'unsupported' || pair.status === 'skipped')) {
 			status = 'unsupported';
-		} else if (finished && allSkipped) { status = 'noApplicableRules'; }
+		}
 		else if (finished) { status = 'completed'; }
+		else if (pairs.length && pairs.every((pair) => pair.status === 'cancelled' || pair.status === 'skipped')) {
+			status = 'cancelled';
+		}
 		else if (checkedTargets.size > 0) { status = 'partial'; }
 		else if (pairs.some((pair) => pair.status === 'stale')) { status = 'stale'; }
 		else { status = 'error'; }
-		return { runId, projectKey: key, requested: scope, selectedRules, ruleRevisions, sourceCompleteness,
-			inventoryCurrent, inventoryEpoch, inventorySources, actualTargets: [...checkedTargets].sort(compareText), pairs,
+		return { runId, projectKey: key, requested: scope, selectedRules, ruleRevisions, ruleEpochs, sourceCompleteness,
+			inventoryCurrent, inventoryEpoch, inventorySources, allTargetKinds,
+			actualTargets: [...new Set(pairs.map((pair) => pair.targetKey))].sort(compareText), pairs,
 			inventoryRevision, complete: finished, status, issues: acceptedCount, errors };
 	}
 }

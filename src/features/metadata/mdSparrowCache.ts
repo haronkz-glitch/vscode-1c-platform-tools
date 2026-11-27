@@ -16,6 +16,7 @@ import * as vscode from 'vscode';
 import { logger } from '../../shared/logger';
 import { directoryKey, externalDirectory, resolveProjectLayout } from '../../shared/projectLayout';
 import { sourceDirectory } from '../../shared/objectPaths';
+import { fileStatVersion } from '../../shared/fileVersion';
 import type { MdSparrowRuntime } from './mdSparrowBootstrap';
 
 const log = logger.scope('md-sparrow');
@@ -69,30 +70,40 @@ export async function sourceRoots(workspaceRoot: string): Promise<string[]> {
 }
 
 /** Описание на диске: путь, размер и время изменения. */
-type Descriptor = readonly [file: string, size: number, mtimeMs: number];
+type Descriptor = readonly [file: string, version: string];
+export interface FingerprintScope {
+	readonly roots: readonly string[];
+	includes(root: string, file: string): boolean;
+}
 
 /**
  * Описания в каталоге и ниже: каталоги читаются пачками, порядок в ответе не важен.
  *
  * @param root - Каталог исходного кода
  */
-async function descriptorsIn(root: string): Promise<Descriptor[]> {
+async function descriptorsIn(root: string, token?: vscode.CancellationToken, scope?: FingerprintScope): Promise<Descriptor[]> {
 	const found: Descriptor[] = [];
 	let level = [root];
 	while (level.length > 0) {
 		const next: string[] = [];
 		for (let start = 0; start < level.length; start += WALK_WIDTH) {
+			if (token?.isCancellationRequested) { throw new vscode.CancellationError(); }
 			await Promise.all(
 				level.slice(start, start + WALK_WIDTH).map(async (directory) => {
 					let entries: Dirent[];
 					try {
 						entries = await fs.readdir(directory, { withFileTypes: true });
-					} catch {
+					} catch (error) {
+						if (scope) { throw error; }
 						return;
 					}
 					const files: string[] = [];
 					for (const entry of entries) {
 						const file = path.join(directory, entry.name);
+						if (scope && !scope.includes(root, file)) { continue; }
+						if (scope && entry.isSymbolicLink()) {
+							throw new Error('Не удалось подтвердить состав дерева метаданных через ссылку: ' + file);
+						}
 						if (entry.isDirectory()) {
 							next.push(file);
 						} else if (entry.isFile() && DESCRIPTOR_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
@@ -102,9 +113,10 @@ async function descriptorsIn(root: string): Promise<Descriptor[]> {
 					await Promise.all(
 						files.map(async (file) => {
 							try {
-								const stat = await fs.stat(file);
-								found.push([file, stat.size, stat.mtimeMs]);
-							} catch {
+								const stat = await fs.stat(file, { bigint: true });
+								found.push([file, fileStatVersion(stat)]);
+							} catch (error) {
+								if (scope) { throw error; }
 								/* файл исчез между обходом и чтением: отпечаток изменится при следующем обходе */
 							}
 						})
@@ -123,17 +135,19 @@ async function descriptorsIn(root: string): Promise<Descriptor[]> {
  * @param workspaceRoot - Корень рабочей области
  * @param salt - Что ещё меняет ответ: версия md-sparrow, параметры запроса
  */
-export async function sourceFingerprint(workspaceRoot: string, salt: readonly string[]): Promise<string> {
+export async function sourceFingerprint(workspaceRoot: string, salt: readonly string[],
+	versions?: Map<string, string>, token?: vscode.CancellationToken, scope?: FingerprintScope): Promise<string> {
 	const hash = createHash('sha256');
 	hash.update(`v${CACHE_FORMAT_VERSION}`);
 	for (const item of salt) {
 		hash.update(`\n${item}`);
 	}
-	const roots = await sourceRoots(workspaceRoot);
-	const descriptors = (await Promise.all(roots.map(descriptorsIn))).flat();
-	const lines = descriptors.map(
-		([file, size, mtimeMs]) => `${path.relative(workspaceRoot, file).split(path.sep).join('/')}|${size}|${mtimeMs}`
-	);
+	const roots = scope?.roots ?? await sourceRoots(workspaceRoot);
+	const descriptors = (await Promise.all(roots.map((root) => descriptorsIn(root, token, scope)))).flat();
+	const lines = descriptors.map(([file, version]) => {
+		versions?.set(directoryKey(file), version);
+		return `${path.relative(workspaceRoot, file).split(path.sep).join('/')}|${version}`;
+	});
 	// Порядок обхода зависит от планировщика, а отпечаток от него зависеть не должен
 	lines.sort();
 	for (const line of lines) {
@@ -181,16 +195,16 @@ export async function fileFingerprint(
 	const stats = await Promise.all(
 		files.map(async (file) => {
 			try {
-				const stat = await fs.stat(file);
-				return `${file}|${stat.size}|${stat.mtimeMs}`;
+				const stat = await fs.stat(file, { bigint: true });
+				return `${file}|${fileStatVersion(stat)}`;
 			} catch {
 				return `${file}|нет`;
 			}
 		})
 	);
-	for (const directory of await Promise.all(directories.map(descriptorsIn))) {
-		for (const [file, size, mtimeMs] of directory) {
-			stats.push(`${file}|${size}|${mtimeMs}`);
+	for (const directory of await Promise.all(directories.map((dir) => descriptorsIn(dir)))) {
+		for (const [file, version] of directory) {
+			stats.push(`${file}|${version}`);
 		}
 	}
 	// Каталоги обходятся параллельно, а отпечаток от порядка зависеть не должен

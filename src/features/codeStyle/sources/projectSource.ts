@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { sourceDirectory } from '../../../shared/objectPaths';
 import {
 	externalDirectory, externalEntry, resolveProjectLayout, sameOrUnder, sourceEntry,
 	type ExternalRoot, type SourceRoot,
@@ -62,7 +63,7 @@ export async function projectsForWorkspace(): Promise<readonly ProjectRef[]> {
 
 function sourceFromConfiguration(project: ProjectRef, root: SourceRoot): SourceRef {
 	const candidate: Omit<SourceRef, 'projectKey' | 'key'> = {
-		root: path.resolve(root.dir), kind: root.isExtension ? 'extension' : 'configuration',
+		root: path.resolve(sourceDirectory(root)), kind: root.isExtension ? 'extension' : 'configuration',
 		format: root.format, entry: sourceEntry(root),
 	};
 	return { ...candidate, projectKey: project.key, key: sourceKeyOf(project, candidate) };
@@ -102,30 +103,75 @@ export function filePath(uri: string): string | undefined {
 		return parsed.scheme === 'file' ? parsed.fsPath : undefined;
 	} catch { return undefined; }
 }
-/** Both lexical and real paths must remain inside the selected project/source boundary. */
-export interface TrustedRoots { readonly projectReal: string; readonly sourceReal?: string }
-export async function ensureSafeFile(
-	project: ProjectRef, file: string, source?: SourceRef, trusted?: TrustedRoots
-): Promise<void> {
-	if (!sameOrUnder(file, project.root) || (source && !sameOrUnder(file, source.root))) {
-		throw new Error('Файл вне разрешённой области проекта.');
-	}
-	const [projectReal, fileReal, sourceReal] = await Promise.all([
-		trusted ? Promise.resolve(trusted.projectReal) : fs.realpath(project.root),
-		fs.realpath(file),
-		trusted ? Promise.resolve(trusted.sourceReal) :
-			source ? fs.realpath(source.root) : Promise.resolve(undefined),
-	]);
-	if (!sameOrUnder(fileReal, projectReal) || (sourceReal && (!sameOrUnder(sourceReal, projectReal) || !sameOrUnder(fileReal, sourceReal)))) {
-		throw new Error('Символическая ссылка выходит за разрешённую область проекта.');
-	}
-	const stat = await fs.stat(fileReal);
-	if (!stat.isFile()) { throw new Error('Ожидался обычный файл.'); }
+// Ext is deliberately allowed: Designer stores real modules there.
+const SKIP = ['node_modules', 'oscript_modules', '.git', '.vscode', 'out', 'build', 'dist', 'target', 'coverage'];
+const segmentKey = (segment: string): string => process.platform === 'win32' ? segment.toLowerCase() : segment;
+
+function excludedDirectories(project: ProjectRef): ReadonlySet<string> {
+	const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
+	const configured = cfg.get<string[]>('artifacts.exclude', []);
+	const output = path.resolve(project.root, cfg.get<string>('path.out', 'build'));
+	const relativeOutput = path.relative(project.root, output);
+	return new Set([...SKIP, relativeOutput, ...configured].map((name) =>
+		segmentKey(name.replace(/\\/g, '/').replace(/^\.\/|\/$/g, ''))).filter(Boolean));
 }
-export async function ensureOwnedUri(project: ProjectRef, uri: string): Promise<string> {
+export interface TrustedRoots {
+	readonly projectReal: string;
+	readonly sources: readonly { source: SourceRef; real: string }[];
+	readonly excluded: readonly string[];
+	readonly directories: ReadonlySet<string>;
+}
+export async function trustedRoots(project: ProjectRef): Promise<TrustedRoots> {
+	const projectReal = await fs.realpath(project.root);
+	const physical = async (root: string): Promise<string> => {
+		try { return await fs.realpath(root); }
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+			return path.resolve(projectReal, path.relative(project.root, root));
+		}
+	};
+	const [sources, excluded] = await Promise.all([
+		Promise.all(sourceRoots(project).map(async (source) => ({ source, real: await physical(source.root) }))),
+		Promise.all(project.excludedRoots.map(physical)),
+	]);
+	return { projectReal, sources: sources.sort((a, b) => b.real.length - a.real.length),
+		excluded, directories: excludedDirectories(project) };
+}
+export function excludedDirectory(root: string, directory: string, names: ReadonlySet<string>): boolean {
+	if (!sameOrUnder(directory, root)) { return true; }
+	const parts = path.relative(root, directory).split(path.sep).map(segmentKey);
+	return parts.some((part, index) => part.startsWith('.') || names.has(part) || names.has(parts.slice(0, index + 1).join('/')));
+}
+export function isExcludedBslFile(project: ProjectRef, file: string): boolean {
+	return excludedDirectory(project.root, path.dirname(file), excludedDirectories(project));
+}
+/** Verify both the logical owner and the owner reached through junctions. */
+export async function ownedPath(project: ProjectRef, file: string, source: SourceRef, trusted: TrustedRoots): Promise<string> {
+	if (sourceForFile(project, file)?.key !== source.key || excludedDirectory(project.root, file, trusted.directories)) {
+		throw new Error('Путь вне разрешённой области источника.');
+	}
+	const real = await fs.realpath(file);
+	const owners = trusted.sources.filter((entry) => sameOrUnder(real, entry.real));
+	if (owners[0]?.source.key !== source.key || (owners[1] && sameFile(owners[0].real, owners[1].real)) ||
+		trusted.excluded.some((root) => sameOrUnder(real, root)) ||
+		excludedDirectory(trusted.projectReal, real, trusted.directories)) {
+		throw new Error('Символическая ссылка выходит за разрешённую область источника.');
+	}
+	return real;
+}
+export async function ensureSafeFile(
+	project: ProjectRef, file: string, source: SourceRef, trusted?: TrustedRoots
+): Promise<void> {
+	const real = await ownedPath(project, file, source, trusted ?? await trustedRoots(project));
+	if (!(await fs.stat(real)).isFile()) { throw new Error('Ожидался обычный файл.'); }
+}
+export async function ensureOwnedUri(project: ProjectRef, uri: string, expectedSourceKey?: string): Promise<string> {
 	const file = filePath(uri);
-	if (!file || !sourceForFile(project, file)) { throw new Error('URI не относится к источникам проекта.'); }
-	await ensureSafeFile(project, file, sourceForFile(project, file));
+	const source = file && sourceForFile(project, file);
+	if (!file || !source || (expectedSourceKey !== undefined && expectedSourceKey !== source.key)) {
+		throw new Error('URI не относится к ожидаемому источнику проекта.');
+	}
+	await ensureSafeFile(project, file, source);
 	return file;
 }
 export function sameFile(left: string, right: string): boolean { return keyOfPath(left) === keyOfPath(right); }

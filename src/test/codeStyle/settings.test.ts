@@ -57,11 +57,29 @@ suite('Code Style: настройки', () => {
 	});
 	test('0055: Независимые ревизии и неизменяемый снимок', () => {
 		const before = settings.read(e.root);
+		for (const value of [before, before.categories, before.rules, before.rules['test-a'], before.rules['test-a'].options]) {
+			assert.ok(Object.isFrozen(value));
+		}
 		values['codeStyle.rules'] = { 'test-a': { severity: 'hint' } };
 		const after = settings.read(e.root);
 		assert.notStrictEqual(before.rules['test-a'].revision, after.rules['test-a'].revision);
 		assert.strictEqual(before.rules['test-b'].revision, after.rules['test-b'].revision);
 		assert.strictEqual(before.rules['test-a'].severity, 'warning');
+	});
+	test('0054: ошибка параметра одного правила сохраняет снимок остальных', () => {
+		values['codeStyle.rules'] = { 'test-a': { severity: 'off' }, 'test-b': { enabled: true } };
+		const result = settings.safeRead(e.root);
+		assert.ok(result.ruleErrors?.['test-a']);
+		assert.deepStrictEqual(Object.keys(result.settings!.rules), ['test-b']);
+		assert.strictEqual(result.settings?.rules['test-b'].enabled, true);
+	});
+	test('0054: идентификатор и имя опции constructor получают объявленные значения', () => {
+		const registry = new RuleRegistry();
+		registry.register(rule('constructor', { options: { constructor: { type: 'number' as const, default: 10 } } }));
+		const provider = new SettingsProvider(registry);
+		const result = provider.read(e.root).rules['constructor'];
+		assert.strictEqual(result.options['constructor'], 10);
+		assert.strictEqual(provider.revisionFor(e.root, 'constructor'), result.revision);
 	});
 	test('0056: Включение и ограничение concurrency', () => {
 		values['codeStyle.scanOnSave'] = false;

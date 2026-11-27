@@ -43,7 +43,7 @@ export async function environment() {
 		projectKey: project.key, sourceKey: source.key, targetKey: target.targetKey, sourceKind: 'bsl', sourceVersion: '',
 		message: id, location: { uri: target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } } } });
 	const ticket = async (sequence = 1, ruleId = 'test-a') => store.ticket({ runId: 'run-' + sequence, sequence,
-		projectKey: project.key, ruleId, area: 'bsl', category: 'style', severity: 'warning', target,
+		project, projectKey: project.key, ruleId, area: 'bsl', category: 'style', severity: 'warning', target,
 		settingsRevision: 'r1', sourceVersion: await persistedVersion(target.uri), cancellation: token });
 	return { root, dir, project, target, store, issue, ticket, write,
 		cleanup: async () => { store.dispose(); await cleanupTestWorkspace(root); } };

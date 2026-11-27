@@ -1,20 +1,20 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { externalEntry, sameOrUnder } from '../../../shared/projectLayout';
-import { loadProjectMetadataTree, type MetadataItemDto, type MetadataSourceDto, type ProjectMetadataTreeDto } from '../../metadata/metadataTreeService';
+import { externalEntry, sameOrUnder, sourceEntry } from '../../../shared/projectLayout';
+import { loadProjectMetadataTree, type MetadataItemDto, type MetadataSourceDto, type MetadataTreeScope, type ProjectMetadataTreeDto } from '../../metadata/metadataTreeService';
 import { ensureMdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../metadata/mdSparrowParams';
-import { persistedVersion } from '../core/sourceVersion';
+import { persistedVersion, verifyDescriptorVersion, freezeSnapshot, SourceDataError } from '../core/sourceVersion';
 import { mdSparrowSchemaFlagFromConfigurationXml, designerXmlVersionToMdSparrowFlag } from '../../metadata/mdSparrowSchemaVersion';
-import { stableHash, targetCompare, targetKeyOf } from '../core/identity';
-import { SourceDataError } from '../core/sourceVersion';
-import type { CodeStyleError, ProjectRef, SourceInventory, SourceProvider, SourceSelection, TargetDescriptor, TargetSnapshot, SourceRef } from '../core/types';
-import { ensureSafeFile, filePath, fileUri, sourceForFile, sourceRoots, sameFile } from './projectSource';
+import { keyOfPath, stableHash, targetCompare, targetKeyOf } from '../core/identity';
+import type { CodeStyleError, MetadataProperties, ProjectRef, SourceInventory, SourceProvider, SourceSelection, TargetDescriptor, TargetSnapshot, SourceRef } from '../core/types';
+import { ensureSafeFile, excludedDirectory, filePath, fileUri, ownedPath, sourceForFile, sourceRoots, sameFile, trustedRoots, type TrustedRoots } from './projectSource';
 
-function fallbackExternals(project: ProjectRef): ProjectMetadataTreeDto {
+function fallbackExternals(project: ProjectRef, allowed: readonly SourceRef[]): ProjectMetadataTreeDto {
 	const sources: MetadataSourceDto[] = [];
 	for (const entry of [...project.layout.processors, ...project.layout.reports, ...project.layout.testProcessors]) {
 		const file = externalEntry(entry);
+		if (!allowed.some((source) => sameFile(source.entry, file))) { continue; }
 		sources.push({
 			kind: entry.kind, id: file, label: entry.name,
 			configurationXmlRelativePath: '', metadataRootRelativePath: '',
@@ -24,6 +24,26 @@ function fallbackExternals(project: ProjectRef): ProjectMetadataTreeDto {
 		});
 	}
 	return { projectRoot: project.root, mainSchemaVersion: '', mainSchemaVersionFlag: '', sources };
+}
+function treeScope(project: ProjectRef, main: SourceRef, roots: readonly SourceRef[], trusted: TrustedRoots): MetadataTreeScope {
+	const relative = (dir: string): string => path.relative(project.root, dir).split(path.sep).join('/') || '.';
+	const edtConfiguration = (source: SourceRef): boolean =>
+		source.format === 'edt' && (source.kind === 'configuration' || source.kind === 'extension');
+	const dataRoot = (source: SourceRef): string => edtConfiguration(source) ? path.dirname(path.dirname(source.entry)) : source.root;
+	const directory = (source: SourceRef): string => relative(edtConfiguration(source) ? path.dirname(dataRoot(source)) : source.root);
+	const ownedDirs = roots.map(dataRoot).sort((a, b) => b.length - a.length);
+	return { roots: ownedDirs,
+		dirs: { cf: directory(main), cfeDirs: roots.filter((s) => s !== main && s.kind === 'extension').map(directory),
+			epfDirs: roots.filter((s) => s.kind === 'processor').map(directory), erfDirs: roots.filter((s) => s.kind === 'report').map(directory) },
+		includes: (root, file) => !project.excludedRoots.some((child) => sameOrUnder(file, child)) &&
+			!excludedDirectory(project.root, file, trusted.directories) && ownedDirs.find((dir) => sameOrUnder(file, dir)) === root,
+		validate: async () => {
+			await Promise.all(roots.map(async (source) => {
+				await ownedPath(project, dataRoot(source), source, trusted);
+				await ensureSafeFile(project, source.entry, source, trusted);
+			}));
+		},
+	};
 }
 function itemsOf(source: MetadataSourceDto): MetadataItemDto[] {
 	return source.groups.flatMap((group) => [...group.items, ...(group.subgroups ?? []).flatMap((sub) => sub.items)]);
@@ -41,6 +61,19 @@ function schemaFlag(raw: string | undefined): string | undefined {
 	if (/^V\d+(?:_\d+)+$/.test(raw)) { return raw; }
 	return /^\d+(?:\.\d+)+$/.test(raw) ? designerXmlVersionToMdSparrowFlag(raw) : undefined;
 }
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function validProperties(value: unknown, target: TargetDescriptor): value is MetadataProperties {
+	if (!isRecord(value)) { return false; }
+	if (target.isSourceRoot) {
+		return typeof value.name === 'string' && value.name.length > 0 && typeof value.version === 'string';
+	}
+	return typeof value.kind === 'string' && value.kind.length > 0 &&
+		typeof value.internalName === 'string' && value.internalName.length > 0 &&
+		(value.scalars === undefined || isRecord(value.scalars)) &&
+		(target.objectType !== 'CommonModule' || isRecord(value.commonModule));
+}
 export class MetadataSourceProvider implements SourceProvider {
 	readonly kind = 'metadata' as const;
 	constructor(private readonly extensionContext: vscode.ExtensionContext) {}
@@ -53,22 +86,33 @@ export class MetadataSourceProvider implements SourceProvider {
 		const errors: CodeStyleError[] = [];
 		let complete = true;
 		let tree: ProjectMetadataTreeDto;
-		const expectedRoots = sourceRoots(project).filter((root) =>
+		let versions: Map<string, string> | undefined;
+		const roots = sourceRoots(project);
+		const expectedRoots = roots.filter((root) =>
 			(root.kind === 'configuration' || root.kind === 'extension') &&
 			(!selection.sourceKeys || selection.sourceKeys.includes(root.key))
 		);
-		const noConfigurations = !sourceRoots(project).some((root) =>
-			root.kind === 'configuration' || root.kind === 'extension');
+		const primary = project.layout.configuration && sourceEntry(project.layout.configuration);
+		const main = roots.find((root) => primary && sameFile(root.entry, primary)) ??
+			roots.find((root) => root.kind === 'configuration') ?? roots.find((root) => root.kind === 'extension');
+		let trusted: TrustedRoots;
 		try {
-			// A project containing only external artifacts cannot provide a configuration tree.
-			tree = noConfigurations
-				? fallbackExternals(project)
-				: await loadProjectMetadataTree(this.extensionContext, project.root);
+			trusted = await trustedRoots(project);
+			if (!main) { tree = fallbackExternals(project, roots); }
+			else {
+				versions = new Map();
+				const scope = treeScope(project, main, roots, trusted);
+				tree = await loadProjectMetadataTree(this.extensionContext, project.root, token, versions, scope);
+			}
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
+			if (token.isCancellationRequested) {
+				return { targets: [], revision: '', complete: false, errors: [{ code: 'cancelled', message, projectKey: project.key }] };
+			}
 			if (!project.layout.configuration && message.startsWith('Нет ни выгрузки конфигуратора')) {
-				tree = fallbackExternals(project);
-				if (!noConfigurations) {
+				versions = undefined;
+				tree = fallbackExternals(project, roots);
+				if (main) {
 					// md-sparrow did not enumerate extension metadata: report partial inventory.
 					complete = false;
 					errors.push({ code: 'metadataTreeIncomplete', projectKey: project.key, message });
@@ -94,8 +138,15 @@ export class MetadataSourceProvider implements SourceProvider {
 				if (!file || !source || descriptor.sourceKey !== source.key) {
 					throw new Error('metadata-цель больше не принадлежит своему источнику.');
 				}
-				await ensureSafeFile(project, file, source);
-				targets.push(descriptor);
+				await ensureSafeFile(project, file, source, trusted);
+				const configurationFile = descriptor.metadata!.configurationFile;
+				if (!sameFile(configurationFile, source.entry)) { throw new Error('Конфигурация не принадлежит выбранному источнику.'); }
+				if (!sameFile(configurationFile, file)) { await ensureSafeFile(project, configurationFile, source, trusted); }
+				const targetVersion = versions ? versions.get(keyOfPath(file)) : await persistedVersion(descriptor.uri);
+				const configurationVersion = sameFile(configurationFile, file) ? targetVersion :
+					versions ? versions.get(keyOfPath(configurationFile)) : await persistedVersion(fileUri(configurationFile));
+				if (!targetVersion || !configurationVersion) { throw new Error('Файл отсутствовал при построении дерева метаданных.'); }
+				targets.push({ ...descriptor, metadata: { ...descriptor.metadata!, targetVersion, configurationVersion } });
 			} catch (error) {
 				complete = false;
 				errors.push({ code: 'metadataTargetFailed', message: String(error), targetKey: descriptor.targetKey, projectKey: project.key });
@@ -140,7 +191,8 @@ export class MetadataSourceProvider implements SourceProvider {
 			try {
 				if (treeSource.configurationXmlRelativePath) {
 					configFile = safePath(project, treeSource.configurationXmlRelativePath);
-					rootSource = sourceByEntry(project, configFile) ?? sourceForFile(project, configFile);
+					rootSource = sourceByEntry(project, configFile);
+					if (!rootSource) { throw new Error('Корень дерева отсутствует в раскладке проекта.'); }
 					if (metadataRoot && rootSource && !sameOrUnder(metadataRoot, rootSource.root)) {
 						throw new Error('metadataRootRelativePath вне корня объявленного источника.');
 					}
@@ -161,6 +213,7 @@ export class MetadataSourceProvider implements SourceProvider {
 			} catch (error) {
 				complete = false;
 				errors.push({ code: 'metadataSourceFailed', message: String(error), projectKey: project.key });
+				continue;
 			}
 			for (const item of itemsOf(treeSource)) {
 				try {
@@ -211,10 +264,15 @@ export class MetadataSourceProvider implements SourceProvider {
 		}
 		const file = filePath(target.uri);
 		const source = file && sourceForFile(project, file);
-		if (!file || !source || source.key !== target.sourceKey) { throw new Error('metadata-цель больше не принадлежит источнику.'); }
-		await ensureSafeFile(project, file, source);
+		if (!file || !source || source.key !== target.sourceKey || target.projectKey !== project.key ||
+			!sameFile(target.metadata.objectFile, file) || !sameFile(target.metadata.configurationFile, source.entry)) {
+			throw new Error('metadata-цель больше не принадлежит источнику.');
+		}
+		const trusted = await trustedRoots(project);
+		await ensureSafeFile(project, file, source, trusted);
+		if (!sameFile(file, source.entry)) { await ensureSafeFile(project, source.entry, source, trusted); }
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-		const version = await persistedVersion(target.uri);
+		const version = await verifyDescriptorVersion(target);
 		const config = target.metadata.configurationFile;
 		const isRoot = target.isSourceRoot === true;
 		const flagFile = source.kind === 'processor' || source.kind === 'report' ? file : (isRoot ? file : config);
@@ -228,12 +286,11 @@ export class MetadataSourceProvider implements SourceProvider {
 		const result = await runMdSparrowParamsRead(runtime, params, { cwd: project.root, token });
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		if (result.exitCode !== 0) { throw new Error(result.stderr.trim() || result.stdout.trim() || 'md-sparrow завершился с ошибкой.'); }
-		if ((await persistedVersion(target.uri)) !== version) {
-			throw new SourceDataError('staleSource', 'metadata-объект изменился во время чтения.');
-		}
+		await verifyDescriptorVersion(target);
 		let dto: unknown;
 		try { dto = JSON.parse(result.stdout) as unknown; }
 		catch { throw new Error('md-sparrow вернул некорректный JSON.'); }
-		return { kind: this.kind, uri: target.uri, version, dto };
+		if (!validProperties(dto, target)) { throw new Error('Некорректная структура свойств метаданных в ответе md-sparrow.'); }
+		return freezeSnapshot({ kind: this.kind, uri: target.uri, version, dto });
 	}
 }

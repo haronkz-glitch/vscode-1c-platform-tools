@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { ensureOwnedUri, fileUri } from '../../features/codeStyle/sources/projectSource';
 import { environment, type Environment, token } from './helpers';
 suite('Code Style: BSL-источники', () => {
 	let e: Environment;
@@ -68,5 +69,38 @@ suite('Code Style: BSL-источники', () => {
 		assert.strictEqual(inventory.complete, false);
 		assert.ok(inventory.errors.length);
 		await assert.rejects(() => fs.stat(file));
+	});
+	test('0023: junction не открывает вложенный проект, другой источник или каталог сборки', async function () {
+		const nested = path.join(e.dir, 'nested');
+		const extension = path.join(e.dir, 'extension');
+		const project = { ...e.project, excludedRoots: [nested], layout: { ...e.project.layout,
+			extensions: [{ dir: extension, format: 'designer' as const, name: 'Extension', isExtension: true }] } };
+		for (const name of ['nested', 'extension', 'build']) {
+			await e.write(name + '/Module.bsl');
+			const link = path.join(e.dir, 'alias-' + name);
+			try { await fs.symlink(path.join(e.dir, name), link, process.platform === 'win32' ? 'junction' : 'dir'); }
+			catch (error) {
+				if (['EPERM', 'EACCES', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) { this.skip(); }
+				throw error;
+			}
+			const uri = fileUri(path.join(link, 'Module.bsl'));
+			const selection = await provider.enumerate(project, { files: [uri] }, token);
+			assert.strictEqual(selection.complete, false);
+			assert.deepStrictEqual(selection.targets, []);
+			await assert.rejects(provider.read(project, { ...e.target, uri }, token));
+			await assert.rejects(ensureOwnedUri(project, uri));
+		}
+		const inventory = await provider.enumerate(project, {}, token);
+		assert.strictEqual(inventory.complete, false);
+		assert.deepStrictEqual(inventory.targets.map((item) => item.uri).sort(),
+			[e.target.uri, fileUri(path.join(extension, 'Module.bsl'))].sort());
+	});
+	test('0024: новая версия на диске получает новый текст до уведомления открытого редактора', async () => {
+		const uri = vscode.Uri.parse(e.target.uri);
+		const editor = await vscode.workspace.openTextDocument(uri);
+		const nextText = 'Процедура Обновлено()\r\nКонецПроцедуры\r\n';
+		assert.notStrictEqual(editor.getText(), nextText);
+		await fs.writeFile(uri.fsPath, nextText);
+		assert.strictEqual((await provider.read(e.project, e.target, token)).text, nextText);
 	});
 });

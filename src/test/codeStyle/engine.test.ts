@@ -61,6 +61,7 @@ suite('Code Style: движок', () => {
 		const good = e.issue();
 		const invalid: unknown[] = [null, [good, { ...good, location: { ...good.location, range: { start: { line: -1, character: 0 }, end: { line: 0, character: 0 } } } }],
 			[good, { ...good, location: { ...good.location, uri: fileUri(e.root + '-outside/Module.bsl') } }],
+			[good, { ...good, sourceKey: 'foreign' }],
 			[good, { ...good, fix: { kind: 'write' } }]];
 		for (const answer of invalid) {
 			const result = await run([rule('test-a', { check: () => answer as RuleIssue[] }), rule('test-b')]);
@@ -68,6 +69,22 @@ suite('Code Style: движок', () => {
 			assert.deepStrictEqual(result.pairs[0].issues, []);
 			assert.strictEqual(result.pairs[1].status, 'completed');
 		}
+	});
+	test('0032: правило получает неизменяемый контекст и не меняет снимок соседнего правила', async () => {
+		const result = await run([rule('test-a', { check: async (ctx) => {
+			assert.ok(Object.isFrozen(ctx));
+			assert.ok(Object.isFrozen(ctx.target));
+			assert.ok(Object.isFrozen(ctx.settings.options));
+			assert.throws(() => ctx.project.layout.extensions.push(ctx.project.layout.configuration!));
+			const snapshot = await ctx.read();
+			assert.throws(() => { (snapshot as { text: string }).text = ''; });
+			return [];
+		} }), rule('test-b', { check: async (ctx) => {
+			assert.ok((await ctx.read()).text);
+			assert.deepStrictEqual(ctx.project.layout.extensions, []);
+			return [];
+		} })]);
+		assert.deepStrictEqual(result.pairs.map((pair) => pair.status), ['completed', 'completed']);
 	});
 	test('0036: Связанные файлы и отмена', async () => {
 		const uri = fileUri(await e.write('Related.bsl', 'Тестовые данные'));

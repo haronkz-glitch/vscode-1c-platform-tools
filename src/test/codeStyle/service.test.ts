@@ -5,18 +5,23 @@ import { registerCodeStyleFeature, getCodeStyleService } from '../../features/co
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { environment, type Environment } from './helpers';
+import type { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
+import { deferred, environment, rule, type Environment } from './helpers';
 suite('Code Style: сервис', () => {
 	let e: Environment;
 	let service: CodeStyleService;
-	setup(async () => { e = await environment(); service = new CodeStyleService(createMockExtensionContext(e.root)); });
-	teardown(async () => { service.dispose(); await e.cleanup(); });
+	const open = () => { service = new CodeStyleService(createMockExtensionContext(e.root)); };
+	setup(async () => { e = await environment(); });
+	teardown(async () => { service?.dispose(); await e.cleanup(); });
 	test('0062: Пустые production-регистры', async () => {
+		open();
 		assert.deepStrictEqual(service.listRules(), []);
 		assert.deepStrictEqual(service.getIssues().issues, []);
 		assert.strictEqual((await service.dispatch('missing', {})).error?.code, 'unknownAction');
 	});
 	test('0063: Явный scope, результаты и события фасада', async () => {
+		open();
 		const states: string[] = [];
 		const subscription = service.onDidChangeScanState(state => states.push(state.status));
 		try {
@@ -38,6 +43,43 @@ suite('Code Style: сервис', () => {
 			subscription.dispose();
 		}
 	});
+	test('0063: очередь и выполняемые проверки доступны до завершения, dispose отклоняет поздний результат', async () => {
+		open();
+		const components = service as unknown as { rules: RuleRegistry; planner: ScanPlanner };
+		components.rules.register(rule());
+		const finish = deferred<void>();
+		components.planner.scan = async (requested, runId) => {
+			await finish.promise;
+			return { requested, runId, projectKey: e.project.key, status: 'completed', actualTargets: [],
+				pairs: [], complete: true, issues: 0, errors: [] };
+		};
+		const states: string[] = [];
+		const queryStates: string[] = [];
+		const subscription = service.onDidChangeScanState(event => {
+			states.push(event.status);
+			const scan = service.getScanState({ projectKey: e.project.key }).scans.find(item => item.runId === event.runId);
+			if (scan) { queryStates.push(scan.status); }
+		});
+		const pending = [service.scanProject(e.root), service.scanFiles(e.root, [e.target.uri]), service.scanTargets(e.root, [e.target.targetKey])];
+		try {
+			assert.ok(states.includes('queued'));
+			assert.ok(states.includes('running'));
+			assert.deepStrictEqual(queryStates, states);
+			const active = service.getScanState({ projectKey: e.project.key }).scans.map(scan => scan.status);
+			assert.ok(active.includes('queued') && active.includes('running'));
+			const before = states.length;
+			service.dispose();
+			finish.resolve();
+			assert.deepStrictEqual((await Promise.all(pending)).map(item => item.status), ['cancelled', 'cancelled', 'cancelled']);
+			assert.strictEqual(states.length, before);
+			assert.deepStrictEqual(service.getScanState().scans, []);
+		} finally {
+			service.dispose();
+			finish.resolve();
+			await Promise.all(pending);
+			subscription.dispose();
+		}
+	});
 	test('0064: Пустой каркас не читает источники', async () => {
 		const bslEnumerate = BslSourceProvider.prototype.enumerate;
 		const bslRead = BslSourceProvider.prototype.read;
@@ -51,6 +93,7 @@ suite('Code Style: сервис', () => {
 		MetadataSourceProvider.prototype.enumerate = forbidden;
 		MetadataSourceProvider.prototype.read = forbidden;
 		try {
+			open();
 			assert.strictEqual((await service.scanProject(e.root)).status, 'noApplicableRules');
 			assert.strictEqual(sourceCalls, 0);
 			assert.deepStrictEqual((await vscode.commands.getCommands(true)).filter(id => id.startsWith('1c-platform-tools.')).sort(), before.filter(id => id.startsWith('1c-platform-tools.')).sort());

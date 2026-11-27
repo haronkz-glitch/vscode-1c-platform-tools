@@ -1,0 +1,9 @@
+{
+	"folders": [
+		{ "path": "standalone" },
+		{ "path": "../workspace-templates/minimal-1c-project" }
+	],
+	"settings": {
+		"1c-platform-tools.codeStyle.maxConcurrency": 3
+	}
+}

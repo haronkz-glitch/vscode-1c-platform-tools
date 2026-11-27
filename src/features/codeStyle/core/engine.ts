@@ -1,10 +1,10 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { canonicalFileUri, compareText, issueLocationValid, stableIssueId } from './identity';
-import { persistedVersion, readPersisted, SourceDataError, sourceError } from './sourceVersion';
+import { freezeSnapshot, persistedVersion, readPersisted, verifyDescriptorVersion, SourceDataError, sourceError } from './sourceVersion';
 import type {
 	CodeStyleError, DependencySnapshot, EffectiveRuleSettings, Issue, ProjectRef, RuleDefinition,
-	RuleIssue, SourceProvider, TargetDescriptor, TargetSnapshot, PairStatus,
+	RuleContext, RuleIssue, SourceProvider, TargetDescriptor, TargetSnapshot, PairStatus,
 } from './types';
 import { ensureOwnedUri, fileUri } from '../sources/projectSource';
 
@@ -26,13 +26,22 @@ export interface EngineTargetResult {
 
 /** Checks descriptors first and shares at most one detailed read per target. */
 export class CodeStyleEngine {
+	private readonly ruleProjects = new WeakMap<ProjectRef, ProjectRef>();
+
 	async checkTarget(
 		project: ProjectRef, target: TargetDescriptor, provider: SourceProvider,
 		rules: readonly RuleDefinition[], settings: Readonly<Record<string, EffectiveRuleSettings>>,
-		token: vscode.CancellationToken, generationOf: (uri: string) => number
+		token: vscode.CancellationToken, generationOf: (uri: string) => number,
+		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token
 	): Promise<EngineTargetResult> {
 		const results: EnginePair[] = [];
 		const selected: RuleDefinition[] = [];
+		const descriptor = freezeSnapshot({ ...target, metadata: target.metadata && { ...target.metadata } });
+		let ruleProject = this.ruleProjects.get(project);
+		if (!ruleProject) {
+			ruleProject = freezeSnapshot(structuredClone(project));
+			this.ruleProjects.set(project, ruleProject);
+		}
 		const failure = (rule: RuleDefinition, status: PairStatus, code: string, error: unknown, version = ''): EnginePair => {
 			const message = error instanceof Error ? error.message : String(error);
 			if (error instanceof Error) { log.error(rule.id + ': ' + (error.stack ?? message)); }
@@ -41,14 +50,30 @@ export class CodeStyleEngine {
 					targetKey: target.targetKey, ruleId: rule.id } };
 		};
 
-		for (const rule of [...rules].sort((a, b) => compareText(a.id, b.id))) {
-			if (!rule.sourceKinds.includes(target.sourceKind) || !settings[rule.id]?.enabled) { continue; }
-			if (token.isCancellationRequested) {
+		const candidates = rules.filter((rule) => rule.sourceKinds.includes(target.sourceKind) && settings[rule.id]?.enabled)
+			.sort((a, b) => compareText(a.id, b.id));
+		let sourceVersion = '';
+		try {
+			if (candidates.length && !token.isCancellationRequested) {
+				await ensureOwnedUri(project, target.uri, target.sourceKey);
+				const configuration = target.metadata?.configurationFile;
+				if (configuration) { await ensureOwnedUri(project, fileUri(configuration), target.sourceKey); }
+				sourceVersion = await verifyDescriptorVersion(target);
+			}
+		} catch (error) {
+			const resolved = sourceError(error);
+			const status: PairStatus = resolved.code === 'dirtySource' || resolved.code === 'staleSource' ? 'stale'
+				: resolved.code === 'unsupportedSource' ? 'unsupported' : 'error';
+			for (const rule of candidates) { results.push(failure(rule, status, resolved.code, resolved)); }
+			return { pairs: results, sourceVersion: '' };
+		}
+		for (const rule of candidates) {
+			if (token.isCancellationRequested || cancellationForRule(rule.id).isCancellationRequested) {
 				results.push(failure(rule, 'cancelled', 'cancelled', 'Операция отменена.'));
 				continue;
 			}
 			try {
-				if (rule.supportsTarget?.(target) === false) {
+				if (rule.supportsTarget?.(descriptor) === false) {
 					results.push({ ruleId: rule.id, target, status: 'skipped', issues: [], sourceVersion: '', dependencies: [] });
 					continue;
 				}
@@ -59,16 +84,6 @@ export class CodeStyleEngine {
 		}
 		if (selected.length === 0) { return { pairs: results, sourceVersion: '' }; }
 
-		let sourceVersion: string;
-		try { sourceVersion = await persistedVersion(target.uri); }
-		catch (error) {
-			const resolved = sourceError(error);
-			const status: PairStatus = resolved.code === 'dirtySource' || resolved.code === 'staleSource' ? 'stale'
-				: resolved.code === 'unsupportedSource' ? 'unsupported'
-					: resolved.code === 'cancelled' ? 'cancelled' : 'error';
-			for (const rule of selected) { results.push(failure(rule, status, resolved.code, resolved)); }
-			return { pairs: results, sourceVersion: '' };
-		}
 		let detailed: Promise<TargetSnapshot> | undefined;
 		let detailedFailure: SourceDataError | undefined;
 		const read = (): Promise<TargetSnapshot> => {
@@ -76,7 +91,7 @@ export class CodeStyleEngine {
 				if (snapshot.version !== sourceVersion || snapshot.uri !== target.uri || snapshot.kind !== target.sourceKind) {
 					throw new SourceDataError('staleSource', 'Подробные данные не соответствуют снимку цели.');
 				}
-				return snapshot;
+				return freezeSnapshot(snapshot);
 			}).catch((error: unknown) => {
 				detailedFailure = sourceError(error);
 				throw detailedFailure;
@@ -92,14 +107,15 @@ export class CodeStyleEngine {
 					await ensureOwnedUri(project, uri);
 					const snapshot = await readPersisted(uri);
 					if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-					return { uri, version: snapshot.version, text: snapshot.text };
+					return Object.freeze({ uri, version: snapshot.version, text: snapshot.text });
 				})().catch((error: unknown) => { throw sourceError(error); }));
 			}
 			return related.get(uri)!;
 		};
 
 		for (const rule of selected) {
-			if (token.isCancellationRequested) {
+			const cancellation = cancellationForRule(rule.id);
+			if (token.isCancellationRequested || cancellation.isCancellationRequested) {
 				results.push(failure(rule, 'cancelled', 'cancelled', 'Операция отменена.', sourceVersion));
 				continue;
 			}
@@ -111,18 +127,19 @@ export class CodeStyleEngine {
 			let usedDetail = false;
 			try {
 				// The configuration schema/support is an implicit dependency of metadata objects.
-				const configuration = target.metadata?.configurationFile;
-				if (configuration && fileUri(configuration) !== target.uri) {
-					capture(fileUri(configuration));
+				const configuration = target.metadata && canonicalFileUri(fileUri(target.metadata.configurationFile));
+				if (configuration && configuration !== canonicalFileUri(target.uri)) {
+					capture(configuration);
 				}
-				const raw = await Promise.resolve(rule.check({
-					project, target, sourceVersion, settings: settings[rule.id], cancellation: token,
+				const context: RuleContext = {
+					project: ruleProject, target: descriptor, sourceVersion, settings: freezeSnapshot(settings[rule.id]), cancellation,
 					read: () => { usedDetail = true; return read(); }, readRelated: (uri) => {
 						capture(uri);
 						return readRelated(uri);
 					},
-				}));
-				if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+				};
+				const raw = await rule.check(Object.freeze(context));
+				if (token.isCancellationRequested || cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 				if (detailedFailure && usedDetail) { throw detailedFailure; }
 				if (!Array.isArray(raw)) { throw new Error('Правило должно возвращать массив замечаний.'); }
 				const issues = await this.normalize(raw, rule, target, settings[rule.id].severity, project, sourceVersion);
@@ -139,10 +156,14 @@ export class CodeStyleEngine {
 						// dependencies need a cheap version, not a full TextDocument load.
 						const cached = related.get(uri);
 						if (!cached) { await ensureOwnedUri(project, uri); }
-						return { uri, generation, version: cached ? (await cached).version : await persistedVersion(uri) };
+						const version = cached ? (await cached).version : await persistedVersion(uri);
+						if (uri === configuration && version !== target.metadata?.configurationVersion) {
+							throw new SourceDataError('staleSource', 'Конфигурация изменилась во время проверки.');
+						}
+						return { uri, generation, version };
 					}));
 				if (detailedFailure && usedDetail) { throw detailedFailure; }
-				if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+				if (token.isCancellationRequested || cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 				results.push({ ruleId: rule.id, target, status: 'completed', issues, sourceVersion, dependencies });
 			} catch (error) {
 				const resolved = error instanceof SourceDataError ? error : sourceError(error, 'ruleCheckFailed');
@@ -166,13 +187,20 @@ export class CodeStyleEngine {
 				(issue.anchor !== undefined && (typeof issue.anchor !== 'string' || issue.anchor.length === 0))) {
 				throw new Error('Правило вернуло некорректную локацию или сообщение.');
 			}
+			const identity = issue as Partial<Issue>;
+			if ((identity.projectKey !== undefined && identity.projectKey !== target.projectKey) ||
+				(identity.sourceKey !== undefined && identity.sourceKey !== target.sourceKey) ||
+				(identity.targetKey !== undefined && identity.targetKey !== target.targetKey)) {
+				throw new Error('Замечание относится к другой проверяемой цели.');
+			}
 			await ensureOwnedUri(project, issue.location.uri);
 			for (const location of issue.relatedLocations ?? []) { await ensureOwnedUri(project, location.uri); }
-			if (issue.fix !== undefined && !rule.fix) {
-				throw new Error('Правило предложило исправление без контракта fix.');
+			if (issue.fix !== undefined && (!rule.fix || !issue.fix || typeof issue.fix.kind !== 'string' ||
+				!issue.fix.kind.trim() || (issue.fix.description !== undefined && typeof issue.fix.description !== 'string'))) {
+				throw new Error('Правило вернуло недопустимое описание исправления.');
 			}
 			validated.push({
-				...issue,
+				message: issue.message, anchor: issue.anchor, fix: issue.fix && { ...issue.fix },
 				location: { ...issue.location, uri: canonicalFileUri(issue.location.uri) },
 				relatedLocations: issue.relatedLocations?.map((related) => ({
 					...related, uri: canonicalFileUri(related.uri),

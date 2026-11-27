@@ -20,7 +20,11 @@ suite('Code Style: реестры', () => {
 		const a = rule();
 		r.register(a);
 		assert.throws(() => r.register(rule()));
-		for (const patch of [{ category: 'invalid' }, { title: '' }, { check: null }, { sourceKinds: [] }]) {
+		for (const patch of [{ category: 'invalid' }, { title: '' }, { check: null }, { sourceKinds: [] },
+			{ id: undefined }, { id: null }, { id: false }, { id: {} }, { options: [] }, { options: new Date() },
+			{ options: { value: { type: 'boolean', default: true, min: 0 } } },
+			{ options: { value: { type: 'number', default: 0, max: Infinity } } },
+			{ options: { value: { type: 'enum', default: 'a', choices: ['a', 'a'] } } }]) {
 			assert.throws(() => r.register({ ...rule('invalid'), ...patch } as unknown as RuleDefinition));
 		}
 		assert.strictEqual(r.get(a.id), a);
