@@ -799,6 +799,7 @@ export function registerMetadataFeature(
 		}
 		await openMetadataObjectPropertiesEditor(context, {
 			objectXmlFsPath: node.resourceUri.fsPath,
+			projectRoot: node.presentationTarget?.projectKey,
 			cfgPath: node.configurationXmlAbs,
 			schemaFlag: schemaFlagFallback,
 			cwd: node.metadataRootAbs ?? path.dirname(node.resourceUri.fsPath),

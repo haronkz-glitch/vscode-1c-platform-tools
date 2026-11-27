@@ -7,6 +7,7 @@ import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadat
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
+import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { deferred, environment, rule, type Environment } from './helpers';
 suite('Code Style: сервис', () => {
 	let e: Environment;
@@ -14,11 +15,24 @@ suite('Code Style: сервис', () => {
 	const open = () => { service = new CodeStyleService(createMockExtensionContext(e.root)); };
 	setup(async () => { e = await environment(); });
 	teardown(async () => { service?.dispose(); await e.cleanup(); });
-	test('0062: Пустые production-регистры', async () => {
+	test('0062: Сервис регистрирует единственное правило и сохраняет пустой реестр действий', async () => {
 		open();
-		assert.deepStrictEqual(service.listRules(), []);
+		assert.deepStrictEqual(service.listRules().map(rule => rule.id), ['common-module-type']);
 		assert.deepStrictEqual(service.getIssues().issues, []);
 		assert.strictEqual((await service.dispatch('missing', {})).error?.code, 'unknownAction');
+	});
+	test('Ошибки повторной проверки скрывают прежние замечания по умолчанию и сохраняют историю', async () => {
+		open();
+		const store = (service as unknown as { store: IssueStore }).store;
+		const id = 'common-module-type', revision = service.getSettings(e.root)!.rules[id].revision;
+		store.setRuleRevisions(e.project.key, { [id]: revision });
+		const ticket = { ...await e.ticket(), ruleId: id, settingsRevision: revision };
+		assert.ok(await store.commit(ticket, [e.issue('old', id)], ['flag']));
+		assert.ok(store.fail({ ...ticket, sequence: 2 }, 'error'));
+		assert.deepStrictEqual(service.getIssues().issues, []);
+		assert.deepStrictEqual(service.getIssues({}, { includeScans: false }).issues, []);
+		assert.deepStrictEqual(service.getIssues({ status: 'all' }).issues.map(issue => issue.id), ['old']);
+		assert.strictEqual(service.getScanState().pairStates[0].status, 'error');
 	});
 	test('0063: Явный scope, результаты и события фасада', async () => {
 		open();
@@ -27,16 +41,16 @@ suite('Code Style: сервис', () => {
 		try {
 			const full = await service.scanProject(e.root, ['test-a']);
 			assert.strictEqual(full.requested.mode, 'full');
-			const files = await service.scanFiles(e.root, [e.target.uri]);
+			const files = await service.scanFiles(e.root, [e.target.uri], ['test-a']);
 			assert.deepStrictEqual(files.requested.files, [e.target.uri]);
-			const targets = await service.scanTargets(e.root, [e.target.targetKey]);
+			const targets = await service.scanTargets(e.root, [e.target.targetKey], ['test-a']);
 			assert.deepStrictEqual(targets.requested.targetKeys, [e.target.targetKey]);
 			for (const result of [full, files, targets]) {
 				assert.strictEqual(result.status, 'noApplicableRules');
 				assert.strictEqual(result.complete, true);
 				assert.strictEqual(result.requested.projectRoot, e.root);
 			}
-			assert.deepStrictEqual(states, ['noApplicableRules', 'noApplicableRules', 'noApplicableRules']);
+			assert.deepStrictEqual(states, Array(3).fill(['queued', 'running', 'noApplicableRules']).flat());
 			assert.ok(service.getScanState().scans.length > 0);
 		}
 		finally {
@@ -80,7 +94,7 @@ suite('Code Style: сервис', () => {
 			subscription.dispose();
 		}
 	});
-	test('0064: Пустой каркас не читает источники', async () => {
+	test('0064: Проверка без выбранных правил не читает источники', async () => {
 		const bslEnumerate = BslSourceProvider.prototype.enumerate;
 		const bslRead = BslSourceProvider.prototype.read;
 		const metadataEnumerate = MetadataSourceProvider.prototype.enumerate;
@@ -94,7 +108,7 @@ suite('Code Style: сервис', () => {
 		MetadataSourceProvider.prototype.read = forbidden;
 		try {
 			open();
-			assert.strictEqual((await service.scanProject(e.root)).status, 'noApplicableRules');
+			assert.strictEqual((await service.scanProject(e.root, [])).status, 'noApplicableRules');
 			assert.strictEqual(sourceCalls, 0);
 			assert.deepStrictEqual((await vscode.commands.getCommands(true)).filter(id => id.startsWith('1c-platform-tools.')).sort(), before.filter(id => id.startsWith('1c-platform-tools.')).sort());
 			assert.deepStrictEqual(service.getIssues().issues, []);

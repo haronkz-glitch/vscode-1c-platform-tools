@@ -221,13 +221,19 @@ suite('Code Style: Planner', () => {
 		const ticket = e.store.ticket({ ...await e.ticket(), ruleId: 'test-metadata', target,
 			settingsRevision: revision, sourceVersion: await persistedVersion(target.uri) });
 		assert.ok(await e.store.commit(ticket, [{ ...e.issue('old', 'test-metadata'), targetKey: target.targetKey }]));
-		sources.register({ kind: 'metadata', enumerate: async () => ({ targets: [], complete: false, revision: '', errors: [{ code: 'runtime', message: 'Ошибка внешнего источника' }] }), read: async () => assert.fail('Нет целей') });
+		let unsupportedSourceKeys: string[] = [];
+		sources.register({ kind: 'metadata', enumerate: async () => ({ targets: [], complete: false, revision: '',
+			unsupportedSourceKeys, errors: [{ code: 'runtime', message: 'Ошибка внешнего источника' }] }),
+			read: async () => assert.fail('Нет целей') });
 		const result = await planner.scan({ projectRoot: e.root, mode: 'full' }, 'partial', 1, token);
 		assert.strictEqual(result.complete, false);
 		assert.ok(['partial', 'error', 'unsupported'].includes(result.status));
 		assert.ok(result.pairs.filter(p => p.status === 'completed').length >= 2);
 		assert.ok(result.errors.some(error => error.code === 'runtime'));
 		assert.deepStrictEqual(e.store.getIssues({ targetKey: target.targetKey }).map((issue) => issue.id), ['old']);
+		unsupportedSourceKeys = [target.sourceKey];
+		await planner.scan({ projectRoot: e.root, mode: 'full' }, 'unsupported', 2, token);
+		assert.deepStrictEqual(e.store.getPairStates({ targetKey: target.targetKey }), []);
 	});
 	test('0054: Ошибка настроек одного правила сохраняет независимые проверки и учитывает scope', async () => {
 		const settings = new SettingsProvider(rules);

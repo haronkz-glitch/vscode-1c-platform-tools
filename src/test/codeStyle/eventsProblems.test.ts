@@ -20,6 +20,9 @@ suite('Code Style: Problems', () => {
 		assert.strictEqual(found[0].relatedInformation?.[0].location.uri.toString(), e.target.uri);
 		e.store.fail(await e.ticket(2, 'test-b'), 'error', { code: 'runtime', message: 'Тестовые данные' });
 		assert.strictEqual(diagnostics().length, 1);
+		e.store.fail(await e.ticket(3), 'error', { code: 'runtime', message: 'Ошибка чтения' });
+		assert.strictEqual(diagnostics().length, 0);
+		assert.strictEqual(e.store.getIssues({ status: 'all' }).length, 1);
 	});
 	test('0060: Объединение результатов и очистка stale', async () => {
 		await e.store.commit(await e.ticket(), [e.issue()]);

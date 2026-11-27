@@ -138,8 +138,8 @@ export class EventProjects implements vscode.Disposable {
 							});
 					});
 					this.scheduler.cancelProject(project.key);
-					if (this.auto(known)) { this.scheduler.schedule(project.root); }
 				}
+				if (this.auto(known)) { this.scheduler.schedule(project.root); }
 			}
 			if (complete) {
 				for (const [key, old] of this.known) {
@@ -172,6 +172,7 @@ export class EventProjects implements vscode.Disposable {
 					const settings = this.settings.safeRead(known?.project.root ?? root).settings;
 					const revisions = Object.fromEntries(this.rules.list().map(rule => [rule.id, settings?.rules[rule.id]?.revision]));
 					const changed = new Set(this.store.setRuleRevisions(root, revisions));
+					const wasAutomatic = known && this.auto(known);
 					if (known) {
 						for (const [id, revision] of Object.entries(revisions)) {
 							if (known.settings?.rules[id]?.revision !== revision) { changed.add(id); }
@@ -180,10 +181,17 @@ export class EventProjects implements vscode.Disposable {
 						this.watch(known);
 					}
 					if (!settings?.enabled) { this.scheduler.cancelProject(root); }
-					else if (changed.size) {
-						this.scheduler.cancelRules(root, [...changed]);
-						const enabled = [...changed].filter(id => settings.rules[id]?.enabled);
-						if (enabled.length) { this.scheduler.schedule(known?.project.root ?? root, undefined, enabled); }
+					else {
+						if (changed.size) { this.scheduler.cancelRules(root, [...changed]); }
+						if (!settings.scanOnSave) {
+							if (wasAutomatic) { this.scheduler.cancelProject(root, true); }
+						} else if (known && this.auto(known)) {
+							if (!wasAutomatic) { this.scheduler.schedule(known.project.root); }
+							else {
+								const enabled = [...changed].filter(id => settings.rules[id]?.enabled);
+								if (enabled.length) { this.scheduler.schedule(known.project.root, undefined, enabled); }
+							}
+						}
 					}
 				}
 				this.onSettingsChanged({ projectKey: root });

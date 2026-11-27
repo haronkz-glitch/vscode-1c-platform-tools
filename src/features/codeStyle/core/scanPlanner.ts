@@ -8,7 +8,7 @@ import { SettingsProvider } from './settings';
 import { CodeStyleEngine } from './engine';
 import { IssueStore, type CommitTicket } from './issueStore';
 import type {
-	CodeStyleError, PairResult, RuleDefinition, ScanResult, ScanScope, SourceKind, SourceInventory, TargetDescriptor,
+	CodeStyleError, ConfigurationProperties, PairResult, RuleDefinition, ScanResult, ScanScope, SourceKind, SourceInventory, TargetDescriptor,
 } from './types';
 
 const log = logger.scope('code-style');
@@ -214,6 +214,7 @@ export class ScanPlanner {
 			.map(([kind, entry]) => kind + ':' + entry.revision).sort(compareText).join('|');
 		let acceptedCount = 0;
 		let nextIndex = 0;
+		const configurations = new Map<string, Promise<ConfigurationProperties>>();
 
 		const checkTarget = async (target: TargetDescriptor): Promise<void> => {
 			if (token.isCancellationRequested) { return; }
@@ -232,7 +233,7 @@ export class ScanPlanner {
 			try {
 				const provider = this.sources.get(target.sourceKind)!;
 				const executed = await this.engine.checkTarget(project, target, provider, rules,
-					effective.rules, token, (uri) => this.store.fileGeneration(uri), cancellationForRule);
+					effective.rules, token, (uri) => this.store.fileGeneration(uri), cancellationForRule, configurations);
 				for (const pair of executed.pairs) {
 					const original = tickets.get(pair.ruleId)!;
 					if (pair.status !== 'skipped') {
@@ -252,7 +253,7 @@ export class ScanPlanner {
 						continue;
 					}
 					const accepted = await this.store.commit({ ...original, sourceVersion: pair.sourceVersion,
-						dependencies: pair.dependencies }, pair.issues);
+						dependencies: pair.dependencies }, pair.issues, pair.checkedPropertyKeys);
 					pairs.push({ ruleId: pair.ruleId, targetKey: target.targetKey,
 						status: accepted ? 'completed' : 'stale', issues: accepted ? pair.issues.length : 0 });
 					if (accepted) { checkedTargets.add(target.targetKey); acceptedCount += pair.issues.length; }
@@ -284,12 +285,19 @@ export class ScanPlanner {
 
 		let inventoryCurrent = this.store.projectGeneration(key) === projectEpoch &&
 			(scope.mode === 'partial' || this.store.inventoryRevision(key) === inventoryEpoch);
-		if (scope.mode === 'full' && enumerateComplete && !token.isCancellationRequested && inventoryCurrent) {
-			inventoryCurrent = this.store.reconcileFull({
-				projectKey: key, projectGeneration: projectEpoch, inventoryGeneration: inventoryEpoch, sequence,
-				ruleIds: selected.filter((rule) => !cancellationForRule(rule.id).isCancellationRequested)
-					.map((rule) => rule.id), ruleEpochs, kinds, sourceKeys: inventorySources, applicablePairs: applicable,
-			});
+		if (!token.isCancellationRequested && inventoryCurrent) {
+			const confirmed = { projectKey: key, projectGeneration: projectEpoch, inventoryGeneration: inventoryEpoch, sequence,
+				ruleIds: selected.filter(rule => !cancellationForRule(rule.id).isCancellationRequested).map(rule => rule.id),
+				ruleEpochs, applicablePairs: applicable };
+			if (scope.mode === 'full' && enumerateComplete) {
+				inventoryCurrent = this.store.reconcileFull({ ...confirmed, kinds, sourceKeys: inventorySources });
+			} else {
+				for (const [kind, inventory] of inventories) {
+					if (inventory.unsupportedSourceKeys?.length) {
+						this.store.reconcileFull({ ...confirmed, kinds: [kind], sourceKeys: inventory.unsupportedSourceKeys });
+					}
+				}
+			}
 		}
 		if (!inventoryCurrent) {
 			errors.push({ code: 'staleInventory', message: 'Состав источников изменился во время обхода.', projectKey: key });

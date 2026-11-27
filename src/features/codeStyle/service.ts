@@ -73,7 +73,15 @@ export class CodeStyleService implements vscode.Disposable {
 	getSettings(projectRoot: string): ProjectSettings | undefined {
 		return this.settings.safeRead(projectRoot).settings;
 	}
-	getIssues(filter?: IssueFilter): IssueQueryResult { return this.store.query(filter); }
+	getIssues(filter?: IssueFilter): IssueQueryResult;
+	getIssues(filter: IssueFilter, options: { includeScans: false }): Pick<IssueQueryResult, 'issues' | 'pairStates'>;
+	getIssues(filter?: IssueFilter, options?: { includeScans: false }): Pick<IssueQueryResult, 'issues' | 'pairStates'> {
+		const current: IssueFilter = { ...filter, status: filter?.status ?? 'current' };
+		if (options?.includeScans === false) {
+			return { issues: this.store.getIssues(current), pairStates: this.store.getPairStates(current) };
+		}
+		return this.store.query(current);
+	}
 	getScanState(filter?: IssueFilter): IssueQueryResult { return this.store.query(filter); }
 	scan(scope: ScanScope): Promise<ScanResult> { return this.scheduler.run(scope); }
 	scanProject(projectRoot: string, ruleIds?: readonly string[]): Promise<ScanResult> {

@@ -15,6 +15,8 @@ import { cacheFilePath, readCachedEntry, runtimeSalt, sourceFingerprint, writeCa
 
 const log = logger.scope('metadata');
 
+export class MetadataTreeChangedError extends Error {}
+
 /** Контракт с md-sparrow {@link io.github.yellowhammer.designerxml.cf.ProjectMetadataTreeDto}. */
 export interface ProjectMetadataTreeDto {
 	readonly projectRoot: string;
@@ -181,7 +183,7 @@ export async function loadProjectMetadataTree(
 	}
 	if (versions) {
 		await scope?.validate();
-		if (await fingerprintOf() !== fingerprint) { throw new Error('Исходники изменились во время чтения дерева метаданных.'); }
+		if (await fingerprintOf() !== fingerprint) { throw new MetadataTreeChangedError('Исходники изменились во время чтения дерева метаданных.'); }
 	}
 	checkCancellation();
 	await writeCached(cacheFile, fingerprint, parsed);

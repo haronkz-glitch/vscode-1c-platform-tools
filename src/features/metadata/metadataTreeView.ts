@@ -9,6 +9,9 @@ import * as fs from 'node:fs';
 import * as vscode from 'vscode';
 import { logger } from '../../shared/logger';
 import {
+	MetadataTreePresentation, metadataPresentationTarget, type PresentationTarget,
+} from '../codeStyle/presentation/metadataPresentation';
+import {
 	loadProjectMetadataTree,
 	resolveMetadataOpen,
 	type MetadataItemDto,
@@ -460,6 +463,8 @@ function templateMenuToken(kind: string | undefined): 'mdDcs' | 'mdSpreadsheet' 
 }
 
 export class MetadataLeafTreeItem extends vscode.TreeItem {
+	readonly presentationTarget?: PresentationTarget;
+
 	constructor(
 		public readonly sourceId: string,
 		public readonly groupId: string,
@@ -507,6 +512,7 @@ export class MetadataLeafTreeItem extends vscode.TreeItem {
 			this.resourceUri = vscode.Uri.file(abs);
 			this.tooltip = abs;
 		}
+		this.presentationTarget = metadataPresentationTarget(workspaceRoot, this.resourceUri, normalizedObjectType, objectBelonging);
 		if (
 			abs &&
 			(normalizedObjectType === 'ExternalReport' || normalizedObjectType === 'ExternalDataProcessor')
@@ -1595,6 +1601,7 @@ function externalSource(
 }
 
 export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.TreeItem> {
+	private readonly presentation: MetadataTreePresentation;
 	private readonly _onDidChange = new vscode.EventEmitter<vscode.TreeItem | undefined | null | void>();
 	readonly onDidChangeTreeData = this._onDidChange.event;
 
@@ -1649,6 +1656,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 		private readonly readVersions = readExternalVersions
 	) {
 		initAdoptedIcons(path.join(_context.globalStorageUri.fsPath, 'metadata-tree-icons'));
+		this.presentation = new MetadataTreePresentation(_context, leaf => this._onDidChange.fire(leaf));
 	}
 
 	/**
@@ -1880,6 +1888,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 	}
 
 	async refresh(): Promise<void> {
+		this.presentation.clearRenderedItems();
 		const generation = ++this._refreshGeneration;
 		this._lastError = undefined;
 		this._notice = undefined;
@@ -2035,6 +2044,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 	}
 
 	private rebuildItemCache(workspaceRoot: string, dto: ProjectMetadataTreeDto): void {
+		this.presentation.clearRenderedItems();
 		this._sourceItems = [];
 		this._groupsBySource.clear();
 		this._subgroupsByGroup.clear();
@@ -2214,7 +2224,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 	}
 
 	getTreeItem(element: vscode.TreeItem): vscode.TreeItem {
-		return element;
+		return element instanceof MetadataLeafTreeItem ? this.presentation.decorate(element) : element;
 	}
 
 	/** Сохранение объектного модуля меняет подпись внешнего объекта. */

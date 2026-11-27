@@ -31,6 +31,27 @@ suite('Code Style: хранилище', () => {
 			await other.cleanup();
 		}
 	});
+	test('Снимок проверенных полей и различий защищён от мутации и отзывается при инвалидации', async () => {
+		const keys = ['flag'], difference = { propertyKey: 'flag', actual: false, expected: true, message: 'Флаг' };
+		const changes: string[][] = [];
+		e.store.onDidChange(change => changes.push([...change.uris]));
+		const ticket = await e.ticket();
+		await e.store.commit(ticket, [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference] }], keys);
+		keys.push('other');
+		difference.actual = true;
+		const filter = { targetKey: ticket.target.targetKey };
+		const first = e.store.query(filter);
+		assert.deepStrictEqual(first.pairStates[0].checkedPropertyKeys, ['flag']);
+		assert.strictEqual(first.issues[0].propertyDifferences![0].actual, false);
+		(first.pairStates[0].checkedPropertyKeys as string[]).pop();
+		(first.issues[0].propertyDifferences![0] as typeof difference).actual = true;
+		assert.deepStrictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, ['flag']);
+		assert.strictEqual(e.store.query(filter).issues[0].propertyDifferences![0].actual, false);
+		await e.store.commit(await e.ticket(2), [], ['flag']);
+		e.store.invalidateUri(e.target.uri);
+		assert.strictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, undefined);
+		assert.ok(changes.every(uris => uris.includes(e.target.uri)));
+	});
 	test('0039: Инвалидация исходника и зависимости', async () => {
 		const uri = fileUri(await e.write('Related.bsl', 'dependency'));
 		const ticket = { ...await e.ticket(), dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] };
@@ -61,6 +82,20 @@ suite('Code Style: хранилище', () => {
 			assert.deepStrictEqual(e.store.getIssues().map(i => i.id), ['new']);
 			assert.strictEqual(e.store.getPairStates()[0].stale, false);
 		}
+	});
+	test('Отменённая пара теряет текущие поля и замечания, более новая проверка сохраняется', async () => {
+		const cancelled = new vscode.CancellationTokenSource();
+		try {
+			cancelled.cancel();
+			await e.store.commit(await e.ticket(1), [e.issue()], ['flag']);
+			const ticket = { ...await e.ticket(2), cancellation: cancelled.token };
+			assert.ok(e.store.fail(ticket, 'cancelled'));
+			assert.deepStrictEqual(e.store.getIssues({ status: 'current' }), []);
+			assert.strictEqual(e.store.getPairStates()[0].checkedPropertyKeys, undefined);
+			await e.store.commit(await e.ticket(3), [], ['flag']);
+			assert.strictEqual(e.store.fail(ticket, 'cancelled'), false);
+			assert.deepStrictEqual(e.store.getPairStates()[0].checkedPropertyKeys, ['flag']);
+		} finally { cancelled.dispose(); }
 	});
 	test('0042: Отказ устаревшим tickets', async () => {
 		await e.store.commit(await e.ticket(), [e.issue()]);

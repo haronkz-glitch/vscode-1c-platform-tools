@@ -116,6 +116,8 @@ suite('Code Style: события', () => {
 		createEvents = registry => new subject.CodeStyleEvents(registry, settings, e.store, queue, event => settingsEvents.push(event.projectKey));
 		events = createEvents(rules);
 		await settle();
+		assert.deepStrictEqual(scopes, [[e.root]]);
+		scopes.length = 0;
 	});
 	teardown(async () => {
 		events?.dispose();
@@ -123,6 +125,19 @@ suite('Code Style: события', () => {
 			signal.dispose();
 		}
 		await e.cleanup();
+	});
+	test('Первичная проверка выполняется один раз и учитывает настройку фоновых проверок', async () => {
+		layoutChanged.fire();
+		await settle();
+		assert.deepStrictEqual(scopes, []);
+		events.dispose();
+		auto = false;
+		events = createEvents(rules);
+		await settle();
+		assert.deepStrictEqual(scopes, []);
+		auto = true;
+		configuration.fire({ affectsConfiguration: () => true });
+		assert.deepStrictEqual(scopes, [[e.root]]);
 	});
 	test('0057: dirty немедленно скрывает замечания, save и watcher одной версии объединяются', async () => {
 		await e.store.commit(await e.ticket(), [e.issue()]);
@@ -307,5 +322,27 @@ suite('Code Style: события', () => {
 		watcher.fire(uri);
 		await settle();
 		assert.strictEqual(scopes.length, 1);
+	});
+	test('Сохранение нового модуля планирует только его файл, смена корня — один обход источника', async () => {
+		const object = vscode.Uri.file(await e.write('CommonModules/New.xml')), root = vscode.Uri.file(e.dir + '/Configuration.xml');
+		metadata.fire([object.fsPath]);
+		await settle();
+		assert.deepStrictEqual(scopes, [[e.root, identity.canonicalFileUri(object.toString()), undefined, ['metadata']]]);
+		const rootUri = root.toString();
+		const target = { ...e.target, sourceKind: 'metadata' as const, uri: object.toString() };
+		const rootVersion = await persistedVersion(rootUri);
+		const ticket = e.store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
+			dependencies: [{ uri: rootUri, version: rootVersion, generation: 0 }] });
+		assert.ok(await e.store.commit(ticket, [], ['flag']));
+		scopes.length = 0;
+		version = rootVersion;
+		metadata.fire([root.fsPath]);
+		await settle();
+		assert.deepStrictEqual(scopes, []);
+		version = 'updated-root';
+		metadata.fire([root.fsPath]);
+		await settle();
+		assert.deepStrictEqual(scopes, [[e.root, target.sourceKey, 'metadata']]);
+		assert.strictEqual(e.store.getPairStates()[0].stale, true);
 	});
 });

@@ -128,6 +128,10 @@ export class ScanScheduler implements vscode.Disposable {
 					const terminal = job.source.token.isCancellationRequested ?
 						{ ...result, status: 'cancelled' as const, complete: false } : result;
 					this.publish(terminal, job.projectGeneration);
+					if (job.background && !job.source.token.isCancellationRequested &&
+						result.errors.some(error => error.code === 'sourceInventoryChanged')) {
+						this.scheduleScope(job.scope);
+					}
 					job.resolve(terminal);
 				})
 				.finally(() => {
@@ -245,10 +249,10 @@ export class ScanScheduler implements vscode.Disposable {
 		this.cancelQueued((job) => job.source.token.isCancellationRequested);
 		this.pump();
 	}
-	cancelProject(projectKey: string): void {
+	cancelProject(projectKey: string, backgroundOnly = false): void {
 		clearTimeout(this.pending.get(projectKey)?.timer);
 		this.pending.delete(projectKey);
-		const matches = (job: Job): boolean => projectKeyOf(job.scope.projectRoot) === projectKey;
+		const matches = (job: Job): boolean => (!backgroundOnly || job.background) && projectKeyOf(job.scope.projectRoot) === projectKey;
 		this.cancelQueued(matches);
 		for (const job of this.running) { if (matches(job)) { job.source.cancel(); } }
 		this.pump();

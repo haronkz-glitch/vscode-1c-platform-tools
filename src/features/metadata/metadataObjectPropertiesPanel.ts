@@ -7,6 +7,9 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import {
+	metadataPresentationTarget, onMetadataPresentationChange, savedPropertyDiagnostics,
+} from '../codeStyle/presentation/metadataPresentation';
 import { registerFormPanel } from '../editors/formPanels';
 import { beginOpenPanel, endOpenPanel, revealOpenPanel, trackOpenPanel } from '../editors/openPanels';
 import { openFormViewer } from './formViewerPanel';
@@ -352,6 +355,7 @@ interface MetadataPanelLabels {
 
 interface OpenMetadataObjectPropertiesParams {
 	objectXmlFsPath: string;
+	projectRoot?: string;
 	cwd: string;
 	cfgPath?: string;
 	schemaFlag?: string;
@@ -2701,7 +2705,11 @@ async function openMetadataObjectPropertiesEditorInner(
 
 	const runtime = await ensureMdSparrowRuntime(context);
 	const editableType = normalizeObjectType(params.objectType ?? '');
+	const styleTarget = params.projectRoot
+		? metadataPresentationTarget(params.projectRoot, vscode.Uri.file(params.objectXmlFsPath), editableType)
+		: undefined;
 	const wantsCandidates = Boolean(params.cfgPath) && EDITABLE_CANDIDATE_TYPES.includes(editableType);
+	let displayedVersion = styleTarget && await metadataFileVersion(params.objectXmlFsPath, true);
 	const version = await metadataFileVersion(params.objectXmlFsPath);
 	const [propsResult, structureResult, candidates, enums] = await Promise.all([
 		runMdSparrowJson<MdObjectPropertiesDto>(
@@ -2760,8 +2768,20 @@ async function openMetadataObjectPropertiesEditorInner(
 	});
 	registerFormPanel(panel);
 	trackOpenPanel('objectProperties', params.objectXmlFsPath, panel);
+	const pushDiagnostics = (): void => {
+		if (styleTarget) {
+			void panel.webview.postMessage({ type: 'propertyDiagnostics', fields: savedPropertyDiagnostics(styleTarget, displayedVersion) });
+		}
+	};
+	if (styleTarget) {
+		const subscription = onMetadataPresentationChange((uris, event) => {
+			if (uris.has(styleTarget.uri) && event.projectKeys.includes(styleTarget.projectKey)) { pushDiagnostics(); }
+		});
+		panel.onDidDispose(() => subscription.dispose());
+	}
 	panel.webview.onDidReceiveMessage(
 		async (msg: { type?: string } | null) => {
+			if (msg?.type === 'ready') { pushDiagnostics(); }
 			if (msg?.type === 'loadObjectRights') {
 				void panel.webview.postMessage(await loadObjectRights(runtime, params));
 			}
@@ -2771,7 +2791,9 @@ async function openMetadataObjectPropertiesEditorInner(
 	);
 
 	if (viewModel.editable) {
-		const watch = watchMetadataFile(params.objectXmlFsPath, version);
+		const didRead = (revision: string): void => { displayedVersion = revision; pushDiagnostics(); };
+		const watch = watchMetadataFile(params.objectXmlFsPath, version, undefined,
+			displayedVersion ? { known: displayedVersion, onIdenticalContent: didRead } : undefined);
 		panel.onDidDispose(() => watch.dispose());
 		registerEditableSaveHandler(
 			context,
@@ -2783,7 +2805,8 @@ async function openMetadataObjectPropertiesEditorInner(
 			candidates,
 			enums,
 			watch,
-			subsystems
+			subsystems,
+			styleTarget && didRead
 		);
 	}
 
@@ -3592,10 +3615,13 @@ function registerEditableSaveHandler(
 	candidates: MetadataEditCandidates,
 	enums: MetadataEnumDictionary,
 	watch: MetadataFileWatch,
-	subsystemsModel?: MetadataPanelSubsystemsModel
+	subsystemsModel?: MetadataPanelSubsystemsModel,
+	onReadVersion?: (version: string) => void
 ): void {
 	const enqueue = params.enqueueMutation ?? (<T,>(fn: () => Promise<T>): Promise<T> => fn());
 	let saving = false;
+	let closed = false;
+	panel.onDidDispose(() => { closed = true; });
 	let queue: Promise<unknown> = Promise.resolve();
 
 	/** Операции панели над объектом идут по очереди, события его файла на это время откладываются. */
@@ -3606,11 +3632,11 @@ function registerEditableSaveHandler(
 	}
 
 	// Страница перечитывает объект сразу либо спрашивает, если в ней есть несохранённые правки
-	watch.onDidChange(() => void panel.webview.postMessage({ type: 'externalChange' }));
+	watch.onDidChange(() => void panel.webview.postMessage({ type: 'externalChange', syncFieldValues: !!onReadVersion }));
 
 	/** Перечитывает объект и отдаёт модель странице; при неудаче возвращает причину. */
 	async function rereadAndPushModel(): Promise<string | undefined> {
-		await watch.remember();
+		const version = await watch.remember();
 		const [propsResult, structureResult, subsystemNodes] = await Promise.all([
 			runMdSparrowJson<MdObjectPropertiesDto>(
 				runtime,
@@ -3670,6 +3696,7 @@ function registerEditableSaveHandler(
 			origin: vm.origin,
 			tabsChanged: true,
 		});
+		onReadVersion?.(version);
 		return undefined;
 	}
 
@@ -3990,6 +4017,17 @@ function registerEditableSaveHandler(
 	panel.webview.onDidReceiveMessage(
 		async (msg: MetadataPanelSaveMessage) => {
 			if (!msg) {
+				return;
+			}
+			if (msg.type === 'readSavedFields' && onReadVersion) {
+				await inTurn(async () => {
+					const version = await watch.remember();
+					const { dto } = await readCurrent();
+					if (dto && !closed) {
+						void panel.webview.postMessage({ type: 'savedFieldValues', props: dto });
+						onReadVersion(version);
+					}
+				});
 				return;
 			}
 			if (msg.type === 'createObjectForm') {

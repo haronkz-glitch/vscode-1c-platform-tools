@@ -15,7 +15,7 @@ export class CodeStyleProblemsPublisher implements vscode.Disposable {
 	private publish(change: StoreChange): void {
 		if (this.disposed) { return; }
 		for (const uri of new Set(change.uris)) {
-			const issues = this.store.getIssues({ uri });
+			const issues = this.store.getIssues({ uri, status: 'current' });
 			const diagnostics = issues.map((issue) => this.diagnostic(issue));
 			this.collection.set(vscode.Uri.parse(uri), diagnostics);
 		}

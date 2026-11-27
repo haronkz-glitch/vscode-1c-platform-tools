@@ -8,7 +8,7 @@ import { RuleRegistry } from './ruleRegistry';
 import { SettingsProvider } from './settings';
 import { IssueStore, type AffectedPair } from './issueStore';
 import { ScanScheduler } from './scheduler';
-import { isExcludedBslFile, sourceForFile, sourceRoots } from '../sources/projectSource';
+import { isExcludedBslFile, sameFile, sourceForFile, sourceRoots } from '../sources/projectSource';
 import { fileFingerprint } from '../sources/bslSource';
 import type { SourceKind } from './types';
 export type { SettingsChangedEvent } from './eventProjects';
@@ -124,18 +124,18 @@ export class CodeStyleEvents implements vscode.Disposable {
 			}
 			if (this.existence.get(id) === false) { this.existence.set(id, true); }
 			this.versions.set(id, version);
-			const affected = this.store.invalidateUri(id);
+			let dependents = this.store.invalidateUri(id).filter(item => item.targetUri !== id);
 			this.scheduler.cancelForFile(id);
 			if (known && this.projects.known.get(known.project.key) === known && kind && this.projects.auto(known, kind)) {
-				if (kind === 'metadata' && (read.created || /Configuration\.(?:xml|mdo)$/i.test(uri.fsPath) ||
-					!affected.some(item => item.targetUri === id))) {
-					const source = sourceForFile(known.project, uri.fsPath)!;
+				const source = sourceForFile(known.project, uri.fsPath)!;
+				if (kind === 'metadata' && sameFile(source.entry, uri.fsPath)) {
 					this.scheduler.scheduleSource(known.project.root, source.key, kind);
+					dependents = dependents.filter(item => item.sourceKind !== kind || item.sourceKey !== source.key);
 				} else {
 					this.scheduler.schedule(known.project.root, id, undefined, [kind]);
 				}
 			}
-			this.rescheduleAffected(affected.filter(item => item.targetUri !== id));
+			this.rescheduleAffected(dependents);
 		} catch (error) {
 			if (this.disposed || this.reads.get(id) !== read) { return; }
 			this.versions.delete(id);

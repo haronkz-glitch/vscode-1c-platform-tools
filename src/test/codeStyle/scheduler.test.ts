@@ -91,6 +91,52 @@ suite('Code Style: очередь', () => {
 			time.restore();
 		}
 	});
+	test('Сохранение при первом обходе повторяет полный фоновой запрос, если снимок дерева изменился', async () => {
+		const time = clock();
+		try {
+			scheduler.schedule(e.root);
+			time.advance(300);
+			time.fire();
+			e.store.bumpInventory(e.project.key);
+			scheduler.schedule(e.root, e.target.uri);
+			calls[0].finish({ ...result(calls[0].scope), complete: false, status: 'error',
+				errors: [{ code: 'sourceInventoryChanged', message: 'Снимок дерева изменился' }] });
+			await new Promise<void>(done => setImmediate(done));
+			time.advance(300);
+			time.fire();
+			assert.deepStrictEqual(calls.map(call => call.scope.mode).sort(), ['full', 'full', 'partial']);
+			for (const call of calls.slice(1)) {
+				call.finish({ ...result(call.scope), complete: false, status: 'error',
+					errors: [{ code: 'metadataTreeFailed', message: 'Ошибка чтения' }] });
+			}
+			await new Promise<void>(done => setImmediate(done));
+			assert.strictEqual(time.callbacks.size, 0);
+		} finally { time.restore(); }
+	});
+	test('Пересечение двух сохранений повторяет только непроверенный файл, отключение отменяет повтор', async () => {
+		const time = clock();
+		try {
+			const first = e.target.uri, second = first + '-other';
+			scheduler.schedule(e.root, first);
+			time.advance(300);
+			time.fire();
+			scheduler.schedule(e.root, second);
+			time.advance(300);
+			time.fire();
+			const inventoryChanged = (scope: ScanScope): ScanResult => ({ ...result(scope), complete: false,
+				status: 'error', errors: [{ code: 'sourceInventoryChanged', message: 'Снимок дерева изменился' }] });
+			calls[0].finish(inventoryChanged(calls[0].scope));
+			calls[1].finish(result(calls[1].scope));
+			await new Promise<void>(done => setImmediate(done));
+			time.advance(300);
+			time.fire();
+			assert.deepStrictEqual(calls.map(call => call.scope.files), [[first], [second], [first]]);
+			scheduler.cancelProject(e.project.key, true);
+			calls[2].finish(inventoryChanged(calls[2].scope));
+			await new Promise<void>(done => setImmediate(done));
+			assert.strictEqual(time.callbacks.size, 0);
+		} finally { time.restore(); }
+	});
 	test('0047: Постоянные изменения одной цели не откладывают другую и не расширяют выбор правил', () => {
 		const time = clock();
 		try {

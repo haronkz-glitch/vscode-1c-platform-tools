@@ -48,6 +48,7 @@ export interface TargetDescriptor {
 	readonly sourceRoot: string;
 	readonly format: SourceFormat;
 	readonly objectType?: string;
+	readonly objectBelonging?: string;
 	readonly name?: string;
 	readonly isSourceRoot?: boolean;
 	readonly metadata?: {
@@ -77,8 +78,14 @@ export interface DependencySnapshot {
 	readonly version: string;
 	readonly text: string;
 }
+export interface ConfigurationProperties {
+	readonly usePurposes: readonly string[];
+	readonly scriptVariant?: string;
+}
 export interface SourceInventory {
 	readonly targets: readonly TargetDescriptor[];
+	/** Confirmed unsupported roots, as distinct from temporary enumeration failures. */
+	readonly unsupportedSourceKeys?: readonly string[];
 	readonly complete: boolean;
 	readonly revision: string;
 	readonly errors: readonly CodeStyleError[];
@@ -92,6 +99,7 @@ export interface SourceProvider {
 	readonly kind: SourceKind;
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory>;
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
+	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
 }
 
 export interface PositionDto { readonly line: number; readonly character: number }
@@ -107,7 +115,17 @@ export interface RuleIssue {
 	readonly anchor?: string;
 	readonly relatedLocations?: readonly IssueLocation[];
 	readonly fix?: FixAvailability;
+	readonly profileId?: string;
+	readonly propertyDifferences?: readonly PropertyDifference[];
 }
+export interface PropertyDifference {
+	readonly propertyKey: string;
+	readonly actual: boolean | string;
+	readonly expected: boolean | string;
+	readonly message: string;
+}
+export type RuleCheckResult = readonly RuleIssue[] | { readonly issues: readonly RuleIssue[]; readonly checkedPropertyKeys?: readonly string[] }
+	| { readonly status: 'skipped' };
 export interface Issue extends RuleIssue {
 	readonly id: string;
 	readonly ruleId: string;
@@ -150,6 +168,7 @@ export interface RuleContext {
 	readonly cancellation: vscode.CancellationToken;
 	readonly sourceVersion: string;
 	read(): Promise<TargetSnapshot>;
+	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
 }
@@ -164,7 +183,7 @@ export interface RuleDefinition {
 	readonly sourceKinds: readonly SourceKind[];
 	readonly options?: Readonly<Record<string, RuleOptionDefinition>>;
 	readonly supportsTarget?: (target: TargetDescriptor) => boolean;
-	readonly check: (context: RuleContext) => readonly RuleIssue[] | Promise<readonly RuleIssue[]>;
+	readonly check: (context: RuleContext) => RuleCheckResult | Promise<RuleCheckResult>;
 	/** Declaration only: no fix execution exists in Task 1. */
 	readonly fix?: (issue: Issue) => unknown;
 }
@@ -231,9 +250,24 @@ export interface IssueFilter {
 export interface IssueQueryResult {
 	readonly issues: readonly Issue[];
 	readonly scans: readonly ScanResult[];
-	readonly pairStates: readonly { projectKey: string; ruleId: string; targetKey: string; status: PairStatus; stale: boolean; area: RuleArea; category: RuleCategory; severity: Severity; sourceKey: string; error?: CodeStyleError }[];
+	readonly pairStates: readonly PairState[];
 	readonly errors: readonly CodeStyleError[];
 	readonly complete: boolean;
+}
+export interface PairState {
+	readonly projectKey: string;
+	readonly ruleId: string;
+	readonly targetKey: string;
+	readonly sourceKey: string;
+	readonly uri: string;
+	readonly sourceVersion: string;
+	readonly area: RuleArea;
+	readonly category: RuleCategory;
+	readonly severity: Severity;
+	readonly status: PairStatus;
+	readonly stale: boolean;
+	readonly checkedPropertyKeys?: readonly string[];
+	readonly error?: CodeStyleError;
 }
 export interface StoreChange {
 	readonly reason: 'commit' | 'invalidate' | 'remove' | 'settings';

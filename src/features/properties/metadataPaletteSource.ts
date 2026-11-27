@@ -30,6 +30,9 @@ import { ensureMdSparrowRuntime } from '../metadata/mdSparrowBootstrap';
 import { runMdSparrowParamsMutation, runMdSparrowParamsRead, type MdSparrowOp } from '../metadata/mdSparrowParams';
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../metadata/mdSparrowSchemaVersion';
 import { logger } from '../../shared/logger';
+import { fileStatVersion } from '../../shared/fileVersion';
+import { savedPropertyDiagnostics, onMetadataPresentationChange, type PresentationTarget } from '../codeStyle/presentation/metadataPresentation';
+import { metadataFileVersion, watchMetadataFile, type MetadataFileWatch } from '../metadata/metadataFileChanges';
 import { onDidChangeCurrentProject } from '../../shared/workspaceProjects';
 import { applyPaletteEdits, paletteGroupsFromSpec } from './propertyPaletteSpec';
 import { extendableOf, propertyStatesOf, withPropertyStates } from '../metadata/metadataObjectEditSpec';
@@ -70,7 +73,7 @@ const enumsBySchema = new Map<string, Record<string, unknown>>();
 
 async function fileKey(filePath: string): Promise<string> {
 	try {
-		return `${filePath}|${(await fs.stat(filePath)).mtimeMs}`;
+		return `${filePath}|${fileStatVersion(await fs.stat(filePath, { bigint: true }))}`;
 	} catch {
 		return filePath;
 	}
@@ -165,6 +168,7 @@ function childNodeTypeOptions(
 
 /** Что выделено: чем читать свойства и чем их записывать. */
 interface PaletteTarget {
+	readonly presentationTarget?: PresentationTarget;
 	readonly title: string;
 	readonly subtitle: string;
 	readonly readOp: MdSparrowOp;
@@ -243,6 +247,7 @@ function targetFor(item: vscode.TreeItem): PaletteTarget | undefined {
 	const cwd = item.metadataRootAbs ?? path.dirname(filePath);
 	const external = item.objectType === 'ExternalReport' || item.objectType === 'ExternalDataProcessor';
 	return {
+		presentationTarget: item.presentationTarget,
 		title: item.name,
 		subtitle: external
 			? (item.objectType === 'ExternalReport' ? 'Внешний отчёт' : 'Внешняя обработка')
@@ -268,10 +273,14 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 	const { context, metadataTreeView, propertyPaletteProvider } = params;
 	const projectChanges = params.projectChanges ?? onDidChangeCurrentProject;
 	let timer: NodeJS.Timeout | undefined;
+	let watch: MetadataFileWatch | undefined;
 	/** Номер последнего запроса: ответ на устаревшее выделение показывать нельзя. */
 	let generation = 0;
 
 	const schedule = (byUser: boolean): void => {
+		generation++;
+		watch?.dispose();
+		watch = undefined;
 		if (timer) {
 			clearTimeout(timer);
 		}
@@ -300,20 +309,49 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 		}
 		const mine = ++generation;
 		try {
-			const { dto, tabs, schema } = await readProperties(context, target);
+			const contentVersion = target.presentationTarget && await metadataFileVersion(target.filePath);
+			const { dto, tabs, schema, version } = await readProperties(context, target);
 			if (mine !== generation) {
 				return;
 			}
-			const shown = state(target, tabs, dto);
+			const shown = state(target, tabs, dto, version);
 			// Панель сохранения незачем показывать там, где править нечего: форма, команда, макет.
 			const editable =
 				!target.locked && shown.groups.some((group) => group.rows.some((row) => row.readonly !== true));
-			propertyPaletteProvider.show(
-				PALETTE_OWNER,
-				shown,
-				editable ? (edits) => writeProperties(context, target, tabs, schema, edits) : undefined,
-				editable ? (edits) => previewProperties(context, target, edits) : undefined
-			);
+			const displayTarget = target.presentationTarget;
+			if (!byUser && displayTarget && propertyPaletteProvider.diagnostics?.target === displayTarget) {
+				propertyPaletteProvider.updateSavedValues(shown);
+			} else {
+				propertyPaletteProvider.show(
+					PALETTE_OWNER,
+					shown,
+					editable ? (edits) => writeProperties(context, target, tabs, schema, edits) : undefined,
+					editable ? (edits) => previewProperties(context, target, edits) : undefined
+				);
+			}
+			if (displayTarget && version && contentVersion) {
+				const displayed = watchMetadataFile(target.filePath, contentVersion, undefined, {
+					known: version,
+					onIdenticalContent: revision => {
+						propertyPaletteProvider.updateDiagnostics(displayTarget, savedPropertyDiagnostics(displayTarget, revision), revision);
+					},
+				});
+				watch = displayed;
+				let revision = 0;
+				displayed.onDidChange(async () => {
+					const request = ++revision;
+					if (!propertyPaletteProvider.visible || propertyPaletteProvider.diagnostics?.target !== target.presentationTarget) { return; }
+					try {
+						await displayed.remember();
+						const fresh = await readProperties(context, target);
+						if (mine === generation && request === revision) {
+							propertyPaletteProvider.updateSavedValues(state(target, fresh.tabs, fresh.dto, fresh.version));
+						}
+					} catch (error) {
+						log.warn(`палитра: не удалось обновить сохранённые значения: ${String(error)}`);
+					}
+				});
+			}
 		} catch (e) {
 			if (mine !== generation) {
 				return;
@@ -324,10 +362,19 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 	}
 
 	return [
+		onMetadataPresentationChange((uris, event) => {
+			const snapshot = propertyPaletteProvider.diagnostics;
+			const target = snapshot?.target;
+			if (target && propertyPaletteProvider.owner === PALETTE_OWNER
+				&& event.projectKeys.includes(target.projectKey) && uris.has(target.uri)) {
+				propertyPaletteProvider.updateDiagnostics(target, savedPropertyDiagnostics(target, snapshot.version));
+			}
+		}),
 		metadataTreeView.onDidChangeSelection(() => schedule(true)),
 		propertyPaletteProvider.onDidChangeVisibility(() => schedule(false)),
 		// Свойства прежнего проекта гаснут, начатое чтение в панель уже не попадёт
 		projectChanges(() => {
+			watch?.dispose();
 			if (timer) {
 				clearTimeout(timer);
 				timer = undefined;
@@ -336,6 +383,8 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 			propertyPaletteProvider.reset();
 		}),
 		new vscode.Disposable(() => {
+			watch?.dispose();
+			generation++;
 			if (timer) {
 				clearTimeout(timer);
 			}
@@ -343,8 +392,11 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 	];
 }
 
-function state(target: PaletteTarget, tabs: readonly MetadataEditTabSpec[], dto: Record<string, unknown>): PropertyPaletteState {
+function state(target: PaletteTarget, tabs: readonly MetadataEditTabSpec[], dto: Record<string, unknown>, version?: string): PropertyPaletteState {
 	return {
+		...(target.presentationTarget && {
+			diagnostics: { target: target.presentationTarget, version, fields: savedPropertyDiagnostics(target.presentationTarget, version) },
+		}),
 		title: target.title,
 		subtitle: target.subtitle,
 		groups: paletteGroupsFromSpec(tabs, dto),
@@ -370,6 +422,7 @@ function withLanguageOf(
 }
 
 interface ReadResult {
+	readonly version?: string;
 	readonly dto: Record<string, unknown>;
 	readonly tabs: readonly MetadataEditTabSpec[];
 	readonly schema: string;
@@ -384,6 +437,7 @@ async function readProperties(
 	const schema = await mdSparrowSchemaFlagFromConfigurationXml(target.schemaFrom);
 	const runtime = await ensureMdSparrowRuntime(context);
 	await ensureMdObjectKindLabels(runtime, target.cwd);
+	const version = target.presentationTarget && await metadataFileVersion(target.filePath, true);
 	const dto = objectOverride ?? (await readJson(runtime, target.readOp, target, schema));
 	if (target.readOp === 'cf-configuration-properties-get') {
 		// Ключи словаря перечислений идут с видом объекта, а пути полей конфигурации - без него.
@@ -444,7 +498,7 @@ async function readProperties(
 		propertyStatesOf(dto),
 		extendableOf(dto)
 	);
-	return { dto, tabs, schema };
+	return { dto, tabs, schema, version };
 }
 
 async function readJson(
@@ -513,7 +567,7 @@ async function previewProperties(
 	}
 	const withEdits = await childObjectDto(context, target, edits);
 	const fresh = await readProperties(context, target, withEdits);
-	return state(target, fresh.tabs, fresh.dto);
+	return state(target, fresh.tabs, fresh.dto, fresh.version);
 }
 
 /**
@@ -546,7 +600,7 @@ async function writeProperties(
 		throw new Error(written.stderr.trim() || written.stdout.trim() || `код ${written.exitCode}`);
 	}
 	const fresh = await readProperties(context, target);
-	return state(target, fresh.tabs, fresh.dto);
+	return state(target, fresh.tabs, fresh.dto, fresh.version);
 }
 
 /**

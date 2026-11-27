@@ -17,6 +17,7 @@ import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { environment, type Environment, rule, effective, token, deferred } from './helpers';
+import type { ConfigurationProperties } from '../../features/codeStyle/core/types';
 import type { MetadataSourceDto, ProjectMetadataTreeDto } from '../../features/metadata/metadataTreeService';
 // Load the unchanged provider with doubles only at the external tree/runtime boundary.
 async function isolatedProvider(e: Environment, loader?: typeof treeService.loadProjectMetadataTree) {
@@ -34,7 +35,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 	let read = async (op: unknown) => ({ exitCode: 0, stdout: op === 'cf-md-object-get' ? dto : '{"name":"Test","version":"1.0"}', stderr: '' });
 	const dependencies: Record<string, unknown> = {
 		'node:path': path, vscode, '../../../shared/projectLayout': layout,
-		'../../metadata/metadataTreeService': { loadProjectMetadataTree: loader ?? (async (_ctx: unknown, root: string,
+		'../../metadata/metadataTreeService': { MetadataTreeChangedError: treeService.MetadataTreeChangedError, loadProjectMetadataTree: loader ?? (async (_ctx: unknown, root: string,
 			cancellation: vscode.CancellationToken, captured: Map<string, string>) => {
 			for (const source of tree.sources) {
 				const entries = [source.configurationXmlRelativePath, ...source.groups.flatMap((group) => group.items.map((item) => item.relativePath))];
@@ -135,6 +136,35 @@ suite('Code Style: метаданные', () => {
 		assert.deepStrictEqual(snapshot.dto, JSON.parse(await fs.readFile(fixturePath('codeStyle', 'dto.json'), 'utf8')));
 		assert.ok(snapshot.version);
 	});
+	test('Параллельные проверки читают общий корень один раз и проверяют версию конфигурации', async () => {
+		const group = h.tree.sources[0].groups[0];
+		group.items.push({ ...group.items[0], name: 'Other', objectBelonging: 'Own',
+			relativePath: 'configuration/CommonModules/Other.xml' });
+		await e.write('CommonModules/Other.xml');
+		const targets = (await h.provider.enumerate(e.project, {}, token)).targets.filter(t => !t.isSourceRoot);
+		assert.ok(targets.some(t => t.objectBelonging === 'Own'));
+		const configuration: ConfigurationProperties = { scriptVariant: 'Russian', usePurposes: ['PersonalComputer'] };
+		h.setRead(async () => ({ exitCode: 0, stdout: JSON.stringify({ name: 'Test', version: '', ...configuration }), stderr: '' }));
+		const engine = new CodeStyleEngine(), cache = new Map<string, Promise<ConfigurationProperties>>();
+		const definition = rule('test-a', { sourceKinds: ['metadata'], check: async context => {
+			const properties = await context.readConfiguration();
+			assert.deepStrictEqual(properties, configuration);
+			assert.ok(Object.isFrozen(properties.usePurposes));
+			return { issues: [], checkedPropertyKeys: ['flag'] };
+		} });
+		const check = (target: typeof targets[number]) => engine.checkTarget(e.project, target, h.provider, [definition],
+			{ 'test-a': effective }, token, () => 0, undefined, cache);
+		const results = await Promise.all(targets.map(check));
+		assert.deepStrictEqual(results.map(r => r.pairs[0].status), ['completed', 'completed']);
+		assert.deepStrictEqual(h.calls.map(call => call.params.op), ['cf-configuration-properties-get']);
+		assert.ok(results.every(r => r.pairs[0].dependencies[0].version === targets[0].metadata!.configurationVersion));
+		await e.write('Configuration.xml', '<changed/>');
+		assert.strictEqual((await check(targets[0])).pairs[0].status, 'stale');
+		const fresh = (await h.provider.enumerate(e.project, {}, token)).targets.find(t => !t.isSourceRoot)!;
+		h.setRead(async () => ({ exitCode: 0, stdout: '{"name":"Test","version":"","usePurposes":null}', stderr: '' }));
+		assert.strictEqual((await check(fresh)).pairs[0].status, 'error');
+		assert.strictEqual(h.calls.length, 2);
+	});
 	test('0027: версии дерева защищают имя до supportsTarget и схему во время read', async () => {
 		h.setLoad(async (cancellation) => {
 			assert.strictEqual(cancellation, token);
@@ -158,6 +188,22 @@ suite('Code Style: метаданные', () => {
 		await assert.rejects(h.provider.read(e.project, fresh, token), (error: unknown) =>
 			error instanceof versions.SourceDataError && error.code === 'staleSource');
 	});
+	test('Несохранённый черновик не мешает пропуску по проверенному описанию на диске', async () => {
+		const target = (await h.provider.enumerate(e.project, {}, token)).targets.find(item => !item.isSourceRoot)!;
+		const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(target.uri));
+		const edit = new vscode.WorkspaceEdit();
+		edit.insert(document.uri, new vscode.Position(0, 0), ' ');
+		assert.ok(await vscode.workspace.applyEdit(edit));
+		try {
+			const rules = [rule('test-a', { sourceKinds: ['metadata'], supportsTarget: () => false }),
+				rule('test-b', { sourceKinds: ['metadata'], check: () => assert.fail('Нельзя проверять черновик') })];
+			const { pairs } = await new CodeStyleEngine().checkTarget(e.project, target, h.provider, rules,
+				{ 'test-a': effective, 'test-b': effective }, token, () => 0);
+			assert.deepStrictEqual(pairs.map(pair => pair.status), ['skipped', 'stale']);
+			assert.ok(await e.store.deactivatePair({ ...await e.ticket(), target }));
+			assert.strictEqual(h.runtimeCalls(), 0);
+		} finally { await document.save(); }
+	});
 	test('0029: отклоняет неправильные DTO обеих операций и защищает разделяемый снимок', async () => {
 		const targets = (await h.provider.enumerate(e.project, {}, token)).targets;
 		const object = targets.find((item) => !item.isSourceRoot)!;
@@ -172,8 +218,10 @@ suite('Code Style: метаданные', () => {
 			}
 		}
 	});
-	test('0030: отмена чтения дерева доходит до md-sparrow и не портит кэш соседнего читателя', async () => {
+	test('0030: отмена и изменение исходников во время чтения не публикуют устаревшее дерево', async () => {
 		const started = deferred<void>();
+		const scanning = deferred<void>(), resume = deferred<void>();
+		let simulateSave = false, revision = 'snapshot';
 		const cancelled = new vscode.CancellationTokenSource();
 		const stored: ProjectMetadataTreeDto[] = [];
 		const service = await loadSubject<typeof treeService>('../metadata/metadataTreeService.ts', {
@@ -182,11 +230,12 @@ suite('Code Style: метаданные', () => {
 			'./mdSparrowErrors': {}, '../../shared/sourcePaths': { detectedSourceDirs: async () => ({}) },
 			'./mdSparrowCache': {
 				cacheFilePath: () => '', readCachedEntry: async () => undefined,
-				sourceFingerprint: async () => 'snapshot', runtimeSalt: async () => '',
+				sourceFingerprint: async () => revision, runtimeSalt: async () => '',
 				writeCached: async (_file: string, _version: string, value: ProjectMetadataTreeDto) => stored.push(value),
 			},
 			'./mdSparrowParams': { supportEnabled: () => true,
 				runMdSparrowParamsRead: async (_runtime: unknown, _params: unknown, options: { token?: vscode.CancellationToken }) => {
+					if (simulateSave) { scanning.resolve(); await resume.promise; }
 					if (options.token) {
 						assert.strictEqual(options.token, cancelled.token);
 						await new Promise<void>((resolve) => {
@@ -206,6 +255,12 @@ suite('Code Style: метаданные', () => {
 			cancelled.cancel();
 			await assert.rejects(first, vscode.CancellationError);
 			assert.deepStrictEqual(await second, h.tree);
+			simulateSave = true;
+			const collision = service.loadProjectMetadataTree(context, e.root, undefined, new Map());
+			await scanning.promise;
+			revision = 'saved-another-file';
+			resume.resolve();
+			await assert.rejects(collision, service.MetadataTreeChangedError);
 			assert.deepStrictEqual(stored, [h.tree]);
 		} finally { cancelled.dispose(); }
 	});
@@ -270,10 +325,13 @@ suite('Code Style: метаданные', () => {
 		const failed = await h.provider.enumerate(e.project, {}, token);
 		assert.strictEqual(failed.complete, false);
 		assert.ok(failed.errors.length);
+		h.setLoad(async () => { throw new treeService.MetadataTreeChangedError('Дерево изменилось'); });
+		assert.strictEqual((await h.provider.enumerate(e.project, {}, token)).errors[0].code, 'sourceInventoryChanged');
 		h.setLoad(async () => h.tree);
 		h.tree.sources[0] = { ...h.tree.sources[0], schemaSupported: false };
 		const unsupported = await h.provider.enumerate(e.project, {}, token);
 		assert.strictEqual(unsupported.complete, false);
+		assert.deepStrictEqual(unsupported.unsupportedSourceKeys, [e.target.sourceKey]);
 		assert.ok(unsupported.errors.some(x => x.code === 'metadataSchemaUnsupported'));
 		h.tree.sources[0] = { ...h.tree.sources[0], schemaSupported: true };
 		const target = (await h.provider.enumerate(e.project, {}, token)).targets[0];

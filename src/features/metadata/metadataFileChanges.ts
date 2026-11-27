@@ -16,6 +16,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { directoryKey } from '../../shared/projectLayout';
+import { fileStatVersion } from '../../shared/fileVersion';
 
 const changed = new vscode.EventEmitter<readonly string[]>();
 
@@ -59,12 +60,13 @@ const SETTLE_MS = 300;
 const MISSING = 'нет файла';
 
 /**
- * Версия содержимого файла: хеш байтов. Запись того же содержимого версию не меняет.
+ * Хеш содержимого либо точная файловая ревизия для сопоставления с результатом Code Style.
  *
  * @param file - Путь к файлу
  */
-export async function metadataFileVersion(file: string): Promise<string> {
+export async function metadataFileVersion(file: string, compareStat = false): Promise<string> {
 	try {
+		if (compareStat) { return fileStatVersion(await fs.stat(file, { bigint: true })); }
 		return createHash('sha1').update(await fs.readFile(file)).digest('hex');
 	} catch {
 		return MISSING;
@@ -76,7 +78,7 @@ export interface MetadataFileWatch extends vscode.Disposable {
 	/** Содержимое на диске разошлось с запомненной версией. */
 	readonly onDidChange: vscode.Event<void>;
 	/** Запоминает версию на диске: зовётся перед каждым чтением, в том числе когда файла нет. */
-	remember(): Promise<void>;
+	remember(): Promise<string>;
 	/** Переименование или удаление объекта, после которого файла нет на месте. */
 	moved(): MetadataFileMove | undefined;
 	/**
@@ -97,13 +99,15 @@ export interface MetadataFileWatch extends vscode.Disposable {
  * @param known - Версия, с которой читали файл, от {@link metadataFileVersion}
  * @param settleMs - Пауза, после которой проверяется версия
  */
-export function watchMetadataFile(file: string, known: string, settleMs = SETTLE_MS): MetadataFileWatch {
+export function watchMetadataFile(file: string, known: string, settleMs = SETTLE_MS,
+	revisions?: { known: string; onIdenticalContent(revision: string): void }): MetadataFileWatch {
 	const key = directoryKey(file);
 	const emitter = new vscode.EventEmitter<void>();
 	const watcher = vscode.workspace.createFileSystemWatcher(
 		new vscode.RelativePattern(vscode.Uri.file(path.dirname(file)), path.basename(file))
 	);
 	let version = known;
+	let revision = revisions?.known;
 	let reported: string | undefined;
 	let move: MetadataFileMove | undefined;
 	let busy = 0;
@@ -120,7 +124,13 @@ export function watchMetadataFile(file: string, known: string, settleMs = SETTLE
 			missed = true;
 			return;
 		}
+		const currentRevision = revisions && await metadataFileVersion(file, true);
 		const current = await metadataFileVersion(file);
+		if (currentRevision && revision !== currentRevision && current === version &&
+			await metadataFileVersion(file, true) !== currentRevision) {
+			schedule();
+			return;
+		}
 		if (disposed) {
 			return;
 		}
@@ -129,9 +139,14 @@ export function watchMetadataFile(file: string, known: string, settleMs = SETTLE
 			missed = true;
 			return;
 		}
-		if (current === version || current === reported) {
+		if (current === version) {
+			if (currentRevision && revision !== currentRevision) {
+				revision = currentRevision;
+				revisions?.onIdenticalContent(currentRevision);
+			}
 			return;
 		}
+		if (current === reported) { return; }
 		reported = current;
 		emitter.fire();
 	};
@@ -172,13 +187,15 @@ export function watchMetadataFile(file: string, known: string, settleMs = SETTLE
 
 	return {
 		onDidChange: emitter.event,
-		async remember(): Promise<void> {
+		async remember(): Promise<string> {
+			revision = revisions && await metadataFileVersion(file, true);
 			version = await metadataFileVersion(file);
 			reported = undefined;
 			// Файл снова на месте: прежнее переименование или удаление к нему уже не относится
 			if (version !== MISSING) {
 				move = undefined;
 			}
+			return revision ?? version;
 		},
 		moved(): MetadataFileMove | undefined {
 			return move;

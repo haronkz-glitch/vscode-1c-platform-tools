@@ -62,13 +62,27 @@ suite('Code Style: движок', () => {
 		const invalid: unknown[] = [null, [good, { ...good, location: { ...good.location, range: { start: { line: -1, character: 0 }, end: { line: 0, character: 0 } } } }],
 			[good, { ...good, location: { ...good.location, uri: fileUri(e.root + '-outside/Module.bsl') } }],
 			[good, { ...good, sourceKey: 'foreign' }],
-			[good, { ...good, fix: { kind: 'write' } }]];
+			[good, { ...good, fix: { kind: 'write' } }], { issues: [], checkedPropertyKeys: [false] },
+			[{ ...good, propertyDifferences: [{ propertyKey: 'field', actual: null, expected: false, message: 'field' }] }]];
 		for (const answer of invalid) {
 			const result = await run([rule('test-a', { check: () => answer as RuleIssue[] }), rule('test-b')]);
 			assert.strictEqual(result.pairs[0].status, 'error');
 			assert.deepStrictEqual(result.pairs[0].issues, []);
 			assert.strictEqual(result.pairs[1].status, 'completed');
 		}
+	});
+	test('Структурированное замечание, проверенные поля и пропуск после чтения', async () => {
+		const difference = { propertyKey: 'field', actual: true, expected: false, message: 'Поле' };
+		const { pairs } = await run([
+			rule('test-a', { check: () => ({ issues: [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference] }],
+				checkedPropertyKeys: ['field'] }) }),
+			rule('test-b', { check: async context => { await context.read(); return { status: 'skipped' }; } }),
+		]);
+		assert.deepStrictEqual(pairs.map(pair => pair.status), ['completed', 'skipped']);
+		assert.deepStrictEqual(pairs[0].checkedPropertyKeys, ['field']);
+		assert.strictEqual(pairs[0].issues[0].profileId, 'profile');
+		assert.deepStrictEqual(pairs[0].issues[0].propertyDifferences, [difference]);
+		assert.strictEqual(pairs[1].checkedPropertyKeys, undefined);
 	});
 	test('0032: правило получает неизменяемый контекст и не меняет снимок соседнего правила', async () => {
 		const result = await run([rule('test-a', { check: async (ctx) => {

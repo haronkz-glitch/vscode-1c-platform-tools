@@ -31,13 +31,13 @@ export function freezeSnapshot<T>(value: T): T {
 	return value;
 }
 /** Compare against the same target and schema revisions that supplied the tree facts. */
-export async function verifyDescriptorVersion(target: TargetDescriptor): Promise<string> {
+export async function verifyDescriptorVersion(target: TargetDescriptor, allowDirty = false): Promise<string> {
 	const metadata = target.metadata;
-	const targetVersion = await persistedVersion(target.uri);
+	const targetVersion = await persistedVersion(target.uri, allowDirty);
 	if (metadata) {
 		const configUri = vscode.Uri.file(metadata.configurationFile).toString();
 		const configVersion = canonicalFileUri(configUri) === canonicalFileUri(target.uri)
-			? targetVersion : await persistedVersion(configUri);
+			? targetVersion : await persistedVersion(configUri, allowDirty);
 		if (metadata.targetVersion !== targetVersion || metadata.configurationVersion !== configVersion) {
 			throw new SourceDataError('staleSource', 'Изменились файлы, по которым построено описание metadata-цели.');
 		}
@@ -45,14 +45,14 @@ export async function verifyDescriptorVersion(target: TargetDescriptor): Promise
 	return targetVersion;
 }
 /** File metadata is a cheap source revision. No full BSL read for descriptor-only rules. */
-export async function persistedVersion(uri: string): Promise<string> {
+export async function persistedVersion(uri: string, allowDirty = false): Promise<string> {
 	const canonical = canonicalFileUri(uri);
-	assertSaved(canonical);
+	if (!allowDirty) { assertSaved(canonical); }
 	const parsed = vscode.Uri.parse(canonical);
 	let stat: import('node:fs').BigIntStats;
 	try { stat = await fs.stat(parsed.fsPath, { bigint: true }); }
 	catch (error) { throw sourceError(error); }
-	assertSaved(canonical);
+	if (!allowDirty) { assertSaved(canonical); }
 	if (!stat.isFile()) { throw new SourceDataError('unsupportedSource', 'Ожидался файл источника.'); }
 	return fileStatVersion(stat);
 }

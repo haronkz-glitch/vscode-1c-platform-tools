@@ -1,9 +1,9 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { canonicalFileUri, compareText, issueLocationValid, stableIssueId } from './identity';
-import { freezeSnapshot, persistedVersion, readPersisted, verifyDescriptorVersion, SourceDataError, sourceError } from './sourceVersion';
+import { assertSaved, freezeSnapshot, persistedVersion, readPersisted, verifyDescriptorVersion, SourceDataError, sourceError } from './sourceVersion';
 import type {
-	CodeStyleError, DependencySnapshot, EffectiveRuleSettings, Issue, ProjectRef, RuleDefinition,
+	CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue, ProjectRef, RuleDefinition,
 	RuleContext, RuleIssue, SourceProvider, TargetDescriptor, TargetSnapshot, PairStatus,
 } from './types';
 import { ensureOwnedUri, fileUri } from '../sources/projectSource';
@@ -15,6 +15,7 @@ export interface EnginePair {
 	readonly target: TargetDescriptor;
 	readonly status: PairStatus;
 	readonly issues: readonly Issue[];
+	readonly checkedPropertyKeys?: readonly string[];
 	readonly sourceVersion: string;
 	readonly dependencies: readonly { uri: string; version: string; generation: number }[];
 	readonly error?: CodeStyleError;
@@ -32,7 +33,8 @@ export class CodeStyleEngine {
 		project: ProjectRef, target: TargetDescriptor, provider: SourceProvider,
 		rules: readonly RuleDefinition[], settings: Readonly<Record<string, EffectiveRuleSettings>>,
 		token: vscode.CancellationToken, generationOf: (uri: string) => number,
-		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token
+		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token,
+		configurations = new Map<string, Promise<ConfigurationProperties>>()
 	): Promise<EngineTargetResult> {
 		const results: EnginePair[] = [];
 		const selected: RuleDefinition[] = [];
@@ -58,7 +60,8 @@ export class CodeStyleEngine {
 				await ensureOwnedUri(project, target.uri, target.sourceKey);
 				const configuration = target.metadata?.configurationFile;
 				if (configuration) { await ensureOwnedUri(project, fileUri(configuration), target.sourceKey); }
-				sourceVersion = await verifyDescriptorVersion(target);
+				// Applicability uses the verified on-disk descriptor, independent of an open draft.
+				sourceVersion = await verifyDescriptorVersion(target, true);
 			}
 		} catch (error) {
 			const resolved = sourceError(error);
@@ -125,10 +128,13 @@ export class CodeStyleEngine {
 				if (!used.has(uri)) { used.set(uri, generationOf(uri)); }
 			};
 			let usedDetail = false;
+			let rootRead: Promise<ConfigurationProperties> | undefined;
 			try {
 				// The configuration schema/support is an implicit dependency of metadata objects.
 				const configuration = target.metadata && canonicalFileUri(fileUri(target.metadata.configurationFile));
+				assertSaved(target.uri);
 				if (configuration && configuration !== canonicalFileUri(target.uri)) {
+					assertSaved(configuration);
 					capture(configuration);
 				}
 				const context: RuleContext = {
@@ -137,12 +143,35 @@ export class CodeStyleEngine {
 						capture(uri);
 						return readRelated(uri);
 					},
+					readConfiguration: () => {
+						if (!configuration || !provider.readConfiguration) {
+							throw new SourceDataError('unsupportedSource', 'Свойства конфигурационного корня недоступны.');
+						}
+						const key = JSON.stringify([target.sourceKey, configuration, target.metadata?.configurationVersion]);
+						rootRead = configurations.get(key);
+						if (!rootRead) {
+							rootRead = provider.readConfiguration(project, target, token).then(freezeSnapshot)
+								.catch((error: unknown) => { throw sourceError(error); });
+							configurations.set(key, rootRead);
+						}
+						return rootRead;
+					},
 				};
 				const raw = await rule.check(Object.freeze(context));
+				if (rootRead) { await rootRead; }
 				if (token.isCancellationRequested || cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 				if (detailedFailure && usedDetail) { throw detailedFailure; }
-				if (!Array.isArray(raw)) { throw new Error('Правило должно возвращать массив замечаний.'); }
-				const issues = await this.normalize(raw, rule, target, settings[rule.id].severity, project, sourceVersion);
+				if ('status' in raw && raw.status === 'skipped') {
+					results.push({ ruleId: rule.id, target, status: 'skipped', issues: [], sourceVersion, dependencies: [] });
+					continue;
+				}
+				const checkedPropertyKeys = 'checkedPropertyKeys' in raw ? raw.checkedPropertyKeys : undefined;
+				const entries = 'issues' in raw ? raw.issues : raw;
+				if (!Array.isArray(entries) || (checkedPropertyKeys !== undefined && (!Array.isArray(checkedPropertyKeys) ||
+					!checkedPropertyKeys.every(key => typeof key === 'string' && key.trim())))) {
+					throw new Error('Некорректный результат проверки правила.');
+				}
+				const issues = await this.normalize(entries, rule, target, settings[rule.id].severity, project, sourceVersion);
 				for (const issue of issues) {
 					for (const location of issue.relatedLocations ?? []) {
 						if (location.uri !== target.uri) { capture(location.uri); }
@@ -164,9 +193,12 @@ export class CodeStyleEngine {
 					}));
 				if (detailedFailure && usedDetail) { throw detailedFailure; }
 				if (token.isCancellationRequested || cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-				results.push({ ruleId: rule.id, target, status: 'completed', issues, sourceVersion, dependencies });
+				results.push({ ruleId: rule.id, target, status: 'completed', issues,
+					checkedPropertyKeys: checkedPropertyKeys && [...checkedPropertyKeys], sourceVersion, dependencies });
 			} catch (error) {
-				const resolved = error instanceof SourceDataError ? error : sourceError(error, 'ruleCheckFailed');
+				const resolved = token.isCancellationRequested || cancellation.isCancellationRequested
+					? new SourceDataError('cancelled', 'Операция отменена.')
+					: sourceError(error, 'ruleCheckFailed');
 				const status: PairStatus = resolved.code === 'cancelled' ? 'cancelled'
 					: resolved.code === 'unsupportedSource' ? 'unsupported'
 						: (resolved.code === 'dirtySource' || resolved.code === 'staleSource') ? 'stale' : 'error';
@@ -199,8 +231,18 @@ export class CodeStyleEngine {
 				!issue.fix.kind.trim() || (issue.fix.description !== undefined && typeof issue.fix.description !== 'string'))) {
 				throw new Error('Правило вернуло недопустимое описание исправления.');
 			}
+			if ((issue.profileId !== undefined && (typeof issue.profileId !== 'string' || !issue.profileId.trim())) ||
+				(issue.propertyDifferences !== undefined && (!Array.isArray(issue.propertyDifferences) ||
+					issue.propertyDifferences.some(d => !d || typeof d.propertyKey !== 'string' || !d.propertyKey.trim() ||
+						typeof d.message !== 'string' || !d.message.trim() || ![d.actual, d.expected].every(value =>
+							typeof value === 'boolean' || typeof value === 'string'))))) {
+				throw new Error('Правило вернуло некорректное описание отличий свойств.');
+			}
 			validated.push({
 				message: issue.message, anchor: issue.anchor, fix: issue.fix && { ...issue.fix },
+				profileId: issue.profileId,
+				propertyDifferences: issue.propertyDifferences?.map(({ propertyKey, actual, expected, message }) =>
+					({ propertyKey, actual, expected, message })),
 				location: { ...issue.location, uri: canonicalFileUri(issue.location.uri) },
 				relatedLocations: issue.relatedLocations?.map((related) => ({
 					...related, uri: canonicalFileUri(related.uri),

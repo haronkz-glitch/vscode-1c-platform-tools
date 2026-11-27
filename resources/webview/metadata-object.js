@@ -38,6 +38,25 @@
 			? structureEditsFromLists(model.structureLists)
 			: null;
 	let editFilter = '';
+	let propertyDiagnostics = {};
+
+	function paintDiagnostic(input) {
+		const path = input.getAttribute('data-path');
+		const diagnostic = propertyDiagnostics[path];
+		if (diagnostic && !fieldChanged(path)) {
+			input.dataset.codeStyle = diagnostic.state;
+			input.title = diagnostic.tooltip;
+		} else if (input.dataset.codeStyle) {
+			delete input.dataset.codeStyle;
+			input.removeAttribute('title');
+		}
+	}
+
+	window.addEventListener('message', function (event) {
+		if (event.data?.type !== 'propertyDiagnostics') { return; }
+		propertyDiagnostics = event.data.fields;
+		for (const input of contentRoot?.querySelectorAll('[data-path]') || []) { paintDiagnostic(input); }
+	});
 
 	/** Синоним из имени по правилу 1С: «ВалютаБанка» → «Валюта банка», «БИКБанка» → «БИК банка». */
 	function synonymFromName(name) {
@@ -2836,6 +2855,7 @@
 		}
 		const inputs = contentRoot.querySelectorAll('[data-path]');
 		for (const input of inputs) {
+			paintDiagnostic(input);
 			const path = input.getAttribute('data-path');
 			const control = input.getAttribute('data-control');
 			if (!path || !control) {
@@ -3084,11 +3104,30 @@
 		});
 		window.addEventListener('message', function (event) {
 			const msg = event.data;
+			if (msg?.type === 'savedFieldValues' && editedProps) {
+				for (const field of editableFields()) {
+					if (field.control !== 'check' && field.control !== 'select') { continue; }
+					const value = getPath(msg.props, field.path);
+					const dirty = fieldChanged(field.path);
+					setPath(editable.props, field.path, value);
+					if (!dirty) { setPath(editedProps, field.path, value); }
+				}
+				for (const input of contentRoot.querySelectorAll('[data-path]')) {
+					const path = input.dataset.path;
+					if (input.dataset.control === 'check') { input.checked = getPath(editedProps, path) === true; }
+					else if (input.dataset.control === 'select') { input.value = getPath(editedProps, path) ?? ''; }
+					else { continue; }
+					markRowChanged(input, path);
+				}
+				renderSaveBar();
+				return;
+			}
 			if (msg && msg.type === 'externalChange') {
 				externalStale = true;
 				// Без правок объект перечитывается сразу, с правками решает пользователь
 				if (saving || isDirty()) {
 					externalNotice = 'changed';
+					if (!saving && msg.syncFieldValues) { vscodeApi.postMessage({ type: 'readSavedFields' }); }
 				} else {
 					requestReload();
 				}
@@ -3779,4 +3818,5 @@
 	initSaveBar();
 	initExternalChange();
 	renderSaveBar();
+	vscodeApi?.postMessage({ type: 'ready' });
 })();

@@ -156,6 +156,13 @@
 		margin: 0;
 		vertical-align: middle;
 	}
+	[data-code-style="valid"] { --property-status: var(--vscode-testing-iconPassed, #258244); }
+	[data-code-style="invalid"] { --property-status: var(--vscode-testing-iconFailed, #cb3737); }
+	input[type="checkbox"][data-code-style] { accent-color: var(--property-status); }
+	input[type="checkbox"][data-code-style]:is(:not(:checked), :disabled) { box-shadow: 0 0 0 2px var(--property-status); }
+	.row-value select[data-code-style] { border-color: var(--property-status); }
+	.row-value[data-code-style] { box-shadow: inset 0 -2px var(--property-status); }
+	.row-value [data-code-style]:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 3px; }
 	.save-bar {
 		display: none;
 		gap: 8px;
@@ -273,6 +280,45 @@
 			return draft.has(row.key) ? draft.get(row.key) : (row.value || '');
 		}
 
+		function paintDiagnostic(control) {
+			const key = control.dataset.propertyKey;
+			const diagnostic = current?.diagnostics?.fields[key];
+			if (diagnostic && !draft.has(key)) {
+				control.dataset.codeStyle = diagnostic.state;
+				control.title = diagnostic.tooltip;
+			} else if (control.dataset.codeStyle) {
+				delete control.dataset.codeStyle;
+				control.removeAttribute('title');
+			}
+		}
+
+		// Keep the row objects captured by input handlers; update only the baseline and clean controls.
+		function updateSavedValues(state) {
+			const target = current?.diagnostics?.target;
+			const fresh = state.diagnostics;
+			if (!target || fresh.target.uri !== target.uri || fresh.target.projectKey !== target.projectKey) { return; }
+			current.diagnostics = fresh;
+			const incoming = new Map(state.groups.flatMap(group => group.rows.map(row => [row.key, row.value])));
+			const controls = new Map(Array.from(list.querySelectorAll('[data-property-key]'), el => [el.dataset.propertyKey, el]));
+			for (const group of current.groups) {
+				for (const row of group.rows) {
+					const control = controls.get(row.key);
+					const typing = control === document.activeElement && control.type === 'text' && control.value !== (row.value || '');
+					row.value = incoming.get(row.key);
+					if (draft.has(row.key) && draft.get(row.key) === row.value) { draft.delete(row.key); }
+					if (!control) { continue; }
+					if (!typing && !draft.has(row.key)) {
+						if (control.type === 'checkbox') { control.checked = row.value === 'true'; }
+						else if ('value' in control) { control.value = row.value || ''; }
+						else { control.textContent = displayText(row); }
+					}
+					control.closest('.row').classList.toggle('is-changed', draft.has(row.key));
+					paintDiagnostic(control);
+				}
+			}
+			syncSaveBar();
+		}
+
 		/**
 		 * Правка держится, только пока отличается от того, что показано: иначе строка снова обычная.
 		 * Перерисовки нет намеренно - иначе редактор терял бы фокус на каждом изменении.
@@ -284,6 +330,8 @@
 				draft.set(row.key, value);
 			}
 			line.classList.toggle('is-changed', draft.has(row.key));
+			const control = line.querySelector('[data-property-key]');
+			if (control) { paintDiagnostic(control); }
 			syncSaveBar();
 			if (row.rebuilds) {
 				// Состав строк зависит от значения: просим пересобрать показ, файл не трогаем
@@ -343,6 +391,9 @@
 			} else {
 				value.textContent = displayText(row);
 			}
+			const control = value.firstElementChild || value;
+			control.dataset.propertyKey = row.key;
+			paintDiagnostic(control);
 			line.append(value);
 			// Выделение переставляем классом: перерисовка вырвала бы фокус из редактора под курсором.
 			line.addEventListener('click', () => {
@@ -431,6 +482,13 @@
 			if (message.type === 'state') {
 				reset(message.state, message.editable === true);
 				saveStatus.textContent = '';
+			} else if (message.type === 'propertyDiagnostics') {
+				const target = current?.diagnostics?.target;
+				if (!target || target.uri !== message.target.uri || target.projectKey !== message.target.projectKey) { return; }
+				current.diagnostics.fields = message.fields;
+				for (const control of list.querySelectorAll('[data-property-key]')) { paintDiagnostic(control); }
+			} else if (message.type === 'savedFieldValues') {
+				updateSavedValues(message.state);
 			} else if (message.type === 'rebuilt') {
 				// Черновик держим: пересобрался только состав строк
 				current = message.state;

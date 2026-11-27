@@ -11,6 +11,7 @@
 import * as vscode from 'vscode';
 import { registerFocusedSave, SAVE_REQUEST_MESSAGE } from '../editors/formPanels';
 import { loadWebviewTemplate } from '../../shared/webviewTemplate';
+import type { PresentationTarget, PropertyDiagnostics } from '../codeStyle/presentation/metadataPresentation';
 
 export const PROPERTY_PALETTE_VIEW_ID = '1c-platform-tools-properties-palette';
 
@@ -66,6 +67,7 @@ export interface PropertyGroup {
 
 /** Состояние панели: что выделено и какие у него свойства. */
 export interface PropertyPaletteState {
+	readonly diagnostics?: { readonly target: PresentationTarget; readonly version?: string; readonly fields: PropertyDiagnostics };
 	/** Кто выделен: имя элемента, объекта, реквизита. */
 	readonly title: string;
 	/** Вид выделенного: тип элемента формы, вид объекта метаданных. */
@@ -101,6 +103,29 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 		return this._ownerId;
 	}
 
+	get diagnostics(): PropertyPaletteState['diagnostics'] {
+		return this._state?.diagnostics;
+	}
+
+	updateDiagnostics(target: PresentationTarget, fields: PropertyDiagnostics, version = this.diagnostics?.version): void {
+		if (!this._state?.diagnostics || this._state.diagnostics.target !== target) { return; }
+		this._state = { ...this._state, diagnostics: { target, version, fields } };
+		this.pushDiagnostics();
+	}
+
+	private pushDiagnostics(): void {
+		const snapshot = this.diagnostics;
+		if (snapshot && this._view?.visible) {
+			void this._view.webview.postMessage({ type: 'propertyDiagnostics', target: snapshot.target, fields: snapshot.fields });
+		}
+	}
+
+	updateSavedValues(state: PropertyPaletteState): void {
+		if (!state.diagnostics || state.diagnostics.target !== this.diagnostics?.target) { return; }
+		this._state = state;
+		void this._view?.webview.postMessage({ type: 'savedFieldValues', state });
+	}
+
 	async resolveWebviewView(view: vscode.WebviewView): Promise<void> {
 		this._view = view;
 		this._focusedSave?.dispose();
@@ -108,7 +133,10 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 			() => this._inputFocused,
 			() => this.requestSave()
 		);
-		view.onDidChangeVisibility(() => this._onDidChangeVisibility.fire());
+		view.onDidChangeVisibility(() => {
+			this.pushDiagnostics();
+			this._onDidChangeVisibility.fire();
+		});
 		view.webview.options = {
 			enableScripts: true,
 			localResourceRoots: [vscode.Uri.joinPath(this._extensionUri, 'resources')],
@@ -130,6 +158,7 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 		});
 		view.onDidDispose(() => {
 			this._view = undefined;
+			this._onDidChangeVisibility.fire();
 			this._focusedSave?.dispose();
 			this._focusedSave = undefined;
 			this.setInputFocused(false);
@@ -197,7 +226,7 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 		}
 		try {
 			const state = await handler(edits);
-			if (state) {
+			if (state && handler === this._onPreview) {
 				this._state = state;
 				void this._view?.webview.postMessage({ type: 'rebuilt', state, edits });
 			}
@@ -215,12 +244,14 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 		}
 		try {
 			const state = await handler(edits);
+			if (handler !== this._onApply) { return; }
 			if (state) {
 				this._state = state;
 			}
 			void this._view?.webview.postMessage({ type: 'applied', ok: true, state: this._state });
 			this.syncHeader();
 		} catch (e) {
+			if (handler !== this._onApply) { return; }
 			void this._view?.webview.postMessage({
 				type: 'applied',
 				ok: false,
