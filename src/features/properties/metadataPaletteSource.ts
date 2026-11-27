@@ -31,8 +31,9 @@ import { runMdSparrowParamsMutation, runMdSparrowParamsRead, type MdSparrowOp } 
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../metadata/mdSparrowSchemaVersion';
 import { logger } from '../../shared/logger';
 import { fileStatVersion } from '../../shared/fileVersion';
-import { savedPropertyDiagnostics, onMetadataPresentationChange, type PresentationTarget } from '../codeStyle/presentation/metadataPresentation';
-import { metadataFileVersion, watchMetadataFile, type MetadataFileWatch } from '../metadata/metadataFileChanges';
+import { MetadataPaletteAdapter, metadataPaletteDiagnostics } from '../codeStyle/presentation/metadataPaletteAdapter';
+import type { PresentationTarget } from '../codeStyle/presentation/metadataPresentation';
+import { metadataFileVersion } from '../metadata/metadataFileChanges';
 import { onDidChangeCurrentProject } from '../../shared/workspaceProjects';
 import { applyPaletteEdits, paletteGroupsFromSpec } from './propertyPaletteSpec';
 import { extendableOf, propertyStatesOf, withPropertyStates } from '../metadata/metadataObjectEditSpec';
@@ -272,18 +273,22 @@ function targetFor(item: vscode.TreeItem): PaletteTarget | undefined {
 export function registerMetadataPaletteSource(params: MetadataPaletteSourceParams): vscode.Disposable[] {
 	const { context, metadataTreeView, propertyPaletteProvider } = params;
 	const projectChanges = params.projectChanges ?? onDidChangeCurrentProject;
+	const diagnostics = new MetadataPaletteAdapter(propertyPaletteProvider, PALETTE_OWNER);
 	let timer: NodeJS.Timeout | undefined;
-	let watch: MetadataFileWatch | undefined;
 	/** Номер последнего запроса: ответ на устаревшее выделение показывать нельзя. */
 	let generation = 0;
 
-	const schedule = (byUser: boolean): void => {
+	const cancelSelection = (): void => {
 		generation++;
-		watch?.dispose();
-		watch = undefined;
+		diagnostics.stopWatching();
 		if (timer) {
 			clearTimeout(timer);
+			timer = undefined;
 		}
+	};
+
+	const schedule = (byUser: boolean): void => {
+		cancelSelection();
 		timer = setTimeout(() => void showSelection(byUser), SELECTION_DEBOUNCE_MS);
 	};
 
@@ -329,29 +334,10 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 					editable ? (edits) => previewProperties(context, target, edits) : undefined
 				);
 			}
-			if (displayTarget && version && contentVersion) {
-				const displayed = watchMetadataFile(target.filePath, contentVersion, undefined, {
-					known: version,
-					onIdenticalContent: revision => {
-						propertyPaletteProvider.updateDiagnostics(displayTarget, savedPropertyDiagnostics(displayTarget, revision), revision);
-					},
-				});
-				watch = displayed;
-				let revision = 0;
-				displayed.onDidChange(async () => {
-					const request = ++revision;
-					if (!propertyPaletteProvider.visible || propertyPaletteProvider.diagnostics?.target !== target.presentationTarget) { return; }
-					try {
-						await displayed.remember();
-						const fresh = await readProperties(context, target);
-						if (mine === generation && request === revision) {
-							propertyPaletteProvider.updateSavedValues(state(target, fresh.tabs, fresh.dto, fresh.version));
-						}
-					} catch (error) {
-						log.warn(`палитра: не удалось обновить сохранённые значения: ${String(error)}`);
-					}
-				});
-			}
+			diagnostics.watchSavedValues(target.filePath, contentVersion, shown.diagnostics, async () => {
+				const fresh = await readProperties(context, target);
+				return state(target, fresh.tabs, fresh.dto, fresh.version);
+			});
 		} catch (e) {
 			if (mine !== generation) {
 				return;
@@ -362,40 +348,22 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 	}
 
 	return [
-		onMetadataPresentationChange((uris, event) => {
-			const snapshot = propertyPaletteProvider.diagnostics;
-			const target = snapshot?.target;
-			if (target && propertyPaletteProvider.owner === PALETTE_OWNER
-				&& event.projectKeys.includes(target.projectKey) && uris.has(target.uri)) {
-				propertyPaletteProvider.updateDiagnostics(target, savedPropertyDiagnostics(target, snapshot.version));
-			}
-		}),
+		diagnostics,
 		metadataTreeView.onDidChangeSelection(() => schedule(true)),
 		propertyPaletteProvider.onDidChangeVisibility(() => schedule(false)),
 		// Свойства прежнего проекта гаснут, начатое чтение в панель уже не попадёт
 		projectChanges(() => {
-			watch?.dispose();
-			if (timer) {
-				clearTimeout(timer);
-				timer = undefined;
-			}
-			generation++;
+			cancelSelection();
 			propertyPaletteProvider.reset();
 		}),
-		new vscode.Disposable(() => {
-			watch?.dispose();
-			generation++;
-			if (timer) {
-				clearTimeout(timer);
-			}
-		}),
+		new vscode.Disposable(cancelSelection),
 	];
 }
 
 function state(target: PaletteTarget, tabs: readonly MetadataEditTabSpec[], dto: Record<string, unknown>, version?: string): PropertyPaletteState {
 	return {
 		...(target.presentationTarget && {
-			diagnostics: { target: target.presentationTarget, version, fields: savedPropertyDiagnostics(target.presentationTarget, version) },
+			diagnostics: metadataPaletteDiagnostics(target.presentationTarget, version),
 		}),
 		title: target.title,
 		subtitle: target.subtitle,

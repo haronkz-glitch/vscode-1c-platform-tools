@@ -476,13 +476,6 @@ body {
 	accent-color: var(--vscode-focusBorder);
 }
 
-[data-code-style="valid"] { --property-status: var(--vscode-testing-iconPassed, #258244); }
-[data-code-style="invalid"] { --property-status: var(--vscode-testing-iconFailed, #cb3737); }
-.edit-check[data-code-style] { accent-color: var(--property-status); }
-.edit-check[data-code-style]:is(:not(:checked), :disabled) { box-shadow: 0 0 0 2px var(--property-status); }
-select.edit-input[data-code-style] { border-color: var(--property-status); }
-[data-code-style]:focus-visible { outline: 2px solid var(--vscode-focusBorder); outline-offset: 3px; }
-
 .edit-chips {
 	display: flex;
 	flex-wrap: wrap;

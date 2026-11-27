@@ -43,13 +43,7 @@
 	function paintDiagnostic(input) {
 		const path = input.getAttribute('data-path');
 		const diagnostic = propertyDiagnostics[path];
-		if (diagnostic && !fieldChanged(path)) {
-			input.dataset.codeStyle = diagnostic.state;
-			input.title = diagnostic.tooltip;
-		} else if (input.dataset.codeStyle) {
-			delete input.dataset.codeStyle;
-			input.removeAttribute('title');
-		}
+		renderPropertyDiagnostic(input, diagnostic && !fieldChanged(path) ? diagnostic : undefined);
 	}
 
 	window.addEventListener('message', function (event) {

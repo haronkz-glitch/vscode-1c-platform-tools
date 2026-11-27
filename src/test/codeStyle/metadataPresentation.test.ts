@@ -5,6 +5,7 @@ import * as vscode from 'vscode';
 import { MetadataLeafTreeItem, MetadataTreeDataProvider } from '../../features/metadata/metadataTreeView';
 import { composeBadgeSvg, type ThemedIcon } from '../../features/metadata/objectBelonging';
 import { metadataPresentation, savedPropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
+import { prepareMetadataPropertiesAdapter } from '../../features/codeStyle/presentation/metadataPropertiesAdapter';
 import { getCodeStyleService, registerCodeStyleFeature } from '../../features/codeStyle/registerCodeStyleFeature';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
@@ -17,6 +18,7 @@ import { buildCommonModuleEditTabs } from '../../features/metadata/metadataObjec
 import { paletteGroupsFromSpec } from '../../features/properties/propertyPaletteSpec';
 import { registerMetadataPaletteSource } from '../../features/properties/metadataPaletteSource';
 import { PropertyPaletteViewProvider } from '../../features/properties/propertyPaletteView';
+import { loadPropertyWebviewHtml } from '../../features/properties/propertyWebviewHtml';
 import { metadataFileVersion, notifyMetadataFilesChanged, watchMetadataFile } from '../../features/metadata/metadataFileChanges';
 
 suite('Code Style: отображение результатов', () => {
@@ -58,8 +60,22 @@ suite('Code Style: отображение результатов', () => {
 		const events: unknown[] = [];
 		const listen = tree.onDidChangeTreeData(item => events.push(item));
 		const problems = () => vscode.languages.getDiagnostics(uri).filter(diagnostic => diagnostic.code === ruleId);
+		const tabInput = new vscode.EventEmitter<unknown>();
+		const tabClosed = new vscode.EventEmitter<void>();
+		const tabMessages: unknown[] = [];
+		const tab = {
+			onDidDispose: tabClosed.event,
+			webview: {
+				onDidReceiveMessage: tabInput.event,
+				postMessage: (message: unknown) => { tabMessages.push(message); return Promise.resolve(true); },
+			},
+		} as unknown as vscode.WebviewPanel;
+		const tabDiagnostics = (await prepareMetadataPropertiesAdapter(env.root, uri.fsPath, 'CommonModule'))!.attach(tab);
+		const tabMessage = () => tabMessages.at(-1);
 		try {
 			store.setRuleRevisions(env.project.key, { [ruleId]: settings.revision });
+			tabInput.fire({ type: 'ready' });
+			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
 			palette.show('metadataTree', { title: 'Test', groups: [], diagnostics: {
 				target, version: await persistedVersion(uri.toString()), fields: {},
 			} });
@@ -86,6 +102,7 @@ suite('Code Style: отображение результатов', () => {
 			assert.equal(invalid.fields[fields[2]].state, 'valid');
 			assert.equal(invalid.fields['commonModule.client'], undefined);
 			assert.deepEqual(palette.diagnostics?.fields, invalid.fields);
+			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: invalid.fields });
 			for (const state of ['invalid', 'valid'] as const) {
 				if (state === 'valid') {
 					await fs.writeFile(uri.fsPath, '<CommonModule corrected="true"/>');
@@ -95,7 +112,11 @@ suite('Code Style: отображение результатов', () => {
 					assert.deepEqual(palette.diagnostics?.fields, {});
 					assert.equal(problems().length, 0);
 					assert.ok(await store.commit(await ticket(2), [], fields));
-					assert.equal(metadataPresentation(target).fields[fields[1]].state, 'valid');
+					const valid = metadataPresentation(target);
+					assert.equal(valid.fields[fields[1]].state, 'valid');
+					assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
+					tabDiagnostics.onReadVersion(valid.sourceVersion!);
+					assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: valid.fields });
 				}
 				const item = tree.getTreeItem(module);
 				assert.ok(String(item.tooltip).includes(String(module.tooltip)));
@@ -112,10 +133,18 @@ suite('Code Style: отображение результатов', () => {
 					assert.equal(await fs.readFile(file, 'utf8'), composeBadgeSvg(tinted, ['support', 'locked'], theme));
 				}
 			}
+			tabMessages.length = 0;
+			tabClosed.fire();
+			tabInput.fire({ type: 'ready' });
 			store.removeUri(uri.toString());
+			tabDiagnostics.onReadVersion(tabDiagnostics.revisions.known);
+			assert.deepEqual(tabMessages, []);
 			assert.equal(tree.getTreeItem(module).iconPath, module.iconPath);
 			assert.deepEqual(metadataPresentation(target).fields, {});
 		} finally {
+			tabClosed.fire();
+			tabInput.dispose();
+			tabClosed.dispose();
 			for (const subscription of paletteSubscriptions) { subscription.dispose(); }
 			selection.dispose();
 			listen.dispose();
@@ -132,7 +161,8 @@ suite('Code Style: отображение результатов', () => {
 		const closed = new vscode.EventEmitter<void>();
 		const messages: unknown[] = [];
 		const view = { visible: true, onDidChangeVisibility: visibility.event, onDidDispose: closed.event,
-			webview: { onDidReceiveMessage: () => undefined, postMessage: (message: unknown) => { messages.push(message); } } };
+			webview: { asWebviewUri: (uri: vscode.Uri) => uri, cspSource: 'test-resource:',
+				onDidReceiveMessage: () => undefined, postMessage: (message: unknown) => { messages.push(message); } } };
 		try {
 			await palette.resolveWebviewView(view as unknown as vscode.WebviewView);
 			const target = { projectKey: 'project', uri: 'file:///module.xml' };
@@ -192,9 +222,12 @@ suite('Code Style: отображение результатов', () => {
 	for (const palette of [false, true]) {
 		test(`${palette ? 'палитра' : 'вкладка'}: нативные контролы, синхронизация записи, фокус и черновик`, async function () {
 			this.timeout(20000);
-			const panel = vscode.window.createWebviewPanel('testMetadataDiagnostics', 'Тест свойств', vscode.ViewColumn.Active, { enableScripts: true });
+			const extensionUri = vscode.Uri.file(fixturePath('..', '..', '..'));
+			const panel = vscode.window.createWebviewPanel('testMetadataDiagnostics', 'Тест свойств', vscode.ViewColumn.Active, {
+				enableScripts: true,
+				localResourceRoots: [vscode.Uri.joinPath(extensionUri, 'resources', 'webview')],
+			});
 			try {
-				const dir = fixturePath('..', '..', '..', 'resources', 'webview');
 				const tabs = buildCommonModuleEditTabs().map(tab => ({ ...tab, groups: tab.groups.map(group => ({ ...group,
 					fields: group.fields.map(field => !palette && field.path === 'commonModule.server' ? { ...field, readonly: true } : field),
 				})) }));
@@ -204,24 +237,13 @@ suite('Code Style: отображение результатов', () => {
 				const target = { projectKey: 'project', uri: 'file:///one/Test.xml' };
 				const state = (dto: typeof props) => ({ title: 'Test', groups: paletteGroupsFromSpec(tabs, dto), diagnostics: { target, fields: {} } });
 				const model = { tabs: tabs.map(tab => ({ ...tab, render: 'edit' })), editable: { tabs, props }, objectType: 'CommonModule' };
-				let html = await fs.readFile(path.join(dir, palette ? 'property-palette.html' : 'metadata-object.html'), 'utf8');
-				let js: string;
-				if (palette) {
-					js = html.match(/<script>([\s\S]+?)<\/script>/)![1];
-					html = html.replace(/<script>[\s\S]+?<\/script>/, '');
-				} else {
-					js = await fs.readFile(path.join(dir, 'metadata-object.js'), 'utf8');
-					const css = await fs.readFile(path.join(dir, 'metadata-object.css'), 'utf8');
-					html = html.replace(/<meta\s+http-equiv="Content-Security-Policy"[\s\S]*?\/>/, '')
-						.replace('<script src="{{JS_URI}}"></script>', '')
-						.replace('<link rel="stylesheet" href="{{CSS_URI}}" />', () => `<style>${css}</style>`)
-						.replace('{{INITIAL_JSON}}', () => JSON.stringify(model));
-				}
-				// Exercise the original renderers in Chromium. Stub only their extension-side message peer.
+				const html = await loadPropertyWebviewHtml(panel.webview, extensionUri, palette ? 'property-palette.html' : 'metadata-object.html', {
+					INITIAL_JSON: JSON.stringify(model), KIND_LABEL: 'Общий модуль', OBJECT_NAME: 'Test',
+				});
+				// Share the single VS Code bridge between the production renderer and the assertions.
+				const setup = 'const testBridge = acquireVsCodeApi(); globalThis.acquireVsCodeApi = () => testBridge;';
 				const script = `
-					const bridge = acquireVsCodeApi();
 					try {
-						((acquireVsCodeApi) => { ${js} })(() => ({ postMessage() {} }));
 						const send = data => window.dispatchEvent(new MessageEvent('message', { data }));
 						const ensure = (ok, msg) => { if (!ok) throw new Error(msg); };
 						const target = ${JSON.stringify(target)};
@@ -249,7 +271,8 @@ suite('Code Style: отображение результатов', () => {
 						ensure(!empty.checked && empty.dataset.codeStyle === 'invalid' && empty.title === bad.tooltip, 'пустой неверный флажок');
 						ensure(!global.checked && global.dataset.codeStyle === 'valid', 'пустой верный флажок');
 						ensure(getComputedStyle(empty).boxShadow !== 'none', 'контур пустого флажка');
-						ensure(reuse.tagName === 'SELECT' && reuse.dataset.codeStyle === 'invalid', 'рамка списка');
+						ensure(reuse.tagName === 'SELECT' && reuse.dataset.codeStyle === 'invalid'
+							&& getComputedStyle(reuse).borderTopColor === getComputedStyle(empty).accentColor, 'рамка списка');
 						ensure(!client.dataset.codeStyle && !comment.dataset.codeStyle, 'поля вне правила');
 						send({type:'propertyDiagnostics', target, fields:{}});
 						ensure(!empty.dataset.codeStyle && !empty.title, 'исходное оформление');
@@ -260,6 +283,15 @@ suite('Code Style: отображение результатов', () => {
 						ensure(global.checked && global.dataset.codeStyle === 'invalid', 'сохранённый флажок');
 						ensure(reuse.value === 'DURING_REQUEST' && reuse.dataset.codeStyle === 'invalid', 'сохранённый список');
 						ensure(control('comment') === comment && document.activeElement === comment && comment.value === 'Несохранённая правка', 'черновик и фокус');
+						reuse.focus();
+						ensure(getComputedStyle(reuse).outlineOffset === '3px', 'контур фокуса списка');
+						reuse.value = 'DONT_USE';
+						reuse.dispatchEvent(new Event('change'));
+						const edited = control('commonModule.returnValuesReuse');
+						ensure(!edited.dataset.codeStyle && !edited.title, 'изменённое поле');
+						edited.value = 'DURING_REQUEST';
+						edited.dispatchEvent(new Event('change'));
+						ensure(control('commonModule.returnValuesReuse').title === bad.tooltip, 'возврат к сохранённому значению');
 						if (palette) {
 							send({type:'propertyDiagnostics', target:{...target, uri:'file:///two/Test.xml'}, fields:{}});
 							ensure(global.dataset.codeStyle === 'invalid', 'чужой объект');
@@ -269,11 +301,16 @@ suite('Code Style: отображение результатов', () => {
 							ensure(locked.tagName === 'DIV' && locked.dataset.codeStyle === 'invalid' && locked.textContent === 'Нет'
 								&& getComputedStyle(locked).boxShadow !== 'none', 'контур значения только для чтения');
 						}
-						bridge.postMessage({ result:'ok' });
-					} catch (e) { bridge.postMessage({ result: String(e.stack || e) }); }
+						testBridge.postMessage({ result:'ok' });
+					} catch (e) { testBridge.postMessage({ result: String(e.stack || e) }); }
 				`;
-				const done = new Promise<string>(resolve => panel.webview.onDidReceiveMessage(msg => resolve(msg.result)));
-				panel.webview.html = html.replace('</body>', () => `<script>${script}</script></body>`);
+				const done = new Promise<string>(resolve => panel.webview.onDidReceiveMessage(msg => {
+					if (msg.result) { resolve(msg.result); }
+				}));
+				panel.webview.html = html
+					.replace('script-src ', "script-src 'nonce-test' ")
+					.replace('</head>', () => `<script nonce="test">${setup}</script></head>`)
+					.replace('</body>', () => `<script nonce="test">${script}</script></body>`);
 				assert.equal(await done, 'ok');
 			} finally {
 				panel.dispose();

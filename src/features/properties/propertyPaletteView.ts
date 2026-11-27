@@ -10,7 +10,7 @@
 
 import * as vscode from 'vscode';
 import { registerFocusedSave, SAVE_REQUEST_MESSAGE } from '../editors/formPanels';
-import { loadWebviewTemplate } from '../../shared/webviewTemplate';
+import { loadPropertyWebviewHtml } from './propertyWebviewHtml';
 import type { PresentationTarget, PropertyDiagnostics } from '../codeStyle/presentation/metadataPresentation';
 
 export const PROPERTY_PALETTE_VIEW_ID = '1c-platform-tools-properties-palette';
@@ -141,7 +141,7 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 			enableScripts: true,
 			localResourceRoots: [vscode.Uri.joinPath(this._extensionUri, 'resources')],
 		};
-		view.webview.html = await this.html();
+		view.webview.html = await loadPropertyWebviewHtml(view.webview, this._extensionUri, 'property-palette.html');
 		view.webview.onDidReceiveMessage((message: unknown) => {
 			const msg = message as { type?: string; edits?: PropertyEdits } | null;
 			if (msg?.type === 'ready') {
@@ -273,9 +273,5 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 			state: this._state,
 			editable: this._onApply !== undefined,
 		});
-	}
-
-	private async html(): Promise<string> {
-		return loadWebviewTemplate(this._extensionUri, 'property-palette.html');
 	}
 }

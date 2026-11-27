@@ -1,0 +1,26 @@
+[data-code-style="valid"] {
+	--property-status: var(--vscode-testing-iconPassed, #258244);
+}
+
+[data-code-style="invalid"] {
+	--property-status: var(--vscode-testing-iconFailed, #cb3737);
+}
+
+input[type="checkbox"][data-code-style] {
+	accent-color: var(--property-status);
+}
+
+input[type="checkbox"][data-code-style]:is(:not(:checked), :disabled) {
+	box-shadow: 0 0 0 2px var(--property-status);
+}
+
+.row-value select[data-code-style],
+select.edit-input[data-code-style] {
+	border-color: var(--property-status);
+}
+
+.row-value [data-code-style]:focus-visible,
+[data-code-style]:focus-visible {
+	outline: 2px solid var(--vscode-focusBorder);
+	outline-offset: 3px;
+}

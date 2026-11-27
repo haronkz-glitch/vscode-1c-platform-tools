@@ -24,6 +24,8 @@ function fakeView(): {
 	const webview = {
 		options: {},
 		html: '',
+		asWebviewUri: (uri: vscode.Uri) => uri,
+		cspSource: 'test-resource:',
 		postMessage: (message: unknown) => {
 			posted.push(message);
 			return Promise.resolve(true);

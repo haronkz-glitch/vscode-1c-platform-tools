@@ -7,10 +7,9 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import {
-	metadataPresentationTarget, onMetadataPresentationChange, savedPropertyDiagnostics,
-} from '../codeStyle/presentation/metadataPresentation';
+import { prepareMetadataPropertiesAdapter } from '../codeStyle/presentation/metadataPropertiesAdapter';
 import { registerFormPanel } from '../editors/formPanels';
+import { loadPropertyWebviewHtml } from '../properties/propertyWebviewHtml';
 import { beginOpenPanel, endOpenPanel, revealOpenPanel, trackOpenPanel } from '../editors/openPanels';
 import { openFormViewer } from './formViewerPanel';
 import { ensureBslModuleFile } from './bslModuleFile';
@@ -2705,11 +2704,8 @@ async function openMetadataObjectPropertiesEditorInner(
 
 	const runtime = await ensureMdSparrowRuntime(context);
 	const editableType = normalizeObjectType(params.objectType ?? '');
-	const styleTarget = params.projectRoot
-		? metadataPresentationTarget(params.projectRoot, vscode.Uri.file(params.objectXmlFsPath), editableType)
-		: undefined;
 	const wantsCandidates = Boolean(params.cfgPath) && EDITABLE_CANDIDATE_TYPES.includes(editableType);
-	let displayedVersion = styleTarget && await metadataFileVersion(params.objectXmlFsPath, true);
+	const diagnostics = await prepareMetadataPropertiesAdapter(params.projectRoot, params.objectXmlFsPath, editableType);
 	const version = await metadataFileVersion(params.objectXmlFsPath);
 	const [propsResult, structureResult, candidates, enums] = await Promise.all([
 		runMdSparrowJson<MdObjectPropertiesDto>(
@@ -2768,20 +2764,9 @@ async function openMetadataObjectPropertiesEditorInner(
 	});
 	registerFormPanel(panel);
 	trackOpenPanel('objectProperties', params.objectXmlFsPath, panel);
-	const pushDiagnostics = (): void => {
-		if (styleTarget) {
-			void panel.webview.postMessage({ type: 'propertyDiagnostics', fields: savedPropertyDiagnostics(styleTarget, displayedVersion) });
-		}
-	};
-	if (styleTarget) {
-		const subscription = onMetadataPresentationChange((uris, event) => {
-			if (uris.has(styleTarget.uri) && event.projectKeys.includes(styleTarget.projectKey)) { pushDiagnostics(); }
-		});
-		panel.onDidDispose(() => subscription.dispose());
-	}
+	const attachedDiagnostics = diagnostics?.attach(panel);
 	panel.webview.onDidReceiveMessage(
 		async (msg: { type?: string } | null) => {
-			if (msg?.type === 'ready') { pushDiagnostics(); }
 			if (msg?.type === 'loadObjectRights') {
 				void panel.webview.postMessage(await loadObjectRights(runtime, params));
 			}
@@ -2791,9 +2776,7 @@ async function openMetadataObjectPropertiesEditorInner(
 	);
 
 	if (viewModel.editable) {
-		const didRead = (revision: string): void => { displayedVersion = revision; pushDiagnostics(); };
-		const watch = watchMetadataFile(params.objectXmlFsPath, version, undefined,
-			displayedVersion ? { known: displayedVersion, onIdenticalContent: didRead } : undefined);
+		const watch = watchMetadataFile(params.objectXmlFsPath, version, undefined, attachedDiagnostics?.revisions);
 		panel.onDidDispose(() => watch.dispose());
 		registerEditableSaveHandler(
 			context,
@@ -2806,7 +2789,7 @@ async function openMetadataObjectPropertiesEditorInner(
 			enums,
 			watch,
 			subsystems,
-			styleTarget && didRead
+			attachedDiagnostics?.onReadVersion
 		);
 	}
 
@@ -4138,17 +4121,9 @@ async function loadMetadataObjectHtml(
 	extensionUri: vscode.Uri,
 	viewModel: MetadataPanelViewModel
 ): Promise<string> {
-	const templateUri = vscode.Uri.joinPath(extensionUri, 'resources', 'webview', 'metadata-object.html');
-	const bytes = await vscode.workspace.fs.readFile(templateUri);
-	const template = new TextDecoder('utf-8').decode(bytes);
-	const cssUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'webview', 'metadata-object.css'));
-	const jsUri = webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', 'webview', 'metadata-object.js'));
-	const initialJson = JSON.stringify(viewModel).replaceAll('<', String.raw`\u003c`);
-	return template
-		.replaceAll('{{CSP_SOURCE}}', () => webview.cspSource)
-		.replaceAll('{{CSS_URI}}', () => cssUri.toString())
-		.replaceAll('{{JS_URI}}', () => jsUri.toString())
-		.replaceAll('{{INITIAL_JSON}}', () => initialJson)
-		.replaceAll('{{KIND_LABEL}}', () => escapeHtml(viewModel.objectKindLabel))
-		.replaceAll('{{OBJECT_NAME}}', () => escapeHtml(viewModel.internalName));
+	return loadPropertyWebviewHtml(webview, extensionUri, 'metadata-object.html', {
+		INITIAL_JSON: JSON.stringify(viewModel).replaceAll('<', String.raw`\u003c`),
+		KIND_LABEL: escapeHtml(viewModel.objectKindLabel),
+		OBJECT_NAME: escapeHtml(viewModel.internalName),
+	});
 }
