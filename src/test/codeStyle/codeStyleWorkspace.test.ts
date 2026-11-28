@@ -1,6 +1,8 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
@@ -15,9 +17,9 @@ import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
-import { projectKeyOf } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
 import { listCandidates } from '../../shared/workspaceProjects';
-import type { RuleSettingsPatch } from '../../features/codeStyle/core/types';
+import type { RangeDto, RuleSettingsPatch } from '../../features/codeStyle/core/types';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { deferred, rule } from './helpers';
@@ -85,6 +87,136 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
 			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
 			await cleanupTestWorkspace(temp);
+		}
+	});
+
+	test('block-blank-lines: импорт, проблемы, настройки, повторная проверка и восстановление', async function () {
+		this.timeout(10000);
+		const folder = folderUri('standalone');
+		const projectRoot = folder.fsPath;
+		const filename = `block-blank-lines-${randomUUID()}.bsl`;
+		const file = vscode.Uri.joinPath(folder, filename);
+		const otherFile = vscode.Uri.joinPath(folder, 'CommonModules', 'Пример', 'Ext', 'Module.bsl');
+		const header = 'Процедура ОбработкаДанных()';
+		const footer = 'КонецПроцедуры';
+		const body = ['    Действие1();', '    Действие2();', '    Действие3();', '    Действие4();'];
+		const invalid = [header, ...body, footer, ''].join('\n');
+		const corrected = [header, '', ...body, '', footer, ''].join('\n');
+		const importDir = vscode.Uri.file(await createTestWorkspace({ template: 'empty-project' }));
+		const source = vscode.Uri.joinPath(importDir, 'block-blank-lines.js');
+		const globalStorageUri = vscode.Uri.joinPath(importDir, 'globalStorage');
+		const context = { ...createMockExtensionContext(projectRoot), globalStorageUri, globalStoragePath: globalStorageUri.fsPath };
+		const storage = new UserRuleStorage(context.globalStorageUri);
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const files = vscode.workspace.getConfiguration('files');
+		const watcherExclude = files.inspect<Record<string, boolean>>('watcherExclude')?.globalValue;
+		const key = 'codeStyle.projectRules';
+		const previous = cfg.inspect(key)?.globalValue;
+		const auto = cfg.inspect('codeStyle.scanOnSave')?.globalValue;
+		const id = 'block-blank-lines';
+		const neighbor = 'block-blank-lines-neighbor';
+		const ranges = [[0, header.length - 1, 0, header.length], [5, 0, 5, footer.length]];
+		const coordinates = ({ start, end }: RangeDto) => [start.line, start.character, end.line, end.character];
+		const scan = async (service: CodeStyleService, uri = file, ruleId = id) => {
+			const bytes = await fs.readFile(uri.fsPath);
+			const result = await service.scan({ projectRoot, mode: 'partial', files: [uri.toString()], ruleIds: [ruleId] });
+			assert.deepEqual(await fs.readFile(uri.fsPath), bytes);
+			return result;
+		};
+		const assertIssues = (service: CodeStyleService, severity?: 'warning' | 'hint') => {
+			const uri = canonicalFileUri(file.toString());
+			const issues = service.getIssues({ ruleId: id }).issues;
+			assert.deepEqual(issues.map(issue => [issue.ruleId, issue.severity, issue.location.uri, coordinates(issue.location.range)]),
+				severity ? ranges.map(range => [id, severity, uri, range]) : []);
+			const diagnostics = vscode.languages.getDiagnostics(file).filter(diagnostic => diagnostic.code === id);
+			const diagnosticSeverity = severity === 'hint' ? vscode.DiagnosticSeverity.Hint : vscode.DiagnosticSeverity.Warning;
+			assert.deepEqual(diagnostics.map(diagnostic => [diagnostic.source, diagnostic.severity, coordinates(diagnostic.range), diagnostic.message]),
+				issues.map(issue => ['1C Code Style', diagnosticSeverity, coordinates(issue.location.range), issue.message]));
+		};
+		let service: CodeStyleService | undefined;
+		let loader: UserRuleLoader | undefined;
+		let tree: IssuesTreeProvider | undefined;
+		try {
+			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
+			// Явные проверки теста не должны пересекаться с отложенными уведомлениями о записи файла.
+			await files.update('watcherExclude', { ...watcherExclude, [`**/${filename}`]: true }, vscode.ConfigurationTarget.Global);
+			await fs.writeFile(file.fsPath, invalid, { flag: 'wx' });
+			await listCandidates();
+			service = new CodeStyleService(context);
+			loader = new UserRuleLoader(storage, service);
+			assert.equal(service.listRules().some(rule => rule.id === id), false);
+			await fs.copyFile(fixturePath('..', '..', '..', 'user-rules', 'block-blank-lines.js'), source.fsPath);
+			assert.equal(createRequire(__filename)(source.fsPath).apiVersion, 1);
+			assert.equal((await loader.importScript(source)).ruleId, id);
+			const imported = service.listRules().find(rule => rule.id === id);
+			assert.equal(imported?.origin, 'user');
+			assert.equal(imported?.options, undefined);
+			assertIssues(service);
+
+			service.addUserRule(rule(neighbor, { check: ctx => [{
+				message: 'Соседнее замечание',
+				location: { uri: ctx.target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 8 } } },
+			}] }));
+			const other = await scan(service, otherFile, neighbor);
+			assert.equal(other.status, 'completed', JSON.stringify(other.errors));
+			const [otherIssue] = service.getIssues({ ruleId: neighbor }).issues;
+			assert.ok(otherIssue);
+			const first = await scan(service);
+			assert.equal(first.status, 'completed', JSON.stringify(first.errors));
+			assertIssues(service, 'warning');
+			tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
+			const ruleNodes = tree.getChildren().flatMap(group => tree!.getChildren(group));
+			const importedNode = ruleNodes.find(node => node.kind === 'rule' && node.ruleId === id);
+			assert.ok(importedNode?.kind === 'rule');
+			assert.deepEqual(importedNode.children.map(node => coordinates(node.issue.location.range)), ranges);
+
+			await fs.writeFile(file.fsPath, corrected);
+			const second = await scan(service);
+			assert.equal(second.status, 'completed', JSON.stringify(second.errors));
+			assertIssues(service);
+			assert.deepEqual(service.getIssues({ ruleId: neighbor }).issues, [otherIssue]);
+			assert.equal(vscode.languages.getDiagnostics(otherFile).find(diagnostic => diagnostic.code === neighbor)?.message, otherIssue.message);
+
+			const update = async (current: CodeStyleService, patch: RuleSettingsPatch) => {
+				const updated = deferred<void>();
+				const sub = current.onDidChangeSettings(event => { if (event.projectKey === projectKeyOf(projectRoot)) { updated.resolve(); } });
+				try {
+					await current.updateRuleSettings(projectRoot, [{ ruleId: id, patch }]);
+					await updated.promise;
+				} finally { sub.dispose(); }
+			};
+			await fs.writeFile(file.fsPath, invalid);
+			await update(service, { enabled: false });
+			const disabled = await scan(service);
+			assert.equal(disabled.status, 'noApplicableRules');
+			assert.deepEqual(disabled.pairs, []);
+			assertIssues(service);
+
+			await update(service, { enabled: true, severity: 'hint' });
+			const changed = await scan(service);
+			assert.equal(changed.status, 'completed', JSON.stringify(changed.errors));
+			assertIssues(service, 'hint');
+			await fs.unlink(source.fsPath);
+			tree.dispose();
+			tree = undefined;
+			loader.dispose();
+			service.dispose();
+
+			service = new CodeStyleService(context);
+			loader = new UserRuleLoader(storage, service);
+			assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
+			const restored = await scan(service);
+			assert.equal(restored.status, 'completed', JSON.stringify(restored));
+			assertIssues(service, 'hint');
+		} finally {
+			tree?.dispose();
+			loader?.dispose();
+			service?.dispose();
+			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
+			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
+			await fs.rm(file.fsPath, { force: true });
+			await files.update('watcherExclude', watcherExclude, vscode.ConfigurationTarget.Global);
+			await cleanupTestWorkspace(importDir.fsPath);
 		}
 	});
 
