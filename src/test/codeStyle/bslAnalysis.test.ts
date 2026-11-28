@@ -1,0 +1,107 @@
+import * as assert from 'node:assert/strict';
+import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+
+const uri = 'file:///test/Module.bsl';
+const cancellation = { isCancellationRequested: false };
+const analyze = (text: string) => analyzeBsl({ uri, version: 'fixture', text }, cancellation);
+function modelOf(text: string) {
+	const result = analyze(text);
+	assert.equal(result.status, 'ready');
+	return result.model;
+}
+
+suite('Code Style: общая структурная модель BSL', () => {
+	test('Порядок тел, родители, общие границы и номера конструкций', () => {
+		const model = modelOf([
+			'&AtClient', 'Асинх Процедура Main(', '  Value = Get(Values[0])) Экспорт',
+			' Если A Тогда // начало', '  For Each V In Value Do', '  EndDo;',
+			' ElsIf Next(', '   Value) Then', '  While Ready Do Work();', '  EndDo;',
+			' Else', '  Try', '  Except', '   For I = 1 To 2 Do', '    Work(); EndDo;', '  EndTry;',
+			' EndIf;', 'КонецПроцедуры', 'Function F()', 'EndFunction',
+		].join('\n'));
+		assert.deepEqual(model.bodies.map(b => [b.kind, b.parentIndex, b.constructIndex, b.headerStart.text, b.headerEnd.text, b.boundary.text]), [
+			['procedure', null, 0, 'Процедура', 'Экспорт', 'КонецПроцедуры'],
+			['if', 0, 1, 'Если', 'Тогда', 'ElsIf'],
+			['for', 1, 2, 'For', 'Do', 'EndDo'],
+			['elsif', 0, 1, 'ElsIf', 'Then', 'Else'],
+			['while', 3, 4, 'While', 'Do', 'EndDo'],
+			['else', 0, 1, 'Else', 'Else', 'EndIf'],
+			['try', 5, 6, 'Try', 'Try', 'Except'],
+			['except', 5, 6, 'Except', 'Except', 'EndTry'],
+			['for', 7, 8, 'For', 'Do', 'EndDo'],
+			['function', null, 9, 'Function', ')', 'EndFunction'],
+		]);
+		assert.deepEqual(model.bodies.filter(b => b.inlineStart).map(b => b.kind), ['while']);
+		assert.deepEqual(model.bodies.filter(b => b.inlineEnd).map(b => b.kind), ['for']);
+		assert.equal(model.bodies[1].boundary, model.bodies[3].headerStart);
+		assert.equal(model.bodies[1].boundary.range.start.line, 6);
+		assert.equal(model.bodies[3].headerEnd.range.end.line, 7);
+		for (const body of model.bodies) {
+			for (const token of [body.headerStart, body.headerEnd, body.boundary]) { assert.ok(model.tokens.includes(token)); }
+		}
+	});
+
+	test('Физические строки, UTF-16 и лексемы сохранены при LF, CR и CRLF', () => {
+		const lines = [
+			'\ufeff\t&AtClient', 'aSyNc Function F() Export // текст 😀',
+			'  X = "EndIf ""a"" 😀', '  // " между фрагментами', '\t', '\t|#Delete";',
+			"  D = '20261128'; A = obj. // метод", '     If(); Goto ~EndIf;',
+			'#Область Demo', ' ЕслиГотово = 123;', '#КонецОбласти', 'EndFunction',
+		];
+		for (const eol of ['\n', '\r', '\r\n']) {
+			const text = lines.join(eol);
+			const model = modelOf(text);
+			assert.equal(model.uri, uri);
+			assert.equal(model.sourceVersion, 'fixture');
+			assert.equal(model.text, text);
+			assert.deepEqual(model.lines, lines);
+			assert.deepEqual(model.nonBlankPrefix, [0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11]);
+			assert.deepEqual(model.tokens.filter(t => t.keyword).map(t => t.keyword), ['async', 'function', 'export', 'endfunction']);
+			assert.deepEqual(model.tokens.filter(t => t.kind !== 'word' && t.kind !== 'symbol').map(t => [t.kind, t.text]), [
+				['annotation', '&AtClient'], ['comment', '// текст 😀'], ['string', '"EndIf ""a"" 😀'],
+				['comment', '// " между фрагментами'], ['string', '|#Delete"'], ['date', "'20261128'"],
+				['comment', '// метод'], ['preprocessor', '#Область Demo'], ['preprocessor', '#КонецОбласти'],
+			]);
+			assert.equal(model.tokens[0].range.start.character, 2);
+			for (const token of model.tokens) {
+				const { start, end } = token.range;
+				assert.equal(start.line, end.line);
+				assert.equal(model.lines[start.line].slice(start.character, end.character), token.text);
+			}
+			for (const item of [model, model.tokens, model.tokens[0].range.start, model.nonBlankPrefix, model.lines, model.bodies[0]]) {
+				assert.ok(Object.isFrozen(item));
+			}
+		}
+	});
+
+	test('Целые блоки в альтернативах препроцессора разделяют родителя', () => {
+		const model = modelOf('Procedure F()\n# Если Клиент Тогда\nIf X Then\nEndIf\n#Else\nFor Each X In Y Do\nEndDo\n#EndIf\nEndProcedure');
+		assert.deepEqual(model.bodies.map(b => [b.kind, b.parentIndex]), [['procedure', null], ['if', 0], ['for', 0]]);
+	});
+
+	test('Причины пропуска представляют весь модуль, пустой модуль пригоден для анализа', () => {
+		assert.deepEqual(modelOf('').bodies, []);
+		for (const [text, reason] of [
+			['A = "незакрытая', 'incomplete'], ["D = '2012", 'incomplete'], ['Function F()', 'incomplete'],
+			['If A(B Then', 'incomplete'], ['If A; Then', 'incomplete'], ['#If X Then', 'incomplete'],
+			['If X Then\nEndDo', 'ambiguous-structure'], ['Try\nEndTry', 'ambiguous-structure'],
+			['Try\nExcept\nExcept\nEndTry', 'ambiguous-structure'],
+			['If X Then\nElse\nElsIf Y Then\nEndIf', 'ambiguous-structure'],
+			['Procedure F()\nProcedure G()\nEndProcedure\nEndProcedure', 'ambiguous-structure'],
+			['#If Client Then\nTry\n#Else\nExcept\nEndTry\n#EndIf', 'ambiguous-structure'],
+			['#КонецУдаления', 'unsupported-preprocessor'], ['# Insert', 'unsupported-preprocessor'],
+		]) {
+			assert.deepEqual(analyze('Procedure Good()\nEndProcedure\n' + text), { status: 'skipped', reason }, text);
+		}
+	});
+
+	test('Отмена и исключения источника выходят из анализатора', () => {
+		let polls = 0;
+		assert.throws(() => analyzeBsl({ uri, version: '1', text: 'If X Then\nEndIf' }, {
+			get isCancellationRequested() { return ++polls > 2; },
+		}), /отменена/);
+		for (const value of [undefined, 42]) { assert.throws(() => analyze(value as unknown as string), TypeError); }
+		const failure = new Error('unavailable');
+		assert.throws(() => analyzeBsl({ uri, version: '1', get text(): string { throw failure; } }, cancellation), failure);
+	});
+});

@@ -2,7 +2,8 @@ import * as vscode from 'vscode';
 import { sameOrUnder } from '../../../shared/projectLayout';
 import { ensureOwnedUri } from '../sources/projectSource';
 import { canonicalFileUri, compareText } from './identity';
-import { persistedVersion } from './sourceVersion';
+import { assertSaved, persistedVersion } from './sourceVersion';
+import { finalBslVersions, requiresBslVersion, validateBslBatch, type CommitEntry, type CommitResult } from './bslBatch';
 import { summarizeScans } from './scanSummary';
 import type {
 	CodeStyleError, Issue, IssueFilter, IssueQueryResult, PairStatus, RuleArea, RuleCategory, Severity, ScanResult, SourceKind, StoreChange,
@@ -52,6 +53,10 @@ const matchesStatus = (status: IssueFilter['status'], stale: boolean): boolean =
 
 const presentationUris = (pair: StoredPair): string[] =>
 	[pair.ticket.target.uri, ...pair.issues.map((issue) => issue.location.uri)];
+
+const ticketVersionForUri = (ticket: CommitTicket, uri: string): string | undefined =>
+	canonicalFileUri(ticket.target.uri) === uri ? ticket.sourceVersion :
+		ticket.dependencies.find(dep => canonicalFileUri(dep.uri) === uri)?.version;
 
 const copyIssues = (issues: readonly Issue[]): Issue[] =>
 	issues.map((issue) => ({
@@ -111,14 +116,17 @@ export class IssueStore implements vscode.Disposable {
 	}
 	knownSourceVersion(uri: string): string | undefined {
 		uri = canonicalFileUri(uri);
+		let version: string | undefined, hasCurrent = false;
 		for (const id of this.byUri.get(uri) ?? []) {
-			const pair = this.pairs.get(id);
-			if (!pair || pair.status !== 'completed' || pair.stale) { continue; }
-			if (canonicalFileUri(pair.ticket.target.uri) === uri) { return pair.ticket.sourceVersion; }
-			const dependency = pair.ticket.dependencies.find(dep => canonicalFileUri(dep.uri) === uri);
-			if (dependency) { return dependency.version; }
+			const pair = this.pairs.get(id)!;
+			const expected = ticketVersionForUri(pair.ticket, uri);
+			if (!expected) { continue; }
+			// A partial scan may have seen a save before the watcher schedules the other pairs.
+			if (version && expected !== version) { return undefined; }
+			version = expected;
+			if (pair.status === 'completed' && !pair.stale) { hasCurrent = true; }
 		}
-		return undefined;
+		return hasCurrent ? version : undefined;
 	}
 
 	ticket(input: Omit<CommitTicket, 'sourceGeneration' | 'projectGeneration' | 'settingsGeneration' | 'dependencies'>
@@ -231,36 +239,96 @@ export class IssueStore implements vscode.Disposable {
 			this.emitter.fire({ reason, uris: [...new Set(uris)], projectKeys: [...new Set(projects)], ruleIds: [...new Set(rules)] });
 		} catch { /* Subscriber failures cannot roll back commits. */ }
 	}
-	async commit(ticket: CommitTicket, issues: readonly Issue[], checkedPropertyKeys?: readonly string[],
-		unverifiedPropertyKeys?: readonly string[]): Promise<boolean> {
-		if (!this.isTicketCurrent(ticket) || !(await this.verifyCurrentVersions(ticket)) ||
-			!this.isTicketCurrent(ticket)) { return false; }
+	/** Apply a BSL module synchronously after its last filesystem await. */
+	async commitTarget(entries: readonly CommitEntry[]): Promise<CommitResult[]> {
+		if (!entries.length) { return []; }
+		validateBslBatch(entries);
+		const first = entries[0].ticket;
+		const uri = canonicalFileUri(first.target.uri);
+		const candidates = entries.filter(entry => entry.status !== 'cancelled' &&
+			(entry.status !== 'completed' || entry.ticket.sourceVersion) && this.isTicketCurrent(entry.ticket));
+		const versions = await finalBslVersions(uri, candidates.filter(requiresBslVersion));
+		const current = new Set(candidates.filter(entry => this.isTicketCurrent(entry.ticket)));
+		const changedUris = new Set<string>(), changedRules = new Set<string>();
+		// A document may have acquired unsaved edits while another stat was pending.
+		for (const file of new Set([uri, ...versions.keys()])) {
+			try { assertSaved(file); } catch { versions.set(file, undefined); }
+		}
+		if (current.size) {
+			for (const [file, version] of versions) {
+				for (const id of this.byUri.get(file) ?? []) {
+					const pair = this.pairs.get(id)!;
+					if (pair.stale || pair.ticket.projectKey !== first.projectKey || pair.lastSequence > first.sequence) { continue; }
+					const expected = ticketVersionForUri(pair.ticket, file);
+					if (!expected || expected === version) { continue; }
+					pair.stale = true;
+					pair.lastSequence = first.sequence;
+					changedRules.add(pair.ticket.ruleId);
+					for (const location of presentationUris(pair)) { changedUris.add(location); }
+				}
+			}
+		}
+		const checkedMain = candidates.find(requiresBslVersion)?.ticket.sourceVersion;
+		const results = entries.map(entry => {
+			const { ticket, error } = entry;
+			let status = entry.status;
+			const source = ticket.sourceVersion || checkedMain;
+			const staleVersion = versions.has(uri) && (!versions.get(uri) || (source && versions.get(uri) !== source));
+			const applied = current.has(entry) && !staleVersion && (!requiresBslVersion(entry) ||
+				ticket.dependencies.every(dep => versions.get(canonicalFileUri(dep.uri)) === dep.version));
+			if (applied) {
+				const locations = this.applyEntry(entry);
+				for (const location of locations) { changedUris.add(location); }
+				if (locations.length) { changedRules.add(ticket.ruleId); }
+			} else {
+				status = ticket.cancellation.isCancellationRequested || status === 'cancelled' ? 'cancelled' : 'stale';
+			}
+			return { ruleId: ticket.ruleId, targetKey: ticket.target.targetKey, applied, status,
+				issues: applied && status === 'completed' ? entry.issues.length : 0, error: applied || status === 'cancelled' ? error : undefined };
+		});
+		if (changedRules.size) {
+			this.fire('commit', [...changedUris].map(canonicalFileUri), [first.projectKey], changedRules);
+		}
+		return results;
+	}
+	/** Update one pair and its indexes without notifying observers. */
+	private applyEntry(entry: CommitEntry): string[] {
+		const { ticket, status, checkedPropertyKeys, unverifiedPropertyKeys } = entry;
 		const key = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
 		const previous = this.pairs.get(key);
-		const next: StoredPair = { ticket, issues: copyIssues(issues), checkedPropertyKeys: checkedPropertyKeys && [...checkedPropertyKeys],
-			unverifiedPropertyKeys: unverifiedPropertyKeys && [...unverifiedPropertyKeys], status: 'completed',
+		if (status === 'skipped' && !previous) {
+			this.removedAt.set(key, ticket.sequence);
+			return [];
+		}
+		if (status !== 'completed' && previous) {
+			previous.status = status;
+			previous.error = entry.error;
+			previous.lastSequence = ticket.sequence;
+			if (status === 'skipped') { previous.stale = true; }
+			return presentationUris(previous);
+		}
+		const next: StoredPair = { ticket, issues: copyIssues(entry.issues), checkedPropertyKeys: checkedPropertyKeys && [...checkedPropertyKeys],
+			unverifiedPropertyKeys: unverifiedPropertyKeys && [...unverifiedPropertyKeys], status, error: entry.error,
 			lastSequence: ticket.sequence, stale: false };
 		this.reindex(key, previous, next);
 		this.removedAt.delete(key);
 		this.pairs.set(key, next);
-		this.fire('commit', [...(previous ? presentationUris(previous) : []), ...presentationUris(next)], [ticket.projectKey], [ticket.ruleId]);
+		return [...(previous ? presentationUris(previous) : []), ...presentationUris(next)];
+	}
+	async commit(ticket: CommitTicket, issues: readonly Issue[], checkedPropertyKeys?: readonly string[],
+		unverifiedPropertyKeys?: readonly string[]): Promise<boolean> {
+		if (!this.isTicketCurrent(ticket) || !(await this.verifyCurrentVersions(ticket)) ||
+			!this.isTicketCurrent(ticket)) { return false; }
+		const uris = this.applyEntry({ ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys, status: 'completed' });
+		this.fire('commit', uris, [ticket.projectKey], [ticket.ruleId]);
 		return true;
 	}
 	fail(ticket: CommitTicket, status: PairStatus, error?: CodeStyleError): boolean {
 		if (!this.isTicketCurrent(ticket, status === 'cancelled')) { return false; }
 		const key = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
-		const previous = this.pairs.get(key);
-		if (previous) {
-			previous.status = status;
-			previous.error = error;
-			previous.lastSequence = ticket.sequence;
-			this.fire('invalidate', presentationUris(previous), [ticket.projectKey], [ticket.ruleId]);
-			return true;
-		}
-		const next: StoredPair = { ticket, issues: [], status,
-			lastSequence: ticket.sequence, stale: false, error };
-		this.reindex(key, undefined, next);
-		this.pairs.set(key, next);
+		const previous = this.pairs.has(key);
+		const uris = this.applyEntry({ ticket, status, error, issues: [] });
+		if (previous) { this.fire('invalidate', uris, [ticket.projectKey], [ticket.ruleId]); }
 		return true;
 	}
 	/** A previously applicable rule can become inapplicable without a successful check. */
@@ -273,15 +341,8 @@ export class IssueStore implements vscode.Disposable {
 				dependencies: [{ uri: configurationUri, version: metadata.configurationVersion,
 					generation: this.fileGeneration(configurationUri) }] }, true)) || !this.isTicketCurrent(ticket)) { return false; }
 		}
-		const key = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
-		const previous = this.pairs.get(key);
-		if (!previous) { this.removedAt.set(key, ticket.sequence); return true; }
-		previous.stale = true;
-		previous.status = 'skipped';
-		previous.error = undefined;
-		previous.lastSequence = ticket.sequence;
-		this.fire('invalidate', presentationUris(previous),
-			[ticket.projectKey], [ticket.ruleId]);
+		const uris = this.applyEntry({ ticket, status: 'skipped', issues: [] });
+		if (uris.length) { this.fire('invalidate', uris, [ticket.projectKey], [ticket.ruleId]); }
 		return true;
 	}
 	/** Return affected target/rule pairs so the coordinator can reschedule dependencies. */

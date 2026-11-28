@@ -104,6 +104,18 @@ suite('Code Style: метаданные', () => {
 		assert.strictEqual(h.runtimeCalls(), 0);
 		assert.deepStrictEqual(h.calls, []);
 	});
+	test('Запрос общего анализа BSL для метаданных возвращает unsupportedSource без чтения', async () => {
+		const [target] = (await h.provider.enumerate(e.project, {}, token)).targets;
+		const definition = rule('test-a', { sourceKinds: ['metadata'], check: async ctx => {
+			await ctx.analyzeBsl();
+			return [];
+		} });
+		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, target, h.provider, [definition],
+			{ 'test-a': effective }, token, () => 0);
+		assert.strictEqual(pairs[0].status, 'unsupported');
+		assert.strictEqual(pairs[0].error?.code, 'unsupportedSource');
+		assert.strictEqual(h.runtimeCalls(), 0);
+	});
 	test('0028: корень и объект используют только read-only операции с путями и отменой', async () => {
 		const extensionDir = path.join(e.root, 'extension');
 		await fs.mkdir(extensionDir);

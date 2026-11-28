@@ -11,10 +11,12 @@ module.exports = {
 		defaultEnabled: true,
 		defaultSeverity: 'warning',
 		sourceKinds: ['bsl'],
-		check(context) {
+		async check(context) {
+			const snapshot = await context.read();
+			if (typeof snapshot.text !== 'string') { throw new Error('Ожидался сохранённый текст BSL.'); }
 			return [{
 				message: `${context.settings.severity}: ${++checks}`,
-				location: { uri: context.target.uri, range: {
+				location: { uri: snapshot.uri, range: {
 					start: { line: 0, character: 0 }, end: { line: 0, character: 1 },
 				} },
 			}];

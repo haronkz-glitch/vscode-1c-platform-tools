@@ -1,4 +1,5 @@
 import * as assert from 'node:assert';
+import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { environment, type Environment, rule } from './helpers';
@@ -158,6 +159,31 @@ suite('Code Style: события', () => {
 		await settle();
 		assert.strictEqual(scopes.length, count);
 		assert.deepStrictEqual(e.store.getIssues(), []);
+	});
+	test('011-04-0008: первая доставка watcher после частичной проверки планирует соседние пары', async () => {
+		const base = await e.ticket(), moduleUri = vscode.Uri.parse(e.target.uri);
+		await e.store.commitTarget(['test-a', 'test-b'].map(ruleId => ({
+			ticket: { ...base, ruleId }, status: 'completed', issues: [],
+		})));
+		const dependentFile = await e.write('Dependent.bsl'), dependentUri = projects.fileUri(dependentFile);
+		const dependentTarget = { ...e.target, uri: dependentUri,
+			targetKey: identity.targetKeyOf({ key: e.target.sourceKey }, 'bsl', dependentFile) };
+		await e.store.commitTarget([{ ticket: { ...base, target: dependentTarget, sourceVersion: await persistedVersion(dependentUri),
+			dependencies: [{ uri: e.target.uri, version: base.sourceVersion, generation: 0 }] }, status: 'completed', issues: [] }]);
+		await fs.writeFile(moduleUri.fsPath, 'Внешнее сохранение');
+		const fresh = await e.ticket(2);
+		version = fresh.sourceVersion;
+		await e.store.commitTarget([{ ticket: fresh, status: 'completed', issues: [] }]);
+		assert.strictEqual(e.store.getPairStates({ status: 'stale' }).length, 2);
+		watcher.fire(moduleUri);
+		await settle();
+		assert.deepStrictEqual(scopes, [
+			[e.root, identity.canonicalFileUri(e.target.uri), undefined, ['bsl']],
+			[e.root, [{ ruleId: 'test-a', targetKey: dependentTarget.targetKey }]],
+		]);
+		watcher.fire(moduleUri);
+		await settle();
+		assert.strictEqual(scopes.length, 2);
 	});
 	test('0057: создание и переименование одной версии дают одну проверку, новая версия проверяется заново', async () => {
 		const file = vscode.Uri.file(e.dir + '/New.bsl');

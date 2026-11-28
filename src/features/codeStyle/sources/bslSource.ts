@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { stableHash, targetCompare, targetKeyOf } from '../core/identity';
-import { persistedVersion, readPersisted, SourceDataError } from '../core/sourceVersion';
+import { bslSourceVersion, persistedVersion, readSnapshotText, SourceDataError } from '../core/sourceVersion';
 import type {
 	CodeStyleError, ProjectRef, SourceInventory, SourceProvider, SourceSelection, TargetDescriptor, TargetSnapshot,
 } from '../core/types';
@@ -39,21 +39,20 @@ export class BslSourceProvider implements SourceProvider {
 				return;
 			}
 			const targetKey = targetKeyOf(source, this.kind, file);
+			if (visited.has(targetKey)) { return; }
 			if ((selection.files || selection.targetKeys) &&
 				!selection.targetKeys?.includes(targetKey) &&
 				!selection.files?.some((uri) => {
 					const requested = filePath(uri);
 					return requested !== undefined && sameFile(requested, file);
 				})) { return; }
+			visited.add(targetKey);
 			try {
-				await ensureSafeFile(project, file, source, trusted);
-				if (!visited.has(targetKey)) {
-					visited.add(targetKey);
-					targets.push({
-						projectKey: project.key, sourceKey: source.key, targetKey, sourceKind: this.kind,
-						uri: fileUri(file), sourceRoot: source.root, format: source.format,
-					});
-				}
+				const sourceVersion = await ensureSafeFile(project, file, source, trusted);
+				targets.push({
+					projectKey: project.key, sourceKey: source.key, targetKey, sourceKind: this.kind,
+					uri: fileUri(file), sourceRoot: source.root, format: source.format, sourceVersion,
+				});
 			} catch (problem) { error('bslFileUnavailable', file, problem); }
 		};
 		if (selection.files || selection.targetKeys) {
@@ -111,13 +110,13 @@ export class BslSourceProvider implements SourceProvider {
 	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot> {
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		const file = filePath(target.uri);
-		const source = file && sourceForFile(project, file);
-		if (!file || !source || source.key !== target.sourceKey || project.key !== target.projectKey) {
+		if (!file || project.key !== target.projectKey || target.sourceKind !== this.kind ||
+			target.targetKey !== targetKeyOf({ key: target.sourceKey }, this.kind, file)) {
 			throw new SourceDataError('unsupportedSource', 'BSL-цель больше не принадлежит источнику.');
 		}
-		await ensureSafeFile(project, file, source);
-		const snapshot = await readPersisted(target.uri);
+		const version = bslSourceVersion(target);
+		const text = await readSnapshotText(target.uri);
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-		return { kind: this.kind, uri: target.uri, version: snapshot.version, text: snapshot.text };
+		return { kind: this.kind, uri: target.uri, version, text };
 	}
 }

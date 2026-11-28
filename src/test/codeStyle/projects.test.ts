@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
 import { sourceDirectory } from '../../shared/objectPaths';
+import { fileStatVersion } from '../../shared/fileVersion';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as projectSource from '../../features/codeStyle/sources/projectSource';
 import { loadSubject } from './loadSubject';
@@ -22,6 +23,7 @@ suite('Code Style: проекты', () => {
 			'node:fs/promises': fs, 'node:path': path, vscode,
 			'../../../shared/projectLayout': { ...layout, resolveProjectLayout: async () => e.project.layout },
 			'../../../shared/objectPaths': { sourceDirectory },
+			'../../../shared/fileVersion': { fileStatVersion },
 			'../../../shared/workspaceProjects': {
 				projectsSnapshot: () => ({ complete: false, projects: [], candidates: [] }),
 				listProjects: async () => { requests++; return []; }, listCandidates: async () => { requests++; return [known]; },

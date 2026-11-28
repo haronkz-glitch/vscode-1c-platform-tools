@@ -77,6 +77,25 @@ suite('Code Style: движок', () => {
 			assert.strictEqual(result.pairs[1].status, 'completed');
 		}
 	});
+	test('Нормализация сохраняет проверенные координаты до запуска следующего правила', async () => {
+		const start = { line: 0, character: 1 };
+		let endCharacter = 2;
+		const mutable = { uri: e.target.uri, range: { start, end: { line: 0, get character() { return endCharacter; } } } };
+		const expected = { uri: canonicalFileUri(e.target.uri), range: { start: { line: 0, character: 1 }, end: { line: 0, character: 2 } } };
+		const { pairs } = await run([
+			rule('a', { check: () => [{ message: 'Снимок', location: mutable, relatedLocations: [mutable] }] }),
+			rule('b', { check: () => {
+				start.line = -1;
+				endCharacter = -1;
+				return [{ message: 'Некорректная связанная локация', location: expected, relatedLocations: [mutable] }];
+			} }),
+			rule('c', { check: () => [e.issue('Соседнее правило', 'c')] }),
+		]);
+		assert.deepStrictEqual(pairs.map(pair => pair.status), ['completed', 'error', 'completed']);
+		assert.deepStrictEqual(pairs[0].issues[0].location, expected);
+		assert.deepStrictEqual(pairs[0].issues[0].relatedLocations, [expected]);
+		assert.strictEqual(pairs[2].issues.length, 1);
+	});
 	test('Структурированное замечание, проверенные поля и пропуск после чтения', async () => {
 		const difference = { propertyKey: 'field', actual: true, expected: false, message: 'Поле' };
 		const { pairs } = await run([

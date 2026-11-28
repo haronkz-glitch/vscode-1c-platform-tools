@@ -27,13 +27,16 @@ export function safeResolve(root: string, candidate: string): string {
 	}
 	return resolved;
 }
-export function issueLocationValid(location: IssueLocation): boolean {
-	const { start, end } = location.range;
-	return typeof location.uri === 'string' && location.uri.startsWith('file:') &&
-		[start.line, start.character, end.line, end.character].every((number) =>
-			Number.isSafeInteger(number) && number >= 0
-		) &&
-		(end.line > start.line || (end.line === start.line && end.character >= start.character));
+export function normalizeIssueLocation({ uri, range }: IssueLocation): IssueLocation {
+	const { start, end } = range;
+	const first = { line: start.line, character: start.character };
+	const last = { line: end.line, character: end.character };
+	if (typeof uri !== 'string' || !uri.startsWith('file:') ||
+		![first.line, first.character, last.line, last.character].every(n => Number.isSafeInteger(n) && n >= 0) ||
+		last.line < first.line || (last.line === first.line && last.character < first.character)) {
+		throw new Error('Правило вернуло некорректную локацию.');
+	}
+	return { uri: canonicalFileUri(uri), range: { start: first, end: last } };
 }
 export function stableHash(...parts: readonly string[]): string {
 	return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24);

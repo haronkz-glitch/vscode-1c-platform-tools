@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
@@ -408,6 +409,102 @@ suite('Code Style: динамическое управление правила�
 			}
 			assert.deepEqual(service.getIssues({ ruleId: id, status: 'all' }).pairStates, []);
 		}
+	});
+	test('011-06-0006: одна публикация при переносе, очистке, ошибке и пропуске правила', async () => {
+		await open();
+		const other = projectSource.fileUri(await a.write('Location.txt'));
+		let mode: 'first' | 'moved' | 'empty' | 'malformed' | 'skipped' = 'first';
+		service.addUserRules([rule(id, { check: async ctx => {
+			if (mode === 'skipped') { await ctx.analyzeBsl(); return { status: 'skipped' }; }
+			if (mode === 'empty') { return []; }
+			return [finding(mode === 'first' ? other : ctx.target.uri, mode === 'malformed' ? '' : mode)];
+		} }), rule('neighbor', { check: ctx => [finding(ctx.target.uri, 'Соседнее')] })]);
+		const changes: string[][] = [], observed: string[][] = [];
+		service.onDidChangeIssues(event => {
+			changes.push([...event.uris].sort());
+			observed.push(service.getIssues().issues.map(issue => issue.message).sort());
+		});
+		const run = (...ruleIds: string[]) => service.scanFiles(a.root, [a.target.uri], ruleIds);
+		const bothUris = [other, a.target.uri].map(identity.canonicalFileUri).sort();
+		assert.equal((await run(id, 'neighbor')).issues, 2);
+		assert.deepEqual(changes, [bothUris]);
+		assert.deepEqual(observed, [['first', 'Соседнее']]);
+		assert.deepEqual(problems(other), ['first']);
+		mode = 'moved';
+		assert.equal((await run(id)).issues, 1);
+		assert.deepEqual(changes[1], bothUris);
+		assert.deepEqual(problems(other), []);
+		assert.deepEqual(problems(a.target.uri).sort(), ['moved', 'Соседнее']);
+		mode = 'empty';
+		const empty = await run(id);
+		assert.deepEqual(empty.pairs.map(pair => [pair.status, pair.issues]), [['completed', 0]]);
+		assert.deepEqual(problems(a.target.uri), ['Соседнее']);
+		mode = 'malformed';
+		const partial = await run(id, 'neighbor');
+		assert.equal(partial.status, 'partial');
+		assert.equal(partial.issues, 1);
+		assert.deepEqual(partial.pairs.map(pair => [pair.status, pair.issues]), [['error', 0], ['completed', 1]]);
+		assert.equal(service.getScanState({ ruleId: id }).pairStates[0].status, 'error');
+		mode = 'moved';
+		await run(id);
+		mode = 'skipped';
+		const skip = await service.scanProject(a.root, [id]);
+		assert.equal(skip.pairs[0].status, 'skipped');
+		assert.deepEqual(problems(a.target.uri), ['Соседнее']);
+		assert.equal(changes.length, 6);
+	});
+
+	test('011-06-0006: готовый модуль виден в Problems до завершения соседнего', async () => {
+		await open();
+		const slow = projectSource.fileUri(await a.write('Slow.bsl'));
+		const gate = deferred<void>(), started = deferred<void>(), published = deferred<void>();
+		service.addUserRule(rule(id, { check: async ctx => {
+			if (identity.canonicalFileUri(ctx.target.uri) === identity.canonicalFileUri(slow)) {
+				started.resolve();
+				await gate.promise;
+			}
+			return [finding(ctx.target.uri, 'Готово')];
+		} }));
+		service.onDidChangeIssues(() => published.resolve());
+		const scan = service.scanProject(a.root);
+		try {
+			await Promise.all([started.promise, published.promise]);
+			assert.deepEqual(problems(a.target.uri), ['Готово']);
+			assert.deepEqual(problems(slow), []);
+		} finally { gate.resolve(); await scan; }
+		await service.scanFiles(a.root, [a.target.uri]);
+		assert.deepEqual(problems(slow), ['Готово']);
+	});
+
+	test('011-06-0008: общая зависимость проверяется до модуля и отклоняет только зависимые правила', async () => {
+		await open();
+		const related = projectSource.fileUri(await a.write('Shared.txt'));
+		const watched = [related, a.target.uri].map(identity.canonicalFileUri);
+		const dependent = (ruleId: string) => rule(ruleId, { check: async ctx => {
+			await ctx.readRelated(related);
+			return [finding(ctx.target.uri, ruleId)];
+		} });
+		let changeFile = false, lastCheck = 0;
+		const stat = mock.method(fs, 'stat');
+		try {
+			service.addUserRules([dependent('dep-one'), dependent('dep-two'), rule('independent', { check: async ctx => {
+				if (changeFile) { await fs.writeFile(vscode.Uri.parse(related).fsPath, 'Изменено'); }
+				lastCheck = stat.mock.callCount();
+				return [finding(ctx.target.uri, 'Независимое')];
+			} })]);
+			for (const changed of [false, true]) {
+				changeFile = changed;
+				const result = await service.scanFiles(a.root, [a.target.uri]);
+				const files = stat.mock.calls.slice(lastCheck).map(call => call.arguments[0])
+					.filter((file): file is string => typeof file === 'string')
+					.map(file => identity.canonicalFileUri(vscode.Uri.file(file).toString())).filter(uri => watched.includes(uri));
+				assert.deepEqual(files, watched);
+				assert.deepEqual(result.pairs.map(pair => pair.status), changed ? ['stale', 'stale', 'completed'] :
+					['completed', 'completed', 'completed']);
+				assert.equal(result.issues, changed ? 1 : 3);
+				assert.deepEqual(problems(a.target.uri).sort(), changed ? ['Независимое'] : ['dep-one', 'dep-two', 'Независимое']);
+			}
+		} finally { stat.mock.restore(); }
 	});
 	test('0014, 0016–0017: замена во время проверки файла, запоздалые отказ, пропуск и полный обход', async () => {
 		await open();

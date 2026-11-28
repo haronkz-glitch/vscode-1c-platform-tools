@@ -1,0 +1,141 @@
+import * as assert from 'node:assert/strict';
+import * as vscode from 'vscode';
+import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import type { BslAnalysisResult } from '../../features/codeStyle/analysis/bsl/types';
+import type { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import * as identity from '../../features/codeStyle/core/identity';
+import * as versions from '../../features/codeStyle/core/sourceVersion';
+import type { RuleDefinition } from '../../features/codeStyle/core/types';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import * as projects from '../../features/codeStyle/sources/projectSource';
+import { logger } from '../../shared/logger';
+import { effective, environment, rule, token, type Environment } from './helpers';
+import { loadSubject } from './loadSubject';
+
+suite('Code Style: общий контекст BSL', () => {
+	let e: Environment;
+	let engine: CodeStyleEngine;
+	let analyses: number;
+	let relatedReads: string[];
+	let ownershipChecks: string[];
+	let failAnalysis: boolean;
+	const provider = new BslSourceProvider();
+	setup(async () => {
+		e = await environment();
+		analyses = 0;
+		failAnalysis = false;
+		relatedReads = [];
+		ownershipChecks = [];
+		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('core/engine.ts', {
+			'../../../shared/logger': { logger }, './identity': identity,
+			'../analysis/bsl/analyzeBsl': { analyzeBsl: (...args: Parameters<typeof analyzeBsl>) => {
+				analyses++;
+				if (failAnalysis) { throw new Error('Ошибка анализатора'); }
+				return analyzeBsl(...args);
+			} },
+			'./sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
+				relatedReads.push(args[0]);
+				return versions.readPersisted(...args);
+			} },
+			'../sources/projectSource': { ...projects, ensureOwnedUri: (...args: Parameters<typeof projects.ensureOwnedUri>) => {
+				ownershipChecks.push(args[1]);
+				return projects.ensureOwnedUri(...args);
+			} },
+		});
+		engine = new subject.CodeStyleEngine();
+	});
+	teardown(async () => { await e.cleanup(); });
+	const run = (rules: RuleDefinition[], cancellationForRule = (_id: string) => token) =>
+		engine.checkTarget(e.project, e.target, provider, rules, Object.fromEntries(rules.map(r => [r.id, effective])),
+			token, () => 0, cancellationForRule);
+
+	test('Отключённое правило и дескриптор без версии не запускают проверку', async () => {
+		const definition = rule('test', { check: () => assert.fail('Правило запущено') });
+		const disabled = await engine.checkTarget(e.project, e.target, provider, [definition],
+			{ test: { ...effective, enabled: false } }, token, () => 0);
+		assert.deepEqual(disabled.pairs, []);
+		const missingVersion = await engine.checkTarget(e.project, { ...e.target, sourceVersion: undefined },
+			provider, [definition], { test: effective }, token, () => 0);
+		assert.equal(missingVersion.pairs[0].error?.code, 'sourceReadFailed');
+		assert.equal(analyses, 0);
+		assert.deepEqual(ownershipChecks, []);
+	});
+
+	test('Свой readRelated разделяет снимок, анализ ленив и живёт один запуск', async () => {
+		const textRule = rule('text', { check: async ctx => {
+			const snapshot = await ctx.read();
+			assert.strictEqual(await ctx.readRelated(identity.canonicalFileUri(ctx.target.uri)), snapshot);
+			assert.equal(snapshot.version, ctx.sourceVersion);
+			return [];
+		} });
+		const onlyText = await run([textRule]);
+		assert.equal(onlyText.pairs[0].status, 'completed');
+		assert.deepEqual(onlyText.pairs[0].dependencies, []);
+		assert.equal(analyses, 0);
+		const models: BslAnalysisResult[] = [];
+		const parsed = rule('parse', { check: async ctx => {
+			const concurrent = await Promise.all([ctx.analyzeBsl(), ctx.analyzeBsl()]);
+			assert.strictEqual(concurrent[0], concurrent[1]);
+			models.push(concurrent[0]);
+			return [];
+		} });
+		for (let i = 0; i < 2; i++) {
+			const result = await run([parsed, { ...parsed, id: 'parse-again' }]);
+			assert.deepEqual(result.pairs.map(pair => pair.status), ['completed', 'completed']);
+		}
+		assert.equal(analyses, 2);
+		assert.strictEqual(models[0], models[1]);
+		assert.strictEqual(models[2], models[3]);
+		assert.notStrictEqual(models[0], models[2]);
+		assert.deepEqual(relatedReads, []);
+		assert.deepEqual(ownershipChecks, []);
+	});
+
+	test('Отмена одного правила позволяет соседнему получить общий анализ', async () => {
+		const one = new vscode.CancellationTokenSource();
+		try {
+			const result = await run([rule('a', { check: async ctx => {
+				one.cancel();
+				await ctx.analyzeBsl();
+				return [];
+			} }), rule('b', { check: async ctx => {
+				assert.equal((await ctx.analyzeBsl()).status, 'ready');
+				return [];
+			} })], id => id === 'a' ? one.token : token);
+			assert.deepEqual(result.pairs.map(pair => pair.status), ['cancelled', 'completed']);
+			assert.equal(analyses, 1);
+		} finally { one.dispose(); }
+	});
+
+	test('Ошибка анализа повторно не запускает его и сохраняет результат текстового правила', async () => {
+		failAnalysis = true;
+		const check: RuleDefinition['check'] = async ctx => { await ctx.analyzeBsl(); return []; };
+		const result = await run([rule('a', { check }), rule('b', { check }), rule('c', { check: async ctx => {
+			await ctx.read();
+			return [];
+		} })]);
+		assert.deepEqual(result.pairs.map(pair => pair.status), ['error', 'error', 'completed']);
+		assert.equal(analyses, 1);
+	});
+
+	test('Локации и чтения стороннего файла используют общую версию и отдельные зависимости правил', async () => {
+		const uri = identity.canonicalFileUri(projects.fileUri(await e.write('Related.bsl')));
+		const location = { ...e.issue().location, uri };
+		const located = rule('a', { check: () => [{ message: 'Связанный файл', location, relatedLocations: [location] }] });
+		const read = rule('b', { check: async ctx => {
+			assert.strictEqual(await ctx.readRelated(uri), await ctx.readRelated(uri));
+			return [{ message: 'Связанный файл', location }];
+		} });
+		await run([located, { ...located, id: 'b' }]);
+		assert.deepEqual(relatedReads, []);
+		assert.deepEqual(ownershipChecks, [uri]);
+		ownershipChecks.length = 0;
+		const skipped = rule('c', { check: async ctx => { await ctx.readRelated(uri); return { status: 'skipped' }; } });
+		const result = await run([located, read, skipped, rule('d')]);
+		assert.deepEqual(result.pairs.map(pair => pair.status), ['completed', 'completed', 'skipped', 'completed']);
+		assert.deepEqual(ownershipChecks, [uri]);
+		assert.deepEqual(relatedReads, [uri]);
+		const expected = [{ uri, version: await versions.persistedVersion(uri), generation: 0 }];
+		assert.deepEqual(result.pairs.map(pair => pair.dependencies), [expected, expected, expected, []]);
+	});
+});

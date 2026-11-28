@@ -1,0 +1,51 @@
+import type { CommitTicket } from './issueStore';
+import type { CodeStyleError, Issue, PairResult, PairStatus, PropertyCoverage } from './types';
+import { canonicalFileUri } from './identity';
+import { persistedVersion } from './sourceVersion';
+
+export interface CommitEntry extends PropertyCoverage {
+	readonly ticket: CommitTicket;
+	readonly status: PairStatus;
+	readonly issues: readonly Issue[];
+	readonly error?: CodeStyleError;
+}
+export interface CommitResult extends PairResult {
+	readonly applied: boolean;
+}
+
+export function validateBslBatch(entries: readonly CommitEntry[]): void {
+	const first = entries[0].ticket;
+	const rules = new Set<string>();
+	for (const { ticket } of entries) {
+		if (ticket.target.sourceKind !== 'bsl' || ticket.project.key !== first.projectKey ||
+			ticket.projectKey !== first.projectKey || ticket.target.projectKey !== first.projectKey ||
+			ticket.target.targetKey !== first.target.targetKey || canonicalFileUri(ticket.target.uri) !== canonicalFileUri(first.target.uri) ||
+			ticket.runId !== first.runId || ticket.sequence !== first.sequence || rules.has(ticket.ruleId)) {
+			throw new Error('Ожидались результаты разных правил одного запуска для одного BSL-модуля.');
+		}
+		rules.add(ticket.ruleId);
+	}
+}
+
+export function requiresBslVersion(entry: CommitEntry): boolean {
+	return entry.status === 'completed' || (entry.status === 'skipped' && Boolean(entry.ticket.sourceVersion));
+}
+
+/** Owned by enumeration/Engine. Finish all dependency I/O before checking the module. */
+export async function finalBslVersions(moduleUri: string, checked: readonly CommitEntry[]): Promise<Map<string, string | undefined>> {
+	const versions = new Map<string, string | undefined>();
+	if (!checked.length) { return versions; }
+	for (const { ticket } of checked) {
+		for (const dependency of ticket.dependencies) {
+			const uri = canonicalFileUri(dependency.uri);
+			if (uri !== moduleUri) { versions.set(uri, undefined); }
+		}
+	}
+	const verify = async (uri: string): Promise<void> => {
+		try { versions.set(uri, await persistedVersion(uri)); }
+		catch { versions.set(uri, undefined); }
+	};
+	await Promise.all([...versions.keys()].map(verify));
+	await verify(moduleUri);
+	return versions;
+}

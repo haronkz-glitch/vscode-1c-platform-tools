@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { fileStatVersion } from '../../../shared/fileVersion';
 import { sourceDirectory } from '../../../shared/objectPaths';
 import {
 	externalDirectory, externalEntry, resolveProjectLayout, sameOrUnder, sourceEntry,
@@ -167,9 +168,11 @@ export async function ownedPath(project: ProjectRef, file: string, source: Sourc
 }
 export async function ensureSafeFile(
 	project: ProjectRef, file: string, source: SourceRef, trusted?: TrustedRoots
-): Promise<void> {
+): Promise<string> {
 	const real = await ownedPath(project, file, source, trusted ?? await trustedRoots(project));
-	if (!(await fs.stat(real)).isFile()) { throw new Error('Ожидался обычный файл.'); }
+	const stat = await fs.stat(real, { bigint: true });
+	if (!stat.isFile()) { throw new Error('Ожидался обычный файл.'); }
+	return fileStatVersion(stat);
 }
 export async function ensureOwnedUri(project: ProjectRef, uri: string, expectedSourceKey?: string): Promise<string> {
 	const file = filePath(uri);
@@ -177,7 +180,6 @@ export async function ensureOwnedUri(project: ProjectRef, uri: string, expectedS
 	if (!file || !source || (expectedSourceKey !== undefined && expectedSourceKey !== source.key)) {
 		throw new Error('URI не относится к ожидаемому источнику проекта.');
 	}
-	await ensureSafeFile(project, file, source);
-	return file;
+	return ensureSafeFile(project, file, source);
 }
 export function sameFile(left: string, right: string): boolean { return keyOfPath(left) === keyOfPath(right); }

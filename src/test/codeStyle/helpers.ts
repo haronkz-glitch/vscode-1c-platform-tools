@@ -2,11 +2,12 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { createTestWorkspace, cleanupTestWorkspace } from '../fixtures/helpers/testWorkspace';
-import { projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
-import { sourceRoots, fileUri } from '../../features/codeStyle/sources/projectSource';
+import { projectKeyOf } from '../../features/codeStyle/core/identity';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { fileUri } from '../../features/codeStyle/sources/projectSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
-import type { ProjectRef, RuleDefinition, Issue, TargetDescriptor } from '../../features/codeStyle/core/types';
+import type { ProjectRef, RuleDefinition, Issue } from '../../features/codeStyle/core/types';
 export const token = new vscode.CancellationTokenSource().token;
 export const rule = (id = 'test-a', patch: Partial<RuleDefinition> = {}): RuleDefinition => ({
 	id, title: 'Тестовые данные', description: 'Тестовые данные', area: 'bsl', category: 'style',
@@ -36,13 +37,11 @@ export async function environment() {
 	};
 	await write('Configuration.xml', '<configuration/>');
 	const file = await write('CommonModules/Test/Ext/Module.bsl');
-	const source = sourceRoots(project)[0];
-	const target: TargetDescriptor = { projectKey: project.key, sourceKey: source.key,
-		targetKey: targetKeyOf(source, 'bsl', file), sourceKind: 'bsl', uri: fileUri(file), sourceRoot: dir, format: 'designer' };
+	const { targets: [target] } = await new BslSourceProvider().enumerate(project, { files: [fileUri(file)] }, token);
 	const store = new IssueStore();
 	store.setRuleRevisions(project.key, { 'test-a': 'r1', 'test-b': 'r1' });
 	const issue = (id = 'one', ruleId = 'test-a'): Issue => ({ id, ruleId, area: 'bsl', category: 'style', severity: 'warning',
-		projectKey: project.key, sourceKey: source.key, targetKey: target.targetKey, sourceKind: 'bsl', sourceVersion: '',
+		projectKey: project.key, sourceKey: target.sourceKey, targetKey: target.targetKey, sourceKind: 'bsl', sourceVersion: '',
 		message: id, location: { uri: target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } } } });
 	const ticket = async (sequence = 1, ruleId = 'test-a') => store.ticket({ runId: 'run-' + sequence, sequence,
 		project, projectKey: project.key, ruleId, ruleDefinitionRevision: 1, area: 'bsl', category: 'style', severity: 'warning', target,

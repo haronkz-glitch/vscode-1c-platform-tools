@@ -34,12 +34,24 @@ suite('Code Style: BSL-источники', () => {
 		assert.strictEqual(inventory.targets.length, 1);
 		assert.strictEqual(new Set(inventory.targets.map(t => t.targetKey)).size, 1);
 	});
+	test('Несколько вариантов URI и ключ цели включают одну версию модуля', async () => {
+		const selection = {
+			files: [e.target.uri, e.target.uri.replace('Module.bsl', '%4Dodule.bsl')],
+			targetKeys: [e.target.targetKey],
+		};
+		const inventory = await provider.enumerate(e.project, selection, token);
+		assert.ok(inventory.complete);
+		assert.deepStrictEqual(inventory.targets, [e.target]);
+		assert.ok(inventory.targets[0].sourceVersion);
+	});
 	test('0024: BOM, CRLF, dirty и сохранение', async () => {
 		const file = vscode.Uri.parse(e.target.uri).fsPath;
 		const text = '\uFEFFПерем Тест;\r\n';
 		await fs.writeFile(file, text);
 		const originalBytes = await fs.readFile(file);
-		const first = await provider.read(e.project, e.target, token);
+		const selection = { files: [e.target.uri] };
+		const [initial] = (await provider.enumerate(e.project, selection, token)).targets;
+		const first = await provider.read(e.project, initial, token);
 		const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
 		// TextDocument exposes content without the encoding marker; the file must retain it.
 		assert.strictEqual(first.text, document.getText());
@@ -49,14 +61,15 @@ suite('Code Style: BSL-источники', () => {
 		edit.insert(document.uri, new vscode.Position(0, 0), 'Тестовые данные');
 		assert.ok(await vscode.workspace.applyEdit(edit));
 		try {
-			await assert.rejects(() => provider.read(e.project, e.target, token));
+			await assert.rejects(() => provider.read(e.project, initial, token));
 		}
 		finally {
 			await document.save();
 		}
 		const savedBytes = await fs.readFile(file);
 		assert.deepStrictEqual([...savedBytes.subarray(0, 3)], [0xEF, 0xBB, 0xBF]);
-		const second = await provider.read(e.project, e.target, token);
+		const [saved] = (await provider.enumerate(e.project, selection, token)).targets;
+		const second = await provider.read(e.project, saved, token);
 		assert.notStrictEqual(first.version, second.version);
 		assert.strictEqual(second.text, document.getText());
 		assert.deepStrictEqual(await fs.readFile(file), savedBytes);

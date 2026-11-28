@@ -1,4 +1,5 @@
 import * as assert from 'node:assert';
+import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { environment, type Environment, deferred } from './helpers';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
@@ -6,6 +7,7 @@ import { fileUri } from '../../features/codeStyle/sources/projectSource';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { registerRules } from '../../features/codeStyle/rules/registerRules';
+import type { CommitEntry } from '../../features/codeStyle/core/bslBatch';
 import type { ScanResult } from '../../features/codeStyle/core/types';
 suite('Code Style: хранилище', () => {
 	let e: Environment;
@@ -38,6 +40,79 @@ suite('Code Style: хранилище', () => {
 		assert.ok(await e.store.commit(await e.ticket(3), []));
 		assert.deepStrictEqual(e.store.getIssues(), []);
 		assert.strictEqual(e.store.getPairStates()[0].status, 'completed');
+	});
+	test('011-04-0001: пустой и некорректный пакеты не меняют хранилище', async () => {
+		let changes = 0;
+		e.store.onDidChange(() => changes++);
+		assert.deepStrictEqual(await e.store.commitTarget([]), []);
+		const entry: CommitEntry = { ticket: await e.ticket(), status: 'completed', issues: [] };
+		for (const mismatch of [{}, { ruleId: 'test-b', sequence: 2 }, { ruleId: 'test-b', projectKey: 'other' },
+			{ ruleId: 'test-b', target: { ...e.target, targetKey: 'other' } }]) {
+			await assert.rejects(e.store.commitTarget([entry, { ...entry, ticket: { ...entry.ticket, ...mismatch } }]));
+		}
+		assert.strictEqual(changes, 0);
+		assert.deepStrictEqual(e.store.getPairStates(), []);
+	});
+	test('011-04-0003: успешной паре нужна собственная исходная версия', async () => {
+		const base = await e.ticket();
+		const missing: CommitEntry = { ticket: { ...base, sourceVersion: '' }, status: 'completed', issues: [e.issue()] };
+		const valid: CommitEntry = { ticket: { ...base, ruleId: 'test-b' }, status: 'completed', issues: [e.issue('b', 'test-b')] };
+		let changes = 0;
+		e.store.onDidChange(() => changes++);
+		for (const batch of [[missing], [valid, missing]]) {
+			const results = await e.store.commitTarget(batch);
+			const result = results.find(pair => pair.ruleId === 'test-a')!;
+			assert.deepStrictEqual([result.status, result.applied, result.issues], ['stale', false, 0]);
+			assert.deepStrictEqual(e.store.getPairStates({ ruleId: 'test-a' }), []);
+		}
+		assert.strictEqual(changes, 1);
+		assert.deepStrictEqual(e.store.getIssues({ status: 'current' }).map(issue => issue.id), ['b']);
+	});
+	for (const mutation of ['save', 'delete', 'dirty']) {
+		test('011-06-0007: финальная проверка отзывает замечания всего модуля до watcher — ' + mutation, async () => {
+			const base = await e.ticket();
+			const entries: CommitEntry[] = ['test-a', 'test-b'].map(id => ({ ticket: { ...base, ruleId: id },
+				status: 'completed', issues: [e.issue(id, id)] }));
+			await e.store.commitTarget(entries);
+			const uri = vscode.Uri.parse(e.target.uri);
+			let doc: vscode.TextDocument | undefined;
+			if (mutation === 'save') { await fs.writeFile(uri.fsPath, 'Изменено на диске'); }
+			else if (mutation === 'delete') { await fs.unlink(uri.fsPath); }
+			else {
+				doc = await vscode.workspace.openTextDocument(uri);
+				const edit = new vscode.WorkspaceEdit();
+				edit.insert(uri, new vscode.Position(0, 0), 'Черновик');
+				assert.ok(await vscode.workspace.applyEdit(edit));
+			}
+			try {
+				let events = 0;
+				e.store.onDidChange(() => events++);
+				const [late] = await e.store.commitTarget([{ ...entries[0], ticket: { ...base, sequence: 2 },
+					status: mutation === 'dirty' ? 'skipped' : 'completed', issues: [] }]);
+				assert.deepStrictEqual([late.applied, late.status, late.issues], [false, 'stale', 0]);
+				assert.deepStrictEqual(e.store.getIssues({ status: 'current' }), []);
+				assert.strictEqual(e.store.getPairStates({ status: 'stale' }).length, 2);
+				assert.strictEqual(events, 1);
+			} finally { await doc?.save(); }
+		});
+	}
+	test('011-06-0007: отклонённый пакет сохраняет более новый результат и не уведомляет повторно', async () => {
+		const old = await e.ticket(), cancellation = new vscode.CancellationTokenSource();
+		try {
+			await fs.writeFile(vscode.Uri.parse(e.target.uri).fsPath, 'Изменено на диске');
+			const fresh = await e.ticket(3);
+			await e.store.commitTarget([{ ticket: fresh, status: 'completed', issues: [e.issue('new')] }]);
+			let events = 0;
+			e.store.onDidChange(() => events++);
+			cancellation.cancel();
+			for (const ticket of [old, { ...old, ruleId: 'test-b' }, { ...fresh, sequence: 4, cancellation: cancellation.token }]) {
+				const [result] = await e.store.commitTarget([{ ticket, status: 'completed', issues: [e.issue('late')] }]);
+				assert.strictEqual(result.applied, false);
+				assert.strictEqual(result.issues, 0);
+			}
+			assert.deepStrictEqual(e.store.getIssues({ status: 'current' }).map(issue => issue.id), ['new']);
+			assert.strictEqual(events, 0);
+		} finally { cancellation.dispose(); }
 	});
 	test('0038: Изоляция соседних пар и проектов', async () => {
 		const other = await environment();

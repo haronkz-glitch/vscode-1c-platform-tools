@@ -1,7 +1,9 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
-import { canonicalFileUri, compareText, issueLocationValid, stableIssueId } from './identity';
-import { assertSaved, freezeSnapshot, persistedVersion, readPersisted, verifyDescriptorVersion, SourceDataError, sourceError } from './sourceVersion';
+import { analyzeBsl } from '../analysis/bsl/analyzeBsl';
+import type { BslAnalysisResult } from '../analysis/bsl/types';
+import { canonicalFileUri, compareText, normalizeIssueLocation, stableIssueId } from './identity';
+import { assertSaved, bslSourceVersion, freezeSnapshot, readPersisted, verifyDescriptorVersion, SourceDataError, sourceError } from './sourceVersion';
 import type {
 	CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue, ProjectRef, RuleDefinition,
 	RuleContext, RuleIssue, SourceProvider, TargetDescriptor, TargetSnapshot, PairStatus, PropertyCoverage,
@@ -56,11 +58,14 @@ export class CodeStyleEngine {
 		let sourceVersion = '';
 		try {
 			if (candidates.length && !token.isCancellationRequested) {
-				await ensureOwnedUri(project, target.uri, target.sourceKey);
-				const configuration = target.metadata?.configurationFile;
-				if (configuration) { await ensureOwnedUri(project, fileUri(configuration), target.sourceKey); }
-				// Applicability uses the verified on-disk descriptor, independent of an open draft.
-				sourceVersion = await verifyDescriptorVersion(target, true);
+				if (target.sourceKind === 'bsl') {
+					sourceVersion = bslSourceVersion(target);
+				} else {
+					await ensureOwnedUri(project, target.uri, target.sourceKey);
+					const configuration = target.metadata?.configurationFile;
+					if (configuration) { await ensureOwnedUri(project, fileUri(configuration), target.sourceKey); }
+					sourceVersion = await verifyDescriptorVersion(target, true);
+				}
 			}
 		} catch (error) {
 			const resolved = sourceError(error);
@@ -100,19 +105,33 @@ export class CodeStyleEngine {
 			});
 			return detailed;
 		};
-		const related = new Map<string, Promise<DependencySnapshot>>();
-		const readRelated = (requestedUri: string): Promise<DependencySnapshot> => {
-			const uri = canonicalFileUri(requestedUri);
-			if (!related.has(uri)) {
-				related.set(uri, (async () => {
-					if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-					await ensureOwnedUri(project, uri);
-					const snapshot = await readPersisted(uri);
-					if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-					return Object.freeze({ uri, version: snapshot.version, text: snapshot.text });
-				})().catch((error: unknown) => { throw sourceError(error); }));
+		const targetUri = canonicalFileUri(target.uri);
+		let analysis: Promise<BslAnalysisResult> | undefined;
+		const readBsl = async (): Promise<DependencySnapshot> => {
+			const snapshot = await read();
+			if (typeof snapshot.text !== 'string') { throw new SourceDataError('sourceReadFailed', 'Нет текста BSL-модуля.'); }
+			return snapshot as DependencySnapshot;
+		};
+		type RelatedFile = { version: Promise<string>; snapshot?: Promise<DependencySnapshot> };
+		const related = new Map<string, RelatedFile>();
+		const relatedFile = (uri: string): RelatedFile => {
+			let file = related.get(uri);
+			if (!file) {
+				assertSaved(uri);
+				file = { version: ensureOwnedUri(project, uri).catch((error: unknown) => { throw sourceError(error); }) };
+				related.set(uri, file);
 			}
-			return related.get(uri)!;
+			return file;
+		};
+		const readRelated = (uri: string): Promise<DependencySnapshot> => {
+			const file = relatedFile(uri);
+			file.snapshot ??= file.version.then(async version => {
+				if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+				const snapshot = await readPersisted(uri, version);
+				if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+				return Object.freeze({ uri, ...snapshot });
+			}).catch((error: unknown) => { throw sourceError(error); });
+			return file.snapshot;
 		};
 
 		for (const rule of selected) {
@@ -122,23 +141,33 @@ export class CodeStyleEngine {
 				continue;
 			}
 			const used = new Map<string, number>();
-			const capture = (requestedUri: string): void => {
-				const uri = canonicalFileUri(requestedUri);
+			const capture = (uri: string): void => {
 				if (!used.has(uri)) { used.set(uri, generationOf(uri)); }
 			};
 			let usedDetail = false;
+			let usedAnalysis = false;
 			let rootRead: Promise<ConfigurationProperties> | undefined;
 			try {
 				// The configuration schema/support is an implicit dependency of metadata objects.
 				const configuration = target.metadata && canonicalFileUri(fileUri(target.metadata.configurationFile));
 				assertSaved(target.uri);
-				if (configuration && configuration !== canonicalFileUri(target.uri)) {
+				if (configuration && configuration !== targetUri) {
 					assertSaved(configuration);
 					capture(configuration);
 				}
 				const context: RuleContext = {
 					project: ruleProject, target: descriptor, sourceVersion, settings: freezeSnapshot(settings[rule.id]), cancellation,
-					read: () => { usedDetail = true; return read(); }, readRelated: (uri) => {
+					read: () => { usedDetail = true; return read(); },
+					analyzeBsl: async () => {
+						if (target.sourceKind !== 'bsl') { throw new SourceDataError('unsupportedSource', 'Анализ BSL доступен только для модуля.'); }
+						usedDetail = true;
+						usedAnalysis = true;
+						analysis ??= readBsl().then(snapshot => analyzeBsl(snapshot, token));
+						return analysis;
+					},
+					readRelated: (requestedUri) => {
+						const uri = canonicalFileUri(requestedUri);
+						if (target.sourceKind === 'bsl' && uri === targetUri) { usedDetail = true; return readBsl(); }
 						capture(uri);
 						return readRelated(uri);
 					},
@@ -158,15 +187,17 @@ export class CodeStyleEngine {
 				};
 				const raw = await rule.check(Object.freeze(context));
 				if (rootRead) { await rootRead; }
+				if (usedAnalysis) { await analysis; }
 				if (token.isCancellationRequested || cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 				if (detailedFailure && usedDetail) { throw detailedFailure; }
-				if ('status' in raw && raw.status === 'skipped') {
+				const skipped = 'status' in raw && raw.status === 'skipped';
+				if (skipped && target.sourceKind !== 'bsl') {
 					results.push({ ruleId: rule.id, target, status: 'skipped', issues: [], sourceVersion, dependencies: [] });
 					continue;
 				}
 				const checkedPropertyKeys = 'checkedPropertyKeys' in raw ? raw.checkedPropertyKeys : undefined;
 				const unverifiedPropertyKeys = 'unverifiedPropertyKeys' in raw ? raw.unverifiedPropertyKeys : undefined;
-				const entries = 'issues' in raw ? raw.issues : raw;
+				const entries = skipped ? [] : 'issues' in raw ? raw.issues : raw;
 				if (!Array.isArray(entries) || [checkedPropertyKeys, unverifiedPropertyKeys].some(keys =>
 					keys !== undefined && (!Array.isArray(keys) || !keys.every(key => typeof key === 'string' && key.trim())))) {
 					throw new Error('Некорректный результат проверки правила.');
@@ -175,24 +206,23 @@ export class CodeStyleEngine {
 				if (unverifiedPropertyKeys?.some(key => checked.has(key))) {
 					throw new Error('Проверенное свойство помечено как непроверенное.');
 				}
-				const issues = await this.normalize(entries, rule, target, settings[rule.id], project, sourceVersion);
+				const issues = this.normalize(entries, rule, target, settings[rule.id], sourceVersion);
 				for (const issue of issues) {
 					if (issue.propertyFindings?.some(finding => !checked.has(finding.propertyKey))) {
 						throw new Error('Замечание относится к непроверенному свойству.');
 					}
 					for (const location of issue.relatedLocations ?? []) {
-						if (location.uri !== target.uri) { capture(location.uri); }
+						if (location.uri !== targetUri) { capture(location.uri); }
 					}
-					if (issue.location.uri !== target.uri) { capture(issue.location.uri); }
+					if (issue.location.uri !== targetUri) { capture(issue.location.uri); }
 				}
 				const dependencies = await Promise.all([...used]
 					.sort(([left], [right]) => compareText(left, right))
 					.map(async ([uri, generation]) => {
 						// Only read text when a rule requested it. Implicit schema/related-location
 						// dependencies need a cheap version, not a full TextDocument load.
-						const cached = related.get(uri);
-						if (!cached) { await ensureOwnedUri(project, uri); }
-						const version = cached ? (await cached).version : await persistedVersion(uri);
+						const file = relatedFile(uri);
+						const version = file.snapshot ? (await file.snapshot).version : await file.version;
 						if (uri === configuration && version !== target.metadata?.configurationVersion) {
 							throw new SourceDataError('staleSource', 'Конфигурация изменилась во время проверки.');
 						}
@@ -200,7 +230,7 @@ export class CodeStyleEngine {
 					}));
 				if (detailedFailure && usedDetail) { throw detailedFailure; }
 				if (token.isCancellationRequested || cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-				results.push({ ruleId: rule.id, target, status: 'completed', issues,
+				results.push({ ruleId: rule.id, target, status: skipped ? 'skipped' : 'completed', issues,
 					checkedPropertyKeys: checkedPropertyKeys && [...checked],
 					unverifiedPropertyKeys: unverifiedPropertyKeys && [...new Set(unverifiedPropertyKeys)], sourceVersion, dependencies });
 			} catch (error) {
@@ -216,14 +246,13 @@ export class CodeStyleEngine {
 		return { pairs: results, sourceVersion };
 	}
 
-	private async normalize(raw: readonly RuleIssue[], rule: RuleDefinition, target: TargetDescriptor,
-		{ area, category, severity }: EffectiveRuleSettings, project: ProjectRef, sourceVersion: string): Promise<readonly Issue[]> {
+	private normalize(raw: readonly RuleIssue[], rule: RuleDefinition, target: TargetDescriptor,
+		{ area, category, severity }: EffectiveRuleSettings, sourceVersion: string): readonly Issue[] {
 		const validated: RuleIssue[] = [];
 		for (const issue of raw) {
+			const relatedLocations = issue?.relatedLocations ?? undefined;
 			if (!issue || typeof issue.message !== 'string' || !issue.message.trim() ||
-				!issue.location || !issueLocationValid(issue.location) ||
-				!Array.isArray(issue.relatedLocations ?? []) ||
-				(issue.relatedLocations ?? []).some((location) => !issueLocationValid(location)) ||
+				!Array.isArray(relatedLocations ?? []) ||
 				(issue.anchor !== undefined && (typeof issue.anchor !== 'string' || issue.anchor.length === 0))) {
 				throw new Error('Правило вернуло некорректную локацию или сообщение.');
 			}
@@ -233,8 +262,6 @@ export class CodeStyleEngine {
 				(identity.targetKey !== undefined && identity.targetKey !== target.targetKey)) {
 				throw new Error('Замечание относится к другой проверяемой цели.');
 			}
-			await ensureOwnedUri(project, issue.location.uri);
-			for (const location of issue.relatedLocations ?? []) { await ensureOwnedUri(project, location.uri); }
 			if (issue.fix !== undefined && (!rule.fix || !issue.fix || typeof issue.fix.kind !== 'string' ||
 				!issue.fix.kind.trim() || (issue.fix.description !== undefined && typeof issue.fix.description !== 'string'))) {
 				throw new Error('Правило вернуло недопустимое описание исправления.');
@@ -256,10 +283,8 @@ export class CodeStyleEngine {
 				propertyFindings: issue.propertyFindings?.map(({ propertyKey, message }) => ({ propertyKey, message })),
 				propertyDifferences: issue.propertyDifferences?.map(({ propertyKey, actual, expected, message }) =>
 					({ propertyKey, actual, expected, message })),
-				location: { ...issue.location, uri: canonicalFileUri(issue.location.uri) },
-				relatedLocations: issue.relatedLocations?.map((related) => ({
-					...related, uri: canonicalFileUri(related.uri),
-				})),
+				location: normalizeIssueLocation(issue.location),
+				relatedLocations: relatedLocations && Array.from(relatedLocations, normalizeIssueLocation),
 			});
 		}
 		validated.sort((a, b) =>

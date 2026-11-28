@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { canonicalFileUri } from './identity';
 import { fileStatVersion } from '../../../shared/fileVersion';
 import type { TargetDescriptor } from './types';
+export { freezeSnapshot } from './freezeSnapshot';
 
 /** Source read failures must not become ordinary rule failures. */
 export class SourceDataError extends Error {
@@ -22,13 +23,9 @@ export function assertSaved(uri: string): void {
 		throw new SourceDataError('dirtySource', 'Документ содержит несохранённые изменения.');
 	}
 }
-/** Freeze nested, plain snapshot data shared by checks. */
-export function freezeSnapshot<T>(value: T): T {
-	if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
-		for (const item of Object.values(value)) { freezeSnapshot(item); }
-		Object.freeze(value);
-	}
-	return value;
+export function bslSourceVersion(target: TargetDescriptor): string {
+	if (!target.sourceVersion) { throw new SourceDataError('sourceReadFailed', 'У BSL-цели отсутствует исходная версия.'); }
+	return target.sourceVersion;
 }
 /** Compare against the same target and schema revisions that supplied the tree facts. */
 export async function verifyDescriptorVersion(target: TargetDescriptor, allowDirty = false): Promise<string> {
@@ -56,13 +53,18 @@ export async function persistedVersion(uri: string, allowDirty = false): Promise
 	if (!stat.isFile()) { throw new SourceDataError('unsupportedSource', 'Ожидался файл источника.'); }
 	return fileStatVersion(stat);
 }
-/** Decode the bytes whose revision we checked, even while an editor awaits an external change. */
-export async function readPersisted(uri: string): Promise<{ text: string; version: string }> {
-	const canonical = canonicalFileUri(uri);
-	const start = await persistedVersion(canonical);
-	const resource = vscode.Uri.parse(canonical);
+/** Read an enumerated BSL target without a second stat; its batch verifies the revision. */
+export async function readSnapshotText(uri: string): Promise<string> {
+	assertSaved(uri);
+	const resource = vscode.Uri.parse(uri);
 	const bytes = await fs.readFile(resource.fsPath);
-	const text = await vscode.workspace.decode(bytes, { uri: resource });
+	return vscode.workspace.decode(bytes, { uri: resource });
+}
+/** Decode the bytes whose revision we checked, even while an editor awaits an external change. */
+export async function readPersisted(uri: string, initialVersion?: string): Promise<{ text: string; version: string }> {
+	const canonical = canonicalFileUri(uri);
+	const start = initialVersion ?? await persistedVersion(canonical);
+	const text = await readSnapshotText(canonical);
 	if (await persistedVersion(canonical) !== start) {
 		throw new SourceDataError('staleSource', 'Источник изменился во время чтения.');
 	}

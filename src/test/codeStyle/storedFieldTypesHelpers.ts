@@ -19,6 +19,7 @@ export function context(dto: MetadataProperties, targetPatch: Partial<TargetDesc
 	};
 	return {
 		project: {} as RuleContext['project'], target, settings: effective, cancellation: token, sourceVersion: '1',
+		analyzeBsl: async () => assert.fail('Запрошен анализ BSL для метаданных'),
 		read: async () => ({ kind: 'metadata', uri: target.uri, version: '1', dto }),
 		readConfiguration: async () => assert.fail('Запрошены свойства конфигурации'),
 		readRelated: async () => assert.fail('Запрошен посторонний файл'),

@@ -1,12 +1,15 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import type { RuleCheckResult, RuleContext, RuleDefinition, TargetSnapshot } from '../../features/codeStyle/core/types';
+import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import type { BslAnalysisResult } from '../../features/codeStyle/analysis/bsl/types';
+import type { RuleCheckResult, RuleContext, RuleDefinition } from '../../features/codeStyle/core/types';
 
 type CheckContext = {
 	readonly target: Pick<RuleContext['target'], 'uri'>;
 	readonly cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
 	readonly read: RuleContext['read'];
+	readonly analyzeBsl?: () => Promise<BslAnalysisResult>;
 };
 
 const script = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'block-blank-lines.js')) as {
@@ -15,12 +18,14 @@ const script = createRequire(__filename)(path.resolve(__dirname, '../../..', 'us
 };
 const uri = 'file:///workspace/Module.bsl';
 
-function contextFor(text?: string): CheckContext {
+function contextFor(text = '') {
 	const snapshot = Object.freeze({ kind: 'bsl', uri, version: '1', text } as const);
+	const cancellation = Object.freeze({ isCancellationRequested: false });
 	return Object.freeze({
 		target: Object.freeze({ uri }),
-		cancellation: Object.freeze({ isCancellationRequested: false }),
+		cancellation,
 		read: async () => snapshot,
+		analyzeBsl: async () => analyzeBsl(snapshot, cancellation),
 	});
 }
 
@@ -267,28 +272,26 @@ suite('Code Style: пользовательское правило block-blank-l
 		});
 	}
 
-	test('Неудачное чтение и некорректный снимок завершаются технической ошибкой', async () => {
+	test('Ошибка общего анализатора передаётся движку, для старой версии расширения указана причина', async () => {
 		const failure = new Error('Снимок недоступен');
-		await assert.rejects(script.rule.check({ ...contextFor(), read: async () => { throw failure; } }), failure);
-		await assert.rejects(script.rule.check(contextFor()));
-		const nonString = { ...(await contextFor().read()), text: 42 } as unknown as TargetSnapshot;
-		await assert.rejects(script.rule.check({ ...contextFor(), read: async () => nonString }));
+		await assert.rejects(script.rule.check({ ...contextFor(), analyzeBsl: async () => { throw failure; } }), failure);
+		await assert.rejects(script.rule.check({ ...contextFor(), analyzeBsl: undefined }), /общим анализатором BSL/);
 	});
 
-	test('Отмена до чтения исключает его вызов, отмена при чтении исключает результат', async () => {
+	test('Отмена до анализа исключает его вызов, отмена при анализе исключает результат', async () => {
 		const context = contextFor([procedure, ...statements, endProcedure].join('\n'));
 		const cancellation = { isCancellationRequested: true };
-		let reads = 0;
-		const read = async () => {
-			reads++;
+		let calls = 0;
+		const analyze = async () => {
+			calls++;
 			cancellation.isCancellationRequested = true;
-			return context.read();
+			return context.analyzeBsl();
 		};
-		await assert.rejects(script.rule.check({ ...context, cancellation, read }));
-		assert.equal(reads, 0);
+		await assert.rejects(script.rule.check({ ...context, cancellation, analyzeBsl: analyze }));
+		assert.equal(calls, 0);
 		cancellation.isCancellationRequested = false;
-		await assert.rejects(script.rule.check({ ...context, cancellation, read }));
-		assert.equal(reads, 1);
+		await assert.rejects(script.rule.check({ ...context, cancellation, analyzeBsl: analyze }));
+		assert.equal(calls, 1);
 	});
 
 	test('Повторный запуск сохраняет порядок, anchors и неизменный снимок', async () => {
@@ -297,7 +300,13 @@ suite('Code Style: пользовательское правило block-blank-l
 		const snapshot = await context.read();
 		const first = await script.rule.check(context);
 		assert.ok(Array.isArray(first));
-		assert.equal(first.length, 2);
+		const range = { start: { line: 6, character: 0 }, end: { line: 6, character: 6 } };
+		assert.deepEqual(first, [
+			{ message: 'После заголовка «Except» лишние пустые строки: непустых строк в теле — 1, порог — 3.',
+				location: { uri, range }, anchor: 'except:6:0:after-header' },
+			{ message: 'Перед «Except» нужна пустая строка: непустых строк в теле — 4, порог — 3.',
+				location: { uri, range }, anchor: 'try:0:0:before-boundary' },
+		]);
 		assert.deepEqual(await script.rule.check(context), first);
 		assert.equal(await context.read(), snapshot);
 		assert.equal(snapshot.text, text);

@@ -23,6 +23,7 @@ import type { RangeDto, RuleSettingsPatch } from '../../features/codeStyle/core/
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { deferred, rule } from './helpers';
+import { verifyBslBatchOperations } from './bslBatchOperations';
 
 function folderUri(name: string): vscode.Uri {
 	const folder = vscode.workspace.workspaceFolders?.find(item => item.name === name);
@@ -205,9 +206,11 @@ suite('Code Style: интеграция в рабочей области VS Code
 			service = new CodeStyleService(context);
 			loader = new UserRuleLoader(storage, service);
 			assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
+			assert.equal(service.listRules().find(rule => rule.id === id)?.origin, 'user');
 			const restored = await scan(service);
 			assert.equal(restored.status, 'completed', JSON.stringify(restored));
 			assertIssues(service, 'hint');
+			await verifyBslBatchOperations(service, projectRoot, file);
 		} finally {
 			tree?.dispose();
 			loader?.dispose();

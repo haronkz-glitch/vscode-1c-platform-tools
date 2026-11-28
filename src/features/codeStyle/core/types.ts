@@ -1,4 +1,5 @@
 import type * as vscode from 'vscode';
+import type { BslAnalysisResult } from '../analysis/bsl/types';
 import type { SourceFormat, ProjectLayout } from '../../../shared/projectLayout';
 
 export const RULE_AREAS = ['bsl', 'metadata', 'forms', 'queries', 'rights'] as const;
@@ -46,6 +47,7 @@ export interface TargetDescriptor {
 	readonly sourceKind: SourceKind;
 	readonly uri: string;
 	readonly sourceRoot: string;
+	readonly sourceVersion?: string;
 	readonly format: SourceFormat;
 	readonly objectType?: string;
 	readonly objectBelonging?: string;
@@ -195,6 +197,7 @@ export interface RuleContext {
 	readonly cancellation: vscode.CancellationToken;
 	readonly sourceVersion: string;
 	read(): Promise<TargetSnapshot>;
+	analyzeBsl(): Promise<BslAnalysisResult>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;

@@ -5,8 +5,9 @@ import { filePath, projectByExplicitRoot, sourceRoots } from '../sources/project
 import { SourceRegistry } from '../sources/sourceRegistry';
 import { RuleRegistry } from './ruleRegistry';
 import { SettingsProvider } from './settings';
-import { CodeStyleEngine } from './engine';
+import { CodeStyleEngine, type EnginePair } from './engine';
 import { IssueStore, type CommitTicket } from './issueStore';
+import type { CommitEntry, CommitResult } from './bslBatch';
 import type {
 	CodeStyleError, ConfigurationProperties, PairResult, RuleDefinition, ScanResult, ScanScope, SourceKind, SourceInventory, TargetDescriptor,
 } from './types';
@@ -83,6 +84,21 @@ export class ScanPlanner {
 		await turn;
 		try { return await work(); }
 		finally { this.active.delete(entry); this.grantPermits(); }
+	}
+
+	private async commitResults(target: TargetDescriptor, entries: readonly CommitEntry[]): Promise<CommitResult[]> {
+		if (target.sourceKind === 'bsl') { return this.store.commitTarget(entries); }
+		const results: CommitResult[] = [];
+		for (const { ticket, issues, status, error, checkedPropertyKeys, unverifiedPropertyKeys } of entries) {
+			let applied: boolean;
+			if (status === 'completed') { applied = await this.store.commit(ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys); }
+			else if (status === 'skipped') { applied = await this.store.deactivatePair(ticket); }
+			else { applied = this.store.fail(ticket, status, error); }
+			results.push({ ruleId: ticket.ruleId, targetKey: target.targetKey, applied,
+				status: !applied && (status === 'skipped' || status === 'completed') ? 'stale' : status,
+				issues: applied && status === 'completed' ? issues.length : 0, error });
+		}
+		return results;
 	}
 
 	async scan(scope: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken,
@@ -230,48 +246,33 @@ export class ScanPlanner {
 					sourceVersion: '', cancellation: cancellationForRule(rule.id),
 				}));
 			}
+			let executed: readonly EnginePair[];
 			try {
 				const provider = this.sources.get(target.sourceKind)!;
-				const executed = await this.engine.checkTarget(project, target, provider, rules,
-					effective.rules, token, (uri) => this.store.fileGeneration(uri), cancellationForRule, configurations);
-				for (const pair of executed.pairs) {
-					const original = tickets.get(pair.ruleId)!;
-					if (pair.status !== 'skipped') {
-						applicable.add(IssueStore.pairId(key, pair.ruleId, target.targetKey));
-					}
-					if (pair.status === 'skipped') {
-						const skipped = await this.store.deactivatePair(original);
-						if (!skipped) { applicable.add(IssueStore.pairId(key, pair.ruleId, target.targetKey)); }
-						pairs.push({ ruleId: pair.ruleId, targetKey: target.targetKey, status: skipped ? 'skipped' : 'stale', issues: 0 });
-						continue;
-					}
-					if (pair.status !== 'completed') {
-						this.store.fail(original, pair.status, pair.error);
-						pairs.push({ ruleId: pair.ruleId, targetKey: target.targetKey,
-							status: pair.status, issues: 0, error: pair.error });
-						if (pair.error) { errors.push({ ...pair.error, sourceKind: target.sourceKind }); }
-						continue;
-					}
-					const accepted = await this.store.commit({ ...original, sourceVersion: pair.sourceVersion,
-						dependencies: pair.dependencies }, pair.issues, pair.checkedPropertyKeys, pair.unverifiedPropertyKeys);
-					pairs.push({ ruleId: pair.ruleId, targetKey: target.targetKey,
-						status: accepted ? 'completed' : 'stale', issues: accepted ? pair.issues.length : 0 });
-					if (accepted) { checkedTargets.add(target.targetKey); acceptedCount += pair.issues.length; }
-				}
+				executed = (await this.engine.checkTarget(project, target, provider, rules,
+					effective.rules, token, (uri) => this.store.fileGeneration(uri), cancellationForRule, configurations)).pairs;
 			} catch (error) {
 				const technical: CodeStyleError = {
 					code: 'targetCheckFailed', sourceKind: target.sourceKind, message: String(error),
 					projectKey: key, targetKey: target.targetKey,
 				};
-				errors.push(technical);
 				log.error('Проверка цели: ' + (error instanceof Error ? error.stack ?? error.message : error));
-				for (const rule of rules) {
-					const ticket = tickets.get(rule.id)!;
-					applicable.add(IssueStore.pairId(key, rule.id, target.targetKey));
-					this.store.fail(ticket, 'error', { ...technical, ruleId: rule.id });
-					pairs.push({ ruleId: rule.id, targetKey: target.targetKey, status: 'error', issues: 0,
-						error: { ...technical, ruleId: rule.id } });
+				executed = rules.map(rule => ({ ruleId: rule.id, target, status: 'error', sourceVersion: '',
+					dependencies: [], issues: [], error: { ...technical, ruleId: rule.id } }));
+			}
+			const results = await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
+				...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies,
+			} })));
+			for (const { applied, ...pair } of results) {
+				pairs.push(pair);
+				if (target.sourceKind === 'bsl' || pair.status !== 'skipped') {
+					applicable.add(IssueStore.pairId(key, pair.ruleId, target.targetKey));
 				}
+				if (applied && pair.status === 'completed') {
+					checkedTargets.add(target.targetKey);
+					acceptedCount += pair.issues;
+				}
+				if (pair.error) { errors.push({ ...pair.error, sourceKind: target.sourceKind }); }
 			}
 		};
 		const count = Math.min(effective.maxConcurrency, allTargets.length);
