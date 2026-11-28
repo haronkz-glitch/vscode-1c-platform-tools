@@ -7,8 +7,9 @@ function renderPropertyDiagnostic(control, diagnostic) {
 		}
 		const original = originalPropertyTitles.get(control);
 		const tooltip = original ?? control.parentElement?.closest('[title]')?.getAttribute('title');
+		const details = diagnostic.state === 'valid' ? '' : '\nПодробнее в панели «1С: Code Style» → «Ошибки».';
 		control.dataset.codeStyle = diagnostic.state;
-		control.title = tooltip ? `${tooltip}\n${diagnostic.tooltip}` : diagnostic.tooltip;
+		control.title = (tooltip ? `${tooltip}\n${diagnostic.tooltip}` : diagnostic.tooltip) + details;
 	} else if (originalPropertyTitles.has(control)) {
 		const original = originalPropertyTitles.get(control);
 		originalPropertyTitles.delete(control);

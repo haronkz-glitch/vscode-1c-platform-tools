@@ -150,6 +150,7 @@ suite('Code Style: common-module-type', () => {
 			anchor: 'module-properties',
 			location: { uri: input.target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } },
 			profileId: 'SERVER',
+			profileLabel: 'серверный',
 			propertyDifferences: [
 				{ propertyKey: 'commonModule.serverCall', actual: true, expected: false, message: 'Вызов сервера: Да → Нет' },
 				{ propertyKey: 'commonModule.privileged', actual: true, expected: false, message: 'Привилегированный: Да → Нет' },

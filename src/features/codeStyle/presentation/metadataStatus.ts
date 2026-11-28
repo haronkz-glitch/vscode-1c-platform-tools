@@ -1,4 +1,4 @@
-import { SEVERITIES, type Issue, type PairState, type Severity } from '../core/types';
+import { SEVERITIES, type Issue, type PairState, type PropertyDifference, type Severity } from '../core/types';
 
 export interface PropertyDiagnostic {
 	readonly state: Severity | 'valid';
@@ -23,6 +23,16 @@ function findingsStatus(findings: readonly PropertyDiagnostic[]): PropertyDiagno
 	return { state: severity, tooltip: findings.map(f => f.tooltip).join('\n') };
 }
 
+function differenceTooltip(difference: PropertyDifference, profileLabel?: string): string {
+	if (!profileLabel) { return difference.message; }
+	const profile = `Предполагаемый тип модуля — ${profileLabel}.`;
+	const { actual, expected } = difference;
+	if (typeof actual === 'boolean' && typeof expected === 'boolean') {
+		return `${profile}\nСейчас «${actual ? 'Да' : 'Нет'}». Для этого типа ожидается «${expected ? 'Да' : 'Нет'}».`;
+	}
+	return `${profile}\n${difference.message}\nСправа — ожидаемое значение для этого типа.`;
+}
+
 /** The caller supplies exactly one owner. An unfinished pair can mask success, never a finding. */
 export function aggregateMetadataStatus(active: readonly string[], pairs: readonly PairState[],
 	issues: readonly Issue[]): MetadataPresentation {
@@ -38,7 +48,11 @@ export function aggregateMetadataStatus(active: readonly string[], pairs: readon
 	for (const issue of issues) {
 		if (!completed.some(p => p.ruleId === issue.ruleId && p.sourceKey === issue.sourceKey && p.targetKey === issue.targetKey)) { continue; }
 		ownerFindings.push({ state: issue.severity, tooltip: issue.message });
-		for (const f of [...(issue.propertyDifferences ?? []), ...(issue.propertyFindings ?? [])]) {
+		const differences = (issue.propertyDifferences ?? []).map(difference => ({
+			propertyKey: difference.propertyKey,
+			message: differenceTooltip(difference, issue.profileLabel),
+		}));
+		for (const f of [...differences, ...(issue.propertyFindings ?? [])]) {
 			const list = byKey.get(f.propertyKey) ?? [];
 			list.push({ state: issue.severity, tooltip: f.message });
 			byKey.set(f.propertyKey, list);

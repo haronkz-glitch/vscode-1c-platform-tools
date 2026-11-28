@@ -243,6 +243,7 @@ export class CodeStyleEngine {
 				issue.propertyFindings.some(f => !f || typeof f.propertyKey !== 'string' || !f.propertyKey.trim() ||
 					typeof f.message !== 'string' || !f.message.trim()))) ||
 				(issue.profileId !== undefined && (typeof issue.profileId !== 'string' || !issue.profileId.trim())) ||
+				(issue.profileLabel !== undefined && (typeof issue.profileLabel !== 'string' || !issue.profileLabel.trim())) ||
 				(issue.propertyDifferences !== undefined && (!Array.isArray(issue.propertyDifferences) ||
 					issue.propertyDifferences.some(d => !d || typeof d.propertyKey !== 'string' || !d.propertyKey.trim() ||
 						typeof d.message !== 'string' || !d.message.trim() || ![d.actual, d.expected].every(value =>
@@ -251,7 +252,7 @@ export class CodeStyleEngine {
 			}
 			validated.push({
 				message: issue.message, anchor: issue.anchor, fix: issue.fix && { ...issue.fix },
-				profileId: issue.profileId,
+				profileId: issue.profileId, profileLabel: issue.profileLabel,
 				propertyFindings: issue.propertyFindings?.map(({ propertyKey, message }) => ({ propertyKey, message })),
 				propertyDifferences: issue.propertyDifferences?.map(({ propertyKey, actual, expected, message }) =>
 					({ propertyKey, actual, expected, message })),

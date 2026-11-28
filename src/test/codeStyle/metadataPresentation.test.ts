@@ -233,6 +233,7 @@ suite('Code Style: отображение результатов', () => {
 			assert.equal(tree.getTreeItem(adopted), adopted);
 			const wrong = { ...env.issue('bad', ruleId), ...descriptor, area: 'metadata' as const, category: 'metadata' as const,
 				location: { ...env.issue().location, uri: uri.toString() }, severity: 'error' as const,
+				profileLabel: 'серверный',
 				propertyDifferences: [{ propertyKey: fields[1], actual: true, expected: false, message: 'Вызов сервера: Да → Нет' }] };
 			assert.ok(await store.commit(await ticket(1), [wrong], fields));
 			assert.deepEqual(events, [module]);
@@ -245,7 +246,8 @@ suite('Code Style: отображение результатов', () => {
 			assert.equal(invalid.state, 'error');
 			assert.deepEqual(Object.keys(invalid.fields), fields);
 			assert.equal(invalid.fields[fields[0]].state, 'valid');
-			assert.match(invalid.fields[fields[1]].tooltip, /Да → Нет/);
+			assert.equal(invalid.fields[fields[1]].tooltip,
+				'Предполагаемый тип модуля — серверный.\nСейчас «Да». Для этого типа ожидается «Нет».');
 			assert.equal(invalid.fields[fields[1]].state, 'error');
 			assert.equal(invalid.fields[fields[2]].state, 'valid');
 			assert.equal(invalid.fields['commonModule.client'], undefined);
@@ -406,6 +408,7 @@ suite('Code Style: отображение результатов', () => {
 						const comment = control('comment');
 						const client = control('commonModule.client');
 						const good = { state:'valid', tooltip:'Проверено' }, bad = { state:'error', tooltip:'Да → Нет' };
+						const issueTitle = bad.tooltip + '\\nПодробнее в панели «1С: Code Style» → «Ошибки».';
 						const fields = {'commonModule.server': good, 'commonModule.serverCall': bad, 'commonModule.global': good, 'commonModule.returnValuesReuse': bad};
 						comment.focus();
 						comment.value = 'Несохранённая правка';
@@ -413,7 +416,9 @@ suite('Code Style: отображение результатов', () => {
 						send({type:'propertyDiagnostics', target, fields});
 						ensure(server.checked && server.dataset.codeStyle === 'valid', 'отмеченный флажок');
 						if (!palette) ensure(server.disabled && getComputedStyle(server).boxShadow !== 'none', 'контур отмеченного недоступного флажка');
-						ensure(!empty.checked && empty.dataset.codeStyle === 'error' && empty.title === bad.tooltip, 'пустой неверный флажок');
+						ensure(!empty.checked && empty.dataset.codeStyle === 'error' && empty.title === issueTitle, 'пустой неверный флажок');
+						const label = empty.closest('.edit-row')?.querySelector('.edit-label');
+						if (!palette) ensure(label?.title === issueTitle, 'пояснение на названии свойства');
 						ensure(!global.checked && global.dataset.codeStyle === 'valid', 'пустой верный флажок');
 						ensure(getComputedStyle(empty).boxShadow !== 'none', 'контур пустого флажка');
 						ensure(reuse.tagName === 'SELECT' && reuse.dataset.codeStyle === 'error'
@@ -421,6 +426,7 @@ suite('Code Style: отображение результатов', () => {
 						ensure(!client.dataset.codeStyle && !comment.dataset.codeStyle, 'поля вне правила');
 						send({type:'propertyDiagnostics', target, fields:{}});
 						ensure(!empty.dataset.codeStyle && !empty.title, 'исходное оформление');
+						if (!palette) ensure(label?.title === 'commonModule.serverCall', 'исходная подсказка названия свойства');
 						if (palette) send({type:'savedFieldValues', state: savedState});
 						else send({type:'savedFieldValues', props:saved});
 						fields['commonModule.global'] = bad;
@@ -436,7 +442,7 @@ suite('Code Style: отображение результатов', () => {
 						ensure(!edited.dataset.codeStyle && !edited.title, 'изменённое поле');
 						edited.value = 'DURING_REQUEST';
 						edited.dispatchEvent(new Event('change'));
-						ensure(control('commonModule.returnValuesReuse').title === bad.tooltip, 'возврат к сохранённому значению');
+						ensure(control('commonModule.returnValuesReuse').title === issueTitle, 'возврат к сохранённому значению');
 						if (palette) {
 							send({type:'propertyDiagnostics', target:{...target, uri:'file:///two/Test.xml'}, fields:{}});
 							ensure(global.dataset.codeStyle === 'error', 'чужой объект');

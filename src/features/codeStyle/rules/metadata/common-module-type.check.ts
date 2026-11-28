@@ -181,6 +181,7 @@ export const commonModuleTypeRule: RuleDefinition = {
 			anchor: 'module-properties',
 			location: { uri: context.target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } },
 			profileId: violation.profileId,
+			profileLabel: violation.profileLabel,
 			propertyDifferences: violation.propertyDifferences,
 			message: `Общий модуль ${name}: некорректные свойства. Предполагаемый тип — ${violation.profileLabel}. ` +
 				violation.propertyDifferences.map((difference) => difference.message).join('; '),

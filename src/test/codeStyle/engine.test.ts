@@ -78,7 +78,7 @@ suite('Code Style: движок', () => {
 	test('Структурированное замечание, проверенные поля и пропуск после чтения', async () => {
 		const difference = { propertyKey: 'field', actual: true, expected: false, message: 'Поле' };
 		const { pairs } = await run([
-			rule('test-a', { check: () => ({ issues: [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference],
+			rule('test-a', { check: () => ({ issues: [{ ...e.issue(), profileId: 'profile', profileLabel: 'Название профиля', propertyDifferences: [difference],
 				propertyFindings: [{ propertyKey: 'type', message: 'Тип' }] }],
 				checkedPropertyKeys: ['field', 'type'], unverifiedPropertyKeys: ['opaque'] }) }),
 			rule('test-b', { check: async context => { await context.read(); return { status: 'skipped' }; } }),
@@ -88,6 +88,7 @@ suite('Code Style: движок', () => {
 		assert.deepStrictEqual(pairs[0].unverifiedPropertyKeys, ['opaque']);
 		assert.deepStrictEqual(pairs[0].issues[0].propertyFindings, [{ propertyKey: 'type', message: 'Тип' }]);
 		assert.strictEqual(pairs[0].issues[0].profileId, 'profile');
+		assert.strictEqual(pairs[0].issues[0].profileLabel, 'Название профиля');
 		assert.deepStrictEqual(pairs[0].issues[0].propertyDifferences, [difference]);
 		assert.strictEqual(pairs[1].checkedPropertyKeys, undefined);
 	});

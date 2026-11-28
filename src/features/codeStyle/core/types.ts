@@ -116,6 +116,7 @@ export interface RuleIssue {
 	readonly relatedLocations?: readonly IssueLocation[];
 	readonly fix?: FixAvailability;
 	readonly profileId?: string;
+	readonly profileLabel?: string;
 	readonly propertyDifferences?: readonly PropertyDifference[];
 	readonly propertyFindings?: readonly PropertyFinding[];
 }

@@ -43,8 +43,13 @@
 
 	function paintDiagnostic(input) {
 		const path = input.getAttribute('data-path');
-		const diagnostic = propertyDiagnostics[path];
-		renderPropertyDiagnostic(input, diagnostic && !fieldChanged(path) ? diagnostic : undefined);
+		const savedDiagnostic = propertyDiagnostics[path];
+		const diagnostic = savedDiagnostic && !fieldChanged(path) ? savedDiagnostic : undefined;
+		renderPropertyDiagnostic(input, diagnostic);
+		const label = input.closest('.edit-row')?.querySelector('.edit-label');
+		if (label) {
+			label.title = diagnostic && diagnostic.state !== 'valid' ? input.title : path;
+		}
 	}
 
 	function paintStructureDiagnostics() {

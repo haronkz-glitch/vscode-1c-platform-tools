@@ -24,10 +24,11 @@ suite('Webview: отображение диагностики свойств', (
 		const control = new Control('Комментарий реквизита');
 		renderPropertyDiagnostic(control, { state: 'warning', tooltip: 'Слишком широкая ссылка\nСмешаны ссылочные и нессылочные типы' });
 		assert.strictEqual(control.dataset.codeStyle, 'warning');
-		assert.strictEqual(control.title, 'Комментарий реквизита\nСлишком широкая ссылка\nСмешаны ссылочные и нессылочные типы');
+		assert.strictEqual(control.title, 'Комментарий реквизита\nСлишком широкая ссылка\nСмешаны ссылочные и нессылочные типы\n' +
+			'Подробнее в панели «1С: Code Style» → «Ошибки».');
 		renderPropertyDiagnostic(control, { state: 'error', tooltip: 'Только первое замечание' });
 		assert.strictEqual(control.dataset.codeStyle, 'error');
-		assert.strictEqual(control.title, 'Комментарий реквизита\nТолько первое замечание');
+		assert.strictEqual(control.title, 'Комментарий реквизита\nТолько первое замечание\nПодробнее в панели «1С: Code Style» → «Ошибки».');
 		renderPropertyDiagnostic(control, undefined);
 		assert.strictEqual(control.dataset.codeStyle, undefined);
 		assert.strictEqual(control.title, 'Комментарий реквизита');
@@ -117,7 +118,8 @@ suite('Webview: отображение диагностики свойств', (
 				edit(length, '10');
 				const wide = control('typeText');
 				ensure(!control('typeLength') && wide.dataset.codeStyle === 'error'
-					&& wide.title === 'Широкая ссылка\\nСмешаны типы' && getComputedStyle(wide).boxShadow !== 'none',
+					&& wide.title === 'Широкая ссылка\\nСмешаны типы\\nПодробнее в панели «1С: Code Style» → «Ошибки».'
+					&& getComputedStyle(wide).boxShadow !== 'none',
 					'Отмена черновика показывает новый состав, новый уровень и обе причины');
 				send({ type: 'state', state: structuredClone(initial), editable: true });
 				const nextLength = control('typeLength');
