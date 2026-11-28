@@ -47,8 +47,13 @@ suite('Code Style: отображение результатов', () => {
 			const descriptor = { ...env.target, ...target, sourceKind: 'metadata' as const, objectType: 'Role' };
 			const settingsRevision = service.getSettings(env.root)!.rules[id].revision;
 			store.setRuleRevisions(env.project.key, { [id]: settingsRevision });
+			const coverageEvents: number[] = [];
+			context.subscriptions.push(service.onDidChangeIssues(change => {
+				if (change.uris.includes(target.uri)) { coverageEvents.push(change.issueBuckets.length); }
+			}));
 			assert.ok(await store.commit(store.ticket({ ...await env.ticket(1, id), target: descriptor, settingsRevision,
 				sourceVersion: await persistedVersion(target.uri), ruleDefinitionRevision: rules.revisionOf(id)! }), [], ['name']));
+			assert.deepEqual(coverageEvents, [0]);
 			assert.notEqual(tree.getTreeItem(leaf).iconPath, leaf.iconPath);
 			service.updateUserRule({ ...def, supportsMetadataObjectType: () => { throw new Error('Ошибка предиката'); } });
 			assert.equal(tree.getTreeItem(leaf), leaf);

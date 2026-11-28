@@ -1,64 +1,18 @@
 import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { buildIssuesTree, GROUPS, type Grouping } from '../../features/codeStyle/presentation/issuesTreeModel';
+import { GROUPS, type Grouping } from '../../features/codeStyle/presentation/issuesTreeModel';
 import { issuesTreeItem } from '../../features/codeStyle/presentation/issuesTreeItem';
-import { IssuesTreeProvider } from '../../features/codeStyle/presentation/registerCodeStyleViews';
-import type { Issue, IssueFilter, RuleDescriptor } from '../../features/codeStyle/core/types';
-import { environment, rule, type Environment } from './helpers';
+import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
+import { environment, type Environment } from './helpers';
+import { childrenOfKind, descriptor, nextTreeEvent, treeHarness } from './issuesTreeHarness';
 
 suite('Code Style: дерево замечаний', () => {
 	let env: Environment;
 	let uri: vscode.Uri;
 	setup(async () => { env = await environment(); uri = vscode.Uri.file(env.root); });
 	teardown(async () => { await env.cleanup(); });
-
-	const descriptor = (id: string, patch: Partial<RuleDescriptor> = {}): RuleDescriptor =>
-		({ ...rule(id), origin: 'user', ...patch });
-
-	test('все режимы сохраняют отдельные нарушения, сортировку и принадлежность правил', () => {
-		const rules = ['test-b', 'test-a', 'unused'].map(id => descriptor(id));
-		const inOtherProject = { ...env.issue('c'), projectKey: env.project.key + '-second', severity: 'hint' } as const;
-		const atLaterLine = { ...env.issue('later'), location: { uri: env.target.uri, range: {
-			start: { line: 8, character: 1 }, end: { line: 8, character: 2 } } } };
-		const b = { ...env.issue('four', 'test-b'), area: 'rights', category: 'security' } as const;
-		const issues = [inOtherProject, atLaterLine, env.issue('two'), b, env.issue('one')];
-		for (const mode of Object.keys(GROUPS) as Grouping[]) {
-			const groups = buildIssuesTree(mode, issues, rules);
-			assert.deepEqual(groups.map(g => g.key), GROUPS[mode]);
-			assert.equal(groups.reduce((n, g) => n + g.count, 0), issues.length);
-			const ids = new Set<string>();
-			const leaves: Issue[] = [];
-			for (const group of groups) {
-				ids.add(group.id);
-				const expected = issues.filter(issue => issue[mode] === group.key);
-				assert.equal(group.count, expected.length);
-				assert.deepEqual(group.children.map(r => r.ruleId), [...new Set(expected.map(i => i.ruleId))].sort());
-				const item = issuesTreeItem(group, uri);
-				assert.ok(String(item.label).endsWith(`(${group.count})`));
-				assert.equal(item.collapsibleState, group.count ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
-				for (const r of group.children) {
-					ids.add(r.id);
-					assert.equal(r.children.length, expected.filter(i => i.ruleId === r.ruleId).length);
-					assert.ok(String(issuesTreeItem(r, uri).label).endsWith(`(${r.children.length})`));
-					for (const leaf of r.children) {
-						ids.add(leaf.id);
-						assert.ok(issues.includes(leaf.issue));
-						assert.equal(leaf.issue[mode], group.key);
-						leaves.push(leaf.issue);
-					}
-					if (r.children.length >= 3) {
-						assert.deepEqual(r.children.slice(0, 3).map(i => i.issue.id), ['one', 'two', 'later']);
-					}
-				}
-			}
-			assert.deepEqual(leaves.map(i => i.id).sort(), issues.map(i => i.id).sort());
-			assert.equal(ids.size, groups.length + groups.reduce((n, g) => n + g.children.length, 0) + issues.length);
-			assert.deepEqual(buildIssuesTree(mode, [...issues].reverse(), rules), groups);
-		}
-		const byTitle = buildIssuesTree('severity', issues, [descriptor('test-a', { title: 'Я' }), descriptor('test-b', { title: 'А' })]);
-		assert.deepEqual(byTitle.find(g => g.key === 'warning')!.children.map(r => r.ruleId), ['test-b', 'test-a']);
-	});
 
 	test('подписи и безопасные подсказки показывают доступные подробности и ссылки', () => {
 		const r = descriptor('test-a', { title: 'Название', origin: 'builtin', description: 'Описание [ссылка](command:unsafe)',
@@ -67,9 +21,9 @@ suite('Code Style: дерево замечаний', () => {
 			message: 'Объект Тест, реквизит Тип: текст [опция](command:unsafe)',
 			propertyDifferences: [{ propertyKey: 'flag', actual: false, expected: true, message: 'Флаг' }],
 			propertyFindings: [{ propertyKey: 'prop', message: 'Детали про тип' }], relatedLocations: [env.issue().location] } as const;
-		const group = buildIssuesTree('category', [issue], [r])[0];
-		const ruleItem = issuesTreeItem(group.children[0], uri);
-		const item = issuesTreeItem(group.children[0].children[0], uri);
+		const ruleItem = issuesTreeItem({ kind: 'rule', id: 'rule', count: 1, rule: r, grouping: 'category',
+			groupKey: 'style', ruleId: r.id, parent: { kind: 'group', key: 'style', id: 'group', count: 1 } }, uri);
+		const item = issuesTreeItem({ kind: 'issue', id: issue.id, issue, rule: r }, uri);
 		assert.equal(item.label, 'Объект Тест, реквизит Тип');
 		assert.equal(item.command, undefined);
 		assert.equal(item.collapsibleState, vscode.TreeItemCollapsibleState.None);
@@ -85,63 +39,151 @@ suite('Code Style: дерево замечаний', () => {
 			'Связанное место', 'property', 'test-a', 'По предполагаемому профилю']) {
 			assert.ok(tooltip.value.includes(new vscode.MarkdownString().appendText(detail).value), detail);
 		}
-		const simple = buildIssuesTree('category', [env.issue()], [descriptor('test-a')])[0].children[0].children[0];
-		const bsl = issuesTreeItem(simple, uri);
+		const bsl = issuesTreeItem({ kind: 'issue', id: 'one', issue: env.issue(), rule: descriptor('test-a') }, uri);
 		assert.equal(bsl.label, 'Module.bsl:1');
 		const plain = (bsl.tooltip as vscode.MarkdownString).value;
 		assert.ok(!plain.includes('профиль') && !plain.includes('стандарт') && !plain.includes('Ожидается'));
 		const custom = { ...issue, message: 'Ошибка: реквизит не указан' };
-		const userRule = buildIssuesTree('category', [custom], [descriptor('test-a')])[0].children[0];
-		const customItem = issuesTreeItem(userRule.children[0], uri);
+		const customItem = issuesTreeItem({ kind: 'issue', id: custom.id, issue: custom, rule: descriptor('test-a') }, uri);
 		assert.equal(customItem.label, path.relative(custom.projectKey, vscode.Uri.parse(custom.location.uri).fsPath));
 		assert.ok(String(customItem.description).includes(custom.message));
 	});
 
-	test('события хранилища и правил обновляют снимок, смена режима сохраняет данные', async () => {
-		const rulesChanged = new vscode.EventEmitter<{ kind: 'updated'; ruleIds: string[] }>();
-		let rules = [descriptor('test-a')];
-		const provider = new IssuesTreeProvider({
-			getIssues: (filter?: IssueFilter, options?: { includeScans: false }) => {
-				assert.deepEqual(filter, { status: 'current' });
-				assert.deepEqual(options, { includeScans: false });
-				return env.store.query(filter);
-			},
-			listRules: () => rules, onDidChangeIssues: env.store.onDidChange, onDidChangeRules: rulesChanged.event,
-		}, uri, 'severity');
-		const update = async (change: () => unknown) => {
-			const changed = new Promise<void>(resolve => {
-				const sub = provider.onDidChangeTreeData(() => { sub.dispose(); resolve(); });
+	test('три группировки показывают только запрошенный уровень, стабильные id и пути одноимённых модулей', async () => {
+		const second = await environment();
+		const tree = treeHarness(env.store, env.root);
+		try {
+			for (const [i, fixture] of [env, second].entries()) {
+				env.store.setRuleRevisions(fixture.project.key, { 'test-a': 'r1', 'test-b': 'r1' });
+				assert.ok(await env.store.commit(await fixture.ticket(), [fixture.issue('b' + i), fixture.issue('a' + i)]));
+			}
+			assert.ok(await env.store.commit(await env.ticket(1, 'test-b'), [env.issue('other', 'test-b')]));
+			tree.rules[1] = descriptor('test-b', { title: 'А' });
+			tree.rulesChanged.fire({ kind: 'updated', ruleIds: ['test-b'] });
+			const { provider, calls } = tree;
+			for (const mode of Object.keys(GROUPS) as Grouping[]) {
+				provider.setGrouping(mode);
+				const roots = childrenOfKind(provider, 'group');
+				assert.deepEqual(roots.map(group => group.key), GROUPS[mode]);
+				assert.equal(roots.reduce((sum, group) => sum + group.count, 0), 5);
+				const group = roots.find(g => g.count)!;
+				const empty = roots.find(g => !g.count)!;
+				assert.equal(provider.getTreeItem(empty).collapsibleState, vscode.TreeItemCollapsibleState.None);
+				assert.equal(provider.getTreeItem(group).collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
+				const before = { ...calls };
+				const rules = childrenOfKind(provider, 'rule', group);
+				assert.deepEqual(rules.map(r => r.ruleId), ['test-b', 'test-a']);
+				assert.equal(calls.lists, before.lists);
+				const files = childrenOfKind(provider, 'file', rules[1]);
+				assert.equal(calls.leaves, before.leaves);
+				assert.equal(files.length, 2);
+				assert.deepEqual(files.map(f => f.projectKey), [env.project.key, second.project.key].sort());
+				assert.ok(files.every(f => f.count === 2 && /module\.bsl \(2\)$/i.test(String(provider.getTreeItem(f).label))));
+				assert.notEqual(provider.getTreeItem(files[0]).description, provider.getTreeItem(files[1]).description);
+				assert.notEqual(files[0].id, files[1].id);
+				for (const file of files) {
+					const leaves = childrenOfKind(provider, 'issue', file);
+					assert.deepEqual(leaves.map(leaf => leaf.issue.id[0]), ['a', 'b']);
+					assert.deepEqual(provider.getChildren(leaves[0]), []);
+					assert.equal(provider.getChildren(file)[0], leaves[0]);
+					assert.equal(provider.getTreeItem(leaves[0]), provider.getTreeItem(leaves[0]));
+				}
+				assert.equal(calls.leaves - before.leaves, 2);
+				assert.equal(calls.global, 0);
+			}
+		} finally { tree.dispose(); await second.cleanup(); }
+	});
+
+	test('ранние чтения, объединение событий, кеш открытых соседей, скрытие и сворачивание', async () => {
+		const { provider, calls, rules, rulesChanged, dispose } = treeHarness(env.store, env.root);
+		const otherUri = vscode.Uri.file(await env.write('Other/Module.bsl')).toString();
+		const other = { ...env.target, targetKey: 'other', uri: otherUri };
+		let sequence = 0;
+		const commit = async (ids: string[], target = env.target) => {
+			const ticket = env.store.ticket({ ...await env.ticket(++sequence), target, sourceVersion: await persistedVersion(target.uri) });
+			const issues = ids.map(id => {
+				const issue = env.issue(id);
+				return { ...issue, targetKey: target.targetKey, location: { ...issue.location, uri: target.uri } };
 			});
-			await change();
-			await changed;
-		};
-		const commit = async (ids: string[], sequence: number) => {
-			assert.ok(await env.store.commit(await env.ticket(sequence), ids.map(id => env.issue(id))));
+			assert.ok(await env.store.commit(ticket, issues));
 		};
 		try {
-			assert.equal(provider.total, 0);
-			await update(() => commit(['one'], 1));
-			assert.equal(provider.total, 1);
-			const before = env.store.getIssues();
-			provider.setGrouping('area');
-			assert.deepEqual(env.store.getIssues(), before);
-			await update(() => commit(['two', 'three'], 2));
-			assert.equal(provider.total, 2);
-			const group = provider.getChildren()[0];
-			const ruleId = provider.getChildren(group)[0].id;
-			rules = [descriptor('test-a', { title: 'Обновлено' })];
-			await update(() => rulesChanged.fire({ kind: 'updated', ruleIds: ['test-a'] }));
-			const updated = provider.getChildren(provider.getChildren()[0])[0];
-			assert.equal(updated.id, ruleId);
-			assert.equal(provider.getTreeItem(updated).label, 'Обновлено (2)');
-			await update(() => env.store.invalidateUri(env.target.uri));
-			assert.equal(provider.total, 0);
-			await update(() => commit(['fresh'], 3));
-			await update(async () => assert.ok(env.store.fail(await env.ticket(4), 'error', { code: 'failure', message: 'Ошибка проверки' })));
-			assert.equal(provider.total, 0);
-			await update(() => commit(['last'], 5));
-			await update(() => env.store.removeUri(env.target.uri));
-			assert.equal(provider.total, 0);
-		} finally { provider.dispose(); rulesChanged.dispose(); }
+			await commit(['initial']);
+			await commit(['neighbor'], other);
+			const group = childrenOfKind(provider, 'group').find(g => g.count)!;
+			const [r] = childrenOfKind(provider, 'rule', group);
+			const files = childrenOfKind(provider, 'file', r);
+			const file = files.find(f => f.uri === canonicalFileUri(env.target.uri))!;
+			const neighbor = files.find(f => f !== file)!;
+			assert.ok(file && neighbor);
+			const initialEvent = nextTreeEvent(provider);
+			const first = childrenOfKind(provider, 'issue', file)[0];
+			const sibling = childrenOfKind(provider, 'issue', neighbor)[0];
+			const siblingItem = provider.getTreeItem(sibling);
+			assert.deepEqual(await initialEvent, [group]);
+			const changed = nextTreeEvent(provider);
+			const before = { ...calls };
+			await commit(['intermediate']);
+			await commit(['fresh', 'extra']);
+			assert.equal(calls.files, before.files);
+			let fresh = childrenOfKind(provider, 'issue', file);
+			assert.deepEqual(fresh.map(n => n.issue.id), ['extra', 'fresh']);
+			assert.notEqual(first, fresh[0]);
+			assert.equal(calls.files, before.files + 1);
+			await commit(['replaced', 'updated']);
+			fresh = childrenOfKind(provider, 'issue', file);
+			assert.deepEqual(fresh.map(n => n.issue.id), ['replaced', 'updated']);
+			assert.deepEqual(await changed, [group]);
+			assert.equal(provider.total, 3);
+			for (const f of provider.getChildren(provider.getChildren(group)[0])) {
+				for (const leaf of provider.getChildren(f)) { provider.getTreeItem(leaf); }
+			}
+			assert.equal(provider.getChildren(file)[0], fresh[0]);
+			assert.equal(provider.getTreeItem(sibling), siblingItem);
+			assert.equal(calls.leaves, before.leaves + 2);
+			assert.equal(calls.lists, before.lists);
+			const equalCount = nextTreeEvent(provider);
+			await commit(['same', 'count']);
+			assert.deepEqual(await equalCount, [file]);
+			const rename = nextTreeEvent(provider);
+			rules[0] = descriptor('test-a', { title: 'Обновлено' });
+			rulesChanged.fire({ kind: 'updated', ruleIds: ['test-a'] });
+			await rename;
+			assert.equal(provider.getTreeItem(r).label, 'Обновлено (3)');
+			const collapsed = childrenOfKind(provider, 'issue', neighbor)[0];
+			provider.collapse(group);
+			assert.notEqual(provider.getChildren(neighbor)[0], collapsed);
+			const removal = nextTreeEvent(provider);
+			await commit([]);
+			assert.deepEqual(provider.getChildren(file), []);
+			assert.deepEqual(provider.getChildren(r), [neighbor]);
+			assert.deepEqual(await removal, [group]);
+			await commit(['hidden'], other);
+			const callsBeforeHide = { ...calls };
+			provider.setVisible(false);
+			await commit(['hidden2'], other);
+			assert.deepEqual(provider.getChildren(neighbor), []);
+			await new Promise(resolve => setTimeout(resolve, 130));
+			assert.deepEqual(calls, callsBeforeHide);
+			provider.setVisible(true);
+			const newGroup = childrenOfKind(provider, 'group').find(g => g.count)!;
+			const [newRule] = childrenOfKind(provider, 'rule', newGroup);
+			const [newFile] = childrenOfKind(provider, 'file', newRule);
+			assert.equal(newFile.id, neighbor.id);
+			assert.equal(childrenOfKind(provider, 'issue', newFile)[0].issue.id, 'hidden2');
+			const removed = nextTreeEvent(provider);
+			await commit([], other);
+			assert.deepEqual(provider.getChildren(newFile), []);
+			assert.deepEqual(await removed, [newGroup]);
+			const emptyCalls = { ...calls };
+			await commit([], other);
+			await new Promise(resolve => setTimeout(resolve, 130));
+			assert.deepEqual(calls, emptyCalls);
+			await commit(['disposed'], other);
+			const disposeCalls = { ...calls };
+			provider.dispose();
+			await new Promise(resolve => setTimeout(resolve, 130));
+			assert.deepEqual(calls, disposeCalls);
+		} finally { dispose(); }
 	});
 });

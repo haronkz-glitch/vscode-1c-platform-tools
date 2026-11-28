@@ -3,7 +3,8 @@ import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { environment, type Environment, deferred } from './helpers';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { fileUri } from '../../features/codeStyle/sources/projectSource';
+import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
+import { projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { registerRules } from '../../features/codeStyle/rules/registerRules';
@@ -85,14 +86,15 @@ suite('Code Style: хранилище', () => {
 				assert.ok(await vscode.workspace.applyEdit(edit));
 			}
 			try {
-				let events = 0;
-				e.store.onDidChange(() => events++);
+				const events: { total: number; ruleIds: string[] }[] = [];
+				e.store.onDidChange(change => events.push({ total: e.store.getIssueTreeSummary('severity').total,
+					ruleIds: change.issueBuckets.map(bucket => bucket.ruleId).sort() }));
 				const [late] = await e.store.commitTarget([{ ...entries[0], ticket: { ...base, sequence: 2 },
 					status: mutation === 'dirty' ? 'skipped' : 'completed', issues: [] }]);
 				assert.deepStrictEqual([late.applied, late.status, late.issues], [false, 'stale', 0]);
 				assert.deepStrictEqual(e.store.getIssues({ status: 'current' }), []);
 				assert.strictEqual(e.store.getPairStates({ status: 'stale' }).length, 2);
-				assert.strictEqual(events, 1);
+				assert.deepStrictEqual(events, [{ total: 0, ruleIds: ['test-a', 'test-b'] }]);
 			} finally { await doc?.save(); }
 		});
 	}
@@ -268,6 +270,51 @@ suite('Code Style: хранилище', () => {
 		e.store.removeProject(e.project.key);
 		assert.strictEqual(e.store.recordScan({ ...scan, status: 'completed', complete: true }, epoch), false);
 		assert.deepStrictEqual(e.store.query().scans, []);
+	});
+	test('012-06-0007: сводка файла учитывает проходы всех его проектов, неизвестный URI остаётся непроверенным', async () => {
+		const ticket = await e.ticket(), uri = e.target.uri, ruleId = ticket.ruleId;
+		assert.ok(await e.store.commit(ticket, [e.issue()]));
+		const owner: ScanResult = { runId: 'scan-1', projectKey: e.project.key, requested: { projectRoot: e.root, mode: 'full' },
+			actualTargets: [e.target.targetKey], pairs: [{ targetKey: e.target.targetKey, ruleId, status: 'completed', issues: 1 }],
+			complete: true, status: 'completed', issues: 1, errors: [] };
+		e.store.recordScan(owner);
+		const other = { ...e.project, root: e.dir, key: projectKeyOf(e.dir) };
+		const otherScan: ScanResult = { ...owner, runId: 'scan-2', projectKey: other.key, requested: { projectRoot: other.root, mode: 'full' },
+			actualTargets: [], pairs: [], issues: 0 };
+		const error = { code: 'sourceEnumerateFailed', message: 'metadata', projectKey: other.key, sourceKind: 'metadata' as const };
+		for (const errors of [[], [error]]) {
+			e.store.recordScan({ ...otherScan, errors, complete: !errors.length, status: errors.length ? 'partial' : 'completed' });
+			for (const filter of [{ uri }, { targetKey: e.target.targetKey }]) {
+				const known = e.store.query(filter);
+				assert.deepStrictEqual(known.scans.map(scan => scan.projectKey), [owner.projectKey]);
+				assert.deepStrictEqual(known.errors, []);
+				assert.ok(known.complete);
+			}
+			const unknown = e.store.query({ uri: uri + '.unknown' });
+			assert.deepStrictEqual(unknown.scans.map(scan => scan.projectKey), [other.key, owner.projectKey]);
+			assert.deepStrictEqual(unknown.errors, errors);
+			assert.strictEqual(unknown.complete, false);
+		}
+		e.store.recordScan({ ...otherScan, actualTargets: [e.target.targetKey] });
+		assert.ok(e.store.query({ targetKey: e.target.targetKey }).scans.some(scan => scan.projectKey === other.key));
+		// An explicit request is evidence of overlap even before this project's first commit.
+		const explicit: ScanResult = { ...otherScan, runId: 'scan-3', requested: { projectRoot: other.root, mode: 'partial', files: [uri] } };
+		e.store.recordScan({ ...explicit, status: 'queued', complete: false });
+		assert.strictEqual(e.store.query({ uri }).complete, false);
+		assert.ok(e.store.query({ uri }).scans.some(scan => scan.runId === 'scan-3'));
+		const source = sourceRoots(other)[0];
+		const target = { ...e.target, projectKey: other.key, sourceKey: source.key,
+			targetKey: targetKeyOf(source, 'bsl', vscode.Uri.parse(uri).fsPath) };
+		e.store.setRuleRevisions(other.key, { [ruleId]: ticket.settingsRevision });
+		assert.ok(await e.store.commit(e.store.ticket({ ...ticket, project: other, projectKey: other.key, target }), []));
+		const checked = { actualTargets: [target.targetKey], pairs: [{ targetKey: target.targetKey, ruleId, status: 'completed' as const, issues: 0 }] };
+		e.store.recordScan({ ...explicit, ...checked });
+		e.store.recordScan({ ...otherScan, runId: 'scan-4', ...checked });
+		const shared = e.store.query({ uri });
+		assert.deepStrictEqual(shared.scans.map(scan => scan.projectKey), [other.key, owner.projectKey]);
+		assert.ok(shared.complete);
+		e.store.invalidateUri(uri);
+		assert.strictEqual(e.store.query({ uri, status: 'current' }).complete, false);
 	});
 	test('0043: Очистка полного обхода ограничена scope', async () => {
 		await e.store.commit(await e.ticket(), [e.issue()]);

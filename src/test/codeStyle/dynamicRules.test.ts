@@ -11,6 +11,7 @@ import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
+import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import type { RuleDefinition, RuleOptionDefinition, RuleCheckResult } from '../../features/codeStyle/core/types';
@@ -85,7 +86,7 @@ suite('Code Style: динамическое управление правила�
 			'node:fs/promises': fs, './issueStore': { IssueStore } };
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
-		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', deps);
+		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', { ...deps, './scanWorkQueue': scanWorkQueue });
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
 			vscode, './core/events': events, './core/ruleRegistry': { RuleRegistry }, './core/settings': { SettingsProvider },
 			'./core/scanPlanner': planner, './core/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },

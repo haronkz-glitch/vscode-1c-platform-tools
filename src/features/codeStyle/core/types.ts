@@ -310,9 +310,33 @@ export interface PairState extends PropertyCoverage {
 	readonly stale: boolean;
 	readonly error?: CodeStyleError;
 }
+export type IssueGrouping = 'severity' | 'area' | 'category';
+export type IssueGroupKey = Severity | RuleArea | RuleCategory;
+export interface IssueTreeBranch {
+	readonly grouping: IssueGrouping;
+	readonly groupKey: IssueGroupKey;
+	readonly ruleId: string;
+}
+export interface IssueTreeFileKey extends IssueTreeBranch {
+	readonly projectKey: string;
+	readonly uri: string;
+}
+export interface IssueTreeFileSummary extends IssueTreeFileKey {
+	readonly count: number;
+}
+export interface IssueTreeSummary {
+	readonly total: number;
+	readonly groups: readonly {
+		readonly key: IssueGroupKey;
+		readonly count: number;
+		readonly rules: readonly { readonly ruleId: string; readonly count: number }[];
+	}[];
+}
+export type IssueBucketKey = Pick<Issue, 'projectKey' | 'ruleId' | 'area' | 'category' | 'severity'> & { readonly uri: string };
 export interface StoreChange {
 	readonly reason: 'commit' | 'invalidate' | 'remove' | 'settings';
 	readonly uris: readonly string[];
 	readonly projectKeys: readonly string[];
 	readonly ruleIds: readonly string[];
+	readonly issueBuckets: readonly IssueBucketKey[];
 }

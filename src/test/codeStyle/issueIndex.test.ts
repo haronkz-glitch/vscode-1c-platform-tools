@@ -1,0 +1,146 @@
+import * as assert from 'node:assert/strict';
+import * as vscode from 'vscode';
+import { canonicalFileUri, compareText } from '../../features/codeStyle/core/identity';
+import type { IssueStore } from '../../features/codeStyle/core/issueStore';
+import type { Issue, IssueTreeBranch, StoreChange } from '../../features/codeStyle/core/types';
+import { environment, type Environment } from './helpers';
+
+/** Full reads are the independent oracle for the small mutation fixtures only. */
+function checkIndex(store: IssueStore): void {
+	const current = store.getIssues({ status: 'current' });
+	for (const grouping of ['severity', 'category', 'area'] as const) {
+		const { total, groups } = store.getIssueTreeSummary(grouping);
+		assert.equal(total, current.length);
+		assert.equal(total, groups.reduce((sum, group) => sum + group.count, 0));
+		for (const group of groups) {
+			const inGroup = current.filter(issue => issue[grouping] === group.key);
+			assert.equal(group.count, inGroup.length);
+			assert.deepEqual(group.rules.map(rule => rule.ruleId).sort(), [...new Set(inGroup.map(issue => issue.ruleId))].sort());
+			for (const rule of group.rules) {
+				const inRule = inGroup.filter(issue => issue.ruleId === rule.ruleId);
+				assert.equal(rule.count, inRule.length);
+				const branch: IssueTreeBranch = { grouping, groupKey: group.key, ruleId: rule.ruleId };
+				const files = store.getIssueTreeFiles(branch);
+				assert.equal(files.reduce((sum, file) => sum + file.count, 0), inRule.length);
+				assert.deepEqual(files, [...files].sort((a, b) => compareText(a.projectKey, b.projectKey) || compareText(a.uri, b.uri)));
+				for (const file of files) {
+					const expected = inRule.filter(issue => issue.projectKey === file.projectKey && canonicalFileUri(issue.location.uri) === file.uri);
+					assert.ok(file.count > 0);
+					assert.equal(file.count, expected.length);
+					assert.deepEqual(store.getIssueTreeFile(file), file);
+					assert.deepEqual(store.getIssueTreeIssues(file).map(issue => issue.id).sort(), expected.map(issue => issue.id).sort());
+				}
+			}
+		}
+	}
+}
+
+suite('Code Style: индекс текущих замечаний', () => {
+	let e: Environment;
+	setup(async () => { e = await environment(); });
+	teardown(async () => { await e.cleanup(); });
+
+	test('012-06-0009: индекс совпадает с полной выборкой после каждой мутации', async () => {
+		let sequence = 0;
+		const store = e.store;
+		const commit = async () => {
+			store.setRuleRevisions(e.project.key, { 'test-a': 'r1', 'test-b': 'r1' });
+			const results = await store.commitTarget(await Promise.all(['test-a', 'test-b'].map(async ruleId => ({
+				ticket: await e.ticket(sequence, ruleId), status: 'completed' as const, issues: [e.issue(ruleId, ruleId)],
+			}))));
+			assert.ok(results.every(result => result.applied));
+			assert.equal(store.getIssueTreeSummary('severity').total, 2);
+			checkIndex(store);
+		};
+		const mutations = [
+			async () => store.commit(await e.ticket(++sequence), [e.issue('new'), e.issue('extra')]),
+			async () => store.commit(await e.ticket(++sequence), []),
+			async () => store.fail(await e.ticket(++sequence), 'error'),
+			async () => store.fail(await e.ticket(++sequence), 'cancelled'),
+			async () => store.deactivatePair(await e.ticket(++sequence)),
+			() => store.invalidateUri(e.target.uri),
+			() => store.removeUri(e.target.uri),
+			() => store.removeDirectory(vscode.Uri.file(e.dir).toString()),
+			() => store.setRuleRevisions(e.project.key, { 'test-a': 'r2' }),
+			() => store.removeRule('test-a', false),
+			() => store.removeRule('test-a', true),
+			() => store.invalidateLayout(e.project.key, () => false),
+			() => store.invalidateProject(e.project.key),
+			() => store.removeProject(e.project.key),
+			() => store.reconcileFull({ projectKey: e.project.key, sequence, inventoryGeneration: store.inventoryRevision(e.project.key),
+				projectGeneration: store.projectGeneration(e.project.key), ruleIds: ['test-a'], kinds: ['bsl'], applicablePairs: new Set() }),
+		];
+		for (const mutate of mutations) {
+			sequence++;
+			await commit();
+			await mutate();
+			checkIndex(store);
+			store.invalidateUri(e.target.uri);
+			store.invalidateUri(e.target.uri);
+			checkIndex(store);
+		}
+		store.dispose();
+		checkIndex(store);
+	});
+
+	test('012-06-0009: подписчик видит целый пакет, отклонённая версия сохраняет индекс', async () => {
+		const base = await e.ticket(2);
+		const totals: number[] = [];
+		const changedRules: string[][] = [];
+		const subscription = e.store.onDidChange(change => {
+			totals.push(e.store.getIssueTreeSummary('area').total);
+			changedRules.push(change.issueBuckets.map(key => key.ruleId).sort());
+		});
+		try {
+			const batch = ['test-a', 'test-b'].map(ruleId => ({
+				ticket: { ...base, ruleId }, status: 'completed' as const, issues: [e.issue(ruleId, ruleId)],
+			}));
+			await e.store.commitTarget(batch);
+			await e.store.commitTarget(batch.map(entry => ({ ...entry, ticket: { ...entry.ticket, sequence: 1 }, issues: [] })));
+			assert.deepEqual(totals, [2]);
+			assert.deepEqual(changedRules, [['test-a', 'test-b']]);
+			checkIndex(e.store);
+		} finally { subscription.dispose(); }
+	});
+
+	test('012-06-0010: вклад по основной локации объединяет цели и учитывает проект и эффективные группы', async () => {
+		const other = await environment();
+		const events: StoreChange[] = [];
+		const subscription = e.store.onDidChange(change => events.push(change));
+		try {
+			const store = e.store;
+			const uri = canonicalFileUri(vscode.Uri.file(await e.write('Shared.bsl')).toString());
+			const unrelated = vscode.Uri.file(await e.write('Related.bsl')).toString();
+			const location = { ...e.issue().location, uri };
+			const base = { ...e.issue(), location, relatedLocations: [{ ...location, uri: unrelated }] };
+			const ticket = await e.ticket();
+			const also = { ...ticket, target: { ...ticket.target, targetKey: 'second-target' } };
+			const add = async (issues: Issue[]) => { assert.ok(await store.commit(ticket, issues)); checkIndex(store); };
+			await add([{ ...base, id: 'first' }]);
+			await store.commit(also, [{ ...base, id: 'second', targetKey: also.target.targetKey }]);
+			await store.commit(await e.ticket(1, 'test-b'), [{ ...base, id: 'neighbor', ruleId: 'test-b' }]);
+			store.setRuleRevisions(other.project.key, { 'test-a': 'r1' });
+			await store.commit(await other.ticket(), [{ ...other.issue('other'), area: 'queries', category: 'performance', severity: 'error' },
+				{ ...other.issue('shared'), location }]);
+			checkIndex(store);
+			const branch = { grouping: 'severity', groupKey: 'warning', ruleId: 'test-a' } as const;
+			const key = { ...branch, projectKey: e.project.key, uri };
+			assert.equal(store.getIssueTreeFile(key)?.count, 2);
+			assert.deepEqual(store.getIssueTreeFiles({ ...branch, groupKey: 'bsl' }), []);
+			assert.deepEqual(store.getIssueTreeIssues({ ...key, uri: unrelated }), []);
+			await add([{ ...base, id: 'replaced', message: 'Другая позиция', severity: 'hint' }]);
+			assert.deepEqual(events.at(-1)!.issueBuckets.map(bucket => bucket.severity).sort(), ['hint', 'warning']);
+			assert.deepEqual(store.getIssueTreeIssues(key).map(issue => issue.id), ['second']);
+			await add([{ ...base, id: 'changed', severity: 'hint' }]);
+			assert.equal(events.at(-1)!.issueBuckets.length, 1);
+			const hintKey = { ...key, groupKey: 'hint' as const };
+			assert.deepEqual(store.getIssueTreeIssues(hintKey).map(issue => issue.id), ['changed']);
+			await add([]);
+			assert.equal(store.getIssueTreeFile(hintKey), undefined);
+			assert.equal(events.at(-1)!.issueBuckets[0].severity, 'hint');
+			await add([]);
+			assert.deepEqual(events.at(-1)!.issueBuckets, []);
+			assert.ok(events.at(-1)!.uris.includes(e.target.uri));
+		} finally { subscription.dispose(); await other.cleanup(); }
+	});
+});

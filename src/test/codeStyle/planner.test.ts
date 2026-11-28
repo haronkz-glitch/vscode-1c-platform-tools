@@ -3,6 +3,8 @@ import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { environment, type Environment, rule, token, deferred } from './helpers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
+import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
+import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -13,6 +15,7 @@ import * as projects from '../../features/codeStyle/sources/projectSource';
 import { logger } from '../../shared/logger';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
+import type { ScanResult, ScanScope, SourceInventory, SourceKind, TargetDescriptor } from '../../features/codeStyle/core/types';
 suite('Code Style: Planner', () => {
 	let e: Environment;
 	let rules: RuleRegistry;
@@ -32,10 +35,360 @@ suite('Code Style: Planner', () => {
 			'../sources/projectSource': { ...projects, projectByExplicitRoot: async (root: string) => root === e.root ? e.project : undefined },
 			'../sources/sourceRegistry': { SourceRegistry }, './ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
 			'./engine': { CodeStyleEngine }, './issueStore': { IssueStore },
+			'./scanWorkQueue': scanWorkQueue,
 		});
 		planner = new subject.ScanPlanner(rules, sources, new SettingsProvider(rules), new CodeStyleEngine(), e.store);
 	});
-	teardown(async () => { await e.cleanup(); });
+	teardown(async () => { planner.dispose(); await e.cleanup(); });
+
+	function configuredPlanner(maxConcurrency: number, engine = new CodeStyleEngine()): ScanPlanner {
+		const settings = new SettingsProvider(rules);
+		settings.safeRead = root => ({ settings: { ...settings.read(root), maxConcurrency } });
+		return new (planner.constructor as typeof ScanPlanner)(rules, sources, settings, engine, e.store);
+	}
+	async function metadataTarget(name = 'Test.xml'): Promise<TargetDescriptor> {
+		const file = await e.write(name, '<object/>');
+		return { ...e.target, sourceKind: 'metadata', uri: projects.fileUri(file),
+			targetKey: identity.targetKeyOf({ key: e.target.sourceKey }, 'metadata', file) };
+	}
+	const inventory = (targets: readonly TargetDescriptor[]): SourceInventory => ({
+		targets, complete: true, revision: 'fixture', errors: [],
+	});
+	const issueRule = (kind: SourceKind) => rule('issue-' + kind, { sourceKinds: [kind],
+		check: ({ target }) => [{ message: kind, location: { ...e.issue().location, uri: target.uri } }],
+	});
+	function registerMetadata(enumerate: () => Promise<SourceInventory>): void {
+		rules.register(issueRule('metadata'));
+		sources.register({ kind: 'metadata', enumerate, read: async () => assert.fail('Правило не читает содержимое XML') });
+	}
+
+	for (const heldKind of ['bsl', 'metadata'] as const) {
+		test('ID-012-06-0003: результат другого вида принят до конца перечисления ' + heldKind, async () => {
+			const metadata = await metadataTarget();
+			const started = deferred<void>(), release = deferred<void>(), committed = deferred<void>();
+			const held = async () => { started.resolve(); await release.promise; };
+			registerMetadata(async () => {
+				if (heldKind === 'metadata') { await held(); }
+				return inventory([metadata]);
+			});
+			rules.register(issueRule('bsl'));
+			const provider = sources.get('bsl')!;
+			const enumerate = provider.enumerate.bind(provider);
+			provider.enumerate = async (...args) => {
+				if (heldKind === 'bsl') { await held(); }
+				return enumerate(...args);
+			};
+			const readyKind = heldKind === 'bsl' ? 'metadata' : 'bsl';
+			const subscription = e.store.onDidChange(event => {
+				if (event.reason === 'commit' && event.ruleIds.includes('issue-' + readyKind)) { committed.resolve(); }
+			});
+			const subject = configuredPlanner(2);
+			const run = subject.scan({ projectRoot: e.root, mode: 'full' }, 'independent', 1, token);
+			try {
+				await started.promise;
+				await committed.promise;
+				assert.equal(e.store.getIssues({ ruleId: 'issue-' + readyKind, status: 'current' }).length, 1);
+				assert.equal(e.store.getIssues({ ruleId: 'issue-' + heldKind, status: 'current' }).length, 0);
+				release.resolve();
+				const result = await run;
+				assert.equal(result.complete, true, JSON.stringify(result.errors));
+				assert.deepEqual(result.sourceCompleteness, { bsl: true, metadata: true });
+				assert.equal(result.issues, 2);
+			} finally { release.resolve(); await run; subscription.dispose(); subject.dispose(); }
+		});
+	}
+	test('ID-012-06-0003: исключение перечисления сохраняет результат соседнего вида', async () => {
+		rules.register(issueRule('bsl'));
+		const dependency = projects.fileUri(await e.write('Related.xml', '<object/>'));
+		rules.register(rule('both-kinds', { sourceKinds: ['bsl', 'metadata'], check: async context => {
+			await context.readRelated(dependency);
+			return [];
+		} }));
+		registerMetadata(async () => { throw new Error('enumeration failed'); });
+		const scan = await planner.scan({ projectRoot: e.root, mode: 'full' }, 'failed-enumerate', 1, token);
+		assert.equal(scan.status, 'partial');
+		assert.deepEqual(scan.sourceCompleteness, { bsl: true, metadata: false });
+		assert.deepEqual(scan.errors.map(error => [error.code, error.sourceKind]), [['sourceEnumerateFailed', 'metadata']]);
+		assert.deepEqual(scan.actualTargets, [e.target.targetKey]);
+		assert.equal(e.store.getIssues({ ruleId: 'issue-bsl', status: 'current' }).length, 1);
+		e.store.recordScan(scan);
+		for (const filter of [{ uri: e.target.uri }, { targetKey: e.target.targetKey }, { uri: e.target.uri, ruleId: 'both-kinds' }]) {
+			const summary = e.store.query(filter);
+			assert.deepEqual(summary.errors, []);
+			assert.equal(summary.complete, true);
+		}
+		for (const filter of [{}, { uri: dependency }, { uri: dependency + '.unknown' }, { ruleId: 'both-kinds' }]) {
+			const summary = e.store.query(filter);
+			assert.deepEqual(summary.errors.map(error => error.code), ['sourceEnumerateFailed']);
+			assert.equal(summary.complete, false);
+		}
+	});
+	for (const directKind of ['bsl', 'metadata'] as const) {
+		test('ID-012-06-0007: сводка прямой цели с зависимыми парами того же и другого вида — ' + directKind, async () => {
+			const secondBsl = projects.fileUri(await e.write('Second.bsl'));
+			const mainXml = await metadataTarget(), secondXml = await metadataTarget('Second.xml');
+			registerMetadata(async () => inventory([mainXml, secondXml]));
+			const main = identity.canonicalFileUri(directKind === 'bsl' ? e.target.uri : mainXml.uri);
+			const second = identity.canonicalFileUri(directKind === 'bsl' ? secondBsl : secondXml.uri);
+			rules.register(rule('read-neighbor', { sourceKinds: ['bsl', 'metadata'], check: async ({ target, readRelated }) => {
+				if (target.sourceKind !== directKind) { await readRelated(second); }
+				else if (identity.canonicalFileUri(target.uri) === second) { await readRelated(main); }
+				return [];
+			} }));
+			const scope = { projectRoot: e.root, mode: 'full' } as const;
+			const seed = await planner.scan(scope, 'scan-1', 1, token);
+			assert.ok(seed.complete, JSON.stringify(seed.errors));
+			e.store.recordScan(seed);
+			const otherKind = directKind === 'bsl' ? 'metadata' : 'bsl';
+			sources.get(otherKind)!.enumerate = async () => { throw new Error('inventory unavailable'); };
+			const scan = await planner.scan(scope, 'scan-2', 2, token);
+			e.store.recordScan(scan);
+			const direct = e.store.query({ uri: main });
+			assert.ok(direct.pairStates.some(state => state.uri === main));
+			assert.ok(direct.pairStates.some(state => state.uri === second));
+			assert.deepEqual(direct.errors, []);
+			assert.ok(direct.complete);
+			const mixed = e.store.query({ uri: second });
+			assert.deepEqual(mixed.errors.map(error => error.sourceKind), [otherKind]);
+			assert.equal(mixed.complete, false);
+		});
+	}
+	test('ID-012-06-0004: обе очереди публикуют результаты до исчерпания соседней', async () => {
+		const bslCount = 12, metadataCount = 4;
+		await Promise.all(Array.from({ length: bslCount - 1 }, (_, i) => e.write('Module-' + i + '.bsl')));
+		const metadata = await Promise.all(Array.from({ length: metadataCount }, (_, i) => metadataTarget('Object-' + i + '.xml')));
+		registerMetadata(async () => inventory(metadata));
+		rules.register(issueRule('bsl'));
+		const subject = configuredPlanner(1);
+		const published: string[] = [];
+		const sub = e.store.onDidChange(event => {
+			if (event.reason === 'commit') { published.push(...event.ruleIds); }
+		});
+		try {
+			const run = await subject.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['issue-bsl', 'issue-metadata'] },
+				'mixed-backlogs', 1, token);
+			assert.equal(run.status, 'completed', JSON.stringify(run.errors));
+			assert.equal(run.issues, bslCount + metadataCount);
+			assert.equal(published.filter(id => id === 'issue-bsl').length, bslCount);
+			assert.equal(published.filter(id => id === 'issue-metadata').length, metadataCount);
+			assert.ok(published.indexOf('issue-bsl') < published.lastIndexOf('issue-metadata'));
+			assert.ok(published.indexOf('issue-metadata') < published.lastIndexOf('issue-bsl'));
+		} finally { sub.dispose(); subject.dispose(); }
+	});
+	test('ID-012-06-0005: два незавершённых BSL-запуска уступают метаданным освободившийся слот', async () => {
+		await e.write('Second.bsl');
+		const metadata = await metadataTarget();
+		registerMetadata(async () => inventory([metadata]));
+		const entered = deferred<void>();
+		const gates = Array.from({ length: 4 }, () => deferred<void>());
+		let active = 0;
+		for (const id of ['hold-one', 'hold-two']) {
+			rules.register(rule(id, { check: async () => {
+				const gate = gates[active++];
+				if (active === gates.length) { entered.resolve(); }
+				await gate.promise;
+				return [];
+			} }));
+		}
+		const scheduler = new ScanScheduler(configuredPlanner(4), rules, e.store);
+		const terminals: ScanResult[] = [];
+		const sub = scheduler.onDidChangeScanState(scan => {
+			if (scan.status !== 'queued' && scan.status !== 'running') { terminals.push(scan); }
+		});
+		const scope = { projectRoot: e.root, mode: 'full' } as const;
+		const pending = ['hold-one', 'hold-two'].map(id => scheduler.run({ ...scope, ruleIds: [id] }));
+		try {
+			await entered.promise;
+			const metaRun = scheduler.run({ ...scope, sourceKinds: ['metadata'] });
+			pending.push(metaRun);
+			gates[0].resolve();
+			const scan = await metaRun;
+			assert.equal(scan.status, 'completed', JSON.stringify(scan.errors));
+			assert.deepEqual(terminals.map(x => x.runId), [scan.runId]);
+			assert.equal(e.store.getIssues({ ruleId: 'issue-metadata', status: 'current' }).length, 1);
+		} finally {
+			gates.forEach(gate => gate.resolve());
+			await Promise.all(pending);
+			sub.dispose();
+			scheduler.dispose();
+		}
+	});
+	test('ID-012-06-0006: число операций в очереди ограничено потребителями, быстрые цели уступают цикл событий', async () => {
+		const targets = Array.from({ length: 1000 }, (_, i) => ({ ...e.target, targetKey: e.target.targetKey + '-' + i }));
+		sources.get('bsl')!.enumerate = async () => inventory(targets);
+		const engine = new CodeStyleEngine();
+		let checks = 0, checksAtYield = -1;
+		const yielded = deferred<void>();
+		engine.checkTarget = async (_project, target, _provider, rules) => {
+			if (++checks === 1) { setImmediate(() => { checksAtYield = checks; yielded.resolve(); }); }
+			return { pairs: rules.map(rule => ({ target, ruleId: rule.id, status: 'skipped', sourceVersion: '', dependencies: [], issues: [] })),
+				sourceVersion: '' };
+		};
+		const original = scanWorkQueue.ScanWorkQueue.prototype.run;
+		let inFlight = 0, peak = 0;
+		scanWorkQueue.ScanWorkQueue.prototype.run = function<T>(runId: string, kind: SourceKind, limit: number,
+			cancel: vscode.CancellationToken, callback: () => Promise<T>): Promise<T> {
+			peak = Math.max(peak, ++inFlight);
+			return original.bind(this)<T>(runId, kind, limit, cancel, callback).finally(() => { inFlight--; });
+		};
+		const subject = configuredPlanner(8, engine);
+		try {
+			const scan = await subject.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['test-a'] }, 'bounded', 1, token);
+			await yielded.promise;
+			assert.equal(scan.pairs.length, targets.length);
+			assert.equal(peak, 8);
+			assert.equal(inFlight, 0);
+			assert.equal(checksAtYield, 8);
+		} finally {
+			scanWorkQueue.ScanWorkQueue.prototype.run = original;
+			subject.dispose();
+		}
+	});
+	test('ID-012-06-0007: точные пары и sourceKeys не расширяют запрошенные цели и правила', async () => {
+		const secondUri = projects.fileUri(await e.write('Second.bsl'));
+		const { targets: [second] } = await sources.get('bsl')!.enumerate(e.project, { files: [secondUri] }, token);
+		const requested: ScanScope = { projectRoot: e.root, mode: 'partial', sourceKeys: [e.target.sourceKey], sourceKinds: ['bsl'],
+			pairs: [{ ruleId: 'test-a', targetKey: e.target.targetKey }, { ruleId: 'test-b', targetKey: second.targetKey }] };
+		const scan = await planner.scan(requested, 'pairs-with-source', 1, token);
+		assert.ok(scan.complete);
+		assert.deepEqual(scan.pairs.map(({ ruleId, targetKey }) => [ruleId, targetKey]).sort(),
+			[['test-a', e.target.targetKey], ['test-b', second.targetKey]]);
+		const unknown = await planner.scan({ ...requested, sourceKeys: ['unknown-source'] }, 'unknown-source', 2, token);
+		assert.equal(unknown.status, 'unsupported');
+		assert.equal(unknown.errors[0]?.code, 'unknownSource');
+		assert.deepEqual(unknown.actualTargets, []);
+	});
+	test('ID-012-06-0007: полный inventory очищает только свой вид при ошибке соседнего', async () => {
+		const metadata = await metadataTarget();
+		registerMetadata(async () => inventory([metadata]));
+		rules.register(issueRule('bsl'));
+		const scope = { projectRoot: e.root, mode: 'full' } as const;
+		assert.equal((await planner.scan(scope, 'seed-both', 1, token)).issues, 2);
+		sources.get('bsl')!.enumerate = async () => { throw new Error('inventory unavailable'); };
+		sources.get('metadata')!.enumerate = async () => inventory([]);
+		const scan = await planner.scan(scope, 'clean-metadata', 2, token);
+		assert.equal(scan.complete, false);
+		assert.deepEqual(scan.sourceCompleteness, { bsl: false, metadata: true });
+		assert.equal(e.store.getIssues({ ruleId: 'issue-metadata', status: 'current' }).length, 0);
+		assert.equal(e.store.getIssues({ ruleId: 'issue-bsl', status: 'current' }).length, 1);
+	});
+	test('ID-012-06-0016: два debounce-плана обрабатывают собственные файлы, noApplicableRules обходит занятый слот', async () => {
+		const files = await Promise.all(['First.bsl', 'Second.bsl'].map(async file => projects.fileUri(await e.write(file))));
+		const entered = deferred<void>(), hold = deferred<void>();
+		rules.register(rule('hold-slot', { check: async () => { entered.resolve(); await hold.promise; return []; } }));
+		const scheduler = new ScanScheduler(configuredPlanner(1), rules, e.store);
+		const statuses = new Map<string, ScanResult['status'][]>();
+		const reserved = files.map(() => deferred<void>());
+		const finished = files.map(() => deferred<ScanResult>());
+		const sub = scheduler.onDidChangeScanState(scan => {
+			const states = statuses.get(scan.runId) ?? [];
+			states.push(scan.status);
+			statuses.set(scan.runId, states);
+			if (!scan.requested.ruleIds?.includes('test-a')) { return; }
+			const index = files.indexOf(scan.requested.files?.[0] ?? '');
+			if (index < 0) { return; }
+			if (scan.status === 'queued') { reserved[index].resolve(); }
+			else if (scan.status !== 'running') { finished[index].resolve(scan); }
+		});
+		const active = scheduler.run({ projectRoot: e.root, mode: 'partial', files: [e.target.uri], ruleIds: ['hold-slot'] });
+		try {
+			await entered.promise;
+			scheduler.schedule(e.root, files[0], ['test-a']);
+			await reserved[0].promise;
+			scheduler.schedule(e.root, files[1], ['test-a']);
+			await reserved[1].promise;
+			const empty = await scheduler.run({ projectRoot: e.root, mode: 'full', ruleIds: ['absent'] });
+			assert.deepEqual(statuses.get(empty.runId), ['queued', 'noApplicableRules']);
+			hold.resolve();
+			const scans = await Promise.all(finished.map(pending => pending.promise));
+			assert.equal(new Set(scans.map(scan => scan.runId)).size, 2);
+			for (const [index, scan] of scans.entries()) {
+				assert.deepEqual(scan.requested.files, [files[index]]);
+				assert.equal(scan.complete, true);
+				assert.equal(scan.pairs.length, 1);
+				assert.deepEqual(statuses.get(scan.runId), ['queued', 'running', 'completed']);
+				assert.equal(e.store.getPairStates({ uri: files[index], ruleId: 'test-a' }).length, 1);
+			}
+		} finally {
+			hold.resolve();
+			sub.dispose();
+			scheduler.dispose();
+			await active;
+		}
+	});
+	test('ID-012-06-0016: ошибка приёма цели ждёт соседний маршрут и запрещает очистку неполного вида', async () => {
+		const metadata = await metadataTarget();
+		const entered = deferred<void>(), release = deferred<void>(), failed = deferred<void>();
+		registerMetadata(async () => { entered.resolve(); await release.promise; return inventory([metadata]); });
+		const commit = e.store.commitTarget.bind(e.store);
+		e.store.commitTarget = async () => { failed.resolve(); throw new Error('commit failed'); };
+		const reconcile = e.store.reconcileFull.bind(e.store);
+		const reconciled: SourceKind[] = [];
+		e.store.reconcileFull = input => { reconciled.push(...input.kinds); return reconcile(input); };
+		const subject = configuredPlanner(2);
+		let terminal = false;
+		const run = subject.scan({ projectRoot: e.root, mode: 'full' }, 'route-error', 1, token)
+			.then(result => { terminal = true; return result; });
+		try {
+			await Promise.all([entered.promise, failed.promise]);
+			await new Promise<void>(done => setImmediate(done));
+			assert.equal(terminal, false);
+			assert.deepEqual(reconciled, []);
+			release.resolve();
+			const scan = await run;
+			assert.equal(scan.status, 'partial');
+			assert.deepEqual(scan.sourceCompleteness, { bsl: false, metadata: true });
+			assert.deepEqual(reconciled, ['metadata']);
+			assert.deepEqual(scan.actualTargets, [metadata.targetKey]);
+			assert.ok(scan.errors.some(error => error.code === 'targetCheckFailed' && error.sourceKind === 'bsl' &&
+				error.targetKey === e.target.targetKey));
+		} finally {
+			release.resolve();
+			await run;
+			e.store.reconcileFull = reconcile;
+			e.store.commitTarget = commit;
+			subject.dispose();
+		}
+	});
+	test('ID-012-06-0016: общая отмена ожидает активные операции, поздний пакет не принимается', async () => {
+		await e.write('Second.bsl');
+		const metadata = await metadataTarget();
+		const meta = deferred<void>(), bsl = deferred<void>(), releaseMeta = deferred<void>(), releaseBsl = deferred<void>();
+		registerMetadata(async () => { meta.resolve(); await releaseMeta.promise; return inventory([metadata]); });
+		let checked = 0;
+		rules.register(rule('cancel-bsl', { check: async ({ target }) => {
+			checked++;
+			bsl.resolve();
+			await releaseBsl.promise;
+			return [{ message: 'late', location: { ...e.issue().location, uri: target.uri } }];
+		} }));
+		const source = new vscode.CancellationTokenSource();
+		const subject = configuredPlanner(2);
+		let terminal = false;
+		const run = subject.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['cancel-bsl', 'issue-metadata'] },
+			'cancel-route', 1, source.token).then(scan => { terminal = true; return scan; });
+		try {
+			await Promise.all([meta.promise, bsl.promise]);
+			source.cancel();
+			releaseBsl.resolve();
+			await new Promise<void>(done => setImmediate(done));
+			assert.equal(terminal, false);
+			releaseMeta.resolve();
+			const scan = await run;
+			assert.equal(scan.status, 'cancelled');
+			assert.equal(scan.complete, false);
+			assert.equal(checked, 1);
+			assert.ok(scan.errors.every(error => error.code !== 'sourceEnumerateFailed'));
+			assert.deepEqual(e.store.getIssues({ status: 'current' }), []);
+		} finally {
+			source.cancel();
+			releaseBsl.resolve();
+			releaseMeta.resolve();
+			await run;
+			source.dispose();
+			subject.dispose();
+		}
+	});
 	test('0044: Ожидающая или активная точная пара другого правила не меняет полноту', async () => {
 		const full = await planner.scan({ projectRoot: e.root, mode: 'full' }, 'scan-1', 1, token);
 		e.store.recordScan(full);

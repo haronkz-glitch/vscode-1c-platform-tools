@@ -28,7 +28,7 @@ function issueTooltipDetails(issue: Issue): string[] {
 }
 
 export function issuesTreeItem(node: IssuesTreeNode, extensionUri: vscode.Uri): vscode.TreeItem {
-	const item = new vscode.TreeItem('', node.kind !== 'issue' && node.children.length
+	const item = new vscode.TreeItem('', node.kind !== 'issue' && node.count > 0
 		? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
 	item.id = node.id;
 	switch (node.kind) {
@@ -37,10 +37,19 @@ export function issuesTreeItem(node: IssuesTreeNode, extensionUri: vscode.Uri): 
 			item.iconPath = groupIcon(node.key, extensionUri);
 			break;
 		case 'rule':
-			item.label = `${node.rule?.title ?? node.ruleId} (${node.children.length})`;
+			item.label = `${node.rule?.title ?? node.ruleId} (${node.count})`;
 			item.iconPath = new vscode.ThemeIcon('checklist');
 			item.tooltip = ruleTooltip(node.ruleId, node.rule);
 			break;
+		case 'file': {
+			const uri = vscode.Uri.parse(node.uri);
+			item.label = `${path.basename(uri.fsPath)} (${node.count})`;
+			item.description = `${path.relative(node.projectKey, uri.fsPath)} · ${node.projectKey}`;
+			item.tooltip = uri.fsPath + '\n' + node.projectKey;
+			item.resourceUri = uri;
+			item.iconPath = vscode.ThemeIcon.File;
+			break;
+		}
 		case 'issue': {
 			const issue = node.issue;
 			const uri = vscode.Uri.parse(issue.location.uri);

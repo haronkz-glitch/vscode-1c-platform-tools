@@ -1,11 +1,12 @@
 import { canonicalFileUri } from './identity';
-import type { CodeStyleError, IssueFilter, IssueQueryResult, RuleSummary, ScanResult } from './types';
+import type { CodeStyleError, IssueFilter, IssueQueryResult, PairState, RuleSummary, ScanResult, SourceKind } from './types';
 
 type States = IssueQueryResult['pairStates'];
-interface Revisions {
+interface ScanContext {
 	inventory(projectKey: string): number;
 	registryCurrent(scan: ScanResult): boolean;
 	ruleCurrent(scan: ScanResult, ruleId: string): boolean;
+	sourceKind(pair: PairState): SourceKind | undefined;
 }
 interface Selection {
 	filter: IssueFilter;
@@ -13,6 +14,8 @@ interface Selection {
 	uri?: string;
 	byTarget: boolean;
 	byRule: boolean;
+	hasDirectTarget: boolean;
+	directKinds: ReadonlyMap<string, SourceKind | undefined>;
 }
 
 function matchesRule(filter: IssueFilter, rule: RuleSummary): boolean {
@@ -45,7 +48,8 @@ function intersects(scan: ScanResult, selection: Selection): boolean {
 		!scope.pairs?.some((pair) => pair.ruleId === filter.ruleId)) { return false; }
 	if (selection.byRule && scan.selectedRules && !scan.selectedRules.some((rule) => matchesRule(filter, rule)) &&
 		!scan.errors.some((error) => filter.ruleId && error.ruleId === filter.ruleId)) { return false; }
-	if (!selection.byTarget || scope.mode === 'full' || includesDirectTarget(scan, selection)) { return true; }
+	if (!selection.byTarget || includesDirectTarget(scan, selection)) { return true; }
+	if (scope.mode === 'full' && (!selection.hasDirectTarget || selection.directKinds.has(scan.projectKey))) { return true; }
 	return Boolean(scope.pairs?.some((pair) => targetKeys.has(pair.targetKey))) ||
 		scan.actualTargets.some((target) => targetKeys.has(target));
 }
@@ -68,12 +72,14 @@ function matchesError(error: CodeStyleError, scan: ScanResult, selection: Select
 	if (filter.sourceKey && error.sourceKey && error.sourceKey !== filter.sourceKey) { return false; }
 	if (selection.byTarget && error.targetKey && selection.targetKeys.size &&
 		!selection.targetKeys.has(error.targetKey)) { return false; }
+	const directKind = selection.directKinds.get(scan.projectKey);
+	if (directKind && error.sourceKind && error.sourceKind !== directKind) { return false; }
 	if (filter.ruleId && error.ruleId) { return filter.ruleId === error.ruleId; }
 	if (!selection.byRule || !scan.selectedRules || (!error.ruleId && !error.sourceKind)) { return true; }
 	return scan.selectedRules.some((rule) => matchesRule(filter, rule) &&
 		(!error.ruleId || error.ruleId === rule.id) && (!error.sourceKind || rule.sourceKinds.includes(error.sourceKind)));
 }
-function completeFor(scan: ScanResult, selection: Selection, states: States, revisions: Revisions): boolean {
+function completeFor(scan: ScanResult, selection: Selection, states: States, revisions: ScanContext): boolean {
 	if (scan.status === 'cancelled' || scan.status === 'stale' || !revisions.registryCurrent(scan)) { return false; }
 	if (scan.requested.mode === 'full' && scan.inventoryEpoch !== undefined &&
 		revisions.inventory(scan.projectKey) !== scan.inventoryEpoch) { return false; }
@@ -86,20 +92,40 @@ function completeFor(scan: ScanResult, selection: Selection, states: States, rev
 		!scan.actualTargets.some((target) => selection.targetKeys.has(target))) { return false; }
 	if (scan.complete) { return true; }
 	// Incomplete neighboring rule/kind scopes do not invalidate successful selected rules.
-	if (!selection.byRule || !rules.length || !scan.inventoryCurrent) { return false; }
-	if (!rules.every((rule) => rule.sourceKinds.every((kind) => scan.sourceCompleteness?.[kind]))) { return false; }
+	if (!rules.length || !scan.inventoryCurrent) { return false; }
+	const directKind = selection.directKinds.get(scan.projectKey);
+	if (directKind) {
+		if (!scan.sourceCompleteness?.[directKind]) { return false; }
+	} else if (!selection.byRule || !rules.every((rule) => rule.sourceKinds.every((kind) => scan.sourceCompleteness?.[kind]))) {
+		return false;
+	}
 	const relevant = scan.pairs.filter((pair) => rules.some((rule) => rule.id === pair.ruleId) &&
 		(!selection.byTarget || selection.targetKeys.has(pair.targetKey)));
-	return relevant.every((pair) => pair.status === 'completed' || pair.status === 'skipped');
+	return (!directKind || relevant.length > 0) && relevant.every((pair) => pair.status === 'completed' || pair.status === 'skipped');
 }
 const order = (scan: ScanResult) => Number(scan.runId.split('-').at(-1)) || 0;
 const live = (scan: ScanResult) => scan.status === 'queued' || scan.status === 'running';
 
-export function summarizeScans(history: Iterable<ScanResult>, states: States, filter: IssueFilter, revisions: Revisions):
+export function summarizeScans(history: Iterable<ScanResult>, states: States, filter: IssueFilter, revisions: ScanContext):
 	Pick<IssueQueryResult, 'scans' | 'errors' | 'complete'> {
-	const selection: Selection = { filter, uri: filter.uri && canonicalFileUri(filter.uri),
+	const uri = filter.uri && canonicalFileUri(filter.uri), byTarget = Boolean(filter.targetKey || uri);
+	const directKinds = new Map<string, SourceKind | undefined>();
+	const directProjects = new Set<string>();
+	if (byTarget) {
+		for (const state of states) {
+			const kind = revisions.sourceKind(state);
+			const project = state.projectKey;
+			if (kind && (!uri || uri === state.uri)) { directProjects.add(project); }
+			directKinds.set(project, directKinds.has(project) && directKinds.get(project) !== kind ? undefined : kind);
+		}
+		// Narrow to one kind only when the project has a direct target and every associated pair agrees.
+		for (const project of directKinds.keys()) {
+			if (!directProjects.has(project)) { directKinds.set(project, undefined); }
+		}
+	}
+	const selection: Selection = { filter, uri, byTarget, directKinds, hasDirectTarget: directProjects.size > 0,
 		targetKeys: new Set(filter.targetKey ? [filter.targetKey] : states.map((pair) => pair.targetKey)),
-		byTarget: Boolean(filter.targetKey || filter.uri), byRule: Boolean(filter.ruleId || filter.area || filter.category || filter.severity) };
+		byRule: Boolean(filter.ruleId || filter.area || filter.category || filter.severity) };
 	const recent = [...history].filter((scan) => intersects(scan, selection)).sort((a, b) => order(b) - order(a));
 	const latest = new Map<string, ScanResult>(), covering = new Map<string, ScanResult>();
 	for (const scan of recent) {

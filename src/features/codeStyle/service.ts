@@ -16,7 +16,7 @@ import { ActionDispatcher } from './actions/dispatcher';
 import { registerActions } from './actions/registerActions';
 import type { JsonValue, ActionContext, ActionResult } from './actions/types';
 import type {
-	IssueFilter, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
+	IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
 	RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope,
 } from './core/types';
 
@@ -151,6 +151,10 @@ export class CodeStyleService implements vscode.Disposable {
 		return this.rules.select(settings).filter(rule => this.rules.supportsTarget(rule.id, descriptor))
 			.map(({ id, showSuccessBadge }) => ({ id, showSuccessBadge }));
 	}
+	getIssueTreeSummary(grouping: IssueGrouping) { return this.store.getIssueTreeSummary(grouping); }
+	getIssueTreeFiles(branch: IssueTreeBranch) { return this.store.getIssueTreeFiles(branch); }
+	getIssueTreeFile(key: IssueTreeFileKey) { return this.store.getIssueTreeFile(key); }
+	getIssueTreeIssues(key: IssueTreeFileKey) { return this.store.getIssueTreeIssues(key); }
 	getIssues(filter?: IssueFilter): IssueQueryResult;
 	getIssues(filter: IssueFilter, options: { includeScans: false }): Pick<IssueQueryResult, 'issues' | 'pairStates'>;
 	getIssues(filter?: IssueFilter, options?: { includeScans: false }): Pick<IssueQueryResult, 'issues' | 'pairStates'> {

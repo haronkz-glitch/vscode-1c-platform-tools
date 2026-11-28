@@ -73,6 +73,40 @@ suite('Code Style: сервис', () => {
 		assert.deepStrictEqual(service.getIssues({ status: 'all' }).issues.map(issue => issue.id), ['old']);
 		assert.strictEqual(service.getScanState().pairStates[0].status, 'error');
 	});
+	test('012-06-0010: локальные DTO независимы, порядок учитывает начало, конец и id', async () => {
+		open();
+		const store = service['store'], ruleId = 'common-module-type';
+		const revision = service.getSettings(e.root)!.rules[ruleId].revision;
+		store.setRuleRevisions(e.project.key, { [ruleId]: revision });
+		const ticket = { ...await e.ticket(), ruleId, settingsRevision: revision };
+		const issue = (id: string, start: number, end: number, character = 0) => ({
+			...e.issue(id, ruleId), location: { uri: e.target.uri, range: {
+				start: { line: 0, character: start }, end: { line: end, character },
+			} },
+		});
+		const input = [issue('a', 2, 2), issue('b', 0, 2), issue('y', 0, 1, 1), issue('z', 0, 1), issue('c', 0, 1)];
+		assert.ok(await store.commit(ticket, input));
+		input[0].location.range.start.line++;
+		const summary = service.getIssueTreeSummary('severity');
+		const group = summary.groups.find(group => group.count > 0)!;
+		const branch = { grouping: 'severity', groupKey: group.key, ruleId } as const;
+		const [file] = service.getIssueTreeFiles(branch);
+		const key = { ...file };
+		Object.assign(group.rules[0], { count: 0 });
+		Object.assign(group, { key: 'error', count: 0 });
+		Object.assign(file, { uri: 'changed' });
+		Object.assign(service.getIssueTreeFile(key)!, { count: 0 });
+		const issues = service.getIssueTreeIssues(key);
+		assert.deepStrictEqual(issues.map(item => item.id), ['c', 'z', 'y', 'b', 'a']);
+		Object.assign(issues[0].location.range.end, { line: 5 });
+		const fresh = service.getIssueTreeSummary('severity').groups.find(item => item.key === 'warning')!;
+		assert.strictEqual(fresh.count, 5);
+		assert.strictEqual(fresh.rules[0].count, 5);
+		assert.deepStrictEqual(service.getIssueTreeFiles(branch), [key]);
+		assert.deepStrictEqual(service.getIssueTreeFile(key), key);
+		assert.deepStrictEqual(service.getIssueTreeIssues(key).map(item => item.location.range.end.line), [1, 1, 1, 2, 2]);
+		assert.strictEqual(service.getIssueTreeIssues(key)[4].location.range.start.line, 0);
+	});
 	test('0063: Явный scope, результаты и события фасада', async () => {
 		open();
 		const states: string[] = [];
@@ -89,7 +123,7 @@ suite('Code Style: сервис', () => {
 				assert.strictEqual(result.complete, true);
 				assert.strictEqual(result.requested.projectRoot, e.root);
 			}
-			assert.deepStrictEqual(states, Array(3).fill(['queued', 'running', 'noApplicableRules']).flat());
+			assert.deepStrictEqual(states, Array(3).fill(['queued', 'noApplicableRules']).flat());
 			assert.ok(service.getScanState().scans.length > 0);
 		}
 		finally {
@@ -101,7 +135,9 @@ suite('Code Style: сервис', () => {
 		const components = service as unknown as { rules: RuleRegistry; planner: ScanPlanner };
 		components.rules.register(rule());
 		const finish = deferred<void>();
-		components.planner.scan = async (requested, runId) => {
+		const admit: (() => void)[] = [];
+		components.planner.scan = async (requested, runId, _sequence, _token, _ruleToken, onStart) => {
+			if (onStart) { admit.push(onStart); }
 			await finish.promise;
 			return { requested, runId, projectKey: e.project.key, status: 'completed', actualTargets: [],
 				pairs: [], complete: true, issues: 0, errors: [] };
@@ -115,8 +151,9 @@ suite('Code Style: сервис', () => {
 		});
 		const pending = [service.scanProject(e.root), service.scanFiles(e.root, [e.target.uri]), service.scanTargets(e.root, [e.target.targetKey])];
 		try {
-			assert.ok(states.includes('queued'));
-			assert.ok(states.includes('running'));
+			assert.deepStrictEqual(states, ['queued', 'queued', 'queued']);
+			admit[0]();
+			assert.deepStrictEqual(states, ['queued', 'queued', 'queued', 'running']);
 			assert.deepStrictEqual(queryStates, states);
 			const active = service.getScanState({ projectKey: e.project.key }).scans.map(scan => scan.status);
 			assert.ok(active.includes('queued') && active.includes('running'));

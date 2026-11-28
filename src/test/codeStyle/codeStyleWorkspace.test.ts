@@ -12,7 +12,8 @@ import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
-import { IssuesTreeProvider } from '../../features/codeStyle/presentation/registerCodeStyleViews';
+import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
+import { childrenOfKind } from './issuesTreeHarness';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
@@ -169,7 +170,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const ruleNodes = tree.getChildren().flatMap(group => tree!.getChildren(group));
 			const importedNode = ruleNodes.find(node => node.kind === 'rule' && node.ruleId === id);
 			assert.ok(importedNode?.kind === 'rule');
-			assert.deepEqual(importedNode.children.map(node => coordinates(node.issue.location.range)), ranges);
+			const leaves = tree.getChildren(importedNode).flatMap(file => childrenOfKind(tree!, 'issue', file));
+			assert.deepEqual(leaves.map(node => coordinates(node.issue.location.range)), ranges);
 
 			await fs.writeFile(file.fsPath, corrected);
 			const second = await scan(service);
@@ -309,7 +311,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			}
 			assert.equal(tree.total, messages.length);
 			const nodes = tree.getChildren().flatMap(group => tree.getChildren(group));
-			assert.deepEqual(nodes.flatMap(node => node.kind === 'rule' ? node.children.map(leaf => leaf.issue.message) : []), messages);
+			const leaves = nodes.flatMap(node => tree.getChildren(node)).flatMap(file => childrenOfKind(tree, 'issue', file));
+			assert.deepEqual(leaves.map(leaf => leaf.issue.message), messages);
 		};
 		try {
 			service.addUserRule(definition('До замены'));

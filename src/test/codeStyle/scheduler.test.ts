@@ -28,6 +28,7 @@ suite('Code Style: очередь', () => {
 		scope: ScanScope;
 		token: vscode.CancellationToken;
 		ruleToken: (id: string) => vscode.CancellationToken;
+		start: () => void;
 		finish: (result: ScanResult) => void;
 	}[];
 	const result = (scope: ScanScope): ScanResult => ({ requested: scope, runId: 'test', projectKey: scope.projectRoot,
@@ -39,9 +40,9 @@ suite('Code Style: очередь', () => {
 		calls = [];
 		class ControlledPlanner extends ScanPlanner {
 			override scan(scope: ScanScope, runId: string, _sequence: number, cancellation: vscode.CancellationToken,
-				ruleToken: (id: string) => vscode.CancellationToken): Promise<ScanResult> {
+				ruleToken: (id: string) => vscode.CancellationToken, start: () => void): Promise<ScanResult> {
 				const pending = deferred<ScanResult>();
-				calls.push({ scope, token: cancellation, ruleToken, finish: pending.resolve });
+				calls.push({ scope, token: cancellation, ruleToken, start, finish: pending.resolve });
 				return pending.promise.then((finished) => ({ ...finished, projectKey: e.project.key, runId }));
 			}
 		}
@@ -60,10 +61,14 @@ suite('Code Style: очередь', () => {
 		const planner = new ScanPlanner(empty, new SourceRegistry(), new SettingsProvider(empty), new CodeStyleEngine(), e.store);
 		planner.scan = async () => assert.fail('Тестовые данные');
 		const queue = new ScanScheduler(planner, empty, e.store);
+		const states: string[] = [];
+		const sub = queue.onDidChangeScanState(scan => states.push(scan.status));
 		try {
 			assert.strictEqual((await queue.run({ projectRoot: e.root, mode: 'full' })).status, 'noApplicableRules');
+			assert.deepStrictEqual(states, ['queued', 'noApplicableRules']);
 		}
 		finally {
+			sub.dispose();
 			queue.dispose();
 		}
 	});
@@ -146,6 +151,30 @@ suite('Code Style: очередь', () => {
 			assert.strictEqual(time.callbacks.size, 0);
 		} finally { time.restore(); }
 	});
+	test('Отмена из подписчика terminal снимает повтор фоновой проверки', async () => {
+		const time = clock();
+		const terminal = deferred<void>();
+		const sub = scheduler.onDidChangeScanState(scan => {
+			if (!scan.errors.some(error => error.code === 'sourceInventoryChanged')) { return; }
+			scheduler.cancelProject(e.project.key, true);
+			terminal.resolve();
+		});
+		try {
+			scheduler.schedule(e.root);
+			time.advance(300);
+			time.fire();
+			calls[0].start();
+			calls[0].finish({ ...result(calls[0].scope), complete: false, status: 'error',
+				errors: [{ code: 'sourceInventoryChanged', message: 'Снимок дерева изменился' }] });
+			await terminal.promise;
+			assert.strictEqual(time.callbacks.size, 0);
+			assert.strictEqual(calls.length, 1);
+		} finally {
+			sub.dispose();
+			scheduler.cancelProject(e.project.key, true);
+			time.restore();
+		}
+	});
 	test('0047: Постоянные изменения одной цели не откладывают другую и не расширяют выбор правил', () => {
 		const time = clock();
 		try {
@@ -162,19 +191,22 @@ suite('Code Style: очередь', () => {
 			assert.strictEqual(time.callbacks.size, 1);
 		} finally { time.restore(); }
 	});
-	test('0048: Независимый прогресс проектов и ограничение очереди', async () => {
-		const a = scheduler.run({ projectRoot: e.root, mode: 'full' });
-		const b = scheduler.run({ projectRoot: e.root + '-b', mode: 'full' });
-		const c = scheduler.run({ projectRoot: e.root + '-c', mode: 'full' });
-		assert.strictEqual(calls.length, 2);
-		calls[0].finish(result(calls[0].scope));
-		await a;
-		await Promise.resolve();
-		await Promise.resolve();
-		assert.strictEqual(calls.length, 3);
-		calls[1].finish(result(calls[1].scope));
-		calls[2].finish(result(calls[2].scope));
-		await Promise.all([b, c]);
+	test('0048: Межпроектные планы регистрируются сразу, незавершённых явных запусков не больше 16', async () => {
+		const pending = Array.from({ length: 16 }, (_, i) => scheduler.run({ projectRoot: e.root + '-' + i, mode: 'full' }));
+		try {
+			assert.strictEqual(calls.length, 16);
+			for (const call of calls.slice(0, 5)) { call.start(); }
+			const busy = await scheduler.run({ projectRoot: e.root + '-busy', mode: 'full' });
+			assert.strictEqual(busy.errors[0]?.code, 'scanQueueFull');
+			assert.strictEqual(calls.length, 16);
+			calls[0].finish(result(calls[0].scope));
+			await pending[0];
+			pending.push(scheduler.run({ projectRoot: e.root + '-next', mode: 'full' }));
+			assert.strictEqual(calls.length, 17);
+		} finally {
+			for (const call of calls) { call.finish(result(call.scope)); }
+			await Promise.all(pending);
+		}
 	});
 	test('0049: Чужой файл не отменяет независимую проверку', async () => {
 		const pending = scheduler.run({ projectRoot: e.root, mode: 'partial', files: [e.target.uri] });
@@ -184,23 +216,27 @@ suite('Code Style: очередь', () => {
 		assert.strictEqual((await pending).status, 'completed');
 	});
 	test('0048: Независимые full/partial одного проекта и наблюдаемые стадии', async () => {
-		const events: string[] = [];
-		const subscription = scheduler.onDidChangeScanState((state) => events.push(state.status));
+		const events: ScanResult[] = [];
+		const subscription = scheduler.onDidChangeScanState(state => events.push(state));
 		try {
 			const a = scheduler.run({ projectRoot: e.root, mode: 'full' });
 			const b = scheduler.run({ projectRoot: e.root, mode: 'partial', files: [e.target.uri] });
 			const c = scheduler.run({ projectRoot: e.root, mode: 'partial', files: [e.target.uri + '-2'] });
-			assert.strictEqual(calls.length, 2);
+			assert.strictEqual(calls.length, 3);
+			assert.deepStrictEqual(events.map(scan => scan.status), ['queued', 'queued', 'queued']);
+			calls[0].start();
+			calls[1].start();
 			assert.deepStrictEqual(e.store.query().scans.map((scan) => scan.status), ['queued', 'running', 'running']);
 			assert.strictEqual(e.store.query().complete, false);
 			calls[1].finish(result(calls[1].scope));
-			await b;
-			await Promise.resolve();
-			assert.strictEqual(calls.length, 3);
+			const second = await b;
+			calls[2].start();
 			calls[2].finish(result(calls[2].scope));
 			calls[0].finish(result(calls[0].scope));
-			await Promise.all([a, c]);
-			assert.deepStrictEqual(events.slice(0, 6), ['queued', 'running', 'queued', 'running', 'queued', 'completed']);
+			for (const scan of [second, ...await Promise.all([a, c])]) {
+				assert.deepStrictEqual(events.filter(event => event.runId === scan.runId).map(event => event.status),
+					['queued', 'running', 'completed']);
+			}
 		} finally { subscription.dispose(); }
 	});
 	test('0055: Настройки отменяют только выбранное правило активного обхода', async () => {
@@ -220,7 +256,10 @@ suite('Code Style: очередь', () => {
 		const active = scheduler.run({ projectRoot: e.root, mode: 'partial', files: [e.target.uri] });
 		const other = scheduler.run({ projectRoot: e.root, mode: 'full' });
 		const waiting = scheduler.run({ projectRoot: e.root, mode: 'full' });
+		calls[0].start();
+		calls[1].start();
 		scheduler.cancelProject(e.project.key);
+		calls[2].finish(result(calls[2].scope));
 		assert.strictEqual((await waiting).status, 'cancelled');
 		assert.ok(calls[0].token.isCancellationRequested);
 		scheduler.dispose();
@@ -254,11 +293,10 @@ suite('Code Style: очередь', () => {
 			calls[1].finish(result(calls[1].scope));
 			await Promise.all([active, other]);
 			await new Promise<void>(done => setImmediate(done));
-			assert.deepEqual(calls.slice(2).map(call => call.scope.ruleIds), [['neighbor'], ['neighbor']]);
+			assert.deepEqual(calls.slice(2).map(call => call.scope.ruleIds), [ids, ['neighbor']]);
 			for (const call of calls.slice(2)) { call.finish(result(call.scope)); }
 			const last = await queued;
 			assert.deepEqual(last.requested.ruleIds, ids);
-			assert.equal(last.complete, false);
 		} finally { time.restore(); }
 	});
 	test('0018: обработчик отмены может добавить работу после ограничения старой очереди', async () => {
@@ -277,13 +315,39 @@ suite('Code Style: очередь', () => {
 			scheduler.cancelRules(undefined, ['changed']);
 		});
 		const queued = scheduler.run({ projectRoot: other, mode: 'full', ruleIds: ['changed', 'neighbor'] });
-		assert.deepEqual(calls[1].scope.ruleIds, ['neighbor']);
+		assert.deepEqual(calls[2].scope.ruleIds, ['neighbor']);
 		for (const call of calls) { call.finish(result(call.scope)); }
 		await Promise.all([current, queued]);
-		await new Promise<void>(done => setImmediate(done));
-		assert.deepEqual(calls[2].scope.ruleIds, ['changed']);
-		assert.equal(calls[2].ruleToken('changed').isCancellationRequested, false);
-		calls[2].finish(result(calls[2].scope));
+		assert.deepEqual(calls[1].scope.ruleIds, ['changed']);
+		assert.equal(calls[1].ruleToken('changed').isCancellationRequested, false);
 		await added;
+	});
+	test('012-02: Инвалидация проекта завершает наблюдаемый запуск без восстановления записи Store', async () => {
+		const states: ScanResult[] = [];
+		const sub = scheduler.onDidChangeScanState(scan => states.push(scan));
+		try {
+			const run = scheduler.run({ projectRoot: e.root, mode: 'full' });
+			calls[0].start();
+			scheduler.cancelProject(e.project.key);
+			e.store.removeProject(e.project.key);
+			calls[0].finish(result(calls[0].scope));
+			const scan = await run;
+			assert.strictEqual(scan.status, 'cancelled');
+			assert.deepStrictEqual(states.map(state => [state.runId, state.status]),
+				['queued', 'running', 'cancelled'].map(status => [scan.runId, status]));
+			assert.deepStrictEqual(e.store.query().scans, []);
+		} finally { sub.dispose(); }
+	});
+	test('012-02: Отмена в queued не запускает Planner и публикует один terminal', async () => {
+		const states: string[] = [];
+		const sub = scheduler.onDidChangeScanState(scan => {
+			states.push(scan.status);
+			if (scan.status === 'queued') { scheduler.cancelProject(e.project.key); }
+		});
+		try {
+			assert.strictEqual((await scheduler.run({ projectRoot: e.root, mode: 'full' })).status, 'cancelled');
+			assert.deepStrictEqual(calls, []);
+			assert.deepStrictEqual(states, ['queued', 'cancelled']);
+		} finally { sub.dispose(); }
 	});
 });
