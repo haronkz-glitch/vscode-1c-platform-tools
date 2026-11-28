@@ -25,10 +25,19 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { environment, token } from './helpers';
 import { loadSubject } from './loadSubject';
 import { taskDto } from './storedFieldTypesHelpers';
+import { runTask14Benchmark } from './task14Benchmark';
 
 const heavy = process.env.TASK13_BENCH === '1';
 const nativeRequire = createRequire(__filename);
 const repoRoot = fixturePath('../../..');
+
+suite('Task14 benchmark', () => {
+	test('перечисляет тысячи BSL-модулей в нескольких корнях', async function () {
+		if (process.env.TASK14_BENCH !== '1') { this.skip(); return; }
+		this.timeout(180_000);
+		await runTask14Benchmark();
+	});
+});
 
 async function plannerFor(project: ProjectRef) {
 	const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
@@ -102,7 +111,7 @@ suite('Task13 benchmark', () => {
 					const engine = new CodeStyleEngine();
 					const planner = new Planner(rules, sources, settings, engine, store, pool);
 					let reads = 0, readMs = 0, storeMs = 0, problemsMs = 0, bslBatches = 0;
-					let start = 0, firstBsl = 0, firstMetadata = 0, bslAtMetadata = -1;
+					let start = 0, firstBsl = 0, firstMetadata = 0, bslBatchesAtMetadataDispatch = -1;
 					let enumMs = 0, engineMs = 0, waitMs = 0;
 					const enumerate = bsl.enumerate.bind(bsl);
 					bsl.enumerate = async (...args) => {
@@ -112,17 +121,22 @@ suite('Task13 benchmark', () => {
 					const check = engine.checkTarget.bind(engine);
 					engine.checkTarget = async (...args) => {
 						const t = performance.now();
+						if (!pool && args[1].sourceKind === 'metadata') { bslBatchesAtMetadataDispatch = bslBatches; }
 						try { return await check(...args); } finally { engineMs += performance.now() - t; }
 					};
 					const queue = planner['work'];
 					const ready = queue.ready.bind(queue);
 					queue.ready = (kind, cancellation, execute) => {
 						const t = performance.now();
-						return ready(kind, cancellation, () => { waitMs += performance.now() - t; return execute(); });
+						return ready(kind, cancellation, () => {
+							waitMs += performance.now() - t;
+							if (kind === 'metadata') { bslBatchesAtMetadataDispatch = bslBatches; }
+							return execute();
+						});
 					};
 					const subscription = store.onDidChange(change => {
 						if (change.reason !== 'commit') { return; }
-						if (change.uris.includes(xml)) { firstMetadata ||= performance.now() - start; bslAtMetadata = bslBatches; }
+						if (change.uris.includes(xml)) { firstMetadata ||= performance.now() - start; }
 						else { bslBatches++; firstBsl ||= performance.now() - start; }
 					});
 					const read = bsl.read.bind(bsl);
@@ -147,7 +161,7 @@ suite('Task13 benchmark', () => {
 							samples.length = 0;
 							reads = readMs = storeMs = problemsMs = bslBatches = firstBsl = firstMetadata = 0;
 							enumMs = engineMs = waitMs = 0;
-							bslAtMetadata = -1;
+							bslBatchesAtMetadataDispatch = -1;
 							const loop = monitorEventLoopDelay({ resolution: 10 });
 							loop.enable();
 							start = performance.now();
@@ -171,7 +185,9 @@ suite('Task13 benchmark', () => {
 							console.log('Task13 sample ' + JSON.stringify(metrics));
 							if (workload === 'findings') {
 								assert.equal(result.issues, files * 100 + 1);
-								assert.ok(bslAtMetadata >= 0 && bslAtMetadata < files);
+								assert.ok(firstMetadata > 0, 'Metadata result was not published');
+								assert.ok(bslBatchesAtMetadataDispatch >= 0 && bslBatchesAtMetadataDispatch < files,
+									`Metadata dispatch observed after ${bslBatchesAtMetadataDispatch} of ${files} BSL batches`);
 							} else { assert.ok(result.issues >= files); }
 							assert.equal(store.getIssueTreeSummary('area').total, result.issues);
 							if (run === 0) {

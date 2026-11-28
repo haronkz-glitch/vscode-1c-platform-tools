@@ -15,9 +15,13 @@ export function canonicalFileUri(uri: string): string {
 }
 export const projectKeyOf = (root: string): string => directoryKey(root);
 export const sourceKeyOf = (project: Pick<ProjectRef, 'key'>, root: Pick<SourceRef, 'kind' | 'format' | 'root'>): string =>
-	`${project.key}|${root.kind}|${root.format}|${keyOfPath(root.root)}`;
+	sourceKeyOfPathKey(project, root, keyOfPath(root.root));
+export const sourceKeyOfPathKey = (project: Pick<ProjectRef, 'key'>, root: Pick<SourceRef, 'kind' | 'format'>, rootKey: string): string =>
+	`${project.key}|${root.kind}|${root.format}|${rootKey}`;
 export const targetKeyOf = (source: Pick<SourceRef, 'key'>, kind: string, uri: string): string =>
-	`${source.key}|${kind}|${keyOfPath(uri)}`;
+	targetKeyOfPathKey(source, kind, keyOfPath(uri));
+export const targetKeyOfPathKey = (source: Pick<SourceRef, 'key'>, kind: string, fileKey: string): string =>
+	`${source.key}|${kind}|${fileKey}`;
 
 export function within(file: string, root: string): boolean {
 	return sameOrUnder(file, root);

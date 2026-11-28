@@ -30,13 +30,13 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 			token: vscode.CancellationToken;
 		};
 	}[] = [];
-	let load = async (_token: vscode.CancellationToken) => tree;
+	let load = async (_token: vscode.CancellationToken, _scope: treeService.MetadataTreeScope | undefined) => tree;
 	const dto = await fs.readFile(fixturePath('codeStyle', 'dto.json'), 'utf8');
 	let read = async (op: unknown) => ({ exitCode: 0, stdout: op === 'cf-md-object-get' ? dto : '{"name":"Test","version":"1.0"}', stderr: '' });
 	const dependencies: Record<string, unknown> = {
 		'node:path': path, vscode, '../../../shared/projectLayout': layout,
 		'../../metadata/metadataTreeService': { MetadataTreeChangedError: treeService.MetadataTreeChangedError, loadProjectMetadataTree: loader ?? (async (_ctx: unknown, root: string,
-			cancellation: vscode.CancellationToken, captured: Map<string, string>) => {
+			cancellation: vscode.CancellationToken, captured: Map<string, string>, scope?: treeService.MetadataTreeScope) => {
 			for (const source of tree.sources) {
 				const entries = [source.configurationXmlRelativePath, ...source.groups.flatMap((group) => group.items.map((item) => item.relativePath))];
 				for (const entry of entries) {
@@ -45,7 +45,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 					catch { /* An absent file is absent from the fingerprint walk. */ }
 				}
 			}
-			return load(cancellation);
+			return load(cancellation, scope);
 		}) },
 		'../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => { runtimeCalls++; return {}; } },
 		'../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, params: Record<string, unknown>, options: {
@@ -95,6 +95,46 @@ suite('Code Style: метаданные', () => {
 		assert.strictEqual(missing.complete, false);
 		assert.strictEqual(missing.targets.length, 1);
 		assert.ok(missing.errors.length);
+	});
+	test('Task 14: один список источников на обход metadata, включая вложенный источник', async () => {
+		const extensionRoot = path.join(e.dir, 'Extension');
+		const extensionConfig = await e.write('Extension/Configuration.xml', '<configuration/>');
+		const extensionObject = await e.write('Extension/CommonModules/Nested.xml', '<object/>');
+		const [main] = h.tree.sources;
+		const [group] = main.groups;
+		const nested = { ...group.items[0], name: 'Nested', relativePath: 'configuration/Extension/CommonModules/Nested.xml' };
+		h.tree.sources.push({ ...main, id: 'Extension', kind: 'extension', label: 'Extension',
+			configurationXmlRelativePath: 'configuration/Extension/Configuration.xml', metadataRootRelativePath: 'configuration/Extension',
+			groups: [{ ...group, items: [nested] }] });
+		h.setLoad(async (_token, scope) => {
+			assert.ok(scope);
+			await scope.validate();
+			assert.strictEqual(scope.includes(e.dir, extensionObject), false);
+			assert.ok(scope.includes(extensionRoot, extensionObject));
+			return h.tree;
+		});
+		let rootLists = 0;
+		const project = { ...e.project, layout: { ...e.project.layout,
+			get others() { rootLists++; return e.project.layout.others; },
+			extensions: [{ dir: extensionRoot, name: 'Extension', format: 'designer' as const, isExtension: true }] } };
+		const parentKey = e.target.sourceKey;
+		const extensionKey = identity.sourceKeyOf(project, { kind: 'extension', format: 'designer', root: extensionRoot });
+		const all = await h.provider.enumerate(project, {}, token);
+		assert.strictEqual(rootLists, 1);
+		assert.ok(all.complete);
+		const expected = [
+			[parentKey, path.join(e.dir, 'CommonModules', 'Test.xml')], [parentKey, path.join(e.dir, 'Configuration.xml')],
+			[extensionKey, extensionObject], [extensionKey, extensionConfig],
+		].map(([sourceKey, file]) => ({ sourceKey, targetKey: identity.targetKeyOf({ key: sourceKey }, 'metadata', file) }));
+		assert.deepStrictEqual(all.targets.map(({ sourceKey, targetKey }) => ({ sourceKey, targetKey })), expected);
+		assert.strictEqual(all.revision, identity.stableHash(...expected.map(({ targetKey }) => targetKey)));
+
+		group.items.push(nested);
+		const parent = await h.provider.enumerate(project, { sourceKeys: [parentKey] }, token);
+		assert.strictEqual(rootLists, 2);
+		assert.deepStrictEqual(parent.targets, all.targets.filter(({ sourceKey }) => sourceKey === parentKey));
+		assert.strictEqual(parent.complete, false);
+		assert.deepStrictEqual(parent.errors.map(({ code }) => code), ['metadataTargetFailed']);
 	});
 	test('0027: supportsTarget и descriptor-only правило не запускают runtime', async () => {
 		const target = (await h.provider.enumerate(e.project, {}, token)).targets[0];

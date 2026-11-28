@@ -11,7 +11,7 @@ import {
 	listCandidates, listProjects, projectRootKey, projectsSnapshot, sameProjectRoot,
 	type ProjectCandidate, type WorkspaceProject,
 } from '../../../shared/workspaceProjects';
-import { keyOfPath, projectKeyOf, sourceKeyOf } from '../core/identity';
+import { keyOfPath, projectKeyOf, sourceKeyOfPathKey } from '../core/identity';
 import type { ProjectRef, SourceRef } from '../core/types';
 
 type KnownRoot = { root: string; candidate: boolean; configuration?: SourceRoot };
@@ -68,40 +68,44 @@ export async function projectsForWorkspace(): Promise<readonly ProjectRef[]> {
 	return Promise.all(known.map((ref) => makeProject(ref, known)));
 }
 
-function sourceFromConfiguration(project: ProjectRef, root: SourceRoot): SourceRef {
-	const candidate: Omit<SourceRef, 'projectKey' | 'key'> = {
+type SourceCandidate = Omit<SourceRef, 'projectKey' | 'key'>;
+
+function sourceFromConfiguration(root: SourceRoot): SourceCandidate {
+	return {
 		root: path.resolve(sourceDirectory(root)), kind: root.isExtension ? 'extension' : 'configuration',
 		format: root.format, entry: sourceEntry(root),
 	};
-	return { ...candidate, projectKey: project.key, key: sourceKeyOf(project, candidate) };
 }
-function sourceFromExternal(project: ProjectRef, root: ExternalRoot): SourceRef {
-	const candidate: Omit<SourceRef, 'projectKey' | 'key'> = {
+function sourceFromExternal(root: ExternalRoot): SourceCandidate {
+	return {
 		root: externalDirectory(root), kind: root.kind, format: root.format, entry: externalEntry(root),
 	};
-	return { ...candidate, projectKey: project.key, key: sourceKeyOf(project, candidate) };
 }
 /** The original ProjectLayout defines all supported roots, including test and external roots. */
-export function sourceRoots(project: ProjectRef): readonly SourceRef[] {
+function collectSourceRoots(project: ProjectRef, rootKey: string, excluded: readonly string[]) {
 	const layout = project.layout;
 	const configurations = [
 		...(layout.configuration ? [layout.configuration] : []),
 		...layout.others, ...layout.extensions, ...layout.testExtensions,
 	];
 	const externals = [...layout.processors, ...layout.reports, ...layout.testProcessors];
-	const sources = [...configurations.map((root) => sourceFromConfiguration(project, root)),
-		...externals.map((root) => sourceFromExternal(project, root))];
-	const unique = new Map(sources.filter((source) =>
-		sameOrUnder(source.root, project.root)
-			&& !project.excludedRoots.some((root) => sameOrUnder(source.root, root))
-	).map((source) => [source.key, source]));
-	return [...unique.values()].sort((a, b) => a.key.localeCompare(b.key));
+	const sources = [...configurations.map(sourceFromConfiguration), ...externals.map(sourceFromExternal)];
+	const unique = new Map<string, { source: SourceRef; rootKey: string }>();
+	for (const source of sources) {
+		const key = keyOfPath(source.root);
+		if (sameOrUnderPathKey(key, rootKey) && !excluded.some(root => sameOrUnderPathKey(key, root))) {
+			const sourceKey = sourceKeyOfPathKey(project, source, key);
+			unique.set(sourceKey, { source: { ...source, projectKey: project.key, key: sourceKey }, rootKey: key });
+		}
+	}
+	return [...unique.values()].sort((a, b) => a.source.key.localeCompare(b.source.key));
+}
+export function sourceRoots(project: ProjectRef): readonly SourceRef[] {
+	return prepareProjectSources(project).roots;
 }
 /** The most specific source wins when roots happen to be nested. */
 export function sourceForFile(project: ProjectRef, file: string): SourceRef | undefined {
-	if (project.excludedRoots.some((root) => sameOrUnder(file, root))) { return undefined; }
-	return [...sourceRoots(project)].filter((root) => sameOrUnder(file, root.root))
-		.sort((a, b) => b.root.length - a.root.length)[0];
+	return prepareProjectSources(project).sourceForFile(file);
 }
 export function fileUri(file: string): string { return vscode.Uri.file(file).toString(); }
 export function filePath(uri: string): string | undefined {
@@ -124,62 +128,185 @@ function excludedDirectories(project: ProjectRef): ReadonlySet<string> {
 }
 export interface TrustedRoots {
 	readonly projectReal: string;
-	readonly sources: readonly { source: SourceRef; real: string }[];
+	readonly sources: readonly { source: SourceRef; real: string; key: string }[];
+	readonly aliased: ReadonlySet<string>;
 	readonly excluded: readonly string[];
 	readonly directories: ReadonlySet<string>;
 }
-export async function trustedRoots(project: ProjectRef): Promise<TrustedRoots> {
-	const projectReal = await fs.realpath(project.root);
-	const physical = async (root: string): Promise<string> => {
-		try { return await fs.realpath(root); }
-		catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-			return path.resolve(projectReal, path.relative(project.root, root));
-		}
-	};
-	const [sources, excluded] = await Promise.all([
-		Promise.all(sourceRoots(project).map(async (source) => ({ source, real: await physical(source.root) }))),
-		Promise.all(project.excludedRoots.map(physical)),
-	]);
-	return { projectReal, sources: sources.sort((a, b) => b.real.length - a.real.length),
-		excluded, directories: excludedDirectories(project) };
+
+function relativeWithin(relative: string): boolean {
+	return !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+export function sameOrUnderPathKey(fileKey: string, rootKey: string): boolean {
+	return relativeWithin(path.relative(rootKey, fileKey));
 }
 export function excludedDirectory(root: string, directory: string, names: ReadonlySet<string>): boolean {
-	if (!sameOrUnder(directory, root)) { return true; }
-	const parts = path.relative(root, directory).split(path.sep).map(segmentKey);
-	return parts.some((part, index) => part.startsWith('.') || names.has(part) || names.has(parts.slice(0, index + 1).join('/')));
+	const relative = path.relative(root, directory);
+	if (!relativeWithin(relative)) { return true; }
+	let prefix = '';
+	for (const part of relative.split(path.sep)) {
+		const key = segmentKey(part);
+		prefix = prefix ? prefix + '/' + key : key;
+		if (key.startsWith('.') || names.has(key) || names.has(prefix)) { return true; }
+	}
+	return false;
 }
 export function isExcludedBslFile(project: ProjectRef, file: string): boolean {
 	return excludedDirectory(project.root, path.dirname(file), excludedDirectories(project));
 }
+
+/** Local to one enumeration. Files still need their own physical check. */
+export class PreparedProjectSources {
+	readonly roots: readonly SourceRef[];
+	private readonly logicalRoots: ReturnType<typeof collectSourceRoots>;
+	private readonly excludedKeys: readonly string[];
+	private entries?: ReadonlyMap<string, SourceRef>;
+
+	constructor(private readonly project: ProjectRef, private directories?: ReadonlySet<string>) {
+		this.excludedKeys = project.excludedRoots.map(keyOfPath);
+		this.logicalRoots = collectSourceRoots(project, keyOfPath(project.root), this.excludedKeys);
+		this.roots = this.logicalRoots.map(entry => entry.source);
+	}
+
+	isExcludedRoot(fileKey: string): boolean {
+		return this.excludedKeys.some(root => sameOrUnderPathKey(fileKey, root));
+	}
+
+	sourceForPathKey(fileKey: string): SourceRef | undefined {
+		if (this.isExcludedRoot(fileKey)) { return undefined; }
+		let owner: SourceRef | undefined;
+		for (const { source, rootKey } of this.logicalRoots) {
+			if ((!owner || source.root.length > owner.root.length) && sameOrUnderPathKey(fileKey, rootKey)) { owner = source; }
+		}
+		return owner;
+	}
+
+	sourceForFile(file: string): SourceRef | undefined {
+		return this.sourceForPathKey(keyOfPath(file));
+	}
+
+	sourceByEntry(file: string): SourceRef | undefined {
+		if (!this.entries) {
+			const entries = new Map<string, SourceRef>();
+			for (const source of this.roots) {
+				const key = keyOfPath(source.entry);
+				if (!entries.has(key)) { entries.set(key, source); }
+			}
+			this.entries = entries;
+		}
+		return this.entries.get(keyOfPath(file));
+	}
+
+	excludedDirectory(file: string): boolean {
+		return excludedDirectory(this.project.root, file, this.directories ??= excludedDirectories(this.project));
+	}
+
+	resolve(file: string): ResolvedSourcePath {
+		return new ResolvedSourcePath(file, this);
+	}
+
+	async trustedRoots(): Promise<TrustedRoots> {
+		const project = this.project;
+		const projectReal = await fs.realpath(project.root);
+		const physical = async (root: string): Promise<string> => {
+			try { return await fs.realpath(root); }
+			catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+				return path.resolve(projectReal, path.relative(project.root, root));
+			}
+		};
+		const [sources, excluded] = await Promise.all([
+			Promise.all(this.roots.map(async source => {
+				const real = await physical(source.root);
+				return { source, real, key: keyOfPath(real) };
+			})),
+			Promise.all(project.excludedRoots.map(async root => keyOfPath(await physical(root)))),
+		]);
+		const keys = new Set<string>(), aliased = new Set<string>();
+		for (const { key } of sources) {
+			if (keys.has(key)) { aliased.add(key); }
+			keys.add(key);
+		}
+		return { projectReal, sources: sources.sort((a, b) => b.real.length - a.real.length), aliased,
+			excluded, directories: this.directories ??= excludedDirectories(project) };
+	}
+
+	ownedPath(file: string, source: SourceRef, trusted: TrustedRoots): Promise<string> {
+		return this.resolve(file).ownedPath(source, trusted);
+	}
+
+	ensureSafeFile(file: string, source: SourceRef, trusted: TrustedRoots): Promise<string> {
+		return this.resolve(file).ensureSafeFile(source, trusted);
+	}
+}
+
+export function prepareProjectSources(project: ProjectRef): PreparedProjectSources {
+	return new PreparedProjectSources(project);
+}
+
+class ResolvedSourcePath {
+	readonly key: string;
+	private owner?: SourceRef | null;
+	private isExcluded?: boolean;
+
+	constructor(readonly file: string, private readonly paths: PreparedProjectSources) {
+		this.key = keyOfPath(file);
+	}
+
+	get source(): SourceRef | undefined {
+		if (this.owner === undefined) { this.owner = this.paths.sourceForPathKey(this.key) ?? null; }
+		return this.owner ?? undefined;
+	}
+
+	get excluded(): boolean {
+		return this.isExcluded ??= this.paths.excludedDirectory(this.file);
+	}
+
+	async ownedPath(source: SourceRef, trusted: TrustedRoots): Promise<string> {
+		if (this.source?.key !== source.key || this.excluded) {
+			throw new Error('Путь вне разрешённой области источника.');
+		}
+		const real = await fs.realpath(this.file);
+		const key = keyOfPath(real);
+		const owner = trusted.sources.find(entry => sameOrUnderPathKey(key, entry.key));
+		if (owner?.source.key !== source.key || trusted.aliased.has(owner.key) ||
+			trusted.excluded.some(root => sameOrUnderPathKey(key, root)) ||
+			excludedDirectory(trusted.projectReal, real, trusted.directories)) {
+			throw new Error('Символическая ссылка выходит за разрешённую область источника.');
+		}
+		return real;
+	}
+
+	async ensureSafeFile(source: SourceRef, trusted: TrustedRoots): Promise<string> {
+		const real = await this.ownedPath(source, trusted);
+		const stat = await fs.stat(real, { bigint: true });
+		if (!stat.isFile()) { throw new Error('Ожидался обычный файл.'); }
+		return fileStatVersion(stat);
+	}
+}
+
+export function trustedRoots(project: ProjectRef): Promise<TrustedRoots> {
+	return prepareProjectSources(project).trustedRoots();
+}
 /** Verify both the logical owner and the owner reached through junctions. */
 export async function ownedPath(project: ProjectRef, file: string, source: SourceRef, trusted: TrustedRoots): Promise<string> {
-	if (sourceForFile(project, file)?.key !== source.key || excludedDirectory(project.root, file, trusted.directories)) {
-		throw new Error('Путь вне разрешённой области источника.');
-	}
-	const real = await fs.realpath(file);
-	const owners = trusted.sources.filter((entry) => sameOrUnder(real, entry.real));
-	if (owners[0]?.source.key !== source.key || (owners[1] && sameFile(owners[0].real, owners[1].real)) ||
-		trusted.excluded.some((root) => sameOrUnder(real, root)) ||
-		excludedDirectory(trusted.projectReal, real, trusted.directories)) {
-		throw new Error('Символическая ссылка выходит за разрешённую область источника.');
-	}
-	return real;
+	return new PreparedProjectSources(project, trusted.directories).ownedPath(file, source, trusted);
 }
 export async function ensureSafeFile(
 	project: ProjectRef, file: string, source: SourceRef, trusted?: TrustedRoots
 ): Promise<string> {
-	const real = await ownedPath(project, file, source, trusted ?? await trustedRoots(project));
-	const stat = await fs.stat(real, { bigint: true });
-	if (!stat.isFile()) { throw new Error('Ожидался обычный файл.'); }
-	return fileStatVersion(stat);
+	const prepared = new PreparedProjectSources(project, trusted?.directories);
+	return prepared.ensureSafeFile(file, source, trusted ?? await prepared.trustedRoots());
 }
 export async function ensureOwnedUri(project: ProjectRef, uri: string, expectedSourceKey?: string): Promise<string> {
 	const file = filePath(uri);
-	const source = file && sourceForFile(project, file);
-	if (!file || !source || (expectedSourceKey !== undefined && expectedSourceKey !== source.key)) {
+	if (!file) { throw new Error('URI не относится к ожидаемому источнику проекта.'); }
+	const prepared = prepareProjectSources(project);
+	const candidate = prepared.resolve(file);
+	const source = candidate.source;
+	if (!source || (expectedSourceKey !== undefined && expectedSourceKey !== source.key)) {
 		throw new Error('URI не относится к ожидаемому источнику проекта.');
 	}
-	return ensureSafeFile(project, file, source);
+	return candidate.ensureSafeFile(source, await prepared.trustedRoots());
 }
 export function sameFile(left: string, right: string): boolean { return keyOfPath(left) === keyOfPath(right); }
