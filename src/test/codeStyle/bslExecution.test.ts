@@ -2,6 +2,11 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import type { BslAnalysisResult } from '../../features/codeStyle/analysis/bsl/types';
+import * as normalization from '../../features/codeStyle/core/normalizeIssues';
+import * as errors from '../../features/codeStyle/core/sourceError';
+import * as trust from '../../shared/workspaceTrust';
+import type * as runner from '../../features/codeStyle/core/targetRunner';
+import type * as sources from '../../features/codeStyle/core/targetSources';
 import type { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
@@ -26,21 +31,29 @@ suite('Code Style: общий контекст BSL', () => {
 		failAnalysis = false;
 		relatedReads = [];
 		ownershipChecks = [];
-		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('core/engine.ts', {
-			'../../../shared/logger': { logger }, './identity': identity,
+		const targetRunner = await loadSubject<typeof runner>('core/targetRunner.ts', {
 			'../analysis/bsl/analyzeBsl': { analyzeBsl: (...args: Parameters<typeof analyzeBsl>) => {
 				analyses++;
 				if (failAnalysis) { throw new Error('Ошибка анализатора'); }
 				return analyzeBsl(...args);
 			} },
-			'./sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
+			'./freezeSnapshot': versions, './normalizeIssues': normalization, './sourceError': errors,
+		});
+		const projectSource = { ...projects, ensureOwnedUri: (...args: Parameters<typeof projects.ensureOwnedUri>) => {
+			ownershipChecks.push(args[1]);
+			return projects.ensureOwnedUri(...args);
+		} };
+		const targetSources = await loadSubject<typeof sources>('core/targetSources.ts', {
+			'../sources/projectSource': projectSource, './identity': identity, './stableIdentity': identity,
+			'./sourceError': errors, './sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
 				relatedReads.push(args[0]);
 				return versions.readPersisted(...args);
 			} },
-			'../sources/projectSource': { ...projects, ensureOwnedUri: (...args: Parameters<typeof projects.ensureOwnedUri>) => {
-				ownershipChecks.push(args[1]);
-				return projects.ensureOwnedUri(...args);
-			} },
+		});
+		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('core/engine.ts', {
+			vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,
+			'./sourceVersion': versions, './sourceError': errors, './targetRunner': targetRunner,
+			'./targetSources': targetSources, './stableIdentity': identity, '../sources/projectSource': projectSource,
 		});
 		engine = new subject.CodeStyleEngine();
 	});

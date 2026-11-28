@@ -13,7 +13,7 @@ import * as cache from '../../features/metadata/mdSparrowCache';
 import type { MdSparrowParams } from '../../features/metadata/mdSparrowParams';
 import { logger } from '../../shared/logger';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEngine, type ConfigurationCache } from '../../features/codeStyle/core/engine';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { environment, type Environment, rule, effective, token, deferred } from './helpers';
@@ -157,19 +157,23 @@ suite('Code Style: метаданные', () => {
 		assert.ok(targets.some(t => t.objectBelonging === 'Own'));
 		const configuration: ConfigurationProperties = { scriptVariant: 'Russian', usePurposes: ['PersonalComputer'] };
 		h.setRead(async () => ({ exitCode: 0, stdout: JSON.stringify({ name: 'Test', version: '', ...configuration }), stderr: '' }));
-		const engine = new CodeStyleEngine(), cache = new Map<string, Promise<ConfigurationProperties>>();
+		const engine = new CodeStyleEngine(), cache: ConfigurationCache = new Map();
 		const definition = rule('test-a', { sourceKinds: ['metadata'], check: async context => {
 			const properties = await context.readConfiguration();
 			assert.deepStrictEqual(properties, configuration);
 			assert.ok(Object.isFrozen(properties.usePurposes));
 			return { issues: [], checkedPropertyKeys: ['flag'] };
 		} });
+		let generation = 1;
 		const check = (target: typeof targets[number]) => engine.checkTarget(e.project, target, h.provider, [definition],
-			{ 'test-a': effective }, token, () => 0, undefined, cache);
+			{ 'test-a': effective }, token, () => generation, undefined, cache);
 		const results = await Promise.all(targets.map(check));
 		assert.deepStrictEqual(results.map(r => r.pairs[0].status), ['completed', 'completed']);
 		assert.deepStrictEqual(h.calls.map(call => call.params.op), ['cf-configuration-properties-get']);
 		assert.ok(results.every(r => r.pairs[0].dependencies[0].version === targets[0].metadata!.configurationVersion));
+		generation++;
+		assert.strictEqual((await check(targets[1])).pairs[0].dependencies[0].generation, 1);
+		assert.strictEqual(h.calls.length, 1);
 		await e.write('Configuration.xml', '<changed/>');
 		assert.strictEqual((await check(targets[0])).pairs[0].status, 'stale');
 		const fresh = (await h.provider.enumerate(e.project, {}, token)).targets.find(t => !t.isSourceRoot)!;
@@ -200,6 +204,32 @@ suite('Code Style: метаданные', () => {
 		await assert.rejects(h.provider.read(e.project, fresh, token), (error: unknown) =>
 			error instanceof versions.SourceDataError && error.code === 'staleSource');
 	});
+	test('Вычисленный пропуск metadata проверяет версию и поколение связанного файла перед удалением замечаний', async () => {
+		const target = (await h.provider.enumerate(e.project, {}, token)).targets.find(item => !item.isSourceRoot)!;
+		const related = projects.fileUri(await e.write('Related.xml'));
+		const ruleId = 'test-a';
+		const check = async (skip: boolean) => {
+			const definition = rule(ruleId, { sourceKinds: ['metadata'], check: async ctx => {
+				if (skip) { await ctx.readRelated(related); return { status: 'skipped' }; }
+				return [{ message: 'Прежнее замечание', location: { ...e.issue().location, uri: target.uri } }];
+			} });
+			return (await new CodeStyleEngine().checkTarget(e.project, target, h.provider, [definition],
+				{ [ruleId]: effective }, token, uri => e.store.fileGeneration(uri))).pairs[0];
+		};
+		const previous = await check(false);
+		const ticket = { ...await e.ticket(), target, sourceVersion: previous.sourceVersion, dependencies: previous.dependencies };
+		assert.strictEqual(await e.store.commit(ticket, previous.issues), true);
+		const skipped = await check(true);
+		assert.strictEqual(skipped.status, 'skipped');
+		assert.ok(skipped.dependencies.some(dep => dep.uri === identity.canonicalFileUri(related)));
+		const next = { ...ticket, sequence: 2, dependencies: skipped.dependencies };
+		await e.write('Related.xml', '<changed/>');
+		assert.strictEqual(await e.store.deactivatePair(next), false);
+		const fresh = await check(true);
+		e.store.invalidateUri(related);
+		assert.strictEqual(await e.store.deactivatePair({ ...next, dependencies: fresh.dependencies }), false);
+		assert.strictEqual(e.store.getIssues()[0].message, 'Прежнее замечание');
+	});
 	test('Несохранённый черновик не мешает пропуску по проверенному описанию на диске', async () => {
 		const target = (await h.provider.enumerate(e.project, {}, token)).targets.find(item => !item.isSourceRoot)!;
 		const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(target.uri));
@@ -212,7 +242,7 @@ suite('Code Style: метаданные', () => {
 			const { pairs } = await new CodeStyleEngine().checkTarget(e.project, target, h.provider, rules,
 				{ 'test-a': effective, 'test-b': effective }, token, () => 0);
 			assert.deepStrictEqual(pairs.map(pair => pair.status), ['skipped', 'stale']);
-			assert.ok(await e.store.deactivatePair({ ...await e.ticket(), target }));
+			assert.ok(await e.store.deactivatePair({ ...await e.ticket(), target, sourceVersion: pairs[0].sourceVersion }));
 			assert.strictEqual(h.runtimeCalls(), 0);
 		} finally { await document.save(); }
 	});

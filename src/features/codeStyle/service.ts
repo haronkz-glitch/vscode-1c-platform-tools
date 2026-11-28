@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { RuleRegistry } from './core/ruleRegistry';
+import { RuleRegistry, type ModuleBinding, type RuleBinding } from './core/ruleRegistry';
+import { WorkerPool } from './workers/workerPool';
 import { SettingsProvider } from './core/settings';
 import { CodeStyleEngine } from './core/engine';
 import { IssueStore } from './core/issueStore';
@@ -54,14 +55,16 @@ export class CodeStyleService implements vscode.Disposable {
 	readonly onDidChangeSettings = this.settingsEmitter.event;
 	readonly onDidChangeRules = this.rulesEmitter.event;
 
-	constructor(context: vscode.ExtensionContext) {
+	constructor(context: vscode.ExtensionContext, private readonly pool = new WorkerPool(
+		vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'worker.js').fsPath
+	)) {
 		registerRules(this.rules);
 		registerActions(this.actions);
 		this.settings = new SettingsProvider(this.rules);
 		this.store.setRevisionResolver((root, ruleId) => this.settings.revisionFor(root, ruleId));
 		this.sources.register(new BslSourceProvider());
 		this.sources.register(new MetadataSourceProvider(context));
-		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store);
+		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool);
 		this.scheduler = new ScanScheduler(this.planner, this.rules, this.store);
 		this.publisher = new CodeStyleProblemsPublisher(this.store);
 		const actionContext: ActionContext = {
@@ -92,23 +95,25 @@ export class CodeStyleService implements vscode.Disposable {
 			})) }),
 		}));
 	}
-	addUserRule(definition: RuleDefinition): void { this.addUserRules([definition]); }
-	addUserRules(definitions: readonly RuleDefinition[]): void {
+	addUserRule(definition: RuleDefinition, binding?: ModuleBinding): void {
+		this.addUserRules([definition], binding && new Map([[definition.id, binding]]));
+	}
+	addUserRules(definitions: readonly RuleDefinition[], bindings?: ReadonlyMap<string, ModuleBinding>): void {
 		this.changeRules('added', () => {
-			this.rules.addUserRules(definitions);
+			this.rules.addUserRules(definitions, bindings);
 			return definitions.map(rule => rule.id);
 		});
 	}
-	updateUserRule(definition: RuleDefinition): void {
+	updateUserRule(definition: RuleDefinition, binding?: ModuleBinding): void {
 		this.changeRules('updated', () => {
-			this.rules.updateUserRule(definition);
+			this.rules.updateUserRule(definition, binding);
 			return [definition.id];
-		});
+		}, this.rules.bindingOf(definition.id));
 	}
 	removeUserRule(ruleId: string): boolean {
-		return this.changeRules('removed', () => this.rules.removeUserRule(ruleId) ? [ruleId] : []);
+		return this.changeRules('removed', () => this.rules.removeUserRule(ruleId) ? [ruleId] : [], this.rules.bindingOf(ruleId));
 	}
-	private changeRules(kind: RulesChangedEvent['kind'], mutate: () => readonly string[]): boolean {
+	private changeRules(kind: RulesChangedEvent['kind'], mutate: () => readonly string[], previous?: RuleBinding): boolean {
 		if (this.disposed) { throw new Error('Сервис Code Style завершил работу.'); }
 		if (this.changingRules) { throw new Error('Предыдущее изменение правил Code Style ещё не завершено.'); }
 		const first = kind === 'added' && this.rules.list().length === 0;
@@ -119,6 +124,7 @@ export class CodeStyleService implements vscode.Disposable {
 			if (!ruleIds.length) { return false; }
 			if (kind !== 'added') {
 				this.scheduler.cancelRules(undefined, ruleIds);
+				if (previous?.kind === 'module') { this.pool.invalidateRules(previous.id, previous.definitionRevision); }
 				this.store.removeRule(ruleIds[0], kind === 'removed');
 			}
 			if (!this.disposed) { this.events.rulesChanged(ruleIds, first); }
@@ -178,8 +184,8 @@ export class CodeStyleService implements vscode.Disposable {
 	dispatch(actionId: string, payload: JsonValue): Promise<ActionResult> {
 		return this.dispatcher.dispatch(actionId, payload);
 	}
-	dispose(): void {
-		if (this.disposed) { return; }
+	dispose(): Promise<void> {
+		if (this.disposed) { return this.pool.dispose(); }
 		this.disposed = true;
 		this.events.dispose();
 		this.scheduler.dispose();
@@ -187,5 +193,6 @@ export class CodeStyleService implements vscode.Disposable {
 		this.store.dispose();
 		this.settingsEmitter.dispose();
 		this.rulesEmitter.dispose();
+		return this.pool.dispose();
 	}
 }

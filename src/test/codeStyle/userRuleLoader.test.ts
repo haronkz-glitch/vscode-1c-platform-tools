@@ -5,12 +5,16 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodeStyleService } from '../../features/codeStyle/service';
+import { runTarget } from '../../features/codeStyle/core/targetRunner';
+import type { TargetData } from '../../features/codeStyle/core/targetData';
+import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
+import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import { setWorkspaceTrustProbe } from '../../shared/workspaceTrust';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { deferred, rule } from './helpers';
+import { deferred, effective, environment, rule, token } from './helpers';
 import { loadSubject } from './loadSubject';
 
 const nativeRequire = createRequire(__filename);
@@ -83,6 +87,7 @@ suite('Code Style: загрузчик пользовательских скри�
 			['module.exports = []', /apiVersion/], ['module.exports = { apiVersion: 2 }', /apiVersion/],
 			[script('promise-export') + 'module.exports = Object.assign(Promise.resolve(), module.exports);', /apiVersion/],
 			['module.exports = { apiVersion: 1, rule: [] }', /объект rule/],
+			[script('invalid') + 'module.exports.execution = "other";', /режим исполнения/],
 			[script('invalid id'), /Некорректное определение/],
 			[script('test-script', 'Дубликат'), /Правило test-script уже загружено/],
 			[script(builtin, 'Дубликат'), new RegExp(`Правило ${builtin} уже загружено`)],
@@ -95,6 +100,54 @@ suite('Code Style: загрузчик пользовательских скри�
 		}
 		await assert.rejects(loader.importScript(await write(script('wrong-extension'), 'правило.txt')), /расширением/);
 		assert.deepEqual(await storage.list(), files);
+	});
+
+	test('Файловая ревизия использует новый CommonJS-код и выдерживает позднюю инвалидацию', async () => {
+		const uri = await write(script('cached', 'Первая версия'), 'revision.cjs');
+		const cache = new WorkerRules();
+		const first = { kind: 'module', id: 'cached', path: uri.fsPath,
+			fingerprint: fingerprint(uri.fsPath), definitionRevision: 1 } as const;
+		const definition = cache.load(first);
+		assert.equal(definition.title, 'Первая версия');
+		assert.strictEqual(cache.load(first), definition);
+		await fs.writeFile(uri.fsPath, script('cached', 'Вторая версия'));
+		assert.throws(() => cache.load({ ...first, definitionRevision: 2 }), { code: 'userRuleVersionMismatch' });
+		const second = { ...first, fingerprint: fingerprint(uri.fsPath), definitionRevision: 2 };
+		const updated = cache.load(second);
+		assert.equal(updated.title, 'Вторая версия');
+		cache.invalidate(first.id, first.definitionRevision);
+		assert.strictEqual(cache.load(second), updated);
+		cache.invalidate(second.id, second.definitionRevision);
+	});
+
+	test('Кеш модуля разделяет определение между проектами и применяет настройки текущей цели', async () => {
+		const file = await write(script('project-options') + `
+			module.exports.rule.check = ctx => [{message: ctx.settings.options.name, location: {uri: ctx.target.uri,
+				range: {start: {line: 0, character: 0}, end: {line: 0, character: 0}}}}];`, 'options.cjs');
+		const e = await environment(), cache = new WorkerRules();
+		const ref = { kind: 'module', id: 'project-options', definitionRevision: 1, path: file.fsPath,
+			fingerprint: fingerprint(file.fsPath) } as const;
+		try {
+			for (const name of ['first', 'second']) {
+				const binding = { ...ref, settings: { ...effective, options: { name } } };
+				const data: TargetData = { project: { ...e.project, key: name }, target: { ...e.target, projectKey: name },
+					sourceVersion: '1', targetUri: e.target.uri, prefetched: {} };
+				const [pair] = await runTarget(data, [binding], item => cache.load(item), token, () => token, () => assert.fail());
+				assert.equal(pair.issues[0].message, name);
+				const definition = cache.load(ref);
+				binding.path += '.changed';
+				assert.strictEqual(cache.load(ref), definition);
+			}
+		} finally { cache.invalidate(ref.id, ref.definitionRevision); await e.cleanup(); }
+	});
+
+	test('Явный режим host и программная замена регистрации', async () => {
+		await loader.importScript(await write(script('host-rule') + "module.exports.execution = 'host';"));
+		assert.equal(service['rules'].bindingOf('host-rule')?.kind, 'host');
+		await loader.importScript(await write(script('module-rule')));
+		assert.equal(service['rules'].bindingOf('module-rule')?.kind, 'module');
+		service.updateUserRule(rule('module-rule'));
+		assert.equal(service['rules'].bindingOf('module-rule')?.kind, 'host');
 	});
 
 	test('Ошибка чтения или записи завершает импорт до регистрации', async () => {

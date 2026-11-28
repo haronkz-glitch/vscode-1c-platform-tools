@@ -19,10 +19,7 @@ export type ThemedIcon = { readonly light: vscode.Uri; readonly dark: vscode.Uri
 /** Подсказка к заимствованному объекту в дереве. */
 export const ADOPTED_HINT = 'Заимствован из расширяемой конфигурации';
 
-/** Объект заимствован из расширяемой конфигурации. */
-export function isAdopted(objectBelonging: unknown): boolean {
-	return typeof objectBelonging === 'string' && objectBelonging.toLowerCase() === 'adopted';
-}
+export { isAdopted } from './isAdopted';
 
 /**
  * Углы для значков: доли, а не координаты. Пиктограммы нарисованы в двух системах координат,

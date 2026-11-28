@@ -1,7 +1,7 @@
 import { normalizeMetadataObjectType } from '../../../metadata/metadataObjectSectionProfiles';
-import { isAdopted } from '../../../metadata/objectBelonging';
+import { isAdopted } from '../../../metadata/isAdopted';
 import { storedFieldTypeKey, tabularSectionPath, type StoredFieldCollection } from '../../core/metadataPropertyKeys';
-import { SourceDataError } from '../../core/sourceVersion';
+import { SourceDataError } from '../../core/sourceError';
 import type { RuleContext, TargetDescriptor } from '../../core/types';
 
 const objectLabels = new Map([

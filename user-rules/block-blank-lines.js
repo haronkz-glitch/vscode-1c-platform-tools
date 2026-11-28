@@ -70,6 +70,7 @@ module.exports = {
 		area: 'bsl',
 		category: 'style',
 		sourceKinds: ['bsl'],
+		prefetch: ['target'],
 		defaultEnabled: true,
 		defaultSeverity: 'warning',
 		check,

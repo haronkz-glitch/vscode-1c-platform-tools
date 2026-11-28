@@ -1,11 +1,10 @@
 import { createRequire } from 'node:module';
 import { extname } from 'node:path';
 import { inspect } from 'node:util';
-import { isPromise } from 'node:util/types';
+import { exportedRule, fingerprint } from './ruleModule';
 import type * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
-import type { RuleDefinition } from '../core/types';
 import type { CodeStyleService } from '../service';
 import type { UserRuleStorage } from './userRuleStorage';
 
@@ -15,18 +14,6 @@ const nativeRequire = createRequire(__filename);
 interface RestoreResult {
 	loaded: number;
 	errors: string[];
-}
-
-function exportedRule(value: unknown): RuleDefinition {
-	if (!value || typeof value !== 'object' || Array.isArray(value) || isPromise(value) ||
-		!('apiVersion' in value) || value.apiVersion !== 1) {
-		throw new Error('Скрипт должен экспортировать объект с apiVersion: 1 и одним правилом.');
-	}
-	if (!('rule' in value) || !value.rule || typeof value.rule !== 'object' || Array.isArray(value.rule)) {
-		throw new Error('В экспорте скрипта ожидается объект rule.');
-	}
-	// Полное определение проверяет реестр при вызове addUserRule.
-	return value.rule as RuleDefinition;
 }
 
 function logFailure(operation: string, uri: vscode.Uri, error: unknown): void {
@@ -49,9 +36,10 @@ export class UserRuleLoader {
 		this.ensureActive();
 		const moduleId = nativeRequire.resolve(uri.fsPath);
 		try {
-			const rule = exportedRule(nativeRequire(moduleId));
+			const hash = fingerprint(moduleId);
+			const { rule, execution } = exportedRule(nativeRequire(moduleId));
 			try {
-				this.service.addUserRule(rule);
+				this.service.addUserRule(rule, execution === 'worker' ? { kind: 'module', path: moduleId, fingerprint: hash } : undefined);
 			} catch (error) {
 				if (this.service.listRules().some(item => item.id === rule.id)) {
 					throw new Error(`Правило ${rule.id} уже загружено или является встроенным. Обновление через импорт в этой версии не поддерживается.`);

@@ -1,0 +1,142 @@
+import type * as vscode from 'vscode';
+import { ensureOwnedUri, fileUri } from '../sources/projectSource';
+import { canonicalFileUri } from './identity';
+import { assertSaved, freezeSnapshot, readPersisted } from './sourceVersion';
+import { SourceDataError, sourceError } from './sourceError';
+import { compareText } from './stableIdentity';
+import type { Resource, SourceRequest, SourceValue, TargetData, WorkerPair } from './targetData';
+import type { ConfigurationProperties, DependencySnapshot, ProjectRef, RuleInput, SourceProvider, TargetDescriptor,
+	TargetSnapshot } from './types';
+
+export type Dependency = { uri: string; version: string; generation: number };
+type ConfigurationRead = { generation: number; version: string; data: Promise<ConfigurationProperties> };
+export type ConfigurationCache = Map<string, ConfigurationRead>;
+type RelatedFile = { generation: number; version: Promise<string>; snapshot?: Promise<DependencySnapshot> };
+
+async function resource<T>(read: () => Promise<T>): Promise<Resource<T>> {
+	try { return { ok: true, value: await read() }; }
+	catch (error) {
+		const { code, message } = sourceError(error);
+		return { ok: false, code, message };
+	}
+}
+
+/** Owns the original versions/generations and all I/O belonging to this target. */
+export class TargetSources {
+	readonly targetUri: string;
+	readonly configuration?: string;
+	private readonly configurationGeneration: number;
+	private configurationRead?: ConfigurationRead;
+	private detail?: Promise<TargetSnapshot>;
+	private readonly related = new Map<string, RelatedFile>();
+
+	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
+		private readonly provider: SourceProvider, private readonly generationOf: (uri: string) => number,
+		private readonly configurations: ConfigurationCache) {
+		this.targetUri = canonicalFileUri(target.uri);
+		this.configuration = target.metadata && canonicalFileUri(fileUri(target.metadata.configurationFile));
+		this.configurationGeneration = this.configuration ? generationOf(this.configuration) : 0;
+	}
+
+	assertSaved(): void {
+		assertSaved(this.targetUri);
+		if (this.configuration && this.configuration !== this.targetUri) { assertSaved(this.configuration); }
+	}
+
+	private file(uri: string): RelatedFile {
+		let file = this.related.get(uri);
+		if (!file) {
+			assertSaved(uri);
+			const generation = uri === this.configuration ? this.configurationGeneration : this.generationOf(uri);
+			const schemaVersion = uri === this.configuration ? this.target.metadata?.configurationVersion : undefined;
+			file = { generation, version: schemaVersion ? Promise.resolve(schemaVersion) : ensureOwnedUri(this.project, uri) };
+			this.related.set(uri, file);
+		}
+		return file;
+	}
+
+	private read(token: vscode.CancellationToken, version: string): Promise<TargetSnapshot> {
+		return this.detail ??= this.provider.read(this.project, this.target, token).then(snapshot => {
+			if (snapshot.version !== version || snapshot.uri !== this.target.uri || snapshot.kind !== this.target.sourceKind) {
+				throw new SourceDataError('staleSource', 'Подробные данные не соответствуют снимку цели.');
+			}
+			return freezeSnapshot(snapshot);
+		});
+	}
+
+	private readConfiguration(runToken: vscode.CancellationToken): Promise<ConfigurationProperties> {
+		if (!this.configuration || !this.provider.readConfiguration || !this.target.metadata?.configurationVersion) {
+			throw new SourceDataError('unsupportedSource', 'Свойства конфигурационного корня недоступны.');
+		}
+		const version = this.target.metadata.configurationVersion;
+		const key = JSON.stringify([this.target.sourceKey, this.configuration, version]);
+		let entry = this.configurations.get(key);
+		if (!entry) {
+			entry = { generation: this.configurationGeneration, version,
+				data: this.provider.readConfiguration(this.project, this.target, runToken).then(freezeSnapshot) };
+			this.configurations.set(key, entry);
+		}
+		this.configurationRead = entry;
+		return entry.data;
+	}
+
+	async request(req: SourceRequest, token: vscode.CancellationToken, runToken: vscode.CancellationToken,
+		version: string): Promise<SourceValue> {
+		try {
+			if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+			switch (req.kind) {
+				case 'readTarget': return await this.read(token, version);
+				case 'readConfiguration': return await this.readConfiguration(runToken);
+				case 'resolveLocations': {
+					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string]> => {
+						const uri = canonicalFileUri(raw);
+						if (uri !== this.targetUri) { await this.file(uri).version; }
+						return [raw, uri];
+					}));
+					return locations.map(item => {
+						if (item.status === 'rejected') { throw item.reason; }
+						return item.value;
+					});
+				}
+				case 'readRelated': {
+					const uri = canonicalFileUri(req.uri);
+					if (uri === this.targetUri && this.target.sourceKind === 'bsl') { return await this.read(token, version); }
+					const file = this.file(uri);
+					file.snapshot ??= file.version.then(async initial => Object.freeze({ uri, ...await readPersisted(uri, initial) }));
+					return await file.snapshot;
+				}
+			}
+		} catch (error) { throw sourceError(error); }
+	}
+
+	async prefetch(inputs: ReadonlySet<RuleInput>, token: vscode.CancellationToken,
+		runToken: vscode.CancellationToken, version: string): Promise<TargetData['prefetched']> {
+		const [target, configuration] = await Promise.all([
+			inputs.has('target') ? resource(() => this.read(token, version)) : undefined,
+			inputs.has('configuration') && this.target.sourceKind === 'metadata'
+				? resource(() => this.readConfiguration(runToken)) : undefined,
+		]);
+		return { target, configuration };
+	}
+
+	async dependencies(pair: WorkerPair): Promise<Dependency[]> {
+		if (pair.usedInputs.includes('target') && !this.detail || pair.usedInputs.includes('configuration') && !this.configurationRead) {
+			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
+		}
+		const used = new Set(pair.usedRelatedUris);
+		const root = this.configuration;
+		const cached = pair.usedInputs.includes('configuration') ? this.configurationRead : undefined;
+		if (root && (root !== this.targetUri || cached && cached.generation !== this.configurationGeneration)) {
+			used.add(root);
+		}
+		return Promise.all([...used].sort(compareText).map(async uri => {
+			if (uri === root && this.target.metadata?.configurationVersion) {
+				return { uri, version: cached?.version ?? this.target.metadata.configurationVersion,
+					generation: cached?.generation ?? this.configurationGeneration };
+			}
+			const file = this.related.get(uri);
+			if (!file) { throw new SourceDataError('workerFailed', 'Worker вернул неизвестную зависимость.'); }
+			return { uri, generation: file.generation, version: await file.version };
+		}));
+	}
+}

@@ -5,12 +5,13 @@ import { filePath, projectByExplicitRoot, sourceRoots } from '../sources/project
 import { SourceRegistry } from '../sources/sourceRegistry';
 import { RuleRegistry } from './ruleRegistry';
 import { SettingsProvider } from './settings';
-import { CodeStyleEngine, type EnginePair } from './engine';
+import { CodeStyleEngine, type ConfigurationCache, type EnginePair, type WorkerExecution } from './engine';
+import type { WorkerPool } from '../workers/workerPool';
 import { IssueStore, type CommitTicket } from './issueStore';
 import { ScanWorkQueue, workCancelled } from './scanWorkQueue';
 import type { CommitEntry, CommitResult } from './bslBatch';
 import type {
-	CodeStyleError, ConfigurationProperties, PairResult, RuleDefinition, ScanResult, ScanScope,
+	CodeStyleError, PairResult, RuleDefinition, ScanResult, ScanScope,
 	SourceInventory, SourceKind, SourceProvider, TargetDescriptor,
 } from './types';
 
@@ -58,14 +59,15 @@ function checkRules(target: TargetDescriptor, selected: readonly RuleDefinition[
 }
 /** Maps a scope to descriptors once, runs independent targets, and delegates commit to Store. */
 export class ScanPlanner {
-	private readonly work = new ScanWorkQueue();
+	private readonly work: ScanWorkQueue;
 	constructor(
 		private readonly rules: RuleRegistry,
 		private readonly sources: SourceRegistry,
 		private readonly settings: SettingsProvider,
 		private readonly engine: CodeStyleEngine,
-		private readonly store: IssueStore
-	) {}
+		private readonly store: IssueStore,
+		private readonly pool?: WorkerPool
+	) { this.work = new ScanWorkQueue(pool); }
 
 	dispose(): void { this.work.dispose(); }
 
@@ -78,7 +80,8 @@ export class ScanPlanner {
 			else if (status === 'skipped') { applied = await this.store.deactivatePair(ticket); }
 			else { applied = this.store.fail(ticket, status, error); }
 			results.push({ ruleId: ticket.ruleId, targetKey: target.targetKey, applied,
-				status: !applied && (status === 'skipped' || status === 'completed') ? 'stale' : status,
+				status: !applied && ticket.cancellation.isCancellationRequested ? 'cancelled' :
+					!applied && (status === 'skipped' || status === 'completed') ? 'stale' : status,
 				issues: applied && status === 'completed' ? issues.length : 0, error });
 		}
 		return results;
@@ -118,6 +121,7 @@ export class ScanPlanner {
 			? [...new Set([...scope.ruleIds, ...(scope.pairs ?? []).map((pair) => pair.ruleId)])]
 			: pairsOnly ? [...new Set((scope.pairs ?? []).map((pair) => pair.ruleId))] : undefined;
 		const selected = this.rules.select(effective, { ruleIds: requestedIds, kinds: scope.sourceKinds });
+		const bindings = new Map(selected.map(rule => [rule.id, this.rules.bindingOf(rule.id)!]));
 		const relevant = registry.filter((rule) => (!requestedIds || requestedIds.includes(rule.id)) &&
 			(!scope.sourceKinds || rule.sourceKinds.some((kind) => scope.sourceKinds!.includes(kind))));
 		for (const rule of relevant) { ruleDefinitionRevisions[rule.id] = this.rules.revisionOf(rule.id)!; }
@@ -183,7 +187,8 @@ export class ScanPlanner {
 		const checkedTargets = new Set<string>();
 		let acceptedCount = 0;
 		let unsupported = false, cancelled = false, started = false;
-		const configurations = new Map<string, Promise<ConfigurationProperties>>();
+		const configurations: ConfigurationCache = new Map();
+		let hostTargets = 0;
 		const directTargets = [...new Set([...(scope.targetKeys ?? []), ...(scope.pairs ?? []).map((pair) => pair.targetKey)])];
 		const runWork = <T>(kind: SourceKind, callback: () => Promise<T>): Promise<T> =>
 			this.work.run(runId, kind, effective.maxConcurrency, token, async () => {
@@ -195,8 +200,13 @@ export class ScanPlanner {
 		const executeTarget = async (provider: SourceProvider, target: TargetDescriptor,
 			rules: readonly RuleDefinition[]): Promise<readonly EnginePair[]> => {
 			try {
+				const execution: WorkerExecution | undefined = this.pool && {
+					runId, bindings, pool: this.pool,
+					dispatch: (targetToken, execute) => this.work.ready(target.sourceKind, targetToken, execute),
+					onHostExecution: () => { hostTargets++; },
+				};
 				return (await this.engine.checkTarget(project, target, provider, rules,
-					effective.rules, token, uri => this.store.fileGeneration(uri), cancellationForRule, configurations)).pairs;
+					effective.rules, token, uri => this.store.fileGeneration(uri), cancellationForRule, configurations, execution)).pairs;
 			} catch (error) {
 				const technical: CodeStyleError = {
 					code: 'targetCheckFailed', sourceKind: target.sourceKind, message: String(error),
@@ -304,6 +314,7 @@ export class ScanPlanner {
 		for (const [index, outcome] of routes.entries()) {
 			if (outcome.status === 'rejected') { routeError(kinds[index], 'sourceScanFailed', outcome.reason); }
 		}
+		if (hostTargets) { log.debug(`Запуск ${runId}: выполнено целей в Extension Host — ${hostTargets}.`); }
 		const missing = scope.mode === 'partial' && !token.isCancellationRequested && !cancelled
 			? requestedErrors(scope, [...inventories.values()].flatMap((entry) => entry.targets), key) : [];
 		errors.push(...missing);

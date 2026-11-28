@@ -24,7 +24,7 @@ import type { RangeDto, RuleSettingsPatch } from '../../features/codeStyle/core/
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { deferred, rule } from './helpers';
-import { verifyBslBatchOperations } from './bslBatchOperations';
+import { saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 
 function folderUri(name: string): vscode.Uri {
 	const folder = vscode.workspace.workspaceFolders?.find(item => item.name === name);
@@ -110,8 +110,6 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const context = { ...createMockExtensionContext(projectRoot), globalStorageUri, globalStoragePath: globalStorageUri.fsPath };
 		const storage = new UserRuleStorage(context.globalStorageUri);
 		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
-		const files = vscode.workspace.getConfiguration('files');
-		const watcherExclude = files.inspect<Record<string, boolean>>('watcherExclude')?.globalValue;
 		const key = 'codeStyle.projectRules';
 		const previous = cfg.inspect(key)?.globalValue;
 		const auto = cfg.inspect('codeStyle.scanOnSave')?.globalValue;
@@ -140,9 +138,6 @@ suite('Code Style: интеграция в рабочей области VS Code
 		let tree: IssuesTreeProvider | undefined;
 		try {
 			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
-			// Явные проверки теста не должны пересекаться с отложенными уведомлениями о записи файла.
-			await files.update('watcherExclude', { ...watcherExclude, [`**/${filename}`]: true }, vscode.ConfigurationTarget.Global);
-			await fs.writeFile(file.fsPath, invalid, { flag: 'wx' });
 			await listCandidates();
 			service = new CodeStyleService(context);
 			loader = new UserRuleLoader(storage, service);
@@ -163,6 +158,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal(other.status, 'completed', JSON.stringify(other.errors));
 			const [otherIssue] = service.getIssues({ ruleId: neighbor }).issues;
 			assert.ok(otherIssue);
+			await service['events']['projects'].ready;
+			await saveAndObserveBsl(service, file, invalid, true);
 			const first = await scan(service);
 			assert.equal(first.status, 'completed', JSON.stringify(first.errors));
 			assertIssues(service, 'warning');
@@ -173,7 +170,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const leaves = tree.getChildren(importedNode).flatMap(file => childrenOfKind(tree!, 'issue', file));
 			assert.deepEqual(leaves.map(node => coordinates(node.issue.location.range)), ranges);
 
-			await fs.writeFile(file.fsPath, corrected);
+			await saveAndObserveBsl(service, file, corrected);
 			const second = await scan(service);
 			assert.equal(second.status, 'completed', JSON.stringify(second.errors));
 			assertIssues(service);
@@ -188,7 +185,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 					await updated.promise;
 				} finally { sub.dispose(); }
 			};
-			await fs.writeFile(file.fsPath, invalid);
+			await saveAndObserveBsl(service, file, invalid);
 			await update(service, { enabled: false });
 			const disabled = await scan(service);
 			assert.equal(disabled.status, 'noApplicableRules');
@@ -220,7 +217,6 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
 			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
 			await fs.rm(file.fsPath, { force: true });
-			await files.update('watcherExclude', watcherExclude, vscode.ConfigurationTarget.Global);
 			await cleanupTestWorkspace(importDir.fsPath);
 		}
 	});

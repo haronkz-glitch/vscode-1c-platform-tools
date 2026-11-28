@@ -1,9 +1,11 @@
 import * as assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { CodeStyleService } from '../../features/codeStyle/service';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { EventProjects } from '../../features/codeStyle/core/eventProjects';
@@ -88,6 +90,7 @@ suite('Code Style: динамическое управление правила�
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', { ...deps, './scanWorkQueue': scanWorkQueue });
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
+			'./workers/workerPool': { WorkerPool },
 			vscode, './core/events': events, './core/ruleRegistry': { RuleRegistry }, './core/settings': { SettingsProvider },
 			'./core/scanPlanner': planner, './core/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },
 			'./core/issueStore': { IssueStore }, './sources/sourceRegistry': { SourceRegistry },
@@ -127,6 +130,134 @@ suite('Code Style: динамическое управление правила�
 		BslSourceProvider.prototype.read = read;
 		await Promise.all([a.cleanup(), b.cleanup()]);
 	});
+
+	test('ID-013-04-0015: обновление установленного файла и удаление сбрасывают точную ревизию', async () => {
+		await open();
+		const def = rule('versioned', { check: () => assert.fail('Ожидался Worker') });
+		const write = async (message: string) => {
+			const script = `module.exports = {apiVersion: 1, rule: {...${JSON.stringify(def)}, check({target}) {
+				return [{message: ${JSON.stringify(message)}, location: {uri: target.uri,
+					range: {start: {line: 0, character: 0}, end: {line: 0, character: 1}}}}];
+			}}};`;
+			return { kind: 'module' as const, path: await a.write('versioned.cjs', script),
+				fingerprint: createHash('sha256').update(script).digest('hex') };
+		};
+		const invalidations: number[] = [], pool = service['pool'];
+		const invalidate = pool.invalidateRules.bind(pool);
+		pool.invalidateRules = (id, revision) => {
+			assert.equal(id, def.id);
+			invalidations.push(revision);
+			invalidate(id, revision);
+		};
+		const check = async (message: string) => {
+			const scan = await service.scanFiles(a.root, [a.target.uri], [def.id]);
+			assert.equal(scan.status, 'completed', JSON.stringify(scan.errors));
+			assert.deepEqual(service.getIssues().issues.map(issue => issue.message), [message]);
+		};
+		service.addUserRule(def, await write('v1'));
+		const first = registry.revisionOf(def.id)!;
+		await check('v1');
+		service.updateUserRule(def, await write('v2'));
+		const second = registry.revisionOf(def.id)!;
+		await check('v2');
+		assert.ok(service.removeUserRule(def.id));
+		assert.deepEqual(invalidations, [first, second]);
+		assert.deepEqual(service.getIssues().issues, []);
+		await service.dispose();
+	});
+
+	for (const change of ['dirty', 'save', 'file-delete', 'directory-delete', 'configuration', 'settings',
+		'update-rule', 'remove-add-rule', 'remove-project', 'new-partial'] as const) {
+		test('ID-013-08-0011: поздний пакет занятого Worker после ' + change, async () => {
+			knownB = true;
+			await open(rule('resident'));
+			const target = vscode.Uri.parse(b.target.uri), config = vscode.Uri.file(path.join(b.dir, 'Configuration.xml'));
+			const def = rule('worker-freshness', { check: () => assert.fail('Ожидалось назначение Worker') });
+			const script = `module.exports = { apiVersion: 1, rule: { ...${JSON.stringify(def)}, async check(ctx) {
+				await ctx.readRelated(${JSON.stringify(config.toString())});
+				const {text} = await ctx.read();
+				return [{ message: text, location: {uri: ctx.target.uri,
+					range: {start: {line: 0, character: 0}, end: {line: 0, character: 1}}} }];
+			} } };`;
+			const binding = { kind: 'module' as const, path: await b.write('freshness.cjs', script),
+				fingerprint: createHash('sha256').update(script).digest('hex') };
+			service.addUserRule(def, binding);
+			const full = () => service.scanProject(b.root, [def.id]);
+			const seeded = await full();
+			assert.equal(seeded.status, 'completed', JSON.stringify(seeded.errors));
+			const pool = service['pool'], execute = pool.execute.bind(pool);
+			const entered = deferred<void>(), release = deferred<void>();
+			let hold = true;
+			pool.execute = (task, token, ruleToken, read) => execute(task, token, ruleToken, async (id, input) => {
+				const result = await read(id, input);
+				if (hold && input.kind === 'readTarget') {
+					hold = false;
+					entered.resolve();
+					await release.promise;
+				}
+				return result;
+			});
+			const old = full();
+			let document: vscode.TextDocument | undefined, lateCommits = 0;
+			let commits: vscode.Disposable | undefined;
+			try {
+				await Promise.race([entered.promise, old.then(result => assert.fail(JSON.stringify(result)))]);
+				switch (change) {
+					case 'dirty': {
+						document = await vscode.workspace.openTextDocument(target);
+						const edit = new vscode.WorkspaceEdit();
+						edit.insert(target, new vscode.Position(0, 0), '// ');
+						assert.ok(await vscode.workspace.applyEdit(edit));
+						assert.ok(document.isDirty);
+						break;
+					}
+					case 'save':
+					case 'configuration': {
+						const uri = change === 'save' ? target : config;
+						await fs.appendFile(uri.fsPath, '\n');
+						const invalidated = deferred<void>();
+						const sub = service.onDidChangeIssues(e => {
+							if (e.reason === 'invalidate' && e.ruleIds.includes(def.id)) { invalidated.resolve(); }
+						});
+						try { saved.fire({ uri } as vscode.TextDocument); await invalidated.promise; }
+						finally { sub.dispose(); }
+						break;
+					}
+					case 'file-delete':
+					case 'directory-delete': {
+						await fs.unlink(target.fsPath);
+						const removed = change === 'file-delete' ? target : vscode.Uri.file(path.dirname(target.fsPath));
+						if (change === 'directory-delete') { await fs.rmdir(removed.fsPath); }
+						service['events']['deleted'](removed);
+						break;
+					}
+					case 'settings':
+						configs.set(b.project.key, { [def.id]: { severity: 'hint' } });
+						projects['configurationChanged']({ affectsConfiguration: () => true });
+						break;
+					case 'update-rule': service.updateUserRule(def, binding); break;
+					case 'remove-add-rule': service.removeUserRule(def.id); service.addUserRule(def, binding); break;
+					case 'remove-project': knownB = false; projectChanges.fire(); await projects.ready; break;
+					case 'new-partial': {
+						const fresh = await service.scanFiles(b.root, [target.toString()], [def.id]);
+						assert.equal(fresh.status, 'completed', JSON.stringify(fresh.errors));
+						break;
+					}
+				}
+				commits = service.onDidChangeIssues(e => { if (e.reason === 'commit') { lateCommits++; } });
+				release.resolve();
+				const result = await old;
+				assert.ok(['stale', 'cancelled'].includes(result.status), JSON.stringify(result));
+				assert.equal(lateCommits, 0);
+				assert.equal(service.getIssues({ ruleId: def.id }).issues.length, change === 'new-partial' ? 1 : 0);
+				assert.equal(problems(b.target.uri).length, change === 'new-partial' ? 1 : 0);
+			} finally {
+				release.resolve(); commits?.dispose(); await old;
+				if (document?.isDirty) { await document.save(); }
+				await service.dispose();
+			}
+		});
+	}
 
 	test('0005–0011, 0032–0035: пакет, схемы, атомарные отказы и независимые изменения', async () => {
 		let executions = 0;

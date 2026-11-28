@@ -20,6 +20,7 @@ suite('Code Style: реестры', () => {
 		r.register(a);
 		assert.throws(() => r.register(rule()));
 		for (const patch of [{ category: 'invalid' }, { title: '' }, { check: null }, { sourceKinds: [] },
+			{ prefetch: 'target' }, { prefetch: ['related'] }, { prefetch: ['target', 'target'] },
 			{ id: undefined }, { id: null }, { id: false }, { id: {} }, { options: [] }, { options: new Date() },
 			{ options: { value: { type: 'boolean', default: true, min: 0 } } },
 			{ options: { value: { type: 'number', default: 0, max: Infinity } } },

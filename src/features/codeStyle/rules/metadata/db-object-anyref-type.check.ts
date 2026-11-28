@@ -16,6 +16,7 @@ export const dbObjectAnyRefTypeRule: RuleDefinition = {
 	area: 'metadata',
 	category: 'performance',
 	sourceKinds: ['metadata'],
+	prefetch: ['target'],
 	defaultEnabled: true,
 	defaultSeverity: 'warning',
 	supportsTarget: supportsStoredFields,

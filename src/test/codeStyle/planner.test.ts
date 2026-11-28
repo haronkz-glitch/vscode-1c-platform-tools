@@ -1,4 +1,6 @@
 import * as assert from 'node:assert';
+import { createHash } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { environment, type Environment, rule, token, deferred } from './helpers';
@@ -15,6 +17,8 @@ import * as projects from '../../features/codeStyle/sources/projectSource';
 import { logger } from '../../shared/logger';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
 import type { ScanResult, ScanScope, SourceInventory, SourceKind, TargetDescriptor } from '../../features/codeStyle/core/types';
 suite('Code Style: Planner', () => {
 	let e: Environment;
@@ -46,6 +50,137 @@ suite('Code Style: Planner', () => {
 		settings.safeRead = root => ({ settings: { ...settings.read(root), maxConcurrency } });
 		return new (planner.constructor as typeof ScanPlanner)(rules, sources, settings, engine, e.store);
 	}
+
+	async function workerRule(id: string, body: string, prefetch?: readonly ('target' | 'configuration')[]) {
+		const definition = rule(id, { prefetch, check: () => assert.fail('Проверка должна выполняться в Worker') });
+		const script = `module.exports = {apiVersion: 1, rule: {...${JSON.stringify(definition)},
+			async check(ctx) { ${body} }
+		}};`;
+		const path = await e.write(id + '.cjs', script);
+		rules.addUserRules([definition], new Map([[id, {
+			kind: 'module', path, fingerprint: createHash('sha256').update(script).digest('hex'),
+		}]]));
+		return path;
+	}
+	function workerPlanner() {
+		const pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'), 1);
+		const subject = new (planner.constructor as typeof ScanPlanner)(rules, sources, new SettingsProvider(rules),
+			new CodeStyleEngine(), e.store, pool);
+		const scan = (ruleIds: string[], forRule = (_id: string) => token) => subject.scan(
+			{ projectRoot: e.root, files: [e.target.uri], mode: 'partial', ruleIds }, 'worker', 1, token, forRule);
+		return { scan, pool, dispose: () => { subject.dispose(); return pool.dispose(); } };
+	}
+	test('ID-013-08-0020: предикаты и отмена дают полный пакет вместе с одной worker-парой', async () => {
+		rules.addUserRules([
+			rule('skip', { prefetch: ['target'], supportsTarget: () => false }),
+			rule('broken', { prefetch: ['target'], supportsTarget: () => { throw Error('predicate'); } }),
+			rule('stopped', { prefetch: ['target'] }),
+		]);
+		let reads = 0;
+		sources.get('bsl')!.read = async () => { reads++; throw Error('unexpected read'); };
+		await workerRule('worker', "if (!require('node:worker_threads').threadId) throw Error('host'); return [];");
+		const subject = workerPlanner(), stopped = new vscode.CancellationTokenSource();
+		stopped.cancel();
+		try {
+			const result = await subject.scan(['skip', 'broken', 'stopped', 'worker'], id => id === 'stopped' ? stopped.token : token);
+			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status]), [
+				['broken', 'error'], ['skip', 'skipped'], ['stopped', 'cancelled'], ['worker', 'completed'],
+			], JSON.stringify(result.errors));
+			assert.ok(result.errors.some(e => e.code === 'supportsTargetFailed'));
+			assert.strictEqual(reads, 0);
+		} finally { stopped.dispose(); await subject.dispose(); }
+	});
+	test('ID-013-06-0003: адресная отмена на ленивом чтении сохраняет снимок соседнего правила', async () => {
+		for (const id of ['reader-a', 'reader-b']) { await workerRule(id, 'await ctx.read(); return [];'); }
+		const reading = deferred<void>(), resume = deferred<void>(), provider = sources.get('bsl')!;
+		const read = provider.read.bind(provider);
+		let reads = 0;
+		provider.read = async (...args) => { reads++; reading.resolve(); await resume.promise; return read(...args); };
+		const subject = workerPlanner(), cancel = new vscode.CancellationTokenSource();
+		const scan = subject.scan(['reader-a', 'reader-b'], id => id === 'reader-a' ? cancel.token : token);
+		try {
+			await Promise.race([reading.promise, scan.then(result => assert.fail(JSON.stringify(result.errors)))]);
+			cancel.cancel(); resume.resolve();
+			const result = await scan;
+			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status]), [['reader-a', 'cancelled'], ['reader-b', 'completed']]);
+			assert.strictEqual(reads, 1);
+		} finally { resume.resolve(); cancel.dispose(); await subject.dispose(); }
+	});
+	test('Отмена единственного host-правила во время prefetch оставляет соседнюю проверку в Worker', async () => {
+		rules.addUserRules([rule('host-rule')]);
+		await workerRule('worker-rule', "if (!require('node:worker_threads').threadId) throw Error('host'); return [];", ['target']);
+		const provider = sources.get('bsl')!, read = provider.read.bind(provider);
+		const entered = deferred<void>(), resume = deferred<void>(), cancel = new vscode.CancellationTokenSource();
+		provider.read = async (...args) => { entered.resolve(); await resume.promise; return read(...args); };
+		const subject = workerPlanner();
+		try {
+			const scan = subject.scan(['host-rule', 'worker-rule'], id => id === 'host-rule' ? cancel.token : token);
+			await Promise.race([entered.promise, scan.then(result => assert.fail(JSON.stringify(result.errors)))]);
+			cancel.cancel();
+			resume.resolve();
+			assert.deepStrictEqual((await scan).pairs.map(p => [p.ruleId, p.status]),
+				[['host-rule', 'cancelled'], ['worker-rule', 'completed']]);
+		} finally { resume.resolve(); cancel.dispose(); await subject.dispose(); }
+	});
+	test('Произвольное исключение одного скрипта сохраняет результат соседнего правила', async () => {
+		await workerRule('broken', 'throw Object.create(null);');
+		await workerRule('neighbor', 'return [];');
+		const subject = workerPlanner();
+		try {
+			const result = await subject.scan(['broken', 'neighbor']);
+			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status, p.error?.code]),
+				[['broken', 'error', 'ruleCheckFailed'], ['neighbor', 'completed', undefined]]);
+		} finally { await subject.dispose(); }
+	});
+	test('ID-013-03-0009: ошибка prefetch влияет только на правило, запросившее снимок', async () => {
+		await workerRule('descriptor', 'return [];', ['target']);
+		await workerRule('reader', 'await ctx.read(); return [];');
+		let reads = 0;
+		sources.get('bsl')!.read = async () => { reads++; throw new Error('read failed'); };
+		const subject = workerPlanner();
+		try {
+			const result = await subject.scan(['descriptor', 'reader']);
+			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status]), [['descriptor', 'completed'], ['reader', 'error']],
+				JSON.stringify(result.errors));
+			assert.strictEqual(reads, 1);
+		} finally { await subject.dispose(); }
+	});
+	test('ID-013-08-0020: кеш связанного файла сохраняет исходное поколение для каждого потребителя', async () => {
+		const uri = projects.fileUri(await e.write('Related.xml', '<object/>'));
+		const location = { uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } };
+		for (const id of ['reader-a', 'reader-b']) { await workerRule(id, `await ctx.readRelated(${JSON.stringify(uri)}); return [];`); }
+		for (const id of ['location-a', 'location-b']) {
+			await workerRule(id, `return [{message: "Location", location: ${JSON.stringify(location)}}];`);
+		}
+		await workerRule('independent', 'return [];');
+		const commit = e.store.commitTarget.bind(e.store), subject = workerPlanner();
+		e.store.commitTarget = entries => {
+			assert.strictEqual(entries.length, 5);
+			for (const { ticket } of entries) {
+				const expected = ticket.ruleId === 'independent' ? [] : [[identity.canonicalFileUri(uri), 0]];
+				assert.deepStrictEqual(ticket.dependencies.map(d => [d.uri, d.generation]), expected);
+			}
+			e.store.invalidateUri(uri);
+			return commit(entries);
+		};
+		try {
+			const result = await subject.scan(['reader-a', 'reader-b', 'location-a', 'location-b', 'independent']);
+			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status]), [
+				['independent', 'completed'], ['location-a', 'stale'], ['location-b', 'stale'], ['reader-a', 'stale'], ['reader-b', 'stale'],
+			], JSON.stringify(result.errors));
+		} finally { await subject.dispose(); }
+	});
+	test('ID-013-04-0006: изменившийся модуль получает ошибку, соседнее правило продолжает работу', async () => {
+		const path = await workerRule('changed', 'return [];');
+		await workerRule('neighbor', 'return [];');
+		await writeFile(path, 'throw Error("Changed content must never run");');
+		const subject = workerPlanner();
+		try {
+			const result = await subject.scan(['changed', 'neighbor']);
+			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status]), [['changed', 'error'], ['neighbor', 'completed']]);
+			assert.deepStrictEqual(result.errors.map(e => e.code), ['userRuleVersionMismatch']);
+		} finally { await subject.dispose(); }
+	});
 	async function metadataTarget(name = 'Test.xml'): Promise<TargetDescriptor> {
 		const file = await e.write(name, '<object/>');
 		return { ...e.target, sourceKind: 'metadata', uri: projects.fileUri(file),
@@ -61,6 +196,23 @@ suite('Code Style: Planner', () => {
 		rules.register(issueRule('metadata'));
 		sources.register({ kind: 'metadata', enumerate, read: async () => assert.fail('Правило не читает содержимое XML') });
 	}
+
+	test('ID-013-06-0004: адресная отмена при приёме metadata-пары сохраняет соседа', async () => {
+		const xml = await metadataTarget(), cancelled = new vscode.CancellationTokenSource();
+		registerMetadata(async () => inventory([xml]));
+		rules.register(rule('second', { sourceKinds: ['metadata'] }));
+		const commit = e.store.commit.bind(e.store);
+		e.store.commit = (...args) => {
+			if (args[0].ruleId === 'issue-metadata') { cancelled.cancel(); }
+			return commit(...args);
+		};
+		try {
+			const scan = await planner.scan({ projectRoot: e.root, mode: 'full', sourceKinds: ['metadata'] },
+				'cancel-commit', 1, token, id => id === 'issue-metadata' ? cancelled.token : token);
+			assert.deepStrictEqual(scan.pairs.map(p => [p.ruleId, p.status]), [['issue-metadata', 'cancelled'], ['second', 'completed']]);
+			assert.deepStrictEqual(e.store.getIssues({ ruleId: 'issue-metadata' }), []);
+		} finally { cancelled.dispose(); }
+	});
 
 	for (const heldKind of ['bsl', 'metadata'] as const) {
 		test('ID-012-06-0003: результат другого вида принят до конца перечисления ' + heldKind, async () => {

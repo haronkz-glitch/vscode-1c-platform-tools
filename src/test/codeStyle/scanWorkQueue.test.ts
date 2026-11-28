@@ -9,6 +9,85 @@ import { loadSubject } from './loadSubject';
 const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 
 suite('Code Style: общий диспетчер', () => {
+	for (const early of ['bsl', 'metadata'] as const) {
+		test('ID-013-08-0020/0022: восемь подготовок, четыре исполнения, поздняя очередь после ' + early, async () => {
+			const changed = new vscode.EventEmitter<void>();
+			let available = 4, admitted = 0;
+			const pool = { start: async () => {}, get available() { return available; }, onDidChangeCapacity: changed.event };
+			const queue = new ScanWorkQueue(pool);
+			const late = early === 'bsl' ? 'metadata' : 'bsl';
+			const tasks = Array.from({ length: 9 }, () => ({
+				prepare: deferred<void>(), started: deferred<void>(), compute: deferred<void>(), commit: deferred<void>(),
+			}));
+			const order: number[] = [], allSlots = deferred<void>(), ninth = deferred<void>();
+			const submit = (id: number, kind: types.SourceKind) => queue.run('project-' + id % 2, kind, 8, token, async () => {
+				admitted++;
+				if (admitted === 8) { allSlots.resolve(); }
+				if (id === 8) { ninth.resolve(); }
+				const task = tasks[id];
+				await task.prepare.promise;
+				await queue.ready(kind, token, async () => {
+					assert.ok(available > 0);
+					available--;
+					order.push(id);
+					task.started.resolve();
+					await task.compute.promise;
+					available++;
+					changed.fire();
+				});
+				await task.commit.promise;
+			});
+			const runs = tasks.slice(0, 8).map((_, id) => submit(id, id === 7 ? late : early));
+			try {
+				await allSlots.promise;
+				runs.push(submit(8, early));
+				tasks.slice(0, 7).forEach(task => task.prepare.resolve());
+				await tasks[3].started.promise;
+				assert.deepEqual(order, [0, 1, 2, 3]);
+				tasks[7].prepare.resolve();
+				tasks[0].compute.resolve();
+				await tasks[7].started.promise;
+				tasks[1].compute.resolve();
+				await tasks[4].started.promise;
+				assert.deepEqual(order, [0, 1, 2, 3, 7, 4]);
+				assert.equal(admitted, 8);
+				tasks[8].prepare.resolve();
+				tasks[0].commit.resolve();
+				await ninth.promise;
+				assert.equal(admitted, 9);
+			} finally {
+				for (const task of tasks) { task.prepare.resolve(); task.compute.resolve(); task.commit.resolve(); }
+				await Promise.allSettled(runs);
+				queue.dispose();
+				changed.dispose();
+			}
+		});
+	}
+
+	test('ID-013-08-0020: отмена во время старта пула завершает только своё ожидание', async () => {
+		const changed = new vscode.EventEmitter<void>(), initialized = deferred<void>(), starting = deferred<void>();
+		let available = 0, starts = 0;
+		const queue = new ScanWorkQueue({
+			async start() { starts++; starting.resolve(); await initialized.promise; available++; changed.fire(); },
+			get available() { return available; }, onDidChangeCapacity: changed.event,
+		});
+		const cancel = new vscode.CancellationTokenSource();
+		const first = queue.run('a', 'bsl', 2, cancel.token, () => queue.ready('bsl', cancel.token, () => assert.fail()));
+		const cancelled = assert.rejects(first, error => error === workCancelled);
+		const second = queue.run('b', 'metadata', 2, token, () => queue.ready('metadata', token, async () => 42));
+		try {
+			await starting.promise;
+			cancel.cancel();
+			await cancelled;
+			initialized.resolve();
+			assert.equal(await second, 42);
+			assert.equal(starts, 1);
+		} finally {
+			initialized.resolve(); cancel.dispose(); queue.dispose(); changed.dispose();
+			await Promise.allSettled([cancelled, second]);
+		}
+	});
+
 	for (const limit of [1, 2, 8]) {
 		test('Поздние метаданные получают ближайший слот, общий лимит ' + limit, async () => {
 			const queue = new ScanWorkQueue();
@@ -83,6 +162,26 @@ suite('Code Style: общий диспетчер', () => {
 			gates.forEach(gate => gate.resolve());
 			await Promise.allSettled(pending);
 			queue.dispose();
+		}
+	});
+
+	test('ID-013-03-0016: отмена ожидающего малого лимита сразу открывает свободный слот', async () => {
+		const queue = new ScanWorkQueue(), cancel = new vscode.CancellationTokenSource();
+		const first = deferred<void>(), second = deferred<void>(), release = deferred<void>();
+		const active = [first, second].map(gate => queue.run('large', 'bsl', 8, token, async () => {
+			gate.resolve(); await release.promise;
+		}));
+		try {
+			await Promise.all([first.promise, second.promise]);
+			const small = assert.rejects(queue.run('small', 'metadata', 1, cancel.token, () => assert.fail()),
+				error => error === workCancelled);
+			const next = queue.run('large', 'bsl', 8, token, async () => 'started');
+			await turn();
+			cancel.cancel();
+			await small;
+			assert.equal(await next, 'started');
+		} finally {
+			cancel.dispose(); release.resolve(); await Promise.allSettled(active); queue.dispose();
 		}
 	});
 

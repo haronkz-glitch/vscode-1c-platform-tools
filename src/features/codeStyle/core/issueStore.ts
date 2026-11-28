@@ -349,13 +349,16 @@ export class IssueStore implements vscode.Disposable {
 	/** A previously applicable rule can become inapplicable without a successful check. */
 	async deactivatePair(ticket: CommitTicket): Promise<boolean> {
 		if (!this.isTicketCurrent(ticket)) { return false; }
+		let versionTicket = ticket;
+		const descriptorOnly = !ticket.sourceVersion;
 		const metadata = ticket.target.metadata;
-		if (metadata?.targetVersion && metadata.configurationVersion) {
-			const configurationUri = vscode.Uri.file(metadata.configurationFile).toString();
-			if (!(await this.verifyCurrentVersions({ ...ticket, sourceVersion: metadata.targetVersion,
-				dependencies: [{ uri: configurationUri, version: metadata.configurationVersion,
-					generation: this.fileGeneration(configurationUri) }] }, true)) || !this.isTicketCurrent(ticket)) { return false; }
+		if (descriptorOnly && metadata?.targetVersion && metadata.configurationVersion) {
+			const uri = vscode.Uri.file(metadata.configurationFile).toString();
+			versionTicket = { ...ticket, sourceVersion: metadata.targetVersion,
+				dependencies: [{ uri, version: metadata.configurationVersion, generation: this.fileGeneration(uri) }] };
 		}
+		if (versionTicket.sourceVersion && (!(await this.verifyCurrentVersions(versionTicket, descriptorOnly)) ||
+			!this.isTicketCurrent(versionTicket))) { return false; }
 		const buckets: BucketChanges = new Map();
 		const uris = this.applyEntry({ ticket, status: 'skipped', issues: [] }, buckets);
 		if (uris.length) { this.fire('invalidate', buckets, uris, [ticket.projectKey], [ticket.ruleId]); }

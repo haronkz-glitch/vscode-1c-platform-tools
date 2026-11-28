@@ -1,6 +1,6 @@
 import { COMMON_MODULES_DIRECTORY } from '../../../../shared/objectPaths';
-import { isAdopted } from '../../../metadata/objectBelonging';
-import { SourceDataError } from '../../core/sourceVersion';
+import { isAdopted } from '../../../metadata/isAdopted';
+import { SourceDataError } from '../../core/sourceError';
 import type { PropertyDifference, RuleDefinition, TargetDescriptor } from '../../core/types';
 
 const PROPERTIES = [
@@ -156,6 +156,7 @@ export const commonModuleTypeRule: RuleDefinition = {
 	area: 'metadata',
 	category: 'metadata',
 	sourceKinds: ['metadata'],
+	prefetch: ['target'],
 	defaultEnabled: true,
 	defaultSeverity: 'error',
 	supportsTarget,

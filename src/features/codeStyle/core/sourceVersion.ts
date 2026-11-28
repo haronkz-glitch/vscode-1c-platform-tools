@@ -5,17 +5,8 @@ import { fileStatVersion } from '../../../shared/fileVersion';
 import type { TargetDescriptor } from './types';
 export { freezeSnapshot } from './freezeSnapshot';
 
-/** Source read failures must not become ordinary rule failures. */
-export class SourceDataError extends Error {
-	constructor(readonly code: string, message: string) {
-		super(message);
-		this.name = 'SourceDataError';
-	}
-}
-export function sourceError(error: unknown, code = 'sourceReadFailed'): SourceDataError {
-	if (error instanceof SourceDataError) { return error; }
-	return new SourceDataError(code, error instanceof Error ? error.message : String(error));
-}
+import { SourceDataError, sourceError } from './sourceError';
+export { SourceDataError, sourceError } from './sourceError';
 export function assertSaved(uri: string): void {
 	const key = canonicalFileUri(uri);
 	if (vscode.workspace.textDocuments.some((document) =>

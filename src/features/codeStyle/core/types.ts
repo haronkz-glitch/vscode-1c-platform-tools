@@ -207,7 +207,9 @@ export interface RuleReference {
 	readonly url: string;
 	readonly points?: readonly string[];
 }
+export type RuleInput = 'target' | 'configuration';
 export interface RuleDefinition {
+	readonly prefetch?: readonly RuleInput[];
 	readonly id: string;
 	readonly title: string;
 	readonly description: string;

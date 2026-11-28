@@ -5,13 +5,32 @@ import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { CodeStyleService } from '../../features/codeStyle/service';
-import { rule } from './helpers';
+import { fileFingerprint } from '../../features/codeStyle/sources/bslSource';
+import { deferred, rule } from './helpers';
+
+/** Deliver this write to the same deduplicating handler used by the native watcher. */
+export async function saveAndObserveBsl(service: CodeStyleService, file: vscode.Uri, contents: string, create = false): Promise<void> {
+	await fs.writeFile(file.fsPath, contents, { flag: create ? 'wx' : 'w' });
+	const saved = await fileFingerprint(file.fsPath);
+	const observed = deferred<void>(), uri = canonicalFileUri(file.toString());
+	const events = service['events'];
+	const check = () => {
+		if (events['versions'].get(uri) === saved) { observed.resolve(); }
+	};
+	const sub = service.onDidChangeIssues(check);
+	try {
+		await events['changedFile'](file, create);
+		check();
+		await observed.promise;
+		if (create) { assert.ok(events['existence'].get(uri)); }
+	} finally { sub.dispose(); }
+}
 
 /** Exercise the restored script and two other rules through the workspace service. */
 export async function verifyBslBatchOperations(service: CodeStyleService, root: string, file: vscode.Uri) {
 	const source = Array.from({ length: 100 }, (_, i) =>
 		[`Procedure P${i}()`, '    A();', '    B();', '    C();', '    D();', 'EndProcedure'].join('\n')).join('\n');
-	await fs.writeFile(file.fsPath, source);
+	await saveAndObserveBsl(service, file, source);
 	const models = new Set<object>();
 	const probes = ['model-probe-one', 'model-probe-two'].map(id => rule(id, { check: async context => {
 		const snapshot = await context.read();

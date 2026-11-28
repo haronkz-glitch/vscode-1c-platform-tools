@@ -44,6 +44,21 @@ const extensionOptions = {
 	alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
 };
 
+const workerOptions = {
+	...extensionOptions,
+	entryPoints: [path.join(__dirname, 'src', 'features', 'codeStyle', 'workers', 'workerEntry.ts')],
+	outfile: path.join(__dirname, 'out', 'codeStyle', 'worker.js'),
+	external: [],
+	plugins: [{
+		name: 'worker-without-vscode',
+		setup(build) {
+			build.onResolve({ filter: /^vscode$/ }, () => ({
+				errors: [{ text: 'The Code Style worker cannot import the VS Code runtime.' }],
+			}));
+		},
+	}],
+};
+
 const testOptions = {
 	entryPoints: testEntryPoints,
 	bundle: true,
@@ -74,6 +89,8 @@ const erCanvasOptions = {
 if (watch) {
 	const extCtx = await esbuild.context(extensionOptions);
 	await extCtx.watch();
+	const workerCtx = await esbuild.context(workerOptions);
+	await workerCtx.watch();
 	const erCtx = await esbuild.context(erCanvasOptions);
 	await erCtx.watch();
 	if (testEntryPoints.length > 0) {
@@ -84,6 +101,7 @@ if (watch) {
 	console.log('watching...');
 } else {
 	await esbuild.build(extensionOptions);
+	await esbuild.build(workerOptions);
 	await esbuild.build(erCanvasOptions);
 	if (testEntryPoints.length > 0) {
 		cleanTestBuild();

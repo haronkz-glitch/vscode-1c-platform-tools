@@ -38,6 +38,22 @@ suite('Code Style: движок', () => {
 			assert.ok(result.pairs.every(p => p.issues.length === 0));
 		}
 	});
+	test('Ошибка предварительного и незавершённого чтения затрагивает только обратившиеся правила', async () => {
+		let reads = 0;
+		const provider: SourceProvider = { kind: 'bsl', enumerate: () => assert.fail(), read: async () => {
+			reads++;
+			throw new Error('Ошибка входных данных');
+		} };
+		const result = await run([
+			rule('a', { prefetch: ['target'], check: () => [] }),
+			rule('b', { check: ctx => { void ctx.read(); return []; } }),
+			rule('c', { check: ctx => { void ctx.readRelated(fileUri(e.root + '-outside/file')); return []; } }),
+			rule('d'),
+		], provider);
+		assert.equal(reads, 1);
+		assert.deepStrictEqual(result.pairs.map(pair => pair.status), ['completed', 'error', 'error', 'completed']);
+		assert.equal(result.pairs[1].error?.code, 'sourceReadFailed');
+	});
 	test('0033: Синхронные результаты и исключения', async () => {
 		const result = await run([rule('test-a'), rule('test-b', { check: async () => [] }), rule('test-c', { check: () => { throw new Error('Тестовые данные'); } })]);
 		assert.deepStrictEqual(result.pairs.map(p => p.status), ['completed', 'completed', 'error']);
