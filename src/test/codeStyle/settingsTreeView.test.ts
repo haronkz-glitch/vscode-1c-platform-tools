@@ -2,20 +2,25 @@ import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as workspaceProjects from '../../shared/workspaceProjects';
+import * as webviewTemplate from '../../shared/webviewTemplate';
 import * as identity from '../../features/codeStyle/core/identity';
 import type { ProjectSettingsState, RuleDescriptor, RuleSettingsChange } from '../../features/codeStyle/core/types';
 import * as issuesTreeModel from '../../features/codeStyle/presentation/issuesTreeModel';
 import * as rulePresentation from '../../features/codeStyle/presentation/rulePresentation';
 import * as settingsTreeItem from '../../features/codeStyle/presentation/settingsTreeItem';
 import * as settingsTreeModel from '../../features/codeStyle/presentation/settingsTreeModel';
-import type { SettingsService, SettingsTreeProvider } from '../../features/codeStyle/presentation/settingsTreeProvider';
+import type { SettingsService, SettingsTreeEntry, SettingsTreeProvider } from '../../features/codeStyle/presentation/settingsTreeProvider';
 import type { registerCodeStyleSettingsView } from '../../features/codeStyle/presentation/registerCodeStyleSettingsView';
 import { knownSettingsProject } from '../../features/codeStyle/sources/projectSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { deferred, effective, rule } from './helpers';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { deferred, effective, rule, token } from './helpers';
 import { loadSubject } from './loadSubject';
 
 const groupingKey = '1c-platform-tools.codeStyle.settings.grouping';
+const propertiesKey = '1c-platform-tools.codeStyle.settings.propertiesOpen';
+const listId = '1c-platform-tools-code-style-settings';
+const formId = '1c-platform-tools-code-style-rule-properties';
 const a = path.resolve('test-settings-projects', 'A', 'Конфигурация');
 const b = path.resolve('test-settings-projects', 'B', 'Конфигурация');
 const folder = path.resolve('test-settings-projects');
@@ -24,7 +29,7 @@ const user: RuleDescriptor = { ...rule('user', { title: 'Пользовател�
 const unchecked = vscode.TreeItemCheckboxState.Unchecked;
 const checked = vscode.TreeItemCheckboxState.Checked;
 const enabled = (value: boolean) => ({ enabled: value, configuredEnabled: value });
-type Node = settingsTreeModel.SettingsTreeNode;
+type Node = SettingsTreeEntry;
 type CheckboxChange = vscode.TreeCheckboxChangeEvent<Node>;
 type Command = (node?: Node) => unknown;
 
@@ -37,7 +42,7 @@ suite('Code Style: представление настроек', () => {
 	let projectsChanged: vscode.EventEmitter<void>;
 	let currentChanged: vscode.EventEmitter<workspaceProjects.CurrentProjectChange>;
 	let settingsChanged: vscode.EventEmitter<{ projectKey: string }>;
-	let rulesChanged: vscode.EventEmitter<{ kind: 'added'; ruleIds: string[] }>;
+	let rulesChanged: vscode.EventEmitter<{ kind: 'added' | 'removed' | 'updated'; ruleIds: string[] }>;
 	let activateCheckbox: (event: CheckboxChange) => unknown;
 	let commands: Map<string, Command>;
 	let memento: Map<string, unknown>;
@@ -68,20 +73,37 @@ suite('Code Style: представление настроек', () => {
 	};
 	const toggles = (node: Node, state: vscode.TreeItemCheckboxState) => activateCheckbox({ items: [[node, state]] });
 
-	interface Pick {
-		items: readonly vscode.QuickPickItem[];
-		options: vscode.QuickPickOptions;
-		token: vscode.CancellationToken;
-		resolve(item?: vscode.QuickPickItem): void;
+	interface FormState {
+		type: 'state'; sessionId: number; projectName: string; ruleTitle: string; origin: string;
+		dirty: boolean; saving: boolean; error?: string;
+		fields: { key: string; value: string; saved: string; editable: boolean; options: { label: string; value: string }[] }[];
 	}
-	let picks: Pick[];
+	let form: vscode.WebviewViewProvider;
+	let latest: FormState;
+	let receive: (message: unknown) => Promise<void>;
+	let focus: string[];
+	let warnings: string[];
+	let discard: boolean;
 	let rules: RuleDescriptor[];
 	let states: Map<string, ProjectSettingsState>;
 	const start = (api = service) => { subscriptions = register(context, api); };
-	const select = async (index: number) => {
-		const pick = picks.at(-1)!;
-		pick.resolve(pick.items[index]);
-		await new Promise<void>(resolve => setImmediate(resolve));
+	const edit = (node: Node) => commands.get('1c-platform-tools.projects.editCodeStyleRuleSettings')!(node);
+	const send = (type: string, data = {}) => receive({ type, sessionId: latest.sessionId, ...data });
+	const change = (key: string, value: string) => send('change', { key, value });
+	const mount = async () => {
+		const disposed = new vscode.EventEmitter<void>();
+		const webview = {
+			onDidReceiveMessage: (listener: typeof receive) => {
+				receive = listener;
+				return new vscode.Disposable(() => undefined);
+			},
+			postMessage: (state: FormState) => { latest = state; return Promise.resolve(true); },
+			asWebviewUri: (uri: vscode.Uri) => uri, cspSource: 'vscode-resource:',
+		};
+		await form.resolveWebviewView({ webview, onDidDispose: disposed.event } as unknown as vscode.WebviewView,
+			{ state: undefined }, token);
+		await receive({ type: 'ready' });
+		return () => { disposed.fire(); disposed.dispose(); };
 	};
 
 	suiteSetup(async () => {
@@ -94,11 +116,16 @@ suite('Code Style: представление настроек', () => {
 					return view;
 				},
 				showErrorMessage: (message: string) => { errors.push(message); return Promise.resolve(); },
-				showQuickPick: (items: readonly vscode.QuickPickItem[], options: vscode.QuickPickOptions, token: vscode.CancellationToken) => {
-					const result = deferred<vscode.QuickPickItem | undefined>();
-					const subscription = token.onCancellationRequested(() => result.resolve(undefined));
-					picks.push({ items, options, token, resolve: result.resolve });
-					return result.promise.finally(() => subscription.dispose());
+				registerWebviewViewProvider: (id: string, registered: vscode.WebviewViewProvider) => {
+					assert.equal(id, formId);
+					form = registered;
+					return new vscode.Disposable(() => undefined);
+				},
+				showWarningMessage: async (message: string, options: vscode.MessageOptions, action: string) => {
+					assert.deepEqual(options, { modal: true });
+					assert.equal(action, 'Не сохранять');
+					warnings.push(message);
+					return discard ? action : undefined;
 				},
 			}, commands: {
 				registerCommand: (id: string, action: Command) => {
@@ -106,8 +133,7 @@ suite('Code Style: представление настроек', () => {
 					return new vscode.Disposable(() => commands.delete(id));
 				},
 				executeCommand: (action: string, key: string, value: unknown) => {
-					assert.equal(action, 'setContext');
-					contexts.set(key, value);
+					if (action === 'setContext') { contexts.set(key, value); } else { focus.push(action); }
 					return Promise.resolve();
 				},
 			},
@@ -124,11 +150,14 @@ suite('Code Style: представление настроек', () => {
 			'../core/identity': identity, '../sources/projectSource': { knownSettingsProject },
 			'./settingsTreeItem': settingsTreeItem, './settingsTreeModel': settingsTreeModel,
 		});
+		const formProvider = await loadSubject('presentation/ruleSettingsView.ts', {
+			vscode: api, './issuesTreeModel': issuesTreeModel, './rulePresentation': rulePresentation,
+			'../../../shared/webviewTemplate': webviewTemplate,
+		});
 		({ registerCodeStyleSettingsView: register } = await loadSubject<{
 			registerCodeStyleSettingsView: typeof registerCodeStyleSettingsView;
 		}>('presentation/registerCodeStyleSettingsView.ts', {
-			vscode: api, './issuesTreeModel': issuesTreeModel, './rulePresentation': rulePresentation,
-			'./settingsTreeProvider': treeProvider,
+			vscode: api, './ruleSettingsView': formProvider, './settingsTreeProvider': treeProvider,
 		}));
 	});
 
@@ -142,10 +171,11 @@ suite('Code Style: представление настроек', () => {
 		currentChanged = new vscode.EventEmitter();
 		settingsChanged = new vscode.EventEmitter();
 		rulesChanged = new vscode.EventEmitter();
-		picks = []; reads = []; writes = []; errors = []; rejectWrite = false;
+		focus = []; warnings = []; discard = false;
+		reads = []; writes = []; errors = []; rejectWrite = false;
 		commands = new Map(); contexts = new Map();
 		memento = new Map([['1c-platform-tools.codeStyle.grouping', 'category']]);
-		context = createMockExtensionContext(a);
+		context = createMockExtensionContext(a, fixturePath('..', '..', '..'));
 		context.workspaceState.get = <T>(key: string) => memento.get(key) as T;
 		context.workspaceState.update = async (key, value) => { memento.set(key, value); };
 		rules = [builtin, user];
@@ -217,10 +247,12 @@ suite('Code Style: представление настроек', () => {
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(b) });
 		assert.deepEqual(reads, [a]);
 		assert.strictEqual(provider.getChildren(), before);
-		const first = view.description;
+		const first = view.message!;
+		assert.match(first, /^Проект: .*Конфигурация/);
+		assert.equal(view.description, undefined);
 		assert.equal(stateOf(findRule(user.id)), unchecked);
 		changeProject(b);
-		assert.notEqual(view.description, first);
+		assert.notEqual(view.message, first);
 		assert.equal(stateOf(findRule(user.id)), checked);
 		changeProject(a);
 		assert.equal(stateOf(findRule(user.id)), unchecked);
@@ -228,13 +260,24 @@ suite('Code Style: представление настроек', () => {
 		const old = findRule(user.id);
 		states.set(a, { ...current, ruleErrors: { user: 'Недопустимая область' } });
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
-		assert.deepEqual(provider.getChildren(), []);
-		assert.match(view.message!, /Некорректные настройки.*Недопустимая область/);
+		assert.equal(view.message, first);
+		const entries = provider.getChildren();
+		assert.equal(entries.length, 1);
+		const error = provider.getTreeItem(entries[0]);
+		assert.match(String(error.label), /Некорректные настройки.*Недопустимая область/);
+		assert.equal(error.tooltip, error.label);
+		assert.equal(error.command, undefined);
+		assert.equal(error.checkboxState, undefined);
+		assert.equal(error.contextValue, undefined);
+		assert.deepEqual(provider.getChildren(entries[0]), []);
+		await edit(entries[0]);
+		await toggles(entries[0], checked);
+		assert.equal(contexts.get(propertiesKey), false);
 		await toggles(old, checked);
 		assert.deepEqual(writes, []);
 		states.set(a, current);
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
-		assert.equal(view.message, undefined);
+		assert.equal(view.message, first);
 		rules = [builtin];
 		rulesChanged.fire({ kind: 'added', ruleIds: [builtin.id] });
 		assert.equal(findRule(user.id), undefined);
@@ -243,7 +286,7 @@ suite('Code Style: представление настроек', () => {
 			configuration: { dir: b, name: 'Конфигурация', format: 'designer', isExtension: false },
 		}] };
 		changeProject(b);
-		assert.equal(view.description, 'Конфигурация без packagedef');
+		assert.equal(view.message, 'Проект: Конфигурация без packagedef');
 		assert.equal(stateOf(findRule(builtin.id)), checked);
 		snapshot = { complete: false, projects: [], candidates: [] };
 		projectsChanged.fire();
@@ -253,51 +296,163 @@ suite('Code Style: представление настроек', () => {
 		snapshot = { ...snapshot, complete: true };
 		projectsChanged.fire();
 		assert.equal(view.description, undefined);
-		assert.match(view.message!, /Выберите проект/);
+		assert.equal(view.message, 'Выберите проект Platform Tools.');
 		assert.deepEqual(writes, []);
 	});
 
-	test('QuickPick отражает права и отмену, выбор сохраняется только для захваченного правила', async () => {
+	test('шестерёнка открывает три эффективных свойства, встроенному правилу сохраняется только важность', async () => {
+		const settings = states.get(a)!.settings!;
+		states.set(a, { settings: { ...settings, rules: { ...settings.rules, builtin: { ...effective, severity: 'error' } } } });
 		start();
-		const edit = commands.get('1c-platform-tools.projects.editCodeStyleRuleSettings')!;
-		const readonly = edit(findRule(builtin.id));
-		assert.match(picks[0].options.title!, /Встроенное правило.*Конфигурация/);
-		assert.deepEqual(picks[0].items.map(item => item.description), [
-			'Код BSL (только просмотр)', 'Стиль (только просмотр)', 'Предупреждение',
+		assert.equal(contexts.get(propertiesKey), false);
+		await edit(findGroup('error'));
+		assert.equal(contexts.get(propertiesKey), false);
+		await edit(findRule(builtin.id));
+		assert.equal(contexts.get(propertiesKey), true);
+		assert.equal(focus.at(-1), formId + '.focus');
+		await mount();
+		assert.equal(latest.type, 'state');
+		assert.equal(view.message, 'Проект: ' + latest.projectName);
+		assert.equal(latest.origin, 'builtin');
+		assert.equal(latest.ruleTitle, builtin.title);
+		assert.deepEqual(latest.fields.map(({ key, value, editable, options }) => [key, value, editable, options.length]), [
+			['area', 'bsl', false, 5], ['category', 'style', false, 6], ['severity', 'error', true, 4],
 		]);
-		await select(0);
-		await readonly;
-		assert.equal(picks.length, 1);
-
-		const canceled = edit(findRule(user.id));
-		await select(0);
-		assert.deepEqual(picks.at(-1)!.items.map(item => item.label), ['Код BSL', 'Метаданные', 'Формы', 'Запросы', 'Роли и права']);
-		const oldPick = picks.at(-1)!;
-		changeProject(b);
-		assert.equal(oldPick.token.isCancellationRequested, true);
-		await canceled;
-		const escape = edit(findRule(user.id));
-		picks.at(-1)!.resolve();
-		await escape;
+		assert.deepEqual(latest.fields[2].options.map(({ label }) => label), ['Ошибка', 'Предупреждение', 'Информация', 'Подсказка']);
+		await change('area', 'forms');
+		await change('severity', 'invalid');
+		await change('enabled', 'true');
+		await send('save');
+		assert.equal(latest.dirty, false);
+		await change('severity', 'hint');
+		await change('severity', 'error');
+		assert.equal(latest.dirty, false);
+		await change('severity', 'hint');
+		await send('save', { projectKey: b });
 		assert.deepEqual(writes, []);
+		await send('save');
+		assert.deepEqual(writes, [{ root: a, changes: [{ ruleId: builtin.id, patch: { severity: 'hint' } }] }]);
+		assert.equal(contexts.get(propertiesKey), true);
+		assert.equal(latest.dirty, false);
+		assert.equal(latest.fields[2].saved, 'hint');
+		await send('back');
+		assert.equal(contexts.get(propertiesKey), false);
+		assert.equal(focus.at(-1), listId + '.focus');
+		assert.deepEqual(warnings, []);
+		await edit(findRule(builtin.id));
+		assert.equal(latest.fields[2].value, 'hint');
+		assert.equal(writes.length, 1);
+	});
 
-		for (const [ruleId, field, value, patch] of [
-			[builtin.id, 2, 3, { severity: 'hint' }],
-			[user.id, 0, 2, { area: 'forms' }],
-			[user.id, 1, 4, { category: 'reliability' }],
-		] as const) {
-			const opened = edit(findRule(ruleId));
-			await select(field);
-			assert.equal(picks.at(-1)!.items.length, field === 2 ? 4 : field === 0 ? 5 : 6);
-			assert.equal(picks.at(-1)!.items.filter(item => item.description === 'текущее значение').length, 1);
-			await select(value);
-			await opened;
-			assert.deepEqual(writes.at(-1), { root: b, changes: [{ ruleId, patch }] });
-		}
-		const reopened = edit(findRule(builtin.id));
-		assert.equal(picks.at(-1)!.items[2].description, 'Подсказка');
-		picks.at(-1)!.resolve();
-		await reopened;
-		assert.equal(writes.length, 3);
+	test('черновик пользовательского правила переживает скрытие и ошибку, повторная запись сохраняет один patch', async () => {
+		start();
+		await commands.get('1c-platform-tools.codeStyle.groupBySettingsCategory')!();
+		await edit(findRule(user.id));
+		const hide = await mount();
+		assert.equal(latest.origin, 'user');
+		assert.ok(latest.fields.every(field => field.editable));
+		await change('area', 'forms');
+		await change('category', 'security');
+		hide();
+		await mount();
+		assert.deepEqual(latest.fields.map(field => field.value), ['forms', 'security', 'warning']);
+		assert.equal(latest.dirty, true);
+		const settings = states.get(a)!.settings!;
+		const previousName = latest.projectName;
+		snapshot = { ...snapshot, projects: snapshot.projects.filter(project => project.root === a) };
+		projectsChanged.fire();
+		assert.equal(latest.projectName, 'Конфигурация');
+		assert.notEqual(latest.projectName, previousName);
+		rules = [builtin, { ...user, title: 'Новое название' }];
+		rulesChanged.fire({ kind: 'updated', ruleIds: [user.id] });
+		assert.equal(latest.ruleTitle, 'Новое название');
+		states.set(a, { settings: { ...settings, rules: { ...settings.rules, user: { ...effective, severity: 'hint' } } } });
+		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
+		assert.deepEqual(latest.fields.map(field => field.value), ['forms', 'security', 'warning']);
+		rejectWrite = true;
+		await send('save');
+		assert.equal(latest.dirty, true);
+		assert.equal(latest.saving, false);
+		assert.match(latest.error!, /доступ запрещён/);
+		assert.deepEqual(latest.fields.slice(0, 2).map(field => field.value), ['forms', 'security']);
+		rejectWrite = false;
+		await send('save');
+		const write = { root: a, changes: [{ ruleId: user.id, patch: { area: 'forms', category: 'security' } }] };
+		assert.deepEqual(writes, [write, write]);
+		assert.deepEqual(latest.fields.map(field => field.saved), ['forms', 'security', 'hint']);
+		assert.equal(latest.error, undefined);
+		assert.equal(latest.dirty, false);
+		states.set(a, { settings });
+		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
+		assert.deepEqual(latest.fields.map(field => field.value), ['bsl', 'style', 'warning']);
+		await change('category', 'security');
+		await send('save');
+		await send('back');
+		assert.equal(contexts.get(groupingKey), 'category');
+		assert.deepEqual(findGroup('security').children.map(node => node.rule.id), [user.id]);
+	});
+
+	test('отмена возврата, сброс и штатная смена проекта или состава правил завершают нужный сеанс', async () => {
+		start();
+		await workspaceProjects.runWithProject(b, () => edit(findRule(user.id)));
+		await mount();
+		const first = latest;
+		await change('severity', 'hint');
+		await send('back');
+		assert.match(warnings[0], /Есть несохранённые изменения/);
+		assert.equal(contexts.get(propertiesKey), true);
+		assert.equal(latest.dirty, true);
+		discard = true;
+		await send('back');
+		assert.equal(contexts.get(propertiesKey), false);
+		await edit(findRule(user.id));
+		assert.equal(latest.fields[2].value, 'warning');
+		await change('area', 'forms');
+		changeProject(b);
+		assert.equal(contexts.get(propertiesKey), false);
+		await edit(findRule(user.id));
+		assert.notEqual(latest.projectName, first.projectName);
+		assert.equal(latest.fields[0].value, 'bsl');
+		await receive({ type: 'change', sessionId: first.sessionId, key: 'severity', value: 'error' });
+		await receive({ type: 'save', sessionId: first.sessionId });
+		assert.equal(latest.dirty, false);
+		await change('category', 'security');
+		rules = [builtin];
+		rulesChanged.fire({ kind: 'removed', ruleIds: [user.id] });
+		assert.equal(contexts.get(propertiesKey), false);
+		await send('save');
+		await edit(findRule(builtin.id));
+		states.set(b, { error: 'Ошибка чтения' });
+		settingsChanged.fire({ projectKey: identity.projectKeyOf(b) });
+		assert.equal(contexts.get(propertiesKey), false);
+		assert.deepEqual(writes, []);
+	});
+
+	test('во время записи действия заблокированы, завершение записи в A сохраняет открытый в B сеанс', async () => {
+		const gate = deferred<void>();
+		const update = service.updateRuleSettings;
+		start({ ...service, updateRuleSettings: async (root, changes) => {
+			await gate.promise;
+			await update(root, changes);
+		} });
+		await edit(findRule(user.id));
+		await mount();
+		await change('severity', 'hint');
+		const pending = send('save');
+		assert.equal(latest.saving, true);
+		await change('category', 'performance');
+		await send('save');
+		await send('back');
+		changeProject(b);
+		assert.equal(contexts.get(propertiesKey), false);
+		await edit(findRule(builtin.id));
+		const sessionB = latest.sessionId;
+		gate.resolve();
+		await pending;
+		assert.equal(latest.sessionId, sessionB);
+		assert.equal(latest.dirty, false);
+		assert.equal(latest.fields[2].value, 'warning');
+		assert.deepEqual(warnings, []);
+		assert.deepEqual(writes, [{ root: a, changes: [{ ruleId: user.id, patch: { severity: 'hint' } }] }]);
 	});
 });

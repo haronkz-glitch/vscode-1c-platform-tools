@@ -347,7 +347,14 @@
         {
           "id": "1c-platform-tools-code-style-settings",
           "name": "Настройки",
-          "when": "1c-platform-tools.is1CProject == true || 1c-platform-tools.project.hasCandidates",
+          "when": "(1c-platform-tools.is1CProject == true || 1c-platform-tools.project.hasCandidates) && !1c-platform-tools.codeStyle.settings.propertiesOpen",
+          "visibility": "visible"
+        },
+        {
+          "id": "1c-platform-tools-code-style-rule-properties",
+          "name": "Свойства проверки",
+          "type": "webview",
+          "when": "(1c-platform-tools.is1CProject == true || 1c-platform-tools.project.hasCandidates) && 1c-platform-tools.codeStyle.settings.propertiesOpen",
           "visibility": "visible"
         }
       ],

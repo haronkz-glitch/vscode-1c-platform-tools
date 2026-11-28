@@ -13,8 +13,9 @@ import { buildSettingsTree, type SettingsGroupNode, type SettingsTreeNode } from
 export type SettingsService = Pick<CodeStyleService, 'getSettingsState' | 'listRules' | 'updateRuleSettings' |
 	'onDidChangeSettings' | 'onDidChangeRules'>;
 interface SelectedProject { readonly root: string; readonly key: string; readonly name: string }
+export type SettingsTreeEntry = SettingsTreeNode | { readonly kind: 'message'; readonly text: string };
 
-export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTreeNode>, vscode.Disposable {
+export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTreeEntry>, vscode.Disposable {
 	private readonly changed = new vscode.EventEmitter<void>();
 	readonly onDidChangeTreeData = this.changed.event;
 	private readonly subscriptions: vscode.Disposable[];
@@ -41,6 +42,15 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 
 	projectFor(key: string): SelectedProject | undefined {
 		return !this.message && this.project?.key === key ? this.project : undefined;
+	}
+
+	ruleFor(projectKey: string, ruleId: string) {
+		if (!this.projectFor(projectKey)) { return undefined; }
+		for (const group of this.groups) {
+			const rule = group.children.find(node => node.rule.id === ruleId);
+			if (rule) { return rule; }
+		}
+		return undefined;
 	}
 
 	private read(): void {
@@ -82,35 +92,46 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 		this.refresh();
 	}
 
-	getChildren(node?: SettingsTreeNode): SettingsTreeNode[] {
-		if (!node) { return this.groups; }
+	getChildren(node?: SettingsTreeEntry): SettingsTreeEntry[] {
+		if (!node) {
+			// VS Code сворачивает переносы в TreeView.message, поэтому ошибка занимает свою строку под проектом.
+			return this.project && this.message ? [{ kind: 'message', text: this.message }] : this.groups;
+		}
 		return node.kind === 'group' ? node.children : [];
 	}
 
-	getTreeItem(node: SettingsTreeNode): vscode.TreeItem { return settingsTreeItem(node, this.extensionUri); }
+	getTreeItem(node: SettingsTreeEntry): vscode.TreeItem {
+		if (node.kind !== 'message') { return settingsTreeItem(node, this.extensionUri); }
+		const item = new vscode.TreeItem(node.text);
+		item.tooltip = node.text;
+		return item;
+	}
 
-	async setCheckboxes(items: readonly (readonly [SettingsTreeNode, vscode.TreeItemCheckboxState])[]): Promise<void> {
+	async setCheckboxes(items: readonly (readonly [SettingsTreeEntry, vscode.TreeItemCheckboxState])[]): Promise<void> {
 		const key = this.project?.key;
 		if (!key) { return; }
 		const changes = new Map<string, RuleSettingsChange>();
 		for (const [node, state] of items) {
-			if (node.projectKey !== key) { continue; }
+			if (node.kind === 'message' || node.projectKey !== key) { continue; }
 			const enabled = state === vscode.TreeItemCheckboxState.Checked;
 			for (const child of node.kind === 'group' ? node.children : [node]) {
 				changes.set(child.rule.id, { ruleId: child.rule.id, patch: { enabled } });
 			}
 		}
-		await this.apply(key, [...changes.values()]);
-	}
-
-	async apply(projectKey: string, changes: readonly RuleSettingsChange[]): Promise<void> {
-		const project = this.projectFor(projectKey);
-		if (!this.service || !project || !changes.length) { return; }
+		if (!changes.size || !this.projectFor(key)) { return; }
 		try {
-			await this.service.updateRuleSettings(project.root, changes);
+			await this.save(key, [...changes.values()]);
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
 			void vscode.window.showErrorMessage(`Не удалось сохранить настройки Code Style. ${reason}`);
+		}
+	}
+
+	async save(projectKey: string, changes: readonly RuleSettingsChange[]): Promise<void> {
+		const project = this.projectFor(projectKey);
+		if (!this.service || !project) { throw new Error('Настройки выбранного проекта недоступны.'); }
+		try {
+			await this.service.updateRuleSettings(project.root, changes);
 		} finally {
 			this.refresh();
 		}

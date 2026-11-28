@@ -28,6 +28,8 @@ const ALWAYS_AVAILABLE = new Map<string, string>([
 interface ViewContribution {
 	id: string;
 	when?: string;
+	type?: 'tree' | 'webview';
+	visibility?: 'visible' | 'collapsed' | 'hidden';
 }
 
 function readViewContributions(): { views: Record<string, ViewContribution[]>; viewsContainers: Record<string, ViewContribution[]> } {
@@ -61,12 +63,21 @@ suite('видимость представлений', () => {
 		assert.deepStrictEqual(stale, [], `в манифесте нет представлений: ${stale.join(', ')}`);
 	});
 
-	test('настройки Code Style доступны для конфигурации без packagedef', () => {
+	test('Code Style переключает дерево настроек и свойства, в том числе для кандидатов без packagedef', () => {
 		const { views, viewsContainers } = readViewContributions();
 		const id = '1c-platform-tools-code-style';
 		const candidateCondition = `${IS_PROJECT} || 1c-platform-tools.project.hasCandidates`;
+		const propertiesOpen = '1c-platform-tools.codeStyle.settings.propertiesOpen';
 		assert.strictEqual(viewsContainers.activitybar.find(container => container.id === id)?.when, candidateCondition);
-		assert.strictEqual(views[id].find(view => view.id === `${id}-settings`)?.when, candidateCondition);
-		assert.strictEqual(views[id].find(view => view.id === `${id}-issues`)?.when, IS_PROJECT);
+		assert.deepStrictEqual(views[id].map(view => view.id), [`${id}-issues`, `${id}-settings`, `${id}-rule-properties`]);
+
+		const [issues, settings, properties] = views[id];
+		assert.strictEqual(issues.when, IS_PROJECT);
+		assert.strictEqual(settings.when, `(${candidateCondition}) && !${propertiesOpen}`);
+		assert.strictEqual(settings.type ?? 'tree', 'tree');
+		assert.strictEqual(settings.visibility, 'visible');
+		assert.strictEqual(properties.when, `(${candidateCondition}) && ${propertiesOpen}`);
+		assert.strictEqual(properties.type, 'webview');
+		assert.strictEqual(properties.visibility, 'visible');
 	});
 });
