@@ -193,6 +193,12 @@
           "title": "1С: Свойства",
           "icon": "resources/activitybar-properties.svg",
           "when": "1c-platform-tools.is1CProject == true"
+        },
+        {
+          "id": "1c-platform-tools-code-style",
+          "title": "1С: Code Style",
+          "icon": "resources/activitybar-code-style.svg",
+          "when": "1c-platform-tools.is1CProject == true"
         }
       ],
       "panel": [
@@ -329,6 +335,20 @@
           "type": "webview",
           "icon": "resources/activitybar-properties.svg",
           "when": "1c-platform-tools.is1CProject == true"
+        }
+      ],
+      "1c-platform-tools-code-style": [
+        {
+          "id": "1c-platform-tools-code-style-issues",
+          "name": "Ошибки",
+          "when": "1c-platform-tools.is1CProject == true",
+          "visibility": "visible"
+        },
+        {
+          "id": "1c-platform-tools-code-style-settings",
+          "name": "Настройки",
+          "when": "1c-platform-tools.is1CProject == true",
+          "visibility": "visible"
         }
       ],
       "1c-platform-tools-todo": [
