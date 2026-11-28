@@ -44,6 +44,7 @@ export class EventProjects implements vscode.Disposable {
 	private readonly subscriptions: vscode.Disposable[];
 	ready?: Promise<void>;
 	private serial = 0;
+	private waitingForDiscovery = false;
 	private disposed = false;
 
 	constructor(
@@ -57,7 +58,14 @@ export class EventProjects implements vscode.Disposable {
 	) {
 		this.subscriptions = [
 			onDidChangeProjectLayout(() => this.refresh()),
-			onDidChangeProjects(() => this.refresh()),
+			onDidChangeProjects(() => {
+				// Completing listProjects can emit this event before its discovery promise resolves.
+				if (this.waitingForDiscovery && projectsSnapshot().complete) {
+					this.waitingForDiscovery = false;
+					return;
+				}
+				this.refresh();
+			}),
 			vscode.workspace.onDidChangeConfiguration(event => this.configurationChanged(event)),
 		];
 		this.refresh();
@@ -96,11 +104,23 @@ export class EventProjects implements vscode.Disposable {
 	refresh(): void {
 		if (!this.disposed && this.rules.list().length) { this.ready = this.refreshProjects(); }
 	}
-	private async refreshProjects(): Promise<void> {
+	rulesChanged(ids: readonly string[], first: boolean): void {
+		const registered = ids.filter(id => this.rules.get(id));
+		for (const known of this.known.values()) {
+			const settings = this.settings.safeRead(known.project.root).settings;
+			known.settings = settings;
+			this.store.setRuleRevisions(known.project.key, Object.fromEntries(registered.map(id => [id, settings?.rules[id]?.revision])), false);
+			this.watch(known);
+		}
+		if (first) { this.ready = this.refreshProjects(false); }
+	}
+	private async refreshProjects(schedule = true): Promise<void> {
 		const serial = ++this.serial;
+		this.waitingForDiscovery = !schedule && !projectsSnapshot().complete;
 		try {
 			const projects = await projectsForWorkspace();
 			if (this.disposed || serial !== this.serial) { return; }
+			this.waitingForDiscovery = false;
 			const complete = projectsSnapshot().complete;
 			const present = new Set(projects.map(project => project.key));
 			for (const project of projects) {
@@ -139,7 +159,7 @@ export class EventProjects implements vscode.Disposable {
 					});
 					this.scheduler.cancelProject(project.key);
 				}
-				if (this.auto(known)) { this.scheduler.schedule(project.root); }
+				if (schedule && this.auto(known)) { this.scheduler.schedule(project.root); }
 			}
 			if (complete) {
 				for (const [key, old] of this.known) {
@@ -151,6 +171,7 @@ export class EventProjects implements vscode.Disposable {
 				}
 			}
 		} catch (error) {
+			if (serial === this.serial) { this.waitingForDiscovery = false; }
 			log.error('Событие проектов: ' + (error instanceof Error ? error.stack ?? error.message : error));
 		}
 	}

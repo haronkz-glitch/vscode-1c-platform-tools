@@ -211,8 +211,9 @@ export interface ScanScope {
 	readonly ruleIds?: readonly string[];
 }
 export type RuleSummary = Pick<RuleDefinition, 'id' | 'area' | 'category' | 'sourceKinds'> & { readonly severity: Severity };
+export type RuleOrigin = 'builtin' | 'user';
 export type RuleDescriptor = Pick<RuleDefinition, 'id' | 'title' | 'description' | 'area' |
-	'category' | 'defaultSeverity' | 'defaultEnabled' | 'sourceKinds'>;
+	'category' | 'defaultSeverity' | 'defaultEnabled' | 'sourceKinds' | 'options'> & { readonly origin: RuleOrigin };
 export type ScanStatus = 'queued' | 'running' | 'completed' | 'partial' | 'noApplicableRules' | 'cancelled' | 'stale' | 'error' | 'unsupported';
 export type PairStatus = 'completed' | 'error' | 'cancelled' | 'stale' | 'unsupported' | 'skipped';
 export interface PairResult {
@@ -228,6 +229,8 @@ export interface ScanResult {
 	readonly requested: ScanScope;
 	readonly selectedRules?: readonly RuleSummary[];
 	readonly ruleRevisions?: Readonly<Record<string, string>>;
+	readonly registryRevision?: number;
+	readonly ruleDefinitionRevisions?: Readonly<Record<string, number>>;
 	readonly ruleEpochs?: Readonly<Record<string, number>>;
 	/** Per-kind inventory completeness for filtered result summaries. */
 	readonly sourceCompleteness?: Partial<Record<SourceKind, boolean>>;

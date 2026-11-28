@@ -1,4 +1,4 @@
-import type { CodeStyleError, IssueFilter, IssueQueryResult, RuleDefinition, ScanResult, ScanScope, ProjectSettings } from '../core/types';
+import type { CodeStyleError, IssueFilter, IssueQueryResult, RuleDescriptor, ScanResult, ScanScope, ProjectSettings } from '../core/types';
 
 export type JsonValue = null | string | number | boolean | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 export type ActionEffect = 'read' | 'settingsWrite' | 'sourceWrite';
@@ -10,7 +10,7 @@ export interface ActionResult {
 }
 /** Only restricted functions, never a mutable service or a VS Code object. */
 export interface ActionContext {
-	listRules(): readonly Pick<RuleDefinition, 'id' | 'title' | 'description' | 'area' | 'category' | 'defaultSeverity' | 'defaultEnabled' | 'sourceKinds'>[];
+	listRules(): readonly RuleDescriptor[];
 	getSettings(projectRoot: string): ProjectSettings | undefined;
 	getIssues(filter?: IssueFilter): IssueQueryResult;
 	check(scope: ScanScope): Promise<ScanResult>;

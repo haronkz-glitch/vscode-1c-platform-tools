@@ -53,8 +53,8 @@ export async function prepareMetadataPropertiesAdapter(owner: PresentationTarget
 				}
 			};
 			const subscriptions = vscode.Disposable.from(
-				onMetadataPresentationChange((uris, event) => {
-					if (uris.has(target.uri) && event.projectKeys.includes(target.projectKey)) {
+				onMetadataPresentationChange((uris, projects) => {
+					if (!uris || (uris.has(target.uri) && projects?.includes(target.projectKey))) {
 						send();
 					}
 				}),

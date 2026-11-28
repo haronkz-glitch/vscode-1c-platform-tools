@@ -130,7 +130,7 @@ suite('Code Style: common-module-type с md-sparrow', () => {
 					assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
 					assert.ok(await store.commit(store.ticket({
 						runId: 'run-' + ++sequence, sequence, project, projectKey: project.key, ruleId: commonModuleTypeRule.id,
-						area: 'metadata', category: 'metadata', severity: settings.severity, target,
+						ruleDefinitionRevision: 1, area: 'metadata', category: 'metadata', severity: settings.severity, target,
 						settingsRevision: settings.revision, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies,
 						cancellation: token,
 					}), pair.issues, pair.checkedPropertyKeys));

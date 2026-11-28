@@ -17,6 +17,17 @@ import { registerActions } from './actions/registerActions';
 import type { JsonValue, ActionContext, ActionResult } from './actions/types';
 import type { IssueFilter, IssueQueryResult, PairState, ProjectSettings, RuleDefinition, RuleDescriptor, ScanResult, ScanScope } from './core/types';
 
+interface RulesChangedEvent { readonly kind: 'added' | 'updated' | 'removed'; readonly ruleIds: readonly string[] }
+
+function describeOptions(options: NonNullable<RuleDefinition['options']>): RuleDescriptor['options'] {
+	return Object.fromEntries(Object.entries(options).map(([name, option]) => [name, {
+		type: option.type, default: option.default,
+		...(option.choices && { choices: [...option.choices] }),
+		...(option.min !== undefined && { min: option.min }),
+		...(option.max !== undefined && { max: option.max }),
+	}]));
+}
+
 /** Sole internal facade for future panel and MCP adapters; no new VS Code commands. */
 export class CodeStyleService implements vscode.Disposable {
 	private readonly rules = new RuleRegistry();
@@ -24,17 +35,21 @@ export class CodeStyleService implements vscode.Disposable {
 	private readonly sources = new SourceRegistry();
 	private readonly settings: SettingsProvider;
 	private readonly engine = new CodeStyleEngine();
-	private readonly store = new IssueStore((id, target) => this.rules.supportsTarget(id, target));
+	private readonly store = new IssueStore((id, target) => this.rules.supportsTarget(id, target),
+		id => this.rules.revisionOf(id), () => this.rules.registryRevision);
 	private readonly planner: ScanPlanner;
 	private readonly scheduler: ScanScheduler;
 	private readonly dispatcher: ActionDispatcher;
 	private readonly publisher: CodeStyleProblemsPublisher;
 	private readonly events: CodeStyleEvents;
 	private readonly settingsEmitter = new vscode.EventEmitter<SettingsChangedEvent>();
+	private readonly rulesEmitter = new vscode.EventEmitter<RulesChangedEvent>();
+	private changingRules = false;
 	private disposed = false;
 
 	readonly onDidChangeIssues = this.store.onDidChange;
 	readonly onDidChangeSettings = this.settingsEmitter.event;
+	readonly onDidChangeRules = this.rulesEmitter.event;
 
 	constructor(context: vscode.ExtensionContext) {
 		registerRules(this.rules);
@@ -68,14 +83,52 @@ export class CodeStyleService implements vscode.Disposable {
 			id: rule.id, title: rule.title, description: rule.description, area: rule.area,
 			category: rule.category, defaultSeverity: rule.defaultSeverity,
 			defaultEnabled: rule.defaultEnabled, sourceKinds: [...rule.sourceKinds],
+			origin: this.rules.originOf(rule.id)!, ...(rule.options && { options: describeOptions(rule.options) }),
 		}));
+	}
+	addUserRule(definition: RuleDefinition): void { this.addUserRules([definition]); }
+	addUserRules(definitions: readonly RuleDefinition[]): void {
+		this.changeRules('added', () => {
+			this.rules.addUserRules(definitions);
+			return definitions.map(rule => rule.id);
+		});
+	}
+	updateUserRule(definition: RuleDefinition): void {
+		this.changeRules('updated', () => {
+			this.rules.updateUserRule(definition);
+			return [definition.id];
+		});
+	}
+	removeUserRule(ruleId: string): boolean {
+		return this.changeRules('removed', () => this.rules.removeUserRule(ruleId) ? [ruleId] : []);
+	}
+	private changeRules(kind: RulesChangedEvent['kind'], mutate: () => readonly string[]): boolean {
+		if (this.disposed) { throw new Error('Сервис Code Style завершил работу.'); }
+		if (this.changingRules) { throw new Error('Предыдущее изменение правил Code Style ещё не завершено.'); }
+		const first = kind === 'added' && this.rules.list().length === 0;
+		let ruleIds: readonly string[];
+		this.changingRules = true;
+		try {
+			ruleIds = mutate();
+			if (!ruleIds.length) { return false; }
+			if (kind !== 'added') {
+				this.scheduler.cancelRules(undefined, ruleIds);
+				this.store.removeRule(ruleIds[0], kind === 'removed');
+			}
+			if (!this.disposed) { this.events.rulesChanged(ruleIds, first); }
+		} finally { this.changingRules = false; }
+		if (!this.disposed) { this.rulesEmitter.fire({ kind, ruleIds }); }
+		return true;
 	}
 	getSettings(projectRoot: string): ProjectSettings | undefined {
 		return this.settings.safeRead(projectRoot).settings;
 	}
 	mayCheckMetadataObject(objectType: string): boolean {
-		return this.rules.list().some(rule => rule.sourceKinds.includes('metadata') &&
-			rule.supportsMetadataObjectType?.(objectType) !== false);
+		return this.rules.list().some(rule => {
+			if (!rule.sourceKinds.includes('metadata')) { return false; }
+			try { return rule.supportsMetadataObjectType?.(objectType) !== false; }
+			catch { return true; }
+		});
 	}
 	/** Reuse the engine's verified descriptor, including for rules that have yet to finish. */
 	applicableMetadataRules(pair: PairState): readonly Pick<RuleDefinition, 'id' | 'showSuccessBadge'>[] {
@@ -117,5 +170,6 @@ export class CodeStyleService implements vscode.Disposable {
 		this.publisher.dispose();
 		this.store.dispose();
 		this.settingsEmitter.dispose();
+		this.rulesEmitter.dispose();
 	}
 }

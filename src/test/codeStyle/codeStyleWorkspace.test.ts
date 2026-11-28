@@ -1,5 +1,8 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
+import * as fs from 'node:fs/promises';
+import { CodeStyleService } from '../../features/codeStyle/service';
+import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
@@ -19,6 +22,36 @@ function folderUri(name: string): vscode.Uri {
 }
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
+	test('0027: полный цикл определения через сервис, Store и Problems', async () => {
+		const root = folderUri('standalone').fsPath;
+		const file = vscode.Uri.joinPath(folderUri('standalone'), 'CommonModules', 'Пример', 'Ext', 'Module.bsl');
+		const bytes = await fs.readFile(file.fsPath);
+		const service = new CodeStyleService(createMockExtensionContext(root));
+		const id = 'workspace-dynamic';
+		const definition = (message: string) => rule(id, { check: ctx => [{ message, location: { uri: ctx.target.uri,
+			range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }] });
+		const events: unknown[] = [];
+		service.onDidChangeRules(event => events.push([event.kind, [...event.ruleIds], service.listRules().some(rule => rule.id === id),
+			service.getIssues({ ruleId: id }).pairStates.length, vscode.languages.getDiagnostics(file).filter(d => d.code === id).length]));
+		const verify = (messages: string[]) => {
+			assert.deepEqual(service.getIssues({ ruleId: id }).issues.map(i => i.message), messages);
+			assert.deepEqual(vscode.languages.getDiagnostics(file).filter(d => d.code === id).map(d => d.message), messages);
+		};
+		try {
+			service.addUserRule(definition('До замены'));
+			const first = await service.scanFiles(root, [file.toString()], [id]);
+			assert.equal(first.status, 'completed', JSON.stringify(first.errors));
+			verify(['До замены']);
+			service.updateUserRule(definition('После замены'));
+			verify([]);
+			assert.equal((await service.scanTargets(root, first.actualTargets, [id])).status, 'completed');
+			verify(['После замены']);
+			assert.ok(service.removeUserRule(id));
+			verify([]);
+			assert.deepEqual(events, [['added', [id], true, 0, 0], ['updated', [id], true, 0, 0], ['removed', [id], false, 0, 0]]);
+			assert.deepEqual(await fs.readFile(file.fsPath), bytes);
+		} finally { service.dispose(); }
+	});
 	test('0052: настройка папки перекрывает общую настройку только в этой папке', () => {
 		const settings = new SettingsProvider(new RuleRegistry());
 		assert.equal(settings.read(folderUri('standalone').fsPath).maxConcurrency, 2);

@@ -11,6 +11,7 @@ const log = logger.scope('code-style');
 const MAX_ACTIVE_JOBS = 2;
 interface Job {
 	scope: ScanScope;
+	remainingScope?: ScanScope;
 	readonly sequence: number;
 	readonly runId: string;
 	readonly background: boolean;
@@ -62,6 +63,7 @@ export class ScanScheduler implements vscode.Disposable {
 	private shortResult(scope: ScanScope, status: ScanResult['status'], runId?: string): ScanResult {
 		return { requested: scope, runId: runId ?? 'code-style-' + (++this.sequence),
 			projectKey: projectKeyOf(scope.projectRoot), actualTargets: [], pairs: [],
+			registryRevision: this.registry.registryRevision, ruleDefinitionRevisions: {},
 			complete: status === 'noApplicableRules', status, issues: 0, errors: [] };
 	}
 	private publish(result: ScanResult, projectGeneration?: number): void {
@@ -78,7 +80,7 @@ export class ScanScheduler implements vscode.Disposable {
 			return Promise.resolve(empty);
 		}
 		if (background) {
-			const waiting = this.queue.find((job) => job.background && !job.source.token.isCancellationRequested && !job.ruleSources.size &&
+			const waiting = this.queue.find((job) => job.background && !job.source.token.isCancellationRequested && !job.remainingScope &&
 				projectKeyOf(job.scope.projectRoot) === projectKeyOf(scope.projectRoot) &&
 				domain(job.scope) === domain(scope));
 			if (waiting) {
@@ -113,7 +115,8 @@ export class ScanScheduler implements vscode.Disposable {
 			const cancelRules = job.source.token.onCancellationRequested(() => {
 				for (const source of job.ruleSources.values()) { source.cancel(); }
 			});
-			void this.planner.scan(job.scope, job.runId, job.sequence, job.source.token, (id) => {
+			const execution = job.remainingScope ?? job.scope;
+			void this.planner.scan(execution, job.runId, job.sequence, job.source.token, (id) => {
 				if (job.source.token.isCancellationRequested) { return job.source.token; }
 				let source = job.ruleSources.get(id);
 				if (!source) { source = new vscode.CancellationTokenSource(); job.ruleSources.set(id, source); }
@@ -125,12 +128,16 @@ export class ScanScheduler implements vscode.Disposable {
 						errors: [{ code: 'scanFailed', message: String(error) }] };
 				})
 				.then((result) => {
-					const terminal = job.source.token.isCancellationRequested ?
-						{ ...result, status: 'cancelled' as const, complete: false } : result;
+					let terminal = this.store.currentScan(result);
+					if (execution !== job.scope) {
+						terminal = { ...terminal, requested: job.scope, complete: false,
+							status: terminal.status === 'error' || terminal.status === 'cancelled' ? terminal.status : 'stale' };
+					}
+					if (job.source.token.isCancellationRequested) { terminal = { ...terminal, status: 'cancelled', complete: false }; }
 					this.publish(terminal, job.projectGeneration);
 					if (job.background && !job.source.token.isCancellationRequested &&
-						result.errors.some(error => error.code === 'sourceInventoryChanged')) {
-						this.scheduleScope(job.scope);
+						terminal.errors.some(error => error.code === 'sourceInventoryChanged')) {
+						this.scheduleScope(job.remainingScope ?? job.scope);
 					}
 					job.resolve(terminal);
 				})
@@ -191,10 +198,9 @@ export class ScanScheduler implements vscode.Disposable {
 		for (const pair of pairs) { this.scheduleScope({ projectRoot: root, mode: 'partial', pairs: [pair] }); }
 	}
 	private cancelQueued(matches: (job: Job) => boolean): void {
-		for (let i = this.queue.length - 1; i >= 0; i--) {
-			const job = this.queue[i];
-			if (!matches(job)) { continue; }
-			this.queue.splice(i, 1);
+		const cancelled = this.queue.filter(matches);
+		for (const job of cancelled) { this.queue.splice(this.queue.indexOf(job), 1); }
+		for (const job of cancelled) {
 			job.source.cancel();
 			const result = this.shortResult(job.scope, 'cancelled', job.runId);
 			this.publish(result, job.projectGeneration);
@@ -212,7 +218,7 @@ export class ScanScheduler implements vscode.Disposable {
 		for (const job of this.running) { if (matches(job)) { job.source.cancel(); } }
 		this.pump();
 	}
-	cancelRules(projectKey: string, ruleIds: readonly string[]): void {
+	cancelRules(projectKey: string | undefined, ruleIds: readonly string[]): void {
 		const cancelled = new Set(ruleIds);
 		const remaining = (scope: ScanScope): ScanScope | undefined => {
 			const direct = scope.mode === 'full' || scope.files?.length || scope.targetKeys?.length;
@@ -221,8 +227,8 @@ export class ScanScheduler implements vscode.Disposable {
 			const pairs = scope.pairs?.filter((pair) => !cancelled.has(pair.ruleId));
 			return ruleIds.length || pairs?.length ? { ...scope, ruleIds, pairs } : undefined;
 		};
-		const pending = this.pending.get(projectKey);
-		if (pending) {
+		for (const [key, pending] of this.pending) {
+			if (projectKey !== undefined && key !== projectKey) { continue; }
 			for (const [id, target] of pending.targets) {
 				const next = [...target.scopes.values()].map(remaining);
 				target.scopes.clear();
@@ -231,23 +237,30 @@ export class ScanScheduler implements vscode.Disposable {
 				}
 				if (!target.scopes.size) { pending.targets.delete(id); }
 			}
-			if (!pending.targets.size) { clearTimeout(pending.timer); this.pending.delete(projectKey); }
+			if (!pending.targets.size) { clearTimeout(pending.timer); this.pending.delete(key); }
 		}
+		const stop = new Set<Job>(), mixed: Job[] = [];
 		for (const job of [...this.queue, ...this.running]) {
-			if (projectKeyOf(job.scope.projectRoot) !== projectKey) { continue; }
-			// Keep the caller's requested scope; the planner reports each cancelled rule.
-			if (!remaining(job.scope)) {
-				job.source.cancel();
+			if (projectKey !== undefined && projectKeyOf(job.scope.projectRoot) !== projectKey) { continue; }
+			const scope = job.remainingScope ?? job.scope;
+			if (scope.ruleIds && !scope.ruleIds.some(id => cancelled.has(id)) && !scope.pairs?.some(pair => cancelled.has(pair.ruleId))) {
 				continue;
 			}
+			const next = remaining(scope);
+			if (!next) { stop.add(job); continue; }
+			job.remainingScope = next;
+			if (this.running.has(job)) { mixed.push(job); }
+		}
+		// Cancellation listeners may immediately enqueue another job. Restrict the old queue first.
+		this.cancelQueued(job => stop.has(job));
+		for (const job of stop) { if (this.running.has(job)) { job.source.cancel(); } }
+		for (const job of mixed) {
 			for (const id of cancelled) {
 				let source = job.ruleSources.get(id);
 				if (!source) { source = new vscode.CancellationTokenSource(); job.ruleSources.set(id, source); }
 				source.cancel();
 			}
 		}
-		this.cancelQueued((job) => job.source.token.isCancellationRequested);
-		this.pump();
 	}
 	cancelProject(projectKey: string, backgroundOnly = false): void {
 		clearTimeout(this.pending.get(projectKey)?.timer);

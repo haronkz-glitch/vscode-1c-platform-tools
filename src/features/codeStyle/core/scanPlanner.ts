@@ -12,12 +12,6 @@ import type {
 } from './types';
 
 const log = logger.scope('code-style');
-function result(scope: ScanScope, runId: string, projectKey: string, status: ScanResult['status'],
-	errors: readonly CodeStyleError[] = []): ScanResult {
-	return { runId, projectKey, requested: scope, actualTargets: [], pairs: [],
-		complete: status === 'completed' || status === 'noApplicableRules',
-		status, issues: 0, errors };
-}
 function requestedErrors(scope: ScanScope, targets: readonly TargetDescriptor[], key: string): CodeStyleError[] {
 	if (scope.mode !== 'partial') { return []; }
 	const foundFiles = new Set(targets.map((target) => canonicalFileUri(target.uri)));
@@ -94,26 +88,30 @@ export class ScanPlanner {
 	async scan(scope: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken,
 		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token): Promise<ScanResult> {
 		const key = projectKeyOf(scope.projectRoot);
-		if (token.isCancellationRequested) { return result(scope, runId, key, 'cancelled'); }
+		const registryRevision = this.rules.registryRevision;
+		const ruleDefinitionRevisions: Record<string, number> = Object.create(null);
+		const result = (status: ScanResult['status'], errors: readonly CodeStyleError[] = []): ScanResult =>
+			this.store.currentScan({ runId, projectKey: key, requested: scope, registryRevision, ruleDefinitionRevisions,
+				actualTargets: [], pairs: [], complete: status === 'noApplicableRules', status, issues: 0, errors });
+		if (token.isCancellationRequested) { return result('cancelled'); }
 		if (scope.mode === 'partial' && !scope.files?.length && !scope.targetKeys?.length && !scope.pairs?.length) {
-			return result(scope, runId, key, 'unsupported', [{
+			return result('unsupported', [{
 				code: 'emptyScope', projectKey: key, message: 'Для частичной проверки укажите файл, цель или пару.',
 			}]);
 		}
-		if (this.rules.list().length === 0) { return result(scope, runId, key, 'noApplicableRules'); }
+		if (this.rules.list().length === 0) { return result('noApplicableRules'); }
 
 		// Capture settings and register the current revision BEFORE any project-resolution await.
 		// Commit will also re-check the live per-rule revision inside IssueStore.
 		const configured = this.settings.safeRead(scope.projectRoot);
 		if (!configured.settings) {
-			return result(scope, runId, key, 'error', [{
+			return result('error', [{
 				code: 'invalidSettings', message: configured.error ?? 'Настройки недоступны.', projectKey: key,
 			}]);
 		}
 		const effective = configured.settings;
 		const registry = this.rules.list();
 		const revisions = Object.fromEntries(registry.map((rule) => [rule.id, effective.rules[rule.id]?.revision]));
-		this.store.setRuleRevisions(key, revisions);
 		const pairsOnly = scope.mode === 'partial' && (scope.pairs?.length ?? 0) > 0 &&
 			!scope.files?.length && !scope.targetKeys?.length;
 		const requestedIds = scope.ruleIds
@@ -122,11 +120,13 @@ export class ScanPlanner {
 		const selected = this.rules.select(effective, { ruleIds: requestedIds, kinds: scope.sourceKinds });
 		const relevant = registry.filter((rule) => (!requestedIds || requestedIds.includes(rule.id)) &&
 			(!scope.sourceKinds || rule.sourceKinds.some((kind) => scope.sourceKinds!.includes(kind))));
+		for (const rule of relevant) { ruleDefinitionRevisions[rule.id] = this.rules.revisionOf(rule.id)!; }
+		this.store.setRuleRevisions(key, revisions);
 		const errors: CodeStyleError[] = relevant.flatMap((rule) => configured.ruleErrors?.[rule.id] ?
 			[{ code: 'invalidSettings', projectKey: key, ruleId: rule.id, message: configured.ruleErrors[rule.id] }] : []);
 		const ruleEpochs = Object.fromEntries(relevant.map((rule) => [rule.id, this.store.ruleGeneration(key, rule.id)]));
 		if (selected.length === 0) {
-			return { ...result(scope, runId, key, errors.length ? 'error' : 'noApplicableRules', errors), ruleEpochs };
+			return { ...result(errors.length ? 'error' : 'noApplicableRules', errors), ruleEpochs };
 		}
 		const inventoryEpoch = this.store.inventoryRevision(key);
 		const projectEpoch = this.store.projectGeneration(key);
@@ -135,13 +135,13 @@ export class ScanPlanner {
 		try { resolvedProject = await projectByExplicitRoot(scope.projectRoot); }
 		catch (error) {
 			log.error('Разрешение проекта: ' + (error instanceof Error ? error.stack ?? error.message : String(error)));
-			return result(scope, runId, key, 'error', [{
+			return result('error', [{
 				code: 'projectResolveFailed', message: error instanceof Error ? error.message : String(error),
 				projectKey: key,
 			}]);
 		}
 		if (!resolvedProject) {
-			return result(scope, runId, key, 'unsupported', [{
+			return result('unsupported', [{
 				code: 'unknownProject', message: 'Проект отсутствует среди известных проектов и кандидатов.', projectKey: key,
 			}]);
 		}
@@ -150,7 +150,7 @@ export class ScanPlanner {
 			const known = new Set(sourceRoots(project).map((root) => root.key));
 			const missingSources = scope.sourceKeys.filter((sourceKey) => !known.has(sourceKey));
 			if (missingSources.length) {
-				return result(scope, runId, key, 'unsupported', missingSources.map((sourceKey) => ({
+				return result('unsupported', missingSources.map((sourceKey) => ({
 					code: 'unknownSource', sourceKey, projectKey: key,
 					message: 'В проекте отсутствует запрошенный источник: ' + sourceKey,
 				})));
@@ -169,7 +169,7 @@ export class ScanPlanner {
 			registry.every((rule) => rule.sourceKinds.every((kind) => !matchesSelectors(scope, kind) || scope.sourceKinds!.includes(kind)));
 		if (kinds.length === 0) {
 			const explicit = scope.mode === 'partial' && Boolean(scope.files?.length || scope.targetKeys?.length || scope.pairs?.length);
-			return { ...result(scope, runId, key, explicit ? 'unsupported' : 'noApplicableRules',
+			return { ...result(explicit ? 'unsupported' : 'noApplicableRules',
 				explicit ? [{ code: 'unsupportedSource', message: 'Нет поставщика для выбранной цели.', projectKey: key }] : []),
 				selectedRules };
 		}
@@ -224,7 +224,7 @@ export class ScanPlanner {
 			for (const rule of rules) {
 				tickets.set(rule.id, this.store.ticket({
 					runId, sequence, project, projectKey: key, projectGeneration: projectEpoch,
-					ruleId: rule.id, settingsGeneration: ruleEpochs[rule.id],
+					ruleId: rule.id, settingsGeneration: ruleEpochs[rule.id], ruleDefinitionRevision: ruleDefinitionRevisions[rule.id],
 					area: rule.area, category: rule.category, severity: effective.rules[rule.id].severity,
 					target, settingsRevision: effective.rules[rule.id].revision,
 					sourceVersion: '', cancellation: cancellationForRule(rule.id),
@@ -288,7 +288,7 @@ export class ScanPlanner {
 		if (!token.isCancellationRequested && inventoryCurrent) {
 			const confirmed = { projectKey: key, projectGeneration: projectEpoch, inventoryGeneration: inventoryEpoch, sequence,
 				ruleIds: selected.filter(rule => !cancellationForRule(rule.id).isCancellationRequested).map(rule => rule.id),
-				ruleEpochs, applicablePairs: applicable };
+				ruleEpochs, ruleDefinitionRevisions, applicablePairs: applicable };
 			if (scope.mode === 'full' && enumerateComplete) {
 				inventoryCurrent = this.store.reconcileFull({ ...confirmed, kinds, sourceKeys: inventorySources });
 			} else {
@@ -332,9 +332,10 @@ export class ScanPlanner {
 		else if (checkedTargets.size > 0) { status = 'partial'; }
 		else if (pairs.some((pair) => pair.status === 'stale')) { status = 'stale'; }
 		else { status = 'error'; }
-		return { runId, projectKey: key, requested: scope, selectedRules, ruleRevisions, ruleEpochs, sourceCompleteness,
+		return this.store.currentScan({ runId, projectKey: key, requested: scope, registryRevision, ruleDefinitionRevisions,
+			selectedRules, ruleRevisions, ruleEpochs, sourceCompleteness,
 			inventoryCurrent, inventoryEpoch, inventorySources, allTargetKinds,
 			actualTargets: [...new Set(pairs.map((pair) => pair.targetKey))].sort(compareText), pairs,
-			inventoryRevision, complete: finished, status, issues: acceptedCount, errors };
+			inventoryRevision, complete: finished, status, issues: acceptedCount, errors });
 	}
 }

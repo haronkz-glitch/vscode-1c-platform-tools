@@ -2,11 +2,9 @@ import * as assert from 'node:assert';
 import * as vscode from 'vscode';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
-import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { ConfigurationProperties, MetadataProperties, RuleContext, SourceProvider, TargetDescriptor } from '../../features/codeStyle/core/types';
 import { commonModuleTypeRule } from '../../features/codeStyle/rules/metadata/common-module-type.check';
-import { registerRules } from '../../features/codeStyle/rules/registerRules';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { effective, environment, token, type Environment } from './helpers';
 
@@ -68,14 +66,8 @@ async function check(input: RuleContext) {
 }
 
 suite('Code Style: common-module-type', () => {
-	test('Регистрирует правило с заданными настройками и проверяет только общие модули', async () => {
-		const registry = new RuleRegistry();
-		registerRules(registry);
-		assert.deepStrictEqual(registry.list().map((rule) => rule.id), [
-			'common-module-type', 'db-object-anyref-type', 'db-object-ref-non-ref-type',
-		]);
-		const rule = registry.get('common-module-type');
-		assert.ok(rule);
+	test('Объявляет настройки правила и проверяет только общие модули', async () => {
+		const rule = commonModuleTypeRule;
 		assert.strictEqual(rule.title, 'Некорректный тип общего модуля');
 		assert.strictEqual(rule.area, 'metadata');
 		assert.strictEqual(rule.category, 'metadata');

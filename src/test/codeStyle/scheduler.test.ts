@@ -8,9 +8,21 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import type { ScanResult, ScanScope } from '../../features/codeStyle/core/types';
 import { environment, type Environment, rule, deferred } from './helpers';
+import { loadSubject } from './loadSubject';
+import * as identity from '../../features/codeStyle/core/identity';
+import { logger } from '../../shared/logger';
 suite('Code Style: очередь', () => {
 	let e: Environment;
 	let scheduler: ScanScheduler;
+	let Scheduler: typeof ScanScheduler;
+	const timers = { setTimeout, clearTimeout, now: Date.now };
+	suiteSetup(async () => {
+		({ ScanScheduler: Scheduler } = await loadSubject<{ ScanScheduler: typeof ScanScheduler }>('core/scheduler.ts',
+			{ vscode, '../../../shared/logger': { logger }, './identity': identity }, {
+				setTimeout: (run: () => void, delay: number) => timers.setTimeout(run, delay),
+				clearTimeout: (id?: NodeJS.Timeout) => timers.clearTimeout(id), Date: { now: () => timers.now() },
+			}));
+	});
 	let rules: RuleRegistry;
 	let calls: {
 		scope: ScanScope;
@@ -34,7 +46,7 @@ suite('Code Style: очередь', () => {
 			}
 		}
 		const planner = new ControlledPlanner(rules, new SourceRegistry(), new SettingsProvider(rules), new CodeStyleEngine(), e.store);
-		scheduler = new ScanScheduler(planner, rules, e.store);
+		scheduler = new Scheduler(planner, rules, e.store);
 	});
 	teardown(async () => {
 		scheduler.dispose();
@@ -56,15 +68,12 @@ suite('Code Style: очередь', () => {
 		}
 	});
 	function clock() {
-		const originalSet = globalThis.setTimeout;
-		const originalClear = globalThis.clearTimeout;
-		const originalNow = Date.now;
 		let time = 0;
-		Date.now = () => time;
+		timers.now = () => time;
 		const callbacks = new Map<number, () => void>();
 		let next = 0;
-		globalThis.setTimeout = ((callback: () => void) => { callbacks.set(++next, callback); return next; }) as unknown as typeof setTimeout;
-		globalThis.clearTimeout = ((id: number) => { callbacks.delete(id); }) as unknown as typeof clearTimeout;
+		timers.setTimeout = ((callback: () => void) => { callbacks.set(++next, callback); return next; }) as unknown as typeof setTimeout;
+		timers.clearTimeout = ((id: number) => { callbacks.delete(id); }) as unknown as typeof clearTimeout;
 		return { callbacks, advance: (delay: number) => { time += delay; },
 			fire: () => {
 				assert.strictEqual(callbacks.size, 1);
@@ -72,7 +81,7 @@ suite('Code Style: очередь', () => {
 				callbacks.delete(id);
 				callback();
 			},
-			restore: () => { Date.now = originalNow; globalThis.setTimeout = originalSet; globalThis.clearTimeout = originalClear; } };
+			restore: () => { Object.assign(timers, { now: Date.now, setTimeout, clearTimeout }); } };
 	}
 	test('0047: Объединение событий debounce', async () => {
 		const time = clock();
@@ -222,5 +231,59 @@ suite('Code Style: очередь', () => {
 		assert.strictEqual(publications, before);
 		assert.strictEqual((await scheduler.run({ projectRoot: e.root, mode: 'full' })).status, 'cancelled');
 		subscription.dispose();
+	});
+	test('0018: изменение определения сохраняет соседнее правило в работе, очереди и debounce другого проекта', async () => {
+		rules.addUserRules([rule('changed'), rule('neighbor')]);
+		const ids = ['changed', 'neighbor'];
+		const time = clock();
+		const active = scheduler.run({ projectRoot: e.root, mode: 'full', ruleIds: ids });
+		const other = scheduler.run({ projectRoot: e.root + '-another', mode: 'full', ruleIds: ids });
+		const queued = scheduler.run({ projectRoot: e.root + '-queued', mode: 'full', ruleIds: ids });
+		try {
+			scheduler.schedule(e.root + '-deferred', undefined, ids);
+			rules.updateUserRule(rule('changed'));
+			scheduler.cancelRules(undefined, ['changed']);
+			for (const call of calls) {
+				assert.ok(call.ruleToken('changed').isCancellationRequested);
+				assert.equal(call.ruleToken('neighbor').isCancellationRequested, false);
+				assert.equal(call.token.isCancellationRequested, false);
+			}
+			time.advance(300);
+			time.fire();
+			calls[0].finish(result(calls[0].scope));
+			calls[1].finish(result(calls[1].scope));
+			await Promise.all([active, other]);
+			await new Promise<void>(done => setImmediate(done));
+			assert.deepEqual(calls.slice(2).map(call => call.scope.ruleIds), [['neighbor'], ['neighbor']]);
+			for (const call of calls.slice(2)) { call.finish(result(call.scope)); }
+			const last = await queued;
+			assert.deepEqual(last.requested.ruleIds, ids);
+			assert.equal(last.complete, false);
+		} finally { time.restore(); }
+	});
+	test('0018: обработчик отмены может добавить работу после ограничения старой очереди', async () => {
+		rules.addUserRules([rule('changed'), rule('neighbor')]);
+		const current = scheduler.run({ projectRoot: e.root, mode: 'full', ruleIds: ['changed'] });
+		const other = e.root + '-other';
+		let added: Promise<ScanResult> | undefined;
+		calls[0].ruleToken('changed').onCancellationRequested(() => {
+			added = scheduler.run({ projectRoot: other, mode: 'full', ruleIds: ['changed'] });
+		});
+		let changed = false;
+		scheduler.onDidChangeScanState(event => {
+			if (event.status !== 'queued' || changed) { return; }
+			changed = true;
+			rules.updateUserRule(rule('changed'));
+			scheduler.cancelRules(undefined, ['changed']);
+		});
+		const queued = scheduler.run({ projectRoot: other, mode: 'full', ruleIds: ['changed', 'neighbor'] });
+		assert.deepEqual(calls[1].scope.ruleIds, ['neighbor']);
+		for (const call of calls) { call.finish(result(call.scope)); }
+		await Promise.all([current, queued]);
+		await new Promise<void>(done => setImmediate(done));
+		assert.deepEqual(calls[2].scope.ruleIds, ['changed']);
+		assert.equal(calls[2].ruleToken('changed').isCancellationRequested, false);
+		calls[2].finish(result(calls[2].scope));
+		await added;
 	});
 });

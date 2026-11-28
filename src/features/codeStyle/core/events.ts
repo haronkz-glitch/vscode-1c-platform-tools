@@ -68,6 +68,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 		);
 	}
 
+	rulesChanged(ids: readonly string[], first = false): void {
+		this.projects.rulesChanged(ids, first);
+	}
 	private fileKind(known: KnownProject | undefined, file: string): SourceKind | undefined {
 		if (!known || (!isBsl(file) && !isMetadata(file)) || !sourceForFile(known.project, file)) { return undefined; }
 		if (isMetadata(file)) { return 'metadata'; }

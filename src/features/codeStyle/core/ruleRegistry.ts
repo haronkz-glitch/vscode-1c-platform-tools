@@ -1,5 +1,5 @@
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, SOURCE_KINDS } from './types';
-import type { RuleDefinition, RuleArea, RuleCategory, SourceKind, ProjectSettings, TargetDescriptor } from './types';
+import type { RuleDefinition, RuleArea, RuleCategory, RuleOrigin, SourceKind, ProjectSettings, TargetDescriptor } from './types';
 import { compareText } from './identity';
 
 const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T =>
@@ -27,9 +27,11 @@ const validOption = (value: unknown): boolean => {
 };
 
 export class RuleRegistry {
-	private readonly entries = new Map<string, RuleDefinition>();
+	private readonly entries = new Map<string, { definition: RuleDefinition; revision: number; origin: RuleOrigin }>();
+	private revision = 0;
+	get registryRevision(): number { return this.revision; }
 
-	register(definition: RuleDefinition): void {
+	private validate(definition: RuleDefinition): void {
 		if (!definition || typeof definition.id !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(definition.id) ||
 			!validText(definition.title) || !validText(definition.description) ||
 			!oneOf(RULE_AREAS, definition.area) || !oneOf(RULE_CATEGORIES, definition.category) ||
@@ -44,20 +46,56 @@ export class RuleRegistry {
 			(definition.fix !== undefined && typeof definition.fix !== 'function') ||
 			(definition.options !== undefined && (!record(definition.options) ||
 				Object.entries(definition.options).some(([name, value]) => !/^[a-z][a-zA-Z0-9]*$/.test(name) || !validOption(value))))) {
-			throw new Error('Некорректное определение правила Code Style.');
+			throw new Error('Некорректное определение правила Code Style: ' + (definition?.id ?? 'без ID'));
 		}
-		if (this.entries.has(definition.id)) {
-			throw new Error(`Правило Code Style уже зарегистрировано: ${definition.id}`);
+	}
+	private add(definitions: readonly RuleDefinition[], origin: RuleOrigin): void {
+		const ids = new Set<string>();
+		for (const definition of definitions) {
+			this.validate(definition);
+			if (this.entries.has(definition.id) || ids.has(definition.id)) {
+				throw new Error(`Правило Code Style уже зарегистрировано: ${definition.id}`);
+			}
+			ids.add(definition.id);
 		}
-		this.entries.set(definition.id, definition);
+		for (const definition of definitions) {
+			this.entries.set(definition.id, { definition, origin, revision: ++this.revision });
+		}
+	}
+	register(definition: RuleDefinition): void { this.add([definition], 'builtin'); }
+	addUserRules(definitions: readonly RuleDefinition[]): void { this.add(definitions, 'user'); }
+	private isUser(id: string): boolean {
+		const entry = this.entries.get(id);
+		if (entry?.origin === 'builtin') {
+			throw new Error('Нельзя изменить встроенное правило Code Style: ' + id);
+		}
+		return !!entry;
+	}
+	updateUserRule(definition: RuleDefinition): void {
+		this.validate(definition);
+		if (!this.isUser(definition.id)) { throw new Error('Неизвестное правило Code Style: ' + definition.id); }
+		this.entries.set(definition.id, { definition, origin: 'user', revision: ++this.revision });
+	}
+	removeUserRule(id: string): boolean {
+		if (!this.isUser(id)) { return false; }
+		this.entries.delete(id);
+		this.revision++;
+		return true;
 	}
 
-	get(id: string): RuleDefinition | undefined { return this.entries.get(id); }
+	revisionOf(id: string): number | undefined { return this.entries.get(id)?.revision; }
+	originOf(id: string): RuleOrigin | undefined { return this.entries.get(id)?.origin; }
+	get(id: string): RuleDefinition | undefined { return this.entries.get(id)?.definition; }
 	supportsTarget(id: string, target: TargetDescriptor): boolean {
 		const rule = this.get(id);
-		return !!rule && rule.sourceKinds.includes(target.sourceKind) && rule.supportsTarget?.(target) !== false;
+		if (!rule?.sourceKinds.includes(target.sourceKind)) { return false; }
+		// Views must retain neighboring findings while the engine reports a broken predicate.
+		try { return rule.supportsTarget?.(target) !== false; }
+		catch { return true; }
 	}
-	list(): readonly RuleDefinition[] { return [...this.entries.values()].sort((a, b) => compareText(a.id, b.id)); }
+	list(): readonly RuleDefinition[] {
+		return Array.from(this.entries.values(), entry => entry.definition).sort((a, b) => compareText(a.id, b.id));
+	}
 	select(settings: ProjectSettings, filters: {
 		ruleIds?: readonly string[];
 		areas?: readonly RuleArea[];

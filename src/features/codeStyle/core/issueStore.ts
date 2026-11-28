@@ -15,6 +15,7 @@ export interface CommitTicket {
 	readonly projectKey: string;
 	readonly project: ProjectRef;
 	readonly ruleId: string;
+	readonly ruleDefinitionRevision: number;
 	readonly area: RuleArea;
 	readonly category: RuleCategory;
 	readonly severity: Severity;
@@ -79,7 +80,9 @@ export class IssueStore implements vscode.Disposable {
 	private disposed = false;
 	private revisionResolver?: (projectKey: string, ruleId: string) => string | undefined;
 
-	constructor(private readonly appliesToTarget?: (ruleId: string, target: TargetDescriptor) => boolean) {}
+	constructor(private readonly appliesToTarget?: (ruleId: string, target: TargetDescriptor) => boolean,
+		private readonly definitionRevision?: (id: string) => number | undefined,
+		private readonly registryRevision?: () => number) {}
 
 	readonly onDidChange = this.emitter.event;
 	setRevisionResolver(resolve: (projectKey: string, ruleId: string) => string | undefined): void {
@@ -128,7 +131,7 @@ export class IssueStore implements vscode.Disposable {
 		};
 	}
 
-	setRuleRevisions(projectKey: string, revisions: Readonly<Record<string, string | undefined>>): readonly string[] {
+	setRuleRevisions(projectKey: string, revisions: Readonly<Record<string, string | undefined>>, refreshBadges = true): readonly string[] {
 		const uris = new Set<string>(), rules = new Set<string>();
 		for (const [ruleId, revision] of Object.entries(revisions)) {
 			const key = configKey(projectKey, ruleId);
@@ -148,7 +151,7 @@ export class IssueStore implements vscode.Disposable {
 				if (rules.has(pair.ticket.ruleId)) {
 					pair.stale = true;
 					for (const uri of presentationUris(pair)) { uris.add(uri); }
-				} else if (pair.ticket.target.sourceKind === 'metadata' && !uris.has(pair.ticket.target.uri) &&
+				} else if (refreshBadges && pair.ticket.target.sourceKind === 'metadata' && !uris.has(pair.ticket.target.uri) &&
 					changedIds.some(id => this.appliesToTarget?.(id, pair.ticket.target))) {
 					// Enabling a rule with no stored pair can invalidate a sibling's green badge.
 					uris.add(pair.ticket.target.uri);
@@ -161,6 +164,7 @@ export class IssueStore implements vscode.Disposable {
 
 	private isTicketCurrent(ticket: CommitTicket, allowCancelled = false): boolean {
 		if (this.disposed || (!allowCancelled && ticket.cancellation.isCancellationRequested) ||
+			!this.definitionCurrent(ticket.ruleId, ticket.ruleDefinitionRevision) ||
 			this.settings.get(configKey(ticket.projectKey, ticket.ruleId)) !== ticket.settingsRevision ||
 			this.ruleGeneration(ticket.projectKey, ticket.ruleId) !== ticket.settingsGeneration ||
 			(this.revisionResolver !== undefined &&
@@ -172,6 +176,9 @@ export class IssueStore implements vscode.Disposable {
 		}
 		const id = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
 		return Math.max(this.pairs.get(id)?.lastSequence ?? 0, this.removedAt.get(id) ?? 0) <= ticket.sequence;
+	}
+	private definitionCurrent(id: string, revision: number | undefined): boolean {
+		return !this.definitionRevision || (revision !== undefined && this.definitionRevision(id) === revision);
 	}
 	/** Verify files and symlink boundaries inside Store rather than trusting the planner. */
 	private async verifyCurrentVersions(ticket: CommitTicket, allowDirty = false): Promise<boolean> {
@@ -375,6 +382,25 @@ export class IssueStore implements vscode.Disposable {
 		}
 		this.fire('remove', uris, [key], rules);
 	}
+	removeRule(ruleId: string, removed: boolean): void {
+		const uris = new Set<string>(), projects = new Set<string>();
+		for (const [id, pair] of this.pairs) {
+			if (pair.ticket.ruleId !== ruleId) { continue; }
+			projects.add(pair.ticket.projectKey);
+			for (const uri of presentationUris(pair)) { uris.add(uri); }
+			this.reindex(id, pair);
+			this.pairs.delete(id);
+		}
+		for (const key of this.removedAt.keys()) {
+			if (JSON.parse(key)[1] === ruleId) { this.removedAt.delete(key); }
+		}
+		if (removed) {
+			for (const key of this.settings.keys()) {
+				if (JSON.parse(key)[1] === ruleId) { this.settings.delete(key); this.settingsEpoch.delete(key); }
+			}
+		}
+		if (projects.size) { this.fire('remove', uris, projects, [ruleId]); }
+	}
 	/** Prune only an unchanged, complete inventory of selected rules/source kinds. */
 	reconcileFull(input: {
 		projectKey: string;
@@ -383,6 +409,7 @@ export class IssueStore implements vscode.Disposable {
 		sequence: number;
 		ruleIds: readonly string[];
 		ruleEpochs?: Readonly<Record<string, number>>;
+		ruleDefinitionRevisions?: Readonly<Record<string, number>>;
 		kinds: readonly SourceKind[];
 		sourceKeys?: readonly string[];
 		applicablePairs: ReadonlySet<string>;
@@ -393,6 +420,7 @@ export class IssueStore implements vscode.Disposable {
 		for (const [key, pair] of [...this.pairs]) {
 			if (pair.ticket.projectKey !== input.projectKey ||
 				!input.ruleIds.includes(pair.ticket.ruleId) ||
+				!this.definitionCurrent(pair.ticket.ruleId, input.ruleDefinitionRevisions?.[pair.ticket.ruleId]) ||
 				(input.ruleEpochs && input.ruleEpochs[pair.ticket.ruleId] !==
 					this.ruleGeneration(input.projectKey, pair.ticket.ruleId)) ||
 				!input.kinds.includes(pair.ticket.target.sourceKind) ||
@@ -409,6 +437,16 @@ export class IssueStore implements vscode.Disposable {
 	}
 	static pairId(projectKey: string, ruleId: string, targetKey: string): string {
 		return pairKey(projectKey, ruleId, targetKey);
+	}
+	currentScan(scan: ScanResult): ScanResult {
+		if (!this.registryRevision || scan.registryRevision === this.registryRevision() ||
+			scan.status === 'queued' || scan.status === 'running') { return scan; }
+		const current = (id: string) => this.definitionCurrent(id, scan.ruleDefinitionRevisions?.[id]);
+		const pairs = scan.pairs.filter(pair => current(pair.ruleId));
+		return { ...scan, pairs, issues: pairs.reduce((total, pair) => total + pair.issues, 0),
+			errors: scan.errors.filter(error => error.ruleId ? current(error.ruleId) : !error.sourceKind || !scan.selectedRules ||
+				scan.selectedRules.some(rule => current(rule.id) && rule.sourceKinds.includes(error.sourceKind!))), complete: false,
+			status: scan.status === 'cancelled' || scan.status === 'error' ? scan.status : 'stale' };
 	}
 	recordScan(scan: ScanResult, projectGeneration = this.projectGeneration(scan.projectKey)): boolean {
 		if (this.disposed || this.projectGeneration(scan.projectKey) !== projectGeneration) { return false; }
@@ -485,8 +523,9 @@ export class IssueStore implements vscode.Disposable {
 	}
 	query(filter: IssueFilter = {}): IssueQueryResult {
 		const scopedStates = this.getPairStates({ ...filter, status: 'all' });
-		const summary = summarizeScans(this.scans.values(), scopedStates, filter, {
+		const summary = summarizeScans(Array.from(this.scans.values(), scan => this.currentScan(scan)), scopedStates, filter, {
 			inventory: (key) => this.inventoryRevision(key),
+			registryCurrent: scan => !this.registryRevision || scan.registryRevision === this.registryRevision(),
 			ruleCurrent: (scan, id) => {
 				if (scan.ruleEpochs?.[id] !== this.ruleGeneration(scan.projectKey, id)) { return false; }
 				const revision = scan.ruleRevisions?.[id];

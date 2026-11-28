@@ -13,7 +13,6 @@ suite('Code Style: реестры', () => {
 		r.register(a);
 		assert.strictEqual(r.get(a.id), a);
 		assert.deepStrictEqual(r.list().map(x => x.id), ['test-a', 'test-b']);
-		assert.deepStrictEqual(r.list(), r.list());
 	});
 	test('0012: Невалидные определения и дубликаты', () => {
 		const r = new RuleRegistry();

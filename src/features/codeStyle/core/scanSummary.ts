@@ -4,6 +4,7 @@ import type { CodeStyleError, IssueFilter, IssueQueryResult, RuleSummary, ScanRe
 type States = IssueQueryResult['pairStates'];
 interface Revisions {
 	inventory(projectKey: string): number;
+	registryCurrent(scan: ScanResult): boolean;
 	ruleCurrent(scan: ScanResult, ruleId: string): boolean;
 }
 interface Selection {
@@ -73,7 +74,7 @@ function matchesError(error: CodeStyleError, scan: ScanResult, selection: Select
 		(!error.ruleId || error.ruleId === rule.id) && (!error.sourceKind || rule.sourceKinds.includes(error.sourceKind)));
 }
 function completeFor(scan: ScanResult, selection: Selection, states: States, revisions: Revisions): boolean {
-	if (scan.status === 'cancelled' || scan.status === 'stale') { return false; }
+	if (scan.status === 'cancelled' || scan.status === 'stale' || !revisions.registryCurrent(scan)) { return false; }
 	if (scan.requested.mode === 'full' && scan.inventoryEpoch !== undefined &&
 		revisions.inventory(scan.projectKey) !== scan.inventoryEpoch) { return false; }
 	const rules = scan.selectedRules?.filter((rule) => matchesRule(selection.filter, rule)) ?? [];

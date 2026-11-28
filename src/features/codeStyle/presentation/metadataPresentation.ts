@@ -5,7 +5,6 @@ import type { MetadataLeafTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSe
 import { formatOfFile } from '../../../shared/objectPaths';
 import { canonicalFileUri, projectKeyOf, sourceKeyOf, targetKeyOf } from '../core/identity';
 import { isStoredFieldCollection, storedFieldCollection, storedFieldTypeKey, tabularSectionPath } from '../core/metadataPropertyKeys';
-import type { StoreChange } from '../core/types';
 import { getCodeStyleService } from '../registerCodeStyleFeature';
 import { MetadataBadgeCache } from './metadataBadge';
 import { aggregateMetadataStatus, neutral, subtreeStatus, type MetadataPresentation, type PropertyDiagnostics } from './metadataStatus';
@@ -13,6 +12,7 @@ import { aggregateMetadataStatus, neutral, subtreeStatus, type MetadataPresentat
 export type { PropertyDiagnostic, PropertyDiagnostics } from './metadataStatus';
 
 export interface PresentationTarget {
+	readonly objectType?: string;
 	readonly projectKey: string;
 	readonly sourceKey: string;
 	readonly targetKey: string;
@@ -21,18 +21,19 @@ export interface PresentationTarget {
 
 export function metadataPresentationTarget(projectRoot: string, uri: vscode.Uri | undefined,
 	objectType: string, belonging: string | undefined, sourceKind: string, sourceRoot?: string): PresentationTarget | undefined {
-	if (!uri || !sourceRoot || isAdopted(belonging) || !getCodeStyleService()?.mayCheckMetadataObject(objectType)) { return undefined; }
+	if (!uri || !sourceRoot || isAdopted(belonging) || !getCodeStyleService()) { return undefined; }
 	const kind = sourceKind === 'main' ? 'configuration' : sourceKind;
 	if (kind !== 'configuration' && kind !== 'extension') { return undefined; }
 	const projectKey = projectKeyOf(projectRoot);
 	const sourceKey = sourceKeyOf({ key: projectKey }, { kind, format: formatOfFile(uri.fsPath), root: sourceRoot });
-	return { projectKey, sourceKey, targetKey: targetKeyOf({ key: sourceKey }, 'metadata', uri.fsPath), uri: canonicalFileUri(uri.toString()) };
+	return { projectKey, sourceKey, objectType, targetKey: targetKeyOf({ key: sourceKey }, 'metadata', uri.fsPath), uri: canonicalFileUri(uri.toString()) };
 }
 
 export function metadataPresentation(target: PresentationTarget): MetadataPresentation {
 	const service = getCodeStyleService();
 	if (!service) { return neutral; }
 	try {
+		if (target.objectType && !service.mayCheckMetadataObject(target.objectType)) { return neutral; }
 		const { pairStates, issues } = service.getIssues({ ...target, status: 'current' }, { includeScans: false });
 		const pairs = pairStates.filter(pair => pair.uri === target.uri);
 		const [owner] = pairs;
@@ -52,10 +53,13 @@ export function savedPropertyDiagnostics(target: PresentationTarget, displayedVe
 	return displayedVersion && result.sourceVersion === displayedVersion ? result.fields : {};
 }
 
-export function onMetadataPresentationChange(listener: (uris: ReadonlySet<string>, event: StoreChange) => void): vscode.Disposable {
-	return getCodeStyleService()?.onDidChangeIssues(event => {
-		listener(new Set(event.uris.map(canonicalFileUri)), event);
-	}) ?? new vscode.Disposable(() => undefined);
+export function onMetadataPresentationChange(listener: (uris?: ReadonlySet<string>, projects?: readonly string[]) => void): vscode.Disposable {
+	const service = getCodeStyleService();
+	if (!service) { return new vscode.Disposable(() => undefined); }
+	return vscode.Disposable.from(
+		service.onDidChangeIssues(event => listener(new Set(event.uris.map(canonicalFileUri)), event.projectKeys)),
+		service.onDidChangeRules(() => listener())
+	);
 }
 
 type TreeItem = MetadataLeafTreeItem | MetadataObjectNodeTreeItem | MetadataObjectSectionTreeItem;
@@ -67,11 +71,11 @@ export class MetadataTreePresentation {
 
 	constructor(context: vscode.ExtensionContext, refresh: (item: TreeItem) => void) {
 		this.icons = new MetadataBadgeCache(context.globalStorageUri);
-		context.subscriptions.push(onMetadataPresentationChange((uris, event) => {
-			for (const uri of uris) {
+		context.subscriptions.push(onMetadataPresentationChange((uris, projects) => {
+			for (const uri of uris ?? this.rendered.keys()) {
 				for (const item of this.rendered.get(uri) ?? []) {
 					const target = ('owner' in item ? item.owner : item).presentationTarget;
-					if (target && event.projectKeys.includes(target.projectKey)) {
+					if (target && (!projects || projects.includes(target.projectKey))) {
 						this.cache.delete(target);
 						refresh(item);
 					}

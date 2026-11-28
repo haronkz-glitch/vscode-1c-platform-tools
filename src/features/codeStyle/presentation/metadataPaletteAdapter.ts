@@ -48,13 +48,13 @@ export class MetadataPaletteAdapter implements Disposable {
 	private readonly presentationChanges: Disposable;
 
 	constructor(private readonly palette: PropertyPaletteViewProvider, owner: string) {
-		this.presentationChanges = onMetadataPresentationChange((uris, event) => {
+		this.presentationChanges = onMetadataPresentationChange((uris, projects) => {
 			const snapshot = palette.diagnostics;
 			if (!snapshot || palette.owner !== owner) {
 				return;
 			}
 			const { target, version } = snapshot;
-			if (event.projectKeys.includes(target.projectKey) && uris.has(target.uri)) {
+			if (!uris || (projects?.includes(target.projectKey) && uris.has(target.uri))) {
 				palette.updateDiagnostics(target, metadataPaletteDiagnostics(target, version).fields);
 			}
 		});

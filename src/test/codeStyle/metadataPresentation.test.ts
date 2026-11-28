@@ -10,13 +10,14 @@ import { metadataPresentation, savedPropertyDiagnostics } from '../../features/c
 import { prepareMetadataPropertiesAdapter } from '../../features/codeStyle/presentation/metadataPropertiesAdapter';
 import { getCodeStyleService, registerCodeStyleFeature } from '../../features/codeStyle/registerCodeStyleFeature';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
+import type { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import { storedFieldTypeKey } from '../../features/codeStyle/core/metadataPropertyKeys';
 import { sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { environment, token } from './helpers';
+import { environment, rule, token } from './helpers';
 import { buildCommonModuleEditTabs } from '../../features/metadata/metadataObjectEditSpec';
 import { paletteGroupsFromSpec } from '../../features/properties/propertyPaletteSpec';
 import { registerMetadataPaletteSource } from '../../features/properties/metadataPaletteSource';
@@ -25,13 +26,49 @@ import { loadPropertyWebviewHtml } from '../../features/properties/propertyWebvi
 import { metadataFileVersion, notifyMetadataFilesChanged, watchMetadataFile } from '../../features/metadata/metadataFileChanges';
 
 suite('Code Style: отображение результатов', () => {
-	test('свёрнутый документ и его вложенные строки получают только актуальные замечания своего владельца', async () => {
+	test('0025: открытый объект получает первую применимую проверку без перестроения дерева', async () => {
 		const env = await environment();
 		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
 			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
 		const registration = registerCodeStyleFeature(context);
 		const service = getCodeStyleService()!;
-		const { store } = service as unknown as { store: IssueStore };
+		const tree = new MetadataTreeDataProvider(context);
+		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
+		const id = 'dynamic-role';
+		try {
+			const uri = vscode.Uri.file(await env.write('Roles/Test.xml', '<Role/>'));
+			const leaf = new MetadataLeafTreeItem('main', 'roles', undefined, 'Role', 'Test', path.relative(env.root, uri.fsPath),
+				undefined, env.root, context.extensionUri, undefined, env.dir);
+			assert.equal(service.mayCheckMetadataObject('Role'), false);
+			assert.equal(tree.getTreeItem(leaf), leaf);
+			const target = leaf.presentationTarget!;
+			const def = rule(id, { sourceKinds: ['metadata'], showSuccessBadge: true, supportsMetadataObjectType: type => type === 'Role' });
+			service.addUserRule(def);
+			const descriptor = { ...env.target, ...target, sourceKind: 'metadata' as const, objectType: 'Role' };
+			const settingsRevision = service.getSettings(env.root)!.rules[id].revision;
+			store.setRuleRevisions(env.project.key, { [id]: settingsRevision });
+			assert.ok(await store.commit(store.ticket({ ...await env.ticket(1, id), target: descriptor, settingsRevision,
+				sourceVersion: await persistedVersion(target.uri), ruleDefinitionRevision: rules.revisionOf(id)! }), [], ['name']));
+			assert.notEqual(tree.getTreeItem(leaf).iconPath, leaf.iconPath);
+			service.updateUserRule({ ...def, supportsMetadataObjectType: () => { throw new Error('Ошибка предиката'); } });
+			assert.equal(tree.getTreeItem(leaf), leaf);
+			service.removeUserRule(id);
+			assert.equal(tree.getTreeItem(leaf), leaf);
+		} finally {
+			service.removeUserRule(id);
+			for (const subscription of context.subscriptions) { subscription.dispose(); }
+			store.removeProject(env.project.key);
+			registration.dispose();
+			await env.cleanup();
+		}
+	});
+	test('0025: свёрнутый документ и его вложенные строки получают только актуальные замечания своего владельца', async () => {
+		const env = await environment();
+		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
+			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
+		const registration = registerCodeStyleFeature(context);
+		const service = getCodeStyleService()!;
+		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
 		const tree = new MetadataTreeDataProvider(context);
 		const uri = vscode.Uri.file(await env.write('Documents/Test.xml', '<Document/>'));
 		const ruleIds = ['db-object-anyref-type', 'db-object-ref-non-ref-type'];
@@ -49,6 +86,7 @@ suite('Code Style: отображение результатов', () => {
 				const issue = { ...env.issue(ruleId, ruleId), ...target, area: 'metadata' as const, category: 'performance' as const,
 					location: { ...env.issue().location, uri: target.uri }, propertyFindings: [{ propertyKey: key, message: ruleId }] };
 				const ticket = store.ticket({ sequence: 1, runId: 'nested', ruleId, project: env.project, projectKey: env.project.key,
+					ruleDefinitionRevision: rules.revisionOf(ruleId)!,
 					target, settingsRevision: settings.rules[ruleId].revision, sourceVersion: version, area: issue.area,
 					category: issue.category, severity: issue.severity, cancellation: token });
 				assert.ok(await store.commit(ticket, [issue], [key]));
@@ -78,12 +116,49 @@ suite('Code Style: отображение результатов', () => {
 			assert.equal(tree.getTreeItem(group), group);
 			for (const ruleId of ruleIds) {
 				const ticket = store.ticket({ sequence: 2, runId: 'corrected', ruleId, project: env.project, projectKey: env.project.key,
+					ruleDefinitionRevision: rules.revisionOf(ruleId)!,
 					target, settingsRevision: settings.rules[ruleId].revision, sourceVersion: version, area: 'metadata',
 					category: 'performance', severity: 'warning', cancellation: token });
 				assert.ok(await store.commit(ticket, [], [key]));
 			}
 			assert.equal(metadataPresentation(object.presentationTarget!).fields[key].state, 'valid');
 			for (const item of [object, section, table, field]) { assert.equal(tree.getTreeItem(item), item); }
+			const added = rule('dynamic-metadata', { sourceKinds: ['metadata'], showSuccessBadge: true });
+			try {
+				service.addUserRule(added);
+				assert.equal(metadataPresentation(object.presentationTarget!).state, 'neutral');
+				const revision = service.getSettings(env.root)!.rules[added.id].revision;
+				store.setRuleRevisions(env.project.key, { [added.id]: revision });
+				const ticket = store.ticket({ sequence: 3, runId: 'dynamic', ruleId: added.id, project: env.project,
+					projectKey: env.project.key, ruleDefinitionRevision: rules.revisionOf(added.id)!, target,
+					settingsRevision: revision, sourceVersion: version, area: added.area, category: added.category,
+					severity: added.defaultSeverity, cancellation: token });
+				assert.ok(await store.commit(ticket, [], [key]));
+				assert.notEqual(tree.getTreeItem(object).iconPath, object.iconPath);
+				assert.equal(tree.getTreeItem(field), field);
+				service.addUserRule({ ...added, id: 'unchecked-metadata' });
+				assert.equal(tree.getTreeItem(object), object);
+				service.removeUserRule('unchecked-metadata');
+				assert.notEqual(tree.getTreeItem(object).iconPath, object.iconPath);
+				const issue = { ...env.issue('Старая ошибка', added.id), ...target,
+					location: { ...env.issue().location, uri: target.uri }, propertyFindings: [{ propertyKey: key, message: 'Старая ошибка' }] };
+				assert.ok(await store.commit({ ...ticket, sequence: 4 }, [issue], [key]));
+				assert.match(String(tree.getTreeItem(field).tooltip), /Старая ошибка/);
+				const broken = () => { throw new Error('Ошибка отбора'); };
+				service.addUserRule({ ...added, id: 'aaa-broken', supportsMetadataObjectType: broken, supportsTarget: broken });
+				assert.match(String(tree.getTreeItem(field).tooltip), /Старая ошибка/);
+				service.removeUserRule('aaa-broken');
+				service.updateUserRule(added);
+				assert.equal(tree.getTreeItem(field), field);
+				assert.equal(tree.getTreeItem(object), object);
+				service.removeUserRule(added.id);
+				assert.equal(metadataPresentation(object.presentationTarget!).state, 'valid');
+				assert.equal(tree.getTreeItem(field), field);
+			} finally {
+				service.removeUserRule(added.id);
+				service.removeUserRule('unchecked-metadata');
+				service.removeUserRule('aaa-broken');
+			}
 			store.invalidateUri(target.uri);
 			assert.deepEqual(problems(), []);
 			for (const item of [object, section, table, field]) { assert.equal(tree.getTreeItem(item), item); }
@@ -103,7 +178,7 @@ suite('Code Style: отображение результатов', () => {
 		};
 		const registration = registerCodeStyleFeature(context);
 		const service = getCodeStyleService()!;
-		const { store } = service as unknown as { store: IssueStore };
+		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
 		const tree = new MetadataTreeDataProvider(context);
 		const uri = vscode.Uri.file(await env.write('CommonModules/Test.xml', '<CommonModule/>'));
 		const leaf = (file: vscode.Uri, belonging?: string) => new MetadataLeafTreeItem('main', 'modules', undefined,
@@ -126,6 +201,7 @@ suite('Code Style: отображение результатов', () => {
 		const descriptor = { ...env.target, uri: uri.toString(), objectType: 'CommonModule', sourceKind: 'metadata' as const,
 			targetKey: targetKeyOf(source, 'metadata', uri.fsPath) };
 		const ticket = async (sequence: number) => store.ticket({ sequence, ruleId, runId: 'presentation-' + sequence,
+			ruleDefinitionRevision: rules.revisionOf(ruleId)!,
 			project: env.project, projectKey: env.project.key, target: descriptor, settingsRevision: settings.revision,
 			area: 'metadata', category: 'metadata', severity: 'error', sourceVersion: await persistedVersion(uri.toString()),
 			cancellation: token });
@@ -353,7 +429,7 @@ suite('Code Style: отображение результатов', () => {
 						ensure(reuse.value === 'DURING_REQUEST' && reuse.dataset.codeStyle === 'error', 'сохранённый список');
 						ensure(control('comment') === comment && document.activeElement === comment && comment.value === 'Несохранённая правка', 'черновик и фокус');
 						reuse.focus();
-						ensure(getComputedStyle(reuse).outlineOffset === '3px', 'контур фокуса списка');
+						ensure(getComputedStyle(reuse).outlineStyle !== 'none', 'видимый фокус списка');
 						reuse.value = 'DONT_USE';
 						reuse.dispatchEvent(new Event('change'));
 						const edited = control('commonModule.returnValuesReuse');

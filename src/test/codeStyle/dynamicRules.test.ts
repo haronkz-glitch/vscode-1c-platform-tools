@@ -1,0 +1,525 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { CodeStyleService } from '../../features/codeStyle/service';
+import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEvents } from '../../features/codeStyle/core/events';
+import { EventProjects } from '../../features/codeStyle/core/eventProjects';
+import * as identity from '../../features/codeStyle/core/identity';
+import { IssueStore } from '../../features/codeStyle/core/issueStore';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
+import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
+import { SettingsProvider } from '../../features/codeStyle/core/settings';
+import type { RuleDefinition, RuleOptionDefinition, RuleCheckResult } from '../../features/codeStyle/core/types';
+import { ActionRegistry } from '../../features/codeStyle/actions/registry';
+import { ActionDispatcher } from '../../features/codeStyle/actions/dispatcher';
+import { registerActions } from '../../features/codeStyle/actions/registerActions';
+import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
+import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bslSource';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import * as projectSource from '../../features/codeStyle/sources/projectSource';
+import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
+import { logger } from '../../shared/logger';
+import * as layout from '../../shared/projectLayout';
+import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
+import { deferred, environment, rule, type Environment } from './helpers';
+import { loadSubject } from './loadSubject';
+
+const options = { mode: { type: 'enum', default: 'a', choices: ['a', 'b'] },
+	limit: { type: 'number', default: 2, min: 1, max: 8 } } satisfies Record<string, RuleOptionDefinition>;
+
+suite('Code Style: динамическое управление правилами', () => {
+	let a: Environment, b: Environment;
+	let service: CodeStyleService;
+	let registry: RuleRegistry, store: IssueStore, projects: EventProjects;
+	let Service: typeof CodeStyleService;
+	let builtins: RuleDefinition[];
+	let saved: vscode.EventEmitter<vscode.TextDocument>;
+	let projectChanges: vscode.EventEmitter<void>, complete: boolean, knownB: boolean;
+	let discovery: ReturnType<typeof deferred<void>> | undefined;
+	let discoveries: number, watches: number, sourceCalls: number;
+	let automatic: boolean;
+	let configs: Map<string, Record<string, unknown>>;
+	const configuration = vscode.workspace.getConfiguration;
+	const enumerate = BslSourceProvider.prototype.enumerate, read = BslSourceProvider.prototype.read;
+	const id = 'dynamic-a';
+	const finding = (uri: string, message: string) => ({ message, location: { uri,
+		range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } });
+	const checker = (message: string) => rule(id, { check: ctx => [finding(ctx.target.uri, message)] });
+	const problems = (uri: string) => vscode.languages.getDiagnostics(vscode.Uri.parse(uri))
+		.filter(d => d.source === '1C Code Style').map(d => d.message);
+	const open = async (...initial: RuleDefinition[]) => {
+		builtins = initial;
+		service = new Service(createMockExtensionContext(a.root));
+		const components = service as unknown as { rules: RuleRegistry; store: IssueStore; events: { projects: EventProjects } };
+		registry = components.rules;
+		store = components.store;
+		projects = components.events.projects;
+		await projects.ready;
+	};
+	suiteSetup(async () => {
+		// Use the real service graph with controllable workspace discovery, saves and configuration.
+		const noEvent = () => new vscode.Disposable(() => undefined);
+		const workspace = Object.create(vscode.workspace);
+		Object.defineProperties(workspace, {
+			onDidSaveTextDocument: { value: (listener: (doc: vscode.TextDocument) => void) => saved.event(listener) },
+			createFileSystemWatcher: { value: () => {
+				watches++;
+				return { onDidCreate: noEvent, onDidDelete: noEvent, onDidChange: noEvent, dispose() { watches--; } };
+			} },
+		});
+		const deps = { vscode: { ...vscode, workspace }, '../../../shared/logger': { logger }, './identity': identity,
+			'../sources/projectSource': { ...projectSource, projectsForWorkspace: async () => {
+				discoveries++;
+				await discovery?.promise;
+				return knownB ? [a.project, b.project] : [a.project];
+			}, projectByExplicitRoot: async (root: string) => [a, b].find(e => e.root === root)?.project },
+			'../../../shared/workspaceProjects': { onDidChangeProjects: (listener: () => void) => projectChanges.event(listener),
+				projectsSnapshot: () => ({ complete, projects: [], candidates: [] }) },
+			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent }, '../../../shared/projectLayout': layout,
+			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: noEvent },
+			'../sources/bslSource': { fileFingerprint },
+			'node:fs/promises': fs, './issueStore': { IssueStore } };
+		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
+		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
+		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', deps);
+		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
+			vscode, './core/events': events, './core/ruleRegistry': { RuleRegistry }, './core/settings': { SettingsProvider },
+			'./core/scanPlanner': planner, './core/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },
+			'./core/issueStore': { IssueStore }, './sources/sourceRegistry': { SourceRegistry },
+			'./sources/bslSource': { BslSourceProvider }, './sources/metadataSource': { MetadataSourceProvider },
+			'./presentation/problemsPublisher': { CodeStyleProblemsPublisher }, './actions/registry': { ActionRegistry },
+			'./actions/dispatcher': { ActionDispatcher }, './actions/registerActions': { registerActions },
+			'./rules/registerRules': { registerRules: (rules: RuleRegistry) => builtins.forEach(def => rules.register(def)) },
+		}));
+	});
+	setup(async () => {
+		[a, b] = await Promise.all([environment(), environment()]);
+		automatic = false;
+		complete = true;
+		knownB = false;
+		discoveries = watches = sourceCalls = 0;
+		configs = new Map();
+		saved = new vscode.EventEmitter();
+		projectChanges = new vscode.EventEmitter();
+		discovery = undefined;
+		vscode.workspace.getConfiguration = (section, scope) => {
+			const original = configuration(section, scope);
+			if (section !== '1c-platform-tools' || !(scope instanceof vscode.Uri)) { return original; }
+			return { ...original, get: (key: string, fallback?: unknown) => key === 'codeStyle.scanOnSave' ? automatic :
+				key === 'codeStyle.rules' ? configs.get(identity.projectKeyOf(scope.fsPath)) ?? {} : original.get(key, fallback),
+				update: () => assert.fail('Управление изменило настройки') } as vscode.WorkspaceConfiguration;
+		};
+		BslSourceProvider.prototype.enumerate = function (...args) { sourceCalls++; return enumerate.apply(this, args); };
+		BslSourceProvider.prototype.read = function (...args) { sourceCalls++; return read.apply(this, args); };
+	});
+	teardown(async () => {
+		discovery?.resolve();
+		service?.dispose();
+		saved.dispose();
+		projectChanges.dispose();
+		vscode.workspace.getConfiguration = configuration;
+		BslSourceProvider.prototype.enumerate = enumerate;
+		BslSourceProvider.prototype.read = read;
+		await Promise.all([a.cleanup(), b.cleanup()]);
+	});
+
+	test('0005–0011, 0032–0035: пакет, схемы, атомарные отказы и независимые изменения', async () => {
+		let executions = 0;
+		const builtinOptions = { ...options, mode: { ...options.mode, choices: Object.assign(['a', 'b'], { helper: () => executions++ }) } };
+		const builtin = rule('builtin-test', { options: builtinOptions, check: ctx => [finding(ctx.target.uri, 'Встроенное')] });
+		await open(builtin);
+		await service.scanProject(a.root);
+		assert.deepEqual(problems(a.target.uri), ['Встроенное']);
+		const ids = Array.from({ length: 50 }, (_, i) => 'user-' + i);
+		const definitions = ids.map(id => rule(id, { area: 'metadata', category: 'security', options,
+			check: () => { executions++; return []; }, fix: () => executions++, supportsMetadataObjectType: () => { executions++; return true; },
+			supportsTarget: () => { executions++; return true; } }));
+		const changed: { kind: string; ruleIds: readonly string[]; cached: string[]; pairs: number }[] = [];
+		service.onDidChangeRules(event => changed.push({ ...event,
+			cached: Object.keys(projects.known.get(a.project.key)!.settings!.rules),
+			pairs: service.getIssues({ ruleId: ids[0] }).pairStates.length }));
+		let refreshes = 0;
+		const sync = projects.rulesChanged.bind(projects);
+		projects.rulesChanged = (...args) => { refreshes++; sync(...args); };
+		const reads = sourceCalls;
+		service.addUserRules(definitions);
+		assert.equal(refreshes, 1);
+		assert.equal(changed.length, 1);
+		assert.deepEqual(changed[0].ruleIds, ids);
+		assert.equal(changed[0].kind, 'added');
+		assert.deepEqual(changed[0].cached.sort(), [builtin.id, ...ids].sort());
+		assert.deepEqual(problems(a.target.uri), ['Встроенное']);
+		const revision = registry.registryRevision;
+		assert.equal(revision, ids.length + 1);
+		assert.deepEqual(ids.map(id => registry.revisionOf(id)), ids.map((_, i) => i + 2));
+		assert.deepEqual(registry.select(service.getSettings(a.root)!, { areas: ['metadata'], categories: ['security'], kinds: ['bsl'] })
+			.map(def => def.id), [...ids].sort());
+		const descriptors = service.listRules();
+		assert.deepEqual(descriptors.filter(desc => desc.origin === 'user').map(desc => desc.id), [...ids].sort());
+		const builtinDescriptor = descriptors.find(desc => desc.id === builtin.id)!;
+		assert.equal(builtinDescriptor.origin, 'builtin');
+		for (const desc of [builtinDescriptor, descriptors.find(desc => desc.id === ids[0])!]) {
+			assert.deepEqual(desc.options, options);
+			for (const key of ['check', 'fix', 'supportsTarget', 'supportsMetadataObjectType']) { assert.ok(!(key in desc)); }
+			(desc.options!.mode.choices as string[]).pop();
+			Object.assign(desc.options!.limit, { max: 1 });
+			(desc.sourceKinds as string[]).pop();
+			assert.deepEqual([...registry.get(desc.id)!.options!.mode.choices!], ['a', 'b']);
+			assert.equal(registry.get(desc.id)!.options!.limit.max, 8);
+			assert.deepEqual(service.getSettings(a.root)!.rules[desc.id].options, { mode: 'a', limit: 2 });
+			assert.deepEqual(registry.get(desc.id)!.sourceKinds, ['bsl']);
+		}
+		for (const bad of [rule('bad', { title: '' }), rule('good'), rule(ids[1]), builtin]) {
+			assert.throws(() => service.addUserRules([rule('good'), bad]), new RegExp(bad.id));
+		}
+		service.addUserRules([]);
+		assert.throws(() => service.updateUserRule(builtin), /builtin-test/);
+		assert.throws(() => service.removeUserRule(builtin.id), /builtin-test/);
+		assert.throws(() => service.updateUserRule(rule('missing')), /missing/);
+		assert.equal(service.removeUserRule('missing'), false);
+		assert.equal(registry.registryRevision, revision);
+		assert.equal(service.listRules().length, ids.length + 1);
+		assert.equal(registry.get('good'), undefined);
+		assert.equal(sourceCalls, reads);
+		assert.equal(executions, 0);
+		assert.equal(changed.length, 1);
+		assert.equal(refreshes, 1);
+		const scan = await service.scanProject(a.root);
+		assert.equal(scan.status, 'completed', JSON.stringify(scan.errors));
+		assert.equal(scan.pairs.length, ids.length + 1);
+		const checked = executions;
+		service.updateUserRule(definitions[0]);
+		assert.equal(executions, checked);
+		assert.equal(registry.revisionOf(ids[0]), revision + 1);
+		assert.equal(registry.revisionOf(ids[1]), 3);
+		assert.equal(changed[1].pairs, 0);
+		assert.ok(changed[1].cached.includes(ids[0]));
+		assert.ok(service.removeUserRule(ids[0]));
+		assert.ok(!changed[2].cached.includes(ids[0]));
+		assert.deepEqual(changed.slice(1).map(({kind, ruleIds}) => [kind, ruleIds]), [['updated', [ids[0]]], ['removed', [ids[0]]]]);
+		assert.equal(service.getIssues().pairStates.length, ids.length);
+		assert.deepEqual(problems(a.target.uri), ['Встроенное']);
+		configs.set(a.project.key, { [builtin.id]: { enabled: false } });
+		assert.equal((await service.scanProject(a.root, [builtin.id])).status, 'noApplicableRules');
+		assert.equal(registry.registryRevision, revision + 2);
+	});
+
+	test('0021–0022: настройки и ошибки двух проектов при изменении схемы', async () => {
+		await open();
+		const seen: unknown[][] = [];
+		const def = rule(id, { options, check: ({ project, settings }) => {
+			seen.push([project.key, settings.severity, settings.options.limit]);
+			return [];
+		} });
+		configs.set(a.project.key, { [id]: { enabled: true, severity: 'error', options: { limit: 7 } } });
+		configs.set(b.project.key, { [id]: { enabled: false, severity: 'hint', options: { limit: 3 } } });
+		service.addUserRules([def, rule('neighbor')]);
+		assert.equal((await service.scanProject(b.root, [id])).status, 'noApplicableRules');
+		configs.get(b.project.key)![id] = { enabled: true, severity: 'hint', options: { limit: 3 } };
+		await service.scanProject(a.root);
+		await service.scanProject(b.root);
+		assert.deepEqual(seen, [[a.project.key, 'error', 7], [b.project.key, 'hint', 3]]);
+		service.updateUserRule({ ...def, options: { ...options, limit: { ...options.limit, max: 9 } } });
+		await service.scanProject(a.root);
+		assert.deepEqual(seen.at(-1), [a.project.key, 'error', 7]);
+		service.removeUserRule(id);
+		assert.equal(service.getSettings(a.root)?.rules[id], undefined);
+		service.addUserRule(def);
+		assert.equal(service.getSettings(a.root)?.rules[id].options.limit, 7);
+		service.updateUserRule({ ...def, options: { ...options, limit: { ...options.limit, max: 5 } } });
+		const failed = await service.scanProject(a.root);
+		assert.deepEqual(failed.errors.map(e => [e.code, e.ruleId]), [['invalidSettings', id]]);
+		assert.equal(failed.pairs[0].status, 'completed');
+		assert.equal((await service.scanProject(b.root)).status, 'completed');
+		assert.deepEqual(seen.at(-1), [b.project.key, 'hint', 3]);
+		service.updateUserRule(def);
+		assert.deepEqual(service.getScanState({ projectKey: a.project.key }).errors, []);
+		assert.equal(service.getSettings(a.root)?.rules[id].options.limit, 7);
+	});
+
+	test('0023–0024, 0026: первое правило, обнаружение, подписки, сохранение и освобождение', async () => {
+		await open();
+		automatic = true;
+		complete = false;
+		discovery = deferred<void>();
+		const old = checker('Прежнее');
+		service.addUserRule(old);
+		assert.equal(discoveries, 1);
+		service.updateUserRule({ ...old, sourceKinds: ['metadata'] });
+		complete = true;
+		projectChanges.fire();
+		discovery.resolve();
+		await projects.ready;
+		const known = projects.known.get(a.project.key)!;
+		assert.deepEqual(known.kinds, ['metadata']);
+		assert.equal(watches, 1);
+		assert.equal(discoveries, 1);
+		const gate = deferred<void>(), started = deferred<void>();
+		let checks = 0;
+		service.updateUserRule(rule(id, { check: async ctx => {
+			checks++;
+			return [finding(ctx.target.uri, 'Новое')];
+		} }));
+		assert.deepEqual(known.kinds, ['bsl']);
+		assert.equal(sourceCalls, 0);
+		assert.deepEqual(service.getScanState().scans, []);
+		const committed = deferred<void>();
+		const sub = service.onDidChangeScanState(s => { if (s.status === 'completed') { committed.resolve(); } });
+		const save = () => saved.fire({ uri: vscode.Uri.parse(a.target.uri) } as vscode.TextDocument);
+		try {
+			save();
+			await committed.promise;
+			assert.equal(checks, 1);
+			assert.deepEqual(problems(a.target.uri), ['Новое']);
+			const independent = deferred<void>();
+			service.onDidChangeScanState(s => { if (s.projectKey === b.project.key && s.status === 'completed') { independent.resolve(); } });
+			knownB = true;
+			projectChanges.fire();
+			await independent.promise;
+			assert.deepEqual(problems(b.target.uri), ['Новое']);
+			service.removeUserRule(id);
+			assert.equal(watches, 0);
+			assert.deepEqual(known.kinds, []);
+			automatic = false;
+			service.addUserRule(checker('Вручную'));
+			await projects.ready;
+			await a.write(path.relative(a.dir, vscode.Uri.parse(a.target.uri).fsPath), 'Другое сохранение');
+			const invalidated = deferred<void>();
+			service.onDidChangeIssues(s => { if (s.reason === 'invalidate') { invalidated.resolve(); } });
+			const { scheduler } = service as unknown as { scheduler: ScanScheduler };
+			const schedule = scheduler.schedule;
+			let scheduled = 0;
+			scheduler.schedule = () => { scheduled++; };
+			save();
+			await invalidated.promise;
+			scheduler.schedule = schedule;
+			assert.equal(scheduled, 0);
+			assert.deepEqual(problems(a.target.uri), []);
+			service.updateUserRule(rule(id, { check: async ctx => {
+				started.resolve(); await gate.promise; return [finding(ctx.target.uri, 'Позднее')];
+			} }));
+			const running = service.scanProject(a.root);
+			await started.promise;
+			let publications = 0;
+			service.onDidChangeRules(() => publications++);
+			service.onDidChangeIssues(() => publications++);
+			service.onDidChangeScanState(() => publications++);
+			service.dispose();
+			gate.resolve();
+			assert.equal((await running).status, 'cancelled');
+			for (const operation of [() => service.addUserRule(old), () => service.addUserRules([]),
+				() => service.updateUserRule(old), () => service.removeUserRule(id)]) { assert.throws(operation); }
+			assert.deepEqual(problems(a.target.uri), []);
+			assert.equal(publications, 0);
+			assert.equal(watches, 0);
+		} finally { gate.resolve(); sub.dispose(); }
+	});
+
+	for (const outcome of ['успех', 'исключение', 'отмена', 'пропуск', 'повторное добавление']) {
+		test('0007, 0012–0015, 0018: позднее завершение вне кэша проектов — ' + outcome, async () => {
+			await open();
+			const started = deferred<void>(), finish = deferred<void>();
+			let oldToken: vscode.CancellationToken | undefined;
+			let delay = false;
+			const definition = rule(id, { check: async (ctx): Promise<RuleCheckResult> => {
+				if (!delay) { return [finding(ctx.target.uri, 'Сохранённое')]; }
+				oldToken = ctx.cancellation;
+				started.resolve();
+				await finish.promise;
+				if (outcome === 'исключение') { throw new Error('Прежняя ошибка'); }
+				if (outcome === 'пропуск') { return { status: 'skipped' }; }
+				return [finding(ctx.target.uri, 'Старое')];
+			} });
+			service.addUserRule(definition);
+			if (outcome === 'успех') { await service.scanProject(b.root); }
+			delay = true;
+			const oldRevision = registry.revisionOf(id)!;
+			const alone = outcome === 'повторное добавление' || outcome === 'отмена';
+			if (!alone) { service.addUserRule(rule('neighbor', { check: ctx => [finding(ctx.target.uri, 'Соседнее')] })); }
+			const old = service.scanProject(b.root);
+			try {
+				await started.promise;
+				assert.ok(!projects.known.has(b.project.key));
+				if (outcome === 'успех') {
+					let changes = 0;
+					const subscription = service.onDidChangeRules(() => changes++);
+					try {
+						assert.throws(() => service.addUserRule(definition), new RegExp(id));
+						assert.throws(() => service.updateUserRule({ ...definition, title: '' }), new RegExp(id));
+					} finally { subscription.dispose(); }
+					assert.equal(changes, 0);
+					assert.deepEqual(service.getIssues({ ruleId: id }).issues.map(i => i.message), ['Сохранённое']);
+					assert.deepEqual(problems(b.target.uri), ['Сохранённое']);
+					assert.equal(oldToken!.isCancellationRequested, false);
+					assert.equal(registry.revisionOf(id), oldRevision);
+				}
+				if (outcome === 'повторное добавление') {
+					service.removeUserRule(id);
+					assert.equal(registry.list().length, 0);
+					assert.equal(registry.revisionOf(id), undefined);
+					service.addUserRule(checker('Новое'));
+				} else { service.updateUserRule(checker('Новое')); }
+				assert.ok(oldToken!.isCancellationRequested);
+				const fresh = await service.scanFiles(b.root, [b.target.uri], [id]);
+				assert.ok(fresh.ruleDefinitionRevisions![id] > oldRevision);
+				finish.resolve();
+				const result = await old;
+				assert.equal(result.ruleDefinitionRevisions![id], oldRevision);
+				assert.equal(result.status, alone ? 'cancelled' : 'stale');
+				assert.equal(result.complete, false);
+				assert.deepEqual(service.getIssues({ ruleId: id }).issues.map(x => x.message), ['Новое']);
+				assert.deepEqual(service.getIssues().errors, []);
+				assert.deepEqual(problems(b.target.uri).sort(), alone ? ['Новое'] : ['Новое', 'Соседнее']);
+			} finally { finish.resolve(); await old; }
+		});
+	}
+
+	test('0019: очистка связанного файла и проверенных свойств во всех проектах', async () => {
+		await open();
+		const related = new Map<string, string>();
+		for (const env of [a, b]) { related.set(env.project.key, projectSource.fileUri(await env.write('related.txt'))); }
+		const definition = rule(id, { check: async ctx => {
+			const uri = related.get(ctx.project.key)!;
+			await ctx.readRelated(uri);
+			return { issues: [finding(uri, 'Связанное')], checkedPropertyKeys: ['field'] };
+		} });
+		service.addUserRules([definition, rule('neighbor', { check: ctx => [finding(ctx.target.uri, 'Соседнее')] })]);
+		for (const kind of ['updated', 'removed']) {
+			for (const env of [a, b]) {
+				const run = await service.scanProject(env.root);
+				assert.equal(run.status, 'completed', JSON.stringify(run.errors));
+				assert.deepEqual(service.getIssues({ ruleId: id, projectKey: env.project.key }).pairStates[0].checkedPropertyKeys, ['field']);
+				assert.deepEqual(problems(related.get(env.project.key)!), ['Связанное']);
+			}
+			let notified: readonly string[] = [];
+			const changes = service.onDidChangeIssues(event => { if (event.reason === 'remove') { notified = event.uris; } });
+			if (kind === 'updated') { service.updateUserRule(definition); } else { service.removeUserRule(id); }
+			changes.dispose();
+			for (const env of [a, b]) {
+				const uri = related.get(env.project.key)!;
+				assert.equal(store.tracksUri(uri), false);
+				assert.deepEqual(problems(uri), []);
+				const notifiedUris = notified.map(identity.canonicalFileUri);
+				assert.ok(notifiedUris.includes(identity.canonicalFileUri(uri)) && notifiedUris.includes(identity.canonicalFileUri(env.target.uri)));
+				assert.deepEqual(problems(env.target.uri), ['Соседнее']);
+			}
+			assert.deepEqual(service.getIssues({ ruleId: id, status: 'all' }).pairStates, []);
+		}
+	});
+	test('0014, 0016–0017: замена во время проверки файла, запоздалые отказ, пропуск и полный обход', async () => {
+		await open();
+		const def = checker('Старое');
+		service.addUserRules([def, rule('neighbor')]);
+		await projects.ready;
+		const old = await service.scanProject(a.root);
+		const revision = service.getSettings(a.root)!.rules[id].revision;
+		// A higher sequence isolates the definition check from ordering protection.
+		const ticket = { ...await a.ticket(500, id), ruleDefinitionRevision: old.ruleDefinitionRevisions![id], settingsRevision: revision };
+		const pending = store.commit(ticket, [a.issue('Позднее', id)]);
+		service.updateUserRule(checker('Новое'));
+		assert.equal(await pending, false);
+		const fresh = await service.scanProject(a.root, [id]);
+		assert.equal(fresh.ruleRevisions![id], old.ruleRevisions![id]);
+		const cancelled = new vscode.CancellationTokenSource();
+		try {
+			cancelled.cancel();
+			assert.equal(store.fail(ticket, 'error', { code: 'old', message: 'Старая ошибка' }), false);
+			assert.equal(store.fail({ ...ticket, cancellation: cancelled.token }, 'cancelled'), false);
+			assert.equal(await store.deactivatePair(ticket), false);
+			const neighbor = { ...ticket, ruleId: 'neighbor', ruleDefinitionRevision: old.ruleDefinitionRevisions!.neighbor,
+				settingsRevision: old.ruleRevisions!.neighbor };
+			assert.ok(await store.commit(neighbor, [a.issue('Соседнее', 'neighbor')]));
+			assert.ok(store.reconcileFull({ projectKey: a.project.key, projectGeneration: ticket.projectGeneration,
+				inventoryGeneration: old.inventoryEpoch!, sequence: ticket.sequence, ruleIds: [id, 'neighbor'],
+				ruleEpochs: old.ruleEpochs, ruleDefinitionRevisions: old.ruleDefinitionRevisions, kinds: ['bsl'],
+				applicablePairs: new Set() }));
+			assert.deepEqual(service.getIssues().issues.map(i => i.message), ['Новое']);
+			assert.deepEqual(problems(a.target.uri), ['Новое']);
+		} finally { cancelled.dispose(); }
+	});
+	test('0006, 0010: повторная регистрация не вызывает предикат для уже проверенных метаданных', async () => {
+		const neighbor = rule('neighbor', { sourceKinds: ['metadata'] });
+		await open(neighbor);
+		const settingsRevision = service.getSettings(a.root)!.rules.neighbor.revision;
+		store.setRuleRevisions(a.project.key, { neighbor: settingsRevision });
+		const base = await a.ticket(1, 'neighbor');
+		assert.ok(await store.commit({ ...base, ruleDefinitionRevision: registry.revisionOf('neighbor')!, settingsRevision,
+			target: { ...base.target, sourceKind: 'metadata' } }, []));
+		let predicates = 0;
+		const def = rule(id, { sourceKinds: ['metadata'], supportsTarget: () => { predicates++; throw new Error('Предикат'); } });
+		for (let i = 0; i < 2; i++) {
+			service.addUserRule(def);
+			assert.ok(projects.known.get(a.project.key)!.settings!.rules[id]);
+			service.removeUserRule(id);
+		}
+		assert.equal(predicates, 0);
+	});
+	test('0006, 0026: слушатель очистки не прерывает согласование вложенной заменой или освобождением', async () => {
+		await open();
+		const def = checker('Проверено');
+		service.addUserRule(def);
+		await service.scanProject(a.root);
+		let blocked = false;
+		const sub = service.onDidChangeIssues(event => {
+			if (event.reason !== 'remove') { return; }
+			try { service.removeUserRule(id); } catch { blocked = true; }
+		});
+		const changes: string[] = [];
+		service.onDidChangeRules(event => changes.push(event.kind));
+		service.updateUserRule(def);
+		assert.equal(blocked, true);
+		assert.deepEqual(changes, ['updated']);
+		assert.ok(registry.get(id));
+		sub.dispose();
+		await service.scanProject(a.root);
+		service.onDidChangeIssues(event => { if (event.reason === 'remove') { service.dispose(); } });
+		service.updateUserRule(def);
+		assert.deepEqual(changes, ['updated']);
+		assert.equal(watches, 0);
+	});
+	test('0014: ошибка поставщика устаревает вместе с последним правилом его вида', async () => {
+		await open();
+		const form = rule(id, { sourceKinds: ['form'] });
+		service.addUserRules([form, { ...form, id: 'neighbor' }]);
+		const run = await service.scanProject(a.root);
+		assert.deepEqual(run.errors.map(e => e.code), ['unsupportedSourceKind']);
+		service.updateUserRule(checker('BSL'));
+		assert.deepEqual(service.getIssues().errors.map(e => e.code), ['unsupportedSourceKind']);
+		service.removeUserRule('neighbor');
+		assert.deepEqual(service.getIssues().errors, []);
+		assert.deepEqual(service.getScanState().scans[0].errors, []);
+	});
+	for (const outcome of ['успех', 'ошибка', 'отмена']) {
+		test('0020: новое правило делает сводку неполной — ' + outcome, async () => {
+			await open(checker('Актуальное'));
+			const full = await service.scanProject(a.root);
+			assert.ok(full.complete);
+			assert.ok(service.getIssues().complete);
+			const started = deferred<void>(), finish = deferred<void>();
+			service.addUserRule(rule('pending', { check: async () => {
+				started.resolve();
+				await finish.promise;
+				if (outcome === 'ошибка') { throw new Error('Ошибка действующего правила'); }
+				return [];
+			} }));
+			assert.equal(service.getIssues().complete, false);
+			assert.equal(service.getScanState().scans[0].status, 'stale');
+			assert.deepEqual(service.getIssues().issues.map(i => i.message), ['Актуальное']);
+			const run = service.scanProject(a.root, ['pending']);
+			try {
+				await started.promise;
+				service.addUserRule(rule('unchecked'));
+				if (outcome === 'отмена') { service.removeUserRule('pending'); }
+				finish.resolve();
+				const late = await run;
+				assert.equal(late.complete, false);
+				assert.equal(late.status, outcome === 'успех' ? 'stale' : outcome === 'отмена' ? 'cancelled' : 'error');
+				assert.equal(service.getIssues().complete, false);
+				assert.deepEqual(problems(a.target.uri), ['Актуальное']);
+			} finally { finish.resolve(); await run; }
+		});
+	}
+});

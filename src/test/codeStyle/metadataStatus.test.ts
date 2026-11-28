@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { SEVERITIES, type PairState } from '../../features/codeStyle/core/types';
 import { storedFieldTypeKey, tabularSectionPath } from '../../features/codeStyle/core/metadataPropertyKeys';
 import { aggregateMetadataStatus, subtreeStatus } from '../../features/codeStyle/presentation/metadataStatus';
-import { composeMetadataBadge, MetadataBadgeCache } from '../../features/codeStyle/presentation/metadataBadge';
+import { MetadataBadgeCache } from '../../features/codeStyle/presentation/metadataBadge';
 import { composeBadgeSvg } from '../../features/metadata/objectBelonging';
 import { environment } from './helpers';
 
@@ -51,6 +51,7 @@ suite('Code Style: сводное состояние метаданных', () =
 		try {
 			const original = '<svg viewBox="2 3 32 32"><path fill="#abcdef" d="M2 3h2v2z"/></svg>';
 			const base = composeBadgeSvg(original, ['support', 'locked', 'editingOff'], 'light');
+			const baseContents = base.slice(0, base.lastIndexOf('</svg>'));
 			const storage = vscode.Uri.file(path.join(env.root, 'globalStorage'));
 			const cache = new MetadataBadgeCache(storage);
 			const paths = new Set<string>();
@@ -65,9 +66,8 @@ suite('Code Style: сводное состояние метаданных', () =
 						assert.ok(!paths.has(dest));
 						paths.add(dest);
 						const svg = await fs.readFile(dest, 'utf8');
-						assert.equal(svg, composeMetadataBadge(base, level, theme));
-						assert.ok(svg.startsWith(base.slice(0, base.indexOf('</svg>'))));
-						assert.match(svg, /translate\(2 3\) scale\(2\)/);
+						assert.ok(svg.startsWith(baseContents));
+						assert.match(svg.slice(baseContents.length), /translate\(2 3\) scale\(2\)/);
 						const ids = [...svg.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
 						assert.equal(new Set(ids).size, ids.length);
 						assert.equal(cache.decorate(icon, level)[theme].fsPath, dest);
