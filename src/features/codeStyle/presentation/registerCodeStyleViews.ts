@@ -3,6 +3,7 @@ import type { CodeStyleService } from '../service';
 import { getCodeStyleService } from '../registerCodeStyleFeature';
 import { buildIssuesTree, type Grouping, type IssuesTreeNode } from './issuesTreeModel';
 import { issuesTreeItem } from './issuesTreeItem';
+import { registerCodeStyleSettingsView } from './registerCodeStyleSettingsView';
 
 const groupingKey = '1c-platform-tools.codeStyle.grouping';
 type Results = Pick<CodeStyleService, 'getIssues' | 'listRules' | 'onDidChangeIssues' | 'onDidChangeRules'>;
@@ -55,7 +56,8 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 export function registerCodeStyleViews(context: vscode.ExtensionContext): vscode.Disposable[] {
 	const stored = context.workspaceState.get<unknown>(groupingKey);
 	const mode: Grouping = stored === 'area' || stored === 'category' ? stored : 'severity';
-	const provider = new IssuesTreeProvider(getCodeStyleService(), context.extensionUri, mode);
+	const service = getCodeStyleService();
+	const provider = new IssuesTreeProvider(service, context.extensionUri, mode);
 	const view = vscode.window.createTreeView('1c-platform-tools-code-style-issues', { treeDataProvider: provider });
 	const updateTitle = () => { view.title = `Ошибки (${provider.total})`; };
 	updateTitle();
@@ -75,9 +77,6 @@ export function registerCodeStyleViews(context: vscode.ExtensionContext): vscode
 		vscode.commands.registerCommand('1c-platform-tools.codeStyle.groupByCategoryActive', () => select('category')),
 		vscode.commands.registerCommand('1c-platform-tools.codeStyle.groupByAreaActive', () => select('area')),
 		vscode.commands.registerCommand('1c-platform-tools.codeStyle.groupBySeverityActive', () => select('severity')),
-		vscode.window.registerTreeDataProvider<vscode.TreeItem>('1c-platform-tools-code-style-settings', {
-			getTreeItem: (item) => item,
-			getChildren: () => [],
-		}),
+		...registerCodeStyleSettingsView(context, service),
 	];
 }

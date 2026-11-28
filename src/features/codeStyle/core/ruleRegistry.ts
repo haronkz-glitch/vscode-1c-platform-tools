@@ -112,8 +112,8 @@ export class RuleRegistry {
 		return this.list().filter((rule) =>
 			settings.rules[rule.id]?.enabled &&
 			(!filters.ruleIds || filters.ruleIds.includes(rule.id)) &&
-			(!filters.areas || filters.areas.includes(rule.area)) &&
-			(!filters.categories || filters.categories.includes(rule.category)) &&
+			(!filters.areas || filters.areas.includes(settings.rules[rule.id].area)) &&
+			(!filters.categories || filters.categories.includes(settings.rules[rule.id].category)) &&
 			(!filters.kinds || rule.sourceKinds.some((kind) => filters.kinds?.includes(kind)))
 		);
 	}

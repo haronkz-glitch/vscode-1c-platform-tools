@@ -7,13 +7,19 @@ import {
 	type ExternalRoot, type SourceRoot,
 } from '../../../shared/projectLayout';
 import {
-	listCandidates, listProjects, projectRootKey, projectsSnapshot,
+	listCandidates, listProjects, projectRootKey, projectsSnapshot, sameProjectRoot,
 	type ProjectCandidate, type WorkspaceProject,
 } from '../../../shared/workspaceProjects';
 import { keyOfPath, projectKeyOf, sourceKeyOf } from '../core/identity';
 import type { ProjectRef, SourceRef } from '../core/types';
 
 type KnownRoot = { root: string; candidate: boolean; configuration?: SourceRoot };
+
+export function knownSettingsProject(root: string, snapshot = projectsSnapshot()): WorkspaceProject | ProjectCandidate | undefined {
+	if (!path.isAbsolute(root)) { return undefined; }
+	return snapshot.projects.find(project => sameProjectRoot(root, project.root)) ??
+		snapshot.candidates.find(candidate => sameProjectRoot(root, candidate.root));
+}
 
 async function knownProjects(): Promise<KnownRoot[]> {
 	const snapshot = projectsSnapshot();

@@ -10,7 +10,9 @@ suite('Code Style: движок', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
-	const run = (rules: RuleDefinition[], provider: SourceProvider = new BslSourceProvider(), cancellation = token) => new CodeStyleEngine().checkTarget(e.project, e.target, provider, rules, Object.fromEntries(rules.map(r => [r.id, effective])), cancellation, () => 0);
+	const run = (rules: RuleDefinition[], provider: SourceProvider = new BslSourceProvider(), cancellation = token) =>
+		new CodeStyleEngine().checkTarget(e.project, e.target, provider, rules,
+			Object.fromEntries(rules.map(r => [r.id, { ...effective, area: r.area, category: r.category }])), cancellation, () => 0);
 	test('0031: Предварительный отбор без чтения', async () => {
 		let reads = 0;
 		const provider = new BslSourceProvider();

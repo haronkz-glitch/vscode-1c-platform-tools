@@ -156,10 +156,10 @@ export class ScanPlanner {
 				})));
 			}
 		}
-		const selectedRules = selected.map((rule) => ({
-			id: rule.id, area: rule.area, category: rule.category,
-			severity: effective.rules[rule.id].severity, sourceKinds: [...rule.sourceKinds],
-		}));
+		const selectedRules = selected.map(rule => {
+			const { area, category, severity } = effective.rules[rule.id];
+			return { id: rule.id, area, category, severity, sourceKinds: [...rule.sourceKinds] };
+		});
 		const ruleRevisions = Object.fromEntries(selected.map((rule) => [
 			rule.id, effective.rules[rule.id].revision,
 		]));
@@ -222,11 +222,11 @@ export class ScanPlanner {
 			if (rules.length === 0) { return; }
 			const tickets = new Map<string, CommitTicket>();
 			for (const rule of rules) {
+				const { area, category, severity, revision } = effective.rules[rule.id];
 				tickets.set(rule.id, this.store.ticket({
 					runId, sequence, project, projectKey: key, projectGeneration: projectEpoch,
 					ruleId: rule.id, settingsGeneration: ruleEpochs[rule.id], ruleDefinitionRevision: ruleDefinitionRevisions[rule.id],
-					area: rule.area, category: rule.category, severity: effective.rules[rule.id].severity,
-					target, settingsRevision: effective.rules[rule.id].revision,
+					area, category, severity, target, settingsRevision: revision,
 					sourceVersion: '', cancellation: cancellationForRule(rule.id),
 				}));
 			}

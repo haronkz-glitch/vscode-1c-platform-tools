@@ -15,7 +15,10 @@ import { ActionRegistry } from './actions/registry';
 import { ActionDispatcher } from './actions/dispatcher';
 import { registerActions } from './actions/registerActions';
 import type { JsonValue, ActionContext, ActionResult } from './actions/types';
-import type { IssueFilter, IssueQueryResult, PairState, ProjectSettings, RuleDefinition, RuleDescriptor, ScanResult, ScanScope } from './core/types';
+import type {
+	IssueFilter, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
+	RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope,
+} from './core/types';
 
 interface RulesChangedEvent { readonly kind: 'added' | 'updated' | 'removed'; readonly ruleIds: readonly string[] }
 
@@ -123,8 +126,15 @@ export class CodeStyleService implements vscode.Disposable {
 		if (!this.disposed) { this.rulesEmitter.fire({ kind, ruleIds }); }
 		return true;
 	}
+	getSettingsState(projectRoot: string): ProjectSettingsState {
+		return this.settings.safeRead(projectRoot);
+	}
 	getSettings(projectRoot: string): ProjectSettings | undefined {
-		return this.settings.safeRead(projectRoot).settings;
+		return this.getSettingsState(projectRoot).settings;
+	}
+	async updateRuleSettings(projectRoot: string, changes: readonly RuleSettingsChange[]): Promise<void> {
+		if (this.disposed) { throw new Error('Сервис Code Style завершил работу.'); }
+		await this.settings.updateRuleSettings(projectRoot, changes);
 	}
 	mayCheckMetadataObject(objectType: string): boolean {
 		return this.rules.list().some(rule => {
@@ -138,8 +148,7 @@ export class CodeStyleService implements vscode.Disposable {
 		const descriptor = this.store.getTarget(pair);
 		const settings = this.getSettings(pair.projectKey);
 		if (!settings?.enabled || descriptor?.sourceKind !== 'metadata') { return []; }
-		return this.rules.list().filter(rule => settings.categories[rule.category] &&
-			settings.rules[rule.id]?.enabled !== false && this.rules.supportsTarget(rule.id, descriptor))
+		return this.rules.select(settings).filter(rule => this.rules.supportsTarget(rule.id, descriptor))
 			.map(({ id, showSuccessBadge }) => ({ id, showSuccessBadge }));
 	}
 	getIssues(filter?: IssueFilter): IssueQueryResult;

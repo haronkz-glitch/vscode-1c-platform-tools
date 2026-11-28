@@ -14,6 +14,8 @@ import { IssuesTreeProvider } from '../../features/codeStyle/presentation/regist
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
+import { listCandidates } from '../../shared/workspaceProjects';
+import type { RuleSettingsPatch } from '../../features/codeStyle/core/types';
 import { deferred, rule } from './helpers';
 
 function folderUri(name: string): vscode.Uri {
@@ -23,6 +25,69 @@ function folderUri(name: string): vscode.Uri {
 }
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
+	test('Сервис сохраняет настройки без панели и обновляет замечания и Problems изменённого правила', async () => {
+		const folder = folderUri('standalone'), other = folderUri('minimal-1c-project').fsPath;
+		const file = vscode.Uri.joinPath(folder, 'CommonModules', 'Пример', 'Ext', 'Module.bsl');
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const key = 'codeStyle.projectRules', previous = cfg.inspect(key)?.globalValue;
+		const auto = cfg.inspect('codeStyle.scanOnSave')?.globalValue;
+		const id = 'workspace-settings-test', neighbor = 'workspace-settings-neighbor';
+		const dotted = projectKeyOf(other + '.11');
+		const preserved = { tojson: { severity: 'error' } };
+		const definition = (ruleId: string) => rule(ruleId, { check: ctx => [{ message: ctx.settings.category,
+			location: { uri: ctx.target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }] });
+		let service: CodeStyleService | undefined;
+		try {
+			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
+			await cfg.update(key, { [dotted]: preserved, [projectKeyOf(folder.fsPath)]: { tojson: { enabled: false } } }, vscode.ConfigurationTarget.Global);
+			await listCandidates();
+			const context = createMockExtensionContext(folder.fsPath);
+			service = new CodeStyleService(context);
+			service.addUserRules([definition(id), definition(neighbor), definition('tojson')]);
+			assert.equal(service.getSettings(folder.fsPath)!.rules.tojson?.enabled, false);
+			const scan = () => service!.scanFiles(folder.fsPath, [file.toString()], [id, neighbor]);
+			assert.equal((await scan()).status, 'completed');
+			const states: string[] = [];
+			service.onDidChangeScanState(event => states.push(event.runId));
+			const update = async (patch: RuleSettingsPatch) => {
+				const updated = deferred<void>();
+				const sub = service!.onDidChangeSettings(event => { if (event.projectKey === projectKeyOf(folder.fsPath)) { updated.resolve(); } });
+				try {
+					await service!.updateRuleSettings(folder.fsPath, [{ ruleId: id, patch }]);
+					await updated.promise;
+				} finally { sub.dispose(); }
+			};
+			const classification = { area: 'queries', category: 'reliability', severity: 'hint' } as const;
+			await update(classification);
+			const stored = vscode.workspace.getConfiguration('1c-platform-tools').inspect<Record<string, unknown>>(key)?.globalValue;
+			assert.deepEqual(stored?.[dotted], preserved);
+			assert.equal(service.getSettings(folder.fsPath)!.rules.tojson?.enabled, false);
+			assert.deepEqual(states, []);
+			assert.deepEqual(service.getIssues().issues.map(i => i.ruleId), [neighbor]);
+			assert.equal(service.getSettings(other)!.rules[id].category, 'style');
+			const result = await scan();
+			assert.deepEqual(result.selectedRules?.find(r => r.id === id), { id, ...classification, sourceKinds: ['bsl'] });
+			const filtered = service.getIssues(classification);
+			assert.deepEqual(filtered.pairStates.map(pair => pair.ruleId), [id]);
+			assert.deepEqual(filtered.issues.map(issue => issue.message), ['reliability']);
+			assert.equal(vscode.languages.getDiagnostics(file).find(d => d.code === id)?.severity, vscode.DiagnosticSeverity.Hint);
+			states.length = 0;
+			await update({ enabled: false });
+			assert.deepEqual(states, []);
+			assert.deepEqual(service.getIssues().issues.map(i => i.ruleId), [neighbor]);
+			assert.deepEqual(vscode.languages.getDiagnostics(file).filter(d => d.code === id || d.code === neighbor).map(d => d.code), [neighbor]);
+			service.dispose();
+			service = new CodeStyleService(context);
+			service.addUserRule(definition(id));
+			assert.equal(service.getSettingsState(folder.fsPath).settings?.rules[id].severity, 'hint');
+			assert.equal(service.getSettings(folder.fsPath)!.rules[id].configuredEnabled, false);
+			assert.equal(service.getSettings(other)!.rules[id].severity, 'warning');
+		} finally {
+			service?.dispose();
+			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
+			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
+		}
+	});
 	test('0027: полный цикл определения через сервис, Store и Problems', async () => {
 		const root = folderUri('standalone').fsPath;
 		const file = vscode.Uri.joinPath(folderUri('standalone'), 'CommonModules', 'Пример', 'Ext', 'Module.bsl');

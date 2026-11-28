@@ -154,7 +154,10 @@ export interface RuleOptionDefinition {
 	readonly max?: number;
 }
 export interface EffectiveRuleSettings {
+	readonly configuredEnabled: boolean;
 	readonly enabled: boolean;
+	readonly area: RuleArea;
+	readonly category: RuleCategory;
 	readonly severity: Severity;
 	readonly options: Readonly<Record<string, string | number | boolean>>;
 	readonly revision: string;
@@ -166,6 +169,22 @@ export interface ProjectSettings {
 	readonly maxConcurrency: number;
 	readonly categories: Readonly<Record<RuleCategory, boolean>>;
 	readonly rules: Readonly<Record<string, EffectiveRuleSettings>>;
+}
+
+export interface ProjectSettingsState {
+	readonly settings?: ProjectSettings;
+	readonly error?: string;
+	readonly ruleErrors?: Readonly<Record<string, string>>;
+}
+export interface RuleSettingsPatch {
+	readonly enabled?: boolean;
+	readonly severity?: Severity;
+	readonly area?: RuleArea;
+	readonly category?: RuleCategory;
+}
+export interface RuleSettingsChange {
+	readonly ruleId: string;
+	readonly patch: RuleSettingsPatch;
 }
 
 export interface RuleContext {

@@ -1,16 +1,22 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
-import { RULE_CATEGORIES, SEVERITIES } from './types';
-import type { RuleCategory, ProjectSettings, EffectiveRuleSettings, RuleOptionDefinition, RuleDefinition } from './types';
+import { knownSettingsProject } from '../sources/projectSource';
+import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from './types';
+import type {
+	RuleCategory, ProjectSettings, ProjectSettingsState, EffectiveRuleSettings, RuleOptionDefinition,
+	RuleDefinition, RuleSettingsChange, RuleSettingsPatch,
+} from './types';
 import { projectKeyOf, stableHash } from './identity';
 import { RuleRegistry } from './ruleRegistry';
 
 const log = logger.scope('code-style');
+const projectRulesKey = 'codeStyle.projectRules';
 const isRecord = (v: unknown): v is Record<string, unknown> =>
 	typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function entry(record: Record<string, unknown>, key: string): unknown {
-	return Object.hasOwn(record, key) ? record[key] : undefined;
+	// Read the literal JSON member, including "tojson", without VS Code's configuration Proxy getter.
+	return Object.getOwnPropertyDescriptor(record, key)?.value;
 }
 
 function optionValue(name: string, schema: RuleOptionDefinition, raw: unknown): string | number | boolean {
@@ -28,10 +34,11 @@ function optionValue(name: string, schema: RuleOptionDefinition, raw: unknown): 
 }
 
 export class SettingsProvider {
+	private writes = Promise.resolve();
 	constructor(private readonly registry: RuleRegistry) {}
 
 	read(projectRoot: string): ProjectSettings {
-		return this.snapshot(projectRoot);
+		return this.snapshot(this.configuration(projectRoot));
 	}
 
 	private configuration(projectRoot: string) {
@@ -43,7 +50,7 @@ export class SettingsProvider {
 		};
 		const enabled = boolean('enabled', true);
 		const scanOnSave = boolean('scanOnSave', true);
-		const maxConcurrency: unknown = cfg.get('codeStyle.maxConcurrency', 2);
+		const maxConcurrency: unknown = cfg.get('codeStyle.maxConcurrency', 8);
 		if (typeof maxConcurrency !== 'number' || !Number.isInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 8) {
 			throw new Error('codeStyle.maxConcurrency: допустимо целое число 1..8');
 		}
@@ -58,24 +65,47 @@ export class SettingsProvider {
 			if (typeof value !== 'boolean') { throw new Error(`codeStyle.categories.${category}: ожидается boolean`); }
 			categories[category] = value;
 		}
-		return { enabled, scanOnSave, maxConcurrency, categories: Object.freeze(categories), overrides: rulesRaw };
+		const projectKey = projectKeyOf(projectRoot);
+		const projects: unknown = cfg.get(projectRulesKey, {});
+		if (!isRecord(projects)) { throw new Error('codeStyle.projectRules: ожидается объект'); }
+		const project = entry(projects, projectKey);
+		if (project !== undefined && !isRecord(project)) {
+			throw new Error(`codeStyle.projectRules[${projectKey}]: ожидается объект`);
+		}
+		return { cfg, projects, project: project ?? {}, inherited: rulesRaw,
+			common: { projectKey, enabled, scanOnSave, maxConcurrency, categories: Object.freeze(categories) } };
 	}
 
-	private snapshot(projectRoot: string, ruleErrors?: Record<string, string>): ProjectSettings {
-		const { overrides, ...common } = this.configuration(projectRoot);
+	private snapshot(config: ReturnType<SettingsProvider['configuration']>, ruleErrors?: Record<string, string>): ProjectSettings {
 		const rules: Record<string, EffectiveRuleSettings> = Object.create(null);
 		for (const rule of this.registry.list()) {
 			try {
-				rules[rule.id] = this.effectiveRule(rule, common.enabled, common.categories[rule.category], entry(overrides, rule.id));
+				rules[rule.id] = this.effectiveRule(rule, config);
 			} catch (error) {
 				if (!ruleErrors) { throw error; }
 				ruleErrors[rule.id] = error instanceof Error ? error.message : String(error);
 			}
 		}
-		return Object.freeze({ projectKey: projectKeyOf(projectRoot), ...common, rules: Object.freeze(rules) });
+		return Object.freeze({ ...config.common, rules: Object.freeze(rules) });
 	}
 
-	private effectiveRule(rule: RuleDefinition, enabled: boolean, categoryEnabled: boolean, override: unknown): EffectiveRuleSettings {
+	private projectPatch(id: string, value: unknown): RuleSettingsPatch {
+		if (!isRecord(value)) { throw new Error(`codeStyle.projectRules (${id}): ожидается объект`); }
+		for (const [key, field] of Object.entries(value)) {
+			if ((key === 'area' || key === 'category') && this.registry.originOf(id) !== 'user') {
+				throw new Error(`Нельзя изменить ${key} встроенного правила ${id}.`);
+			}
+			const valid = key === 'enabled' ? typeof field === 'boolean'
+				: key === 'severity' ? SEVERITIES.some(item => item === field)
+				: key === 'area' ? RULE_AREAS.some(item => item === field)
+				: key === 'category' && RULE_CATEGORIES.some(item => item === field);
+			if (!valid) { throw new Error(`codeStyle.projectRules (${id}): недопустимое поле или значение ${key}.`); }
+		}
+		return { ...value };
+	}
+
+	private effectiveRule(rule: RuleDefinition, settings: ReturnType<SettingsProvider['configuration']>): EffectiveRuleSettings {
+		const override = entry(settings.inherited, rule.id);
 		if (override !== undefined && !isRecord(override)) { throw new Error(`codeStyle.rules.${rule.id}: ожидается объект`); }
 		const config = (override ?? {}) as Record<string, unknown>;
 		if (config.enabled !== undefined && typeof config.enabled !== 'boolean') {
@@ -96,12 +126,16 @@ export class SettingsProvider {
 		for (const [key, schema] of Object.entries(rule.options ?? {})) {
 			options[key] = optionValue(`${rule.id}.${key}`, schema, entry(requested, key));
 		}
-		const ruleEnabled = enabled && categoryEnabled && ((config.enabled as boolean | undefined) ?? rule.defaultEnabled);
+		const saved = entry(settings.project, rule.id);
+		const patch = saved === undefined ? {} : this.projectPatch(rule.id, saved);
+		const area = patch.area ?? rule.area, category = patch.category ?? rule.category;
+		const configuredEnabled = patch.enabled ?? config.enabled ?? rule.defaultEnabled;
+		const ruleEnabled = settings.common.enabled && settings.common.categories[category] && configuredEnabled;
+		const effectiveSeverity = patch.severity ?? severity as EffectiveRuleSettings['severity'];
 		return Object.freeze({
-			enabled: ruleEnabled,
-			severity: severity as EffectiveRuleSettings['severity'],
+			enabled: ruleEnabled, configuredEnabled, area, category, severity: effectiveSeverity,
 			options: Object.freeze(options),
-			revision: stableHash(String(ruleEnabled), severity,
+			revision: stableHash(String(ruleEnabled), area, category, effectiveSeverity,
 				JSON.stringify(Object.entries(options).sort(([a], [b]) => a.localeCompare(b)))),
 		});
 	}
@@ -110,15 +144,49 @@ export class SettingsProvider {
 	revisionFor(projectRoot: string, ruleId: string): string | undefined {
 		const rule = this.registry.get(ruleId);
 		if (!rule) { return undefined; }
-		const { enabled, categories, overrides } = this.configuration(projectRoot);
-		return this.effectiveRule(rule, enabled, categories[rule.category], entry(overrides, ruleId)).revision;
+		return this.effectiveRule(rule, this.configuration(projectRoot)).revision;
+	}
+
+	updateRuleSettings(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {
+		const write = this.writes.then(() => this.save(root, changes));
+		this.writes = write.catch(() => {});
+		return write;
+	}
+
+	private async save(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {
+		const known = knownSettingsProject(root);
+		if (!known) { throw new Error('Проект отсутствует среди известных проектов и кандидатов.'); }
+		if (!Array.isArray(changes)) { throw new Error('Ожидается список изменений правил.'); }
+		const config = this.configuration(known.root);
+		this.snapshot(config);
+		const updated = { ...config.project };
+		const ids = new Set<string>();
+		let dirty = false;
+		for (const change of changes) {
+			if (!change || !this.registry.get(change.ruleId)) { throw new Error('Неизвестное правило Code Style: ' + change?.ruleId); }
+			const { ruleId, patch } = change;
+			if (ids.has(ruleId)) { throw new Error('Повторяющийся ID правила Code Style: ' + ruleId); }
+			ids.add(ruleId);
+			const fields = this.projectPatch(ruleId, patch);
+			const previous = (entry(config.project, ruleId) ?? {}) as RuleSettingsPatch;
+			if (Object.entries(fields).some(([key, value]) => previous[key as keyof RuleSettingsPatch] !== value)) {
+				updated[ruleId] = { ...previous, ...fields };
+				dirty = true;
+			}
+		}
+		if (dirty) {
+			// Nested configuration proxies serialize dotted project paths as configuration sections.
+			const projects = Object.fromEntries(Object.keys(config.projects).map(key => [key, entry(config.projects, key)]));
+			projects[config.common.projectKey] = updated;
+			await config.cfg.update(projectRulesKey, projects, vscode.ConfigurationTarget.Global);
+		}
 	}
 
 	/** Settings errors are technical failures, never silent defaults. */
-	safeRead(root: string): { settings?: ProjectSettings; error?: string; ruleErrors?: Readonly<Record<string, string>> } {
+	safeRead(root: string): ProjectSettingsState {
 		try {
 			const ruleErrors: Record<string, string> = Object.create(null);
-			const settings = this.snapshot(root, ruleErrors);
+			const settings = this.snapshot(this.configuration(root), ruleErrors);
 			const errors = Object.values(ruleErrors);
 			if (!errors.length) { return { settings }; }
 			const message = errors.join('\n');

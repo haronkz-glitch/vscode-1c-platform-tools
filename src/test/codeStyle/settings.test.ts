@@ -2,26 +2,58 @@ import * as assert from 'node:assert';
 import * as vscode from 'vscode';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import * as types from '../../features/codeStyle/core/types';
+import * as identity from '../../features/codeStyle/core/identity';
+import { knownSettingsProject } from '../../features/codeStyle/sources/projectSource';
+import { logger } from '../../shared/logger';
 import { environment, type Environment, rule } from './helpers';
+import { loadSubject } from './loadSubject';
 suite('Code Style: настройки', () => {
 	let e: Environment;
 	let restore: typeof vscode.workspace.getConfiguration;
 	let values: Record<string, unknown>;
 	let settings: SettingsProvider;
+	let Provider: typeof SettingsProvider;
+	let writes: number;
+	let rejectWrite: boolean;
+	let rules: RuleRegistry;
+	suiteSetup(async () => {
+		({ SettingsProvider: Provider } = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
+			vscode, '../../../shared/logger': { logger }, './types': types, './identity': identity,
+			'../sources/projectSource': { knownSettingsProject: (root: string) => knownSettingsProject(root, {
+				complete: true, projects: [{ root: e.root, folder: e.root, name: 'Проект', subProject: false }],
+				candidates: [{ root: e.dir, folder: e.root, name: 'Кандидат', kind: 'extraConfiguration',
+					configuration: e.project.layout.configuration! }],
+			}) },
+		}));
+	});
 	setup(async () => {
 		e = await environment();
 		values = {};
+		writes = 0;
+		rejectWrite = false;
 		restore = vscode.workspace.getConfiguration;
 		vscode.workspace.getConfiguration = ((section: string, scope?: vscode.ConfigurationScope | null) => {
 			if (section !== '1c-platform-tools') {
 				return restore(section, scope);
 			}
-			return { get: (key: string, fallback: unknown) => values[key] ?? fallback } as vscode.WorkspaceConfiguration;
+			return {
+				...restore(section, scope),
+				get: (key: string, fallback?: unknown) => Object.hasOwn(values, key) ? values[key] : fallback,
+				update: async (key: string, value: unknown, target: vscode.ConfigurationTarget) => {
+					assert.strictEqual(key, 'codeStyle.projectRules');
+					assert.strictEqual(target, vscode.ConfigurationTarget.Global);
+					writes++;
+					await Promise.resolve();
+					if (rejectWrite) { throw new Error('Отказ записи'); }
+					values[key] = value;
+				},
+			} as vscode.WorkspaceConfiguration;
 		}) as typeof restore;
-		const rules = new RuleRegistry();
+		rules = new RuleRegistry();
 		rules.register(rule('test-a', { options: { limit: { type: 'number', default: 2, min: 1, max: 8 } } }));
 		rules.register(rule('test-b', { defaultEnabled: false }));
-		settings = new SettingsProvider(rules);
+		settings = new Provider(rules);
 	});
 	teardown(async () => { vscode.workspace.getConfiguration = restore; await e.cleanup(); });
 	test('0052: Настройки читаются с URI проекта', () => {
@@ -82,6 +114,7 @@ suite('Code Style: настройки', () => {
 		assert.strictEqual(provider.revisionFor(e.root, 'constructor'), result.revision);
 	});
 	test('0056: Включение и ограничение concurrency', () => {
+		assert.strictEqual(settings.read(e.root).maxConcurrency, 8);
 		values['codeStyle.scanOnSave'] = false;
 		assert.strictEqual(settings.read(e.root).rules['test-a'].enabled, true);
 		values['codeStyle.enabled'] = false;
@@ -90,5 +123,78 @@ suite('Code Style: настройки', () => {
 			values['codeStyle.maxConcurrency'] = value;
 			assert.throws(() => settings.read(e.root));
 		}
+	});
+	test('Проектные переопределения сохраняются по корням и объединяют быстрые изменения полей', async () => {
+		rules.addUserRules([rule('user-test')]);
+		const a = e.project.key, b = identity.projectKeyOf(e.dir);
+		const old = { [a]: { removed: { severity: 'error' } } };
+		values['codeStyle.projectRules'] = old;
+		values['codeStyle.rules'] = { 'test-a': { enabled: false, severity: 'error', options: { limit: 4 } } };
+		assert.strictEqual(settings.read(e.root).rules['test-a'].configuredEnabled, false);
+		await Promise.all([
+			settings.updateRuleSettings(e.root, [{ ruleId: 'test-a', patch: { enabled: true } },
+				{ ruleId: 'user-test', patch: { area: 'forms', category: 'security' } }]),
+			settings.updateRuleSettings(e.dir, [{ ruleId: 'test-a', patch: { enabled: false } }]),
+			settings.updateRuleSettings(e.root, [{ ruleId: 'test-a', patch: { severity: 'hint' } }]),
+		]);
+		await settings.updateRuleSettings(e.root, [{ ruleId: 'test-a', patch: {} }]);
+		assert.strictEqual(writes, 3);
+		assert.deepStrictEqual(values['codeStyle.projectRules'], {
+			[a]: { removed: { severity: 'error' }, 'test-a': { enabled: true, severity: 'hint' },
+				'user-test': { area: 'forms', category: 'security' } },
+			[b]: { 'test-a': { enabled: false } },
+		});
+		assert.deepStrictEqual(old, { [a]: { removed: { severity: 'error' } } });
+		const reopened = new Provider(rules);
+		const first = reopened.read(e.root), second = reopened.read(e.dir);
+		assert.strictEqual(first.rules['test-a'].options.limit, 4);
+		assert.strictEqual(first.rules['test-a'].severity, 'hint');
+		assert.strictEqual(second.rules['test-a'].enabled, false);
+		assert.strictEqual(second.rules['test-a'].severity, 'error');
+		assert.strictEqual(first.rules.removed, undefined);
+		assert.deepStrictEqual(rules.select(first, { areas: ['forms'], categories: ['security'], kinds: ['bsl'] }).map(r => r.id), ['user-test']);
+		assert.strictEqual(second.rules['user-test'].area, 'bsl');
+		values['codeStyle.categories'] = { style: false, security: true };
+		assert.strictEqual(reopened.read(e.root).rules['user-test'].enabled, true);
+		values['codeStyle.categories'] = { security: false };
+		const blocked = reopened.read(e.root).rules['user-test'];
+		assert.strictEqual(blocked.configuredEnabled, true);
+		assert.strictEqual(blocked.enabled, false);
+		await reopened.updateRuleSettings(e.root, [{ ruleId: 'user-test', patch: { enabled: false } }]);
+		assert.strictEqual(reopened.read(e.root).rules['user-test'].configuredEnabled, false);
+		assert.strictEqual(reopened.revisionFor(e.root, 'user-test'), blocked.revision);
+	});
+	test('Некорректный пакет отклоняется целиком, ошибки сохранения и чтения видны вызывающему', async () => {
+		const good = { ruleId: 'test-b', patch: { enabled: true } };
+		for (const invalid of [
+			good, { ruleId: 'removed', patch: {} },
+			...[{ area: 'bsl' }, { category: 'style' }, { enabled: null }, { severity: 'info' }, { options: {} }]
+				.map(patch => ({ ruleId: 'test-a', patch })),
+		]) {
+			await assert.rejects(settings.updateRuleSettings(e.root, [good, invalid as types.RuleSettingsChange]));
+		}
+		rules.addUserRules([rule('user-test')]);
+		for (const patch of [{ area: 'bad' }, { category: 'bad' }]) {
+			await assert.rejects(settings.updateRuleSettings(e.root, [{ ruleId: 'user-test', patch: patch as types.RuleSettingsPatch }]));
+		}
+		await assert.rejects(settings.updateRuleSettings(e.target.sourceRoot + '-unknown', [good]), /Проект/);
+		assert.strictEqual(writes, 0);
+		rejectWrite = true;
+		await assert.rejects(settings.updateRuleSettings(e.root, [good]), /Отказ записи/);
+		assert.strictEqual(settings.read(e.root).rules['test-b'].configuredEnabled, false);
+		rejectWrite = false;
+		await settings.updateRuleSettings(e.root, [good]);
+		assert.strictEqual(settings.read(e.root).rules['test-b'].configuredEnabled, true);
+		const bad = { [e.project.key]: { 'test-a': { area: 'forms' } } };
+		values['codeStyle.projectRules'] = bad;
+		const state = settings.safeRead(e.root);
+		assert.match(state.ruleErrors?.['test-a'] ?? '', /встроенного/);
+		assert.strictEqual(state.settings?.rules['test-b'].configuredEnabled, false);
+		await assert.rejects(settings.updateRuleSettings(e.root, [good]));
+		assert.strictEqual(values['codeStyle.projectRules'], bad);
+		values['codeStyle.projectRules'] = null;
+		assert.strictEqual(settings.safeRead(e.root).settings, undefined);
+		assert.match(settings.safeRead(e.root).error ?? '', /projectRules/);
+		assert.strictEqual(writes, 2);
 	});
 });

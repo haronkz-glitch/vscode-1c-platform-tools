@@ -308,6 +308,27 @@ suite('Code Style: события', () => {
 		assert.strictEqual(resolutions, before);
 		assert.deepStrictEqual(scopes, []);
 	});
+	test('Одна смена настроек двух правил планирует один запуск в затронутом проекте', async () => {
+		const other = await environment();
+		try {
+			projectsNow = [e.project, other.project];
+			layoutChanged.fire();
+			await settle();
+			scopes.length = 0;
+			const read = settings.safeRead.bind(settings);
+			settings.safeRead = root => {
+				const state = read(root);
+				if (root !== e.root) { return state; }
+				const previous = state.settings!;
+				return { settings: { ...previous, rules: Object.fromEntries(Object.entries(previous.rules)
+					.map(([id, value]) => [id, { ...value, severity: 'hint', revision: 'changed' }])) } };
+			};
+			configuration.fire({ affectsConfiguration: () => true });
+			assert.deepStrictEqual(cancelledRules, [['test-a', 'test-b']]);
+			assert.deepStrictEqual(scopes, [[e.root, undefined, ['test-a', 'test-b']]]);
+			assert.deepStrictEqual(settingsEvents.sort(), [e.project.key, other.project.key].sort());
+		} finally { await other.cleanup(); }
+	});
 	test('0058: штатный metadata-сигнал и watcher ограничены одним source', async () => {
 		const uri = vscode.Uri.file(e.dir + '/Configuration.xml');
 		metadata.fire([uri.fsPath]);

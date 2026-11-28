@@ -198,7 +198,7 @@
           "id": "1c-platform-tools-code-style",
           "title": "1С: Code Style",
           "icon": "resources/activitybar-code-style.svg",
-          "when": "1c-platform-tools.is1CProject == true"
+          "when": "1c-platform-tools.is1CProject == true || 1c-platform-tools.project.hasCandidates"
         }
       ],
       "panel": [
@@ -347,7 +347,7 @@
         {
           "id": "1c-platform-tools-code-style-settings",
           "name": "Настройки",
-          "when": "1c-platform-tools.is1CProject == true",
+          "when": "1c-platform-tools.is1CProject == true || 1c-platform-tools.project.hasCandidates",
           "visibility": "visible"
         }
       ],
@@ -807,6 +807,48 @@
         "title": "Группировать по уровню важности (выбрано)",
         "category": "1С: Code Style",
         "icon": "$(check)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupBySettingsCategory",
+        "title": "Группировать по категориям",
+        "category": "1С: Code Style",
+        "icon": "$(symbol-class)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupBySettingsCategoryActive",
+        "title": "Группировать по категориям (выбрано)",
+        "category": "1С: Code Style",
+        "icon": "$(check)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupBySettingsArea",
+        "title": "Группировать по областям проверки",
+        "category": "1С: Code Style",
+        "icon": "$(layers)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupBySettingsAreaActive",
+        "title": "Группировать по областям проверки (выбрано)",
+        "category": "1С: Code Style",
+        "icon": "$(check)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupBySettingsSeverity",
+        "title": "Группировать по уровню важности",
+        "category": "1С: Code Style",
+        "icon": "$(list-ordered)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupBySettingsSeverityActive",
+        "title": "Группировать по уровню важности (выбрано)",
+        "category": "1С: Code Style",
+        "icon": "$(check)"
+      },
+      {
+        "command": "1c-platform-tools.projects.editCodeStyleRuleSettings",
+        "title": "Настройки правила",
+        "category": "1С: Code Style",
+        "icon": "$(gear)"
       },
       {
         "command": "1c-platform-tools.clusters.addConnection",
@@ -2793,6 +2835,34 @@
           "when": "false"
         },
         {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsCategory",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsCategoryActive",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsArea",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsAreaActive",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsSeverity",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsSeverityActive",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.projects.editCodeStyleRuleSettings",
+          "when": "false"
+        },
+        {
           "command": "1c-platform-tools.clusters.properties",
           "when": "false"
         },
@@ -3526,6 +3596,36 @@
           "group": "navigation@3"
         },
         {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsCategory",
+          "when": "view == 1c-platform-tools-code-style-settings && 1c-platform-tools.codeStyle.settings.grouping != category",
+          "group": "navigation@1"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsCategoryActive",
+          "when": "view == 1c-platform-tools-code-style-settings && 1c-platform-tools.codeStyle.settings.grouping == category",
+          "group": "navigation@1"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsArea",
+          "when": "view == 1c-platform-tools-code-style-settings && 1c-platform-tools.codeStyle.settings.grouping != area",
+          "group": "navigation@2"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsAreaActive",
+          "when": "view == 1c-platform-tools-code-style-settings && 1c-platform-tools.codeStyle.settings.grouping == area",
+          "group": "navigation@2"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsSeverity",
+          "when": "view == 1c-platform-tools-code-style-settings && 1c-platform-tools.codeStyle.settings.grouping != severity",
+          "group": "navigation@3"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySettingsSeverityActive",
+          "when": "view == 1c-platform-tools-code-style-settings && 1c-platform-tools.codeStyle.settings.grouping == severity",
+          "group": "navigation@3"
+        },
+        {
           "command": "1c-platform-tools.infobaseList.openStartWindow",
           "when": "view == 1c-platform-tools-admin-infobases",
           "group": "navigation@10"
@@ -3817,6 +3917,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "1c-platform-tools.projects.editCodeStyleRuleSettings",
+          "when": "view == 1c-platform-tools-code-style-settings && viewItem == codeStyleRuleSettings",
+          "group": "inline@1"
+        },
         {
           "command": "1c-platform-tools.serviceFiles.open",
           "when": "view == 1c-platform-tools-service-files-tree && viewItem =~ /(^| )serviceFileSelectable( |$)/",
@@ -5074,7 +5179,7 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 8,
-            "default": 2,
+            "default": 8,
             "scope": "resource",
             "description": "Количество одновременных проверок Code Style."
           },
@@ -5116,6 +5221,25 @@
             },
             "additionalProperties": false,
             "description": "Включение и отключение категорий правил."
+          },
+          "1c-platform-tools.codeStyle.projectRules": {
+            "type": "object",
+            "default": {},
+            "scope": "machine",
+            "description": "Переопределения правил Code Style по абсолютному пути проекта и идентификатору правила.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "severity": { "type": "string", "enum": ["error", "warning", "information", "hint"] },
+                  "area": { "type": "string", "enum": ["bsl", "metadata", "forms", "queries", "rights"] },
+                  "category": { "type": "string", "enum": ["style", "metadata", "performance", "security", "reliability", "compatibility"] }
+                }
+              }
+            }
           },
           "1c-platform-tools.codeStyle.rules": {
             "type": "object",

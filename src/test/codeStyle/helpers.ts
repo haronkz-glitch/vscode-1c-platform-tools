@@ -12,7 +12,9 @@ export const rule = (id = 'test-a', patch: Partial<RuleDefinition> = {}): RuleDe
 	id, title: 'Тестовые данные', description: 'Тестовые данные', area: 'bsl', category: 'style',
 	defaultEnabled: true, defaultSeverity: 'warning', sourceKinds: ['bsl'], check: () => [], ...patch,
 });
-export const effective = { enabled: true, severity: 'warning' as const, options: {}, revision: 'r1' };
+export const effective = {
+	enabled: true, configuredEnabled: true, area: 'bsl', category: 'style', severity: 'warning', options: {}, revision: 'r1',
+} as const;
 export function deferred<T>() {
 	let resolve!: (value: T) => void;
 	const promise = new Promise<T>((done) => { resolve = done; });

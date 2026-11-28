@@ -175,7 +175,7 @@ export class CodeStyleEngine {
 				if (unverifiedPropertyKeys?.some(key => checked.has(key))) {
 					throw new Error('Проверенное свойство помечено как непроверенное.');
 				}
-				const issues = await this.normalize(entries, rule, target, settings[rule.id].severity, project, sourceVersion);
+				const issues = await this.normalize(entries, rule, target, settings[rule.id], project, sourceVersion);
 				for (const issue of issues) {
 					if (issue.propertyFindings?.some(finding => !checked.has(finding.propertyKey))) {
 						throw new Error('Замечание относится к непроверенному свойству.');
@@ -217,7 +217,7 @@ export class CodeStyleEngine {
 	}
 
 	private async normalize(raw: readonly RuleIssue[], rule: RuleDefinition, target: TargetDescriptor,
-		severity: Issue['severity'], project: ProjectRef, sourceVersion: string): Promise<readonly Issue[]> {
+		{ area, category, severity }: EffectiveRuleSettings, project: ProjectRef, sourceVersion: string): Promise<readonly Issue[]> {
 		const validated: RuleIssue[] = [];
 		for (const issue of raw) {
 			if (!issue || typeof issue.message !== 'string' || !issue.message.trim() ||
@@ -274,7 +274,7 @@ export class CodeStyleEngine {
 			duplicates.set(anchor, occurrence + 1);
 			return {
 				...issue, id: stableIssueId(rule.id, target, anchor, occurrence),
-				ruleId: rule.id, area: rule.area, category: rule.category, severity,
+				ruleId: rule.id, area, category, severity,
 				projectKey: target.projectKey, sourceKey: target.sourceKey,
 				targetKey: target.targetKey, sourceKind: target.sourceKind,
 				sourceVersion,

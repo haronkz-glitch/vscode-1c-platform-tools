@@ -1,68 +1,30 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { Issue, IssueLocation, RuleDescriptor } from '../core/types';
-import type { GroupKey, IssuesTreeNode } from './issuesTreeModel';
-
-const groups: Record<GroupKey, { label: string; icon: string; color?: string }> = {
-	style: { label: 'Стиль', icon: 'text-size' },
-	metadata: { label: 'Метаданные', icon: 'configuration.svg' },
-	performance: { label: 'Производительность', icon: 'dashboard' },
-	security: { label: 'Безопасность', icon: 'shield' },
-	reliability: { label: 'Надёжность', icon: 'pass' },
-	compatibility: { label: 'Совместимость', icon: 'extension.svg' },
-	bsl: { label: 'Код BSL', icon: 'code' },
-	forms: { label: 'Формы', icon: 'form.svg' },
-	queries: { label: 'Запросы', icon: 'externalDataSource.svg' },
-	rights: { label: 'Роли и права', icon: 'role.svg' },
-	error: { label: 'Ошибки', icon: 'error', color: 'list.errorForeground' },
-	warning: { label: 'Предупреждения', icon: 'warning', color: 'list.warningForeground' },
-	information: { label: 'Информация', icon: 'info', color: 'editorInfo.foreground' },
-	hint: { label: 'Подсказки', icon: 'lightbulb', color: 'descriptionForeground' },
-};
-
-function groupIcon(key: GroupKey, extensionUri: vscode.Uri): vscode.TreeItem['iconPath'] {
-	const { icon, color } = groups[key];
-	if (icon.endsWith('.svg')) {
-		const dir = vscode.Uri.joinPath(extensionUri, 'resources', 'metadata-tree-icons');
-		return { light: vscode.Uri.joinPath(dir, icon), dark: vscode.Uri.joinPath(dir, 'dark', icon) };
-	}
-	return new vscode.ThemeIcon(icon, color ? new vscode.ThemeColor(color) : undefined);
-}
+import type { Issue, IssueLocation } from '../core/types';
+import type { IssuesTreeNode } from './issuesTreeModel';
+import { groupIcon, groups, ruleTooltip } from './rulePresentation';
 
 function filePosition(location: IssueLocation): string {
 	const { line, character } = location.range.start;
 	return `${vscode.Uri.parse(location.uri).fsPath}:${line + 1}:${character + 1}`;
 }
 
-function ruleTooltip(ruleId: string, rule?: RuleDescriptor, issue?: Issue): vscode.MarkdownString {
-	const md = new vscode.MarkdownString();
-	md.appendText(rule ? `${rule.title} (${ruleId})` : ruleId);
-	const paragraph = (text: string) => md.appendMarkdown('\n\n').appendText(text);
-	if (issue) {
-		paragraph(issue.message);
-		paragraph(issue.sourceKind === 'bsl' ? filePosition(issue.location) : vscode.Uri.parse(issue.location.uri).fsPath);
-		if (issue.anchor) { paragraph(`Метка: ${issue.anchor}`); }
-		if (issue.profileId) { paragraph(`Предполагаемый профиль: ${issue.profileId}`); }
-		for (const difference of issue.propertyDifferences ?? []) {
-			const expected = issue.profileId ? 'По предполагаемому профилю' : 'Ожидается по правилу';
-			paragraph(`${difference.propertyKey}: ${difference.message}\nФактически: ${difference.actual}. ${expected}: ${difference.expected}.`);
-		}
-		for (const finding of issue.propertyFindings ?? []) {
-			paragraph(`${finding.propertyKey}: ${finding.message}`);
-		}
-		for (const location of issue.relatedLocations ?? []) {
-			paragraph(`Связанное место: ${filePosition(location)}`);
-		}
+function issueTooltipDetails(issue: Issue): string[] {
+	const details = [issue.message, issue.sourceKind === 'bsl'
+		? filePosition(issue.location) : vscode.Uri.parse(issue.location.uri).fsPath];
+	if (issue.anchor) { details.push(`Метка: ${issue.anchor}`); }
+	if (issue.profileId) { details.push(`Предполагаемый профиль: ${issue.profileId}`); }
+	for (const difference of issue.propertyDifferences ?? []) {
+		const expected = issue.profileId ? 'По предполагаемому профилю' : 'Ожидается по правилу';
+		details.push(`${difference.propertyKey}: ${difference.message}\nФактически: ${difference.actual}. ${expected}: ${difference.expected}.`);
 	}
-	if (rule?.description) { paragraph(rule.description); }
-	for (const ref of rule?.references ?? []) {
-		if (!/^https?:\/\//i.test(ref.url) || !URL.canParse(ref.url)) { continue; }
-		const url = new URL(ref.url).href.replace(/[()\\]/g, c => '%' + c.charCodeAt(0).toString(16));
-		paragraph(ref.title);
-		if (ref.points?.length) { md.appendText(` (пункты: ${ref.points.join(', ')})`); }
-		md.appendMarkdown(` — [Открыть стандарт](${url})`);
+	for (const finding of issue.propertyFindings ?? []) {
+		details.push(`${finding.propertyKey}: ${finding.message}`);
 	}
-	return md;
+	for (const location of issue.relatedLocations ?? []) {
+		details.push(`Связанное место: ${filePosition(location)}`);
+	}
+	return details;
 }
 
 export function issuesTreeItem(node: IssuesTreeNode, extensionUri: vscode.Uri): vscode.TreeItem {
@@ -96,7 +58,7 @@ export function issuesTreeItem(node: IssuesTreeNode, extensionUri: vscode.Uri): 
 				item.description = labelEnd > 0 ? context : `${issue.message} · ${context}`;
 			}
 			item.iconPath = groupIcon(issue.severity, extensionUri);
-			item.tooltip = ruleTooltip(issue.ruleId, node.rule, issue);
+			item.tooltip = ruleTooltip(issue.ruleId, node.rule, issueTooltipDetails(issue));
 			break;
 		}
 	}

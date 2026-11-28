@@ -30,10 +30,13 @@ interface ViewContribution {
 	when?: string;
 }
 
-function readViews(): ViewContribution[] {
+function readViewContributions(): { views: Record<string, ViewContribution[]>; viewsContainers: Record<string, ViewContribution[]> } {
 	const raw = fs.readFileSync(path.join(EXTENSION_ROOT, 'package.json'), 'utf8');
-	const manifest = JSON.parse(raw) as { contributes: { views: Record<string, ViewContribution[]> } };
-	return Object.values(manifest.contributes.views).flat();
+	return JSON.parse(raw).contributes;
+}
+
+function readViews(): ViewContribution[] {
+	return Object.values(readViewContributions().views).flat();
 }
 
 suite('видимость представлений', () => {
@@ -56,5 +59,14 @@ suite('видимость представлений', () => {
 		const stale = [...ALWAYS_AVAILABLE.keys()].filter((id) => !ids.has(id));
 
 		assert.deepStrictEqual(stale, [], `в манифесте нет представлений: ${stale.join(', ')}`);
+	});
+
+	test('настройки Code Style доступны для конфигурации без packagedef', () => {
+		const { views, viewsContainers } = readViewContributions();
+		const id = '1c-platform-tools-code-style';
+		const candidateCondition = `${IS_PROJECT} || 1c-platform-tools.project.hasCandidates`;
+		assert.strictEqual(viewsContainers.activitybar.find(container => container.id === id)?.when, candidateCondition);
+		assert.strictEqual(views[id].find(view => view.id === `${id}-settings`)?.when, candidateCondition);
+		assert.strictEqual(views[id].find(view => view.id === `${id}-issues`)?.when, IS_PROJECT);
 	});
 });
