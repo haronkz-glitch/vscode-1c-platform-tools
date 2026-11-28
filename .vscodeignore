@@ -4,6 +4,7 @@ src/**
 **/*.tsx
 
 # Конфигурация разработки
+.agents/skills/**
 .vscode/**
 .vscode-test/**
 .gitignore
