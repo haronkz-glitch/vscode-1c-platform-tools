@@ -29,6 +29,27 @@ suite('Code Style: реестры', () => {
 		assert.strictEqual(r.get(a.id), a);
 		assert.strictEqual(r.list().length, 1);
 	});
+	test('Ссылки на стандарты проверяются при регистрации, пакетном добавлении и обновлении', () => {
+		const registry = new RuleRegistry();
+		const reference = { title: 'Стандарт', url: 'http://example.com/standard', points: ['1.2'] };
+		const existing = rule('existing', { references: [reference] });
+		registry.addUserRules([existing]);
+		const revision = registry.registryRevision;
+		const invalidReferences = [null, {}, [null], Array(1), [{ ...reference, title: ' ' }],
+			...['/standard', 'https:example.com/standard', 'https:///example.com/standard',
+				'//example.com/standard', 'https://', 'https://example.com/a b', ' https://example.com/standard',
+				'https://example.com:bad/standard', 'ftp://example.com/standard', 'command:action', 'javascript:alert(0)']
+				.map(url => [{ ...reference, url }]),
+			...[null, '1.2', [' '], [2], Array(1)].map(points => [{ ...reference, points }])];
+		for (const references of invalidReferences) {
+			const invalid = { ...rule('invalid'), references } as unknown as RuleDefinition;
+			assert.throws(() => registry.register(invalid), /Некорректное определение правила Code Style: invalid/);
+			assert.throws(() => registry.addUserRules([rule('valid'), invalid]), /Некорректное определение правила Code Style: invalid/);
+			assert.throws(() => registry.updateUserRule({ ...invalid, id: existing.id }), /Некорректное определение правила Code Style: existing/);
+			assert.deepStrictEqual(registry.list(), [existing]);
+			assert.strictEqual(registry.registryRevision, revision);
+		}
+	});
 	test('0013: Совместное применение фильтров', () => {
 		const r = new RuleRegistry();
 		r.register(rule());

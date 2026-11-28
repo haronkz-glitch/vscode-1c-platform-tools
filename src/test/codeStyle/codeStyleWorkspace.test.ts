@@ -10,6 +10,7 @@ import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
+import { IssuesTreeProvider } from '../../features/codeStyle/presentation/registerCodeStyleViews';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
@@ -26,31 +27,41 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const root = folderUri('standalone').fsPath;
 		const file = vscode.Uri.joinPath(folderUri('standalone'), 'CommonModules', 'Пример', 'Ext', 'Module.bsl');
 		const bytes = await fs.readFile(file.fsPath);
-		const service = new CodeStyleService(createMockExtensionContext(root));
+		const context = createMockExtensionContext(root);
+		const service = new CodeStyleService(context);
+		const tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
 		const id = 'workspace-dynamic';
 		const definition = (message: string) => rule(id, { check: ctx => [{ message, location: { uri: ctx.target.uri,
 			range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }] });
 		const events: unknown[] = [];
 		service.onDidChangeRules(event => events.push([event.kind, [...event.ruleIds], service.listRules().some(rule => rule.id === id),
 			service.getIssues({ ruleId: id }).pairStates.length, vscode.languages.getDiagnostics(file).filter(d => d.code === id).length]));
-		const verify = (messages: string[]) => {
+		const verify = async (messages: string[]) => {
 			assert.deepEqual(service.getIssues({ ruleId: id }).issues.map(i => i.message), messages);
 			assert.deepEqual(vscode.languages.getDiagnostics(file).filter(d => d.code === id).map(d => d.message), messages);
+			if (tree.total !== messages.length) {
+				await new Promise<void>(resolve => {
+					const sub = tree.onDidChangeTreeData(() => { sub.dispose(); resolve(); });
+				});
+			}
+			assert.equal(tree.total, messages.length);
+			const nodes = tree.getChildren().flatMap(group => tree.getChildren(group));
+			assert.deepEqual(nodes.flatMap(node => node.kind === 'rule' ? node.children.map(leaf => leaf.issue.message) : []), messages);
 		};
 		try {
 			service.addUserRule(definition('До замены'));
 			const first = await service.scanFiles(root, [file.toString()], [id]);
 			assert.equal(first.status, 'completed', JSON.stringify(first.errors));
-			verify(['До замены']);
+			await verify(['До замены']);
 			service.updateUserRule(definition('После замены'));
-			verify([]);
+			await verify([]);
 			assert.equal((await service.scanTargets(root, first.actualTargets, [id])).status, 'completed');
-			verify(['После замены']);
+			await verify(['После замены']);
 			assert.ok(service.removeUserRule(id));
-			verify([]);
+			await verify([]);
 			assert.deepEqual(events, [['added', [id], true, 0, 0], ['updated', [id], true, 0, 0], ['removed', [id], false, 0, 0]]);
 			assert.deepEqual(await fs.readFile(file.fsPath), bytes);
-		} finally { service.dispose(); }
+		} finally { tree.dispose(); service.dispose(); }
 	});
 	test('0052: настройка папки перекрывает общую настройку только в этой папке', () => {
 		const settings = new SettingsProvider(new RuleRegistry());

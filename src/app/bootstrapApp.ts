@@ -57,7 +57,7 @@ export async function bootstrapApp(context: vscode.ExtensionContext): Promise<Pl
 	// Раньше всего, что читает корень проекта или раскладку
 	registerProjectLayoutWatch(context);
 	context.subscriptions.push(initWorkspaceProjects(context));
-	context.subscriptions.push(registerCodeStyleFeature(context), ...registerCodeStyleViews());
+	context.subscriptions.push(registerCodeStyleFeature(context), ...registerCodeStyleViews(context));
 
 	const { registerRuntime: registerProjectsRuntime } = registerProjectsFlow(context);
 

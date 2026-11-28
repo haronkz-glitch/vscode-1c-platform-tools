@@ -22,6 +22,7 @@ const DOMAINS = new Set([
 	'cf',
 	'cfe',
 	'clusters',
+	'codeStyle',
 	'components',
 	'dcs',
 	'debug',
@@ -67,6 +68,7 @@ const SUBDOMAINS = new Set(['metadata.er', 'metadata.filters', 'debug.measure'])
 const OWN_CONTAINERS = new Set([
 	'1c-platform-tools-projects',
 	'1c-platform-tools-admin',
+	'1c-platform-tools-code-style',
 	'1c-platform-tools-tools',
 	'1c-platform-tools-metadata',
 	'1c-platform-tools-properties',

@@ -84,6 +84,9 @@ export class CodeStyleService implements vscode.Disposable {
 			category: rule.category, defaultSeverity: rule.defaultSeverity,
 			defaultEnabled: rule.defaultEnabled, sourceKinds: [...rule.sourceKinds],
 			origin: this.rules.originOf(rule.id)!, ...(rule.options && { options: describeOptions(rule.options) }),
+			...(rule.references && { references: rule.references.map(({ title, url, points }) => ({
+				title, url, ...(points && { points: [...points] }),
+			})) }),
 		}));
 	}
 	addUserRule(definition: RuleDefinition): void { this.addUserRules([definition]); }

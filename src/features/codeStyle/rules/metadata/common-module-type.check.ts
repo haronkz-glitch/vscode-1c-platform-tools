@@ -144,7 +144,15 @@ function supportsTarget(target: TargetDescriptor): boolean {
 export const commonModuleTypeRule: RuleDefinition = {
 	id: 'common-module-type',
 	title: 'Некорректный тип общего модуля',
-	description: 'Проверяет сочетание свойств выполнения общего модуля.',
+	description: 'Сопоставляет сочетание свойств общего модуля с 14 профилями Code Style. ' +
+		'Стандарт 469 описывает основные контексты выполнения и соглашения для специальных разновидностей модулей. ' +
+		'Профили учитывают интерпретацию Code Style, а стандарт допускает варианты контекстов и повторного использования. ' +
+		'При несовпадении проверка показывает предполагаемый профиль и различия в свойствах.',
+	references: [{
+		title: '№ 469 — Правила создания общих модулей',
+		url: 'https://its.1c.ru/db/content/v8std/src/200/100/i8100469.htm',
+		points: ['1.2', '2.1–2.4', '3.2'],
+	}],
 	area: 'metadata',
 	category: 'metadata',
 	sourceKinds: ['metadata'],

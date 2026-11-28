@@ -8,6 +8,7 @@ import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
+import type { RuleDescriptor } from '../../features/codeStyle/core/types';
 import { deferred, environment, rule, type Environment } from './helpers';
 suite('Code Style: сервис', () => {
 	let e: Environment;
@@ -17,11 +18,47 @@ suite('Code Style: сервис', () => {
 	teardown(async () => { service?.dispose(); await e.cleanup(); });
 	test('0062: Сервис регистрирует три правила метаданных и сохраняет пустой реестр действий', async () => {
 		open();
-		assert.deepStrictEqual(service.listRules().map(rule => rule.id), [
-			'common-module-type', 'db-object-anyref-type', 'db-object-ref-non-ref-type',
+		const composedTypeStandard = {
+			title: '№ 728 — Ограничения на использование реквизитов составного типа',
+			url: 'https://its.1c.ru/db/content/v8std/src/200/300/i8100728.htm',
+		};
+		assert.deepStrictEqual(service.listRules().map(({ id, references }) => [id, references]), [
+			['common-module-type', [{
+				title: '№ 469 — Правила создания общих модулей',
+				url: 'https://its.1c.ru/db/content/v8std/src/200/100/i8100469.htm',
+				points: ['1.2', '2.1–2.4', '3.2'],
+			}]],
+			['db-object-anyref-type', [{ ...composedTypeStandard, points: ['2.1', '2.2 (оговорки)'] }]],
+			['db-object-ref-non-ref-type', [{ ...composedTypeStandard, points: ['1.1', '1.3 (исключение)'] }]],
 		]);
 		assert.deepStrictEqual(service.getIssues().issues, []);
 		assert.strictEqual((await service.dispatch('missing', {})).error?.code, 'unknownAction');
+	});
+	test('Ссылки пользовательских правил сериализуются и возвращаются независимыми копиями', () => {
+		open();
+		const references = [
+			{ title: 'Стандарт', url: 'https://example.com/standard', points: ['1', '3.2'] },
+			{ title: 'Описание', url: 'http://example.com/guide' },
+		];
+		service.addUserRules([rule('with-links', { references }), rule('without-links'), rule('empty-links', { references: [] })]);
+		const descriptors = service.listRules();
+		const getDescriptor = (id: string): RuleDescriptor => descriptors.find(descriptor => descriptor.id === id)!;
+		const descriptor = getDescriptor('with-links');
+		assert.deepStrictEqual(descriptor.references, references);
+		assert.strictEqual(Object.hasOwn(getDescriptor('without-links'), 'references'), false);
+		assert.deepStrictEqual(getDescriptor('empty-links').references, []);
+		assert.deepStrictEqual(JSON.parse(JSON.stringify(descriptors)), descriptors);
+		Object.assign(descriptor, { description: 'Изменённое описание' });
+		Object.assign(descriptor.references![0], { title: 'Изменённое название' });
+		(descriptor.references![0].points as string[]).push('4');
+		(descriptor.references as typeof references).pop();
+		const current = service.listRules().find(item => item.id === descriptor.id)!;
+		assert.strictEqual(current.description, rule().description);
+		assert.deepStrictEqual(current.references, references);
+		assert.deepStrictEqual(current.references![0], { title: 'Стандарт', url: 'https://example.com/standard', points: ['1', '3.2'] });
+		assert.strictEqual(current.references!.length, 2);
+		service.updateUserRule(rule('with-links', { references: [references[1]] }));
+		assert.deepStrictEqual(service.listRules().find(item => item.id === descriptor.id)?.references, [references[1]]);
 	});
 	test('Ошибки повторной проверки скрывают прежние замечания по умолчанию и сохраняют историю', async () => {
 		open();

@@ -7,6 +7,10 @@ const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T
 const validText = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' &&
 	(Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+const validReference = (value: unknown): boolean => record(value) && validText(value.title) &&
+	typeof value.url === 'string' && /^https?:\/\/[^/?#]/i.test(value.url) &&
+	!/[\s\\\p{Cc}]/u.test(value.url) && URL.canParse(value.url) &&
+	(value.points === undefined || (Array.isArray(value.points) && Array.from(value.points).every(validText)));
 const validOption = (value: unknown): boolean => {
 	if (!record(value)) { return false; }
 	const option = value;
@@ -34,6 +38,8 @@ export class RuleRegistry {
 	private validate(definition: RuleDefinition): void {
 		if (!definition || typeof definition.id !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(definition.id) ||
 			!validText(definition.title) || !validText(definition.description) ||
+			(definition.references !== undefined && (!Array.isArray(definition.references) ||
+				!Array.from(definition.references).every(validReference))) ||
 			!oneOf(RULE_AREAS, definition.area) || !oneOf(RULE_CATEGORIES, definition.category) ||
 			!oneOf(SEVERITIES, definition.defaultSeverity) || typeof definition.defaultEnabled !== 'boolean' ||
 			!Array.isArray(definition.sourceKinds) || definition.sourceKinds.length === 0 ||

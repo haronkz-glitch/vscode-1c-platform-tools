@@ -179,10 +179,16 @@ export interface RuleContext {
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
 }
+export interface RuleReference {
+	readonly title: string;
+	readonly url: string;
+	readonly points?: readonly string[];
+}
 export interface RuleDefinition {
 	readonly id: string;
 	readonly title: string;
 	readonly description: string;
+	readonly references?: readonly RuleReference[];
 	readonly area: RuleArea;
 	readonly category: RuleCategory;
 	readonly defaultEnabled: boolean;
@@ -212,7 +218,7 @@ export interface ScanScope {
 }
 export type RuleSummary = Pick<RuleDefinition, 'id' | 'area' | 'category' | 'sourceKinds'> & { readonly severity: Severity };
 export type RuleOrigin = 'builtin' | 'user';
-export type RuleDescriptor = Pick<RuleDefinition, 'id' | 'title' | 'description' | 'area' |
+export type RuleDescriptor = Pick<RuleDefinition, 'id' | 'title' | 'description' | 'references' | 'area' |
 	'category' | 'defaultSeverity' | 'defaultEnabled' | 'sourceKinds' | 'options'> & { readonly origin: RuleOrigin };
 export type ScanStatus = 'queued' | 'running' | 'completed' | 'partial' | 'noApplicableRules' | 'cancelled' | 'stale' | 'error' | 'unsupported';
 export type PairStatus = 'completed' | 'error' | 'cancelled' | 'stale' | 'unsupported' | 'skipped';

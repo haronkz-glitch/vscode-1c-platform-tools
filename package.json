@@ -773,6 +773,42 @@
     ],
     "commands": [
       {
+        "command": "1c-platform-tools.codeStyle.groupByCategory",
+        "title": "Группировать по категориям",
+        "category": "1С: Code Style",
+        "icon": "$(symbol-class)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupByCategoryActive",
+        "title": "Группировать по категориям (выбрано)",
+        "category": "1С: Code Style",
+        "icon": "$(check)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupByArea",
+        "title": "Группировать по областям проверки",
+        "category": "1С: Code Style",
+        "icon": "$(layers)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupByAreaActive",
+        "title": "Группировать по областям проверки (выбрано)",
+        "category": "1С: Code Style",
+        "icon": "$(check)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupBySeverity",
+        "title": "Группировать по уровню важности",
+        "category": "1С: Code Style",
+        "icon": "$(list-ordered)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.groupBySeverityActive",
+        "title": "Группировать по уровню важности (выбрано)",
+        "category": "1С: Code Style",
+        "icon": "$(check)"
+      },
+      {
         "command": "1c-platform-tools.clusters.addConnection",
         "title": "Создать подключение",
         "category": "1С: Кластеры",
@@ -2733,6 +2769,30 @@
     "menus": {
       "commandPalette": [
         {
+          "command": "1c-platform-tools.codeStyle.groupByCategory",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupByCategoryActive",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupByArea",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupByAreaActive",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySeverity",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySeverityActive",
+          "when": "false"
+        },
+        {
           "command": "1c-platform-tools.clusters.properties",
           "when": "false"
         },
@@ -3435,6 +3495,36 @@
         }
       ],
       "view/title": [
+        {
+          "command": "1c-platform-tools.codeStyle.groupByCategory",
+          "when": "view == 1c-platform-tools-code-style-issues && 1c-platform-tools.codeStyle.grouping != category",
+          "group": "navigation@1"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupByCategoryActive",
+          "when": "view == 1c-platform-tools-code-style-issues && 1c-platform-tools.codeStyle.grouping == category",
+          "group": "navigation@1"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupByArea",
+          "when": "view == 1c-platform-tools-code-style-issues && 1c-platform-tools.codeStyle.grouping != area",
+          "group": "navigation@2"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupByAreaActive",
+          "when": "view == 1c-platform-tools-code-style-issues && 1c-platform-tools.codeStyle.grouping == area",
+          "group": "navigation@2"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySeverity",
+          "when": "view == 1c-platform-tools-code-style-issues && 1c-platform-tools.codeStyle.grouping != severity",
+          "group": "navigation@3"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.groupBySeverityActive",
+          "when": "view == 1c-platform-tools-code-style-issues && 1c-platform-tools.codeStyle.grouping == severity",
+          "group": "navigation@3"
+        },
         {
           "command": "1c-platform-tools.infobaseList.openStartWindow",
           "when": "view == 1c-platform-tools-admin-infobases",
