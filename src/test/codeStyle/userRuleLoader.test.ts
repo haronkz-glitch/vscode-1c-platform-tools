@@ -1,0 +1,208 @@
+import * as assert from 'node:assert/strict';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { CodeStyleService } from '../../features/codeStyle/service';
+import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
+import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
+import { setWorkspaceTrustProbe } from '../../shared/workspaceTrust';
+import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
+import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
+import { deferred, rule } from './helpers';
+import { loadSubject } from './loadSubject';
+
+const nativeRequire = createRequire(__filename);
+const script = (id = 'test-script', title = 'Тест загрузчика') =>
+	`module.exports = { apiVersion: 1, rule: { ...${JSON.stringify(rule(id, { title }))},
+		origin: 'builtin', check() { throw new Error('Проверка вызвана при импорте'); } } };`;
+
+suite('Code Style: загрузчик пользовательских скриптов', () => {
+	let root: string;
+	let service: CodeStyleService;
+	let storage: UserRuleStorage;
+	let loader: UserRuleLoader;
+	const start = () => {
+		const context = createMockExtensionContext(root, root);
+		service = new CodeStyleService(context);
+		storage = new UserRuleStorage(context.globalStorageUri);
+		loader = new UserRuleLoader(storage, service);
+	};
+	const write = async (source: string, name = 'выбранный.JS') => {
+		const uri = vscode.Uri.file(path.join(root, name));
+		await fs.writeFile(uri.fsPath, source);
+		return uri;
+	};
+	setup(async () => {
+		root = await createTestWorkspace({ template: 'empty-project' });
+		start();
+	});
+	teardown(async () => {
+		setWorkspaceTrustProbe();
+		loader.dispose();
+		service.dispose();
+		await cleanupTestWorkspace(root);
+	});
+
+	test('Импорт регистрирует сохранённый CommonJS-файл один раз и восстанавливает его после удаления оригинала', async () => {
+		const source = await write(script());
+		assert.deepEqual(await loader.restore(), { loaded: 0, errors: [] });
+		const events: string[] = [];
+		service.onDidChangeRules(e => events.push(e.kind));
+		assert.deepEqual(await loader.importScript(source), { ruleId: 'test-script', title: 'Тест загрузчика' });
+		assert.deepEqual(events, ['added']);
+		assert.equal(service.listRules().find(item => item.id === 'test-script')?.origin, 'user');
+		assert.deepEqual(service.getScanState().scans, []);
+		const files = await storage.list();
+		assert.equal(files.length, 1);
+		const copy = files[0];
+		assert.notEqual(copy.fsPath, source.fsPath);
+		assert.match(path.basename(copy.fsPath), /^[a-f0-9-]+\.cjs$/);
+		assert.equal(await fs.readFile(copy.fsPath, 'utf8'), script());
+		const moduleId = nativeRequire.resolve(copy.fsPath);
+		assert.ok(nativeRequire.cache[moduleId]);
+		await fs.unlink(source.fsPath);
+		loader.dispose();
+		service.dispose();
+		assert.equal(nativeRequire.cache[moduleId], undefined);
+		start();
+		assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
+		assert.equal(service.listRules().find(item => item.id === 'test-script')?.title, 'Тест загрузчика');
+	});
+
+	test('Ошибочные файлы и повторные ID сохраняют установленные правила, настройки и файлы', async () => {
+		await loader.importScript(await write(script()));
+		const previous = service.listRules();
+		const settings = service.getSettings(root);
+		const files = await storage.list();
+		const builtin = previous.find(item => item.origin === 'builtin')!.id;
+		const cases: [string, RegExp][] = [
+			['const =', /SyntaxError/], ['throw new Error("test-error")', /test-error/],
+			['throw Symbol("script-error")', /Symbol\(script-error\)/],
+			['module.exports = []', /apiVersion/], ['module.exports = { apiVersion: 2 }', /apiVersion/],
+			[script('promise-export') + 'module.exports = Object.assign(Promise.resolve(), module.exports);', /apiVersion/],
+			['module.exports = { apiVersion: 1, rule: [] }', /объект rule/],
+			[script('invalid id'), /Некорректное определение/],
+			[script('test-script', 'Дубликат'), /Правило test-script уже загружено/],
+			[script(builtin, 'Дубликат'), new RegExp(`Правило ${builtin} уже загружено`)],
+		];
+		for (const [source, reason] of cases) {
+			await assert.rejects(loader.importScript(await write(source)), reason);
+			assert.deepEqual(await storage.list(), files);
+			assert.deepEqual(service.listRules(), previous);
+			assert.deepEqual(service.getSettings(root), settings);
+		}
+		await assert.rejects(loader.importScript(await write(script('wrong-extension'), 'правило.txt')), /расширением/);
+		assert.deepEqual(await storage.list(), files);
+	});
+
+	test('Ошибка чтения или записи завершает импорт до регистрации', async () => {
+		const previous = service.listRules();
+		await assert.rejects(loader.importScript(vscode.Uri.file(path.join(root, 'missing.js'))));
+		// Заменяем каталог обычным файлом для воспроизводимого отказа записи на всех ОС.
+		await fs.mkdir(path.dirname(storage.directory.fsPath), { recursive: true });
+		await fs.writeFile(storage.directory.fsPath, 'занято');
+		await assert.rejects(loader.importScript(await write(script())));
+		assert.deepEqual(service.listRules(), previous);
+		assert.equal(await fs.readFile(storage.directory.fsPath, 'utf8'), 'занято');
+		loader.dispose();
+		loader = new UserRuleLoader(storage, service);
+		await assert.rejects(loader.restore());
+	});
+
+	test('Схема профиля vscode-userdata указывает на его дисковый каталог, виртуальная схема отклоняется', async () => {
+		const profileStorage = vscode.Uri.file(path.join(root, 'User', 'globalStorage', 'extension'));
+		const source = await write(script());
+		loader.dispose();
+		storage = new UserRuleStorage(profileStorage.with({ scheme: 'vscode-userdata' }));
+		loader = new UserRuleLoader(storage, service);
+		await loader.importScript(source);
+		const diskDirectory = path.join(profileStorage.fsPath, 'code-style', 'user-rules');
+		const [name] = await fs.readdir(diskDirectory);
+		assert.equal(await fs.readFile(path.join(diskDirectory, name), 'utf8'), script());
+		assert.equal(service.listRules().find(item => item.id === 'test-script')?.origin, 'user');
+		const virtual = new UserRuleStorage(profileStorage.with({ scheme: 'memfs' }));
+		await assert.rejects(virtual.list(), /дисковое хранилище.*memfs/);
+		await assert.rejects(virtual.save(source), /дисковое хранилище.*memfs/);
+	});
+
+	test('Ошибка удаления новой копии записывается в лог и сохраняет исходную причину отказа', async () => {
+		const warnings: string[] = [];
+		const { UserRuleStorage: FaultyStorage } = await loadSubject<typeof import('../../features/codeStyle/userRules/userRuleStorage')>(
+			'userRules/userRuleStorage.ts', {
+				vscode, 'node:crypto': crypto,
+				'node:fs/promises': { ...fs, unlink: async () => { throw new Error('test-unlink'); } },
+				'../../../shared/logger': { logger: { scope: () => ({ warn: (message: string) => warnings.push(message) }) } },
+			});
+		loader.dispose();
+		storage = new FaultyStorage(vscode.Uri.file(root));
+		loader = new UserRuleLoader(storage, service);
+		await assert.rejects(loader.importScript(await write('throw new Error("test-load")')), /test-load/);
+		const [copy] = await storage.list();
+		assert.equal(warnings.length, 1);
+		assert.ok(warnings[0].includes(copy.fsPath) && warnings[0].includes('test-unlink'));
+		assert.equal(service.listRules().some(item => item.origin === 'user'), false);
+	});
+
+	test('Восстановление в порядке имён пропускает каталоги и продолжает после ошибки файла; импорт дожидается его', async () => {
+		const dir = storage.directory.fsPath;
+		await fs.mkdir(path.join(dir, 'nested.cjs'), { recursive: true });
+		for (const [name, body] of [
+			['b.cjs', "throw new Error('test-restore')"], ['c.cjs', script('last')], ['a.cjs', script('first')],
+			['ignore.js', script('ignored')], ['nested.cjs/rule.cjs', script('nested')],
+		]) {
+			await fs.writeFile(path.join(dir, name), body);
+		}
+		const gate = deferred<void>();
+		const list = storage.list.bind(storage);
+		storage.list = async () => { await gate.promise; return list(); };
+		const events: string[] = [];
+		service.onDidChangeRules(e => events.push(...e.ruleIds));
+		const restore = loader.restore();
+		assert.equal(loader.restore(), restore);
+		const duplicate = loader.importScript(await write(script('first')));
+		assert.deepEqual(events, []);
+		gate.resolve();
+		const result = await restore;
+		await assert.rejects(duplicate, /Правило first уже загружено/);
+		assert.equal(result.loaded, 2);
+		assert.equal(result.errors.length, 1);
+		assert.match(result.errors[0], /b\.cjs.*test-restore/);
+		assert.deepEqual(events, ['first', 'last']);
+		assert.equal((await storage.list()).length, 3);
+	});
+
+	test('В Restricted Mode сохранённый и выбранный модули не выполняются до выдачи доверия', async () => {
+		const dir = storage.directory.fsPath;
+		const marker = path.join(root, 'loaded.txt');
+		const source = await write(`require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'x');\n${script()}`);
+		await fs.mkdir(dir, { recursive: true });
+		await fs.copyFile(source.fsPath, path.join(dir, 'saved.cjs'));
+		setWorkspaceTrustProbe(() => false);
+		assert.deepEqual(await loader.restore(), { loaded: 0, errors: [] });
+		await assert.rejects(loader.importScript(source), /довер/);
+		await assert.rejects(fs.stat(marker), { code: 'ENOENT' });
+		setWorkspaceTrustProbe(() => true);
+		assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
+		assert.equal(await fs.readFile(marker, 'utf8'), 'x');
+	});
+
+	test('Закрытие во время записи предотвращает исполнение копии и позднюю регистрацию', async () => {
+		const saved = deferred<void>(), resume = deferred<void>();
+		const save = storage.save.bind(storage);
+		storage.save = async uri => {
+			const copy = await save(uri);
+			saved.resolve();
+			await resume.promise;
+			return copy;
+		};
+		const pending = loader.importScript(await write('throw new Error("unexpected execution")'));
+		await saved.promise;
+		loader.dispose();
+		resume.resolve();
+		await assert.rejects(pending, /закрыт/);
+		assert.deepEqual(await storage.list(), []);
+		assert.equal(service.listRules().some(item => item.origin === 'user'), false);
+	});
+});

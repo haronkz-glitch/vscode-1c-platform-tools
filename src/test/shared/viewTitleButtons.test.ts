@@ -93,6 +93,19 @@ suite('кнопки в заголовках панелей', () => {
 		assert.deepStrictEqual(without, [], `кнопки без значка: ${without.join(', ')}`);
 	});
 
+	test('«Загрузить скрипт» доступна после группировок в заголовке настроек доверенного окна', () => {
+		const { commands, menus } = manifest().contributes;
+		const command = '1c-platform-tools.codeStyle.importScript';
+		assert.deepStrictEqual(commands.filter(item => item.command === command), [{
+			command, title: 'Загрузить скрипт', category: '1С: Code Style', icon: '$(cloud-upload)',
+		}]);
+		assert.deepStrictEqual(menus['view/title'].filter(item => item.command === command), [{
+			command, when: 'view == 1c-platform-tools-code-style-settings && isWorkspaceTrusted', group: 'navigation@4',
+		}]);
+		assert.deepStrictEqual(menus.commandPalette.filter(item => item.command === command), [{ command, when: 'false' }]);
+		assert.ok(!menus['view/item/context'].some(item => item.command === command));
+	});
+
 	test('«Выбрать проект» стоит сразу слева от настроек', () => {
 		const entries = manifest().contributes.menus['view/title'] ?? [];
 		const orderOf = (group: string | undefined) => Number(/^navigation@(\d+)$/.exec(group ?? '')?.[1] ?? NaN);

@@ -111,6 +111,7 @@ const WITH_SYNC_RESULT_EXACT = [
  * «open», «removeView» или «toggleVisibility».
  */
 const HIDDEN_EXACT = [
+	`${COMMAND_PREFIX}codeStyle.importScript`,
 	`${COMMAND_PREFIX}open`,
 	`${COMMAND_PREFIX}removeView`,
 	`${COMMAND_PREFIX}toggleVisibility`,

@@ -62,6 +62,7 @@ const guides = [
 	{ text: 'Настройки окружения', link: '/environment' },
 	{ text: '1С: Отладка', link: '/debug' },
 	{ text: '1С: Метаданные', link: '/metadata' },
+	{ text: 'Пользовательские правила Code Style', link: '/code-style-user-rules' },
 	{ text: 'ER-диаграммы', link: '/er-diagrams' },
 	{ text: '1С: Артефакты', link: '/artifacts' },
 	{ text: '1С: Пакеты', link: '/packages' },

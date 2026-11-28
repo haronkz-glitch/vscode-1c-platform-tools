@@ -13,9 +13,13 @@ import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentatio
 import { IssuesTreeProvider } from '../../features/codeStyle/presentation/registerCodeStyleViews';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
+import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
+import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
 import { listCandidates } from '../../shared/workspaceProjects';
 import type { RuleSettingsPatch } from '../../features/codeStyle/core/types';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { deferred, rule } from './helpers';
 
 function folderUri(name: string): vscode.Uri {
@@ -25,6 +29,65 @@ function folderUri(name: string): vscode.Uri {
 }
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
+	test('импортированное правило использует настройки двух проектов и публикует штатную диагностику', async () => {
+		const folder = folderUri('standalone');
+		const other = folderUri('minimal-1c-project');
+		const file = vscode.Uri.joinPath(folder, 'CommonModules', 'Пример', 'Ext', 'Module.bsl');
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const key = 'codeStyle.projectRules';
+		const previous = cfg.inspect(key)?.globalValue;
+		const auto = cfg.inspect('codeStyle.scanOnSave')?.globalValue;
+		const id = 'test-imported-script';
+		const overrides = {
+			[projectKeyOf(folder.fsPath)]: { [id]: { severity: 'hint', category: 'reliability' } },
+			[projectKeyOf(other.fsPath)]: { [id]: { enabled: false, severity: 'error' } },
+		};
+		const temp = await createTestWorkspace({ template: 'empty-project' });
+		const root = vscode.Uri.file(temp);
+		const globalStorageUri = vscode.Uri.joinPath(root, 'globalStorage');
+		const context = { ...createMockExtensionContext(folder.fsPath), globalStorageUri, globalStoragePath: globalStorageUri.fsPath };
+		let service: CodeStyleService | undefined;
+		let loader: UserRuleLoader | undefined;
+		try {
+			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
+			await cfg.update(key, overrides, vscode.ConfigurationTarget.Global);
+			await listCandidates();
+			service = new CodeStyleService(context);
+			loader = new UserRuleLoader(new UserRuleStorage(context.globalStorageUri), service);
+			const source = vscode.Uri.joinPath(root, 'Внешняя проверка.js');
+			await fs.copyFile(fixturePath('codeStyle', 'user-rule.cjs'), source.fsPath);
+			const scans: string[] = [];
+			service.onDidChangeScanState(event => scans.push(event.runId));
+			await loader.importScript(source);
+			assert.deepEqual(scans, []);
+			assert.deepEqual(service.getIssues({ ruleId: id }).issues, []);
+			assert.deepEqual(cfg.inspect(key)?.globalValue, overrides);
+			const definitions = service.listRules().filter(rule => rule.id === id);
+			assert.deepEqual(definitions.map(rule => [rule.origin, rule.defaultSeverity]), [['user', 'warning']]);
+			const enabled = service.getSettings(folder.fsPath)?.rules[id];
+			const disabled = service.getSettings(other.fsPath)?.rules[id];
+			assert.equal(enabled?.enabled, true);
+			assert.equal(enabled?.severity, 'hint');
+			assert.equal(enabled?.category, 'reliability');
+			assert.equal(disabled?.enabled, false);
+			assert.equal(disabled?.severity, 'error');
+			const skipped = await service.scan({ projectRoot: other.fsPath, mode: 'full', ruleIds: [id] });
+			assert.equal(skipped.status, 'noApplicableRules');
+			const scanned = await service.scan({ projectRoot: folder.fsPath, mode: 'partial', files: [file.toString()], ruleIds: [id] });
+			assert.equal(scanned.status, 'completed', JSON.stringify(scanned.errors));
+			const issues = service.getIssues({ ruleId: id }).issues;
+			assert.deepEqual(issues.map(issue => [issue.message, issue.severity, issue.category]), [['hint: 1', 'hint', 'reliability']]);
+			const diagnostics = vscode.languages.getDiagnostics(file).filter(diagnostic => diagnostic.code === id);
+			assert.deepEqual(diagnostics.map(diagnostic => [diagnostic.message, diagnostic.severity]), [['hint: 1', vscode.DiagnosticSeverity.Hint]]);
+		} finally {
+			loader?.dispose();
+			service?.dispose();
+			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
+			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
+			await cleanupTestWorkspace(temp);
+		}
+	});
+
 	test('Сервис сохраняет настройки без панели и обновляет замечания и Problems изменённого правила', async () => {
 		const folder = folderUri('standalone'), other = folderUri('minimal-1c-project').fsPath;
 		const file = vscode.Uri.joinPath(folder, 'CommonModules', 'Пример', 'Ext', 'Module.bsl');

@@ -23,7 +23,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "В режиме ограниченной функциональности расширение не запускает программы по проекту: команды 1С и vrunner, прогон тестов, 1С:EDT, запуск баз из списка, консоль кластера, автономный сервер, отладку, цепочки и хуки, установку OneScript и зависимостей. Канал для агентов не открывается. Панели, дерево команд и просмотр метаданных работают.",
+      "description": "В режиме ограниченной функциональности расширение не запускает программы по проекту: команды 1С и vrunner, прогон тестов, 1С:EDT, запуск баз из списка, консоль кластера, автономный сервер, отладку, цепочки и хуки, установку OneScript и зависимостей. Импорт и выполнение пользовательских скриптов Code Style требуют доверия к рабочей области. Канал для агентов не открывается. Панели, дерево команд и просмотр метаданных работают.",
       "restrictedConfigurations": [
         "1c-platform-tools.vrunner.path.executable",
         "1c-platform-tools.execution.useTasks",
@@ -850,6 +850,12 @@
         "title": "Группировать по уровню важности (выбрано)",
         "category": "1С: Code Style",
         "icon": "$(check)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.importScript",
+        "title": "Загрузить скрипт",
+        "category": "1С: Code Style",
+        "icon": "$(cloud-upload)"
       },
       {
         "command": "1c-platform-tools.projects.editCodeStyleRuleSettings",
@@ -2866,6 +2872,10 @@
           "when": "false"
         },
         {
+          "command": "1c-platform-tools.codeStyle.importScript",
+          "when": "false"
+        },
+        {
           "command": "1c-platform-tools.projects.editCodeStyleRuleSettings",
           "when": "false"
         },
@@ -3631,6 +3641,11 @@
           "command": "1c-platform-tools.codeStyle.groupBySettingsSeverityActive",
           "when": "view == 1c-platform-tools-code-style-settings && 1c-platform-tools.codeStyle.settings.grouping == severity",
           "group": "navigation@3"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.importScript",
+          "when": "view == 1c-platform-tools-code-style-settings && isWorkspaceTrusted",
+          "group": "navigation@4"
         },
         {
           "command": "1c-platform-tools.infobaseList.openStartWindow",

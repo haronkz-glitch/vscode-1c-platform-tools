@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as workspaceProjects from '../../shared/workspaceProjects';
@@ -11,9 +12,13 @@ import * as settingsTreeItem from '../../features/codeStyle/presentation/setting
 import * as settingsTreeModel from '../../features/codeStyle/presentation/settingsTreeModel';
 import type { SettingsService, SettingsTreeEntry, SettingsTreeProvider } from '../../features/codeStyle/presentation/settingsTreeProvider';
 import type { registerCodeStyleSettingsView } from '../../features/codeStyle/presentation/registerCodeStyleSettingsView';
+import { CodeStyleService } from '../../features/codeStyle/service';
 import { knownSettingsProject } from '../../features/codeStyle/sources/projectSource';
+import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
+import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { deferred, effective, rule, token } from './helpers';
 import { loadSubject } from './loadSubject';
 
@@ -390,6 +395,48 @@ suite('Code Style: представление настроек', () => {
 		await send('back');
 		assert.equal(contexts.get(groupingKey), 'category');
 		assert.deepEqual(findGroup('security').children.map(node => node.rule.id), [user.id]);
+	});
+
+	test('импортированное правило появляется в дереве и редактируется в обычной форме', async () => {
+		const temp = await createTestWorkspace({ template: 'empty-project' });
+		const root = vscode.Uri.file(temp);
+		const globalStorageUri = vscode.Uri.joinPath(root, 'globalStorage');
+		const registered = new CodeStyleService({ ...context, globalStorageUri, globalStoragePath: globalStorageUri.fsPath });
+		const loader = new UserRuleLoader(new UserRuleStorage(globalStorageUri), registered);
+		try {
+			const source = vscode.Uri.joinPath(root, 'rule.cjs');
+			await fs.copyFile(fixturePath('codeStyle', 'user-rule.cjs'), source.fsPath);
+			const id = 'test-imported-script';
+			const settings = states.get(a)!.settings!;
+			states.set(a, { settings: { ...settings, rules: { [id]: effective } } });
+			start({ ...service, listRules: () => registered.listRules().filter(rule => rule.id === id),
+				onDidChangeRules: registered.onDidChangeRules });
+			assert.equal(findRule(id), undefined);
+			await loader.importScript(source);
+			const node = findRule(id);
+			assert.ok(node);
+			const item = provider.getTreeItem(node);
+			assert.equal(item.label, 'Проверка из скрипта');
+			assert.equal(item.contextValue, 'codeStyleRuleSettings');
+			assert.deepEqual(item.iconPath, {
+				light: vscode.Uri.joinPath(context.extensionUri, 'resources', 'code-style', 'rule.svg'),
+				dark: vscode.Uri.joinPath(context.extensionUri, 'resources', 'code-style', 'dark', 'rule.svg'),
+			});
+			assert.equal(stateOf(node), checked);
+			await edit(node);
+			const hide = await mount();
+			try {
+				assert.equal(latest.origin, 'user');
+				assert.ok(latest.fields.every(field => field.editable));
+				await change('severity', 'hint');
+				await send('save');
+				assert.deepEqual(writes, [{ root: a, changes: [{ ruleId: id, patch: { severity: 'hint' } }] }]);
+			} finally { hide(); }
+		} finally {
+			loader.dispose();
+			registered.dispose();
+			await cleanupTestWorkspace(temp);
+		}
 	});
 
 	test('отмена возврата, сброс и штатная смена проекта или состава правил завершают нужный сеанс', async () => {

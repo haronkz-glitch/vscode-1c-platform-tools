@@ -198,6 +198,11 @@ suite('mcpCommandPolicy: сборка и разбор', () => {
 });
 
 suite('mcpCommandPolicy: служебные команды представлений', () => {
+	test('интерактивный импорт скриптов Code Style скрыт по точному идентификатору', () => {
+		assert.strictEqual(isCommandExposedToMcp('1c-platform-tools.codeStyle.importScript'), false);
+		assert.strictEqual(isCommandExposedToMcp('1c-platform-tools.codeStyle.check'), true);
+	});
+
 	test('команды, которые заводит сам VS Code, скрыты', () => {
 		for (const id of [
 			'1c-platform-tools.open',
