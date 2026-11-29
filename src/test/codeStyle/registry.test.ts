@@ -30,6 +30,37 @@ suite('Code Style: реестры', () => {
 		assert.strictEqual(r.get(a.id), a);
 		assert.strictEqual(r.list().length, 1);
 	});
+	test('Определения параметров проверяют тип, границы, целые числа и подписи', () => {
+		const registry = new RuleRegistry();
+		const integer = { type: 'number', default: 1, min: 1, max: 4, integer: true };
+		for (const schema of [
+			{ ...integer, integer: 'true' }, { ...integer, integer: undefined }, { ...integer, min: 0.5 }, { ...integer, max: 3.5 },
+			{ ...integer, min: undefined }, { ...integer, max: undefined },
+			{ ...integer, default: 1.5 }, { ...integer, default: 0 }, { ...integer, default: Infinity },
+			{ ...integer, min: 4, max: 1 }, { ...integer, title: '  ' }, { ...integer, description: 2 },
+			{ type: 'boolean', default: 'true' }, { type: 'string', default: '', integer: false },
+			{ type: 'string', default: 1 }, { type: 'enum', default: 'a', choices: [] },
+			{ type: 'enum', default: 'a', choices: ['b'] }, { type: 'enum', default: 'a', choices: ['a', ' '] },
+			{ type: 'number', default: 1, units: 'lines' },
+		]) {
+			assert.throws(() => registry.register({ ...rule(), options: { value: schema } } as unknown as RuleDefinition));
+		}
+		registry.register(rule('numeric-options', { options: {
+			value: { type: 'number', default: 1.5, min: 0.5, max: 1.5 },
+			unbounded: { type: 'number', default: -1.5 },
+		} }));
+	});
+	test('Словарь и схема параметра допускают только перечисляемые строковые поля данных', () => {
+		const registry = new RuleRegistry(), schema = { type: 'number', default: 1 };
+		for (const options of [
+			Object.defineProperty({}, 'limit', { value: schema }),
+			{ limit: Object.defineProperty({ ...schema }, 'default', { enumerable: false }) },
+			{ limit: { ...schema, [Symbol('min')]: 0 } },
+			{ limit: Object.create({ min: 0 }, Object.getOwnPropertyDescriptors(schema)) },
+		]) {
+			assert.throws(() => registry.register({ ...rule(), options } as RuleDefinition));
+		}
+	});
 	test('Ссылки на стандарты проверяются при регистрации, пакетном добавлении и обновлении', () => {
 		const registry = new RuleRegistry();
 		const reference = { title: 'Стандарт', url: 'http://example.com/standard', points: ['1.2'] };

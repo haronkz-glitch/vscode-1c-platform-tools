@@ -7,6 +7,7 @@ import type { RuleCheckResult, RuleContext, RuleDefinition } from '../../feature
 
 type CheckContext = {
 	readonly target: Pick<RuleContext['target'], 'uri'>;
+	readonly settings: Pick<RuleContext['settings'], 'options'>;
 	readonly cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
 	readonly read: RuleContext['read'];
 	readonly analyzeBsl?: () => Promise<BslAnalysisResult>;
@@ -14,15 +15,20 @@ type CheckContext = {
 
 const script = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'block-blank-lines.js')) as {
 	apiVersion: number;
-	rule: Omit<RuleDefinition, 'check'> & { check(context: CheckContext): Promise<RuleCheckResult> };
+	rule: Omit<RuleDefinition, 'check'> & {
+		readonly options: { readonly maxCompactLines: { readonly default: number } };
+		check(context: CheckContext): Promise<RuleCheckResult>;
+	};
 };
 const uri = 'file:///workspace/Module.bsl';
+const defaultMaxCompactLines = script.rule.options.maxCompactLines.default;
 
-function contextFor(text = '') {
+function contextFor(text = '', maxCompactLines = defaultMaxCompactLines) {
 	const snapshot = Object.freeze({ kind: 'bsl', uri, version: '1', text } as const);
 	const cancellation = Object.freeze({ isCancellationRequested: false });
 	return Object.freeze({
 		target: Object.freeze({ uri }),
+		settings: Object.freeze({ options: Object.freeze({ maxCompactLines }) }),
 		cancellation,
 		read: async () => snapshot,
 		analyzeBsl: async () => analyzeBsl(snapshot, cancellation),
@@ -36,8 +42,9 @@ type Boundary = {
 	count: number;
 };
 
-async function assertIssues(lines: readonly string[], expected: readonly Boundary[], eol = '\n'): Promise<void> {
-	const result = await script.rule.check(contextFor(lines.join(eol)));
+async function assertIssues(lines: readonly string[], expected: readonly Boundary[],
+	{ eol = '\n', maxCompactLines = defaultMaxCompactLines } = {}): Promise<void> {
+	const result = await script.rule.check(contextFor(lines.join(eol), maxCompactLines));
 	assert.ok(Array.isArray(result), 'Ожидался массив замечаний');
 	assert.equal(result.length, expected.length, JSON.stringify(result));
 	const remaining = [...result];
@@ -66,10 +73,10 @@ async function assertIssues(lines: readonly string[], expected: readonly Boundar
 		if (count === 0) {
 			assert.match(message, /не должно быть пустых строк/u);
 		} else {
-			assert.match(message, count > 3 ? /нужна пустая строка/u : /лишние пустые строки/u);
-			assert.match(message, new RegExp(`непустых строк в теле[^0-9]*${count}(?![0-9])`, 'u'));
-			assert.match(message, /порог[^0-9]*3(?![0-9])/u);
+			assert.match(message, count > maxCompactLines ? /нужна пустая строка/u : /лишние пустые строки/u);
 		}
+		assert.match(message, new RegExp(`непустых строк в теле[^0-9]*${count}(?![0-9])`, 'u'));
+		assert.match(message, new RegExp(`порог[^0-9]*${maxCompactLines}(?![0-9])`, 'u'));
 	}
 }
 
@@ -84,9 +91,13 @@ suite('Code Style: пользовательское правило block-blank-l
 		assert.deepEqual(Object.keys(script).sort(), ['apiVersion', 'rule']);
 		assert.deepEqual([rule.id, rule.title, rule.area, rule.category, rule.defaultEnabled, rule.defaultSeverity, rule.sourceKinds],
 			['block-blank-lines', 'Пустые строки в блочных конструкциях', 'bsl', 'style', true, 'warning', ['bsl']]);
-		assert.match(rule.description, /3/u);
 		assert.match(rule.description, /ветв/u);
-		for (const key of ['options', 'fix', 'origin']) {
+		assert.deepEqual(rule.options, { maxCompactLines: {
+			type: 'number', title: 'Максимум непустых строк компактного блока',
+			description: 'До указанного числа непустых строк включительно пустые строки по краям тела не нужны; при большем числе обязательны.',
+			default: 3, min: 1, integer: true,
+		} });
+		for (const key of ['fix', 'origin']) {
 			assert.equal(Object.hasOwn(rule, key), false, key);
 		}
 		const result = rule.check(contextFor(''));
@@ -100,6 +111,35 @@ suite('Code Style: пользовательское правило block-blank-l
 			await assertIssues([procedure, ...(count === 4 ? ['', ...body, ''] : body), endProcedure], []);
 		});
 	}
+
+	for (const maxCompactLines of [1, 2, 10]) {
+		test(`Тело компактно до порога ${maxCompactLines} включительно`, async () => {
+			const options = { maxCompactLines };
+			const body = Array.from({ length: maxCompactLines }, () => statements[0]);
+			await assertIssues([procedure, ...body, endProcedure], [], options);
+			await assertIssues([procedure, '', ...body, '', endProcedure], [
+				{ line: 0, token: ')', side: 'after', count: maxCompactLines },
+				{ line: maxCompactLines + 3, token: endProcedure, side: 'before', count: maxCompactLines },
+			], options);
+			const count = maxCompactLines + 1;
+			const longBody = [...body, statements[0]];
+			await assertIssues([procedure, ...longBody, endProcedure], [
+				{ line: 0, token: ')', side: 'after', count },
+				{ line: count + 1, token: endProcedure, side: 'before', count },
+			], options);
+			await assertIssues([procedure, '', ...longBody, '', endProcedure], [], options);
+		});
+	}
+
+	test('То же тело из трёх строк требует разделителей при пороге 2 и допускается при пороге 10', async () => {
+		const lines = [procedure, ...statements.slice(0, 3), endProcedure];
+		await assertIssues(lines, [
+			{ line: 0, token: ')', side: 'after', count: 3 },
+			{ line: 4, token: endProcedure, side: 'before', count: 3 },
+		], { maxCompactLines: 2 });
+		await assertIssues(lines, [], { maxCompactLines: 10 });
+		await assertIssues([procedure, ...statements, endProcedure], [], { maxCompactLines: 10 });
+	});
 
 	test('У короткого тела по одному замечанию на край, независимо от числа пустых строк', async () => {
 		await assertIssues([procedure, '', ' \t', ...statements.slice(0, 3), '', endProcedure], [
@@ -226,7 +266,7 @@ suite('Code Style: пользовательское правило block-blank-l
 		for (const eol of ['\n', '\r\n']) {
 			await assertIssues(lines, [
 				{ line: 0, token: 'Export', side: 'after', count: 1 },
-			], eol);
+			], { eol });
 		}
 	});
 

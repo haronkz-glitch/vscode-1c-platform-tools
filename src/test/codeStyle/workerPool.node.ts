@@ -69,6 +69,30 @@ function valueOf({ pairs }: WorkerResult): { threadId: number; start: number; en
 	return JSON.parse(pairs[0].issues[0].message);
 }
 
+test('one loaded block-blank-lines module uses each project’s effective threshold', { timeout: 10_000 }, async t => {
+	const pool = open(t, 1);
+	await pool.start();
+	const script = path.resolve(__dirname, '../../../user-rules/block-blank-lines.js');
+	const rule = { ...ref, id: 'block-blank-lines', path: script, fingerprint: fingerprint(script) };
+	const text = ['Procedure Example()', '    A();', '    B();', '    C();', 'EndProcedure'].join('\n');
+	for (const [key, maxCompactLines, expectedIssues] of [['first', 2, 2], ['second', 10, 0]] as const) {
+		const root = path.join(task.project.root, key);
+		const targetUri = pathToFileURL(path.join(root, 'Module.bsl')).href;
+		const { pairs: [pair] } = await pool.execute({
+			...task,
+			project: { ...task.project, key, root },
+			target: { ...task.target, projectKey: key, uri: targetUri },
+			targetUri,
+			prefetched: { target: { ok: true, value: { ...snapshot, uri: targetUri, text } } },
+			rules: [{ ...rule, settings: { ...settings, options: { maxCompactLines }, revision: key } }],
+		}, never, () => never, () => assert.fail('Expected the prefetched BSL snapshot'));
+		assert.equal(pair.status, 'completed', pair.error?.message ?? 'worker result');
+		assert.equal(pair.settingsRevision, key);
+		assert.equal(pair.issues.length, expectedIssues);
+		for (const issue of pair.issues) { assert.match(issue.message, /порог — 2\./u); }
+	}
+});
+
 for (const count of [1, 4, 6]) {
 	test('live worker bundle uses all ' + count + ' slots for both kinds', { timeout: 20_000 }, async t => {
 		const pool = open(t, count);

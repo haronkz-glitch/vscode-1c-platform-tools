@@ -14,7 +14,7 @@
 
 ### Замена установленной копии
 
-При повторном импорте правило с тем же ID будет отклонено как дубликат. Чтобы обновить установленный `block-blank-lines`, установите версию расширения с поддержкой `context.analyzeBsl()` и выполните следующие действия.
+При повторном импорте правило с тем же ID будет отклонено как дубликат. Чтобы обновить установленный `block-blank-lines`, установите версию расширения с общим анализатором BSL и редактором параметров правил и выполните следующие действия.
 
 1. Закройте окна VS Code, использующие это хранилище.
 2. В фактическом `globalStorageUri` расширения откройте каталог `code-style/user-rules/`. Найдите нужный `.cjs` по содержимому и значению `rule.id` (`block-blank-lines`).
@@ -48,7 +48,7 @@ module.exports = { apiVersion: 1, rule };
 
 `area` определяет группировку, `sourceKinds` определяет входные данные. Сейчас Code Style предоставляет источники BSL и метаданных.
 
-Дополнительные поля `references`, `options`, `supportsMetadataObjectType`, `showSuccessBadge` и `supportsTarget` описаны в `RuleDefinition` из `src/features/codeStyle/core/types.ts`. У каждого параметра в `options` есть `type` (`boolean`, `string`, `number` или `enum`) и `default`. Для числа можно указать `min` и `max`, для `enum` укажите `choices`.
+Дополнительные поля `references`, `options`, `supportsMetadataObjectType`, `showSuccessBadge` и `supportsTarget` описаны в `RuleDefinition` из `src/features/codeStyle/core/types.ts`. У каждого параметра в `options` есть `type` (`boolean`, `string`, `number` или `enum`) и `default`. Для числа можно указать `min`, `max` и `integer: true` для целых значений. Для `enum` укажите `choices`. Необязательные `title` и `description` задают название и пояснение в форме свойств. Расширение сохраняет значения из формы для выбранного проекта. В `check(context)` они доступны по ключам в `context.settings.options`.
 
 В `rule.prefetch` можно перечислить заранее нужные входы, например `prefetch: ['target']` для правила, которое всегда читает модуль. Для metadata доступен также `'configuration'`. Каждый вход указывают один раз. При прямом чтении BSL `'target'` запускает подготовку текста в назначенном Worker перед выполнением правил. Объявленные данные доступны через обычные методы контекста. Без этого поля данные читаются при обращении. Ранее установленные скрипты продолжают работать.
 

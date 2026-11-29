@@ -9,6 +9,7 @@ import type { ProjectSettingsState, RuleDescriptor, RuleSettingsChange, SourceSe
 	SourceSettingsState } from '../../features/codeStyle/core/types';
 import * as issuesTreeModel from '../../features/codeStyle/presentation/issuesTreeModel';
 import * as rulePresentation from '../../features/codeStyle/presentation/rulePresentation';
+import * as ruleOptionDraft from '../../features/codeStyle/presentation/ruleOptionDraft';
 import * as settingsTreeItem from '../../features/codeStyle/presentation/settingsTreeItem';
 import * as settingsTreeModel from '../../features/codeStyle/presentation/settingsTreeModel';
 import * as sourceTree from '../../features/codeStyle/presentation/sourceSettingsTree';
@@ -33,6 +34,13 @@ const b = path.resolve('test-settings-projects', 'B', 'Конфигурация'
 const folder = path.resolve('test-settings-projects');
 const builtin: RuleDescriptor = { ...rule('builtin', { title: 'Встроенное правило' }), origin: 'builtin' };
 const user: RuleDescriptor = { ...rule('user', { title: 'Пользовательское правило' }), origin: 'user' };
+const optionSchema = {
+	limit: { type: 'number', title: 'Максимум', description: 'Число строк', min: 1, max: 10, integer: true, default: 3 },
+	checked: { type: 'boolean', default: true },
+	severity: { type: 'string', default: '' },
+	mode: { type: 'enum', choices: ['A', 'B'], default: 'A' },
+} as const;
+const savedOptions = { limit: 2, checked: false, severity: '  текст', mode: 'B' };
 const unchecked = vscode.TreeItemCheckboxState.Unchecked;
 const checked = vscode.TreeItemCheckboxState.Checked;
 const enabled = (value: boolean) => ({ enabled: value, configuredEnabled: value });
@@ -89,8 +97,10 @@ suite('Code Style: представление настроек', () => {
 
 	interface FormState {
 		type: 'state'; sessionId: number; projectName: string; ruleTitle: string; origin: string;
-		dirty: boolean; saving: boolean; error?: string;
+		dirty: boolean; saving: boolean; error?: string; invalid: boolean; editId: number;
 		fields: { key: string; value: string; saved: string; editable: boolean; options: { label: string; value: string }[] }[];
+		options: { key: string; label: string; description?: string; type: string; min?: number; max?: number; integer?: boolean;
+			value: string | number | boolean; saved: string | number | boolean; choices?: readonly string[]; error?: string }[];
 	}
 	let form: vscode.WebviewViewProvider;
 	let latest: FormState;
@@ -104,6 +114,17 @@ suite('Code Style: представление настроек', () => {
 	const edit = (node: Node) => commands.get('1c-platform-tools.projects.editCodeStyleRuleSettings')!(node);
 	const send = (type: string, data = {}) => receive({ type, sessionId: latest.sessionId, ...data });
 	const change = (key: string, value: string) => send('change', { key, value });
+	const option = (key: string, value: unknown, valueAsNumber?: number | null) =>
+		send('optionChange', valueAsNumber === undefined ? { key, value } : { key, value, valueAsNumber });
+	const addOptions = (descriptor = builtin) => {
+		rules = rules.map(rule => rule.id === descriptor.id ? { ...rule, options: optionSchema } : rule);
+		for (const root of [a, b]) {
+			const settings = states.get(root)!.settings!;
+			states.set(root, { settings: { ...settings, rules: { ...settings.rules, [descriptor.id]: {
+				...settings.rules[descriptor.id], options: { ...savedOptions, limit: root === a ? 2 : 10 },
+			} } } });
+		}
+	};
 	const mount = async () => {
 		const disposed = new vscode.EventEmitter<void>();
 		const webview = {
@@ -166,7 +187,7 @@ suite('Code Style: представление настроек', () => {
 			'./settingsTreeItem': settingsTreeItem, './settingsTreeModel': settingsTreeModel, './sourceSettingsTree': sourceTree,
 		});
 		const formProvider = await loadSubject('presentation/ruleSettingsView.ts', {
-			vscode: api, './issuesTreeModel': issuesTreeModel, './rulePresentation': rulePresentation,
+			vscode: api, './issuesTreeModel': issuesTreeModel, './rulePresentation': rulePresentation, './ruleOptionDraft': ruleOptionDraft,
 			'../../../shared/webviewTemplate': webviewTemplate,
 		});
 		({ registerCodeStyleSettingsView: register } = await loadSubject<{
@@ -224,12 +245,14 @@ suite('Code Style: представление настроек', () => {
 			updateRuleSettings: async (root, changes) => {
 				writes.push({ root, changes });
 				if (rejectWrite) { throw new Error('доступ запрещён'); }
-				const { settings } = states.get(root)!;
+				const state = states.get(root)!;
+				const { settings } = state;
 				const next = { ...settings!, rules: { ...settings!.rules } };
 				for (const { ruleId, patch } of changes) {
-					next.rules[ruleId] = { ...next.rules[ruleId], ...patch, ...(patch.enabled === undefined ? {} : enabled(patch.enabled)) };
+					next.rules[ruleId] = { ...next.rules[ruleId], ...patch, options: { ...next.rules[ruleId].options, ...patch.options },
+						...(patch.enabled === undefined ? {} : enabled(patch.enabled)) };
 				}
-				states.set(root, { settings: next });
+				states.set(root, { ...state, settings: next });
 			},
 		};
 	});
@@ -448,25 +471,46 @@ suite('Code Style: представление настроек', () => {
 		assert.equal(stateOf(findRule(user.id)), unchecked);
 		const current = states.get(a)!;
 		const old = findRule(user.id);
-		states.set(a, { ...current, ruleErrors: { user: 'Недопустимая область' } });
+		await edit(old);
+		await mount();
+		states.set(a, { settings: { ...current.settings!, rules: { builtin: effective } },
+			error: 'Недопустимая область', ruleErrors: { user: 'Недопустимая область' } });
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
 		assert.equal(view.message, first);
-		const entries = ruleGroups();
-		assert.equal(entries.length, 1);
-		const error = provider.getTreeItem(entries[0]);
-		assert.match(String(error.label), /Некорректные настройки.*Недопустимая область/);
+		assert.equal(contexts.get(propertiesKey), false);
+		const entry = ruleGroups().find(node => node.kind === 'message')!;
+		const error = provider.getTreeItem(entry);
+		assert.match(String(error.label), /user.*Недопустимая область/);
 		assert.equal(error.tooltip, error.label);
 		assert.equal(error.command, undefined);
 		assert.equal(error.checkboxState, undefined);
 		assert.equal(error.contextValue, undefined);
-		assert.deepEqual(provider.getChildren(entries[0]), []);
-		await edit(entries[0]);
-		await toggles(entries[0], checked);
+		assert.deepEqual(provider.getChildren(entry), []);
+		await edit(entry);
+		await toggles(entry, checked);
 		assert.equal(contexts.get(propertiesKey), false);
 		await toggles(old, checked);
-		assert.deepEqual(writes, []);
+		assert.equal(writes.length, 0);
+		assert.equal(findRule(user.id), undefined);
+		assert.equal(provider.getTreeItem(findGroup('warning')).label, 'Предупреждения (1/1)');
+		await toggles(findGroup('warning'), unchecked);
+		await toggles(findRule(builtin.id), checked);
+		await edit(findRule(builtin.id));
+		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
+		assert.equal(contexts.get(propertiesKey), true);
+		await change('severity', 'hint');
+		await send('save');
+		assert.deepEqual(writes.map(write => write.changes), [
+			[{ ruleId: builtin.id, patch: { enabled: false } }], [{ ruleId: builtin.id, patch: { enabled: true } }],
+			[{ ruleId: builtin.id, patch: { severity: 'hint' } }],
+		]);
+		states.set(a, { error: 'Ошибка чтения общих настроек' });
+		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
+		assert.deepEqual(ruleGroups().map(node => provider.getTreeItem(node).label),
+			['Некорректные настройки Code Style. Исправьте их в настройках VS Code. Ошибка чтения общих настроек']);
 		states.set(a, current);
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
+		assert.ok(findRule(user.id));
 		assert.equal(view.message, first);
 		rules = [builtin];
 		rulesChanged.fire({ kind: 'added', ruleIds: [builtin.id] });
@@ -487,7 +531,7 @@ suite('Code Style: представление настроек', () => {
 		projectsChanged.fire();
 		assert.equal(view.description, undefined);
 		assert.equal(view.message, 'Выберите проект Platform Tools.');
-		assert.deepEqual(writes, []);
+		assert.equal(writes.length, 3);
 	});
 
 	test('шестерёнка открывает три эффективных свойства, встроенному правилу сохраняется только важность', async () => {
@@ -502,6 +546,7 @@ suite('Code Style: представление настроек', () => {
 		assert.equal(focus.at(-1), formId + '.focus');
 		await mount();
 		assert.equal(latest.type, 'state');
+		assert.deepEqual(latest.options, []);
 		assert.equal(view.message, 'Проект: ' + latest.projectName);
 		assert.equal(latest.origin, 'builtin');
 		assert.equal(latest.ruleTitle, builtin.title);
@@ -532,6 +577,177 @@ suite('Code Style: представление настроек', () => {
 		await edit(findRule(builtin.id));
 		assert.equal(latest.fields[2].value, 'hint');
 		assert.equal(writes.length, 1);
+	});
+
+	test('параметры встроенного правила и важность сохраняются одним частичным patch', async () => {
+		addOptions();
+		start();
+		await edit(findRule(builtin.id));
+		await mount();
+		assert.deepEqual(latest.options.map(({ key, type, saved, label }) => [key, type, saved, label]), [
+			['limit', 'number', 2, 'Максимум'], ['checked', 'boolean', false, 'checked'],
+			['severity', 'string', '  текст', 'severity'], ['mode', 'enum', 'B', 'mode'],
+		]);
+		assert.deepEqual(latest.options[3].choices, ['A', 'B']);
+		assert.deepEqual([latest.options[0].min, latest.options[0].max, latest.options[0].integer, latest.options[0].description],
+			[1, 10, true, 'Число строк']);
+		await send('optionChange', { key: 'constructor', value: 'нет', editId: 999 });
+		await send('optionChange', { key: 'checked', value: 'false', editId: 998 });
+		await option('mode', 'неизвестно');
+		await option('limit', 5);
+		assert.equal(latest.dirty, false);
+		await change('area', 'forms');
+		await send('optionChange', { key: 'checked', value: true, editId: 1 });
+		assert.equal(latest.editId, 1);
+		assert.equal(latest.options[1].value, true);
+		await option('checked', false);
+		assert.equal(latest.dirty, false);
+		await option('mode', 'A');
+		await option('severity', '  ');
+		await change('severity', 'hint');
+		await option('limit', '8', 8);
+		await option('limit', '2', 2);
+		rejectWrite = true;
+		await send('save');
+		assert.match(latest.error!, /доступ запрещён/);
+		assert.equal(latest.options[2].value, '  ');
+		rejectWrite = false;
+		await send('save');
+		const patch = { severity: 'hint', options: { mode: 'A', severity: '  ' } };
+		assert.deepEqual(writes.map(write => write.changes), Array(2).fill([{ ruleId: builtin.id, patch }]));
+		assert.equal(latest.dirty, false);
+		await send('back');
+		await edit(findRule(builtin.id));
+		assert.deepEqual(latest.options.map(field => field.saved), [2, false, '  ', 'A']);
+		await option('severity', '');
+		assert.equal(latest.options[2].value, '');
+		await option('severity', '  ');
+		await change('severity', 'error');
+		await send('save');
+		assert.deepEqual(writes[2].changes, [{ ruleId: builtin.id, patch: { severity: 'error' } }]);
+	});
+
+	test('ошибочный числовой черновик блокирует прямое сохранение и переживает скрытие формы', async () => {
+		addOptions(user);
+		start();
+		await edit(findRule(user.id));
+		const hide = await mount();
+		await option('checked', true);
+		for (const [text, numeric] of [['', null], ['1.5', 1.5], ['0', 0], ['11', 11], ['1e999', null], ['3', 4]] as const) {
+			await option('limit', text, numeric);
+			assert.equal(latest.invalid, true);
+			assert.equal(latest.options[0].value, text);
+			assert.match(latest.options[0].error!, /целое число.*1.*10/);
+			await send('save');
+			assert.deepEqual(writes, []);
+		}
+		await option('checked', false);
+		await send('back');
+		assert.equal(warnings.length, 1);
+		hide();
+		await mount();
+		assert.equal(latest.invalid, true);
+		assert.equal(latest.options[0].value, '3');
+		await option('limit', '4.0', 4);
+		assert.equal(latest.invalid, false);
+		await send('save');
+		assert.deepEqual(writes, [{ root: a, changes: [{ ruleId: user.id, patch: { options: { limit: 4 } } }] }]);
+		assert.equal(latest.options[0].saved, 4);
+	});
+
+	test('смена проекта и схемы завершает черновик, повторное открытие использует актуальные параметры', async () => {
+		addOptions();
+		start();
+		await edit(findRule(builtin.id));
+		await mount();
+		const first = latest.sessionId;
+		await option('limit', '', null);
+		changeProject(b);
+		await edit(findRule(builtin.id));
+		await send('optionChange', { sessionId: first, key: 'limit', value: '5', valueAsNumber: 5 });
+		await send('save', { sessionId: first });
+		assert.equal(latest.options[0].value, 10);
+		assert.equal(latest.dirty, false);
+		const previous = latest.sessionId;
+		await option('mode', 'A');
+		rules = [{ ...builtin, options: { mode: optionSchema.mode } }, user];
+		rulesChanged.fire({ kind: 'updated', ruleIds: [builtin.id] });
+		assert.equal(contexts.get(propertiesKey), false);
+		await edit(findRule(builtin.id));
+		assert.notEqual(latest.sessionId, previous);
+		assert.deepEqual(latest.options.map(field => field.key), ['mode']);
+		await send('save', { sessionId: previous });
+		assert.deepEqual(writes, []);
+	});
+
+	test('Webview строит нативные поля, сохраняет курсор при ответе host и показывает ошибку рядом с числом', async function () {
+		this.timeout(20000);
+		addOptions();
+		start();
+		await edit(findRule(builtin.id));
+		await mount();
+		const dir = vscode.Uri.joinPath(context.extensionUri, 'resources', 'webview', 'codeStyle');
+		const panel = vscode.window.createWebviewPanel('testRuleOptions', 'Параметры проверки', vscode.ViewColumn.Active,
+			{ enableScripts: true, localResourceRoots: [dir] });
+		try {
+			const template = await webviewTemplate.loadWebviewTemplate(context.extensionUri, 'codeStyle/rule-settings.html');
+			const asset = (name: string) => panel.webview.asWebviewUri(vscode.Uri.joinPath(dir, name)).toString();
+			const html = webviewTemplate.fillWebviewTemplate(template, {
+				CSP_SOURCE: panel.webview.cspSource, CSS_URI: asset('rule-settings.css'), SCRIPT_URI: asset('rule-settings.js'),
+			});
+			const setup = `const bridge = acquireVsCodeApi(), sent = [];
+				globalThis.acquireVsCodeApi = () => ({ postMessage: message => sent.push(message) });`;
+			const checks = `
+				try {
+					const assert = (ok, reason) => { if (!ok) throw new Error(reason); };
+					const id = key => document.getElementById(key);
+					const state = ${JSON.stringify(latest)};
+					const publish = changes => window.dispatchEvent(new MessageEvent('message', { data: { ...state, ...changes } }));
+					publish({});
+					const limit = id('option-limit'), checked = id('option-checked'), severity = id('option-severity'), mode = id('option-mode');
+					assert(!id('options').hidden && limit.type === 'number' && limit.min === '1' && limit.max === '10' && limit.step === '1', 'Границы и шаг');
+					assert(limit.labels[0].textContent === 'Максимум' && id('option-limit-help').textContent === 'Число строк', 'Подпись и пояснение');
+					assert(checked.type === 'checkbox' && !checked.checked && severity.type === 'text' && mode.tagName === 'SELECT', 'Типы контролов');
+					assert(Array.from(mode.options, item => item.text).join() === 'A,B' && mode.value === 'B', 'Варианты перечисления');
+					assert(id('area').disabled && !id('severity').disabled && !severity.disabled, 'Доступность полей встроенного правила');
+					checked.click();
+					assert(sent.at(-1).value === true && sent.at(-1).key === 'checked', 'Значение флажка');
+					mode.value = 'A';
+					mode.dispatchEvent(new Event('change'));
+					assert(sent.at(-1).value === 'A' && sent.at(-1).key === 'mode', 'Значение перечисления');
+					severity.focus();
+					severity.value = ' новый текст ';
+					severity.setSelectionRange(3, 3);
+					severity.dispatchEvent(new Event('input'));
+					const message = sent.at(-1);
+					assert(message.type === 'optionChange' && message.key === 'severity' && message.value === severity.value, 'Отдельная опция, пробелы сохранены');
+					publish({});
+					state.options[2].value = message.value;
+					publish({ editId: message.editId });
+					assert(id('option-severity') === severity && document.activeElement === severity && severity.selectionStart === 3 && severity.value === message.value,
+						'Ответ host сохраняет контрол, фокус, позицию и текст');
+					limit.value = '';
+					limit.dispatchEvent(new Event('input'));
+					assert(sent.at(-1).value === '' && sent.at(-1).valueAsNumber === null, 'Пустой ввод');
+					state.options[0].value = '';
+					state.options[0].error = 'Введите целое число.';
+					publish({ editId: sent.at(-1).editId, dirty: true, invalid: true });
+					assert(limit.getAttribute('aria-invalid') === 'true' && !id('option-limit-error').hidden && id('save').disabled, 'Ошибка черновика');
+					limit.value = '7';
+					limit.dispatchEvent(new Event('input'));
+					assert(sent.at(-1).value === '7' && sent.at(-1).valueAsNumber === 7, 'Исходный и числовой ввод');
+					publish({ sessionId: 2, options: [{ key: 'rate', label: 'rate', type: 'number', value: 0.5 }] });
+					assert(id('option-rate').step === 'any', 'Дробный шаг');
+					publish({ sessionId: 3, options: [] });
+					assert(id('options').hidden && !id('option-rate'), 'Форма правила без опций');
+					bridge.postMessage({ result: 'ok' });
+				} catch (error) { bridge.postMessage({ result: String(error.stack || error) }); }`;
+			const result = new Promise<string>(resolve => panel.webview.onDidReceiveMessage(message => resolve(message.result)));
+			panel.webview.html = html.replace('script-src ', "script-src 'nonce-test' ")
+				.replace('</head>', () => `<script nonce="test">${setup}</script></head>`)
+				.replace('</body>', () => `<script nonce="test">${checks}</script></body>`);
+			assert.equal(await result, 'ok');
+		} finally { panel.dispose(); }
 	});
 
 	test('черновик пользовательского правила переживает скрытие и ошибку, повторная запись сохраняет один patch', async () => {

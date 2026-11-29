@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { fillWebviewTemplate, loadWebviewTemplate } from '../../../shared/webviewTemplate';
 import type { RuleSettingsPatch } from '../core/types';
 import { GROUPS } from './issuesTreeModel';
+import { RuleOptionDraft } from './ruleOptionDraft';
 import { classificationLabel } from './rulePresentation';
 import type { SettingsRuleNode } from './settingsTreeModel';
 import type { SettingsTreeProvider } from './settingsTreeProvider';
@@ -19,11 +20,13 @@ interface Session {
 	readonly id: number;
 	node: SettingsRuleNode;
 	patch: RuleSettingsPatch;
+	options: RuleOptionDraft;
+	editId: number;
 	saving: boolean;
 	error?: string;
 }
 
-function isDirty(session: Session): boolean { return Object.keys(session.patch).length > 0; }
+function isDirty(session: Session): boolean { return session.options.dirty || Object.keys(session.patch).length > 0; }
 
 export class RuleSettingsView implements vscode.WebviewViewProvider, vscode.Disposable {
 	private session?: Session;
@@ -38,7 +41,7 @@ export class RuleSettingsView implements vscode.WebviewViewProvider, vscode.Disp
 	async open(projectKey: string, ruleId: string): Promise<void> {
 		const node = this.tree.ruleFor(projectKey, ruleId);
 		if (!node || this.session?.saving) { return; }
-		const session: Session = { id: ++this.nextId, node, patch: {}, saving: false };
+		const session: Session = { id: ++this.nextId, node, patch: {}, options: new RuleOptionDraft(), editId: 0, saving: false };
 		this.session = session;
 		await vscode.commands.executeCommand('setContext', propertiesKey, true);
 		if (this.session === session) {
@@ -73,7 +76,8 @@ export class RuleSettingsView implements vscode.WebviewViewProvider, vscode.Disp
 		const session = this.session;
 		if (!session) { return; }
 		const node = this.tree.ruleFor(session.node.projectKey, session.node.rule.id);
-		if (!node || node.rule.origin !== session.node.rule.origin) {
+		if (!node || node.rule.origin !== session.node.rule.origin ||
+			JSON.stringify(node.rule.options ?? {}) !== JSON.stringify(session.node.rule.options ?? {})) {
 			void this.close(false);
 			return;
 		}
@@ -88,6 +92,7 @@ export class RuleSettingsView implements vscode.WebviewViewProvider, vscode.Disp
 		void this.view.webview.postMessage({
 			type: 'state', sessionId: session.id, projectName: this.tree.projectName, ruleTitle: node.rule.title,
 			origin: node.rule.origin, dirty: isDirty(session), saving, error,
+			options: session.options.fields(node), invalid: session.options.invalid, editId: session.editId,
 			fields: fields.map(({ key, label }) => ({
 				key, label, saved: node.settings[key], value: patch[key] ?? node.settings[key],
 				editable: node.rule.origin === 'user' || key === 'severity',
@@ -100,7 +105,8 @@ export class RuleSettingsView implements vscode.WebviewViewProvider, vscode.Disp
 		if (!message || typeof message !== 'object' || !('type' in message)) { return; }
 		if (message.type === 'ready') { this.publish(); return; }
 		const session = this.session;
-		if (!session || session.saving || !('sessionId' in message) || message.sessionId !== session.id) { return; }
+		if (!session || !('sessionId' in message) || message.sessionId !== session.id) { return; }
+		if (session.saving) { this.publish(); return; }
 		if (message.type === 'change' && 'key' in message && 'value' in message) {
 			const field = fields.find(({ key }) => key === message.key);
 			if (!field || (session.node.rule.origin === 'builtin' && field.key !== 'severity')) { return; }
@@ -109,10 +115,14 @@ export class RuleSettingsView implements vscode.WebviewViewProvider, vscode.Disp
 			const patch = { ...session.patch, [field.key]: value };
 			if (value === session.node.settings[field.key]) { delete patch[field.key]; }
 			session.patch = patch;
-			session.error = undefined;
-			if (isDirty(session)) { this.publish(); } else { this.refresh(); }
+		} else if (message.type === 'optionChange' && 'key' in message && 'value' in message) {
+			const editId = 'editId' in message ? message.editId : undefined;
+			if (editId !== undefined && (typeof editId !== 'number' || !Number.isSafeInteger(editId) || editId <= session.editId)) { return; }
+			if (!session.options.change(session.node, message.key, message.value,
+				'valueAsNumber' in message ? message.valueAsNumber : undefined)) { return; }
+			if (editId !== undefined) { session.editId = editId; }
 		} else if (Object.keys(message).length === 2) {
-			if (message.type === 'save' && isDirty(session)) { await this.save(session); }
+			if (message.type === 'save' && isDirty(session) && !session.options.invalid) { await this.save(session); }
 			if (message.type === 'back') {
 				if (isDirty(session)) {
 					const discard = await vscode.window.showWarningMessage(
@@ -123,7 +133,10 @@ export class RuleSettingsView implements vscode.WebviewViewProvider, vscode.Disp
 				}
 				await this.close(true);
 			}
-		}
+			return;
+		} else { return; }
+		session.error = undefined;
+		if (isDirty(session)) { this.publish(); } else { this.refresh(); }
 	}
 
 	private async save(session: Session): Promise<void> {
@@ -131,8 +144,10 @@ export class RuleSettingsView implements vscode.WebviewViewProvider, vscode.Disp
 		session.error = undefined;
 		this.publish();
 		try {
-			await this.tree.save(session.node.projectKey, [{ ruleId: session.node.rule.id, patch: session.patch }]);
+			const patch = session.options.dirty ? { ...session.patch, options: session.options.patch() } : session.patch;
+			await this.tree.save(session.node.projectKey, [{ ruleId: session.node.rule.id, patch }]);
 			session.patch = {};
+			session.options = new RuleOptionDraft();
 		} catch (error) {
 			session.error = `Не удалось сохранить настройки. ${error instanceof Error ? error.message : String(error)}`;
 		} finally {

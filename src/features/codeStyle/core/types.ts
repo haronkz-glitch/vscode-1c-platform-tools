@@ -158,9 +158,12 @@ export interface Issue extends RuleIssue {
 export interface RuleOptionDefinition {
 	readonly type: 'boolean' | 'string' | 'number' | 'enum';
 	readonly default: string | boolean | number;
+	readonly title?: string;
+	readonly description?: string;
 	readonly choices?: readonly string[];
 	readonly min?: number;
 	readonly max?: number;
+	readonly integer?: boolean;
 }
 export interface EffectiveRuleSettings {
 	readonly configuredEnabled: boolean;
@@ -213,6 +216,7 @@ export interface SourceSettingsChange {
 	readonly enabled: boolean;
 }
 export interface RuleSettingsPatch {
+	readonly options?: Readonly<Record<string, string | number | boolean>>;
 	readonly enabled?: boolean;
 	readonly severity?: Severity;
 	readonly area?: RuleArea;

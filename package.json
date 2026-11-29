@@ -5276,7 +5276,11 @@
                   "enabled": { "type": "boolean" },
                   "severity": { "type": "string", "enum": ["error", "warning", "information", "hint"] },
                   "area": { "type": "string", "enum": ["bsl", "metadata", "forms", "queries", "rights"] },
-                  "category": { "type": "string", "enum": ["style", "metadata", "performance", "security", "reliability", "compatibility"] }
+                  "category": { "type": "string", "enum": ["style", "metadata", "performance", "security", "reliability", "compatibility"] },
+                  "options": {
+                    "type": "object",
+                    "additionalProperties": { "type": ["string", "number", "boolean"] }
+                  }
                 }
               }
             }

@@ -146,14 +146,15 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 		if (!this.project || !this.service) { return; }
 		const { root, key: projectKey } = this.project;
 		const { settings, error, ruleErrors } = state ?? this.service.getSettingsState(root);
-		const ruleError = Object.entries(ruleErrors ?? {})[0];
 		let children: RulesSection['children'];
-		if (!settings || error || ruleError) {
-			const reason = error ?? (ruleError && `${ruleError[0]} — ${ruleError[1]}`);
+		if (!settings) {
 			children = [{ kind: 'message', text: 'Некорректные настройки Code Style. Исправьте их в настройках VS Code.' +
-				(reason ? ` ${reason}` : '') }];
+				(error ? ` ${error}` : '') }];
 		} else {
 			children = buildSettingsTree(this.mode, settings, this.service.listRules());
+			for (const [id, reason] of Object.entries(ruleErrors ?? {})) {
+				children.push({ kind: 'message', text: `${id} — ${reason}` });
+			}
 		}
 		this.rules = { kind: 'rules', id: JSON.stringify(['rules', projectKey]), projectKey, children };
 		this.changed.fire();

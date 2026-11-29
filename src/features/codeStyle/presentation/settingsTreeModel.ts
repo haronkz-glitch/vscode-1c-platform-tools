@@ -37,6 +37,7 @@ export function buildSettingsTree(mode: Grouping, settings: ProjectSettings, des
 	const { projectKey } = settings;
 	const buckets = new Map<GroupKey, SettingsRuleNode[]>(GROUPS[mode].map(key => [key, []]));
 	for (const rule of descriptors) {
+		if (!Object.hasOwn(settings.rules, rule.id)) { continue; }
 		const effective = settings.rules[rule.id];
 		const blocked = effective.configuredEnabled && !effective.enabled
 			? settings.enabled ? 'category' : 'linter'

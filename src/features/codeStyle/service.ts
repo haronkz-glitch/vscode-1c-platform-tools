@@ -28,10 +28,8 @@ interface RulesChangedEvent { readonly kind: 'added' | 'updated' | 'removed'; re
 
 function describeOptions(options: NonNullable<RuleDefinition['options']>): RuleDescriptor['options'] {
 	return Object.fromEntries(Object.entries(options).map(([name, option]) => [name, {
-		type: option.type, default: option.default,
-		...(option.choices && { choices: [...option.choices] }),
-		...(option.min !== undefined && { min: option.min }),
-		...(option.max !== undefined && { max: option.max }),
+		...option,
+		...(option.type === 'enum' && option.choices && { choices: [...option.choices] }),
 	}]));
 }
 

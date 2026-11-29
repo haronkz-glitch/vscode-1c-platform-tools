@@ -495,6 +495,50 @@ suite('Code Style: события', () => {
 			assert.deepStrictEqual(settingsEvents, [e.project.key]);
 		});
 	}
+	test('Смена опции, ошибка и исправление затрагивают только результаты и проверки соответствующего правила', async () => {
+		events.dispose();
+		const registry = new RuleRegistry(), ids = ['test-a', 'test-b'];
+		for (const id of ids) { registry.register(rule(id, { options: { limit: { type: 'number', default: 3, integer: true } } })); }
+		const provider = new SettingsProvider(registry);
+		settings = new SettingsProvider(registry);
+		const saved = { 'test-a': { options: { limit: 3 } }, 'test-b': { options: { limit: 3 } } };
+		settings.safeRead = root => provider.safeRead(root, { get: (key: string, fallback: unknown) => {
+			if (key === 'codeStyle.projectRules') { return { [e.project.key]: saved }; }
+			if (key === 'codeStyle.scanOnSave') { return auto; }
+			return fallback;
+		} } as vscode.WorkspaceConfiguration);
+		const revision = (id: string) => settings.safeRead(e.root).settings!.rules[id].revision;
+		e.store.setRuleRevisions(e.project.key, Object.fromEntries(ids.map(id => [id, revision(id)])));
+		const ticket = async (id: string, n: number) => ({ ...await e.ticket(n, id), settingsRevision: revision(id) });
+		events = createEvents(registry);
+		await settle();
+		scopes.length = 0;
+		for (const id of ids) { assert.ok(await e.store.commit(await ticket(id, 1), [e.issue(id, id)])); }
+		const staleA = await ticket('test-a', 2);
+		const changed = () => configuration.fire({ affectsConfiguration: name =>
+			['1c-platform-tools.codeStyle', '1c-platform-tools.codeStyle.projectRules', '1c-platform-tools.codeStyle.scanOnSave'].includes(name) });
+		saved['test-a'].options.limit = 1.5;
+		changed();
+		assert.deepEqual(e.store.getIssues().map(issue => issue.ruleId), ['test-b']);
+		assert.equal(await e.store.commit(staleA, [e.issue()]), false);
+		assert.deepEqual(scopes, []);
+		const staleB = await ticket('test-b', 2);
+		saved['test-b'].options.limit = 2;
+		changed();
+		assert.deepEqual(scopes.splice(0), [[e.root, undefined, ['test-b']]]);
+		assert.deepEqual(e.store.getIssues(), []);
+		assert.equal(await e.store.commit(staleB, []), false);
+		assert.ok(await e.store.commit(await ticket('test-b', 3), [e.issue('fresh', 'test-b')]));
+		saved['test-a'].options.limit = 10;
+		changed();
+		assert.deepEqual(scopes.splice(0), [[e.root, undefined, ['test-a']]]);
+		auto = false;
+		saved['test-b'].options.limit = 0;
+		changed();
+		assert.deepEqual(scopes, []);
+		assert.deepEqual(e.store.getIssues(), []);
+		assert.deepEqual(cancelledRules, [['test-a'], ['test-b'], ['test-a'], ['test-b']]);
+	});
 	test('0064: пустой реестр сообщает об изменении настроек без обнаружения проектов', () => {
 		events.dispose();
 		const before = resolutions;

@@ -109,6 +109,20 @@ suite('Code Style: сервис', () => {
 		service.updateUserRule(rule('with-links', { references: [references[1]] }));
 		assert.deepStrictEqual(service.listRules().find(item => item.id === descriptor.id)?.references, [references[1]]);
 	});
+	test('Дескриптор возвращает объявленные параметры по порядку и копирует варианты перечисления', () => {
+		open();
+		const options = {
+			limit: { type: 'number', default: 4, min: 1, max: 4, integer: true, title: 'Максимум', description: 'Число строк' },
+			mode: { type: 'enum', default: 'x', choices: ['x', 'y'] }, flag: { type: 'boolean', default: false },
+			text: { type: 'string', default: '' },
+		} as const;
+		service.addUserRule(rule('with-options', { options }));
+		const descriptor = service.listRules().find(item => item.id === 'with-options')!;
+		assert.deepStrictEqual(descriptor.options, options);
+		assert.deepStrictEqual(Object.keys(descriptor.options!), Object.keys(options));
+		assert.notStrictEqual(descriptor.options!.limit, options.limit);
+		assert.notStrictEqual(descriptor.options!.mode.choices, options.mode.choices);
+	});
 	test('Ошибки повторной проверки скрывают прежние замечания по умолчанию и сохраняют историю', async () => {
 		open();
 		const store = (service as unknown as { store: IssueStore }).store;

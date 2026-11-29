@@ -1106,11 +1106,16 @@ suite('Code Style: Planner', () => {
 		assert.deepStrictEqual(e.store.getPairStates({ targetKey: target.targetKey }), []);
 	});
 	test('0054: Ошибка настроек одного правила сохраняет независимые проверки и учитывает scope', async () => {
-		const settings = new SettingsProvider(rules);
-		const effective = settings.read(e.root);
-		settings.safeRead = () => ({ settings: { ...effective, rules: { 'test-b': effective.rules['test-b'] } },
-			ruleErrors: { 'test-a': 'Некорректное значение опции' } });
-		const controlled = new (planner.constructor as typeof ScanPlanner)(rules, sources, settings, new CodeStyleEngine(), e.store);
+		const registry = new RuleRegistry();
+		const options = { limit: { type: 'number', default: 3, integer: true } } as const;
+		const seen: unknown[] = [];
+		registry.register(rule('test-a', { options }));
+		registry.register(rule('test-b', { options, check: ctx => { seen.push(ctx.settings.options.limit); return []; } }));
+		const settings = new SettingsProvider(registry), read = settings.safeRead.bind(settings);
+		const saved = { 'test-a': { options: { limit: null } }, 'test-b': { options: { limit: 2 } } };
+		settings.safeRead = root => read(root, { get: (key: string, fallback: unknown) =>
+			key === 'codeStyle.projectRules' ? { [e.project.key]: saved } : fallback } as vscode.WorkspaceConfiguration);
+		const controlled = new (planner.constructor as typeof ScanPlanner)(registry, sources, settings, new CodeStyleEngine(), e.store);
 		const all = await controlled.scan({ projectRoot: e.root, mode: 'full' }, 'settings-1', 1, token);
 		assert.strictEqual(all.status, 'partial');
 		assert.deepStrictEqual(all.errors.map((error) => [error.ruleId, error.code]), [['test-a', 'invalidSettings']]);
@@ -1118,7 +1123,10 @@ suite('Code Style: Planner', () => {
 		e.store.recordScan(all);
 		assert.strictEqual(e.store.query({ projectKey: e.project.key }).complete, false);
 		assert.strictEqual(e.store.query({ projectKey: e.project.key, ruleId: 'test-b' }).complete, true);
+		saved['test-b'].options.limit = 10;
 		const onlyB = await controlled.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['test-b'] }, 'settings-2', 2, token);
 		assert.strictEqual(onlyB.status, 'completed');
+		assert.deepStrictEqual(seen, [2, 10]);
+		controlled.dispose();
 	});
 });

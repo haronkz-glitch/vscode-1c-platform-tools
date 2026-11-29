@@ -4,11 +4,12 @@ import { knownSettingsProject, sourceRoots } from '../sources/projectSource';
 import { resolveSettingsProject } from '../sources/sourceSettings';
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from './types';
 import type {
-	RuleCategory, ProjectSettings, ProjectSettingsState, EffectiveRuleSettings, RuleOptionDefinition,
+	RuleCategory, ProjectSettings, ProjectSettingsState, EffectiveRuleSettings,
 	CheckMode, ProjectRef, RuleDefinition, RuleSettingsChange, RuleSettingsPatch, SourceSettingsChange,
 } from './types';
 import { projectKeyOf, stableHash } from './identity';
 import { RuleRegistry } from './ruleRegistry';
+import { validOptionValue } from './validateRule';
 
 const log = logger.scope('code-style');
 const projectRulesKey = 'codeStyle.projectRules';
@@ -53,18 +54,14 @@ function sourceConfiguration(cfg: vscode.WorkspaceConfiguration, projectKey: str
 	return { projects, disabled };
 }
 
-function optionValue(name: string, schema: RuleOptionDefinition, raw: unknown): string | number | boolean {
-	const value = raw === undefined ? schema.default : raw;
-	const ok = schema.type === 'enum'
-		? typeof value === 'string' && schema.choices?.includes(value) === true
-		: schema.type === 'number'
-			? typeof value === 'number' && Number.isFinite(value) &&
-				(schema.min === undefined || value >= schema.min) &&
-				(schema.max === undefined || value <= schema.max)
-			: typeof value === schema.type;
-	if (!ok) { throw new Error(`Некорректный параметр правила: ${name}`); }
-	// The schema validation above guarantees the primitive type.
-	return value as string | number | boolean;
+function readOptions(rule: RuleDefinition, raw: unknown): NonNullable<RuleSettingsPatch['options']> {
+	if (!isRecord(raw)) { throw new Error(`${rule.id}.options: ожидается объект`); }
+	return Object.fromEntries(Object.keys(raw).map(key => {
+		if (!rule.options || !Object.hasOwn(rule.options, key)) { throw new Error(`Неизвестная опция: ${rule.id}.${key}`); }
+		const value = entry(raw, key);
+		if (!validOptionValue(rule.options[key], value)) { throw new Error(`Некорректный параметр правила: ${rule.id}.${key}`); }
+		return [key, value];
+	}));
 }
 
 export class SettingsProvider {
@@ -122,9 +119,12 @@ export class SettingsProvider {
 		return Object.freeze({ ...config.common, rules: Object.freeze(rules) });
 	}
 
-	private projectPatch(id: string, value: unknown): RuleSettingsPatch {
+	private projectPatch(rule: RuleDefinition, value: unknown): RuleSettingsPatch {
+		const id = rule.id;
 		if (!isRecord(value)) { throw new Error(`codeStyle.projectRules (${id}): ожидается объект`); }
-		for (const [key, field] of Object.entries(value)) {
+		const fields = members(value);
+		for (const [key, field] of Object.entries(fields)) {
+			if (key === 'options') { fields.options = readOptions(rule, field); continue; }
 			if ((key === 'area' || key === 'category') && this.registry.originOf(id) !== 'user') {
 				throw new Error(`Нельзя изменить ${key} встроенного правила ${id}.`);
 			}
@@ -134,35 +134,27 @@ export class SettingsProvider {
 				: key === 'category' && RULE_CATEGORIES.some(item => item === field);
 			if (!valid) { throw new Error(`codeStyle.projectRules (${id}): недопустимое поле или значение ${key}.`); }
 		}
-		return { ...value };
+		return fields;
 	}
 
 	private effectiveRule(rule: RuleDefinition, settings: ReturnType<SettingsProvider['configuration']>): EffectiveRuleSettings {
 		const override = entry(settings.inherited, rule.id);
-		if (override !== undefined && !isRecord(override)) { throw new Error(`codeStyle.rules.${rule.id}: ожидается объект`); }
+		if (Object.hasOwn(settings.inherited, rule.id) && !isRecord(override)) { throw new Error(`codeStyle.rules.${rule.id}: ожидается объект`); }
 		const config = (override ?? {}) as Record<string, unknown>;
-		if (config.enabled !== undefined && typeof config.enabled !== 'boolean') {
+		const inheritedEnabled = Object.hasOwn(config, 'enabled') ? config.enabled : rule.defaultEnabled;
+		if (typeof inheritedEnabled !== 'boolean') {
 			throw new Error(`codeStyle.rules.${rule.id}.enabled: ожидается boolean`);
 		}
-		const severity = config.severity === undefined ? rule.defaultSeverity : config.severity;
+		const severity = Object.hasOwn(config, 'severity') ? config.severity : rule.defaultSeverity;
 		if (typeof severity !== 'string' || !SEVERITIES.includes(severity as typeof SEVERITIES[number])) {
 			throw new Error(`codeStyle.rules.${rule.id}.severity: неизвестный уровень`);
 		}
-		if (config.options !== undefined && !isRecord(config.options)) {
-			throw new Error(`codeStyle.rules.${rule.id}.options: ожидается объект`);
-		}
-		const requested = (config.options ?? {}) as Record<string, unknown>;
-		for (const key of Object.keys(requested)) {
-			if (!Object.hasOwn(rule.options ?? {}, key)) { throw new Error(`Неизвестная опция: ${rule.id}.${key}`); }
-		}
-		const options: Record<string, string | number | boolean> = {};
-		for (const [key, schema] of Object.entries(rule.options ?? {})) {
-			options[key] = optionValue(`${rule.id}.${key}`, schema, entry(requested, key));
-		}
-		const saved = entry(settings.project, rule.id);
-		const patch = saved === undefined ? {} : this.projectPatch(rule.id, saved);
+		const inherited = Object.hasOwn(config, 'options') ? readOptions(rule, entry(config, 'options')) : {};
+		const patch = Object.hasOwn(settings.project, rule.id) ? this.projectPatch(rule, entry(settings.project, rule.id)) : {};
+		const defaults = Object.fromEntries(Object.entries(rule.options ?? {}).map(([key, schema]) => [key, schema.default]));
+		const options = { ...defaults, ...inherited, ...patch.options };
 		const area = patch.area ?? rule.area, category = patch.category ?? rule.category;
-		const configuredEnabled = patch.enabled ?? config.enabled ?? rule.defaultEnabled;
+		const configuredEnabled = patch.enabled ?? inheritedEnabled;
 		const ruleEnabled = settings.common.enabled && settings.common.categories[category] && configuredEnabled;
 		const effectiveSeverity = patch.severity ?? severity as EffectiveRuleSettings['severity'];
 		return Object.freeze({
@@ -252,21 +244,29 @@ export class SettingsProvider {
 		if (!known) { throw new Error('Проект отсутствует среди известных проектов и кандидатов.'); }
 		if (!Array.isArray(changes)) { throw new Error('Ожидается список изменений правил.'); }
 		const config = this.configuration(known.root);
-		this.snapshot(config);
-		const updated = { ...config.project };
+		const updated = members(config.project);
 		const ids = new Set<string>();
 		let dirty = false;
 		for (const change of changes) {
-			if (!change || !this.registry.get(change.ruleId)) { throw new Error('Неизвестное правило Code Style: ' + change?.ruleId); }
+			const rule = change && this.registry.get(change.ruleId);
+			if (!rule) { throw new Error('Неизвестное правило Code Style: ' + change?.ruleId); }
 			const { ruleId, patch } = change;
 			if (ids.has(ruleId)) { throw new Error('Повторяющийся ID правила Code Style: ' + ruleId); }
 			ids.add(ruleId);
-			const fields = this.projectPatch(ruleId, patch);
-			const previous = (entry(config.project, ruleId) ?? {}) as RuleSettingsPatch;
-			if (Object.entries(fields).some(([key, value]) => previous[key as keyof RuleSettingsPatch] !== value)) {
-				updated[ruleId] = { ...previous, ...fields };
-				dirty = true;
+			const { options, ...fields } = this.projectPatch(rule, patch);
+			const previous = Object.hasOwn(updated, ruleId) ? updated[ruleId] : {};
+			if (!isRecord(previous)) { throw new Error(`codeStyle.projectRules (${ruleId}): ожидается объект`); }
+			const merged: Record<string, unknown> = { ...members(previous), ...fields };
+			let changed = Object.entries(fields).some(([key, value]) => entry(previous, key) !== value);
+			if (options && Object.keys(options).length) {
+				const saved = Object.hasOwn(previous, 'options') ? entry(previous, 'options') : {};
+				if (!isRecord(saved)) { throw new Error(`${ruleId}.options: ожидается объект`); }
+				changed ||= Object.entries(options).some(([key, value]) => entry(saved, key) !== value);
+				merged.options = { ...members(saved), ...options };
 			}
+			// Validate the resulting settings even for a no-op in this batch.
+			if (changed) { updated[ruleId] = merged; dirty = true; }
+			this.effectiveRule(rule, { ...config, project: updated });
 		}
 		if (dirty) {
 			// Nested configuration proxies serialize dotted project paths as configuration sections.

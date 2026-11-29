@@ -272,6 +272,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		this.timeout(10000);
 		const folder = folderUri('standalone');
 		const projectRoot = folder.fsPath;
+		const otherRoot = folderUri('minimal-1c-project').fsPath;
 		const filename = `block-blank-lines-${randomUUID()}.bsl`;
 		const file = vscode.Uri.joinPath(folder, filename);
 		const otherFile = vscode.Uri.joinPath(folder, 'CommonModules', 'Пример', 'Ext', 'Module.bsl');
@@ -299,11 +300,12 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(await fs.readFile(uri.fsPath), bytes);
 			return result;
 		};
-		const assertIssues = (service: CodeStyleService, severity?: 'warning' | 'hint') => {
+		const assertIssues = (service: CodeStyleService, severity?: 'warning' | 'hint', maxCompactLines = 3) => {
 			const uri = canonicalFileUri(file.toString());
 			const issues = service.getIssues({ ruleId: id }).issues;
 			assert.deepEqual(issues.map(issue => [issue.ruleId, issue.severity, issue.location.uri, coordinates(issue.location.range)]),
 				severity ? ranges.map(range => [id, severity, uri, range]) : []);
+			for (const issue of issues) { assert.ok(issue.message.endsWith(`порог — ${maxCompactLines}.`)); }
 			const diagnostics = vscode.languages.getDiagnostics(file).filter(diagnostic => diagnostic.code === id);
 			const diagnosticSeverity = severity === 'hint' ? vscode.DiagnosticSeverity.Hint : vscode.DiagnosticSeverity.Warning;
 			assert.deepEqual(diagnostics.map(diagnostic => [diagnostic.source, diagnostic.severity, coordinates(diagnostic.range), diagnostic.message]),
@@ -323,7 +325,13 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await loader.importScript(source)).ruleId, id);
 			const imported = service.listRules().find(rule => rule.id === id);
 			assert.equal(imported?.origin, 'user');
-			assert.equal(imported?.options, undefined);
+			assert.deepEqual(Object.keys(imported?.options ?? {}), ['maxCompactLines']);
+			assert.deepEqual(imported?.options?.maxCompactLines, {
+				type: 'number', title: 'Максимум непустых строк компактного блока',
+				description: 'До указанного числа непустых строк включительно пустые строки по краям тела не нужны; при большем числе обязательны.',
+				default: 3, min: 1, integer: true,
+			});
+			assert.deepEqual(service.getSettings(projectRoot)?.rules[id].options, { maxCompactLines: 3 });
 			assertIssues(service);
 
 			service.addUserRule(rule(neighbor, { check: ctx => [{
@@ -353,11 +361,11 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(service.getIssues({ ruleId: neighbor }).issues, [otherIssue]);
 			assert.equal(vscode.languages.getDiagnostics(otherFile).find(diagnostic => diagnostic.code === neighbor)?.message, otherIssue.message);
 
-			const update = async (current: CodeStyleService, patch: RuleSettingsPatch) => {
+			const update = async (current: CodeStyleService, patch: RuleSettingsPatch, root = projectRoot) => {
 				const updated = deferred<void>();
-				const sub = current.onDidChangeSettings(event => { if (event.projectKey === projectKeyOf(projectRoot)) { updated.resolve(); } });
+				const sub = current.onDidChangeSettings(event => { if (event.projectKey === projectKeyOf(root)) { updated.resolve(); } });
 				try {
-					await current.updateRuleSettings(projectRoot, [{ ruleId: id, patch }]);
+					await current.updateRuleSettings(root, [{ ruleId: id, patch }]);
 					await updated.promise;
 				} finally { sub.dispose(); }
 			};
@@ -368,10 +376,13 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(disabled.pairs, []);
 			assertIssues(service);
 
-			await update(service, { enabled: true, severity: 'hint' });
+			await update(service, { enabled: true, severity: 'hint', options: { maxCompactLines: 2 } });
+			await update(service, { options: { maxCompactLines: 10 } }, otherRoot);
+			assert.deepEqual(service.getSettings(projectRoot)?.rules[id].options, { maxCompactLines: 2 });
+			assert.deepEqual(service.getSettings(otherRoot)?.rules[id].options, { maxCompactLines: 10 });
 			const changed = await scan(service);
 			assert.equal(changed.status, 'completed', JSON.stringify(changed.errors));
-			assertIssues(service, 'hint');
+			assertIssues(service, 'hint', 2);
 			await fs.unlink(source.fsPath);
 			tree.dispose();
 			tree = undefined;
@@ -382,12 +393,14 @@ suite('Code Style: интеграция в рабочей области VS Code
 			loader = new UserRuleLoader(storage, service);
 			assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
 			assert.equal(service.listRules().find(rule => rule.id === id)?.origin, 'user');
+			assert.deepEqual(service.getSettings(projectRoot)?.rules[id].options, { maxCompactLines: 2 });
+			assert.deepEqual(service.getSettings(otherRoot)?.rules[id].options, { maxCompactLines: 10 });
 			// The new watcher can still receive the save that was observed by the previous service.
 			await service['events']['projects'].ready;
 			await observeBsl(service, file);
 			const restored = await scan(service);
 			assert.equal(restored.status, 'completed', JSON.stringify(restored));
-			assertIssues(service, 'hint');
+			assertIssues(service, 'hint', 2);
 			await verifyBslBatchOperations(service, projectRoot, file);
 		} finally {
 			tree?.dispose();
@@ -409,7 +422,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const id = 'workspace-settings-test', neighbor = 'workspace-settings-neighbor';
 		const dotted = projectKeyOf(other + '.11');
 		const preserved = { tojson: { severity: 'error' } };
-		const definition = (ruleId: string) => rule(ruleId, { check: ctx => [{ message: ctx.settings.category,
+		const definition = (ruleId: string) => rule(ruleId, { options: {
+			constructor: { type: 'number' as const, default: 2 }, tojson: { type: 'string', default: 'test' },
+		}, check: ctx => [{ message: ctx.settings.category,
 			location: { uri: ctx.target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }] });
 		let service: CodeStyleService | undefined;
 		try {
@@ -433,7 +448,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 				} finally { sub.dispose(); }
 			};
 			const classification = { area: 'queries', category: 'reliability', severity: 'hint' } as const;
-			await update(classification);
+			await update({ ...classification, options: { constructor: 0, tojson: '' } });
+			assert.deepEqual(service.getSettings(folder.fsPath)!.rules[id].options, { constructor: 0, tojson: '' });
 			const stored = vscode.workspace.getConfiguration('1c-platform-tools').inspect<Record<string, unknown>>(key)?.globalValue;
 			assert.deepEqual(stored?.[dotted], preserved);
 			assert.equal(service.getSettings(folder.fsPath)!.rules.tojson?.enabled, false);
@@ -455,6 +471,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			service = new CodeStyleService(context, undefined, true);
 			service.addUserRule(definition(id));
 			assert.equal(service.getSettingsState(folder.fsPath).settings?.rules[id].severity, 'hint');
+			assert.deepEqual(service.getSettings(folder.fsPath)!.rules[id].options, { constructor: 0, tojson: '' });
 			assert.equal(service.getSettings(folder.fsPath)!.rules[id].configuredEnabled, false);
 			assert.equal(service.getSettings(other)!.rules[id].severity, 'warning');
 		} finally {

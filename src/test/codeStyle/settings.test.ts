@@ -2,6 +2,7 @@ import * as assert from 'node:assert';
 import * as vscode from 'vscode';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { validOptionValue } from '../../features/codeStyle/core/validateRule';
 import * as types from '../../features/codeStyle/core/types';
 import * as identity from '../../features/codeStyle/core/identity';
 import { knownSettingsProject, sourceRoots } from '../../features/codeStyle/sources/projectSource';
@@ -20,7 +21,7 @@ suite('Code Style: настройки', () => {
 	let rules: RuleRegistry;
 	suiteSetup(async () => {
 		({ SettingsProvider: Provider } = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
-			vscode, '../../../shared/logger': { logger }, './types': types, './identity': identity,
+			vscode, '../../../shared/logger': { logger }, './types': types, './identity': identity, './validateRule': { validOptionValue },
 			'../sources/sourceSettings': { resolveSettingsProject: async (root: string) => {
 				if (root !== e.root) { throw new Error('Проект отсутствует'); }
 				return e.project;
@@ -186,20 +187,50 @@ suite('Code Style: настройки', () => {
 		assert.strictEqual(before.rules['test-b'].revision, after.rules['test-b'].revision);
 		assert.strictEqual(before.rules['test-a'].severity, 'warning');
 	});
-	test('0054: ошибка параметра одного правила сохраняет снимок остальных', () => {
-		values['codeStyle.rules'] = { 'test-a': { severity: 'off' }, 'test-b': { enabled: true } };
-		const result = settings.safeRead(e.root);
-		assert.ok(result.ruleErrors?.['test-a']);
-		assert.deepStrictEqual(Object.keys(result.settings!.rules), ['test-b']);
-		assert.strictEqual(result.settings?.rules['test-b'].enabled, true);
+	test('0054: запись проверяет только правила пакета и сохраняет ошибочные записи других правил и проектов', async () => {
+		rules.addUserRules([rule('user-test', { options: { flag: { type: 'boolean', default: true } } })]);
+		const project = e.project.key, other = identity.projectKeyOf(e.dir);
+		let reads = 0;
+		const invalid = { options: new Proxy({ limit: null }, {
+			ownKeys: value => { reads++; return Reflect.ownKeys(value); },
+		}) };
+		const name = 'codeStyle.projectRules';
+		values[name] = { [project]: { 'test-a': invalid }, [other]: null };
+		const before = settings.safeRead(e.root);
+		assert.match(before.ruleErrors!['test-a'], /test-a.limit/);
+		assert.deepStrictEqual(Object.keys(before.settings!.rules), ['test-b', 'user-test']);
+		const readsBeforeWrite = reads;
+		const change = { ruleId: 'user-test', patch: { enabled: false, severity: 'hint', options: { flag: false } } } as const;
+		await settings.updateRuleSettings(e.root, [change]);
+		assert.equal(reads, readsBeforeWrite);
+		assert.deepStrictEqual(values[name], { [project]: { 'test-a': invalid, 'user-test': change.patch }, [other]: null });
+		const current = settings.safeRead(e.root).settings!.rules['user-test'];
+		assert.deepStrictEqual([current.options.flag, current.enabled, current.severity], [false, false, 'hint']);
+		await assert.rejects(settings.updateRuleSettings(e.root, [
+			{ ruleId: 'user-test', patch: { enabled: true } }, { ruleId: 'test-a', patch: { severity: 'error' } },
+		]), /test-a.limit/);
+		assert.equal(writes, 1);
+		// Repairing this project's value still requires a valid inherited layer.
+		values['codeStyle.rules'] = { 'test-a': { options: { limit: undefined } } };
+		const fix = { ruleId: 'test-a', patch: { options: { limit: 3 } } };
+		await assert.rejects(settings.updateRuleSettings(e.root, [fix]), /test-a.limit/);
+		values['codeStyle.rules'] = {};
+		await settings.updateRuleSettings(e.root, [fix]);
+		assert.equal(settings.safeRead(e.root).settings!.rules['test-a'].options.limit, 3);
 	});
-	test('0054: идентификатор и имя опции constructor получают объявленные значения', () => {
+	test('0054: идентификатор и опции constructor/tojson читаются и сохраняются как буквальные члены', async () => {
 		const registry = new RuleRegistry();
-		registry.register(rule('constructor', { options: { constructor: { type: 'number' as const, default: 10 } } }));
-		const provider = new SettingsProvider(registry);
+		registry.register(rule('constructor', { options: { constructor: { type: 'number' as const, default: 10 },
+			tojson: { type: 'string', default: '' } } }));
+		const provider = new Provider(registry);
+		values['codeStyle.rules'] = { constructor: { options: { tojson: 'resource' } } };
 		const result = provider.read(e.root).rules['constructor'];
-		assert.strictEqual(result.options['constructor'], 10);
+		assert.deepStrictEqual(result.options, { constructor: 10, tojson: 'resource' });
 		assert.strictEqual(provider.revisionFor(e.root, 'constructor'), result.revision);
+		await provider.updateRuleSettings(e.root, [{ ruleId: 'constructor', patch: { options: { constructor: 0 } } }]);
+		await provider.updateRuleSettings(e.root, [{ ruleId: 'constructor', patch: { options: { tojson: '' } } }]);
+		assert.deepStrictEqual(provider.read(e.root).rules['constructor'].options, { constructor: 0, tojson: '' });
+		assert.deepStrictEqual(values['codeStyle.projectRules'], { [e.project.key]: { constructor: { options: { constructor: 0, tojson: '' } } } });
 	});
 	test('0056: Включение и ограничение concurrency', () => {
 		assert.strictEqual(settings.read(e.root).maxConcurrency, 8);
@@ -211,6 +242,44 @@ suite('Code Style: настройки', () => {
 			values['codeStyle.maxConcurrency'] = value;
 			assert.throws(() => settings.read(e.root));
 		}
+	});
+	test('Частичные опции наследуются по ключам, очередь сохраняет переопределения и независимые ревизии', async () => {
+		const id = 'four-options', name = 'codeStyle.projectRules';
+		rules.register(rule(id, { options: {
+			count: { type: 'number', default: 2, integer: true, min: 0 },
+			flag: { type: 'boolean', default: true }, text: { type: 'string', default: 'x' },
+			mode: { type: 'enum', default: 'a', choices: ['a', 'b'] },
+		} }));
+		const other = identity.projectKeyOf(e.dir);
+		const original = { [other]: { [id]: { options: { count: 10 } } } };
+		values[name] = original;
+		values['codeStyle.rules'] = { [id]: { options: { count: 4, mode: 'b' } } };
+		const save = (patch: types.RuleSettingsPatch) => settings.updateRuleSettings(e.root, [{ ruleId: id, patch }]);
+		const before = settings.read(e.root), otherRevision = settings.revisionFor(e.dir, id);
+		assert.deepStrictEqual(before.rules[id].options, { count: 4, flag: true, text: 'x', mode: 'b' });
+		await save({ options: {} });
+		assert.equal(writes, 0);
+		await save({ severity: 'hint', options: {} });
+		assert.deepStrictEqual(values[name], { ...original, [e.project.key]: { [id]: { severity: 'hint' } } });
+		await Promise.all([save({ options: { flag: false, text: '' } }), save({ options: { count: 0 } }), save({ enabled: true })]);
+		await save({ options: { count: 0, flag: false } });
+		assert.equal(writes, 4);
+		const reopened = new Provider(rules), after = reopened.read(e.root);
+		assert.deepStrictEqual(after.rules[id].options, { count: 0, flag: false, text: '', mode: 'b' });
+		assert.notEqual(after.rules[id].revision, before.rules[id].revision);
+		assert.equal(after.rules['test-a'].revision, before.rules['test-a'].revision);
+		assert.equal(reopened.revisionFor(e.dir, id), otherRevision);
+		assert.equal(reopened.read(e.dir).rules[id].options.count, 10);
+		await assert.rejects(save({ options: { count: 1.5 } }), /four-options.count/);
+		await assert.rejects(save({ options: { mode: '' } }), /four-options.mode/);
+		// An explicit override equal to the inherited value is saved without changing the effective revision.
+		await save({ options: { mode: 'b' } });
+		assert.equal(writes, 5);
+		assert.equal(settings.revisionFor(e.root, id), after.rules[id].revision);
+		assert.deepStrictEqual(original, { [other]: { [id]: { options: { count: 10 } } } });
+		assert.deepStrictEqual(values[name], { ...original, [e.project.key]: { [id]: {
+			severity: 'hint', enabled: true, options: { flag: false, text: '', count: 0, mode: 'b' },
+		} } });
 	});
 	test('Проектные переопределения сохраняются по корням и объединяют быстрые изменения полей', async () => {
 		rules.addUserRules([rule('user-test')]);
@@ -256,7 +325,9 @@ suite('Code Style: настройки', () => {
 		const good = { ruleId: 'test-b', patch: { enabled: true } };
 		for (const invalid of [
 			good, { ruleId: 'removed', patch: {} },
-			...[{ area: 'bsl' }, { category: 'style' }, { enabled: null }, { severity: 'info' }, { options: {} }]
+			...[{ area: 'bsl' }, { category: 'style' }, { enabled: null }, { severity: 'info' },
+				...[null, [], undefined, { missing: '' }, { limit: null }, { limit: undefined }, { limit: false },
+					{ limit: 9 }, { limit: '2' }, { limit: NaN }].map(options => ({ options }))]
 				.map(patch => ({ ruleId: 'test-a', patch })),
 		]) {
 			await assert.rejects(settings.updateRuleSettings(e.root, [good, invalid as types.RuleSettingsChange]));
@@ -278,11 +349,11 @@ suite('Code Style: настройки', () => {
 		const state = settings.safeRead(e.root);
 		assert.match(state.ruleErrors?.['test-a'] ?? '', /встроенного/);
 		assert.strictEqual(state.settings?.rules['test-b'].configuredEnabled, false);
-		await assert.rejects(settings.updateRuleSettings(e.root, [good]));
-		assert.strictEqual(values['codeStyle.projectRules'], bad);
+		await settings.updateRuleSettings(e.root, [good]);
+		assert.deepStrictEqual(values['codeStyle.projectRules'], { [e.project.key]: { ...bad[e.project.key], 'test-b': good.patch } });
 		values['codeStyle.projectRules'] = null;
 		assert.strictEqual(settings.safeRead(e.root).settings, undefined);
 		assert.match(settings.safeRead(e.root).error ?? '', /projectRules/);
-		assert.strictEqual(writes, 2);
+		assert.strictEqual(writes, 3);
 	});
 });
