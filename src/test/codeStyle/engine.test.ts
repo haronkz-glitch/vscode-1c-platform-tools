@@ -1,7 +1,8 @@
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEngine, type WorkerExecution } from '../../features/codeStyle/core/engine';
+import type { ExecuteTarget, WorkerBslReadReceipt, WorkerPair } from '../../features/codeStyle/core/targetData';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { fileUri } from '../../features/codeStyle/sources/projectSource';
 import type { RuleDefinition, RuleIssue, SourceProvider } from '../../features/codeStyle/core/types';
@@ -10,9 +11,130 @@ suite('Code Style: движок', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
-	const run = (rules: RuleDefinition[], provider: SourceProvider = new BslSourceProvider(), cancellation = token) =>
+	const run = (rules: RuleDefinition[], provider: SourceProvider = new BslSourceProvider(), cancellation = token,
+		runtime?: WorkerExecution, ruleToken = (_id: string) => cancellation) =>
 		new CodeStyleEngine().checkTarget(e.project, e.target, provider, rules,
-			Object.fromEntries(rules.map(r => [r.id, { ...effective, area: r.area, category: r.category }])), cancellation, () => 0);
+			Object.fromEntries(rules.map(r => [r.id, { ...effective, area: r.area, category: r.category }])), cancellation, () => 0,
+			ruleToken, new Map(), runtime);
+	const worker = (rules: RuleDefinition[], execute: WorkerExecution['pool']['execute'],
+		dispatch: WorkerExecution['dispatch'] = (_token, start) => start()): WorkerExecution => ({
+		runId: 'test', bindings: new Map(rules.map(({ id }) => [id, { kind: 'builtin', id, definitionRevision: 1 }])),
+		pool: { execute } as WorkerExecution['pool'], dispatch,
+	});
+	const completed = (task: ExecuteTarget, rule: ExecuteTarget['rules'][number], usedInputs: WorkerPair['usedInputs']): WorkerPair => ({
+		ruleId: rule.id, definitionRevision: rule.definitionRevision, settingsRevision: rule.settings.revision,
+		sourceVersion: task.sourceVersion, status: 'completed', issues: [], usedInputs, usedRelatedUris: [],
+	});
+
+	test('Прямой BSL-ввод включается только для Worker и поставщика с выданным планом', async () => {
+		const original = new BslSourceProvider();
+		const plan = original.prepareWorkerBslRead(e.project, e.target);
+		const reading = { check: async (ctx: Parameters<RuleDefinition['check']>[0]) => { await ctx.read(); return []; } };
+		for (const route of ['direct', 'lazy', 'host', 'mixed', 'missing-method', 'missing-plan', 'invalid-plan']) {
+			let reads = 0, plans = 0, executions = 0;
+			const provider: SourceProvider = {
+				kind: 'bsl', enumerate: original.enumerate.bind(original),
+				read: async (...args) => { reads++; return original.read(...args); },
+				prepareWorkerBslRead: route === 'missing-method' ? undefined : (project, target) => {
+					plans++;
+					assert.strictEqual(project, e.project);
+					assert.strictEqual(target, e.target);
+					if (route === 'invalid-plan') { throw new Error('План недоступен'); }
+					return route === 'missing-plan' ? undefined : plan;
+				},
+			};
+			const rules = [rule('a', route === 'lazy' ? reading : { ...reading, prefetch: ['target'] })];
+			if (route === 'mixed') { rules.push(rule('b', reading)); }
+			const runtime = worker(rules.slice(0, 1), async (task, _token, _ruleToken, source) => {
+				executions++;
+				if (route === 'missing-method' || route === 'missing-plan') {
+					assert.strictEqual(task.bslInput, undefined);
+					assert.strictEqual(task.rules[0].prefetchBslTarget, undefined);
+					assert.ok(task.prefetched.target?.ok);
+					assert.ok(await source('a', { kind: 'readTarget' }));
+					return { pairs: task.rules.map(ref => completed(task, ref, ['target'])) };
+				}
+				assert.deepStrictEqual(task.bslInput, { ...plan, prefetchTarget: route === 'direct' });
+				assert.strictEqual(task.rules[0].prefetchBslTarget, route === 'direct' ? true : undefined);
+				assert.strictEqual(task.prefetched.target, undefined);
+				return { pairs: task.rules.map(ref => completed(task, ref, ['target'])),
+					bslRead: { state: 'read', uri: task.target.uri, version: task.sourceVersion } };
+			});
+			const result = await run(rules, provider, token, route === 'host' ? undefined : runtime);
+			const direct = route === 'direct' || route === 'lazy';
+			const host = route === 'host' || route === 'mixed';
+			assert.strictEqual(plans, host || route === 'missing-method' ? 0 : 1, route);
+			assert.strictEqual(reads, direct || route === 'invalid-plan' ? 0 : 1, route);
+			assert.strictEqual(executions, host || route === 'invalid-plan' ? 0 : 1, route);
+			assert.deepStrictEqual(result.pairs.map(pair => pair.error?.code),
+				rules.map(() => route === 'invalid-plan' ? 'workerFailed' : undefined), route);
+			assert.deepStrictEqual(result.pairs.map(pair => pair.status),
+				rules.map(() => route === 'invalid-plan' ? 'error' : 'completed'), route);
+		}
+	});
+
+	test('Повторная проверка dirty при dispatch останавливает прямое чтение после ожидания', async () => {
+		const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(e.target.uri));
+		const queued = deferred<void>(), release = deferred<void>();
+		const rules = [rule('a', { prefetch: ['target'] })];
+		let executed = false;
+		const runtime = worker(rules, async () => {
+			executed = true;
+			return { pairs: [] };
+		}, async (_token, start) => {
+			queued.resolve();
+			await release.promise;
+			return start();
+		});
+		const runPromise = run(rules, new BslSourceProvider(), token, runtime);
+		try {
+			await Promise.race([queued.promise, runPromise.then(result => assert.fail(JSON.stringify(result)))]);
+			const edit = new vscode.WorkspaceEdit();
+			edit.insert(document.uri, new vscode.Position(0, 0), '// unsaved');
+			assert.ok(await vscode.workspace.applyEdit(edit));
+			release.resolve();
+			assert.equal((await runPromise).pairs[0]?.error?.code, 'dirtySource');
+			assert.strictEqual(executed, false);
+		} finally {
+			release.resolve();
+			await runPromise;
+			if (document.isDirty) { await document.save(); }
+		}
+	});
+
+	test('В dispatch prefetch учитывает только активные правила', async () => {
+		const hinted = new vscode.CancellationTokenSource();
+		const rules = [rule('hinted', { prefetch: ['target'] }), rule('live')];
+		const runtime = worker(rules, async task => {
+			assert.strictEqual(task.bslInput?.prefetchTarget, false);
+			assert.deepStrictEqual(task.rules.map(ref => ref.id), ['live']);
+			assert.strictEqual(task.rules[0].prefetchBslTarget, undefined);
+			return { pairs: task.rules.map(ref => completed(task, ref, [])), bslRead: { state: 'unused' } };
+		}, (_token, start) => {
+			hinted.cancel();
+			return start();
+		});
+		try {
+			const result = await run(rules, new BslSourceProvider(), token, runtime, id => id === 'hinted' ? hinted.token : token);
+			assert.deepStrictEqual(result.pairs.map(pair => pair.status), ['cancelled', 'completed']);
+		} finally { hinted.dispose(); }
+	});
+
+	test('Неудачное или пропущенное чтение не подтверждает usedInputs пары', async () => {
+		for (const state of ['failed', 'unused'] as const) {
+			const rules = [rule('a'), rule('b'), rule('c')];
+			const runtime = worker(rules, async task => {
+				const bslRead: WorkerBslReadReceipt = state === 'failed'
+					? { state, uri: task.target.uri, version: task.sourceVersion, code: 'sourceReadFailed' } : { state };
+				const [a, b, c] = task.rules;
+				return { pairs: [completed(task, a, ['target']), { ...completed(task, b, ['target']), status: 'skipped' },
+					completed(task, c, [])], bslRead };
+			});
+			const result = await run(rules, new BslSourceProvider(), token, runtime);
+			assert.deepStrictEqual(result.pairs.map(pair => pair.status), ['error', 'error', 'completed']);
+			assert.deepStrictEqual(result.pairs.map(pair => pair.error?.code), ['workerFailed', 'workerFailed', undefined]);
+		}
+	});
 	test('0031: Предварительный отбор без чтения', async () => {
 		let reads = 0;
 		const provider = new BslSourceProvider();

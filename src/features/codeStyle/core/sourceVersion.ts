@@ -8,9 +8,11 @@ export { freezeSnapshot } from './freezeSnapshot';
 import { SourceDataError, sourceError } from './sourceError';
 export { SourceDataError, sourceError } from './sourceError';
 export function assertSaved(uri: string): void {
-	const key = canonicalFileUri(uri);
+	assertSavedCanonical(canonicalFileUri(uri));
+}
+export function assertSavedCanonical(key: string): void {
 	if (vscode.workspace.textDocuments.some((document) =>
-		document.uri.scheme === 'file' && canonicalFileUri(document.uri.toString()) === key && document.isDirty)) {
+		document.isDirty && document.uri.scheme === 'file' && canonicalFileUri(document.uri.toString()) === key)) {
 		throw new SourceDataError('dirtySource', 'Документ содержит несохранённые изменения.');
 	}
 }
@@ -35,12 +37,12 @@ export async function verifyDescriptorVersion(target: TargetDescriptor, allowDir
 /** File metadata is a cheap source revision. No full BSL read for descriptor-only rules. */
 export async function persistedVersion(uri: string, allowDirty = false): Promise<string> {
 	const canonical = canonicalFileUri(uri);
-	if (!allowDirty) { assertSaved(canonical); }
+	if (!allowDirty) { assertSavedCanonical(canonical); }
 	const parsed = vscode.Uri.parse(canonical);
 	let stat: import('node:fs').BigIntStats;
 	try { stat = await fs.stat(parsed.fsPath, { bigint: true }); }
 	catch (error) { throw sourceError(error); }
-	if (!allowDirty) { assertSaved(canonical); }
+	if (!allowDirty) { assertSavedCanonical(canonical); }
 	if (!stat.isFile()) { throw new SourceDataError('unsupportedSource', 'Ожидался файл источника.'); }
 	return fileStatVersion(stat);
 }

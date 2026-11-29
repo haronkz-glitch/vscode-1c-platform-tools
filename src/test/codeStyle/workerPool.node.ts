@@ -6,13 +6,17 @@ import * as path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import type { CancellationToken } from 'vscode';
-import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
-import type { ExecuteTarget, SourceValue, WorkerPair } from '../../features/codeStyle/workers/workerProtocol';
+import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
+import type { ExecuteTarget, SourceValue, WorkerResult } from '../../features/codeStyle/workers/workerProtocol';
+import { tryDecodeUtf8Bom } from '../../features/codeStyle/sources/bslDecoding';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 
-const workerEntry = path.resolve(__dirname, '../../codeStyle/worker.js');
+const workerEntry = process.env.CODE_STYLE_NODE_TEST_WORKER ?? path.resolve(__dirname, '../../codeStyle/worker.js');
 const fixture = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/worker-probe.cjs');
+const bslProbe = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/worker-bsl-probe.cjs');
+const bslEntry = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/worker-bsl-entry.cjs');
 const settings = { enabled: true, configuredEnabled: true, area: 'bsl', category: 'style', severity: 'warning',
 	options: {}, revision: 'r1' } as const;
 const ref = { kind: 'module', path: fixture, fingerprint: fingerprint(fixture), id: 'worker-probe', definitionRevision: 1, settings } as const;
@@ -55,12 +59,12 @@ async function waitForCount(lock: Int32Array, count: number): Promise<void> {
 	while (Atomics.load(lock, 0) !== count && performance.now() < deadline) { await delay(5); }
 	assert.equal(Atomics.load(lock, 0), count);
 }
-function open(t: TestContext, count: number, entry = workerEntry) {
-	const pool = new WorkerPool(entry, count);
+function open(t: TestContext, count: number, entry = workerEntry, observe?: (sample: WorkerMeasurement) => void) {
+	const pool = new WorkerPool(entry, count, observe);
 	t.after(() => pool.dispose());
 	return pool;
 }
-function valueOf(pairs: readonly WorkerPair[]): { threadId: number; start: number; end: number; total: number } {
+function valueOf({ pairs }: WorkerResult): { threadId: number; start: number; end: number; total: number } {
 	assert.equal(pairs[0].status, 'completed', pairs[0].error?.message ?? 'worker result');
 	return JSON.parse(pairs[0].issues[0].message);
 }
@@ -239,8 +243,395 @@ module.exports = {apiVersion: 1, rule: {...probe.rule, id: 'cancel-probe', async
 	await waitForCount(state, 1);
 	token.cancel();
 	token.cancel();
-	const [first, neighbor] = await work;
+	const { pairs: [first, neighbor] } = await work;
 	assert.equal(first.status, 'cancelled');
-	valueOf([neighbor]);
+	valueOf({ pairs: [neighbor] });
 	assert.deepEqual(Array.from(state), [1, 1, 1, 0, 1]);
+});
+
+function directTask(file: string, rules = task.rules, prefetchTarget = false) {
+	const uri = pathToFileURL(file).href;
+	return { ...task, target: { ...task.target, uri, sourceVersion: task.sourceVersion }, targetUri: uri, rules,
+		bslInput: { kind: 'bsl-file', fsPath: file, prefetchTarget } as const,
+		probe: new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT) };
+}
+
+async function bslScenario(t: TestContext) {
+	const dir = await tempDir(t);
+	const measurements: WorkerMeasurement[] = [];
+	const pool = open(t, 1, bslEntry, sample => measurements.push(sample));
+	const file = path.join(dir, 'Модуль #% тест.bsl');
+	await pool.start();
+	return {
+		pool, file, measurements,
+		async rule(action: string, options: typeof settings.options = {}, hinted = false) {
+			const id = action + '-' + ++nextRule;
+			const location = path.join(dir, id + '.cjs');
+			await fs.writeFile(location, 'module.exports = require(' + JSON.stringify(bslProbe) + ')(' +
+				[id, action, hinted].map(value => JSON.stringify(value)).join(', ') + ');');
+			return { ...ref, id, path: location, fingerprint: fingerprint(location), settings: { ...settings, options },
+				...(hinted && { prefetchBslTarget: true as const }) };
+		},
+	};
+}
+let nextRule = 0;
+
+const unexpectedSource = async () => assert.fail('Unexpected source bridge call');
+function completed(result: WorkerResult, inputs: readonly (readonly string[])[]) {
+	for (const pair of result.pairs) { assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId); }
+	assert.deepEqual(result.pairs.map(pair => pair.usedInputs), inputs);
+}
+
+test('UTF-8 BOM helper preserves exact text and leaves ambiguous or broken data to VS Code', () => {
+	for (const text of ['', 'ASCII', 'Первая\r\n\tстрока\n😀\r', '\ufeffтекст\ufeff']) {
+		assert.equal(tryDecodeUtf8Bom(Buffer.from('\ufeff' + text)), text);
+	}
+	for (const bytes of [[], [0xef, 0xbb], [0xef, 0xbb, 0xbf, 0], [0xef, 0xbb, 0xbf, 0xc2],
+		[0xef, 0xbb, 0xbf, 0xcf, 0xf0], [0xff, 0xfe, 50, 0], [0xfe, 0xff, 0, 50], [65, 66], [0, 255]]) {
+		assert.equal(tryDecodeUtf8Bom(Uint8Array.from(bytes)), undefined);
+	}
+});
+
+test('the assigned Worker reads lazily and shares a frozen BSL snapshot and analysis', { timeout: 15_000 }, async t => {
+	const { pool, file, measurements, rule } = await bslScenario(t);
+	const expectedText = 'Перем Проба;\r\n// 😀\n';
+	await fs.writeFile(file, '\ufeff' + expectedText);
+	const descriptor = await rule('descriptor', { readsAtStart: 0 });
+	const unused = directTask(file, [descriptor]);
+	const ignored = await pool.execute(unused, never, () => never, unexpectedSource);
+	completed(ignored, [[]]);
+	assert.deepEqual(ignored.bslRead, { state: 'unused' });
+	assert.equal(Atomics.load(new Int32Array(unused.probe), 0), 0);
+	assert.equal(measurements[0].bslRoute, undefined);
+
+	const selected = [descriptor, await rule('read', { expectedText, readsAtStart: 0 }),
+		await rule('analysis', { expectedText }), await rule('related', { expectedText }), await rule('analysis', { expectedText })];
+	const assignment = directTask(file, selected);
+	const result = await pool.execute(assignment, never, () => never, unexpectedSource);
+	completed(result, [[], ['target'], ['target'], ['target'], ['target']]);
+	assert.deepEqual(result.bslRead, { state: 'read', uri: assignment.target.uri, version: assignment.sourceVersion });
+	assert.deepEqual(result.pairs.map(pair => pair.usedRelatedUris), [[], [], [], [], []]);
+	assert.deepEqual(Object.keys(result).sort(), ['bslRead', 'pairs']);
+	assert.ok(!JSON.stringify(result).includes(expectedText.trim()));
+	const [reads, decodes, thread] = new Int32Array(assignment.probe);
+	assert.deepEqual([reads, decodes], [1, 1]);
+	assert.ok(thread > 0);
+	assert.equal(measurements[1].threadId, thread);
+	assert.equal(measurements[1].sourceMs, 0);
+	assert.equal(measurements[1].bslRoute, 'fast');
+	assert.equal(measurements[1].bslBytes, Buffer.byteLength('\ufeff' + expectedText));
+});
+
+test('a single local prefetch runs before the first check and does not mark descriptor rules as readers', { timeout: 15_000 }, async t => {
+	const { pool, file, rule } = await bslScenario(t);
+	await fs.writeFile(file, '\ufeff');
+	const selected = await Promise.all([rule('descriptor', { readsAtStart: 1 }),
+		rule('descriptor', { readsAtStart: 1 }, true), rule('descriptor', { readsAtStart: 1 }, true)]);
+	const assignment = directTask(file, selected, true);
+	const result = await pool.execute(assignment, never, () => never, unexpectedSource);
+	completed(result, [[], [], []]);
+	assert.equal(result.bslRead?.state, 'read');
+	assert.deepEqual(Array.from(new Int32Array(assignment.probe).subarray(0, 2)), [1, 1]);
+
+	const reader = directTask(file, [await rule('read', { expectedText: '', readsAtStart: 1 }, true)], true);
+	completed(await pool.execute(reader, never, () => never, unexpectedSource), [['target']]);
+});
+
+test('real Worker fallback sends the exact byte range once for each encoding', { timeout: 15_000 }, async t => {
+	const { pool, file, measurements, rule } = await bslScenario(t);
+	const expectedText = 'Привет';
+	const caseData = [
+		{ bytes: Buffer.from(expectedText), strict: 0 },
+		{ bytes: Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(expectedText, 'utf16le')]), strict: 0 },
+		{ bytes: Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2]), strict: 0 },
+		{ bytes: Buffer.from([0xef, 0xbb, 0xbf, 0xc2]), strict: 1 },
+	];
+	const descriptor = await rule('descriptor', { readsAtStart: 1 });
+	const hint = await rule('read', { expectedText, readsAtStart: 1 }, true);
+	const later = await rule('related', { expectedText }, true);
+	for (const { bytes, strict } of caseData) {
+		await fs.writeFile(file, bytes);
+		const assignment = directTask(file, [descriptor, hint, later], true);
+		let requests = 0;
+		const result = await pool.execute(assignment, never, () => never, async (ruleId, request) => {
+			++requests;
+			assert.equal(ruleId, hint.id);
+			assert.ok(request.kind === 'decodeBslTarget');
+			assert.deepEqual(request.bytes, Uint8Array.from(bytes));
+			assert.equal(request.bytes.byteOffset, 0);
+			assert.equal(request.bytes.buffer.byteLength, bytes.length);
+			return { kind: 'decodedBslTarget', text: expectedText };
+		});
+		completed(result, [[], ['target'], ['target']]);
+		assert.equal(result.bslRead?.state, 'read');
+		assert.equal(requests, 1);
+		assert.deepEqual(Array.from(new Int32Array(assignment.probe).subarray(0, 2)), [1, strict]);
+		assert.equal(measurements.at(-1)?.bslRoute, 'fallback');
+		assert.equal(measurements.at(-1)?.strictDecodeFailures, strict);
+		assert.equal(measurements.at(-1)?.bslDecoded, true);
+	}
+});
+
+test('prefetch and file failures do not retry or fail descriptor rules; background readers settle', { timeout: 15_000 }, async t => {
+	const { pool, file, measurements, rule } = await bslScenario(t);
+	const selected = [await rule('read', {}, true), await rule('descriptor'), await rule('background')];
+	const assignment = directTask(file, selected, true);
+	await fs.writeFile(file, 'fallback');
+	const decodeFailure = await pool.execute(assignment, never, () => never, async () => {
+		throw new Error('test decoder refused the source');
+	});
+	assert.deepEqual(decodeFailure.pairs.map(pair => [pair.status, pair.error?.code]), [
+		['error', 'sourceReadFailed'], ['completed', undefined], ['error', 'sourceReadFailed'],
+	]);
+	assert.equal(decodeFailure.bslRead?.state, 'failed');
+	assert.equal(measurements[0].bslDecoded, false);
+	assert.equal(Atomics.load(new Int32Array(assignment.probe), 0), 1);
+
+	await fs.unlink(file);
+	const accessRules = [await rule('read'), selected[1], selected[2]];
+	const accessFailure = await pool.execute(directTask(file, accessRules), never, () => never, unexpectedSource);
+	assert.deepEqual(accessFailure.bslRead, { state: 'failed', uri: assignment.target.uri,
+		version: assignment.sourceVersion, code: 'sourceReadFailed' });
+	assert.deepEqual(accessFailure.pairs.map(pair => pair.status), ['error', 'completed', 'error']);
+
+	await fs.writeFile(file, '\ufeff');
+	const recovered = await pool.execute(directTask(file, [selected[2]]), never, () => never, unexpectedSource);
+	completed(recovered, [['target']]);
+	assert.equal(recovered.bslRead?.state, 'read');
+	assert.equal(new Set(measurements.map(sample => sample.threadId)).size, 1);
+});
+
+test('cancelling a hinted rule leaves its in-flight local input available to another rule', { timeout: 15_000 }, async t => {
+	const { pool, file, rule } = await bslScenario(t);
+	const expectedText = 'fallback';
+	await fs.writeFile(file, expectedText);
+	const hinted = await rule('read', { expectedText }, true);
+	const neighbor = await rule('related', { expectedText });
+	const stopRule = cancellation();
+	const result = await pool.execute(directTask(file, [hinted, neighbor], true), never,
+		id => id === hinted.id ? stopRule.token : never, async (ruleId, request) => {
+			assert.equal(ruleId, hinted.id);
+			assert.equal(request.kind, 'decodeBslTarget');
+			stopRule.cancel();
+			return { kind: 'decodedBslTarget', text: expectedText };
+		});
+	assert.deepEqual(result.pairs.map(pair => pair.status), ['cancelled', 'completed']);
+	assert.deepEqual(result.pairs[1].usedInputs, ['target']);
+	assert.equal(result.bslRead?.state, 'read');
+});
+
+test('the atomic target flag is observed after a held read returns', { timeout: 15_000 }, async t => {
+	const { pool, file, rule, measurements } = await bslScenario(t);
+	await fs.writeFile(file, '\ufeff');
+	const reader = await rule('read', { expectedText: '' }, true);
+	const stopTarget = cancellation();
+	const assignment = { ...directTask(file, [reader], true), holdRead: true };
+	const state = new Int32Array(assignment.probe);
+	const result = assert.rejects(pool.execute(assignment, stopTarget.token, () => never, unexpectedSource), { code: 'cancelled' });
+	await waitForCount(state, 1);
+	assert.equal(pool.available, 0);
+	stopTarget.cancel();
+	Atomics.store(state, 3, 1);
+	Atomics.notify(state, 3);
+	await result;
+	assert.equal(Atomics.load(state, 1), 0);
+	completed(await pool.execute(directTask(file, [reader], true), never, () => never, unexpectedSource), [['target']]);
+	assert.equal(measurements.at(-1)?.threadId, Atomics.load(state, 2));
+});
+
+test('cancellation past grace keeps a held reader slot occupied until Worker exit', { timeout: 15_000 }, async t => {
+	const { pool, file, rule } = await bslScenario(t);
+	await fs.writeFile(file, '\ufeff');
+	const reader = await rule('read', { expectedText: '' }, true);
+	const stopTarget = cancellation();
+	const assignment = { ...directTask(file, [reader], true), holdRead: true };
+	const state = new Int32Array(assignment.probe);
+	const terminate = Worker.prototype.terminate;
+	let requested!: () => void;
+	let release!: () => void;
+	const stopping = new Promise<void>(resolve => { requested = resolve; });
+	const gate = new Promise<void>(resolve => { release = resolve; });
+	t.mock.method(Worker.prototype, 'terminate', async function (this: Worker) {
+		requested();
+		await gate;
+		return terminate.call(this);
+	});
+	let settled = false;
+	const result = assert.rejects(pool.execute(assignment, stopTarget.token, () => never, unexpectedSource),
+		{ code: 'cancelled' }).then(() => { settled = true; });
+	try {
+		await waitForCount(state, 1);
+		stopTarget.cancel();
+		await stopping;
+		assert.equal(settled, false);
+		assert.equal(pool.available, 0);
+		await assert.rejects(pool.execute(directTask(file, [reader], true), never, () => never, unexpectedSource),
+			{ code: 'workerFailed' });
+	} finally {
+		release();
+	}
+	await result;
+	await untilReady(pool);
+	const next = directTask(file, [reader], true);
+	completed(await pool.execute(next, never, () => never, unexpectedSource), [['target']]);
+	assert.notEqual(Atomics.load(new Int32Array(next.probe), 2), Atomics.load(state, 2));
+});
+
+test('a rule retaining a reader cannot start it in the next Worker assignment', { timeout: 15_000 }, async t => {
+	const { pool, file, rule } = await bslScenario(t);
+	await fs.writeFile(file, '\ufeff');
+	const first = directTask(file, [await rule('deferred')]);
+	const previous = await pool.execute(first, never, () => never, unexpectedSource);
+	completed(previous, [[]]);
+	assert.deepEqual(previous.bslRead, { state: 'unused' });
+
+	const next = directTask(file, [await rule('invoke-deferred')]);
+	const result = await pool.execute(next, never, () => never, unexpectedSource);
+	completed(result, [[]]);
+	assert.deepEqual(result.bslRead, { state: 'unused' });
+	const [reads, decodes, thread] = new Int32Array(next.probe);
+	assert.deepEqual([reads, decodes, thread], [0, 0, Atomics.load(new Int32Array(first.probe), 2)]);
+});
+
+test('cancel and dispose settle a local decode without waiting for VS Code and ignore its late outcome', { timeout: 15_000 }, async t => {
+	for (const dispose of [false, true]) {
+		const { pool, file, rule } = await bslScenario(t);
+		const expectedText = 'fallback';
+		await fs.writeFile(file, expectedText);
+		const assignment = directTask(file, [await rule('background')]);
+		const stopTarget = cancellation();
+		let started!: () => void;
+		let failDecode!: (error: Error) => void;
+		const entered = new Promise<void>(resolve => { started = resolve; });
+		const gate = new Promise<SourceValue>((_, reject) => { failDecode = reject; });
+		const result = assert.rejects(pool.execute(assignment, stopTarget.token, () => never, async () => {
+			started();
+			return gate;
+		}), { code: dispose ? 'workerUnavailable' : 'cancelled' });
+		await entered;
+		if (dispose) { await pool.dispose(); }
+		else { stopTarget.cancel(); }
+		await result;
+		if (!dispose) {
+			const next = pool.execute(directTask(file, [await rule('read', { expectedText })]), never, () => never, async () => {
+				failDecode(new Error('late first decode rejection'));
+				return { kind: 'decodedBslTarget', text: expectedText };
+			});
+			completed(await next, [['target']]);
+		} else { failDecode(new Error('late decode rejection after dispose')); }
+	}
+});
+
+test('malformed and uncloneable decode replies stop the assignment', { timeout: 15_000 }, async t => {
+	const { pool, file, rule } = await bslScenario(t);
+	await fs.writeFile(file, 'plain');
+	const reader = await rule('read', { expectedText: 'plain' });
+	const assignment = directTask(file, [reader]);
+	await assert.rejects(pool.execute(assignment, never, () => never, async () => ({
+		kind: 'decodedBslTarget', text: 'plain', uncloneable: () => {},
+	})), { code: 'workerFailed' });
+	await untilReady(pool);
+	completed(await pool.execute(assignment, never, () => never, async () => ({ kind: 'decodedBslTarget', text: 'plain' })), [['target']]);
+	await assert.rejects(pool.execute(assignment, never, () => never, async () => snapshot), { code: 'workerFailed' });
+});
+
+async function protocolProbe(t: TestContext, body: string, respond = '') {
+	const dir = await tempDir(t);
+	const entry = path.join(dir, 'protocol.cjs');
+	await fs.writeFile(entry, `const { parentPort, workerData } = require('node:worker_threads');
+function answer(msg, extra) {
+	const { task } = msg;
+	parentPort.postMessage({ ...workerData, taskId: msg.taskId, type: 'result',
+		targetKey: task.target.targetKey, projectKey: task.project.key, sourceKey: task.target.sourceKey,
+		pairs: task.rules.map(rule => ({ ruleId: rule.id, definitionRevision: rule.definitionRevision,
+			settingsRevision: rule.settings.revision, sourceVersion: task.sourceVersion, status: 'completed',
+			issues: [], usedInputs: [], usedRelatedUris: [] })), ...extra });
+}
+function request(msg, requestId, data) {
+	parentPort.postMessage({ ...workerData, type: 'sourceRequest', taskId: msg.taskId,
+		ruleId: 'worker-probe', requestId, request: { kind: 'decodeBslTarget', ...data } });
+}
+let previous, assignment;
+parentPort.postMessage({ ...workerData, type: 'ready' });
+parentPort.on('message', msg => {
+	if (msg.type === 'execute') { assignment = msg; ${body} }
+	else if (msg.type === 'sourceResponse') { ${respond} }
+});
+`);
+	const pool = open(t, 1, entry);
+	await pool.start();
+	return pool;
+}
+
+test('a malformed plan or a conflicting Host snapshot is rejected before Worker I/O', { timeout: 15_000 }, async t => {
+	const { pool, file } = await bslScenario(t);
+	const assignment = directTask(file);
+	for (const bslInput of [null, { kind: 'other', fsPath: file, prefetchTarget: false },
+		{ kind: 'bsl-file', fsPath: 'relative', prefetchTarget: false }, { kind: 'bsl-file', fsPath: file }]) {
+		await assert.rejects(pool.execute({ ...assignment, bslInput } as ExecuteTarget, never, () => never, unexpectedSource),
+			{ code: 'workerFailed', message: /план/ });
+	}
+	await assert.rejects(pool.execute({ ...assignment, prefetched: { target: { ok: true, value: snapshot } } },
+		never, () => never, unexpectedSource), { code: 'workerFailed', message: /план/ });
+	assert.equal(Atomics.load(new Int32Array(assignment.probe), 2), 0);
+	assert.equal(pool.available, 1);
+});
+
+test('Worker receipt and decode guards reject malformed messages', { timeout: 15_000 }, async t => {
+	const assignment = directTask(path.resolve('guard.bsl'));
+	const cases = [
+		{ body: 'answer(msg)', direct: true, sources: 0 },
+		{ body: "answer(msg, { bslRead: { state: 'unused' } })", direct: false, sources: 0 },
+		{ body: "answer(msg, { bslRead: { state: 'unknown' } })", direct: true, sources: 0 },
+		{ body: "answer(msg, { bslRead: { state: 'read', uri: 'file:///other.bsl', version: msg.task.sourceVersion } })", direct: true, sources: 0 },
+		{ body: "answer(msg, { bslRead: { state: 'read', uri: msg.task.target.uri, version: 'old' } })", direct: true, sources: 0 },
+		{ body: 'request(msg, 1, { bytes: new Uint8Array(4) })', direct: false, sources: 0 },
+		{ body: 'request(msg, 1, { bytes: [1, 2] })', direct: true, sources: 0 },
+		{ body: 'request(msg, 0, { bytes: new Uint8Array(4) })', direct: true, sources: 0 },
+		{ body: "request(msg, 1, { bytes: new Uint8Array(4), uri: 'file:///other.bsl' })", direct: true, sources: 0 },
+		{ body: 'request(msg, 1, { bytes: new Uint8Array(4) }); request(msg, 2, { bytes: new Uint8Array(4) });', direct: true, sources: 1 },
+	];
+	for (const { body, direct, sources } of cases) {
+		const pool = await protocolProbe(t, body);
+		let called = 0;
+		await assert.rejects(pool.execute(direct ? assignment : task, never, () => never, async () => {
+			++called;
+			return { kind: 'decodedBslTarget', text: 'test' };
+		}), { code: 'workerFailed' });
+		assert.equal(called, sources);
+		await pool.dispose();
+	}
+});
+
+test('a request or receipt of an earlier assignment cannot affect its replacement task', { timeout: 15_000 }, async t => {
+	const pool = await protocolProbe(t, `
+		if (previous) {
+			request(previous, 1, { bytes: new Uint8Array(4) });
+			answer(previous, { bslRead: { state: 'invalid' } });
+		}
+		answer(msg, { bslRead: { state: 'unused' } });
+		previous = msg;
+	`);
+	const first = await pool.execute(directTask(path.resolve('first.bsl')), never, () => never, unexpectedSource);
+	const next = await pool.execute(directTask(path.resolve('next.bsl')), never, () => never, unexpectedSource);
+	assert.deepEqual(first.bslRead, { state: 'unused' });
+	assert.deepEqual(next.bslRead, { state: 'unused' });
+});
+
+test('a receipt cannot contradict the completed fallback response', { timeout: 15_000 }, async t => {
+	const input = directTask(path.resolve('fallback.bsl'));
+	const request = 'request(msg, 1, { bytes: new Uint8Array(4) });';
+	for (const success of [true, false]) {
+		const pool = await protocolProbe(t, request, `
+			const { uri } = assignment.task.target;
+			const version = assignment.task.sourceVersion;
+			const bslRead = msg.ok ? { state: 'failed', uri, version, code: 'sourceReadFailed' } : { state: 'read', uri, version };
+			answer(assignment, { bslRead });
+		`);
+		await assert.rejects(pool.execute(input, never, () => never, async () => {
+			if (!success) { throw new Error('test fallback rejected'); }
+			return { kind: 'decodedBslTarget', text: 'test' };
+		}), { code: 'workerFailed', message: /подтверждение чтения BSL/ });
+		await pool.dispose();
+	}
 });

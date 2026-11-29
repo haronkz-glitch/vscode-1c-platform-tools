@@ -2,8 +2,8 @@ import { AsyncResource } from 'node:async_hooks';
 import { Worker } from 'node:worker_threads';
 import type { CancellationToken, Disposable } from 'vscode';
 import type { Assignment, ExecuteTarget, HostMessage, ReadSource, WorkerIdentity, WorkerMessage,
-	WorkerPair, WorkerTiming } from './workerProtocol';
-import { validRequest } from './workerProtocol';
+	WorkerResult, WorkerTiming } from './workerProtocol';
+import { validBslInput, validBslRead, validRequest } from './workerProtocol';
 
 export const WORKER_COUNT = 4;
 const CANCEL_GRACE_MS = 100;
@@ -42,7 +42,7 @@ export class WorkerPool {
 	private nextTask = 0;
 	private readonly slots: { instance?: Instance; retried: boolean }[];
 	private readonly listeners = new Set<() => void>();
-	private readonly operations = new Set<Promise<readonly WorkerPair[]>>();
+	private readonly operations = new Set<Promise<WorkerResult>>();
 	private starting?: Promise<void>;
 	private unavailable?: WorkerPoolError;
 	private closing?: Promise<void>;
@@ -140,8 +140,9 @@ export class WorkerPool {
 	}
 
 	execute(task: ExecuteTarget, token: CancellationToken, ruleToken: (id: string) => CancellationToken,
-		source: ReadSource): Promise<readonly WorkerPair[]> {
+		source: ReadSource): Promise<WorkerResult> {
 		if (this.unavailable) { return Promise.reject(this.unavailable); }
+		if (!validBslInput(task)) { return Promise.reject(failed('Некорректный план чтения BSL.')); }
 		const slot = this.slots.find(({ instance }) => instance?.ready && !instance.active);
 		const instance = slot?.instance;
 		if (!slot || !instance) { return Promise.reject(failed('Нет свободного Worker.')); }
@@ -157,6 +158,7 @@ export class WorkerPool {
 		let stoppedWorker: Promise<void> | undefined;
 		let sent = false;
 		let lastRequestId = 0;
+		let decodeState: 'pending' | 'read' | 'failed' | undefined;
 		const active = () => instance.active?.id === assignment.taskId;
 		const post = (msg: HostMessage) => {
 			try { instance.worker.postMessage(msg); } catch (error) { instance.stop(failed(error)); }
@@ -172,14 +174,14 @@ export class WorkerPool {
 			}
 		};
 		const started = this.observe ? performance.now() : 0;
-		const operation = new Promise<readonly WorkerPair[]>((resolve, reject) => {
-			const finish = (error?: WorkerPoolError, pairs?: readonly WorkerPair[]) => {
+		const operation = new Promise<WorkerResult>((resolve, reject) => {
+			const finish = (error?: WorkerPoolError, result?: WorkerResult) => {
 				if (!active()) { return; }
 				clearTimeout(timer);
 				for (const sub of subscriptions) { sub.dispose(); }
 				instance.active = undefined;
 				const outcome = Atomics.load(flags, 0) ? cancelled() : error;
-				if (outcome) { reject(outcome); } else { resolve(pairs!); }
+				if (outcome) { reject(outcome); } else { resolve(result!); }
 				this.changed();
 			};
 			instance.active = { id: assignment.taskId, stop: error => {
@@ -191,18 +193,33 @@ export class WorkerPool {
 						msg.requestId <= lastRequestId || !validRequest(msg.request)) {
 						throw new Error('Некорректный запрос данных от Worker.');
 					}
+					const decode = msg.request.kind === 'decodeBslTarget';
+					if ((decode && (!task.bslInput || decodeState)) || (task.bslInput && msg.request.kind === 'readTarget')) {
+						throw new Error('Некорректный запрос BSL-входа от Worker.');
+					}
 					lastRequestId = msg.requestId;
 					if (Atomics.load(flags, 0)) { return; }
-					const respond = (response: HostMessage) => { if (active()) { post(response); } };
+					if (decode) { decodeState = 'pending'; }
+					const respond = (response: Extract<HostMessage, { type: 'sourceResponse' }>) => {
+						if (!active() || (decode && Atomics.load(flags, 0))) { return; }
+						if (decode) { decodeState = response.ok ? 'read' : 'failed'; }
+						post(response);
+					};
 					const reply = { ...assignment, type: 'sourceResponse', requestId: msg.requestId } as const;
 					const read = Promise.resolve().then(() => resource.runInAsyncScope(source, undefined, msg.ruleId, msg.request))
 						.then(value => respond({ ...reply, ok: true, value }), (error: unknown) => {
 							const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'sourceReadFailed';
 							respond({ ...reply, ok: false, error: { code, message: error instanceof Error ? error.message : String(error) } });
 						});
-					reads.add(read);
-					void read.finally(() => reads.delete(read));
+					// A VS Code decode may still be running after the cancelled assignment has settled.
+					if (!decode) {
+						reads.add(read);
+						void read.finally(() => reads.delete(read));
+					}
 					return;
+				}
+				if (!validBslRead(task, msg) || (!Atomics.load(flags, 0) && decodeState && msg.bslRead?.state !== decodeState)) {
+					throw new Error('Некорректное подтверждение чтения BSL от Worker.');
 				}
 				if (msg.projectKey !== task.project.key || msg.targetKey !== task.target.targetKey ||
 					msg.sourceKey !== task.target.sourceKey || !Array.isArray(msg.pairs) || msg.pairs.length !== ids.size ||
@@ -218,7 +235,7 @@ export class WorkerPool {
 						targetKey: task.target.targetKey, roundTripMs: performance.now() - started });
 				}
 				slot.retried = false;
-				finish(undefined, msg.pairs);
+				finish(undefined, msg.bslRead ? { pairs: msg.pairs, bslRead: msg.bslRead } : { pairs: msg.pairs });
 			} };
 			for (const t of new Set([token, ...tokens])) { subscriptions.push(t.onCancellationRequested(refreshCancellation)); }
 			refreshCancellation();

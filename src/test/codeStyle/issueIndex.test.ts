@@ -140,7 +140,7 @@ suite('Code Style: индекс текущих замечаний', () => {
 			assert.equal(events.at(-1)!.issueBuckets[0].severity, 'hint');
 			await add([]);
 			assert.deepEqual(events.at(-1)!.issueBuckets, []);
-			assert.ok(events.at(-1)!.uris.includes(e.target.uri));
+			assert.ok(events.at(-1)!.uris.includes(canonicalFileUri(e.target.uri)));
 		} finally { subscription.dispose(); await other.cleanup(); }
 	});
 });

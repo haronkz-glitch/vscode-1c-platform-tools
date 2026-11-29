@@ -1,7 +1,8 @@
 import { parentPort, threadId, workerData } from 'node:worker_threads';
 import type { CancellationToken, Disposable } from 'vscode';
 import { SourceDataError } from '../core/sourceError';
-import type { Assignment, Execute, HostMessage, ReadSource, SourceValue, WorkerIdentity, WorkerMessage } from './workerProtocol';
+import { isDecodedBslTarget, validBslInput, type Assignment, type Execute, type HostMessage, type ReadSource,
+	type SourceValue, type WorkerBslTiming, type WorkerIdentity, type WorkerMessage } from './workerProtocol';
 
 class FlagToken implements CancellationToken {
 	private readonly listeners = new Set<() => void>();
@@ -34,22 +35,25 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 	const run = async (msg: Extract<HostMessage, { type: 'execute' }>) => {
 		if (current) { throw new Error('Worker уже исполняет цель.'); }
 		const { task, taskId } = msg;
+		if (!validBslInput(task)) { throw new Error('Некорректный план чтения BSL.'); }
 		const assignment: Assignment = { ...identity, taskId };
 		const flags = new Int32Array(msg.flags);
 		const targetToken = new FlagToken(flags);
 		const tokens = new Map(task.rules.map((rule, index) => [rule.id, new FlagToken(flags, index + 1)]));
-		const pending = new Map<number, { resolve(value: SourceValue): void; reject(error: Error): void }>();
+		const pending = new Map<number, { decode: boolean; resolve(value: SourceValue): void; reject(error: Error): void }>();
 		const reads = new Set<Promise<SourceValue>>();
 		let seq = 0;
 		let sourceMs = 0;
 		const started = msg.measure ? performance.now() : 0;
+		const bslTiming: WorkerBslTiming | undefined = msg.measure && task.bslInput ? {} : undefined;
+		const clearPending = () => {
+			for (const read of pending.values()) { read.reject(new SourceDataError('cancelled', 'Операция отменена.')); }
+			pending.clear();
+		};
 		const cancel = () => {
 			targetToken.refresh();
 			for (const token of tokens.values()) { token.refresh(); }
-			if (targetToken.isCancellationRequested) {
-				for (const read of pending.values()) { read.reject(new SourceDataError('cancelled', 'Операция отменена.')); }
-				pending.clear();
-			}
+			if (targetToken.isCancellationRequested) { clearPending(); }
 		};
 		current = { id: taskId, cancel, respond: response => {
 			const read = pending.get(response.requestId);
@@ -57,6 +61,9 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 				if (!targetToken.isCancellationRequested) { throw new Error('Неизвестный ответ источника.'); }
 				return;
 			}
+			if (read.decode && (response.ok === true ? !isDecodedBslTarget(response.value) :
+				response.ok !== false || typeof response.error?.code !== 'string' || !response.error.code ||
+				typeof response.error.message !== 'string')) { throw new Error('Некорректный ответ декодирования BSL.'); }
 			pending.delete(response.requestId);
 			if (response.ok) { read.resolve(response.value); }
 			else { read.reject(new SourceDataError(response.error.code, response.error.message)); }
@@ -66,8 +73,9 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			const read = new Promise<SourceValue>((resolve, reject) => {
 				if (current?.id !== taskId || targetToken.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 				const requestId = ++seq;
-				pending.set(requestId, { resolve, reject });
-				post({ ...assignment, type: 'sourceRequest', requestId, ruleId, request });
+				pending.set(requestId, { decode: request.kind === 'decodeBslTarget', resolve, reject });
+				try { post({ ...assignment, type: 'sourceRequest', requestId, ruleId, request }); }
+				catch (error) { pending.delete(requestId); throw error; }
 			});
 			reads.add(read);
 			const complete = () => {
@@ -78,15 +86,17 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			return read;
 		};
 		try {
-			const pairs = await execute(task, targetToken, id => tokens.get(id)!, source);
+			const result = await execute(task, targetToken, id => tokens.get(id)!, source, bslTiming);
 			await Promise.allSettled(reads);
-			const timing = msg.measure ? { workerMs: performance.now() - started, sourceMs, heapUsed: process.memoryUsage().heapUsed, threadId } : undefined;
+			const timing = msg.measure ? { ...bslTiming, workerMs: performance.now() - started, sourceMs,
+				heapUsed: process.memoryUsage().heapUsed, threadId } : undefined;
 			current = undefined;
 			for (const { id, revision } of invalidations.splice(0)) { invalidate(id, revision); }
 			post({ ...assignment, type: 'result', projectKey: task.project.key, sourceKey: task.target.sourceKey,
-				targetKey: task.target.targetKey, pairs, timing });
+				targetKey: task.target.targetKey, ...result, timing });
 		} finally {
 			current = undefined;
+			clearPending();
 			targetToken.clear();
 			for (const token of tokens.values()) { token.clear(); }
 		}

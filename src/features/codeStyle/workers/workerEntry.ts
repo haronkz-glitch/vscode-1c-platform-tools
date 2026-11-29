@@ -1,7 +1,40 @@
 import { runTarget } from '../core/targetRunner';
+import { sourceError } from '../core/sourceError';
+import type { Resource, RuleRef, WorkerBslReadReceipt, WorkerPair } from '../core/targetData';
+import type { TargetSnapshot } from '../core/types';
+import { createWorkerBslInput } from './workerBslInput';
+import type { Execute } from './workerProtocol';
 import { WorkerRules } from './workerRules';
 import { serveWorker } from './workerTransport';
 
 const rules = new WorkerRules();
-serveWorker((task, token, ruleToken, source) => runTarget(task, task.rules, ref => rules.load(ref), token, ruleToken, source),
-	(id, revision) => rules.invalidate(id, revision));
+const load = (ref: RuleRef) => rules.load(ref);
+
+const execute: Execute = async (task, token, ruleToken, source, timing) => {
+	if (!task.bslInput) { return { pairs: await runTarget(task, task.rules, load, token, ruleToken, source) }; }
+	const session = createWorkerBslInput(task, task.bslInput, token, source, timing);
+	let pairs: WorkerPair[];
+	let bslRead: WorkerBslReadReceipt;
+	try {
+		let prefetched: Resource<TargetSnapshot> | undefined;
+		if (task.bslInput.prefetchTarget && !token.isCancellationRequested) {
+			const hinted = task.rules.find(ref => ref.prefetchBslTarget && !ruleToken(ref.id).isCancellationRequested);
+			if (hinted) {
+				try { prefetched = { ok: true, value: await session.readTarget(hinted.id) }; }
+				catch (error) {
+					const { code, message } = sourceError(error);
+					prefetched = { ok: false, code, message };
+				}
+			}
+		}
+		const data = !token.isCancellationRequested && prefetched
+			? { ...task, prefetched: { ...task.prefetched, target: prefetched } } : task;
+		pairs = await runTarget(data, task.rules, load, token, ruleToken,
+			(ruleId, request) => request.kind === 'readTarget' ? session.readTarget(ruleId) : source(ruleId, request));
+	} finally {
+		bslRead = await session.finish();
+	}
+	return { pairs, bslRead };
+};
+
+serveWorker(execute, (id, revision) => rules.invalidate(id, revision));

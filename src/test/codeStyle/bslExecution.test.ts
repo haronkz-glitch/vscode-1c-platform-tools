@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import type { BslAnalysisResult } from '../../features/codeStyle/analysis/bsl/types';
@@ -6,7 +7,7 @@ import * as normalization from '../../features/codeStyle/core/normalizeIssues';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as trust from '../../shared/workspaceTrust';
 import type * as runner from '../../features/codeStyle/core/targetRunner';
-import type * as sources from '../../features/codeStyle/core/targetSources';
+import * as sources from '../../features/codeStyle/core/targetSources';
 import type { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
@@ -14,7 +15,7 @@ import type { RuleDefinition } from '../../features/codeStyle/core/types';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import { logger } from '../../shared/logger';
-import { effective, environment, rule, token, type Environment } from './helpers';
+import { deferred, effective, environment, rule, token, type Environment } from './helpers';
 import { loadSubject } from './loadSubject';
 
 suite('Code Style: общий контекст BSL', () => {
@@ -44,6 +45,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return projects.ensureOwnedUri(...args);
 		} };
 		const targetSources = await loadSubject<typeof sources>('core/targetSources.ts', {
+			vscode,
 			'../sources/projectSource': projectSource, './identity': identity, './stableIdentity': identity,
 			'./sourceError': errors, './sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
 				relatedReads.push(args[0]);
@@ -73,6 +75,63 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.equal(analyses, 0);
 		assert.deepEqual(ownershipChecks, []);
 	});
+
+	test('Резервный decode принимает только байты текущего назначения и использует исходный URI', async () => {
+		const targetSources = new sources.TargetSources(e.project, e.target, provider, () => 0, new Map());
+		const bytes = new Uint8Array([0, 65, 66, 0]).subarray(1, 3);
+		const request = { kind: 'decodeBslTarget' as const, bytes };
+		const version = e.target.sourceVersion!;
+		const read = () => targetSources.request(request, token, token, version);
+		const decode = mock.method(vscode.workspace, 'decode');
+		const providerRead = mock.method(provider, 'read');
+		try {
+			await assert.rejects(read(), { code: 'workerFailed' });
+			targetSources.issueWorkerBslInput(provider.prepareWorkerBslRead(e.project, e.target), false);
+			assert.deepEqual(await read(), { kind: 'decodedBslTarget', text: 'AB' });
+			await assert.rejects(read(), { code: 'workerFailed' });
+			await assert.rejects(targetSources.request({ kind: 'readTarget' }, token, token, version), { code: 'workerFailed' });
+			assert.equal(decode.mock.callCount(), 1);
+			assert.strictEqual(decode.mock.calls[0].arguments[0], bytes);
+			assert.equal(decode.mock.calls[0].arguments[1]?.uri?.toString(), e.target.uri);
+			assert.equal(providerRead.mock.callCount(), 0);
+		} finally {
+			decode.mock.restore();
+			providerRead.mock.restore();
+		}
+	});
+
+	for (const outcome of ['dirtySource', 'cancelled'] as const) {
+		test('Поздний результат резервного decode отклоняется при ' + outcome, async () => {
+			const targetSources = new sources.TargetSources(e.project, e.target, provider, () => 0, new Map());
+			targetSources.issueWorkerBslInput(provider.prepareWorkerBslRead(e.project, e.target), true);
+			const cancellation = new vscode.CancellationTokenSource();
+			const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(e.target.uri));
+			const entered = deferred<void>(), release = deferred<string>();
+			const decode = mock.method(vscode.workspace, 'decode', () => {
+				entered.resolve();
+				return release.promise;
+			});
+			const read = targetSources.request({ kind: 'decodeBslTarget', bytes: new Uint8Array([65]) },
+				cancellation.token, token, e.target.sourceVersion!);
+			const rejected = assert.rejects(read, { code: outcome });
+			try {
+				await Promise.race([entered.promise, read]);
+				if (outcome === 'dirtySource') {
+					const edit = new vscode.WorkspaceEdit();
+					edit.insert(document.uri, new vscode.Position(0, 0), '// unsaved');
+					assert.ok(await vscode.workspace.applyEdit(edit));
+				} else { cancellation.cancel(); }
+				release.resolve('A');
+				await rejected;
+			} finally {
+				release.resolve('A');
+				await Promise.allSettled([rejected]);
+				decode.mock.restore();
+				cancellation.dispose();
+				if (document.isDirty) { await document.save(); }
+			}
+		});
+	}
 
 	test('Свой readRelated разделяет снимок, анализ ленив и живёт один запуск', async () => {
 		const textRule = rule('text', { check: async ctx => {

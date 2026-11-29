@@ -8,7 +8,7 @@ import { bslSourceVersion, freezeSnapshot, verifyDescriptorVersion } from './sou
 import { SourceDataError, sourceError } from './sourceError';
 import { errorStatus, runTarget } from './targetRunner';
 import { TargetSources, type ConfigurationCache, type Dependency } from './targetSources';
-import type { RequestSource, RuleBinding, RuleRef, TargetData, WorkerPair } from './targetData';
+import type { ExecuteTarget, RequestSource, RuleBinding, RuleRef, TargetData, WorkerPair } from './targetData';
 import type { CodeStyleError, EffectiveRuleSettings, Issue, PairStatus, ProjectRef, PropertyCoverage, RuleDefinition,
 	SourceProvider, TargetDescriptor } from './types';
 export type { ConfigurationCache } from './targetSources';
@@ -108,8 +108,15 @@ export class CodeStyleEngine {
 		try {
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
 			sources.assertSaved();
+			const refs = [...selected.keys()].map(id => {
+				const binding = runtime?.bindings.get(id) ?? { kind: 'host' as const, id, definitionRevision: 0 };
+				return { ...binding, settings: settings[id] };
+			});
+			const plan = runtime && target.sourceKind === 'bsl' && refs.every(ref => ref.kind !== 'host')
+				? provider.prepareWorkerBslRead?.(project, target) : undefined;
 			const inputs = new Set([...selected.values()].flatMap(rule => rule.prefetch ?? []));
-			const prefetched = await sources.prefetch(inputs, targetToken, token, sourceVersion);
+			if (plan) { inputs.delete('target'); }
+			const prefetched = plan && !inputs.size ? {} : await sources.prefetch(inputs, targetToken, token, sourceVersion);
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
 			let ruleProject = this.ruleProjects.get(project);
 			if (!ruleProject) {
@@ -117,22 +124,26 @@ export class CodeStyleEngine {
 				this.ruleProjects.set(project, ruleProject);
 			}
 			const data: TargetData = { project: ruleProject, target: descriptor, targetUri: sources.targetUri, sourceVersion, prefetched };
-			const refs = [...selected.keys()].filter(keepActive).map(id => {
-				const binding = runtime?.bindings.get(id) ?? { kind: 'host' as const, id, definitionRevision: 0 };
-				return { ...binding, settings: settings[id] };
-			});
 			const source: RequestSource = (_id, request) => sources.request(request, targetToken, token, sourceVersion);
+			const ready = refs.filter(ref => keepActive(ref.id));
 			let executed: readonly WorkerPair[];
-			if (runtime && refs.every((ref): ref is RuleRef & { settings: EffectiveRuleSettings } => ref.kind !== 'host')) {
-				executed = await runtime.dispatch(targetToken, () => {
+			if (runtime && ready.every((ref): ref is RuleRef & { settings: EffectiveRuleSettings } => ref.kind !== 'host')) {
+				const result = await runtime.dispatch(targetToken, () => {
 					if (targetToken.isCancellationRequested) { throw cancelled(); }
-					const active = refs.filter(ref => keepActive(ref.id));
+					if (plan) { sources.assertSaved(); }
+					const active = ready.filter(ref => keepActive(ref.id));
 					if (!active.length) { throw cancelled(); }
-					return runtime.pool.execute({ ...data, runId: runtime.runId, rules: active }, targetToken, cancellationForRule, source);
+					const workerRules: ExecuteTarget['rules'] = plan ? active.map(ref =>
+						selected.get(ref.id)?.prefetch?.includes('target') ? { ...ref, prefetchBslTarget: true } : ref) : active;
+					const bslInput = plan && sources.issueWorkerBslInput(plan,
+						workerRules.some(ref => ref.prefetchBslTarget));
+					return runtime.pool.execute({ ...data, runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source);
 				});
+				sources.acceptWorkerBslRead(result.bslRead);
+				executed = result.pairs;
 			} else {
 				runtime?.onHostExecution?.();
-				executed = await runTarget(data, refs, ref => selected.get(ref.id)!, targetToken, cancellationForRule, source);
+				executed = await runTarget(data, ready, ref => selected.get(ref.id)!, targetToken, cancellationForRule, source);
 			}
 			for (const pair of executed) {
 				try {

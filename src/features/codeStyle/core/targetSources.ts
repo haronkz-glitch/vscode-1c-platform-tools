@@ -1,12 +1,12 @@
-import type * as vscode from 'vscode';
+import * as vscode from 'vscode';
 import { ensureOwnedUri, fileUri } from '../sources/projectSource';
 import { canonicalFileUri } from './identity';
-import { assertSaved, freezeSnapshot, readPersisted } from './sourceVersion';
+import { assertSavedCanonical, freezeSnapshot, readPersisted } from './sourceVersion';
 import { SourceDataError, sourceError } from './sourceError';
 import { compareText } from './stableIdentity';
-import type { Resource, SourceRequest, SourceValue, TargetData, WorkerPair } from './targetData';
+import type { ExecuteTarget, Resource, SourceRequest, SourceValue, TargetData, WorkerBslReadReceipt, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, ProjectRef, RuleInput, SourceProvider, TargetDescriptor,
-	TargetSnapshot } from './types';
+	TargetSnapshot, WorkerBslReadPlan } from './types';
 
 export type Dependency = { uri: string; version: string; generation: number };
 type ConfigurationRead = { generation: number; version: string; data: Promise<ConfigurationProperties> };
@@ -28,6 +28,7 @@ export class TargetSources {
 	private readonly configurationGeneration: number;
 	private configurationRead?: ConfigurationRead;
 	private detail?: Promise<TargetSnapshot>;
+	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
 	private readonly related = new Map<string, RelatedFile>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
@@ -39,14 +40,23 @@ export class TargetSources {
 	}
 
 	assertSaved(): void {
-		assertSaved(this.targetUri);
-		if (this.configuration && this.configuration !== this.targetUri) { assertSaved(this.configuration); }
+		assertSavedCanonical(this.targetUri);
+		if (this.configuration && this.configuration !== this.targetUri) { assertSavedCanonical(this.configuration); }
+	}
+
+	issueWorkerBslInput(plan: WorkerBslReadPlan, prefetchTarget: boolean): NonNullable<ExecuteTarget['bslInput']> {
+		this.workerBsl = {};
+		return { ...plan, prefetchTarget };
+	}
+
+	acceptWorkerBslRead(receipt: WorkerBslReadReceipt | undefined): void {
+		if (this.workerBsl) { this.workerBsl.receipt = receipt; }
 	}
 
 	private file(uri: string): RelatedFile {
 		let file = this.related.get(uri);
 		if (!file) {
-			assertSaved(uri);
+			assertSavedCanonical(uri);
 			const generation = uri === this.configuration ? this.configurationGeneration : this.generationOf(uri);
 			const schemaVersion = uri === this.configuration ? this.target.metadata?.configurationVersion : undefined;
 			file = { generation, version: schemaVersion ? Promise.resolve(schemaVersion) : ensureOwnedUri(this.project, uri) };
@@ -56,6 +66,7 @@ export class TargetSources {
 	}
 
 	private read(token: vscode.CancellationToken, version: string): Promise<TargetSnapshot> {
+		if (this.workerBsl) { throw new SourceDataError('workerFailed', 'Назначенный BSL-модуль читает Worker.'); }
 		return this.detail ??= this.provider.read(this.project, this.target, token).then(snapshot => {
 			if (snapshot.version !== version || snapshot.uri !== this.target.uri || snapshot.kind !== this.target.sourceKind) {
 				throw new SourceDataError('staleSource', 'Подробные данные не соответствуют снимку цели.');
@@ -86,6 +97,17 @@ export class TargetSources {
 			if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 			switch (req.kind) {
 				case 'readTarget': return await this.read(token, version);
+				case 'decodeBslTarget': {
+					if (!this.workerBsl || this.workerBsl.receipt || this.workerBsl.decodeRequested || !(req.bytes instanceof Uint8Array)) {
+						throw new SourceDataError('workerFailed', 'Worker отправил неожиданный запрос декодирования BSL.');
+					}
+					this.workerBsl.decodeRequested = true;
+					this.assertSaved();
+					const text = await vscode.workspace.decode(req.bytes, { uri: vscode.Uri.parse(this.target.uri) });
+					if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+					this.assertSaved();
+					return { kind: 'decodedBslTarget', text };
+				}
 				case 'readConfiguration': return await this.readConfiguration(runToken);
 				case 'resolveLocations': {
 					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string]> => {
@@ -120,7 +142,8 @@ export class TargetSources {
 	}
 
 	async dependencies(pair: WorkerPair): Promise<Dependency[]> {
-		if (pair.usedInputs.includes('target') && !this.detail || pair.usedInputs.includes('configuration') && !this.configurationRead) {
+		const targetRead = this.workerBsl ? this.workerBsl.receipt?.state === 'read' : this.detail !== undefined;
+		if (pair.usedInputs.includes('target') && !targetRead || pair.usedInputs.includes('configuration') && !this.configurationRead) {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
 		}
 		const used = new Set(pair.usedRelatedUris);

@@ -97,10 +97,16 @@ export interface SourceSelection {
 	readonly targetKeys?: readonly string[];
 	readonly sourceKeys?: readonly string[];
 }
+export interface WorkerBslReadPlan {
+	readonly kind: 'bsl-file';
+	readonly fsPath: string;
+}
+
 export interface SourceProvider {
 	readonly kind: SourceKind;
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory>;
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
+	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
 }
 

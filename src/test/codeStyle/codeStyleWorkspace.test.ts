@@ -1,11 +1,12 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
@@ -23,7 +24,7 @@ import { listCandidates } from '../../shared/workspaceProjects';
 import type { RangeDto, RuleSettingsPatch } from '../../features/codeStyle/core/types';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
-import { deferred, rule } from './helpers';
+import { deferred, effective, environment, rule, token } from './helpers';
 import { saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 
 function folderUri(name: string): vscode.Uri {
@@ -91,6 +92,67 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cleanupTestWorkspace(temp);
 		}
 	});
+
+	const verifyFolderEncodings = async () => {
+		const encodings = ['windows1251', 'windows1252'];
+		const projects = await Promise.all(encodings.map(() => environment()));
+		const folders = projects.map(project => ({ uri: vscode.Uri.file(project.root) }));
+		const index = vscode.workspace.workspaceFolders!.length;
+		const updateFolders = async (remove: number, ...added: typeof folders) => {
+			const changed = deferred<void>();
+			const subscription = vscode.workspace.onDidChangeWorkspaceFolders(() => changed.resolve());
+			try {
+				assert.ok(vscode.workspace.updateWorkspaceFolders(index, remove, ...added));
+				await changed.promise;
+			} finally { subscription.dispose(); }
+		};
+		const pool = new WorkerPool(vscode.Uri.joinPath(createMockExtensionContext().extensionUri, 'out', 'codeStyle', 'worker.js').fsPath, 1);
+		const engine = new CodeStyleEngine();
+		const provider = new BslSourceProvider();
+		const definition = rule('encoding-probe', { check: () => assert.fail('Ожидалось правило Worker') });
+		let added = false;
+		try {
+			for (const [i, { uri }] of folders.entries()) {
+				const settings = vscode.Uri.joinPath(uri, '.vscode');
+				await fs.mkdir(settings.fsPath, { recursive: true });
+				await fs.writeFile(vscode.Uri.joinPath(settings, 'settings.json').fsPath, JSON.stringify({
+					'files.encoding': encodings[i], 'files.autoGuessEncoding': false,
+				}));
+			}
+			await updateFolders(0, ...folders);
+			added = true;
+			const script = `module.exports = { apiVersion: 1, rule: { ...${JSON.stringify(definition)}, async check(ctx) {
+				const { text } = await ctx.read();
+				return [{ message: text, location: { uri: ctx.target.uri,
+					range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }];
+			} } };`;
+			const scriptPath = await projects[0].write('encoding-probe.cjs', script);
+			const bindings = new Map([[definition.id, { id: definition.id, kind: 'module' as const, definitionRevision: 1,
+				path: scriptPath, fingerprint: createHash('sha256').update(script).digest('hex') }]]);
+			await pool.start();
+			const messages: string[] = [];
+			for (const { project, target } of projects) {
+				await fs.writeFile(vscode.Uri.parse(target.uri).fsPath, new Uint8Array([0xc0]));
+				const { targets: [fresh] } = await provider.enumerate(project, { files: [target.uri] }, token);
+				const result = await engine.checkTarget(project, fresh, provider, [definition], { [definition.id]: effective },
+					token, () => 0, () => token, new Map(), { runId: 'encoding', pool, bindings, dispatch: (_token, start) => start() });
+				assert.equal(result.pairs[0]?.status, 'completed', JSON.stringify(result.pairs[0]?.error));
+				messages.push(result.pairs[0].issues[0].message);
+			}
+			assert.deepEqual(messages, ['А', 'À']);
+		} finally {
+			await pool.dispose();
+			if (added) { await updateFolders(folders.length); }
+			await Promise.all(projects.map(({ root, store }) => {
+				store.dispose();
+				return fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+			}));
+		}
+	};
+	const encodingWorkspace = process.env.CODE_STYLE_TASK15_ENCODING_WORKSPACE;
+	if (encodingWorkspace && vscode.workspace.workspaceFile?.fsPath === vscode.Uri.file(encodingWorkspace).fsPath) {
+		test('Fallback Worker использует кодировку папки исходного BSL-файла', verifyFolderEncodings);
+	}
 
 	test('block-blank-lines: импорт, проблемы, настройки, повторная проверка и восстановление', async function () {
 		this.timeout(10000);

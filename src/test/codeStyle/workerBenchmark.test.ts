@@ -170,7 +170,9 @@ suite('Task13 benchmark', () => {
 							const wall = performance.now() - start;
 							assert.equal(result.status, 'completed', JSON.stringify(result.errors.slice(0, 4)));
 							assert.equal(bslBatches, files);
-							assert.equal(reads, workload === 'findings' ? 0 : files);
+							const localReads = samples.filter(sample => sample.bslRoute !== undefined).length;
+							assert.equal(reads, workload === 'analyzer' && !workers ? files : 0);
+							assert.equal(localReads, workload === 'analyzer' && workers ? files : 0);
 							assert.equal(samples.length, workers ? result.actualTargets.length : 0);
 							const heapByThread = new Map<number, number>();
 							let roundTrip = 0, workerMs = 0, sourceMs = 0;
@@ -180,7 +182,7 @@ suite('Task13 benchmark', () => {
 							}
 							const { rss, heapUsed } = process.memoryUsage();
 							const metrics = { workload, workers, run, files, procedures, issues: result.issues, wall, firstBsl, firstMetadata,
-								reads, bslBatches, enumMs, engineMs, waitMs, readMs, storeMs, problemsMs, roundTrip, workerMs, sourceMs, transportMs: roundTrip - workerMs,
+								reads, localReads, bslBatches, enumMs, engineMs, waitMs, readMs, storeMs, problemsMs, roundTrip, workerMs, sourceMs, transportMs: roundTrip - workerMs,
 								loopMaxMs: loop.max / 1e6, rss, heapUsed, workerHeaps: [...heapByThread.values()] };
 							console.log('Task13 sample ' + JSON.stringify(metrics));
 							if (workload === 'findings') {

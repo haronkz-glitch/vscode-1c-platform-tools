@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { stableHash, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../core/identity';
 import { bslSourceVersion, persistedVersion, readSnapshotText, SourceDataError } from '../core/sourceVersion';
 import type {
-	CodeStyleError, ProjectRef, SourceInventory, SourceProvider, SourceSelection, TargetDescriptor, TargetSnapshot,
+	CodeStyleError, ProjectRef, SourceInventory, SourceProvider, SourceSelection, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan,
 } from '../core/types';
 import {
 	filePath, fileUri, prepareProjectSources, type PreparedProjectSources, type TrustedRoots,
@@ -132,14 +132,23 @@ export class BslSourceProvider implements SourceProvider {
 
 	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot> {
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-		const file = filePath(target.uri);
-		if (!file || project.key !== target.projectKey || target.sourceKind !== this.kind ||
-			target.targetKey !== targetKeyOf({ key: target.sourceKey }, this.kind, file)) {
-			throw new SourceDataError('unsupportedSource', 'BSL-цель больше не принадлежит источнику.');
-		}
-		const version = bslSourceVersion(target);
+		const { version } = this.targetInput(project, target);
 		const text = await readSnapshotText(target.uri);
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		return { kind: this.kind, uri: target.uri, version, text };
+	}
+
+	prepareWorkerBslRead(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan {
+		const { fsPath } = this.targetInput(project, target);
+		return { kind: 'bsl-file', fsPath };
+	}
+
+	private targetInput(project: ProjectRef, target: TargetDescriptor): { fsPath: string; version: string } {
+		const fsPath = filePath(target.uri);
+		if (!fsPath || project.key !== target.projectKey || target.sourceKind !== this.kind ||
+			target.targetKey !== targetKeyOf({ key: target.sourceKey }, this.kind, fsPath)) {
+			throw new SourceDataError('unsupportedSource', 'BSL-цель больше не принадлежит источнику.');
+		}
+		return { fsPath, version: bslSourceVersion(target) };
 	}
 }

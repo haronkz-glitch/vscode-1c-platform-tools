@@ -13,6 +13,32 @@ suite('Code Style: BSL-источники', () => {
 	const provider = new BslSourceProvider();
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('План Worker сохраняет написание пути и проверяет только дескриптор', async () => {
+		const file = await e.write('MixedCase # % Модуль.bsl');
+		const { targets: [target] } = await provider.enumerate(e.project, { files: [fileUri(file)] }, token);
+		const spies = [mock.method(fs, 'readFile'), mock.method(fs, 'realpath'), mock.method(fs, 'stat')];
+		const project = { ...e.project, get layout(): Environment['project']['layout'] {
+			return assert.fail('Подготовка плана не обращается к корням проекта');
+		} };
+		try {
+			const plan = provider.prepareWorkerBslRead(project, target);
+			assert.deepStrictEqual(plan, { kind: 'bsl-file', fsPath: vscode.Uri.parse(target.uri).fsPath });
+			assert.strictEqual(path.basename(plan.fsPath), path.basename(file));
+			for (const inconsistent of [
+				{ ...target, uri: 'untitled:Module.bsl' }, { ...target, targetKey: 'other' },
+				{ ...target, projectKey: 'other' }, { ...target, sourceKind: 'metadata' as const },
+			]) {
+				assert.throws(() => provider.prepareWorkerBslRead(project, inconsistent), { code: 'unsupportedSource' });
+				await assert.rejects(provider.read(project, inconsistent, token), { code: 'unsupportedSource' });
+			}
+			const unversioned = { ...target, sourceVersion: '' };
+			assert.throws(() => provider.prepareWorkerBslRead(project, unversioned), { code: 'sourceReadFailed' });
+			await assert.rejects(provider.read(project, unversioned, token), { code: 'sourceReadFailed' });
+			assert.ok(spies.every(spy => spy.mock.callCount() === 0));
+		} finally {
+			for (const spy of spies) { spy.mock.restore(); }
+		}
+	});
 	test('0022: Обход модулей Ext', async () => {
 		const extension = path.join(e.root, 'extension');
 		const external = path.join(e.root, 'processor');

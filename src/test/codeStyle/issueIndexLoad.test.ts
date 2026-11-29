@@ -56,10 +56,10 @@ suite('Code Style: нагрузка индекса', () => {
 				'./types': types, './identity': identity,
 			}, globals);
 			class MeasuredIndex extends index.IssueIndex {
-				override add(id: string, ownedIssues: types.Issue[], changes: BucketChanges) {
+				override add(id: string, ownedIssues: types.Issue[], changes: BucketChanges, uris: ReadonlyMap<string, string>) {
 					// Store has defensively copied these objects. Observe the same references in both indexes.
 					for (let i = 0; i < ownedIssues.length; i++) { ownedIssues[i] = new Proxy(ownedIssues[i], handler); }
-					super.add(id, ownedIssues, changes);
+					super.add(id, ownedIssues, changes, uris);
 				}
 			}
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
@@ -101,7 +101,7 @@ suite('Code Style: нагрузка индекса', () => {
 				measured = false;
 				results.push({ pairVisits, mapVisits, issueReads, uniqueIssues: touched.size });
 			}
-			assert.equal(results[0].uniqueIssues, 200);
+			assert.equal(results[0].uniqueIssues, 100);
 			assert.ok(results[0].pairVisits > 0 && results[0].pairVisits < 10);
 			assert.ok(results[0].mapVisits < 1000);
 			assert.deepEqual(results[0], results[1]);

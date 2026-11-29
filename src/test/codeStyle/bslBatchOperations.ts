@@ -30,7 +30,7 @@ export async function saveAndObserveBsl(service: CodeStyleService, file: vscode.
 export async function verifyBslBatchOperations(service: CodeStyleService, root: string, file: vscode.Uri) {
 	const source = Array.from({ length: 100 }, (_, i) =>
 		[`Procedure P${i}()`, '    A();', '    B();', '    C();', '    D();', 'EndProcedure'].join('\n')).join('\n');
-	await saveAndObserveBsl(service, file, source);
+	await saveAndObserveBsl(service, file, '\uFEFF' + source);
 	const models = new Set<object>();
 	const probes = ['model-probe-one', 'model-probe-two'].map(id => rule(id, { check: async context => {
 		const snapshot = await context.read();
@@ -61,19 +61,32 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 			return Reflect.apply(method, receiver, args);
 		} })));
 	const decode = mock.method(vscode.workspace, 'decode');
+	const execute = mock.method(service['pool'], 'execute');
 	try {
-		const result = await scanning.run(true, () => service.scanFiles(root, [file.toString(), file.toString()],
-			[scriptId, ...probes.map(probe => probe.id)]));
-		assert.equal(result.status, 'completed', JSON.stringify(result.errors));
-		assert.equal(result.pairs.length, 3);
+		for (const direct of [true, false]) {
+			calls.realpath = calls.stat = calls.readFile = events.length = 0;
+			decode.mock.resetCalls();
+			set.mock.resetCalls();
+			const rules = direct ? [scriptId] : [scriptId, ...probes.map(probe => probe.id)];
+			const result = await scanning.run(true, () => service.scanFiles(root, [file.toString(), file.toString()], rules));
+			assert.equal(result.status, 'completed', JSON.stringify(result.errors));
+			assert.equal(result.pairs.length, rules.length);
+			const hostReads = direct ? 0 : 1;
+			assert.deepEqual(calls, { realpath: 1, stat: 2, readFile: hostReads });
+			assert.equal(decode.mock.calls.filter(call => call.arguments[1]?.uri?.fsPath && isTarget(call.arguments[1].uri.fsPath)).length, hostReads);
+			assert.deepEqual(events, [200]);
+			assert.equal(set.mock.callCount(), 1);
+			assert.equal(vscode.languages.getDiagnostics(file).filter(diagnostic => diagnostic.code === scriptId).length, 200);
+		}
+		assert.equal(execute.mock.callCount(), 1);
+		const call = execute.mock.calls[0];
+		const task = call.arguments[0];
+		assert.deepEqual(task.bslInput, { kind: 'bsl-file', fsPath: file.fsPath, prefetchTarget: true });
+		assert.equal(task.prefetched.target, undefined);
+		assert.deepEqual((await call.result)?.bslRead, { state: 'read', uri: task.target.uri, version: task.sourceVersion });
 		assert.equal(models.size, 1);
-		assert.deepEqual(calls, { realpath: 1, stat: 2, readFile: 1 });
-		assert.equal(decode.mock.calls.filter(call => call.arguments[1]?.uri?.fsPath && isTarget(call.arguments[1].uri.fsPath)).length, 1);
-		assert.deepEqual(events, [200]);
-		assert.equal(set.mock.callCount(), 1);
-		assert.equal(vscode.languages.getDiagnostics(file).filter(diagnostic => diagnostic.code === scriptId).length, 200);
 	} finally {
-		for (const spy of [set, ...fsSpies, decode]) { spy.mock.restore(); }
+		for (const spy of [set, ...fsSpies, decode, execute]) { spy.mock.restore(); }
 		subscription.dispose();
 	}
 }

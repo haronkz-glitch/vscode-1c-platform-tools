@@ -1,7 +1,8 @@
-import type { ExecuteTarget, SourceRequest, SourceValue, WorkerPair } from '../core/targetData';
+import { isAbsolute } from 'node:path';
+import type { DecodedBslTarget, ExecuteTarget, SourceRequest, SourceValue, WorkerBslReadReceipt, WorkerResult } from '../core/targetData';
 import type { CancellationToken } from 'vscode';
 
-export type { ExecuteTarget, SourceRequest, SourceValue, WorkerPair } from '../core/targetData';
+export type { ExecuteTarget, SourceRequest, SourceValue, WorkerPair, WorkerResult } from '../core/targetData';
 
 export interface WorkerIdentity {
 	readonly generation: number;
@@ -12,7 +13,7 @@ export interface Assignment extends WorkerIdentity {
 }
 export type ReadSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Execute = (task: ExecuteTarget, token: CancellationToken,
-	ruleToken: (id: string) => CancellationToken, source: ReadSource) => Promise<readonly WorkerPair[]>;
+	ruleToken: (id: string) => CancellationToken, source: ReadSource, bslTiming?: WorkerBslTiming) => Promise<WorkerResult>;
 
 export type HostMessage =
 	| (Assignment & { type: 'execute'; task: ExecuteTarget; flags: SharedArrayBuffer; measure: boolean })
@@ -21,7 +22,17 @@ export type HostMessage =
 		{ ok: true; value: SourceValue } | { ok: false; error: { code: string; message: string } }))
 	| (WorkerIdentity & { type: 'invalidateRules'; id: string; revision: number });
 
-export interface WorkerTiming {
+export interface WorkerBslTiming {
+	localReadMs?: number;
+	nativeDecodeMs?: number;
+	fallbackWaitMs?: number;
+	computeAfterTextMs?: number;
+	bslRoute?: 'fast' | 'fallback';
+	bslBytes?: number;
+	bslDecoded?: boolean;
+	strictDecodeFailures?: number;
+}
+export interface WorkerTiming extends Readonly<WorkerBslTiming> {
 	readonly threadId: number;
 	readonly workerMs: number;
 	readonly sourceMs: number;
@@ -30,8 +41,36 @@ export interface WorkerTiming {
 export type WorkerMessage =
 	| (WorkerIdentity & { type: 'ready' })
 	| (Assignment & { type: 'sourceRequest'; ruleId: string; requestId: number; request: SourceRequest })
-	| (Assignment & { type: 'result'; targetKey: string; projectKey: string; sourceKey: string;
-		pairs: readonly WorkerPair[]; timing?: WorkerTiming });
+	| (Assignment & WorkerResult & { type: 'result'; targetKey: string; projectKey: string; sourceKey: string;
+		timing?: WorkerTiming });
+
+export function validBslInput(task: ExecuteTarget): boolean {
+	const input = task.bslInput;
+	return input === undefined || (input !== null && input.kind === 'bsl-file' &&
+		Object.keys(input).length === 3 && typeof input.prefetchTarget === 'boolean' &&
+		typeof input.fsPath === 'string' && isAbsolute(input.fsPath) && !input.fsPath.includes('\0') &&
+		task.target?.sourceKind === 'bsl' && typeof task.target.uri === 'string' && task.target.uri.startsWith('file:') &&
+		typeof task.sourceVersion === 'string' && task.sourceVersion.length > 0 &&
+		task.target.sourceVersion === task.sourceVersion && !!task.prefetched && task.prefetched.target === undefined &&
+		Array.isArray(task.rules) && task.rules.every(ref => !!ref && (ref.prefetchBslTarget === undefined || ref.prefetchBslTarget === true)) &&
+		input.prefetchTarget === task.rules.some(ref => ref.prefetchBslTarget === true));
+}
+
+export function validBslRead(task: ExecuteTarget, result: WorkerResult): boolean {
+	if (!task.bslInput) { return !('bslRead' in result); }
+	const receipt: WorkerBslReadReceipt | undefined = result.bslRead;
+	if (!receipt || typeof receipt !== 'object') { return false; }
+	const size = Object.keys(receipt).length;
+	if (receipt.state === 'unused') { return size === 1; }
+	if (receipt.uri !== task.target.uri || receipt.version !== task.sourceVersion) { return false; }
+	return (receipt.state === 'read' && size === 3) ||
+		(receipt.state === 'failed' && size === 4 && typeof receipt.code === 'string' && receipt.code.length > 0);
+}
+
+export function isDecodedBslTarget(value: unknown): value is DecodedBslTarget {
+	return !!value && typeof value === 'object' && 'kind' in value && value.kind === 'decodedBslTarget' &&
+		'text' in value && typeof value.text === 'string' && Object.keys(value).length === 2;
+}
 
 export function validRequest(request: SourceRequest): boolean {
 	switch (request?.kind) {
@@ -39,6 +78,7 @@ export function validRequest(request: SourceRequest): boolean {
 		case 'readConfiguration': return true;
 		case 'readRelated': return typeof request.uri === 'string';
 		case 'resolveLocations': return Array.isArray(request.uris) && request.uris.every(uri => typeof uri === 'string');
+		case 'decodeBslTarget': return request.bytes instanceof Uint8Array && Object.keys(request).length === 2;
 		default: return false;
 	}
 }

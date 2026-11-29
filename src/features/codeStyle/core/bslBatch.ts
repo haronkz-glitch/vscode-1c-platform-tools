@@ -13,18 +13,29 @@ export interface CommitResult extends PairResult {
 	readonly applied: boolean;
 }
 
-export function validateBslBatch(entries: readonly CommitEntry[]): void {
+export function bslBatchUriResolver(): (uri: string) => string {
+	const keys = new Map<string, string>();
+	return (uri) => {
+		let key = keys.get(uri);
+		if (key === undefined) { key = canonicalFileUri(uri); keys.set(uri, key); }
+		return key;
+	};
+}
+
+export function validateBslBatch(entries: readonly CommitEntry[], keyFor: (uri: string) => string): string {
 	const first = entries[0].ticket;
+	const moduleUri = keyFor(first.target.uri);
 	const rules = new Set<string>();
 	for (const { ticket } of entries) {
 		if (ticket.target.sourceKind !== 'bsl' || ticket.project.key !== first.projectKey ||
 			ticket.projectKey !== first.projectKey || ticket.target.projectKey !== first.projectKey ||
-			ticket.target.targetKey !== first.target.targetKey || canonicalFileUri(ticket.target.uri) !== canonicalFileUri(first.target.uri) ||
+			ticket.target.targetKey !== first.target.targetKey || keyFor(ticket.target.uri) !== moduleUri ||
 			ticket.runId !== first.runId || ticket.sequence !== first.sequence || rules.has(ticket.ruleId)) {
 			throw new Error('Ожидались результаты разных правил одного запуска для одного BSL-модуля.');
 		}
 		rules.add(ticket.ruleId);
 	}
+	return moduleUri;
 }
 
 export function requiresBslVersion(entry: CommitEntry): boolean {
@@ -32,12 +43,13 @@ export function requiresBslVersion(entry: CommitEntry): boolean {
 }
 
 /** Owned by enumeration/Engine. Finish all dependency I/O before checking the module. */
-export async function finalBslVersions(moduleUri: string, checked: readonly CommitEntry[]): Promise<Map<string, string | undefined>> {
+export async function finalBslVersions(moduleUri: string, checked: readonly CommitEntry[],
+	keyFor: (uri: string) => string): Promise<Map<string, string | undefined>> {
 	const versions = new Map<string, string | undefined>();
 	if (!checked.length) { return versions; }
 	for (const { ticket } of checked) {
 		for (const dependency of ticket.dependencies) {
-			const uri = canonicalFileUri(dependency.uri);
+			const uri = keyFor(dependency.uri);
 			if (uri !== moduleUri) { versions.set(uri, undefined); }
 		}
 	}

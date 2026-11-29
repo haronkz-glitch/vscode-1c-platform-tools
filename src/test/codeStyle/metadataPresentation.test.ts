@@ -12,7 +12,7 @@ import { getCodeStyleService, registerCodeStyleFeature } from '../../features/co
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { targetKeyOf } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { storedFieldTypeKey } from '../../features/codeStyle/core/metadataPropertyKeys';
 import { sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
@@ -49,7 +49,7 @@ suite('Code Style: отображение результатов', () => {
 			store.setRuleRevisions(env.project.key, { [id]: settingsRevision });
 			const coverageEvents: number[] = [];
 			context.subscriptions.push(service.onDidChangeIssues(change => {
-				if (change.uris.includes(target.uri)) { coverageEvents.push(change.issueBuckets.length); }
+				if (change.uris.includes(canonicalFileUri(target.uri))) { coverageEvents.push(change.issueBuckets.length); }
 			}));
 			assert.ok(await store.commit(store.ticket({ ...await env.ticket(1, id), target: descriptor, settingsRevision,
 				sourceVersion: await persistedVersion(target.uri), ruleDefinitionRevision: rules.revisionOf(id)! }), [], ['name']));

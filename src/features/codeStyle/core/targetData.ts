@@ -1,5 +1,7 @@
 import type { CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
-	PairStatus, ProjectRef, PropertyCoverage, RuleInput, TargetDescriptor, TargetSnapshot } from './types';
+	PairStatus, ProjectRef, PropertyCoverage, RuleInput, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan } from './types';
+
+export type { WorkerBslReadPlan } from './types';
 
 export interface ModuleBinding {
 	readonly kind: 'module';
@@ -11,8 +13,10 @@ export type RuleRef = Revision & ({ readonly kind: 'builtin' } | ModuleBinding);
 export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
 export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration' } |
-	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[] };
-export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][];
+	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[] } |
+	{ kind: 'decodeBslTarget'; bytes: Uint8Array };
+export type DecodedBslTarget = { readonly kind: 'decodedBslTarget'; readonly text: string };
+export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] | DecodedBslTarget;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Resource<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
 
@@ -28,7 +32,17 @@ export interface TargetData {
 }
 export interface ExecuteTarget extends TargetData {
 	readonly runId: string;
-	readonly rules: readonly (RuleRef & { settings: EffectiveRuleSettings })[];
+	readonly rules: readonly (RuleRef & { settings: EffectiveRuleSettings; readonly prefetchBslTarget?: true })[];
+	readonly bslInput?: WorkerBslReadPlan & { readonly prefetchTarget: boolean };
+}
+export type WorkerBslReadReceipt =
+	| { readonly state: 'unused' }
+	| { readonly state: 'read'; readonly uri: string; readonly version: string }
+	| { readonly state: 'failed'; readonly uri: string; readonly version: string; readonly code: string };
+
+export interface WorkerResult {
+	readonly pairs: readonly WorkerPair[];
+	readonly bslRead?: WorkerBslReadReceipt;
 }
 export interface WorkerPair extends PropertyCoverage {
 	readonly ruleId: string;

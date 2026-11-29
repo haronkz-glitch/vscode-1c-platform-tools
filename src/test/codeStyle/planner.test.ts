@@ -1,6 +1,8 @@
 import * as assert from 'node:assert';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import fs, { unlink, writeFile } from 'node:fs/promises';
+import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { environment, type Environment, rule, token, deferred } from './helpers';
@@ -62,10 +64,11 @@ suite('Code Style: Planner', () => {
 		}]]));
 		return path;
 	}
-	function workerPlanner() {
+	function workerPlanner(maxConcurrency?: number) {
 		const pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'), 1);
-		const subject = new (planner.constructor as typeof ScanPlanner)(rules, sources, new SettingsProvider(rules),
-			new CodeStyleEngine(), e.store, pool);
+		const settings = new SettingsProvider(rules);
+		if (maxConcurrency !== undefined) { settings.safeRead = root => ({ settings: { ...settings.read(root), maxConcurrency } }); }
+		const subject = new (planner.constructor as typeof ScanPlanner)(rules, sources, settings, new CodeStyleEngine(), e.store, pool);
 		const scan = (ruleIds: string[], forRule = (_id: string) => token) => subject.scan(
 			{ projectRoot: e.root, files: [e.target.uri], mode: 'partial', ruleIds }, 'worker', 1, token, forRule);
 		return { scan, pool, dispose: () => { subject.dispose(); return pool.dispose(); } };
@@ -92,19 +95,23 @@ suite('Code Style: Planner', () => {
 	});
 	test('ID-013-06-0003: адресная отмена на ленивом чтении сохраняет снимок соседнего правила', async () => {
 		for (const id of ['reader-a', 'reader-b']) { await workerRule(id, 'await ctx.read(); return [];'); }
-		const reading = deferred<void>(), resume = deferred<void>(), provider = sources.get('bsl')!;
-		const read = provider.read.bind(provider);
-		let reads = 0;
-		provider.read = async (...args) => { reads++; reading.resolve(); await resume.promise; return read(...args); };
-		const subject = workerPlanner(), cancel = new vscode.CancellationTokenSource();
+		sources.get('bsl')!.read = async () => assert.fail('Ожидалось чтение в Worker');
+		const reading = deferred<void>(), resume = deferred<void>();
+		const original = vscode.workspace.decode;
+		const decode = mock.method(vscode.workspace, 'decode', async (...args: Parameters<typeof original>) => {
+			reading.resolve();
+			await resume.promise;
+			return original(...args);
+		});
+		const subject = workerPlanner(1), cancel = new vscode.CancellationTokenSource();
 		const scan = subject.scan(['reader-a', 'reader-b'], id => id === 'reader-a' ? cancel.token : token);
 		try {
 			await Promise.race([reading.promise, scan.then(result => assert.fail(JSON.stringify(result.errors)))]);
 			cancel.cancel(); resume.resolve();
 			const result = await scan;
 			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status]), [['reader-a', 'cancelled'], ['reader-b', 'completed']]);
-			assert.strictEqual(reads, 1);
-		} finally { resume.resolve(); cancel.dispose(); await subject.dispose(); }
+			assert.strictEqual(decode.mock.callCount(), 1);
+		} finally { resume.resolve(); cancel.dispose(); decode.mock.restore(); await subject.dispose(); }
 	});
 	test('Отмена единственного host-правила во время prefetch оставляет соседнюю проверку в Worker', async () => {
 		rules.addUserRules([rule('host-rule')]);
@@ -135,40 +142,110 @@ suite('Code Style: Planner', () => {
 	test('ID-013-03-0009: ошибка prefetch влияет только на правило, запросившее снимок', async () => {
 		await workerRule('descriptor', 'return [];', ['target']);
 		await workerRule('reader', 'await ctx.read(); return [];');
-		let reads = 0;
-		sources.get('bsl')!.read = async () => { reads++; throw new Error('read failed'); };
+		sources.get('bsl')!.read = async () => assert.fail('Ожидалось чтение в Worker');
+		const decode = mock.method(vscode.workspace, 'decode', async () => { throw new Error('decode failed'); });
 		const subject = workerPlanner();
 		try {
 			const result = await subject.scan(['descriptor', 'reader']);
 			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status]), [['descriptor', 'completed'], ['reader', 'error']],
 				JSON.stringify(result.errors));
-			assert.strictEqual(reads, 1);
-		} finally { await subject.dispose(); }
+			assert.strictEqual(decode.mock.callCount(), 1);
+		} finally { decode.mock.restore(); await subject.dispose(); }
 	});
 	test('ID-013-08-0020: кеш связанного файла сохраняет исходное поколение для каждого потребителя', async () => {
+		await writeFile(vscode.Uri.parse(e.target.uri).fsPath, '\uFEFFПроцедура Тест()\nКонецПроцедуры');
 		const uri = projects.fileUri(await e.write('Related.xml', '<object/>'));
+		const other = projects.fileUri(await e.write('Other.xml', '<other/>'));
 		const location = { uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } };
-		for (const id of ['reader-a', 'reader-b']) { await workerRule(id, `await ctx.readRelated(${JSON.stringify(uri)}); return [];`); }
-		for (const id of ['location-a', 'location-b']) {
-			await workerRule(id, `return [{message: "Location", location: ${JSON.stringify(location)}}];`);
+		for (const id of ['reader-a', 'reader-b']) {
+			await workerRule(id, `await ctx.readRelated(ctx.target.uri); await ctx.readRelated(${JSON.stringify(uri)}); return [];`);
+		}
+		for (const [id, file] of [['location-a', uri], ['location-b', other]]) {
+			await workerRule(id, `await ctx.read(); return [{message: "Location", location: ${JSON.stringify({ ...location, uri: file })}}];`);
 		}
 		await workerRule('independent', 'return [];');
 		const commit = e.store.commitTarget.bind(e.store), subject = workerPlanner();
-		e.store.commitTarget = entries => {
+		e.store.commitTarget = async entries => {
 			assert.strictEqual(entries.length, 5);
 			for (const { ticket } of entries) {
-				const expected = ticket.ruleId === 'independent' ? [] : [[identity.canonicalFileUri(uri), 0]];
+				const source = ticket.ruleId === 'location-b' ? other : uri;
+				const expected = ticket.ruleId === 'independent' ? [] : [[identity.canonicalFileUri(source), 0]];
 				assert.deepStrictEqual(ticket.dependencies.map(d => [d.uri, d.generation]), expected);
 			}
+			await writeFile(vscode.Uri.parse(uri).fsPath, '<changed/>');
 			e.store.invalidateUri(uri);
 			return commit(entries);
 		};
 		try {
 			const result = await subject.scan(['reader-a', 'reader-b', 'location-a', 'location-b', 'independent']);
 			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status]), [
-				['independent', 'completed'], ['location-a', 'stale'], ['location-b', 'stale'], ['reader-a', 'stale'], ['reader-b', 'stale'],
+				['independent', 'completed'], ['location-a', 'stale'], ['location-b', 'completed'], ['reader-a', 'stale'], ['reader-b', 'stale'],
 			], JSON.stringify(result.errors));
 		} finally { await subject.dispose(); }
+	});
+	for (const removed of [false, true]) {
+		test('Файл ' + (removed ? 'удалён' : 'изменён') + ' между enumerate и прямым чтением', async () => {
+			await workerRule('reader', 'await ctx.read(); return [];', ['target']);
+			await workerRule('descriptor', 'return [];');
+			const provider = sources.get('bsl')!;
+			const enumerate = provider.enumerate.bind(provider);
+			provider.enumerate = async (...args) => {
+				const inventory = await enumerate(...args);
+				const file = vscode.Uri.parse(e.target.uri).fsPath;
+				if (removed) { await unlink(file); }
+				else { await writeFile(file, '\uFEFFИзменившийся BSL-модуль'); }
+				return inventory;
+			};
+			const subject = workerPlanner();
+			const execute = mock.method(subject.pool, 'execute');
+			try {
+				const result = await subject.scan(['reader', 'descriptor']);
+				assert.strictEqual(execute.mock.callCount(), 1);
+				const [call] = execute.mock.calls;
+				const task = call.arguments[0];
+				assert.ok(task.bslInput);
+				assert.strictEqual(task.sourceVersion, e.target.sourceVersion);
+				assert.strictEqual((await call.result)?.bslRead?.state, removed ? 'failed' : 'read');
+				assert.deepStrictEqual(result.pairs.map(pair => pair.status), ['stale', 'stale']);
+			} finally { execute.mock.restore(); await subject.dispose(); }
+		});
+	}
+	test('Dirty во время финального stat отклоняет пакет с прочитанным Worker-снимком', async () => {
+		const uri = vscode.Uri.parse(e.target.uri);
+		await writeFile(uri.fsPath, '\uFEFFПерем Тест;');
+		const document = await vscode.workspace.openTextDocument(uri);
+		await workerRule('reader', 'await ctx.read(); return [];', ['target']);
+		const checking = new AsyncLocalStorage<boolean>();
+		const commit = e.store.commitTarget.bind(e.store);
+		e.store.commitTarget = entries => {
+			assert.strictEqual(entries[0].status, 'completed');
+			return checking.run(true, () => commit(entries));
+		};
+		const entered = deferred<void>(), release = deferred<void>(), fileKey = identity.keyOfPath(uri.fsPath);
+		const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { apply(method, receiver, args) {
+			if (checking.getStore() && typeof args[0] === 'string' && identity.keyOfPath(args[0]) === fileKey) {
+				entered.resolve();
+				return release.promise.then(() => Reflect.apply(method, receiver, args));
+			}
+			return Reflect.apply(method, receiver, args);
+		} }));
+		const subject = workerPlanner();
+		const scan = subject.scan(['reader']);
+		try {
+			await Promise.race([entered.promise, scan.then(result => assert.fail(JSON.stringify(result.errors)))]);
+			const edit = new vscode.WorkspaceEdit();
+			edit.insert(uri, new vscode.Position(0, 0), '// unsaved');
+			assert.ok(await vscode.workspace.applyEdit(edit));
+			release.resolve();
+			assert.deepStrictEqual((await scan).pairs.map(pair => pair.status), ['stale']);
+			assert.deepStrictEqual(e.store.getPairStates(), []);
+		} finally {
+			release.resolve();
+			await Promise.allSettled([scan]);
+			stat.mock.restore();
+			if (document.isDirty) { await document.save(); }
+			await subject.dispose();
+		}
 	});
 	test('ID-013-04-0006: изменившийся модуль получает ошибку, соседнее правило продолжает работу', async () => {
 		const path = await workerRule('changed', 'return [];');

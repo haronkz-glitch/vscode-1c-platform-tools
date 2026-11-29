@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { environment, type Environment, deferred } from './helpers';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
-import { projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { registerRules } from '../../features/codeStyle/rules/registerRules';
@@ -30,7 +30,7 @@ suite('Code Style: хранилище', () => {
 			store.setRuleRevisions(e.project.key, { [module]: 'r2' });
 			assert.deepStrictEqual(uris, []);
 			store.setRuleRevisions(e.project.key, { [mixed]: 'r2' });
-			assert.deepStrictEqual(uris, [target.uri]);
+			assert.deepStrictEqual(uris, [canonicalFileUri(target.uri)]);
 			assert.equal(store.getPairStates()[0].stale, false);
 		} finally { store.dispose(); }
 	});
@@ -161,7 +161,7 @@ suite('Code Style: хранилище', () => {
 		e.store.invalidateUri(e.target.uri);
 		assert.strictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, undefined);
 		assert.strictEqual(e.store.query(filter).pairStates[0].unverifiedPropertyKeys, undefined);
-		assert.ok(changes.every(uris => uris.includes(e.target.uri)));
+		assert.ok(changes.every(uris => uris.includes(canonicalFileUri(e.target.uri))));
 	});
 	test('0039: Инвалидация исходника и зависимости', async () => {
 		const uri = fileUri(await e.write('Related.bsl', 'dependency'));
@@ -341,7 +341,7 @@ suite('Code Style: хранилище', () => {
 			assert.deepStrictEqual(e.store.getIssues({ ...filter, severity: 'error' }), []);
 			e.store.removeUri(e.target.uri);
 			assert.deepStrictEqual(e.store.getIssues({ status: 'all' }), []);
-			assert.ok(changes.every(uris => uris.every(uri => uri === e.target.uri)));
+			assert.ok(changes.every(uris => uris.every(uri => uri === canonicalFileUri(e.target.uri))));
 			await e.store.commit(await e.ticket(2), [e.issue()]);
 			e.store.removeProject(e.project.key);
 			assert.deepStrictEqual(e.store.getPairStates(), []);

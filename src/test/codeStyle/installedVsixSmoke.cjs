@@ -19,17 +19,21 @@ exports.run = async function () {
 	await extension.activate();
 	const expected = new Set(['block-blank-lines', 'common-module-type']);
 	let codes;
+	let modules;
 	const deadline = Date.now() + 60_000;
 	do {
-		codes = new Set(vscode.languages.getDiagnostics().flatMap(([, items]) =>
+		const diagnostics = vscode.languages.getDiagnostics();
+		codes = new Set(diagnostics.flatMap(([, items]) =>
 			items.filter(item => item.source === '1C Code Style').map(item => item.code)));
-		if ([...expected].every(code => codes.has(code))) {
+		modules = new Set(diagnostics.filter(([, items]) => items.some(item =>
+			item.source === '1C Code Style' && item.code === 'block-blank-lines')).map(([uri]) => path.basename(uri.fsPath).toLowerCase()));
+		if ([...expected].every(code => codes.has(code)) && ['module.bsl', 'fallback.bsl'].every(file => modules.has(file))) {
 			console.log('Installed VSIX Problems:', [...codes]);
 			return;
 		}
 		await delay(100);
 	} while (Date.now() < deadline);
-	assert.fail('Missing diagnostics. Observed ' + JSON.stringify([...codes]));
+	assert.fail('Missing diagnostics. Observed ' + JSON.stringify({ codes: [...codes], modules: [...modules] }));
 };
 
 async function launch() {
@@ -68,8 +72,9 @@ async function launch() {
 			'<CommonModule uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60002"><Properties><Name>General</Name>' +
 			'<Server>true</Server><ClientOrdinaryApplication>true</ClientOrdinaryApplication><ServerCall>true</ServerCall>' +
 			'<ReturnValuesReuse>DontUse</ReturnValuesReuse></Properties></CommonModule></MetaDataObject>');
-		await write(path.join(workspace, 'CommonModules/General/Ext/Module.bsl'),
-			['Процедура Пример()', ...Array(4).fill('    Действие();'), 'КонецПроцедуры', ''].join('\n'));
+		const moduleText = ['Процедура Пример()', ...Array(4).fill('    Действие();'), 'КонецПроцедуры', ''].join('\n');
+		await write(path.join(workspace, 'CommonModules/General/Ext/Module.bsl'), '\uFEFF' + moduleText);
+		await write(path.join(workspace, 'CommonModules/General/Ext/Fallback.bsl'), moduleText);
 		const launchOptions = { vscodeExecutablePath: path.resolve(executable), extensionDevelopmentPath: harness, extensionTestsPath: __filename,
 			launchArgs: [workspace, '--extensions-dir=' + extensions, '--user-data-dir=' + profile],
 			extensionTestsEnv: { SMOKE_EXTENSIONS: extensions } };

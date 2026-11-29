@@ -1,4 +1,4 @@
-import { canonicalFileUri, compareText } from './identity';
+import { compareText } from './identity';
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type Issue, type IssueBucketKey, type IssueGrouping,
 	type IssueGroupKey, type IssueTreeBranch, type IssueTreeFileKey, type IssueTreeFileSummary, type IssueTreeSummary } from './types';
 
@@ -34,15 +34,12 @@ export class IssueIndex {
 	};
 	private total = 0;
 
-	add(pairId: string, issues: readonly Issue[], changes: BucketChanges): void {
+	add(pairId: string, issues: readonly Issue[], changes: BucketChanges, uris: ReadonlyMap<string, string>): void {
 		if (!issues.length) { return; }
 		const partitions = new Map<string, Partition>();
-		const uris = new Map<string, string>();
 		for (const issue of issues) {
 			const { projectKey, ruleId, area, category, severity } = issue;
-			const rawUri = issue.location.uri;
-			let uri = uris.get(rawUri);
-			if (uri === undefined) { uri = canonicalFileUri(rawUri); uris.set(rawUri, uri); }
+			const uri = uris.get(issue.location.uri)!;
 			const id = JSON.stringify([projectKey, ruleId, uri, area, category, severity]);
 			let partition = partitions.get(id);
 			if (!partition) {

@@ -106,9 +106,9 @@ function completeFor(scan: ScanResult, selection: Selection, states: States, rev
 const order = (scan: ScanResult) => Number(scan.runId.split('-').at(-1)) || 0;
 const live = (scan: ScanResult) => scan.status === 'queued' || scan.status === 'running';
 
-export function summarizeScans(history: Iterable<ScanResult>, states: States, filter: IssueFilter, revisions: ScanContext):
+export function summarizeScans(history: Iterable<ScanResult>, states: States, filter: IssueFilter, uri: string | undefined, revisions: ScanContext):
 	Pick<IssueQueryResult, 'scans' | 'errors' | 'complete'> {
-	const uri = filter.uri && canonicalFileUri(filter.uri), byTarget = Boolean(filter.targetKey || uri);
+	const byTarget = Boolean(filter.targetKey || uri);
 	const directKinds = new Map<string, SourceKind | undefined>();
 	const directProjects = new Set<string>();
 	if (byTarget) {

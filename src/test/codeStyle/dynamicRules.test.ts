@@ -172,10 +172,11 @@ suite('Code Style: динамическое управление правила�
 			knownB = true;
 			await open(rule('resident'));
 			const target = vscode.Uri.parse(b.target.uri), config = vscode.Uri.file(path.join(b.dir, 'Configuration.xml'));
+			await fs.writeFile(target.fsPath, '\uFEFF' + await fs.readFile(target.fsPath, 'utf8'));
 			const def = rule('worker-freshness', { check: () => assert.fail('Ожидалось назначение Worker') });
 			const script = `module.exports = { apiVersion: 1, rule: { ...${JSON.stringify(def)}, async check(ctx) {
-				await ctx.readRelated(${JSON.stringify(config.toString())});
 				const {text} = await ctx.read();
+				await ctx.readRelated(${JSON.stringify(config.toString())});
 				return [{ message: text, location: {uri: ctx.target.uri,
 					range: {start: {line: 0, character: 0}, end: {line: 0, character: 1}}} }];
 			} } };`;
@@ -189,8 +190,9 @@ suite('Code Style: динамическое управление правила�
 			const entered = deferred<void>(), release = deferred<void>();
 			let hold = true;
 			pool.execute = (task, token, ruleToken, read) => execute(task, token, ruleToken, async (id, input) => {
+				assert.ok(task.bslInput);
 				const result = await read(id, input);
-				if (hold && input.kind === 'readTarget') {
+				if (hold && input.kind === 'readRelated') {
 					hold = false;
 					entered.resolve();
 					await release.promise;
