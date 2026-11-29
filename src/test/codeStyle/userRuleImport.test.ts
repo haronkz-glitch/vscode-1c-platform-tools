@@ -31,6 +31,8 @@ suite('Code Style: команда импорта скрипта', () => {
 	let command: (() => Promise<void>) | undefined;
 	let select: () => Promise<vscode.Uri[] | undefined>;
 	let confirm: (action: string) => Promise<string | undefined>;
+	let replace: (choices: readonly vscode.MessageItem[]) => vscode.MessageItem | undefined;
+	let replacePrompt: { message: string; options: vscode.MessageOptions; choices: readonly vscode.MessageItem[] } | undefined;
 	let dialogs: vscode.OpenDialogOptions[];
 	let confirmation: ReturnType<typeof deferred<{ message: string; options: vscode.MessageOptions; action: string }>>;
 	let warning: ReturnType<typeof deferred<string>>;
@@ -55,10 +57,17 @@ suite('Code Style: команда импорта скрипта', () => {
 			},
 			window: {
 				showOpenDialog: (options: vscode.OpenDialogOptions) => { dialogs.push(options); return select(); },
-				showWarningMessage: async (message: string, options?: vscode.MessageOptions, action?: string) => {
-					if (options?.modal && action) {
+				showWarningMessage: async (message: string, options?: vscode.MessageOptions,
+					...items: (string | vscode.MessageItem)[]) => {
+					const [action] = items;
+					if (options?.modal && typeof action === 'string') {
 						confirmation.resolve({ message, options, action });
 						return confirm(action);
+					}
+					if (options?.modal && action) {
+						const choices = items as vscode.MessageItem[];
+						replacePrompt = { message, options, choices };
+						return replace(choices);
 					}
 					warnings.push(message);
 					warning.resolve(message);
@@ -101,6 +110,8 @@ suite('Code Style: команда импорта скрипта', () => {
 		await fs.writeFile(source.fsPath, `require('node:fs').appendFileSync(${JSON.stringify(marker.fsPath)}, 'x');\n${script}`);
 		select = async () => undefined;
 		confirm = async () => undefined;
+		replace = () => undefined;
+		replacePrompt = undefined;
 		dialogs = [];
 		confirmation = deferred();
 		warning = deferred();
@@ -179,7 +190,38 @@ suite('Code Style: команда импорта скрипта', () => {
 		assert.deepEqual(notifications, ['Правило загружено: Проверка из скрипта']);
 	});
 
-	test('в Restricted Mode команда и восстановление блокируются до выдачи доверия', async () => {
+	test('ID-020-08-0002 ID-020-08-0003: да заменяет скрипт под другим именем, нет, отмена и Esc сохраняют старую копию', async () => {
+		start();
+		select = async () => [source];
+		confirm = async action => action;
+		await run();
+		const [oldFile] = await fs.readdir(installed.fsPath);
+		const beforeSettings = subject.getCodeStyleService()!.getSettings(temp);
+		const next = vscode.Uri.joinPath(vscode.Uri.file(temp), 'Другая версия.js');
+		await fs.writeFile(next.fsPath, (await fs.readFile(source.fsPath, 'utf8')).replace('Проверка из скрипта', 'Обновлённое правило'));
+		select = async () => [next];
+		for (const title of ['Нет', 'Отмена', undefined]) {
+			replace = choices => choices.find(item => item.title === title);
+			await run();
+			assert.equal(replacePrompt?.message, 'Вы уверены, что хотите перезаписать правило?');
+			assert.match(replacePrompt?.options.detail ?? '', new RegExp(ruleId));
+			assert.deepEqual(replacePrompt?.choices, [{ title: 'Да' }, { title: 'Нет' }, { title: 'Отмена', isCloseAffordance: true }]);
+			assert.deepEqual(await fs.readdir(installed.fsPath), [oldFile]);
+			assert.deepEqual(subject.getCodeStyleService()!.getSettings(temp), beforeSettings);
+			assert.deepEqual(loaded().map(rule => rule.title), ['Проверка из скрипта']);
+			assert.deepEqual(notifications, ['Правило загружено: Проверка из скрипта']);
+		}
+		replace = choices => choices[0];
+		await run();
+		const [current, ...other] = await fs.readdir(installed.fsPath);
+		assert.notEqual(current, oldFile);
+		assert.deepEqual(other, []);
+		assert.deepEqual(loaded().map(rule => rule.title), ['Обновлённое правило']);
+		assert.deepEqual(notifications, ['Правило загружено: Проверка из скрипта', 'Правило обновлено: Обновлённое правило']);
+		assert.deepEqual(errors, []);
+	});
+
+	test('ID-020-08-0003: в Restricted Mode команда и восстановление блокируются до выдачи доверия', async () => {
 		await fs.mkdir(installed.fsPath, { recursive: true });
 		await fs.copyFile(source.fsPath, vscode.Uri.joinPath(installed, '02-valid.cjs').fsPath);
 		await fs.writeFile(vscode.Uri.joinPath(installed, '01-invalid.cjs').fsPath, 'module.exports = 42;');

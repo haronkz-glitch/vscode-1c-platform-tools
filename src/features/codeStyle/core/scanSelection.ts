@@ -1,12 +1,26 @@
+import * as path from 'node:path';
 import { filePath, prepareProjectSources } from '../sources/projectSource';
 import { canonicalFileUri, keyOfPath } from './identity';
 import type { ChangedTargets } from './checkScope';
 import { SOURCE_KINDS, type CodeStyleError, type ProjectRef, type ScanScope, type TargetDescriptor } from './types';
 
-function fileKind(file: string) {
+export function scanFileKind(file: string) {
 	if (/\.bsl$/i.test(file)) { return 'bsl'; }
 	if (/\.(xml|mdo)$/i.test(file)) { return 'metadata'; }
 	return undefined;
+}
+
+export function scanTargetPath(targetKey: string, sourceKeyOf: (file: string) => string | undefined) {
+	// A path can contain separators as well as a complete kind marker.
+	for (let end = targetKey.lastIndexOf('|'); end > 0; end = targetKey.lastIndexOf('|', end - 1)) {
+		const kind = SOURCE_KINDS.find(kind => targetKey.startsWith('|' + kind + '|', end));
+		if (!kind) { continue; }
+		const sourceKey = targetKey.slice(0, end);
+		const file = targetKey.slice(end + kind.length + 2);
+		if (path.isAbsolute(file) && keyOfPath(file) === file && sourceKeyOf(file) === sourceKey) {
+			return { file, sourceKey, kind };
+		}
+	}
 }
 
 /** Resolve owners against every logical root once, including disabled, nested sources. */
@@ -26,7 +40,7 @@ export function resolveScanSelection(project: ProjectRef, requested: ScanScope, 
 			const owner = source?.key;
 			fileOwners.set(uri, owner);
 			if (changed && source && file) {
-				const kind = fileKind(file);
+				const kind = scanFileKind(file);
 				if (kind && !changed.allowsFile(source, kind, file)) {
 					excludedFiles.add(uri);
 					continue;
@@ -35,21 +49,13 @@ export function resolveScanSelection(project: ProjectRef, requested: ScanScope, 
 			if (owner) { owners.add(owner); }
 		}
 		for (const target of new Set([...(requested.targetKeys ?? []), ...(requested.pairs ?? []).map(pair => pair.targetKey)])) {
-			// Paths may contain separators used by targetKeyOfPathKey. Match a complete known key and kind.
-			for (let end = target.lastIndexOf('|'); end >= 0; end = target.lastIndexOf('|', end - 1)) {
-				const key = target.slice(0, end);
-				const source = known.get(key);
-				const kind = source && SOURCE_KINDS.find(kind => target.startsWith('|' + kind + '|', end));
-				if (source && kind) {
-					targetOwners.set(target, key);
-					const file = target.slice(end + kind.length + 2);
-					if (changed && kind === fileKind(file) && keyOfPath(file) === file && paths.sourceForFile(file)?.key === key &&
-						!changed.allowsFile(source, kind, file)) { excludedTargets.add(target); }
-					else { owners.add(key); }
-					break;
-				}
-				if (!end) { break; }
-			}
+			const descriptor = scanTargetPath(target, file => paths.sourceForFile(file)?.key);
+			if (!descriptor) { continue; }
+			const { file, sourceKey, kind } = descriptor;
+			targetOwners.set(target, sourceKey);
+			if (changed && kind === scanFileKind(file) && !changed.allowsFile(known.get(sourceKey)!, kind, file)) {
+				excludedTargets.add(target);
+			} else { owners.add(sourceKey); }
 		}
 	}
 	const candidates = [...known.keys()].filter(key => (!explicit || explicit.has(key)) &&

@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { filePath, fileUri, prepareProjectSources, sameOrUnderPathKey } from '../sources/projectSource';
 import { keyOfPath } from './identity';
-import type { CheckMode, CodeStyleError, ProjectRef, SourceKind, SourceRef, TargetDescriptor } from './types';
+import type { CheckMode, CodeStyleError, ProjectGitSnapshot, ProjectRef, SourceKind, SourceRef, TargetDescriptor } from './types';
 
 export interface CheckScope {
 	readonly mode?: CheckMode;
@@ -9,6 +9,8 @@ export interface CheckScope {
 	readonly branchKey?: string;
 	readonly changed?: ChangedTargets;
 	readonly error?: CodeStyleError;
+	readonly git?: ProjectGitSnapshot;
+	readonly gitPending?: boolean;
 }
 
 interface SourceChanges {
@@ -22,13 +24,17 @@ interface SourceChanges {
 export class ChangedTargets {
 	readonly pathCount: number;
 	private readonly sources = new Map<string, SourceChanges>();
+	private readonly paths;
 
-	constructor(project: ProjectRef, changes: Iterable<{ path: string; exists: boolean }>) {
-		const paths = prepareProjectSources(project);
+	constructor(project: ProjectRef, changes: Iterable<{ path: string; exists: boolean }>,
+		private readonly admission?: { readonly key: string; allows(fileKey: string): boolean }) {
+		const paths = this.paths = prepareProjectSources(project);
 		let count = 0;
+		const seen = new Set<string>();
 		for (const { path: file, exists } of changes) {
 			const key = keyOfPath(file);
-			if (!sameOrUnderPathKey(key, project.key) || paths.isExcludedRoot(key)) { continue; }
+			if (seen.has(key) || !sameOrUnderPathKey(key, project.key) || paths.isExcludedRoot(key) || !this.available(key)) { continue; }
+			seen.add(key);
 			count++;
 			const bsl = /\.bsl$/i.test(file);
 			if (bsl ? !exists : !/\.(xml|mdo)$/i.test(file)) { continue; }
@@ -49,6 +55,12 @@ export class ChangedTargets {
 		}
 		this.pathCount = count;
 	}
+
+	sourceForFile(file: string): SourceRef | undefined {
+		return this.paths.excludedDirectory(path.dirname(file)) ? undefined : this.paths.sourceForFile(file);
+	}
+
+	private available(fileKey: string): boolean { return this.admission?.allows(fileKey) ?? true; }
 
 	hasCandidates(enabled: (key: string) => boolean): boolean {
 		return [...this.sources.keys()].some(enabled);
@@ -77,6 +89,7 @@ export class ChangedTargets {
 		const group = this.sources.get(source.key);
 		if (!group) { return false; }
 		const key = keyOfPath(file);
+		if (!this.available(key) || this.sourceForFile(file)?.key !== source.key) { return false; }
 		if (kind === 'bsl') { return group.bsl.has(key); }
 		if (kind !== 'metadata' || !/\.(xml|mdo)$/i.test(key)) { return false; }
 		const exact = group.metadata.get(key);
@@ -90,6 +103,7 @@ export class ChangedTargets {
 	}
 
 	sameSelection(other: ChangedTargets, enabled: (key: string) => boolean): boolean {
+		if (this.admission?.key !== other.admission?.key) { return false; }
 		for (const key of new Set([...this.sources.keys(), ...other.sources.keys()])) {
 			if (!enabled(key)) { continue; }
 			const a = this.sources.get(key), b = other.sources.get(key);

@@ -1,5 +1,8 @@
 import * as vscode from 'vscode';
+import { logger } from '../../shared/logger';
+import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../shared/workspaceTrust';
 import { RuleRegistry, type ModuleBinding, type RuleBinding } from './core/ruleRegistry';
+import { validateRule } from './core/validateRule';
 import { WorkerPool } from './workers/workerPool';
 import { SettingsProvider } from './core/settings';
 import { CodeStyleEngine } from './core/engine';
@@ -25,6 +28,8 @@ import type {
 } from './core/types';
 
 interface RulesChangedEvent { readonly kind: 'added' | 'updated' | 'removed'; readonly ruleIds: readonly string[] }
+
+const log = logger.scope('code-style');
 
 function describeOptions(options: NonNullable<RuleDefinition['options']>): RuleDescriptor['options'] {
 	return Object.fromEntries(Object.entries(options).map(([name, option]) => [name, {
@@ -65,7 +70,7 @@ export class CodeStyleService implements vscode.Disposable {
 		context: vscode.ExtensionContext,
 		private readonly pool = new WorkerPool(vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'worker.js').fsPath),
 		publishToProblems: boolean = PUBLISH_TO_PROBLEMS,
-		private readonly git: CheckModeGit = new GitStatusProvider(),
+		git: CheckModeGit = new GitStatusProvider(),
 	) {
 		registerRules(this.rules);
 		registerActions(this.actions);
@@ -110,6 +115,10 @@ export class CodeStyleService implements vscode.Disposable {
 			})) }),
 		}));
 	}
+	userRuleImportTarget(id: string): Pick<RuleDescriptor, 'id' | 'title' | 'origin'> | undefined {
+		const rule = this.rules.get(id);
+		return rule && { id, title: rule.title, origin: this.rules.originOf(id)! };
+	}
 	addUserRule(definition: RuleDefinition, binding?: ModuleBinding): void {
 		this.addUserRules([definition], binding && new Map([[definition.id, binding]]));
 	}
@@ -119,33 +128,97 @@ export class CodeStyleService implements vscode.Disposable {
 			return definitions.map(rule => rule.id);
 		});
 	}
-	updateUserRule(definition: RuleDefinition, binding?: ModuleBinding): void {
-		this.changeRules('updated', () => {
-			this.rules.updateUserRule(definition, binding);
-			return [definition.id];
-		}, this.rules.bindingOf(definition.id));
+	async updateUserRule(definition: RuleDefinition, binding?: ModuleBinding, beforeCommit?: () => void): Promise<void> {
+		this.ensureRuleChangeAllowed();
+		validateRule(definition);
+		const id = definition.id, previous = this.rules.get(id), oldBinding = this.rules.bindingOf(id);
+		const ensureCurrent = () => {
+			this.ensureActive();
+			if (!isWorkspaceTrusted()) { throw new Error(WORKSPACE_TRUST_REQUIRED); }
+			if (this.rules.originOf(id) === 'builtin') { throw new Error('Нельзя изменить встроенное правило Code Style: ' + id); }
+			if (!previous || !oldBinding || this.rules.bindingOf(id) !== oldBinding) {
+				throw new Error('Правило Code Style отсутствует или уже изменилось: ' + id);
+			}
+		};
+		ensureCurrent();
+		const projects = await this.events.projectsForRuleUpdate();
+		ensureCurrent();
+		let cancelled = false;
+		let appliedBinding: RuleBinding | undefined;
+		try {
+			await this.settings.replaceRuleSettings(previous!, definition, projects.map(project => project.root), () => {
+				this.ensureRuleChangeAllowed();
+				ensureCurrent();
+				this.changingRules = true;
+				try {
+					cancelled = true;
+					this.scheduler.cancelRules(undefined, [id]);
+					beforeCommit?.();
+					ensureCurrent();
+					this.rules.updateUserRule(definition, binding);
+					appliedBinding = this.rules.bindingOf(id);
+				} finally { this.changingRules = false; }
+			}, () => this.publishRuleChange('updated', [id], false, oldBinding), ensureCurrent);
+		} catch (error) {
+			if (!appliedBinding) {
+				if (cancelled) { this.recheckUserRule(id, oldBinding); }
+				throw error;
+			}
+			log.error(`Уведомление об обновлении правила ${id}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+		}
+		this.recheckUserRule(id, appliedBinding);
+	}
+	private recheckUserRule(id: string, binding: RuleBinding | undefined): void {
+		const current = () => !this.disposed && isWorkspaceTrusted() && !!binding && this.rules.bindingOf(id) === binding;
+		if (!current()) { return; }
+		const failed = (error: unknown) => log.error(`Повторная проверка правила ${id}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+		void this.events.projectsForRuleUpdate().then(async projects => {
+			for (const project of projects) {
+				if (!current()) { return; }
+				const enabled = () => {
+					if (!current()) { return false; }
+					const state = this.settings.safeRead(project.root);
+					return !state.sourceError && state.settings?.rules[id]?.enabled === true;
+				};
+				if (!enabled()) { continue; }
+				try { await this.modes.scan({ projectRoot: project.root, mode: 'full', ruleIds: [id] }, enabled); }
+				catch (error) { failed(error); }
+			}
+		}).catch(failed);
 	}
 	removeUserRule(ruleId: string): boolean {
 		return this.changeRules('removed', () => this.rules.removeUserRule(ruleId) ? [ruleId] : [], this.rules.bindingOf(ruleId));
 	}
-	private changeRules(kind: RulesChangedEvent['kind'], mutate: () => readonly string[], previous?: RuleBinding): boolean {
-		if (this.disposed) { throw new Error('Сервис Code Style завершил работу.'); }
+	private ensureRuleChangeAllowed(): void {
+		this.ensureActive();
 		if (this.changingRules) { throw new Error('Предыдущее изменение правил Code Style ещё не завершено.'); }
+	}
+	private changeRules(kind: RulesChangedEvent['kind'], mutate: () => readonly string[], previous?: RuleBinding): boolean {
+		this.ensureRuleChangeAllowed();
 		const first = kind === 'added' && this.rules.list().length === 0;
 		let ruleIds: readonly string[];
 		this.changingRules = true;
-		try {
-			ruleIds = mutate();
-			if (!ruleIds.length) { return false; }
-			if (kind !== 'added') {
-				this.scheduler.cancelRules(undefined, ruleIds);
-				if (previous?.kind === 'module') { this.pool.invalidateRules(previous.id, previous.definitionRevision); }
-				this.store.removeRule(ruleIds[0], kind === 'removed');
-			}
-			if (!this.disposed) { this.events.rulesChanged(ruleIds, first); }
-		} finally { this.changingRules = false; }
-		if (!this.disposed) { this.rulesEmitter.fire({ kind, ruleIds }); }
+		try { ruleIds = mutate(); }
+		finally { this.changingRules = false; }
+		if (!ruleIds.length) { return false; }
+		this.publishRuleChange(kind, ruleIds, first, previous);
 		return true;
+	}
+	private publishRuleChange(kind: RulesChangedEvent['kind'], ruleIds: readonly string[], first: boolean, previous?: RuleBinding): void {
+		const notify = (operation: () => void) => {
+			try { operation(); }
+			catch (error) { log.error(`Обработка изменения правил ${ruleIds.join(', ')}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); }
+		};
+		this.changingRules = true;
+		try {
+			if (kind !== 'added') {
+				notify(() => this.scheduler.cancelRules(undefined, ruleIds));
+				if (previous?.kind === 'module') { notify(() => this.pool.invalidateRules(previous.id, previous.definitionRevision)); }
+				notify(() => this.store.removeRule(ruleIds[0], kind === 'removed'));
+			}
+			if (!this.disposed) { notify(() => this.events.rulesChanged(ruleIds, first)); }
+		} finally { this.changingRules = false; }
+		if (!this.disposed) { notify(() => this.rulesEmitter.fire({ kind, ruleIds })); }
 	}
 	getSettingsState(projectRoot: string): ProjectSettingsState {
 		return this.settings.safeRead(projectRoot);
@@ -164,7 +237,14 @@ export class CodeStyleService implements vscode.Disposable {
 		const state = this.settings.safeRead(project.root);
 		this.events.applySourceSettings(project.key, state, project);
 		if (state.sourceError) { throw new Error(state.sourceError); }
-		return describeSources(project, state.disabledSources!);
+		const described = describeSources(project, state.disabledSources!);
+		if (state.checkMode !== 'changes') { return described; }
+		const mode = this.modes.getState(project);
+		const git = new Map(mode.sources.map(source => [source.sourceKey, source]));
+		return { ...described, repositories: mode.repositories,
+			sources: described.sources.map(source => ({ ...source, git: git.get(source.sourceKey) ?? {
+				sourceKey: source.sourceKey, state: 'checking', repositoryKeys: [], errors: [],
+			} })) };
 	}
 	async updateSourceSettings(projectRoot: string, changes: readonly SourceSettingsChange[]): Promise<void> {
 		this.ensureActive();
@@ -181,15 +261,8 @@ export class CodeStyleService implements vscode.Disposable {
 	}
 	async updateCheckMode(projectRoot: string, mode: CheckMode): Promise<void> {
 		this.ensureActive();
-		await this.settings.updateCheckMode(projectRoot, mode, async (project, change) => {
+		await this.settings.updateCheckMode(projectRoot, mode, async () => {
 			this.ensureActive();
-			if (change && mode === 'changes') {
-				const result = await this.git.resolve(project.root, true);
-				this.ensureActive();
-				if (result.state !== 'available') { throw new Error(result.reason); }
-				await resolveSettingsProject(project.root);
-				this.ensureActive();
-			}
 		}, (project, state) => {
 			this.ensureActive();
 			this.modes.configure(project, state, true);

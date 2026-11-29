@@ -24,6 +24,8 @@ interface Pending {
 	timer?: NodeJS.Timeout;
 	due?: number;
 }
+type ScanPreparation = (start: () => Promise<ScanResult>) => Promise<ScanResult>;
+
 function domain(scope: ScanScope): string {
 	const sorted = (values: readonly string[] | undefined) => values && [...new Set(values)].sort();
 	return JSON.stringify([scope.mode, sorted(scope.sourceKeys), sorted(scope.sourceKinds), sorted(scope.ruleIds)]);
@@ -47,7 +49,8 @@ function collect(groups: Map<string, ScanScope>, scope: ScanScope): void {
 export class ScanScheduler implements vscode.Disposable {
 	private readonly jobs = new Set<Job>();
 	private readonly pending = new Map<string, Pending>();
-	private readonly waitingForGit = new Map<ScanScope, string>();
+	private readonly waitingForGit = new Map<ScanScope, ScanScope>();
+	private readonly explicitSlotWaiters = new Set<() => void>();
 	private readonly changed = new vscode.EventEmitter<ScanResult>();
 	private sequence = 0;
 	private explicitRuns = 0;
@@ -73,31 +76,59 @@ export class ScanScheduler implements vscode.Disposable {
 		try { this.changed.fire(result); }
 		catch (error) { log.warn('Подписчик сканирования: ' + String(error)); }
 	}
-	run(scope: ScanScope): Promise<ScanResult> { return this.enqueue(scope, false); }
-	cancelled(scope: ScanScope): ScanResult { return this.shortResult(scope, 'cancelled'); }
-	scopeResult(root: string, error?: CodeStyleError): void {
-		const result = this.shortResult({ projectRoot: root, mode: 'full' }, error ? 'error' : 'completed');
-		this.publish({ ...result, errors: error ? [error] : [], complete: !error,
-			inventorySources: error ? undefined : [], inventoryTargetCount: error ? undefined : 0,
-			inventoryEpoch: this.store.inventoryRevision(result.projectKey),
-			ruleEpochs: Object.fromEntries(this.registry.list().map(rule => [rule.id, this.store.ruleGeneration(result.projectKey, rule.id)])),
-			ruleDefinitionRevisions: Object.fromEntries(this.registry.list().map(rule => [rule.id, this.registry.revisionOf(rule.id)!])) });
-	}
-	private enqueue(scope: ScanScope, background: boolean): Promise<ScanResult> {
-		if (this.disposed) { return Promise.resolve(this.shortResult(scope, 'cancelled')); }
-		if (!background && this.explicitRuns >= MAX_EXPLICIT_RUNS) {
+	run(scope: ScanScope, current?: () => boolean, prepare?: ScanPreparation): Promise<ScanResult> {
+		if (current) { return this.runWhenAvailable(scope, current, prepare); }
+		if (this.disposed) { return Promise.resolve(this.cancelled(scope)); }
+		if (this.explicitRuns >= MAX_EXPLICIT_RUNS) {
 			const busy = { ...this.shortResult(scope, 'error'),
 				errors: [{ code: 'scanQueueFull', message: 'Очередь явных проверок переполнена.' }] };
 			this.publish(busy);
 			return Promise.resolve(busy);
 		}
+		this.explicitRuns++;
+		return this.start(scope, false);
+	}
+	private async runWhenAvailable(scope: ScanScope, current: () => boolean, prepare?: ScanPreparation): Promise<ScanResult> {
+		while (!this.disposed && current() && this.explicitRuns >= MAX_EXPLICIT_RUNS) {
+			await new Promise<void>(resume => this.explicitSlotWaiters.add(resume));
+		}
+		if (this.disposed || !current()) { return this.cancelled(scope); }
+		this.explicitRuns++;
+		let started = false;
+		const start = () => {
+			if (this.disposed || !current()) { return Promise.resolve(this.cancelled(scope)); }
+			const run = this.start(scope, false);
+			started = true;
+			return run;
+		};
+		try { return await (prepare ? prepare(start) : start()); }
+		finally { if (!started) { this.releaseExplicitSlot(); } }
+	}
+	private releaseExplicitSlot(): void {
+		this.explicitRuns--;
+		this.wakeExplicitWaiters();
+	}
+	private wakeExplicitWaiters(): void {
+		for (const resume of this.explicitSlotWaiters) { resume(); }
+		this.explicitSlotWaiters.clear();
+	}
+	cancelled(scope: ScanScope): ScanResult { return this.shortResult(scope, 'cancelled'); }
+	scopeResult(root: string, errors: readonly CodeStyleError[] = [], available = false): void {
+		const result = this.shortResult({ projectRoot: root, mode: 'full' }, errors.length ? available ? 'partial' : 'error' : 'completed');
+		this.publish({ ...result, errors, complete: !errors.length,
+			inventorySources: [], inventoryTargetCount: 0,
+			inventoryEpoch: this.store.inventoryRevision(result.projectKey),
+			ruleEpochs: Object.fromEntries(this.registry.list().map(rule => [rule.id, this.store.ruleGeneration(result.projectKey, rule.id)])),
+			ruleDefinitionRevisions: Object.fromEntries(this.registry.list().map(rule => [rule.id, this.registry.revisionOf(rule.id)!])) });
+	}
+	private start(scope: ScanScope, background: boolean): Promise<ScanResult> {
+		if (this.disposed) { return Promise.resolve(this.shortResult(scope, 'cancelled')); }
 		const sequence = ++this.sequence;
 		const job: Job = { scope, sequence, runId: 'code-style-' + sequence, background,
 			projectGeneration: this.store.projectGeneration(projectKeyOf(scope.projectRoot)),
 			checkScopeRevision: this.store.checkScope(projectKeyOf(scope.projectRoot)).revision,
 			ruleSources: new Map(), source: new vscode.CancellationTokenSource() };
 		this.jobs.add(job);
-		if (!background) { this.explicitRuns++; }
 		this.publish(this.shortResult(scope, 'queued', job.runId), job.projectGeneration);
 		return this.execute(job);
 	}
@@ -126,7 +157,7 @@ export class ScanScheduler implements vscode.Disposable {
 				errors: [{ code: 'scanFailed', message: String(error) }] };
 		} finally {
 			this.jobs.delete(job);
-			if (!job.background) { this.explicitRuns--; }
+			if (!job.background) { this.releaseExplicitSlot(); }
 			cancelRules.dispose();
 			for (const source of job.ruleSources.values()) { source.dispose(); }
 			job.source.dispose();
@@ -181,12 +212,14 @@ export class ScanScheduler implements vscode.Disposable {
 				const scope = mergeScopes(scopes);
 				const waiting = this.waitForBackground?.(scope);
 				if (waiting) {
-					this.waitingForGit.set(scope, key);
+					this.waitingForGit.set(scope, scope);
 					void waiting.then(ready => {
-						if (this.waitingForGit.delete(scope) && ready) { void this.enqueue(scope, true); }
+						const current = this.waitingForGit.get(scope);
+						this.waitingForGit.delete(scope);
+						if (current && ready) { void this.start(current, true); }
 					});
 				}
-				else { void this.enqueue(scope, true); }
+				else { void this.start(scope, true); }
 			}
 		}, Math.max(0, due - Date.now()));
 	}
@@ -263,6 +296,12 @@ export class ScanScheduler implements vscode.Disposable {
 			}
 			if (!pending.targets.size) { clearTimeout(pending.timer); this.pending.delete(key); }
 		}
+		for (const [original, scope] of this.waitingForGit) {
+			if (projectKey !== undefined && projectKeyOf(scope.projectRoot) !== projectKey) { continue; }
+			const next = remaining(scope);
+			if (next) { this.waitingForGit.set(original, next); }
+			else { this.waitingForGit.delete(original); }
+		}
 		const stop: Job[] = [], mixed: Job[] = [];
 		for (const job of this.jobs) {
 			if (projectKey !== undefined && projectKeyOf(job.scope.projectRoot) !== projectKey) { continue; }
@@ -282,18 +321,25 @@ export class ScanScheduler implements vscode.Disposable {
 		}
 	}
 	cancelProject(projectKey: string, backgroundOnly: boolean | 'oldScope' = false): void {
-		clearTimeout(this.pending.get(projectKey)?.timer);
-		this.pending.delete(projectKey);
 		// Requests waiting for a new Git selection have not entered the old scope.
 		if (backgroundOnly !== 'oldScope') {
-			for (const [scope, key] of this.waitingForGit) { if (key === projectKey) { this.waitingForGit.delete(scope); } }
+			clearTimeout(this.pending.get(projectKey)?.timer);
+			this.pending.delete(projectKey);
+			for (const scope of this.waitingForGit.keys()) {
+				if (projectKeyOf(scope.projectRoot) === projectKey) { this.waitingForGit.delete(scope); }
+			}
 		}
 		const matches = (job: Job): boolean => (backgroundOnly !== true || job.background) && projectKeyOf(job.scope.projectRoot) === projectKey;
-		for (const job of [...this.jobs]) { if (matches(job)) { job.source.cancel(); } }
+		for (const job of [...this.jobs]) {
+			if (!matches(job) || job.source.token.isCancellationRequested) { continue; }
+			job.source.cancel();
+			if (backgroundOnly === 'oldScope') { this.scheduleScope(job.remainingScope ?? job.scope); }
+		}
 	}
 	dispose(): void {
 		if (this.disposed) { return; }
 		this.disposed = true;
+		this.wakeExplicitWaiters();
 		for (const pending of this.pending.values()) {
 			if (pending.timer) { clearTimeout(pending.timer); }
 		}

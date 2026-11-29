@@ -116,6 +116,7 @@ suite('Code Style: события', () => {
 				return { isFile: () => true };
 			} },
 			vscode: api, '../../../shared/projectLayout': layout, './identity': identity, '../../../shared/logger': { logger },
+			'../../../shared/gitHeadWatch': { watchWindowsDirectory: () => undefined },
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: metadata.event },
 			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: layoutChanged.event },
 			'../../../shared/workspaceProjects': { onDidChangeProjects: noEvent,
@@ -155,10 +156,10 @@ suite('Code Style: события', () => {
 		const repository = { key: e.project.key, root: e.root }, file = vscode.Uri.parse(e.target.uri).fsPath;
 		const snapshot = { repository, head: '1', branch: 'main', paths: new Map([[identity.keyOfPath(file), { path: file, exists: true }]]) };
 		const git: CheckModeGit = {
-			resolve: async () => ({ state: 'available', repository }),
+			discover: async () => ({ repositories: [repository], failures: [] }),
 			status: async () => { await gate.promise; const result = { state: 'available' as const, snapshot }; updates.fire(result); return result; },
 			watch: (_repository, listener) => updates.event(listener), pending: () => false,
-			invalidate() {}, forget() {}, dispose: () => updates.dispose(),
+			invalidate() {}, dispose: () => updates.dispose(),
 		};
 		const modes = new CheckModeProjects(git, settings, e.store, queue, () => {});
 		try {
@@ -169,20 +170,45 @@ suite('Code Style: события', () => {
 				['1c-platform-tools.codeStyle', '1c-platform-tools.codeStyle.projectDisabledSources'].includes(name) });
 			assert.deepEqual(scopes, []);
 			gate.resolve();
-			await modes.getState(e.project);
+			await modes.waitForBackground({ projectRoot: e.root, mode: 'full' });
 			assert.deepEqual(scopes, [[e.root, [source]]]);
 			auto = true;
 			scopes.length = 0;
 			projectsNow = [{ ...e.project, excludedRoots: [path.join(e.root, 'new-child')] }];
 			layoutChanged.fire();
 			await settle();
-			await modes.getState(projectsNow[0]);
+			await modes.waitForBackground({ projectRoot: projectsNow[0].root, mode: 'full' });
 			assert.deepEqual(scopes, [[e.root]]);
 			const revision = e.store.inventoryRevision(e.project.key);
 			const xml = vscode.Uri.file(path.join(e.target.sourceRoot, 'restored.xml'));
 			await events['changedFile'](xml);
 			assert.equal(e.store.inventoryRevision(e.project.key), revision);
 		} finally { gate.resolve(); modes.dispose(); }
+	});
+	test('ID-020-08-0027: обычный файл и сохранение в отключённом источнике обновляют Git без запуска линтера', async () => {
+		events.dispose();
+		auto = false;
+		const read = settings.safeRead.bind(settings), sourceKey = e.target.sourceKey;
+		settings.safeRead = root => ({ ...read(root), checkMode: 'changes', disabledSources: [sourceKey] });
+		const repository = { key: e.project.key, root: e.root }, invalidated: string[] = [];
+		const git: CheckModeGit = {
+			discover: async () => ({ repositories: [repository], failures: [] }),
+			status: async () => ({ state: 'available', snapshot: { repository, head: '1', branch: 'main', paths: new Map() } }),
+			watch: () => new vscode.Disposable(() => undefined), pending: () => false,
+			invalidate: repo => invalidated.push(repo.key), dispose() {},
+		};
+		const modes = new CheckModeProjects(git, settings, e.store, queue, () => {});
+		try {
+			events = createEvents(rules, modes);
+			await settle();
+			await modes.waitForBackground({ projectRoot: e.root, mode: 'full' });
+			const readme = vscode.Uri.file(await e.write('README.txt'));
+			await events['changedFile'](readme);
+			await events['changedFile'](vscode.Uri.parse(e.target.uri));
+			assert.deepStrictEqual(invalidated, [repository.key, repository.key]);
+			assert.deepStrictEqual(scopes, []);
+			assert.strictEqual(fingerprints, 0);
+		} finally { modes.dispose(); }
 	});
 	test('Сохранение, создание и удаление в отключённом источнике не читают файл, включение планируется один раз', async () => {
 		auto = false;

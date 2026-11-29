@@ -8,36 +8,52 @@ import {
 	type ExternalRoot, type SourceRoot,
 } from '../../../shared/projectLayout';
 import {
-	listCandidates, listProjects, projectRootKey, projectsSnapshot, sameProjectRoot,
-	type ProjectCandidate, type WorkspaceProject,
+	deepestProject, listCandidates, listProjects, projectRootKey, projectsSnapshot,
+	type ProjectCandidate, type WorkspaceProject, type WorkspaceProjectsSnapshot,
 } from '../../../shared/workspaceProjects';
 import { keyOfPath, projectKeyOf, sourceKeyOfPathKey } from '../core/identity';
 import type { ProjectRef, SourceRef } from '../core/types';
 
-type KnownRoot = { root: string; candidate: boolean; configuration?: SourceRoot };
+type KnownRoot = WorkspaceProject | ProjectCandidate;
 
-export function knownSettingsProject(root: string, snapshot = projectsSnapshot()): WorkspaceProject | ProjectCandidate | undefined {
+export function codeStyleProjectRoots(snapshot: WorkspaceProjectsSnapshot): readonly KnownRoot[] {
+	const roots = new Map<string, KnownRoot>();
+	for (const project of [...snapshot.projects, ...snapshot.candidates.filter(candidate => candidate.kind !== 'extraConfiguration')]) {
+		const key = projectRootKey(project.root);
+		if (!roots.has(key)) { roots.set(key, project); }
+	}
+	const extra = snapshot.candidates.filter(candidate => candidate.kind === 'extraConfiguration')
+		.sort((a, b) => a.root.length - b.root.length);
+	for (const candidate of extra) {
+		if (!deepestProject([...roots.values()], candidate.root)) {
+			roots.set(projectRootKey(candidate.root), candidate);
+		}
+	}
+	return [...roots.values()];
+}
+
+function exactProject(root: string, projects: readonly KnownRoot[]): KnownRoot | undefined {
+	const key = projectRootKey(root);
+	return projects.find(project => projectRootKey(project.root) === key);
+}
+
+export function knownSettingsProject(root: string, snapshot = projectsSnapshot()): KnownRoot | undefined {
+	return path.isAbsolute(root) ? exactProject(root, codeStyleProjectRoots(snapshot)) : undefined;
+}
+
+export function settingsProjectForSelection(root: string, snapshot = projectsSnapshot()): KnownRoot | undefined {
 	if (!path.isAbsolute(root)) { return undefined; }
-	return snapshot.projects.find(project => sameProjectRoot(root, project.root)) ??
-		snapshot.candidates.find(candidate => sameProjectRoot(root, candidate.root));
+	const projects = codeStyleProjectRoots(snapshot);
+	return exactProject(root, projects) ??
+		(snapshot.candidates.some(item => item.kind === 'extraConfiguration' && projectRootKey(item.root) === projectRootKey(root))
+			? deepestProject(projects, root) : undefined);
 }
 
-async function knownProjects(): Promise<KnownRoot[]> {
+async function knownProjects(): Promise<readonly KnownRoot[]> {
 	const snapshot = projectsSnapshot();
-	const resolved = snapshot.complete
-		? snapshot
-		: { projects: await listProjects(), candidates: await listCandidates() };
-	const projects = resolved.projects;
-	const candidates = resolved.candidates;
-	const refs: KnownRoot[] = [
-		...projects.map((item: WorkspaceProject) => ({ root: item.root, candidate: false, configuration: item.configuration })),
-		...candidates.map((item: ProjectCandidate) => ({ root: item.root, candidate: true, configuration: item.configuration })),
-	];
-	return refs.filter((ref, index) => refs.findIndex((other) => projectRootKey(other.root) === projectRootKey(ref.root)) === index);
-}
-function mostSpecific(known: readonly KnownRoot[], file: string): KnownRoot | undefined {
-	return known.filter((ref) => sameOrUnder(file, ref.root))
-		.sort((a, b) => b.root.length - a.root.length)[0];
+	if (snapshot.complete) { return codeStyleProjectRoots(snapshot); }
+	const [projects, candidates] = await Promise.all([listProjects(), listCandidates()]);
+	return codeStyleProjectRoots({ projects, candidates, complete: true });
 }
 async function makeProject(ref: KnownRoot, known: readonly KnownRoot[]): Promise<ProjectRef> {
 	const excludedRoots = known.filter((other) =>
@@ -45,22 +61,24 @@ async function makeProject(ref: KnownRoot, known: readonly KnownRoot[]): Promise
 	).map((other) => path.resolve(other.root));
 	const layout = await resolveProjectLayout(ref.root);
 	const rootConfiguration = ref.configuration;
-	if (rootConfiguration && (!layout.configuration || (ref.candidate && !sameOrUnder(layout.configuration.dir, ref.root)))) {
-		return { key: projectKeyOf(ref.root), root: path.resolve(ref.root), candidate: ref.candidate, excludedRoots, layout: { ...layout, configuration: rootConfiguration } };
+	const candidate = !('subProject' in ref);
+	if (rootConfiguration && (!layout.configuration || (candidate && !sameOrUnder(layout.configuration.dir, ref.root)))) {
+		return { key: projectKeyOf(ref.root), root: path.resolve(ref.root), candidate, excludedRoots, layout: { ...layout, configuration: rootConfiguration } };
 	}
-	return { key: projectKeyOf(ref.root), root: path.resolve(ref.root), candidate: ref.candidate, excludedRoots, layout };
+	return { key: projectKeyOf(ref.root), root: path.resolve(ref.root), candidate, excludedRoots, layout };
 }
 /** Never silently fall back to the active project or workspace folder. */
 export async function projectByExplicitRoot(root: string): Promise<ProjectRef | undefined> {
+	if (!path.isAbsolute(root)) { return undefined; }
 	const known = await knownProjects();
-	const exact = known.find((entry) => projectRootKey(entry.root) === projectRootKey(root));
+	const exact = exactProject(root, known);
 	return exact ? makeProject(exact, known) : undefined;
 }
 export async function projectForFile(uri: string): Promise<ProjectRef | undefined> {
 	const parsed = vscode.Uri.parse(uri);
 	if (parsed.scheme !== 'file') { return undefined; }
 	const known = await knownProjects();
-	const ref = mostSpecific(known, parsed.fsPath);
+	const ref = deepestProject(known, parsed.fsPath);
 	return ref ? makeProject(ref, known) : undefined;
 }
 export async function projectsForWorkspace(): Promise<readonly ProjectRef[]> {

@@ -8,8 +8,10 @@ import * as vscode from 'vscode';
 import * as identity from '../../features/codeStyle/core/identity';
 import { GitStatusProvider, type GitRepository, type GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import * as gitCommands from '../../features/codeStyle/git/gitCommands';
+import * as gitRepositories from '../../features/codeStyle/git/gitRepositories';
 import * as gitPorcelain from '../../features/codeStyle/git/gitPorcelain';
 import * as workspaceTrust from '../../shared/workspaceTrust';
+import { gitHeadFile } from '../../shared/gitHead';
 import { deferred } from './helpers';
 import { loadSubject } from './loadSubject';
 
@@ -77,7 +79,7 @@ suite('Code Style: Git status', function () {
 		}
 	});
 
-	test('рабочая копия, индекс, новые каталоги, удаления и переименование в реальном Git', async () => {
+	test('ID-020-08-0022: рабочая копия, индекс, новые каталоги, удаления и переименование в реальном Git', async () => {
 		await init(tmp);
 		const relative = (file: string) => path.relative(tmp, file).split(path.sep).join('/');
 		const sub = path.join(tmp, 'Проект с пробелом');
@@ -135,28 +137,32 @@ suite('Code Style: Git status', function () {
 		assert.deepEqual([...snapshot(await provider.status(repo)).paths.values()], [{ path: file, exists: true }]);
 	});
 
-	test('реальный linked worktree обновляется после коммита в том же ref', async () => {
-		const main = path.join(tmp, 'main');
-		const linked = path.join(tmp, 'linked');
-		await fs.mkdir(main);
-		await init(main);
-		await git(main, 'commit', '--allow-empty', '-m', 'initial');
-		await git(main, 'worktree', 'add', '-b', 'linked-branch', linked);
-		const repo = await repository(provider, linked);
-		assert.notEqual(repo.key, identity.keyOfPath(main));
-		const file = path.join(linked, 'Новый модуль.bsl');
-		await fs.writeFile(file, 'new');
-		await git(linked, 'add', '.');
-		let initialHead: string | undefined;
-		const observed = deferred<void>();
-		const refUpdated = deferred<void>();
-		const watch = provider.watch(repo, status => {
-			if (status.state === 'available' && initialHead) {
-				if (status.snapshot.head !== initialHead && status.snapshot.paths.size === 0) { observed.resolve(); }
-				if (status.snapshot.head === initialHead && status.snapshot.paths.size === 1) { refUpdated.resolve(); }
-			}
-		});
+	test('ID-020-08-0021 ID-020-08-0025: linked worktree с квадратными скобками получает общий Git ref', async () => {
+		const main = path.join(tmp, 'main [каталог]');
+		const linked = path.join(tmp, 'linked [каталог]');
+		const cfg = vscode.workspace.getConfiguration('files');
+		const previous = cfg.inspect<Record<string, boolean>>('watcherExclude')?.globalValue;
+		const nativeWatch = process.platform === 'win32';
+		let watch: vscode.Disposable | undefined;
 		try {
+			if (nativeWatch) { await cfg.update('watcherExclude', { ...previous, '**/.git/**': true }, vscode.ConfigurationTarget.Global); }
+			await fs.mkdir(main);
+			await init(main);
+			await git(main, 'commit', '--allow-empty', '-m', 'initial');
+			await git(main, 'worktree', 'add', '-b', 'linked-branch', linked);
+			const repo = await repository(provider, linked);
+			assert.notEqual(repo.key, identity.keyOfPath(main));
+			const file = path.join(linked, 'Новый модуль.bsl');
+			await fs.writeFile(file, 'new');
+			await git(linked, 'add', '.');
+			let initialHead: string | undefined;
+			const observed = deferred<void>(), refUpdated = deferred<void>();
+			watch = provider.watch(repo, status => {
+				if (status.state === 'available' && initialHead) {
+					if (status.snapshot.head !== initialHead && status.snapshot.paths.size === 0) { observed.resolve(); }
+					if (status.snapshot.head === initialHead && status.snapshot.paths.size === 1) { refUpdated.resolve(); }
+				}
+			});
 			const initial = snapshot(await provider.status(repo));
 			initialHead = initial.head;
 			assert.equal(initial.paths.size, 1);
@@ -167,7 +173,8 @@ suite('Code Style: Git status', function () {
 			await git(linked, 'checkout', '--detach');
 			assert.equal(snapshot(await provider.status(repo)).branch, '(detached)');
 		} finally {
-			watch.dispose();
+			watch?.dispose();
+			if (nativeWatch) { await cfg.update('watcherExclude', previous, vscode.ConfigurationTarget.Global); }
 		}
 	});
 
@@ -189,13 +196,13 @@ suite('Code Style: Git status', function () {
 		const repo = await repository(provider, nested);
 		assert.equal(repo.key, identity.keyOfPath(nested));
 		await fs.rename(path.join(nested, '.git'), path.join(tmp, 'former-git'));
-		assert.equal((await provider.status(repo)).state, 'unavailable');
+		assert.equal((await provider.status(repo)).state, 'error');
 		const parent = await provider.resolve(nested, true);
 		assert.equal(parent.state, 'available');
 		assert.equal(parent.repository.key, identity.keyOfPath(tmp));
 	});
 
-	test('объединяет проекты, не публикует отложенный результат и освобождает последний статус', async () => {
+	test('ID-020-08-0019 ID-020-08-0024 ID-020-08-0027: объединяет подписки, отбрасывает отложенный статус, отменяет последнюю подписку', async () => {
 		await fs.mkdir(path.join(tmp, '.git'));
 		const first = deferred<void>();
 		const second = deferred<void>();
@@ -205,6 +212,7 @@ suite('Code Style: Git status', function () {
 		const signals: AbortSignal[] = [];
 		const runGit: typeof gitCommands.runGit = async (_root, args, signal) => {
 			if (args[0] === 'symbolic-ref') { return 'refs/heads/main\n'; }
+			if (args.includes('--show-toplevel')) { return _root + '\n'; }
 			if (args[0] === 'rev-parse') { return `${args[2]}\n`; }
 			const index = signals.push(signal) - 1;
 			const gate = gates[index];
@@ -215,10 +223,13 @@ suite('Code Style: Git status', function () {
 		};
 		const subject = await loadSubject<typeof import('../../features/codeStyle/git/gitStatus')>('git/gitStatus.ts', {
 			'node:fs/promises': fs, 'node:path': path, vscode,
-			'../../../shared/gitHeadWatch': { watchGitHead: () => new vscode.Disposable(() => undefined) },
+			'../../../shared/gitHead': { gitHeadFile },
+			'../../../shared/gitHeadWatch': {
+				gitMarkerParent: () => undefined, watchGitHead: () => new vscode.Disposable(() => undefined),
+			},
 			'../../../shared/workspaceTrust': workspaceTrust,
 			'../core/identity': identity,
-			'./gitCommands': { ...gitCommands, runGit }, './gitPorcelain': gitPorcelain,
+			'./gitCommands': { ...gitCommands, runGit }, './gitPorcelain': gitPorcelain, './gitRepositories': gitRepositories,
 		});
 		const managed = new subject.GitStatusProvider();
 		const repo = { key: identity.keyOfPath(tmp), root: tmp };

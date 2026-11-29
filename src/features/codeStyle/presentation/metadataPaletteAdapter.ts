@@ -3,7 +3,10 @@ import { logger } from '../../../shared/logger';
 import { watchMetadataFile, type MetadataFileWatch } from '../../metadata/metadataFileChanges';
 import type { PropertyPaletteState, PropertyPaletteViewProvider } from '../../properties/propertyPaletteView';
 import { storedFieldCollection, storedFieldTypeKey } from '../core/metadataPropertyKeys';
-import { onMetadataPresentationChange, savedPropertyDiagnostics, type PresentationTarget } from './metadataPresentation';
+import {
+	currentMetadataPresentationTarget, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
+	type PresentationTarget,
+} from './metadataPresentation';
 
 const log = logger.scope('metadata');
 
@@ -26,10 +29,10 @@ export function metadataChildPaletteTarget(owner: PresentationTarget | undefined
 	if (existing) {
 		return existing;
 	}
-	const target = {
+	const target = withMetadataSource(owner, {
 		...owner,
 		propertyKey: storedFieldTypeKey(collection, child.name, child.tabularSectionName),
-	};
+	});
 	childTargets.set(child, target);
 	return target;
 }
@@ -54,7 +57,7 @@ export class MetadataPaletteAdapter implements Disposable {
 				return;
 			}
 			const { target, version } = snapshot;
-			if (!uris || (projects?.includes(target.projectKey) && uris.has(target.uri))) {
+			if (!uris || (uris.has(target.uri) && projects?.includes(currentMetadataPresentationTarget(target).projectKey))) {
 				palette.updateDiagnostics(target, metadataPaletteDiagnostics(target, version).fields);
 			}
 		});

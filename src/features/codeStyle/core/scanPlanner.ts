@@ -3,6 +3,7 @@ import { logger } from '../../../shared/logger';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
 import { filePath, projectByExplicitRoot } from '../sources/projectSource';
 import { resolveScanSelection } from './scanSelection';
+import { gitCoverage } from './gitCoverage';
 import { SourceRegistry } from '../sources/sourceRegistry';
 import { RuleRegistry } from './ruleRegistry';
 import { SettingsProvider } from './settings';
@@ -100,6 +101,7 @@ export class ScanPlanner {
 			return result('error', [{ code: configured.checkModeError ? 'invalidSettings' : 'gitStatusUnavailable',
 				projectKey: key, message: configured.checkModeError ?? 'Область текущих изменений Git недоступна.' }]);
 		}
+		if (check.gitPending) { return result('stale'); }
 		this.syncSources(key, configured);
 		const sourceScope = this.store.sourceScope;
 		const snapshot = sourceScope.snapshot(key);
@@ -123,11 +125,13 @@ export class ScanPlanner {
 			(!scope.sourceKinds || rule.sourceKinds.some((kind) => scope.sourceKinds!.includes(kind))));
 		for (const rule of relevant) { ruleDefinitionRevisions[rule.id] = this.rules.revisionOf(rule.id)!; }
 		this.store.setRuleRevisions(key, revisions);
-		const errors: CodeStyleError[] = relevant.flatMap((rule) => configured.ruleErrors?.[rule.id] ?
-			[{ code: 'invalidSettings', projectKey: key, ruleId: rule.id, message: configured.ruleErrors[rule.id] }] : []);
+		const coverage = gitCoverage(check, sourceKey => snapshot.enabled(sourceKey), requested);
+		const gitStatus = coverage.errors.length ? coverage.available ? 'partial' : 'error' : undefined;
+		const errors: CodeStyleError[] = [...coverage.errors, ...relevant.flatMap((rule) => configured.ruleErrors?.[rule.id] ?
+			[{ code: 'invalidSettings', projectKey: key, ruleId: rule.id, message: configured.ruleErrors[rule.id] }] : [])];
 		const ruleEpochs = Object.fromEntries(relevant.map((rule) => [rule.id, this.store.ruleGeneration(key, rule.id)]));
 		if (!selected.length && scope.sourceKeys === undefined && (scope.mode === 'full' || !snapshot.disabled?.size)) {
-			return { ...result(errors.length ? 'error' : 'noApplicableRules', errors), ruleEpochs };
+			return { ...result(gitStatus ?? (errors.length ? 'error' : 'noApplicableRules'), errors), ruleEpochs };
 		}
 		const inventoryEpoch = this.store.inventoryRevision(key);
 		const projectEpoch = this.store.projectGeneration(key);
@@ -165,7 +169,7 @@ export class ScanPlanner {
 		scope = initial.scope;
 		if (!allowed.size || !selected.length) {
 			const missing = selection.missing(allowed.size ? selection.select(() => false).scope : scope, []);
-			return { ...result(missing.length ? 'unsupported' : errors.length ? 'error' : 'noApplicableRules', [...errors, ...missing]),
+			return { ...result(gitStatus ?? (missing.length ? 'unsupported' : errors.length ? 'error' : 'noApplicableRules'), [...errors, ...missing]),
 				inventoryTargetCount: changed && selected.length ? 0 : undefined, ruleEpochs };
 		}
 		const selectedRules = selected.map(rule => {
@@ -182,8 +186,8 @@ export class ScanPlanner {
 			registry.every((rule) => rule.sourceKinds.every((kind) => !matchesSelectors(scope, kind) || scope.sourceKinds!.includes(kind)));
 		if (kinds.length === 0) {
 			const explicit = scope.mode === 'partial' && Boolean(scope.files?.length || scope.targetKeys?.length || scope.pairs?.length);
-			return { ...result(explicit ? 'unsupported' : 'noApplicableRules',
-				explicit ? [{ code: 'unsupportedSource', message: 'Нет поставщика для выбранной цели.', projectKey: key }] : []),
+			return { ...result(gitStatus ?? (explicit ? 'unsupported' : 'noApplicableRules'),
+				[...errors, ...(explicit && !gitStatus ? [{ code: 'unsupportedSource', message: 'Нет поставщика для выбранной цели.', projectKey: key }] : [])]),
 				selectedRules };
 		}
 		const inventories = new Map<SourceKind, SourceInventory>();
@@ -385,6 +389,7 @@ export class ScanPlanner {
 		let status: ScanResult['status'];
 		if (cancelled) { status = 'cancelled'; }
 		else if (staleOnly) { status = 'stale'; }
+		else if (gitStatus) { status = gitStatus; }
 		else if (unsupported && inventories.size === 0) { status = 'unsupported'; }
 		else if (missing.length > 0 && checkedTargets.size === 0) { status = 'unsupported'; }
 		else if (finished && allSkipped) { status = 'noApplicableRules'; }

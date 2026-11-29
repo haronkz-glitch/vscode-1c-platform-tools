@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { renameSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
-import { logger } from '../../../shared/logger';
-
-const log = logger.scope('code-style');
 
 export class UserRuleStorage {
 	readonly directory: vscode.Uri;
@@ -42,16 +40,25 @@ export class UserRuleStorage {
 			await handle.writeFile(bytes).finally(() => handle.close());
 			return copy;
 		} catch (error) {
-			await this.removeFailedCopy(copy);
+			try { await this.removeCopy(copy); }
+			catch (cleanup) {
+				throw new Error(`${error instanceof Error ? error.message : String(error)} Не удалось удалить копию ${copy.fsPath}: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`, { cause: error });
+			}
 			throw error;
 		}
 	}
 
-	async removeFailedCopy(copy: vscode.Uri): Promise<void> {
-		try {
-			await fs.unlink(copy.fsPath);
-		} catch (error) {
-			log.warn(`Не удалось удалить неудачную копию ${copy.fsPath}: ${error instanceof Error ? error.stack : error}`);
-		}
+	retire(copy: vscode.Uri): vscode.Uri {
+		const retired = copy.with({ path: copy.path + '.replacing' });
+		renameSync(copy.fsPath, retired.fsPath);
+		return retired;
+	}
+
+	restoreRetired(original: vscode.Uri, retired: vscode.Uri): void {
+		renameSync(retired.fsPath, original.fsPath);
+	}
+
+	removeCopy(copy: vscode.Uri): Promise<void> {
+		return fs.unlink(copy.fsPath);
 	}
 }

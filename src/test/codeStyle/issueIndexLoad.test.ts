@@ -12,6 +12,7 @@ import * as types from '../../features/codeStyle/core/types';
 import type { BucketChanges, IssueIndex } from '../../features/codeStyle/core/issueIndex';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { loadSubject } from './loadSubject';
+import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import { environment } from './helpers';
 
 suite('Code Style: нагрузка индекса', () => {
@@ -65,7 +66,7 @@ suite('Code Style: нагрузка индекса', () => {
 				}
 			}
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
-				'./sourceScope': sourceScope, './checkScope': checkScope,
+				'./sourceScope': sourceScope, './checkScope': checkScope, './gitCoverage': gitCoverage,
 				vscode, '../../../shared/projectLayout': layout, '../sources/projectSource': projects,
 				'./identity': identity, './sourceVersion': sourceVersion, './scanSummary': scanSummary, './issueIndex': { IssueIndex: MeasuredIndex },
 				'./bslBatch': { ...bslBatch, finalBslVersions: async (uri: string) => new Map([[uri, 'fixture']]) },

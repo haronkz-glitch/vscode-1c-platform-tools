@@ -55,7 +55,7 @@ suite('Code Style: отображение результатов', () => {
 				sourceVersion: await persistedVersion(target.uri), ruleDefinitionRevision: rules.revisionOf(id)! }), [], ['name']));
 			assert.deepEqual(coverageEvents, [0]);
 			assert.notEqual(tree.getTreeItem(leaf).iconPath, leaf.iconPath);
-			service.updateUserRule({ ...def, supportsMetadataObjectType: () => { throw new Error('Ошибка предиката'); } });
+			await service.updateUserRule({ ...def, supportsMetadataObjectType: () => { throw new Error('Ошибка предиката'); } });
 			assert.equal(tree.getTreeItem(leaf), leaf);
 			service.removeUserRule(id);
 			assert.equal(tree.getTreeItem(leaf), leaf);
@@ -153,7 +153,7 @@ suite('Code Style: отображение результатов', () => {
 				service.addUserRule({ ...added, id: 'aaa-broken', supportsMetadataObjectType: broken, supportsTarget: broken });
 				assert.match(String(tree.getTreeItem(field).tooltip), /Старая ошибка/);
 				service.removeUserRule('aaa-broken');
-				service.updateUserRule(added);
+				await service.updateUserRule(added);
 				assert.equal(tree.getTreeItem(field), field);
 				assert.equal(tree.getTreeItem(object), object);
 				service.removeUserRule(added.id);

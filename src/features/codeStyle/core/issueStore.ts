@@ -6,6 +6,7 @@ import { assertSavedCanonical, persistedVersion } from './sourceVersion';
 import { bslBatchUriResolver, finalBslVersions, requiresBslVersion, validateBslBatch, type CommitEntry, type CommitResult } from './bslBatch';
 import { IssueIndex, type BucketChanges } from './issueIndex';
 import { summarizeScans } from './scanSummary';
+import { gitCoverage, gitErrorKey, isGitError } from './gitCoverage';
 import { SourceScope } from './sourceScope';
 import { ChangedTargets, type CheckScope } from './checkScope';
 import type {
@@ -685,6 +686,11 @@ export class IssueStore implements vscode.Disposable {
 		}
 		if (scan.status === 'queued' || scan.status === 'running') { return scan; }
 		const snapshot = this.sourceScope.snapshot(scan.projectKey);
+		const git = gitCoverage(scope, sourceKey => snapshot.enabled(sourceKey), scan.requested);
+		if (scan.errors.some(isGitError) || (git.errors.length && scan.status !== 'cancelled' && scan.status !== 'stale')) {
+			const errors = [...scan.errors.filter(error => !isGitError(error)), ...git.errors];
+			scan = { ...scan, errors, complete: scan.complete && !git.errors.length };
+		}
 		const registryChanged = this.registryRevision && scan.registryRevision !== this.registryRevision();
 		const selectionChanged = scan.sourceScopeRevision !== undefined && scan.sourceScopeRevision !== snapshot.revision;
 		if (!registryChanged && !selectionChanged) { return scan; }
@@ -809,6 +815,14 @@ export class IssueStore implements vscode.Disposable {
 			inventory: (key) => this.inventoryRevision(key),
 			sourceKind: pair => this.pairs.get(pairKey(pair.projectKey, pair.ruleId, pair.targetKey))?.ticket.target.sourceKind,
 			registryCurrent: scan => !this.registryRevision || scan.registryRevision === this.registryRevision(),
+			gitErrorMatches: (error, scan) => {
+				const snapshot = this.sourceScope.snapshot(scan.projectKey);
+				return gitCoverage(this.checkScope(scan.projectKey), sourceKey => snapshot.enabled(sourceKey), undefined, filter)
+					.errors.some(current => gitErrorKey(current) === gitErrorKey(error));
+			},
+			coversGitSource: (scan, sourceKey) => scan.checkMode === 'changes' &&
+				this.sourceScope.snapshot(scan.projectKey).enabled(sourceKey) &&
+				(this.checkScope(scan.projectKey).git?.sources.some(source => source.sourceKey === sourceKey) ?? false),
 			ruleCurrent: (scan, id) => {
 				if (scan.ruleEpochs?.[id] !== this.ruleGeneration(scan.projectKey, id)) { return false; }
 				const revision = scan.ruleRevisions?.[id];
@@ -816,6 +830,15 @@ export class IssueStore implements vscode.Disposable {
 			},
 		});
 		const errors = [...summary.errors];
+		const seenGit = new Set(errors.filter(isGitError).map(gitErrorKey));
+		for (const [key, check] of this.checkScopes) {
+			if (filter.projectKey && key !== filter.projectKey) { continue; }
+			const snapshot = this.sourceScope.snapshot(key);
+			for (const error of gitCoverage(check, sourceKey => snapshot.enabled(sourceKey), undefined, filter).errors) {
+				const errorKey = gitErrorKey(error);
+				if (!seenGit.has(errorKey)) { seenGit.add(errorKey); errors.push({ ...error }); }
+			}
+		}
 		for (const [key, error] of failures) {
 			if (!includesScope(key)) { continue; }
 			if (!errors.some(e => e.projectKey === key && e.code === error.code && e.message === error.message)) {
@@ -823,7 +846,11 @@ export class IssueStore implements vscode.Disposable {
 			}
 		}
 		const pairStates = filter.status ? scopedStates.filter(state => matchesStatus(filter.status, state.stale)) : scopedStates;
-		return { ...summary, errors, complete: summary.complete && !errors.length, issues: this.issuesForFilter(filter, uri), pairStates };
+		return { ...summary, errors, complete: summary.complete && !errors.length &&
+			![...this.checkScopes].some(([key, scope]) => scope.gitPending &&
+				(!filter.projectKey || filter.projectKey === key) && (!selector || selector.startsWith(key + '|')) &&
+				(!uri || sameOrUnder(vscode.Uri.parse(uri).fsPath, key))),
+			issues: this.issuesForFilter(filter, uri), pairStates };
 	}
 
 	dispose(): void {

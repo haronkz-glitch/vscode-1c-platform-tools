@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { CodeStyleService } from '../../features/codeStyle/service';
@@ -22,12 +23,13 @@ import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry'
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
-import { listCandidates } from '../../shared/workspaceProjects';
-import type { RangeDto, RuleSettingsPatch } from '../../features/codeStyle/core/types';
+import { listCandidates, refreshProjects } from '../../shared/workspaceProjects';
+import type { CheckModeState, RangeDto, RuleSettingsPatch, ScanResult } from '../../features/codeStyle/core/types';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { deferred, effective, environment, rule, token } from './helpers';
 import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
+import { git, initGit, task20Project } from './task20Fixtures';
 
 function folderUri(name: string): vscode.Uri {
 	const folder = vscode.workspace.workspaceFolders?.find(item => item.name === name);
@@ -47,9 +49,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const unavailable = { state: 'unavailable', reason: 'Git недоступен' } as const;
 		let status: GitStatusResult = clean, available = false, reads = 0;
 		const git: CheckModeGit = {
-			resolve: async () => available ? { state: 'available', repository } : unavailable,
+			discover: async () => ({ repositories: available ? [repository] : [],
+				failures: available ? [] : [{ path: root, reason: unavailable.reason }] }),
 			status: async () => { reads++; updates.fire(status); return status; },
-			watch: (_repo, listener) => updates.event(listener), pending: () => false, forget() {}, invalidate() {}, dispose() {},
+			watch: (_repo, listener) => updates.event(listener), pending: () => false, invalidate() {}, dispose() {},
 		};
 		let service: CodeStyleService | undefined;
 		try {
@@ -58,10 +61,14 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await listCandidates();
 			service = new CodeStyleService(createMockExtensionContext(root), undefined, undefined, git);
 			assert.equal((await service.getCheckModeState(root)).mode, 'all');
-			await assert.rejects(service.updateCheckMode(root, 'changes'), /Git недоступен/);
+			await service.updateCheckMode(root, 'changes');
+			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
+			assert.equal((await service.getCheckModeState(root)).reason, unavailable.reason);
 			assert.equal(reads, 0);
+			await service.updateCheckMode(root, 'all');
 			available = true;
 			await service.updateCheckMode(root, 'changes');
+			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
 			assert.equal((await service.getCheckModeState(root)).clean, true);
 			const before = reads;
 			await service.updateCheckMode(root, 'changes');
@@ -81,10 +88,14 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await assert.rejects(service.updateCheckMode(root, 'all'), /завершил/);
 			service = new CodeStyleService(createMockExtensionContext(root), undefined, undefined, git);
 			available = false;
-			assert.equal((await service.getCheckModeState(root)).gitState, 'unavailable');
+			await service.getCheckModeState(root);
+			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
+			assert.equal((await service.getCheckModeState(root)).gitState, 'error');
 			await service.updateCheckMode(root, 'all');
 			assert.equal((await service.getCheckModeState(root)).mode, 'all');
 			await cfg.update(modes, { [key]: 'changes' }, vscode.ConfigurationTarget.Global);
+			await service.getCheckModeState(root);
+			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
 			assert.equal((await service.getCheckModeState(root)).reason, unavailable.reason);
 			await assert.rejects(service.updateCheckMode(root + '-unknown', 'all'), /Проект/);
 		} finally {
@@ -94,7 +105,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update(auto, previousAuto, vscode.ConfigurationTarget.Global);
 		}
 	});
-	test('Выбор источника через сервис и settings.json действует до следующего запуска без открытой панели', async function () {
+	test('ID-020-08-0015: выбор источника через сервис и settings.json действует до следующего запуска без открытой панели', async function () {
 		this.timeout(30_000);
 		const root = folderUri('standalone').fsPath, other = folderUri('minimal-1c-project').fsPath;
 		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
@@ -146,6 +157,154 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
 			await cfg.update('codeStyle.enabled', master, vscode.ConfigurationTarget.Global);
 			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
+		}
+	});
+	test('ID-020-08-0011 ID-020-08-0026 ID-020-08-0032 ID-020-08-0034: Весовая, частичный Git, область проверки, замена скрипта и входные байты', async function () {
+		this.timeout(40_000);
+		const f = await task20Project();
+		const workspaceFile = vscode.workspace.workspaceFile;
+		assert.ok(workspaceFile?.scheme === 'file');
+		const workspaceBytes = await fs.readFile(workspaceFile.fsPath);
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const keys = ['codeStyle.projectCheckModes', 'codeStyle.projectDisabledSources', 'codeStyle.projectRules', 'codeStyle.scanOnSave'];
+		const previous = keys.map(key => cfg.inspect(key)?.globalValue);
+		const save = (index: number, value: unknown) => cfg.update(keys[index], value, vscode.ConfigurationTarget.Global);
+		const parent = projectKeyOf(f.parent), standalone = projectKeyOf(f.standalone);
+		const extra = f.extras[0], broken = f.extras[1];
+		const id = 'task20-workspace-script', neighbor = 'task20-neighbor';
+		const enabled = { [id]: { enabled: true }, [neighbor]: { enabled: true } };
+		const runnerLog = path.join(f.directory, 'runner.jsonl');
+		const sources = [f.primary, ...f.extensions, ...f.extras, f.standalone];
+		const touched = sources.flatMap(root => [f.marker(root), f.module(root)]);
+		const folders = [f.parent, f.standalone].map(root => ({ uri: vscode.Uri.file(root) }));
+		const index = vscode.workspace.workspaceFolders!.length;
+		const setFolders = async (remove: number, ...added: typeof folders) => {
+			const changed = deferred<void>();
+			const sub = vscode.workspace.onDidChangeWorkspaceFolders(() => changed.resolve());
+			try {
+				assert.ok(vscode.workspace.updateWorkspaceFolders(index, remove, ...added));
+				await changed.promise;
+				await refreshProjects();
+			} finally { sub.dispose(); }
+		};
+		let added = false, service: CodeStyleService | undefined, loader: UserRuleLoader | undefined;
+		const enabledChecks = async () => (await fs.readFile(runnerLog, 'utf8')).trim().split('\n').map(row => {
+			const [version, projectKey, uri] = JSON.parse(row) as [string, string, string];
+			return [version, projectKey, canonicalFileUri(uri)];
+		});
+		const writeScript = async (version: string) => {
+			const uri = vscode.Uri.file(path.join(f.directory, version + '.js'));
+			const definition = rule(id, { title: version, defaultEnabled: false });
+			await fs.writeFile(uri.fsPath, `module.exports = { apiVersion: 1, execution: 'host', rule: {
+				...${JSON.stringify(definition)}, check({project, target}) {
+					require('node:fs').appendFileSync(${JSON.stringify(runnerLog)}, JSON.stringify([${JSON.stringify(version)}, project.key, target.uri]) + '\\n');
+					return [{message: ${JSON.stringify(version)}, location: {uri: target.uri,
+						range: {start: {line: 0, character: 0}, end: {line: 0, character: 1}}}}];
+				} } };`);
+			return uri;
+		};
+		const awaitScan = (predicate: (result: ScanResult) => boolean) => {
+			const completed = deferred<ScanResult>();
+			const sub = service!.onDidChangeScanState(result => {
+				if (result.status !== 'queued' && result.status !== 'running' && predicate(result)) { completed.resolve(result); }
+			});
+			return { promise: completed.promise, dispose: () => sub.dispose() };
+		};
+		const awaitMode = (predicate: (state: CheckModeState) => boolean) => {
+			const changed = deferred<CheckModeState>();
+			const sub = service!.onDidChangeSettings(event => {
+				if (event.projectKey === parent) {
+					void service!.getCheckModeState(f.parent).then(state => { if (predicate(state)) { changed.resolve(state); } });
+				}
+			});
+			return { promise: changed.promise, dispose: () => sub.dispose() };
+		};
+		try {
+			await Promise.all([f.primary, extra].map(initGit));
+			await fs.writeFile(path.join(broken, '.git'), 'invalid gitfile');
+			await git(extra, 'add', '.');
+			await git(extra, 'commit', '-m', 'baseline');
+			await fs.appendFile(f.module(extra), '\n// Незакоммиченный модуль.\n');
+			const bytes = await Promise.all(touched.map(file => fs.readFile(file)));
+			await save(3, false);
+			await save(0, { [parent]: 'changes' });
+			await save(1, {});
+			await save(2, { [parent]: enabled, [standalone]: enabled });
+			await setFolders(0, ...folders);
+			added = true;
+			const context = createMockExtensionContext(f.directory, f.directory);
+			service = new CodeStyleService(context);
+			loader = new UserRuleLoader(new UserRuleStorage(context.globalStorageUri), service);
+			const version1 = await writeScript('old'), version2 = await writeScript('new');
+			assert.equal((await loader.importScript(version1)).status, 'added');
+			let neighborChecks = 0;
+			service.addUserRule(rule(neighbor, { defaultEnabled: false, check: ({ target }) => {
+				neighborChecks++;
+				return [{ message: 'Соседнее правило', location: { uri: target.uri,
+					range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }];
+			} }));
+			const initial = await service.scanProject(f.parent, [id, neighbor]);
+			assert.equal(initial.status, 'partial', JSON.stringify(initial.errors));
+			assert.equal((await service.getCheckModeState(f.parent)).gitState, 'partial');
+			assert.deepEqual(new Set((await enabledChecks()).map(row => row[2])),
+				new Set([f.primary, extra].map(root => canonicalFileUri(vscode.Uri.file(f.module(root)).toString()))));
+			assert.equal((await service.scanProject(f.standalone, [id, neighbor])).status, 'completed');
+			const otherIssue = service.getIssues({ projectKey: standalone, ruleId: neighbor }).issues;
+			assert.equal(otherIssue.length, 1);
+			const before = await service.getSourceSettingsState(f.parent);
+			const chosen = before.sources.find(source => source.entry === f.marker(extra)) ??
+				before.sources.find(source => projectKeyOf(source.root) === projectKeyOf(extra));
+			assert.ok(chosen);
+			await service.updateSourceSettings(f.parent, before.sources.map(source => ({ sourceKey: source.sourceKey, enabled: false })));
+			assert.deepEqual(service.getIssues({ projectKey: parent }).issues, []);
+			assert.equal((await service.scanProject(f.parent, [id, neighbor])).status, 'noApplicableRules');
+			const reenabled = awaitScan(scan => scan.projectKey === parent && !!scan.requested.sourceKeys?.includes(chosen.sourceKey));
+			try {
+				await service.updateSourceSettings(f.parent, [{ sourceKey: chosen.sourceKey, enabled: true }]);
+				assert.equal((await reenabled.promise).status, 'completed');
+			} finally { reenabled.dispose(); }
+			const counts = neighborChecks;
+			await fs.writeFile(runnerLog, '');
+			const changed = (scan: ScanResult) => scan.requested.ruleIds?.length === 1 && scan.requested.ruleIds[0] === id;
+			const a = awaitScan(scan => scan.projectKey === parent && changed(scan));
+			const b = awaitScan(scan => scan.projectKey === standalone && changed(scan));
+			try {
+				assert.equal((await loader.importScript(version2, async () => true)).status, 'updated');
+				assert.deepEqual((await Promise.all([a.promise, b.promise])).map(item => item.status), ['completed', 'completed']);
+			} finally { a.dispose(); b.dispose(); }
+			assert.deepEqual((await enabledChecks()).sort(), [[parent, extra], [standalone, f.standalone]].map(([key, root]) =>
+				['new', key, canonicalFileUri(vscode.Uri.file(f.module(root)).toString())]).sort());
+			assert.equal(neighborChecks, counts);
+			assert.deepEqual(service.getIssues({ projectKey: standalone, ruleId: neighbor }).issues, otherIssue);
+			const transfer = path.join(f.directory, 'git-to-move'), extension = f.extensions[2], extensionKey = projectKeyOf(extension);
+			await fs.mkdir(transfer);
+			await initGit(transfer);
+			const inTemp = path.join(transfer, 'worktree-gitfile'), inProject = path.join(extension, '.git');
+			await fs.writeFile(inTemp, 'gitdir: ' + path.join(transfer, '.git').replace(/\\/g, '/') + '\n');
+			const movedIn = awaitMode(state => state.repositories.some(repo => repo.repositoryKey === extensionKey && repo.state === 'available'));
+			try {
+				await fs.rename(inTemp, inProject);
+				assert.equal((await movedIn.promise).gitState, 'partial');
+			} finally { movedIn.dispose(); }
+			const movedOut = awaitMode(state => !state.repositories.some(repo => repo.repositoryKey === extensionKey));
+			try {
+				await fs.rename(inProject, inTemp);
+				assert.equal((await movedOut.promise).gitState, 'partial');
+			} finally { movedOut.dispose(); }
+			assert.deepEqual(await Promise.all(touched.map(file => fs.readFile(file))), bytes);
+		} finally {
+			loader?.dispose();
+			await service?.dispose();
+			if (added) {
+				await setFolders(folders.length);
+				const currentBytes = await fs.readFile(workspaceFile.fsPath);
+				if (!currentBytes.equals(workspaceBytes)) {
+					assert.deepEqual(JSON.parse(currentBytes.toString()), JSON.parse(workspaceBytes.toString()));
+					await fs.writeFile(workspaceFile.fsPath, workspaceBytes);
+				}
+			}
+			for (const [index, value] of previous.entries()) { await save(index, value); }
+			await f.cleanup();
 		}
 	});
 	test('импортированное правило использует настройки двух проектов и публикует штатную диагностику', async () => {
@@ -322,7 +481,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal(service.listRules().some(rule => rule.id === id), false);
 			await fs.copyFile(fixturePath('..', '..', '..', 'user-rules', 'block-blank-lines.js'), source.fsPath);
 			assert.equal(createRequire(__filename)(source.fsPath).apiVersion, 1);
-			assert.equal((await loader.importScript(source)).ruleId, id);
+			const loaded = await loader.importScript(source);
+			assert.equal(loaded.status, 'added');
+			assert.equal(loaded.ruleId, id);
 			const imported = service.listRules().find(rule => rule.id === id);
 			assert.equal(imported?.origin, 'user');
 			assert.deepEqual(Object.keys(imported?.options ?? {}), ['maxCompactLines']);
@@ -513,9 +674,16 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const first = await service.scanFiles(root, [file.toString()], [id]);
 			assert.equal(first.status, 'completed', JSON.stringify(first.errors));
 			await verify(['До замены']);
-			service.updateUserRule(definition('После замены'));
-			await verify([]);
-			assert.equal((await service.scanTargets(root, first.actualTargets, [id])).status, 'completed');
+			const checked = deferred<void>();
+			const sub = service.onDidChangeScanState(result => {
+				if (result.projectKey === projectKeyOf(root) && result.status === 'completed' && result.requested.ruleIds?.includes(id)) {
+					checked.resolve();
+				}
+			});
+			try {
+				await service.updateUserRule(definition('После замены'));
+				await checked.promise;
+			} finally { sub.dispose(); }
 			await verify(['После замены']);
 			assert.ok(service.removeUserRule(id));
 			await verify([]);

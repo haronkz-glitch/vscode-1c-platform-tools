@@ -19,9 +19,9 @@ export class GitCommandError extends Error {
 }
 
 function gitExecutables(): string[] {
-	const extension = vscode.extensions.getExtension<GitExtension>('vscode.git')?.exports;
 	let detected: string | undefined;
 	try {
+		const extension = vscode.extensions.getExtension<GitExtension>('vscode.git')?.exports;
 		detected = extension?.enabled ? extension.getAPI(1).git?.path : undefined;
 	} catch {
 		// Built-in Git may still be initializing.

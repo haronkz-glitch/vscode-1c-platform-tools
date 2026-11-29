@@ -1,11 +1,13 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { watchGitHead } from '../../../shared/gitHeadWatch';
+import { gitHeadFile } from '../../../shared/gitHead';
+import { gitMarkerParent, watchGitHead, watchGitMarkerFiles } from '../../../shared/gitHeadWatch';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
 import { keyOfPath } from '../core/identity';
 import { gitLine, GitCommandError, GitUnavailableError, runGit, STATUS_TIMEOUT_MS } from './gitCommands';
 import { parseGitStatus } from './gitPorcelain';
+import { discoverGitRepositories } from './gitRepositories';
 
 const STATUS_DEBOUNCE_MS = 400;
 const STATUS_ARGUMENTS = [
@@ -49,6 +51,7 @@ interface RepositoryStatus {
 	watchRefresh: boolean;
 	watchedBranch?: string;
 	headWatch?: vscode.Disposable;
+	markerWatch?: vscode.Disposable;
 	dataWatches?: vscode.Disposable;
 	timer?: ReturnType<typeof setTimeout>;
 	pending?: Promise<GitStatusResult>;
@@ -150,6 +153,7 @@ async function watchGitFile(file: string, onChange: (parentChanged: boolean) => 
 }
 
 export class GitStatusProvider implements vscode.Disposable {
+	readonly discover = discoverGitRepositories;
 	private readonly resolutions = new Map<string, Resolution>();
 	private readonly repositories = new Map<string, RepositoryStatus>();
 	private readonly inFlight = new Map<string, Promise<GitStatusResult>>();
@@ -190,10 +194,14 @@ export class GitStatusProvider implements vscode.Disposable {
 		if (this.disposed) { return new vscode.Disposable(() => undefined); }
 		const entry = this.entry(repository);
 		if (entry.listeners++ === 0) {
-			entry.headWatch = watchGitHead(repository.root, () => {
+			const invalidate = () => {
 				entry.watchRefresh = true;
 				this.invalidate(repository);
-			});
+			};
+			entry.headWatch = watchGitHead(repository.root, invalidate);
+			const marker = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(repository.root, '.git'));
+			entry.markerWatch = vscode.Disposable.from(marker, marker.onDidChange(invalidate), marker.onDidCreate(invalidate),
+				marker.onDidDelete(invalidate));
 		}
 		const subscription = entry.updates.event(onStatus);
 		return new vscode.Disposable(() => {
@@ -235,6 +243,7 @@ export class GitStatusProvider implements vscode.Disposable {
 		if (this.repositories.get(entry.repository.key) === entry) { this.repositories.delete(entry.repository.key); }
 		clearTimeout(entry.timer);
 		entry.controller.abort();
+		entry.markerWatch?.dispose();
 		entry.headWatch?.dispose();
 		entry.dataWatches?.dispose();
 		entry.updates.dispose();
@@ -271,13 +280,21 @@ export class GitStatusProvider implements vscode.Disposable {
 			await previous;
 		}
 		if (entry.controller.signal.aborted) { return cancelled; }
-		const reading = this.readWithWatches(entry).catch(failure).finally(() => { this.inFlight.delete(key); });
+		const reading = this.readWithWatches(entry).catch(error => {
+			entry.watchRefresh = true;
+			return failure(error);
+		}).finally(() => { this.inFlight.delete(key); });
 		this.inFlight.set(key, reading);
 		return reading;
 	}
 
 	private async readWithWatches(entry: RepositoryStatus): Promise<GitStatusResult> {
 		const { repository, controller: { signal } } = entry;
+		const resolved = await readRepository(repository.root, signal);
+		if (resolved.state !== 'available') { return resolved; }
+		if (resolved.repository.key !== repository.key) {
+			throw new Error('Git вернул другой корень рабочего дерева: ' + resolved.repository.root);
+		}
 		if (entry.listeners && entry.watchRefresh) { await this.updateWatches(entry); }
 		const snapshot = await readStatus(repository, signal);
 		if (entry.listeners && !entry.refreshRequested && snapshot.branch !== entry.watchedBranch) {
@@ -293,20 +310,41 @@ export class GitStatusProvider implements vscode.Disposable {
 		const watches: vscode.Disposable[] = [];
 		try {
 			const root = repository.root;
-			const [index, packedRefs, ref] = await Promise.all([
+			const [index, packedRefs, ref, config, worktreeConfig, exclude] = await Promise.all([
 				gitDataPath(root, 'index', signal), gitDataPath(root, 'packed-refs', signal), symbolicHead(root, signal),
+				gitDataPath(root, 'config', signal), gitDataPath(root, 'config.worktree', signal),
+				gitDataPath(root, 'info/exclude', signal),
 			]);
-			const files = ref ? [index, packedRefs, await gitDataPath(root, ref, signal)] : [index, packedRefs];
+			const files = [index, packedRefs, config, worktreeConfig, exclude];
+			if (ref) { files.push(await gitDataPath(root, ref, signal)); }
+			const head = gitHeadFile(root);
+			const groupedHead = head && gitMarkerParent(head) ? head : undefined;
+			if (groupedHead) { files.push(groupedHead); }
+			const directories = new Map<string, string[]>();
+			const changed = (parentChanged: boolean) => {
+				if (parentChanged) { entry.watchRefresh = true; }
+				this.invalidate(repository);
+			};
 			for (const file of new Set(files)) {
 				signal.throwIfAborted();
-				watches.push(await watchGitFile(file, parentChanged => {
-					if (parentChanged) { entry.watchRefresh = true; }
-					this.invalidate(repository);
-				}));
+				const parent = gitMarkerParent(file);
+				if (parent) {
+					const group = directories.get(parent) ?? [];
+					group.push(file);
+					directories.set(parent, group);
+				} else { watches.push(await watchGitFile(file, changed)); }
+			}
+			for (const [parent, group] of directories) {
+				watches.push(watchGitMarkerFiles(parent, group, changed));
 			}
 			signal.throwIfAborted();
 			entry.dataWatches?.dispose();
 			entry.dataWatches = vscode.Disposable.from(...watches);
+			entry.headWatch?.dispose();
+			entry.headWatch = groupedHead ? undefined : watchGitHead(root, () => {
+				entry.watchRefresh = true;
+				this.invalidate(repository);
+			});
 			entry.watchedBranch = ref?.replace(/^refs\/heads\//, '') ?? '(detached)';
 		} catch (error) {
 			for (const watch of watches) { watch.dispose(); }

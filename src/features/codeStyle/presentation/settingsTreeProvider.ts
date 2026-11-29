@@ -6,11 +6,11 @@ import {
 import { projectKeyOf } from '../core/identity';
 import type { ProjectSettingsState, RuleSettingsChange, SourceSettingsChange } from '../core/types';
 import type { CodeStyleService } from '../service';
-import { knownSettingsProject } from '../sources/projectSource';
+import { settingsProjectForSelection } from '../sources/projectSource';
 import type { Grouping } from './issuesTreeModel';
 import { settingsTreeItem } from './settingsTreeItem';
-import { buildSettingsTree, type CheckModeNode, type RulesSection, type SettingsTreeNode } from './settingsTreeModel';
-import { buildSourceSection, scopeMessage, type ScopeSection, type SettingsMessage } from './sourceSettingsTree';
+import { buildSettingsTree, checkModeGitDetails, type CheckModeNode, type RulesSection, type SettingsTreeNode } from './settingsTreeModel';
+import { buildSourceSection, scopeMessage, type ScopeSection, type SettingsMessage, type SourceLeaf } from './sourceSettingsTree';
 
 export type SettingsService = Pick<CodeStyleService, 'getSettingsState' | 'listRules' | 'updateRuleSettings' |
 	'getSourceSettingsState' | 'updateSourceSettings' | 'getCheckModeState' | 'updateCheckMode' |
@@ -45,12 +45,13 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 	}
 
 	get projectName(): string | undefined { return this.project?.name; }
+	get sourceLeaves(): readonly SourceLeaf[] { return this.scope?.leaves ?? []; }
 	get issuesDescription(): string | undefined {
 		const mode = this.checkMode;
 		if (mode?.modeError) { return mode.modeError; }
 		if (mode?.mode !== 'changes') { return undefined; }
-		if (mode.gitState === 'checking') { return 'Текущие изменения · Проверка Git…'; }
-		if (mode.reason) { return 'Текущие изменения · ' + mode.reason; }
+		const git = checkModeGitDetails(mode);
+		if (git.description) { return 'Текущие изменения · ' + git.description; }
 		if (mode.clean) { return 'Нет текущих изменений'; }
 		if (mode.changedTargetsState === 'empty') { return 'Нет целей для проверки текущих изменений'; }
 		if (!mode.changedTargetsState) { return 'Текущие изменения · Проверка не завершена'; }
@@ -68,6 +69,8 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 	}
 
 	private refresh(): void {
+		const previousScope = this.scope;
+		const previousMode = this.checkMode;
 		this.project = undefined;
 		this.scope = undefined;
 		this.checkMode = undefined;
@@ -79,7 +82,7 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 		}
 		const root = outsideProject(() => currentRoot());
 		const snapshot = projectsSnapshot();
-		const known = root && knownSettingsProject(root, snapshot);
+		const known = root && settingsProjectForSelection(root, snapshot);
 		if (!known) {
 			this.message = snapshot.complete ? 'Выберите проект Platform Tools.' : 'Обнаружение проектов Platform Tools…';
 			this.changed.fire();
@@ -88,11 +91,13 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 		const name = 'subProject' in known ? projectDisplayName(known, snapshot.projects) : known.displayName ?? known.name;
 		this.project = { root: known.root, key: projectKeyOf(known.root), name };
 		this.message = undefined;
-		this.scope = scopeMessage(this.project.key, 'Загрузка источников…');
 		const project = this.project;
 		const state = this.service.getSettingsState(project.root);
-		this.checkMode = { kind: 'checkMode', id: JSON.stringify(['checkMode', project.key]), projectKey: project.key,
-			mode: state.checkMode, modeError: state.checkModeError, gitState: 'checking' };
+		const retain = previousMode?.projectKey === project.key && previousMode.mode === state.checkMode &&
+			previousMode.modeError === state.checkModeError;
+		this.scope = (retain && previousScope) || scopeMessage(project.key, 'Загрузка источников…');
+		this.checkMode = retain ? previousMode : { kind: 'checkMode', id: JSON.stringify(['checkMode', project.key]), projectKey: project.key,
+			mode: state.checkMode, modeError: state.checkModeError, gitState: 'checking', repositories: [], sources: [], errors: [] };
 		this.refreshRules(state);
 		void this.readMode(project, this.service);
 		void this.readSources(project, this.service);
@@ -133,7 +138,7 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 			// Every refresh creates a new selection, even when switching A → B → A.
 			if (project !== this.project) { return; }
 			if (state.projectKey !== project.key) { throw new Error('Получены настройки другого проекта.'); }
-			this.scope = buildSourceSection(project.root, state);
+			this.scope = buildSourceSection(project.root, state, this.checkMode?.mode);
 		} catch (error) {
 			if (project !== this.project) { return; }
 			const reason = error instanceof Error ? error.message : String(error);
@@ -232,6 +237,7 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 
 	dispose(): void {
 		this.project = undefined;
+		this.scope = undefined;
 		for (const subscription of this.subscriptions) { subscription.dispose(); }
 		this.changed.dispose();
 	}

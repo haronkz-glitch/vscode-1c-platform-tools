@@ -16,6 +16,7 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
+import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as projects from '../../features/codeStyle/sources/projectSource';
@@ -51,7 +52,7 @@ suite('Code Style: Planner', () => {
 			} },
 			'../sources/sourceRegistry': { SourceRegistry }, './ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
 			'./engine': { CodeStyleEngine }, './issueStore': { IssueStore },
-			'./scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue,
+			'./scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);
 		settings.safeRead = root => ({ ...safeRead(root), disabledSources, checkMode: e.store.checkScope(e.project.key).mode });

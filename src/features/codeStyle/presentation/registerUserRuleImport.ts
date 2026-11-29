@@ -30,8 +30,19 @@ export function registerUserRuleImport(loader: Pick<UserRuleLoader, 'importScrip
 			}, confirmImport);
 			if (answer !== confirmImport) { return; }
 
-			const { title } = await loader.importScript(uri);
-			void vscode.window.showInformationMessage(`Правило загружено: ${title}`);
+			const result = await loader.importScript(uri, async ({ ruleId, title }) => {
+				const yes: vscode.MessageItem = { title: 'Да' };
+				const no: vscode.MessageItem = { title: 'Нет' };
+				const cancel: vscode.MessageItem = { title: 'Отмена', isCloseAffordance: true };
+				const selected = await vscode.window.showWarningMessage('Вы уверены, что хотите перезаписать правило?', {
+					modal: true, detail: `«${title}» (${ruleId})`,
+				}, yes, no, cancel);
+				return selected === yes;
+			});
+			if (result.status !== 'cancelled') {
+				const message = result.status === 'added' ? 'Правило загружено' : 'Правило обновлено';
+				void vscode.window.showInformationMessage(`${message}: ${result.title}`);
+			}
 		} catch (error) {
 			const name = fileName ? ` «${fileName}»` : ' Code Style';
 			const reason = (error instanceof Error ? error.message : String(error)).split(/\r?\n/, 1)[0].slice(0, 400);

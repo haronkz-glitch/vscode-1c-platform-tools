@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import * as crypto from 'node:crypto';
+import * as syncFs from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -54,7 +55,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.deepEqual(await loader.restore(), { loaded: 0, errors: [] });
 		const events: string[] = [];
 		service.onDidChangeRules(e => events.push(e.kind));
-		assert.deepEqual(await loader.importScript(source), { ruleId: 'test-script', title: 'Тест загрузчика' });
+		assert.deepEqual(await loader.importScript(source), { status: 'added', ruleId: 'test-script', title: 'Тест загрузчика' });
 		assert.deepEqual(events, ['added']);
 		assert.equal(service.listRules().find(item => item.id === 'test-script')?.origin, 'user');
 		assert.deepEqual(service.getScanState().scans, []);
@@ -75,7 +76,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.equal(service.listRules().find(item => item.id === 'test-script')?.title, 'Тест загрузчика');
 	});
 
-	test('Ошибочные файлы и повторные ID сохраняют установленные правила, настройки и файлы', async () => {
+	test('ID-020-08-0004: ошибочные файлы и встроенный ID сохраняют установленные правила, настройки и файлы', async () => {
 		await loader.importScript(await write(script()));
 		const previous = service.listRules();
 		const settings = service.getSettings(root);
@@ -89,8 +90,7 @@ suite('Code Style: загрузчик пользовательских скри�
 			['module.exports = { apiVersion: 1, rule: [] }', /объект rule/],
 			[script('invalid') + 'module.exports.execution = "other";', /режим исполнения/],
 			[script('invalid id'), /Некорректное определение/],
-			[script('test-script', 'Дубликат'), /Правило test-script уже загружено/],
-			[script(builtin, 'Дубликат'), new RegExp(`Правило ${builtin} уже загружено`)],
+			[script(builtin, 'Дубликат'), new RegExp(`Нельзя заменить встроенное правило Code Style: ${builtin}`)],
 		];
 		for (const [source, reason] of cases) {
 			await assert.rejects(loader.importScript(await write(source)), reason);
@@ -146,7 +146,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.equal(service['rules'].bindingOf('host-rule')?.kind, 'host');
 		await loader.importScript(await write(script('module-rule')));
 		assert.equal(service['rules'].bindingOf('module-rule')?.kind, 'module');
-		service.updateUserRule(rule('module-rule'));
+		await service.updateUserRule(rule('module-rule'));
 		assert.equal(service['rules'].bindingOf('module-rule')?.kind, 'host');
 	});
 
@@ -180,21 +180,17 @@ suite('Code Style: загрузчик пользовательских скри�
 		await assert.rejects(virtual.save(source), /дисковое хранилище.*memfs/);
 	});
 
-	test('Ошибка удаления новой копии записывается в лог и сохраняет исходную причину отказа', async () => {
-		const warnings: string[] = [];
+	test('Ошибка удаления новой копии дополняет исходную причину отказа', async () => {
 		const { UserRuleStorage: FaultyStorage } = await loadSubject<typeof import('../../features/codeStyle/userRules/userRuleStorage')>(
 			'userRules/userRuleStorage.ts', {
-				vscode, 'node:crypto': crypto,
+				vscode, 'node:crypto': crypto, 'node:fs': syncFs,
 				'node:fs/promises': { ...fs, unlink: async () => { throw new Error('test-unlink'); } },
-				'../../../shared/logger': { logger: { scope: () => ({ warn: (message: string) => warnings.push(message) }) } },
 			});
 		loader.dispose();
 		storage = new FaultyStorage(vscode.Uri.file(root));
 		loader = new UserRuleLoader(storage, service);
-		await assert.rejects(loader.importScript(await write('throw new Error("test-load")')), /test-load/);
-		const [copy] = await storage.list();
-		assert.equal(warnings.length, 1);
-		assert.ok(warnings[0].includes(copy.fsPath) && warnings[0].includes('test-unlink'));
+		await assert.rejects(loader.importScript(await write('throw new Error("test-load")')), /test-load.*test-unlink/);
+		assert.equal((await storage.list()).length, 1);
 		assert.equal(service.listRules().some(item => item.origin === 'user'), false);
 	});
 
@@ -218,7 +214,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.deepEqual(events, []);
 		gate.resolve();
 		const result = await restore;
-		await assert.rejects(duplicate, /Правило first уже загружено/);
+		assert.deepEqual(await duplicate, { status: 'cancelled' });
 		assert.equal(result.loaded, 2);
 		assert.equal(result.errors.length, 1);
 		assert.match(result.errors[0], /b\.cjs.*test-restore/);

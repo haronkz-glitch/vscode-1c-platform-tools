@@ -1,11 +1,13 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { watchWindowsDirectory } from '../../../shared/gitHeadWatch';
 import { sameOrUnder } from '../../../shared/projectLayout';
 import { logger } from '../../../shared/logger';
 import { onDidChangeProjectLayout } from '../../../shared/projectLayoutWatch';
 import { onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
-import { isExcludedBslFile, prepareProjectSources, projectsForWorkspace, sourceRoots, type PreparedProjectSources } from '../sources/projectSource';
+import { codeStyleProjectRoots, isExcludedBslFile, prepareProjectSources, projectsForWorkspace, sourceRoots,
+	type PreparedProjectSources } from '../sources/projectSource';
 import { projectKeyOf } from './identity';
 import type { RuleRegistry } from './ruleRegistry';
 import type { SettingsProvider } from './settings';
@@ -76,7 +78,8 @@ export class EventProjects implements vscode.Disposable {
 		];
 		if (modes) {
 			this.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => modes.recheck()),
-				vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) { modes.recheck(); } }));
+				vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) { modes.recheck(); } }),
+				vscode.workspace.onDidChangeWorkspaceFolders(() => modes.recheck(undefined, true)));
 		}
 		this.refresh();
 	}
@@ -119,6 +122,8 @@ export class EventProjects implements vscode.Disposable {
 			if (change.disabled.length) {
 				this.scheduler.cancelSources(key, change.disabled);
 				this.store.removeSources(key, change.disabled);
+				const selection = this.store.sourceScope.snapshot(key);
+				if (sources && !sources.some(source => selection.enabled(source.key))) { this.scheduler.cancelProject(key); }
 			}
 			if (change.enabled.length && state.settings?.enabled && this.rules.select(state.settings).length) {
 				const current = sources && new Set(sources.map(source => source.key));
@@ -139,19 +144,47 @@ export class EventProjects implements vscode.Disposable {
 		const changes = this.modes?.isChanges(known.project.key);
 		if (changes && this.modes && !known.gitMarkers) {
 			const watchers: vscode.Disposable[] = [];
+			const topologyChanged = () => { this.modes!.topologyChanged(known.project.key); };
+			const native = watchWindowsDirectory(known.project.root, (file, event) => {
+				if (event !== 'rename') { return; }
+				if (!file || (path.basename(projectKeyOf(file)) === '.git' &&
+					!known.paths.excludedDirectory(path.dirname(file)) && !known.paths.isExcludedRoot(projectKeyOf(file)))) {
+					topologyChanged();
+				}
+			}, topologyChanged);
+			if (native) { watchers.push(native); }
 			const signal = (uri: vscode.Uri) => {
-				if (uri.path.endsWith('/.git')) { this.modes!.recheck(known.project.key); }
-				else if (this.modes!.ownsGitFile(known.project.key, uri.fsPath)) { this.modes!.signal(known.project.key); }
+				if (path.basename(projectKeyOf(uri.fsPath)) === '.git') { topologyChanged(); }
+				else { this.modes!.signal(known.project.key, undefined, undefined, uri.fsPath); }
 			};
 			for (let dir = known.project.root; ; dir = path.dirname(dir)) {
-				const pattern = dir === known.project.root ? '{.git,**/.gitignore}' : '{.git,.gitignore}';
+				const pattern = dir === known.project.root ? '{.git,**/.git,.gitignore,**/.gitignore}' : '{.git,.gitignore}';
 				const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), pattern));
 				watchers.push(watcher, watcher.onDidCreate(signal), watcher.onDidChange(signal), watcher.onDidDelete(signal));
 				if (dir === path.dirname(dir)) { break; }
 			}
+			const files = vscode.workspace.createFileSystemWatcher(
+				new vscode.RelativePattern(vscode.Uri.file(known.project.root), '**/*'));
+			const allowed = (uri: vscode.Uri) => !known.paths.isExcludedRoot(projectKeyOf(uri.fsPath)) &&
+				!known.paths.excludedDirectory(path.dirname(uri.fsPath)) && path.basename(projectKeyOf(uri.fsPath)) !== '.git';
+			watchers.push(files, files.onDidChange(uri => { if (allowed(uri)) { this.onFileChanged(uri); } }),
+				files.onDidCreate(uri => {
+					if (!allowed(uri)) { return; }
+					this.onFileChanged(uri, true);
+					if (known.paths.excludedDirectory(uri.fsPath)) { return; }
+					void vscode.workspace.fs.stat(uri).then(stat => {
+						if (this.known.get(known.project.key) === known && stat.type === vscode.FileType.Directory) {
+							this.modes!.topologyChanged(known.project.key);
+						}
+					}, () => undefined);
+				}), files.onDidDelete(uri => {
+					if (!allowed(uri)) { return; }
+					this.modes!.directoryRemoved(known.project.key, uri.fsPath);
+					this.onFileDeleted(uri);
+				}));
 			known.gitMarkers = vscode.Disposable.from(...watchers);
 		} else if (!changes) { known.gitMarkers?.dispose(); known.gitMarkers = undefined; }
-		if (!known.kinds.length && !changes) {
+		if (!known.kinds.length || changes) {
 			known.watchers?.dispose();
 			known.watchers = undefined;
 			return;
@@ -169,7 +202,11 @@ export class EventProjects implements vscode.Disposable {
 		known.watchers = vscode.Disposable.from(...watchers);
 	}
 	refresh(): void {
-		if (!this.disposed && this.rules.list().length) { this.ready = this.refreshProjects(); }
+		if (!this.disposed && (this.rules.list().length || this.known.size || this.explicit.size)) { this.ready = this.refreshProjects(); }
+	}
+	async projectsForRuleUpdate(): Promise<readonly ProjectRef[]> {
+		await this.ready;
+		return projectsForWorkspace();
 	}
 	rulesChanged(ids: readonly string[], first: boolean): void {
 		const registered = ids.filter(id => this.rules.get(id));
@@ -192,18 +229,32 @@ export class EventProjects implements vscode.Disposable {
 			this.waitingForDiscovery = false;
 			const complete = projectsSnapshot().complete;
 			const present = new Set(projects.map(project => project.key));
+			if (complete) {
+				for (const key of new Set([...this.explicit.keys(), ...this.known.keys()])) {
+					if (present.has(key)) { continue; }
+					const old = this.known.get(key);
+					old?.watchers?.dispose();
+					old?.gitMarkers?.dispose();
+					this.known.delete(key);
+					this.explicit.delete(key);
+					this.modes?.remove(key);
+					this.scheduler.cancelProject(key);
+					this.store.removeProject(key);
+				}
+				this.modes?.removeAbsent(present);
+			}
 			for (const project of projects) {
 				const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
 				const paths = prepareProjectSources(project), sources = paths.roots;
 				const signature = JSON.stringify([
-					sources.map(root => [root.key, root.entry]).sort(), project.excludedRoots.map(projectKeyOf).sort(),
+					sources.map(root => [root.key, root.entry]).sort(), project.excludedRoots.map(projectKeyOf).sort(), project.candidate,
 					cfg.get('artifacts.exclude', []), cfg.get('path.out', 'build'), cfg.get('test.directoryName', 'tests'),
 				]);
 				const old = this.known.get(project.key);
 				if (old && (!complete || (old.signature === signature && !old.unconfirmed.length))) { continue; }
 				const previous = old ? [...old.paths.roots, ...old.unconfirmed] : [];
 				const currentKeys = new Set(sources.map(source => source.key));
-				const missing = previous.filter(source => !currentKeys.has(source.key));
+				const missing = previous.filter(source => !currentKeys.has(source.key) && !paths.isExcludedRoot(projectKeyOf(source.root)));
 				const uncertain = await Promise.all(missing.map(markerMayExist));
 				if (this.disposed || serial !== this.serial) { return; }
 				const unconfirmed = missing.filter((_, index) => uncertain[index]);
@@ -235,20 +286,6 @@ export class EventProjects implements vscode.Disposable {
 				}
 				if (schedule && state.checkMode !== 'changes' && this.auto(known)) { this.scheduler.schedule(project.root); }
 			}
-			if (complete) {
-				for (const key of this.explicit.keys()) {
-					if (!present.has(key)) { this.explicit.delete(key); this.modes?.remove(key); }
-				}
-				for (const [key, old] of this.known) {
-					if (present.has(key)) { continue; }
-					old.watchers?.dispose();
-					old.gitMarkers?.dispose();
-					this.modes?.remove(key);
-					this.known.delete(key);
-					this.scheduler.cancelProject(key);
-					this.store.removeProject(key);
-				}
-			}
 		} catch (error) {
 			if (serial === this.serial) { this.waitingForDiscovery = false; }
 			log.error('Событие проектов: ' + (error instanceof Error ? error.stack ?? error.message : error));
@@ -259,13 +296,7 @@ export class EventProjects implements vscode.Disposable {
 		if (this.disposed) { return; }
 		if (event.affectsConfiguration('git.path')) { this.modes?.recheck(); }
 		if (!event.affectsConfiguration(section)) { return; }
-		const snapshot = projectsSnapshot();
-		const roots = new Set([...this.known.keys(), ...this.explicit.keys(), ...[...snapshot.projects, ...snapshot.candidates].map(p => projectKeyOf(p.root))]);
-		for (const folder of vscode.workspace.workspaceFolders ?? []) {
-			if (folder.uri.scheme === 'file' && ![...roots].some(root => sameOrUnder(root, folder.uri.fsPath))) {
-				roots.add(projectKeyOf(folder.uri.fsPath));
-			}
-		}
+		const roots = codeStyleProjectRoots(projectsSnapshot()).map(project => projectKeyOf(project.root));
 		for (const root of roots) {
 			if (!event.affectsConfiguration(section, vscode.Uri.file(root))) { continue; }
 			try {

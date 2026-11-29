@@ -2,6 +2,7 @@ import * as assert from 'node:assert';
 import * as vscode from 'vscode';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
+import { CheckModeProjects, type CheckModeGit } from '../../features/codeStyle/core/checkModeProjects';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -238,6 +239,83 @@ suite('Code Style: очередь', () => {
 		} finally {
 			for (const call of calls) { call.finish(result(call.scope)); }
 			await Promise.all(pending);
+		}
+	});
+	test('ID-020-08-0011: адресная перепроверка ожидает слот и отбрасывает устаревший запрос', async () => {
+		const pending = Array.from({ length: 16 }, (_, i) => scheduler.run({ projectRoot: e.root + '-busy-' + i, mode: 'full' }));
+		const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['test-a'] } as const;
+		let stale = false;
+		const obsolete = scheduler.run(scope, () => !stale);
+		const current = scheduler.run(scope, () => true);
+		try {
+			assert.strictEqual(calls.length, 16);
+			stale = true;
+			calls[0].finish(result(calls[0].scope));
+			await pending[0];
+			assert.strictEqual((await obsolete).status, 'cancelled');
+			assert.strictEqual(calls.length, 17);
+			assert.deepStrictEqual(calls[16].scope, scope);
+			calls[16].finish(result(calls[16].scope));
+			assert.strictEqual((await current).status, 'completed');
+		} finally {
+			scheduler.dispose();
+			for (const call of calls) { call.finish(result(call.scope)); }
+			await Promise.all([...pending, obsolete, current]);
+		}
+	});
+	test('ID-020-08-0011 ID-020-08-0026: адресный changes после ожидания очереди использует новый Git status', async () => {
+		const repository = { root: e.dir, key: identity.keyOfPath(e.dir) };
+		const entered = deferred<void>(), release = deferred<void>();
+		const file = vscode.Uri.parse(e.target.uri).fsPath;
+		let slow = false;
+		const git: CheckModeGit = {
+			discover: async () => ({ repositories: [repository], failures: [] }),
+			status: async () => {
+				if (slow) { entered.resolve(); await release.promise; }
+				return { state: 'available', snapshot: { repository, head: 'a', branch: 'main',
+					paths: slow ? new Map() : new Map([[identity.keyOfPath(file), { path: file, exists: true }]]) } };
+			},
+			watch: () => new vscode.Disposable(() => undefined), pending: () => false, invalidate() {}, dispose() {},
+		};
+		const settings = new SettingsProvider(rules);
+		const read = settings.safeRead.bind(settings);
+		settings.safeRead = root => {
+			const state = read(root);
+			return { ...state, checkMode: 'changes', settings: state.settings && { ...state.settings, scanOnSave: false } };
+		};
+		const modes = new CheckModeProjects(git, settings, e.store, scheduler, () => {});
+		const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['test-a'] } as const;
+		const pending = Array.from({ length: 16 }, (_, i) => scheduler.run({ projectRoot: e.root + '-busy-' + i, mode: 'full' }));
+		const queued = deferred<void>();
+		const sub = scheduler.onDidChangeScanState(scan => {
+			if (scan.status === 'queued' && scan.requested.projectRoot === e.root) { queued.resolve(); }
+		});
+		let selected: Promise<ScanResult> | undefined;
+		try {
+			modes.configure(e.project, settings.safeRead(e.root));
+			await modes.waitForBackground(scope);
+			selected = modes.scan(scope, () => true);
+			await new Promise<void>(resolve => setImmediate(resolve));
+			slow = true;
+			modes.topologyChanged(e.project.key);
+			await entered.promise;
+			calls[0].finish(result(calls[0].scope));
+			await pending[0];
+			assert.strictEqual(calls.length, 16);
+			release.resolve();
+			await queued.promise;
+			assert.strictEqual(calls.length, 17);
+			assert.deepStrictEqual(calls[16].scope, scope);
+			assert.strictEqual(modes.getState(e.project).clean, true);
+			calls[16].finish(result(calls[16].scope));
+			assert.strictEqual((await selected).status, 'completed');
+		} finally {
+			sub.dispose();
+			release.resolve();
+			modes.dispose();
+			scheduler.dispose();
+			for (const call of calls) { call.finish(result(call.scope)); }
+			await Promise.all([...pending, selected]);
 		}
 	});
 	test('0049: Чужой файл не отменяет независимую проверку', async () => {

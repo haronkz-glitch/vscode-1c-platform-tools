@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { classificationLabel, groupIcon, groups, ruleTooltip } from './rulePresentation';
-import type { SettingsTreeNode } from './settingsTreeModel';
+import { checkModeGitDetails, type SettingsTreeNode } from './settingsTreeModel';
+import { sourceGitUri } from './sourceGitDecorations';
 import { sourceGroups } from './sourceSettingsTree';
 
 function checkbox(enabled: boolean, tooltip: string): vscode.TreeItem['checkboxState'] {
@@ -12,10 +13,10 @@ export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Ur
 		const item = new vscode.TreeItem('Режим проверки');
 		const next = node.mode === 'all' ? 'Текущие изменения' : 'Весь проект';
 		const label = node.modeError ? 'Ошибка настройки' : node.mode === 'changes' ? 'Текущие изменения' : 'Весь проект';
-		const status = node.gitState === 'checking' ? 'Проверка Git…' : node.reason;
+		const git = checkModeGitDetails(node);
 		item.id = node.id;
-		item.description = [label, status].filter(Boolean).join(' · ');
-		item.tooltip = [node.modeError, status, `Переключить на «${next}»`].filter(Boolean).join('\n');
+		item.description = [label, git.description].filter(Boolean).join(' · ');
+		item.tooltip = [node.modeError, git.tooltip, `Переключить на «${next}»`].filter(Boolean).join('\n');
 		item.command = { command: '1c-platform-tools.codeStyle.toggleCheckMode', title: 'Переключить режим проверки', arguments: [node] };
 		return item;
 	}
@@ -38,10 +39,11 @@ export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Ur
 		const { source, relativePath } = node;
 		const item = new vscode.TreeItem(source.primary ? 'Основная конфигурация' : source.name);
 		item.id = node.id;
+		item.resourceUri = sourceGitUri(node.projectKey, source.sourceKey);
 		item.iconPath = new vscode.ThemeIcon({ configuration: 'database', extension: 'extensions',
 			processor: 'gear', report: 'graph' }[source.kind]);
 		if (node.duplicate) { item.description = relativePath; }
-		item.tooltip = `${source.name}\n${relativePath}`;
+		item.tooltip = [source.name, relativePath, node.git?.tooltip].filter(Boolean).join('\n');
 		item.checkboxState = checkbox(source.enabled, 'Проверять источник');
 		return item;
 	}

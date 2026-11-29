@@ -1,5 +1,8 @@
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
+import * as util from 'node:util';
+import * as ruleOptionUpdate from '../../features/codeStyle/core/ruleOptionUpdate';
+import * as ruleSettingsLayers from '../../features/codeStyle/core/ruleSettingsLayers';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { validOptionValue } from '../../features/codeStyle/core/validateRule';
@@ -8,7 +11,7 @@ import * as identity from '../../features/codeStyle/core/identity';
 import { knownSettingsProject, sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { describeSources } from '../../features/codeStyle/sources/sourceSettings';
 import { logger } from '../../shared/logger';
-import { environment, type Environment, rule } from './helpers';
+import { deferred, environment, type Environment, rule } from './helpers';
 import { loadSubject } from './loadSubject';
 suite('Code Style: настройки', () => {
 	let e: Environment;
@@ -22,13 +25,14 @@ suite('Code Style: настройки', () => {
 	suiteSetup(async () => {
 		({ SettingsProvider: Provider } = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
 			vscode, '../../../shared/logger': { logger }, './types': types, './identity': identity, './validateRule': { validOptionValue },
+			'node:util': util, './ruleOptionUpdate': ruleOptionUpdate, './ruleSettingsLayers': ruleSettingsLayers,
 			'../sources/sourceSettings': { resolveSettingsProject: async (root: string) => {
 				if (root !== e.root) { throw new Error('Проект отсутствует'); }
 				return e.project;
 			} },
 			'../sources/projectSource': { sourceRoots, knownSettingsProject: (root: string) => knownSettingsProject(root, {
 				complete: true, projects: [{ root: e.root, folder: e.root, name: 'Проект', subProject: false }],
-				candidates: [{ root: e.dir, folder: e.root, name: 'Кандидат', kind: 'extraConfiguration',
+				candidates: [{ root: e.dir, folder: e.dir, name: 'Кандидат', kind: 'folder',
 					configuration: e.project.layout.configuration! }],
 			}) },
 		}));
@@ -46,6 +50,7 @@ suite('Code Style: настройки', () => {
 			return {
 				...restore(section, scope),
 				get: (key: string, fallback?: unknown) => Object.hasOwn(values, key) ? values[key] : fallback,
+				inspect: (key: string) => ({ key, globalValue: values[key] }),
 				update: async (key: string, value: unknown, target: vscode.ConfigurationTarget) => {
 					assert.ok(['codeStyle.projectRules', 'codeStyle.projectDisabledSources', 'codeStyle.projectCheckModes'].includes(key));
 					assert.strictEqual(target, vscode.ConfigurationTarget.Global);
@@ -241,6 +246,106 @@ suite('Code Style: настройки', () => {
 		for (const value of [0, 9, 1.5, '2']) {
 			values['codeStyle.maxConcurrency'] = value;
 			assert.throws(() => settings.read(e.root));
+		}
+	});
+	test('ID-020-08-0007: два проекта сохраняют значения, флаги и классификацию при расширении схемы', async () => {
+		const id = 'updated-rule', other = identity.projectKeyOf(e.dir);
+		const previous = rule(id, { options: { count: { type: 'number', default: 2 }, title: { type: 'string', default: 'old' } } });
+		rules.addUserRules([previous]);
+		const a = { enabled: false, severity: 'hint', area: 'metadata', category: 'performance', options: { count: 8, title: 'A' } };
+		const b = { enabled: true, severity: 'error', options: { count: 4 } };
+		values['codeStyle.projectRules'] = { [e.project.key]: { [id]: a }, [other]: { [id]: b } };
+		const next = { ...previous, options: { ...previous.options, title: { type: 'string' as const, default: 'new' },
+			flag: { type: 'boolean' as const, default: true }, threshold: { type: 'number' as const, default: 3 },
+			mode: { type: 'enum' as const, default: 'x', choices: ['x', 'y'] } } };
+		await settings.replaceRuleSettings(previous, next, [e.root, e.dir], () => rules.updateUserRule(next), () => {});
+		const read = (root: string) => {
+			const { configuredEnabled, severity, area, category, options } = settings.read(root).rules[id];
+			return { enabled: configuredEnabled, severity, area, category, options };
+		};
+		const added = { flag: true, threshold: 3, mode: 'x' };
+		assert.deepStrictEqual(read(e.root), { ...a, options: { ...a.options, ...added } });
+		assert.deepStrictEqual(read(e.dir), { ...b, area: 'bsl', category: 'style', options: { ...b.options, title: 'old', ...added } });
+	});
+	test('ID-020-08-0008: удаление и смена схемы согласуются по ключу и типу', () => {
+		const previous = rule('changed', { options: {
+			remove: { type: 'number', default: 0 }, convert: { type: 'number', default: 0 },
+			rename: { type: 'enum', default: 'a', choices: ['a', 'b'] }, narrow: { type: 'number', default: 5, max: 10 },
+			select: { type: 'enum', default: 'a', choices: ['a', 'b'] }, keep: { type: 'boolean', default: false },
+		} });
+		const next = rule('changed', { options: {
+			convert: { type: 'string', default: 'three' }, rename: { type: 'string', default: 'c' },
+			narrow: { type: 'number', default: 2, max: 3 }, select: { type: 'enum', default: 'a', choices: ['a'] },
+			keep: { type: 'boolean', default: false }, newOption: { type: 'number', default: 9 },
+		} });
+		assert.deepStrictEqual(ruleOptionUpdate.reconcileRuleOptions(previous, next,
+			{ remove: 1, convert: 3, rename: 'b', narrow: 6, select: 'b', keep: true }),
+		{ convert: 'three', rename: 'c', narrow: 2, select: 'a', keep: true });
+	});
+	test('ID-020-08-0009 ID-020-08-0010 ID-020-08-0005: независимые слои, согласованное чтение и откат после первого update', async () => {
+		const id = 'update-options', inherited = 'codeStyle.rules', projects = 'codeStyle.projectRules';
+		const unopened = identity.projectKeyOf(e.root + '.closed');
+		const previous = rule(id, { options: { limit: { type: 'number', default: 1 }, old: { type: 'boolean', default: true } } });
+		const next = rule(id, { options: { limit: { type: 'number', default: 9 } } });
+		rules.addUserRules([previous]);
+		const raw = new Map<string, Record<string, unknown>>([
+			['global', { [id]: { options: { limit: 3, old: false } }, 'test-a': { options: { limit: 'invalid' } } }],
+			['workspace', { [id]: { options: { limit: 5, old: false } }, 'test-b': { enabled: true } }],
+			['folder', { [id]: { options: { limit: 7, old: false } } }],
+			['projects', { [unopened]: { [id]: { options: { limit: 6, old: false } }, 'test-b': { severity: 'error' } } }],
+		]);
+		const original = structuredClone(raw);
+		const cfg = vscode.workspace.getConfiguration;
+		const folderUri = vscode.workspace.workspaceFolders?.find(folder => folder.index === 0)?.uri;
+		assert.ok(folderUri);
+		const blocked = deferred<void>(), writingWorkspace = deferred<void>();
+		let fail = true;
+		const merged = (layers: string[]) => {
+			const records = layers.map(layer => raw.get(layer)!);
+			return { ...Object.assign({}, ...records), [id]: { options: Object.assign({},
+				...records.map(record => (record[id] as { options: object }).options)) } };
+		};
+		vscode.workspace.getConfiguration = ((section: string, scope?: vscode.ConfigurationScope | null) => ({
+			...cfg(section, scope),
+			get: (key: string, fallback?: unknown) => key === projects ? raw.get('projects') :
+				key === inherited ? merged(scope ? ['global', 'workspace', 'folder'] : ['global', 'workspace']) : fallback,
+			inspect: (key: string) => ({ key, globalValue: raw.get(key === projects ? 'projects' : 'global'), workspaceValue: raw.get('workspace'),
+				workspaceFolderValue: scope ? raw.get('folder') : undefined }),
+			update: async (key: string, value: Record<string, unknown>, target: vscode.ConfigurationTarget) => {
+				const layer = key === projects ? 'projects' : target === vscode.ConfigurationTarget.Global ? 'global' :
+					target === vscode.ConfigurationTarget.Workspace ? 'workspace' : 'folder';
+				if (layer === 'workspace' && fail) {
+					writingWorkspace.resolve();
+					await blocked.promise;
+					throw new Error('Ошибка Workspace');
+				}
+				raw.set(layer, value);
+			},
+		})) as typeof cfg;
+		const oldWorkspaceFile = Object.getOwnPropertyDescriptor(vscode.workspace, 'workspaceFile')!;
+		Object.defineProperty(vscode.workspace, 'workspaceFile', { configurable: true, value: folderUri });
+		try {
+			const replace = () => settings.replaceRuleSettings(previous, next, [e.root], () => rules.updateUserRule(next), () => {});
+			const running = replace();
+			await writingWorkspace.promise;
+			assert.notDeepStrictEqual(raw.get('global'), original.get('global'));
+			const during = settings.safeRead(e.root);
+			assert.deepStrictEqual(during.settings?.rules[id].options, { limit: 7, old: false });
+			assert.match(during.ruleErrors!['test-a'], /limit/);
+			blocked.resolve();
+			await assert.rejects(running, /Ошибка Workspace/);
+			assert.deepStrictEqual(raw, original);
+			fail = false;
+			await replace();
+			assert.deepStrictEqual(raw.get('global'), { [id]: { options: { limit: 3 } }, 'test-a': { options: { limit: 'invalid' } } });
+			assert.deepStrictEqual(raw.get('workspace'), { [id]: { options: { limit: 5 } }, 'test-b': { enabled: true } });
+			assert.deepStrictEqual(raw.get('folder'), { [id]: { options: { limit: 7 } } });
+			assert.deepStrictEqual(raw.get('projects')?.[unopened], { [id]: { options: { limit: 6 } }, 'test-b': { severity: 'error' } });
+			assert.match(settings.safeRead(e.root).ruleErrors!['test-a'], /limit/);
+		} finally {
+			blocked.resolve();
+			Object.defineProperty(vscode.workspace, 'workspaceFile', oldWorkspaceFile);
+			vscode.workspace.getConfiguration = cfg;
 		}
 	});
 	test('Частичные опции наследуются по ключам, очередь сохраняет переопределения и независимые ревизии', async () => {

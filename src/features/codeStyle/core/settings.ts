@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { isDeepStrictEqual } from 'node:util';
 import { logger } from '../../../shared/logger';
 import { knownSettingsProject, sourceRoots } from '../sources/projectSource';
 import { resolveSettingsProject } from '../sources/sourceSettings';
@@ -10,21 +11,20 @@ import type {
 import { projectKeyOf, stableHash } from './identity';
 import { RuleRegistry } from './ruleRegistry';
 import { validOptionValue } from './validateRule';
+import { reconcileRuleOptions } from './ruleOptionUpdate';
+import { entry, inheritedRulesKey, isRecord, members, projectRulesKey, RuleSettingsLayer, type RulePatchChange } from './ruleSettingsLayers';
 
 const log = logger.scope('code-style');
-const projectRulesKey = 'codeStyle.projectRules';
 const disabledSourcesKey = 'codeStyle.projectDisabledSources';
 const modesKey = 'codeStyle.projectCheckModes';
-const isRecord = (v: unknown): v is Record<string, unknown> =>
-	typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function entry(record: Record<string, unknown>, key: string): unknown {
-	// Read the literal JSON member, including "tojson", without VS Code's configuration Proxy getter.
-	return Object.getOwnPropertyDescriptor(record, key)?.value;
+function configuredRule(table: unknown, ruleId: string): unknown {
+	if (!isRecord(table)) { throw new Error(`${inheritedRulesKey}: ожидается объект`); }
+	return entry(table, ruleId);
 }
 
-function members(record: Record<string, unknown>): Record<string, unknown> {
-	return Object.fromEntries(Object.keys(record).map(key => [key, entry(record, key)]));
+function defaultOptions(rule: RuleDefinition): NonNullable<RuleSettingsPatch['options']> {
+	return Object.fromEntries(Object.entries(rule.options ?? {}).map(([key, schema]) => [key, schema.default]));
 }
 
 function modeMap(cfg: vscode.WorkspaceConfiguration): Record<string, unknown> {
@@ -66,6 +66,7 @@ function readOptions(rule: RuleDefinition, raw: unknown): NonNullable<RuleSettin
 
 export class SettingsProvider {
 	private writes = Promise.resolve();
+	private previousRuleSettings?: { id: string; inherited: (projectKey: string) => unknown; projects: ReadonlyMap<string, unknown> };
 	constructor(private readonly registry: RuleRegistry) {}
 
 	read(projectRoot: string): ProjectSettings {
@@ -85,7 +86,7 @@ export class SettingsProvider {
 			throw new Error('codeStyle.maxConcurrency: допустимо целое число 1..8');
 		}
 		const categoriesRaw: unknown = cfg.get('codeStyle.categories', {});
-		const rulesRaw: unknown = cfg.get('codeStyle.rules', {});
+		const rulesRaw: unknown = cfg.get(inheritedRulesKey, {});
 		if (!isRecord(categoriesRaw) || !isRecord(rulesRaw)) {
 			throw new Error('codeStyle.categories и codeStyle.rules должны быть объектами');
 		}
@@ -119,12 +120,12 @@ export class SettingsProvider {
 		return Object.freeze({ ...config.common, rules: Object.freeze(rules) });
 	}
 
-	private projectPatch(rule: RuleDefinition, value: unknown): RuleSettingsPatch {
+	private projectPatch(rule: RuleDefinition, value: unknown, optionsReader = readOptions): RuleSettingsPatch {
 		const id = rule.id;
 		if (!isRecord(value)) { throw new Error(`codeStyle.projectRules (${id}): ожидается объект`); }
 		const fields = members(value);
 		for (const [key, field] of Object.entries(fields)) {
-			if (key === 'options') { fields.options = readOptions(rule, field); continue; }
+			if (key === 'options') { fields.options = optionsReader(rule, field); continue; }
 			if ((key === 'area' || key === 'category') && this.registry.originOf(id) !== 'user') {
 				throw new Error(`Нельзя изменить ${key} встроенного правила ${id}.`);
 			}
@@ -138,9 +139,21 @@ export class SettingsProvider {
 	}
 
 	private effectiveRule(rule: RuleDefinition, settings: ReturnType<SettingsProvider['configuration']>): EffectiveRuleSettings {
-		const override = entry(settings.inherited, rule.id);
-		if (Object.hasOwn(settings.inherited, rule.id) && !isRecord(override)) { throw new Error(`codeStyle.rules.${rule.id}: ожидается объект`); }
-		const config = (override ?? {}) as Record<string, unknown>;
+		const previous = this.previousRuleSettings?.id === rule.id ? this.previousRuleSettings : undefined;
+		const values = this.ruleValues(rule, previous ? previous.inherited(settings.common.projectKey) : entry(settings.inherited, rule.id),
+			previous ? previous.projects.get(settings.common.projectKey) : entry(settings.project, rule.id));
+		const { configuredEnabled, area, category, severity, options } = values;
+		const ruleEnabled = settings.common.enabled && settings.common.categories[category] && configuredEnabled;
+		return Object.freeze({
+			...values, enabled: ruleEnabled, options: Object.freeze(options),
+			revision: stableHash(String(ruleEnabled), area, category, severity,
+				JSON.stringify(Object.entries(options).sort(([a], [b]) => a.localeCompare(b)))),
+		});
+	}
+
+	private ruleValues(rule: RuleDefinition, inherited: unknown, project: unknown, optionsReader = readOptions) {
+		if (inherited !== undefined && !isRecord(inherited)) { throw new Error(`codeStyle.rules.${rule.id}: ожидается объект`); }
+		const config = inherited ?? {};
 		const inheritedEnabled = Object.hasOwn(config, 'enabled') ? config.enabled : rule.defaultEnabled;
 		if (typeof inheritedEnabled !== 'boolean') {
 			throw new Error(`codeStyle.rules.${rule.id}.enabled: ожидается boolean`);
@@ -149,20 +162,11 @@ export class SettingsProvider {
 		if (typeof severity !== 'string' || !SEVERITIES.includes(severity as typeof SEVERITIES[number])) {
 			throw new Error(`codeStyle.rules.${rule.id}.severity: неизвестный уровень`);
 		}
-		const inherited = Object.hasOwn(config, 'options') ? readOptions(rule, entry(config, 'options')) : {};
-		const patch = Object.hasOwn(settings.project, rule.id) ? this.projectPatch(rule, entry(settings.project, rule.id)) : {};
-		const defaults = Object.fromEntries(Object.entries(rule.options ?? {}).map(([key, schema]) => [key, schema.default]));
-		const options = { ...defaults, ...inherited, ...patch.options };
-		const area = patch.area ?? rule.area, category = patch.category ?? rule.category;
-		const configuredEnabled = patch.enabled ?? inheritedEnabled;
-		const ruleEnabled = settings.common.enabled && settings.common.categories[category] && configuredEnabled;
-		const effectiveSeverity = patch.severity ?? severity as EffectiveRuleSettings['severity'];
-		return Object.freeze({
-			enabled: ruleEnabled, configuredEnabled, area, category, severity: effectiveSeverity,
-			options: Object.freeze(options),
-			revision: stableHash(String(ruleEnabled), area, category, effectiveSeverity,
-				JSON.stringify(Object.entries(options).sort(([a], [b]) => a.localeCompare(b)))),
-		});
+		const inheritedOptions = Object.hasOwn(config, 'options') ? optionsReader(rule, entry(config, 'options')) : {};
+		const patch = project === undefined ? {} : this.projectPatch(rule, project, optionsReader);
+		return { configuredEnabled: patch.enabled ?? inheritedEnabled, area: patch.area ?? rule.area,
+			category: patch.category ?? rule.category, severity: patch.severity ?? severity as EffectiveRuleSettings['severity'],
+			options: { ...defaultOptions(rule), ...inheritedOptions, ...patch.options } };
 	}
 
 	/** Re-evaluate only one rule at commit, not all definitions for every checked pair. */
@@ -174,6 +178,102 @@ export class SettingsProvider {
 
 	updateRuleSettings(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {
 		return this.enqueue(() => this.save(root, changes));
+	}
+
+	replaceRuleSettings(previous: RuleDefinition, next: RuleDefinition, projectRoots: readonly string[],
+		commit: () => void, onCommitted: () => void, ensureCurrent?: () => void): Promise<void> {
+		return this.enqueue(async () => {
+			ensureCurrent?.();
+			const id = previous.id;
+			const folders = vscode.workspace.workspaceFolders ?? [];
+			const inheritedLayers = [
+				new RuleSettingsLayer(inheritedRulesKey, 'globalValue'),
+				new RuleSettingsLayer(inheritedRulesKey, 'workspaceValue'),
+				// A single-folder workspace stores its Workspace setting in the folder's settings.json.
+				...(vscode.workspace.workspaceFile || folders.length > 1
+					? folders.map(folder => new RuleSettingsLayer(inheritedRulesKey, 'workspaceFolderValue', folder.uri)) : []),
+			];
+			const projectsLayer = new RuleSettingsLayer(projectRulesKey, 'globalValue');
+			const readInherited = (uri: vscode.Uri | null) => configuredRule(
+				vscode.workspace.getConfiguration('1c-platform-tools', uri).get(inheritedRulesKey, {}), id);
+			const active = new Map(projectRoots.map(root => [projectKeyOf(root), readInherited(vscode.Uri.file(root))]));
+			const folderValues = new Map(folders.map(folder => [folder.uri.toString(), readInherited(folder.uri)]));
+			const unscoped = readInherited(null);
+			const inheritedFor = (key: string, includeWorkspace: boolean): unknown => {
+				if (active.has(key)) { return active.get(key); }
+				const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(key));
+				return folder ? folderValues.get(folder.uri.toString()) : includeWorkspace
+					? unscoped : entry(inheritedLayers[0].initial ?? {}, id);
+			};
+			const optionValues = (options: unknown) => {
+				if (!isRecord(options)) { throw new Error(`${id}.options: ожидается объект`); }
+				return members(options);
+			};
+			const optionsFor = (patch: unknown) => isRecord(patch) && Object.hasOwn(patch, 'options')
+				? optionValues(entry(patch, 'options')) : {};
+			const reconcile = (options: Record<string, unknown>) => reconcileRuleOptions(previous, next, options);
+			const patchFor = (value: unknown): Record<string, unknown> | undefined => {
+				if (value === undefined) { return undefined; }
+				if (!isRecord(value)) { throw new Error(`Настройки правила ${id}: ожидается объект`); }
+				return Object.hasOwn(value, 'options') ? { ...members(value), options: reconcile(optionsFor(value)) } : members(value);
+			};
+			const writes: { layer: RuleSettingsLayer; changes: readonly RulePatchChange[] }[] = inheritedLayers.map(layer => {
+				const before = entry(layer.initial ?? {}, id), after = patchFor(before);
+				// Validate this ID even when a more specific layer normally hides its fields.
+				this.ruleValues(next, after, undefined);
+				return { layer, changes: isDeepStrictEqual(before, after) ? [] : [{ before, after }] };
+			});
+			const projects = projectsLayer.initial ?? {};
+			const beforeProjects = new Map<string, unknown>();
+			const changes: RulePatchChange[] = [];
+			for (const projectKey of new Set([...active.keys(), ...Object.keys(projects)])) {
+				const row = entry(projects, projectKey);
+				if (row !== undefined && !isRecord(row)) {
+					if (!active.has(projectKey)) { continue; }
+					throw new Error(`${projectRulesKey}[${projectKey}]: ожидается объект`);
+				}
+				const before = entry(row ?? {}, id);
+				beforeProjects.set(projectKey, before);
+				const inherited = inheritedFor(projectKey, false);
+				const old = this.ruleValues(previous, inherited, before, () => ({}));
+				const cleaned = patchFor(before);
+				const effective = this.ruleValues(next, patchFor(inherited), cleaned);
+				const options = reconcile({ ...defaultOptions(previous), ...optionsFor(inherited), ...optionsFor(before) });
+				const delta = Object.fromEntries(Object.entries(options).filter(([key, value]) => effective.options[key] !== value));
+				const nextPatch = {
+					...cleaned,
+					...(Object.keys(delta).length && { options: { ...optionsFor(cleaned), ...delta } }),
+					...(old.configuredEnabled !== effective.configuredEnabled && { enabled: old.configuredEnabled }),
+					...(old.severity !== effective.severity && { severity: old.severity }),
+					...(old.area !== effective.area && { area: old.area }),
+					...(old.category !== effective.category && { category: old.category }),
+				};
+				const after = Object.keys(nextPatch).length ? nextPatch : cleaned;
+				if (!isDeepStrictEqual(before, after)) { changes.push({ projectKey, hadProject: !!row, before, after }); }
+			}
+			writes.push({ layer: projectsLayer, changes });
+			this.previousRuleSettings = { id, inherited: key => inheritedFor(key, true), projects: beforeProjects };
+			const attempted: typeof writes = [];
+			try {
+				for (const write of writes) {
+					if (!write.changes.length) { continue; }
+					attempted.push(write);
+					await write.layer.write(id, write.changes);
+				}
+				commit();
+			} catch (error) {
+				const failures: string[] = [];
+				for (const write of attempted.reverse()) {
+					try { await write.layer.write(id, write.changes, true); }
+					catch (failure) { failures.push(`${write.layer.label}: ${failure instanceof Error ? failure.message : String(failure)}`); }
+				}
+				if (failures.length) {
+					throw new Error(`${error instanceof Error ? error.message : String(error)} Ошибка восстановления настроек: ${failures.join('; ')}`, { cause: error });
+				}
+				throw error;
+			} finally { this.previousRuleSettings = undefined; }
+			onCommitted();
+		});
 	}
 
 	private enqueue(operation: () => Promise<void>): Promise<void> {

@@ -16,7 +16,8 @@ import * as sourceTree from '../../features/codeStyle/presentation/sourceSetting
 import type { SettingsService, SettingsTreeEntry, SettingsTreeProvider } from '../../features/codeStyle/presentation/settingsTreeProvider';
 import type { registerCodeStyleSettingsView } from '../../features/codeStyle/presentation/registerCodeStyleSettingsView';
 import { CodeStyleService } from '../../features/codeStyle/service';
-import { knownSettingsProject } from '../../features/codeStyle/sources/projectSource';
+import { settingsProjectForSelection } from '../../features/codeStyle/sources/projectSource';
+import * as sourceGitDecorations from '../../features/codeStyle/presentation/sourceGitDecorations';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
@@ -150,6 +151,7 @@ suite('Code Style: представление настроек', () => {
 					provider = options.treeDataProvider;
 					return view;
 				},
+				registerFileDecorationProvider: () => new vscode.Disposable(() => undefined),
 				showErrorMessage: (message: string) => { errors.push(message); return Promise.resolve(); },
 				registerWebviewViewProvider: (id: string, registered: vscode.WebviewViewProvider) => {
 					assert.equal(id, formId);
@@ -182,7 +184,7 @@ suite('Code Style: представление настроек', () => {
 				onDidChangeProjects: (listener: () => void) => projectsChanged.event(listener),
 				onDidChangeCurrentProject: (listener: () => void) => currentChanged.event(listener),
 			},
-			'../core/identity': identity, '../sources/projectSource': { knownSettingsProject },
+			'../core/identity': identity, '../sources/projectSource': { settingsProjectForSelection },
 			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: (listener: () => void) => layoutChanged.event(listener) },
 			'./settingsTreeItem': settingsTreeItem, './settingsTreeModel': settingsTreeModel, './sourceSettingsTree': sourceTree,
 		});
@@ -193,7 +195,7 @@ suite('Code Style: представление настроек', () => {
 		({ registerCodeStyleSettingsView: register } = await loadSubject<{
 			registerCodeStyleSettingsView: typeof registerCodeStyleSettingsView;
 		}>('presentation/registerCodeStyleSettingsView.ts', {
-			vscode: api, './ruleSettingsView': formProvider, './settingsTreeProvider': treeProvider,
+			vscode: api, './ruleSettingsView': formProvider, './settingsTreeProvider': treeProvider, './sourceGitDecorations': sourceGitDecorations,
 		}));
 	});
 
@@ -229,7 +231,8 @@ suite('Code Style: представление настроек', () => {
 			rules: { builtin: effective, user: { ...effective, ...enabled(root === b) } },
 		} }]));
 		service = {
-			getCheckModeState: async root => ({ projectKey: identity.projectKeyOf(root), mode: states.get(root)?.checkMode ?? 'all', gitState: 'available' }),
+			getCheckModeState: async root => ({ projectKey: identity.projectKeyOf(root), mode: states.get(root)?.checkMode ?? 'all',
+				gitState: 'available', repositories: [], sources: [], errors: [] }),
 			updateCheckMode: async (root, mode) => { states.set(root, { ...states.get(root), checkMode: mode }); },
 			getSettingsState: root => { reads.push(root); return states.get(root)!; },
 			listRules: () => rules,
@@ -300,10 +303,11 @@ suite('Code Style: представление настроек', () => {
 		const api = { ...service, getCheckModeState: (root: string) => root === a ? delayed.promise : service.getCheckModeState(root),
 			updateCheckMode: async () => { throw new Error('Git недоступен'); } };
 		start(api);
-		assert.match(String(provider.getTreeItem(provider.getChildren()[0]).description), /Проверка Git/);
+		assert.equal(provider.getTreeItem(provider.getChildren()[0]).description, 'Весь проект');
 		changeProject(b);
 		await Promise.resolve();
-		delayed.resolve({ projectKey: identity.projectKeyOf(a), gitState: 'error', mode: 'changes', reason: 'тайм-аут' });
+		delayed.resolve({ projectKey: identity.projectKeyOf(a), gitState: 'error', mode: 'changes', reason: 'тайм-аут',
+			repositories: [], sources: [], errors: [] });
 		await Promise.resolve();
 		const node = provider.getChildren()[0];
 		assert.equal(provider.getTreeItem(node).description, 'Весь проект');
@@ -312,7 +316,7 @@ suite('Code Style: представление настроек', () => {
 		assert.equal(provider.getTreeItem(provider.getChildren()[0]).description, 'Весь проект');
 	});
 
-	test('область проверки группирует семь источников, сохраняет лист, группу и весь проект пакетно', async () => {
+	test('ID-020-08-0015: область проверки сохраняет лист, группу и весь проект пакетно', async () => {
 		start();
 		assert.deepEqual(provider.getChildren().map(node => provider.getTreeItem(node).label), ['Режим проверки', 'Область проверки', 'Правила проверки']);
 		assert.equal(provider.getTreeItem(scope()).checkboxState, undefined);
@@ -391,7 +395,7 @@ suite('Code Style: представление настроек', () => {
 		assert.equal(stateOf(findRule(builtin.id)), checked);
 	});
 
-	test('запоздалый ответ A → B → A и ответ с чужим projectKey не подменяют выбранный проект', async () => {
+	test('ID-020-08-0031: запоздалый ответ A → B → A и ответ с чужим projectKey не подменяют выбранный проект', async () => {
 		const pending = deferred<SourceSettingsState>();
 		const get = service.getSourceSettingsState;
 		start({ ...service, getSourceSettingsState: root => {
@@ -655,7 +659,7 @@ suite('Code Style: представление настроек', () => {
 		assert.equal(latest.options[0].saved, 4);
 	});
 
-	test('смена проекта и схемы завершает черновик, повторное открытие использует актуальные параметры', async () => {
+	test('ID-020-08-0013: смена проекта и схемы завершает черновик, повторное открытие использует актуальные параметры', async () => {
 		addOptions();
 		start();
 		await edit(findRule(builtin.id));

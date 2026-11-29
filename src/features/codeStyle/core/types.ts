@@ -19,6 +19,9 @@ export interface CodeStyleError {
 	readonly targetKey?: string;
 	readonly ruleId?: string;
 	readonly sourceKind?: SourceKind;
+	readonly repositoryKey?: string;
+	readonly repositoryRoot?: string;
+	readonly path?: string;
 }
 
 export interface ProjectRef {
@@ -192,11 +195,31 @@ export interface ProjectSettingsState {
 	readonly disabledSources?: readonly string[];
 	readonly sourceError?: string;
 }
-export interface CheckModeState {
+export interface RepositoryGitState {
+	readonly repositoryKey: string;
+	readonly repositoryRoot: string;
+	readonly sourceKeys: readonly string[];
+	readonly state: 'checking' | 'available' | 'error';
+	readonly branch?: string;
+	readonly head?: string;
+	readonly reason?: string;
+}
+export interface SourceGitState {
+	readonly sourceKey: string;
+	readonly state: 'checking' | 'available' | 'none' | 'error';
+	readonly repositoryKeys: readonly string[];
+	readonly errors: readonly CodeStyleError[];
+}
+export interface ProjectGitSnapshot {
+	readonly repositories: readonly RepositoryGitState[];
+	readonly sources: readonly SourceGitState[];
+	readonly errors: readonly CodeStyleError[];
+}
+export interface CheckModeState extends ProjectGitSnapshot {
 	readonly projectKey: string;
 	readonly mode?: CheckMode;
 	readonly modeError?: string;
-	readonly gitState: 'checking' | 'available' | 'unavailable' | 'error';
+	readonly gitState: 'checking' | 'available' | 'unavailable' | 'error' | 'partial';
 	readonly reason?: string;
 	readonly clean?: boolean;
 	readonly changedTargetsState?: 'empty' | 'nonempty';
@@ -206,10 +229,12 @@ export interface SourceSettingsEntry extends Omit<SourceRef, 'key'> {
 	readonly name: string;
 	readonly primary: boolean;
 	readonly enabled: boolean;
+	readonly git?: SourceGitState;
 }
 export interface SourceSettingsState {
 	readonly projectKey: string;
 	readonly sources: readonly SourceSettingsEntry[];
+	readonly repositories?: readonly RepositoryGitState[];
 }
 export interface SourceSettingsChange {
 	readonly sourceKey: string;

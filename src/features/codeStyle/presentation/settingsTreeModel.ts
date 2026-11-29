@@ -1,6 +1,6 @@
 import type { CheckModeState, EffectiveRuleSettings, ProjectSettings, RuleDescriptor } from '../core/types';
 import { GROUPS, type GroupKey, type Grouping } from './issuesTreeModel';
-import type { ScopeSection, SettingsMessage, SourceGroup, SourceLeaf } from './sourceSettingsTree';
+import { gitErrorMessages, type ScopeSection, type SettingsMessage, type SourceGroup, type SourceLeaf } from './sourceSettingsTree';
 
 export interface SettingsRuleNode {
 	readonly kind: 'rule';
@@ -32,6 +32,24 @@ export interface CheckModeNode extends CheckModeState {
 	readonly id: string;
 }
 export type SettingsTreeNode = CheckModeNode | SettingsGroupNode | SettingsRuleNode | RulesSection | ScopeSection | SourceGroup | SourceLeaf;
+
+export function checkModeGitDetails(mode: CheckModeState): { description?: string; tooltip?: string } {
+	if (mode.mode !== 'changes' || mode.modeError) { return {}; }
+	const status = {
+		checking: 'Проверка Git…',
+		available: undefined,
+		unavailable: 'Нет Git',
+		partial: 'Часть репозиториев Git недоступна',
+		error: 'Git недоступен',
+	}[mode.gitState];
+	const projectErrors = mode.errors.filter(error => error.sourceKey === undefined);
+	const reasons = gitErrorMessages([...projectErrors, ...mode.errors]);
+	if (!reasons.length && mode.reason) { reasons.push(mode.reason); }
+	return {
+		description: [status, reasons[0]].filter(Boolean).join(' · ') || undefined,
+		tooltip: [status, ...reasons].filter(Boolean).join('\n') || undefined,
+	};
+}
 
 export function buildSettingsTree(mode: Grouping, settings: ProjectSettings, descriptors: readonly RuleDescriptor[]): SettingsGroupNode[] {
 	const { projectKey } = settings;

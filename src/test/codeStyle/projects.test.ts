@@ -4,6 +4,8 @@ import { sourceDirectory } from '../../shared/objectPaths';
 import { fileStatVersion } from '../../shared/fileVersion';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as projectSource from '../../features/codeStyle/sources/projectSource';
+import { deepestProject, detectWorkspaceProjects, type WorkspaceProjectsSnapshot } from '../../shared/workspaceProjects';
+import { describeSources } from '../../features/codeStyle/sources/sourceSettings';
 import { loadSubject } from './loadSubject';
 import * as assert from 'node:assert';
 import * as path from 'node:path';
@@ -12,6 +14,7 @@ import { ensureOwnedUri, sourceRoots, sourceForFile, fileUri, projectForFile } f
 import { safeResolve, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { environment, token, type Environment } from './helpers';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { task20Project } from './task20Fixtures';
 suite('Code Style: проекты', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
@@ -27,7 +30,7 @@ suite('Code Style: проекты', () => {
 			'../../../shared/workspaceProjects': {
 				projectsSnapshot: () => ({ complete: false, projects: [], candidates: [] }),
 				listProjects: async () => { requests++; return []; }, listCandidates: async () => { requests++; return [known]; },
-				projectRootKey: identity.projectKeyOf,
+				projectRootKey: identity.projectKeyOf, deepestProject,
 			}, '../core/identity': identity,
 		});
 		const project = await subject.projectByExplicitRoot(e.root);
@@ -89,5 +92,57 @@ suite('Code Style: проекты', () => {
 		const partial = await provider.enumerate(project, { files: [scriptUri] }, token);
 		assert.deepStrictEqual(partial.targets, []);
 		await assert.rejects(() => ensureOwnedUri(project, scriptUri));
+	});
+	test('ID-020-08-0014 ID-020-08-0016 ID-020-08-0017: дополнительные выгрузки принадлежат родителю до появления packagedef', async () => {
+		const f = await task20Project();
+		const folders = [f.parent, f.standalone].map(root => ({ root, name: path.basename(root) }));
+		let snapshot!: WorkspaceProjectsSnapshot;
+		const discover = async () => {
+			layout.invalidateProjectLayout();
+			snapshot = await detectWorkspaceProjects(folders);
+		};
+		const subject = await loadSubject<typeof projectSource>('sources/projectSource.ts', {
+			'node:fs/promises': fs, 'node:path': path, vscode,
+			'../../../shared/projectLayout': layout, '../../../shared/objectPaths': { sourceDirectory },
+			'../../../shared/fileVersion': { fileStatVersion }, '../core/identity': identity,
+			'../../../shared/workspaceProjects': {
+				projectsSnapshot: () => snapshot, projectRootKey: identity.projectKeyOf, deepestProject,
+			},
+		});
+		try {
+			await discover();
+			assert.deepStrictEqual(new Set((await subject.projectsForWorkspace()).map(project => project.key)),
+				new Set([f.parent, f.nested, f.standalone].map(identity.keyOfPath)));
+			const parent = (await subject.projectByExplicitRoot(f.parent))!;
+			assert.deepStrictEqual(parent.excludedRoots.map(identity.keyOfPath), [identity.keyOfPath(f.nested)]);
+			const extras = describeSources(parent, []).sources.filter(source => source.kind === 'configuration' && !source.primary);
+			assert.equal(extras.length, 4);
+			assert.equal(new Set(extras.map(extra => extra.sourceKey)).size, 4);
+			assert.ok(extras.every(extra => extra.enabled));
+			assert.ok(extras.some((extra, index) => extras.slice(index + 1).some(other => extra.name === other.name && extra.root !== other.root)));
+			for (const root of f.extras) {
+				const candidate = snapshot!.candidates.find(item => layout.sameOrUnder(item.configuration.dir, root))!;
+				assert.ok(candidate, JSON.stringify({ root, entries: snapshot.candidates.map(item => item.configuration.dir) }));
+				assert.ok(layout.sameOrUnder(subject.settingsProjectForSelection(candidate.root, snapshot)!.root, f.parent));
+				assert.strictEqual(await subject.projectByExplicitRoot(candidate.root), undefined);
+				assert.strictEqual((await subject.projectForFile(fileUri(f.module(root))))?.key, identity.keyOfPath(f.parent));
+			}
+			assert.equal(await subject.projectByExplicitRoot(path.join(f.parent, 'unknown')), undefined);
+			const edt = f.extras[3], file = fileUri(f.module(edt));
+			await fs.writeFile(f.packagedef(edt), f.manifest);
+			await discover();
+			assert.strictEqual((await subject.projectForFile(file))?.key, identity.keyOfPath(edt));
+			assert.ok((await subject.projectByExplicitRoot(f.parent))?.excludedRoots.map(identity.keyOfPath).includes(identity.keyOfPath(edt)));
+			await fs.unlink(f.packagedef(edt));
+			await discover();
+			assert.strictEqual((await subject.projectForFile(file))?.key, identity.keyOfPath(f.parent));
+			await fs.rm(edt, { recursive: true });
+			await discover();
+			assert.equal(describeSources((await subject.projectByExplicitRoot(f.parent))!, []).sources
+				.filter(source => source.kind === 'configuration' && !source.primary).length, 3);
+		} finally {
+			layout.invalidateProjectLayout();
+			await f.cleanup();
+		}
 	});
 });

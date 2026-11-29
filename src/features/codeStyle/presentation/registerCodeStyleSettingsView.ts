@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { propertiesViewId, RuleSettingsView, settingsViewId } from './ruleSettingsView';
 import type { Grouping } from './issuesTreeModel';
 import { SettingsTreeProvider, type SettingsService, type SettingsTreeEntry } from './settingsTreeProvider';
+import { SourceGitDecorations } from './sourceGitDecorations';
 
 const groupingKey = '1c-platform-tools.codeStyle.settings.grouping';
 
@@ -15,7 +16,9 @@ vscode.Disposable[] {
 		treeDataProvider: provider, manageCheckboxStateManually: true,
 	});
 	const properties = new RuleSettingsView(context.extensionUri, provider);
+	const decorations = new SourceGitDecorations();
 	const updateView = () => {
+		decorations.update(provider.sourceLeaves);
 		const project = provider.projectName;
 		view.message = project ? `Проект: ${project}` : provider.message;
 		describeIssues?.(provider.issuesDescription);
@@ -35,7 +38,8 @@ vscode.Disposable[] {
 	};
 
 	return [
-		provider, view, properties, provider.onDidChangeTreeData(updateView),
+		provider, view, properties, provider.onDidChangeTreeData(updateView), decorations,
+		vscode.window.registerFileDecorationProvider(decorations),
 		view.onDidChangeCheckboxState(event => provider.setCheckboxes(event.items)),
 		vscode.commands.registerCommand('1c-platform-tools.codeStyle.toggleCheckMode', (node?: SettingsTreeEntry) => {
 			if (node?.kind === 'checkMode') { return provider.toggleMode(node); }

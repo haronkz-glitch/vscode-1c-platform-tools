@@ -12,6 +12,7 @@ import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { EventProjects } from '../../features/codeStyle/core/eventProjects';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
+import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
@@ -30,6 +31,8 @@ import * as projectSource from '../../features/codeStyle/sources/projectSource';
 import * as sourceSettings from '../../features/codeStyle/sources/sourceSettings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { logger } from '../../shared/logger';
+import * as trust from '../../shared/workspaceTrust';
+import * as validateRule from '../../features/codeStyle/core/validateRule';
 import * as layout from '../../shared/projectLayout';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, environment, rule, type Environment } from './helpers';
@@ -50,6 +53,8 @@ suite('Code Style: динамическое управление правила�
 	let discoveries: number, watches: number, sourceCalls: number;
 	let automatic: boolean;
 	let configs: Map<string, Record<string, unknown>>;
+	let includeExplicitInSnapshot: boolean;
+	let projectRules: Record<string, unknown> | undefined;
 	const configuration = vscode.workspace.getConfiguration;
 	const enumerate = BslSourceProvider.prototype.enumerate, read = BslSourceProvider.prototype.read;
 	const id = 'dynamic-a';
@@ -65,6 +70,7 @@ suite('Code Style: динамическое управление правила�
 		registry = components.rules;
 		store = components.store;
 		projects = components.events.projects;
+		service['recheckUserRule'] = () => {};
 		await projects.ready;
 	};
 	suiteSetup(async () => {
@@ -79,24 +85,30 @@ suite('Code Style: динамическое управление правила�
 			} },
 		});
 		const deps = { vscode: { ...vscode, workspace }, '../../../shared/logger': { logger }, './identity': identity,
+			'../../../shared/gitHeadWatch': { watchWindowsDirectory: () => undefined },
 			'../sources/projectSource': { ...projectSource, projectsForWorkspace: async () => {
 				discoveries++;
 				await discovery?.promise;
 				return knownB ? [a.project, b.project] : [a.project];
 			}, projectByExplicitRoot: async (root: string) => [a, b].find(e => e.root === root)?.project },
 			'../../../shared/workspaceProjects': { onDidChangeProjects: (listener: () => void) => projectChanges.event(listener),
-				projectsSnapshot: () => ({ complete, projects: [], candidates: [] }) },
+				projectsSnapshot: () => ({ complete, projects: includeExplicitInSnapshot ? [{
+					root: b.root, folder: b.root, name: 'B', subProject: false,
+				}] : [], candidates: [] }) },
 			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent }, '../../../shared/projectLayout': layout,
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: noEvent },
 			'../sources/bslSource': { fileFingerprint },
 			'node:path': path, 'node:fs/promises': fs, './issueStore': { IssueStore } };
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
-		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', { ...deps, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue });
+		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
+			...deps, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
+		});
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
 			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
 			'./sources/sourceSettings': sourceSettings,
+			'../../shared/logger': { logger }, '../../shared/workspaceTrust': trust, './core/validateRule': validateRule,
 			vscode, './core/events': events, './core/ruleRegistry': { RuleRegistry }, './core/settings': { SettingsProvider },
 			'./core/scanPlanner': planner, './core/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },
 			'./core/issueStore': { IssueStore }, './sources/sourceRegistry': { SourceRegistry },
@@ -111,17 +123,26 @@ suite('Code Style: динамическое управление правила�
 		automatic = false;
 		complete = true;
 		knownB = false;
+		includeExplicitInSnapshot = false;
 		discoveries = watches = sourceCalls = 0;
 		configs = new Map();
+		projectRules = undefined;
 		saved = new vscode.EventEmitter();
 		projectChanges = new vscode.EventEmitter();
 		discovery = undefined;
 		vscode.workspace.getConfiguration = (section, scope) => {
 			const original = configuration(section, scope);
-			if (section !== '1c-platform-tools' || !(scope instanceof vscode.Uri)) { return original; }
+			if (section !== '1c-platform-tools') { return original; }
 			return { ...original, get: (key: string, fallback?: unknown) => key === 'codeStyle.scanOnSave' ? automatic :
-				key === 'codeStyle.rules' ? configs.get(identity.projectKeyOf(scope.fsPath)) ?? {} : original.get(key, fallback),
-				update: () => assert.fail('Управление изменило настройки') } as vscode.WorkspaceConfiguration;
+				key === 'codeStyle.rules' && scope instanceof vscode.Uri ? configs.get(identity.projectKeyOf(scope.fsPath)) ?? {} :
+				key === 'codeStyle.projectRules' ? projectRules ?? {} : original.get(key, fallback),
+				inspect: (key: string) => key === 'codeStyle.projectRules' ? { key, globalValue: projectRules } : original.inspect(key),
+				update: async (key: string, value: Record<string, unknown>, target: vscode.ConfigurationTarget) => {
+					assert.equal(key, 'codeStyle.projectRules');
+					assert.equal(target, vscode.ConfigurationTarget.Global);
+					projectRules = value;
+				},
+			} as vscode.WorkspaceConfiguration;
 		};
 		BslSourceProvider.prototype.enumerate = function (...args) { sourceCalls++; return enumerate.apply(this, args); };
 		BslSourceProvider.prototype.read = function (...args) { sourceCalls++; return read.apply(this, args); };
@@ -163,7 +184,7 @@ suite('Code Style: динамическое управление правила�
 		service.addUserRule(def, await write('v1'));
 		const first = registry.revisionOf(def.id)!;
 		await check('v1');
-		service.updateUserRule(def, await write('v2'));
+		await service.updateUserRule(def, await write('v2'));
 		const second = registry.revisionOf(def.id)!;
 		await check('v2');
 		assert.ok(service.removeUserRule(def.id));
@@ -174,7 +195,7 @@ suite('Code Style: динамическое управление правила�
 
 	for (const change of ['dirty', 'save', 'file-delete', 'directory-delete', 'configuration', 'settings',
 		'update-rule', 'remove-add-rule', 'remove-project', 'new-partial'] as const) {
-		test('ID-013-08-0011: поздний пакет занятого Worker после ' + change, async () => {
+		test((change === 'update-rule' ? 'ID-020-08-0012 ' : '') + 'ID-013-08-0011: поздний пакет занятого Worker после ' + change, async () => {
 			knownB = true;
 			await open(rule('resident'));
 			const target = vscode.Uri.parse(b.target.uri), config = vscode.Uri.file(path.join(b.dir, 'Configuration.xml'));
@@ -241,9 +262,11 @@ suite('Code Style: динамическое управление правила�
 					}
 					case 'settings':
 						configs.set(b.project.key, { [def.id]: { severity: 'hint' } });
-						projects['configurationChanged']({ affectsConfiguration: () => true });
+						includeExplicitInSnapshot = true;
+						try { projects['configurationChanged']({ affectsConfiguration: () => true }); }
+						finally { includeExplicitInSnapshot = false; }
 						break;
-					case 'update-rule': service.updateUserRule(def, binding); break;
+					case 'update-rule': await service.updateUserRule(def, binding); break;
 					case 'remove-add-rule': service.removeUserRule(def.id); service.addUserRule(def, binding); break;
 					case 'remove-project': knownB = false; projectChanges.fire(); await projects.ready; break;
 					case 'new-partial': {
@@ -317,9 +340,9 @@ suite('Code Style: динамическое управление правила�
 			assert.throws(() => service.addUserRules([rule('good'), bad]), new RegExp(bad.id));
 		}
 		service.addUserRules([]);
-		assert.throws(() => service.updateUserRule(builtin), /builtin-test/);
+		await assert.rejects(service.updateUserRule(builtin), /builtin-test/);
 		assert.throws(() => service.removeUserRule(builtin.id), /builtin-test/);
-		assert.throws(() => service.updateUserRule(rule('missing')), /missing/);
+		await assert.rejects(service.updateUserRule(rule('missing')), /missing/);
 		assert.equal(service.removeUserRule('missing'), false);
 		assert.equal(registry.registryRevision, revision);
 		assert.equal(service.listRules().length, ids.length + 1);
@@ -332,7 +355,7 @@ suite('Code Style: динамическое управление правила�
 		assert.equal(scan.status, 'completed', JSON.stringify(scan.errors));
 		assert.equal(scan.pairs.length, ids.length + 1);
 		const checked = executions;
-		service.updateUserRule(definitions[0]);
+		await service.updateUserRule(definitions[0]);
 		assert.equal(executions, checked);
 		assert.equal(registry.revisionOf(ids[0]), revision + 1);
 		assert.equal(registry.revisionOf(ids[1]), 3);
@@ -355,30 +378,30 @@ suite('Code Style: динамическое управление правила�
 			seen.push([project.key, settings.severity, settings.options.limit]);
 			return [];
 		} });
-		configs.set(a.project.key, { [id]: { enabled: true, severity: 'error', options: { limit: 7 } } });
-		configs.set(b.project.key, { [id]: { enabled: false, severity: 'hint', options: { limit: 3 } } });
+		const second = { enabled: false, severity: 'hint', options: { limit: 3 } };
+		projectRules = { [a.project.key]: { [id]: { enabled: true, severity: 'error', options: { limit: 7 } } },
+			[b.project.key]: { [id]: second } };
 		service.addUserRules([def, rule('neighbor')]);
 		assert.equal((await service.scanProject(b.root, [id])).status, 'noApplicableRules');
-		configs.get(b.project.key)![id] = { enabled: true, severity: 'hint', options: { limit: 3 } };
+		second.enabled = true;
 		await service.scanProject(a.root);
 		await service.scanProject(b.root);
 		assert.deepEqual(seen, [[a.project.key, 'error', 7], [b.project.key, 'hint', 3]]);
-		service.updateUserRule({ ...def, options: { ...options, limit: { ...options.limit, max: 9 } } });
+		await service.updateUserRule({ ...def, options: { ...options, limit: { ...options.limit, max: 9 } } });
 		await service.scanProject(a.root);
 		assert.deepEqual(seen.at(-1), [a.project.key, 'error', 7]);
 		service.removeUserRule(id);
 		assert.equal(service.getSettings(a.root)?.rules[id], undefined);
 		service.addUserRule(def);
 		assert.equal(service.getSettings(a.root)?.rules[id].options.limit, 7);
-		service.updateUserRule({ ...def, options: { ...options, limit: { ...options.limit, max: 5 } } });
-		const failed = await service.scanProject(a.root);
-		assert.deepEqual(failed.errors.map(e => [e.code, e.ruleId]), [['invalidSettings', id]]);
-		assert.equal(failed.pairs[0].status, 'completed');
+		await service.updateUserRule({ ...def, options: { ...options, limit: { ...options.limit, max: 5 } } });
+		assert.equal((await service.scanProject(a.root)).status, 'completed');
+		assert.deepEqual(seen.at(-1), [a.project.key, 'error', options.limit.default]);
 		assert.equal((await service.scanProject(b.root)).status, 'completed');
 		assert.deepEqual(seen.at(-1), [b.project.key, 'hint', 3]);
-		service.updateUserRule(def);
+		await service.updateUserRule(def);
 		assert.deepEqual(service.getScanState({ projectKey: a.project.key }).errors, []);
-		assert.equal(service.getSettings(a.root)?.rules[id].options.limit, 7);
+		assert.equal(service.getSettings(a.root)?.rules[id].options.limit, options.limit.default);
 	});
 
 	test('0023–0024, 0026: первое правило, обнаружение, подписки, сохранение и освобождение', async () => {
@@ -389,18 +412,19 @@ suite('Code Style: динамическое управление правила�
 		const old = checker('Прежнее');
 		service.addUserRule(old);
 		assert.equal(discoveries, 1);
-		service.updateUserRule({ ...old, sourceKinds: ['metadata'] });
+		const update = service.updateUserRule({ ...old, sourceKinds: ['metadata'] });
 		complete = true;
 		projectChanges.fire();
 		discovery.resolve();
 		await projects.ready;
+		await update;
 		const known = projects.known.get(a.project.key)!;
 		assert.deepEqual(known.kinds, ['metadata']);
 		assert.equal(watches, 1);
-		assert.equal(discoveries, 1);
+		assert.equal(discoveries, 2);
 		const gate = deferred<void>(), started = deferred<void>();
 		let checks = 0;
-		service.updateUserRule(rule(id, { check: async ctx => {
+		await service.updateUserRule(rule(id, { check: async ctx => {
 			checks++;
 			return [finding(ctx.target.uri, 'Новое')];
 		} }));
@@ -439,7 +463,7 @@ suite('Code Style: динамическое управление правила�
 			scheduler.schedule = schedule;
 			assert.equal(scheduled, 0);
 			assert.deepEqual(problems(a.target.uri), []);
-			service.updateUserRule(rule(id, { check: async ctx => {
+			await service.updateUserRule(rule(id, { check: async ctx => {
 				started.resolve(); await gate.promise; return [finding(ctx.target.uri, 'Позднее')];
 			} }));
 			const running = service.scanProject(a.root);
@@ -452,7 +476,8 @@ suite('Code Style: динамическое управление правила�
 			gate.resolve();
 			assert.equal((await running).status, 'cancelled');
 			for (const operation of [() => service.addUserRule(old), () => service.addUserRules([]),
-				() => service.updateUserRule(old), () => service.removeUserRule(id)]) { assert.throws(operation); }
+				() => service.removeUserRule(id)]) { assert.throws(operation); }
+			await assert.rejects(service.updateUserRule(old));
 			assert.deepEqual(problems(a.target.uri), []);
 			assert.equal(publications, 0);
 			assert.equal(watches, 0);
@@ -489,7 +514,7 @@ suite('Code Style: динамическое управление правила�
 					const subscription = service.onDidChangeRules(() => changes++);
 					try {
 						assert.throws(() => service.addUserRule(definition), new RegExp(id));
-						assert.throws(() => service.updateUserRule({ ...definition, title: '' }), new RegExp(id));
+						await assert.rejects(service.updateUserRule({ ...definition, title: '' }), new RegExp(id));
 					} finally { subscription.dispose(); }
 					assert.equal(changes, 0);
 					assert.deepEqual(service.getIssues({ ruleId: id }).issues.map(i => i.message), ['Сохранённое']);
@@ -502,7 +527,7 @@ suite('Code Style: динамическое управление правила�
 					assert.equal(registry.list().length, 0);
 					assert.equal(registry.revisionOf(id), undefined);
 					service.addUserRule(checker('Новое'));
-				} else { service.updateUserRule(checker('Новое')); }
+				} else { await service.updateUserRule(checker('Новое')); }
 				assert.ok(oldToken!.isCancellationRequested);
 				const fresh = await service.scanFiles(b.root, [b.target.uri], [id]);
 				assert.ok(fresh.ruleDefinitionRevisions![id] > oldRevision);
@@ -537,7 +562,7 @@ suite('Code Style: динамическое управление правила�
 			}
 			let notified: readonly string[] = [];
 			const changes = service.onDidChangeIssues(event => { if (event.reason === 'remove') { notified = event.uris; } });
-			if (kind === 'updated') { service.updateUserRule(definition); } else { service.removeUserRule(id); }
+			if (kind === 'updated') { await service.updateUserRule(definition); } else { service.removeUserRule(id); }
 			changes.dispose();
 			for (const env of [a, b]) {
 				const uri = related.get(env.project.key)!;
@@ -655,8 +680,8 @@ suite('Code Style: динамическое управление правила�
 		const revision = service.getSettings(a.root)!.rules[id].revision;
 		// A higher sequence isolates the definition check from ordering protection.
 		const ticket = { ...await a.ticket(500, id), ruleDefinitionRevision: old.ruleDefinitionRevisions![id], settingsRevision: revision };
+		await service.updateUserRule(checker('Новое'));
 		const pending = store.commit(ticket, [a.issue('Позднее', id)]);
-		service.updateUserRule(checker('Новое'));
 		assert.equal(await pending, false);
 		const fresh = await service.scanProject(a.root, [id]);
 		assert.equal(fresh.ruleRevisions![id], old.ruleRevisions![id]);
@@ -706,14 +731,14 @@ suite('Code Style: динамическое управление правила�
 		});
 		const changes: string[] = [];
 		service.onDidChangeRules(event => changes.push(event.kind));
-		service.updateUserRule(def);
+		await service.updateUserRule(def);
 		assert.equal(blocked, true);
 		assert.deepEqual(changes, ['updated']);
 		assert.ok(registry.get(id));
 		sub.dispose();
 		await service.scanProject(a.root);
 		service.onDidChangeIssues(event => { if (event.reason === 'remove') { service.dispose(); } });
-		service.updateUserRule(def);
+		await service.updateUserRule(def);
 		assert.deepEqual(changes, ['updated']);
 		assert.equal(watches, 0);
 	});
@@ -723,7 +748,7 @@ suite('Code Style: динамическое управление правила�
 		service.addUserRules([form, { ...form, id: 'neighbor' }]);
 		const run = await service.scanProject(a.root);
 		assert.deepEqual(run.errors.map(e => e.code), ['unsupportedSourceKind']);
-		service.updateUserRule(checker('BSL'));
+		await service.updateUserRule(checker('BSL'));
 		assert.deepEqual(service.getIssues().errors.map(e => e.code), ['unsupportedSourceKind']);
 		service.removeUserRule('neighbor');
 		assert.deepEqual(service.getIssues().errors, []);

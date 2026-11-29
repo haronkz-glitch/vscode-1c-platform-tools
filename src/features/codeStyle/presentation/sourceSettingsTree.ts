@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import type { SourceSettingsEntry, SourceSettingsState } from '../core/types';
+import type { CheckMode, CodeStyleError, RepositoryGitState, SourceGitState, SourceSettingsEntry, SourceSettingsState } from '../core/types';
 
 export interface SettingsMessage {
 	readonly kind: 'message';
@@ -13,6 +13,7 @@ export interface SourceLeaf {
 	readonly source: SourceSettingsEntry;
 	readonly relativePath: string;
 	readonly duplicate: boolean;
+	readonly git?: { readonly state: SourceGitState['state']; readonly tooltip: string };
 }
 
 export interface SourceGroup {
@@ -43,16 +44,40 @@ export function scopeMessage(projectKey: string, text: string): ScopeSection {
 		children: [{ kind: 'message', text }], leaves: [] };
 }
 
-export function buildSourceSection(root: string, { projectKey, sources }: SourceSettingsState): ScopeSection {
+export function gitErrorMessages(errors: readonly CodeStyleError[]): string[] {
+	return [...new Set(errors.map(error => {
+		const directory = error.repositoryRoot ?? error.path;
+		return directory ? `${directory} — ${error.message}` : error.message;
+	}))];
+}
+
+function gitPresentation(git: SourceGitState | undefined, repositories: ReadonlyMap<string, RepositoryGitState>): SourceLeaf['git'] {
+	if (!git) { return undefined; }
+	const { state } = git;
+	if (state === 'checking') { return { state, tooltip: 'Получение состояния Git…' }; }
+	if (state === 'none') { return { state, tooltip: 'Нет Git' }; }
+	const available = git.repositoryKeys.flatMap(key => {
+		const repo = repositories.get(key);
+		return repo?.state === 'available' ? [repo.repositoryRoot] : [];
+	});
+	if (state === 'available') { return { state, tooltip: ['Git доступен', ...available].join('\n') }; }
+	const lines = ['Git недоступен', ...gitErrorMessages(git.errors)];
+	if (available.length) { lines.push('Проверка по доступным репозиториям продолжается.', ...available); }
+	return { state, tooltip: lines.join('\n') };
+}
+
+export function buildSourceSection(root: string, { projectKey, sources, repositories }: SourceSettingsState, mode: CheckMode | undefined): ScopeSection {
 	const names = new Set<string>();
 	const duplicates = new Set<string>();
 	for (const { name } of sources) {
 		if (names.has(name)) { duplicates.add(name); }
 		names.add(name);
 	}
+	const byKey = new Map(repositories?.map(repo => [repo.repositoryKey, repo]));
 	const leaves: SourceLeaf[] = sources.map(source => ({
 		kind: 'source', id: JSON.stringify(['source', projectKey, source.sourceKey]), projectKey, source,
 		relativePath: path.relative(root, source.root) || '.', duplicate: duplicates.has(source.name),
+		git: mode === 'changes' ? gitPresentation(source.git, byKey) : undefined,
 	}));
 	leaves.sort((a, b) => a.source.name.localeCompare(b.source.name, 'ru') || a.relativePath.localeCompare(b.relativePath, 'ru'));
 	const children: ScopeSection['children'] = leaves.filter(node => node.source.primary);

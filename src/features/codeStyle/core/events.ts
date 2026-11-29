@@ -74,6 +74,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 	rulesChanged(ids: readonly string[], first = false): void {
 		this.projects.rulesChanged(ids, first);
 	}
+	projectsForRuleUpdate(): Promise<readonly ProjectRef[]> {
+		return this.projects.projectsForRuleUpdate();
+	}
 	applySourceSettings(key: string, state: ProjectSettingsState, project?: ProjectRef): void {
 		this.projects.applySourceSettings(key, state, project);
 	}
@@ -121,9 +124,10 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (!this.projects.known.size && this.projects.ready) { await this.projects.ready; }
 		if (this.disposed) { return; }
 		const known = this.projects.owner(uri.fsPath);
+		if (known && !known.paths.excludedDirectory(path.dirname(uri.fsPath))) {
+			this.modes?.signal(known.project.key, undefined, undefined, uri.fsPath);
+		}
 		const { kind, source: owner } = this.fileTarget(known, uri.fsPath) ?? {};
-		const dependency = this.store.tracksUri(id);
-		if (known && (kind || dependency)) { this.modes?.signal(known.project.key); }
 		const generation = owner ? this.store.sourceScope.snapshot(owner.projectKey).generation(owner.key) : 0;
 		const stillActive = (): boolean => !!owner && this.projects.owner(uri.fsPath) === known &&
 			this.store.sourceScope.snapshot(owner.projectKey).current(owner.key, generation);
@@ -181,7 +185,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 				}
 				this.rescheduleAffected(dependents, known?.project.key);
 			};
-			if (!known || !this.modes?.signal(known.project.key, id, schedule)) { schedule(); }
+			if (!known || !this.modes?.signal(known.project.key, id, schedule, uri.fsPath)) { schedule(); }
 		} catch (error) {
 			if (this.disposed || this.reads.get(id) !== read) { return; }
 			const active = stillActive();
@@ -199,8 +203,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 		this.versions.delete(id);
 		const known = this.projects.owner(uri.fsPath);
 		const { kind, source } = this.fileTarget(known, uri.fsPath) ?? {};
-		if (known && (kind || this.store.tracksUri(id) || (known.paths.sourceForFile(uri.fsPath) &&
-			!known.paths.excludedDirectory(uri.fsPath) && !path.extname(uri.fsPath)))) { this.modes?.signal(known.project.key); }
+		if (known && !known.paths.excludedDirectory(path.dirname(uri.fsPath))) {
+			this.modes?.signal(known.project.key, undefined, undefined, uri.fsPath, !kind);
+		}
 		if (kind || this.store.tracksUri(id)) {
 			if (this.existence.get(id) === false) { return; }
 			this.existence.set(id, false);
@@ -218,7 +223,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 					this.scheduler.scheduleSource(known.project.root, source.key, kind);
 				}
 			};
-			if (!known || !this.modes?.signal(known.project.key, id, schedule)) { schedule(); }
+			if (!known || !this.modes?.signal(known.project.key, id, schedule, uri.fsPath)) { schedule(); }
 		} else if (this.store.tracksDirectory(id) || [...this.projects.known.values()].some(({ paths }) =>
 			paths.roots.some(source => sameOrUnder(source.root, uri.fsPath)))) {
 			this.rescheduleAffected(this.store.removeDirectory(id));
@@ -230,7 +235,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 					(source.key === owner?.key || sameOrUnder(source.root, uri.fsPath)));
 				if (!affected.length) { continue; }
 				this.store.bumpInventory(entry.project.key);
-				if (!this.modes?.signal(entry.project.key) && this.projects.auto(entry)) {
+				if (!this.modes?.signal(entry.project.key, undefined, undefined, uri.fsPath, true) && this.projects.auto(entry)) {
 					this.scheduler.scheduleSources(entry.project.root, affected.map(source => source.key));
 				}
 			}
@@ -246,7 +251,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (sources.length && !sources.some(source => before.enabled(source.key))) { return; }
 			const stat = await vscode.workspace.fs.stat(uri);
 			if (this.disposed || this.projects.owner(uri.fsPath) !== known || !(stat.type & vscode.FileType.Directory)) { return; }
-			if (this.modes?.signal(known.project.key)) { return; }
+			if (this.modes?.signal(known.project.key, undefined, undefined, uri.fsPath, true)) { return; }
 			const id = canonicalFileUri(uri.toString());
 			const version = JSON.stringify(['directory', stat.ctime, stat.mtime]);
 			if (this.versions.get(id) === version) { return; }

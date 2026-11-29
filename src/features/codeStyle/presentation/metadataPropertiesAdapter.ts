@@ -2,7 +2,10 @@ import * as vscode from 'vscode';
 import { metadataFileVersion } from '../../metadata/metadataFileChanges';
 import { isStoredFieldCollection, storedFieldTypeKey } from '../core/metadataPropertyKeys';
 import { canonicalFileUri, targetKeyOf } from '../core/identity';
-import { onMetadataPresentationChange, savedPropertyDiagnostics, type PresentationTarget } from './metadataPresentation';
+import {
+	currentMetadataPresentationTarget, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
+	type PresentationTarget,
+} from './metadataPresentation';
 export type { PresentationTarget } from './metadataPresentation';
 
 export function metadataStructurePropertyKey(collection: string, name: string, tabularSection?: string): string | undefined {
@@ -38,8 +41,8 @@ interface MetadataPropertiesAdapter {
 export async function prepareMetadataPropertiesAdapter(owner: PresentationTarget | undefined, file: string): Promise<MetadataPropertiesAdapter | undefined> {
 	if (!owner) { return undefined; }
 	// The editor follows an object renamed inside its source.
-	const target = { ...owner, uri: canonicalFileUri(vscode.Uri.file(file).toString()),
-		targetKey: targetKeyOf({ key: owner.sourceKey }, 'metadata', file) };
+	const target = withMetadataSource(owner, { ...owner, uri: canonicalFileUri(vscode.Uri.file(file).toString()),
+		targetKey: targetKeyOf({ key: owner.sourceKey }, 'metadata', file) });
 	const initialRevision = await metadataFileVersion(file, true);
 	return {
 		attach(panel) {
@@ -54,7 +57,7 @@ export async function prepareMetadataPropertiesAdapter(owner: PresentationTarget
 			};
 			const subscriptions = vscode.Disposable.from(
 				onMetadataPresentationChange((uris, projects) => {
-					if (!uris || (uris.has(target.uri) && projects?.includes(target.projectKey))) {
+					if (!uris || (uris.has(target.uri) && projects?.includes(currentMetadataPresentationTarget(target).projectKey))) {
 						send();
 					}
 				}),

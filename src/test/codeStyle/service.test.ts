@@ -83,7 +83,7 @@ suite('Code Style: сервис', () => {
 		assert.deepStrictEqual(service.getIssues().issues, []);
 		assert.strictEqual((await service.dispatch('missing', {})).error?.code, 'unknownAction');
 	});
-	test('Ссылки пользовательских правил сериализуются и возвращаются независимыми копиями', () => {
+	test('Ссылки пользовательских правил сериализуются и возвращаются независимыми копиями', async () => {
 		open();
 		const references = [
 			{ title: 'Стандарт', url: 'https://example.com/standard', points: ['1', '3.2'] },
@@ -106,7 +106,7 @@ suite('Code Style: сервис', () => {
 		assert.deepStrictEqual(current.references, references);
 		assert.deepStrictEqual(current.references![0], { title: 'Стандарт', url: 'https://example.com/standard', points: ['1', '3.2'] });
 		assert.strictEqual(current.references!.length, 2);
-		service.updateUserRule(rule('with-links', { references: [references[1]] }));
+		await service.updateUserRule(rule('with-links', { references: [references[1]] }));
 		assert.deepStrictEqual(service.listRules().find(item => item.id === descriptor.id)?.references, [references[1]]);
 	});
 	test('Дескриптор возвращает объявленные параметры по порядку и копирует варианты перечисления', () => {

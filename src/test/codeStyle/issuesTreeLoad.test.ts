@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
+import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
@@ -81,6 +82,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		settings.safeRead = () => ({ settings: { ...effective, maxConcurrency: 8 } });
 		const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
 			vscode, '../../../shared/logger': { logger }, './identity': identity, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
+			'./gitCoverage': gitCoverage,
 			'./issueStore': { IssueStore },
 			'../sources/projectSource': { ...projects, projectByExplicitRoot: async () => e.project },
 		});

@@ -3,9 +3,12 @@ import { logger } from '../../../shared/logger';
 import { isAdopted } from '../../metadata/objectBelonging';
 import type { MetadataLeafTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSectionTreeItem } from '../../metadata/metadataTreeView';
 import { formatOfFile } from '../../../shared/objectPaths';
+import { deepestProject, onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
 import { canonicalFileUri, projectKeyOf, sourceKeyOf, targetKeyOf } from '../core/identity';
 import { isStoredFieldCollection, storedFieldCollection, storedFieldTypeKey, tabularSectionPath } from '../core/metadataPropertyKeys';
+import type { SourceRef } from '../core/types';
 import { getCodeStyleService } from '../registerCodeStyleFeature';
+import { codeStyleProjectRoots } from '../sources/projectSource';
 import { MetadataBadgeCache } from './metadataBadge';
 import { aggregateMetadataStatus, neutral, subtreeStatus, type MetadataPresentation, type PropertyDiagnostics } from './metadataStatus';
 
@@ -19,14 +22,41 @@ export interface PresentationTarget {
 	readonly uri: string;
 }
 
+type MetadataSource = Pick<SourceRef, 'root' | 'kind' | 'format'>;
+const targetSources = new WeakMap<PresentationTarget, MetadataSource>();
+
+function projectKeyForMetadataSource(root: string): string | undefined {
+	const project = deepestProject(codeStyleProjectRoots(projectsSnapshot()), root);
+	return project && projectKeyOf(project.root);
+}
+
+export function withMetadataSource<T extends PresentationTarget>(owner: PresentationTarget, target: T): T {
+	const source = targetSources.get(owner);
+	if (source) { targetSources.set(target, source); }
+	return target;
+}
+
+export function currentMetadataPresentationTarget(target: PresentationTarget): PresentationTarget {
+	const source = targetSources.get(target);
+	const projectKey = source && projectKeyForMetadataSource(source.root);
+	if (!source || !projectKey || projectKey === target.projectKey) { return target; }
+	const sourceKey = sourceKeyOf({ key: projectKey }, source);
+	const targetKey = targetKeyOf({ key: sourceKey }, 'metadata', vscode.Uri.parse(target.uri).fsPath);
+	return { ...target, projectKey, sourceKey, targetKey };
+}
+
 export function metadataPresentationTarget(projectRoot: string, uri: vscode.Uri | undefined,
 	objectType: string, belonging: string | undefined, sourceKind: string, sourceRoot?: string): PresentationTarget | undefined {
 	if (!uri || !sourceRoot || isAdopted(belonging) || !getCodeStyleService()) { return undefined; }
 	const kind = sourceKind === 'main' ? 'configuration' : sourceKind;
 	if (kind !== 'configuration' && kind !== 'extension') { return undefined; }
-	const projectKey = projectKeyOf(projectRoot);
-	const sourceKey = sourceKeyOf({ key: projectKey }, { kind, format: formatOfFile(uri.fsPath), root: sourceRoot });
-	return { projectKey, sourceKey, objectType, targetKey: targetKeyOf({ key: sourceKey }, 'metadata', uri.fsPath), uri: canonicalFileUri(uri.toString()) };
+	const projectKey = projectKeyForMetadataSource(sourceRoot) ?? projectKeyOf(projectRoot);
+	const source = { kind, format: formatOfFile(uri.fsPath), root: sourceRoot } satisfies MetadataSource;
+	const sourceKey = sourceKeyOf({ key: projectKey }, source);
+	const target = { projectKey, sourceKey, objectType, targetKey: targetKeyOf({ key: sourceKey }, 'metadata', uri.fsPath),
+		uri: canonicalFileUri(uri.toString()) };
+	targetSources.set(target, source);
+	return target;
 }
 
 export function metadataPresentation(target: PresentationTarget): MetadataPresentation {
@@ -34,7 +64,7 @@ export function metadataPresentation(target: PresentationTarget): MetadataPresen
 	if (!service) { return neutral; }
 	try {
 		if (target.objectType && !service.mayCheckMetadataObject(target.objectType)) { return neutral; }
-		const { pairStates, issues } = service.getIssues({ ...target, status: 'current' }, { includeScans: false });
+		const { pairStates, issues } = service.getIssues({ ...currentMetadataPresentationTarget(target), status: 'current' }, { includeScans: false });
 		const pairs = pairStates.filter(pair => pair.uri === target.uri);
 		const [owner] = pairs;
 		if (!owner) { return neutral; }
@@ -58,7 +88,8 @@ export function onMetadataPresentationChange(listener: (uris?: ReadonlySet<strin
 	if (!service) { return new vscode.Disposable(() => undefined); }
 	return vscode.Disposable.from(
 		service.onDidChangeIssues(event => listener(new Set(event.uris.map(canonicalFileUri)), event.projectKeys)),
-		service.onDidChangeRules(() => listener())
+		service.onDidChangeRules(() => listener()),
+		onDidChangeProjects(() => listener()),
 	);
 }
 
@@ -75,7 +106,7 @@ export class MetadataTreePresentation {
 			for (const uri of uris ?? this.rendered.keys()) {
 				for (const item of this.rendered.get(uri) ?? []) {
 					const target = ('owner' in item ? item.owner : item).presentationTarget;
-					if (target && (!projects || projects.includes(target.projectKey))) {
+					if (target && (!projects || projects.includes(currentMetadataPresentationTarget(target).projectKey))) {
 						this.cache.delete(target);
 						refresh(item);
 					}
