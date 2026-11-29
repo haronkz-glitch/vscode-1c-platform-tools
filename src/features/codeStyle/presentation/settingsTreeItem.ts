@@ -8,6 +8,17 @@ function checkbox(enabled: boolean, tooltip: string): vscode.TreeItem['checkboxS
 }
 
 export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Uri): vscode.TreeItem {
+	if (node.kind === 'checkMode') {
+		const item = new vscode.TreeItem('Режим проверки');
+		const next = node.mode === 'all' ? 'Текущие изменения' : 'Весь проект';
+		const label = node.modeError ? 'Ошибка настройки' : node.mode === 'changes' ? 'Текущие изменения' : 'Весь проект';
+		const status = node.gitState === 'checking' ? 'Проверка Git…' : node.reason;
+		item.id = node.id;
+		item.description = [label, status].filter(Boolean).join(' · ');
+		item.tooltip = [node.modeError, status, `Переключить на «${next}»`].filter(Boolean).join('\n');
+		item.command = { command: '1c-platform-tools.codeStyle.toggleCheckMode', title: 'Переключить режим проверки', arguments: [node] };
+		return item;
+	}
 	if (node.kind === 'rules' || node.kind === 'scope' || node.kind === 'sourceGroup') {
 		const grouped = node.kind === 'sourceGroup';
 		const label = grouped ? sourceGroups[node.sourceKind] : node.kind === 'scope' ? 'Область проверки' : 'Правила проверки';

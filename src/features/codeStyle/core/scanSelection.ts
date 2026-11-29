@@ -1,37 +1,58 @@
 import { filePath, prepareProjectSources } from '../sources/projectSource';
-import { canonicalFileUri } from './identity';
+import { canonicalFileUri, keyOfPath } from './identity';
+import type { ChangedTargets } from './checkScope';
 import { SOURCE_KINDS, type CodeStyleError, type ProjectRef, type ScanScope, type TargetDescriptor } from './types';
 
+function fileKind(file: string) {
+	if (/\.bsl$/i.test(file)) { return 'bsl'; }
+	if (/\.(xml|mdo)$/i.test(file)) { return 'metadata'; }
+	return undefined;
+}
+
 /** Resolve owners against every logical root once, including disabled, nested sources. */
-export function resolveScanSelection(project: ProjectRef, requested: ScanScope) {
+export function resolveScanSelection(project: ProjectRef, requested: ScanScope, changed?: ChangedTargets) {
 	const paths = prepareProjectSources(project);
-	const known = new Set(paths.roots.map(root => root.key));
+	const known = new Map(paths.roots.map(root => [root.key, root]));
 	const explicit = requested.sourceKeys && new Set(requested.sourceKeys);
 	const unknown = requested.sourceKeys?.filter(key => !known.has(key)) ?? [];
 	const fileOwners = new Map<string, string | undefined>();
 	const targetOwners = new Map<string, string | undefined>();
 	const owners = new Set<string>();
+	const excludedFiles = new Set<string>(), excludedTargets = new Set<string>();
 	if (requested.mode === 'partial') {
 		for (const uri of requested.files ?? []) {
 			const file = filePath(uri);
-			const owner = file && paths.sourceForFile(file)?.key;
+			const source = file ? paths.sourceForFile(file) : undefined;
+			const owner = source?.key;
 			fileOwners.set(uri, owner);
+			if (changed && source && file) {
+				const kind = fileKind(file);
+				if (kind && !changed.allowsFile(source, kind, file)) {
+					excludedFiles.add(uri);
+					continue;
+				}
+			}
 			if (owner) { owners.add(owner); }
 		}
 		for (const target of new Set([...(requested.targetKeys ?? []), ...(requested.pairs ?? []).map(pair => pair.targetKey)])) {
 			// Paths may contain separators used by targetKeyOfPathKey. Match a complete known key and kind.
 			for (let end = target.lastIndexOf('|'); end >= 0; end = target.lastIndexOf('|', end - 1)) {
 				const key = target.slice(0, end);
-				if (known.has(key) && SOURCE_KINDS.some(kind => target.startsWith('|' + kind + '|', end))) {
+				const source = known.get(key);
+				const kind = source && SOURCE_KINDS.find(kind => target.startsWith('|' + kind + '|', end));
+				if (source && kind) {
 					targetOwners.set(target, key);
-					owners.add(key);
+					const file = target.slice(end + kind.length + 2);
+					if (changed && kind === fileKind(file) && keyOfPath(file) === file && paths.sourceForFile(file)?.key === key &&
+						!changed.allowsFile(source, kind, file)) { excludedTargets.add(target); }
+					else { owners.add(key); }
 					break;
 				}
 				if (!end) { break; }
 			}
 		}
 	}
-	const candidates = [...known].filter(key => (!explicit || explicit.has(key)) &&
+	const candidates = [...known.keys()].filter(key => (!explicit || explicit.has(key)) &&
 		(requested.mode !== 'partial' || owners.has(key)));
 	return {
 		unknown,
@@ -61,9 +82,9 @@ export function resolveScanSelection(project: ProjectRef, requested: ScanScope) 
 		select(enabled: (key: string) => boolean) {
 			const allowed = (owner?: string) => !owner || enabled(owner);
 			const scope = requested.mode === 'full' ? requested : { ...requested,
-				files: requested.files?.filter(uri => allowed(fileOwners.get(uri))),
-				targetKeys: requested.targetKeys?.filter(key => allowed(targetOwners.get(key))),
-				pairs: requested.pairs?.filter(pair => allowed(targetOwners.get(pair.targetKey))),
+				files: requested.files?.filter(uri => allowed(fileOwners.get(uri)) && !excludedFiles.has(uri)),
+				targetKeys: requested.targetKeys?.filter(key => allowed(targetOwners.get(key)) && !excludedTargets.has(key)),
+				pairs: requested.pairs?.filter(pair => allowed(targetOwners.get(pair.targetKey)) && !excludedTargets.has(pair.targetKey)),
 			};
 			return { scope, sourceKeys: candidates.filter(enabled) };
 		},

@@ -17,6 +17,7 @@ import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as identity from '../../features/codeStyle/core/identity';
+import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import { logger } from '../../shared/logger';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
@@ -53,7 +54,7 @@ suite('Code Style: Planner', () => {
 			'./scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue,
 		});
 		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);
-		settings.safeRead = root => ({ ...safeRead(root), disabledSources });
+		settings.safeRead = root => ({ ...safeRead(root), disabledSources, checkMode: e.store.checkScope(e.project.key).mode });
 		planner = new subject.ScanPlanner(rules, sources, settings, new CodeStyleEngine(), e.store);
 	});
 	teardown(async () => { planner.dispose(); await e.cleanup(); });
@@ -70,6 +71,63 @@ suite('Code Style: Planner', () => {
 		const diff = e.store.sourceScope.apply(e.project.key, new Set(disabled));
 		e.store.removeSources(e.project.key, diff.disabled);
 	}
+	test('017: изменения ограничивают полное перечисление, частичные цели и пары до запуска поставщика', async () => {
+		const nested = await nestedModule();
+		const changed = new ChangedTargets(e.project, [{ path: projects.filePath(e.target.uri)!, exists: true }]);
+		e.store.applyCheckScope(e.project.key, { mode: 'changes', changed });
+		const enumerate = mock.method(sources.get('bsl')!, 'enumerate');
+		const full = { projectRoot: e.root, mode: 'full' } as const;
+		const result = await planner.scan(full, 'run-1', 1, token);
+		assert.deepEqual(result.actualTargets, [e.target.targetKey]);
+		assert.deepEqual(result.pairs.map(pair => pair.ruleId), ['test-a', 'test-b']);
+		assert.deepEqual(result.inventorySources, [e.target.sourceKey]);
+		assert.equal(result.checkMode, 'changes');
+		assert.equal(result.complete, true);
+		assert.deepEqual(enumerate.mock.calls[0].arguments[1].files, [e.target.uri]);
+		assert.deepEqual(enumerate.mock.calls[0].arguments[1].sourceKeys, [e.target.sourceKey]);
+		for (const selector of [{ files: [nested.uri] }, { targetKeys: [nested.targetKey] },
+			{ pairs: [{ ruleId: 'test-a', targetKey: nested.targetKey }] }]) {
+			const scope = { projectRoot: e.root, mode: 'partial' as const, ...selector };
+			const none = await planner.scan(scope, 'run-2', 2, token);
+			assert.equal(none.status, 'noApplicableRules');
+			assert.deepEqual(none.requested, scope);
+			assert.deepEqual(none.errors, []);
+		}
+		e.store.applyCheckScope(e.project.key, { mode: 'changes', changed: new ChangedTargets(e.project, []) });
+		const empty = await planner.scan(full, 'run-3', 3, token);
+		assert.equal(empty.complete, true);
+		assert.deepEqual([empty.inventoryTargetCount, empty.inventorySources, empty.actualTargets], [0, [], []]);
+		assert.equal(enumerate.mock.callCount(), 1);
+		assert.equal(e.store.recordScan(empty), true);
+		assert.equal(e.store.query({ projectKey: e.project.key }).complete, true);
+		assert.equal(e.store.query({ projectKey: e.project.key, targetKey: e.target.targetKey }).complete, false);
+	});
+	test('017: устаревший обход после повторного появления тех же путей не публикует результат', async () => {
+		const entered = deferred<void>(), release = deferred<void>();
+		resolving = () => { entered.resolve(); return release.promise; };
+		const selected = { mode: 'changes' as const, changed: new ChangedTargets(e.project,
+			[{ path: projects.filePath(e.target.uri)!, exists: true }]) };
+		e.store.applyCheckScope(e.project.key, selected);
+		const scan = planner.scan({ projectRoot: e.root, mode: 'full' }, 'run-1', 1, token);
+		await entered.promise;
+		e.store.applyCheckScope(e.project.key, { mode: 'all' });
+		e.store.applyCheckScope(e.project.key, selected);
+		release.resolve();
+		const result = await scan;
+		assert.deepEqual([result.status, result.complete, result.issues, result.pairs], ['stale', false, 0, []]);
+		assert.equal(e.store.recordScan(result), false);
+	});
+	test('017: неподдерживаемый явный файл диагностируется сам по себе и рядом с изменённым модулем', async () => {
+		const changed = new ChangedTargets(e.project, [{ path: projects.filePath(e.target.uri)!, exists: true }]);
+		e.store.applyCheckScope(e.project.key, { mode: 'changes', changed });
+		const bad = projects.fileUri(await e.write('Configuration.txt'));
+		const scan = (files: string[]) => planner.scan({ projectRoot: e.root, mode: 'partial', files }, 'run-1', 1, token);
+		const invalid = await scan([bad]);
+		assert.deepEqual([invalid.complete, invalid.status, invalid.errors[0]?.code], [false, 'unsupported', 'unsupportedSource']);
+		const mixed = await scan([bad, e.target.uri]);
+		assert.deepEqual([mixed.complete, mixed.status, mixed.actualTargets, mixed.errors[0]?.code],
+			[false, 'partial', [e.target.targetKey], 'unknownTarget']);
+	});
 	test('016: полный проход и объединение явных селекторов передают только владельцев выбранных целей', async () => {
 		const nested = await nestedModule();
 		const enumerate = mock.method(sources.get('bsl')!, 'enumerate');

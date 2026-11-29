@@ -5,7 +5,7 @@ import { resolveSettingsProject } from '../sources/sourceSettings';
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from './types';
 import type {
 	RuleCategory, ProjectSettings, ProjectSettingsState, EffectiveRuleSettings, RuleOptionDefinition,
-	ProjectRef, RuleDefinition, RuleSettingsChange, RuleSettingsPatch, SourceSettingsChange,
+	CheckMode, ProjectRef, RuleDefinition, RuleSettingsChange, RuleSettingsPatch, SourceSettingsChange,
 } from './types';
 import { projectKeyOf, stableHash } from './identity';
 import { RuleRegistry } from './ruleRegistry';
@@ -13,6 +13,7 @@ import { RuleRegistry } from './ruleRegistry';
 const log = logger.scope('code-style');
 const projectRulesKey = 'codeStyle.projectRules';
 const disabledSourcesKey = 'codeStyle.projectDisabledSources';
+const modesKey = 'codeStyle.projectCheckModes';
 const isRecord = (v: unknown): v is Record<string, unknown> =>
 	typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -23,6 +24,21 @@ function entry(record: Record<string, unknown>, key: string): unknown {
 
 function members(record: Record<string, unknown>): Record<string, unknown> {
 	return Object.fromEntries(Object.keys(record).map(key => [key, entry(record, key)]));
+}
+
+function modeMap(cfg: vscode.WorkspaceConfiguration): Record<string, unknown> {
+	const map: unknown = cfg.get(modesKey, {});
+	if (!isRecord(map)) { throw new Error(modesKey + ': ожидается объект.'); }
+	return map;
+}
+
+function modeFor(cfg: vscode.WorkspaceConfiguration, key: string): CheckMode {
+	const value = entry(modeMap(cfg), key);
+	if (value === undefined) { return 'all'; }
+	if (value !== 'all' && value !== 'changes') {
+		throw new Error(modesKey + '[' + key + ']: ожидается all или changes.');
+	}
+	return value;
 }
 
 function sourceConfiguration(cfg: vscode.WorkspaceConfiguration, projectKey: string) {
@@ -174,6 +190,26 @@ export class SettingsProvider {
 		return write;
 	}
 
+	updateCheckMode(root: string, mode: CheckMode, validate: (project: ProjectRef, change: boolean) => Promise<void>,
+		apply: (project: ProjectRef, state: ProjectSettingsState) => void): Promise<void> {
+		return this.enqueue(async () => {
+			if (mode !== 'all' && mode !== 'changes') { throw new Error('Неизвестный режим проверки Code Style.'); }
+			const project = await resolveSettingsProject(root);
+			const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(root));
+			const change = this.safeRead(root, cfg).checkMode !== mode;
+			await validate(project, change);
+			if (!change) { return; }
+			const current: unknown = cfg.get(modesKey, {});
+			const projects = isRecord(current) ? members(current) : {};
+			if (mode === 'all') { delete projects[project.key]; }
+			else { projects[project.key] = mode; }
+			await cfg.update(modesKey, projects, vscode.ConfigurationTarget.Global);
+			const after = this.safeRead(root);
+			apply(project, after);
+			if (after.checkMode !== mode) { throw new Error(after.checkModeError ?? 'Не удалось подтвердить режим проверки.'); }
+		});
+	}
+
 	updateSourceSettings(root: string, changes: readonly SourceSettingsChange[],
 		apply: (project: ProjectRef, state: ProjectSettingsState) => void): Promise<void> {
 		return this.enqueue(async () => {
@@ -242,6 +278,11 @@ export class SettingsProvider {
 
 	/** Settings errors are technical failures, never silent defaults. */
 	safeRead(root: string, cfg?: vscode.WorkspaceConfiguration): ProjectSettingsState {
+		let mode: Pick<ProjectSettingsState, 'checkMode' | 'checkModeError'>;
+		try {
+			cfg ??= vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(root));
+			mode = { checkMode: modeFor(cfg, projectKeyOf(root)) };
+		} catch (error) { mode = { checkModeError: error instanceof Error ? error.message : String(error) }; }
 		let disabledSources: readonly string[];
 		try {
 			cfg ??= vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(root));
@@ -250,21 +291,21 @@ export class SettingsProvider {
 		catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			log.error(message);
-			return { sourceError: message, error: message };
+			return { ...mode, sourceError: message, error: message };
 		}
 		try {
 			const ruleErrors: Record<string, string> = Object.create(null);
 			const settings = this.snapshot(this.configuration(root, cfg), ruleErrors);
 			const errors = Object.values(ruleErrors);
-			if (!errors.length) { return { settings, disabledSources }; }
+			if (!errors.length) { return { ...mode, settings, disabledSources }; }
 			const message = errors.join('\n');
 			log.error(message);
-			return { settings, ruleErrors: Object.freeze(ruleErrors), error: message, disabledSources };
+			return { ...mode, settings, ruleErrors: Object.freeze(ruleErrors), error: message, disabledSources };
 		}
 		catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			log.error(message);
-			return { error: message, disabledSources };
+			return { ...mode, error: message, disabledSources };
 		}
 	}
 }

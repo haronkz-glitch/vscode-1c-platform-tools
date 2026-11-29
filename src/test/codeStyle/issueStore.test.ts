@@ -15,6 +15,42 @@ suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('017: текущая ошибка области сохраняется после вытеснения истории другими проектами', () => {
+		const key = e.project.key, other = projectKeyOf(path.join(e.root, '..', 'neighbor'));
+		const error = { projectKey: key, code: 'gitStatusFailed', message: 'status failed' };
+		e.store.applyCheckScope(key, { mode: 'changes', error });
+		const scan: ScanResult = { runId: 'scan-0', projectKey: key, requested: { mode: 'full', projectRoot: e.root },
+			status: 'error', actualTargets: [], pairs: [], complete: false, issues: 0, errors: [error] };
+		e.store.recordScan(scan);
+		assert.deepEqual(e.store.query().errors, [error]);
+		for (let i = 1; i <= 101; i++) {
+			e.store.recordScan({ ...scan, runId: 'scan-' + i, projectKey: other, requested: { mode: 'full', projectRoot: other },
+				status: 'completed', complete: true, errors: [] });
+		}
+		assert.deepEqual(e.store.query({ projectKey: key }).errors, [error]);
+		assert.equal(e.store.query().complete, false);
+		assert.deepEqual(e.store.query({ projectKey: other }).errors, []);
+		assert.equal(e.store.query({ projectKey: other }).complete, true);
+		e.store.applyCheckScope(key, { mode: 'all' });
+		assert.deepEqual(e.store.query().errors, []);
+	});
+	test('017: запрос по URI вложенного проекта исключает ошибку области родителя', async () => {
+		const parent = projectKeyOf(path.dirname(e.root));
+		const error = { projectKey: parent, code: 'gitStatusFailed', message: 'parent status failed' };
+		e.store.applyCheckScope(parent, { mode: 'changes', error });
+		const scan: ScanResult = { runId: 'scan-1', projectKey: parent, requested: { mode: 'full', projectRoot: parent },
+			status: 'error', actualTargets: [], pairs: [], complete: false, issues: 0, errors: [error] };
+		e.store.recordScan(scan);
+		assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
+		e.store.recordScan({ ...scan, runId: 'scan-2', projectKey: e.project.key, requested: { mode: 'full', projectRoot: e.root },
+			actualTargets: [e.target.targetKey], status: 'completed', complete: true, issues: 1, errors: [] });
+		const child = e.store.query({ uri: e.target.uri });
+		assert.equal(child.complete, true);
+		assert.deepEqual(child.errors, []);
+		assert.deepEqual(child.scans.map(item => item.projectKey), [e.project.key]);
+		assert.deepEqual(e.store.query({ uri: fileUri(path.join(e.dir, 'Other.bsl')) }).errors, []);
+		assert.deepEqual(e.store.query({ uri: fileUri(path.join(parent, 'Module.bsl')) }).errors, [error]);
+	});
 	test('смена настройки обновляет только применимые цели, включая правило без сохранённой пары', async () => {
 		const registry = new RuleRegistry();
 		registerRules(registry);

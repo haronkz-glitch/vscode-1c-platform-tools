@@ -1,4 +1,4 @@
-import type { EffectiveRuleSettings, ProjectSettings, RuleDescriptor } from '../core/types';
+import type { CheckModeState, EffectiveRuleSettings, ProjectSettings, RuleDescriptor } from '../core/types';
 import { GROUPS, type GroupKey, type Grouping } from './issuesTreeModel';
 import type { ScopeSection, SettingsMessage, SourceGroup, SourceLeaf } from './sourceSettingsTree';
 
@@ -27,7 +27,11 @@ export interface RulesSection {
 	readonly children: (SettingsGroupNode | SettingsMessage)[];
 }
 
-export type SettingsTreeNode = SettingsGroupNode | SettingsRuleNode | RulesSection | ScopeSection | SourceGroup | SourceLeaf;
+export interface CheckModeNode extends CheckModeState {
+	readonly kind: 'checkMode';
+	readonly id: string;
+}
+export type SettingsTreeNode = CheckModeNode | SettingsGroupNode | SettingsRuleNode | RulesSection | ScopeSection | SourceGroup | SourceLeaf;
 
 export function buildSettingsTree(mode: Grouping, settings: ProjectSettings, descriptors: readonly RuleDescriptor[]): SettingsGroupNode[] {
 	const { projectKey } = settings;

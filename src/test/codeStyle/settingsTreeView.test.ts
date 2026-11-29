@@ -208,6 +208,8 @@ suite('Code Style: представление настроек', () => {
 			rules: { builtin: effective, user: { ...effective, ...enabled(root === b) } },
 		} }]));
 		service = {
+			getCheckModeState: async root => ({ projectKey: identity.projectKeyOf(root), mode: states.get(root)?.checkMode ?? 'all', gitState: 'available' }),
+			updateCheckMode: async (root, mode) => { states.set(root, { ...states.get(root), checkMode: mode }); },
 			getSettingsState: root => { reads.push(root); return states.get(root)!; },
 			listRules: () => rules,
 			getSourceSettingsState: async root => ({ projectKey: identity.projectKeyOf(root), sources: sources.get(root)! }),
@@ -238,9 +240,58 @@ suite('Code Style: представление настроек', () => {
 		}
 	});
 
+	test('строка режима переключает зафиксированный проект и игнорирует повторное нажатие во время записи', async () => {
+		const gate = deferred<void>(), persisted: string[] = [];
+		const save = service.updateCheckMode;
+		service.updateCheckMode = async (root, mode) => {
+			persisted.push(root);
+			await gate.promise;
+			await save(root, mode);
+		};
+		start();
+		await Promise.resolve();
+		const toggle = commands.get('1c-platform-tools.codeStyle.toggleCheckMode')!;
+		const node = provider.getChildren()[0], item = provider.getTreeItem(node);
+		assert.equal(item.description, 'Весь проект');
+		assert.match(String(item.tooltip), /Переключить на «Текущие изменения»/);
+		assert.equal(item.checkboxState, undefined);
+		const first = toggle(node);
+		await toggle(node);
+		changeProject(b);
+		await toggle(node);
+		gate.resolve();
+		await first;
+		assert.deepEqual(persisted, [a]);
+		assert.equal(provider.getTreeItem(provider.getChildren()[0]).description, 'Весь проект');
+		changeProject(a);
+		await Promise.resolve();
+		const current = provider.getChildren()[0];
+		assert.equal(provider.getTreeItem(current).description, 'Текущие изменения');
+		assert.equal(current.kind === 'checkMode' && current.id, item.id);
+		await toggle(current);
+		assert.equal(states.get(a)?.checkMode, 'all');
+	});
+
+	test('отложенное определение Git не изменяет новый проект, ошибка записи видна в настройках', async () => {
+		const delayed = deferred<Awaited<ReturnType<SettingsService['getCheckModeState']>>>();
+		const api = { ...service, getCheckModeState: (root: string) => root === a ? delayed.promise : service.getCheckModeState(root),
+			updateCheckMode: async () => { throw new Error('Git недоступен'); } };
+		start(api);
+		assert.match(String(provider.getTreeItem(provider.getChildren()[0]).description), /Проверка Git/);
+		changeProject(b);
+		await Promise.resolve();
+		delayed.resolve({ projectKey: identity.projectKeyOf(a), gitState: 'error', mode: 'changes', reason: 'тайм-аут' });
+		await Promise.resolve();
+		const node = provider.getChildren()[0];
+		assert.equal(provider.getTreeItem(node).description, 'Весь проект');
+		await commands.get('1c-platform-tools.codeStyle.toggleCheckMode')!(node);
+		assert.deepEqual(errors, ['Git недоступен']);
+		assert.equal(provider.getTreeItem(provider.getChildren()[0]).description, 'Весь проект');
+	});
+
 	test('область проверки группирует семь источников, сохраняет лист, группу и весь проект пакетно', async () => {
 		start();
-		assert.deepEqual(provider.getChildren().map(node => provider.getTreeItem(node).label), ['Область проверки', 'Правила проверки']);
+		assert.deepEqual(provider.getChildren().map(node => provider.getTreeItem(node).label), ['Режим проверки', 'Область проверки', 'Правила проверки']);
 		assert.equal(provider.getTreeItem(scope()).checkboxState, undefined);
 		assert.match(String(provider.getTreeItem(scope().children[0]).label), /Загрузка/);
 		await Promise.resolve();

@@ -4,6 +4,8 @@ import * as fs from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { CodeStyleService } from '../../features/codeStyle/service';
+import type { CheckModeGit } from '../../features/codeStyle/core/checkModeProjects';
+import type { GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
@@ -34,6 +36,64 @@ function folderUri(name: string): vscode.Uri {
 }
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
+	test('режим Git без панели обрабатывает ошибку, восстановление и commit при выключенной проверке по сохранению', async function () {
+		this.timeout(30_000);
+		const root = folderUri('standalone').fsPath, other = folderUri('minimal-1c-project').fsPath;
+		const key = projectKeyOf(root), modes = 'codeStyle.projectCheckModes', auto = 'codeStyle.scanOnSave';
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const previous = cfg.inspect(modes)?.globalValue, previousAuto = cfg.inspect(auto)?.globalValue;
+		const repository = { key, root }, updates = new vscode.EventEmitter<GitStatusResult>();
+		const clean: GitStatusResult = { state: 'available', snapshot: { repository, head: '1', branch: 'main', paths: new Map() } };
+		const unavailable = { state: 'unavailable', reason: 'Git недоступен' } as const;
+		let status: GitStatusResult = clean, available = false, reads = 0;
+		const git: CheckModeGit = {
+			resolve: async () => available ? { state: 'available', repository } : unavailable,
+			status: async () => { reads++; updates.fire(status); return status; },
+			watch: (_repo, listener) => updates.event(listener), pending: () => false, forget() {}, invalidate() {}, dispose() {},
+		};
+		let service: CodeStyleService | undefined;
+		try {
+			await cfg.update(auto, false, vscode.ConfigurationTarget.Global);
+			await cfg.update(modes, {}, vscode.ConfigurationTarget.Global);
+			await listCandidates();
+			service = new CodeStyleService(createMockExtensionContext(root), undefined, git);
+			assert.equal((await service.getCheckModeState(root)).mode, 'all');
+			await assert.rejects(service.updateCheckMode(root, 'changes'), /Git недоступен/);
+			assert.equal(reads, 0);
+			available = true;
+			await service.updateCheckMode(root, 'changes');
+			assert.equal((await service.getCheckModeState(root)).clean, true);
+			const before = reads;
+			await service.updateCheckMode(root, 'changes');
+			assert.equal(reads, before);
+			const scope = { projectKey: key };
+			assert.equal(service.getScanState(scope).complete, true);
+			status = { state: 'error', reason: 'тайм-аут Git' };
+			updates.fire(status);
+			assert.equal(service.getScanState(scope).complete, false);
+			assert.equal(service.getScanState(scope).errors[0]?.message, 'тайм-аут Git');
+			assert.equal((await service.getCheckModeState(root)).mode, 'changes');
+			status = clean;
+			updates.fire(status);
+			assert.equal(service.getScanState(scope).complete, true);
+			assert.equal((await service.getCheckModeState(other)).mode, 'all');
+			await service.dispose();
+			await assert.rejects(service.updateCheckMode(root, 'all'), /завершил/);
+			service = new CodeStyleService(createMockExtensionContext(root), undefined, git);
+			available = false;
+			assert.equal((await service.getCheckModeState(root)).gitState, 'unavailable');
+			await service.updateCheckMode(root, 'all');
+			assert.equal((await service.getCheckModeState(root)).mode, 'all');
+			await cfg.update(modes, { [key]: 'changes' }, vscode.ConfigurationTarget.Global);
+			assert.equal((await service.getCheckModeState(root)).reason, unavailable.reason);
+			await assert.rejects(service.updateCheckMode(root + '-unknown', 'all'), /Проект/);
+		} finally {
+			await service?.dispose();
+			updates.dispose();
+			await cfg.update(modes, previous, vscode.ConfigurationTarget.Global);
+			await cfg.update(auto, previousAuto, vscode.ConfigurationTarget.Global);
+		}
+	});
 	test('Выбор источника через сервис и settings.json действует до следующего запуска без открытой панели', async function () {
 		this.timeout(30_000);
 		const root = folderUri('standalone').fsPath, other = folderUri('minimal-1c-project').fsPath;

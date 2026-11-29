@@ -6,6 +6,8 @@ import { CodeStyleEngine } from './core/engine';
 import { IssueStore } from './core/issueStore';
 import { ScanPlanner } from './core/scanPlanner';
 import { ScanScheduler } from './core/scheduler';
+import { CheckModeProjects, type CheckModeGit } from './core/checkModeProjects';
+import { GitStatusProvider } from './git/gitStatus';
 import { CodeStyleEvents, type SettingsChangedEvent } from './core/events';
 import { SourceRegistry } from './sources/sourceRegistry';
 import { BslSourceProvider } from './sources/bslSource';
@@ -18,7 +20,7 @@ import { ActionDispatcher } from './actions/dispatcher';
 import { registerActions } from './actions/registerActions';
 import type { JsonValue, ActionContext, ActionResult } from './actions/types';
 import type {
-	IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
+	CheckMode, CheckModeState, IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
 	RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope, SourceSettingsChange, SourceSettingsState,
 } from './core/types';
 
@@ -47,6 +49,8 @@ export class CodeStyleService implements vscode.Disposable {
 	private readonly dispatcher: ActionDispatcher;
 	private readonly publisher: CodeStyleProblemsPublisher;
 	private readonly events: CodeStyleEvents;
+	private readonly modes: CheckModeProjects;
+	private readonly modeSubscription: vscode.Disposable;
 	private readonly settingsEmitter = new vscode.EventEmitter<SettingsChangedEvent>();
 	private readonly rulesEmitter = new vscode.EventEmitter<RulesChangedEvent>();
 	private changingRules = false;
@@ -58,7 +62,7 @@ export class CodeStyleService implements vscode.Disposable {
 
 	constructor(context: vscode.ExtensionContext, private readonly pool = new WorkerPool(
 		vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'worker.js').fsPath
-	)) {
+	), private readonly git: CheckModeGit = new GitStatusProvider()) {
 		registerRules(this.rules);
 		registerActions(this.actions);
 		this.settings = new SettingsProvider(this.rules);
@@ -67,7 +71,10 @@ export class CodeStyleService implements vscode.Disposable {
 		this.sources.register(new MetadataSourceProvider(context));
 		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool,
 			(key, state) => this.events.applySourceSettings(key, state));
-		this.scheduler = new ScanScheduler(this.planner, this.rules, this.store);
+		this.scheduler = new ScanScheduler(this.planner, this.rules, this.store, scope => this.modes.waitForBackground(scope));
+		this.modes = new CheckModeProjects(git, this.settings, this.store, this.scheduler,
+			projectKey => this.settingsEmitter.fire({ projectKey }));
+		this.modeSubscription = this.scheduler.onDidChangeScanState(result => this.modes.scanResult(result));
 		this.publisher = new CodeStyleProblemsPublisher(this.store);
 		const actionContext: ActionContext = {
 			listRules: () => this.listRules(),
@@ -80,7 +87,7 @@ export class CodeStyleService implements vscode.Disposable {
 		};
 		this.dispatcher = new ActionDispatcher(this.actions, actionContext);
 		this.events = new CodeStyleEvents(this.rules, this.settings, this.store, this.scheduler,
-			(event) => this.settingsEmitter.fire(event));
+			(event) => this.settingsEmitter.fire(event), this.modes);
 	}
 	readonly onDidChangeScanState = (listener: (state: ScanResult) => unknown, thisArgs?: unknown,
 		disposables?: vscode.Disposable[]): vscode.Disposable =>
@@ -160,6 +167,28 @@ export class CodeStyleService implements vscode.Disposable {
 			this.events.applySourceSettings(project.key, state, project);
 		});
 	}
+	async getCheckModeState(projectRoot: string): Promise<CheckModeState> {
+		this.ensureActive();
+		const project = await resolveSettingsProject(projectRoot);
+		this.ensureActive();
+		return this.modes.getState(project);
+	}
+	async updateCheckMode(projectRoot: string, mode: CheckMode): Promise<void> {
+		this.ensureActive();
+		await this.settings.updateCheckMode(projectRoot, mode, async (project, change) => {
+			this.ensureActive();
+			if (change && mode === 'changes') {
+				const result = await this.git.resolve(project.root, true);
+				this.ensureActive();
+				if (result.state !== 'available') { throw new Error(result.reason); }
+				await resolveSettingsProject(project.root);
+				this.ensureActive();
+			}
+		}, (project, state) => {
+			this.ensureActive();
+			this.modes.configure(project, state, true);
+		});
+	}
 	private ensureActive(): void {
 		if (this.disposed) { throw new Error('Сервис Code Style завершил работу.'); }
 	}
@@ -174,7 +203,8 @@ export class CodeStyleService implements vscode.Disposable {
 	applicableMetadataRules(pair: PairState): readonly Pick<RuleDefinition, 'id' | 'showSuccessBadge'>[] {
 		const descriptor = this.store.getTarget(pair);
 		const settings = this.getSettings(pair.projectKey);
-		if (!settings?.enabled || descriptor?.sourceKind !== 'metadata' ||
+		const scope = this.store.checkScope(pair.projectKey);
+		if (!settings?.enabled || descriptor?.sourceKind !== 'metadata' || (scope.mode !== 'all' && !scope.changed?.allows(descriptor)) ||
 			!this.store.sourceScope.snapshot(pair.projectKey).enabled(descriptor.sourceKey)) { return []; }
 		return this.rules.select(settings).filter(rule => this.rules.supportsTarget(rule.id, descriptor))
 			.map(({ id, showSuccessBadge }) => ({ id, showSuccessBadge }));
@@ -193,7 +223,7 @@ export class CodeStyleService implements vscode.Disposable {
 		return this.store.query(current);
 	}
 	getScanState(filter?: IssueFilter): IssueQueryResult { return this.store.query(filter); }
-	scan(scope: ScanScope): Promise<ScanResult> { return this.scheduler.run(scope); }
+	scan(scope: ScanScope): Promise<ScanResult> { return this.modes.scan(scope); }
 	scanProject(projectRoot: string, ruleIds?: readonly string[]): Promise<ScanResult> {
 		return this.scan({ projectRoot, mode: 'full', ruleIds });
 	}
@@ -210,6 +240,8 @@ export class CodeStyleService implements vscode.Disposable {
 		if (this.disposed) { return this.pool.dispose(); }
 		this.disposed = true;
 		this.events.dispose();
+		this.modeSubscription.dispose();
+		this.modes.dispose();
 		this.scheduler.dispose();
 		this.publisher.dispose();
 		this.store.dispose();

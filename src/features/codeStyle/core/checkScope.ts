@@ -1,0 +1,102 @@
+import * as path from 'node:path';
+import { filePath, fileUri, prepareProjectSources, sameOrUnderPathKey } from '../sources/projectSource';
+import { keyOfPath } from './identity';
+import type { CheckMode, CodeStyleError, ProjectRef, SourceKind, SourceRef, TargetDescriptor } from './types';
+
+export interface CheckScope {
+	readonly mode?: CheckMode;
+	readonly revision: number;
+	readonly branchKey?: string;
+	readonly changed?: ChangedTargets;
+	readonly error?: CodeStyleError;
+}
+
+interface SourceChanges {
+	source: SourceRef;
+	bsl: Map<string, string>;
+	metadata: Map<string, boolean>;
+	directories: Set<string>;
+}
+
+/** Build exact and ancestor indexes once. The same selection guards inventory, tickets and retained pairs. */
+export class ChangedTargets {
+	readonly pathCount: number;
+	private readonly sources = new Map<string, SourceChanges>();
+
+	constructor(project: ProjectRef, changes: Iterable<{ path: string; exists: boolean }>) {
+		const paths = prepareProjectSources(project);
+		let count = 0;
+		for (const { path: file, exists } of changes) {
+			const key = keyOfPath(file);
+			if (!sameOrUnderPathKey(key, project.key) || paths.isExcludedRoot(key)) { continue; }
+			count++;
+			const bsl = /\.bsl$/i.test(file);
+			if (bsl ? !exists : !/\.(xml|mdo)$/i.test(file)) { continue; }
+			const source = paths.sourceForPathKey(key);
+			if (!source || paths.excludedDirectory(path.dirname(file))) { continue; }
+			let group = this.sources.get(source.key);
+			if (!group) {
+				group = { source, bsl: new Map(), metadata: new Map(), directories: new Set() };
+				this.sources.set(source.key, group);
+			}
+			if (bsl) { group.bsl.set(key, file); continue; }
+			group.metadata.set(key, exists);
+			const root = keyOfPath(source.root);
+			for (let dir = path.dirname(key); !group.directories.has(dir); dir = path.dirname(dir)) {
+				group.directories.add(dir);
+				if (dir === root) { break; }
+			}
+		}
+		this.pathCount = count;
+	}
+
+	hasCandidates(enabled: (key: string) => boolean): boolean {
+		return [...this.sources.keys()].some(enabled);
+	}
+
+	hasSource(key: string, kind: SourceKind): boolean {
+		const group = this.sources.get(key);
+		return Boolean(kind === 'bsl' ? group?.bsl.size : kind === 'metadata' && group?.metadata.size);
+	}
+
+	bslFiles(sourceKeys: readonly string[]): string[] {
+		const uris: string[] = [];
+		for (const key of sourceKeys) {
+			for (const file of this.sources.get(key)?.bsl.values() ?? []) { uris.push(fileUri(file)); }
+		}
+		return uris;
+	}
+
+	allows(target: TargetDescriptor): boolean {
+		const group = this.sources.get(target.sourceKey);
+		const file = group && filePath(target.uri);
+		return Boolean(group && file && this.allowsFile(group.source, target.sourceKind, file, target.isSourceRoot));
+	}
+
+	allowsFile(source: SourceRef, kind: SourceKind, file: string, isRoot?: boolean): boolean {
+		const group = this.sources.get(source.key);
+		if (!group) { return false; }
+		const key = keyOfPath(file);
+		if (kind === 'bsl') { return group.bsl.has(key); }
+		if (kind !== 'metadata' || !/\.(xml|mdo)$/i.test(key)) { return false; }
+		const exact = group.metadata.get(key);
+		if (exact !== undefined) { return exact; } // An absent description takes precedence over changed children.
+		const entry = key === keyOfPath(source.entry);
+		const external = source.kind === 'report' || source.kind === 'processor';
+		if (isRoot || (entry && !external)) { return false; }
+		const directory = entry && external ? keyOfPath(source.root) :
+			source.format === 'edt' ? path.dirname(key) : key.slice(0, -path.extname(key).length);
+		return group.directories.has(directory);
+	}
+
+	sameSelection(other: ChangedTargets, enabled: (key: string) => boolean): boolean {
+		for (const key of new Set([...this.sources.keys(), ...other.sources.keys()])) {
+			if (!enabled(key)) { continue; }
+			const a = this.sources.get(key), b = other.sources.get(key);
+			if (!a || !b || a.bsl.size !== b.bsl.size || a.metadata.size !== b.metadata.size ||
+				[...a.bsl.keys()].some(file => !b.bsl.has(file)) ||
+				[...a.metadata].some(([file, exists]) => b.metadata.get(file) !== exists)) { return false; }
+		}
+		return true;
+	}
+}

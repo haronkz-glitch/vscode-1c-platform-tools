@@ -200,6 +200,7 @@ suite('mcpCommandPolicy: сборка и разбор', () => {
 suite('mcpCommandPolicy: служебные команды представлений', () => {
 	test('интерактивный импорт скриптов Code Style скрыт по точному идентификатору', () => {
 		assert.strictEqual(isCommandExposedToMcp('1c-platform-tools.codeStyle.importScript'), false);
+		assert.strictEqual(isCommandExposedToMcp('1c-platform-tools.codeStyle.toggleCheckMode'), false);
 		assert.strictEqual(isCommandExposedToMcp('1c-platform-tools.codeStyle.check'), true);
 	});
 

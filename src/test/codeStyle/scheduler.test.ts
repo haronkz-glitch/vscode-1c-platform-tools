@@ -105,6 +105,26 @@ suite('Code Style: очередь', () => {
 			time.restore();
 		}
 	});
+	test('отключение фоновой проверки отменяет запрос, ожидающий Git после debounce', async () => {
+		const time = clock(), gate = deferred<boolean>();
+		const schedulerWithGit = new Scheduler(scheduler['planner'], rules, e.store, () => gate.promise);
+		try {
+			schedulerWithGit.schedule(e.root, e.target.uri);
+			time.advance(300);
+			time.fire();
+			assert.equal(calls.length, 0);
+			schedulerWithGit.cancelProject(e.project.key, true);
+			gate.resolve(true);
+			await Promise.resolve();
+			assert.equal(calls.length, 0);
+			schedulerWithGit.scheduleSources(e.root, [e.target.sourceKey]);
+			time.advance(300);
+			time.fire();
+			schedulerWithGit.cancelProject(e.project.key, 'oldScope');
+			await Promise.resolve();
+			assert.deepEqual(calls.map(call => call.scope.sourceKeys), [[e.target.sourceKey]]);
+		} finally { gate.resolve(true); schedulerWithGit.dispose(); time.restore(); }
+	});
 	test('016: debounce удаляет пары, файлы и часть пакетной проверки отключённых источников', () => {
 		const time = clock();
 		try {

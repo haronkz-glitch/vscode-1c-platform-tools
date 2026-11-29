@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
 import * as identity from '../../features/codeStyle/core/identity';
+import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import * as scopes from '../../features/codeStyle/sources/metadataTreeScope';
@@ -67,6 +68,23 @@ suite('Code Style: метаданные', () => {
 	let h: Awaited<ReturnType<typeof isolatedProvider>>;
 	setup(async () => { e = await environment(); h = await isolatedProvider(e); await e.write('CommonModules/Test.xml', '<object/>'); });
 	teardown(async () => { await e.cleanup(); });
+	test('017: вспомогательный XML выбирает DTO объекта, удалённое описание исключает его даже при изменении дочернего XML', async () => {
+		const object = path.join(e.dir, 'CommonModules', 'Test.xml');
+		const aux = { path: path.join(e.dir, 'CommonModules', 'Test', 'Forms', 'Form.xml'), exists: false };
+		const root = { path: path.join(e.dir, 'Configuration.xml'), exists: true };
+		const select = async (...changes: { path: string; exists: boolean }[]) => {
+			const changed = new ChangedTargets(e.project, changes);
+			const result = await h.provider.enumerate(e.project, { allowsTarget: t => changed.allows(t) }, token);
+			assert.equal(result.complete, true);
+			return result.targets.map(t => t.uri);
+		};
+		assert.deepEqual(await select(aux), [projects.fileUri(object)]);
+		assert.deepEqual(await select(root), [projects.fileUri(root.path)]);
+		assert.deepEqual(await select({ path: path.join(e.dir, 'CommonModules/Test2/Ext/Form.xml'), exists: true }), []);
+		assert.deepEqual(await select({ path: projects.filePath(e.target.uri)!, exists: true }), []);
+		await fs.unlink(object);
+		assert.deepEqual(await select(aux, { path: object, exists: false }), []);
+	});
 	test('0026: descriptors сохраняют реальные пути, отсутствующая цель не синтезируется', async () => {
 		const result = await h.provider.enumerate(e.project, {}, token);
 		assert.ok(result.complete);
@@ -90,6 +108,11 @@ suite('Code Style: метаданные', () => {
 		assert.ok(mixed.complete);
 		assert.strictEqual(mixed.targets.length, 5);
 		assert.ok(mixed.targets.some(t => t.format === 'edt' && t.uri.endsWith('.mdo')));
+		const changed = new ChangedTargets(project, [{ path: path.join(edtDir, 'src/CommonModules/Test/Forms/F.xml'), exists: true }]);
+		const edt = await h.provider.enumerate(project, { sourceKeys: [...new Set(mixed.targets.filter(t => t.format === 'edt')
+			.map(t => t.sourceKey))], allowsTarget: t => changed.allows(t) }, token);
+		assert.equal(edt.complete, true);
+		assert.deepEqual(edt.targets.map(t => t.name), ['Test']);
 		h.tree.sources.splice(1);
 		await fs.unlink(path.join(e.dir, 'CommonModules/Test.xml'));
 		const missing = await h.provider.enumerate(e.project, {}, token);

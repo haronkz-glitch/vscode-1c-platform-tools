@@ -96,6 +96,7 @@ export interface SourceSelection {
 	readonly files?: readonly string[];
 	readonly targetKeys?: readonly string[];
 	readonly sourceKeys?: readonly string[];
+	readonly allowsTarget?: (target: TargetDescriptor) => boolean;
 }
 export interface WorkerBslReadPlan {
 	readonly kind: 'bsl-file';
@@ -180,11 +181,22 @@ export interface ProjectSettings {
 }
 
 export interface ProjectSettingsState {
+	readonly checkMode?: CheckMode;
+	readonly checkModeError?: string;
 	readonly settings?: ProjectSettings;
 	readonly error?: string;
 	readonly ruleErrors?: Readonly<Record<string, string>>;
 	readonly disabledSources?: readonly string[];
 	readonly sourceError?: string;
+}
+export interface CheckModeState {
+	readonly projectKey: string;
+	readonly mode?: CheckMode;
+	readonly modeError?: string;
+	readonly gitState: 'checking' | 'available' | 'unavailable' | 'error';
+	readonly reason?: string;
+	readonly clean?: boolean;
+	readonly changedTargetsState?: 'empty' | 'nonempty';
 }
 export interface SourceSettingsEntry extends Omit<SourceRef, 'key'> {
 	readonly sourceKey: string;
@@ -251,6 +263,7 @@ export interface RuleDefinition {
 	readonly fix?: (issue: Issue) => unknown;
 }
 export interface ScanPair { readonly ruleId: string; readonly targetKey: string }
+export type CheckMode = 'all' | 'changes';
 export interface ScanScope {
 	readonly projectRoot: string;
 	readonly mode: 'full' | 'partial';
@@ -281,6 +294,9 @@ export interface ScanResult {
 	readonly runId: string;
 	readonly projectKey: string;
 	readonly requested: ScanScope;
+	readonly checkMode?: CheckMode;
+	readonly checkScopeRevision?: number;
+	readonly inventoryTargetCount?: number;
 	readonly selectedRules?: readonly RuleSummary[];
 	readonly ruleRevisions?: Readonly<Record<string, string>>;
 	readonly registryRevision?: number;

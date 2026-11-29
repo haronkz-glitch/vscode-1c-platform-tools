@@ -8,6 +8,8 @@ import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
+import { CheckModeProjects, type CheckModeGit } from '../../features/codeStyle/core/checkModeProjects';
+import type { GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as projects from '../../features/codeStyle/sources/projectSource';
@@ -40,7 +42,8 @@ suite('Code Style: события', () => {
 	let cancelledRules: string[][];
 	let settingsEvents: string[];
 	let rules: RuleRegistry;
-	let createEvents: (rules: RuleRegistry) => CodeStyleEvents;
+	let createEvents: (rules: RuleRegistry, modes?: CheckModeProjects) => CodeStyleEvents;
+	let queue: ScanScheduler;
 	let settings: SettingsProvider;
 	let auto: boolean;
 	let scopes: unknown[][];
@@ -88,7 +91,7 @@ suite('Code Style: события', () => {
 			return result.settings ? { ...result, settings: { ...result.settings, scanOnSave: auto,
 				rules: Object.fromEntries(Object.entries(result.settings.rules).map(([id, value]) => [id, { ...value, revision: 'r1' }])) } } : result;
 		};
-		const queue = { cancelForFile: () => undefined, cancelProject: (_key: string, backgroundOnly?: boolean) => {
+		queue = { scopeResult: () => undefined, cancelForFile: () => undefined, cancelProject: (_key: string, backgroundOnly?: boolean) => {
 			if (backgroundOnly) { pendingSources.length = 0; }
 		},
 			cancelSources: () => undefined, scheduleSources: (root: string, keys: string[]) => {
@@ -129,7 +132,7 @@ suite('Code Style: события', () => {
 		const projectEvents = await loadSubject('core/eventProjects.ts', dependencies);
 		const subject = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>(
 			'core/events.ts', { ...dependencies, './eventProjects': projectEvents });
-		createEvents = registry => new subject.CodeStyleEvents(registry, settings, e.store, queue, event => settingsEvents.push(event.projectKey));
+		createEvents = (registry, modes) => new subject.CodeStyleEvents(registry, settings, e.store, queue, event => settingsEvents.push(event.projectKey), modes);
 		events = createEvents(rules);
 		await settle();
 		assert.deepStrictEqual(scopes, [[e.root]]);
@@ -141,6 +144,45 @@ suite('Code Style: события', () => {
 			signal.dispose();
 		}
 		await e.cleanup();
+	});
+	test('включение источника ждёт свежего статуса, смена раскладки восстанавливает проход при том же наборе путей', async () => {
+		events.dispose();
+		auto = false;
+		const read = settings.safeRead.bind(settings), source = e.target.sourceKey;
+		let disabled = [source];
+		settings.safeRead = root => ({ ...read(root), checkMode: 'changes', disabledSources: disabled });
+		const gate = deferred<void>(), updates = new vscode.EventEmitter<GitStatusResult>();
+		const repository = { key: e.project.key, root: e.root }, file = vscode.Uri.parse(e.target.uri).fsPath;
+		const snapshot = { repository, head: '1', branch: 'main', paths: new Map([[identity.keyOfPath(file), { path: file, exists: true }]]) };
+		const git: CheckModeGit = {
+			resolve: async () => ({ state: 'available', repository }),
+			status: async () => { await gate.promise; const result = { state: 'available' as const, snapshot }; updates.fire(result); return result; },
+			watch: (_repository, listener) => updates.event(listener), pending: () => false,
+			invalidate() {}, forget() {}, dispose: () => updates.dispose(),
+		};
+		const modes = new CheckModeProjects(git, settings, e.store, queue, () => {});
+		try {
+			events = createEvents(rules, modes);
+			await settle();
+			disabled = [];
+			configuration.fire({ affectsConfiguration: name =>
+				['1c-platform-tools.codeStyle', '1c-platform-tools.codeStyle.projectDisabledSources'].includes(name) });
+			assert.deepEqual(scopes, []);
+			gate.resolve();
+			await modes.getState(e.project);
+			assert.deepEqual(scopes, [[e.root, [source]]]);
+			auto = true;
+			scopes.length = 0;
+			projectsNow = [{ ...e.project, excludedRoots: [path.join(e.root, 'new-child')] }];
+			layoutChanged.fire();
+			await settle();
+			await modes.getState(projectsNow[0]);
+			assert.deepEqual(scopes, [[e.root]]);
+			const revision = e.store.inventoryRevision(e.project.key);
+			const xml = vscode.Uri.file(path.join(e.target.sourceRoot, 'restored.xml'));
+			await events['changedFile'](xml);
+			assert.equal(e.store.inventoryRevision(e.project.key), revision);
+		} finally { gate.resolve(); modes.dispose(); }
 	});
 	test('Сохранение, создание и удаление в отключённом источнике не читают файл, включение планируется один раз', async () => {
 		auto = false;
@@ -165,6 +207,18 @@ suite('Code Style: события', () => {
 		changeSelection(); changeSelection();
 		assert.deepStrictEqual(scopes, [[e.root, [sourceKey]]]);
 		assert.deepStrictEqual(settingsEvents, [key, key]);
+	});
+	test('зависимые пары повторно проверяют scanOnSave после ожидания Git', async () => {
+		assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
+		let release: (() => void) | undefined;
+		events['projects'].afterStatus = (_key, _id, schedule) => { release = schedule; };
+		events['rescheduleAffected'](e.store.invalidateUri(e.target.uri));
+		assert.ok(release);
+		auto = false;
+		configuration.fire({ affectsConfiguration: name =>
+			['1c-platform-tools.codeStyle', '1c-platform-tools.codeStyle.scanOnSave'].includes(name) });
+		release();
+		assert.deepEqual(scopes, []);
 	});
 	const withExtension = async () => {
 		const file = await e.write('Extra/Module.bsl', 'old');

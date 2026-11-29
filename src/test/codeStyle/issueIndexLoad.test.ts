@@ -7,6 +7,7 @@ import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import * as scanSummary from '../../features/codeStyle/core/scanSummary';
 import * as sourceScope from '../../features/codeStyle/core/sourceScope';
+import * as checkScope from '../../features/codeStyle/core/checkScope';
 import * as types from '../../features/codeStyle/core/types';
 import type { BucketChanges, IssueIndex } from '../../features/codeStyle/core/issueIndex';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
@@ -64,7 +65,7 @@ suite('Code Style: нагрузка индекса', () => {
 				}
 			}
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
-				'./sourceScope': sourceScope,
+				'./sourceScope': sourceScope, './checkScope': checkScope,
 				vscode, '../../../shared/projectLayout': layout, '../sources/projectSource': projects,
 				'./identity': identity, './sourceVersion': sourceVersion, './scanSummary': scanSummary, './issueIndex': { IssueIndex: MeasuredIndex },
 				'./bslBatch': { ...bslBatch, finalBslVersions: async (uri: string) => new Map([[uri, 'fixture']]) },
@@ -108,6 +109,21 @@ suite('Code Style: нагрузка индекса', () => {
 			assert.ok(results[0].mapVisits < 1000);
 			assert.deepEqual(results[0], results[1]);
 			console.log('012-06-0016 store visits 100k / 300k', JSON.stringify(results));
+			const changes: number[] = [];
+			active.onDidChange(change => changes.push(change.uris.length));
+			const select = (...files: number[]) => active.applyCheckScope(e.project.key, { mode: 'changes',
+				changed: new checkScope.ChangedTargets(e.project, files.map(n => ({
+					path: projects.filePath(e.target.uri + '-' + n + '.bsl')!, exists: true,
+				}))) });
+			select(1, 2);
+			assert.equal(active.getIssueTreeSummary('severity').total, 200);
+			select(2);
+			assert.equal(active.getPairStates().length, 1);
+			assert.equal(active.getIssues({ status: 'all' }).length, 100);
+			select();
+			assert.equal(active.getIssueTreeSummary('area').total, 0);
+			assert.equal(active.getPairStates({ status: 'all' }).length, 0);
+			assert.deepEqual(changes, [2998, 1, 1]);
 		} finally { measured = false; store?.dispose(); await e.cleanup(); }
 	});
 });

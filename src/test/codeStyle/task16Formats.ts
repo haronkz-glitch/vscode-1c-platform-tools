@@ -1,15 +1,79 @@
 import * as assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import type * as vscode from 'vscode';
+import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import { keyOfPath } from '../../features/codeStyle/core/identity';
-import type { ProjectRef } from '../../features/codeStyle/core/types';
+import type { ProjectRef, TargetDescriptor } from '../../features/codeStyle/core/types';
+import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
 import { treeRoutes, treeScope } from '../../features/codeStyle/sources/metadataTreeScope';
 import { prepareProjectSources } from '../../features/codeStyle/sources/projectSource';
 import { loadProjectMetadataTree, projectMetadataTreeParams } from '../../features/metadata/metadataTreeService';
 import { externalEntry, type ExternalRoot } from '../../shared/projectLayout';
 import { token } from './helpers';
+
+const exec = promisify(execFile);
+
+async function checkChangedMetadata(project: ProjectRef, provider: MetadataSourceProvider, object: TargetDescriptor,
+	configuration: TargetDescriptor, report: TargetDescriptor): Promise<void> {
+	const git = (...args: string[]) => exec('git', ['-C', project.root, ...args], { windowsHide: true });
+	const readGit = new GitStatusProvider();
+	const objectFile = object.metadata!.objectFile;
+	assert.ok(object.name);
+	const moduleDirectory = object.format === 'designer'
+		? path.join(path.dirname(objectFile), object.name, 'Ext') : path.dirname(objectFile);
+	const auxiliary = path.join(moduleDirectory, 'Auxiliary.xml');
+	const module = path.join(moduleDirectory, 'Module.bsl');
+	await fs.mkdir(moduleDirectory, { recursive: true });
+	await fs.writeFile(auxiliary, '<Auxiliary/>');
+	await fs.writeFile(module, '');
+	await git('init', '-q');
+	await git('add', '.');
+	await git('-c', 'user.name=Code Style Test', '-c', 'user.email=code-style@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Baseline');
+	try {
+		const found = await readGit.resolve(project.root);
+		assert.equal(found.state, 'available');
+		const select = async (expected: TargetDescriptor[], sourceKeys?: string[], complete = true) => {
+			const result = await readGit.status(found.repository);
+			assert.equal(result.state, 'available');
+			const changed = new ChangedTargets(project, result.snapshot.paths.values());
+			const selected = (sourceKeys ?? [object.sourceKey, report.sourceKey]).filter(key => changed.hasSource(key, 'metadata'));
+			const inventory = await provider.enumerate(project, {
+				sourceKeys: selected, allowsTarget: target => changed.allows(target),
+			}, token);
+			assert.equal(inventory.complete, complete, JSON.stringify(inventory.errors));
+			if (!complete) { assert.ok(inventory.errors.some(error => error.code === 'metadataTargetFailed')); }
+			assert.deepEqual(inventory.targets.map(target => target.targetKey).sort(), expected.map(target => target.targetKey).sort());
+			return inventory.targets;
+		};
+		await fs.appendFile(module, '\n');
+		await select([]);
+		await fs.appendFile(objectFile, '\n');
+		const [selected] = await select([object]);
+		assert.equal((await provider.read(project, selected, token)).dto?.internalName, object.name);
+		await git('restore', '--', path.relative(project.root, objectFile));
+		await fs.unlink(auxiliary);
+		await select([object]);
+		const configurationFile = configuration.metadata!.objectFile;
+		await fs.appendFile(configurationFile, '\n');
+		await fs.appendFile(report.metadata!.objectFile, '\n');
+		await select([object, configuration, report]);
+		await select([object, configuration], [object.sourceKey]);
+		await fs.unlink(objectFile);
+		await select([configuration, report], undefined, false);
+		const entryText = await fs.readFile(configurationFile, 'utf8');
+		const reference = object.format === 'designer' ? `<CommonModule>${object.name}</CommonModule>` :
+			`<commonModules>CommonModule.${object.name}</commonModules>`;
+		assert.ok(entryText.includes(reference));
+		await fs.writeFile(configurationFile, entryText.replace(reference, ''));
+		await select([configuration, report]);
+		await git('restore', '--', '.');
+		await select([]);
+	} finally { readGit.dispose(); }
+}
 
 export async function checkScopedMetadata(original: ProjectRef, context: vscode.ExtensionContext): Promise<void> {
 	const format = original.layout.configuration!.format;
@@ -65,6 +129,10 @@ export async function checkScopedMetadata(original: ProjectRef, context: vscode.
 		.map(t => keyOfPath(t.metadata!.objectFile)).sort());
 	await expectSubset([extension.key]);
 	assert.deepEqual((await provider.enumerate(project, {}, token)).targets, all.targets);
+	const primaryObject = all.targets.find(t => t.sourceKey === main.key && t.objectType === 'CommonModule')!;
+	const primaryEntry = all.targets.find(t => t.sourceKey === main.key && t.isSourceRoot)!;
+	const report = all.targets.find(t => t.objectType === 'ExternalReport')!;
+	await checkChangedMetadata(project, provider, primaryObject, primaryEntry, report);
 	await fs.writeFile(main.entry, '<invalid');
 	await expectSubset([extension.key]);
 	if (format === 'designer') {

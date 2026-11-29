@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { sameOrUnder } from '../../../shared/projectLayout';
 import { logger } from '../../../shared/logger';
@@ -10,6 +11,7 @@ import type { RuleRegistry } from './ruleRegistry';
 import type { SettingsProvider } from './settings';
 import type { IssueStore } from './issueStore';
 import type { ScanScheduler } from './scheduler';
+import type { CheckModeProjects } from './checkModeProjects';
 import type { ProjectRef, ProjectSettings, ProjectSettingsState, SourceKind, SourceRef } from './types';
 
 const log = logger.scope('code-style');
@@ -21,6 +23,7 @@ export interface KnownProject {
 	settings?: ProjectSettings;
 	kinds: readonly SourceKind[];
 	watchers?: vscode.Disposable;
+	gitMarkers?: vscode.Disposable;
 }
 
 export interface SettingsChangedEvent { readonly projectKey: string }
@@ -57,6 +60,7 @@ export class EventProjects implements vscode.Disposable {
 		private readonly onFileChanged: (uri: vscode.Uri, created?: boolean) => void,
 		private readonly onFileDeleted: (uri: vscode.Uri) => void,
 		private readonly onSettingsChanged: (event: SettingsChangedEvent) => void,
+		private readonly modes?: CheckModeProjects,
 	) {
 		this.subscriptions = [
 			onDidChangeProjectLayout(() => this.refresh()),
@@ -70,6 +74,10 @@ export class EventProjects implements vscode.Disposable {
 			}),
 			vscode.workspace.onDidChangeConfiguration(event => this.configurationChanged(event)),
 		];
+		if (modes) {
+			this.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => modes.recheck()),
+				vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) { modes.recheck(); } }));
+		}
 		this.refresh();
 	}
 	owner(file: string): KnownProject | undefined {
@@ -87,10 +95,14 @@ export class EventProjects implements vscode.Disposable {
 		const selection = this.store.sourceScope.snapshot(known.project.key);
 		return known.kinds.length > 0 && known.paths.roots.some(source => selection.enabled(source.key));
 	}
+	afterStatus(key: string, id: string, schedule: () => void): void {
+		if (!this.modes?.signal(key, id, schedule)) { schedule(); }
+	}
 	applySourceSettings(key: string, state: ProjectSettingsState, project?: ProjectRef): boolean {
 		const known = this.known.get(key);
 		if (project) { this.explicit.set(key, project); }
 		const resolved = this.explicit.get(key) ?? known?.project;
+		if (resolved) { this.modes?.configure(resolved, state); }
 		const sources = resolved && (resolved === known?.project ? known.paths.roots : sourceRoots(resolved));
 		const wasInvalid = this.store.sourceScope.snapshot(key).disabled === undefined;
 		const change = this.store.sourceScope.apply(key, state.sourceError ? undefined : new Set(state.disabledSources),
@@ -111,7 +123,12 @@ export class EventProjects implements vscode.Disposable {
 			if (change.enabled.length && state.settings?.enabled && this.rules.select(state.settings).length) {
 				const current = sources && new Set(sources.map(source => source.key));
 				const enabled = current ? change.enabled.filter(key => current.has(key)) : change.enabled;
-				if (enabled.length) { this.scheduler.scheduleSources(resolved?.root ?? key, enabled); }
+				if (enabled.length) {
+					this.afterStatus(key, JSON.stringify(['sources', enabled]), () => {
+						const scope = this.store.sourceScope.snapshot(key);
+						this.scheduler.scheduleSources(resolved?.root ?? key, enabled.filter(source => scope.enabled(source)));
+					});
+				}
 			}
 		}
 		this.onSettingsChanged({ projectKey: key });
@@ -119,7 +136,22 @@ export class EventProjects implements vscode.Disposable {
 	}
 	private watch(known: KnownProject): void {
 		known.kinds = known.settings ? [...new Set(this.rules.select(known.settings).flatMap(rule => rule.sourceKinds))] : [];
-		if (!known.kinds.length) {
+		const changes = this.modes?.isChanges(known.project.key);
+		if (changes && this.modes && !known.gitMarkers) {
+			const watchers: vscode.Disposable[] = [];
+			const signal = (uri: vscode.Uri) => {
+				if (uri.path.endsWith('/.git')) { this.modes!.recheck(known.project.key); }
+				else if (this.modes!.ownsGitFile(known.project.key, uri.fsPath)) { this.modes!.signal(known.project.key); }
+			};
+			for (let dir = known.project.root; ; dir = path.dirname(dir)) {
+				const pattern = dir === known.project.root ? '{.git,**/.gitignore}' : '{.git,.gitignore}';
+				const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), pattern));
+				watchers.push(watcher, watcher.onDidCreate(signal), watcher.onDidChange(signal), watcher.onDidDelete(signal));
+				if (dir === path.dirname(dir)) { break; }
+			}
+			known.gitMarkers = vscode.Disposable.from(...watchers);
+		} else if (!changes) { known.gitMarkers?.dispose(); known.gitMarkers = undefined; }
+		if (!known.kinds.length && !changes) {
 			known.watchers?.dispose();
 			known.watchers = undefined;
 			return;
@@ -177,10 +209,12 @@ export class EventProjects implements vscode.Disposable {
 				const unconfirmed = missing.filter((_, index) => uncertain[index]);
 				if (old?.signature === signature && unconfirmed.length === old.unconfirmed.length) { continue; }
 				old?.watchers?.dispose();
+				old?.gitMarkers?.dispose();
 				const state = this.settings.safeRead(project.root);
 				const known: KnownProject = { project, paths, signature, unconfirmed, kinds: [], settings: state.settings };
 				this.known.set(project.key, known);
 				this.explicit.delete(project.key);
+				this.modes?.configure(project, state, false, !!old);
 				this.applySourceSettings(project.key, state);
 				this.watch(known);
 				if (old) {
@@ -199,15 +233,17 @@ export class EventProjects implements vscode.Disposable {
 					});
 					this.scheduler.cancelProject(project.key);
 				}
-				if (schedule && this.auto(known)) { this.scheduler.schedule(project.root); }
+				if (schedule && state.checkMode !== 'changes' && this.auto(known)) { this.scheduler.schedule(project.root); }
 			}
 			if (complete) {
 				for (const key of this.explicit.keys()) {
-					if (!present.has(key)) { this.explicit.delete(key); }
+					if (!present.has(key)) { this.explicit.delete(key); this.modes?.remove(key); }
 				}
 				for (const [key, old] of this.known) {
 					if (present.has(key)) { continue; }
 					old.watchers?.dispose();
+					old.gitMarkers?.dispose();
+					this.modes?.remove(key);
 					this.known.delete(key);
 					this.scheduler.cancelProject(key);
 					this.store.removeProject(key);
@@ -220,7 +256,9 @@ export class EventProjects implements vscode.Disposable {
 	}
 	private configurationChanged(event: vscode.ConfigurationChangeEvent): void {
 		const section = '1c-platform-tools.codeStyle';
-		if (this.disposed || !event.affectsConfiguration(section)) { return; }
+		if (this.disposed) { return; }
+		if (event.affectsConfiguration('git.path')) { this.modes?.recheck(); }
+		if (!event.affectsConfiguration(section)) { return; }
 		const snapshot = projectsSnapshot();
 		const roots = new Set([...this.known.keys(), ...this.explicit.keys(), ...[...snapshot.projects, ...snapshot.candidates].map(p => projectKeyOf(p.root))]);
 		for (const folder of vscode.workspace.workspaceFolders ?? []) {
@@ -234,10 +272,15 @@ export class EventProjects implements vscode.Disposable {
 				const known = this.known.get(root);
 				const state = this.settings.safeRead(known?.project.root ?? root);
 				const scope = vscode.Uri.file(root);
-				const sourcesOnly = event.affectsConfiguration(section + '.projectDisabledSources', scope) &&
-					!['enabled', 'scanOnSave', 'maxConcurrency', 'categories', 'rules', 'projectRules']
-						.some(name => event.affectsConfiguration(section + '.' + name, scope));
-				if (sourcesOnly) {
+				const rulesChanged = ['enabled', 'scanOnSave', 'maxConcurrency', 'categories', 'rules', 'projectRules']
+					.some(name => event.affectsConfiguration(section + '.' + name, scope));
+				const sourcesChanged = event.affectsConfiguration(section + '.projectDisabledSources', scope);
+				if (event.affectsConfiguration(section + '.projectCheckModes', scope)) {
+					const project = known?.project ?? this.explicit.get(root);
+					if (project) { this.modes?.configure(project, state, true); if (known) { this.watch(known); } }
+					if (!rulesChanged && !sourcesChanged) { continue; }
+				}
+				if (sourcesChanged && !rulesChanged) {
 					this.applySourceSettings(root, state);
 					continue;
 				}
@@ -259,10 +302,14 @@ export class EventProjects implements vscode.Disposable {
 						if (!settings.scanOnSave) {
 							if (wasAutomatic) { this.scheduler.cancelProject(root, true); }
 						} else if (known && this.auto(known)) {
-							if (!wasAutomatic) { this.scheduler.schedule(known.project.root); }
-							else {
-								const enabled = [...changed].filter(id => settings.rules[id]?.enabled);
-								if (enabled.length) { this.scheduler.schedule(known.project.root, undefined, enabled); }
+							const enabled = wasAutomatic ? [...changed].filter(id => settings.rules[id]?.enabled) : undefined;
+							if (!enabled || enabled.length) {
+								this.afterStatus(root, JSON.stringify(['rules', enabled]), () => {
+									if (this.auto(known)) {
+										if (enabled) { this.scheduler.schedule(known.project.root, undefined, enabled); }
+										else { this.scheduler.schedule(known.project.root); }
+									}
+								});
 							}
 						}
 					}
@@ -275,7 +322,7 @@ export class EventProjects implements vscode.Disposable {
 	dispose(): void {
 		if (this.disposed) { return; }
 		this.disposed = true;
-		for (const known of this.known.values()) { known.watchers?.dispose(); }
+		for (const known of this.known.values()) { known.watchers?.dispose(); known.gitMarkers?.dispose(); }
 		for (const disposable of this.subscriptions) { disposable.dispose(); }
 		this.known.clear();
 		this.explicit.clear();

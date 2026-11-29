@@ -46,7 +46,7 @@ suite('Code Style: настройки', () => {
 				...restore(section, scope),
 				get: (key: string, fallback?: unknown) => Object.hasOwn(values, key) ? values[key] : fallback,
 				update: async (key: string, value: unknown, target: vscode.ConfigurationTarget) => {
-					assert.ok(['codeStyle.projectRules', 'codeStyle.projectDisabledSources'].includes(key));
+					assert.ok(['codeStyle.projectRules', 'codeStyle.projectDisabledSources', 'codeStyle.projectCheckModes'].includes(key));
 					assert.strictEqual(target, vscode.ConfigurationTarget.Global);
 					writes++;
 					await Promise.resolve();
@@ -61,6 +61,31 @@ suite('Code Style: настройки', () => {
 		settings = new Provider(rules);
 	});
 	teardown(async () => { vscode.workspace.getConfiguration = restore; await e.cleanup(); });
+	test('Режим проекта восстанавливается после невалидной настройки и разделяет очередь записи с правилами и источниками', async () => {
+		const name = 'codeStyle.projectCheckModes', key = e.project.key, other = identity.projectKeyOf(e.dir);
+		const noop = async () => {};
+		assert.equal(settings.safeRead(e.root).checkMode, 'all');
+		values[name] = { [key]: 'bad', [other]: 'changes' };
+		assert.match(settings.safeRead(e.root).checkModeError!, /projectCheckModes/);
+		const revision = settings.revisionFor(e.root, 'test-a');
+		await Promise.all([
+			settings.updateCheckMode(e.root, 'changes', noop, noop),
+			settings.updateSourceSettings(e.root, [{ sourceKey: e.target.sourceKey, enabled: false }], noop),
+			settings.updateRuleSettings(e.root, [{ ruleId: 'test-b', patch: { enabled: true } }]),
+			settings.updateCheckMode(e.root, 'changes', noop, noop),
+		]);
+		assert.equal(writes, 3);
+		assert.equal(new Provider(rules).safeRead(e.root).checkMode, 'changes');
+		assert.equal(settings.revisionFor(e.root, 'test-a'), revision);
+		rejectWrite = true;
+		await assert.rejects(settings.updateCheckMode(e.root, 'all', noop, noop), /Отказ записи/);
+		assert.equal(settings.safeRead(e.root).checkMode, 'changes');
+		rejectWrite = false;
+		await settings.updateCheckMode(e.root, 'all', noop, noop);
+		assert.deepEqual(values[name], { [other]: 'changes' });
+		await assert.rejects(settings.updateCheckMode(e.dir, 'all', noop, noop), /Проект/);
+		await assert.rejects(settings.updateCheckMode(e.root, 'x' as types.CheckMode, noop, noop), /режим/);
+	});
 	test('Область проверки сохраняет буквальные ключи и отсутствующие источники, общая очередь не теряет изменения', async () => {
 		const key = 'codeStyle.projectDisabledSources', project = e.project.key, sourceKey = e.target.sourceKey;
 		const missing = sourceKey + '.old', other = 'C:/a.b';

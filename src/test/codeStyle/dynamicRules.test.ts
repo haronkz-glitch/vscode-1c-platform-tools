@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
+import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
+import { CheckModeProjects } from '../../features/codeStyle/core/checkModeProjects';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
@@ -92,6 +94,7 @@ suite('Code Style: динамическое управление правила�
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', { ...deps, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue });
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
+			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
 			'./sources/sourceSettings': sourceSettings,
 			vscode, './core/events': events, './core/ruleRegistry': { RuleRegistry }, './core/settings': { SettingsProvider },

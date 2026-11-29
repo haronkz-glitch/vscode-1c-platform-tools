@@ -57,6 +57,8 @@ function intersects(scan: ScanResult, selection: Selection): boolean {
 /** A scan can overlap a query for state display without covering every rule and target it asks about. */
 function covers(scan: ScanResult, selection: Selection): boolean {
 	const { filter, targetKeys } = selection, scope = scan.requested;
+	if (scan.checkMode === 'changes' && selection.byTarget &&
+		((selection.uri && !selection.hasDirectTarget) || !scan.actualTargets.some(key => targetKeys.has(key)))) { return false; }
 	if (scope.sourceKeys && !filter.sourceKey) {
 		const sources = selection.targetSources.get(scan.projectKey);
 		const covered = scan.inventorySources ?? scope.sourceKeys;

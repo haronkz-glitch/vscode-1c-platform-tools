@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { projectKeyOf } from './identity';
-import type { ScanPair, ScanResult, ScanScope, SourceKind } from './types';
+import type { CodeStyleError, ScanPair, ScanResult, ScanScope, SourceKind } from './types';
 import { ScanPlanner } from './scanPlanner';
 import { RuleRegistry } from './ruleRegistry';
 import { IssueStore } from './issueStore';
@@ -15,6 +15,7 @@ interface Job {
 	readonly runId: string;
 	readonly background: boolean;
 	readonly projectGeneration: number;
+	readonly checkScopeRevision: number;
 	readonly ruleSources: Map<string, vscode.CancellationTokenSource>;
 	readonly source: vscode.CancellationTokenSource;
 }
@@ -46,6 +47,7 @@ function collect(groups: Map<string, ScanScope>, scope: ScanScope): void {
 export class ScanScheduler implements vscode.Disposable {
 	private readonly jobs = new Set<Job>();
 	private readonly pending = new Map<string, Pending>();
+	private readonly waitingForGit = new Map<ScanScope, string>();
 	private readonly changed = new vscode.EventEmitter<ScanResult>();
 	private sequence = 0;
 	private explicitRuns = 0;
@@ -55,22 +57,32 @@ export class ScanScheduler implements vscode.Disposable {
 	constructor(
 		private readonly planner: ScanPlanner,
 		private readonly registry: RuleRegistry,
-		private readonly store: IssueStore
+		private readonly store: IssueStore,
+		private readonly waitForBackground?: (scope: ScanScope) => Promise<boolean> | undefined,
 	) {}
 	private shortResult(scope: ScanScope, status: ScanResult['status'], runId?: string): ScanResult {
+		const key = projectKeyOf(scope.projectRoot), checkScope = this.store.checkScope(key);
 		return { requested: scope, runId: runId ?? 'code-style-' + (++this.sequence),
-			projectKey: projectKeyOf(scope.projectRoot), actualTargets: [], pairs: [],
+			projectKey: key, checkMode: checkScope.mode, checkScopeRevision: checkScope.revision, actualTargets: [], pairs: [],
 			...(status === 'noApplicableRules' && { inventorySources: [] }),
 			registryRevision: this.registry.registryRevision, ruleDefinitionRevisions: {},
 			complete: status === 'noApplicableRules', status, issues: 0, errors: [] };
 	}
 	private publish(result: ScanResult, projectGeneration?: number): void {
-		if (this.disposed) { return; }
-		this.store.recordScan(result, projectGeneration);
+		if (this.disposed || !this.store.recordScan(result, projectGeneration)) { return; }
 		try { this.changed.fire(result); }
 		catch (error) { log.warn('Подписчик сканирования: ' + String(error)); }
 	}
 	run(scope: ScanScope): Promise<ScanResult> { return this.enqueue(scope, false); }
+	cancelled(scope: ScanScope): ScanResult { return this.shortResult(scope, 'cancelled'); }
+	scopeResult(root: string, error?: CodeStyleError): void {
+		const result = this.shortResult({ projectRoot: root, mode: 'full' }, error ? 'error' : 'completed');
+		this.publish({ ...result, errors: error ? [error] : [], complete: !error,
+			inventorySources: error ? undefined : [], inventoryTargetCount: error ? undefined : 0,
+			inventoryEpoch: this.store.inventoryRevision(result.projectKey),
+			ruleEpochs: Object.fromEntries(this.registry.list().map(rule => [rule.id, this.store.ruleGeneration(result.projectKey, rule.id)])),
+			ruleDefinitionRevisions: Object.fromEntries(this.registry.list().map(rule => [rule.id, this.registry.revisionOf(rule.id)!])) });
+	}
 	private enqueue(scope: ScanScope, background: boolean): Promise<ScanResult> {
 		if (this.disposed) { return Promise.resolve(this.shortResult(scope, 'cancelled')); }
 		if (!background && this.explicitRuns >= MAX_EXPLICIT_RUNS) {
@@ -82,6 +94,7 @@ export class ScanScheduler implements vscode.Disposable {
 		const sequence = ++this.sequence;
 		const job: Job = { scope, sequence, runId: 'code-style-' + sequence, background,
 			projectGeneration: this.store.projectGeneration(projectKeyOf(scope.projectRoot)),
+			checkScopeRevision: this.store.checkScope(projectKeyOf(scope.projectRoot)).revision,
 			ruleSources: new Map(), source: new vscode.CancellationTokenSource() };
 		this.jobs.add(job);
 		if (!background) { this.explicitRuns++; }
@@ -97,7 +110,8 @@ export class ScanScheduler implements vscode.Disposable {
 		let terminal: ScanResult;
 		try {
 			if (token.isCancellationRequested) { terminal = this.shortResult(job.scope, 'cancelled', job.runId); }
-			else if (this.registry.list().length === 0 && execution.mode === 'full' && !execution.sourceKeys?.length) {
+			else if (this.registry.list().length === 0 && this.store.checkScope(projectKeyOf(execution.projectRoot)).mode === 'all' &&
+				execution.mode === 'full' && !execution.sourceKeys?.length) {
 				terminal = this.shortResult(job.scope, 'noApplicableRules', job.runId);
 			}
 			else {
@@ -122,6 +136,14 @@ export class ScanScheduler implements vscode.Disposable {
 				status: terminal.status === 'error' || terminal.status === 'cancelled' ? terminal.status : 'stale' };
 		}
 		if (token.isCancellationRequested) { terminal = { ...terminal, status: 'cancelled', complete: false }; }
+		if (this.store.projectGeneration(terminal.projectKey) !== job.projectGeneration) {
+			const cancelled = this.shortResult(job.scope, 'cancelled', job.runId);
+			if (!this.disposed && cancelled.checkScopeRevision === job.checkScopeRevision) {
+				// Finish observers of a removed project without restoring its Store record.
+				this.changed.fire(cancelled);
+			}
+			return cancelled;
+		}
 		// Terminal subscribers may cancel the queued background retry.
 		if (job.background && !token.isCancellationRequested &&
 			terminal.errors.some(error => error.code === 'sourceInventoryChanged')) {
@@ -155,7 +177,17 @@ export class ScanScheduler implements vscode.Disposable {
 			pending.due = undefined;
 			if (pending.targets.size) { this.flushAt(key, pending, nextDue); }
 			else { this.pending.delete(key); }
-			for (const scopes of ready.values()) { void this.enqueue(mergeScopes(scopes), true); }
+			for (const scopes of ready.values()) {
+				const scope = mergeScopes(scopes);
+				const waiting = this.waitForBackground?.(scope);
+				if (waiting) {
+					this.waitingForGit.set(scope, key);
+					void waiting.then(ready => {
+						if (this.waitingForGit.delete(scope) && ready) { void this.enqueue(scope, true); }
+					});
+				}
+				else { void this.enqueue(scope, true); }
+			}
 		}, Math.max(0, due - Date.now()));
 	}
 	private scheduleScope(scope: ScanScope): void {
@@ -249,10 +281,14 @@ export class ScanScheduler implements vscode.Disposable {
 			for (const id of cancelled) { this.ruleSource(job, id).cancel(); }
 		}
 	}
-	cancelProject(projectKey: string, backgroundOnly = false): void {
+	cancelProject(projectKey: string, backgroundOnly: boolean | 'oldScope' = false): void {
 		clearTimeout(this.pending.get(projectKey)?.timer);
 		this.pending.delete(projectKey);
-		const matches = (job: Job): boolean => (!backgroundOnly || job.background) && projectKeyOf(job.scope.projectRoot) === projectKey;
+		// Requests waiting for a new Git selection have not entered the old scope.
+		if (backgroundOnly !== 'oldScope') {
+			for (const [scope, key] of this.waitingForGit) { if (key === projectKey) { this.waitingForGit.delete(scope); } }
+		}
+		const matches = (job: Job): boolean => (backgroundOnly !== true || job.background) && projectKeyOf(job.scope.projectRoot) === projectKey;
 		for (const job of [...this.jobs]) { if (matches(job)) { job.source.cancel(); } }
 	}
 	dispose(): void {
@@ -262,6 +298,7 @@ export class ScanScheduler implements vscode.Disposable {
 			if (pending.timer) { clearTimeout(pending.timer); }
 		}
 		this.pending.clear();
+		this.waitingForGit.clear();
 		for (const job of this.jobs) { job.source.cancel(); }
 		this.planner.dispose();
 		this.changed.dispose();

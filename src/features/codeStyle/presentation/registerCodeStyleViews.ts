@@ -34,6 +34,6 @@ export function registerCodeStyleViews(context: vscode.ExtensionContext): vscode
 		vscode.commands.registerCommand('1c-platform-tools.codeStyle.groupByCategoryActive', () => select('category')),
 		vscode.commands.registerCommand('1c-platform-tools.codeStyle.groupByAreaActive', () => select('area')),
 		vscode.commands.registerCommand('1c-platform-tools.codeStyle.groupBySeverityActive', () => select('severity')),
-		...registerCodeStyleSettingsView(context, service),
+		...registerCodeStyleSettingsView(context, service, description => { view.description = description; }),
 	];
 }

@@ -4,16 +4,17 @@ import {
 	currentRoot, onDidChangeCurrentProject, onDidChangeProjects, outsideProject, projectDisplayName, projectsSnapshot,
 } from '../../../shared/workspaceProjects';
 import { projectKeyOf } from '../core/identity';
-import type { RuleSettingsChange, SourceSettingsChange } from '../core/types';
+import type { ProjectSettingsState, RuleSettingsChange, SourceSettingsChange } from '../core/types';
 import type { CodeStyleService } from '../service';
 import { knownSettingsProject } from '../sources/projectSource';
 import type { Grouping } from './issuesTreeModel';
 import { settingsTreeItem } from './settingsTreeItem';
-import { buildSettingsTree, type RulesSection, type SettingsTreeNode } from './settingsTreeModel';
+import { buildSettingsTree, type CheckModeNode, type RulesSection, type SettingsTreeNode } from './settingsTreeModel';
 import { buildSourceSection, scopeMessage, type ScopeSection, type SettingsMessage } from './sourceSettingsTree';
 
 export type SettingsService = Pick<CodeStyleService, 'getSettingsState' | 'listRules' | 'updateRuleSettings' |
-	'getSourceSettingsState' | 'updateSourceSettings' | 'onDidChangeSettings' | 'onDidChangeRules'>;
+	'getSourceSettingsState' | 'updateSourceSettings' | 'getCheckModeState' | 'updateCheckMode' |
+	'onDidChangeSettings' | 'onDidChangeRules'>;
 interface SelectedProject { readonly root: string; readonly key: string; readonly name: string }
 export type SettingsTreeEntry = SettingsTreeNode | SettingsMessage;
 
@@ -23,6 +24,8 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 	private readonly subscriptions: vscode.Disposable[];
 	private rules?: RulesSection;
 	private scope?: ScopeSection;
+	private checkMode?: CheckModeNode;
+	private readonly switching = new Set<string>();
 	private project?: SelectedProject;
 	message?: string;
 
@@ -42,6 +45,17 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 	}
 
 	get projectName(): string | undefined { return this.project?.name; }
+	get issuesDescription(): string | undefined {
+		const mode = this.checkMode;
+		if (mode?.modeError) { return mode.modeError; }
+		if (mode?.mode !== 'changes') { return undefined; }
+		if (mode.gitState === 'checking') { return 'Текущие изменения · Проверка Git…'; }
+		if (mode.reason) { return 'Текущие изменения · ' + mode.reason; }
+		if (mode.clean) { return 'Нет текущих изменений'; }
+		if (mode.changedTargetsState === 'empty') { return 'Нет целей для проверки текущих изменений'; }
+		if (!mode.changedTargetsState) { return 'Текущие изменения · Проверка не завершена'; }
+		return 'Текущие изменения';
+	}
 
 	ruleFor(projectKey: string, ruleId: string) {
 		if (this.rules?.projectKey !== projectKey) { return undefined; }
@@ -56,6 +70,7 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 	private refresh(): void {
 		this.project = undefined;
 		this.scope = undefined;
+		this.checkMode = undefined;
 		this.rules = undefined;
 		if (!this.service) {
 			this.message = 'Сервис Code Style недоступен.';
@@ -75,8 +90,41 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 		this.message = undefined;
 		this.scope = scopeMessage(this.project.key, 'Загрузка источников…');
 		const project = this.project;
-		this.refreshRules();
+		const state = this.service.getSettingsState(project.root);
+		this.checkMode = { kind: 'checkMode', id: JSON.stringify(['checkMode', project.key]), projectKey: project.key,
+			mode: state.checkMode, modeError: state.checkModeError, gitState: 'checking' };
+		this.refreshRules(state);
+		void this.readMode(project, this.service);
 		void this.readSources(project, this.service);
+	}
+
+	private async readMode(project: SelectedProject, service: SettingsService): Promise<void> {
+		const node = this.checkMode!;
+		try {
+			const state = await service.getCheckModeState(project.root);
+			if (this.project !== project) { return; }
+			if (state.projectKey !== project.key) { throw new Error('Получен режим другого проекта.'); }
+			this.checkMode = { ...node, ...state };
+		} catch (error) {
+			if (this.project !== project) { return; }
+			this.checkMode = { ...node, gitState: 'error', reason: error instanceof Error ? error.message : String(error) };
+		}
+		this.changed.fire();
+	}
+
+	async toggleMode(node: CheckModeNode): Promise<void> {
+		const project = this.project;
+		if (!project || !this.service || !this.isCurrent(node) || this.switching.has(project.key)) { return; }
+		const mode = node.mode === 'all' ? 'changes' : 'all';
+		this.switching.add(project.key);
+		try {
+			await this.service.updateCheckMode(project.root, mode);
+		} catch (error) {
+			void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+		} finally {
+			this.switching.delete(project.key);
+			if (project === this.project) { this.refresh(); }
+		}
 	}
 
 	private async readSources(project: SelectedProject, service: SettingsService): Promise<void> {
@@ -94,10 +142,10 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 		this.changed.fire();
 	}
 
-	private refreshRules(): void {
+	private refreshRules(state?: ProjectSettingsState): void {
 		if (!this.project || !this.service) { return; }
 		const { root, key: projectKey } = this.project;
-		const { settings, error, ruleErrors } = this.service.getSettingsState(root);
+		const { settings, error, ruleErrors } = state ?? this.service.getSettingsState(root);
 		const ruleError = Object.entries(ruleErrors ?? {})[0];
 		let children: RulesSection['children'];
 		if (!settings || error || ruleError) {
@@ -118,7 +166,7 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 	}
 
 	getChildren(node?: SettingsTreeEntry): SettingsTreeEntry[] {
-		if (!node) { return this.scope && this.rules ? [this.scope, this.rules] : []; }
+		if (!node) { return this.checkMode && this.scope && this.rules ? [this.checkMode, this.scope, this.rules] : []; }
 		return 'children' in node ? node.children : [];
 	}
 
@@ -131,6 +179,7 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 
 	isCurrent(node: SettingsTreeEntry): boolean {
 		switch (node.kind) {
+			case 'checkMode': return this.checkMode === node;
 			case 'scope': return this.scope === node;
 			case 'sourceGroup': return !!this.scope?.children.includes(node);
 			case 'source': return !!this.scope?.leaves.includes(node);

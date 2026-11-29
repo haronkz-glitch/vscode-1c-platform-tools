@@ -113,7 +113,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		const treeRoots = new Set<string>();
 		const unsupportedSourceKeys: string[] = [];
 		const push = async (descriptor: TargetDescriptor, candidate: Candidate, configuration = candidate): Promise<void> => {
-			if (selectedKeys && !selectedKeys.has(descriptor.sourceKey)) { return; }
+			if ((selectedKeys && !selectedKeys.has(descriptor.sourceKey)) || selection.allowsTarget?.(descriptor) === false) { return; }
 			const file = filePath(descriptor.uri);
 			const byFile = selection.files?.some((uri) => {
 				const selected = filePath(uri);
