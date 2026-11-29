@@ -1,12 +1,39 @@
 import * as vscode from 'vscode';
 import { classificationLabel, groupIcon, groups, ruleTooltip } from './rulePresentation';
 import type { SettingsTreeNode } from './settingsTreeModel';
+import { sourceGroups } from './sourceSettingsTree';
 
 function checkbox(enabled: boolean, tooltip: string): vscode.TreeItem['checkboxState'] {
 	return { state: enabled ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked, tooltip };
 }
 
 export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Uri): vscode.TreeItem {
+	if (node.kind === 'rules' || node.kind === 'scope' || node.kind === 'sourceGroup') {
+		const grouped = node.kind === 'sourceGroup';
+		const label = grouped ? sourceGroups[node.sourceKind] : node.kind === 'scope' ? 'Область проверки' : 'Правила проверки';
+		const item = new vscode.TreeItem(label, grouped ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
+		item.id = node.id;
+		item.iconPath = new vscode.ThemeIcon(grouped ? 'folder' : node.kind === 'scope' ? 'root-folder' : 'checklist');
+		if (node.kind !== 'rules' && node.enabledCount !== undefined) {
+			const total = node.kind === 'sourceGroup' ? node.children.length : node.leaves.length;
+			const count = `(${node.enabledCount}/${total})`;
+			if (grouped) { item.label = label + ' ' + count; } else { item.description = count; }
+			item.tooltip = `Включено ${node.enabledCount} из ${total}`;
+			item.checkboxState = checkbox(total > 0 && node.enabledCount === total, item.tooltip);
+		}
+		return item;
+	}
+	if (node.kind === 'source') {
+		const { source, relativePath } = node;
+		const item = new vscode.TreeItem(source.primary ? 'Основная конфигурация' : source.name);
+		item.id = node.id;
+		item.iconPath = new vscode.ThemeIcon({ configuration: 'database', extension: 'extensions',
+			processor: 'gear', report: 'graph' }[source.kind]);
+		if (node.duplicate) { item.description = relativePath; }
+		item.tooltip = `${source.name}\n${relativePath}`;
+		item.checkboxState = checkbox(source.enabled, 'Проверять источник');
+		return item;
+	}
 	if (node.kind === 'group') {
 		const { enabledCount, children, id, key } = node;
 		const { label } = groups[key];

@@ -183,6 +183,22 @@ export interface ProjectSettingsState {
 	readonly settings?: ProjectSettings;
 	readonly error?: string;
 	readonly ruleErrors?: Readonly<Record<string, string>>;
+	readonly disabledSources?: readonly string[];
+	readonly sourceError?: string;
+}
+export interface SourceSettingsEntry extends Omit<SourceRef, 'key'> {
+	readonly sourceKey: string;
+	readonly name: string;
+	readonly primary: boolean;
+	readonly enabled: boolean;
+}
+export interface SourceSettingsState {
+	readonly projectKey: string;
+	readonly sources: readonly SourceSettingsEntry[];
+}
+export interface SourceSettingsChange {
+	readonly sourceKey: string;
+	readonly enabled: boolean;
 }
 export interface RuleSettingsPatch {
 	readonly enabled?: boolean;
@@ -256,6 +272,7 @@ export type PairStatus = 'completed' | 'error' | 'cancelled' | 'stale' | 'unsupp
 export interface PairResult {
 	readonly ruleId: string;
 	readonly targetKey: string;
+	readonly sourceKey?: string;
 	readonly status: PairStatus;
 	readonly issues: number;
 	readonly error?: CodeStyleError;
@@ -278,6 +295,8 @@ export interface ScanResult {
 	readonly inventoryEpoch?: number;
 	/** Source roots confirmed for this inventory. */
 	readonly inventorySources?: readonly string[];
+	readonly sourceScopeRevision?: number;
+	readonly sourceGenerations?: Readonly<Record<string, number>>;
 	readonly actualTargets: readonly string[];
 	readonly pairs: readonly PairResult[];
 	readonly inventoryRevision?: string;

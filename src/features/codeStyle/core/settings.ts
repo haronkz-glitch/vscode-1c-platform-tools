@@ -1,22 +1,40 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
-import { knownSettingsProject } from '../sources/projectSource';
+import { knownSettingsProject, sourceRoots } from '../sources/projectSource';
+import { resolveSettingsProject } from '../sources/sourceSettings';
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from './types';
 import type {
 	RuleCategory, ProjectSettings, ProjectSettingsState, EffectiveRuleSettings, RuleOptionDefinition,
-	RuleDefinition, RuleSettingsChange, RuleSettingsPatch,
+	ProjectRef, RuleDefinition, RuleSettingsChange, RuleSettingsPatch, SourceSettingsChange,
 } from './types';
 import { projectKeyOf, stableHash } from './identity';
 import { RuleRegistry } from './ruleRegistry';
 
 const log = logger.scope('code-style');
 const projectRulesKey = 'codeStyle.projectRules';
+const disabledSourcesKey = 'codeStyle.projectDisabledSources';
 const isRecord = (v: unknown): v is Record<string, unknown> =>
 	typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function entry(record: Record<string, unknown>, key: string): unknown {
 	// Read the literal JSON member, including "tojson", without VS Code's configuration Proxy getter.
 	return Object.getOwnPropertyDescriptor(record, key)?.value;
+}
+
+function members(record: Record<string, unknown>): Record<string, unknown> {
+	return Object.fromEntries(Object.keys(record).map(key => [key, entry(record, key)]));
+}
+
+function sourceConfiguration(cfg: vscode.WorkspaceConfiguration, projectKey: string) {
+	const projects: unknown = cfg.get(disabledSourcesKey, {});
+	if (!isRecord(projects)) { throw new Error(disabledSourcesKey + ': ожидается объект'); }
+	const value = entry(projects, projectKey);
+	if (value !== undefined && (!Array.isArray(value) ||
+		!value.every(key => typeof key === 'string' && key.trim().length > 0) || new Set(value).size !== value.length)) {
+		throw new Error(disabledSourcesKey + '[' + projectKey + ']: ожидается список уникальных непустых строк.');
+	}
+	const disabled: readonly string[] = Object.freeze([...(value ?? [])]);
+	return { projects, disabled };
 }
 
 function optionValue(name: string, schema: RuleOptionDefinition, raw: unknown): string | number | boolean {
@@ -41,8 +59,7 @@ export class SettingsProvider {
 		return this.snapshot(this.configuration(projectRoot));
 	}
 
-	private configuration(projectRoot: string) {
-		const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(projectRoot));
+	private configuration(projectRoot: string, cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(projectRoot))) {
 		const boolean = (name: string, defaultValue: boolean): boolean => {
 			const v: unknown = cfg.get(`codeStyle.${name}`, defaultValue);
 			if (typeof v !== 'boolean') { throw new Error(`codeStyle.${name}: ожидается boolean`); }
@@ -148,9 +165,50 @@ export class SettingsProvider {
 	}
 
 	updateRuleSettings(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {
-		const write = this.writes.then(() => this.save(root, changes));
+		return this.enqueue(() => this.save(root, changes));
+	}
+
+	private enqueue(operation: () => Promise<void>): Promise<void> {
+		const write = this.writes.then(operation);
 		this.writes = write.catch(() => {});
 		return write;
+	}
+
+	updateSourceSettings(root: string, changes: readonly SourceSettingsChange[],
+		apply: (project: ProjectRef, state: ProjectSettingsState) => void): Promise<void> {
+		return this.enqueue(async () => {
+			const project = await resolveSettingsProject(root);
+			const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
+			const before = this.safeRead(project.root, cfg);
+			apply(project, before);
+			if (before.sourceError) { throw new Error(before.sourceError); }
+			if (!Array.isArray(changes)) { throw new Error('Ожидается список изменений источников.'); }
+			const keys = new Set(sourceRoots(project).map(source => source.key));
+			const seen = new Set<string>(), disabled = new Set(before.disabledSources);
+			let changed = false;
+			for (const change of changes) {
+				if (!change || !keys.has(change.sourceKey)) { throw new Error('Неизвестный источник Code Style: ' + change?.sourceKey); }
+				if (seen.has(change.sourceKey) || typeof change.enabled !== 'boolean') {
+					throw new Error('Некорректное изменение источника Code Style: ' + change.sourceKey);
+				}
+				seen.add(change.sourceKey);
+				const wasEnabled = !disabled.has(change.sourceKey);
+				if (wasEnabled === change.enabled) { continue; }
+				if (change.enabled) { disabled.delete(change.sourceKey); }
+				else { disabled.add(change.sourceKey); }
+				changed = true;
+			}
+			if (!changed) { return; }
+			const projects = members(sourceConfiguration(cfg, project.key).projects);
+			projects[project.key] = [...disabled];
+			await cfg.update(disabledSourcesKey, projects, vscode.ConfigurationTarget.Global);
+			const after = this.safeRead(project.root);
+			apply(project, after);
+			if (after.sourceError) { throw new Error(after.sourceError); }
+			if (after.disabledSources?.length !== disabled.size || !after.disabledSources.every(key => disabled.has(key))) {
+				throw new Error('Не удалось подтвердить сохранение области проверки Code Style.');
+			}
+		});
 	}
 
 	private async save(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {
@@ -176,27 +234,37 @@ export class SettingsProvider {
 		}
 		if (dirty) {
 			// Nested configuration proxies serialize dotted project paths as configuration sections.
-			const projects = Object.fromEntries(Object.keys(config.projects).map(key => [key, entry(config.projects, key)]));
+			const projects = members(config.projects);
 			projects[config.common.projectKey] = updated;
 			await config.cfg.update(projectRulesKey, projects, vscode.ConfigurationTarget.Global);
 		}
 	}
 
 	/** Settings errors are technical failures, never silent defaults. */
-	safeRead(root: string): ProjectSettingsState {
+	safeRead(root: string, cfg?: vscode.WorkspaceConfiguration): ProjectSettingsState {
+		let disabledSources: readonly string[];
 		try {
-			const ruleErrors: Record<string, string> = Object.create(null);
-			const settings = this.snapshot(this.configuration(root), ruleErrors);
-			const errors = Object.values(ruleErrors);
-			if (!errors.length) { return { settings }; }
-			const message = errors.join('\n');
-			log.error(message);
-			return { settings, ruleErrors: Object.freeze(ruleErrors), error: message };
+			cfg ??= vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(root));
+			disabledSources = sourceConfiguration(cfg, projectKeyOf(root)).disabled;
 		}
 		catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			log.error(message);
-			return { error: message };
+			return { sourceError: message, error: message };
+		}
+		try {
+			const ruleErrors: Record<string, string> = Object.create(null);
+			const settings = this.snapshot(this.configuration(root, cfg), ruleErrors);
+			const errors = Object.values(ruleErrors);
+			if (!errors.length) { return { settings, disabledSources }; }
+			const message = errors.join('\n');
+			log.error(message);
+			return { settings, ruleErrors: Object.freeze(ruleErrors), error: message, disabledSources };
+		}
+		catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			log.error(message);
+			return { error: message, disabledSources };
 		}
 	}
 }

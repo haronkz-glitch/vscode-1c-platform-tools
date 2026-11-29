@@ -15,6 +15,7 @@ import { sameProjectRoot } from '../../shared/workspaceProjects';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { effective, token } from './helpers';
+import { checkScopedMetadata } from './task16Formats';
 
 const designerHeader = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21">';
 const edtNamespace = 'xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass"';
@@ -39,7 +40,7 @@ ${designerHeader}
 	</Configuration>
 </MetaDataObject>`.trimStart() : `
 <mdclass:Configuration ${edtNamespace} uuid="${configurationUuid}">
-	<name>RulesDemo</name>${extension ? '\n\t<objectBelonging>Adopted</objectBelonging>' : ''}
+	<name>RulesDemo</name>${extension ? '\n\t<objectBelonging>Adopted</objectBelonging><extension><defaultLanguage>Checked</defaultLanguage></extension>' : ''}
 	<usePurposes>${mobile ? 'MobileDevice' : 'PersonalComputer'}</usePurposes>
 	<scriptVariant>English</scriptVariant>
 	<commonModules>CommonModule.General</commonModules>${extension ? '\n\t<commonModules>CommonModule.Borrowed</commonModules>' : ''}
@@ -72,7 +73,7 @@ suite('Code Style: common-module-type с md-sparrow', () => {
 		test(`Публикует и снимает замечание в формате ${format}, учитывает изменение корня`, async function () {
 			const jarPath = process.env.MD_SPARROW_JAR;
 			if (!jarPath) { this.skip(); }
-			this.timeout(30_000);
+			this.timeout(60_000);
 
 			const root = await createTestWorkspace({ template: 'empty-project' });
 			const store = new IssueStore();
@@ -182,6 +183,7 @@ suite('Code Style: common-module-type с md-sparrow', () => {
 					assert.equal(problem(), undefined);
 					assert.equal(store.getPairStates({ uri: desktop.target.uri })[0].stale, true);
 					assert.equal(store.getIssues({ status: 'current', uri: native.target.uri }).length, 1);
+					await checkScopedMetadata(project, createMockExtensionContext(root, root));
 				} finally {
 					diagnostics.dispose();
 				}

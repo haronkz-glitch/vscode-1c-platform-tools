@@ -10,6 +10,7 @@ import { CodeStyleEvents, type SettingsChangedEvent } from './core/events';
 import { SourceRegistry } from './sources/sourceRegistry';
 import { BslSourceProvider } from './sources/bslSource';
 import { MetadataSourceProvider } from './sources/metadataSource';
+import { describeSources, resolveSettingsProject } from './sources/sourceSettings';
 import { CodeStyleProblemsPublisher } from './presentation/problemsPublisher';
 import { registerRules } from './rules/registerRules';
 import { ActionRegistry } from './actions/registry';
@@ -18,7 +19,7 @@ import { registerActions } from './actions/registerActions';
 import type { JsonValue, ActionContext, ActionResult } from './actions/types';
 import type {
 	IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
-	RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope,
+	RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope, SourceSettingsChange, SourceSettingsState,
 } from './core/types';
 
 interface RulesChangedEvent { readonly kind: 'added' | 'updated' | 'removed'; readonly ruleIds: readonly string[] }
@@ -64,7 +65,8 @@ export class CodeStyleService implements vscode.Disposable {
 		this.store.setRevisionResolver((root, ruleId) => this.settings.revisionFor(root, ruleId));
 		this.sources.register(new BslSourceProvider());
 		this.sources.register(new MetadataSourceProvider(context));
-		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool);
+		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool,
+			(key, state) => this.events.applySourceSettings(key, state));
 		this.scheduler = new ScanScheduler(this.planner, this.rules, this.store);
 		this.publisher = new CodeStyleProblemsPublisher(this.store);
 		const actionContext: ActionContext = {
@@ -142,6 +144,25 @@ export class CodeStyleService implements vscode.Disposable {
 		if (this.disposed) { throw new Error('Сервис Code Style завершил работу.'); }
 		await this.settings.updateRuleSettings(projectRoot, changes);
 	}
+	async getSourceSettingsState(projectRoot: string): Promise<SourceSettingsState> {
+		this.ensureActive();
+		const project = await resolveSettingsProject(projectRoot);
+		this.ensureActive();
+		const state = this.settings.safeRead(project.root);
+		this.events.applySourceSettings(project.key, state, project);
+		if (state.sourceError) { throw new Error(state.sourceError); }
+		return describeSources(project, state.disabledSources!);
+	}
+	async updateSourceSettings(projectRoot: string, changes: readonly SourceSettingsChange[]): Promise<void> {
+		this.ensureActive();
+		await this.settings.updateSourceSettings(projectRoot, changes, (project, state) => {
+			this.ensureActive();
+			this.events.applySourceSettings(project.key, state, project);
+		});
+	}
+	private ensureActive(): void {
+		if (this.disposed) { throw new Error('Сервис Code Style завершил работу.'); }
+	}
 	mayCheckMetadataObject(objectType: string): boolean {
 		return this.rules.list().some(rule => {
 			if (!rule.sourceKinds.includes('metadata')) { return false; }
@@ -153,7 +174,8 @@ export class CodeStyleService implements vscode.Disposable {
 	applicableMetadataRules(pair: PairState): readonly Pick<RuleDefinition, 'id' | 'showSuccessBadge'>[] {
 		const descriptor = this.store.getTarget(pair);
 		const settings = this.getSettings(pair.projectKey);
-		if (!settings?.enabled || descriptor?.sourceKind !== 'metadata') { return []; }
+		if (!settings?.enabled || descriptor?.sourceKind !== 'metadata' ||
+			!this.store.sourceScope.snapshot(pair.projectKey).enabled(descriptor.sourceKey)) { return []; }
 		return this.rules.select(settings).filter(rule => this.rules.supportsTarget(rule.id, descriptor))
 			.map(({ id, showSuccessBadge }) => ({ id, showSuccessBadge }));
 	}

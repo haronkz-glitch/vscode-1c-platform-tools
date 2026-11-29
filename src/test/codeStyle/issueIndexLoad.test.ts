@@ -6,6 +6,7 @@ import * as bslBatch from '../../features/codeStyle/core/bslBatch';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import * as scanSummary from '../../features/codeStyle/core/scanSummary';
+import * as sourceScope from '../../features/codeStyle/core/sourceScope';
 import * as types from '../../features/codeStyle/core/types';
 import type { BucketChanges, IssueIndex } from '../../features/codeStyle/core/issueIndex';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
@@ -63,6 +64,7 @@ suite('Code Style: нагрузка индекса', () => {
 				}
 			}
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
+				'./sourceScope': sourceScope,
 				vscode, '../../../shared/projectLayout': layout, '../sources/projectSource': projects,
 				'./identity': identity, './sourceVersion': sourceVersion, './scanSummary': scanSummary, './issueIndex': { IssueIndex: MeasuredIndex },
 				'./bslBatch': { ...bslBatch, finalBslVersions: async (uri: string) => new Map([[uri, 'fixture']]) },

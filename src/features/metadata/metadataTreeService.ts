@@ -147,6 +147,7 @@ export async function loadProjectMetadataTree(
 		await runtimeSalt(runtime),
 		`поддержка:${supportEnabled()}`,
 		JSON.stringify(params),
+		...(scope ? [JSON.stringify(scope.sourceKeys)] : []),
 	];
 	const fingerprintOf = (captured?: Map<string, string>): Promise<string> =>
 		sourceFingerprint(abs, salt, captured, token, scope);
@@ -158,6 +159,7 @@ export async function loadProjectMetadataTree(
 		return entry.payload;
 	}
 	await scope?.validate();
+	checkCancellation();
 	const [res, fingerprint] = await Promise.all([
 		runProjectMetadataTreeWithRepair(context, abs, runtime, params, token),
 		initial ?? fingerprintOf(),
@@ -191,30 +193,33 @@ export async function loadProjectMetadataTree(
 }
 
 export interface MetadataTreeScope extends FingerprintScope {
-	readonly dirs: Pick<SourceDirs, 'cf' | 'cfeDirs' | 'epfDirs' | 'erfDirs'>;
+	readonly sourceKeys: readonly string[];
+	readonly projectRoot: string;
+	readonly dirs: Pick<SourceDirs, 'cfeDirs' | 'epfDirs' | 'erfDirs'> & { cf?: string };
 	validate(): Promise<void>;
 }
 /** Пустой список в md-sparrow включает поиск подкаталогов. Для отсутствующих групп каталог остаётся пустым. */
-async function scopedDirs(scope: MetadataTreeScope, storage: string): Promise<SourceDirs> {
+async function scopedDirs(scope: MetadataTreeScope, storage: string, projectRoot: string): Promise<SourceDirs> {
 	await scope.validate();
 	const { dirs } = scope;
 	const empty = path.join(storage, 'md-sparrow-cache', 'empty-source-directory');
-	if (!dirs.cfeDirs.length || !dirs.epfDirs.length || !dirs.erfDirs.length) {
+	if (!dirs.cf || !dirs.cfeDirs.length || !dirs.epfDirs.length || !dirs.erfDirs.length) {
 		await fs.mkdir(empty, { recursive: true });
 		if (!(await fs.lstat(empty)).isDirectory() || (await fs.readdir(empty)).length > 0) {
 			throw new Error('Ожидался пустой каталог кэша для отсутствующих источников.');
 		}
 	}
-	return { ...dirs, cfe: dirs.cfeDirs.length ? '.' : empty,
-		epf: dirs.epfDirs.length ? '.' : empty, erf: dirs.erfDirs.length ? '.' : empty };
+	const base = path.relative(scope.projectRoot, projectRoot) || '.';
+	return { ...dirs, cf: dirs.cf ?? empty, cfe: dirs.cfeDirs.length ? base : empty,
+		epf: dirs.epfDirs.length ? base : empty, erf: dirs.erfDirs.length ? base : empty };
 }
 /** Параметры project-metadata-tree с каталогами исходного кода из раскладки. */
 export async function projectMetadataTreeParams(projectRootAbs: string,
 	owned?: { scope: MetadataTreeScope; storage: string }): Promise<MdSparrowParams> {
-	const dirs = owned ? await scopedDirs(owned.scope, owned.storage) : await detectedSourceDirs(projectRootAbs);
+	const dirs = owned ? await scopedDirs(owned.scope, owned.storage, projectRootAbs) : await detectedSourceDirs(projectRootAbs);
 	return {
 		op: 'project-metadata-tree',
-		projectRoot: projectRootAbs,
+		projectRoot: owned?.scope.projectRoot ?? projectRootAbs,
 		cfDir: dirs.cf,
 		cfeDir: dirs.cfe,
 		epfDir: dirs.epf,

@@ -25,7 +25,7 @@ import type { RangeDto, RuleSettingsPatch } from '../../features/codeStyle/core/
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { deferred, effective, environment, rule, token } from './helpers';
-import { saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
+import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 
 function folderUri(name: string): vscode.Uri {
 	const folder = vscode.workspace.workspaceFolders?.find(item => item.name === name);
@@ -34,6 +34,60 @@ function folderUri(name: string): vscode.Uri {
 }
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
+	test('Выбор источника через сервис и settings.json действует до следующего запуска без открытой панели', async function () {
+		this.timeout(30_000);
+		const root = folderUri('standalone').fsPath, other = folderUri('minimal-1c-project').fsPath;
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const key = 'codeStyle.projectDisabledSources', previous = cfg.inspect(key)?.globalValue;
+		const auto = cfg.inspect('codeStyle.scanOnSave')?.globalValue;
+		const master = cfg.inspect('codeStyle.enabled')?.globalValue;
+		const context = createMockExtensionContext(root);
+		let service: CodeStyleService | undefined;
+		const subscriptions: vscode.Disposable[] = [];
+		let timer: NodeJS.Timeout | undefined;
+		try {
+			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
+			await cfg.update(key, {}, vscode.ConfigurationTarget.Global);
+			await listCandidates();
+			service = new CodeStyleService(context);
+			const { sources: [primary], projectKey } = await service.getSourceSettingsState(root);
+			assert.ok(primary.primary && primary.enabled);
+			const before = await service.getSourceSettingsState(other);
+			await assert.rejects(service.updateSourceSettings(other, [{ sourceKey: primary.sourceKey, enabled: false }]));
+			await assert.rejects(service.getSourceSettingsState(root + '-missing'));
+			const events: string[] = [];
+			service.onDidChangeSettings(event => events.push(event.projectKey), undefined, subscriptions);
+			const change = [{ sourceKey: primary.sourceKey, enabled: false }];
+			await service.updateSourceSettings(root, change);
+			await service.updateSourceSettings(root, change);
+			assert.deepEqual(await service.getSourceSettingsState(other), before);
+			assert.deepEqual(events, [projectKey]);
+			assert.deepEqual(cfg.inspect(key)?.globalValue, { [projectKey]: [primary.sourceKey] });
+			await service.dispose();
+			await assert.rejects(service.updateSourceSettings(root, []), /завершил/);
+			await assert.rejects(service.getSourceSettingsState(root), /завершил/);
+			service = new CodeStyleService(context);
+			assert.equal((await service.getSourceSettingsState(root)).sources[0].enabled, false);
+			const empty = await service.scanProject(root);
+			assert.equal(empty.status, 'noApplicableRules');
+			assert.deepEqual(empty.inventorySources, []);
+			await cfg.update('codeStyle.enabled', false, vscode.ConfigurationTarget.Global);
+			const refreshed = deferred<void>();
+			service.onDidChangeSettings(event => { if (event.projectKey === projectKey) { refreshed.resolve(); } }, undefined, subscriptions);
+			await cfg.update(key, {}, vscode.ConfigurationTarget.Global);
+			await Promise.race([refreshed.promise, new Promise<void>((_, reject) => {
+				timer = setTimeout(() => reject(new Error('Сервис не сообщил об изменении источников в settings.json.')), 5000);
+			})]);
+			assert.equal((await service.getSourceSettingsState(root)).sources[0].enabled, true);
+		} finally {
+			clearTimeout(timer);
+			for (const sub of subscriptions) { sub.dispose(); }
+			await service?.dispose();
+			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
+			await cfg.update('codeStyle.enabled', master, vscode.ConfigurationTarget.Global);
+			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
+		}
+	});
 	test('импортированное правило использует настройки двух проектов и публикует штатную диагностику', async () => {
 		const folder = folderUri('standalone');
 		const other = folderUri('minimal-1c-project');
@@ -268,6 +322,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 			loader = new UserRuleLoader(storage, service);
 			assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
 			assert.equal(service.listRules().find(rule => rule.id === id)?.origin, 'user');
+			// The new watcher can still receive the save that was observed by the previous service.
+			await service['events']['projects'].ready;
+			await observeBsl(service, file);
 			const restored = await scan(service);
 			assert.equal(restored.status, 'completed', JSON.stringify(restored));
 			assertIssues(service, 'hint');

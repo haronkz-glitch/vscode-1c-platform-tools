@@ -5244,6 +5244,17 @@
             "additionalProperties": false,
             "description": "Включение и отключение категорий правил."
           },
+          "1c-platform-tools.codeStyle.projectDisabledSources": {
+            "type": "object",
+            "default": {},
+            "scope": "machine",
+            "description": "Отключённые источники проверки Code Style по абсолютному пути проекта.",
+            "additionalProperties": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+            }
+          },
           "1c-platform-tools.codeStyle.projectRules": {
             "type": "object",
             "default": {},

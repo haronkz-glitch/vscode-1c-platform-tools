@@ -1,8 +1,9 @@
 import * as assert from 'node:assert';
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
-import { environment, type Environment, rule } from './helpers';
+import { deferred, environment, type Environment, rule } from './helpers';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -32,6 +33,8 @@ suite('Code Style: события', () => {
 	let resolutions: number;
 	let version: string;
 	let unreadable: boolean;
+	let fingerprints: number;
+	let fingerprintGate: Promise<void> | undefined;
 	let markerError: string | undefined;
 	let newDirectory: string | undefined;
 	let cancelledRules: string[][];
@@ -41,6 +44,7 @@ suite('Code Style: события', () => {
 	let settings: SettingsProvider;
 	let auto: boolean;
 	let scopes: unknown[][];
+	let pendingSources: string[][];
 	const settle = async () => {
 		for (let i = 0; i < 12; i++) {
 			await Promise.resolve();
@@ -50,6 +54,7 @@ suite('Code Style: события', () => {
 		e = await environment();
 		auto = true;
 		scopes = [];
+		pendingSources = [];
 		signals = [];
 		dirty = new vscode.EventEmitter();
 		saved = new vscode.EventEmitter();
@@ -66,6 +71,8 @@ suite('Code Style: события', () => {
 		resolutions = 0;
 		version = 'changed-version';
 		unreadable = false;
+		fingerprints = 0;
+		fingerprintGate = undefined;
 		markerError = undefined;
 		newDirectory = undefined;
 		cancelledRules = [];
@@ -78,10 +85,15 @@ suite('Code Style: события', () => {
 		const read = settings.safeRead.bind(settings);
 		settings.safeRead = root => {
 			const result = read(root);
-			return result.settings ? { settings: { ...result.settings, scanOnSave: auto,
+			return result.settings ? { ...result, settings: { ...result.settings, scanOnSave: auto,
 				rules: Object.fromEntries(Object.entries(result.settings.rules).map(([id, value]) => [id, { ...value, revision: 'r1' }])) } } : result;
 		};
-		const queue = { cancelForFile: () => undefined, cancelProject: () => undefined,
+		const queue = { cancelForFile: () => undefined, cancelProject: (_key: string, backgroundOnly?: boolean) => {
+			if (backgroundOnly) { pendingSources.length = 0; }
+		},
+			cancelSources: () => undefined, scheduleSources: (root: string, keys: string[]) => {
+				pendingSources.push(keys); scopes.push([root, keys]);
+			},
 			cancelRules: (_root: string, ids: string[]) => cancelledRules.push(ids),
 			schedule: (...scope: unknown[]) => { scopes.push(scope); }, scheduleSource: (...scope: unknown[]) => { scopes.push(scope); }, schedulePairs: (...scope: unknown[]) => { scopes.push(scope); } } as unknown as ScanScheduler;
 		const workspace = Object.create(vscode.workspace);
@@ -95,6 +107,7 @@ suite('Code Style: события', () => {
 		}).map(([key, value]) => [key, { value, configurable: true }])));
 		const api = { ...vscode, workspace };
 		const dependencies = {
+			'node:path': path,
 			'node:fs/promises': { stat: async () => {
 				if (markerError) { throw Object.assign(new Error(markerError), { code: markerError }); }
 				return { isFile: () => true };
@@ -107,6 +120,8 @@ suite('Code Style: события', () => {
 			'./ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider }, './issueStore': { IssueStore }, './scheduler': { ScanScheduler },
 			'../sources/projectSource': { ...projects, projectsForWorkspace: async () => { resolutions++; return projectsNow; } },
 			'../sources/bslSource': { fileFingerprint: async () => {
+				fingerprints++;
+				if (fingerprintGate) { await fingerprintGate; }
 				if (unreadable) { throw new Error('Временный отказ доступа'); }
 				return version;
 			} },
@@ -126,6 +141,107 @@ suite('Code Style: события', () => {
 			signal.dispose();
 		}
 		await e.cleanup();
+	});
+	test('Сохранение, создание и удаление в отключённом источнике не читают файл, включение планируется один раз', async () => {
+		auto = false;
+		const sourceKey = e.target.sourceKey, key = e.project.key, uri = vscode.Uri.parse(e.target.uri);
+		const read = settings.safeRead.bind(settings);
+		let disabled: readonly string[] = [sourceKey];
+		settings.safeRead = root => ({ ...read(root), disabledSources: disabled });
+		const changeSelection = () => configuration.fire({ affectsConfiguration: name =>
+			['1c-platform-tools.codeStyle', '1c-platform-tools.codeStyle.projectDisabledSources'].includes(name) });
+		assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
+		changeSelection();
+		const revision = e.store.inventoryRevision(key);
+		saved.fire({ uri } as vscode.TextDocument);
+		created.fire(uri); deleted.fire(uri); metadata.fire([e.dir + '/Configuration.xml']);
+		created.fire(vscode.Uri.file(e.dir + '/NewDirectory'));
+		await settle();
+		assert.strictEqual(e.store.getPairStates({ status: 'all' }).length, 0);
+		assert.strictEqual(e.store.inventoryRevision(key), revision);
+		assert.strictEqual(fingerprints, 0);
+		assert.deepStrictEqual(scopes, []);
+		disabled = [];
+		changeSelection(); changeSelection();
+		assert.deepStrictEqual(scopes, [[e.root, [sourceKey]]]);
+		assert.deepStrictEqual(settingsEvents, [key, key]);
+	});
+	const withExtension = async () => {
+		const file = await e.write('Extra/Module.bsl', 'old');
+		const project = { ...e.project, layout: { ...e.project.layout, extensions: [{
+			dir: path.dirname(file), name: 'Extra', format: 'designer' as const, isExtension: true,
+		}] } };
+		projectsNow = [project];
+		layoutChanged.fire();
+		await settle();
+		scopes.length = 0;
+		return { project, file, sourceKey: projects.sourceForFile(project, file)!.key };
+	};
+	for (const fails of [false, true]) {
+		test('Смена поколения во время fingerprint сохраняет инвалидацию активной зависимости: ' + (fails ? 'ошибка' : 'успех'), async () => {
+			const { project, file, sourceKey } = await withExtension();
+			const uri = projects.fileUri(file);
+			const ticket = { ...await e.ticket(), project, dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] };
+			assert.ok(await e.store.commit(ticket, [e.issue()]));
+			await fs.writeFile(file, 'new contents');
+			const gate = deferred<void>();
+			fingerprintGate = gate.promise;
+			const pending = events['changedFile'](vscode.Uri.file(file));
+			assert.strictEqual(fingerprints, 1);
+			const state = settings.safeRead(e.root);
+			events.applySourceSettings(project.key, { ...state, disabledSources: [sourceKey] }, project);
+			events.applySourceSettings(project.key, { ...state, disabledSources: [] }, project);
+			const source = projects.sourceForFile(project, file)!;
+			const direct = e.store.ticket({ ...ticket, sourceScopeGeneration: undefined, dependencies: [], target: { ...e.target, sourceKey, uri,
+				sourceRoot: source.root, targetKey: identity.targetKeyOf(source, 'bsl', file) }, sourceVersion: await persistedVersion(uri) });
+			scopes.length = 0;
+			unreadable = fails;
+			gate.resolve();
+			await pending;
+			assert.deepStrictEqual(e.store.getIssues(), []);
+			assert.deepStrictEqual(scopes, fails ? [] : [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], e.target.sourceKey]]);
+			assert.strictEqual(e.store.fail(ticket, 'error'), false);
+			assert.ok(await e.store.commit(direct, []));
+		});
+	}
+	test('Одновременное снятие scanOnSave и включение источника сохраняет адресный запуск', async () => {
+		const { project, sourceKey } = await withExtension();
+		events.applySourceSettings(project.key, { ...settings.safeRead(e.root), disabledSources: [sourceKey] }, project);
+		auto = false;
+		configuration.fire({ affectsConfiguration: () => true });
+		assert.deepStrictEqual(pendingSources, [[sourceKey]]);
+		assert.deepStrictEqual(scopes, [[e.root, [sourceKey]]]);
+	});
+	test('Ошибочный выбор очищает проект, после исправления проверяются только разрешённые источники', async () => {
+		auto = false;
+		assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
+		const valid = settings.safeRead(e.root);
+		settings.safeRead = () => ({ sourceError: 'invalid', error: 'invalid' });
+		const signal = () => configuration.fire({ affectsConfiguration: name =>
+			['1c-platform-tools.codeStyle', '1c-platform-tools.codeStyle.projectDisabledSources'].includes(name) });
+		signal();
+		assert.deepStrictEqual(e.store.getIssues({ status: 'all' }), []);
+		assert.ok(!e.store.sourceScope.snapshot(e.project.key).enabled(e.target.sourceKey));
+		settings.safeRead = () => valid;
+		signal();
+		assert.deepStrictEqual(scopes, [[e.root, [e.target.sourceKey]]]);
+	});
+	test('Исправление ошибочной области после запуска восстанавливает наблюдение за файлами', async () => {
+		events.dispose();
+		e.store.sourceScope.removeProject(e.project.key);
+		const read = settings.safeRead;
+		settings.safeRead = () => ({ error: 'invalid', sourceError: 'invalid' });
+		events = createEvents(rules);
+		await settle();
+		assert.strictEqual(events['projects'].known.get(e.project.key)?.watchers, undefined);
+		settings.safeRead = read;
+		configuration.fire({ affectsConfiguration: name =>
+			['1c-platform-tools.codeStyle', '1c-platform-tools.codeStyle.projectDisabledSources'].includes(name) });
+		assert.ok(events['projects'].known.get(e.project.key)?.watchers);
+		saved.fire({ uri: vscode.Uri.parse(e.target.uri) } as vscode.TextDocument);
+		await settle();
+		assert.deepStrictEqual(scopes, [[e.root, [e.target.sourceKey]],
+			[e.root, identity.canonicalFileUri(e.target.uri), undefined, ['bsl'], [e.target.sourceKey]]]);
 	});
 	test('Первичная проверка выполняется один раз и учитывает настройку фоновых проверок', async () => {
 		layoutChanged.fire();
@@ -178,8 +294,8 @@ suite('Code Style: события', () => {
 		watcher.fire(moduleUri);
 		await settle();
 		assert.deepStrictEqual(scopes, [
-			[e.root, identity.canonicalFileUri(e.target.uri), undefined, ['bsl']],
-			[e.root, [{ ruleId: 'test-a', targetKey: dependentTarget.targetKey }]],
+			[e.root, identity.canonicalFileUri(e.target.uri), undefined, ['bsl'], [e.target.sourceKey]],
+			[e.root, [{ ruleId: 'test-a', targetKey: dependentTarget.targetKey }], e.target.sourceKey],
 		]);
 		watcher.fire(moduleUri);
 		await settle();
@@ -220,7 +336,7 @@ suite('Code Style: события', () => {
 		watcher.fire(uri);
 		await settle();
 		assert.deepStrictEqual(e.store.getIssues().map(issue => issue.ruleId), ['test-b']);
-		assert.deepStrictEqual(scopes, [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }]]]);
+		assert.deepStrictEqual(scopes, [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], e.target.sourceKey]]);
 	});
 	test('0058: новая раскладка и неполный список проектов сохраняют независимые замечания', async () => {
 		assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
@@ -305,7 +421,7 @@ suite('Code Style: события', () => {
 		unreadable = false;
 		watcher.fire(uri);
 		await settle();
-		assert.deepStrictEqual(scopes, [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }]]]);
+		assert.deepStrictEqual(scopes, [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], e.target.sourceKey]]);
 	});
 	for (const invalid of [true, false]) {
 		test('0061: отмена только ' + (invalid ? 'некорректного' : 'отключённого') + ' правила', async () => {
@@ -374,7 +490,7 @@ suite('Code Style: события', () => {
 		const object = vscode.Uri.file(await e.write('CommonModules/New.xml')), root = vscode.Uri.file(e.dir + '/Configuration.xml');
 		metadata.fire([object.fsPath]);
 		await settle();
-		assert.deepStrictEqual(scopes, [[e.root, identity.canonicalFileUri(object.toString()), undefined, ['metadata']]]);
+		assert.deepStrictEqual(scopes, [[e.root, identity.canonicalFileUri(object.toString()), undefined, ['metadata'], [e.target.sourceKey]]]);
 		const rootUri = root.toString();
 		const target = { ...e.target, sourceKind: 'metadata' as const, uri: object.toString() };
 		const rootVersion = await persistedVersion(rootUri);

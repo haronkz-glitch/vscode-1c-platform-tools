@@ -9,6 +9,7 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { EventProjects } from '../../features/codeStyle/core/eventProjects';
+import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
@@ -24,6 +25,7 @@ import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry'
 import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
 import * as projectSource from '../../features/codeStyle/sources/projectSource';
+import * as sourceSettings from '../../features/codeStyle/sources/sourceSettings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { logger } from '../../shared/logger';
 import * as layout from '../../shared/projectLayout';
@@ -85,12 +87,13 @@ suite('Code Style: динамическое управление правила�
 			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent }, '../../../shared/projectLayout': layout,
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: noEvent },
 			'../sources/bslSource': { fileFingerprint },
-			'node:fs/promises': fs, './issueStore': { IssueStore } };
+			'node:path': path, 'node:fs/promises': fs, './issueStore': { IssueStore } };
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
-		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', { ...deps, './scanWorkQueue': scanWorkQueue });
+		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', { ...deps, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue });
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
 			'./workers/workerPool': { WorkerPool },
+			'./sources/sourceSettings': sourceSettings,
 			vscode, './core/events': events, './core/ruleRegistry': { RuleRegistry }, './core/settings': { SettingsProvider },
 			'./core/scanPlanner': planner, './core/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },
 			'./core/issueStore': { IssueStore }, './sources/sourceRegistry': { SourceRegistry },

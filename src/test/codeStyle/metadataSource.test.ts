@@ -7,6 +7,7 @@ import * as layout from '../../shared/projectLayout';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import * as projects from '../../features/codeStyle/sources/projectSource';
+import * as scopes from '../../features/codeStyle/sources/metadataTreeScope';
 import * as schema from '../../features/metadata/mdSparrowSchemaVersion';
 import * as treeService from '../../features/metadata/metadataTreeService';
 import * as cache from '../../features/metadata/mdSparrowCache';
@@ -53,7 +54,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 				token: vscode.CancellationToken;
 			}) => { calls.push({ params, options }); return read(params.op); } },
 		'../core/sourceVersion': versions, '../../metadata/mdSparrowSchemaVersion': schema,
-		'../core/identity': identity, './projectSource': projects,
+		'../core/identity': identity, './projectSource': projects, './metadataTreeScope': scopes,
 	};
 	const exports = await loadSubject<{
 		MetadataSourceProvider: typeof MetadataSourceProvider;
@@ -94,7 +95,7 @@ suite('Code Style: метаданные', () => {
 		const missing = await h.provider.enumerate(e.project, {}, token);
 		assert.strictEqual(missing.complete, false);
 		assert.strictEqual(missing.targets.length, 1);
-		assert.ok(missing.errors.length);
+		assert.deepStrictEqual(missing.errors.map(err => [err.code, err.sourceKey]), [['metadataTargetFailed', e.target.sourceKey]]);
 	});
 	test('Task 14: один список источников на обход metadata, включая вложенный источник', async () => {
 		const extensionRoot = path.join(e.dir, 'Extension');
@@ -110,7 +111,7 @@ suite('Code Style: метаданные', () => {
 			assert.ok(scope);
 			await scope.validate();
 			assert.strictEqual(scope.includes(e.dir, extensionObject), false);
-			assert.ok(scope.includes(extensionRoot, extensionObject));
+			assert.strictEqual(scope.includes(extensionRoot, extensionObject), scope.roots.includes(extensionRoot));
 			return h.tree;
 		});
 		let rootLists = 0;
@@ -135,6 +136,7 @@ suite('Code Style: метаданные', () => {
 		assert.deepStrictEqual(parent.targets, all.targets.filter(({ sourceKey }) => sourceKey === parentKey));
 		assert.strictEqual(parent.complete, false);
 		assert.deepStrictEqual(parent.errors.map(({ code }) => code), ['metadataTargetFailed']);
+		assert.strictEqual(parent.errors[0].sourceKey, parentKey);
 	});
 	test('0027: supportsTarget и descriptor-only правило не запускают runtime', async () => {
 		const target = (await h.provider.enumerate(e.project, {}, token)).targets[0];

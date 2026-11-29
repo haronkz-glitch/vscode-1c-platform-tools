@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
-import { filePath, projectByExplicitRoot, sourceRoots } from '../sources/projectSource';
+import { filePath, projectByExplicitRoot } from '../sources/projectSource';
+import { resolveScanSelection } from './scanSelection';
 import { SourceRegistry } from '../sources/sourceRegistry';
 import { RuleRegistry } from './ruleRegistry';
 import { SettingsProvider } from './settings';
@@ -11,35 +12,13 @@ import { IssueStore, type CommitTicket } from './issueStore';
 import { ScanWorkQueue, workCancelled } from './scanWorkQueue';
 import type { CommitEntry, CommitResult } from './bslBatch';
 import type {
-	CodeStyleError, PairResult, RuleDefinition, ScanResult, ScanScope,
+	CodeStyleError, PairResult, ProjectSettingsState, RuleDefinition, ScanResult, ScanScope,
 	SourceInventory, SourceKind, SourceProvider, TargetDescriptor,
 } from './types';
 
 const log = logger.scope('code-style');
-function requestedErrors(scope: ScanScope, targets: readonly TargetDescriptor[], key: string): CodeStyleError[] {
-	if (scope.mode !== 'partial') { return []; }
-	const foundFiles = new Set(targets.map((target) => canonicalFileUri(target.uri)));
-	const foundTargets = new Set(targets.map((target) => target.targetKey));
-	const errors: CodeStyleError[] = [];
-	for (const uri of scope.files ?? []) {
-		let normalized: string | undefined;
-		try { normalized = canonicalFileUri(uri); } catch { /* Report unsupported below. */ }
-		if (!normalized || !filePath(normalized)) {
-			errors.push({ code: 'unsupportedSource', projectKey: key, message: 'Ожидался файловый URI: ' + uri });
-		} else if (!foundFiles.has(normalized)) {
-			errors.push({ code: 'unknownTarget', projectKey: key, message: 'Файл не найден в выбранных источниках: ' + uri });
-		}
-	}
-	for (const targetKey of [...(scope.targetKeys ?? []), ...(scope.pairs ?? []).map((pair) => pair.targetKey)]) {
-		if (!foundTargets.has(targetKey)) {
-			errors.push({ code: 'unknownTarget', projectKey: key, targetKey,
-				message: 'Цель не найдена в выбранном источнике.' });
-		}
-	}
-	return errors;
-}
 function matchesSelectors(scope: ScanScope, kind: SourceKind): boolean {
-	if (scope.mode !== 'partial' || scope.targetKeys?.length || scope.sourceKeys?.length) { return true; }
+	if (scope.mode !== 'partial' || scope.targetKeys?.length) { return true; }
 	if (scope.pairs?.some((pair) => pair.targetKey.includes('|' + kind + '|'))) { return true; }
 	if (!scope.files?.length) { return !scope.pairs?.length; }
 	if (kind === 'bsl') { return scope.files.some((uri) => filePath(uri)?.toLowerCase().endsWith('.bsl')); }
@@ -66,7 +45,10 @@ export class ScanPlanner {
 		private readonly settings: SettingsProvider,
 		private readonly engine: CodeStyleEngine,
 		private readonly store: IssueStore,
-		private readonly pool?: WorkerPool
+		private readonly pool?: WorkerPool,
+		private readonly syncSources = (key: string, state: ProjectSettingsState): void => {
+			this.store.sourceScope.apply(key, state.sourceError ? undefined : new Set(state.disabledSources));
+		}
 	) { this.work = new ScanWorkQueue(pool); }
 
 	dispose(): void { this.work.dispose(); }
@@ -87,14 +69,17 @@ export class ScanPlanner {
 		return results;
 	}
 
-	async scan(scope: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken,
+	async scan(requested: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken,
 		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token,
 		onStart?: () => void): Promise<ScanResult> {
+		let scope = requested;
 		const key = projectKeyOf(scope.projectRoot);
+		let sourceScopeRevision: number | undefined;
 		const registryRevision = this.rules.registryRevision;
 		const ruleDefinitionRevisions: Record<string, number> = Object.create(null);
 		const result = (status: ScanResult['status'], errors: readonly CodeStyleError[] = []): ScanResult =>
-			this.store.currentScan({ runId, projectKey: key, requested: scope, registryRevision, ruleDefinitionRevisions,
+			this.store.currentScan({ runId, projectKey: key, requested, registryRevision, ruleDefinitionRevisions,
+				sourceScopeRevision, inventorySources: [],
 				actualTargets: [], pairs: [], complete: status === 'noApplicableRules', status, issues: 0, errors });
 		if (token.isCancellationRequested) { return result('cancelled'); }
 		if (scope.mode === 'partial' && !scope.files?.length && !scope.targetKeys?.length && !scope.pairs?.length) {
@@ -102,14 +87,17 @@ export class ScanPlanner {
 				code: 'emptyScope', projectKey: key, message: 'Для частичной проверки укажите файл, цель или пару.',
 			}]);
 		}
-		if (this.rules.list().length === 0) { return result('noApplicableRules'); }
 
 		// Capture settings and register the current revision BEFORE any project-resolution await.
 		// Commit will also re-check the live per-rule revision inside IssueStore.
 		const configured = this.settings.safeRead(scope.projectRoot);
-		if (!configured.settings) {
+		this.syncSources(key, configured);
+		const sourceScope = this.store.sourceScope;
+		const snapshot = sourceScope.snapshot(key);
+		sourceScopeRevision = snapshot.revision;
+		if (!configured.settings || configured.sourceError) {
 			return result('error', [{
-				code: 'invalidSettings', message: configured.error ?? 'Настройки недоступны.', projectKey: key,
+				code: 'invalidSettings', message: configured.sourceError ?? configured.error ?? 'Настройки недоступны.', projectKey: key,
 			}]);
 		}
 		const effective = configured.settings;
@@ -129,7 +117,7 @@ export class ScanPlanner {
 		const errors: CodeStyleError[] = relevant.flatMap((rule) => configured.ruleErrors?.[rule.id] ?
 			[{ code: 'invalidSettings', projectKey: key, ruleId: rule.id, message: configured.ruleErrors[rule.id] }] : []);
 		const ruleEpochs = Object.fromEntries(relevant.map((rule) => [rule.id, this.store.ruleGeneration(key, rule.id)]));
-		if (selected.length === 0) {
+		if (!selected.length && scope.sourceKeys === undefined && (scope.mode === 'full' || !snapshot.disabled?.size)) {
 			return { ...result(errors.length ? 'error' : 'noApplicableRules', errors), ruleEpochs };
 		}
 		const inventoryEpoch = this.store.inventoryRevision(key);
@@ -145,21 +133,29 @@ export class ScanPlanner {
 			}]);
 		}
 		if (token.isCancellationRequested) { return result('cancelled'); }
+		if (sourceScope.snapshot(key).revision !== snapshot.revision) { return result('stale'); }
 		if (!resolvedProject) {
 			return result('unsupported', [{
 				code: 'unknownProject', message: 'Проект отсутствует среди известных проектов и кандидатов.', projectKey: key,
 			}]);
 		}
 		const project = resolvedProject;
-		if (scope.sourceKeys?.length) {
-			const known = new Set(sourceRoots(project).map((root) => root.key));
-			const missingSources = scope.sourceKeys.filter((sourceKey) => !known.has(sourceKey));
-			if (missingSources.length) {
-				return result('unsupported', missingSources.map((sourceKey) => ({
-					code: 'unknownSource', sourceKey, projectKey: key,
-					message: 'В проекте отсутствует запрошенный источник: ' + sourceKey,
-				})));
-			}
+		const selection = resolveScanSelection(project, requested);
+		if (selection.unknown.length) {
+			return result('unsupported', selection.unknown.map(sourceKey => ({
+				code: 'unknownSource', sourceKey, projectKey: key,
+				message: 'В проекте отсутствует запрошенный источник: ' + sourceKey,
+			})));
+		}
+		const current = (sourceKey: string) => snapshot.enabled(sourceKey) &&
+			sourceScope.snapshot(key).current(sourceKey, snapshot.generation(sourceKey));
+		const initial = selection.select(current);
+		const inventorySources = initial.sourceKeys;
+		const allowed = new Set(inventorySources);
+		scope = initial.scope;
+		if (!inventorySources.length || !selected.length) {
+			const missing = selection.missing(inventorySources.length ? selection.select(() => false).scope : scope, []);
+			return { ...result(missing.length ? 'unsupported' : errors.length ? 'error' : 'noApplicableRules', [...errors, ...missing]), ruleEpochs };
 		}
 		const selectedRules = selected.map(rule => {
 			const { area, category, severity } = effective.rules[rule.id];
@@ -178,9 +174,6 @@ export class ScanPlanner {
 				explicit ? [{ code: 'unsupportedSource', message: 'Нет поставщика для выбранной цели.', projectKey: key }] : []),
 				selectedRules };
 		}
-		const inventorySources = sourceRoots(project)
-			.filter((source) => !scope.sourceKeys || scope.sourceKeys.includes(source.key))
-			.map((source) => source.key);
 		const inventories = new Map<SourceKind, SourceInventory>();
 		const sourceCompleteness: Partial<Record<SourceKind, boolean>> = {};
 		const pairs: PairResult[] = [];
@@ -189,16 +182,15 @@ export class ScanPlanner {
 		let unsupported = false, cancelled = false, started = false;
 		const configurations: ConfigurationCache = new Map();
 		let hostTargets = 0;
-		const directTargets = [...new Set([...(scope.targetKeys ?? []), ...(scope.pairs ?? []).map((pair) => pair.targetKey)])];
-		const runWork = <T>(kind: SourceKind, callback: () => Promise<T>): Promise<T> =>
-			this.work.run(runId, kind, effective.maxConcurrency, token, async () => {
+		const runWork = <T>(kind: SourceKind, workToken: vscode.CancellationToken, callback: () => Promise<T>): Promise<T> =>
+			this.work.run(runId, kind, effective.maxConcurrency, workToken, async () => {
 				if (!started) { started = true; onStart?.(); }
-				if (token.isCancellationRequested) { throw workCancelled; }
+				if (workToken.isCancellationRequested) { throw workCancelled; }
 				return callback();
 			});
 
 		const executeTarget = async (provider: SourceProvider, target: TargetDescriptor,
-			rules: readonly RuleDefinition[]): Promise<readonly EnginePair[]> => {
+			rules: readonly RuleDefinition[], targetToken: vscode.CancellationToken): Promise<readonly EnginePair[]> => {
 			try {
 				const execution: WorkerExecution | undefined = this.pool && {
 					runId, bindings, pool: this.pool,
@@ -206,7 +198,7 @@ export class ScanPlanner {
 					onHostExecution: () => { hostTargets++; },
 				};
 				return (await this.engine.checkTarget(project, target, provider, rules,
-					effective.rules, token, uri => this.store.fileGeneration(uri), cancellationForRule, configurations, execution)).pairs;
+					effective.rules, targetToken, uri => this.store.fileGeneration(uri), cancellationForRule, configurations, execution)).pairs;
 			} catch (error) {
 				const technical: CodeStyleError = {
 					code: 'targetCheckFailed', sourceKind: target.sourceKind, message: String(error),
@@ -217,7 +209,9 @@ export class ScanPlanner {
 					dependencies: [], issues: [], error: { ...technical, ruleId: rule.id } }));
 			}
 		};
-		const checkTarget = async (provider: SourceProvider, target: TargetDescriptor, applicable: Set<string>): Promise<void> => {
+		const checkTarget = async (provider: SourceProvider, target: TargetDescriptor, applicable: Set<string>,
+			targetToken: vscode.CancellationToken): Promise<void> => {
+			if (!current(target.sourceKey)) { return; }
 			const rules = checkRules(target, selected, scope);
 			if (rules.length === 0) { return; }
 			const tickets = new Map<string, CommitTicket>();
@@ -227,15 +221,17 @@ export class ScanPlanner {
 					runId, sequence, project, projectKey: key, projectGeneration: projectEpoch,
 					ruleId: rule.id, settingsGeneration: ruleEpochs[rule.id], ruleDefinitionRevision: ruleDefinitionRevisions[rule.id],
 					area, category, severity, target, settingsRevision: revision,
+					sourceScopeGeneration: snapshot.generation(target.sourceKey),
 					sourceVersion: '', cancellation: cancellationForRule(rule.id),
 				}));
 			}
-			const executed = await executeTarget(provider, target, rules);
+			const executed = await executeTarget(provider, target, rules, targetToken);
+			if (!current(target.sourceKey)) { return; }
 			const results = await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
 				...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies,
 			} })));
 			for (const { applied, ...pair } of results) {
-				pairs.push(pair);
+				pairs.push({ ...pair, sourceKey: target.sourceKey });
 				if (target.sourceKind === 'bsl' || pair.status !== 'skipped') {
 					applicable.add(IssueStore.pairId(key, pair.ruleId, target.targetKey));
 				}
@@ -243,7 +239,7 @@ export class ScanPlanner {
 					checkedTargets.add(target.targetKey);
 					acceptedCount += pair.issues;
 				}
-				if (pair.error) { errors.push({ ...pair.error, sourceKind: target.sourceKind }); }
+				if (pair.error) { errors.push({ ...pair.error, sourceKey: target.sourceKey, sourceKind: target.sourceKind }); }
 			}
 		};
 
@@ -253,12 +249,21 @@ export class ScanPlanner {
 		const reconcile = (kind: SourceKind, sourceKeys: readonly string[], applicablePairs: ReadonlySet<string>): boolean =>
 			this.store.reconcileFull({ projectKey: key, projectGeneration: projectEpoch, inventoryGeneration: inventoryEpoch, sequence,
 				ruleIds: selected.filter(rule => !cancellationForRule(rule.id).isCancellationRequested).map(rule => rule.id),
-				ruleEpochs, ruleDefinitionRevisions, applicablePairs, kinds: [kind], sourceKeys });
-		const routeError = (kind: SourceKind, code: string, error: unknown, targetKey?: string): void => {
+				ruleEpochs, ruleDefinitionRevisions, applicablePairs, kinds: [kind], sourceKeys: sourceKeys.filter(key => allowed.has(key) && current(key)) });
+		const routeError = (kind: SourceKind, code: string, error: unknown, target?: TargetDescriptor): void => {
 			sourceCompleteness[kind] = false;
 			if (error === workCancelled) { cancelled = true; return; }
-			errors.push({ code, sourceKind: kind, projectKey: key, targetKey, message: String(error) });
+			errors.push({ code, sourceKind: kind, projectKey: key, targetKey: target?.targetKey, sourceKey: target?.sourceKey, message: String(error) });
 			log.error('Проверка ' + kind + ': ' + (error instanceof Error ? error.stack ?? error.message : error));
+		};
+		const sourceTokens = new Map<string, ReturnType<typeof sourceScope.watch>>();
+		const targetToken = (sourceKey: string): vscode.CancellationToken => {
+			let linked = sourceTokens.get(sourceKey);
+			if (!linked) {
+				linked = sourceScope.watch(key, [sourceKey], snapshot, token);
+				sourceTokens.set(sourceKey, linked);
+			}
+			return linked.token;
 		};
 		const routes = await Promise.allSettled(kinds.map(async (kind) => {
 			sourceCompleteness[kind] = false;
@@ -270,28 +275,41 @@ export class ScanPlanner {
 					message: 'Поставщик не зарегистрирован: ' + kind, projectKey: key });
 				return;
 			}
-			let inventory: SourceInventory;
-			try {
-				inventory = await runWork(kind, () => provider.enumerate(project, {
-					files: scope.mode === 'partial' ? scope.files : undefined,
-					targetKeys: scope.mode === 'partial' && directTargets.length ? directTargets : undefined,
-					sourceKeys: scope.sourceKeys,
-				}, token));
-			} catch (error) {
-				if (!token.isCancellationRequested) { routeError(kind, 'sourceEnumerateFailed', error); }
-				return;
+			let inventory: SourceInventory | undefined;
+			let remaining = initial;
+			while (remaining.sourceKeys.length && !token.isCancellationRequested) {
+				const enumeration = sourceScope.watch(key, remaining.sourceKeys, snapshot, token);
+				try {
+					const { files, targetKeys, pairs, mode } = remaining.scope;
+					const direct = [...new Set([...(targetKeys ?? []), ...(pairs ?? []).map(pair => pair.targetKey)])];
+					const response = await runWork(kind, enumeration.token, () => provider.enumerate(project, {
+						files: mode === 'partial' ? files : undefined,
+						targetKeys: mode === 'partial' && direct.length ? direct : undefined,
+						sourceKeys: remaining.sourceKeys,
+					}, enumeration.token));
+					if (!enumeration.token.isCancellationRequested) { inventory = response; break; }
+				} catch (error) {
+					if (!enumeration.token.isCancellationRequested) { routeError(kind, 'sourceEnumerateFailed', error); return; }
+				} finally { enumeration.dispose(); }
+				// Retry only the interrupted kind with surviving generations from the original request.
+				remaining = selection.select(current);
 			}
+			if (!inventory) { return; }
 			inventories.set(kind, inventory);
 			errors.push(...inventory.errors.map((error) => ({ ...error, sourceKind: kind })));
-			const targets = [...inventory.targets].sort(targetCompare);
+			const targets = inventory.targets.filter(target => target.projectKey === key && allowed.has(target.sourceKey) &&
+				current(target.sourceKey)).sort(targetCompare);
 			const applicable = new Set<string>();
 			let next = 0, failed = false;
 			const consumers = await Promise.allSettled(Array.from({ length: Math.min(effective.maxConcurrency, targets.length) }, async () => {
 				while (!token.isCancellationRequested && !cancelled && next < targets.length) {
 					const target = targets[next++];
-					try { await runWork(kind, () => checkTarget(provider, target, applicable)); }
+					if (!current(target.sourceKey)) { continue; }
+					const linked = targetToken(target.sourceKey);
+					try { await runWork(kind, linked, () => checkTarget(provider, target, applicable, linked)); }
 					catch (error) {
-						routeError(kind, 'targetCheckFailed', error, target.targetKey);
+						if (!current(target.sourceKey) && !token.isCancellationRequested) { continue; }
+						routeError(kind, 'targetCheckFailed', error, target);
 						failed = true;
 						return;
 					}
@@ -306,17 +324,19 @@ export class ScanPlanner {
 			sourceCompleteness[kind] = inventory.complete && inventory.errors.length === 0;
 			if (!isInventoryCurrent()) { return; }
 			if (scope.mode === 'full' && sourceCompleteness[kind]) {
-				if (!reconcile(kind, inventorySources, applicable)) { reconciled = false; }
+				if (!reconcile(kind, remaining.sourceKeys, applicable)) { reconciled = false; }
 			} else if (inventory.unsupportedSourceKeys?.length) {
 				reconcile(kind, inventory.unsupportedSourceKeys, applicable);
 			}
 		}));
+		for (const linked of sourceTokens.values()) { linked.dispose(); }
 		for (const [index, outcome] of routes.entries()) {
 			if (outcome.status === 'rejected') { routeError(kinds[index], 'sourceScanFailed', outcome.reason); }
 		}
 		if (hostTargets) { log.debug(`Запуск ${runId}: выполнено целей в Extension Host — ${hostTargets}.`); }
 		const missing = scope.mode === 'partial' && !token.isCancellationRequested && !cancelled
-			? requestedErrors(scope, [...inventories.values()].flatMap((entry) => entry.targets), key) : [];
+			? selection.missing(snapshot.revision === sourceScope.snapshot(key).revision ? scope : selection.select(current).scope,
+				[...inventories.values()].flatMap((entry) => entry.targets.filter(target => allowed.has(target.sourceKey) && current(target.sourceKey)))) : [];
 		errors.push(...missing);
 		pairs.sort((a, b) => compareText(a.targetKey, b.targetKey) || compareText(a.ruleId, b.ruleId));
 		const inventoryRevision = [...inventories.entries()]
@@ -357,8 +377,9 @@ export class ScanPlanner {
 		else if (checkedTargets.size > 0) { status = 'partial'; }
 		else if (pairs.some((pair) => pair.status === 'stale')) { status = 'stale'; }
 		else { status = 'error'; }
-		return this.store.currentScan({ runId, projectKey: key, requested: scope, registryRevision, ruleDefinitionRevisions,
+		return this.store.currentScan({ runId, projectKey: key, requested, registryRevision, ruleDefinitionRevisions,
 			selectedRules, ruleRevisions, ruleEpochs, sourceCompleteness,
+			sourceScopeRevision, sourceGenerations: Object.fromEntries(inventorySources.map(key => [key, snapshot.generation(key)])),
 			inventoryCurrent, inventoryEpoch, inventorySources, allTargetKinds,
 			actualTargets: [...new Set(pairs.map((pair) => pair.targetKey))].sort(compareText), pairs,
 			inventoryRevision, complete: finished, status, issues: acceptedCount, errors });

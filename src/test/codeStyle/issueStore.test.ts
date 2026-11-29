@@ -1,5 +1,6 @@
 import * as assert from 'node:assert';
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { environment, type Environment, deferred } from './helpers';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
@@ -41,6 +42,43 @@ suite('Code Style: хранилище', () => {
 		assert.ok(await e.store.commit(await e.ticket(3), []));
 		assert.deepStrictEqual(e.store.getIssues(), []);
 		assert.strictEqual(e.store.getPairStates()[0].status, 'completed');
+	});
+	test('016: отключение источника пакетно удаляет ошибки, пустые пары и покрытие с общего URI', async () => {
+		const file = await e.write('Nested/Object.xml');
+		e.project.layout.extensions.push({ dir: path.dirname(file), name: 'Nested', format: 'designer', isExtension: true });
+		const extension = sourceRoots(e.project).find(source => source.kind === 'extension')!;
+		const base = await e.ticket();
+		const target = { ...e.target, sourceKey: extension.key, sourceRoot: extension.root, uri: fileUri(file),
+			targetKey: targetKeyOf(extension, 'metadata', file), sourceKind: 'metadata' as const };
+		const old = e.store.ticket({ ...base, target, sourceVersion: await persistedVersion(target.uri) });
+		const state = e.store.sourceScope;
+		state.apply(e.project.key, new Set());
+		assert.ok(await e.store.commit(base, [e.issue('shared')]));
+		const issues = Array.from({ length: 2048 }, (_, i) => ({ ...e.issue('nested-' + i),
+			sourceKey: extension.key, targetKey: target.targetKey }));
+		assert.ok(await e.store.commit(old, issues, ['property']));
+		assert.ok(await e.store.commit({ ...old, ruleId: 'test-b' }, [], ['other']));
+		e.store.invalidateUri(target.uri);
+		assert.ok(e.store.fail({ ...old, sourceGeneration: e.store.fileGeneration(target.uri), ruleId: 'test-b' }, 'error'));
+		const changes: string[][] = [];
+		e.store.onDidChange(event => changes.push([...event.uris].sort()));
+		state.apply(e.project.key, new Set([extension.key]));
+		e.store.removeSources(e.project.key, [extension.key]);
+		assert.deepEqual(changes, [[target.uri, base.target.uri].map(canonicalFileUri).sort()]);
+		assert.deepEqual(e.store.getIssues({ uri: base.target.uri, status: 'all' }).map(issue => issue.id), ['shared']);
+		for (const status of ['all', 'stale', 'current'] as const) {
+			assert.deepEqual(e.store.getPairStates({ sourceKey: extension.key, status }), []);
+			assert.deepEqual(e.store.getIssues({ sourceKey: extension.key, status }), []);
+		}
+		assert.equal(e.store.getIssueTreeSummary('area').total, 1);
+		assert.equal(e.store.tracksUri(target.uri), false);
+		state.apply(e.project.key, new Set());
+		const late = { ...old, sourceGeneration: e.store.fileGeneration(target.uri) };
+		assert.equal(await e.store.commit(late, issues), false);
+		assert.equal(e.store.fail(late, 'error'), false);
+		assert.equal(await e.store.deactivatePair(late), false);
+		assert.equal(e.store.getPairStates({ sourceKey: extension.key }).length, 0);
+		assert.ok(await e.store.commit(base, [e.issue('neighbor')]));
 	});
 	test('011-04-0001: пустой и некорректный пакеты не меняют хранилище', async () => {
 		let changes = 0;

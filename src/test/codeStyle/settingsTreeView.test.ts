@@ -5,11 +5,13 @@ import * as vscode from 'vscode';
 import * as workspaceProjects from '../../shared/workspaceProjects';
 import * as webviewTemplate from '../../shared/webviewTemplate';
 import * as identity from '../../features/codeStyle/core/identity';
-import type { ProjectSettingsState, RuleDescriptor, RuleSettingsChange } from '../../features/codeStyle/core/types';
+import type { ProjectSettingsState, RuleDescriptor, RuleSettingsChange, SourceSettingsChange, SourceSettingsEntry,
+	SourceSettingsState } from '../../features/codeStyle/core/types';
 import * as issuesTreeModel from '../../features/codeStyle/presentation/issuesTreeModel';
 import * as rulePresentation from '../../features/codeStyle/presentation/rulePresentation';
 import * as settingsTreeItem from '../../features/codeStyle/presentation/settingsTreeItem';
 import * as settingsTreeModel from '../../features/codeStyle/presentation/settingsTreeModel';
+import * as sourceTree from '../../features/codeStyle/presentation/sourceSettingsTree';
 import type { SettingsService, SettingsTreeEntry, SettingsTreeProvider } from '../../features/codeStyle/presentation/settingsTreeProvider';
 import type { registerCodeStyleSettingsView } from '../../features/codeStyle/presentation/registerCodeStyleSettingsView';
 import { CodeStyleService } from '../../features/codeStyle/service';
@@ -45,6 +47,7 @@ suite('Code Style: представление настроек', () => {
 	let selected: string | undefined;
 	let snapshot: workspaceProjects.WorkspaceProjectsSnapshot;
 	let projectsChanged: vscode.EventEmitter<void>;
+	let layoutChanged: vscode.EventEmitter<void>;
 	let currentChanged: vscode.EventEmitter<workspaceProjects.CurrentProjectChange>;
 	let settingsChanged: vscode.EventEmitter<{ projectKey: string }>;
 	let rulesChanged: vscode.EventEmitter<{ kind: 'added' | 'removed' | 'updated'; ruleIds: string[] }>;
@@ -54,6 +57,8 @@ suite('Code Style: представление настроек', () => {
 	let contexts: Map<string, unknown>;
 	let reads: string[];
 	let writes: Array<{ root: string; changes: readonly RuleSettingsChange[] }>;
+	let sourceWrites: Array<{ root: string; changes: readonly SourceSettingsChange[] }>;
+	let sources: Map<string, SourceSettingsEntry[]>;
 	let errors: string[];
 	let rejectWrite: boolean;
 	let service: SettingsService;
@@ -63,10 +68,14 @@ suite('Code Style: представление настроек', () => {
 			activateCheckbox = listener;
 			return new vscode.Disposable(() => undefined);
 		}, dispose: () => undefined };
-	const findGroup = (key: string) => provider.getChildren().find((node): node is settingsTreeModel.SettingsGroupNode =>
+	const ruleGroups = () => provider.getChildren(provider.getChildren().find(node => node.kind === 'rules')!);
+	const findGroup = (key: string) => ruleGroups().find((node): node is settingsTreeModel.SettingsGroupNode =>
 		node.kind === 'group' && node.key === key)!;
-	const findRule = (id: string) => provider.getChildren().flatMap(node => node.kind === 'group' ? node.children : [])
+	const findRule = (id: string) => ruleGroups().flatMap(node => node.kind === 'group' ? node.children : [])
 		.find(node => node.rule.id === id)!;
+	const scope = () => provider.getChildren().find((node): node is sourceTree.ScopeSection => node.kind === 'scope')!;
+	const sourceGroup = (kind: SourceSettingsEntry['kind']) => scope().children
+		.find((node): node is sourceTree.SourceGroup => node.kind === 'sourceGroup' && node.sourceKind === kind)!;
 	const stateOf = (node: Node) => {
 		const checkbox = provider.getTreeItem(node).checkboxState;
 		return typeof checkbox === 'object' ? checkbox.state : checkbox;
@@ -153,7 +162,8 @@ suite('Code Style: представление настроек', () => {
 				onDidChangeCurrentProject: (listener: () => void) => currentChanged.event(listener),
 			},
 			'../core/identity': identity, '../sources/projectSource': { knownSettingsProject },
-			'./settingsTreeItem': settingsTreeItem, './settingsTreeModel': settingsTreeModel,
+			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: (listener: () => void) => layoutChanged.event(listener) },
+			'./settingsTreeItem': settingsTreeItem, './settingsTreeModel': settingsTreeModel, './sourceSettingsTree': sourceTree,
 		});
 		const formProvider = await loadSubject('presentation/ruleSettingsView.ts', {
 			vscode: api, './issuesTreeModel': issuesTreeModel, './rulePresentation': rulePresentation,
@@ -173,11 +183,19 @@ suite('Code Style: представление настроек', () => {
 			root, name: 'Конфигурация', folder, subProject: false,
 		})), candidates: [] };
 		projectsChanged = new vscode.EventEmitter();
+		layoutChanged = new vscode.EventEmitter();
 		currentChanged = new vscode.EventEmitter();
 		settingsChanged = new vscode.EventEmitter();
 		rulesChanged = new vscode.EventEmitter();
 		focus = []; warnings = []; discard = false;
 		reads = []; writes = []; errors = []; rejectWrite = false;
+		sourceWrites = [];
+		const kinds = ['configuration', 'extension', 'extension', 'processor', 'processor', 'report', 'report'] as const;
+		sources = new Map([a, b].map(root => [root, kinds.map((kind, index) => {
+			const dir = path.join(root, kind, String(index));
+			return { projectKey: identity.projectKeyOf(root), sourceKey: dir, root: dir, entry: path.join(dir, 'entry.xml'),
+				kind, primary: index === 0, enabled: true, name: kind === 'extension' ? 'Совпадение' : kind + index, format: 'designer' };
+		})]));
 		commands = new Map(); contexts = new Map();
 		memento = new Map([['1c-platform-tools.codeStyle.grouping', 'category']]);
 		context = createMockExtensionContext(a, fixturePath('..', '..', '..'));
@@ -192,6 +210,13 @@ suite('Code Style: представление настроек', () => {
 		service = {
 			getSettingsState: root => { reads.push(root); return states.get(root)!; },
 			listRules: () => rules,
+			getSourceSettingsState: async root => ({ projectKey: identity.projectKeyOf(root), sources: sources.get(root)! }),
+			updateSourceSettings: async (root, changes) => {
+				sourceWrites.push({ root, changes });
+				if (rejectWrite) { throw new Error('доступ запрещён'); }
+				const values = new Map(changes.map(change => [change.sourceKey, change.enabled]));
+				sources.set(root, sources.get(root)!.map(source => ({ ...source, enabled: values.get(source.sourceKey) ?? source.enabled })));
+			},
 			onDidChangeRules: rulesChanged.event,
 			onDidChangeSettings: settingsChanged.event,
 			updateRuleSettings: async (root, changes) => {
@@ -208,9 +233,118 @@ suite('Code Style: представление настроек', () => {
 	});
 
 	teardown(() => {
-		for (const disposable of [...subscriptions, projectsChanged, currentChanged, settingsChanged, rulesChanged]) {
+		for (const disposable of [...subscriptions, projectsChanged, layoutChanged, currentChanged, settingsChanged, rulesChanged]) {
 			disposable.dispose();
 		}
+	});
+
+	test('область проверки группирует семь источников, сохраняет лист, группу и весь проект пакетно', async () => {
+		start();
+		assert.deepEqual(provider.getChildren().map(node => provider.getTreeItem(node).label), ['Область проверки', 'Правила проверки']);
+		assert.equal(provider.getTreeItem(scope()).checkboxState, undefined);
+		assert.match(String(provider.getTreeItem(scope().children[0]).label), /Загрузка/);
+		await Promise.resolve();
+		assert.equal(stateOf(scope()), checked);
+		assert.deepEqual(scope().children.map(node => provider.getTreeItem(node).label), ['Основная конфигурация',
+			'Расширения (2/2)', 'Внешние обработки (2/2)', 'Внешние отчёты (2/2)']);
+		for (const kind of ['extension', 'processor', 'report'] as const) {
+			assert.equal(provider.getChildren(sourceGroup(kind)).length, 2);
+		}
+		await edit(sourceGroup('extension').children[0]);
+		assert.equal(contexts.get(propertiesKey), false);
+		const [first, second] = sourceGroup('extension').children;
+		assert.notEqual(provider.getTreeItem(first).description, provider.getTreeItem(second).description);
+		assert.notEqual(provider.getTreeItem(first).tooltip, provider.getTreeItem(second).tooltip);
+		assert.notEqual(first.id, second.id);
+		await toggles(first, unchecked);
+		assert.deepEqual(sourceWrites[0], { root: a, changes: [{ sourceKey: first.source.sourceKey, enabled: false }] });
+		assert.equal(sourceGroup('extension').children[0].id, first.id);
+		assert.equal(provider.getTreeItem(sourceGroup('extension')).tooltip, 'Включено 1 из 2');
+		assert.equal(stateOf(sourceGroup('extension')), unchecked);
+		assert.equal(provider.getTreeItem(scope()).description, '(6/7)');
+		await toggles(first, checked); // Pending event from the previous tree.
+		assert.equal(sourceWrites.length, 1);
+		const mixed = sourceGroup('extension');
+		await commands.get('1c-platform-tools.codeStyle.groupBySettingsArea')!();
+		assert.strictEqual(sourceGroup('extension'), mixed);
+		await toggles(mixed, checked);
+		assert.deepEqual(sourceWrites[1], { root: a, changes: [first, second].map(node => ({ sourceKey: node.source.sourceKey, enabled: true })) });
+		await toggles(sourceGroup('extension'), unchecked);
+		assert.equal(provider.getTreeItem(sourceGroup('extension')).label, 'Расширения (0/2)');
+		await toggles(sourceGroup('extension').children[1], checked);
+		assert.equal(provider.getTreeItem(sourceGroup('extension')).label, 'Расширения (1/2)');
+		await toggles(scope(), checked);
+		assert.equal(stateOf(scope()), checked);
+		await toggles(scope(), unchecked);
+		assert.equal(provider.getTreeItem(scope()).tooltip, 'Включено 0 из 7');
+		assert.equal(stateOf(scope()), unchecked);
+		assert.ok(scope().leaves.every(node => stateOf(node) === unchecked));
+		assert.deepEqual(sourceWrites.map(write => write.changes.length), [1, 2, 2, 1, 7, 7]);
+		rejectWrite = true;
+		await toggles(scope(), checked);
+		assert.match(errors.at(-1)!, /Не удалось сохранить.*доступ запрещён/);
+		assert.equal(provider.getTreeItem(scope()).tooltip, 'Включено 0 из 7');
+		assert.deepEqual(writes, []);
+		assert.equal(provider.getTreeItem(findGroup('bsl')).label, 'Код BSL (1/2)');
+	});
+
+	test('раскладка без основной конфигурации, пустые группы, изменения через сервис и ошибки чтения', async () => {
+		const [main, extension] = sources.get(a)!;
+		start();
+		await Promise.resolve();
+		sources.set(a, [{ ...main, primary: false }, { ...extension, enabled: false }]);
+		layoutChanged.fire();
+		await Promise.resolve();
+		assert.deepEqual(scope().children.map(node => provider.getTreeItem(node).label),
+			['Расширения (0/1)', 'Другие конфигурации (1/1)']);
+		assert.equal(sourceGroup('configuration').children[0].source.name, main.name);
+		sources.set(a, []);
+		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
+		await Promise.resolve();
+		assert.deepEqual(scope().children, []);
+		assert.equal(stateOf(scope()), unchecked);
+		assert.equal(provider.getTreeItem(scope()).tooltip, 'Включено 0 из 0');
+		await toggles(scope(), checked);
+		assert.deepEqual(sourceWrites, []);
+		service.getSourceSettingsState = async () => { throw new Error('ошибка раскладки'); };
+		layoutChanged.fire();
+		await Promise.resolve();
+		const [error] = scope().children;
+		assert.equal(error.kind, 'message');
+		assert.match(String(provider.getTreeItem(error).label), /ошибка раскладки/);
+		assert.equal(stateOf(scope()), undefined);
+		assert.equal(stateOf(error), undefined);
+		assert.equal(stateOf(findRule(builtin.id)), checked);
+	});
+
+	test('запоздалый ответ A → B → A и ответ с чужим projectKey не подменяют выбранный проект', async () => {
+		const pending = deferred<SourceSettingsState>();
+		const get = service.getSourceSettingsState;
+		start({ ...service, getSourceSettingsState: root => {
+			const result = get(root);
+			if (root === a && reads.length === 1) { return pending.promise; }
+			return result;
+		} });
+		const oldRule = findRule(builtin.id);
+		changeProject(b);
+		await Promise.resolve();
+		const oldScope = scope();
+		assert.equal(oldScope.projectKey, identity.projectKeyOf(b));
+		sources.set(a, []);
+		changeProject(a);
+		await Promise.resolve();
+		pending.resolve({ projectKey: identity.projectKeyOf(a), sources: sources.get(b)! });
+		await Promise.resolve();
+		assert.deepEqual(scope().leaves, []);
+		await toggles(oldScope, unchecked);
+		await toggles(oldRule, unchecked);
+		assert.deepEqual(sourceWrites, []);
+		assert.deepEqual(writes, []);
+		for (const sub of subscriptions) { sub.dispose(); }
+		start({ ...service, getSourceSettingsState: () => get(b) });
+		await Promise.resolve();
+		assert.match(String(provider.getTreeItem(scope().children[0]).label), /другого проекта/);
+		assert.equal(stateOf(scope()), undefined);
 	});
 
 	test('пакетная запись свёрнутой группы, индивидуальная галочка, повторное чтение при отказе', async () => {
@@ -251,7 +385,7 @@ suite('Code Style: представление настроек', () => {
 		const before = provider.getChildren();
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(b) });
 		assert.deepEqual(reads, [a]);
-		assert.strictEqual(provider.getChildren(), before);
+		assert.deepEqual(provider.getChildren(), before);
 		const first = view.message!;
 		assert.match(first, /^Проект: .*Конфигурация/);
 		assert.equal(view.description, undefined);
@@ -266,7 +400,7 @@ suite('Code Style: представление настроек', () => {
 		states.set(a, { ...current, ruleErrors: { user: 'Недопустимая область' } });
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
 		assert.equal(view.message, first);
-		const entries = provider.getChildren();
+		const entries = ruleGroups();
 		assert.equal(entries.length, 1);
 		const error = provider.getTreeItem(entries[0]);
 		assert.match(String(error.label), /Некорректные настройки.*Недопустимая область/);

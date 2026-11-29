@@ -143,10 +143,21 @@ export class CodeStyleEngine {
 				executed = result.pairs;
 			} else {
 				runtime?.onHostExecution?.();
-				executed = await runTarget(data, ready, ref => selected.get(ref.id)!, targetToken, cancellationForRule, source);
+				// Worker flag tokens already include target cancellation. Host rules expose the same contract.
+				const hostToken = (id: string): vscode.CancellationToken => {
+					const ruleToken = cancellationForRule(id);
+					if (ready.length === 1 || targetToken.isCancellationRequested) { return targetToken; }
+					if (ruleToken.isCancellationRequested) { return ruleToken; }
+					const linked = new vscode.CancellationTokenSource();
+					subscriptions.push(linked, targetToken.onCancellationRequested(() => linked.cancel()),
+						ruleToken.onCancellationRequested(() => linked.cancel()));
+					return linked.token;
+				};
+				executed = await runTarget(data, ready, ref => selected.get(ref.id)!, targetToken, hostToken, source);
 			}
 			for (const pair of executed) {
 				try {
+					if (targetToken.isCancellationRequested || cancellationForRule(pair.ruleId).isCancellationRequested) { throw cancelled(); }
 					const dependencies = pair.status === 'completed' || pair.status === 'skipped'
 						? await sources.dependencies(pair) : [];
 					if (targetToken.isCancellationRequested || cancellationForRule(pair.ruleId).isCancellationRequested) { throw cancelled(); }

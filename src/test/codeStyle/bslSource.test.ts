@@ -139,6 +139,24 @@ suite('Code Style: BSL-источники', () => {
 			assert.deepStrictEqual(empty.targets, []);
 		}
 	});
+	test('Отключённый вложенный источник пропускается до перечисления каталогов и stat модулей', async () => {
+		const nested = path.join(e.dir, 'Nested');
+		const module = await e.write('Nested/Ext/Module.bsl');
+		const project = { ...e.project, layout: { ...e.project.layout,
+			extensions: [{ ...e.project.layout.configuration!, dir: nested, isExtension: true }] } };
+		const selection = { sourceKeys: [e.target.sourceKey] };
+		const directories = mock.method(fs, 'readdir'), stats = mock.method(fs, 'stat'), reads = mock.method(fs, 'readFile');
+		try {
+			assert.deepStrictEqual((await provider.enumerate(project, selection, token)).targets, [e.target]);
+			assert.deepStrictEqual((await provider.enumerate(project, { ...selection, files: [fileUri(module)] }, token)).targets, []);
+			const excluded = keyOfPath(nested);
+			for (const spy of [directories, stats, reads]) {
+				assert.ok(spy.mock.calls.every(call => !keyOfPath(String(call.arguments[0])).startsWith(excluded)));
+			}
+			const unreachable = { ...project, get layout(): typeof project.layout { throw new Error('Пустая область'); } };
+			assert.ok((await provider.enumerate(unreachable, { sourceKeys: [] }, token)).complete);
+		} finally { directories.mock.restore(); stats.mock.restore(); reads.mock.restore(); }
+	});
 	test('Перечисления одного projectKey используют собственные раскладки, исключения и выбор', async () => {
 		const extension = path.join(e.dir, 'Nested');
 		const file = await e.write('Nested/Ext/Module.bsl');
@@ -219,7 +237,7 @@ suite('Code Style: BSL-источники', () => {
 		await assert.rejects(() => provider.read(e.project, e.target, token));
 		const inventory = await provider.enumerate(e.project, { files: [e.target.uri] }, token);
 		assert.strictEqual(inventory.complete, false);
-		assert.ok(inventory.errors.length);
+		assert.deepStrictEqual(inventory.errors.map(err => [err.code, err.sourceKey]), [['bslFileUnavailable', e.target.sourceKey]]);
 		await assert.rejects(() => fs.stat(file));
 	});
 	test('Скрытый файл даёт ошибку безопасного пути, скрытый каталог штатно пропускается', async () => {
@@ -248,6 +266,7 @@ suite('Code Style: BSL-источники', () => {
 			assert.strictEqual(failed.complete, false);
 			assert.deepStrictEqual(failed.targets, [e.target]);
 			assert.deepStrictEqual(failed.errors.map(error => error.code), ['bslEnumerate']);
+			assert.strictEqual(failed.errors[0].sourceKey, e.target.sourceKey);
 			const cancelled = await scope.run('cancel', () => provider.enumerate(e.project, {}, cancellation.token));
 			assert.strictEqual(cancelled.complete, false);
 			assert.deepStrictEqual(cancelled.targets, []);
@@ -287,11 +306,17 @@ suite('Code Style: BSL-источники', () => {
 		for (const [name, destination] of [['alias-loop', e.dir], ['alias-outside', path.dirname(e.root)]]) {
 			await fs.symlink(destination, path.join(e.dir, name), process.platform === 'win32' ? 'junction' : 'dir');
 		}
-		const unsafe = await provider.enumerate(project, { sourceKeys: [e.target.sourceKey] }, token);
-		assert.strictEqual(unsafe.complete, false);
-		assert.deepStrictEqual(unsafe.targets, [e.target]);
-		assert.ok(unsafe.errors.some(error => error.code === 'bslDirectoryUnsafe' && error.message.includes('цикл')));
-		assert.ok(unsafe.errors.some(error => error.code === 'bslDirectoryUnsafe' && error.message.includes('alias-outside')));
+		const stats = mock.method(fs, 'stat');
+		try {
+			const unsafe = await provider.enumerate(project, { sourceKeys: [e.target.sourceKey] }, token);
+			assert.strictEqual(unsafe.complete, false);
+			assert.deepStrictEqual(unsafe.targets, [e.target]);
+			assert.ok(unsafe.errors.every(error => error.sourceKey === e.target.sourceKey));
+			assert.ok(unsafe.errors.some(error => error.code === 'bslDirectoryUnsafe' && error.message.includes('цикл')));
+			assert.ok(unsafe.errors.some(error => error.code === 'bslSymlinkUnavailable' && error.message.includes('alias-outside')));
+			const forbidden = [extension, path.join(e.dir, 'alias-extension')].map(keyOfPath);
+			assert.ok(stats.mock.calls.every(call => !forbidden.some(file => keyOfPath(String(call.arguments[0])).startsWith(file))));
+		} finally { stats.mock.restore(); }
 		const ambiguous = { ...project, layout: { ...project.layout, extensions: [...project.layout.extensions,
 			{ dir: path.join(e.dir, 'alias-extension'), format: 'designer' as const, name: 'Alias', isExtension: true }] } };
 		const module = fileUri(path.join(extension, 'Module.bsl'));

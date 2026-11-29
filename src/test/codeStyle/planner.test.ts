@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import fs, { unlink, writeFile } from 'node:fs/promises';
 import { mock } from 'node:test';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { environment, type Environment, rule, token, deferred } from './helpers';
@@ -14,6 +15,7 @@ import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry'
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
+import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import { logger } from '../../shared/logger';
@@ -27,8 +29,12 @@ suite('Code Style: Planner', () => {
 	let rules: RuleRegistry;
 	let sources: SourceRegistry;
 	let planner: ScanPlanner;
+	let disabledSources: string[];
+	let resolving: (() => Promise<void>) | undefined;
 	setup(async () => {
 		e = await environment();
+		disabledSources = [];
+		resolving = undefined;
 		rules = new RuleRegistry();
 		rules.register(rule());
 		rules.register(rule('test-b'));
@@ -38,14 +44,238 @@ suite('Code Style: Planner', () => {
 			ScanPlanner: typeof ScanPlanner;
 		}>('core/scanPlanner.ts', {
 			vscode, '../../../shared/logger': { logger }, './identity': identity,
-			'../sources/projectSource': { ...projects, projectByExplicitRoot: async (root: string) => root === e.root ? e.project : undefined },
+			'../sources/projectSource': { ...projects, projectByExplicitRoot: async (root: string) => {
+				await resolving?.();
+				return root === e.root ? e.project : undefined;
+			} },
 			'../sources/sourceRegistry': { SourceRegistry }, './ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
 			'./engine': { CodeStyleEngine }, './issueStore': { IssueStore },
-			'./scanWorkQueue': scanWorkQueue,
+			'./scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue,
 		});
-		planner = new subject.ScanPlanner(rules, sources, new SettingsProvider(rules), new CodeStyleEngine(), e.store);
+		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);
+		settings.safeRead = root => ({ ...safeRead(root), disabledSources });
+		planner = new subject.ScanPlanner(rules, sources, settings, new CodeStyleEngine(), e.store);
 	});
 	teardown(async () => { planner.dispose(); await e.cleanup(); });
+
+	async function nestedModule() {
+		const dir = path.join(e.dir, 'Nested');
+		e.project.layout.extensions.push({ dir, name: 'Nested', format: 'designer', isExtension: true });
+		const file = await e.write('Nested/Second.bsl');
+		const source = projects.sourceForFile(e.project, file)!;
+		return { sourceKey: source.key, uri: projects.fileUri(file), targetKey: identity.targetKeyOf(source, 'bsl', file) };
+	}
+	function select(disabled: string[]) {
+		disabledSources = disabled;
+		const diff = e.store.sourceScope.apply(e.project.key, new Set(disabled));
+		e.store.removeSources(e.project.key, diff.disabled);
+	}
+	test('016: полный проход и объединение явных селекторов передают только владельцев выбранных целей', async () => {
+		const nested = await nestedModule();
+		const enumerate = mock.method(sources.get('bsl')!, 'enumerate');
+		const base = { projectRoot: e.root, mode: 'partial' } as const;
+		const pair = { targetKey: nested.targetKey, ruleId: 'test-a' };
+		select([nested.sourceKey]);
+		for (const scope of [{ ...base, mode: 'full' as const }, { ...base, files: [nested.uri, e.target.uri] },
+			{ ...base, targetKeys: [nested.targetKey, e.target.targetKey] }, { ...base, files: [e.target.uri], pairs: [pair] }]) {
+			const result = await planner.scan(scope, 'mixed', 1, token);
+			assert.deepEqual(result.requested, scope);
+			assert.deepEqual(result.actualTargets, [e.target.targetKey]);
+			assert.deepEqual(result.errors, []);
+			assert.deepEqual(result.inventorySources, [e.target.sourceKey]);
+			assert.deepEqual(enumerate.mock.calls.at(-1)!.arguments[1].sourceKeys, [e.target.sourceKey]);
+		}
+		enumerate.mock.resetCalls();
+		for (const scope of [{ ...base, pairs: [pair] }, { ...base, files: [nested.uri + '.absent'] },
+			{ ...base, targetKeys: [nested.targetKey] }, { ...base, mode: 'full' as const, sourceKeys: [] }]) {
+			const result = await planner.scan(scope, 'excluded', 2, token);
+			assert.deepEqual([result.status, result.inventorySources, result.actualTargets, result.pairs, result.issues],
+				['noApplicableRules', [], [], [], 0]);
+		}
+		select([nested.sourceKey, e.target.sourceKey]);
+		const missing = await planner.scan({ ...base, files: ['http://other/Module.bsl'], targetKeys: ['unknown'] }, 'missing', 3, token);
+		assert.deepEqual(missing.errors.map(error => error.code), ['unsupportedSource', 'unknownTarget']);
+		assert.equal((await planner.scan({ ...base, mode: 'full' }, 'empty', 4, token)).status, 'noApplicableRules');
+		assert.equal(enumerate.mock.callCount(), 0);
+	});
+	test('016: изменение при разрешении проекта останавливает старое перечисление', async () => {
+		const entered = deferred<void>(), release = deferred<void>();
+		resolving = () => { entered.resolve(); return release.promise; };
+		const enumerate = mock.method(sources.get('bsl')!, 'enumerate');
+		const run = planner.scan({ projectRoot: e.root, mode: 'full' }, 'resolve', 1, token);
+		await entered.promise;
+		select([e.target.sourceKey]);
+		select([]);
+		release.resolve();
+		assert.equal((await run).status, 'stale');
+		assert.equal(enumerate.mock.callCount(), 0);
+	});
+	test('016: отсутствие файла и цели одного источника не добавляет ошибок соседу', async () => {
+		const nested = await nestedModule();
+		const provider = sources.get('bsl')!;
+		const enumerate = provider.enumerate.bind(provider);
+		provider.enumerate = (project, selection, cancel) =>
+			enumerate(project, { sourceKeys: selection.sourceKeys, files: [e.target.uri] }, cancel);
+		const scope = { projectRoot: e.root, mode: 'partial', files: [nested.uri + '.missing', e.target.uri],
+			targetKeys: [nested.targetKey + '.missing'], pairs: [{ ruleId: 'test-a', targetKey: nested.targetKey + '.other' }] } as const;
+		const run = await planner.scan(scope, 'scan-1', 1, token);
+		assert.deepEqual(run.errors.map(error => [error.code, error.sourceKey]), Array(3).fill(['unknownTarget', nested.sourceKey]));
+		e.store.recordScan(run);
+		assert.deepEqual(e.store.query({ sourceKey: e.target.sourceKey }).errors, []);
+		select([nested.sourceKey]);
+		assert.deepEqual(e.store.query().errors, []);
+		assert.deepEqual(e.store.query({ sourceKey: e.target.sourceKey }).errors, []);
+	});
+	test('016: сбой при приёме результата помечается источником цели', async () => {
+		const nested = await nestedModule();
+		const commit = e.store.commitTarget.bind(e.store);
+		e.store.commitTarget = async entries => {
+			if (entries[0].ticket.target.sourceKey === nested.sourceKey) { throw new Error('commit failed'); }
+			return commit(entries);
+		};
+		const run = await planner.scan({ projectRoot: e.root, mode: 'full' }, 'scan-1', 1, token);
+		assert.deepEqual(run.errors.map(error => [error.code, error.sourceKey, error.targetKey]),
+			[['targetCheckFailed', nested.sourceKey, nested.targetKey]]);
+		e.store.recordScan(run);
+		select([nested.sourceKey]);
+		assert.deepEqual(e.store.query().errors, []);
+	});
+	test('016: сводка различает фактическое покрытие, пустой выбор и историю после смены области', async () => {
+		const nested = await nestedModule();
+		rules.register(issueRule('bsl'));
+		const scope = { projectRoot: e.root, mode: 'full' } as const;
+		const filter = { projectKey: e.project.key };
+		const scan = async (id: number, sourceKeys?: string[]) => {
+			const result = await planner.scan({ ...scope, sourceKeys }, 'scan-' + id, id, token);
+			e.store.recordScan(result);
+		};
+		await scan(1, [nested.sourceKey]);
+		assert.equal(e.store.query(filter).complete, false);
+		assert.equal(e.store.query({ ...filter, sourceKey: nested.sourceKey }).complete, true);
+		assert.equal(e.store.query({ ...filter, sourceKey: e.target.sourceKey }).complete, false);
+		await scan(2);
+		assert.equal(e.store.query(filter).complete, true);
+		select([nested.sourceKey]);
+		const history = e.store.query(filter);
+		assert.equal(history.complete, false);
+		assert.deepEqual(history.scans[0].actualTargets, [e.target.targetKey]);
+		assert.equal(history.scans[0].issues, 1);
+		assert.ok(history.pairStates.every(pair => pair.sourceKey === e.target.sourceKey && !pair.stale));
+		await scan(3);
+		assert.equal(e.store.query(filter).complete, true);
+		assert.equal(e.store.query({ ...filter, sourceKey: nested.sourceKey }).complete, false);
+		select([nested.sourceKey, e.target.sourceKey]);
+		await scan(4);
+		const empty = e.store.query(filter);
+		assert.deepEqual([empty.scans[0].inventorySources, empty.issues, empty.pairStates], [[], [], []]);
+		select([]);
+		assert.equal(e.store.query(filter).complete, false);
+	});
+	test('016: отмена общего enumerate повторяет оставшийся источник, старый reconcile сохраняет новые пары', async () => {
+		const nested = await nestedModule();
+		const provider = sources.get('bsl')!, enumerate = provider.enumerate.bind(provider);
+		const entered = deferred<vscode.CancellationToken>(), release = deferred<void>();
+		const inputs: (readonly string[] | undefined)[] = [];
+		provider.enumerate = async (project, selection, cancel) => {
+			inputs.push(selection.sourceKeys);
+			if (inputs.length === 1) { entered.resolve(cancel); await release.promise; }
+			return enumerate(project, selection, cancel);
+		};
+		const scope = { projectRoot: e.root, mode: 'full' } as const;
+		const old = planner.scan(scope, 'old', 1, token);
+		try {
+			const first = await entered.promise;
+			select([nested.sourceKey]);
+			assert.equal(first.isCancellationRequested, true);
+			select([]);
+			const fresh = await planner.scan({ ...scope, sourceKeys: [nested.sourceKey] }, 'fresh', 2, token);
+			assert.deepEqual(fresh.actualTargets, [nested.targetKey]);
+			release.resolve();
+			const result = await old;
+			assert.equal(result.complete, false);
+			assert.deepEqual(result.inventorySources, [e.target.sourceKey]);
+			assert.deepEqual(result.actualTargets, [e.target.targetKey]);
+			assert.deepEqual(inputs.slice(1), [[nested.sourceKey], [e.target.sourceKey]]);
+			assert.equal(e.store.getPairStates({ sourceKey: nested.sourceKey }).length, 2);
+		} finally { release.resolve(); await old; }
+	});
+	test('016: отключение при выполнении правила отзывает только его источник и принятую сводку', async () => {
+		const nested = await nestedModule(), entered = deferred<vscode.CancellationToken>(), release = deferred<void>();
+		rules.register(rule('hold', { check: async context => {
+			if (context.target.sourceKey === nested.sourceKey) { entered.resolve(context.cancellation); await release.promise; }
+			return [{ message: 'remark', location: { ...e.issue().location, uri: context.target.uri } }];
+		} }));
+		const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['hold'] } as const;
+		const run = planner.scan(scope, 'hold', 1, token);
+		try {
+			const cancellation = await entered.promise;
+			select([nested.sourceKey]);
+			assert.ok(cancellation.isCancellationRequested);
+			select([]);
+			release.resolve();
+			const result = await run;
+			assert.deepEqual(result.actualTargets, [e.target.targetKey]);
+			assert.equal(result.complete, false);
+			assert.equal(result.issues, 1);
+			assert.equal(e.store.getPairStates({ sourceKey: nested.sourceKey }).length, 0);
+		} finally { release.resolve(); await run; }
+	});
+	for (const stage of ['read', 'commit'] as const) {
+		test('016: выключение и включение до ответа ' + stage + ' сохраняет новую проверку', async () => {
+			const entered = deferred<void>(), release = deferred<void>();
+			const hold = async () => { entered.resolve(); await release.promise; };
+			if (stage === 'read') {
+				const provider = sources.get('bsl')!, read = provider.read.bind(provider);
+				provider.read = async (...args) => { provider.read = read; await hold(); return read(...args); };
+			} else {
+				const commit = e.store.commitTarget.bind(e.store);
+				e.store.commitTarget = async entries => { e.store.commitTarget = commit; await hold(); return commit(entries); };
+			}
+			rules.register(rule('reader', { prefetch: ['target'], check: context => [{
+				message: 'snapshot', location: { ...e.issue().location, uri: context.target.uri },
+			}] }));
+			const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['reader'] } as const;
+			const old = planner.scan(scope, 'scan-1', 1, token);
+			try {
+				await Promise.race([entered.promise, old.then(result => assert.fail(JSON.stringify(result)))]);
+				select([e.target.sourceKey]);
+				select([]);
+				const fresh = await planner.scan(scope, 'scan-2', 2, token);
+				assert.equal(fresh.issues, 1);
+				release.resolve();
+				const late = await old;
+				assert.equal(late.complete, false);
+				assert.deepEqual([late.actualTargets, late.pairs, late.issues], [[], [], 0]);
+				assert.equal(e.store.getIssues({ status: 'current' }).length, 1);
+			} finally { release.resolve(); await old; }
+		});
+	}
+	test('016: при занятом Worker отменённое назначение освобождает очередь до запуска потока', async () => {
+		await workerRule('background', 'return [];');
+		const subject = workerPlanner(), waiting = deferred<void>();
+		const queue = scanWorkQueue.ScanWorkQueue.prototype;
+		const ready = queue.ready;
+		const available = mock.getter(subject.pool, 'available', () => 0);
+		const execute = mock.method(subject.pool, 'execute');
+		queue.ready = function<T>(kind: SourceKind, cancel: vscode.CancellationToken, dispatch: () => Promise<T>) {
+			const result = ready.call(this, kind, cancel, dispatch) as Promise<T>;
+			waiting.resolve();
+			return result;
+		};
+		try {
+			const scan = subject.scan(['background']);
+			await Promise.race([waiting.promise, scan.then(result => assert.fail(JSON.stringify(result)))]);
+			select([e.target.sourceKey]);
+			select([]);
+			const result = await scan;
+			assert.deepEqual(result.actualTargets, []);
+			assert.equal(result.complete, false);
+			assert.equal(execute.mock.callCount(), 0);
+			available.mock.restore();
+			assert.equal((await subject.scan(['background'])).status, 'completed');
+			assert.equal(execute.mock.callCount(), 1);
+		} finally { queue.ready = ready; available.mock.restore(); execute.mock.restore(); await subject.dispose(); }
+	});
 
 	function configuredPlanner(maxConcurrency: number, engine = new CodeStyleEngine()): ScanPlanner {
 		const settings = new SettingsProvider(rules);

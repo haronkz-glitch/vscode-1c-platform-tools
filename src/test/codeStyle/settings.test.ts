@@ -4,7 +4,8 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import * as types from '../../features/codeStyle/core/types';
 import * as identity from '../../features/codeStyle/core/identity';
-import { knownSettingsProject } from '../../features/codeStyle/sources/projectSource';
+import { knownSettingsProject, sourceRoots } from '../../features/codeStyle/sources/projectSource';
+import { describeSources } from '../../features/codeStyle/sources/sourceSettings';
 import { logger } from '../../shared/logger';
 import { environment, type Environment, rule } from './helpers';
 import { loadSubject } from './loadSubject';
@@ -20,7 +21,11 @@ suite('Code Style: настройки', () => {
 	suiteSetup(async () => {
 		({ SettingsProvider: Provider } = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
 			vscode, '../../../shared/logger': { logger }, './types': types, './identity': identity,
-			'../sources/projectSource': { knownSettingsProject: (root: string) => knownSettingsProject(root, {
+			'../sources/sourceSettings': { resolveSettingsProject: async (root: string) => {
+				if (root !== e.root) { throw new Error('Проект отсутствует'); }
+				return e.project;
+			} },
+			'../sources/projectSource': { sourceRoots, knownSettingsProject: (root: string) => knownSettingsProject(root, {
 				complete: true, projects: [{ root: e.root, folder: e.root, name: 'Проект', subProject: false }],
 				candidates: [{ root: e.dir, folder: e.root, name: 'Кандидат', kind: 'extraConfiguration',
 					configuration: e.project.layout.configuration! }],
@@ -41,7 +46,7 @@ suite('Code Style: настройки', () => {
 				...restore(section, scope),
 				get: (key: string, fallback?: unknown) => Object.hasOwn(values, key) ? values[key] : fallback,
 				update: async (key: string, value: unknown, target: vscode.ConfigurationTarget) => {
-					assert.strictEqual(key, 'codeStyle.projectRules');
+					assert.ok(['codeStyle.projectRules', 'codeStyle.projectDisabledSources'].includes(key));
 					assert.strictEqual(target, vscode.ConfigurationTarget.Global);
 					writes++;
 					await Promise.resolve();
@@ -56,6 +61,64 @@ suite('Code Style: настройки', () => {
 		settings = new Provider(rules);
 	});
 	teardown(async () => { vscode.workspace.getConfiguration = restore; await e.cleanup(); });
+	test('Область проверки сохраняет буквальные ключи и отсутствующие источники, общая очередь не теряет изменения', async () => {
+		const key = 'codeStyle.projectDisabledSources', project = e.project.key, sourceKey = e.target.sourceKey;
+		const missing = sourceKey + '.old', other = 'C:/a.b';
+		values[key] = { [other]: null, [project]: [missing] };
+		const applied: (readonly string[] | undefined)[] = [];
+		const apply = (_: types.ProjectRef, state: types.ProjectSettingsState) => { applied.push(state.disabledSources); };
+		await Promise.all([
+			settings.updateSourceSettings(e.root, [{ sourceKey, enabled: false }], apply),
+			settings.updateRuleSettings(e.root, [{ ruleId: 'test-a', patch: { severity: 'hint' } }]),
+			settings.updateSourceSettings(e.root, [{ sourceKey, enabled: false }], apply),
+			settings.updateSourceSettings(e.root, [], apply),
+		]);
+		assert.strictEqual(writes, 2);
+		assert.deepStrictEqual(values[key], { [other]: null, [project]: [missing, sourceKey] });
+		const reread = new Provider(rules).safeRead(e.root);
+		assert.deepStrictEqual(applied.at(-1), reread.disabledSources);
+		assert.ok(Object.isFrozen(reread.disabledSources));
+		assert.strictEqual(reread.settings?.rules['test-a'].severity, 'hint');
+		const enable = { sourceKey, enabled: true };
+		for (const bad of [enable, { sourceKey: 'foreign', enabled: true }, { sourceKey, enabled: 1 }]) {
+			await assert.rejects(settings.updateSourceSettings(e.root, [enable, bad as types.SourceSettingsChange], apply));
+		}
+		await assert.rejects(settings.updateSourceSettings(e.dir, [], apply), /Проект/);
+		assert.strictEqual(writes, 2);
+		rejectWrite = true;
+		await assert.rejects(settings.updateSourceSettings(e.root, [enable], apply), /Отказ записи/);
+		assert.deepStrictEqual(settings.safeRead(e.root).disabledSources, [missing, sourceKey]);
+		rejectWrite = false;
+		await settings.updateSourceSettings(e.root, [enable], apply);
+		assert.deepStrictEqual(values[key], { [other]: null, [project]: [missing] });
+		for (const bad of [null, {}, [sourceKey, sourceKey], ['  '], [1]]) {
+			values[key] = { [project]: bad };
+			assert.match(settings.safeRead(e.root).sourceError!, /projectDisabledSources/);
+			assert.deepStrictEqual(settings.safeRead(e.dir).disabledSources, []);
+			await assert.rejects(settings.updateSourceSettings(e.root, [enable], apply));
+		}
+	});
+	test('Листья раскладки различают владельцев, тестовые объекты и прочие конфигурации', () => {
+		const project = e.project, base = project.layout.configuration!;
+		const config = (dir: string, name: string, isExtension: boolean) =>
+			({ ...base, dir: e.root + '/' + dir, name, isExtension });
+		const external = (kind: 'processor' | 'report', name: string) => ({
+			kind, name, file: 'Entry', dir: e.root + '/' + kind, format: 'designer' as const,
+		});
+		const custom = { ...project, excludedRoots: [e.root + '/child'], layout: { ...project.layout,
+			others: [config('other', '', false), config('child', 'Вложенный', false)],
+			extensions: [config('one', 'Общее', true)], testExtensions: [config('two', 'Общее', true)],
+			testProcessors: [external('report', 'Отчёт'), external('processor', 'Обработка')] } };
+		const sourceKey = e.target.sourceKey;
+		const { sources } = describeSources(custom, [sourceKey]);
+		assert.strictEqual(sources.length, 6);
+		assert.deepStrictEqual(sources.filter(s => s.primary || !s.enabled).map(s => s.sourceKey), [sourceKey]);
+		assert.deepStrictEqual(sources.filter(s => s.kind === 'extension').map(s => s.name), ['Общее', 'Общее']);
+		assert.strictEqual(new Set(sources.map(s => s.sourceKey)).size, 6);
+		assert.deepStrictEqual(sources.filter(s => !s.primary && s.kind === 'configuration').map(s => s.name), ['other']);
+		assert.deepStrictEqual(sources.filter(s => s.kind === 'processor' || s.kind === 'report').map(s => s.name).sort(), ['Обработка', 'Отчёт']);
+		assert.ok(describeSources({ ...custom, layout: { ...custom.layout, configuration: undefined } }, []).sources.every(s => !s.primary));
+	});
 	test('0052: Настройки читаются с URI проекта', () => {
 		const scopes: string[] = [];
 		const original = vscode.workspace.getConfiguration;

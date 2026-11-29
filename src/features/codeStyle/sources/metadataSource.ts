@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { externalEntry, sameOrUnder, sourceEntry } from '../../../shared/projectLayout';
-import { loadProjectMetadataTree, MetadataTreeChangedError, type MetadataItemDto, type MetadataSourceDto, type MetadataTreeScope, type ProjectMetadataTreeDto } from '../../metadata/metadataTreeService';
+import { loadProjectMetadataTree, MetadataTreeChangedError, type MetadataItemDto, type MetadataSourceDto } from '../../metadata/metadataTreeService';
 import { ensureMdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../metadata/mdSparrowParams';
 import { persistedVersion, verifyDescriptorVersion, freezeSnapshot, SourceDataError } from '../core/sourceVersion';
@@ -12,50 +12,25 @@ import {
 	ensureSafeFile, filePath, fileUri, prepareProjectSources, sameFile, sameOrUnderPathKey, sourceForFile, trustedRoots,
 	type PreparedProjectSources, type TrustedRoots,
 } from './projectSource';
+import { treeRoutes, treeScope } from './metadataTreeScope';
 
 type Candidate = ReturnType<PreparedProjectSources['resolve']>;
 
-function fallbackExternals(project: ProjectRef, paths: PreparedProjectSources): ProjectMetadataTreeDto {
+function fallbackExternals(project: ProjectRef, paths: PreparedProjectSources, selected: ReadonlySet<string>): MetadataSourceDto[] {
 	const sources: MetadataSourceDto[] = [];
 	for (const entry of [...project.layout.processors, ...project.layout.reports, ...project.layout.testProcessors]) {
 		const file = externalEntry(entry);
-		if (!paths.sourceByEntry(file)) { continue; }
+		const source = paths.sourceByEntry(file);
+		if (!source || !selected.has(source.key)) { continue; }
 		sources.push({
 			kind: entry.kind, id: file, label: entry.name,
-			configurationXmlRelativePath: '', metadataRootRelativePath: '',
+			configurationXmlRelativePath: '', metadataRootRelativePath: '', schemaSupported: true,
 			groups: [{ id: 'external', label: '', iconHint: '',
 				items: [{ objectType: entry.kind === 'report' ? 'ExternalReport' : 'ExternalDataProcessor',
 					name: entry.name, relativePath: path.relative(project.root, file) }] }],
 		});
 	}
-	return { projectRoot: project.root, mainSchemaVersion: '', mainSchemaVersionFlag: '', sources };
-}
-function treeScope(project: ProjectRef, main: SourceRef, paths: PreparedProjectSources, trusted: TrustedRoots): MetadataTreeScope {
-	const { roots } = paths;
-	const relative = (dir: string): string => path.relative(project.root, dir).split(path.sep).join('/') || '.';
-	const edtConfiguration = (source: SourceRef): boolean =>
-		source.format === 'edt' && (source.kind === 'configuration' || source.kind === 'extension');
-	const dataRoot = (source: SourceRef): string => edtConfiguration(source) ? path.dirname(path.dirname(source.entry)) : source.root;
-	const directory = (source: SourceRef): string => relative(edtConfiguration(source) ? path.dirname(dataRoot(source)) : source.root);
-	const ownedDirs = roots.map((source) => {
-		const dir = dataRoot(source);
-		return { dir, key: keyOfPath(dir) };
-	}).sort((a, b) => b.dir.length - a.dir.length);
-	return { roots: ownedDirs.map(({ dir }) => dir),
-		dirs: { cf: directory(main), cfeDirs: roots.filter((s) => s !== main && s.kind === 'extension').map(directory),
-			epfDirs: roots.filter((s) => s.kind === 'processor').map(directory), erfDirs: roots.filter((s) => s.kind === 'report').map(directory) },
-		includes: (root, file) => {
-			const fileKey = keyOfPath(file);
-			return !paths.isExcludedRoot(fileKey) && !paths.excludedDirectory(file) &&
-				ownedDirs.find(({ key }) => sameOrUnderPathKey(fileKey, key))?.dir === root;
-		},
-		validate: async () => {
-			await Promise.all(roots.map(async (source) => {
-				await paths.ownedPath(dataRoot(source), source, trusted);
-				await paths.ensureSafeFile(source.entry, source, trusted);
-			}));
-		},
-	};
+	return sources;
 }
 function itemsOf(source: MetadataSourceDto): MetadataItemDto[] {
 	return source.groups.flatMap((group) => [...group.items, ...(group.subgroups ?? []).flatMap((sub) => sub.items)]);
@@ -94,43 +69,43 @@ export class MetadataSourceProvider implements SourceProvider {
 		const targets: TargetDescriptor[] = [];
 		const errors: CodeStyleError[] = [];
 		let complete = true;
-		let tree: ProjectMetadataTreeDto;
-		let versions: Map<string, string> | undefined;
+		if (selection.sourceKeys?.length === 0) {
+			return { targets, errors, complete, revision: stableHash() };
+		}
 		const paths = prepareProjectSources(project);
-		const { roots } = paths;
-		const expectedRoots = roots.filter((root) =>
-			(root.kind === 'configuration' || root.kind === 'extension') &&
-			(!selection.sourceKeys || selection.sourceKeys.includes(root.key))
-		);
-		const primary = project.layout.configuration && sourceEntry(project.layout.configuration);
-		const main = (primary ? paths.sourceByEntry(primary) : undefined) ??
-			roots.find((root) => root.kind === 'configuration') ?? roots.find((root) => root.kind === 'extension');
+		const selectedKeys = selection.sourceKeys && new Set(selection.sourceKeys);
+		const selected = paths.roots.filter(s => !selectedKeys || selectedKeys.has(s.key));
+		const primary = project.layout.configuration && paths.sourceByEntry(sourceEntry(project.layout.configuration));
+		const routes = treeRoutes(selected, primary);
+		const sources: { dto: MetadataSourceDto; base: string }[] = [];
+		const failed = new Set<string>();
+		const versions = routes.length ? new Map<string, string>() : undefined;
 		let trusted: TrustedRoots;
 		try {
 			trusted = await paths.trustedRoots();
-			if (!main) { tree = fallbackExternals(project, paths); }
-			else {
-				versions = new Map();
-				const scope = treeScope(project, main, paths, trusted);
-				tree = await loadProjectMetadataTree(this.extensionContext, project.root, token, versions, scope);
+			if (!routes.length) {
+				const keys = new Set(selected.map(s => s.key));
+				for (const dto of fallbackExternals(project, paths, keys)) { sources.push({ dto, base: project.root }); }
+			}
+			for (const route of routes) {
+				if (token.isCancellationRequested) { break; }
+				try {
+					const scope = await treeScope(project, route, paths, trusted);
+					if (token.isCancellationRequested) { break; }
+					const tree = await loadProjectMetadataTree(this.extensionContext, project.root, token, versions, scope);
+					for (const dto of tree.sources) { sources.push({ dto, base: scope.projectRoot }); }
+				} catch (error) {
+					const code = error instanceof MetadataTreeChangedError ? 'sourceInventoryChanged' : 'metadataTreeFailed';
+					complete = false;
+					for (const root of route.roots) {
+						failed.add(root.key);
+						errors.push({ code, message: String(error), projectKey: project.key, sourceKey: root.key });
+					}
+				}
 			}
 		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			if (token.isCancellationRequested) {
-				return { targets: [], revision: '', complete: false, errors: [{ code: 'cancelled', message, projectKey: project.key }] };
-			}
-			if (!project.layout.configuration && message.startsWith('Нет ни выгрузки конфигуратора')) {
-				versions = undefined;
-				tree = fallbackExternals(project, paths);
-				if (main) {
-					// md-sparrow did not enumerate extension metadata: report partial inventory.
-					complete = false;
-					errors.push({ code: 'metadataTreeIncomplete', projectKey: project.key, message });
-				}
-			} else {
-				const code = error instanceof MetadataTreeChangedError ? 'sourceInventoryChanged' : 'metadataTreeFailed';
-				return { targets: [], revision: '', complete: false, errors: [{ code, message, projectKey: project.key }] };
-			}
+			return { targets, revision: '', complete: false,
+				errors: [{ code: 'metadataTreeFailed', message: String(error), projectKey: project.key }] };
 		}
 		if (token.isCancellationRequested) {
 			return { targets: [], revision: '', complete: false, errors: [{ code: 'cancelled', message: 'Отменено.', projectKey: project.key }] };
@@ -138,7 +113,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		const treeRoots = new Set<string>();
 		const unsupportedSourceKeys: string[] = [];
 		const push = async (descriptor: TargetDescriptor, candidate: Candidate, configuration = candidate): Promise<void> => {
-			if (selection.sourceKeys && !selection.sourceKeys.includes(descriptor.sourceKey)) { return; }
+			if (selectedKeys && !selectedKeys.has(descriptor.sourceKey)) { return; }
 			const file = filePath(descriptor.uri);
 			const byFile = selection.files?.some((uri) => {
 				const selected = filePath(uri);
@@ -165,20 +140,21 @@ export class MetadataSourceProvider implements SourceProvider {
 				targets.push({ ...descriptor, metadata: { ...descriptor.metadata!, targetVersion, configurationVersion } });
 			} catch (error) {
 				complete = false;
-				errors.push({ code: 'metadataTargetFailed', message: String(error), targetKey: descriptor.targetKey, projectKey: project.key });
+				errors.push({ code: 'metadataTargetFailed', message: String(error), targetKey: descriptor.targetKey,
+					sourceKey: descriptor.sourceKey, projectKey: project.key });
 			}
 		};
-		for (const treeSource of tree.sources) {
+		for (const { dto: treeSource, base } of sources) {
 			if (token.isCancellationRequested) { complete = false; break; }
 			const sourceFile = treeSource.configurationXmlRelativePath
-				? path.resolve(project.root, treeSource.configurationXmlRelativePath) : undefined;
+				? path.resolve(base, treeSource.configurationXmlRelativePath) : undefined;
 			const declaredSource = sourceFile ? paths.sourceByEntry(sourceFile) : undefined;
-			if (selection.sourceKeys) {
+			if (selectedKeys) {
 				const relevant = declaredSource
-					? selection.sourceKeys.includes(declaredSource.key)
+					? selectedKeys.has(declaredSource.key)
 					: itemsOf(treeSource).some((item) => {
-						const source = paths.sourceForFile(path.resolve(project.root, item.relativePath));
-						return source !== undefined && selection.sourceKeys!.includes(source.key);
+						const source = paths.sourceForFile(path.resolve(base, item.relativePath));
+						return source !== undefined && selectedKeys.has(source.key);
 					});
 				if (!relevant) { continue; }
 			}
@@ -196,10 +172,10 @@ export class MetadataSourceProvider implements SourceProvider {
 			let configuration: Candidate | undefined;
 			let rootSource: SourceRef | undefined;
 			const metadataRoot = treeSource.metadataRootRelativePath
-				? path.resolve(project.root, treeSource.metadataRootRelativePath) : undefined;
+				? path.resolve(base, treeSource.metadataRootRelativePath) : undefined;
 			if (metadataRoot && !sameOrUnder(metadataRoot, project.root)) {
 				complete = false;
-				errors.push({ code: 'metadataRootOutsideProject', projectKey: project.key,
+				errors.push({ code: 'metadataRootOutsideProject', projectKey: project.key, sourceKey: declaredSource?.key,
 					message: 'metadataRootRelativePath выходит за проект: ' + treeSource.label });
 				continue;
 			}
@@ -229,19 +205,23 @@ export class MetadataSourceProvider implements SourceProvider {
 				}
 			} catch (error) {
 				complete = false;
-				errors.push({ code: 'metadataSourceFailed', message: String(error), projectKey: project.key });
+				errors.push({ code: 'metadataSourceFailed', message: String(error), projectKey: project.key,
+					sourceKey: declaredSource?.key ?? configuration?.source?.key });
 				continue;
 			}
 			const metadataRootKey = metadataRoot && keyOfPath(metadataRoot);
 			for (const item of itemsOf(treeSource)) {
+				if (token.isCancellationRequested) { complete = false; break; }
+				let source = rootSource;
 				try {
-					const file = path.resolve(project.root, item.relativePath);
+					const file = path.resolve(base, item.relativePath);
 					const candidate = paths.resolve(file);
-					const source = requirePathSource(candidate);
+					source = requirePathSource(candidate);
 					if ((rootSource && source.key !== rootSource.key) ||
 						(metadataRootKey && !sameOrUnderPathKey(candidate.key, metadataRootKey))) {
 						throw new Error('Metadata-объект находится вне metadataRootRelativePath или принадлежит другому источнику.');
 					}
+					treeRoots.add(source.key);
 					const entry = configuration ?? (file === source.entry ? candidate : paths.resolve(source.entry));
 					await push({
 						projectKey: project.key, sourceKey: source.key,
@@ -254,16 +234,19 @@ export class MetadataSourceProvider implements SourceProvider {
 					}, candidate, entry);
 				} catch (error) {
 					complete = false;
-					errors.push({ code: 'metadataTargetFailed', message: String(error), projectKey: project.key });
+					errors.push({ code: 'metadataTargetFailed', message: String(error), projectKey: project.key,
+						sourceKey: rootSource?.key ?? source?.key });
 				}
 			}
 		}
-		// Never silently omit a recognized configuration/extension from the inventory.
-		for (const root of expectedRoots) {
-			if (treeRoots.has(root.key)) { continue; }
+		// Every recognized selected source must be accounted for, even in a partial request.
+		for (const root of selected) {
+			if (token.isCancellationRequested) { complete = false; break; }
+			if (treeRoots.has(root.key) || failed.has(root.key)) { continue; }
 			complete = false;
 			errors.push({ code: 'metadataRootNotEnumerated', projectKey: project.key,
-				message: 'Дерево не содержит источник: ' + root.entry });
+				message: 'Дерево не содержит источник: ' + root.entry, sourceKey: root.key });
+			if (root.kind === 'processor' || root.kind === 'report') { continue; }
 			const candidate = paths.resolve(root.entry);
 			await push({
 				projectKey: project.key, sourceKey: root.key, targetKey: targetKeyOfPathKey(root, this.kind, candidate.key), sourceKind: this.kind,

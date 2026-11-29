@@ -1,5 +1,6 @@
 import type { EffectiveRuleSettings, ProjectSettings, RuleDescriptor } from '../core/types';
 import { GROUPS, type GroupKey, type Grouping } from './issuesTreeModel';
+import type { ScopeSection, SettingsMessage, SourceGroup, SourceLeaf } from './sourceSettingsTree';
 
 export interface SettingsRuleNode {
 	readonly kind: 'rule';
@@ -19,7 +20,14 @@ export interface SettingsGroupNode {
 	readonly children: SettingsRuleNode[];
 }
 
-export type SettingsTreeNode = SettingsGroupNode | SettingsRuleNode;
+export interface RulesSection {
+	readonly kind: 'rules';
+	readonly id: string;
+	readonly projectKey: string;
+	readonly children: (SettingsGroupNode | SettingsMessage)[];
+}
+
+export type SettingsTreeNode = SettingsGroupNode | SettingsRuleNode | RulesSection | ScopeSection | SourceGroup | SourceLeaf;
 
 export function buildSettingsTree(mode: Grouping, settings: ProjectSettings, descriptors: readonly RuleDescriptor[]): SettingsGroupNode[] {
 	const { projectKey } = settings;

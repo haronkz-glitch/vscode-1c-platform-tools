@@ -29,7 +29,7 @@ vscode.Disposable[] {
 		]);
 	};
 	const edit = (node?: SettingsTreeEntry) => {
-		if (node?.kind === 'rule') { return properties.open(node.projectKey, node.rule.id); }
+		if (node?.kind === 'rule' && provider.isCurrent(node)) { return properties.open(node.projectKey, node.rule.id); }
 	};
 
 	return [

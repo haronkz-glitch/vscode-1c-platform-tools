@@ -105,6 +105,18 @@ suite('Code Style: очередь', () => {
 			time.restore();
 		}
 	});
+	test('016: debounce удаляет пары, файлы и часть пакетной проверки отключённых источников', () => {
+		const time = clock();
+		try {
+			scheduler.scheduleSources(e.root, ['keep', 'drop']);
+			scheduler.schedule(e.root, e.target.uri, undefined, ['bsl'], ['drop']);
+			scheduler.schedulePairs(e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], 'drop');
+			scheduler.cancelSources(e.project.key, ['drop']);
+			time.advance(300);
+			time.fire();
+			assert.deepEqual(calls.map(call => call.scope), [{ projectRoot: e.root, mode: 'full', sourceKeys: ['keep'] }]);
+		} finally { time.restore(); }
+	});
 	test('Сохранение при первом обходе повторяет полный фоновой запрос, если снимок дерева изменился', async () => {
 		const time = clock();
 		try {

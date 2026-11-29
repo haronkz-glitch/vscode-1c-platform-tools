@@ -11,6 +11,10 @@ import { deferred, rule } from './helpers';
 /** Deliver this write to the same deduplicating handler used by the native watcher. */
 export async function saveAndObserveBsl(service: CodeStyleService, file: vscode.Uri, contents: string, create = false): Promise<void> {
 	await fs.writeFile(file.fsPath, contents, { flag: create ? 'wx' : 'w' });
+	await observeBsl(service, file, create);
+}
+
+export async function observeBsl(service: CodeStyleService, file: vscode.Uri, create = false): Promise<void> {
 	const saved = await fileFingerprint(file.fsPath);
 	const observed = deferred<void>(), uri = canonicalFileUri(file.toString());
 	const events = service['events'];
@@ -18,12 +22,15 @@ export async function saveAndObserveBsl(service: CodeStyleService, file: vscode.
 		if (events['versions'].get(uri) === saved) { observed.resolve(); }
 	};
 	const sub = service.onDidChangeIssues(check);
+	let timer: NodeJS.Timeout | undefined;
 	try {
 		await events['changedFile'](file, create);
 		check();
-		await observed.promise;
+		await Promise.race([observed.promise, new Promise<void>((_, reject) => {
+			timer = setTimeout(() => reject(new Error('Не получена сохранённая версия ' + file.fsPath)), 1500);
+		})]);
 		if (create) { assert.ok(events['existence'].get(uri)); }
-	} finally { sub.dispose(); }
+	} finally { clearTimeout(timer); sub.dispose(); }
 }
 
 /** Exercise the restored script and two other rules through the workspace service. */

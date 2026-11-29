@@ -4,17 +4,18 @@ import { sameOrUnder } from '../../../shared/projectLayout';
 import { logger } from '../../../shared/logger';
 import { onDidChangeProjectLayout } from '../../../shared/projectLayoutWatch';
 import { onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
-import { isExcludedBslFile, projectsForWorkspace, sourceRoots } from '../sources/projectSource';
+import { isExcludedBslFile, prepareProjectSources, projectsForWorkspace, sourceRoots, type PreparedProjectSources } from '../sources/projectSource';
 import { projectKeyOf } from './identity';
 import type { RuleRegistry } from './ruleRegistry';
 import type { SettingsProvider } from './settings';
 import type { IssueStore } from './issueStore';
 import type { ScanScheduler } from './scheduler';
-import type { ProjectRef, ProjectSettings, SourceKind, SourceRef } from './types';
+import type { ProjectRef, ProjectSettings, ProjectSettingsState, SourceKind, SourceRef } from './types';
 
 const log = logger.scope('code-style');
 export interface KnownProject {
 	project: ProjectRef;
+	paths: PreparedProjectSources;
 	signature: string;
 	unconfirmed: readonly SourceRef[];
 	settings?: ProjectSettings;
@@ -41,6 +42,7 @@ function ownerOf(sources: readonly SourceRef[]): (file: string) => string | unde
 /** Keeps resolved workspace boundaries and owns the watchers for their source roots. */
 export class EventProjects implements vscode.Disposable {
 	readonly known = new Map<string, KnownProject>();
+	private readonly explicit = new Map<string, ProjectRef>();
 	private readonly subscriptions: vscode.Disposable[];
 	ready?: Promise<void>;
 	private serial = 0;
@@ -80,7 +82,40 @@ export class EventProjects implements vscode.Disposable {
 		return found;
 	}
 	auto(known: KnownProject, kind?: SourceKind): boolean {
-		return !!known.settings?.scanOnSave && (kind ? known.kinds.includes(kind) : known.kinds.length > 0);
+		if (!known.settings?.scanOnSave) { return false; }
+		if (kind) { return known.kinds.includes(kind); }
+		const selection = this.store.sourceScope.snapshot(known.project.key);
+		return known.kinds.length > 0 && known.paths.roots.some(source => selection.enabled(source.key));
+	}
+	applySourceSettings(key: string, state: ProjectSettingsState, project?: ProjectRef): boolean {
+		const known = this.known.get(key);
+		if (project) { this.explicit.set(key, project); }
+		const resolved = this.explicit.get(key) ?? known?.project;
+		const sources = resolved && (resolved === known?.project ? known.paths.roots : sourceRoots(resolved));
+		const wasInvalid = this.store.sourceScope.snapshot(key).disabled === undefined;
+		const change = this.store.sourceScope.apply(key, state.sourceError ? undefined : new Set(state.disabledSources),
+			sources?.map(source => source.key));
+		if (!change.changed) { return false; }
+		if (known && (state.sourceError || wasInvalid)) {
+			known.settings = state.settings;
+			this.watch(known);
+		}
+		if (state.sourceError) {
+			this.scheduler.cancelProject(key);
+			this.store.removeSources(key);
+		} else {
+			if (change.disabled.length) {
+				this.scheduler.cancelSources(key, change.disabled);
+				this.store.removeSources(key, change.disabled);
+			}
+			if (change.enabled.length && state.settings?.enabled && this.rules.select(state.settings).length) {
+				const current = sources && new Set(sources.map(source => source.key));
+				const enabled = current ? change.enabled.filter(key => current.has(key)) : change.enabled;
+				if (enabled.length) { this.scheduler.scheduleSources(resolved?.root ?? key, enabled); }
+			}
+		}
+		this.onSettingsChanged({ projectKey: key });
+		return true;
 	}
 	private watch(known: KnownProject): void {
 		known.kinds = known.settings ? [...new Set(this.rules.select(known.settings).flatMap(rule => rule.sourceKinds))] : [];
@@ -91,7 +126,7 @@ export class EventProjects implements vscode.Disposable {
 		}
 		if (known.watchers) { return; }
 		const watchers: vscode.Disposable[] = [];
-		const roots = [...sourceRoots(known.project), ...known.unconfirmed].map(source => source.root);
+		const roots = [...known.paths.roots, ...known.unconfirmed].map(source => source.root);
 		for (const root of new Set(roots)) {
 			// readRelated accepts any file in a source. Filter non-targets against Store's reverse index.
 			const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(root), '**/*'));
@@ -107,7 +142,9 @@ export class EventProjects implements vscode.Disposable {
 	rulesChanged(ids: readonly string[], first: boolean): void {
 		const registered = ids.filter(id => this.rules.get(id));
 		for (const known of this.known.values()) {
-			const settings = this.settings.safeRead(known.project.root).settings;
+			const state = this.settings.safeRead(known.project.root);
+			this.applySourceSettings(known.project.key, state);
+			const settings = state.settings;
 			known.settings = settings;
 			this.store.setRuleRevisions(known.project.key, Object.fromEntries(registered.map(id => [id, settings?.rules[id]?.revision])), false);
 			this.watch(known);
@@ -125,14 +162,14 @@ export class EventProjects implements vscode.Disposable {
 			const present = new Set(projects.map(project => project.key));
 			for (const project of projects) {
 				const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
-				const sources = sourceRoots(project);
+				const paths = prepareProjectSources(project), sources = paths.roots;
 				const signature = JSON.stringify([
 					sources.map(root => [root.key, root.entry]).sort(), project.excludedRoots.map(projectKeyOf).sort(),
 					cfg.get('artifacts.exclude', []), cfg.get('path.out', 'build'), cfg.get('test.directoryName', 'tests'),
 				]);
 				const old = this.known.get(project.key);
 				if (old && (!complete || (old.signature === signature && !old.unconfirmed.length))) { continue; }
-				const previous = old ? [...sourceRoots(old.project), ...old.unconfirmed] : [];
+				const previous = old ? [...old.paths.roots, ...old.unconfirmed] : [];
 				const currentKeys = new Set(sources.map(source => source.key));
 				const missing = previous.filter(source => !currentKeys.has(source.key));
 				const uncertain = await Promise.all(missing.map(markerMayExist));
@@ -140,8 +177,11 @@ export class EventProjects implements vscode.Disposable {
 				const unconfirmed = missing.filter((_, index) => uncertain[index]);
 				if (old?.signature === signature && unconfirmed.length === old.unconfirmed.length) { continue; }
 				old?.watchers?.dispose();
-				const known: KnownProject = { project, signature, unconfirmed, kinds: [], settings: this.settings.safeRead(project.root).settings };
+				const state = this.settings.safeRead(project.root);
+				const known: KnownProject = { project, paths, signature, unconfirmed, kinds: [], settings: state.settings };
 				this.known.set(project.key, known);
+				this.explicit.delete(project.key);
+				this.applySourceSettings(project.key, state);
 				this.watch(known);
 				if (old) {
 					const previousOwner = ownerOf(previous);
@@ -162,6 +202,9 @@ export class EventProjects implements vscode.Disposable {
 				if (schedule && this.auto(known)) { this.scheduler.schedule(project.root); }
 			}
 			if (complete) {
+				for (const key of this.explicit.keys()) {
+					if (!present.has(key)) { this.explicit.delete(key); }
+				}
 				for (const [key, old] of this.known) {
 					if (present.has(key)) { continue; }
 					old.watchers?.dispose();
@@ -179,7 +222,7 @@ export class EventProjects implements vscode.Disposable {
 		const section = '1c-platform-tools.codeStyle';
 		if (this.disposed || !event.affectsConfiguration(section)) { return; }
 		const snapshot = projectsSnapshot();
-		const roots = new Set([...this.known.keys(), ...[...snapshot.projects, ...snapshot.candidates].map(p => projectKeyOf(p.root))]);
+		const roots = new Set([...this.known.keys(), ...this.explicit.keys(), ...[...snapshot.projects, ...snapshot.candidates].map(p => projectKeyOf(p.root))]);
 		for (const folder of vscode.workspace.workspaceFolders ?? []) {
 			if (folder.uri.scheme === 'file' && ![...roots].some(root => sameOrUnder(root, folder.uri.fsPath))) {
 				roots.add(projectKeyOf(folder.uri.fsPath));
@@ -188,9 +231,18 @@ export class EventProjects implements vscode.Disposable {
 		for (const root of roots) {
 			if (!event.affectsConfiguration(section, vscode.Uri.file(root))) { continue; }
 			try {
+				const known = this.known.get(root);
+				const state = this.settings.safeRead(known?.project.root ?? root);
+				const scope = vscode.Uri.file(root);
+				const sourcesOnly = event.affectsConfiguration(section + '.projectDisabledSources', scope) &&
+					!['enabled', 'scanOnSave', 'maxConcurrency', 'categories', 'rules', 'projectRules']
+						.some(name => event.affectsConfiguration(section + '.' + name, scope));
+				if (sourcesOnly) {
+					this.applySourceSettings(root, state);
+					continue;
+				}
 				if (this.rules.list().length) {
-					const known = this.known.get(root);
-					const settings = this.settings.safeRead(known?.project.root ?? root).settings;
+					const settings = state.settings;
 					const revisions = Object.fromEntries(this.rules.list().map(rule => [rule.id, settings?.rules[rule.id]?.revision]));
 					const changed = new Set(this.store.setRuleRevisions(root, revisions));
 					const wasAutomatic = known && this.auto(known);
@@ -215,7 +267,7 @@ export class EventProjects implements vscode.Disposable {
 						}
 					}
 				}
-				this.onSettingsChanged({ projectKey: root });
+				if (!this.applySourceSettings(root, state)) { this.onSettingsChanged({ projectKey: root }); }
 			} catch (error) { log.error('Изменение Code Style settings: ' + String(error)); }
 		}
 	}
@@ -226,5 +278,6 @@ export class EventProjects implements vscode.Disposable {
 		for (const known of this.known.values()) { known.watchers?.dispose(); }
 		for (const disposable of this.subscriptions) { disposable.dispose(); }
 		this.known.clear();
+		this.explicit.clear();
 	}
 }

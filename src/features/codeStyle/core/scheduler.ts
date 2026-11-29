@@ -60,6 +60,7 @@ export class ScanScheduler implements vscode.Disposable {
 	private shortResult(scope: ScanScope, status: ScanResult['status'], runId?: string): ScanResult {
 		return { requested: scope, runId: runId ?? 'code-style-' + (++this.sequence),
 			projectKey: projectKeyOf(scope.projectRoot), actualTargets: [], pairs: [],
+			...(status === 'noApplicableRules' && { inventorySources: [] }),
 			registryRevision: this.registry.registryRevision, ruleDefinitionRevisions: {},
 			complete: status === 'noApplicableRules', status, issues: 0, errors: [] };
 	}
@@ -96,7 +97,9 @@ export class ScanScheduler implements vscode.Disposable {
 		let terminal: ScanResult;
 		try {
 			if (token.isCancellationRequested) { terminal = this.shortResult(job.scope, 'cancelled', job.runId); }
-			else if (this.registry.list().length === 0) { terminal = this.shortResult(job.scope, 'noApplicableRules', job.runId); }
+			else if (this.registry.list().length === 0 && execution.mode === 'full' && !execution.sourceKeys?.length) {
+				terminal = this.shortResult(job.scope, 'noApplicableRules', job.runId);
+			}
 			else {
 				terminal = this.store.currentScan(await this.planner.scan(execution, job.runId, job.sequence, token, id => {
 					if (token.isCancellationRequested) { return token; }
@@ -167,17 +170,38 @@ export class ScanScheduler implements vscode.Disposable {
 		this.pending.set(key, entry);
 		this.flushAt(key, entry, Math.min(entry.due ?? Infinity, target.due));
 	}
-	schedule(root: string, uri?: string, ruleIds?: readonly string[], sourceKinds?: readonly SourceKind[]): void {
+	schedule(root: string, uri?: string, ruleIds?: readonly string[], sourceKinds?: readonly SourceKind[], sourceKeys?: readonly string[]): void {
 		this.scheduleScope({ projectRoot: root, mode: uri ? 'partial' : 'full',
-			files: uri ? [uri] : undefined, ruleIds, sourceKinds });
+			files: uri ? [uri] : undefined, ruleIds, sourceKinds, ...(sourceKeys && { sourceKeys }) });
 	}
 	/** Re-enumerate only one source; full cleanup is restricted to that sourceKey. */
 	scheduleSource(root: string, sourceKey: string, kind?: SourceKind): void {
 		this.scheduleScope({ projectRoot: root, mode: 'full', sourceKeys: [sourceKey], sourceKinds: kind ? [kind] : undefined });
 	}
+	scheduleSources(root: string, sourceKeys: readonly string[]): void {
+		if (sourceKeys.length) { this.scheduleScope({ projectRoot: root, mode: 'full', sourceKeys }); }
+	}
 	/** Keep exact dependency pairs instead of forming ruleIds × targetKeys. */
-	schedulePairs(root: string, pairs: readonly ScanPair[]): void {
-		for (const pair of pairs) { this.scheduleScope({ projectRoot: root, mode: 'partial', pairs: [pair] }); }
+	schedulePairs(root: string, pairs: readonly ScanPair[], sourceKey?: string): void {
+		for (const pair of pairs) {
+			this.scheduleScope({ projectRoot: root, mode: 'partial', pairs: [pair], ...(sourceKey && { sourceKeys: [sourceKey] }) });
+		}
+	}
+	/** Active operations receive cancellation directly from the project's SourceScope. */
+	cancelSources(projectKey: string, sourceKeys: readonly string[]): void {
+		const pending = this.pending.get(projectKey);
+		if (!pending || !sourceKeys.length) { return; }
+		const disabled = new Set(sourceKeys);
+		for (const [id, target] of pending.targets) {
+			for (const [group, scope] of [...target.scopes]) {
+				if (!scope.sourceKeys?.some(key => disabled.has(key))) { continue; }
+				target.scopes.delete(group);
+				const remaining = scope.sourceKeys.filter(key => !disabled.has(key));
+				if (remaining.length) { collect(target.scopes, { ...scope, sourceKeys: remaining }); }
+			}
+			if (!target.scopes.size) { pending.targets.delete(id); }
+		}
+		if (!pending.targets.size) { clearTimeout(pending.timer); this.pending.delete(projectKey); }
 	}
 	cancelForFile(uri: string): void {
 		// Mixed scopes must keep independent work; IssueStore invalidates only affected pairs.

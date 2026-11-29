@@ -20,6 +20,9 @@ export class BslSourceProvider implements SourceProvider {
 	readonly kind = 'bsl' as const;
 
 	async enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
+		if (selection.sourceKeys?.length === 0) {
+			return { targets: [], errors: [], revision: stableHash(), complete: true };
+		}
 		const targets: TargetDescriptor[] = [];
 		const errors: CodeStyleError[] = [];
 		const visited = new Set<string>();
@@ -38,9 +41,9 @@ export class BslSourceProvider implements SourceProvider {
 		const targetKeys = selection.targetKeys && new Set<string>();
 		const roots = paths.roots.filter((root) => !sourceKeys || sourceKeys.has(root.key));
 		let complete = true;
-		const error = (code: string, file: string, problem: unknown): void => {
+		const error = (sourceKey: string, code: string, file: string, problem: unknown): void => {
 			complete = false;
-			errors.push({ code, projectKey: project.key, message: file + ': ' + String(problem) });
+			errors.push({ code, projectKey: project.key, sourceKey, message: file + ': ' + String(problem) });
 		};
 		const add = async (candidate: Candidate, listedFile = false): Promise<void> => {
 			const { file } = candidate;
@@ -57,7 +60,7 @@ export class BslSourceProvider implements SourceProvider {
 					projectKey: project.key, sourceKey: source.key, targetKey, sourceKind: this.kind,
 					uri: fileUri(file), sourceRoot: source.root, format: source.format, sourceVersion,
 				});
-			} catch (problem) { error('bslFileUnavailable', file, problem); }
+			} catch (problem) { error(source.key, 'bslFileUnavailable', file, problem); }
 		};
 		if (partial) {
 			const candidates = new Map<string, { candidate: Candidate; listedFile: boolean }>();
@@ -100,21 +103,24 @@ export class BslSourceProvider implements SourceProvider {
 						real = await candidate.ownedPath(source, trusted);
 						if (seen.has(real)) { throw new Error('Повторный обход через символическую ссылку или цикл.'); }
 						seen.add(real);
-					} catch (problem) { error('bslDirectoryUnsafe', directory, problem); return; }
+					} catch (problem) { error(source.key, 'bslDirectoryUnsafe', directory, problem); return; }
 					let entries: import('node:fs').Dirent[];
 					try { entries = await fs.readdir(directory, { withFileTypes: true }); }
-					catch (problem) { error('bslEnumerate', directory, problem); return; }
+					catch (problem) { error(source.key, 'bslEnumerate', directory, problem); return; }
 					entries.sort((a, b) => a.name.localeCompare(b.name));
 					for (const entry of entries) {
 						if (token.isCancellationRequested) { complete = false; return; }
 						const file = path.join(directory, entry.name);
 						let isDir = entry.isDirectory(), isFile = entry.isFile();
 						if (entry.isSymbolicLink()) {
+							const link = paths.resolve(file);
+							if (link.excluded || link.source?.key !== source.key) { continue; }
 							try {
-								const stat = await fs.stat(file);
+								const real = await link.ownedPath(source, trusted);
+								const stat = await fs.stat(real);
 								isDir = stat.isDirectory();
 								isFile = stat.isFile();
-							} catch (problem) { error('bslSymlinkUnavailable', file, problem); continue; }
+							} catch (problem) { error(source.key, 'bslSymlinkUnavailable', file, problem); continue; }
 						}
 						if (isDir) {
 							await walk(file);
