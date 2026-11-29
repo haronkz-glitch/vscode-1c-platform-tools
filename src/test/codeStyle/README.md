@@ -77,3 +77,20 @@ npx vscode-test --grep 'Code Style:' --timeout 10000
 | 0025 | `metadataPresentation.test.ts`, «Свёрнутый документ…» | Уже отображаемый объект, сброс полного успеха и ошибки, оформление реквизита |
 | 0028 | `common-module-type*.test.ts`, `db-object-anyref-type.test.ts`, `db-object-ref-non-ref-type.test.ts` | Регрессии трёх прикладных правил |
 | 0029–0031 | Эта таблица и отчёт о выполнении | Соответствие сценариев и результаты штатных compile, typecheck, lint и npm test |
+
+## Task 18. Публикация в Problems
+
+В обычной сборке `PUBLISH_TO_PROBLEMS` в `src/features/codeStyle/service.ts` равна `false`. Code Style показывает замечания в дереве «Ошибки» и в метаданных. Тесты публикации явно передают `true` в `new CodeStyleService(context, undefined, true)` или `registerCodeStyleFeature(context, true)`. Штатный `npm test` проверяет оба режима при исходном значении `false`.
+
+Для smoke с публикацией скопируйте рабочие исходники во временный каталог, установите там зависимости через `npm ci` и замените значение константы на `true`. В этой копии соберите VSIX командой `npm run package -- --no-dependencies --out $vsix`. Установите пакет в отдельные каталоги расширений и профиля. Укажите абсолютные пути к JAR md-sparrow и Java в `MD_SPARROW_JAR` и `MD_SPARROW_JAVA`. Затем из рабочего репозитория выполните команды с путями к `Code.exe` и каталогу расширений:
+
+```powershell
+code --install-extension $vsix --extensions-dir $extensions --user-data-dir $testProfile --force
+node src/test/codeStyle/installedVsixSmoke.cjs $codeExecutable $extensions
+node src/test/codeStyle/installedVsixSmoke.cjs $codeExecutable $extensions scope
+node src/test/codeStyle/installedVsixSmoke.cjs $codeExecutable $extensions changes
+```
+
+Для обычного VSIX с `false` используйте отдельный тестовый профиль. Откройте проект с известными замечаниями BSL и метаданных, проверьте счётчик и переход из дерева «Ошибки», значок объекта и состояние свойства. После исправления нарушения проверьте обновление дерева и метаданных. Убедитесь, что Problems показывает штатную диагностику VS Code или синтаксического контроля и не содержит записей `1C Code Style`.
+
+При повторении исторических замеров сравнивайте сборки с одинаковым значением константы.

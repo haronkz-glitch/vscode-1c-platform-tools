@@ -35,6 +35,8 @@ export async function observeBsl(service: CodeStyleService, file: vscode.Uri, cr
 
 /** Exercise the restored script and two other rules through the workspace service. */
 export async function verifyBslBatchOperations(service: CodeStyleService, root: string, file: vscode.Uri) {
+	const publisher = service['publisher'];
+	assert.ok(publisher, 'Проверка пакетной публикации требует включённых Problems.');
 	const source = Array.from({ length: 100 }, (_, i) =>
 		[`Procedure P${i}()`, '    A();', '    B();', '    C();', '    D();', 'EndProcedure'].join('\n')).join('\n');
 	await saveAndObserveBsl(service, file, '\uFEFF' + source);
@@ -56,7 +58,7 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 	const subscription = service.onDidChangeIssues(event => {
 		if (event.reason === 'commit') { events.push(service.getIssues({ ruleId: scriptId }).issues.length); }
 	});
-	const collection = service['publisher']['collection'];
+	const collection = publisher['collection'];
 	const set = mock.method(collection, 'set');
 	// The extension host also stats the file asynchronously in response to watcher events.
 	const scanning = new AsyncLocalStorage<boolean>();

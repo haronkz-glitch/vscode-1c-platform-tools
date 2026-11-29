@@ -68,6 +68,11 @@ export function issuesTreeItem(node: IssuesTreeNode, extensionUri: vscode.Uri): 
 			}
 			item.iconPath = groupIcon(issue.severity, extensionUri);
 			item.tooltip = ruleTooltip(issue.ruleId, node.rule, issueTooltipDetails(issue));
+			const { start, end } = issue.location.range;
+			const options: vscode.TextDocumentShowOptions = {
+				selection: new vscode.Range(start.line, start.character, end.line, end.character),
+			};
+			item.command = { command: 'vscode.open', title: 'Перейти к замечанию', arguments: [uri, options] };
 			break;
 		}
 	}

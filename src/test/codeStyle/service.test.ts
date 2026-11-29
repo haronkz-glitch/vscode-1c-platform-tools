@@ -13,9 +13,58 @@ import { deferred, environment, rule, type Environment } from './helpers';
 suite('Code Style: сервис', () => {
 	let e: Environment;
 	let service: CodeStyleService;
-	const open = () => { service = new CodeStyleService(createMockExtensionContext(e.root)); };
+	const open = (publishToProblems = false) => {
+		const context = createMockExtensionContext(e.root);
+		service = publishToProblems ? new CodeStyleService(context, undefined, true) : new CodeStyleService(context);
+	};
 	setup(async () => { e = await environment(); });
-	teardown(async () => { service?.dispose(); await e.cleanup(); });
+	teardown(async () => { await service?.dispose(); await e.cleanup(); });
+	const verifyProblemsLifecycle = async (publishToProblems = false) => {
+		const issue = e.issue('Замечание Code Style', 'publication-probe');
+		const { ruleId, message, severity, location } = issue;
+		const uri = vscode.Uri.parse(location.uri);
+		const range = new vscode.Range(0, 0, 0, 2);
+		const control = new vscode.Diagnostic(range, 'Контрольная диагностика');
+		const controlSource = 'Test Syntax Check';
+		control.source = controlSource;
+		const syntax = vscode.languages.createDiagnosticCollection('test-code-style-isolation');
+		const diagnostics = (source: string) => vscode.languages.getDiagnostics(uri).filter(item => item.source === source);
+		const verifyCleared = () => {
+			assert.deepStrictEqual(diagnostics('1C Code Style'), []);
+			assert.deepStrictEqual(diagnostics(controlSource), [control]);
+		};
+		try {
+			syntax.set(uri, [control]);
+			for (const invalidate of [true, false]) {
+				open(publishToProblems);
+				assert.strictEqual(Boolean(service['publisher']), publishToProblems);
+				verifyCleared();
+				service.addUserRule(rule(ruleId));
+				const store = service['store'];
+				const settingsRevision = service.getSettings(e.root)!.rules[ruleId].revision;
+				store.setRuleRevisions(e.project.key, { [ruleId]: settingsRevision });
+				const ticket = store.ticket({ ...await e.ticket(1, ruleId), settingsRevision,
+					ruleDefinitionRevision: service['rules'].revisionOf(ruleId)! });
+				assert.ok(await store.commit(ticket, [issue]));
+				assert.deepStrictEqual(service.getIssues({ ruleId }).issues.map(item =>
+					[item.ruleId, item.message, item.severity, item.location]), [[ruleId, message, severity, location]]);
+				assert.deepStrictEqual(diagnostics('1C Code Style').map(item => [item.code, item.message, item.severity, item.range]),
+					publishToProblems ? [[ruleId, message, vscode.DiagnosticSeverity.Warning, range]] : []);
+				assert.deepStrictEqual(diagnostics(controlSource), [control]);
+				if (invalidate) {
+					store.invalidateUri(location.uri);
+					assert.deepStrictEqual(service.getIssues({ ruleId }).issues, []);
+					verifyCleared();
+				}
+				await service.dispose();
+				verifyCleared();
+			}
+		} finally {
+			syntax.dispose();
+		}
+	};
+	test('Сервис по умолчанию хранит замечания без Problems и сохраняет стороннюю диагностику', () => verifyProblemsLifecycle());
+	test('Явно включённая публикация передаёт замечания в Problems и очищает их при dispose', () => verifyProblemsLifecycle(true));
 	test('0062: Сервис регистрирует три правила метаданных и сохраняет пустой реестр действий', async () => {
 		open();
 		const composedTypeStandard = {

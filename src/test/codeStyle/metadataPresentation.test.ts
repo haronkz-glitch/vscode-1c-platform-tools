@@ -71,7 +71,7 @@ suite('Code Style: отображение результатов', () => {
 		const env = await environment();
 		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
 			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
-		const registration = registerCodeStyleFeature(context);
+		const registration = registerCodeStyleFeature(context, true);
 		const service = getCodeStyleService()!;
 		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
 		const tree = new MetadataTreeDataProvider(context);
@@ -174,14 +174,14 @@ suite('Code Style: отображение результатов', () => {
 			await env.cleanup();
 		}
 	});
-	test('дерево, поля и Problems обновляются при сохранении и инвалидации одного модуля', async () => {
+	const verifyMetadataPresentation = async (publishToProblems = false) => {
 		const env = await environment();
 		const extensionRoot = fixturePath('..', '..', '..');
 		const context = {
 			...createMockExtensionContext(env.root, extensionRoot),
 			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')),
 		};
-		const registration = registerCodeStyleFeature(context);
+		const registration = publishToProblems ? registerCodeStyleFeature(context, true) : registerCodeStyleFeature(context);
 		const service = getCodeStyleService()!;
 		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
 		const tree = new MetadataTreeDataProvider(context);
@@ -212,7 +212,7 @@ suite('Code Style: отображение результатов', () => {
 			cancellation: token });
 		const events: unknown[] = [];
 		const listen = tree.onDidChangeTreeData(item => events.push(item));
-		const problems = () => vscode.languages.getDiagnostics(uri).filter(diagnostic => diagnostic.code === ruleId);
+		const problems = () => vscode.languages.getDiagnostics(uri).filter(diagnostic => diagnostic.source === '1C Code Style');
 		const tabInput = new vscode.EventEmitter<unknown>();
 		const tabClosed = new vscode.EventEmitter<void>();
 		const tabMessages: unknown[] = [];
@@ -236,13 +236,15 @@ suite('Code Style: отображение результатов', () => {
 			assert.equal(tree.getTreeItem(module).iconPath, module.iconPath);
 			assert.equal(tree.getTreeItem(other).iconPath, other.iconPath);
 			assert.equal(tree.getTreeItem(adopted), adopted);
+			assert.deepEqual(problems(), []);
 			const wrong = { ...env.issue('bad', ruleId), ...descriptor, area: 'metadata' as const, category: 'metadata' as const,
 				location: { ...env.issue().location, uri: uri.toString() }, severity: 'error' as const,
 				profileLabel: 'серверный',
 				propertyDifferences: [{ propertyKey: fields[1], actual: true, expected: false, message: 'Вызов сервера: Да → Нет' }] };
 			assert.ok(await store.commit(await ticket(1), [wrong], fields));
 			assert.deepEqual(events, [module]);
-			assert.equal(problems().length, 1);
+			assert.deepEqual(problems().map(diagnostic => [diagnostic.code, diagnostic.message]),
+				publishToProblems ? [[ruleId, wrong.message]] : []);
 			assert.equal(metadataPresentation(other.presentationTarget!).state, 'neutral');
 			assert.equal(metadataPresentation({ ...target, projectKey: target.projectKey + '-другой' }).state, 'neutral');
 			const invalid = metadataPresentation(target);
@@ -282,6 +284,7 @@ suite('Code Style: отображение результатов', () => {
 				assert.equal(await fs.readFile(cleanIcon[theme].fsPath, 'utf8'), composeMetadataBadge(original, 'valid', theme));
 			}
 			assert.equal(valid.fields[fields[1]].state, 'valid');
+			assert.deepEqual(problems(), []);
 			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
 			tabDiagnostics.onReadVersion(valid.sourceVersion!);
 			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: valid.fields });
@@ -293,6 +296,7 @@ suite('Code Style: отображение результатов', () => {
 			assert.deepEqual(tabMessages, []);
 			assert.equal(tree.getTreeItem(module).iconPath, module.iconPath);
 			assert.deepEqual(metadataPresentation(target).fields, {});
+			assert.deepEqual(problems(), []);
 		} finally {
 			tabClosed.fire();
 			tabInput.dispose();
@@ -305,7 +309,10 @@ suite('Code Style: отображение результатов', () => {
 			registration.dispose();
 			await env.cleanup();
 		}
-	});
+	};
+
+	test('дерево, поля и Problems обновляются при сохранении и инвалидации одного модуля', () => verifyMetadataPresentation(true));
+	test('дерево и поля обновляются при сохранении и инвалидации модуля при выключенной публикации', () => verifyMetadataPresentation());
 
 	test('возврат к скрытой палитре сразу снимает устаревший цвет, сохраняя строки и черновик', async () => {
 		const palette = new PropertyPaletteViewProvider(vscode.Uri.file(fixturePath('..', '..', '..')));

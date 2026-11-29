@@ -25,7 +25,7 @@ suite('Code Style: дерево замечаний', () => {
 			groupKey: 'style', ruleId: r.id, parent: { kind: 'group', key: 'style', id: 'group', count: 1 } }, uri);
 		const item = issuesTreeItem({ kind: 'issue', id: issue.id, issue, rule: r }, uri);
 		assert.equal(item.label, 'Объект Тест, реквизит Тип');
-		assert.equal(item.command, undefined);
+		assert.equal(ruleItem.command, undefined);
 		assert.equal(item.collapsibleState, vscode.TreeItemCollapsibleState.None);
 		assert.equal((item.iconPath as vscode.ThemeIcon).id, 'error');
 		const tooltip = item.tooltip as vscode.MarkdownString;
@@ -41,6 +41,13 @@ suite('Code Style: дерево замечаний', () => {
 		}
 		const bsl = issuesTreeItem({ kind: 'issue', id: 'one', issue: env.issue(), rule: descriptor('test-a') }, uri);
 		assert.equal(bsl.label, 'Module.bsl:1');
+		for (const leaf of [item, bsl]) {
+			assert.ok(leaf.command?.arguments);
+			assert.equal(leaf.command.command, 'vscode.open');
+			const [target, options] = leaf.command.arguments as [vscode.Uri, vscode.TextDocumentShowOptions];
+			assert.equal(target.toString(), env.target.uri);
+			assert.ok(options.selection?.isEqual(new vscode.Range(0, 0, 0, 2)));
+		}
 		const plain = (bsl.tooltip as vscode.MarkdownString).value;
 		assert.ok(!plain.includes('профиль') && !plain.includes('стандарт') && !plain.includes('Ожидается'));
 		const custom = { ...issue, message: 'Ошибка: реквизит не указан' };

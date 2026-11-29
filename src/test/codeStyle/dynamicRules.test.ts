@@ -60,7 +60,7 @@ suite('Code Style: динамическое управление правила�
 		.filter(d => d.source === '1C Code Style').map(d => d.message);
 	const open = async (...initial: RuleDefinition[]) => {
 		builtins = initial;
-		service = new Service(createMockExtensionContext(a.root));
+		service = new Service(createMockExtensionContext(a.root), undefined, true);
 		const components = service as unknown as { rules: RuleRegistry; store: IssueStore; events: { projects: EventProjects } };
 		registry = components.rules;
 		store = components.store;

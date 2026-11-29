@@ -56,7 +56,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update(auto, false, vscode.ConfigurationTarget.Global);
 			await cfg.update(modes, {}, vscode.ConfigurationTarget.Global);
 			await listCandidates();
-			service = new CodeStyleService(createMockExtensionContext(root), undefined, git);
+			service = new CodeStyleService(createMockExtensionContext(root), undefined, undefined, git);
 			assert.equal((await service.getCheckModeState(root)).mode, 'all');
 			await assert.rejects(service.updateCheckMode(root, 'changes'), /Git недоступен/);
 			assert.equal(reads, 0);
@@ -79,7 +79,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await service.getCheckModeState(other)).mode, 'all');
 			await service.dispose();
 			await assert.rejects(service.updateCheckMode(root, 'all'), /завершил/);
-			service = new CodeStyleService(createMockExtensionContext(root), undefined, git);
+			service = new CodeStyleService(createMockExtensionContext(root), undefined, undefined, git);
 			available = false;
 			assert.equal((await service.getCheckModeState(root)).gitState, 'unavailable');
 			await service.updateCheckMode(root, 'all');
@@ -171,7 +171,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
 			await cfg.update(key, overrides, vscode.ConfigurationTarget.Global);
 			await listCandidates();
-			service = new CodeStyleService(context);
+			service = new CodeStyleService(context, undefined, true);
 			loader = new UserRuleLoader(new UserRuleStorage(context.globalStorageUri), service);
 			const source = vscode.Uri.joinPath(root, 'Внешняя проверка.js');
 			await fs.copyFile(fixturePath('codeStyle', 'user-rule.cjs'), source.fsPath);
@@ -315,7 +315,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		try {
 			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
 			await listCandidates();
-			service = new CodeStyleService(context);
+			service = new CodeStyleService(context, undefined, true);
 			loader = new UserRuleLoader(storage, service);
 			assert.equal(service.listRules().some(rule => rule.id === id), false);
 			await fs.copyFile(fixturePath('..', '..', '..', 'user-rules', 'block-blank-lines.js'), source.fsPath);
@@ -378,7 +378,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			loader.dispose();
 			service.dispose();
 
-			service = new CodeStyleService(context);
+			service = new CodeStyleService(context, undefined, true);
 			loader = new UserRuleLoader(storage, service);
 			assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
 			assert.equal(service.listRules().find(rule => rule.id === id)?.origin, 'user');
@@ -417,7 +417,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update(key, { [dotted]: preserved, [projectKeyOf(folder.fsPath)]: { tojson: { enabled: false } } }, vscode.ConfigurationTarget.Global);
 			await listCandidates();
 			const context = createMockExtensionContext(folder.fsPath);
-			service = new CodeStyleService(context);
+			service = new CodeStyleService(context, undefined, true);
 			service.addUserRules([definition(id), definition(neighbor), definition('tojson')]);
 			assert.equal(service.getSettings(folder.fsPath)!.rules.tojson?.enabled, false);
 			const scan = () => service!.scanFiles(folder.fsPath, [file.toString()], [id, neighbor]);
@@ -452,7 +452,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(service.getIssues().issues.map(i => i.ruleId), [neighbor]);
 			assert.deepEqual(vscode.languages.getDiagnostics(file).filter(d => d.code === id || d.code === neighbor).map(d => d.code), [neighbor]);
 			service.dispose();
-			service = new CodeStyleService(context);
+			service = new CodeStyleService(context, undefined, true);
 			service.addUserRule(definition(id));
 			assert.equal(service.getSettingsState(folder.fsPath).settings?.rules[id].severity, 'hint');
 			assert.equal(service.getSettings(folder.fsPath)!.rules[id].configuredEnabled, false);
@@ -463,22 +463,23 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
 		}
 	});
-	test('0027: полный цикл определения через сервис, Store и Problems', async () => {
+	const verifyRuleLifecycle = async (publishToProblems = false) => {
 		const root = folderUri('standalone').fsPath;
 		const file = vscode.Uri.joinPath(folderUri('standalone'), 'CommonModules', 'Пример', 'Ext', 'Module.bsl');
 		const bytes = await fs.readFile(file.fsPath);
 		const context = createMockExtensionContext(root);
-		const service = new CodeStyleService(context);
+		const service = publishToProblems ? new CodeStyleService(context, undefined, true) : new CodeStyleService(context);
 		const tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
 		const id = 'workspace-dynamic';
 		const definition = (message: string) => rule(id, { check: ctx => [{ message, location: { uri: ctx.target.uri,
 			range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }] });
+		const problems = () => vscode.languages.getDiagnostics(file).filter(d => d.source === '1C Code Style');
 		const events: unknown[] = [];
 		service.onDidChangeRules(event => events.push([event.kind, [...event.ruleIds], service.listRules().some(rule => rule.id === id),
-			service.getIssues({ ruleId: id }).pairStates.length, vscode.languages.getDiagnostics(file).filter(d => d.code === id).length]));
+			service.getIssues({ ruleId: id }).pairStates.length, problems().length]));
 		const verify = async (messages: string[]) => {
 			assert.deepEqual(service.getIssues({ ruleId: id }).issues.map(i => i.message), messages);
-			assert.deepEqual(vscode.languages.getDiagnostics(file).filter(d => d.code === id).map(d => d.message), messages);
+			assert.deepEqual(problems().map(d => [d.code, d.message]), publishToProblems ? messages.map(message => [id, message]) : []);
 			if (tree.total !== messages.length) {
 				await new Promise<void>(resolve => {
 					const sub = tree.onDidChangeTreeData(() => { sub.dispose(); resolve(); });
@@ -490,6 +491,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(leaves.map(leaf => leaf.issue.message), messages);
 		};
 		try {
+			await verify([]);
 			service.addUserRule(definition('До замены'));
 			const first = await service.scanFiles(root, [file.toString()], [id]);
 			assert.equal(first.status, 'completed', JSON.stringify(first.errors));
@@ -502,8 +504,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await verify([]);
 			assert.deepEqual(events, [['added', [id], true, 0, 0], ['updated', [id], true, 0, 0], ['removed', [id], false, 0, 0]]);
 			assert.deepEqual(await fs.readFile(file.fsPath), bytes);
-		} finally { tree.dispose(); service.dispose(); }
-	});
+		} finally { tree.dispose(); await service.dispose(); }
+	};
+	test('0027: полный цикл определения через сервис, Store и Problems', () => verifyRuleLifecycle(true));
+	test('0027: полный цикл определения в дереве Code Style при выключенной публикации', () => verifyRuleLifecycle());
 	test('0052: настройка папки перекрывает общую настройку только в этой папке', () => {
 		const settings = new SettingsProvider(new RuleRegistry());
 		assert.equal(settings.read(folderUri('standalone').fsPath).maxConcurrency, 2);

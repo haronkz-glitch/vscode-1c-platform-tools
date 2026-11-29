@@ -35,6 +35,9 @@ function describeOptions(options: NonNullable<RuleDefinition['options']>): RuleD
 	}]));
 }
 
+// Дополнительная публикация замечаний Code Style в штатной панели Problems.
+const PUBLISH_TO_PROBLEMS = false;
+
 /** Sole internal facade for future panel and MCP adapters; no new VS Code commands. */
 export class CodeStyleService implements vscode.Disposable {
 	private readonly rules = new RuleRegistry();
@@ -47,7 +50,7 @@ export class CodeStyleService implements vscode.Disposable {
 	private readonly planner: ScanPlanner;
 	private readonly scheduler: ScanScheduler;
 	private readonly dispatcher: ActionDispatcher;
-	private readonly publisher: CodeStyleProblemsPublisher;
+	private readonly publisher?: CodeStyleProblemsPublisher;
 	private readonly events: CodeStyleEvents;
 	private readonly modes: CheckModeProjects;
 	private readonly modeSubscription: vscode.Disposable;
@@ -60,9 +63,12 @@ export class CodeStyleService implements vscode.Disposable {
 	readonly onDidChangeSettings = this.settingsEmitter.event;
 	readonly onDidChangeRules = this.rulesEmitter.event;
 
-	constructor(context: vscode.ExtensionContext, private readonly pool = new WorkerPool(
-		vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'worker.js').fsPath
-	), private readonly git: CheckModeGit = new GitStatusProvider()) {
+	constructor(
+		context: vscode.ExtensionContext,
+		private readonly pool = new WorkerPool(vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'worker.js').fsPath),
+		publishToProblems: boolean = PUBLISH_TO_PROBLEMS,
+		private readonly git: CheckModeGit = new GitStatusProvider(),
+	) {
 		registerRules(this.rules);
 		registerActions(this.actions);
 		this.settings = new SettingsProvider(this.rules);
@@ -75,7 +81,9 @@ export class CodeStyleService implements vscode.Disposable {
 		this.modes = new CheckModeProjects(git, this.settings, this.store, this.scheduler,
 			projectKey => this.settingsEmitter.fire({ projectKey }));
 		this.modeSubscription = this.scheduler.onDidChangeScanState(result => this.modes.scanResult(result));
-		this.publisher = new CodeStyleProblemsPublisher(this.store);
+		if (publishToProblems) {
+			this.publisher = new CodeStyleProblemsPublisher(this.store);
+		}
 		const actionContext: ActionContext = {
 			listRules: () => this.listRules(),
 			getSettings: (root) => {
@@ -243,7 +251,7 @@ export class CodeStyleService implements vscode.Disposable {
 		this.modeSubscription.dispose();
 		this.modes.dispose();
 		this.scheduler.dispose();
-		this.publisher.dispose();
+		this.publisher?.dispose();
 		this.store.dispose();
 		this.settingsEmitter.dispose();
 		this.rulesEmitter.dispose();
