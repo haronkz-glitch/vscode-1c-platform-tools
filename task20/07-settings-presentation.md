@@ -14,7 +14,7 @@
 
 Provider обслуживает только эту схему и читает уже полученные DTO. Возвращает FileDecoration с color, tooltip, `propagate: false`, без badge. Ни вычисление Git, ни чтение файлов в provideFileDecoration не выполняются. Отдельный FileSystemProvider для такого URI не нужен.
 
-Основание API: [TreeItem.resourceUri](https://code.visualstudio.com/api/references/vscode-api#TreeItem), [FileDecorationProvider](https://code.visualstudio.com/api/references/vscode-api#FileDecorationProvider). У TreeItem нет отдельного поля для произвольного цвета label; менять только цвет ThemeIcon вместо названия недостаточно.
+Основание API: [TreeItem.resourceUri](https://code.visualstudio.com/api/references/vscode-api#TreeItem), [FileDecorationProvider](https://code.visualstudio.com/api/references/vscode-api#FileDecorationProvider). У TreeItem нет отдельного поля для произвольного цвета label; менять только цвет ThemeIcon вместо названия недостаточно. Использование resourceUri и explorer.decorations подтверждается также рендерером VS Code: [treeView.ts](https://github.com/microsoft/vscode/blob/main/src/vs/workbench/browser/parts/views/treeView.ts), TreeRenderer.renderElement.
 
 **ID-020-07-0005** — Использовать штатные ThemeColor:
 
