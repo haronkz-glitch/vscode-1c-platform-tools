@@ -27,7 +27,7 @@ export class ChangedTargets {
 	private readonly paths;
 
 	constructor(project: ProjectRef, changes: Iterable<{ path: string; exists: boolean }>,
-		private readonly admission?: { readonly key: string; allows(fileKey: string): boolean }) {
+		private readonly admission?: { readonly key: string; readonly sourceKeys?: ReadonlyMap<string, string>; allows(fileKey: string): boolean }) {
 		const paths = this.paths = prepareProjectSources(project);
 		let count = 0;
 		const seen = new Set<string>();
@@ -103,13 +103,25 @@ export class ChangedTargets {
 	}
 
 	sameSelection(other: ChangedTargets, enabled: (key: string) => boolean): boolean {
-		if (this.admission?.key !== other.admission?.key) { return false; }
-		for (const key of new Set([...this.sources.keys(), ...other.sources.keys()])) {
+		const a = this.admission?.sourceKeys, b = other.admission?.sourceKeys;
+		if ((!a || !b) && this.admission?.key !== other.admission?.key) { return false; }
+		for (const key of new Set([...this.sources.keys(), ...other.sources.keys(), ...(a?.keys() ?? []), ...(b?.keys() ?? [])])) {
 			if (!enabled(key)) { continue; }
-			const a = this.sources.get(key), b = other.sources.get(key);
-			if (!a || !b || a.bsl.size !== b.bsl.size || a.metadata.size !== b.metadata.size ||
-				[...a.bsl.keys()].some(file => !b.bsl.has(file)) ||
-				[...a.metadata].some(([file, exists]) => b.metadata.get(file) !== exists)) { return false; }
+			if (!this.sameSourceKind(other, key, 'bsl') || !this.sameSourceKind(other, key, 'metadata')) { return false; }
+		}
+		return true;
+	}
+
+	sameSourceKind(other: ChangedTargets, key: string, kind: SourceKind): boolean {
+		const before = this.admission?.sourceKeys, after = other.admission?.sourceKeys;
+		if (before && after && before.get(key) !== after.get(key)) { return false; }
+		const a = this.sources.get(key), b = other.sources.get(key);
+		if (kind === 'bsl') {
+			return (a?.bsl.size ?? 0) === (b?.bsl.size ?? 0) && ![...(a?.bsl.keys() ?? [])].some(file => !b?.bsl.has(file));
+		}
+		if (kind === 'metadata') {
+			return (a?.metadata.size ?? 0) === (b?.metadata.size ?? 0) &&
+				![...(a?.metadata ?? [])].some(([file, exists]) => b?.metadata.get(file) !== exists);
 		}
 		return true;
 	}

@@ -1,0 +1,106 @@
+import { performance } from 'node:perf_hooks';
+import type {
+	CheckMode, CodeStyleError, Issue, ProjectRef, ProjectSettings, RuleDescriptor, TargetDescriptor,
+} from './types';
+
+export interface IssueReadSnapshot {
+	readonly revision: string;
+	readonly project: ProjectRef;
+	readonly checkMode: CheckMode;
+	readonly settings: ProjectSettings;
+	readonly issues: readonly Issue[];
+	readonly rules: readonly RuleDescriptor[];
+	readonly sourceKeys: readonly string[];
+	readonly targets: ReadonlyMap<string, TargetDescriptor>;
+}
+
+interface IssueReadFailure {
+	readonly status: 'pending' | 'error';
+	readonly checkMode?: CheckMode;
+	readonly code: string;
+	readonly message: string;
+	readonly errors?: readonly CodeStyleError[];
+}
+
+export type IssueReadResult = IssueReadFailure | {
+	readonly status: 'ready';
+	readonly snapshot: IssueReadSnapshot;
+	readonly isCurrent?: () => boolean;
+	readonly retry?: () => Promise<IssueReadResult>;
+};
+
+export type IssueReadState = (IssueReadFailure & { readonly revision?: string }) | {
+	readonly status: 'ready';
+	readonly checkMode: CheckMode;
+	readonly revision: string;
+	readonly snapshot: () => IssueReadSnapshot;
+};
+
+const POLL_INTERVAL_MS = 50;
+export const ISSUE_READ_TIMEOUT_MS = 60_000;
+
+/** Waits on read-only inspection; the existing project lifecycle owns all scheduling. */
+export class ResultsReadiness {
+	private readonly waiters = new Map<() => void, string | undefined>();
+	private disposed = false;
+
+	constructor(private readonly timeoutMs = ISSUE_READ_TIMEOUT_MS,
+		private readonly now = () => performance.now()) {}
+
+	read(inspect: () => IssueReadState, expectedRevision?: string, projectKey?: string): Promise<IssueReadResult> {
+		const deadline = this.now() + this.timeoutMs;
+		const read = async (retry: boolean): Promise<IssueReadResult> => {
+			while (!this.disposed) {
+				const state = inspect();
+				const { checkMode, revision } = state;
+				if (expectedRevision !== undefined && revision !== undefined && revision !== expectedRevision) {
+					return { status: 'error', checkMode, code: 'staleCursor',
+						message: 'Результаты Code Style изменились. Начните выдачу без cursor.' };
+				}
+				const remaining = deadline - this.now();
+				if (state.status === 'ready') {
+					if (retry && remaining <= 0) {
+						return { status: 'error', checkMode, code: 'resultsUnavailable',
+							message: 'Не удалось зафиксировать актуальные результаты Code Style за отведённое время.' };
+					}
+					return { status: 'ready', snapshot: state.snapshot(), retry: () => read(true),
+						isCurrent: () => {
+							if (this.disposed) { return false; }
+							const live = inspect();
+							return live.status === 'ready' && live.revision === revision;
+						} };
+				}
+				if (state.status === 'error' || remaining <= 0) {
+					return { status: state.status, checkMode, code: state.code, message: state.message,
+						...(state.errors && { errors: state.errors }) };
+				}
+				await this.wait(Math.min(POLL_INTERVAL_MS, remaining), projectKey);
+			}
+			return { status: 'error', code: 'serviceDisposed', message: 'Сервис Code Style завершил работу.' };
+		};
+		return read(false);
+	}
+
+	private wait(ms: number, projectKey?: string): Promise<void> {
+		return new Promise(resolve => {
+			const wake = () => {
+				clearTimeout(timer);
+				this.waiters.delete(wake);
+				resolve();
+			};
+			const timer = setTimeout(wake, ms);
+			this.waiters.set(wake, projectKey);
+		});
+	}
+
+	notify(projectKey?: string): void {
+		for (const [wake, key] of this.waiters) {
+			if (projectKey === undefined || projectKey === key) { wake(); }
+		}
+	}
+
+	dispose(): void {
+		this.disposed = true;
+		this.notify();
+	}
+}

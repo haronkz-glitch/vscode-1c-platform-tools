@@ -2,10 +2,12 @@ import type {
 	CheckMode, CheckModeState, CodeStyleError, ProjectSettingsState, RuleDescriptor, RuleSettingsChange,
 	SourceSettingsChange, SourceSettingsState,
 } from '../core/types';
+import type { IssueReadResult } from '../core/resultsReadiness';
 
 export type JsonValue = null | string | number | boolean | readonly JsonValue[] | JsonObject;
 export interface JsonObject { readonly [key: string]: JsonValue }
 export type ActionEffect = 'read' | 'settingsWrite' | 'sourceWrite';
+export type ActionTool = 'codeStyle_manage' | 'codeStyle_getIssues';
 export interface ActionResult {
 	readonly success: boolean;
 	readonly incomplete: boolean;
@@ -16,6 +18,7 @@ export interface ActionResult {
 export interface ActionContext {
 	readonly projectRoot: string;
 	readonly projectKey: string;
+	readIssueSnapshot(expectedRevision?: string): Promise<IssueReadResult>;
 	listRules(): readonly RuleDescriptor[];
 	getSettingsState(ruleIds?: readonly string[]): ProjectSettingsState;
 	getCheckModeState(): Promise<CheckModeState>;
@@ -28,6 +31,7 @@ export interface ActionDefinition {
 	readonly id: string;
 	readonly title: string;
 	readonly description: string;
+	readonly tool: ActionTool;
 	readonly effect: ActionEffect;
 	readonly inputSchema: JsonObject;
 	readonly examples: readonly JsonObject[];

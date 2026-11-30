@@ -235,14 +235,15 @@ description: Инструменты MCP сервера mcp-1c-platform-tools. И
 
 | Инструмент | Command ID | Что делает |
 |---|---|---|
-| `codeStyle_describe` | `1c-platform-tools.codeStyle.describe` | Возвращает каталог операций окна или контракт одной операции по `params.action` |
+| `codeStyle_describe` | `1c-platform-tools.codeStyle.describe` | Возвращает каталог операций с указанием инструмента или контракт одной операции по `params.action` |
 | `codeStyle_manage` | `1c-platform-tools.codeStyle.manage` | Читает или изменяет настройки проекта по `params.action` и контракту операции |
-| `codeStyle_getIssues` | `1c-platform-tools.codeStyle.getIssues` | Заглушка получения нарушений, возвращает ошибку `notImplemented` |
+| `codeStyle_getIssues` | `1c-platform-tools.codeStyle.getIssues` | Возвращает актуальные нарушения с фильтрами и пагинацией (`listIssues`) или их детализацию по ID (`getIssueDetails`) |
 
-Для инструментов Code Style используй `wait: true`. Передавай `params` как JSON-объект. У `codeStyle_describe` параметр `projectPath` может выбрать окно, справка доступна без текущего проекта. У `codeStyle_manage` параметр `projectPath` выбирает проект для одного вызова.
+Для инструментов Code Style используй `wait: true`. Передавай `params` как JSON-объект. У `codeStyle_describe` параметр `projectPath` может выбрать окно, справка доступна без текущего проекта. У `codeStyle_manage` и `codeStyle_getIssues` параметр `projectPath` выбирает проект для одного вызова.
 
 - Для каталога вызови `codeStyle_describe` без `params`, затем запроси контракт, например с `{"params":{"action":"setRules"}}`.
 - Для чтения раздела правил вызови `codeStyle_manage` с `{"params":{"action":"getSettings","section":"rules"}}`. Контракты записи и примеры доступны через `codeStyle_describe`.
+- Для получения списка нарушений вызови `codeStyle_getIssues` с `{"params":{"action":"listIssues"}}`. При `status: "pending"` повтори исходный запрос. При `hasMore: true` передай `nextCursor` в `params.cursor`, сохранив остальные параметры.
 
 ## EDT
 

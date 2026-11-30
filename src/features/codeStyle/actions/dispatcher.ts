@@ -1,7 +1,7 @@
 import { logger } from '../../../shared/logger';
 import { copyJson, isJson, isJsonObject } from './json';
 import { ActionRegistry } from './registry';
-import type { ActionContext, ActionEffect, ActionResult } from './types';
+import type { ActionContext, ActionEffect, ActionResult, ActionTool } from './types';
 
 const log = logger.scope('code-style');
 
@@ -23,11 +23,18 @@ export class ActionDispatcher {
 		) => Promise<ActionResult>,
 		private readonly mayExecute: (effect: ActionEffect) => boolean = (effect) => effect === 'read'
 	) {}
-	async dispatch(id: string, input: unknown, projectRoot: string): Promise<ActionResult> {
+	async dispatch(id: string, input: unknown, projectRoot: string, tool?: ActionTool): Promise<ActionResult> {
 		const action = this.registry.get(id);
 		if (!action) {
+			const message = tool === 'codeStyle_getIssues'
+				? 'Неизвестное действие Code Style. См. codeStyle_describe.'
+				: 'Действие не зарегистрировано: ' + id;
 			return { success: false, incomplete: false,
-				error: { code: 'unknownAction', message: 'Действие не зарегистрировано: ' + id } };
+				error: { code: 'unknownAction', message } };
+		}
+		if (tool && action.tool !== tool) {
+			return { success: false, incomplete: false,
+				error: { code: 'wrongTool', message: `Для действия ${id} используйте ${action.tool}. См. codeStyle_describe.` } };
 		}
 		try {
 			if (!isJson(input)) { throw new Error('Входные параметры не являются JSON-данными.'); }

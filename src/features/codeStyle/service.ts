@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { randomUUID } from 'node:crypto';
 import { logger } from '../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../shared/workspaceTrust';
 import { RuleRegistry, type ModuleBinding, type RuleBinding } from './core/ruleRegistry';
@@ -7,6 +8,9 @@ import { WorkerPool } from './workers/workerPool';
 import { SettingsProvider, type SettingsWriter } from './core/settings';
 import { CodeStyleEngine } from './core/engine';
 import { IssueStore } from './core/issueStore';
+import { inspectIssueResults } from './core/issueReadState';
+import { ResultsReadiness, type IssueReadResult } from './core/resultsReadiness';
+import { projectKeyOf } from './core/identity';
 import { ScanPlanner } from './core/scanPlanner';
 import { ScanScheduler } from './core/scheduler';
 import { CheckModeProjects, type CheckModeGit } from './core/checkModeProjects';
@@ -15,20 +19,25 @@ import { CodeStyleEvents, type SettingsChangedEvent } from './core/events';
 import { SourceRegistry } from './sources/sourceRegistry';
 import { BslSourceProvider } from './sources/bslSource';
 import { MetadataSourceProvider } from './sources/metadataSource';
-import { resolveSettingsProjectRoot } from './sources/projectSource';
+import { knownSettingsProject, resolveSettingsProjectRoot } from './sources/projectSource';
 import { describeSources, resolveSettingsProject } from './sources/sourceSettings';
 import { CodeStyleProblemsPublisher } from './presentation/problemsPublisher';
 import { registerRules } from './rules/registerRules';
 import { ActionRegistry } from './actions/registry';
 import { ActionDispatcher } from './actions/dispatcher';
 import { registerActions } from './actions/registerActions';
-import type { ActionDefinition, ActionResult } from './actions/types';
+import type { ActionDefinition, ActionResult, ActionTool } from './actions/types';
 import type {
 	CheckMode, CheckModeState, IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
 	RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope, SourceSettingsChange, SourceSettingsState,
 } from './core/types';
 
 interface RulesChangedEvent { readonly kind: 'added' | 'updated' | 'removed'; readonly ruleIds: readonly string[] }
+interface RuleUpdateWork {
+	readonly id: string;
+	projects?: Set<string>;
+	transferred?: boolean;
+}
 
 const log = logger.scope('code-style');
 
@@ -57,9 +66,12 @@ export class CodeStyleService implements vscode.Disposable {
 	private readonly publisher?: CodeStyleProblemsPublisher;
 	private readonly events: CodeStyleEvents;
 	private readonly modes: CheckModeProjects;
-	private readonly modeSubscription: vscode.Disposable;
+	private readonly lifecycleSubscriptions: vscode.Disposable;
+	private readonly issueReadiness = new ResultsReadiness();
+	private readonly instance = randomUUID();
 	private readonly settingsEmitter = new vscode.EventEmitter<SettingsChangedEvent>();
 	private readonly rulesEmitter = new vscode.EventEmitter<RulesChangedEvent>();
+	private readonly ruleUpdates = new Set<RuleUpdateWork>();
 	private changingRules = false;
 	private disposed = false;
 
@@ -75,7 +87,7 @@ export class CodeStyleService implements vscode.Disposable {
 	) {
 		registerRules(this.rules);
 		registerActions(this.actions);
-		this.settings = new SettingsProvider(this.rules);
+		this.settings = new SettingsProvider(this.rules, (root, state) => this.events.applyRuleSettings(root, state));
 		this.store.setRevisionResolver((root, ruleId) => this.settings.revisionFor(root, ruleId));
 		this.sources.register(new BslSourceProvider());
 		this.sources.register(new MetadataSourceProvider(context));
@@ -84,7 +96,15 @@ export class CodeStyleService implements vscode.Disposable {
 		this.scheduler = new ScanScheduler(this.planner, this.rules, this.store, scope => this.modes.waitForBackground(scope));
 		this.modes = new CheckModeProjects(git, this.settings, this.store, this.scheduler,
 			projectKey => this.settingsEmitter.fire({ projectKey }));
-		this.modeSubscription = this.scheduler.onDidChangeScanState(result => this.modes.scanResult(result));
+		this.lifecycleSubscriptions = vscode.Disposable.from(
+			this.scheduler.onDidChangeScanState(result => {
+				this.modes.scanResult(result);
+				this.issueReadiness.notify(result.projectKey);
+			}),
+			this.store.onDidChange(({ projectKeys }) => projectKeys.forEach(key => this.issueReadiness.notify(key))),
+			this.settingsEmitter.event(({ projectKey }) => this.issueReadiness.notify(projectKey)),
+			this.rulesEmitter.event(() => this.issueReadiness.notify()),
+		);
 		if (publishToProblems) {
 			this.publisher = new CodeStyleProblemsPublisher(this.store);
 		}
@@ -103,6 +123,7 @@ export class CodeStyleService implements vscode.Disposable {
 					getSourceSettingsState: () => this.getSourceSettingsState(project.root),
 					updateSourceSettings: (changes) => this.updateSourceSettings(project.root, changes, writer),
 					updateRuleSettings: (changes) => this.updateRuleSettings(project.root, changes, writer),
+					readIssueSnapshot: (revision) => this.readIssueSnapshot(project.key, revision),
 				});
 			};
 			return effect === 'settingsWrite' ? this.settings.withWrite(invoke) : invoke(this.settings);
@@ -139,6 +160,13 @@ export class CodeStyleService implements vscode.Disposable {
 		});
 	}
 	async updateUserRule(definition: RuleDefinition, binding?: ModuleBinding, beforeCommit?: () => void): Promise<void> {
+		const work: RuleUpdateWork = { id: definition.id };
+		this.ruleUpdates.add(work);
+		try { await this.applyUserRuleUpdate(work, definition, binding, beforeCommit); }
+		finally { if (!work.transferred) { this.ruleUpdates.delete(work); } }
+	}
+	private async applyUserRuleUpdate(work: RuleUpdateWork, definition: RuleDefinition, binding?: ModuleBinding,
+		beforeCommit?: () => void): Promise<void> {
 		this.ensureRuleChangeAllowed();
 		validateRule(definition);
 		const id = definition.id, previous = this.rules.get(id), oldBinding = this.rules.bindingOf(id);
@@ -152,6 +180,7 @@ export class CodeStyleService implements vscode.Disposable {
 		};
 		ensureCurrent();
 		const projects = await this.events.projectsForRuleUpdate();
+		work.projects = new Set(projects.map(project => project.key));
 		ensureCurrent();
 		let cancelled = false;
 		let appliedBinding: RuleBinding | undefined;
@@ -171,18 +200,20 @@ export class CodeStyleService implements vscode.Disposable {
 			}, () => this.publishRuleChange('updated', [id], false, oldBinding), ensureCurrent);
 		} catch (error) {
 			if (!appliedBinding) {
-				if (cancelled) { this.recheckUserRule(id, oldBinding); }
+				if (cancelled) { this.recheckUserRule(id, oldBinding, work); }
 				throw error;
 			}
 			log.error(`Уведомление об обновлении правила ${id}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
 		}
-		this.recheckUserRule(id, appliedBinding);
+		this.recheckUserRule(id, appliedBinding, work);
 	}
-	private recheckUserRule(id: string, binding: RuleBinding | undefined): void {
+	private recheckUserRule(id: string, binding: RuleBinding | undefined, work: RuleUpdateWork): void {
 		const current = () => !this.disposed && isWorkspaceTrusted() && !!binding && this.rules.bindingOf(id) === binding;
 		if (!current()) { return; }
 		const failed = (error: unknown) => log.error(`Повторная проверка правила ${id}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+		work.transferred = true;
 		void this.events.projectsForRuleUpdate().then(async projects => {
+			work.projects = new Set(projects.map(project => project.key));
 			for (const project of projects) {
 				if (!current()) { return; }
 				const enabled = () => {
@@ -190,11 +221,11 @@ export class CodeStyleService implements vscode.Disposable {
 					const state = this.settings.safeRead(project.root);
 					return !state.sourceError && state.settings?.rules[id]?.enabled === true;
 				};
-				if (!enabled()) { continue; }
-				try { await this.modes.scan({ projectRoot: project.root, mode: 'full', ruleIds: [id] }, enabled); }
+				try { if (enabled()) { await this.modes.scan({ projectRoot: project.root, mode: 'full', ruleIds: [id] }, enabled); } }
 				catch (error) { failed(error); }
+				finally { work.projects.delete(project.key); }
 			}
-		}).catch(failed);
+		}).catch(failed).finally(() => this.ruleUpdates.delete(work));
 	}
 	removeUserRule(ruleId: string): boolean {
 		return this.changeRules('removed', () => this.rules.removeUserRule(ruleId) ? [ruleId] : [], this.rules.bindingOf(ruleId));
@@ -312,6 +343,19 @@ export class CodeStyleService implements vscode.Disposable {
 		return this.store.query(current);
 	}
 	getScanState(filter?: IssueFilter): IssueQueryResult { return this.store.query(filter); }
+	getIssueProjectContext(projectRoot: string): { projectKey: string; checkMode?: CheckMode } | undefined {
+		const project = knownSettingsProject(projectRoot);
+		if (!project) { return undefined; }
+		const projectKey = projectKeyOf(project.root);
+		return { projectKey, checkMode: this.modes.readiness(projectKey).mode };
+	}
+	readIssueSnapshot(projectKey: string, expectedRevision?: string): Promise<IssueReadResult> {
+		const { instance, events, modes, rules, scheduler, settings, store } = this;
+		return this.issueReadiness.read(() => inspectIssueResults(projectKey,
+			{ instance, events, modes, rules, scheduler, settings, store, listRules: () => this.listRules(),
+				isUpdatingRule: id => [...this.ruleUpdates].some(work => work.id === id &&
+					(!work.projects || work.projects.has(projectKey))) }), expectedRevision, projectKey);
+	}
 	scan(scope: ScanScope): Promise<ScanResult> { return this.modes.scan(scope); }
 	scanProject(projectRoot: string, ruleIds?: readonly string[]): Promise<ScanResult> {
 		return this.scan({ projectRoot, mode: 'full', ruleIds });
@@ -323,14 +367,16 @@ export class CodeStyleService implements vscode.Disposable {
 		return this.scan({ projectRoot, mode: 'partial', targetKeys, ruleIds });
 	}
 	listActions(): readonly ActionDefinition[] { return this.actions.list(); }
-	dispatch(actionId: string, payload: unknown, projectRoot: string): Promise<ActionResult> {
-		return this.dispatcher.dispatch(actionId, payload, projectRoot);
+	dispatch(actionId: string, payload: unknown, projectRoot: string, tool?: ActionTool): Promise<ActionResult> {
+		return this.dispatcher.dispatch(actionId, payload, projectRoot, tool);
 	}
 	dispose(): Promise<void> {
 		if (this.disposed) { return this.pool.dispose(); }
 		this.disposed = true;
+		this.issueReadiness.dispose();
+		this.ruleUpdates.clear();
 		this.events.dispose();
-		this.modeSubscription.dispose();
+		this.lifecycleSubscriptions.dispose();
 		this.modes.dispose();
 		this.scheduler.dispose();
 		this.publisher?.dispose();

@@ -81,7 +81,8 @@ suite('Code Style: сервис', () => {
 			['db-object-ref-non-ref-type', [{ ...composedTypeStandard, points: ['1.1', '1.3 (исключение)'] }]],
 		]);
 		assert.deepStrictEqual(service.getIssues().issues, []);
-		assert.deepStrictEqual(service.listActions().map(({ id }) => id).sort(), ['getSettings', 'setCheckMode', 'setRules', 'setSources']);
+		assert.deepStrictEqual(service.listActions().map(({ id }) => id).sort(),
+			['getIssueDetails', 'getSettings', 'listIssues', 'setCheckMode', 'setRules', 'setSources']);
 		assert.strictEqual((await service.dispatch('missing', {}, e.root)).error?.code, 'unknownAction');
 	});
 	test('Ссылки пользовательских правил сериализуются и возвращаются независимыми копиями', async () => {

@@ -32,3 +32,11 @@ export function isJsonObject(value: unknown): value is JsonObject {
 export function copyJson<T extends JsonValue>(value: T): T {
 	return JSON.parse(JSON.stringify(value)) as T;
 }
+
+export function objectFields(input: JsonValue, name: string, keys: readonly string[]): JsonObject {
+	if (!isJsonObject(input)) { throw new Error(`${name}: ожидается JSON-объект.`); }
+	for (const key of Object.keys(input)) {
+		if (!keys.includes(key)) { throw new Error(`${name}: неизвестное поле ${key}.`); }
+	}
+	return input;
+}

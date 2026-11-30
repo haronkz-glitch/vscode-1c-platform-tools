@@ -24,6 +24,7 @@ import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoade
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
 import { listCandidates, refreshProjects } from '../../shared/workspaceProjects';
+import { notifyProjectLayoutChanged } from '../../shared/projectLayoutWatch';
 import type { CheckModeState, RangeDto, RuleSettingsPatch, ScanResult } from '../../features/codeStyle/core/types';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
@@ -38,7 +39,192 @@ function folderUri(name: string): vscode.Uri {
 }
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
-	test('режим Git без панели обрабатывает ошибку, восстановление и commit при выключенной проверке по сохранению', async function () {
+	test('ID-023-04-0006/0007/0009/0010/0011/0012: жизненный цикл актуальной выдачи', async function () {
+		this.timeout(45_000);
+		const folder = folderUri('standalone'), otherFolder = folderUri('minimal-1c-project');
+		const root = folder.fsPath, other = otherFolder.fsPath, key = projectKeyOf(root), otherKey = projectKeyOf(other);
+		const suffix = randomUUID();
+		const file = vscode.Uri.joinPath(folder, 'task23-check-' + suffix + '.bsl');
+		const skip = vscode.Uri.joinPath(folder, 'task23-skip-' + suffix + '.bsl');
+		const missing = vscode.Uri.joinPath(folder, 'task23-missing-' + suffix + '.bsl');
+		const related = vscode.Uri.joinPath(folder, 'task23-related-' + suffix + '.txt');
+		const config = vscode.workspace.getConfiguration('1c-platform-tools');
+		const sections = ['codeStyle.scanOnSave', 'codeStyle.projectRules', 'codeStyle.projectDisabledSources',
+			'codeStyle.projectCheckModes', 'codeStyle.enabled'];
+		const previous = sections.map(section => config.inspect(section)?.globalValue);
+		const save = (index: number, value: unknown) => config.update(sections[index], value, vscode.ConfigurationTarget.Global);
+		const id = 'task23-snapshot-probe';
+		const overrides = Object.fromEntries(['common-module-type', 'db-object-anyref-type', 'db-object-ref-non-ref-type']
+			.map(ruleId => [ruleId, { enabled: false }]));
+		let gate: { entered: ReturnType<typeof deferred<void>>; continue: ReturnType<typeof deferred<void>> } | undefined;
+		let failure = false, skipApplicable = false;
+		let service: CodeStyleService | undefined;
+		let scans: vscode.Disposable | undefined;
+		const context = createMockExtensionContext(root);
+		const definition = rule(id, { check: async ({ target, readRelated }) => {
+			const targetPath = vscode.Uri.parse(target.uri).fsPath;
+			if (projectKeyOf(targetPath) === projectKeyOf(skip.fsPath)) {
+				if (failure) { throw new Error('Task 23: ошибка необслуженной цели'); }
+				const dependency = await readRelated(related.toString());
+				if (!skipApplicable && !dependency.text.includes('apply')) { return { status: 'skipped' }; }
+			} else if (projectKeyOf(targetPath) !== projectKeyOf(file.fsPath)) { return []; }
+			if (gate) { gate.entered.resolve(); await gate.continue.promise; }
+			return [{ message: 'Нарушение ' + path.basename(targetPath), location: {
+				uri: target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+			} }];
+		} });
+		const read = (rootKey = key, revision?: string) => service!.readIssueSnapshot(rootKey, revision);
+		const ready = async (rootKey = key, revision?: string) => {
+			const result = await read(rootKey, revision);
+			assert.equal(result.status, 'ready', JSON.stringify(result));
+			return result.snapshot;
+		};
+		const code = async (rootKey = key, revision?: string) => {
+			const result = await read(rootKey, revision);
+			assert.equal(result.status, 'error', JSON.stringify(result));
+			return result.code;
+		};
+		try {
+			await save(0, false);
+			await save(1, { [key]: overrides, [otherKey]: overrides });
+			await save(2, {});
+			await save(3, {});
+			await save(4, true);
+			await Promise.all([
+				...[file, skip].map(uri => fs.writeFile(uri.fsPath, 'Procedure Test()\nEndProcedure\n')),
+				fs.writeFile(related.fsPath, 'skip'),
+			]);
+			await listCandidates();
+			service = new CodeStyleService(context);
+			service.addUserRule(definition);
+			const states: ScanResult[] = [];
+			scans = service.onDidChangeScanState(result => { states.push(result); });
+			const initial = await service.dispatch('listIssues', { action: 'listIssues', filters: { sourceKeys: ['unconfirmed'] } }, root);
+			assert.equal(initial.error?.code, 'resultsUnavailable');
+			assert.equal(states.length, 0);
+			await Promise.all([file, skip].map(uri => observeBsl(service!, uri, true)));
+			const partial = await service.scanFiles(root, [file.toString()]);
+			assert.equal(partial.status, 'completed', JSON.stringify(partial));
+			assert.equal(await code(), 'resultsUnavailable');
+			const full = await service.scanProject(root);
+			assert.equal(full.status, 'completed', JSON.stringify(full));
+			const baseline = await ready();
+			assert.equal(baseline.issues.length, 1);
+			await service['events']['changedFile'](skip, true);
+			assert.equal((await ready()).revision, baseline.revision);
+			assert.equal((await service.scanProject(other)).status, 'noApplicableRules');
+			assert.equal((await ready(otherKey)).issues.length, 0);
+			assert.equal((await ready()).revision, baseline.revision);
+
+			for (let index = 0; index < 102; index++) {
+				const processed = await service.scanFiles(root, [file.toString()], [id]);
+				assert.equal(processed.status, 'completed');
+			}
+			assert.ok(!service.getScanState({ projectKey: key }).scans.some(scan => scan.requested.mode === 'full'));
+			assert.deepEqual((await ready()).issues.map(issue => issue.id), baseline.issues.map(issue => issue.id));
+
+			await save(0, true);
+			const current = await ready();
+			await ready(otherKey);
+			const before = states.length;
+			const unchanged = { action: 'setRules', changes: [{ ruleIds: [id], enabled: true }] };
+			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
+			const observed = await ready();
+			await service['events']['changedFile'](file);
+			notifyProjectLayoutChanged({ projects: false, files: [file.fsPath] });
+			assert.equal((await ready()).revision, observed.revision);
+			assert.equal(states.length, before);
+			assert.equal(current.revision, observed.revision);
+
+			const dependency = await vscode.workspace.openTextDocument(related);
+			const editRelated = new vscode.WorkspaceEdit();
+			editRelated.insert(related, new vscode.Position(0, 0), 'apply\n');
+			assert.ok(await vscode.workspace.applyEdit(editRelated));
+			assert.equal(dependency.isDirty, true);
+			assert.equal((await read()).status, 'error');
+			assert.ok(await dependency.save());
+			await service['events']['changedFile'](related);
+			assert.equal((await ready()).issues.length, 2);
+
+			await save(1, { [key]: { ...overrides, [id]: { severity: 'hint' } }, [otherKey]: overrides });
+			assert.equal((await ready()).issues[0].severity, 'hint');
+			assert.equal((await service.dispatch('setRules', { action: 'setRules',
+				changes: [{ ruleIds: [id], enabled: false }] }, root)).success, true);
+			const disabledRule = await ready();
+			assert.deepEqual(disabledRule.issues, []);
+			gate = { entered: deferred(), continue: deferred() };
+			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
+			let finished = false;
+			const waiting = ready().then(result => { finished = true; return result; });
+			await gate.entered.promise;
+			assert.equal(await code(key, disabledRule.revision), 'staleCursor');
+			assert.equal(finished, false);
+			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
+			gate.continue.resolve();
+			assert.equal((await waiting).issues[0].severity, 'hint');
+			gate = undefined;
+			const refreshed = await ready();
+
+			failure = true;
+			await saveAndObserveBsl(service, skip, 'Procedure Changed()\nEndProcedure\n');
+			const errored = await read();
+			assert.equal(errored.status, 'error', JSON.stringify(errored));
+			assert.match(errored.message, /ошибка необслуженной цели/);
+			assert.equal(await code(key, refreshed.revision), 'staleCursor');
+			assert.equal((await service.scanFiles(root, [file.toString()], [id])).status, 'completed');
+			assert.equal((await read()).status, 'error');
+			failure = false;
+			skipApplicable = true;
+			await saveAndObserveBsl(service, skip, 'Procedure Recovered()\nEndProcedure\n');
+			assert.equal((await ready()).issues.length, 2);
+
+			await service['events']['changedFile'](missing);
+			assert.equal(await code(), 'sourceReadFailed');
+			await saveAndObserveBsl(service, missing, 'Procedure Created()\nEndProcedure\n', true);
+			assert.equal((await ready()).issues.length, 2);
+
+			const document = await vscode.workspace.openTextDocument(file);
+			const dirty = new vscode.WorkspaceEdit();
+			dirty.insert(file, new vscode.Position(0, 0), '// Изменение\n');
+			assert.ok(await vscode.workspace.applyEdit(dirty));
+			assert.equal(document.isDirty, true);
+			const unsaved = await read();
+			assert.equal(unsaved.status, 'error', JSON.stringify(unsaved));
+			assert.match(unsaved.message, /сохран/i);
+			assert.ok(await document.save());
+			await service['events']['changedFile'](file);
+			assert.equal((await ready()).issues.length, 2);
+
+			const edit = new vscode.WorkspaceEdit();
+			edit.deleteFile(skip);
+			assert.ok(await vscode.workspace.applyEdit(edit));
+			await service['events']['deleted'](skip);
+			const deleted = await ready();
+			assert.equal(deleted.issues.length, 1);
+			const { sources } = await service.getSourceSettingsState(root);
+			const sourceChanges = { action: 'setSources', changes: sources.map(source => ({ sourceKeys: [source.sourceKey], enabled: false })) };
+			assert.equal((await service.dispatch('setSources', sourceChanges, root)).success, true);
+			assert.deepEqual((await ready()).issues, []);
+			assert.equal(await code(key, deleted.revision), 'staleCursor');
+			await save(1, { [key]: { [id]: { severity: 'invalid-severity' } }, [otherKey]: overrides });
+			assert.equal(await code(), 'invalidSettings');
+			await save(1, { [key]: overrides, [otherKey]: overrides });
+			await save(4, false);
+			assert.deepEqual((await ready()).issues, []);
+			const disabled = (await ready()).revision;
+			await service.dispose();
+			service = new CodeStyleService(context);
+			assert.equal(await code(key, disabled), 'staleCursor');
+		} finally {
+			gate?.continue.resolve();
+			scans?.dispose();
+			await service?.dispose();
+			for (const [index, value] of previous.entries()) { await save(index, value); }
+			await Promise.all([file, skip, missing, related].map(uri => fs.rm(uri.fsPath, { force: true })));
+		}
+	});
+
+	test('ID-023-04-0008/0010: режим Git без панели обрабатывает переход, ошибку, восстановление и commit', async function () {
 		this.timeout(30_000);
 		const root = folderUri('standalone').fsPath, other = folderUri('minimal-1c-project').fsPath;
 		const key = projectKeyOf(root), modes = 'codeStyle.projectCheckModes', auto = 'codeStyle.scanOnSave';
@@ -48,10 +234,17 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const clean: GitStatusResult = { state: 'available', snapshot: { repository, head: '1', branch: 'main', paths: new Map() } };
 		const unavailable = { state: 'unavailable', reason: 'Git недоступен' } as const;
 		let status: GitStatusResult = clean, available = false, reads = 0;
+		const gate = deferred<void>();
+		let pauseStatus = true;
 		const git: CheckModeGit = {
 			discover: async () => ({ repositories: available ? [repository] : [],
 				failures: available ? [] : [{ path: root, reason: unavailable.reason }] }),
-			status: async () => { reads++; updates.fire(status); return status; },
+			status: async () => {
+				reads++;
+				if (pauseStatus) { await gate.promise; }
+				updates.fire(status);
+				return status;
+			},
 			watch: (_repo, listener) => updates.event(listener), pending: () => false, invalidate() {}, dispose() {},
 		};
 		let service: CodeStyleService | undefined;
@@ -65,14 +258,32 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
 			assert.equal((await service.getCheckModeState(root)).reason, unavailable.reason);
 			assert.equal(reads, 0);
+			const unavailableRead = await service.readIssueSnapshot(key);
+			assert.equal(unavailableRead.status, 'error');
+			assert.match(unavailableRead.message, /Git недоступен/);
 			await service.updateCheckMode(root, 'all');
 			available = true;
 			await service.updateCheckMode(root, 'changes');
+			let settled = false;
+			const read = service.readIssueSnapshot(key).then(answer => { settled = true; return answer; });
+			await new Promise(resolve => setTimeout(resolve, 70));
+			assert.equal(settled, false);
+			pauseStatus = false;
+			gate.resolve();
+			const confirmed = await read;
+			assert.equal(confirmed.status, 'ready', JSON.stringify(confirmed));
+			assert.deepEqual(confirmed.snapshot.issues, []);
 			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
 			assert.equal((await service.getCheckModeState(root)).clean, true);
 			const before = reads;
 			await service.updateCheckMode(root, 'changes');
 			assert.equal(reads, before);
+			assert.equal((await service.readIssueSnapshot(key, confirmed.snapshot.revision)).status, 'ready');
+			status = { state: 'available', snapshot: { ...clean.snapshot, branch: 'feature', head: '2' } };
+			updates.fire(status);
+			const stale = await service.readIssueSnapshot(key, confirmed.snapshot.revision);
+			assert.equal(stale.status, 'error', JSON.stringify(stale));
+			assert.equal(stale.code, 'staleCursor');
 			const scope = { projectKey: key };
 			assert.equal(service.getScanState(scope).complete, true);
 			status = { state: 'error', reason: 'тайм-аут Git' };
@@ -99,6 +310,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await service.getCheckModeState(root)).reason, unavailable.reason);
 			await assert.rejects(service.updateCheckMode(root + '-unknown', 'all'), /Проект/);
 		} finally {
+			gate.resolve();
 			await service?.dispose();
 			updates.dispose();
 			await cfg.update(modes, previous, vscode.ConfigurationTarget.Global);
@@ -159,7 +371,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
 		}
 	});
-	test('ID-020-08-0011 ID-020-08-0026 ID-020-08-0032 ID-020-08-0034: Весовая, частичный Git, область проверки, замена скрипта и входные байты', async function () {
+	test('ID-023-04-0008 / ID-020-08-0011/0026/0032/0034: Весовая, частичный Git, область проверки, замена скрипта и входные байты', async function () {
 		this.timeout(40_000);
 		const f = await task20Project();
 		const workspaceFile = vscode.workspace.workspaceFile;
@@ -246,6 +458,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const initial = await service.scanProject(f.parent, [id, neighbor]);
 			assert.equal(initial.status, 'partial', JSON.stringify(initial.errors));
 			assert.equal((await service.getCheckModeState(f.parent)).gitState, 'partial');
+			const partial = await service.readIssueSnapshot(parent);
+			assert.equal(partial.status, 'error');
+			assert.ok(partial.errors?.some(error => error.repositoryRoot || error.path));
 			assert.deepEqual(new Set((await enabledChecks()).map(row => row[2])),
 				new Set([f.primary, extra].map(root => canonicalFileUri(vscode.Uri.file(f.module(root)).toString()))));
 			assert.equal((await service.scanProject(f.standalone, [id, neighbor])).status, 'completed');
@@ -257,6 +472,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.ok(chosen);
 			await service.updateSourceSettings(f.parent, before.sources.map(source => ({ sourceKey: source.sourceKey, enabled: false })));
 			assert.deepEqual(service.getIssues({ projectKey: parent }).issues, []);
+			const noSources = await service.readIssueSnapshot(parent);
+			assert.equal(noSources.status, 'ready', JSON.stringify(noSources));
+			assert.deepEqual(noSources.snapshot.issues, []);
 			assert.equal((await service.scanProject(f.parent, [id, neighbor])).status, 'noApplicableRules');
 			const reenabled = awaitScan(scan => scan.projectKey === parent && !!scan.requested.sourceKeys?.includes(chosen.sourceKey));
 			try {

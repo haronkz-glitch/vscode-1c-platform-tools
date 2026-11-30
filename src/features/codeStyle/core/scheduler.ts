@@ -50,6 +50,7 @@ export class ScanScheduler implements vscode.Disposable {
 	private readonly jobs = new Set<Job>();
 	private readonly pending = new Map<string, Pending>();
 	private readonly waitingForGit = new Map<ScanScope, ScanScope>();
+	private readonly preparing = new Set<{ key: string; current: () => boolean }>();
 	private readonly explicitSlotWaiters = new Set<() => void>();
 	private readonly changed = new vscode.EventEmitter<ScanResult>();
 	private sequence = 0;
@@ -63,6 +64,12 @@ export class ScanScheduler implements vscode.Disposable {
 		private readonly store: IssueStore,
 		private readonly waitForBackground?: (scope: ScanScope) => Promise<boolean> | undefined,
 	) {}
+	hasWork(key: string): boolean {
+		return this.pending.has(key) ||
+			[...this.waitingForGit.values()].some(scope => projectKeyOf(scope.projectRoot) === key) ||
+			[...this.preparing].some(run => run.key === key && run.current()) ||
+			[...this.jobs].some(job => projectKeyOf(job.scope.projectRoot) === key && !job.source.token.isCancellationRequested);
+	}
 	private shortResult(scope: ScanScope, status: ScanResult['status'], runId?: string): ScanResult {
 		const key = projectKeyOf(scope.projectRoot), checkScope = this.store.checkScope(key);
 		return { requested: scope, runId: runId ?? 'code-style-' + (++this.sequence),
@@ -89,6 +96,12 @@ export class ScanScheduler implements vscode.Disposable {
 		return this.start(scope, false);
 	}
 	private async runWhenAvailable(scope: ScanScope, current: () => boolean, prepare?: ScanPreparation): Promise<ScanResult> {
+		const work = { key: projectKeyOf(scope.projectRoot), current };
+		this.preparing.add(work);
+		try { return await this.prepareWhenAvailable(scope, current, prepare); }
+		finally { this.preparing.delete(work); }
+	}
+	private async prepareWhenAvailable(scope: ScanScope, current: () => boolean, prepare?: ScanPreparation): Promise<ScanResult> {
 		while (!this.disposed && current() && this.explicitRuns >= MAX_EXPLICIT_RUNS) {
 			await new Promise<void>(resume => this.explicitSlotWaiters.add(resume));
 		}
@@ -217,6 +230,14 @@ export class ScanScheduler implements vscode.Disposable {
 						const current = this.waitingForGit.get(scope);
 						this.waitingForGit.delete(scope);
 						if (current && ready) { void this.start(current, true); }
+					}, error => {
+						const current = this.waitingForGit.get(scope);
+						this.waitingForGit.delete(scope);
+						if (current) {
+							const key = projectKeyOf(current.projectRoot);
+							this.publish({ ...this.shortResult(current, 'error'),
+								errors: [{ code: 'gitStatusUnavailable', projectKey: key, message: String(error) }] });
+						}
 					});
 				}
 				else { void this.start(scope, true); }
@@ -345,6 +366,7 @@ export class ScanScheduler implements vscode.Disposable {
 		}
 		this.pending.clear();
 		this.waitingForGit.clear();
+		this.preparing.clear();
 		for (const job of this.jobs) { job.source.cancel(); }
 		this.planner.dispose();
 		this.changed.dispose();

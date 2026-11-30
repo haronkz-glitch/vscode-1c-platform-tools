@@ -17,6 +17,7 @@ import {
 	invalidateProjectLayout,
 	invalidateProjectLayoutsForFile,
 	invalidateProjectLayoutsForRemoval,
+	sameOrUnder,
 	setLayoutExclusions,
 	setTestsDirectory,
 } from './projectLayout';
@@ -41,6 +42,8 @@ const DEBOUNCE_MS = 300;
 export interface ProjectLayoutChange {
 	/** Могли измениться конфигурации, подпроекты или исключения обхода: проекты ищутся заново. */
 	projects: boolean;
+	/** Затронутые пути, если области изменений уже известны. */
+	files?: readonly string[];
 }
 
 const changed = new vscode.EventEmitter<ProjectLayoutChange>();
@@ -57,7 +60,9 @@ let pending: ProjectLayoutChange | undefined;
  * @param change - Что изменилось; признаки в паузе объединяются
  */
 export function notifyProjectLayoutChanged(change: ProjectLayoutChange): void {
-	pending = { projects: (pending?.projects ?? false) || change.projects };
+	pending = { projects: (pending?.projects ?? false) || change.projects,
+		files: change.files && (!pending || pending.files) ?
+			[...new Set([...(pending?.files ?? []), ...change.files])] : undefined };
 	if (timer) {
 		clearTimeout(timer);
 	}
@@ -67,6 +72,14 @@ export function notifyProjectLayoutChanged(change: ProjectLayoutChange): void {
 		pending = undefined;
 		changed.fire(next);
 	}, DEBOUNCE_MS);
+}
+
+export function affectsProjectLayout(change: ProjectLayoutChange, root: string): boolean {
+	return !change.files || change.files.some(file => sameOrUnder(file, root) || sameOrUnder(root, file));
+}
+
+export function isProjectLayoutRefreshPending(root: string): boolean {
+	return !!pending && affectsProjectLayout(pending, root);
 }
 
 /** Может ли появление или удаление файла сменить состав конфигураций. */
@@ -108,13 +121,13 @@ export function registerProjectLayoutWatch(context: vscode.ExtensionContext): vo
 	setTestsDirectory((root) => layoutSettings(root).testsDirectory);
 	const onMarker = (uri: vscode.Uri) => {
 		if (invalidateProjectLayoutsForFile(uri.fsPath)) {
-			notifyProjectLayoutChanged({ projects: changesConfigurations(uri.fsPath) });
+			notifyProjectLayoutChanged({ projects: changesConfigurations(uri.fsPath), files: [uri.fsPath] });
 		}
 	};
 	const onDeleted = (uri: vscode.Uri) => {
 		const { forgotten, projects } = invalidateProjectLayoutsForRemoval(uri.fsPath);
 		if (forgotten) {
-			notifyProjectLayoutChanged({ projects });
+			notifyProjectLayoutChanged({ projects, files: [uri.fsPath] });
 		}
 	};
 	const forgetAll = (projects: boolean) => {
@@ -142,6 +155,7 @@ export function registerProjectLayoutWatch(context: vscode.ExtensionContext): vo
 			if (timer) {
 				clearTimeout(timer);
 				timer = undefined;
+				pending = undefined;
 			}
 		})
 	);

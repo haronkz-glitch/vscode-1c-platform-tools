@@ -25,7 +25,7 @@ import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import type { ScanResult, ScanScope, SourceInventory, SourceKind, TargetDescriptor } from '../../features/codeStyle/core/types';
+import type { ScanResult, ScanScope, SourceInventory, SourceKind, SourceProvider, TargetDescriptor } from '../../features/codeStyle/core/types';
 suite('Code Style: Planner', () => {
 	let e: Environment;
 	let rules: RuleRegistry;
@@ -558,10 +558,89 @@ suite('Code Style: Planner', () => {
 	const issueRule = (kind: SourceKind) => rule('issue-' + kind, { sourceKinds: [kind],
 		check: ({ target }) => [{ message: kind, location: { ...e.issue().location, uri: target.uri } }],
 	});
-	function registerMetadata(enumerate: () => Promise<SourceInventory>): void {
+	function registerMetadata(enumerate: SourceProvider['enumerate']): void {
 		rules.register(issueRule('metadata'));
 		sources.register({ kind: 'metadata', enumerate, read: async () => assert.fail('Правило не читает содержимое XML') });
 	}
+
+	test('ID-023-04-0009/0011: сбой инвентаря XML, независимые цели и подтверждённые изменения', async () => {
+		const xml = await metadataTarget(), neighbor = await metadataTarget('Neighbor.xml');
+		const xmlPath = projects.filePath(xml.uri)!;
+		const withMetadata = ['issue-metadata'];
+		const opts = { projectRoot: e.root, ruleIds: withMetadata };
+		const errors = () => e.store.coverageErrors(e.project, projects.sourceRoots(e.project), [rules.get(withMetadata[0])!]);
+		const fileFailure = { code: 'metadataTargetFailed', message: 'Не удалось получить описатель XML',
+			projectKey: e.project.key, sourceKey: xml.sourceKey, sourceKind: xml.sourceKind, path: xmlPath };
+		let targets = [xml, neighbor];
+		let broken = false;
+		let waitForInventory: (() => Promise<void>) | undefined;
+		registerMetadata(async (_project, selection) => {
+			const selected = targets.filter(target => !selection.files || selection.files.includes(target.uri));
+			const unavailable = broken && selected.includes(xml);
+			await waitForInventory?.();
+			if (unavailable) {
+				return { ...inventory(selected.filter(target => target !== xml)), complete: false, errors: [fileFailure] };
+			}
+			return inventory(selected);
+		});
+		const full = { ...opts, mode: 'full' as const };
+		const partial = (target: TargetDescriptor) => ({ ...opts, mode: 'partial' as const, files: [target.uri] });
+		assert.equal((await planner.scan(full, 'initial', 1, token)).status, 'completed');
+		assert.deepEqual(errors(), []);
+		broken = true;
+		assert.equal((await planner.scan(partial(xml), 'failed', 2, token)).complete, false);
+		assert.ok(errors().some(error => error.code === fileFailure.code && error.path === xmlPath));
+		assert.equal((await planner.scan(partial(neighbor), 'independent', 3, token)).status, 'completed');
+		assert.ok(errors().some(error => error.code === fileFailure.code));
+		broken = false;
+		assert.equal((await planner.scan(partial(xml), 'recovered', 4, token)).status, 'completed');
+		assert.deepEqual(errors(), []);
+
+		const started = deferred<void>(), release = deferred<void>(), stopped = new vscode.CancellationTokenSource();
+		broken = true;
+		waitForInventory = () => { started.resolve(); return release.promise; };
+		const late = planner.scan(partial(xml), 'late', 5, stopped.token);
+		try {
+			await started.promise;
+			waitForInventory = undefined;
+			broken = false;
+			assert.equal((await planner.scan(partial(xml), 'newer', 6, token)).status, 'completed');
+		} finally {
+			stopped.cancel();
+			release.resolve();
+			await late;
+			stopped.dispose();
+		}
+		assert.equal((await late).status, 'cancelled');
+		assert.deepEqual(errors(), []);
+
+		const oldStarted = deferred<void>(), oldRelease = deferred<void>();
+		waitForInventory = () => { oldStarted.resolve(); return oldRelease.promise; };
+		const older = planner.scan(partial(xml), 'older-success', 7, token);
+		try {
+			await oldStarted.promise;
+			waitForInventory = undefined;
+			broken = true;
+			assert.equal((await planner.scan(partial(xml), 'newer-error', 8, token)).complete, false);
+		} finally { oldRelease.resolve(); await older; }
+		assert.ok(errors().some(error => error.code === fileFailure.code));
+		broken = false;
+		assert.equal((await planner.scan(partial(xml), 'recovered-newer', 9, token)).status, 'completed');
+		assert.deepEqual(errors(), []);
+
+		await unlink(xmlPath);
+		targets = [neighbor];
+		e.store.invalidateFileCoverage(e.project.key, xml.sourceKey, 'metadata', xml.uri, 'deleted', undefined, withMetadata);
+		e.store.removeUri(xml.uri);
+		const created = await metadataTarget('Created.xml');
+		targets.push(created);
+		e.store.invalidateFileCoverage(e.project.key, xml.sourceKey, 'metadata', created.uri, 'changed', undefined, withMetadata);
+		assert.ok(errors().length > 0);
+		assert.equal((await planner.scan(partial(created), 'created', 10, token)).status, 'completed');
+		assert.deepEqual(errors(), []);
+		assert.deepEqual(e.store.getIssues({ ruleId: withMetadata[0] }).map(issue => issue.targetKey).sort(),
+			[created.targetKey, neighbor.targetKey].sort());
+	});
 
 	test('ID-013-06-0004: адресная отмена при приёме metadata-пары сохраняет соседа', async () => {
 		const xml = await metadataTarget(), cancelled = new vscode.CancellationTokenSource();

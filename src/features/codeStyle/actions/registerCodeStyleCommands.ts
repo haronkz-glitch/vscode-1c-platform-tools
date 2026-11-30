@@ -4,10 +4,11 @@ import { currentRoot } from '../../../shared/workspaceProjects';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
 import type { CodeStyleError } from '../core/types';
 import type { CodeStyleService } from '../service';
+import { ISSUE_DATA_LIMIT, issueFailure } from './issuesResponse';
 import { copyJson, isJsonObject } from './json';
-import type { JsonObject } from './types';
+import type { ActionTool, JsonObject, JsonValue } from './types';
 
-type ActionService = Pick<CodeStyleService, 'listActions' | 'dispatch'>;
+type ActionService = Pick<CodeStyleService, 'listActions' | 'dispatch' | 'getIssueProjectContext'>;
 type CommandHandler = (params: unknown) => StructuredCommandResult | Promise<StructuredCommandResult>;
 
 function success(data: JsonObject): StructuredCommandResult {
@@ -18,6 +19,12 @@ function failure(error: CodeStyleError): StructuredCommandResult {
 	return { success: false, exitCode: 1, stdout: '', stderr: error.message, data: { error } };
 }
 
+function actionIdOf(params: unknown): string | undefined {
+	if (isJsonObject(params) && Object.hasOwn(params, 'action') && typeof params.action === 'string') {
+		return params.action || undefined;
+	}
+}
+
 function describe(service: ActionService, params: unknown): StructuredCommandResult {
 	if (params === undefined) { params = {}; }
 	if (!isJsonObject(params) || Object.keys(params).some(key => key !== 'action')) {
@@ -25,7 +32,7 @@ function describe(service: ActionService, params: unknown): StructuredCommandRes
 	}
 	const actions = service.listActions();
 	if (!Object.hasOwn(params, 'action')) {
-		return success({ actions: actions.map(({ id, title, description }) => ({ id, title, description })) });
+		return success({ actions: actions.map(({ id, title, description, tool }) => ({ id, title, description, tool })) });
 	}
 	const actionId = params.action;
 	if (typeof actionId !== 'string' || !actionId) {
@@ -35,45 +42,60 @@ function describe(service: ActionService, params: unknown): StructuredCommandRes
 	if (!action) {
 		return failure({ code: 'unknownAction', message: `Действие не зарегистрировано: ${actionId}` });
 	}
-	const { id, title, description, effect, inputSchema, examples } = action;
-	return success({ action: copyJson({ id, title, description, effect, inputSchema, examples }) });
+	const { id, title, description, tool, effect, inputSchema, examples } = action;
+	return success({ action: copyJson({ id, title, description, tool, effect, inputSchema, examples }) });
 }
 
-async function manage(service: ActionService, params: unknown): Promise<StructuredCommandResult> {
-	if (!isJsonObject(params) || !Object.hasOwn(params, 'action') || typeof params.action !== 'string' || !params.action) {
-		return failure({ code: 'invalidParams', message: 'Передайте JSON-объект params со строковым идентификатором action.' });
+async function execute(service: ActionService, tool: ActionTool, params: unknown): Promise<StructuredCommandResult> {
+	const issues = tool === 'codeStyle_getIssues';
+	const action = actionIdOf(params);
+	const projectRoot = action || issues ? currentRoot() : undefined;
+	const reject = (error: CodeStyleError, result?: JsonValue) => {
+		if (!issues) { return failure(error); }
+		const details = isJsonObject(result) ? result : undefined;
+		const project = projectRoot && (details?.projectKey === undefined || details.checkMode === undefined)
+			? service.getIssueProjectContext(projectRoot) : undefined;
+		return issueFailure(error, action, { ...project, ...details });
+	};
+	if (!action) {
+		const help = issues ? ' См. codeStyle_describe.' : '';
+		return reject({ code: 'invalidParams', message: 'Передайте JSON-объект params со строковым идентификатором action.' + help });
 	}
-	const projectRoot = currentRoot();
 	if (!projectRoot) {
-		return failure({ code: 'projectNotFound', message: 'Текущий проект не определён.' });
+		return reject({ code: 'projectNotFound', message: 'Текущий проект не определён.' });
 	}
-	const action = params.action;
-	const answer = await service.dispatch(action, params, projectRoot);
+	const answer = await service.dispatch(action, params, projectRoot, tool);
 	if (!answer.success) {
-		return failure(answer.error ?? { code: 'actionFailed', message: 'Действие Code Style не выполнено.' });
+		return reject(answer.error ?? { code: 'actionFailed', message: 'Действие Code Style не выполнено.' }, answer.data);
 	}
-	return success({ action, incomplete: answer.incomplete, result: answer.data ?? null });
+	const data = { action, incomplete: answer.incomplete, result: answer.data ?? null };
+	if (issues && JSON.stringify(data).length > ISSUE_DATA_LIMIT) {
+		return reject({ code: 'actionFailed', message: 'Ответ Code Style превышает допустимый размер.' }, answer.data);
+	}
+	return success(data);
 }
 
 export function registerCodeStyleCommands(service: ActionService): vscode.Disposable {
 	const resources: vscode.Disposable[] = [];
-	const registerCommand = (id: string, handle: CommandHandler) => {
+	const registerCommand = (id: string, handle: CommandHandler,
+		reject: (error: CodeStyleError, options?: CommandExecutionOptions) => StructuredCommandResult = failure) => {
 		resources.push(vscode.commands.registerCommand(id, (options?: CommandExecutionOptions) => {
 			if (!isWorkspaceTrusted()) {
-				return failure({ code: 'workspaceNotTrusted', message: WORKSPACE_TRUST_REQUIRED });
+				return reject({ code: 'workspaceNotTrusted', message: WORKSPACE_TRUST_REQUIRED });
 			}
 			if (options?.wait === false) {
-				return failure({ code: 'waitRequired', message: 'Команды Code Style требуют wait: true.' });
+				return reject({ code: 'waitRequired', message: 'Команды Code Style требуют wait: true.' }, options);
 			}
 			return handle(options?.params);
 		}));
 	};
 	try {
 		registerCommand('1c-platform-tools.codeStyle.describe', params => describe(service, params));
-		registerCommand('1c-platform-tools.codeStyle.manage', params => manage(service, params));
-		registerCommand('1c-platform-tools.codeStyle.getIssues', () => failure({
-			code: 'notImplemented', message: 'Получение нарушений Code Style пока не реализовано',
-		}));
+		registerCommand('1c-platform-tools.codeStyle.manage', params => execute(service, 'codeStyle_manage', params));
+		registerCommand('1c-platform-tools.codeStyle.getIssues', params => execute(service, 'codeStyle_getIssues', params), (error, options) => {
+			const projectRoot = options && currentRoot();
+			return issueFailure(error, actionIdOf(options?.params), projectRoot ? service.getIssueProjectContext(projectRoot) : undefined);
+		});
 	} catch (error) {
 		vscode.Disposable.from(...resources).dispose();
 		throw error;

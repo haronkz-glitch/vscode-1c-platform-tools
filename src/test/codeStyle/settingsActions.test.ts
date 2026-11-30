@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { ActionDispatcher } from '../../features/codeStyle/actions/dispatcher';
 import { ActionRegistry } from '../../features/codeStyle/actions/registry';
-import { registerActions } from '../../features/codeStyle/actions/registerActions';
+import { settingsActions } from '../../features/codeStyle/actions/settingsActions';
 import type { ActionContext } from '../../features/codeStyle/actions/types';
 import type {
 	CheckMode, EffectiveRuleSettings, ProjectSettingsState, RuleDescriptor, RuleSettingsChange,
@@ -17,7 +17,7 @@ const query = { area: 'queries', category: 'performance' } as const;
 
 function fixture() {
 	const registry = new ActionRegistry();
-	registerActions(registry);
+	for (const action of settingsActions) { registry.register(action); }
 	const reads: unknown[] = [];
 	const sourceWrites: (readonly SourceSettingsChange[])[] = [];
 	const ruleWrites: (readonly RuleSettingsChange[])[] = [];
@@ -53,6 +53,7 @@ function fixture() {
 	const dispatcher = new ActionDispatcher(registry, (projectRoot, _effect, handle) => handle({
 		projectRoot,
 		projectKey,
+		readIssueSnapshot: async () => assert.fail('Неожиданное чтение нарушений'),
 		listRules: () => rules,
 		getCheckModeState: async () => {
 			reads.push('checkMode');

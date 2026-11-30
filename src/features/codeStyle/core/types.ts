@@ -1,6 +1,6 @@
 import type * as vscode from 'vscode';
 import type { BslAnalysisResult } from '../analysis/bsl/types';
-import type { SourceFormat, ProjectLayout } from '../../../shared/projectLayout';
+import type { SourceFormat, ProjectLayout, ProjectLayoutFailure } from '../../../shared/projectLayout';
 
 export const RULE_AREAS = ['bsl', 'metadata', 'forms', 'queries', 'rights'] as const;
 export type RuleArea = typeof RULE_AREAS[number];
@@ -28,6 +28,7 @@ export interface ProjectRef {
 	readonly key: string;
 	readonly root: string;
 	readonly layout: ProjectLayout;
+	readonly layoutFailures?: readonly ProjectLayoutFailure[];
 	readonly candidate: boolean;
 	/** Deeper registered projects/candidates belong to their own lifecycle. */
 	readonly excludedRoots: readonly string[];

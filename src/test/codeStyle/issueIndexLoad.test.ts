@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import * as util from 'node:util';
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -8,6 +9,7 @@ import * as projects from '../../features/codeStyle/sources/projectSource';
 import * as scanSummary from '../../features/codeStyle/core/scanSummary';
 import * as sourceScope from '../../features/codeStyle/core/sourceScope';
 import * as checkScope from '../../features/codeStyle/core/checkScope';
+import * as resultCoverage from '../../features/codeStyle/core/resultCoverage';
 import * as types from '../../features/codeStyle/core/types';
 import type { BucketChanges, IssueIndex } from '../../features/codeStyle/core/issueIndex';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
@@ -67,6 +69,7 @@ suite('Code Style: нагрузка индекса', () => {
 			}
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
 				'./sourceScope': sourceScope, './checkScope': checkScope, './gitCoverage': gitCoverage,
+				'node:util': util, './resultCoverage': resultCoverage,
 				vscode, '../../../shared/projectLayout': layout, '../sources/projectSource': projects,
 				'./identity': identity, './sourceVersion': sourceVersion, './scanSummary': scanSummary, './issueIndex': { IssueIndex: MeasuredIndex },
 				'./bslBatch': { ...bslBatch, finalBslVersions: async (uri: string) => new Map([[uri, 'fixture']]) },
@@ -105,7 +108,8 @@ suite('Code Style: нагрузка индекса', () => {
 				measured = false;
 				results.push({ pairVisits, mapVisits, issueReads, uniqueIssues: touched.size });
 			}
-			assert.equal(results[0].uniqueIssues, 100);
+			// Проверка ревизии сравнивает первое изменившееся замечание с прежним.
+			assert.equal(results[0].uniqueIssues, 101);
 			assert.ok(results[0].pairVisits > 0 && results[0].pairVisits < 10);
 			assert.ok(results[0].mapVisits < 1000);
 			assert.deepEqual(results[0], results[1]);

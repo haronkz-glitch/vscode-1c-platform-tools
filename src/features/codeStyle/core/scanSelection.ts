@@ -62,6 +62,7 @@ export function resolveScanSelection(project: ProjectRef, requested: ScanScope, 
 		(requested.mode !== 'partial' || owners.has(key)));
 	return {
 		unknown,
+		sourceForFile: (file: string) => paths.sourceForFile(file),
 		missing(scope: ScanScope, targets: readonly TargetDescriptor[]): CodeStyleError[] {
 			if (scope.mode !== 'partial') { return []; }
 			const foundFiles = new Set(targets.map(target => canonicalFileUri(target.uri)));

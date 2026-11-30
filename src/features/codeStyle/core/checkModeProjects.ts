@@ -23,6 +23,7 @@ type DiscoveryFailure = GitDiscoveryResult['failures'][number];
 interface RepositoryEntry {
 	readonly repository: GitRepository;
 	sourceKeys: readonly string[];
+	reading: number;
 	subscription?: vscode.Disposable;
 	result?: GitStatusResult;
 	discoveryFailure?: DiscoveryFailure;
@@ -35,6 +36,8 @@ interface Entry {
 	readonly controller: AbortController;
 	readonly repositories: Map<string, RepositoryEntry>;
 	readonly afterStatus: Map<string, () => void>;
+	previousRepositories?: ReadonlyMap<string, RepositoryEntry>;
+	error?: CodeStyleError;
 	discovery?: GitDiscoveryResult;
 	topology: number;
 	discovered: number;
@@ -65,6 +68,16 @@ export class CheckModeProjects {
 		private readonly notify: (projectKey: string) => void) {}
 
 	private current(entry: Entry): boolean { return this.entries.get(entry.project.key) === entry; }
+	readiness(key: string): { mode?: CheckMode; working: boolean; error?: CodeStyleError } {
+		const entry = this.entries.get(key);
+		const resolving = [...this.resolvingScans].some(scan => scan.key === key && !scan.cancelled);
+		const selection = this.store.sourceScope.snapshot(key);
+		const working = !!entry && entry.mode === 'changes' && ((!entry.error && entry.discovered !== entry.topology) || entry.applied ||
+			entry.explicit || entry.afterStatus.size || entry.forceScan || entry.selectionChanged || entry.headChanged ||
+			[...entry.repositories.values()].some(item => item.sourceKeys.some(source => selection.enabled(source)) &&
+				(item.reading || !item.result || this.git.pending(item.repository))));
+		return { mode: entry?.mode, working: resolving || !!working, error: entry?.error };
+	}
 	isChanges(key: string): boolean { return this.entries.get(key)?.mode === 'changes'; }
 	inventoryIncludes(key: string, file: string): boolean {
 		const entry = this.entries.get(key);
@@ -88,13 +101,16 @@ export class CheckModeProjects {
 			controller: new AbortController(), repositories: new Map(), topology: 0, discovered: -1,
 			forceScan: transition, selectionChanged: layout, headChanged: false, explicit: 0,
 			afterStatus: layout && previous ? previous.afterStatus : new Map(),
+			previousRepositories: layout && previous?.mode === 'changes' ? previous.repositories : undefined,
 		};
 		this.entries.set(project.key, entry);
 		const error = entry.modeError ? { code: 'invalidSettings', message: entry.modeError, projectKey: project.key } : undefined;
 		if (entry.mode === 'changes') {
 			this.scheduler.cancelProject(project.key);
-			this.store.invalidateLayout(project.key, () => true);
-			if (previous?.mode !== 'changes') { this.apply(entry); }
+			if (previous?.mode !== 'changes') {
+				this.store.invalidateLayout(project.key, () => true);
+				this.apply(entry);
+			}
 			void this.refresh(entry);
 		} else if (this.store.applyCheckScope(project.key, { mode: entry.mode, error })) { this.scheduler.cancelProject(project.key); }
 		if (error) { this.scheduler.scopeResult(project.root, [error]); }
@@ -105,9 +121,10 @@ export class CheckModeProjects {
 
 	private refresh(entry: Entry): Promise<void> {
 		if (!entry.cycle) {
-			entry.cycle = this.refreshStatus(entry).finally(() => {
+			entry.error = undefined;
+			entry.cycle = this.refreshStatus(entry).catch(error => this.failed(entry, error)).finally(() => {
 				entry.cycle = undefined;
-				if (this.current(entry)) { this.finish(entry); }
+				if (this.current(entry) && !entry.error) { this.finish(entry); }
 			});
 		}
 		return entry.cycle;
@@ -148,7 +165,8 @@ export class CheckModeProjects {
 		for (const repository of discovery.repositories) {
 			let item = entry.repositories.get(repository.key);
 			if (!item) {
-				const added: RepositoryEntry = { repository, sourceKeys: [] };
+				const result = entry.previousRepositories?.get(repository.key)?.result;
+				const added: RepositoryEntry = { repository, sourceKeys: [], reading: 0, result };
 				entry.repositories.set(repository.key, added);
 				item = added;
 			}
@@ -161,11 +179,14 @@ export class CheckModeProjects {
 			item.discoveryFailure = failures.get(keyOfPath(path.join(repository.root, '.git')));
 			if (item.discoveryFailure) { item.result = { state: 'error', reason: item.discoveryFailure.reason }; }
 		}
+		entry.previousRepositories = undefined;
 	}
 	private async readStatuses(entry: Entry, items: readonly RepositoryEntry[]): Promise<void> {
 		await Promise.all(items.map(async item => {
+			item.reading++;
 			try { this.receive(entry, item, await this.git.status(item.repository)); }
 			catch (error) { this.receive(entry, item, { state: 'error', reason: messageOf(error) }); }
+			finally { item.reading--; }
 		}));
 	}
 	private receive(entry: Entry, item: RepositoryEntry, result: GitStatusResult): void {
@@ -174,9 +195,12 @@ export class CheckModeProjects {
 		const previous = item.result;
 		if (result.state === 'available') {
 			item.discoveryFailure = undefined;
-			entry.headChanged ||= previous?.state === 'available' && previous.snapshot.head !== result.snapshot.head;
+			const selection = this.store.sourceScope.snapshot(entry.project.key);
+			entry.headChanged ||= previous?.state === 'available' && previous.snapshot.head !== result.snapshot.head &&
+				item.sourceKeys.some(source => selection.enabled(source));
 		}
 		item.result = result;
+		entry.error = undefined;
 		this.apply(entry);
 		if (!entry.cycle) { this.finish(entry); }
 	}
@@ -233,6 +257,10 @@ export class CheckModeProjects {
 		const blockedPaths = this.blockedPaths(entry, entry.discovery);
 		const admission = {
 			key: JSON.stringify([roots.map(repo => [repo.key, available.has(repo.key)]), blockedPaths]),
+			sourceKeys: new Map(entry.paths.roots.map(({ key, root }) => [key, JSON.stringify([
+				items.filter(item => item.sourceKeys.includes(key)).map(({ repository }) => [repository.key, available.has(repository.key)]),
+				blockedPaths.filter(blocked => overlaps(keyOfPath(root), blocked)),
+			])])),
 			allows: (file: string) => !blockedPaths.some(root => sameOrUnderPathKey(file, root)) &&
 				available.has(repositoryOwner(roots, file)?.key ?? ''),
 		};
@@ -253,7 +281,7 @@ export class CheckModeProjects {
 	private finish(entry: Entry): void {
 		if (entry.applied) { return; }
 		const { key, root } = entry.project;
-		const applying = this.settle(entry, key, root).catch(error => log.warn('Обновление области Git: ' + messageOf(error)));
+		const applying = this.settle(entry, key, root).catch(error => this.failed(entry, error));
 		entry.applied = applying;
 		void applying.finally(() => {
 			entry.applied = undefined;
@@ -261,6 +289,14 @@ export class CheckModeProjects {
 				this.finish(entry);
 			}
 		});
+	}
+	private failed(entry: Entry, failure: unknown): void {
+		const message = messageOf(failure);
+		log.warn('Обновление области Git: ' + message);
+		if (!this.current(entry)) { return; }
+		entry.error = { code: 'gitStatusFailed', message, projectKey: entry.project.key };
+		entry.headChanged = entry.selectionChanged = entry.forceScan = false;
+		entry.afterStatus.clear();
 	}
 	private async settle(entry: Entry, key: string, root: string): Promise<void> {
 		const changedHead = entry.headChanged;
@@ -301,7 +337,7 @@ export class CheckModeProjects {
 		const affected = repos.filter(repo => !fileKey || repo === owner || (directory && sameOrUnderPathKey(repo.key, fileKey)));
 		for (const repo of affected) { this.git.invalidate(repo); }
 		if (schedule && id) {
-			if (affected.length || entry.cycle || entry.applied) { entry.afterStatus.set(id, schedule); }
+			if (affected.some(repo => this.git.pending(repo)) || entry.cycle || entry.applied) { entry.afterStatus.set(id, schedule); }
 			else { schedule(); }
 		}
 		return true;

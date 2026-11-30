@@ -4,9 +4,9 @@ import * as vscode from 'vscode';
 import { watchWindowsDirectory } from '../../../shared/gitHeadWatch';
 import { sameOrUnder } from '../../../shared/projectLayout';
 import { logger } from '../../../shared/logger';
-import { onDidChangeProjectLayout } from '../../../shared/projectLayoutWatch';
+import { affectsProjectLayout, onDidChangeProjectLayout, type ProjectLayoutChange } from '../../../shared/projectLayoutWatch';
 import { onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
-import { codeStyleProjectRoots, isExcludedBslFile, prepareProjectSources, projectsForWorkspace, sourceRoots,
+import { codeStyleProjectRoots, isExcludedBslFile, prepareProjectSources, projectsForWorkspace, sourceRoots, workspaceProjectResolutions,
 	type PreparedProjectSources } from '../sources/projectSource';
 import { projectKeyOf } from './identity';
 import type { RuleRegistry } from './ruleRegistry';
@@ -14,14 +14,17 @@ import type { SettingsProvider } from './settings';
 import type { IssueStore } from './issueStore';
 import type { ScanScheduler } from './scheduler';
 import type { CheckModeProjects } from './checkModeProjects';
-import type { ProjectRef, ProjectSettings, ProjectSettingsState, SourceKind, SourceRef } from './types';
+import type { CodeStyleError, ProjectRef, ProjectSettings, ProjectSettingsState, SourceKind, SourceRef } from './types';
 
 const log = logger.scope('code-style');
 export interface KnownProject {
 	project: ProjectRef;
 	paths: PreparedProjectSources;
 	signature: string;
+	layoutOptions: string;
 	unconfirmed: readonly SourceRef[];
+	layoutErrors: readonly CodeStyleError[];
+	directoryErrors: Map<string, CodeStyleError>;
 	settings?: ProjectSettings;
 	kinds: readonly SourceKind[];
 	watchers?: vscode.Disposable;
@@ -44,12 +47,32 @@ function ownerOf(sources: readonly SourceRef[]): (file: string) => string | unde
 	return file => sorted.find(source => sameOrUnder(file, source.root))?.key;
 }
 
+function affectedLayoutSources(old: KnownProject, next: KnownProject): readonly string[] | undefined {
+	if (old.layoutOptions !== next.layoutOptions || old.project.candidate !== next.project.candidate) { return undefined; }
+	const before = old.paths.roots, after = next.paths.roots;
+	const matching = (root: SourceRef, others: readonly SourceRef[]) => others.some(other =>
+		root.key === other.key && projectKeyOf(root.entry) === projectKeyOf(other.entry));
+	const boundsBefore = old.project.excludedRoots.map(projectKeyOf), boundsAfter = next.project.excludedRoots.map(projectKeyOf);
+	const changedPaths = [
+		...before.filter(root => !matching(root, after)).map(root => root.root),
+		...after.filter(root => !matching(root, before)).map(root => root.root),
+		...boundsBefore.filter(root => !boundsAfter.includes(root)),
+		...boundsAfter.filter(root => !boundsBefore.includes(root)),
+	];
+	return [...new Set([...before, ...after].filter(source =>
+		changedPaths.some(path => sameOrUnder(path, source.root) || sameOrUnder(source.root, path))).map(source => source.key))];
+}
+
 /** Keeps resolved workspace boundaries and owns the watchers for their source roots. */
 export class EventProjects implements vscode.Disposable {
 	readonly known = new Map<string, KnownProject>();
 	private readonly explicit = new Map<string, ProjectRef>();
 	private readonly subscriptions: vscode.Disposable[];
 	ready?: Promise<void>;
+	private refreshing?: { scope: ProjectLayoutChange; remaining?: Set<string> };
+	private discoveryError?: { scope: ProjectLayoutChange; message: string };
+	private readonly projectErrors = new Map<string, string>();
+	private readonly configurationErrors = new Map<string, string>();
 	private serial = 0;
 	private waitingForDiscovery = false;
 	private disposed = false;
@@ -65,7 +88,7 @@ export class EventProjects implements vscode.Disposable {
 		private readonly modes?: CheckModeProjects,
 	) {
 		this.subscriptions = [
-			onDidChangeProjectLayout(() => this.refresh()),
+			onDidChangeProjectLayout(change => this.refresh(change)),
 			onDidChangeProjects(() => {
 				// Completing listProjects can emit this event before its discovery promise resolves.
 				if (this.waitingForDiscovery && projectsSnapshot().complete) {
@@ -82,6 +105,21 @@ export class EventProjects implements vscode.Disposable {
 				vscode.workspace.onDidChangeWorkspaceFolders(() => modes.recheck(undefined, true)));
 		}
 		this.refresh();
+	}
+	isRefreshing(key: string): boolean {
+		const work = this.refreshing;
+		return !!work && (work.remaining?.has(key) ?? affectsProjectLayout(work.scope, key));
+	}
+	errorFor(key: string): CodeStyleError | undefined {
+		const message = this.configurationErrors.get(key);
+		if (message) { return { code: 'applySettingsFailed', message, projectKey: key }; }
+		const project = this.projectErrors.get(key);
+		if (project) { return { code: 'projectResolveFailed', message: project, projectKey: key }; }
+		const failure = this.discoveryError;
+		if (failure && affectsProjectLayout(failure.scope, key)) {
+			return { code: 'projectResolveFailed', message: failure.message, projectKey: key };
+		}
+		return undefined;
 	}
 	owner(file: string): KnownProject | undefined {
 		let found: KnownProject | undefined;
@@ -171,12 +209,6 @@ export class EventProjects implements vscode.Disposable {
 				files.onDidCreate(uri => {
 					if (!allowed(uri)) { return; }
 					this.onFileChanged(uri, true);
-					if (known.paths.excludedDirectory(uri.fsPath)) { return; }
-					void vscode.workspace.fs.stat(uri).then(stat => {
-						if (this.known.get(known.project.key) === known && stat.type === vscode.FileType.Directory) {
-							this.modes!.topologyChanged(known.project.key);
-						}
-					}, () => undefined);
 				}), files.onDidDelete(uri => {
 					if (!allowed(uri)) { return; }
 					this.modes!.directoryRemoved(known.project.key, uri.fsPath);
@@ -201,8 +233,10 @@ export class EventProjects implements vscode.Disposable {
 		}
 		known.watchers = vscode.Disposable.from(...watchers);
 	}
-	refresh(): void {
-		if (!this.disposed && (this.rules.list().length || this.known.size || this.explicit.size)) { this.ready = this.refreshProjects(); }
+	refresh(change: ProjectLayoutChange = { projects: true }): void {
+		if (!this.disposed && (this.rules.list().length || this.known.size || this.explicit.size)) {
+			this.ready = this.refreshProjects(true, change);
+		}
 	}
 	async projectsForRuleUpdate(): Promise<readonly ProjectRef[]> {
 		await this.ready;
@@ -220,76 +254,162 @@ export class EventProjects implements vscode.Disposable {
 		}
 		if (first) { this.ready = this.refreshProjects(false); }
 	}
-	private async refreshProjects(schedule = true): Promise<void> {
+	private async refreshProjects(schedule = true, requested: ProjectLayoutChange = { projects: true }): Promise<void> {
 		const serial = ++this.serial;
+		const previous = this.refreshing?.scope;
+		const scope = { projects: requested.projects || !!previous?.projects,
+			files: requested.files && (!previous || previous.files) ?
+				[...(previous?.files ?? []), ...requested.files] : undefined };
+		this.refreshing = { scope };
 		this.waitingForDiscovery = !schedule && !projectsSnapshot().complete;
 		try {
-			const projects = await projectsForWorkspace();
+			const resolutions = await workspaceProjectResolutions();
 			if (this.disposed || serial !== this.serial) { return; }
+			this.discoveryError = undefined;
 			this.waitingForDiscovery = false;
 			const complete = projectsSnapshot().complete;
-			const present = new Set(projects.map(project => project.key));
+			const present = new Set(resolutions.map(project => project.key));
+			const selected = resolutions.filter(({ key }) => affectsProjectLayout(scope, key) || !this.known.has(key));
+			const remaining = new Set(selected.map(project => project.key));
+			this.refreshing = { scope, remaining };
 			if (complete) {
-				for (const key of new Set([...this.explicit.keys(), ...this.known.keys()])) {
+				for (const key of new Set([...this.explicit.keys(), ...this.known.keys(), ...this.projectErrors.keys()])) {
 					if (present.has(key)) { continue; }
 					const old = this.known.get(key);
 					old?.watchers?.dispose();
 					old?.gitMarkers?.dispose();
 					this.known.delete(key);
 					this.explicit.delete(key);
+					this.configurationErrors.delete(key);
+					this.projectErrors.delete(key);
 					this.modes?.remove(key);
 					this.scheduler.cancelProject(key);
 					this.store.removeProject(key);
 				}
 				this.modes?.removeAbsent(present);
 			}
-			for (const project of projects) {
-				const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
-				const paths = prepareProjectSources(project), sources = paths.roots;
-				const signature = JSON.stringify([
-					sources.map(root => [root.key, root.entry]).sort(), project.excludedRoots.map(projectKeyOf).sort(), project.candidate,
-					cfg.get('artifacts.exclude', []), cfg.get('path.out', 'build'), cfg.get('test.directoryName', 'tests'),
-				]);
-				const old = this.known.get(project.key);
-				if (old && (!complete || (old.signature === signature && !old.unconfirmed.length))) { continue; }
-				const previous = old ? [...old.paths.roots, ...old.unconfirmed] : [];
-				const currentKeys = new Set(sources.map(source => source.key));
-				const missing = previous.filter(source => !currentKeys.has(source.key) && !paths.isExcludedRoot(projectKeyOf(source.root)));
-				const uncertain = await Promise.all(missing.map(markerMayExist));
-				if (this.disposed || serial !== this.serial) { return; }
-				const unconfirmed = missing.filter((_, index) => uncertain[index]);
-				if (old?.signature === signature && unconfirmed.length === old.unconfirmed.length) { continue; }
-				old?.watchers?.dispose();
-				old?.gitMarkers?.dispose();
-				const state = this.settings.safeRead(project.root);
-				const known: KnownProject = { project, paths, signature, unconfirmed, kinds: [], settings: state.settings };
-				this.known.set(project.key, known);
-				this.explicit.delete(project.key);
-				this.modes?.configure(project, state, false, !!old);
-				this.applySourceSettings(project.key, state);
-				this.watch(known);
-				if (old) {
-					const previousOwner = ownerOf(previous);
-					const currentOwner = ownerOf([...sources, ...unconfirmed]);
-					const owns = (file: string, key: string | undefined): boolean => key !== undefined &&
-						!project.excludedRoots.some(root => sameOrUnder(file, root)) && currentOwner(file) === key;
-					this.store.invalidateLayout(project.key, (target, dependencies) => {
-						const file = vscode.Uri.parse(target.uri).fsPath;
-						return owns(file, target.sourceKey) &&
-							(target.sourceKind !== 'bsl' || !isExcludedBslFile(project, file)) &&
-							dependencies.every(uri => {
-								const dependency = vscode.Uri.parse(uri).fsPath;
-								return owns(dependency, previousOwner(dependency));
-							});
-					});
-					this.scheduler.cancelProject(project.key);
+			const current = () => !this.disposed && serial === this.serial;
+			await Promise.all(selected.map(async ({ key, resolve }) => {
+				try {
+					const project = await resolve();
+					if (!current()) { return; }
+					await this.refreshProject(project, complete, schedule, current);
+					if (current()) { this.projectErrors.delete(key); }
+				} catch (error) {
+					if (current()) { this.projectErrors.set(key, error instanceof Error ? error.message : String(error)); }
+					log.error('Событие проекта: ' + (error instanceof Error ? error.stack ?? error.message : error));
+				} finally {
+					remaining.delete(key);
 				}
-				if (schedule && state.checkMode !== 'changes' && this.auto(known)) { this.scheduler.schedule(project.root); }
-			}
+			}));
 		} catch (error) {
-			if (serial === this.serial) { this.waitingForDiscovery = false; }
+			if (!this.disposed && serial === this.serial) {
+				this.discoveryError = { scope, message: error instanceof Error ? error.message : String(error) };
+				this.waitingForDiscovery = false;
+			}
 			log.error('Событие проектов: ' + (error instanceof Error ? error.stack ?? error.message : error));
+		} finally { if (serial === this.serial) { this.refreshing = undefined; } }
+	}
+	private async refreshProject(project: ProjectRef, complete: boolean, schedule: boolean, current: () => boolean): Promise<void> {
+		await fs.access(project.root, fs.constants.R_OK);
+		if (!current()) { return; }
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
+		const paths = prepareProjectSources(project), sources = paths.roots;
+		const layoutOptions = JSON.stringify([cfg.get('artifacts.exclude', []), cfg.get('path.out', 'build'), cfg.get('test.directoryName', 'tests')]);
+		const signature = JSON.stringify([
+			sources.map(root => [root.key, root.entry]).sort(), project.excludedRoots.map(projectKeyOf).sort(), project.candidate,
+			layoutOptions,
+		]);
+		const old = this.known.get(project.key);
+		const previous = old ? [...old.paths.roots, ...old.unconfirmed] : [];
+		const sourceOwner = ownerOf([...sources, ...previous]);
+		const layoutErrors = (project.layoutFailures ?? []).map(failure => ({
+			...failure, code: 'sourceInventoryUnavailable', projectKey: project.key, sourceKey: sourceOwner(failure.path),
+		}));
+		const sameLayout = old?.signature === signature && JSON.stringify(old.layoutErrors) === JSON.stringify(layoutErrors);
+		if (old && (!complete || (sameLayout && !old.unconfirmed.length && !this.projectErrors.has(project.key)))) { return; }
+		const currentKeys = new Set(sources.map(source => source.key));
+		const currentEntries = new Set(sources.map(source => projectKeyOf(source.entry)));
+		const missing = previous.filter(source => !currentKeys.has(source.key) && !currentEntries.has(projectKeyOf(source.entry)) &&
+			!paths.isExcludedRoot(projectKeyOf(source.root)));
+		const uncertain = await Promise.all(missing.map(markerMayExist));
+		if (!current()) { return; }
+		const unconfirmed = missing.filter((_, index) => uncertain[index]);
+		if (old && sameLayout && unconfirmed.length === old.unconfirmed.length &&
+			unconfirmed.every((source, index) => source.key === old.unconfirmed[index].key) && !this.projectErrors.has(project.key)) { return; }
+		old?.watchers?.dispose();
+		old?.gitMarkers?.dispose();
+		const state = this.settings.safeRead(project.root);
+		const known: KnownProject = { project, paths, signature, layoutOptions, unconfirmed, layoutErrors,
+			directoryErrors: new Map([...old?.directoryErrors ?? []].filter(([, error]) =>
+				error.path && !paths.isExcludedRoot(projectKeyOf(error.path)) && !paths.excludedDirectory(error.path) &&
+				!sources.some(source => sameOrUnder(source.root, error.path!)))),
+			kinds: [], settings: state.settings };
+		const affectedSources = old && affectedLayoutSources(old, known);
+		this.known.set(project.key, known);
+		this.explicit.delete(project.key);
+		this.modes?.configure(project, state, false, !!old);
+		this.applySourceSettings(project.key, state);
+		this.watch(known);
+		if (old) {
+			const previousOwner = ownerOf(previous);
+			const currentOwner = ownerOf([...sources, ...unconfirmed]);
+			const owns = (file: string, key: string | undefined): boolean => key !== undefined &&
+				!project.excludedRoots.some(root => sameOrUnder(file, root)) && currentOwner(file) === key;
+			this.store.invalidateLayout(project.key, (target, dependencies) => {
+				const file = vscode.Uri.parse(target.uri).fsPath;
+				return owns(file, target.sourceKey) &&
+					(target.sourceKind !== 'bsl' || !isExcludedBslFile(project, file)) &&
+					dependencies.every(uri => {
+						const dependency = vscode.Uri.parse(uri).fsPath;
+						return owns(dependency, previousOwner(dependency));
+					});
+			}, true, affectedSources);
+			this.scheduler.cancelProject(project.key);
 		}
+		if (schedule && state.checkMode !== 'changes' && this.auto(known)) { this.scheduler.schedule(project.root); }
+	}
+	applyRuleSettings(root: string, state: ProjectSettingsState): void {
+		const key = projectKeyOf(root);
+		try {
+			const known = this.known.get(key);
+			if (this.rules.list().length) {
+				const settings = state.settings;
+				const revisions = Object.fromEntries(this.rules.list().map(rule => [rule.id, settings?.rules[rule.id]?.revision]));
+				const changed = new Set(this.store.setRuleRevisions(key, revisions));
+				const wasAutomatic = known && this.auto(known);
+				if (known) {
+					for (const [id, revision] of Object.entries(revisions)) {
+						if (known.settings?.rules[id]?.revision !== revision) { changed.add(id); }
+					}
+					known.settings = settings;
+					this.watch(known);
+				}
+				if (!settings?.enabled) { this.scheduler.cancelProject(key); }
+				else {
+					if (changed.size) { this.scheduler.cancelRules(key, [...changed]); }
+					if (!settings.scanOnSave) {
+						if (wasAutomatic) { this.scheduler.cancelProject(key, true); }
+					} else if (known && this.auto(known)) {
+						const enabled = wasAutomatic ? [...changed].filter(id => settings.rules[id]?.enabled) : undefined;
+						if (!enabled || enabled.length) {
+							this.afterStatus(key, JSON.stringify(['rules', enabled]), () => {
+								if (this.auto(known)) {
+									if (enabled) { this.scheduler.schedule(known.project.root, undefined, enabled); }
+									else { this.scheduler.schedule(known.project.root); }
+								}
+							});
+						}
+					}
+				}
+			}
+			if (!this.applySourceSettings(key, state)) { this.onSettingsChanged({ projectKey: key }); }
+			this.configurationErrors.delete(key);
+		} catch (error) { this.recordConfigurationError(key, error); }
+	}
+	private recordConfigurationError(key: string, error: unknown): void {
+		this.configurationErrors.set(key, error instanceof Error ? error.message : String(error));
+		log.error('Изменение Code Style settings: ' + String(error));
 	}
 	private configurationChanged(event: vscode.ConfigurationChangeEvent): void {
 		const section = '1c-platform-tools.codeStyle';
@@ -309,44 +429,15 @@ export class EventProjects implements vscode.Disposable {
 				if (event.affectsConfiguration(section + '.projectCheckModes', scope)) {
 					const project = known?.project ?? this.explicit.get(root);
 					if (project) { this.modes?.configure(project, state, true); if (known) { this.watch(known); } }
-					if (!rulesChanged && !sourcesChanged) { continue; }
+					if (!rulesChanged && !sourcesChanged) { this.configurationErrors.delete(root); continue; }
 				}
 				if (sourcesChanged && !rulesChanged) {
 					this.applySourceSettings(root, state);
+					this.configurationErrors.delete(root);
 					continue;
 				}
-				if (this.rules.list().length) {
-					const settings = state.settings;
-					const revisions = Object.fromEntries(this.rules.list().map(rule => [rule.id, settings?.rules[rule.id]?.revision]));
-					const changed = new Set(this.store.setRuleRevisions(root, revisions));
-					const wasAutomatic = known && this.auto(known);
-					if (known) {
-						for (const [id, revision] of Object.entries(revisions)) {
-							if (known.settings?.rules[id]?.revision !== revision) { changed.add(id); }
-						}
-						known.settings = settings;
-						this.watch(known);
-					}
-					if (!settings?.enabled) { this.scheduler.cancelProject(root); }
-					else {
-						if (changed.size) { this.scheduler.cancelRules(root, [...changed]); }
-						if (!settings.scanOnSave) {
-							if (wasAutomatic) { this.scheduler.cancelProject(root, true); }
-						} else if (known && this.auto(known)) {
-							const enabled = wasAutomatic ? [...changed].filter(id => settings.rules[id]?.enabled) : undefined;
-							if (!enabled || enabled.length) {
-								this.afterStatus(root, JSON.stringify(['rules', enabled]), () => {
-									if (this.auto(known)) {
-										if (enabled) { this.scheduler.schedule(known.project.root, undefined, enabled); }
-										else { this.scheduler.schedule(known.project.root); }
-									}
-								});
-							}
-						}
-					}
-				}
-				if (!this.applySourceSettings(root, state)) { this.onSettingsChanged({ projectKey: root }); }
-			} catch (error) { log.error('Изменение Code Style settings: ' + String(error)); }
+				this.applyRuleSettings(root, state);
+			} catch (error) { this.recordConfigurationError(root, error); }
 		}
 	}
 
@@ -357,5 +448,8 @@ export class EventProjects implements vscode.Disposable {
 		for (const disposable of this.subscriptions) { disposable.dispose(); }
 		this.known.clear();
 		this.explicit.clear();
+		this.configurationErrors.clear();
+		this.projectErrors.clear();
+		this.refreshing = undefined;
 	}
 }

@@ -1,0 +1,90 @@
+import * as assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+	ISSUE_READ_TIMEOUT_MS, ResultsReadiness, type IssueReadSnapshot, type IssueReadState,
+} from '../../features/codeStyle/core/resultsReadiness';
+
+const pending = (revision = 'a'): IssueReadState => ({
+	status: 'pending', revision, code: 'working', message: 'Проверка выполняется',
+});
+const ready = (revision = 'a'): IssueReadState => ({
+	status: 'ready', revision, checkMode: 'all', snapshot: () => ({ revision } as IssueReadSnapshot),
+});
+const failed: IssueReadState = { status: 'error', code: 'checkFailed', message: 'Проверка отменена' };
+
+suite('Code Style MCP: ожидание готовности', () => {
+	test('ID-023-04-0013: параллельные читатели, единый deadline 60 с, повтор и оценка на границе', async () => {
+		assert.equal(ISSUE_READ_TIMEOUT_MS, 60_000);
+		let time = 0;
+		let state = ready();
+		const observer = new ResultsReadiness(undefined, () => time);
+		const read = () => observer.read(() => state);
+		try {
+			const immediate = await read();
+			assert.equal(immediate.status, 'ready');
+
+			state = pending();
+			const a = read(), b = read();
+			time = 59_999;
+			state = pending('b');
+			await delay(60);
+			time = 60_000;
+			for (const result of await Promise.all([a, b])) {
+				assert.deepEqual(result, { status: 'pending', checkMode: undefined, code: 'working', message: 'Проверка выполняется' });
+			}
+
+			const retry = read();
+			time = 119_999;
+			state = ready('b');
+			assert.equal((await retry).status, 'ready');
+
+			state = pending('b');
+			const boundary = read();
+			time += ISSUE_READ_TIMEOUT_MS;
+			state = ready('b');
+			assert.equal((await boundary).status, 'ready');
+
+			state = pending('b');
+			const cancelled = read();
+			state = failed;
+			assert.equal((await cancelled).status, 'error');
+		} finally { observer.dispose(); }
+	});
+
+	test('ID-023-04-0012/0013: известная устаревшая ревизия, перечитывание и dispose', async () => {
+		let time = 0, inspections = 0;
+		let state = ready();
+		const observer = new ResultsReadiness(60_000, () => time);
+		const inspect = () => { inspections++; return state; };
+		try {
+			const first = await observer.read(inspect);
+			assert.equal(first.status, 'ready');
+			state = pending('b');
+			assert.equal(first.isCurrent?.(), false);
+			const before = inspections;
+			const stale = await observer.read(inspect, 'a');
+			assert.equal(stale.status, 'error');
+			assert.equal(stale.code, 'staleCursor');
+			assert.equal(inspections, before + 1);
+			const retry = first.retry!();
+			state = ready('b');
+			const refreshed = await retry;
+			assert.equal(refreshed.status, 'ready');
+			assert.equal(refreshed.snapshot.revision, 'b');
+
+			time = 60_000;
+			state = ready('c');
+			assert.equal((await first.retry!()).status, 'error');
+			state = pending('c');
+			const one = observer.read(inspect), two = observer.read(inspect);
+			observer.dispose();
+			for (const result of await Promise.all([one, two])) {
+				assert.equal(result.status, 'error');
+				assert.equal(result.code, 'serviceDisposed');
+			}
+			const atDispose = inspections;
+			await delay(60);
+			assert.equal(inspections, atDispose);
+		} finally { observer.dispose(); }
+	});
+});

@@ -206,7 +206,7 @@ description: "Операции с платформой 1С в этом прое�
 |---|---|---|
 | Получить каталог или контракт операции | `1c-platform-tools.codeStyle.describe` | `codeStyle_describe` |
 | Прочитать или изменить настройки проекта | `1c-platform-tools.codeStyle.manage` | `codeStyle_manage` |
-| Получить нарушения (заглушка) | `1c-platform-tools.codeStyle.getIssues` | `codeStyle_getIssues` |
+| Получить актуальный список нарушений или детализацию по ID | `1c-platform-tools.codeStyle.getIssues` | `codeStyle_getIssues` |
 
 Вызовы используют `wait: true`. Для чтения и записи передавай объект `params` с `action` по контракту из `codeStyle_describe`. Примеры вызовов есть в навыке `1c-platform-tools-mcp`.
 

@@ -68,8 +68,18 @@ export type SettingsWriter = Pick<SettingsProvider, 'updateCheckMode' | 'updateS
 
 export class SettingsProvider {
 	private writes = Promise.resolve();
+	private readonly applying = new Set<string>();
 	private previousRuleSettings?: { id: string; inherited: (projectKey: string) => unknown; projects: ReadonlyMap<string, unknown> };
-	constructor(private readonly registry: RuleRegistry) {}
+	constructor(private readonly registry: RuleRegistry,
+		private readonly applyRuleSettings?: (root: string, state: ProjectSettingsState) => void) {}
+
+	isApplying(projectKey: string): boolean { return this.applying.has(projectKey); }
+
+	private async applyWrite(projectKey: string, write: () => Promise<void>): Promise<void> {
+		this.applying.add(projectKey);
+		try { await write(); }
+		finally { this.applying.delete(projectKey); }
+	}
 
 	read(projectRoot: string): ProjectSettings {
 		return this.snapshot(this.configuration(projectRoot));
@@ -313,10 +323,12 @@ export class SettingsProvider {
 		const projects = isRecord(current) ? members(current) : {};
 		if (mode === 'all') { delete projects[project.key]; }
 		else { projects[project.key] = mode; }
-		await cfg.update(modesKey, projects, vscode.ConfigurationTarget.Global);
-		const after = this.safeRead(root);
-		apply(project, after);
-		if (after.checkMode !== mode) { throw new Error(after.checkModeError ?? 'Не удалось подтвердить режим проверки.'); }
+		await this.applyWrite(project.key, async () => {
+			await cfg.update(modesKey, projects, vscode.ConfigurationTarget.Global);
+			const after = this.safeRead(root);
+			apply(project, after);
+			if (after.checkMode !== mode) { throw new Error(after.checkModeError ?? 'Не удалось подтвердить режим проверки.'); }
+		});
 	}
 
 	updateSourceSettings(root: string, changes: readonly SourceSettingsChange[],
@@ -350,13 +362,15 @@ export class SettingsProvider {
 		if (!changed) { return; }
 		const projects = members(sourceConfiguration(cfg, project.key).projects);
 		projects[project.key] = [...disabled];
-		await cfg.update(disabledSourcesKey, projects, vscode.ConfigurationTarget.Global);
-		const after = this.safeRead(project.root);
-		apply(project, after);
-		if (after.sourceError) { throw new Error(after.sourceError); }
-		if (after.disabledSources?.length !== disabled.size || !after.disabledSources.every(key => disabled.has(key))) {
-			throw new Error('Не удалось подтвердить сохранение области проверки Code Style.');
-		}
+		await this.applyWrite(project.key, async () => {
+			await cfg.update(disabledSourcesKey, projects, vscode.ConfigurationTarget.Global);
+			const after = this.safeRead(project.root);
+			apply(project, after);
+			if (after.sourceError) { throw new Error(after.sourceError); }
+			if (after.disabledSources?.length !== disabled.size || !after.disabledSources.every(key => disabled.has(key))) {
+				throw new Error('Не удалось подтвердить сохранение области проверки Code Style.');
+			}
+		});
 	}
 
 	private async saveRuleSettings(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {
@@ -392,7 +406,10 @@ export class SettingsProvider {
 			// Nested configuration proxies serialize dotted project paths as configuration sections.
 			const projects = members(config.projects);
 			projects[config.common.projectKey] = updated;
-			await config.cfg.update(projectRulesKey, projects, vscode.ConfigurationTarget.Global);
+			await this.applyWrite(config.common.projectKey, async () => {
+				await config.cfg.update(projectRulesKey, projects, vscode.ConfigurationTarget.Global);
+				this.applyRuleSettings?.(known.root, this.safeRead(known.root));
+			});
 		}
 	}
 

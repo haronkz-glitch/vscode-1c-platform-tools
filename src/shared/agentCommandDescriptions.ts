@@ -39,15 +39,15 @@ const CODE_STYLE = '1С: Code Style';
 /** Описания команд, чей заголовок вне интерфейса непонятен. */
 export const AGENT_COMMAND_DESCRIPTIONS: Record<string, AgentCommandDescription> = {
 	'1c-platform-tools.codeStyle.describe': {
-		title: 'Показать каталог операций Code Style без action или контракт выбранной операции по params.action. Требуется wait: true.',
+		title: 'Показать каталог операций настроек и получения нарушений Code Style или подробный контракт по params.action. Требуется wait: true.',
 		category: CODE_STYLE,
 	},
 	'1c-platform-tools.codeStyle.manage': {
-		title: 'Выполнить операцию настройки Code Style по params.action из каталога codeStyle_describe. Требуется wait: true.',
+		title: 'Получить или изменить настройки Code Style по params.action из каталога codeStyle_describe. Требуется wait: true.',
 		category: CODE_STYLE,
 	},
 	'1c-platform-tools.codeStyle.getIssues': {
-		title: 'Получение нарушений Code Style пока не реализовано. Требуется wait: true.',
+		title: 'Получить актуальные нарушения Code Style с фильтрами и пагинацией (listIssues) или их детализацию по ID (getIssueDetails). Контракт params доступен через codeStyle_describe. Требуется wait: true.',
 		category: CODE_STYLE,
 	},
 	// Команды, которых нет в палитре: заголовка у них нет вовсе

@@ -3,6 +3,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
+import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
+import * as sourceError from '../../features/codeStyle/core/sourceError';
 import { deferred, environment, type Environment, rule } from './helpers';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
@@ -111,18 +113,25 @@ suite('Code Style: события', () => {
 		const api = { ...vscode, workspace };
 		const dependencies = {
 			'node:path': path,
-			'node:fs/promises': { stat: async () => {
+			'node:fs/promises': { constants: { R_OK: 4 }, access: async () => {}, stat: async () => {
 				if (markerError) { throw Object.assign(new Error(markerError), { code: markerError }); }
 				return { isFile: () => true };
 			} },
 			vscode: api, '../../../shared/projectLayout': layout, './identity': identity, '../../../shared/logger': { logger },
 			'../../../shared/gitHeadWatch': { watchWindowsDirectory: () => undefined },
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: metadata.event },
-			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: layoutChanged.event },
+			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: layoutChanged.event, affectsProjectLayout },
+			'./sourceError': sourceError,
 			'../../../shared/workspaceProjects': { onDidChangeProjects: noEvent,
 				projectsSnapshot: () => ({ projects: projectsNow, candidates: [], complete }) },
 			'./ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider }, './issueStore': { IssueStore }, './scheduler': { ScanScheduler },
-			'../sources/projectSource': { ...projects, projectsForWorkspace: async () => { resolutions++; return projectsNow; } },
+			'../sources/projectSource': { ...projects,
+				projectsForWorkspace: async () => { resolutions++; return projectsNow; },
+				workspaceProjectResolutions: async () => {
+					resolutions++;
+					return projectsNow.map(project => ({ key: project.key, resolve: async () => project }));
+				},
+			},
 			'../sources/bslSource': { fileFingerprint: async () => {
 				fingerprints++;
 				if (fingerprintGate) { await fingerprintGate; }

@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { fileStatVersion } from '../../../shared/fileVersion';
 import { sourceDirectory } from '../../../shared/objectPaths';
 import {
-	externalDirectory, externalEntry, resolveProjectLayout, sameOrUnder, sourceEntry,
+	externalDirectory, externalEntry, projectLayoutFailures, resolveProjectLayout, sameOrUnder, sourceEntry,
 	type ExternalRoot, type SourceRoot,
 } from '../../../shared/projectLayout';
 import {
@@ -69,10 +69,11 @@ async function makeProject(ref: KnownRoot, known: readonly KnownRoot[]): Promise
 	const layout = await resolveProjectLayout(ref.root);
 	const rootConfiguration = ref.configuration;
 	const candidate = !('subProject' in ref);
-	if (rootConfiguration && (!layout.configuration || (candidate && !sameOrUnder(layout.configuration.dir, ref.root)))) {
-		return { key: projectKeyOf(ref.root), root: path.resolve(ref.root), candidate, excludedRoots, layout: { ...layout, configuration: rootConfiguration } };
-	}
-	return { key: projectKeyOf(ref.root), root: path.resolve(ref.root), candidate, excludedRoots, layout };
+	const failures = projectLayoutFailures(layout);
+	const useFallback = rootConfiguration && (!layout.configuration || (candidate && !sameOrUnder(layout.configuration.dir, ref.root)));
+	return { key: projectKeyOf(ref.root), root: path.resolve(ref.root), candidate, excludedRoots,
+		layout: useFallback ? { ...layout, configuration: rootConfiguration } : layout,
+		...(failures.length && { layoutFailures: failures }) };
 }
 /** Never silently fall back to the active project or workspace folder. */
 export async function projectByExplicitRoot(root: string): Promise<ProjectRef | undefined> {
@@ -89,8 +90,13 @@ export async function projectForFile(uri: string): Promise<ProjectRef | undefine
 	return ref ? makeProject(ref, known) : undefined;
 }
 export async function projectsForWorkspace(): Promise<readonly ProjectRef[]> {
+	return Promise.all((await workspaceProjectResolutions()).map(project => project.resolve()));
+}
+
+/** Exposes the discovered identities before their independent layouts finish resolving. */
+export async function workspaceProjectResolutions(): Promise<readonly { key: string; resolve(): Promise<ProjectRef> }[]> {
 	const known = await knownProjects();
-	return Promise.all(known.map((ref) => makeProject(ref, known)));
+	return known.map(ref => ({ key: projectKeyOf(ref.root), resolve: () => makeProject(ref, known) }));
 }
 
 type SourceCandidate = Omit<SourceRef, 'projectKey' | 'key'>;

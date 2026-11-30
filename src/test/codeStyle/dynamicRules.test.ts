@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
@@ -15,7 +15,10 @@ import { EventProjects } from '../../features/codeStyle/core/eventProjects';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
+import * as issueReadState from '../../features/codeStyle/core/issueReadState';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
+import * as resultsReadiness from '../../features/codeStyle/core/resultsReadiness';
+import * as sourceError from '../../features/codeStyle/core/sourceError';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import * as ruleOptionUpdate from '../../features/codeStyle/core/ruleOptionUpdate';
 import * as ruleSettingsLayers from '../../features/codeStyle/core/ruleSettingsLayers';
@@ -38,6 +41,7 @@ import { logger } from '../../shared/logger';
 import * as trust from '../../shared/workspaceTrust';
 import * as validateRule from '../../features/codeStyle/core/validateRule';
 import * as layout from '../../shared/projectLayout';
+import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, environment, rule, type Environment } from './helpers';
 import { loadSubject } from './loadSubject';
@@ -90,19 +94,25 @@ suite('Code Style: динамическое управление правила�
 				return { onDidCreate: noEvent, onDidDelete: noEvent, onDidChange: noEvent, dispose() { watches--; } };
 			} },
 		});
+		const resolveProjects = async () => {
+			discoveries++;
+			await discovery?.promise;
+			return knownB ? [a.project, b.project] : [a.project];
+		};
 		const deps = { vscode: { ...vscode, workspace }, '../../../shared/logger': { logger }, './identity': identity,
 			'../../../shared/gitHeadWatch': { watchWindowsDirectory: () => undefined },
-			'../sources/projectSource': { ...projectSource, projectsForWorkspace: async () => {
-				discoveries++;
-				await discovery?.promise;
-				return knownB ? [a.project, b.project] : [a.project];
-			}, projectByExplicitRoot: async (root: string) => [a, b].find(e => e.root === root)?.project },
+			'../sources/projectSource': { ...projectSource, projectsForWorkspace: resolveProjects,
+				workspaceProjectResolutions: async () => (await resolveProjects()).map(project => ({
+					key: project.key, resolve: async () => project,
+				})),
+				projectByExplicitRoot: async (root: string) => [a, b].find(e => e.root === root)?.project },
 			'../../../shared/workspaceProjects': { onDidChangeProjects: (listener: () => void) => projectChanges.event(listener),
 				projectsSnapshot: () => ({ complete, projects: includeExplicitInSnapshot ? [{
 					root: b.root, folder: b.root, name: 'B', subProject: false,
 				}] : [], candidates: [] }) },
-			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent }, '../../../shared/projectLayout': layout,
+			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent, affectsProjectLayout }, '../../../shared/projectLayout': layout,
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: noEvent },
+			'./sourceError': sourceError,
 			'../sources/bslSource': { fileFingerprint },
 			'node:path': path, 'node:fs/promises': fs, './issueStore': { IssueStore } };
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
@@ -121,6 +131,8 @@ suite('Code Style: динамическое управление правила�
 				}) },
 		});
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
+			'node:crypto': { randomUUID }, './core/identity': identity,
+			'./core/issueReadState': issueReadState, './core/resultsReadiness': resultsReadiness,
 			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
 			'./sources/sourceSettings': { ...sourceSettings, resolveSettingsProject: (root: string) => {

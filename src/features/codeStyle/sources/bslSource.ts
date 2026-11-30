@@ -43,7 +43,8 @@ export class BslSourceProvider implements SourceProvider {
 		let complete = true;
 		const error = (sourceKey: string, code: string, file: string, problem: unknown): void => {
 			complete = false;
-			errors.push({ code, projectKey: project.key, sourceKey, message: file + ': ' + String(problem) });
+			errors.push({ code, projectKey: project.key, sourceKey, ...(code === 'bslFileUnavailable' && { path: file }),
+				message: file + ': ' + String(problem) });
 		};
 		const add = async (candidate: Candidate, listedFile = false): Promise<void> => {
 			const { file } = candidate;

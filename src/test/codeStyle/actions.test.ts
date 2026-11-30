@@ -6,6 +6,7 @@ suite('Code Style: действия', () => {
 	const projectRoot = 'project-root';
 	const context = (root: string): ActionContext => ({
 		projectRoot: root, projectKey: 'project-key', listRules: () => [], getSettingsState: () => ({}),
+		readIssueSnapshot: async () => assert.fail('Неожиданное чтение нарушений'),
 		getCheckModeState: async () => assert.fail('Неожиданное чтение режима'),
 		getSourceSettingsState: async () => assert.fail('Неожиданное чтение источников'),
 		updateCheckMode: async () => assert.fail('Неожиданная запись режима'),
@@ -15,7 +16,7 @@ suite('Code Style: действия', () => {
 	const runInContext = (root: string, _effect: ActionEffect, handle: (context: ActionContext) => Promise<ActionResult>) =>
 		handle(context(root));
 	const action = (patch: Partial<ActionDefinition> = {}): ActionDefinition => ({ id: 'test.read', title: 'Тестовые данные', description: 'Тестовые данные',
-		effect: 'read', inputSchema: { type: 'object' }, examples: [{}], validate: x => x,
+		tool: 'codeStyle_manage', effect: 'read', inputSchema: { type: 'object' }, examples: [{}], validate: x => x,
 		handle: (ctx, input) => ({ success: true, incomplete: false, data: { root: ctx.projectRoot, input } }), ...patch });
 	test('0015: Валидация действий', () => {
 		const r = new ActionRegistry();
@@ -23,6 +24,8 @@ suite('Code Style: действия', () => {
 		r.register(a);
 		assert.throws(() => r.register(action()));
 		assert.throws(() => r.register(action({ id: 'invalid', title: '' })));
+		assert.throws(() => r.register(action({ id: 'invalid', tool: undefined })));
+		assert.throws(() => r.register(action({ id: 'invalid', tool: 'codeStyle_getIssues', effect: 'settingsWrite' })));
 		assert.deepStrictEqual(r.get(a.id), a);
 		assert.deepStrictEqual(r.list(), [a]);
 		for (const id of [undefined, null, 1, { toString: () => 'test' }]) {

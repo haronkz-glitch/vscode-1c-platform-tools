@@ -1,5 +1,5 @@
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type CheckMode } from '../core/types';
-import { isJsonObject } from './json';
+import { objectFields } from './json';
 import {
 	readSettings, setCheckMode, setRules, setSources, SOURCE_GROUPS,
 	type RuleCondition, type SettingsSection, type SourceCondition,
@@ -10,14 +10,6 @@ const sections = ['all', 'checkMode', 'sources', 'rules', 'groups'] as const sat
 const checkModes = ['all', 'changes'] as const satisfies readonly CheckMode[];
 const sourceSelectors = ['sourceKeys', 'group'] as const;
 const ruleSelectors = ['ruleIds', 'area', 'category', 'severity', 'all'] as const;
-
-function objectFields(input: JsonValue, name: string, keys: readonly string[]): JsonObject {
-	if (!isJsonObject(input)) { throw new Error(`${name}: ожидается JSON-объект.`); }
-	for (const key of Object.keys(input)) {
-		if (!keys.includes(key)) { throw new Error(`${name}: неизвестное поле ${key}.`); }
-	}
-	return input;
-}
 
 function request(input: JsonValue, action: string, field: string): JsonObject {
 	const params = objectFields(input, 'params', ['action', field]);
@@ -91,6 +83,7 @@ const classificationValues: Readonly<Record<string, readonly string[]>> = {
 export const settingsActions: readonly ActionDefinition[] = [
 	{
 		id: 'getSettings',
+		tool: 'codeStyle_manage',
 		title: 'Получить настройки Code Style',
 		description: 'Получить все настройки проекта либо один полный раздел: режим проверки, источники, правила или группы.',
 		effect: 'read',
@@ -111,6 +104,7 @@ export const settingsActions: readonly ActionDefinition[] = [
 	},
 	{
 		id: 'setCheckMode',
+		tool: 'codeStyle_manage',
 		title: 'Установить режим проверки',
 		description: 'Установить режим проверки всего проекта или текущих изменений Git.',
 		effect: 'settingsWrite',
@@ -129,6 +123,7 @@ export const settingsActions: readonly ActionDefinition[] = [
 	},
 	{
 		id: 'setSources',
+		tool: 'codeStyle_manage',
 		title: 'Изменить область проверки',
 		description: 'Изменить галочки отдельных источников и групп одним упорядоченным массивом условий.',
 		effect: 'settingsWrite',
@@ -157,6 +152,7 @@ export const settingsActions: readonly ActionDefinition[] = [
 	},
 	{
 		id: 'setRules',
+		tool: 'codeStyle_manage',
 		title: 'Изменить галочки правил',
 		description: 'Изменить галочки отдельных правил и групп по области, категории или важности одним упорядоченным массивом условий.',
 		effect: 'settingsWrite',
