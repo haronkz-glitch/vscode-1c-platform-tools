@@ -65,7 +65,7 @@ suite('Code Style: сервис', () => {
 	};
 	test('Сервис по умолчанию хранит замечания без Problems и сохраняет стороннюю диагностику', () => verifyProblemsLifecycle());
 	test('Явно включённая публикация передаёт замечания в Problems и очищает их при dispose', () => verifyProblemsLifecycle(true));
-	test('0062: Сервис регистрирует три правила метаданных и сохраняет пустой реестр действий', async () => {
+	test('0062: Сервис регистрирует три правила метаданных и действия настройки', async () => {
 		open();
 		const composedTypeStandard = {
 			title: '№ 728 — Ограничения на использование реквизитов составного типа',
@@ -81,7 +81,8 @@ suite('Code Style: сервис', () => {
 			['db-object-ref-non-ref-type', [{ ...composedTypeStandard, points: ['1.1', '1.3 (исключение)'] }]],
 		]);
 		assert.deepStrictEqual(service.getIssues().issues, []);
-		assert.strictEqual((await service.dispatch('missing', {})).error?.code, 'unknownAction');
+		assert.deepStrictEqual(service.listActions().map(({ id }) => id).sort(), ['getSettings', 'setCheckMode', 'setRules', 'setSources']);
+		assert.strictEqual((await service.dispatch('missing', {}, e.root)).error?.code, 'unknownAction');
 	});
 	test('Ссылки пользовательских правил сериализуются и возвращаются независимыми копиями', async () => {
 		open();

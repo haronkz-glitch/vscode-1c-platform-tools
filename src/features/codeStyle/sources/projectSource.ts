@@ -55,6 +55,13 @@ async function knownProjects(): Promise<readonly KnownRoot[]> {
 	const [projects, candidates] = await Promise.all([listProjects(), listCandidates()]);
 	return codeStyleProjectRoots({ projects, candidates, complete: true });
 }
+
+export async function resolveSettingsProjectRoot(root: string): Promise<Pick<ProjectRef, 'key' | 'root'>> {
+	const project = path.isAbsolute(root) && exactProject(root, await knownProjects());
+	if (!project) { throw new Error('Проект отсутствует среди известных проектов и кандидатов.'); }
+	return { key: projectKeyOf(project.root), root: path.resolve(project.root) };
+}
+
 async function makeProject(ref: KnownRoot, known: readonly KnownRoot[]): Promise<ProjectRef> {
 	const excludedRoots = known.filter((other) =>
 		projectRootKey(other.root) !== projectRootKey(ref.root) && sameOrUnder(other.root, ref.root)

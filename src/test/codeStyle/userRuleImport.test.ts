@@ -91,6 +91,7 @@ suite('Code Style: команда импорта скрипта', () => {
 		subject = await loadSubject<typeof feature>('registerCodeStyleFeature.ts', {
 			vscode: api, '../../shared/logger': log, '../../shared/workspaceTrust': workspaceTrust, './service': service,
 			'./userRules/userRuleLoader': loader, './userRules/userRuleStorage': storage,
+			'./actions/registerCodeStyleCommands': { registerCodeStyleCommands: () => new vscode.Disposable(() => {}) },
 			'./presentation/registerUserRuleImport': userRuleImport,
 		});
 	});

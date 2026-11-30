@@ -151,12 +151,12 @@ const HIDDEN_EXACT = [
 ];
 
 /**
- * Команды окна: список проектов и выбор текущего. Выполняются без корня вызова,
- * projectPath к ним не применяется.
+ * Команды окна выполняются без корня вызова, projectPath к ним не применяется.
  */
 const WINDOW_COMMANDS = [
 	`${COMMAND_PREFIX}project.list`,
 	`${COMMAND_PREFIX}project.select`,
+	`${COMMAND_PREFIX}codeStyle.describe`,
 ];
 
 /**

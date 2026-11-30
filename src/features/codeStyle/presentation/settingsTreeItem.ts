@@ -1,8 +1,8 @@
 import * as vscode from 'vscode';
 import { classificationLabel, groupIcon, groups, ruleTooltip } from './rulePresentation';
-import { checkModeGitDetails, type SettingsTreeNode } from './settingsTreeModel';
+import { checkModeGitDetails, groupChecked, type SettingsTreeNode } from './settingsTreeModel';
 import { sourceGitUri } from './sourceGitDecorations';
-import { sourceGroups } from './sourceSettingsTree';
+import { scopeLabel, sourceGroups } from './sourceSettingsTree';
 
 function checkbox(enabled: boolean, tooltip: string): vscode.TreeItem['checkboxState'] {
 	return { state: enabled ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked, tooltip };
@@ -22,7 +22,7 @@ export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Ur
 	}
 	if (node.kind === 'rules' || node.kind === 'scope' || node.kind === 'sourceGroup') {
 		const grouped = node.kind === 'sourceGroup';
-		const label = grouped ? sourceGroups[node.sourceKind] : node.kind === 'scope' ? 'Область проверки' : 'Правила проверки';
+		const label = grouped ? sourceGroups[node.sourceKind] : node.kind === 'scope' ? scopeLabel : 'Правила проверки';
 		const item = new vscode.TreeItem(label, grouped ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded);
 		item.id = node.id;
 		item.iconPath = new vscode.ThemeIcon(grouped ? 'folder' : node.kind === 'scope' ? 'root-folder' : 'checklist');
@@ -31,7 +31,7 @@ export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Ur
 			const count = `(${node.enabledCount}/${total})`;
 			if (grouped) { item.label = label + ' ' + count; } else { item.description = count; }
 			item.tooltip = `Включено ${node.enabledCount} из ${total}`;
-			item.checkboxState = checkbox(total > 0 && node.enabledCount === total, item.tooltip);
+			item.checkboxState = checkbox(groupChecked(total, node.enabledCount), item.tooltip);
 		}
 		return item;
 	}
@@ -57,7 +57,7 @@ export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Ur
 		item.iconPath = groupIcon(key, extensionUri);
 		const count = `Включено ${enabledCount} из ${total}`;
 		item.tooltip = `${label}\n${count}`;
-		if (total) { item.checkboxState = checkbox(enabledCount === total, count); }
+		if (total) { item.checkboxState = checkbox(groupChecked(total, enabledCount), count); }
 		return item;
 	}
 

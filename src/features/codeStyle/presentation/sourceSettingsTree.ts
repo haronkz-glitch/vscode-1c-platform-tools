@@ -35,6 +35,8 @@ export interface ScopeSection {
 	readonly enabledCount?: number;
 }
 
+export const scopeLabel = 'Область проверки';
+
 export const sourceGroups = {
 	extension: 'Расширения', processor: 'Внешние обработки', report: 'Внешние отчёты', configuration: 'Другие конфигурации',
 } as const;

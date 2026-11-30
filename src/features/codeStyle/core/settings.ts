@@ -64,6 +64,8 @@ function readOptions(rule: RuleDefinition, raw: unknown): NonNullable<RuleSettin
 	}));
 }
 
+export type SettingsWriter = Pick<SettingsProvider, 'updateCheckMode' | 'updateSourceSettings' | 'updateRuleSettings'>;
+
 export class SettingsProvider {
 	private writes = Promise.resolve();
 	private previousRuleSettings?: { id: string; inherited: (projectKey: string) => unknown; projects: ReadonlyMap<string, unknown> };
@@ -107,9 +109,12 @@ export class SettingsProvider {
 			common: { projectKey, enabled, scanOnSave, maxConcurrency, categories: Object.freeze(categories) } };
 	}
 
-	private snapshot(config: ReturnType<SettingsProvider['configuration']>, ruleErrors?: Record<string, string>): ProjectSettings {
+	private snapshot(config: ReturnType<SettingsProvider['configuration']>, ruleErrors?: Record<string, string>,
+		ruleIds?: readonly string[]): ProjectSettings {
 		const rules: Record<string, EffectiveRuleSettings> = Object.create(null);
-		for (const rule of this.registry.list()) {
+		const definitions = ruleIds === undefined ? this.registry.list() : Array.from(new Set(ruleIds), id => this.registry.get(id));
+		for (const rule of definitions) {
+			if (!rule) { continue; }
 			try {
 				rules[rule.id] = this.effectiveRule(rule, config);
 			} catch (error) {
@@ -177,7 +182,7 @@ export class SettingsProvider {
 	}
 
 	updateRuleSettings(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {
-		return this.enqueue(() => this.save(root, changes));
+		return this.enqueue(() => this.saveRuleSettings(root, changes));
 	}
 
 	replaceRuleSettings(previous: RuleDefinition, next: RuleDefinition, projectRoots: readonly string[],
@@ -276,70 +281,85 @@ export class SettingsProvider {
 		});
 	}
 
-	private enqueue(operation: () => Promise<void>): Promise<void> {
+	private enqueue<T>(operation: () => Promise<T>): Promise<T> {
 		const write = this.writes.then(operation);
-		this.writes = write.catch(() => {});
+		this.writes = write.then(() => {}, () => {});
 		return write;
+	}
+
+	/** Keep the snapshot, the resulting write and its confirmation in the same queue slot. */
+	withWrite<T>(operation: (writer: SettingsWriter) => Promise<T>): Promise<T> {
+		return this.enqueue(() => operation({
+			updateCheckMode: (root, mode, validate, apply) => this.saveCheckMode(root, mode, validate, apply),
+			updateSourceSettings: (root, changes, apply) => this.saveSourceSettings(root, changes, apply),
+			updateRuleSettings: (root, changes) => this.saveRuleSettings(root, changes),
+		}));
 	}
 
 	updateCheckMode(root: string, mode: CheckMode, validate: (project: ProjectRef, change: boolean) => Promise<void>,
 		apply: (project: ProjectRef, state: ProjectSettingsState) => void): Promise<void> {
-		return this.enqueue(async () => {
-			if (mode !== 'all' && mode !== 'changes') { throw new Error('Неизвестный режим проверки Code Style.'); }
-			const project = await resolveSettingsProject(root);
-			const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(root));
-			const change = this.safeRead(root, cfg).checkMode !== mode;
-			await validate(project, change);
-			if (!change) { return; }
-			const current: unknown = cfg.get(modesKey, {});
-			const projects = isRecord(current) ? members(current) : {};
-			if (mode === 'all') { delete projects[project.key]; }
-			else { projects[project.key] = mode; }
-			await cfg.update(modesKey, projects, vscode.ConfigurationTarget.Global);
-			const after = this.safeRead(root);
-			apply(project, after);
-			if (after.checkMode !== mode) { throw new Error(after.checkModeError ?? 'Не удалось подтвердить режим проверки.'); }
-		});
+		return this.enqueue(() => this.saveCheckMode(root, mode, validate, apply));
+	}
+
+	private async saveCheckMode(root: string, mode: CheckMode, validate: (project: ProjectRef, change: boolean) => Promise<void>,
+		apply: (project: ProjectRef, state: ProjectSettingsState) => void): Promise<void> {
+		if (mode !== 'all' && mode !== 'changes') { throw new Error('Неизвестный режим проверки Code Style.'); }
+		const project = await resolveSettingsProject(root);
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(root));
+		const change = this.safeRead(root, cfg).checkMode !== mode;
+		await validate(project, change);
+		if (!change) { return; }
+		const current: unknown = cfg.get(modesKey, {});
+		const projects = isRecord(current) ? members(current) : {};
+		if (mode === 'all') { delete projects[project.key]; }
+		else { projects[project.key] = mode; }
+		await cfg.update(modesKey, projects, vscode.ConfigurationTarget.Global);
+		const after = this.safeRead(root);
+		apply(project, after);
+		if (after.checkMode !== mode) { throw new Error(after.checkModeError ?? 'Не удалось подтвердить режим проверки.'); }
 	}
 
 	updateSourceSettings(root: string, changes: readonly SourceSettingsChange[],
 		apply: (project: ProjectRef, state: ProjectSettingsState) => void): Promise<void> {
-		return this.enqueue(async () => {
-			const project = await resolveSettingsProject(root);
-			const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
-			const before = this.safeRead(project.root, cfg);
-			apply(project, before);
-			if (before.sourceError) { throw new Error(before.sourceError); }
-			if (!Array.isArray(changes)) { throw new Error('Ожидается список изменений источников.'); }
-			const keys = new Set(sourceRoots(project).map(source => source.key));
-			const seen = new Set<string>(), disabled = new Set(before.disabledSources);
-			let changed = false;
-			for (const change of changes) {
-				if (!change || !keys.has(change.sourceKey)) { throw new Error('Неизвестный источник Code Style: ' + change?.sourceKey); }
-				if (seen.has(change.sourceKey) || typeof change.enabled !== 'boolean') {
-					throw new Error('Некорректное изменение источника Code Style: ' + change.sourceKey);
-				}
-				seen.add(change.sourceKey);
-				const wasEnabled = !disabled.has(change.sourceKey);
-				if (wasEnabled === change.enabled) { continue; }
-				if (change.enabled) { disabled.delete(change.sourceKey); }
-				else { disabled.add(change.sourceKey); }
-				changed = true;
-			}
-			if (!changed) { return; }
-			const projects = members(sourceConfiguration(cfg, project.key).projects);
-			projects[project.key] = [...disabled];
-			await cfg.update(disabledSourcesKey, projects, vscode.ConfigurationTarget.Global);
-			const after = this.safeRead(project.root);
-			apply(project, after);
-			if (after.sourceError) { throw new Error(after.sourceError); }
-			if (after.disabledSources?.length !== disabled.size || !after.disabledSources.every(key => disabled.has(key))) {
-				throw new Error('Не удалось подтвердить сохранение области проверки Code Style.');
-			}
-		});
+		return this.enqueue(() => this.saveSourceSettings(root, changes, apply));
 	}
 
-	private async save(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {
+	private async saveSourceSettings(root: string, changes: readonly SourceSettingsChange[],
+		apply: (project: ProjectRef, state: ProjectSettingsState) => void): Promise<void> {
+		const project = await resolveSettingsProject(root);
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
+		const before = this.safeRead(project.root, cfg);
+		apply(project, before);
+		if (before.sourceError) { throw new Error(before.sourceError); }
+		if (!Array.isArray(changes)) { throw new Error('Ожидается список изменений источников.'); }
+		const keys = new Set(sourceRoots(project).map(source => source.key));
+		const seen = new Set<string>(), disabled = new Set(before.disabledSources);
+		let changed = false;
+		for (const change of changes) {
+			if (!change || !keys.has(change.sourceKey)) { throw new Error('Неизвестный источник Code Style: ' + change?.sourceKey); }
+			if (seen.has(change.sourceKey) || typeof change.enabled !== 'boolean') {
+				throw new Error('Некорректное изменение источника Code Style: ' + change.sourceKey);
+			}
+			seen.add(change.sourceKey);
+			const wasEnabled = !disabled.has(change.sourceKey);
+			if (wasEnabled === change.enabled) { continue; }
+			if (change.enabled) { disabled.delete(change.sourceKey); }
+			else { disabled.add(change.sourceKey); }
+			changed = true;
+		}
+		if (!changed) { return; }
+		const projects = members(sourceConfiguration(cfg, project.key).projects);
+		projects[project.key] = [...disabled];
+		await cfg.update(disabledSourcesKey, projects, vscode.ConfigurationTarget.Global);
+		const after = this.safeRead(project.root);
+		apply(project, after);
+		if (after.sourceError) { throw new Error(after.sourceError); }
+		if (after.disabledSources?.length !== disabled.size || !after.disabledSources.every(key => disabled.has(key))) {
+			throw new Error('Не удалось подтвердить сохранение области проверки Code Style.');
+		}
+	}
+
+	private async saveRuleSettings(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {
 		const known = knownSettingsProject(root);
 		if (!known) { throw new Error('Проект отсутствует среди известных проектов и кандидатов.'); }
 		if (!Array.isArray(changes)) { throw new Error('Ожидается список изменений правил.'); }
@@ -393,19 +413,24 @@ export class SettingsProvider {
 			log.error(message);
 			return { ...mode, sourceError: message, error: message };
 		}
+		return { ...mode, ...this.safeReadRules(root, undefined, cfg), disabledSources };
+	}
+
+	safeReadRules(root: string, ruleIds?: readonly string[], cfg?: vscode.WorkspaceConfiguration):
+		Pick<ProjectSettingsState, 'settings' | 'ruleErrors' | 'error'> {
 		try {
 			const ruleErrors: Record<string, string> = Object.create(null);
-			const settings = this.snapshot(this.configuration(root, cfg), ruleErrors);
+			const settings = this.snapshot(this.configuration(root, cfg), ruleErrors, ruleIds);
 			const errors = Object.values(ruleErrors);
-			if (!errors.length) { return { ...mode, settings, disabledSources }; }
+			if (!errors.length) { return { settings }; }
 			const message = errors.join('\n');
 			log.error(message);
-			return { ...mode, settings, ruleErrors: Object.freeze(ruleErrors), error: message, disabledSources };
+			return { settings, ruleErrors: Object.freeze(ruleErrors), error: message };
 		}
 		catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			log.error(message);
-			return { ...mode, error: message, disabledSources };
+			return { error: message };
 		}
 	}
 }

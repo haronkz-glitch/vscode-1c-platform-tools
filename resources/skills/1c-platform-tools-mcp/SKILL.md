@@ -19,7 +19,7 @@ description: Инструменты MCP сервера mcp-1c-platform-tools. И
 | `project_select` | `root`, `wait` | Делает проект текущим, в том числе у пользователя. `root` — корень из `project_list`. `projectPath` нет |
 | `project_init` | `projectPath`, `wait` | Создаёт `packagedef` в каталоге `projectPath` и делает проект текущим. Пустой каталог — описание проекта 1С, каталог с файлами `.os` или каталогами классов и модулей — описание пакета OneScript. `projectPath` обязателен. Существующий `packagedef` не перезаписывается |
 
-У остальных инструментов `projectPath` необязателен: без него вызов идёт в текущем проекте и текущий проект не меняет. Относительный путь считается от текущего. Тот же `packagedef` создаёт `deps_initPackagedef`.
+У остальных проектных инструментов `projectPath` необязателен: без него вызов идёт в текущем проекте и текущий проект не меняет. Относительный путь считается от текущего. Тот же `packagedef` создаёт `deps_initPackagedef`.
 
 ## Окно агента
 
@@ -230,6 +230,19 @@ description: Инструменты MCP сервера mcp-1c-platform-tools. И
 `test_configure`: `frameworks` — `vanessa`, `xunit`, `yaxunit`, `onescript`, `onebdd`. Перечисленные включаются, остальные выключаются. Без `frameworks` агентный вызов возвращает ошибку.
 
 `test_validateEdt` — проверка проекта EDT через vanessa-runner 3.x, с результатом. Команда `edt_validate` — другая.
+
+## Code Style
+
+| Инструмент | Command ID | Что делает |
+|---|---|---|
+| `codeStyle_describe` | `1c-platform-tools.codeStyle.describe` | Возвращает каталог операций окна или контракт одной операции по `params.action` |
+| `codeStyle_manage` | `1c-platform-tools.codeStyle.manage` | Читает или изменяет настройки проекта по `params.action` и контракту операции |
+| `codeStyle_getIssues` | `1c-platform-tools.codeStyle.getIssues` | Заглушка получения нарушений, возвращает ошибку `notImplemented` |
+
+Для инструментов Code Style используй `wait: true`. Передавай `params` как JSON-объект. У `codeStyle_describe` параметр `projectPath` может выбрать окно, справка доступна без текущего проекта. У `codeStyle_manage` параметр `projectPath` выбирает проект для одного вызова.
+
+- Для каталога вызови `codeStyle_describe` без `params`, затем запроси контракт, например с `{"params":{"action":"setRules"}}`.
+- Для чтения раздела правил вызови `codeStyle_manage` с `{"params":{"action":"getSettings","section":"rules"}}`. Контракты записи и примеры доступны через `codeStyle_describe`.
 
 ## EDT
 

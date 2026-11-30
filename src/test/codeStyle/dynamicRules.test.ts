@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
+import * as util from 'node:util';
 import * as vscode from 'vscode';
 import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { CheckModeProjects } from '../../features/codeStyle/core/checkModeProjects';
@@ -16,10 +17,13 @@ import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import * as ruleOptionUpdate from '../../features/codeStyle/core/ruleOptionUpdate';
+import * as ruleSettingsLayers from '../../features/codeStyle/core/ruleSettingsLayers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
+import * as types from '../../features/codeStyle/core/types';
 import type { RuleDefinition, RuleOptionDefinition, RuleCheckResult } from '../../features/codeStyle/core/types';
 import { ActionRegistry } from '../../features/codeStyle/actions/registry';
 import { ActionDispatcher } from '../../features/codeStyle/actions/dispatcher';
@@ -55,6 +59,8 @@ suite('Code Style: динамическое управление правила�
 	let configs: Map<string, Record<string, unknown>>;
 	let includeExplicitInSnapshot: boolean;
 	let projectRules: Record<string, unknown> | undefined;
+	let beforeRuleSave: (() => Promise<void>) | undefined;
+	let rejectSourceLayout: boolean;
 	const configuration = vscode.workspace.getConfiguration;
 	const enumerate = BslSourceProvider.prototype.enumerate, read = BslSourceProvider.prototype.read;
 	const id = 'dynamic-a';
@@ -104,12 +110,30 @@ suite('Code Style: динамическое управление правила�
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
 			...deps, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
+		const settingsModule = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
+			vscode, '../../../shared/logger': { logger }, './types': types, './identity': identity, './validateRule': validateRule,
+			'node:util': util, './ruleOptionUpdate': ruleOptionUpdate, './ruleSettingsLayers': ruleSettingsLayers,
+			'../sources/sourceSettings': sourceSettings,
+			'../sources/projectSource': { ...projectSource, knownSettingsProject: (root: string) =>
+				projectSource.knownSettingsProject(root, {
+					complete: true, candidates: [],
+					projects: [a, b].map(item => ({ root: item.root, folder: item.root, name: item.root, subProject: false })),
+				}) },
+		});
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
 			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
-			'./sources/sourceSettings': sourceSettings,
+			'./sources/sourceSettings': { ...sourceSettings, resolveSettingsProject: (root: string) => {
+				if (rejectSourceLayout) { throw new Error('Ошибка чтения раскладки'); }
+				return sourceSettings.resolveSettingsProject(root);
+			} },
+			'./sources/projectSource': { resolveSettingsProjectRoot: async (root: string) => {
+				const match = [a, b].find(item => item.root === root);
+				assert.ok(match);
+				return match.project;
+			} },
 			'../../shared/logger': { logger }, '../../shared/workspaceTrust': trust, './core/validateRule': validateRule,
-			vscode, './core/events': events, './core/ruleRegistry': { RuleRegistry }, './core/settings': { SettingsProvider },
+			vscode, './core/events': events, './core/ruleRegistry': { RuleRegistry }, './core/settings': settingsModule,
 			'./core/scanPlanner': planner, './core/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },
 			'./core/issueStore': { IssueStore }, './sources/sourceRegistry': { SourceRegistry },
 			'./sources/bslSource': { BslSourceProvider }, './sources/metadataSource': { MetadataSourceProvider },
@@ -127,6 +151,8 @@ suite('Code Style: динамическое управление правила�
 		discoveries = watches = sourceCalls = 0;
 		configs = new Map();
 		projectRules = undefined;
+		beforeRuleSave = undefined;
+		rejectSourceLayout = false;
 		saved = new vscode.EventEmitter();
 		projectChanges = new vscode.EventEmitter();
 		discovery = undefined;
@@ -140,6 +166,7 @@ suite('Code Style: динамическое управление правила�
 				update: async (key: string, value: Record<string, unknown>, target: vscode.ConfigurationTarget) => {
 					assert.equal(key, 'codeStyle.projectRules');
 					assert.equal(target, vscode.ConfigurationTarget.Global);
+					await beforeRuleSave?.();
 					projectRules = value;
 				},
 			} as vscode.WorkspaceConfiguration;
@@ -156,6 +183,48 @@ suite('Code Style: динамическое управление правила�
 		BslSourceProvider.prototype.enumerate = enumerate;
 		BslSourceProvider.prototype.read = read;
 		await Promise.all([a.cleanup(), b.cleanup()]);
+	});
+
+	test('MCP читает настройки после конкурирующей записи из панели', async () => {
+		await open(rule(id));
+		const writing = deferred<void>(), saved = deferred<void>(), reached = deferred<string>();
+		let writes = 0;
+		beforeRuleSave = async () => { writes++; writing.resolve(); await saved.promise; };
+		const panel = service.updateRuleSettings(a.root, [{ ruleId: id, patch: { enabled: false } }]);
+		await Promise.race([writing.promise, panel.then(() => assert.fail('Ожидалась запись панели'))]);
+		const provider = service['settings'];
+		const withWrite = provider.withWrite.bind(provider);
+		provider.withWrite = operation => { reached.resolve('queue'); return withWrite(operation); };
+		const read = service.getSettingsState.bind(service);
+		service.getSettingsState = (...args) => { reached.resolve('read'); return read(...args); };
+		const command = service.dispatch('setRules', { action: 'setRules', changes: [{ ruleIds: [id], enabled: false }] }, a.root);
+		try {
+			const first = await Promise.race([reached.promise, command.then(result => result.error?.message)]);
+			assert.equal(first, 'queue');
+		} finally { saved.resolve(); }
+		const [, outcome] = await Promise.all([panel, command]);
+		assert.equal(outcome.success, true);
+		assert.deepEqual(outcome.data, { projectKey: a.project.key, selectedCount: 1, changedCount: 0 });
+		assert.equal(writes, 1);
+		assert.equal(read(a.root).settings?.rules[id].configuredEnabled, false);
+	});
+
+	test('MCP читает правила и сохраняет доступные разделы при ошибке раскладки проекта', async () => {
+		await open(rule(id));
+		rejectSourceLayout = true;
+		const section = await service.dispatch('getSettings', { action: 'getSettings', section: 'rules' }, a.root);
+		assert.equal(section.success, true);
+		assert.equal(section.incomplete, false);
+		assert.match(JSON.stringify(section.data), new RegExp(id));
+		const all = await service.dispatch('getSettings', { action: 'getSettings' }, a.root);
+		assert.equal(all.success, true);
+		assert.equal(all.incomplete, true);
+		const data = all.data as { rules: object[]; warnings: { section: string; reason: string }[] };
+		assert.equal(data.rules.length, 1);
+		assert.deepEqual(data.warnings, [
+			{ section: 'checkMode', reason: 'Ошибка чтения раскладки' },
+			{ section: 'sources', reason: 'Ошибка чтения раскладки' },
+		]);
 	});
 
 	test('ID-013-04-0015: обновление установленного файла и удаление сбрасывают точную ревизию', async () => {

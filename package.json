@@ -780,6 +780,21 @@
     ],
     "commands": [
       {
+        "command": "1c-platform-tools.codeStyle.describe",
+        "title": "Справка по операциям",
+        "category": "1С: Code Style"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.manage",
+        "title": "Управление настройками",
+        "category": "1С: Code Style"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.getIssues",
+        "title": "Получение нарушений",
+        "category": "1С: Code Style"
+      },
+      {
         "command": "1c-platform-tools.codeStyle.groupByCategory",
         "title": "Группировать по категориям",
         "category": "1С: Code Style",
@@ -2823,6 +2838,18 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "1c-platform-tools.codeStyle.describe",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.manage",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.getIssues",
+          "when": "false"
+        },
         {
           "command": "1c-platform-tools.codeStyle.groupByCategory",
           "when": "false"

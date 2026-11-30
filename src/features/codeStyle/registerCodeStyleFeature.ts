@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { logger } from '../../shared/logger';
 import { isWorkspaceTrusted, onWorkspaceTrustGranted } from '../../shared/workspaceTrust';
+import { registerCodeStyleCommands } from './actions/registerCodeStyleCommands';
 import { registerUserRuleImport } from './presentation/registerUserRuleImport';
 import { CodeStyleService } from './service';
 import { UserRuleLoader } from './userRules/userRuleLoader';
@@ -21,6 +22,11 @@ export function registerCodeStyleFeature(context: vscode.ExtensionContext, publi
 	}
 	active = service;
 	const resources: vscode.Disposable[] = [service];
+	try {
+		resources.push(registerCodeStyleCommands(service));
+	} catch (error) {
+		log.error(`Не удалось зарегистрировать команды Code Style: ${error instanceof Error ? error.stack ?? error.message : error}`);
+	}
 	try {
 		const loader = new UserRuleLoader(new UserRuleStorage(context.globalStorageUri), service);
 		resources.push(loader);
@@ -53,5 +59,4 @@ export function registerCodeStyleFeature(context: vscode.ExtensionContext, publi
 		for (const resource of resources.reverse()) { resource.dispose(); }
 	});
 }
-/** Used by future in-extension adapters; no separate process or transport. */
 export function getCodeStyleService(): CodeStyleService | undefined { return active; }

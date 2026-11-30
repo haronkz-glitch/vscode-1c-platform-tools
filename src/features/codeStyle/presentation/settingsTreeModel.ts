@@ -33,6 +33,10 @@ export interface CheckModeNode extends CheckModeState {
 }
 export type SettingsTreeNode = CheckModeNode | SettingsGroupNode | SettingsRuleNode | RulesSection | ScopeSection | SourceGroup | SourceLeaf;
 
+export function groupChecked(total: number, enabledCount: number): boolean {
+	return total > 0 && enabledCount === total;
+}
+
 export function checkModeGitDetails(mode: CheckModeState): { description?: string; tooltip?: string } {
 	if (mode.mode !== 'changes' || mode.modeError) { return {}; }
 	const status = {

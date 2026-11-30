@@ -4,7 +4,7 @@ import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../shared/works
 import { RuleRegistry, type ModuleBinding, type RuleBinding } from './core/ruleRegistry';
 import { validateRule } from './core/validateRule';
 import { WorkerPool } from './workers/workerPool';
-import { SettingsProvider } from './core/settings';
+import { SettingsProvider, type SettingsWriter } from './core/settings';
 import { CodeStyleEngine } from './core/engine';
 import { IssueStore } from './core/issueStore';
 import { ScanPlanner } from './core/scanPlanner';
@@ -15,13 +15,14 @@ import { CodeStyleEvents, type SettingsChangedEvent } from './core/events';
 import { SourceRegistry } from './sources/sourceRegistry';
 import { BslSourceProvider } from './sources/bslSource';
 import { MetadataSourceProvider } from './sources/metadataSource';
+import { resolveSettingsProjectRoot } from './sources/projectSource';
 import { describeSources, resolveSettingsProject } from './sources/sourceSettings';
 import { CodeStyleProblemsPublisher } from './presentation/problemsPublisher';
 import { registerRules } from './rules/registerRules';
 import { ActionRegistry } from './actions/registry';
 import { ActionDispatcher } from './actions/dispatcher';
 import { registerActions } from './actions/registerActions';
-import type { JsonValue, ActionContext, ActionResult } from './actions/types';
+import type { ActionDefinition, ActionResult } from './actions/types';
 import type {
 	CheckMode, CheckModeState, IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
 	RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope, SourceSettingsChange, SourceSettingsState,
@@ -41,7 +42,7 @@ function describeOptions(options: NonNullable<RuleDefinition['options']>): RuleD
 // Дополнительная публикация замечаний Code Style в штатной панели Problems.
 const PUBLISH_TO_PROBLEMS = false;
 
-/** Sole internal facade for future panel and MCP adapters; no new VS Code commands. */
+/** Shared facade for the panel and MCP commands. */
 export class CodeStyleService implements vscode.Disposable {
 	private readonly rules = new RuleRegistry();
 	private readonly actions = new ActionRegistry();
@@ -87,16 +88,25 @@ export class CodeStyleService implements vscode.Disposable {
 		if (publishToProblems) {
 			this.publisher = new CodeStyleProblemsPublisher(this.store);
 		}
-		const actionContext: ActionContext = {
-			listRules: () => this.listRules(),
-			getSettings: (root) => {
-				const settings = this.getSettings(root);
-				return settings ? JSON.parse(JSON.stringify(settings)) as ProjectSettings : undefined;
-			},
-			getIssues: (filter) => JSON.parse(JSON.stringify(this.getIssues(filter))) as IssueQueryResult,
-			check: async (scope) => JSON.parse(JSON.stringify(await this.scan(scope))) as ScanResult,
-		};
-		this.dispatcher = new ActionDispatcher(this.actions, actionContext);
+		this.dispatcher = new ActionDispatcher(this.actions, (projectRoot, effect, handle) => {
+			this.ensureActive();
+			const invoke = async (writer: SettingsWriter) => {
+				const project = await resolveSettingsProjectRoot(projectRoot);
+				this.ensureActive();
+				return handle({
+					projectRoot: project.root,
+					projectKey: project.key,
+					listRules: () => this.listRules(),
+					getSettingsState: (ruleIds) => this.getSettingsState(project.root, { ruleIds }),
+					getCheckModeState: () => this.getCheckModeState(project.root),
+					updateCheckMode: (mode) => this.updateCheckMode(project.root, mode, writer),
+					getSourceSettingsState: () => this.getSourceSettingsState(project.root),
+					updateSourceSettings: (changes) => this.updateSourceSettings(project.root, changes, writer),
+					updateRuleSettings: (changes) => this.updateRuleSettings(project.root, changes, writer),
+				});
+			};
+			return effect === 'settingsWrite' ? this.settings.withWrite(invoke) : invoke(this.settings);
+		}, (effect) => effect === 'read' || effect === 'settingsWrite');
 		this.events = new CodeStyleEvents(this.rules, this.settings, this.store, this.scheduler,
 			(event) => this.settingsEmitter.fire(event), this.modes);
 	}
@@ -220,15 +230,15 @@ export class CodeStyleService implements vscode.Disposable {
 		} finally { this.changingRules = false; }
 		if (!this.disposed) { notify(() => this.rulesEmitter.fire({ kind, ruleIds })); }
 	}
-	getSettingsState(projectRoot: string): ProjectSettingsState {
-		return this.settings.safeRead(projectRoot);
+	getSettingsState(projectRoot: string, onlyRules?: { readonly ruleIds?: readonly string[] }): ProjectSettingsState {
+		return onlyRules ? this.settings.safeReadRules(projectRoot, onlyRules.ruleIds) : this.settings.safeRead(projectRoot);
 	}
 	getSettings(projectRoot: string): ProjectSettings | undefined {
 		return this.getSettingsState(projectRoot).settings;
 	}
-	async updateRuleSettings(projectRoot: string, changes: readonly RuleSettingsChange[]): Promise<void> {
+	async updateRuleSettings(projectRoot: string, changes: readonly RuleSettingsChange[], writer: SettingsWriter = this.settings): Promise<void> {
 		if (this.disposed) { throw new Error('Сервис Code Style завершил работу.'); }
-		await this.settings.updateRuleSettings(projectRoot, changes);
+		await writer.updateRuleSettings(projectRoot, changes);
 	}
 	async getSourceSettingsState(projectRoot: string): Promise<SourceSettingsState> {
 		this.ensureActive();
@@ -246,9 +256,9 @@ export class CodeStyleService implements vscode.Disposable {
 				sourceKey: source.sourceKey, state: 'checking', repositoryKeys: [], errors: [],
 			} })) };
 	}
-	async updateSourceSettings(projectRoot: string, changes: readonly SourceSettingsChange[]): Promise<void> {
+	async updateSourceSettings(projectRoot: string, changes: readonly SourceSettingsChange[], writer: SettingsWriter = this.settings): Promise<void> {
 		this.ensureActive();
-		await this.settings.updateSourceSettings(projectRoot, changes, (project, state) => {
+		await writer.updateSourceSettings(projectRoot, changes, (project, state) => {
 			this.ensureActive();
 			this.events.applySourceSettings(project.key, state, project);
 		});
@@ -259,9 +269,9 @@ export class CodeStyleService implements vscode.Disposable {
 		this.ensureActive();
 		return this.modes.getState(project);
 	}
-	async updateCheckMode(projectRoot: string, mode: CheckMode): Promise<void> {
+	async updateCheckMode(projectRoot: string, mode: CheckMode, writer: SettingsWriter = this.settings): Promise<void> {
 		this.ensureActive();
-		await this.settings.updateCheckMode(projectRoot, mode, async () => {
+		await writer.updateCheckMode(projectRoot, mode, async () => {
 			this.ensureActive();
 		}, (project, state) => {
 			this.ensureActive();
@@ -312,8 +322,9 @@ export class CodeStyleService implements vscode.Disposable {
 	scanTargets(projectRoot: string, targetKeys: readonly string[], ruleIds?: readonly string[]): Promise<ScanResult> {
 		return this.scan({ projectRoot, mode: 'partial', targetKeys, ruleIds });
 	}
-	dispatch(actionId: string, payload: JsonValue): Promise<ActionResult> {
-		return this.dispatcher.dispatch(actionId, payload);
+	listActions(): readonly ActionDefinition[] { return this.actions.list(); }
+	dispatch(actionId: string, payload: unknown, projectRoot: string): Promise<ActionResult> {
+		return this.dispatcher.dispatch(actionId, payload, projectRoot);
 	}
 	dispose(): Promise<void> {
 		if (this.disposed) { return this.pool.dispose(); }

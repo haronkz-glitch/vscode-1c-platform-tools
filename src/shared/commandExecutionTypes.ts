@@ -10,6 +10,8 @@ export interface CommandExecutionOptions {
 	wait?: boolean;
 	/** Путь к корню проекта (передаётся из MCP вместо или вместе с контекстом workspace). */
 	projectPath?: string;
+	/** JSON-параметры операции Code Style. */
+	params?: unknown;
 	/** Каталог, в котором команда инициализации создаёт packagedef. */
 	root?: string;
 	/** Путь к env.json относительно projectPath. */

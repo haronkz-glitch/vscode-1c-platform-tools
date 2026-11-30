@@ -1,3 +1,4 @@
+import { isJson, isJsonObject } from './json';
 import type { ActionDefinition } from './types';
 export class ActionRegistry {
 	private readonly definitions = new Map<string, ActionDefinition>();
@@ -6,6 +7,8 @@ export class ActionRegistry {
 			typeof action.title !== 'string' || !action.title.trim() ||
 			typeof action.description !== 'string' || !action.description.trim() ||
 			!['read', 'settingsWrite', 'sourceWrite'].includes(action.effect) ||
+			!isJsonObject(action.inputSchema) || !Array.isArray(action.examples) || !isJson(action.examples) ||
+			!action.examples.every(isJsonObject) ||
 			typeof action.validate !== 'function' || typeof action.handle !== 'function') {
 			throw new Error('Некорректное определение действия Code Style.');
 		}

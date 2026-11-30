@@ -34,9 +34,22 @@ const ODATA = '1С: OData';
 const EDT = '1С: EDT';
 const ONESCRIPT = '1С: OneScript';
 const DCS = '1С: Схема компоновки данных';
+const CODE_STYLE = '1С: Code Style';
 
 /** Описания команд, чей заголовок вне интерфейса непонятен. */
 export const AGENT_COMMAND_DESCRIPTIONS: Record<string, AgentCommandDescription> = {
+	'1c-platform-tools.codeStyle.describe': {
+		title: 'Показать каталог операций Code Style без action или контракт выбранной операции по params.action. Требуется wait: true.',
+		category: CODE_STYLE,
+	},
+	'1c-platform-tools.codeStyle.manage': {
+		title: 'Выполнить операцию настройки Code Style по params.action из каталога codeStyle_describe. Требуется wait: true.',
+		category: CODE_STYLE,
+	},
+	'1c-platform-tools.codeStyle.getIssues': {
+		title: 'Получение нарушений Code Style пока не реализовано. Требуется wait: true.',
+		category: CODE_STYLE,
+	},
 	// Команды, которых нет в палитре: заголовка у них нет вовсе
 	'1c-platform-tools.env.status': {
 		title: 'Показать состояние запуска: версия vanessa-runner, активный профиль, файл настроек, строка подключения к ИБ, вид проекта projectKind (designer, edt, onec, onescript), выбранное окружение (.env-файлы и имена переменных без значений), цепочки pipelines (id, name, description)',

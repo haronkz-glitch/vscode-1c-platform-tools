@@ -1,6 +1,10 @@
-import type { CodeStyleError, IssueFilter, IssueQueryResult, RuleDescriptor, ScanResult, ScanScope, ProjectSettings } from '../core/types';
+import type {
+	CheckMode, CheckModeState, CodeStyleError, ProjectSettingsState, RuleDescriptor, RuleSettingsChange,
+	SourceSettingsChange, SourceSettingsState,
+} from '../core/types';
 
-export type JsonValue = null | string | number | boolean | readonly JsonValue[] | { readonly [key: string]: JsonValue };
+export type JsonValue = null | string | number | boolean | readonly JsonValue[] | JsonObject;
+export interface JsonObject { readonly [key: string]: JsonValue }
 export type ActionEffect = 'read' | 'settingsWrite' | 'sourceWrite';
 export interface ActionResult {
 	readonly success: boolean;
@@ -10,16 +14,23 @@ export interface ActionResult {
 }
 /** Only restricted functions, never a mutable service or a VS Code object. */
 export interface ActionContext {
+	readonly projectRoot: string;
+	readonly projectKey: string;
 	listRules(): readonly RuleDescriptor[];
-	getSettings(projectRoot: string): ProjectSettings | undefined;
-	getIssues(filter?: IssueFilter): IssueQueryResult;
-	check(scope: ScanScope): Promise<ScanResult>;
+	getSettingsState(ruleIds?: readonly string[]): ProjectSettingsState;
+	getCheckModeState(): Promise<CheckModeState>;
+	updateCheckMode(mode: CheckMode): Promise<void>;
+	getSourceSettingsState(): Promise<SourceSettingsState>;
+	updateSourceSettings(changes: readonly SourceSettingsChange[]): Promise<void>;
+	updateRuleSettings(changes: readonly RuleSettingsChange[]): Promise<void>;
 }
 export interface ActionDefinition {
 	readonly id: string;
 	readonly title: string;
 	readonly description: string;
 	readonly effect: ActionEffect;
+	readonly inputSchema: JsonObject;
+	readonly examples: readonly JsonObject[];
 	/** Validate a JSON-compatible request and return the normalized payload, or throw. */
 	readonly validate: (input: JsonValue) => JsonValue;
 	readonly handle: (context: ActionContext, input: JsonValue) => ActionResult | Promise<ActionResult>;
