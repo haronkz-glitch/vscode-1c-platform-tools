@@ -15,7 +15,7 @@
     "oscript",
     "cursor"
   ],
-  "version": "0.9.31",
+  "version": "0.9.32",
   "publisher": "yellow-hammer",
   "extensionKind": [
     "workspace"
@@ -5276,7 +5276,13 @@
             "default": {},
             "scope": "machine",
             "description": "Режим проверки Code Style по абсолютному пути проекта.",
-            "additionalProperties": { "type": "string", "enum": ["all", "changes"] }
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "all",
+                "changes"
+              ]
+            }
           },
           "1c-platform-tools.codeStyle.projectDisabledSources": {
             "type": "object",
@@ -5286,7 +5292,11 @@
             "additionalProperties": {
               "type": "array",
               "uniqueItems": true,
-              "items": { "type": "string", "minLength": 1, "pattern": "\\S" }
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
             }
           },
           "1c-platform-tools.codeStyle.projectRules": {
@@ -5300,13 +5310,48 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                  "enabled": { "type": "boolean" },
-                  "severity": { "type": "string", "enum": ["error", "warning", "information", "hint"] },
-                  "area": { "type": "string", "enum": ["bsl", "metadata", "forms", "queries", "rights"] },
-                  "category": { "type": "string", "enum": ["style", "metadata", "performance", "security", "reliability", "compatibility"] },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "severity": {
+                    "type": "string",
+                    "enum": [
+                      "error",
+                      "warning",
+                      "information",
+                      "hint"
+                    ]
+                  },
+                  "area": {
+                    "type": "string",
+                    "enum": [
+                      "bsl",
+                      "metadata",
+                      "forms",
+                      "queries",
+                      "rights"
+                    ]
+                  },
+                  "category": {
+                    "type": "string",
+                    "enum": [
+                      "style",
+                      "metadata",
+                      "performance",
+                      "security",
+                      "reliability",
+                      "compatibility"
+                    ]
+                  },
                   "options": {
                     "type": "object",
-                    "additionalProperties": { "type": ["string", "number", "boolean"] }
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean"
+                      ]
+                    }
                   }
                 }
               }
