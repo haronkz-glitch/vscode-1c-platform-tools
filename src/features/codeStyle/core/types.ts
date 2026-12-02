@@ -88,6 +88,18 @@ export interface ConfigurationProperties {
 	readonly usePurposes: readonly string[];
 	readonly scriptVariant?: string;
 }
+export interface BslMetadataAttribute {
+	readonly name: string;
+	readonly aliases?: readonly string[];
+	readonly types: readonly string[];
+}
+export interface BslMetadataObject {
+	readonly kind: string;
+	readonly name: string;
+	readonly attributes: readonly BslMetadataAttribute[];
+	readonly tabularSections: readonly { readonly name: string; readonly attributes: readonly BslMetadataAttribute[] }[];
+}
+export interface BslMetadataName { readonly kind: string; readonly name: string }
 export interface SourceInventory {
 	readonly targets: readonly TargetDescriptor[];
 	/** Confirmed unsupported roots, as distinct from temporary enumeration failures. */
@@ -113,6 +125,8 @@ export interface SourceProvider {
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
 	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
+	readBslMetadata?(project: ProjectRef, target: TargetDescriptor, object: BslMetadataName | undefined,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<BslMetadataObject | undefined>;
 }
 
 export interface PositionDto { readonly line: number; readonly character: number }
@@ -262,9 +276,13 @@ export interface RuleContext {
 	readonly sourceVersion: string;
 	read(): Promise<TargetSnapshot>;
 	analyzeBsl(): Promise<BslAnalysisResult>;
+	/** Resolve a concrete object, or the implicit owner of an object module. */
+	readBslMetadata?(kind?: string, name?: string): Promise<BslMetadataObject | undefined>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
+	/** Returns undefined when the file is absent at the start of reading. */
+	readRelated(uri: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
 }
 export interface RuleReference {
 	readonly title: string;

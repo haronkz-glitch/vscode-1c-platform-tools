@@ -4,7 +4,7 @@ import type { BslAnalysisResult } from '../analysis/bsl/types';
 import { freezeSnapshot } from './freezeSnapshot';
 import { normalizeIssues } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
-import type { RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
+import type { BslMetadataRead, RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, PairStatus, RuleContext,
 	RuleDefinition, RuleInput, TargetSnapshot } from './types';
 
@@ -33,13 +33,15 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	freezeSnapshot(prefetched);
 	const results: WorkerPair[] = [];
 	const locations = new Map([[target.uri, targetUri], [targetUri, targetUri]]);
-	const resolve = async (uris: Set<string>, ruleId: string): Promise<void> => {
+	const resolve = async (uris: Set<string>, ruleId: string, optional?: true): Promise<void> => {
 		if ([...uris].some(uri => typeof uri !== 'string' || !uri.startsWith('file:'))) {
 			throw new Error('Правило вернуло некорректный файловый URI.');
 		}
 		const missing = [...uris].filter(uri => !locations.has(uri));
 		if (!missing.length) { return; }
-		const resolved = await source(ruleId, { kind: 'resolveLocations', uris: missing }) as readonly [string, string][];
+		const resolved = await source(ruleId, {
+			kind: 'resolveLocations', uris: missing, ...(optional && { optional }),
+		}) as readonly [string, string][];
 		for (const [raw, canonical] of resolved) { locations.set(raw, canonical); locations.set(canonical, canonical); }
 	};
 	const canonical = (uri: string): string => {
@@ -51,6 +53,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let configuration: Promise<ConfigurationProperties> | undefined;
 	let analysis: Promise<BslAnalysisResult> | undefined;
 	const related = new Map<string, Promise<DependencySnapshot>>();
+	const bslMetadata = new Map<string, Promise<BslMetadataRead>>();
 	for (const ref of rules) {
 		const { id: ruleId, definitionRevision, settings } = ref;
 		const cancellation = ruleToken(ruleId);
@@ -76,6 +79,23 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				throw new SourceDataError('cancelled', 'Операция отменена.');
 			}
 		};
+		function readRelated(requested: string): Promise<DependencySnapshot>;
+		function readRelated(requested: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
+		function readRelated(requested: string, options?: { readonly optional: true }): Promise<DependencySnapshot | undefined> {
+			return track((async () => {
+				await resolve(new Set([requested]), ruleId, options?.optional);
+				if (options?.optional && !locations.has(requested)) { return undefined; }
+				const uri = canonical(requested);
+				if (target.sourceKind === 'bsl' && uri === targetUri) { return readBsl(); }
+				usedRelatedUris.add(uri);
+				let snapshot = related.get(uri);
+				if (!snapshot) {
+					snapshot = (source(ruleId, { kind: 'readRelated', uri }) as Promise<DependencySnapshot>).then(freezeSnapshot);
+					related.set(uri, snapshot);
+				}
+				return snapshot;
+			})());
+		}
 		const base = { ruleId, definitionRevision, settingsRevision: settings.revision, sourceVersion };
 		try {
 			assertActive();
@@ -90,18 +110,23 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					usedInputs.add('target');
 					return track(analysis ??= readBsl().then(snapshot => analyzeBsl(snapshot, token)));
 				},
-				readRelated: requested => track((async () => {
-					await resolve(new Set([requested]), ruleId);
-					const uri = canonical(requested);
-					if (target.sourceKind === 'bsl' && uri === targetUri) { return readBsl(); }
-					usedRelatedUris.add(uri);
-					let snapshot = related.get(uri);
-					if (!snapshot) {
-						snapshot = (source(ruleId, { kind: 'readRelated', uri }) as Promise<DependencySnapshot>).then(freezeSnapshot);
-						related.set(uri, snapshot);
+				readBslMetadata: (kind, name) => track((async () => {
+					if (target.sourceKind !== 'bsl') { return undefined; }
+					if ((kind !== undefined || name !== undefined) && (typeof kind !== 'string' || typeof name !== 'string')) {
+						throw new TypeError('Ожидались вид и имя объекта метаданных.');
 					}
-					return snapshot;
+					const object = kind !== undefined && name !== undefined ? { kind, name } : undefined;
+					const key = JSON.stringify([kind?.toLowerCase(), name?.toLowerCase()]);
+					let read = bslMetadata.get(key);
+					if (!read) {
+						read = (source(ruleId, { kind: 'readBslMetadata', object }) as Promise<BslMetadataRead>).then(freezeSnapshot);
+						bslMetadata.set(key, read);
+					}
+					const result = await read;
+					for (const uri of result.uris) { usedRelatedUris.add(uri); }
+					return result.object;
 				})()),
+				readRelated,
 				readConfiguration: () => {
 					usedInputs.add('configuration');
 					return track(configuration ??= input(prefetched.configuration,

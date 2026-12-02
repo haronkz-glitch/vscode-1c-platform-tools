@@ -1,0 +1,310 @@
+import * as assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import type { RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
+import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
+import { sameProjectRoot } from '../../shared/workspaceProjects';
+import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
+import { effective, environment, token, type Environment } from './helpers';
+
+const root = path.resolve(__dirname, '../../..');
+const scriptPath = path.join(root, 'user-rules', 'read-attributes-by-reference.js');
+const script = createRequire(__filename)(scriptPath) as {
+	apiVersion: number;
+	rule: RuleDefinition;
+};
+const reference = {
+	title: 'Чтение отдельных реквизитов объекта из базы данных',
+	url: 'https://its.1c.ru/db/content/v8std/src/300/300/i8100496.htm',
+};
+type MetadataReader = NonNullable<RuleContext['readBslMetadata']>;
+type ObjectMetadata = NonNullable<Awaited<ReturnType<MetadataReader>>>;
+type Kind = ObjectMetadata['kind'];
+const attribute = (name: string, types = ['xs:string'], aliases?: string[]) => ({ name, types, aliases });
+const catalog = {
+	kind: 'Catalog', name: 'Контрагенты', attributes: [
+		attribute('ИНН'), attribute('Код', undefined, ['Code']), attribute('Родитель', ['cfg:CatalogRef.Контрагенты']),
+	],
+	tabularSections: [],
+} satisfies ObjectMetadata;
+const types = [
+	['Document', 'Дата'], ['Catalog', 'Код'], ['ExchangePlan', 'Код'], ['ChartOfCharacteristicTypes', 'Код'],
+	['ChartOfAccounts', 'Код'], ['ChartOfCalculationTypes', 'Код'], ['BusinessProcess', 'Дата'], ['Task', 'Дата'],
+] as const satisfies readonly (readonly [Kind, string])[];
+
+type Expected = readonly [line: number, selection: string, attribute?: string];
+
+suite('Code Style: пользовательское правило read-attributes-by-reference', () => {
+	let e: Environment;
+	setup(async () => { e = await environment(); });
+	teardown(async () => { await e.cleanup(); });
+
+	function contextFor(lines: readonly string[], objects: readonly ObjectMetadata[] = [], owner?: ObjectMetadata): RuleContext {
+		const target = e.target;
+		const snapshot = { kind: 'bsl', uri: target.uri, text: lines.join('\n'), version: '1' } as const;
+		return {
+			project: e.project, target, sourceVersion: snapshot.version, cancellation: token,
+			settings: { ...effective, category: 'performance', severity: 'error' },
+			read: async () => snapshot,
+			analyzeBsl: async () => analyzeBsl(snapshot, token),
+			readConfiguration: async () => assert.fail('Тест предоставляет сведения о метаданных через readBslMetadata'),
+			readRelated: async () => assert.fail('Тест предоставляет сведения о метаданных через readBslMetadata'),
+			readBslMetadata: async (kind, name) => kind === undefined ? owner :
+				[...objects, owner].find(object => object?.kind === kind && object?.name.toLowerCase() === name?.toLowerCase()),
+		};
+	}
+
+	async function assertIssues(lines: readonly string[], expected: readonly Expected[], context: RuleContext): Promise<readonly RuleIssue[]> {
+		const issues = await script.rule.check(context);
+		assert.ok(Array.isArray(issues), JSON.stringify(issues));
+		assert.equal(issues.length, expected.length, JSON.stringify({ lines, issues }));
+		for (const [index, [line, selection, name = selection]] of expected.entries()) {
+			const character = lines[line].lastIndexOf(selection);
+			const { fix, location, message }: RuleIssue = issues[index];
+			assert.ok(character >= 0, selection);
+			assert.equal(fix, undefined);
+			assert.deepEqual(location, { uri: context.target.uri, range: {
+				start: { line, character }, end: { line, character: character + selection.length },
+			} });
+			assert.match(message, /ОбщегоНазначения\.ЗначениеРеквизитаОбъекта\(/u);
+			assert.ok(message.toLowerCase().includes(`"${name.toLowerCase()}"`), message);
+		}
+		return issues;
+	}
+
+	test('Объявляет пользовательское правило BSL, ошибку производительности и стандарт №496', () => {
+		const { rule, execution } = exportedRule(script);
+		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultSeverity, execution],
+			['read-attributes-by-reference', 'bsl', 'performance', ['bsl'], 'error', 'worker']);
+		assert.equal(rule.fix, undefined);
+		assert.match(rule.description, /ОбщегоНазначения\.ЗначенияРеквизитовОбъекта/u);
+		assert.deepEqual(rule.references?.map(({ title, url }) => [title.match(/\b496\b/u)?.[0], title.includes(reference.title), url]),
+			[['496', true, reference.url]]);
+	});
+
+	test('Проверяет стандартные и прикладные реквизиты восьми видов ссылок', async () => {
+		const objects = types.map(([kind, standard]) => ({
+			kind, name: 'ОбъектПроверки', attributes: [attribute(standard), attribute('РеквизитПроверки')], tabularSections: [],
+		}));
+		const owner = {
+			kind: 'Document', name: 'Владелец', tabularSections: [],
+			attributes: objects.map(({ kind, name }, index) => attribute(`Поле${index}`, [`cfg:${kind}Ref.${name}`])),
+		} satisfies ObjectMetadata;
+		const lines = objects.flatMap(({ attributes }, index) => attributes.map(({ name }) =>
+			`Значение = ЭтотОбъект.Поле${index}.${name};`));
+		const expected = objects.flatMap(({ attributes }, index) => attributes.map(({ name }, offset) =>
+			[index * attributes.length + offset, name] as const));
+		await assertIssues(lines, expected, contextFor(lines, objects, owner));
+	});
+
+	test('Разбирает цепочки, литерал и локальную переменную в скобках с учётом контекста клиента', async () => {
+		const owner = {
+			kind: 'Document', name: 'Продажа', attributes: [attribute('Контрагент', ['cfg:CatalogRef.Контрагенты'])],
+			tabularSections: [{ name: 'Строки', attributes: [attribute('Покупатель', ['cfg:CatalogRef.Контрагенты'])] }],
+		} satisfies ObjectMetadata;
+		const lines = [
+			'&НаКлиенте',
+			'Процедура Проверить(НеизвестноеИмя)',
+			'    ДокументОбъект = Документы.Продажа.ПолучитьСсылку(Идентификатор).ПолучитьОбъект();',
+			'    Значение = ДокументОбъект.Контрагент.иНН;',
+			'    Ссылка = Справочники.кОНТРАГЕНТЫ.НайтиПоКоду("1");',
+			'    Значение = Ссылка["Родитель"].ИНН;',
+			'    Если НеизвестноеИмя = "Код" Тогда',
+			'        Имя = "Код";',
+			'    Иначе',
+			'        Имя = "код";',
+			'    КонецЕсли;',
+			'    Значение = Ссылка[(Имя)];',
+			'    Имя = НеизвестноеИмя;',
+			'    Значение = Ссылка[Имя];',
+			'    Значение = Ссылка["ПридуманноеПоле"];',
+			'    Значение = ЭтотОбъект.Строки[0].Покупатель.Code;',
+			'    Структура = Новый Структура("Покупатель", Ссылка);',
+			'    Значение = Структура.Покупатель.ИНН;',
+			'КонецПроцедуры',
+		];
+		const issues = await assertIssues(lines, [
+			[3, 'иНН'], [5, 'Родитель'], [5, 'ИНН'], [11, 'Имя', 'Код'], [15, 'Code'], [17, 'ИНН'],
+		], contextFor(lines, [catalog], owner));
+		assert.ok(issues.every(issue => /серверн|на сервере/iu.test(issue.message)), JSON.stringify(issues));
+	});
+
+	test('После слияния ветвей подтверждает реквизит у каждого возможного типа и забывает переприсвоение', async () => {
+		const other = {
+			kind: 'Catalog', name: 'Организации', attributes: [attribute('Код')], tabularSections: [],
+		} satisfies ObjectMetadata;
+		const owner = {
+			kind: 'Document', name: 'Продажа', tabularSections: [], attributes: [
+				attribute('ОднаИзСсылок', ['cfg:CatalogRef.Контрагенты', 'cfg:CatalogRef.Организации']),
+				attribute('СсылкаИлиСтрока', ['cfg:CatalogRef.Контрагенты', 'xs:string']),
+			],
+		} satisfies ObjectMetadata;
+		const lines = [
+			'Процедура Проверить(Условие, НеизвестноеЗначение)',
+			'    Значение = ЭтотОбъект.ОднаИзСсылок.Код;',
+			'    Значение = ЭтотОбъект.СсылкаИлиСтрока.ИНН;',
+			'    Если Условие Тогда',
+			'        Ссылка = Справочники.Контрагенты.НайтиПоКоду("1");',
+			'    Иначе',
+			'        Ссылка = Справочники.Организации.НайтиПоКоду("1");',
+			'    КонецЕсли;',
+			'    Значение = Ссылка.Код;',
+			'    Значение = Ссылка.ИНН;',
+			'    Если Условие Тогда',
+			'        Ссылка = НеизвестноеЗначение;',
+			'    КонецЕсли;',
+			'    Значение = Ссылка.Код;',
+			'КонецПроцедуры',
+		];
+		await assertIssues(lines, [[1, 'Код'], [8, 'Код']], contextFor(lines, [catalog, other], owner));
+	});
+
+	test('Учитывает ранний выход, вложенный цикл и неявное изменение переменной модуля', async () => {
+		const ref = 'Справочники.Контрагенты.НайтиПоКоду("1")';
+		const object = 'Справочники.Контрагенты.СоздатьЭлемент()';
+		const lines = [
+			'Перем МодульнаяСсылка;',
+			'Процедура ПодменитьСсылку()',
+			`    МодульнаяСсылка = ${object};`,
+			'КонецПроцедуры',
+			'Процедура Проверить(Условие, Остановить, Коллекция)',
+			`    Ссылка = ${ref};`,
+			'    Пока Условие Цикл',
+			'        Если Остановить Тогда',
+			`            Ссылка = ${object};`,
+			'            Прервать;',
+			'        КонецЕсли;',
+			`        Ссылка = ${ref};`,
+			'    КонецЦикла;',
+			'    Значение = Ссылка.ИНН;',
+			`    Ссылка = ${ref};`,
+			'    Пока Условие Цикл',
+			'        Значение = Ссылка.ИНН;',
+			'        Для Каждого Ссылка Из Коллекция Цикл',
+			'        КонецЦикла;',
+			'    КонецЦикла;',
+			`    МодульнаяСсылка = ${ref};`,
+			'    ПодменитьСсылку();',
+			'    Значение = МодульнаяСсылка.ИНН;',
+			'КонецПроцедуры',
+		];
+		await assertIssues(lines, [], contextFor(lines, [catalog]));
+	});
+
+	test('Пропускает методы, табличную часть, поля объекта и структуры, комментарий и текст запроса', async () => {
+		const owner = {
+			kind: 'Document', name: 'Продажа', attributes: [attribute('Номер')],
+			tabularSections: [{ name: 'Строки', attributes: [] }],
+		} satisfies ObjectMetadata;
+		const lines = [
+			'Процедура Проверить(СсылкаКонтрагента)',
+			'    Ссылка = Документы.Продажа.ПолучитьСсылку(Идентификатор);',
+			'    Значение = Ссылка.Строки;',
+			'    Значение = Ссылка.Номер();',
+			'    ДокументОбъект = Ссылка.ПолучитьОбъект();',
+			'    Значение = ДокументОбъект.Номер;',
+			'    Структура = Новый Структура("Номер", 1);',
+			'    Значение = Структура.Номер;',
+			'    Выборка = Запрос.Выполнить().Выбрать();',
+			'    Значение = Выборка.Номер;',
+			'    Значение = СсылкаКонтрагента.ИНН;',
+			'    // Значение = Ссылка.Номер;',
+			'    Запрос.Текст = "ВЫБРАТЬ',
+			'        | Ссылка.Номер ИЗ Документ.Продажа КАК Ссылка";',
+			'КонецПроцедуры',
+		];
+		await assertIssues(lines, [], contextFor(lines, [catalog, owner]));
+	});
+
+	test('Сохраняет штатный пропуск анализа и отмену проверки', async () => {
+		assert.deepEqual(await script.rule.check(contextFor(['Текст = "Незакрытая строка'])), { status: 'skipped' });
+		const context = contextFor(['Текст = "Строка";']);
+		const cancellation = new vscode.CancellationTokenSource();
+		try {
+			cancellation.cancel();
+			await assert.rejects(async () => script.rule.check({ ...context, cancellation: cancellation.token }), /отменена/iu);
+		} finally { cancellation.dispose(); }
+	});
+
+	test('Worker учитывает применимость общего реквизита и изменение его метаданных', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(60_000);
+		const header = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" ' +
+			'xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.21">';
+		await e.write('Configuration.xml', header + '<Configuration uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60001">' +
+			'<Properties><Name>Test</Name></Properties><ChildObjects><Catalog>Контрагенты</Catalog>' +
+			'<CommonAttribute>Регион</CommonAttribute></ChildObjects></Configuration></MetaDataObject>');
+		await e.write('Catalogs/Контрагенты.xml', header + '<Catalog uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60002">' +
+			'<Properties><Name>Контрагенты</Name><CodeLength>9</CodeLength>' +
+			'<StandardAttributes><xr:StandardAttribute name="Code"/></StandardAttributes></Properties></Catalog></MetaDataObject>');
+		const commonAttribute = (use: 'Use' | 'DontUse') => e.write('CommonAttributes/Регион.xml', header +
+			'<CommonAttribute uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60003"><Properties><Name>Регион</Name>' +
+			'<Type><v8:Type>xs:string</v8:Type></Type><AutoUse>DontUse</AutoUse><Content><xr:Item>' +
+			`<xr:Metadata>Catalog.Контрагенты</xr:Metadata><xr:Use>${use}</xr:Use>` +
+			'</xr:Item></Content></Properties></CommonAttribute></MetaDataObject>');
+		const commonUri = canonicalFileUri(vscode.Uri.file(await commonAttribute('Use')).toString());
+		const moduleUri = vscode.Uri.file(await e.write('Catalogs/Контрагенты/Ext/ObjectModule.bsl',
+			'ПолученныйКод = Ссылка.Код;\nПолученныйРегион = Ссылка.Регион;')).toString();
+		const definition = { ...script.rule, check: () => assert.fail('Ожидалось выполнение проверки в Worker') };
+		const settings = { ...effective, category: definition.category, severity: 'error' } as const;
+		const { project, store } = e;
+		store.setRuleRevisions(project.key, { [definition.id]: settings.revision });
+		const pool = new WorkerPool(path.join(root, 'out/codeStyle/worker.js'), 1);
+		const provider = new BslSourceProvider(new MetadataSourceProvider(createMockExtensionContext(e.root, e.root)));
+		const engine = new CodeStyleEngine();
+		const bindings = new Map([[definition.id, { id: definition.id, kind: 'module' as const, definitionRevision: 1,
+			path: scriptPath, fingerprint: fingerprint(scriptPath) }]]);
+		const workspace = vscode.workspace as { getConfiguration: typeof vscode.workspace.getConfiguration };
+		const previous = workspace.getConfiguration;
+		workspace.getConfiguration = (section, scope) => {
+			const config = previous(section, scope);
+			if (section !== '1c-platform-tools' || !(scope instanceof vscode.Uri) || !sameProjectRoot(scope.fsPath, e.root)) { return config; }
+			const overrides: Record<string, string> = {
+				'components.path.metadataJar': jar,
+				'components.path.java': process.env.MD_SPARROW_JAVA ?? 'java',
+			};
+			return { ...config, get: (key: string, fallback?: unknown) => overrides[key] ?? config.get(key, fallback) } as vscode.WorkspaceConfiguration;
+		};
+		let sequence = 0;
+		let targetKey: string | undefined;
+		const run = async () => {
+			const selection = targetKey ? { targetKeys: [targetKey] } : { files: [moduleUri] };
+			const { targets: [target] } = await provider.enumerate(project, selection, token);
+			assert.ok(target);
+			targetKey = target.targetKey;
+			const runId = `test-${++sequence}`;
+			const { pairs: [pair] } = await engine.checkTarget(project, target, provider, [definition],
+				{ [definition.id]: settings }, token, uri => store.fileGeneration(uri), () => token, new Map(),
+				{ runId, pool, bindings, dispatch: (_token, start) => start() });
+			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+			assert.ok(pair.dependencies.some(({ uri }) => uri === commonUri), JSON.stringify(pair.dependencies));
+			assert.ok(await store.commit(store.ticket({
+				runId, sequence, project, projectKey: project.key, ruleId: definition.id, ruleDefinitionRevision: 1,
+				area: 'bsl', category: settings.category, severity: settings.severity, target, settingsRevision: settings.revision,
+				sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, cancellation: token,
+			}), pair.issues));
+			return pair.issues.map(({ location }) => location.range.start.line);
+		};
+		try {
+			await pool.start();
+			assert.deepEqual(await run(), [0, 1]);
+			await commonAttribute('DontUse');
+			assert.equal(store.invalidateUri(commonUri)[0]?.targetUri, canonicalFileUri(moduleUri));
+			assert.deepEqual(store.getIssues({ ruleId: definition.id }), []);
+			assert.deepEqual(await run(), [0]);
+		} finally {
+			workspace.getConfiguration = previous;
+			await pool.dispose();
+			await stopMdSparrowResidents();
+		}
+	});
+});

@@ -141,6 +141,8 @@ export interface EdtBaseLookup {
 	projectName: (projectDir: string) => string;
 	/** Абсолютный каталог проекта активной конфигурации: базовый, когда другого не нашлось. */
 	active?: string;
+	/** Не подставлять другой корень, если манифест указывает на отсутствующий или неоднозначный проект. */
+	strict?: boolean;
 }
 
 /**
@@ -159,12 +161,14 @@ export function edtBaseProjectOf(projectDir: string, lookup: EdtBaseLookup): str
 		return undefined;
 	}
 	const named = baseProjectOfManifest(readText(path.join(projectDir, PROJECT_MANIFEST)));
-	const byManifest = named === undefined ? undefined : lookup.configurations.find((dir) => lookup.projectName(dir) === named);
-	if (byManifest !== undefined) {
-		return byManifest;
+	if (named !== undefined) {
+		const byManifest = lookup.configurations.filter(dir => lookup.projectName(dir) === named);
+		if (lookup.strict || byManifest.length > 0) {
+			return !lookup.strict || byManifest.length === 1 ? byManifest[0] : undefined;
+		}
 	}
-	const byName = lookup.configurations.find((dir) => path.basename(projectDir).startsWith(`${path.basename(dir)}.`));
-	return byName ?? lookup.active;
+	const byName = lookup.configurations.filter(dir => path.basename(projectDir).startsWith(`${path.basename(dir)}.`));
+	return lookup.strict && byName.length > 1 ? undefined : byName[0] ?? lookup.active;
 }
 
 function readText(file: string): string {

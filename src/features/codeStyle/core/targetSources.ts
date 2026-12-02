@@ -109,15 +109,31 @@ export class TargetSources {
 					return { kind: 'decodedBslTarget', text };
 				}
 				case 'readConfiguration': return await this.readConfiguration(runToken);
-				case 'resolveLocations': {
-					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string]> => {
+				case 'readBslMetadata': {
+					const uris = new Set<string>();
+					const object = await this.provider.readBslMetadata?.(this.project, this.target, req.object, async raw => {
 						const uri = canonicalFileUri(raw);
-						if (uri !== this.targetUri) { await this.file(uri).version; }
+						const version = await this.file(uri).version;
+						uris.add(uri);
+						return version;
+					}, token);
+					return { object, uris: [...uris] };
+				}
+				case 'resolveLocations': {
+					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string] | undefined> => {
+						const uri = canonicalFileUri(raw);
+						if (uri !== this.targetUri) {
+							try { await this.file(uri).version; }
+							catch (error) {
+								if (req.optional && (error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+								throw error;
+							}
+						}
 						return [raw, uri];
 					}));
-					return locations.map(item => {
+					return locations.flatMap(item => {
 						if (item.status === 'rejected') { throw item.reason; }
-						return item.value;
+						return item.value ? [item.value] : [];
 					});
 				}
 				case 'readRelated': {

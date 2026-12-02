@@ -656,6 +656,36 @@ suite('Code Style: динамическое управление правила�
 			assert.deepEqual(service.getIssues({ ruleId: id, status: 'all' }).pairStates, []);
 		}
 	});
+	test('Worker: необязательное чтение отличает отсутствие от выхода за границы проекта', async () => {
+		await open();
+		const existing = projectSource.fileUri(await a.write('CommonModules/Test.xml', 'Метаданные'));
+		const absent = projectSource.fileUri(path.join(a.dir, 'CommonModules', 'Absent.xml'));
+		const outside = projectSource.fileUri(path.join(b.dir, 'CommonModules', 'Absent.xml'));
+		for (const [ruleId, body] of [
+			['optional-related', `
+				if ((await ctx.readRelated(${JSON.stringify(existing)}, { optional: true })).text !== 'Метаданные'
+					|| await ctx.readRelated(${JSON.stringify(absent)}, { optional: true }) !== undefined) {
+					throw new Error('Unexpected related snapshot');
+				}
+			`],
+			['required-related', `await ctx.readRelated(${JSON.stringify(absent)});`],
+			['outside-related', `await ctx.readRelated(${JSON.stringify(outside)}, { optional: true });`],
+		]) {
+			const definition = rule(ruleId, { check: () => assert.fail('Ожидалось назначение Worker') });
+			const script = `module.exports = { apiVersion: 1, rule: { ...${JSON.stringify(definition)},
+				async check(ctx) { ${body} return []; } } };`;
+			service.addUserRule(definition, { kind: 'module', path: await a.write(ruleId + '.cjs', script),
+				fingerprint: createHash('sha256').update(script).digest('hex') });
+		}
+		const result = await service.scanFiles(a.root, [a.target.uri]);
+		assert.equal(result.status, 'partial');
+		assert.deepEqual(Object.fromEntries(result.pairs.map(pair => [pair.ruleId, [pair.status, pair.error?.code]])), {
+			'optional-related': ['completed', undefined],
+			'required-related': ['error', 'sourceReadFailed'],
+			'outside-related': ['error', 'sourceReadFailed'],
+		});
+	});
+
 	test('011-06-0006: одна публикация при переносе, очистке, ошибке и пропуске правила', async () => {
 		await open();
 		const other = projectSource.fileUri(await a.write('Location.txt'));

@@ -3,6 +3,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { stableHash, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../core/identity';
 import { bslSourceVersion, persistedVersion, readSnapshotText, SourceDataError } from '../core/sourceVersion';
+import { BslMetadataSource } from './bslMetadataSource';
+import type { MetadataSourceProvider } from './metadataSource';
 import type {
 	CodeStyleError, ProjectRef, SourceInventory, SourceProvider, SourceSelection, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan,
 } from '../core/types';
@@ -18,6 +20,14 @@ export async function fileFingerprint(file: string): Promise<string> {
 }
 export class BslSourceProvider implements SourceProvider {
 	readonly kind = 'bsl' as const;
+	readonly readBslMetadata?: SourceProvider['readBslMetadata'];
+
+	constructor(metadata?: MetadataSourceProvider) {
+		if (metadata) {
+			const source = new BslMetadataSource(metadata);
+			this.readBslMetadata = source.read.bind(source);
+		}
+	}
 
 	async enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
 		if (selection.sourceKeys?.length === 0) {
