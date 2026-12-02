@@ -265,6 +265,8 @@ export interface RuleContext {
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
+	/** Returns undefined when the file is absent at the start of reading. */
+	readRelated(uri: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
 }
 export interface RuleReference {
 	readonly title: string;

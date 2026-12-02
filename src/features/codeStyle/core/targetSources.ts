@@ -110,14 +110,20 @@ export class TargetSources {
 				}
 				case 'readConfiguration': return await this.readConfiguration(runToken);
 				case 'resolveLocations': {
-					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string]> => {
+					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string] | undefined> => {
 						const uri = canonicalFileUri(raw);
-						if (uri !== this.targetUri) { await this.file(uri).version; }
+						if (uri !== this.targetUri) {
+							try { await this.file(uri).version; }
+							catch (error) {
+								if (req.optional && (error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+								throw error;
+							}
+						}
 						return [raw, uri];
 					}));
-					return locations.map(item => {
+					return locations.flatMap(item => {
 						if (item.status === 'rejected') { throw item.reason; }
-						return item.value;
+						return item.value ? [item.value] : [];
 					});
 				}
 				case 'readRelated': {

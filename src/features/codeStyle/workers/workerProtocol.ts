@@ -77,7 +77,8 @@ export function validRequest(request: SourceRequest): boolean {
 		case 'readTarget':
 		case 'readConfiguration': return true;
 		case 'readRelated': return typeof request.uri === 'string';
-		case 'resolveLocations': return Array.isArray(request.uris) && request.uris.every(uri => typeof uri === 'string');
+		case 'resolveLocations': return (request.optional === undefined || request.optional === true) &&
+			Array.isArray(request.uris) && request.uris.every(uri => typeof uri === 'string');
 		case 'decodeBslTarget': return request.bytes instanceof Uint8Array && Object.keys(request).length === 2;
 		default: return false;
 	}

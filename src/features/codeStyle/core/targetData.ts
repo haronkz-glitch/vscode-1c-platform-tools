@@ -13,7 +13,7 @@ export type RuleRef = Revision & ({ readonly kind: 'builtin' } | ModuleBinding);
 export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
 export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration' } |
-	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[] } |
+	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[]; optional?: true } |
 	{ kind: 'decodeBslTarget'; bytes: Uint8Array };
 export type DecodedBslTarget = { readonly kind: 'decodedBslTarget'; readonly text: string };
 export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] | DecodedBslTarget;
