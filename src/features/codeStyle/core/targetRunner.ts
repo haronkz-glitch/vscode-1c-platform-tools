@@ -4,7 +4,7 @@ import type { BslAnalysisResult } from '../analysis/bsl/types';
 import { freezeSnapshot } from './freezeSnapshot';
 import { normalizeIssues } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
-import type { RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
+import type { BslMetadataRead, RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, PairStatus, RuleContext,
 	RuleDefinition, RuleInput, TargetSnapshot } from './types';
 
@@ -53,6 +53,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let configuration: Promise<ConfigurationProperties> | undefined;
 	let analysis: Promise<BslAnalysisResult> | undefined;
 	const related = new Map<string, Promise<DependencySnapshot>>();
+	const bslMetadata = new Map<string, Promise<BslMetadataRead>>();
 	for (const ref of rules) {
 		const { id: ruleId, definitionRevision, settings } = ref;
 		const cancellation = ruleToken(ruleId);
@@ -109,6 +110,22 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					usedInputs.add('target');
 					return track(analysis ??= readBsl().then(snapshot => analyzeBsl(snapshot, token)));
 				},
+				readBslMetadata: (kind, name) => track((async () => {
+					if (target.sourceKind !== 'bsl') { return undefined; }
+					if ((kind !== undefined || name !== undefined) && (typeof kind !== 'string' || typeof name !== 'string')) {
+						throw new TypeError('Ожидались вид и имя объекта метаданных.');
+					}
+					const object = kind !== undefined && name !== undefined ? { kind, name } : undefined;
+					const key = JSON.stringify([kind?.toLowerCase(), name?.toLowerCase()]);
+					let read = bslMetadata.get(key);
+					if (!read) {
+						read = (source(ruleId, { kind: 'readBslMetadata', object }) as Promise<BslMetadataRead>).then(freezeSnapshot);
+						bslMetadata.set(key, read);
+					}
+					const result = await read;
+					for (const uri of result.uris) { usedRelatedUris.add(uri); }
+					return result.object;
+				})()),
 				readRelated,
 				readConfiguration: () => {
 					usedInputs.add('configuration');

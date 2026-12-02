@@ -89,8 +89,9 @@ export class CodeStyleService implements vscode.Disposable {
 		registerActions(this.actions);
 		this.settings = new SettingsProvider(this.rules, (root, state) => this.events.applyRuleSettings(root, state));
 		this.store.setRevisionResolver((root, ruleId) => this.settings.revisionFor(root, ruleId));
-		this.sources.register(new BslSourceProvider());
-		this.sources.register(new MetadataSourceProvider(context));
+		const metadata = new MetadataSourceProvider(context);
+		this.sources.register(new BslSourceProvider(metadata));
+		this.sources.register(metadata);
 		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool,
 			(key, state) => this.events.applySourceSettings(key, state));
 		this.scheduler = new ScanScheduler(this.planner, this.rules, this.store, scope => this.modes.waitForBackground(scope));

@@ -93,7 +93,7 @@ import {
 	type MetadataPropertySpecialSection,
 } from './metadataObjectPropertyProfiles';
 import { notifyQuiet } from '../../shared/notify';
-import { isAdopted } from './objectBelonging';
+import { hasAdoptedProperties } from './isAdopted';
 import { extendableOf, propertyStatesOf, withPropertyStates } from './metadataObjectEditSpec';
 
 const log = logger.scope('metadata');
@@ -1462,11 +1462,7 @@ function propsIsAdopted(props: MdObjectPropertiesDto | null): boolean {
 		return false;
 	}
 	const raw = props as unknown as Record<string, unknown>;
-	const holders = [raw.catalog, raw.document, simpleKindProps(props), isRecord(raw.scalars) ? raw.scalars : undefined];
-	return holders.some(
-		(holder) =>
-			isRecord(holder) && isAdopted((holder as Record<string, unknown>).objectBelonging ?? holder.ObjectBelonging)
-	);
+	return hasAdoptedProperties(raw.catalog, raw.document, simpleKindProps(props), raw.scalars);
 }
 
 /** Та же форма с полями без правки. */

@@ -1,4 +1,4 @@
-import type { CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
+import type { BslMetadataObject, BslMetadataName, CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
 	PairStatus, ProjectRef, PropertyCoverage, RuleInput, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan } from './types';
 
 export type { WorkerBslReadPlan } from './types';
@@ -13,10 +13,13 @@ export type RuleRef = Revision & ({ readonly kind: 'builtin' } | ModuleBinding);
 export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
 export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration' } |
+	{ kind: 'readBslMetadata'; object?: BslMetadataName } |
 	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[]; optional?: true } |
 	{ kind: 'decodeBslTarget'; bytes: Uint8Array };
 export type DecodedBslTarget = { readonly kind: 'decodedBslTarget'; readonly text: string };
-export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] | DecodedBslTarget;
+export type BslMetadataRead = { readonly object?: BslMetadataObject; readonly uris: readonly string[] };
+export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
+	DecodedBslTarget | BslMetadataRead;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Resource<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
 
