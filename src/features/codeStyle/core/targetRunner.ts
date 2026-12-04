@@ -2,6 +2,8 @@ import type * as vscode from 'vscode';
 import { analyzeBsl } from '../analysis/bsl/analyzeBsl';
 import type { BslAnalysisResult } from '../analysis/bsl/types';
 import { analyzeQueries } from '../analysis/sdbl/analyzeQueries';
+import { analyzeQuerySemantics } from '../analysis/sdbl/analyzeQuerySemantics';
+import type { QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
 import type { QueryAnalysisResult } from '../analysis/sdbl/types';
 import { freezeSnapshot } from './freezeSnapshot';
 import { normalizeIssues } from './normalizeIssues';
@@ -55,6 +57,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let configuration: Promise<ConfigurationProperties> | undefined;
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
+	let querySemantics: Promise<QuerySemanticAnalysisResult> | undefined;
 	const related = new Map<string, Promise<DependencySnapshot>>();
 	const bslMetadata = new Map<string, Promise<BslMetadataRead>>();
 	for (const ref of rules) {
@@ -78,6 +81,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			return snapshot as DependencySnapshot;
 		};
 		const getBslAnalysis = () => bslAnalysis ??= readBsl().then(snapshot => analyzeBsl(snapshot, token));
+		const getQueryAnalysis = () => queryAnalysis ??= getBslAnalysis().then(bsl => analyzeQueries(bsl, token));
 		const assertActive = (): void => {
 			if (token.isCancellationRequested || cancellation.isCancellationRequested) {
 				throw new SourceDataError('cancelled', 'Операция отменена.');
@@ -119,7 +123,14 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 						return track(Promise.reject(new SourceDataError('unsupportedSource', 'Анализ запросов доступен только для модуля BSL.')));
 					}
 					usedInputs.add('target');
-					return track(queryAnalysis ??= getBslAnalysis().then(bsl => analyzeQueries(bsl, token)));
+					return track(getQueryAnalysis());
+				},
+				analyzeQuerySemantics: () => {
+					if (target.sourceKind !== 'bsl') {
+						return track(Promise.reject(new SourceDataError('unsupportedSource', 'Анализ запросов доступен только для модуля BSL.')));
+					}
+					usedInputs.add('target');
+					return track(querySemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token)));
 				},
 				readBslMetadata: (kind, name) => track((async () => {
 					if (target.sourceKind !== 'bsl') { return undefined; }

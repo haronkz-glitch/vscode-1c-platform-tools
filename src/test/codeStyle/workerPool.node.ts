@@ -17,6 +17,9 @@ const workerEntry = process.env.CODE_STYLE_NODE_TEST_WORKER ?? path.resolve(__di
 const fixture = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/worker-probe.cjs');
 const bslProbe = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/worker-bsl-probe.cjs');
 const bslEntry = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/worker-bsl-entry.cjs');
+const semanticsConsumer = require(path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/query-semantics-consumer.cjs')) as {
+	text(ambiguous: boolean): string;
+};
 const settings = { enabled: true, configuredEnabled: true, area: 'bsl', category: 'style', severity: 'warning',
 	options: {}, revision: 'r1' } as const;
 const ref = { kind: 'module', path: fixture, fingerprint: fingerprint(fixture), id: 'worker-probe', definitionRevision: 1, settings } as const;
@@ -325,6 +328,16 @@ test('the assigned Worker shares query analysis and preserves both temporary tab
 	const result = await pool.execute(assignment, never, () => never, unexpectedSource);
 	completed(result, [['target'], ['target']]);
 });
+
+for (const ambiguous of [false, true]) {
+	test('Worker: semantic context for self-join, ambiguous=' + ambiguous, { timeout: 15_000 }, async t => {
+		const { pool, file, rule } = await bslScenario(t);
+		const expectedText = semanticsConsumer.text(ambiguous);
+		await fs.writeFile(file, '\ufeff' + expectedText);
+		const assignment = directTask(file, [await rule('query-semantics', { expectedText, ambiguous })]);
+		completed(await pool.execute(assignment, never, () => never, unexpectedSource), [['target']]);
+	});
+}
 
 test('the assigned Worker reads lazily and shares a frozen BSL snapshot and analysis', { timeout: 15_000 }, async t => {
 	const { pool, file, measurements, rule } = await bslScenario(t);

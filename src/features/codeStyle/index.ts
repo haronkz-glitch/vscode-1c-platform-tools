@@ -1,6 +1,11 @@
 export { registerCodeStyleFeature, getCodeStyleService } from './registerCodeStyleFeature';
 export type { CodeStyleService } from './service';
 export type {
-	RuleDefinition, RuleArea, RuleCategory, SourceKind, Issue, IssueFilter, IssueQueryResult, ScanScope, ScanResult,
+	RuleContext, RuleDefinition, RuleArea, RuleCategory, SourceKind, Issue, IssueFilter, IssueQueryResult, ScanScope, ScanResult,
 	SourceSettingsChange, SourceSettingsEntry, SourceSettingsState,
 } from './core/types';
+export type { QuerySemanticAnalysisResult, QuerySemanticPackage, QueryTempTableState, QueryColumns } from './analysis/sdbl/semanticTypes';
+export type {
+	QueryCondition, QueryFieldBinding, QueryMembership, QueryMembershipPair, QueryProjectedColumn, QueryProjection,
+	QueryResolvedExpression, QueryScope, QuerySourceAccess,
+} from './analysis/sdbl/sourceResolutionTypes';

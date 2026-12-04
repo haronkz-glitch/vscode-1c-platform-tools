@@ -56,6 +56,7 @@ suite('Code Style: пользовательское правило read-attribut
 			read: async () => snapshot,
 			analyzeBsl: async () => analyzeBsl(snapshot, token),
 			analyzeQueries: async () => assert.fail('Правило запросило анализ запросов'),
+			analyzeQuerySemantics: async () => assert.fail('Правило запросило семантический анализ запросов'),
 			readConfiguration: async () => assert.fail('Тест предоставляет сведения о метаданных через readBslMetadata'),
 			readRelated: async () => assert.fail('Тест предоставляет сведения о метаданных через readBslMetadata'),
 			readBslMetadata: async (kind, name) => kind === undefined ? owner :

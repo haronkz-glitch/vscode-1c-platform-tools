@@ -10,6 +10,7 @@ module.exports = (id, action, prefetch) => ({
 		area: 'bsl', category: 'style', defaultEnabled: true, defaultSeverity: 'warning', sourceKinds: ['bsl'],
 		prefetch: prefetch && isMainThread ? ['target'] : undefined,
 		async check(context) {
+			if (action === 'query-semantics') { return require('./query-semantics-consumer.cjs')(context); }
 			const state = globalThis.bslProbe;
 			const { readsAtStart, expectedText } = context.settings.options;
 			if (readsAtStart !== undefined) { assert.equal(Atomics.load(state.counters, 0), readsAtStart); }

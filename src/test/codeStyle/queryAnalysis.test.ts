@@ -9,6 +9,25 @@ async function analyze(text: string) {
 }
 
 suite('Code Style: анализ запросов', () => {
+	test('ADD после поля отличается от псевдонима Add', async () => {
+		const queries = [
+			'SELECT TOP 1 T.A ADD Temp FROM Temp AS T',
+			'SELECT T.A AS Add FROM T',
+			'SELECT T.A Add FROM T',
+			'SELECT T.A Add ADD Temp FROM T',
+			'ВЫБРАТЬ ПЕРВЫЕ 1 Т.Код ДОБАВИТЬ ВТ ИЗ ВТ КАК Т',
+		];
+		for (const [index, query] of queries.entries()) {
+			const result = await analyze('Procedure Test()\nQ = "' + query + '";\nEndProcedure');
+			assert.equal(result.status, 'ready');
+			assert.deepEqual(result.model.skippedPackages, [], query);
+			const instruction = result.model.packages[0].instructions[0];
+			assert.equal(instruction.kind, 'select');
+			assert.equal(instruction.target?.kind, index === 0 || index === 3 || index === 4 ? 'add' : undefined, query);
+			assert.equal(instruction.first.fields[0].alias?.text, index === 0 || index === 4 ? undefined : 'Add', query);
+		}
+	});
+
 	test('Пакеты с ВТ сохраняют инструкции, псевдонимы, пропущенный аргумент и координаты', async () => {
 		const text = [
 			'Процедура Тест()',

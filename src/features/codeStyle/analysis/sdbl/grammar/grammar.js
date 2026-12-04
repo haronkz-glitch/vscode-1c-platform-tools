@@ -26,6 +26,9 @@ module.exports = grammar({
 
   word: ($) => $.identifier,
 
+  // After a projected value, ADD can be an alias or start the append clause.
+  conflicts: ($) => [[$.field]],
+
   rules: {
     source_file: ($) => choice($.query_package, seq($._package_element, optional(';'))),
 
@@ -174,14 +177,14 @@ module.exports = grammar({
     field_list: ($) => choice($.wildcard, sepBy1(',', $.field)),
 
     field: ($) =>
-      prec.right(seq(
+      seq(
         field('value', choice(
           $.nested_table_field_expression,
           $.empty_table_expression,
           $.query_expression,
         )),
         optional($.field_alias),
-      )),
+      ),
 
     field_alias: ($) => seq(optional($.AS_KEYWORD), $._alias_identifier),
 
