@@ -1,0 +1,5 @@
+{
+  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/config.schema.json",
+  "grammars": [{ "name": "sdbl", "scope": "source.sdbl", "path": "." }],
+  "metadata": { "version": "0.1.7", "license": "MIT" }
+}

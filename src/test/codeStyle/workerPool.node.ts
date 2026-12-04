@@ -316,6 +316,16 @@ test('UTF-8 BOM helper preserves exact text and leaves ambiguous or broken data 
 	}
 });
 
+test('the assigned Worker shares query analysis and preserves both temporary table packages', { timeout: 15_000 }, async t => {
+	const { pool, file, rule } = await bslScenario(t);
+	const expectedText = 'Процедура Тест()\nА = "ВЫБРАТЬ 1 КАК Код ПОМЕСТИТЬ ВТ; ВЫБРАТЬ Типы.Код ИЗ ВТ КАК Типы";\n' +
+		'Б = "ВЫБРАТЬ 1 КАК Код ПОМЕСТИТЬ ВТ2 ИЗ РегистрНакопления.Товары.Обороты(&Начало, &Конец, День, ); ВЫБРАТЬ ВТ2.Код ИЗ ВТ2";\nКонецПроцедуры';
+	await fs.writeFile(file, '\ufeff' + expectedText);
+	const assignment = directTask(file, [await rule('queries', { expectedText }), await rule('queries', { expectedText })]);
+	const result = await pool.execute(assignment, never, () => never, unexpectedSource);
+	completed(result, [['target'], ['target']]);
+});
+
 test('the assigned Worker reads lazily and shares a frozen BSL snapshot and analysis', { timeout: 15_000 }, async t => {
 	const { pool, file, measurements, rule } = await bslScenario(t);
 	const expectedText = 'Перем Проба;\r\n// 😀\n';
