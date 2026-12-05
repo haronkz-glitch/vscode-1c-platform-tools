@@ -28,6 +28,7 @@ suite('Code Style: сервис', () => {
 		const controlSource = 'Test Syntax Check';
 		control.source = controlSource;
 		const syntax = vscode.languages.createDiagnosticCollection('test-code-style-isolation');
+		await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
 		const diagnostics = (source: string) => vscode.languages.getDiagnostics(uri).filter(item => item.source === source);
 		const verifyCleared = () => {
 			assert.deepStrictEqual(diagnostics('1C Code Style'), []);
@@ -38,6 +39,14 @@ suite('Code Style: сервис', () => {
 			for (const invalidate of [true, false]) {
 				open(publishToProblems);
 				assert.strictEqual(Boolean(service['publisher']), publishToProblems);
+				assert.ok(service['editorDecorations']);
+				const component = service['editorDecorations'];
+				const apply = component['apply'].bind(component);
+				let rendered: readonly vscode.DecorationOptions[] = [];
+				component['apply'] = (editor, decorations) => {
+					rendered = decorations ? Object.values(decorations).flat() : [];
+					apply(editor, decorations);
+				};
 				verifyCleared();
 				service.addUserRule(rule(ruleId));
 				const store = service['store'];
@@ -46,6 +55,8 @@ suite('Code Style: сервис', () => {
 				const ticket = store.ticket({ ...await e.ticket(1, ruleId), settingsRevision,
 					ruleDefinitionRevision: service['rules'].revisionOf(ruleId)! });
 				assert.ok(await store.commit(ticket, [issue]));
+				assert.equal(rendered.length, 1);
+				assert.ok((rendered[0].hoverMessage as vscode.MarkdownString[])[0].value.includes('publication-probe'));
 				assert.deepStrictEqual(service.getIssues({ ruleId }).issues.map(item =>
 					[item.ruleId, item.message, item.severity, item.location]), [[ruleId, message, severity, location]]);
 				assert.deepStrictEqual(diagnostics('1C Code Style').map(item => [item.code, item.message, item.severity, item.range]),
@@ -60,6 +71,7 @@ suite('Code Style: сервис', () => {
 				verifyCleared();
 			}
 		} finally {
+			await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
 			syntax.dispose();
 		}
 	};

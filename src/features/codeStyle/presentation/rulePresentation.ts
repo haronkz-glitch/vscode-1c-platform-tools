@@ -32,12 +32,13 @@ export function groupIcon(key: GroupKey, extensionUri: vscode.Uri): vscode.TreeI
 	return new vscode.ThemeIcon(icon, color ? new vscode.ThemeColor(color) : undefined);
 }
 
-export function ruleTooltip(ruleId: string, rule?: RuleDescriptor, details: readonly string[] = []): vscode.MarkdownString {
+export function ruleTooltip(ruleId: string, rule?: Pick<RuleDescriptor, 'title' | 'description' | 'references'>,
+	details: readonly string[] = [], includeDescription = true): vscode.MarkdownString {
 	const md = new vscode.MarkdownString();
 	md.appendText(rule ? `${rule.title} (${ruleId})` : ruleId);
 	const paragraph = (text: string) => md.appendMarkdown('\n\n').appendText(text);
 	for (const detail of details) { paragraph(detail); }
-	if (rule?.description) { paragraph(rule.description); }
+	if (includeDescription && rule?.description) { paragraph(rule.description); }
 	for (const ref of rule?.references ?? []) {
 		if (!/^https?:\/\//i.test(ref.url) || !URL.canParse(ref.url)) { continue; }
 		const url = new URL(ref.url).href.replace(/[()\\]/g, c => '%' + c.charCodeAt(0).toString(16));

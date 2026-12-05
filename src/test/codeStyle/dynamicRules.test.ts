@@ -38,6 +38,7 @@ import { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetad
 import * as projectSource from '../../features/codeStyle/sources/projectSource';
 import * as sourceSettings from '../../features/codeStyle/sources/sourceSettings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
+import { CodeStyleEditorIssueDecorations } from '../../features/codeStyle/presentation/editorIssueDecorations';
 import { logger } from '../../shared/logger';
 import * as trust from '../../shared/workspaceTrust';
 import * as validateRule from '../../features/codeStyle/core/validateRule';
@@ -152,6 +153,7 @@ suite('Code Style: динамическое управление правила�
 			'./sources/bslSource': { BslSourceProvider }, './sources/metadataSource': { MetadataSourceProvider },
 			'./sources/queryMetadataSource': { QueryMetadataSource },
 			'./presentation/problemsPublisher': { CodeStyleProblemsPublisher }, './actions/registry': { ActionRegistry },
+			'./presentation/editorIssueDecorations': { CodeStyleEditorIssueDecorations },
 			'./actions/dispatcher': { ActionDispatcher }, './actions/registerActions': { registerActions },
 			'./rules/registerRules': { registerRules: (rules: RuleRegistry) => builtins.forEach(def => rules.register(def)) },
 		}));

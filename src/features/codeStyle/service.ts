@@ -22,6 +22,7 @@ import { MetadataSourceProvider } from './sources/metadataSource';
 import { QueryMetadataSource } from './sources/queryMetadataSource';
 import { knownSettingsProject, resolveSettingsProjectRoot } from './sources/projectSource';
 import { describeSources, resolveSettingsProject } from './sources/sourceSettings';
+import { CodeStyleEditorIssueDecorations } from './presentation/editorIssueDecorations';
 import { CodeStyleProblemsPublisher } from './presentation/problemsPublisher';
 import { registerRules } from './rules/registerRules';
 import { ActionRegistry } from './actions/registry';
@@ -65,6 +66,7 @@ export class CodeStyleService implements vscode.Disposable {
 	private readonly scheduler: ScanScheduler;
 	private readonly dispatcher: ActionDispatcher;
 	private readonly publisher?: CodeStyleProblemsPublisher;
+	private readonly editorDecorations: CodeStyleEditorIssueDecorations;
 	private readonly events: CodeStyleEvents;
 	private readonly modes: CheckModeProjects;
 	private readonly lifecycleSubscriptions: vscode.Disposable;
@@ -134,6 +136,7 @@ export class CodeStyleService implements vscode.Disposable {
 		}, (effect) => effect === 'read' || effect === 'settingsWrite');
 		this.events = new CodeStyleEvents(this.rules, this.settings, this.store, this.scheduler,
 			(event) => this.settingsEmitter.fire(event), this.modes);
+		this.editorDecorations = new CodeStyleEditorIssueDecorations(this.store, id => this.rules.get(id));
 	}
 	readonly onDidChangeScanState = (listener: (state: ScanResult) => unknown, thisArgs?: unknown,
 		disposables?: vscode.Disposable[]): vscode.Disposable =>
@@ -384,6 +387,7 @@ export class CodeStyleService implements vscode.Disposable {
 		this.modes.dispose();
 		this.scheduler.dispose();
 		this.publisher?.dispose();
+		this.editorDecorations.dispose();
 		this.store.dispose();
 		this.settingsEmitter.dispose();
 		this.rulesEmitter.dispose();
