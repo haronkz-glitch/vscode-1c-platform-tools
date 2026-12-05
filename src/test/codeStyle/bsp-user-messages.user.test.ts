@@ -75,6 +75,8 @@ function contextFor(lines: readonly string[], fixture: ModuleFixture = {},
 		cancellation: token,
 		read: async () => snapshot,
 		analyzeBsl: async () => analyzeBsl(snapshot, token),
+		analyzeQueries: async () => assert.fail('Правило запросило анализ запросов'),
+		analyzeQuerySemantics: async () => assert.fail('Правило запросило семантический анализ запросов'),
 		readConfiguration: async () => assert.fail('Не требуется чтение конфигурации'),
 		readRelated,
 	};

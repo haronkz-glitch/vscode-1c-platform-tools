@@ -10,6 +10,7 @@ module.exports = (id, action, prefetch) => ({
 		area: 'bsl', category: 'style', defaultEnabled: true, defaultSeverity: 'warning', sourceKinds: ['bsl'],
 		prefetch: prefetch && isMainThread ? ['target'] : undefined,
 		async check(context) {
+			if (action === 'query-semantics') { return require('./query-semantics-consumer.cjs')(context); }
 			const state = globalThis.bslProbe;
 			const { readsAtStart, expectedText } = context.settings.options;
 			if (readsAtStart !== undefined) { assert.equal(Atomics.load(state.counters, 0), readsAtStart); }
@@ -30,6 +31,23 @@ module.exports = (id, action, prefetch) => ({
 				assert.equal(await context.analyzeBsl(), model);
 				state.model ??= model;
 				assert.equal(model, state.model);
+			}
+			if (action === 'queries') {
+				const result = await context.analyzeQueries();
+				assert.strictEqual(await context.analyzeQueries(), result);
+				state.queryModel ??= result;
+				assert.strictEqual(result, state.queryModel);
+				assert.equal(result.status, 'ready');
+				assert.deepEqual(result.model.skippedPackages, []);
+				assert.deepEqual(result.model.packages.map(item => item.instructions.length), [2, 2]);
+				const first = result.model.packages[0].instructions[1].first.fields[0].expression;
+				assert.deepEqual(first.segments.map(item => item.text), ['Типы', 'Код']);
+				const source = result.model.packages[1].instructions[0].first.sources[0];
+				assert.equal(source.kind, 'virtual-table');
+				assert.equal(source.arguments.length, 4);
+				assert.equal(source.arguments[3], null);
+				assert(Object.isFrozen(result.model.packages));
+				return [];
 			}
 			const snapshot = action === 'related' ? await context.readRelated(context.target.uri) : await context.read();
 			assert(Object.isFrozen(snapshot));

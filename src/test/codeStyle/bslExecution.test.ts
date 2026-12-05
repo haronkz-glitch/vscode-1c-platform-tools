@@ -2,6 +2,8 @@ import * as assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
+import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import type { BslAnalysisResult } from '../../features/codeStyle/analysis/bsl/types';
 import * as normalization from '../../features/codeStyle/core/normalizeIssues';
 import * as errors from '../../features/codeStyle/core/sourceError';
@@ -17,6 +19,10 @@ import * as projects from '../../features/codeStyle/sources/projectSource';
 import { logger } from '../../shared/logger';
 import { deferred, effective, environment, rule, token, type Environment } from './helpers';
 import { loadSubject } from './loadSubject';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+
+const semanticsConsumer = require(fixturePath('codeStyle', 'query-semantics-consumer.cjs')) as
+	RuleDefinition['check'] & { text(ambiguous: boolean): string };
 
 suite('Code Style: общий контекст BSL', () => {
 	let e: Environment;
@@ -25,10 +31,14 @@ suite('Code Style: общий контекст BSL', () => {
 	let relatedReads: string[];
 	let ownershipChecks: string[];
 	let failAnalysis: boolean;
+	let queryAnalyses: number;
+	let semanticAnalyses: number;
 	const provider = new BslSourceProvider();
 	setup(async () => {
 		e = await environment();
 		analyses = 0;
+		queryAnalyses = 0;
+		semanticAnalyses = 0;
 		failAnalysis = false;
 		relatedReads = [];
 		ownershipChecks = [];
@@ -37,6 +47,14 @@ suite('Code Style: общий контекст BSL', () => {
 				analyses++;
 				if (failAnalysis) { throw new Error('Ошибка анализатора'); }
 				return analyzeBsl(...args);
+			} },
+			'../analysis/sdbl/analyzeQueries': { analyzeQueries: async (...args: Parameters<typeof analyzeQueries>) => {
+				queryAnalyses++;
+				return analyzeQueries(...args);
+			} },
+			'../analysis/sdbl/analyzeQuerySemantics': { analyzeQuerySemantics: async (...args: Parameters<typeof analyzeQuerySemantics>) => {
+				semanticAnalyses++;
+				return analyzeQuerySemantics(...args);
 			} },
 			'./freezeSnapshot': versions, './normalizeIssues': normalization, './sourceError': errors,
 		});
@@ -178,6 +196,124 @@ suite('Code Style: общий контекст BSL', () => {
 			assert.equal(analyses, 1);
 		} finally { one.dispose(); }
 	});
+
+	test('Анализ запросов ленив и разделяется правилами в рамках одного запуска', async () => {
+		const results: unknown[] = [];
+		const check: RuleDefinition['check'] = async ctx => {
+			const pair = await Promise.all([ctx.analyzeQueries(), ctx.analyzeQueries()]);
+			assert.strictEqual(pair[0], pair[1]);
+			results.push(pair[0]);
+			return [];
+		};
+		await run([rule('text')]);
+		assert.equal(queryAnalyses, 0);
+		for (let i = 0; i < 2; i++) {
+			const result = await run([rule('query-a', { check }), rule('query-b', { check })]);
+			assert.deepEqual(result.pairs.map(pair => pair.status), ['completed', 'completed']);
+		}
+		assert.equal(queryAnalyses, 2);
+		assert.equal(analyses, 2);
+		assert.strictEqual(results[0], results[1]);
+		assert.strictEqual(results[2], results[3]);
+		assert.notStrictEqual(results[0], results[2]);
+		assert.equal(semanticAnalyses, 0);
+	});
+
+	test('Семантический анализ ленив и разделяется правилами в рамках запуска', async () => {
+		const results: unknown[] = [];
+		const check: RuleDefinition['check'] = async ctx => {
+			const [first, second] = await Promise.all([ctx.analyzeQuerySemantics(), ctx.analyzeQuerySemantics()]);
+			assert.strictEqual(first, second);
+			results.push(first);
+			return [];
+		};
+		for (let i = 0; i < 2; i++) {
+			const result = await run([rule('semantic-a', { check }), rule('semantic-b', { check })]);
+			assert.deepEqual(result.pairs.map(pair => pair.status), ['completed', 'completed']);
+		}
+		assert.equal(semanticAnalyses, 2);
+		assert.strictEqual(results[0], results[1]);
+		assert.strictEqual(results[2], results[3]);
+		assert.notStrictEqual(results[0], results[2]);
+	});
+
+	test('Семантика недоступна для цели метаданных', async () => {
+		const definition = rule('metadata-semantics', { sourceKinds: ['metadata'], check: async ctx => {
+			await ctx.analyzeQuerySemantics();
+			return [];
+		} });
+		const result = await engine.checkTarget(e.project, { ...e.target, sourceKind: 'metadata' }, provider,
+			[definition], { 'metadata-semantics': effective }, token, () => 0);
+		assert.equal(result.pairs[0].error?.code, 'unsupportedSource');
+		assert.equal(semanticAnalyses, 0);
+	});
+
+	test('Отмена одного правила не отменяет общий семантический анализ', async () => {
+		const cancellation = new vscode.CancellationTokenSource();
+		try {
+			const result = await run([rule('cancel-semantic', { check: async ctx => {
+				cancellation.cancel();
+				await ctx.analyzeQuerySemantics();
+				return [];
+			} }), rule('next-semantic', { check: async ctx => {
+				await ctx.analyzeQuerySemantics();
+				return [];
+			} })], id => id === 'cancel-semantic' ? cancellation.token : token);
+			assert.deepEqual(result.pairs.map(pair => pair.status), ['cancelled', 'completed']);
+			assert.equal(semanticAnalyses, 1);
+		} finally { cancellation.dispose(); }
+	});
+
+	test('Host передаёт через контекст оба пакета с временными таблицами', async () => {
+		const text = 'Процедура Тест()\nА = "ВЫБРАТЬ 1 КАК Код ПОМЕСТИТЬ ВТ; ВЫБРАТЬ Типы.Код ИЗ ВТ КАК Типы";\n' +
+			'Б = "ВЫБРАТЬ 1 КАК Код ПОМЕСТИТЬ ВТ2 ИЗ РегистрНакопления.Товары.Обороты(&Начало, &Конец, День, ); ВЫБРАТЬ ВТ2.Код ИЗ ВТ2";\nКонецПроцедуры';
+		await vscode.workspace.fs.writeFile(vscode.Uri.parse(e.target.uri), new TextEncoder().encode(text));
+		e.target = { ...e.target, sourceVersion: await versions.persistedVersion(e.target.uri) };
+		const result = await run([rule('queries', { check: async ctx => {
+			const analysis = await ctx.analyzeQueries();
+			assert.equal(analysis.status, 'ready');
+			assert.deepEqual(analysis.model.skippedPackages, []);
+			assert.deepEqual(analysis.model.packages.map(item => item.instructions.length), [2, 2]);
+			const read = analysis.model.packages[0].instructions[1];
+			assert.equal(read.kind, 'select');
+			const field = read.first.fields[0].expression;
+			assert.equal(field.kind, 'name');
+			if (field.kind === 'name') { assert.deepEqual(field.segments.map(item => item.text), ['Типы', 'Код']); }
+			const create = analysis.model.packages[1].instructions[0];
+			assert.equal(create.kind, 'select');
+			const source = create.first.sources[0];
+			assert.equal(source.kind, 'virtual-table');
+			if (source.kind === 'virtual-table') { assert.equal(source.arguments.length, 4); assert.equal(source.arguments[3], null); }
+			return [];
+		} })]);
+		assert.deepEqual(result.pairs.map(pair => pair.status), ['completed']);
+		const cancellation = new vscode.CancellationTokenSource();
+		try {
+			const cancelled = await run([rule('cancel-query', { check: async ctx => {
+				cancellation.cancel();
+				await ctx.analyzeQueries();
+				return [];
+			} }), rule('next-query', { check: async ctx => {
+				const analysis = await ctx.analyzeQueries();
+				assert.equal(analysis.status, 'ready');
+				assert.deepEqual(analysis.model.packages.map(item => item.instructions.length), [2, 2]);
+				return [];
+			} })], id => id === 'cancel-query' ? cancellation.token : token);
+			assert.deepEqual(cancelled.pairs.map(pair => pair.status), ['cancelled', 'completed']);
+		} finally { cancellation.dispose(); }
+	});
+
+	for (const ambiguous of [false, true]) {
+		test('Host: семантический контекст самосоединения, неоднозначность=' + ambiguous, async () => {
+			const expectedText = semanticsConsumer.text(ambiguous);
+			await vscode.workspace.fs.writeFile(vscode.Uri.parse(e.target.uri), new TextEncoder().encode(expectedText));
+			e.target = { ...e.target, sourceVersion: await versions.persistedVersion(e.target.uri) };
+			const definition = rule('semantics', { check: semanticsConsumer });
+			const result = await engine.checkTarget(e.project, e.target, provider, [definition],
+				{ semantics: { ...effective, options: { expectedText, ambiguous } } }, token, () => 0);
+			assert.equal(result.pairs[0].status, 'completed', result.pairs[0].error?.message ?? 'Host result');
+		});
+	}
 
 	test('Ошибка анализа повторно не запускает его и сохраняет результат текстового правила', async () => {
 		failAnalysis = true;

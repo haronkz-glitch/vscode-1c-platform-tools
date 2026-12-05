@@ -5,11 +5,23 @@
  */
 import * as esbuild from 'esbuild';
 import * as fs from 'node:fs';
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const watch = process.argv.includes('--watch');
+
+const require = createRequire(import.meta.url);
+const sdblGrammar = path.join(__dirname, 'src', 'features', 'codeStyle', 'analysis', 'sdbl', 'grammar');
+const sdblResources = path.join(__dirname, 'out', 'codeStyle', 'sdbl');
+const treeSitterWasm = require.resolve('web-tree-sitter/web-tree-sitter.wasm');
+
+fs.mkdirSync(sdblResources, { recursive: true });
+fs.copyFileSync(treeSitterWasm, path.join(sdblResources, 'web-tree-sitter.wasm'));
+fs.copyFileSync(path.join(path.dirname(treeSitterWasm), 'LICENSE'), path.join(sdblResources, 'web-tree-sitter.LICENSE'));
+fs.copyFileSync(path.join(sdblGrammar, 'tree-sitter-sdbl.wasm'), path.join(sdblResources, 'tree-sitter-sdbl.wasm'));
+fs.copyFileSync(path.join(sdblGrammar, 'LICENSE'), path.join(sdblResources, 'tree-sitter-sdbl.LICENSE'));
 
 const srcTestDir = path.join(__dirname, 'src', 'test');
 const testEntryPoints = fs.existsSync(srcTestDir)
