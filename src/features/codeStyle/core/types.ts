@@ -419,8 +419,16 @@ export interface IssueTreeFileKey extends IssueTreeBranch {
 	readonly projectKey: string;
 	readonly uri: string;
 }
+export interface IssueTreeFileContext {
+	readonly project: ProjectRef;
+	/** Primary location spelling when it differs from the canonical file key. */
+	readonly uri?: string;
+	/** For a checked target on this file, with the original URI spelling. */
+	readonly target?: Pick<TargetDescriptor, 'uri' | 'sourceKey' | 'sourceRoot' | 'format' | 'objectType' | 'name'>;
+}
 export interface IssueTreeFileSummary extends IssueTreeFileKey {
 	readonly count: number;
+	readonly context?: IssueTreeFileContext;
 }
 export interface IssueTreeSummary {
 	readonly total: number;

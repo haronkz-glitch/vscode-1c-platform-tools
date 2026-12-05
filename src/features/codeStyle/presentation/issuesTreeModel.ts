@@ -1,8 +1,8 @@
 import {
 	RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type Issue, type IssueGrouping, type IssueGroupKey,
-	type IssueTreeBranch, type IssueTreeFileKey, type IssueTreeFileSummary, type RuleDescriptor,
+	type IssueTreeBranch, type IssueTreeFileContext, type IssueTreeFileKey, type RuleDescriptor,
 } from '../core/types';
-import { compareText } from '../core/identity';
+import type { IssueFileMetadata } from './issueFileMetadata';
 
 export const GROUPS = { category: RULE_CATEGORIES, area: RULE_AREAS, severity: SEVERITIES };
 export type Grouping = IssueGrouping;
@@ -26,7 +26,21 @@ export interface RuleNode extends IssueTreeBranch {
 export interface FileNode extends IssueTreeFileKey {
 	kind: 'file';
 	id: string;
+	rule: RuleNode;
+	owner?: ObjectNode;
+	context?: IssueTreeFileContext;
+	metadata?: IssueFileMetadata;
+	count: number;
+}
+
+export interface ObjectNode {
+	kind: 'object';
+	id: string;
 	parent: RuleNode;
+	projectKey: string;
+	metadata: IssueFileMetadata;
+	modules: FileNode[];
+	descriptionFile?: FileNode;
 	count: number;
 }
 
@@ -37,7 +51,9 @@ export interface IssueNode {
 	rule?: RuleDescriptor;
 }
 
-export type IssuesTreeNode = GroupNode | RuleNode | FileNode | IssueNode;
+export type RuleChild = ObjectNode | FileNode;
+export type ChangedNode = GroupNode | RuleNode | RuleChild;
+export type IssuesTreeNode = ChangedNode | IssueNode;
 
 export function ruleOrder(a: RuleNode, b: RuleNode): number {
 	return (a.rule?.title ?? a.ruleId).localeCompare(b.rule?.title ?? b.ruleId, 'ru') || a.ruleId.localeCompare(b.ruleId);
@@ -47,18 +63,29 @@ export function fileId(key: IssueTreeFileKey): string {
 	return JSON.stringify(['file', key.grouping, key.groupKey, key.ruleId, key.projectKey, key.uri]);
 }
 
-export function fileNode(parent: RuleNode, file: IssueTreeFileSummary): FileNode {
-	return { ...file, kind: 'file', id: fileId(file), parent };
+export function objectDisplayNode(owner: ObjectNode): RuleChild {
+	return owner.metadata.standalone && !owner.descriptionFile && owner.modules.length === 1
+		? owner.modules[0] : owner;
 }
 
-/** Store returns the initial array ordered by projectKey, then canonical URI. */
-export function filePosition(files: FileNode[], key: IssueTreeFileKey): number {
-	let low = 0, high = files.length;
-	while (low < high) {
-		const mid = Math.floor((low + high) / 2);
-		const file = files[mid];
-		const order = compareText(file.projectKey, key.projectKey) || compareText(file.uri, key.uri);
-		if (order < 0) { low = mid + 1; } else { high = mid; }
-	}
-	return low;
+export function treeParent(node: ChangedNode): ChangedNode | undefined {
+	if (node.kind === 'group') { return undefined; }
+	if (node.kind !== 'file') { return node.parent; }
+	const owner = node.owner;
+	return owner && objectDisplayNode(owner) === owner ? owner : node.rule;
+}
+
+export function sameFileContext(a?: IssueTreeFileContext, b?: IssueTreeFileContext): boolean {
+	if (a === b) { return true; }
+	if (!a || !b || a.uri !== b.uri) { return false; }
+	const { project: previous } = a;
+	const { project: current } = b;
+	if (previous !== current && (previous.root !== current.root || previous.layout !== current.layout ||
+		previous.excludedRoots.length !== current.excludedRoots.length ||
+		previous.excludedRoots.some((root, index) => root !== current.excludedRoots[index]))) { return false; }
+	const first = a.target;
+	const second = b.target;
+	return first === second || !!first && !!second && first.uri === second.uri && first.sourceKey === second.sourceKey &&
+		first.sourceRoot === second.sourceRoot && first.format === second.format &&
+		first.objectType === second.objectType && first.name === second.name;
 }

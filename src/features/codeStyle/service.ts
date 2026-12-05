@@ -337,8 +337,8 @@ export class CodeStyleService implements vscode.Disposable {
 			.map(({ id, showSuccessBadge }) => ({ id, showSuccessBadge }));
 	}
 	getIssueTreeSummary(grouping: IssueGrouping) { return this.store.getIssueTreeSummary(grouping); }
-	getIssueTreeFiles(branch: IssueTreeBranch) { return this.store.getIssueTreeFiles(branch); }
-	getIssueTreeFile(key: IssueTreeFileKey) { return this.store.getIssueTreeFile(key); }
+	getIssueTreeFiles(branch: IssueTreeBranch, withContext?: boolean) { return this.store.getIssueTreeFiles(branch, withContext); }
+	getIssueTreeFile(key: IssueTreeFileKey, withContext?: boolean) { return this.store.getIssueTreeFile(key, withContext); }
 	getIssueTreeIssues(key: IssueTreeFileKey) { return this.store.getIssueTreeIssues(key); }
 	getIssues(filter?: IssueFilter): IssueQueryResult;
 	getIssues(filter: IssueFilter, options: { includeScans: false }): Pick<IssueQueryResult, 'issues' | 'pairStates'>;

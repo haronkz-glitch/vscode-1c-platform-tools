@@ -85,7 +85,7 @@ suite('Code Style: дерево замечаний', () => {
 				assert.equal(calls.leaves, before.leaves);
 				assert.equal(files.length, 2);
 				assert.deepEqual(files.map(f => f.projectKey), [env.project.key, second.project.key].sort());
-				assert.ok(files.every(f => f.count === 2 && /module\.bsl \(2\)$/i.test(String(provider.getTreeItem(f).label))));
+				assert.ok(files.every(f => f.count === 2 && /ОбщийМодуль\.Test \(2\)$/.test(String(provider.getTreeItem(f).label))));
 				assert.notEqual(provider.getTreeItem(files[0]).description, provider.getTreeItem(files[1]).description);
 				assert.notEqual(files[0].id, files[1].id);
 				for (const file of files) {

@@ -1,5 +1,4 @@
 import * as assert from 'node:assert/strict';
-import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -28,6 +27,17 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		const publisher = new CodeStyleProblemsPublisher(e.store);
 		const tree = treeHarness(e.store, e.root);
 		tree.provider.setGrouping('area');
+		let classifications = 0, classificationMs = 0, summariesMs = 0;
+		const classify = tree.provider['classifyFile'];
+		tree.provider['classifyFile'] = (...args) => {
+			const start = performance.now();
+			try { classifications++; return classify(...args); } finally { classificationMs += performance.now() - start; }
+		};
+		const fileSummaries = e.store.getIssueTreeFiles.bind(e.store);
+		e.store.getIssueTreeFiles = (...args) => {
+			const start = performance.now();
+			try { return fileSummaries(...args); } finally { summariesMs += performance.now() - start; }
+		};
 		tree.provider.getChildren().forEach(group => tree.provider.getTreeItem(group));
 		const seenLeaves = new WeakSet<object>();
 		let issueNodes = 0;
@@ -118,7 +128,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		try {
 			for (let i = 1; i < 3000; i += 32) {
 				await Promise.all(Array.from({ length: Math.min(32, 3000 - i) }, (_, j) =>
-					fs.writeFile(path.join(e.dir, 'Module-' + (i + j) + '.bsl'), '// synthetic')));
+					e.write((i + j) % 2 ? 'Documents/Document-' + (i + j) + '/Ext/ObjectModule.bsl' : 'Module-' + (i + j) + '.bsl', '// synthetic')));
 			}
 			memory('beforeScan');
 			started = performance.now();
@@ -143,17 +153,24 @@ suite('Code Style: нагрузка дерева и смешанного про�
 			memory('collapsed');
 			const [ruleNode] = measure('groupMs', () => childrenOfKind(provider, 'rule', group));
 			assert.equal(calls.lists + calls.leaves, 0);
-			const files = measure('filesMs', () => childrenOfKind(provider, 'file', ruleNode));
+			const entries = measure('filesMs', () => provider.getChildren(ruleNode));
+			const objects = entries.filter(node => node.kind === 'object');
+			const files = entries.flatMap(node => node.kind === 'object' ? node.modules : node.kind === 'file' ? [node] : []);
 			assert.equal(files.length, 3000);
+			assert.equal(objects.length, 1500);
+			assert.equal(classifications, 3000);
 			assert.equal(calls.leaves, 0);
 			assert.equal(issueNodes, 0);
-			const file = files[0];
+			const file = measure('objectMs', () => childrenOfKind(provider, 'file', objects[0])[0]);
+			await new Promise(resolve => setTimeout(resolve, 130));
 			let sequence = 1;
 			const replace = async (count: number) => {
 				perFile = count;
 				revision++;
-				const result = await planner.scan({ projectRoot: e.root, mode: 'partial', files: [file.uri], ruleIds: ['test-a'] },
+				const partialStart = performance.now();
+				const result = await planner.scan({ projectRoot: e.root, mode: 'partial', files: [file.context?.target?.uri ?? file.uri], ruleIds: ['test-a'] },
 					'file-' + (++sequence), sequence, token);
+				times['partial' + sequence + 'Ms'] = performance.now() - partialStart;
 				assert.equal(result.status, 'completed', JSON.stringify(result.errors));
 				assert.equal(result.issues, count);
 			};
@@ -161,6 +178,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 			await replace(100);
 			assert.deepEqual(await collapsedChange, [file]);
 			assert.deepEqual([calls.files, calls.leaves, calls.copies, calls.issueSorts, issueNodes], [1, 0, 0, 0, 0]);
+			assert.equal(classifications, 3000);
 			const leaves = measure('fileMs', () => childrenOfKind(provider, 'issue', file));
 			assert.equal(leaves.length, 100);
 			assert.equal(leaves[0].issue.message, 'BSL 2-0');
@@ -188,7 +206,8 @@ suite('Code Style: нагрузка дерева и смешанного про�
 			const bulk = nextTreeEvent(provider);
 			await replace(4096);
 			await bulk;
-			const largeFile = childrenOfKind(provider, 'file', ruleNode).find(node => node.id === file.id)!;
+			const largeFile = provider.getChildren(ruleNode).flatMap(node => node.kind === 'object' ? node.modules : node.kind === 'file' ? [node] : [])
+				.find(node => node.id === file.id)!;
 			assert.equal(childrenOfKind(provider, 'issue', largeFile).length, 4096);
 			provider.collapse(ruleNode);
 			assert.equal(provider['leaves'].size, 0);
@@ -202,7 +221,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 			assert.equal(issueNodes, 8392);
 			console.log('Task12 load ' + JSON.stringify({ os: os.release(), platform: process.platform, arch: process.arch,
 				vscode: vscode.version, node: process.versions.node, maxConcurrency: 8, metadata: 'synthetic descriptor',
-				bslWhenMetadata, storeEvents, treeEvents, issueNodes, calls, global, heapMiB,
+				bslWhenMetadata, storeEvents, treeEvents, issueNodes, classifications, classificationMs, summariesMs, calls, global, heapMiB,
 				times: Object.fromEntries(Object.entries({ ...times, ...scanTimes }).map(([k, v]) => [k, Number(v.toFixed(2))])) }));
 		} finally {
 			storeListener.dispose(); treeListener.dispose(); planner.dispose(); tree.dispose(); publisher.dispose();

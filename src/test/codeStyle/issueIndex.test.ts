@@ -109,9 +109,10 @@ suite('Code Style: индекс текущих замечаний', () => {
 		const subscription = e.store.onDidChange(change => events.push(change));
 		try {
 			const store = e.store;
-			const uri = canonicalFileUri(vscode.Uri.file(await e.write('Shared.bsl')).toString());
+			const primaryUri = vscode.Uri.file(await e.write('Shared.bsl')).toString();
+			const uri = canonicalFileUri(primaryUri);
 			const unrelated = vscode.Uri.file(await e.write('Related.bsl')).toString();
-			const location = { ...e.issue().location, uri };
+			const location = { ...e.issue().location, uri: primaryUri };
 			const base = { ...e.issue(), location, relatedLocations: [{ ...location, uri: unrelated }] };
 			const ticket = await e.ticket();
 			const also = { ...ticket, target: { ...ticket.target, targetKey: 'second-target' } };
@@ -125,9 +126,14 @@ suite('Code Style: индекс текущих замечаний', () => {
 			checkIndex(store);
 			const branch = { grouping: 'severity', groupKey: 'warning', ruleId: 'test-a' } as const;
 			const key = { ...branch, projectKey: e.project.key, uri };
-			assert.equal(store.getIssueTreeFile(key)?.count, 2);
+			assert.deepEqual(store.getIssueTreeFile(key), { ...key, count: 2 });
+			const context = { project: e.project, ...(primaryUri !== uri && { uri: primaryUri }) };
+			assert.deepEqual(store.getIssueTreeFile(key, true)?.context, context);
+			assert.deepEqual(store.getIssueTreeFiles(branch, true).find(file => file.projectKey === e.project.key)?.context, context);
 			assert.deepEqual(store.getIssueTreeFiles({ ...branch, groupKey: 'bsl' }), []);
-			assert.deepEqual(store.getIssueTreeIssues({ ...key, uri: unrelated }), []);
+			const relatedKey = { ...key, uri: canonicalFileUri(unrelated) };
+			assert.equal(store.getIssueTreeFile(relatedKey, true), undefined);
+			assert.deepEqual(store.getIssueTreeIssues(relatedKey), []);
 			await add([{ ...base, id: 'replaced', message: 'Другая позиция', severity: 'hint' }]);
 			assert.deepEqual(events.at(-1)!.issueBuckets.map(bucket => bucket.severity).sort(), ['hint', 'warning']);
 			assert.deepEqual(store.getIssueTreeIssues(key).map(issue => issue.id), ['second']);
@@ -142,5 +148,27 @@ suite('Code Style: индекс текущих замечаний', () => {
 			assert.deepEqual(events.at(-1)!.issueBuckets, []);
 			assert.ok(events.at(-1)!.uris.includes(canonicalFileUri(e.target.uri)));
 		} finally { subscription.dispose(); await other.cleanup(); }
+	});
+
+	test('034: контекст точной цели доступен по запросу и скрывается при конфликте раскладок', async () => {
+		const { store, project, target } = e;
+		const branch = { grouping: 'severity', groupKey: 'warning', ruleId: 'test-a' } as const;
+		assert.ok(await store.commit(await e.ticket(), [e.issue()]));
+		const [file] = store.getIssueTreeFiles(branch, true);
+		assert.equal(file.uri, canonicalFileUri(target.uri));
+		assert.equal(file.context?.target?.uri, target.uri);
+		assert.equal(file.context?.target?.sourceKey, target.sourceKey);
+		assert.equal(file.context?.target?.sourceRoot, target.sourceRoot);
+		assert.equal(file.context?.target?.format, target.format);
+		assert.deepEqual(store.getIssueTreeFile(file, true), file);
+		const otherTarget = { ...target, targetKey: 'other-target' };
+		const other = { ...await e.ticket(2), target: otherTarget, project: { ...project,
+			layout: { ...project.layout, configuration: { ...project.layout.configuration!, name: 'Другая конфигурация' } } } };
+		assert.ok(await store.commit(other, [{ ...e.issue('other'), targetKey: otherTarget.targetKey }]));
+		const ambiguous = store.getIssueTreeFile(file, true);
+		assert.equal(ambiguous?.count, 2);
+		assert.equal(ambiguous.context, undefined);
+		assert.ok(await store.commit({ ...other, sequence: 3 }, []));
+		assert.deepEqual(store.getIssueTreeFile(file, true), file);
 	});
 });

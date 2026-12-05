@@ -41,7 +41,7 @@ const SUFFIX_MODULES: Record<string, ModuleKind> = {
  * У общей команды файл называется CommandModule.bsl, а не Module.bsl.
  * Сверено с живыми проектами в обеих раскладках.
  */
-const SINGLE_MODULES: Record<string, ModuleKind> = {
+export const SINGLE_MODULES: Readonly<Record<string, ModuleKind>> = {
 	ОбщийМодуль: 'module',
 	HTTPСервис: 'module',
 	WebСервис: 'module',

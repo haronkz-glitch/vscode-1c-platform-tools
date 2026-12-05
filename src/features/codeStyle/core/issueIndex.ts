@@ -6,6 +6,7 @@ const groupKeys = { severity: SEVERITIES, area: RULE_AREAS, category: RULE_CATEG
 const groupings = ['severity', 'area', 'category'] as const;
 const fileId = (projectKey: string, uri: string) => JSON.stringify([projectKey, uri]);
 export type BucketChanges = Map<string, IssueBucketKey>;
+type FilePair = Pick<Issue, 'projectKey' | 'ruleId' | 'targetKey'> & { readonly locationUri: string };
 
 interface Partition {
 	key: IssueBucketKey;
@@ -101,6 +102,10 @@ export class IssueIndex {
 		return this.groups[grouping].get(groupKey)?.rules.get(ruleId);
 	}
 
+	private fileBucket(key: IssueTreeFileKey): FileBucket | undefined {
+		return this.rule(key)?.files.get(fileId(key.projectKey, key.uri));
+	}
+
 	files(branch: IssueTreeBranch): IssueTreeFileSummary[] {
 		const rule = this.rule(branch);
 		if (!rule) { return []; }
@@ -111,13 +116,23 @@ export class IssueIndex {
 
 	file(key: IssueTreeFileKey): IssueTreeFileSummary | undefined {
 		const { grouping, groupKey, ruleId, projectKey, uri } = key;
-		const file = this.rule(key)?.files.get(fileId(projectKey, uri));
+		const file = this.fileBucket(key);
 		return file && { grouping, groupKey, ruleId, projectKey, uri, count: file.count };
+	}
+
+	*filePairs(key: IssueTreeFileKey): Iterable<FilePair> {
+		const file = this.fileBucket(key);
+		if (!file) { return; }
+		for (const { issues } of file.partitions) {
+			// Each partition is populated by one pair and contains at least one issue.
+			const { projectKey, ruleId, targetKey, location } = issues[0];
+			yield { projectKey, ruleId, targetKey, locationUri: location.uri };
+		}
 	}
 
 	/** Only IssueStore receives these references and copies them before returning them to callers. */
 	issues(key: IssueTreeFileKey): Issue[] {
-		const file = this.rule(key)?.files.get(fileId(key.projectKey, key.uri));
+		const file = this.fileBucket(key);
 		if (!file) { return []; }
 		const issues: Issue[] = [];
 		for (const partition of file.partitions) {

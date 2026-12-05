@@ -14,7 +14,7 @@ import { ResultCoverage, type CoverageRoute } from './resultCoverage';
 import type {
 	CodeStyleError, Issue, IssueFilter, IssueQueryResult, PairStatus, RuleArea, RuleCategory, Severity, ScanResult, SourceKind, StoreChange,
 	PairState, ProjectRef, TargetDescriptor, PropertyCoverage, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, RuleDefinition, SourceRef,
-	RepositoryGitState,
+	IssueTreeFileContext, IssueTreeFileSummary, RepositoryGitState,
 } from './types';
 
 export interface CommitTicket {
@@ -950,8 +950,36 @@ export class IssueStore implements vscode.Disposable {
 		}
 	}
 	getIssueTreeSummary(grouping: IssueGrouping) { return this.issueIndex.summary(grouping); }
-	getIssueTreeFiles(branch: IssueTreeBranch) { return this.issueIndex.files(branch); }
-	getIssueTreeFile(key: IssueTreeFileKey) { return this.issueIndex.file(key); }
+	getIssueTreeFiles(branch: IssueTreeBranch, withContext = false): IssueTreeFileSummary[] {
+		const files = this.issueIndex.files(branch);
+		return withContext ? files.map(file => this.withFileContext(file)) : files;
+	}
+	getIssueTreeFile(key: IssueTreeFileKey, withContext = false): IssueTreeFileSummary | undefined {
+		const file = this.issueIndex.file(key);
+		return file && withContext ? this.withFileContext(file) : file;
+	}
+	private withFileContext(file: IssueTreeFileSummary): IssueTreeFileSummary {
+		let project: ProjectRef | undefined;
+		let target: IssueTreeFileContext['target'];
+		let locationUri: string | undefined;
+		for (const { projectKey, ruleId, targetKey, locationUri: primaryUri } of this.issueIndex.filePairs(file)) {
+			const pair = this.pairs.get(pairKey(projectKey, ruleId, targetKey));
+			if (!pair) { return file; }
+			const snapshot = pair.ticket.project;
+			if (project && project !== snapshot &&
+				(!isDeepStrictEqual(project.layout, snapshot.layout) || !isDeepStrictEqual(project.excludedRoots, snapshot.excludedRoots))) { return file; }
+			project ??= snapshot;
+			if (primaryUri !== file.uri) { locationUri ??= primaryUri; }
+			if (pair.uris.target !== file.uri) { continue; }
+			const { uri, sourceKey, sourceRoot, format, objectType, name } = pair.ticket.target;
+			if (target && (target.sourceKey !== sourceKey || target.format !== format ||
+				(target.sourceRoot !== sourceRoot && keyOfPath(target.sourceRoot) !== keyOfPath(sourceRoot)) ||
+				(target.objectType !== undefined && objectType !== undefined && target.objectType !== objectType) ||
+				(target.name !== undefined && name !== undefined && target.name !== name))) { return file; }
+			target = { uri, sourceKey, sourceRoot, format, objectType: objectType ?? target?.objectType, name: name ?? target?.name };
+		}
+		return project ? { ...file, context: { project, ...(locationUri && { uri: locationUri }), ...(target && { target }) } } : file;
+	}
 	getIssueTreeIssues(key: IssueTreeFileKey): Issue[] { return copyIssues(this.issueIndex.issues(key)); }
 	getIssues(filter: IssueFilter = {}): readonly Issue[] {
 		return this.issuesForFilter(filter, filterUriKey(filter));

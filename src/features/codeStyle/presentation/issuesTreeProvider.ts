@@ -1,15 +1,18 @@
+import { isDeepStrictEqual } from 'node:util';
 import * as vscode from 'vscode';
 import type { IssueTreeFileKey, IssueTreeSummary, RuleDescriptor } from '../core/types';
 import type { CodeStyleService } from '../service';
+import { metadataSvgIcon } from '../../metadata/metadataTreeIcons';
+import { createIssueFileClassifier } from './issueFileMetadata';
 import { issuesTreeItem } from './issuesTreeItem';
 import {
-	GROUPS, fileId, fileNode, filePosition, ruleOrder, type FileNode, type Grouping,
-	type GroupNode, type IssueNode, type IssuesTreeNode, type RuleNode,
+	GROUPS, fileId, objectDisplayNode, ruleOrder, sameFileContext, treeParent, type ChangedNode, type FileNode,
+	type Grouping, type GroupNode, type IssueNode, type IssuesTreeNode, type RuleNode,
 } from './issuesTreeModel';
+import { IssueTreeRuleFiles } from './issuesTreeRuleFiles';
 
 type Results = Pick<CodeStyleService, 'getIssueTreeSummary' | 'getIssueTreeFiles' | 'getIssueTreeFile' |
 	'getIssueTreeIssues' | 'listRules' | 'onDidChangeIssues' | 'onDidChangeRules'>;
-type ChangedNode = GroupNode | RuleNode | FileNode;
 
 export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNode>, vscode.Disposable {
 	private readonly changed = new vscode.EventEmitter<ChangedNode[] | undefined>();
@@ -21,9 +24,11 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 	private summary!: IssueTreeSummary;
 	private groups: GroupNode[] = [];
 	private rules = new Map<GroupNode, RuleNode[]>();
-	private files = new Map<RuleNode, FileNode[]>();
+	private files = new Map<RuleNode, IssueTreeRuleFiles>();
 	private leaves = new Map<FileNode, IssueNode[]>();
 	private items = new WeakMap<IssuesTreeNode, vscode.TreeItem>();
+	private classifyFile!: ReturnType<typeof createIssueFileClassifier>;
+	private readonly metadataIcons = new Map<string, ReturnType<typeof metadataSvgIcon>>();
 	private dirty = new Map<string, IssueTreeFileKey>();
 	private notifications = new Set<ChangedNode>();
 
@@ -89,6 +94,8 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		this.files.clear();
 		this.leaves.clear();
 		this.items = new WeakMap();
+		this.classifyFile = createIssueFileClassifier();
+		this.metadataIcons.clear();
 	}
 
 	private schedule(): void {
@@ -97,8 +104,12 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 			this.synchronize();
 			const pending = this.notifications;
 			this.notifications = new Set();
-			const nodes = [...pending].filter(node => node.kind === 'group' ||
-				(!pending.has(node.parent) && (node.kind !== 'file' || !pending.has(node.parent.parent))));
+			const nodes = [...pending].filter(node => {
+				for (let parent = treeParent(node); parent; parent = treeParent(parent)) {
+					if (pending.has(parent)) { return false; }
+				}
+				return true;
+			});
 			if (nodes.length) { this.changed.fire(nodes); }
 		}, 100);
 	}
@@ -111,6 +122,10 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 	private setCount(node: ChangedNode, count: number): void {
 		if (node.count === count) { return; }
 		node.count = count;
+		this.refresh(node);
+	}
+
+	private refresh(node: ChangedNode): void {
 		this.items.delete(node);
 		this.notifications.add(node);
 	}
@@ -153,25 +168,47 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 			const group = this.groups.find(node => node.key === key.groupKey);
 			const rule = group && this.rules.get(group)?.find(node => node.ruleId === key.ruleId);
 			const files = rule && this.files.get(rule);
-			if (!files || !rule) { continue; }
-			const position = filePosition(files, key);
-			const previous = files[position]?.id === id ? files[position] : undefined;
-			const file = this.service!.getIssueTreeFile(key);
-			if (previous) {
-				this.releaseLeaves(previous);
-				if (file) {
-					this.setCount(previous, file.count);
-					this.notifications.add(previous);
-				} else {
-					this.setCount(previous, 0);
-					files.splice(position, 1);
-					this.notifications.add(rule);
-				}
-			} else if (file) {
-				files.splice(position, 0, fileNode(rule, file));
-				this.notifications.add(rule);
-			}
+			if (!files) { continue; }
+			this.updateFile(files, id, key);
 		}
+	}
+
+	private updateFile(files: IssueTreeRuleFiles, id: string, key: IssueTreeFileKey): void {
+		const previous = files.files.get(id);
+		const file = this.service!.getIssueTreeFile(key, true);
+		const sameContext = previous && file && sameFileContext(previous.context, file.context);
+		const metadata = sameContext ? previous.metadata : file && this.classifyFile(file.uri, file.context);
+		if (previous) { this.releaseLeaves(previous); }
+		if (previous && file && (sameContext || isDeepStrictEqual(previous.metadata, metadata))) {
+			const owner = previous.owner;
+			if (owner) {
+				const count = owner.count + file.count - previous.count;
+				if (objectDisplayNode(owner) === owner) { this.setCount(owner, count); }
+				else { owner.count = count; }
+			}
+			if (previous.count !== file.count || !sameContext) {
+				this.items.delete(previous);
+			}
+			previous.context = file.context;
+			previous.count = file.count;
+			this.notifications.add(owner?.descriptionFile === previous ? owner : previous);
+			return;
+		}
+		if (previous) {
+			this.changeMembership(files, previous, false);
+			previous.count = 0;
+			this.items.delete(previous);
+		}
+		if (file) {
+			this.changeMembership(files, files.createFile(file, metadata), true);
+		}
+	}
+
+	private changeMembership(files: IssueTreeRuleFiles, file: FileNode, present: boolean): void {
+		const { parent, before, after } = files.change(file, present);
+		if (before) { this.items.delete(before); }
+		if (after) { this.items.delete(after); }
+		this.refresh(parent);
 	}
 
 	setGrouping(mode: Grouping): void {
@@ -191,7 +228,7 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		if (node.kind === 'file') { this.releaseLeaves(node); return; }
 		if (node.kind === 'issue') { return; }
 		for (const file of this.leaves.keys()) {
-			if (file.parent === node || file.parent.parent === node) { this.releaseLeaves(file); }
+			if (file.owner === node || file.rule === node || file.rule.parent === node) { this.releaseLeaves(file); }
 		}
 	}
 
@@ -200,11 +237,22 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		this.leaves.delete(file);
 	}
 
+	private getLeaves(file: FileNode): IssueNode[] {
+		let leaves = this.leaves.get(file);
+		if (!leaves) {
+			leaves = this.service!.getIssueTreeIssues(file).map(issue =>
+				({ kind: 'issue', id: 'issue:' + issue.id, issue, rule: file.rule.rule }));
+			this.leaves.set(file, leaves);
+		}
+		return leaves;
+	}
+
 	getChildren(node?: IssuesTreeNode): IssuesTreeNode[] {
 		if (!this.visible || node?.kind === 'issue') { return []; }
 		if (node?.kind !== 'file' || this.dirty.has(node.id)) { this.synchronize(); }
 		if (!node) { return this.groups; }
-		const group = node.kind === 'group' ? node : node.kind === 'rule' ? node.parent : node.parent.parent;
+		const group = node.kind === 'group' ? node : node.kind === 'rule' ? node.parent :
+			(node.kind === 'file' ? node.rule : node.parent).parent;
 		if (!this.groups.includes(group) || !node.count) { return []; }
 		switch (node.kind) {
 			case 'group': {
@@ -219,27 +267,32 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 			case 'rule': {
 				let files = this.files.get(node);
 				if (!files) {
-					files = this.service!.getIssueTreeFiles(node).map(file => fileNode(node, file));
+					files = new IssueTreeRuleFiles(node, this.service!.getIssueTreeFiles(node, true), this.classifyFile);
 					this.files.set(node, files);
 				}
-				return files;
+				return files.children;
 			}
-			case 'file': {
-				if (!node.parent.count) { return []; }
-				let leaves = this.leaves.get(node);
-				if (!leaves) {
-					leaves = this.service!.getIssueTreeIssues(node).map(issue =>
-						({ kind: 'issue', id: 'issue:' + issue.id, issue, rule: node.parent.rule }));
-					this.leaves.set(node, leaves);
-				}
-				return leaves;
-			}
+			case 'object':
+				if (!node.parent.count || objectDisplayNode(node) !== node) { return []; }
+				return node.descriptionFile ? [...node.modules, ...this.getLeaves(node.descriptionFile)] : node.modules;
+			case 'file':
+				return node.rule.count ? this.getLeaves(node) : [];
 		}
 	}
 
 	getTreeItem(node: IssuesTreeNode): vscode.TreeItem {
 		let item = this.items.get(node);
-		if (!item) { item = issuesTreeItem(node, this.extensionUri); this.items.set(node, item); }
+		if (!item) {
+			item = issuesTreeItem(node, this.extensionUri, name => {
+				let icon = this.metadataIcons.get(name);
+				if (!icon) {
+					icon = metadataSvgIcon(this.extensionUri, name);
+					this.metadataIcons.set(name, icon);
+				}
+				return icon;
+			});
+			this.items.set(node, item);
+		}
 		return item;
 	}
 

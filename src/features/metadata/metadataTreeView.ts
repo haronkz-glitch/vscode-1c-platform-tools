@@ -55,12 +55,19 @@ import {
 } from './metadataObjectSectionProfiles';
 import {
 	formatOfFile,
-	formModuleFileOf,
 	moduleFileOf,
 	nestedSubsystemFileOf,
 	nestedSubsystemsDirectoryOf,
 	objectDirectoryOf,
 } from '../../shared/objectPaths';
+import {
+	metadataObjectDirectory, objectChildFromFilePath, objectModuleKindsForType, type ObjectModuleKind,
+} from './metadataObjectPaths';
+import {
+	metadataNodeIconName, metadataObjectIconName, metadataSvgIcon, type MetadataNodeKind,
+} from './metadataTreeIcons';
+
+export { objectChildFromFilePath, objectModuleFilePath, objectModuleKindsForType, type ObjectModuleKind } from './metadataObjectPaths';
 
 const log = logger.scope('metadata');
 
@@ -104,15 +111,6 @@ export function metadataObjectTypeHasMainDcs(objectType: string): boolean {
 	return normalized === 'Report' || normalized === 'ExternalReport';
 }
 
-/** Вид модуля объекта метаданных, доступного для открытия из дерева. */
-export type ObjectModuleKind =
-	| 'object'
-	| 'manager'
-	| 'recordset'
-	| 'valueManager'
-	| 'module'
-	| 'form';
-
 interface ObjectModuleDescriptor {
 	/** Токен в contextValue листа для when-условия пункта меню. */
 	readonly contextToken: string;
@@ -126,44 +124,6 @@ const OBJECT_MODULE_DESCRIPTORS: Record<ObjectModuleKind, ObjectModuleDescriptor
 	module: { contextToken: 'mdModule' },
 	form: { contextToken: 'mdFormModule' },
 };
-
-/**
- * Виды модулей по нормализованному типу объекта (формат выгрузки конфигуратора:
- * модули лежат файлами в `<Объект>/Ext`). Набор фиксирован по типу — пункты меню
- * стабильны и не зависят от наличия файла модуля на диске. Проверено по реальной
- * выгрузке (БСП 3.1): модули нигде не объявляются в XML, только файлами в `Ext`.
- */
-const OBJECT_MODULE_KINDS_BY_TYPE: Record<string, ObjectModuleKind[]> = {
-	Catalog: ['object', 'manager'],
-	Document: ['object', 'manager'],
-	Report: ['object', 'manager'],
-	DataProcessor: ['object', 'manager'],
-	ChartOfCharacteristicTypes: ['object', 'manager'],
-	ChartOfAccounts: ['object', 'manager'],
-	ChartOfCalculationTypes: ['object', 'manager'],
-	ExchangePlan: ['object', 'manager'],
-	BusinessProcess: ['object', 'manager'],
-	Task: ['object', 'manager'],
-	InformationRegister: ['recordset', 'manager'],
-	AccumulationRegister: ['recordset', 'manager'],
-	AccountingRegister: ['recordset', 'manager'],
-	CalculationRegister: ['recordset', 'manager'],
-	Queue: ['manager'],
-	DocumentJournal: ['manager'],
-	Enum: ['manager'],
-	FilterCriterion: ['manager'],
-	SettingsStorage: ['manager'],
-	Constant: ['valueManager', 'manager'],
-	CommonModule: ['module'],
-	HTTPService: ['module'],
-	WebService: ['module'],
-	CommonForm: ['form'],
-};
-
-/** Виды модулей, доступных для типа объекта метаданных (пусто — модулей нет). */
-export function objectModuleKindsForType(objectType: string): ObjectModuleKind[] {
-	return OBJECT_MODULE_KINDS_BY_TYPE[normalizeMetadataObjectType(objectType)] ?? [];
-}
 
 /**
  * Команда щелчка по объекту - главное содержимое: форма, модуль, иначе свойства.
@@ -215,14 +175,6 @@ function withFormatToken(contextValue: string, file: string | undefined): string
 export function objectAcceptsChildNodes(objectType: string): boolean {
 	const sources = METADATA_OBJECT_SECTION_SOURCES_BY_TYPE[normalizeMetadataObjectType(objectType)];
 	return !!sources && (sources.includes('attributes') || sources.includes('tabularSections'));
-}
-
-/** Абсолютный путь к файлу модуля объекта: раскладку решает формат файла описания. */
-export function objectModuleFilePath(objectXmlFsPath: string, kind: ObjectModuleKind): string {
-	if (kind === 'form') {
-		return formModuleFileOf(objectXmlFsPath);
-	}
-	return moduleFileOf(objectXmlFsPath, kind === 'recordset' ? 'recordSet' : kind);
 }
 
 /** Корень дерева: основная конфигурация, расширение или блок внешних отчётов/обработок. */
@@ -392,40 +344,6 @@ export function metadataObjectOwnsFile(objectXmlAbs: string, fileAbs: string): b
 	return file.toLowerCase().startsWith(dir.toLowerCase());
 }
 
-/** Каталог раздела в выгрузке -> раздел объекта в дереве. */
-const SECTION_KIND_BY_OBJECT_SUBDIR: Readonly<Record<string, MetadataSectionKind>> = {
-	forms: 'forms',
-	commands: 'commands',
-	templates: 'templates',
-};
-
-/**
- * Узел объекта, которому принадлежит файл: раздел и имя.
- *
- * Выгрузка раскладывает формы, команды и макеты одинаково: `<Объект>/<Раздел>/<Имя>.xml` рядом с
- * каталогом `<Объект>/<Раздел>/<Имя>/…`, где лежат содержимое и модуль. Поэтому и файл описания,
- * и содержимое, и модуль ведут к одному узлу дерева.
- *
- * <p>У общей формы и общего модуля такого раздела нет - они сами объекты метаданных.
- */
-export function objectChildFromFilePath(
-	objectXmlAbs: string,
-	fileAbs: string
-): { readonly sectionKind: MetadataSectionKind; readonly name: string } | undefined {
-	const dir = objectDirectoryOf(path.normalize(objectXmlAbs)) + path.sep;
-	const file = path.normalize(fileAbs);
-	if (!file.toLowerCase().startsWith(dir.toLowerCase())) {
-		return undefined;
-	}
-	const parts = file.slice(dir.length).split(path.sep);
-	const sectionKind = parts.length >= 2 ? SECTION_KIND_BY_OBJECT_SUBDIR[parts[0].toLowerCase()] : undefined;
-	if (!sectionKind) {
-		return undefined;
-	}
-	const name = parts[1].replace(/\.[^.]+$/, '');
-	return name.length > 0 ? { sectionKind, name } : undefined;
-}
-
 function templateMenuToken(kind: string | undefined): 'mdDcs' | 'mdSpreadsheet' | undefined {
 	if (kind === 'dcs') {
 		return 'mdDcs';
@@ -501,10 +419,8 @@ export class MetadataLeafTreeItem extends vscode.TreeItem {
 		// у объекта одного вида всегда одинаковый.
 		if (abs) {
 			const tokens: string[] = [];
-			const moduleKinds = OBJECT_MODULE_KINDS_BY_TYPE[normalizedObjectType];
-			if (moduleKinds) {
-				tokens.push(...moduleKinds.map((kind) => OBJECT_MODULE_DESCRIPTORS[kind].contextToken));
-			}
+			const moduleKinds = objectModuleKindsForType(normalizedObjectType);
+			tokens.push(...moduleKinds.map((kind) => OBJECT_MODULE_DESCRIPTORS[kind].contextToken));
 			// Пока правила поставки закрыты, конфигуратор не даёт менять режим объекта
 			if (supportRulesOpen && (support === 'locked' || support === 'editable')) {
 				tokens.push('mdSupportRule');
@@ -571,58 +487,6 @@ export function metadataCommandConfiguration(
 	return undefined;
 }
 
-const METADATA_OBJECT_XML_SUBDIR_BY_TYPE: Record<string, string> = {
-	Catalog: 'Catalogs',
-	Constant: 'Constants',
-	Enum: 'Enums',
-	Document: 'Documents',
-	DocumentJournal: 'DocumentJournals',
-	Report: 'Reports',
-	DataProcessor: 'DataProcessors',
-	Task: 'Tasks',
-	ChartOfAccounts: 'ChartsOfAccounts',
-	ChartOfCharacteristicTypes: 'ChartsOfCharacteristicTypes',
-	ChartOfCalculationTypes: 'ChartsOfCalculationTypes',
-	CommonModule: 'CommonModules',
-	SessionParameter: 'SessionParameters',
-	ExchangePlan: 'ExchangePlans',
-	FilterCriterion: 'FilterCriteria',
-	EventSubscription: 'EventSubscriptions',
-	ScheduledJob: 'ScheduledJobs',
-	Queue: 'Queues',
-	FunctionalOption: 'FunctionalOptions',
-	FunctionalOptionsParameter: 'FunctionalOptionsParameters',
-	DefinedType: 'DefinedTypes',
-	SettingsStorage: 'SettingsStorages',
-	CommonCommand: 'CommonCommands',
-	CommandGroup: 'CommandGroups',
-	CommonForm: 'CommonForms',
-	CommonTemplate: 'CommonTemplates',
-	CommonAttribute: 'CommonAttributes',
-	CommonPicture: 'CommonPictures',
-	XDTOPackage: 'XDTOPackages',
-	WebService: 'WebServices',
-	HTTPService: 'HTTPServices',
-	Interface: 'Interfaces',
-	WSReference: 'WSReferences',
-	WebSocketClient: 'WebSocketClients',
-	IntegrationService: 'IntegrationServices',
-	Bot: 'Bots',
-	StyleItem: 'StyleItems',
-	Style: 'Styles',
-	Language: 'Languages',
-	PaletteColor: 'PaletteColors',
-	DocumentNumerator: 'DocumentNumerators',
-	Sequence: 'Sequences',
-	InformationRegister: 'InformationRegisters',
-	AccumulationRegister: 'AccumulationRegisters',
-	AccountingRegister: 'AccountingRegisters',
-	CalculationRegister: 'CalculationRegisters',
-	BusinessProcess: 'BusinessProcesses',
-	ExternalDataSource: 'ExternalDataSources',
-	Role: 'Roles',
-};
-
 function inferMetadataObjectXmlAbsPath(
 	objectType: string,
 	name: string,
@@ -631,8 +495,7 @@ function inferMetadataObjectXmlAbsPath(
 	if (!metadataRootAbs || !name) {
 		return undefined;
 	}
-	const normalizedObjectType = normalizeMetadataObjectType(objectType);
-	const subdir = METADATA_OBJECT_XML_SUBDIR_BY_TYPE[normalizedObjectType];
+	const subdir = metadataObjectDirectory(objectType);
 	if (!subdir) {
 		return undefined;
 	}
@@ -699,28 +562,6 @@ type MetadataSectionKind =
 	| 'tables'
 	| 'cubes'
 	| 'functions';
-type MetadataNodeKind =
-	| 'attribute'
-	| 'tabularSection'
-	| 'tabularAttribute'
-	| 'form'
-	| 'command'
-	| 'template'
-	| 'operation'
-	| 'urlTemplate'
-	| 'channel'
-	| 'value'
-	| 'column'
-	| 'accountingFlag'
-	| 'extDimensionAccountingFlag'
-	| 'dimension'
-	| 'resource'
-	| 'recalculation'
-	| 'addressingAttribute'
-	| 'table'
-	| 'cube'
-	| 'function';
-
 type MdNamedNode = { name: string; synonym: string; comment: string };
 type MdTabularSection = { name: string; synonym: string; comment: string; attributes: MdNamedNode[] };
 
@@ -914,7 +755,7 @@ export class MetadataObjectNodeTreeItem extends vscode.TreeItem {
 			this.iconPath = ownerAwareIcon(metadataSvgIcon(extensionUri, 'tabularSection.svg'), owner, support, ownFile);
 			return;
 		}
-		this.iconPath = ownerAwareIcon(metadataNodeKindIcon(nodeKind, extensionUri), owner, support, ownFile);
+		this.iconPath = ownerAwareIcon(metadataSvgIcon(extensionUri, metadataNodeIconName(nodeKind)), owner, support, ownFile);
 		if (nodeKind === 'form') {
 			this.command = {
 				command: '1c-platform-tools.metadata.openForm',
@@ -962,52 +803,6 @@ function metadataSectionIcon(
 		functions: 'command.svg',
 	};
 	return metadataSvgIcon(extensionUri, iconBySectionKind[sectionKind] ?? 'common.svg');
-}
-
-function metadataSvgIcon(
-	extensionUri: vscode.Uri,
-	fileName: string
-): { light: vscode.Uri; dark: vscode.Uri } {
-	const lightFsPath = path.join(extensionUri.fsPath, 'resources', 'metadata-tree-icons', fileName);
-	const darkFsPath = path.join(
-		extensionUri.fsPath,
-		'resources',
-		'metadata-tree-icons',
-		'dark',
-		fileName
-	);
-	const lightUri = vscode.Uri.file(lightFsPath);
-	const darkUri = fs.existsSync(darkFsPath) ? vscode.Uri.file(darkFsPath) : lightUri;
-	return { light: lightUri, dark: darkUri };
-}
-
-function metadataNodeKindIcon(
-	nodeKind: MetadataNodeKind,
-	extensionUri: vscode.Uri
-): vscode.ThemeIcon | { light: vscode.Uri; dark: vscode.Uri } {
-	const iconByNodeKind: Record<MetadataNodeKind, string> = {
-		attribute: 'attribute.svg',
-		tabularSection: 'tabularSection.svg',
-		tabularAttribute: 'attribute.svg',
-		form: 'form.svg',
-		command: 'command.svg',
-		template: 'template.svg',
-		operation: 'operation.svg',
-		urlTemplate: 'urlTemplate.svg',
-		channel: 'wsLink.svg',
-		value: 'attribute.svg',
-		column: 'column.svg',
-		accountingFlag: 'accountingFlag.svg',
-		extDimensionAccountingFlag: 'extDimensionAccountingFlag.svg',
-		dimension: 'dimension.svg',
-		resource: 'resource.svg',
-		recalculation: 'sequence.svg',
-		addressingAttribute: 'attribute.svg',
-		table: 'tabularSection.svg',
-		cube: 'catalog.svg',
-		function: 'command.svg',
-	};
-	return metadataSvgIcon(extensionUri, iconByNodeKind[nodeKind] ?? 'common.svg');
 }
 
 function sectionSpecsForObjectType(objectType: string): readonly MetadataSectionSpec[] {
@@ -1160,61 +955,6 @@ function objectStructureItemsForSection(dto: MdObjectStructureDto, source: Metad
 	}
 }
 
-const METADATA_OBJECT_TYPE_ICON_BY_TYPE: Record<string, string> = {
-	Subsystem: 'subsystem.svg',
-	CommonModule: 'commonModule.svg',
-	SessionParameter: 'sessionParameter.svg',
-	Role: 'role.svg',
-	CommonAttribute: 'attribute.svg',
-	FilterCriterion: 'filterCriteria.svg',
-	ExchangePlan: 'exchangePlan.svg',
-	EventSubscription: 'eventSubscription.svg',
-	ScheduledJob: 'scheduledJob.svg',
-	Queue: 'queue.svg',
-	FunctionalOption: 'functionalOption.svg',
-	FunctionalOptionsParameter: 'functionalOptionsParameter.svg',
-	DefinedType: 'enum.svg',
-	CommonCommand: 'command.svg',
-	CommandGroup: 'command.svg',
-	CommonForm: 'form.svg',
-	CommonTemplate: 'template.svg',
-	CommonPicture: 'picture.svg',
-	XDTOPackage: 'ws.svg',
-	WebService: 'ws.svg',
-	HTTPService: 'http.svg',
-	WSReference: 'wsLink.svg',
-	Interface: 'form.svg',
-	WebSocketClient: 'wsLink.svg',
-	IntegrationService: 'wsLink.svg',
-	Bot: 'wsLink.svg',
-	StyleItem: 'style.svg',
-	Style: 'style.svg',
-	Language: 'subsystem.svg',
-	PaletteColor: 'style.svg',
-	SettingsStorage: 'externalDataSource.svg',
-	Constant: 'constant.svg',
-	Catalog: 'catalog.svg',
-	Document: 'document.svg',
-	DocumentNumerator: 'documentNumerator.svg',
-	Sequence: 'sequence.svg',
-	DocumentJournal: 'documentJournal.svg',
-	Enum: 'enum.svg',
-	Report: 'report.svg',
-	DataProcessor: 'dataProcessor.svg',
-	ChartOfCharacteristicTypes: 'chartsOfCharacteristicType.svg',
-	ChartOfAccounts: 'chartsOfAccount.svg',
-	ChartOfCalculationTypes: 'chartsOfCalculationType.svg',
-	InformationRegister: 'informationRegister.svg',
-	AccumulationRegister: 'accumulationRegister.svg',
-	AccountingRegister: 'accountingRegister.svg',
-	CalculationRegister: 'calculationRegister.svg',
-	BusinessProcess: 'businessProcess.svg',
-	Task: 'task.svg',
-	ExternalDataSource: 'externalDataSource.svg',
-	ExternalReport: 'report.svg',
-	ExternalDataProcessor: 'dataProcessor.svg',
-};
-
 const METADATA_CONTAINER_OBJECT_TYPE_BY_ID: Record<string, string> = {
 	subsystems: 'Subsystem',
 	common_subsystem: 'Subsystem',
@@ -1292,8 +1032,7 @@ function metadataObjectTypeIconFileName(
 	_groupId?: string,
 	_subgroupId?: string
 ): string {
-	const normalizedObjectType = normalizeMetadataObjectType(objectType);
-	return METADATA_OBJECT_TYPE_ICON_BY_TYPE[normalizedObjectType] ?? 'common.svg';
+	return metadataObjectIconName(objectType) ?? 'common.svg';
 }
 
 function preferredObjectType(

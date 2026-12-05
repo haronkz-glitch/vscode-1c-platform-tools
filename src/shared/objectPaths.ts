@@ -122,9 +122,11 @@ export function objectDirectory(type: string, name: string): string | undefined 
  */
 export function objectFile(format: SourceFormat, type: string, name: string): string | undefined {
 	const directory = typeDirectory(type);
-	if (!directory) {
-		return undefined;
-	}
+	return directory ? objectFileInDirectory(format, directory, name) : undefined;
+}
+
+/** Файл описания по известному каталогу типа метаданных. */
+export function objectFileInDirectory(format: SourceFormat, directory: string, name: string): string {
 	return format === 'edt' ? `${directory}/${name}/${name}.mdo` : `${directory}/${name}.xml`;
 }
 

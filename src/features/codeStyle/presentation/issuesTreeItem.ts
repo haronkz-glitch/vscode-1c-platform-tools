@@ -1,7 +1,8 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { metadataSvgIcon } from '../../metadata/metadataTreeIcons';
 import type { Issue, IssueLocation } from '../core/types';
-import type { IssuesTreeNode } from './issuesTreeModel';
+import { objectDisplayNode, type IssuesTreeNode } from './issuesTreeModel';
 import { groupIcon, groups, ruleTooltip } from './rulePresentation';
 
 function filePosition(location: IssueLocation): string {
@@ -27,7 +28,19 @@ function issueTooltipDetails(issue: Issue): string[] {
 	return details;
 }
 
-export function issuesTreeItem(node: IssuesTreeNode, extensionUri: vscode.Uri): vscode.TreeItem {
+function sourceDescription(source: string, projectKey: string): string {
+	const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(projectKey));
+	const folders = vscode.workspace.workspaceFolders;
+	if (!folder || folders?.some(other => other.index !== folder.index && other.name === folder.name)) {
+		return `${source} · ${projectKey}`;
+	}
+	const relative = path.relative(folder.uri.fsPath, projectKey);
+	if (relative) { return `${source} · ${path.join(folder.name, relative)}`; }
+	return folders?.length === 1 ? source : `${source} · ${folder.name}`;
+}
+
+export function issuesTreeItem(node: IssuesTreeNode, extensionUri: vscode.Uri,
+	metadataIcon = (name: string) => metadataSvgIcon(extensionUri, name)): vscode.TreeItem {
 	const item = new vscode.TreeItem('', node.kind !== 'issue' && node.count > 0
 		? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None);
 	item.id = node.id;
@@ -41,13 +54,31 @@ export function issuesTreeItem(node: IssuesTreeNode, extensionUri: vscode.Uri): 
 			item.iconPath = new vscode.ThemeIcon('checklist');
 			item.tooltip = ruleTooltip(node.ruleId, node.rule);
 			break;
+		case 'object': {
+			const { objectLabel, sourceDescription: source, ownerKey, sourcePath, objectIcon } = node.metadata;
+			item.label = `${objectLabel} (${node.count})`;
+			item.description = sourceDescription(source, node.projectKey);
+			item.tooltip = `${ownerKey}\n${sourcePath}\n${node.projectKey}`;
+			item.iconPath = objectIcon ? metadataIcon(objectIcon) : vscode.ThemeIcon.File;
+			break;
+		}
 		case 'file': {
 			const uri = vscode.Uri.parse(node.uri);
-			item.label = `${path.basename(uri.fsPath)} (${node.count})`;
-			item.description = `${path.relative(node.projectKey, uri.fsPath)} · ${node.projectKey}`;
-			item.tooltip = uri.fsPath + '\n' + node.projectKey;
+			const displayUri = node.context?.target?.uri ?? node.context?.uri;
+			const fsPath = displayUri ? vscode.Uri.parse(displayUri).fsPath : uri.fsPath;
+			const metadata = node.metadata;
+			const standalone = node.owner && objectDisplayNode(node.owner) === node ? node.owner.metadata : undefined;
+			const label = standalone?.objectLabel ?? metadata?.label ?? path.basename(fsPath);
+			const icon = standalone ? standalone.objectIcon : metadata?.icon;
+			item.label = `${label} (${node.count})`;
+			item.description = `${path.relative(node.projectKey, fsPath)} · ${node.projectKey}`;
+			item.tooltip = fsPath + '\n' + node.projectKey;
+			if (standalone) {
+				item.description = sourceDescription(standalone.sourceDescription, node.projectKey);
+				item.tooltip = `${fsPath}\n${standalone.sourcePath}\n${node.projectKey}`;
+			}
 			item.resourceUri = uri;
-			item.iconPath = vscode.ThemeIcon.File;
+			item.iconPath = icon ? metadataIcon(icon) : vscode.ThemeIcon.File;
 			break;
 		}
 		case 'issue': {

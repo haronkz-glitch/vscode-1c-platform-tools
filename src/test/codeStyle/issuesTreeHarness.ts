@@ -12,13 +12,17 @@ export const descriptor = (id: string, patch: Partial<RuleDescriptor> = {}): Rul
 export function treeHarness(store: IssueStore, root: string) {
 	const rulesChanged = new vscode.EventEmitter<{ kind: 'updated'; ruleIds: string[] }>();
 	const rules = [descriptor('test-a'), descriptor('test-b')];
-	const calls = { descriptors: 0, summaries: 0, lists: 0, files: 0, leaves: 0, copies: 0, issueSorts: 0, issuesSorted: 0, global: 0 };
+	const calls = { descriptors: 0, summaries: 0, lists: 0, files: 0, contexts: 0, leaves: 0, copies: 0, issueSorts: 0, issuesSorted: 0, global: 0 };
 	const provider = new IssuesTreeProvider({
 		listRules() { calls.descriptors++; return rules; },
 		onDidChangeIssues: store.onDidChange, onDidChangeRules: rulesChanged.event,
 		getIssueTreeSummary(mode: IssueGrouping) { calls.summaries++; return store.getIssueTreeSummary(mode); },
-		getIssueTreeFiles(branch: IssueTreeBranch) { calls.lists++; return store.getIssueTreeFiles(branch); },
-		getIssueTreeFile(key: IssueTreeFileKey) { calls.files++; return store.getIssueTreeFile(key); },
+		getIssueTreeFiles(branch: IssueTreeBranch, context?: boolean) {
+			calls.lists++; if (context) { calls.contexts++; } return store.getIssueTreeFiles(branch, context);
+		},
+		getIssueTreeFile(key: IssueTreeFileKey, context?: boolean) {
+			calls.files++; if (context) { calls.contexts++; } return store.getIssueTreeFile(key, context);
+		},
 		getIssueTreeIssues(key: IssueTreeFileKey) {
 			calls.leaves++;
 			const sort = Array.prototype.sort;
