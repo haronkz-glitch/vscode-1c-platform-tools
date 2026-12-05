@@ -69,9 +69,14 @@ function isStandalone(tokens: readonly BslToken[], first: number, last: number, 
 	const enclosure = stack[depth];
 	if (enclosure) {
 		// Скобки вызова ограничивают аргумент, даже если результат вызова участвует в конкатенации.
-		return enclosure.kind === 'call'
-			&& (first === enclosure.index + 1 || isSymbol(preceding, ','))
-			&& (isSymbol(following, ')') || isSymbol(following, ','));
+		if (enclosure.kind !== 'call'
+			|| (first !== enclosure.index + 1 && !isSymbol(preceding, ','))
+			|| (!isSymbol(following, ')') && !isSymbol(following, ','))) { return false; }
+		for (let parent = depth - 1; parent >= 0; parent--) {
+			checkCancellation();
+			if (stack[parent].kind === 'transform') { return false; }
+		}
+		return true;
 	}
 	const startsExpression = assignment === first - 1 || isReturn(preceding);
 	return startsExpression && (!following || isSymbol(following, ';') || following.kind === 'preprocessor'

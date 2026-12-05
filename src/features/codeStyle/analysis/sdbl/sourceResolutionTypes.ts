@@ -49,9 +49,17 @@ export interface QueryMembership {
 	}[];
 }
 
+type MembershipExpression = Extract<QueryExpression, { kind: 'membership' }>;
+
+export interface QueryConditionOperand {
+	readonly expression: QueryExpression | MembershipExpression['left'] | MembershipExpression['right'];
+	readonly possibleSourceIds: readonly number[] | null;
+}
+
 export interface QueryCondition extends QueryResolvedExpression {
 	readonly required: readonly QueryExpression[];
 	readonly memberships: readonly QueryMembership[];
+	readonly operands: readonly QueryConditionOperand[];
 }
 
 export interface QueryScope {

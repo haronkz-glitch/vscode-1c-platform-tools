@@ -9,21 +9,6 @@ function ungroup(expression) {
 	return expression;
 }
 
-function comparePosition(left, right) {
-	return left.line - right.line || left.character - right.character;
-}
-
-function hasFieldIn(expression, positions) {
-	let start = 0;
-	let end = positions.length;
-	while (start < end) {
-		const middle = Math.floor((start + end) / 2);
-		if (comparePosition(positions[middle], expression.range.start) < 0) { start = middle + 1; }
-		else { end = middle; }
-	}
-	return start < positions.length && comparePosition(positions[start], expression.range.end) < 0;
-}
-
 function directField(expression, bindings) {
 	const field = bindings.get(ungroup(expression));
 	return field?.kind === 'direct' ? field : undefined;
@@ -72,26 +57,30 @@ function addField(fields, name) {
 }
 
 function collectCondition(condition, scope, uses, cancellation) {
+	if (!Array.isArray(condition.operands)) {
+		throw new Error('Обновите расширение 1C: Platform Tools для работы temp-table-index с анализом зависимости операндов (condition.operands).');
+	}
 	const bindings = new Map();
-	const unknown = [];
 	for (const field of condition.fields) {
 		checkCancellation(cancellation);
 		bindings.set(field.field, field);
-		if (field.kind === 'unknown') { unknown.push(field.field.range.start); }
 	}
-	unknown.sort(comparePosition);
+	const possibleSources = new Map();
+	for (const { expression, possibleSourceIds } of condition.operands) {
+		checkCancellation(cancellation);
+		possibleSources.set(expression, possibleSourceIds);
+	}
 	const memberships = new Map(condition.memberships.map(item => [item.expression, item]));
 
-	function eligibleField(expression, operands) {
+	function eligibleField(expression, opposite) {
 		const field = directField(expression, bindings);
 		const use = field && uses.get(field.sourceId);
-		if (use?.scope !== scope || operands.some(operand =>
-			hasFieldIn(operand, use.fieldPositions) || hasFieldIn(operand, unknown))) { return undefined; }
-		return field;
+		if (use?.scope !== scope) { return undefined; }
+		return possibleSources.get(opposite)?.includes(field.sourceId) === false ? field : undefined;
 	}
 
 	function comparisonFields(left, right) {
-		return [eligibleField(left, [right]), eligibleField(right, [left])].filter(Boolean);
+		return [eligibleField(left, right), eligibleField(right, left)].filter(Boolean);
 	}
 
 	for (const expression of condition.required) {
@@ -123,12 +112,12 @@ function collectCondition(condition, scope, uses, cancellation) {
 			case 'like':
 				if (expression.negated || !fixedLikePrefix(expression)) { continue; }
 				group = 'range';
-				fields = [eligibleField(expression.left, [])];
+				fields = [eligibleField(expression.left, expression.pattern)];
 				break;
 			case 'membership': {
 				if (expression.negated || expression.hierarchy) { continue; }
 				const left = expression.left.kind === 'tuple' ? expression.left.items : [expression.left];
-				fields = left.map(operand => eligibleField(operand, [expression.right]));
+				fields = left.map(operand => eligibleField(operand, expression.right));
 				for (const { branch, pairs } of memberships.get(expression)?.branches ?? []) {
 					for (const { right } of pairs ?? []) {
 						checkCancellation(cancellation);
@@ -207,19 +196,11 @@ function checkPackage({ scopes, tempTables }, uri, minRows, cancellation, issues
 		for (const source of scope.sources) {
 			const state = states.get(source.tempTableStateId);
 			if (state) {
-				uses.set(source.id, { state, scope, equality: new Map(), range: new Map(), fieldPositions: [] });
+				uses.set(source.id, { state, scope, equality: new Map(), range: new Map() });
 			}
 		}
 	}
 	if (!uses.size) { return; }
-	// Учитываем ссылки на ту же строку и внутри коррелированных подзапросов.
-	for (const scope of scopes) {
-		for (const field of scope.fields) {
-			checkCancellation(cancellation);
-			uses.get(field.sourceId)?.fieldPositions.push(field.field.range.start);
-		}
-	}
-	for (const use of uses.values()) { use.fieldPositions.sort(comparePosition); }
 	for (const scope of scopes) {
 		checkCancellation(cancellation);
 		for (const join of scope.joins) { collectCondition(join, scope, uses, cancellation); }

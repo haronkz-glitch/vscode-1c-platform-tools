@@ -58,6 +58,7 @@ async function ready(text: string, { minRows, packages = 1, skipped = 0 }: { min
 	assert.equal(analysis?.status, 'ready', text);
 	assert.equal(analysis.model.uri, uri);
 	assert.equal(analysis.model.skippedPackages.length, skipped, JSON.stringify(analysis.model.skippedPackages));
+	assert.equal(analysis.model.packages.length, packages, text);
 	assert.equal(analysis.packages.length, packages, text);
 	assert.ok(Array.isArray(result), JSON.stringify(result));
 	return { packages: analysis.packages, issues: result as readonly RuleIssue[] };
@@ -435,45 +436,26 @@ suite('Пользовательское правило «Корректное и
 		assert.equal(readsAfterAnalysis, 4);
 	});
 
-	test('Ограничение API: английское APPEND TO с достижением порога', async function () {
-		const text = queryModule('SELECT TOP 999 S.Code INTO Temp FROM Catalog.Items AS S; ' +
-			'SELECT 1 AS Code APPEND TO Temp; SELECT T.Code FROM Temp AS T WHERE T.Code = &Code');
-		const run = contextFor(text);
-		const issues = await rule.check(run.context);
-		const result = run.analysis;
-		assert.equal(result?.status, 'ready');
-		assert.equal(run.count, 1);
-		if (result.packages.length === 0) {
-			assert.deepEqual(result.model.skippedPackages.map(pkg => pkg.reason), ['parse-error']);
-			assert.deepEqual(issues, []);
-			this.skip();
-		}
-		assert.deepEqual(result.model.skippedPackages, []);
-		assert.equal(result.packages.length, 1);
-		const [pkg] = result.packages;
+	test('Английское ADD достигает порога и меняет состояние ВТ для чтения', async () => {
+		const text = moduleText(`Query.Text = ${literal('SELECT TOP 999 S.Code INTO Temp FROM Catalog.Items AS S;\n' +
+			'SELECT 1 AS Code ADD Temp;\nSELECT T.Code FROM Temp AS T WHERE T.Code = &Code')};`);
+		const { packages: [pkg], issues } = await ready(text, { minRows: 1000 });
+		assert.equal(pkg.package.instructions.length, 3);
 		assert.deepEqual(pkg.tempTables.map(state => state.rowUpperBound), [999, 1000]);
-		assert.deepEqual(stateBindings(pkg), [pkg.tempTables[1].id]);
-		assert.ok(Array.isArray(issues));
+		const [before, after] = pkg.tempTables;
+		assert.equal(before.createInstructionIndex, after.createInstructionIndex);
+		assert.notEqual(before.id, after.id);
+		assert.deepEqual(stateBindings(pkg), [after.id]);
+		assert.equal(pkg.scopes[2].sources[0].tempTableStateId, after.id);
 		assert.equal(issues.length, 1);
 		assertIssue(issues[0], { name: 'Temp', required: ['Code'] });
+		assert.deepEqual(issues[0].location, { uri, range: rangeOfName(text, 1, 'Temp', 'INTO ') });
 	});
 
-	test('Ограничение API: полный литерал внутри вложенного вызова StrReplace', async function () {
-		const text = moduleText(`Query.Text = StrReplace(Identity(${literal(`${create}; ${lookup}`)}), "ВТ", "Таблица");`);
-		const run = contextFor(text);
-		const issues = await rule.check(run.context);
-		const result = run.analysis;
-		assert.equal(result?.status, 'ready');
-		assert.equal(run.count, 1);
-		assert.deepEqual(result.model.skippedPackages, []);
-		if (result.packages.length === 1) {
-			assert.equal(result.packages[0].tempTables[0].name.text, 'ВТ');
-			assert.ok(Array.isArray(issues));
-			assert.equal(issues.length, 1);
-			assertIssue(issues[0], { required: ['Код'] });
-			this.skip();
-		}
-		assert.deepEqual(result.packages, []);
+	test('Литерал внутри вложенного вызова StrReplace исключается до разбора', async () => {
+		const text = moduleText(`Query.Text = StrReplace(Identity(${literal(`${selectCode} Источник КАК И;\n${lookup}`)}), "ВТ", "Таблица");`);
+		const { packages, issues } = await ready(text, { packages: 0, skipped: 0 });
+		assert.deepEqual(packages, []);
 		assert.deepEqual(issues, []);
 	});
 
@@ -483,36 +465,81 @@ suite('Пользовательское правило «Корректное и
 		['Ссылка сравнивается с независимым вызовом ЕСТЬNULL', 'Справочник.Товары КАК И ГДЕ И.Ссылка = ЕСТЬNULL(&Ссылка, &Резерв)'],
 		['Поле группировки сравнивается с независимым вызовом ЕСТЬNULL', 'Источник КАК И ГДЕ И.Код = ЕСТЬNULL(&Код, &Резерв) СГРУППИРОВАТЬ ПО И.Код'],
 	] as const) {
-		test(`Ограничение API: ${name}`, async function () {
+		test(`Граница ВТ в одну строку: ${name}`, async () => {
 			const { packages: [pkg], issues } = await ready(queryModule(`${selectCode} ${clause}; ${lookup}`));
 			const [state] = pkg.tempTables;
 			assert.deepEqual(stateBindings(pkg), [state.id]);
 			assert.equal(pkg.scopes[0].where?.expression.kind, 'binary');
-			if (state.rowUpperBound === null) {
-				assert.equal(issues.length, 1);
-				assertIssue(issues[0], { required: ['Код'] });
-				this.skip();
-			}
 			assert.equal(state.rowUpperBound, 1);
+			assert.deepEqual(state.indexes, []);
 			assert.deepEqual(issues, []);
 		});
 	}
 
-	test('Ограничение API: принадлежность неоднозначного поля вне полного набора колонок ВТ', async function () {
-		const { packages: [pkg], issues } = await ready(queryModule('SELECT S.Code INTO Temp FROM Source AS S; ' +
-			'SELECT T.Code FROM Temp AS T, Source1 AS S1, Source2 AS S2 WHERE T.Code = Other'));
+	const ambiguousUsage = 'SELECT T.Code FROM Temp AS T, Source1 AS S1, Source2 AS S2 WHERE T.Code = Other';
+	test('Неоднозначное поле за пределами полной схемы ВТ даёт требование к индексу', async () => {
+		const text = queryModule(`SELECT S.Code INTO Temp FROM Source AS S;\n${ambiguousUsage}`);
+		const { packages: [pkg], issues } = await ready(text);
 		const [state] = pkg.tempTables;
 		assert.deepEqual(stateBindings(pkg), [state.id]);
 		assert.equal(state.columns.complete, true);
 		assert.deepEqual(state.columns.names.map(name => name.text), ['Code']);
-		const [left, right] = pkg.scopes[1].where?.fields ?? [];
+		const { where, sources: [t, s1, s2] } = pkg.scopes[1];
+		assert.ok(where);
+		const [left, right] = where.fields;
 		assert.equal(left.kind, 'direct');
-		assert.equal(left.sourceId, pkg.scopes[1].sources[0].id);
-		if (right.kind === 'unknown' && !('sourceIds' in right)) {
-			assert.deepEqual(issues, []);
-			this.skip();
-		}
+		assert.equal(left.sourceId, t.id);
+		assert.equal(right.kind, 'unknown');
+		const { expression } = where;
+		assert.equal(expression.kind, 'binary');
+		const possible = where.operands.find(operand => operand.expression === expression.right)?.possibleSourceIds;
+		assert.equal(possible?.length, 2);
+		assert.deepEqual(new Set(possible), new Set([s1.id, s2.id]));
 		assert.equal(issues.length, 1);
 		assertIssue(issues[0], { name: 'Temp', required: ['Code'] });
+		assert.deepEqual(issues[0].location, { uri, range: rangeOfName(text, 1, 'Temp', 'INTO ') });
+	});
+
+	for (const [projection, complete] of [['S.Code, S.Other', true], ['S.Code, S.*', false]] as const) {
+		test(`Возможная зависимость от ВТ с проекцией ${projection} исключает требование к индексу`, async () => {
+			const { packages: [pkg], issues } = await ready(queryModule(`SELECT ${projection} INTO Temp FROM Source AS S; ${ambiguousUsage}`));
+			const [state] = pkg.tempTables;
+			assert.equal(state.columns.complete, complete);
+			assert.deepEqual(stateBindings(pkg), [state.id]);
+			const { where, sources: [t] } = pkg.scopes[1];
+			assert.ok(where);
+			const { expression } = where;
+			assert.equal(expression.kind, 'binary');
+			const possible = where.operands.find(operand => operand.expression === expression.right)?.possibleSourceIds;
+			assert.ok(possible?.includes(t.id));
+			assert.deepEqual(issues, []);
+		});
+	}
+
+	test('Неизвестная зависимость в новой модели не считается ошибкой совместимости', async () => {
+		const { packages: [pkg], issues } = await ready(queryModule(`${create}; ${read} ГДЕ ВТ.Код = Скрытый.Код`));
+		const where = pkg.scopes[1].where;
+		assert.ok(where);
+		const { expression } = where;
+		assert.equal(expression.kind, 'binary');
+		assert.equal(where.operands.find(operand => operand.expression === expression.right)?.possibleSourceIds, null);
+		assert.deepEqual(issues, []);
+	});
+
+	test('Старая модель условия требует обновить расширение', async () => {
+		const { context } = contextFor(queryModule(`${create}; ${lookup}`));
+		const current = await context.analyzeQuerySemantics();
+		assert.equal(current.status, 'ready');
+		const [pkg] = current.packages;
+		const [creation, reading] = pkg.scopes;
+		assert.ok(reading.where);
+		const { expression, fields, required, memberships } = reading.where;
+		const oldModel = { ...current, packages: [{ ...pkg, scopes: [creation, {
+			...reading, where: { expression, fields, required, memberships },
+		}] }] };
+		await assert.rejects(rule.check({
+			...context,
+			analyzeQuerySemantics: async () => oldModel as typeof current,
+		}), /обновите расширение.*condition\.operands/iu);
 	});
 });

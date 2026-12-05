@@ -6,6 +6,6 @@ export type {
 } from './core/types';
 export type { QuerySemanticAnalysisResult, QuerySemanticPackage, QueryTempTableState, QueryColumns } from './analysis/sdbl/semanticTypes';
 export type {
-	QueryCondition, QueryFieldBinding, QueryMembership, QueryMembershipPair, QueryProjectedColumn, QueryProjection,
-	QueryResolvedExpression, QueryScope, QuerySourceAccess,
+	QueryCondition, QueryConditionOperand, QueryFieldBinding, QueryMembership, QueryMembershipPair,
+	QueryProjectedColumn, QueryProjection, QueryResolvedExpression, QueryScope, QuerySourceAccess,
 } from './analysis/sdbl/sourceResolutionTypes';
