@@ -331,11 +331,13 @@ test('the assigned Worker shares query analysis and preserves both temporary tab
 
 for (const ambiguous of [false, true]) {
 	test('Worker: semantic context for self-join, ambiguous=' + ambiguous, { timeout: 15_000 }, async t => {
-		const { pool, file, rule } = await bslScenario(t);
+		const { pool, file, rule, measurements } = await bslScenario(t);
 		const expectedText = semanticsConsumer.text(ambiguous);
 		await fs.writeFile(file, '\ufeff' + expectedText);
 		const assignment = directTask(file, [await rule('query-semantics', { expectedText, ambiguous })]);
 		completed(await pool.execute(assignment, never, () => never, unexpectedSource), [['target']]);
+		assert.equal(measurements.length, 1);
+		assert.ok(measurements[0].threadId > 0);
 	});
 }
 

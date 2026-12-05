@@ -1,10 +1,12 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
+import type { QueryPackage } from '../../features/codeStyle/analysis/sdbl/types';
 
 const token = { isCancellationRequested: false };
+const uri = 'file:///query.bsl';
 async function analyze(text: string) {
-	const bsl = analyzeBsl({ uri: 'file:///query.bsl', version: '1', text }, token);
+	const bsl = analyzeBsl({ uri, version: '1', text }, token);
 	return analyzeQueries(bsl, token);
 }
 
@@ -68,6 +70,68 @@ suite('Code Style: анализ запросов', () => {
 		assert.equal(result.model.packages.length, 1);
 		assert.equal(result.model.skippedPackages.length, 1);
 		assert.equal(result.model.skippedPackages[0].reason, 'parse-error');
+	});
+
+	test('Английский ADD разбирается, а APPEND TO пропускает только свой пакет', async () => {
+		const add = 'SELECT TOP 999 S.Code INTO Temp FROM Catalog.Items AS S; SELECT 1 AS Code ADD Temp; ' +
+			'SELECT T.Code FROM Temp AS T WHERE T.Code = &Code';
+		const invalid = `A = "${add.replace('ADD Temp', 'APPEND TO Temp')}";`;
+		const result = await analyze(['Procedure Test()', invalid, `B = "${add}";`, 'EndProcedure'].join('\n'));
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.model.skippedPackages, [{
+			reason: 'parse-error',
+			range: { start: { line: 1, character: 4 }, end: { line: 1, character: invalid.length - 1 } },
+		}]);
+		assert.equal(result.model.packages.length, 1);
+		const { instructions } = result.model.packages[0];
+		assert.deepEqual(instructions.map(instruction => instruction.kind === 'select' && instruction.target?.kind),
+			['into', 'add', undefined]);
+		const append = instructions[1];
+		assert.equal(append.kind, 'select');
+		assert.equal(append.target?.name.text, 'Temp');
+	});
+
+	test('В преобразовании текста исключается только литерал из собственного вложенного выражения', async () => {
+		const lines = [
+			'Процедура Тест()',
+			'Query.Text = StrReplace(Identity("SELECT 1 AS ExcludedEn"), "A", "B");',
+			'Query.Text = СтрЗаменить(Обычный(("ВЫБРАТЬ 2 КАК Исключен")), "А", "Б");',
+			'Query.Text = StrReplace("SELECT 3 AS ExcludedDirect", "A", "B");',
+			'Wrapper(StrReplace(Identity("SELECT 4 AS ExcludedSibling"), "A", "B"), Новый Запрос("ВЫБРАТЬ 5 КАК Конструктор"));',
+			'Query.Text = Obj.StrReplace(Identity("SELECT 6 AS Qualified"), "A", "B");',
+			'Query.Text = Identity("SELECT 7 AS Argument") + Suffix;',
+			'Query.Text = "SELECT 8 AS Assigned";',
+			'Query.Text = "SELECT 9 AS Concatenated" + Suffix;',
+			'Query = New Query("SELECT 10 AS',
+			'  |EnglishConstructor");',
+			'КонецПроцедуры',
+		];
+		const result = await analyze(lines.join('\n'));
+		assert.equal(result.status, 'ready');
+		assert.equal(result.model.uri, uri);
+		assert.deepEqual(result.model.skippedPackages, []);
+		const expected = [
+			{ line: 4, endLine: 4, prefix: '"ВЫБРАТЬ 5', name: 'Конструктор' },
+			{ line: 5, endLine: 5, prefix: '"SELECT 6', name: 'Qualified' },
+			{ line: 6, endLine: 6, prefix: '"SELECT 7', name: 'Argument' },
+			{ line: 7, endLine: 7, prefix: '"SELECT 8', name: 'Assigned' },
+			{ line: 9, endLine: 10, prefix: '"SELECT 10', name: 'EnglishConstructor' },
+		];
+		assert.equal(result.model.packages.length, expected.length);
+		for (const [index, { line, endLine, prefix, name }] of expected.entries()) {
+			const pkg: QueryPackage = result.model.packages[index];
+			const start = lines[line].indexOf(prefix);
+			const nameStart = lines[endLine].indexOf(name);
+			assert.deepEqual(pkg.range, {
+				start: { line, character: start },
+				end: { line: endLine, character: nameStart + name.length + 1 },
+			});
+			const instruction = pkg.instructions[0];
+			assert.equal(instruction.kind, 'select');
+			assert.deepEqual(instruction.first.fields[0].alias, { text: name, range: {
+				start: { line: endLine, character: nameStart }, end: { line: endLine, character: nameStart + name.length },
+			} });
+		}
 	});
 
 	test('Приоритет отрицания, составной В и порядок уникальных индексов', async () => {

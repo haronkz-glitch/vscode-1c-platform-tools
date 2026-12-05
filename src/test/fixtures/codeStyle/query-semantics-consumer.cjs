@@ -30,8 +30,26 @@ module.exports = async function (context) {
 	const bindings = readScope.joins[0].fields;
 	assert.deepEqual(bindings.map(binding => binding.kind), ['direct', 'direct']);
 	assert.deepEqual(bindings.map(binding => binding.sourceId), [a.id, b.id]);
+	const join = readScope.joins[0];
+	const where = readScope.where;
+	for (const [condition, expression, expected] of [
+		[join, join.expression.right, [b.id]],
+		[where, where.required[0].right, []],
+		[where, where.required[1].right, null],
+	]) {
+		const operand = condition.operands.find(item => item.expression === expression);
+		assert.ok(operand);
+		assert.deepEqual(operand.possibleSourceIds, expected);
+		assert(Object.isFrozen(condition.operands));
+		assert(Object.isFrozen(operand));
+		if (expected !== null) { assert(Object.isFrozen(operand.possibleSourceIds)); }
+	}
 	if (context.settings.options.ambiguous) {
-		assert.equal(readScope.where.fields[0].kind, 'unknown');
+		const ambiguous = where.required[2].left;
+		assert.equal(where.fields.find(binding => binding.field === ambiguous)?.kind, 'unknown');
+		const operand = where.operands.find(item => item.expression === ambiguous);
+		assert.ok(operand?.possibleSourceIds);
+		assert.deepEqual(new Set(operand.possibleSourceIds), new Set([a.id, b.id]));
 	}
 	assert(Object.isFrozen(result.packages));
 	assert(Object.isFrozen(after));
@@ -43,6 +61,6 @@ module.exports.text = ambiguous => [
 	'Запрос.Текст = "ВЫБРАТЬ ПЕРВЫЕ 999 Источник.Код КАК Код ПОМЕСТИТЬ ВТ ИЗ Справочник.Товары КАК Источник ИНДЕКСИРОВАТЬ ПО Код;',
 	'|ВЫБРАТЬ ПЕРВЫЕ 1 ВТ.Код ДОБАВИТЬ ВТ ИЗ ВТ;',
 	'|ВЫБРАТЬ А.Код, Б.Код ИЗ ВТ КАК А ВНУТРЕННЕЕ СОЕДИНЕНИЕ ВТ КАК Б ПО А.Код = Б.Код' +
-		(ambiguous ? ' ГДЕ Код = &Код' : '') + '";',
+		' ГДЕ А.Код = &Код И А.Код = Скрытый.Код' + (ambiguous ? ' И Код = &Код' : '') + '";',
 	'КонецПроцедуры',
 ].join('\n');

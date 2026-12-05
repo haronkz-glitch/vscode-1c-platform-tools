@@ -67,21 +67,8 @@ function proveBranchUpperBound(
 			checkCancellation();
 			bindings.set(binding.field, binding);
 		}
-		const fixed = new Set<string>();
-		for (const condition of scope.where.required) {
-			checkCancellation();
-			if (condition.kind !== 'binary' || condition.operator !== '=') { continue; }
-			const left = unwrapGroups(condition.left, checkCancellation);
-			const right = unwrapGroups(condition.right, checkCancellation);
-			const leftKey = fieldKey(left, bindings);
-			const rightKey = fieldKey(right, bindings);
-			if (leftKey !== undefined && expressionContent(right, checkCancellation) === ExpressionContent.Constant) {
-				fixed.add(leftKey);
-			}
-			if (rightKey !== undefined && expressionContent(left, checkCancellation) === ExpressionContent.Constant) {
-				fixed.add(rightKey);
-			}
-		}
+		const fixed: FixedFields = new Map();
+		collectFixedFields(scope.where.expression, bindings, fixed, checkCancellation);
 		if (mainTableId !== undefined && (fixed.has(`${mainTableId}:ref`) || fixed.has(`${mainTableId}:ссылка`))) {
 			return 1;
 		}
@@ -92,6 +79,90 @@ function proveBranchUpperBound(
 		})) { return 1; }
 	}
 	return inherited;
+}
+
+// Поле может быть фиксировано, даже если значение нельзя сопоставить со значением из другой ветви.
+type FixedFields = Map<string, Set<string>>;
+
+function collectFixedFields(
+	expression: QueryExpression,
+	bindings: ReadonlyMap<QueryName, QueryFieldBinding>,
+	fixed: FixedFields,
+	checkCancellation: () => void,
+): void {
+	checkCancellation();
+	expression = unwrapGroups(expression, checkCancellation);
+	if (expression.kind !== 'binary') { return; }
+	switch (expression.operator) {
+		case 'and':
+			collectFixedFields(expression.left, bindings, fixed, checkCancellation);
+			collectFixedFields(expression.right, bindings, fixed, checkCancellation);
+			break;
+		case 'or': {
+			const left: FixedFields = new Map();
+			const right: FixedFields = new Map();
+			collectFixedFields(expression.left, bindings, left, checkCancellation);
+			collectFixedFields(expression.right, bindings, right, checkCancellation);
+			for (const [field, values] of left) {
+				checkCancellation();
+				const rightValues = right.get(field);
+				if (!rightValues) { continue; }
+				for (const value of values) {
+					checkCancellation();
+					if (rightValues.has(value)) { addFixedValue(fixed, field, value); }
+				}
+			}
+			break;
+		}
+		case '=': {
+			const left = unwrapGroups(expression.left, checkCancellation);
+			const right = unwrapGroups(expression.right, checkCancellation);
+			for (const [field, value] of [[left, right], [right, left]] as const) {
+				const key = fieldKey(field, bindings);
+				if (key === undefined || expressionContent(value, checkCancellation) !== ExpressionContent.Constant) { continue; }
+				const parts: (string | boolean)[] = [];
+				const comparable = appendComparableValue(value, parts, checkCancellation);
+				addFixedValue(fixed, key, comparable ? JSON.stringify(parts) : undefined);
+			}
+			break;
+		}
+	}
+}
+
+function addFixedValue(fixed: FixedFields, field: string, value: string | undefined): void {
+	let values = fixed.get(field);
+	if (!values) {
+		values = new Set();
+		fixed.set(field, values);
+	}
+	if (value !== undefined) { values.add(value); }
+}
+
+function appendComparableValue(
+	expression: QueryExpression,
+	parts: (string | boolean)[],
+	checkCancellation: () => void,
+): boolean {
+	checkCancellation();
+	expression = unwrapGroups(expression, checkCancellation);
+	switch (expression.kind) {
+		case 'literal':
+			parts.push(expression.literalKind, expression.literalKind === 'string' || expression.literalKind === 'boolean'
+				? expression.value : expression.lexeme);
+			return true;
+		case 'parameter':
+			parts.push(expression.kind, expression.name.text);
+			return true;
+		case 'unary': case 'binary':
+			parts.push(expression.kind, expression.operator);
+			break;
+		case 'call':
+			if (!isNullReplacement(expression)) { return false; }
+			parts.push('isnull');
+			break;
+		default: return false;
+	}
+	return queryExpressionChildren(expression).every(child => appendComparableValue(child, parts, checkCancellation));
 }
 
 function fieldKey(expression: QueryExpression, bindings: ReadonlyMap<QueryName, QueryFieldBinding>): string | undefined {
@@ -119,6 +190,11 @@ const enum ExpressionContent {
 	FunctionCall = 4,
 }
 
+function isNullReplacement(expression: Extract<QueryExpression, { kind: 'call' }>): boolean {
+	const name = expression.name.text.toLowerCase();
+	return expression.arguments.length === 2 && (name === 'isnull' || name === 'естьnull');
+}
+
 function expressionContent(expression: QueryExpression, checkCancellation: () => void): ExpressionContent {
 	checkCancellation();
 	switch (expression.kind) {
@@ -126,7 +202,8 @@ function expressionContent(expression: QueryExpression, checkCancellation: () =>
 		case 'name': case 'wildcard': case 'nested-fields': case 'empty-table': return ExpressionContent.RowValue;
 	}
 	// Для доказательства постоянства значения вызова нужны сведения о функции.
-	let content = expression.kind === 'call' ? ExpressionContent.FunctionCall : ExpressionContent.Constant;
+	let content = expression.kind === 'call' && !isNullReplacement(expression)
+		? ExpressionContent.FunctionCall : ExpressionContent.Constant;
 	if (expression.kind === 'membership' && expression.right.kind === 'subquery') {
 		content |= ExpressionContent.RowValue;
 	}
