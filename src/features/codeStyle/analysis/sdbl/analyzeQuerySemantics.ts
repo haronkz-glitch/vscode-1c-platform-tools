@@ -1,14 +1,16 @@
 import { setImmediate } from 'node:timers/promises';
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import { SourceDataError } from '../../core/sourceError';
+import { querySyntaxNodes } from './querySyntaxNodes';
+import { queryNameKey, type QueryTableSchema, type ReadQuerySchema } from './queryTableSchema';
 import { resolveQuerySelect } from './resolveQuerySelect';
 import { computeQueryRowUpperBound, sumRowUpperBounds } from './rowBounds';
 import type { QuerySemanticAnalysisResult, QuerySemanticPackage, QueryTempTableState } from './semanticTypes';
 import type { QueryScope } from './sourceResolutionTypes';
-import type { QueryAnalysisResult, QueryPackage } from './types';
+import type { QueryAnalysisResult, QueryName, QueryPackage } from './types';
 
 export async function analyzeQuerySemantics(syntax: QueryAnalysisResult,
-	token: { readonly isCancellationRequested: boolean }): Promise<QuerySemanticAnalysisResult> {
+	token: { readonly isCancellationRequested: boolean }, readSchema?: ReadQuerySchema): Promise<QuerySemanticAnalysisResult> {
 	const checkCancellation = () => {
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 	};
@@ -16,16 +18,28 @@ export async function analyzeQuerySemantics(syntax: QueryAnalysisResult,
 	if (syntax.status === 'skipped') { return freezeSnapshot(syntax); }
 
 	const packages: QuerySemanticPackage[] = [];
+	const schemas = readSchema && new Map<string, QueryTableSchema | undefined>();
 	for (const queryPackage of syntax.model.packages) {
-		packages.push(await analyzePackage(queryPackage, checkCancellation));
+		if (readSchema && schemas) {
+			for (const node of querySyntaxNodes(queryPackage)) {
+				checkCancellation();
+				if (node.kind !== 'table' && node.kind !== 'virtual-table') { continue; }
+				const name = node.name as QueryName;
+				if (name.segments.length < 2) { continue; }
+				const key = queryNameKey(name);
+				if (!schemas.has(key)) { schemas.set(key, await readSchema(name)); }
+			}
+		}
+		packages.push(await analyzePackage(queryPackage, checkCancellation, schemas));
 	}
 	// Host может получить запрос отмены во время последней инструкции.
 	await setImmediate();
 	checkCancellation();
-	return freezeSnapshot({ status: 'ready', model: syntax.model, packages });
+	return freezeSnapshot({ status: 'ready', model: syntax.model, packages, ...(schemas && { metadataMode: 'query-tables' }) });
 }
 
-async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () => void): Promise<QuerySemanticPackage> {
+async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () => void,
+	schemas?: ReadonlyMap<string, QueryTableSchema | undefined>): Promise<QuerySemanticPackage> {
 	const scopes: QueryScope[] = [];
 	const tempTables: QueryTempTableState[] = [];
 	// Имя с неопределённым состоянием остаётся занятым до УНИЧТОЖИТЬ.
@@ -41,7 +55,7 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 			active.delete(instruction.name.text.toLowerCase());
 			continue;
 		}
-		const resolved = resolveQuerySelect(instruction, active, checkCancellation, nextSourceId);
+		const resolved = resolveQuerySelect(instruction, active, checkCancellation, nextSourceId, schemas);
 		for (const scope of resolved.scopes) { scopes.push(scope); }
 		const { target } = instruction;
 		if (!target) { continue; }

@@ -8,6 +8,7 @@ export interface Source {
 	readonly qualifier: readonly string[];
 	readonly columns?: QueryColumns;
 	readonly columnNames?: ReadonlySet<string>;
+	readonly metadataFields?: ReadonlyMap<string, QueryTableField | null>;
 }
 
 export interface Visibility {
@@ -67,7 +68,9 @@ export function bindField(field: QueryName, visible: Visibility): {
 	if (source) {
 		const sourceId = source.access.id;
 		const kind = field.segments.length === width + 1 ? 'direct' : 'dereference';
-		return { binding: { field, kind, sourceId, name: field.segments[width] }, possibleSourceIds: [sourceId], uncertainOuter };
+		const column = source.metadataFields?.get(path[width]);
+		return { binding: { field, kind, sourceId, name: field.segments[width], ...(column && { column }) },
+			possibleSourceIds: [sourceId], uncertainOuter };
 	}
 	const possibleSourceIds = candidates.length ? candidates.map(entry => entry.access.id) : null;
 	return { binding: { field, kind: 'unknown' }, possibleSourceIds, uncertainOuter };
@@ -130,3 +133,4 @@ export function wildcardDependencies(qualifier: QueryName | undefined, visible: 
 	}
 	return null;
 }
+import type { QueryTableField } from './queryTableSchema';

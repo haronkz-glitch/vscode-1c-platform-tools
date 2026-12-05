@@ -1,3 +1,4 @@
+import type { QueryTableField, QueryTableParameter, QueryTableSchema } from './queryTableSchema';
 import type {
 	QueryBranch, QueryExpression, QueryIdentifier, QueryName, QuerySource, QuerySubquery,
 } from './types';
@@ -11,11 +12,29 @@ export interface QuerySourceAccess {
 	readonly id: number;
 	readonly source: Exclude<QuerySource, { kind: 'join' }>;
 	readonly tempTableStateId?: number;
+	readonly schema?: QueryTableSchema;
+	readonly parameters?: readonly QueryParameterAccess[];
+	readonly joinPath?: readonly QueryJoinStep[];
+}
+
+type QueryJoin = Extract<QuerySource, { kind: 'join' }>;
+
+export interface QueryJoinStep {
+	readonly join: QueryJoin;
+	readonly side: 'left' | 'right';
+	readonly nullable: boolean;
+}
+
+export interface QueryParameterAccess extends QueryTableParameter {
+	readonly position: number;
+	readonly argument: QueryExpression | null;
+	readonly condition?: QueryCondition;
 }
 
 export type QueryFieldBinding = { readonly field: QueryName } & (
 	| { readonly kind: 'unknown' }
-	| { readonly kind: 'direct' | 'dereference'; readonly sourceId: number; readonly name: QueryIdentifier }
+	| { readonly kind: 'direct' | 'dereference'; readonly sourceId: number; readonly name: QueryIdentifier;
+		readonly column?: QueryTableField }
 );
 
 export interface QueryResolvedExpression {
@@ -26,7 +45,7 @@ export interface QueryResolvedExpression {
 export interface QueryProjectedColumn extends QueryResolvedExpression {
 	readonly name?: QueryIdentifier;
 	/** Исходная колонка, полученная при раскрытии звёздочки. */
-	readonly expandedField?: { readonly sourceId: number; readonly name: QueryIdentifier };
+	readonly expandedField?: { readonly sourceId: number; readonly name: QueryIdentifier; readonly column?: QueryTableField };
 }
 
 export interface QueryProjection {
@@ -60,6 +79,19 @@ export interface QueryCondition extends QueryResolvedExpression {
 	readonly required: readonly QueryExpression[];
 	readonly memberships: readonly QueryMembership[];
 	readonly operands: readonly QueryConditionOperand[];
+	readonly predicate?: boolean;
+	readonly key?: string;
+	readonly facts?: readonly QueryConditionFact[];
+	readonly mandatoryKeys?: readonly string[];
+	readonly subqueryCount?: number;
+}
+
+export interface QueryConditionFact {
+	readonly expression: QueryExpression;
+	readonly fields: readonly QueryFieldBinding[];
+	readonly key?: string;
+	readonly nullRejectingSourceIds: readonly number[];
+	readonly fixedFields: readonly QueryFieldBinding[];
 }
 
 export interface QueryScope {
@@ -67,7 +99,9 @@ export interface QueryScope {
 	readonly sources: readonly QuerySourceAccess[];
 	readonly fields: readonly QueryFieldBinding[];
 	readonly where?: QueryCondition;
-	readonly joins: readonly (QueryCondition & { readonly join: Extract<QuerySource, { kind: 'join' }> })[];
+	readonly joins: readonly (QueryCondition & { readonly join: QueryJoin;
+		readonly leftSourceIds?: readonly number[]; readonly rightSourceIds?: readonly number[] })[];
 	readonly memberships: readonly QueryMembership[];
 	readonly projection: QueryProjection;
+	readonly otherFieldUses?: readonly QueryFieldBinding[];
 }

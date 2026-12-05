@@ -109,14 +109,20 @@ export class TargetSources {
 					return { kind: 'decodedBslTarget', text };
 				}
 				case 'readConfiguration': return await this.readConfiguration(runToken);
-				case 'readBslMetadata': {
+				case 'readBslMetadata':
+				case 'readQueryTable': {
 					const uris = new Set<string>();
-					const object = await this.provider.readBslMetadata?.(this.project, this.target, req.object, async raw => {
+					const fileVersion = async (raw: string) => {
 						const uri = canonicalFileUri(raw);
 						const version = await this.file(uri).version;
 						uris.add(uri);
 						return version;
-					}, token);
+					};
+					if (req.kind === 'readQueryTable') {
+						const schema = await this.provider.readQueryTable?.(this.project, this.target, req.name, fileVersion, token);
+						return { schema, uris: [...uris] };
+					}
+					const object = await this.provider.readBslMetadata?.(this.project, this.target, req.object, fileVersion, token);
 					return { object, uris: [...uris] };
 				}
 				case 'resolveLocations': {

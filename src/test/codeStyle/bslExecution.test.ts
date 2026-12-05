@@ -13,16 +13,17 @@ import * as sources from '../../features/codeStyle/core/targetSources';
 import type { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
-import type { RuleDefinition } from '../../features/codeStyle/core/types';
+import type { RuleDefinition, SourceProvider } from '../../features/codeStyle/core/types';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import { logger } from '../../shared/logger';
 import { deferred, effective, environment, rule, token, type Environment } from './helpers';
 import { loadSubject } from './loadSubject';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { queryTableFixture } from './virtualTableFiltersFixture';
 
 const semanticsConsumer = require(fixturePath('codeStyle', 'query-semantics-consumer.cjs')) as
-	RuleDefinition['check'] & { text(ambiguous: boolean): string };
+	RuleDefinition['check'] & { text(ambiguous: boolean): string; metadataText: string };
 
 suite('Code Style: общий контекст BSL', () => {
 	let e: Environment;
@@ -312,6 +313,34 @@ suite('Code Style: общий контекст BSL', () => {
 			const result = await engine.checkTarget(e.project, e.target, provider, [definition],
 				{ semantics: { ...effective, options: { expectedText, ambiguous } } }, token, () => 0);
 			assert.equal(result.pairs[0].status, 'completed', result.pairs[0].error?.message ?? 'Host result');
+		});
+	}
+
+	for (const metadataFirst of [false, true]) {
+		test('Host: семантика с метаданными разделяет AST, metadataFirst=' + metadataFirst, async () => {
+			const { metadataText } = semanticsConsumer;
+			await vscode.workspace.fs.writeFile(vscode.Uri.parse(e.target.uri), new TextEncoder().encode(metadataText));
+			e.target = { ...e.target, sourceVersion: await versions.persistedVersion(e.target.uri) };
+			const requests: string[][] = [];
+			const readQueryTable: NonNullable<SourceProvider['readQueryTable']> = async (_project, _target, name) => {
+				requests.push([...name]);
+				return queryTableFixture(name);
+			};
+			const queryProvider = Object.assign(new BslSourceProvider(), { readQueryTable });
+			const legacy = rule('old', { check: async context => {
+				await context.analyzeBsl();
+				await context.analyzeQueries();
+				assert.equal((await context.analyzeQuerySemantics()).status, 'ready');
+				return [];
+			} });
+			const first = await engine.checkTarget(e.project, e.target, queryProvider, [legacy], { old: effective }, token, () => 0);
+			assert.equal(first.pairs[0].status, 'completed', first.pairs[0].error?.message ?? 'Host legacy result');
+			assert.deepEqual(requests, []);
+			const definition = rule('semantics', { check: semanticsConsumer });
+			const result = await engine.checkTarget(e.project, e.target, queryProvider, [definition],
+				{ semantics: { ...effective, options: { metadata: true, metadataFirst } } }, token, () => 0);
+			assert.equal(result.pairs[0].status, 'completed', result.pairs[0].error?.message ?? 'Host result');
+			assert.deepEqual(requests, [['РегистрНакопления', 'Товары', 'Остатки']]);
 		});
 	}
 

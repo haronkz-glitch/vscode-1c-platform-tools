@@ -8,7 +8,7 @@ import type { QueryAnalysisResult } from '../analysis/sdbl/types';
 import { freezeSnapshot } from './freezeSnapshot';
 import { normalizeIssues } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
-import type { BslMetadataRead, RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
+import type { BslMetadataRead, QueryTableRead, RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, PairStatus, RuleContext,
 	RuleDefinition, RuleInput, TargetSnapshot } from './types';
 
@@ -58,6 +58,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
 	let querySemantics: Promise<QuerySemanticAnalysisResult> | undefined;
+	let queryMetadataSemantics: Promise<QuerySemanticAnalysisResult> | undefined;
+	const queryMetadataUris = new Set<string>();
 	const related = new Map<string, Promise<DependencySnapshot>>();
 	const bslMetadata = new Map<string, Promise<BslMetadataRead>>();
 	for (const ref of rules) {
@@ -125,11 +127,22 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					usedInputs.add('target');
 					return track(getQueryAnalysis());
 				},
-				analyzeQuerySemantics: () => {
+				analyzeQuerySemantics: options => {
 					if (target.sourceKind !== 'bsl') {
 						return track(Promise.reject(new SourceDataError('unsupportedSource', 'Анализ запросов доступен только для модуля BSL.')));
 					}
 					usedInputs.add('target');
+					if (options?.metadata === true) {
+						queryMetadataSemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token, async name => {
+							const result = await source(ruleId, { kind: 'readQueryTable', name: name.segments.map(part => part.text) }) as QueryTableRead;
+							for (const uri of result.uris) { queryMetadataUris.add(uri); }
+							return result.schema;
+						}));
+						return track(queryMetadataSemantics.then(result => {
+							for (const uri of queryMetadataUris) { usedRelatedUris.add(uri); }
+							return result;
+						}));
+					}
 					return track(querySemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token)));
 				},
 				readBslMetadata: (kind, name) => track((async () => {

@@ -1,6 +1,7 @@
 import type * as vscode from 'vscode';
 import type { BslAnalysisResult } from '../analysis/bsl/types';
 import type { QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
+import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import type { QueryAnalysisResult } from '../analysis/sdbl/types';
 import type { SourceFormat, ProjectLayout, ProjectLayoutFailure } from '../../../shared/projectLayout';
 
@@ -129,6 +130,8 @@ export interface SourceProvider {
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
 	readBslMetadata?(project: ProjectRef, target: TargetDescriptor, object: BslMetadataName | undefined,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<BslMetadataObject | undefined>;
+	readQueryTable?(project: ProjectRef, target: TargetDescriptor, name: readonly string[],
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<QueryTableSchema | undefined>;
 }
 
 export interface PositionDto { readonly line: number; readonly character: number }
@@ -279,7 +282,7 @@ export interface RuleContext {
 	read(): Promise<TargetSnapshot>;
 	analyzeBsl(): Promise<BslAnalysisResult>;
 	analyzeQueries(): Promise<QueryAnalysisResult>;
-	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
+	analyzeQuerySemantics(options?: { readonly metadata?: true }): Promise<QuerySemanticAnalysisResult>;
 	/** Resolve a concrete object, or the implicit owner of an object module. */
 	readBslMetadata?(kind?: string, name?: string): Promise<BslMetadataObject | undefined>;
 	readConfiguration(): Promise<ConfigurationProperties>;

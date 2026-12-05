@@ -67,7 +67,7 @@ function objectModule(root: SourceRef, file: string): BslMetadataName | undefine
 function absent(error: unknown): boolean {
 	return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
 }
-function baseConfiguration(project: ProjectRef, source: SourceRef, paths: PreparedProjectSources): SourceRef | undefined {
+export function baseConfiguration(project: ProjectRef, source: SourceRef, paths: PreparedProjectSources): SourceRef | undefined {
 	const candidates = paths.roots.filter(root => root.kind === 'configuration' && root.format === source.format);
 	if (source.format !== 'edt') { return candidates.length === 1 ? candidates[0] : undefined; }
 	if (!candidates.length) { return undefined; }

@@ -84,7 +84,7 @@ function proveBranchUpperBound(
 // Поле может быть фиксировано, даже если значение нельзя сопоставить со значением из другой ветви.
 type FixedFields = Map<string, Set<string>>;
 
-function collectFixedFields(
+export function collectFixedFields(
 	expression: QueryExpression,
 	bindings: ReadonlyMap<QueryName, QueryFieldBinding>,
 	fixed: FixedFields,
@@ -165,17 +165,18 @@ function appendComparableValue(
 	return queryExpressionChildren(expression).every(child => appendComparableValue(child, parts, checkCancellation));
 }
 
-function fieldKey(expression: QueryExpression, bindings: ReadonlyMap<QueryName, QueryFieldBinding>): string | undefined {
+export function fieldKey(expression: QueryExpression, bindings: ReadonlyMap<QueryName, QueryFieldBinding>): string | undefined {
 	const binding = expression.kind === 'name' ? bindings.get(expression) : undefined;
 	if (!binding || binding.kind === 'unknown') { return undefined; }
 	const { field, name, sourceId } = binding;
 	const start = field.segments.indexOf(name);
 	if (start === -1) { return undefined; }
-	const path = field.segments.slice(start).map(part => part.text.toLowerCase());
+	const path = field.segments.slice(start).map((part, index) =>
+		(index === 0 && binding.column ? binding.column.name : part.text).toLowerCase());
 	return `${sourceId}:${path.join('.')}`;
 }
 
-function unwrapGroups(expression: QueryExpression, checkCancellation: () => void): QueryExpression {
+export function unwrapGroups(expression: QueryExpression, checkCancellation: () => void): QueryExpression {
 	while (expression.kind === 'group') {
 		checkCancellation();
 		expression = expression.expression;

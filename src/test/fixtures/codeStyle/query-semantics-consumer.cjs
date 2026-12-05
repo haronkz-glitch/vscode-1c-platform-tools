@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 
 module.exports = async function (context) {
+	if (context.settings.options.metadata) { return enhanced(context); }
 	const result = await context.analyzeQuerySemantics();
 	assert.strictEqual(await context.analyzeQuerySemantics(), result);
 	assert.equal(result.status, 'ready');
@@ -55,6 +56,63 @@ module.exports = async function (context) {
 	assert(Object.isFrozen(after));
 	return [];
 };
+
+async function enhanced(context) {
+	const plain = () => context.analyzeQuerySemantics();
+	const metadata = () => context.analyzeQuerySemantics({ metadata: true });
+	const syntax = await context.analyzeQueries();
+	const metadataFirst = context.settings.options.metadataFirst;
+	const first = await (metadataFirst ? metadata() : plain());
+	const legacy = await plain();
+	const result = await metadata();
+	assert.strictEqual(first, metadataFirst ? result : legacy);
+	assert.equal(legacy.status, 'ready');
+	assert.equal(legacy.metadataMode, undefined);
+	assert.strictEqual(await plain(), legacy);
+	assert.equal(result.status, 'ready');
+	assert.equal(result.metadataMode, 'query-tables');
+	assert.strictEqual(await metadata(), result);
+	assert.strictEqual(result.model, syntax.model);
+	assert.strictEqual(legacy.model, syntax.model);
+	assert.notStrictEqual(legacy.packages, result.packages);
+	assert.equal(syntax.model.skippedPackages.length, 0);
+	assert.equal(result.packages.length, 1);
+	const [scope] = result.packages[0].scopes;
+	const [left, right] = scope.sources;
+	assert.notEqual(left.id, right.id);
+	assert.strictEqual(left.schema, right.schema);
+	assert.equal(left.schema.objectKind, 'accumulationRegister');
+	assert.equal(right.schema.complete, true);
+	assert.deepEqual(right.parameters.map(({ name, position, argument }) => [name, position, argument?.kind]),
+		[['Период', 0, undefined], ['Условие', 1, 'binary']]);
+	assert.strictEqual(right.parameters[1].argument, right.source.arguments[1]);
+	const [join] = scope.joins;
+	assert.strictEqual(right.joinPath[0].join, join.join);
+	assert.equal(right.joinPath[0].nullable, true);
+	assert.deepEqual(join.leftSourceIds, [left.id]);
+	assert.deepEqual(join.rightSourceIds, [right.id]);
+	const [equality, alternatives] = scope.where.facts;
+	assert.strictEqual(equality.expression, scope.where.required[0]);
+	assert.strictEqual(alternatives.expression, scope.where.required[1]);
+	assert.equal(alternatives.expression.operator, 'or');
+	assert.equal(equality.fields[0].column.name, 'Склад');
+	assert.equal(equality.fields[0].sourceId, right.id);
+	assert.deepEqual(equality.nullRejectingSourceIds, [right.id]);
+	assert.deepEqual(alternatives.nullRejectingSourceIds, [right.id]);
+	assert.ok(right.parameters[1].condition.mandatoryKeys.includes(equality.key));
+	for (const part of [result, scope, right.schema.fields, right.parameters, scope.where.facts, alternatives.nullRejectingSourceIds]) {
+		assert.ok(Object.isFrozen(part));
+	}
+	return [];
+}
+
+module.exports.metadataText = [
+	'Процедура Тест()',
+	'Запрос.Текст = "ВЫБРАТЬ А.Склад, Б.Склад ИЗ РегистрНакопления.Товары.Остатки() КАК А',
+	'|ЛЕВОЕ СОЕДИНЕНИЕ РегистрНакопления.Товары.Остатки(, &Склад = Склад) КАК Б ПО А.Номенклатура = Б.Номенклатура',
+	'|ГДЕ Б.Склад = &СКЛАД И (Б.Склад = &А ИЛИ Б.Склад = &Б)";',
+	'КонецПроцедуры',
+].join('\n');
 
 module.exports.text = ambiguous => [
 	'Процедура Тест()',

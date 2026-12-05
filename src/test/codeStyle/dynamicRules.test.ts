@@ -34,6 +34,7 @@ import { registerActions } from '../../features/codeStyle/actions/registerAction
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
 import * as projectSource from '../../features/codeStyle/sources/projectSource';
 import * as sourceSettings from '../../features/codeStyle/sources/sourceSettings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
@@ -149,6 +150,7 @@ suite('Code Style: динамическое управление правила�
 			'./core/scanPlanner': planner, './core/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },
 			'./core/issueStore': { IssueStore }, './sources/sourceRegistry': { SourceRegistry },
 			'./sources/bslSource': { BslSourceProvider }, './sources/metadataSource': { MetadataSourceProvider },
+			'./sources/queryMetadataSource': { QueryMetadataSource },
 			'./presentation/problemsPublisher': { CodeStyleProblemsPublisher }, './actions/registry': { ActionRegistry },
 			'./actions/dispatcher': { ActionDispatcher }, './actions/registerActions': { registerActions },
 			'./rules/registerRules': { registerRules: (rules: RuleRegistry) => builtins.forEach(def => rules.register(def)) },

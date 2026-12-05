@@ -60,9 +60,34 @@ function validProperties(value: unknown, target: TargetDescriptor): value is Met
 }
 export class MetadataSourceProvider implements SourceProvider {
 	readonly kind = 'metadata' as const;
-	constructor(private readonly extensionContext: vscode.ExtensionContext) {}
+	private readonly fullInventories = new WeakMap<ProjectRef, {
+		readonly sourceKeys?: ReadonlySet<string>;
+		readonly revision: number;
+		readonly inventory: Promise<SourceInventory>;
+	}>();
+	constructor(private readonly extensionContext: vscode.ExtensionContext,
+		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {}
 
-	async enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
+	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
+		const revision = this.inventoryRevision(project.key);
+		const inventory = this.readInventory(project, selection, token);
+		if (!selection.files && !selection.targetKeys && !selection.allowsTarget) {
+			this.fullInventories.set(project, { sourceKeys: selection.sourceKeys && new Set(selection.sourceKeys), revision, inventory });
+		}
+		return inventory;
+	}
+
+	async fullInventoryCovering(project: ProjectRef, sourceKeys: readonly string[], revision: number): Promise<SourceInventory | undefined> {
+		const snapshot = this.fullInventories.get(project);
+		const covered = snapshot?.sourceKeys;
+		if (!snapshot || snapshot.revision !== revision || covered && !sourceKeys.every(key => covered.has(key))) { return undefined; }
+		const inventory = await snapshot.inventory.catch(() => undefined);
+		if (!inventory?.complete || revision !== this.inventoryRevision(project.key)) { return undefined; }
+		const selected = new Set(sourceKeys);
+		return { ...inventory, targets: inventory.targets.filter(target => selected.has(target.sourceKey)) };
+	}
+
+	private async readInventory(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
 		if (token.isCancellationRequested) {
 			return { targets: [], revision: '', complete: false, errors: [{ code: 'cancelled', message: 'Отменено.', projectKey: project.key }] };
 		}

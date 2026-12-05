@@ -14,12 +14,14 @@ export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
 export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration' } |
 	{ kind: 'readBslMetadata'; object?: BslMetadataName } |
+	{ kind: 'readQueryTable'; name: readonly string[] } |
 	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[]; optional?: true } |
 	{ kind: 'decodeBslTarget'; bytes: Uint8Array };
 export type DecodedBslTarget = { readonly kind: 'decodedBslTarget'; readonly text: string };
 export type BslMetadataRead = { readonly object?: BslMetadataObject; readonly uris: readonly string[] };
+export type QueryTableRead = { readonly schema?: QueryTableSchema; readonly uris: readonly string[] };
 export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
-	DecodedBslTarget | BslMetadataRead;
+	DecodedBslTarget | BslMetadataRead | QueryTableRead;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Resource<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
 
@@ -59,3 +61,4 @@ export interface WorkerPair extends PropertyCoverage {
 	readonly error?: CodeStyleError;
 	readonly errorStack?: string;
 }
+import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';

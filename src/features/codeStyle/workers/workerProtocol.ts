@@ -78,6 +78,8 @@ export function validRequest(request: SourceRequest): boolean {
 		case 'readConfiguration': return true;
 		case 'readBslMetadata': return request.object === undefined ||
 			(!!request.object && typeof request.object.kind === 'string' && typeof request.object.name === 'string');
+		case 'readQueryTable': return Array.isArray(request.name) && request.name.length >= 2 &&
+			request.name.every(part => typeof part === 'string');
 		case 'readRelated': return typeof request.uri === 'string';
 		case 'resolveLocations': return (request.optional === undefined || request.optional === true) &&
 			Array.isArray(request.uris) && request.uris.every(uri => typeof uri === 'string');
