@@ -1,9 +1,11 @@
 /** Traverse the immutable syntax model, including nested queries and clauses. */
 export function* querySyntaxNodes(value: unknown): Generator<Readonly<Record<string, unknown>>> {
 	const pending: unknown[] = [value];
+	const visited = new WeakSet<object>();
 	while (pending.length > 0) {
 		const node = pending.pop();
-		if (!node || typeof node !== 'object') { continue; }
+		if (!node || typeof node !== 'object' || visited.has(node)) { continue; }
+		visited.add(node);
 		if (Array.isArray(node)) {
 			for (const child of node) { pending.push(child); }
 			continue;

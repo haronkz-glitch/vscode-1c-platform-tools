@@ -1,4 +1,3 @@
-import type { QueryName } from '../../features/codeStyle/analysis/sdbl/types';
 import type { QueryTableField, QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
 
 const catalogRef = 'cfg:CatalogRef.Товары';
@@ -48,7 +47,7 @@ const accountCondition = { name: 'УсловиеСчета', nameEn: 'AccountCon
 const subaccounts = { name: 'Субконто', nameEn: 'ExtDimensions', kind: 'extDimensions' };
 
 function table(object: string, objectKind: string, fields: readonly QueryTableField[]) {
-	return { name: object, object, objectKind, kind: 'main' as const, complete: true, fields, parameters: [] };
+	return { name: object, object, objectKind, kind: 'main' as const, complete: true, nestedTablesComplete: true, fields, parameters: [] };
 }
 
 function virtualTable(object: string, objectKind: string, name: string, nameEn: string,
@@ -86,13 +85,14 @@ const tables: readonly QueryTableSchema[] = [
 		[dimension('Сотрудник'), recorder], [condition]),
 	virtualTable(payrollObject, 'calculationRegister', 'Неподтвержденная', 'CalculationRegister.Начисления.Other',
 		[dimension('Сотрудник'), recorder], [condition]),
-	table('Справочник.Товары', 'catalog', [field('Ссылка', 'standard', catalogRef, 'Ref'), field('Склад', 'attribute', catalogRef)]),
+	table('Справочник.Товары', 'catalog', [field('Ссылка', 'standard', catalogRef, 'Ref'), field('Склад', 'attribute', catalogRef),
+		field('ВидНоменклатуры', 'attribute', string)]),
 	table('Документ.Заказ', 'document', [field('Ссылка', 'standard', documentRef, 'Ref'), field('Организация', 'attribute', catalogRef)]),
 	virtualTable('Последовательность.Заказы', 'sequence', 'Границы', 'Sequence.Заказы.Boundaries', [recorder], []),
 ];
 
-export async function readVirtualTableFixture(name: QueryName) {
-	return queryTableFixture(name.segments.map(segment => segment.text));
+export async function readVirtualTableFixture(name: readonly string[]) {
+	return queryTableFixture(name);
 }
 
 export function queryTableFixture(name: readonly string[]) {

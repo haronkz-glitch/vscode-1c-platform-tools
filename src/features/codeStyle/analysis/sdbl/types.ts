@@ -76,6 +76,28 @@ export type QueryGrouping =
 export interface QueryAdditionalClause extends Located {
 	readonly kind: 'order-by' | 'auto-order' | 'totals' | 'for-update';
 	readonly subqueries: readonly QuerySubquery[];
+	readonly ordering?: readonly QueryOrderingItem[];
+	readonly totals?: QueryTotalsData;
+}
+
+export interface QueryOrderingItem extends Located {
+	readonly expression: QueryExpression;
+	readonly direction?: QueryIdentifier;
+}
+
+export interface QueryTotalsData {
+	readonly general: boolean;
+	readonly fields: readonly QueryField[];
+	readonly groups: readonly QueryTotalsGroup[];
+}
+
+export interface QueryTotalsGroup extends QueryField {
+	readonly hierarchy?: 'hierarchy' | 'only-hierarchy';
+	readonly periods?: Located & {
+		readonly unit: QueryIdentifier;
+		readonly start?: QueryExpression;
+		readonly end?: QueryExpression;
+	};
 }
 
 interface QueryAliasedSource extends Located {

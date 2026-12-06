@@ -1,18 +1,19 @@
-import type { QueryColumns, QueryScope } from './sourceResolutionTypes';
+import type { QueryColumns, QueryNameProblem, QueryScope } from './sourceResolutionTypes';
 import type { QueryAnalysisResult, QueryIdentifier, QueryIndexSet, QueryModel, QueryPackage } from './types';
 
-export type { QueryColumns } from './sourceResolutionTypes';
+export type { QueryColumnDetail, QueryColumns, QueryNameCandidate, QueryNameProblem, QueryNameSection } from './sourceResolutionTypes';
 export type { QueryTableField, QueryTableParameter, QueryTableSchema } from './queryTableSchema';
 
 export type QuerySemanticAnalysisResult =
 	| { readonly status: 'ready'; readonly model: QueryModel; readonly packages: readonly QuerySemanticPackage[];
-		readonly metadataMode?: 'query-tables' }
+		readonly metadataMode?: 'query-tables'; readonly nameResolutionVersion?: 1 }
 	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
 
 export interface QuerySemanticPackage {
 	readonly package: QueryPackage;
 	readonly scopes: readonly QueryScope[];
 	readonly tempTables: readonly QueryTempTableState[];
+	readonly nameProblems?: readonly QueryNameProblem[];
 }
 
 export interface QueryTempTableState {

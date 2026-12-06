@@ -204,7 +204,8 @@ export class QueryMetadataSource {
 		pendingStamp: string, read: () => Promise<readonly QueryTableSchema[] | undefined>, token: Token): Promise<readonly QueryTableSchema[] | undefined> {
 		const key = `${cacheKey}:${pendingStamp}`;
 		const shared = this.pending.get(key);
-		const result = shared ?? cachedByFiles(cacheKey, files, salt, read, value => value?.every(table => table.complete) === true, directories);
+		const result = shared ?? cachedByFiles(cacheKey, files, salt, read,
+			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
 		this.pending.set(key, result);
 		try { return await result; }
 		catch (error) {

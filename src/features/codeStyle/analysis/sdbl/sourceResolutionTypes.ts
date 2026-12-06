@@ -1,3 +1,4 @@
+import type { RangeDto } from '../../core/types';
 import type { QueryTableField, QueryTableParameter, QueryTableSchema } from './queryTableSchema';
 import type {
 	QueryBranch, QueryExpression, QueryIdentifier, QueryName, QuerySource, QuerySubquery,
@@ -6,11 +7,50 @@ import type {
 export interface QueryColumns {
 	readonly names: readonly QueryIdentifier[];
 	readonly complete: boolean;
+	readonly details?: readonly QueryColumnDetail[];
 }
+
+export interface QueryColumnDetail {
+	readonly name: string;
+	readonly nameEn?: string;
+	readonly declarationRange?: RangeDto;
+	readonly type?: Readonly<Record<string, unknown>> | null;
+	readonly position?: number;
+}
+
+export interface QueryNameCandidate {
+	readonly interpretation: 'qualified' | 'unqualified' | 'result-column' | 'nested-field';
+	readonly sourceId?: number;
+	readonly sourceLabel: string;
+	readonly qualifier?: readonly string[];
+	readonly qualifierKind?: 'explicit-alias' | 'source-name';
+	readonly fieldPath: readonly string[];
+	readonly declarationRange?: RangeDto;
+}
+
+export type QueryNameSection =
+	'select' | 'join' | 'where' | 'group-by' | 'having' | 'order-by' | 'totals' | 'index-by' | 'virtual-argument';
+
+export type QueryNameProblem = {
+	readonly range: RangeDto;
+	readonly displayName: string;
+	readonly section: QueryNameSection;
+} & (
+	| {
+		readonly kind: 'ambiguous';
+		readonly reason: 'multiple-field-sources' | 'qualifier-field-conflict' | 'multiple-name-interpretations';
+		readonly candidates: readonly QueryNameCandidate[];
+	}
+	| {
+		readonly kind: 'not-found' | 'indeterminate';
+		readonly candidates?: readonly QueryNameCandidate[];
+	}
+);
 
 export interface QuerySourceAccess {
 	readonly id: number;
 	readonly source: Exclude<QuerySource, { kind: 'join' }>;
+	readonly implicit?: true;
 	readonly tempTableStateId?: number;
 	readonly schema?: QueryTableSchema;
 	readonly parameters?: readonly QueryParameterAccess[];

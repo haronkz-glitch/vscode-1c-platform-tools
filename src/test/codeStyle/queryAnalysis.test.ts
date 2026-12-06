@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import type { QueryPackage } from '../../features/codeStyle/analysis/sdbl/types';
+import { queryModule, rangeText } from './queryNameFixture';
 
 const token = { isCancellationRequested: false };
 const uri = 'file:///query.bsl';
@@ -11,6 +12,58 @@ async function analyze(text: string) {
 }
 
 suite('Code Style: анализ запросов', () => {
+	test('R35 S01: группировка, общая сортировка и структурированные итоги объединения', async () => {
+		const text = queryModule('SELECT S.DayValue AS WhenValue, SUM(S.Amount) AS Amount INTO T FROM Source AS S\n' +
+			'GROUP BY S.DayValue INDEX BY WhenValue\n' +
+			'UNION ALL SELECT K.DayValue, K.Amount FROM AnotherSource AS K\n' +
+			'ORDER BY WhenValue DESC, Amount\n' +
+			'TOTALS SUM(Amount) AS Result BY OVERALL, WhenValue PERIODS(DAY, &Start, &Finish) AS GroupValue, ' +
+			'Amount ONLY HIERARCHY');
+		const result = await analyze(text);
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.model.skippedPackages, []);
+		const [select] = result.model.packages[0].instructions;
+		assert.equal(select.kind, 'select');
+		assert.equal(select.first.groupBy?.kind, 'fields');
+		assert.equal(rangeText(text, select.first.groupBy.fields[0].range), 'S.DayValue');
+		assert.equal(select.index?.branchIndex, 0);
+		assert.equal(rangeText(text, select.index.sets[0].fields[0].range), 'WhenValue');
+		assert.deepEqual(select.first.additionalClauses, []);
+		assert.deepEqual(select.unions[0].branch.additionalClauses, []);
+		assert.deepEqual(select.additionalClauses.map(clause => clause.kind), ['order-by', 'totals']);
+		const [sort, totals] = select.additionalClauses;
+		assert.deepEqual(sort.ordering?.map(({ expression, direction, range }) => [
+			rangeText(text, expression.range), direction?.text, rangeText(text, range),
+		]), [['WhenValue', 'DESC', 'WhenValue DESC'], ['Amount', undefined, 'Amount']]);
+		assert.equal(totals.totals?.general, true);
+		const [total] = totals.totals.fields;
+		assert.equal(rangeText(text, total.expression.range), 'SUM(Amount)');
+		assert.equal(total.alias?.text, 'Result');
+		assert.equal(rangeText(text, total.alias.range), 'Result');
+		const [period, hierarchy] = totals.totals.groups;
+		assert.equal(period.alias?.text, 'GroupValue');
+		assert.equal(period.expression.kind, 'name');
+		assert.equal(period.periods?.unit.text, 'DAY');
+		assert.equal(period.periods.start?.kind, 'parameter');
+		assert.equal(period.periods.end?.kind, 'parameter');
+		assert.equal(rangeText(text, period.periods.range), 'PERIODS(DAY, &Start, &Finish)');
+		assert.equal(hierarchy.hierarchy, 'only-hierarchy');
+	});
+
+	test('R35 S01: дополнительная секция и выражение используют один объект подзапроса', async () => {
+		const result = await analyze(queryModule('SELECT 1 AS Marker ORDER BY 1 IN (SELECT 1)'));
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.model.skippedPackages, []);
+		const [select] = result.model.packages[0].instructions;
+		assert.equal(select.kind, 'select');
+		const [sort] = select.additionalClauses;
+		const expr = sort.ordering?.[0].expression;
+		assert.equal(expr?.kind, 'membership');
+		assert.equal(expr.right.kind, 'subquery');
+		assert.deepEqual(sort.subqueries, [expr.right]);
+		assert.strictEqual(sort.subqueries[0], expr.right);
+	});
+
 	test('ADD после поля отличается от псевдонима Add', async () => {
 		const queries = [
 			'SELECT TOP 1 T.A ADD Temp FROM Temp AS T',

@@ -4,7 +4,7 @@ import type { QueryLiteral } from './extractQueryLiterals';
 import type {
 	QueryAdditionalClause, QueryAggregate, QueryBinaryOperator, QueryBranch, QueryExpression, QueryField,
 	QueryGrouping, QueryIdentifier, QueryInstruction, QueryName, QueryPackage, QueryPackageSkipReason,
-	QueryParameter, QuerySelect, QuerySource, QuerySubquery,
+	QueryParameter, QuerySelect, QuerySource, QuerySubquery, QueryTotalsData, QueryTotalsGroup,
 } from './types';
 
 const unsupported = Symbol('unsupported-syntax');
@@ -94,6 +94,8 @@ const aggregateNames: Readonly<Record<string, QueryAggregate | undefined>> = {
 };
 
 class QueryAdapter {
+	private readonly subqueries = new Map<number, QuerySubquery>();
+
 	constructor(
 		private readonly literal: QueryLiteral,
 		private readonly checkCancellation: () => void,
@@ -222,6 +224,16 @@ class QueryAdapter {
 	private additionalClause(node: Node): QueryAdditionalClause {
 		const kind = additionalClauseKinds[node.type];
 		if (!kind) { throw unsupported; }
+		const orderingList = child(node, 'ordering_list');
+		const ordering = orderingList && children(orderingList, 'ordering_item').map(item => {
+			const direction = item.childForFieldName('direction');
+			return {
+				range: this.range(item),
+				expression: this.expression(field(item, 'value')),
+				direction: direction ? this.identifier(direction) : undefined,
+			};
+		});
+		const totals = kind === 'totals' ? this.totals(node) : undefined;
 		const subqueries: QuerySubquery[] = [];
 		const collect = (item: Node) => {
 			this.checkCancellation();
@@ -232,13 +244,45 @@ class QueryAdapter {
 			children(item).forEach(collect);
 		};
 		collect(node);
-		return { kind, range: this.range(node), subqueries };
+		return { kind, range: this.range(node), subqueries, ...(ordering && { ordering }), ...(totals && { totals }) };
+	}
+
+	private totals(node: Node): QueryTotalsData {
+		const fields = child(node, 'totals_field_list');
+		const groups = child(node, 'totals_group_list');
+		return {
+			general: Boolean(child(node, 'GENERAL_KEYWORD')),
+			fields: fields ? children(fields, 'totals_field').map(item => this.projectedField(item)) : [],
+			groups: groups ? children(groups, 'totals_group').map(item => this.totalsGroup(item)) : [],
+		};
+	}
+
+	private totalsGroup(node: Node): QueryTotalsGroup {
+		const item = this.projectedField(node);
+		if (child(node, 'HIERARCHY_KEYWORD')) {
+			return { ...item, hierarchy: child(node, 'ONLY_KEYWORD') ? 'only-hierarchy' : 'hierarchy' };
+		}
+		const periods = child(node, 'totals_periods_clause');
+		if (!periods) { return item; }
+		const start = periods.childForFieldName('start');
+		const end = periods.childForFieldName('end');
+		return {
+			...item,
+			periods: {
+				range: this.range(periods),
+				unit: this.identifier(field(periods, 'period')),
+				start: start ? this.expression(required(children(start)[0])) : undefined,
+				end: end ? this.expression(required(children(end)[0])) : undefined,
+			},
+		};
 	}
 
 	private projectedField(node: Node): QueryField {
 		const range = this.range(node);
 		if (node.type === 'wildcard') { return { range, expression: this.expression(node) }; }
-		if (node.type !== 'field' && node.type !== 'nested_field') { throw unsupported; }
+		if (node.type !== 'field' && node.type !== 'nested_field' && node.type !== 'totals_field' && node.type !== 'totals_group') {
+			throw unsupported;
+		}
 		const alias = child(node, 'field_alias');
 		return {
 			range,
@@ -319,7 +363,11 @@ class QueryAdapter {
 	}
 
 	private subquery(node: Node): QuerySubquery {
-		return { kind: 'subquery', range: this.range(node), query: this.select(required(child(node, 'query'))) };
+		const previous = this.subqueries.get(node.id);
+		if (previous) { return previous; }
+		const subquery: QuerySubquery = { kind: 'subquery', range: this.range(node), query: this.select(required(child(node, 'query'))) };
+		this.subqueries.set(node.id, subquery);
+		return subquery;
 	}
 
 	private expressionList(node: Node): QueryExpression[] {

@@ -10,6 +10,7 @@ import { Worker } from 'node:worker_threads';
 import type { CancellationToken } from 'vscode';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
 import type { ExecuteTarget, SourceValue, WorkerResult } from '../../features/codeStyle/workers/workerProtocol';
+import type { RangeDto } from '../../features/codeStyle/core/types';
 import { tryDecodeUtf8Bom } from '../../features/codeStyle/sources/bslDecoding';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { queryTableFixture } from './virtualTableFiltersFixture';
@@ -21,6 +22,7 @@ const bslEntry = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/w
 const semanticsConsumer = require(path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/query-semantics-consumer.cjs')) as {
 	text(ambiguous: boolean): string;
 	metadataText: string;
+	expectedRange: RangeDto;
 };
 const settings = { enabled: true, configuredEnabled: true, area: 'bsl', category: 'style', severity: 'warning',
 	options: {}, revision: 'r1' } as const;
@@ -347,15 +349,22 @@ for (const metadataFirst of [false, true]) {
 	test('Worker: metadata query semantics shares the AST and opts in, metadataFirst=' + metadataFirst, { timeout: 15_000 }, async t => {
 		const { pool, file, rule, measurements } = await bslScenario(t);
 		await fs.writeFile(file, '\ufeff' + semanticsConsumer.metadataText);
-		const legacy = await rule('analysis', { expectedText: semanticsConsumer.metadataText });
-		const selected = await rule('query-semantics', { metadata: true, metadataFirst });
+		const legacy = await rule('query-semantics', { plainOnly: true });
+		const selected = await Promise.all([rule('query-semantics', { metadata: true, metadataFirst }),
+			rule('query-semantics', { metadata: true, metadataFirst })]);
 		completed(await pool.execute(directTask(file, [legacy]), never, () => never, unexpectedSource), [['target']]);
 		const requests: string[][] = [];
-		completed(await pool.execute(directTask(file, [selected]), never, () => never, async (_, request) => {
+		const result = await pool.execute(directTask(file, selected), never, () => never, async (_, request) => {
 			assert.equal(request.kind, 'readQueryTable');
 			requests.push([...request.name]);
 			return { schema: queryTableFixture(request.name), uris: [] };
-		}), [['target']]);
+		});
+		completed(result, [['target'], ['target']]);
+		for (const pair of result.pairs) {
+			assert.equal(pair.issues.length, 1);
+			assert.deepEqual(pair.issues[0].location.range, semanticsConsumer.expectedRange);
+			assert.match(pair.issues[0].message, /Неоднозначное поле «Склад».*«А».*«Б»/u);
+		}
 		assert.deepEqual(requests, [['РегистрНакопления', 'Товары', 'Остатки']]);
 		assert.ok(measurements.at(-1)!.threadId > 0);
 	});

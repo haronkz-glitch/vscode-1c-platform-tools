@@ -134,7 +134,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					usedInputs.add('target');
 					if (options?.metadata === true) {
 						queryMetadataSemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token, async name => {
-							const result = await source(ruleId, { kind: 'readQueryTable', name: name.segments.map(part => part.text) }) as QueryTableRead;
+							const result = await source(ruleId, { kind: 'readQueryTable', name }) as QueryTableRead;
 							for (const uri of result.uris) { queryMetadataUris.add(uri); }
 							return result.schema;
 						}));

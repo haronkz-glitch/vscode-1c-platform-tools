@@ -78,8 +78,9 @@ export function queryTables(value: unknown, names: QueryMetadataNames, expectedO
 		}
 		if (parameters.length !== table.params.length) { continue; }
 		const canonical = `${prefix}.${objectName}`;
-		if (table.name !== canonical && !table.name.startsWith(`${canonical}.`)) { continue; }
+		if (table.kind === 'main' ? table.name !== canonical : !table.name.startsWith(`${canonical}.`)) { continue; }
 		const suffix = table.name.slice(canonical.length + 1);
+		if (table.kind !== 'main' && (!suffix || suffix.includes('.'))) { continue; }
 		const translatedSuffix = table.kind === 'virtual' ? names.tables.get(suffix.toLowerCase())?.en :
 			table.kind === 'standardTabularSection' ? names.standardTabularSections.get(suffix.toLowerCase())?.en : suffix;
 		const nameEn = englishObject && (!suffix || translatedSuffix)
@@ -87,7 +88,10 @@ export function queryTables(value: unknown, names: QueryMetadataNames, expectedO
 		result.push({ name: table.name, nameEn, kind: table.kind, object: value.object, objectKind: value.kind,
 			fields, parameters, complete: complete && !hasNotes && fields.length === table.fields.length });
 	}
-	return result.length ? result : undefined;
+	if (!result.length) { return undefined; }
+	const nestedTables = result.filter(table => table.kind === 'tabularSection' || table.kind === 'standardTabularSection');
+	const nestedTablesComplete = complete && !hasNotes && result.length === value.tables.length;
+	return result.map(table => table.kind === 'main' ? { ...table, nestedTables, nestedTablesComplete } : table);
 }
 
 export function queryTableMatches(schema: QueryTableSchema, name: readonly string[]): boolean {

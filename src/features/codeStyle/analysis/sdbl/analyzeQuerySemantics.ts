@@ -2,11 +2,11 @@ import { setImmediate } from 'node:timers/promises';
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import { SourceDataError } from '../../core/sourceError';
 import { querySyntaxNodes } from './querySyntaxNodes';
-import { queryNameKey, type QueryTableSchema, type ReadQuerySchema } from './queryTableSchema';
-import { resolveQuerySelect } from './resolveQuerySelect';
+import { queryTableNameKey, type QueryTableSchema, type ReadQuerySchema } from './queryTableSchema';
+import { mergeQueryColumnTypes, resolveQuerySelect } from './resolveQuerySelect';
 import { computeQueryRowUpperBound, sumRowUpperBounds } from './rowBounds';
 import type { QuerySemanticAnalysisResult, QuerySemanticPackage, QueryTempTableState } from './semanticTypes';
-import type { QueryScope } from './sourceResolutionTypes';
+import type { QueryNameProblem, QueryScope } from './sourceResolutionTypes';
 import type { QueryAnalysisResult, QueryName, QueryPackage } from './types';
 
 export async function analyzeQuerySemantics(syntax: QueryAnalysisResult,
@@ -18,30 +18,49 @@ export async function analyzeQuerySemantics(syntax: QueryAnalysisResult,
 	if (syntax.status === 'skipped') { return freezeSnapshot(syntax); }
 
 	const packages: QuerySemanticPackage[] = [];
-	const schemas = readSchema && new Map<string, QueryTableSchema | undefined>();
+	const schemas = new Map<string, QueryTableSchema | undefined>();
+	const loadSchema: ReadQuerySchema | undefined = readSchema && (async parts => {
+		checkCancellation();
+		const key = queryTableNameKey(parts);
+		if (!schemas.has(key)) {
+			const schema = await readSchema(parts);
+			checkCancellation();
+			schemas.set(key, schema);
+			if (schema) {
+				schemas.set(schema.name.toLowerCase(), schema);
+				if (schema.nameEn) { schemas.set(schema.nameEn.toLowerCase(), schema); }
+				for (const nested of schema.nestedTables ?? []) {
+					schemas.set(nested.name.toLowerCase(), nested);
+					if (nested.nameEn) { schemas.set(nested.nameEn.toLowerCase(), nested); }
+				}
+			}
+		}
+		return schemas.get(key);
+	});
 	for (const queryPackage of syntax.model.packages) {
-		if (readSchema && schemas) {
+		if (loadSchema) {
 			for (const node of querySyntaxNodes(queryPackage)) {
 				checkCancellation();
 				if (node.kind !== 'table' && node.kind !== 'virtual-table') { continue; }
 				const name = node.name as QueryName;
 				if (name.segments.length < 2) { continue; }
-				const key = queryNameKey(name);
-				if (!schemas.has(key)) { schemas.set(key, await readSchema(name)); }
+				await loadSchema(name.segments.map(segment => segment.text));
 			}
 		}
-		packages.push(await analyzePackage(queryPackage, checkCancellation, schemas));
+		packages.push(await analyzePackage(queryPackage, checkCancellation, loadSchema && schemas, loadSchema));
 	}
 	// Host может получить запрос отмены во время последней инструкции.
 	await setImmediate();
 	checkCancellation();
-	return freezeSnapshot({ status: 'ready', model: syntax.model, packages, ...(schemas && { metadataMode: 'query-tables' }) });
+	return freezeSnapshot({ status: 'ready', model: syntax.model, packages,
+		...(loadSchema && { metadataMode: 'query-tables', nameResolutionVersion: 1 }) });
 }
 
 async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () => void,
-	schemas?: ReadonlyMap<string, QueryTableSchema | undefined>): Promise<QuerySemanticPackage> {
+	schemas?: ReadonlyMap<string, QueryTableSchema | undefined>, loadSchema?: ReadQuerySchema): Promise<QuerySemanticPackage> {
 	const scopes: QueryScope[] = [];
 	const tempTables: QueryTempTableState[] = [];
+	const nameProblems: QueryNameProblem[] = [];
 	// Имя с неопределённым состоянием остаётся занятым до УНИЧТОЖИТЬ.
 	const active = new Map<string, QueryTempTableState | undefined>();
 	const getTempTableUpperBound = (id: number) => tempTables[id]?.rowUpperBound ?? null;
@@ -55,8 +74,9 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 			active.delete(instruction.name.text.toLowerCase());
 			continue;
 		}
-		const resolved = resolveQuerySelect(instruction, active, checkCancellation, nextSourceId, schemas);
+		const resolved = await resolveQuerySelect(instruction, active, checkCancellation, nextSourceId, schemas, loadSchema);
 		for (const scope of resolved.scopes) { scopes.push(scope); }
+		for (const problem of resolved.nameProblems) { nameProblems.push(problem); }
 		const { target } = instruction;
 		if (!target) { continue; }
 
@@ -69,11 +89,12 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 			continue;
 		}
 		if (target.kind === 'add' && !current) { continue; }
-		const bound = computeQueryRowUpperBound(instruction, resolved.branches, getTempTableUpperBound, checkCancellation);
+		const bound = computeQueryRowUpperBound(instruction, resolved.branches, getTempTableUpperBound, checkCancellation, resolved.uncertainFields);
 		const id = tempTables.length;
 		const next: QueryTempTableState = current ? {
 			...current,
 			id,
+			columns: mergeQueryColumnTypes(current.columns, [resolved.columns]),
 			rowUpperBound: sumRowUpperBounds([current.rowUpperBound, bound]),
 		} : {
 			id,
@@ -86,5 +107,7 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 		tempTables.push(next);
 		active.set(key, next);
 	}
-	return { package: queryPackage, scopes, tempTables };
+	nameProblems.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character ||
+		a.range.end.line - b.range.end.line || a.range.end.character - b.range.end.character);
+	return { package: queryPackage, scopes, tempTables, ...(loadSchema && { nameProblems }) };
 }

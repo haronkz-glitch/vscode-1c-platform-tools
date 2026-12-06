@@ -13,17 +13,18 @@ import * as sources from '../../features/codeStyle/core/targetSources';
 import type { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
-import type { RuleDefinition, SourceProvider } from '../../features/codeStyle/core/types';
+import type { RangeDto, RuleDefinition, SourceProvider } from '../../features/codeStyle/core/types';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import { logger } from '../../shared/logger';
 import { deferred, effective, environment, rule, token, type Environment } from './helpers';
 import { loadSubject } from './loadSubject';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { items, partners, queryModule, readSchema } from './queryNameFixture';
 import { queryTableFixture } from './virtualTableFiltersFixture';
 
 const semanticsConsumer = require(fixturePath('codeStyle', 'query-semantics-consumer.cjs')) as
-	RuleDefinition['check'] & { text(ambiguous: boolean): string; metadataText: string };
+	RuleDefinition['check'] & { text(ambiguous: boolean): string; metadataText: string; expectedRange: RangeDto };
 
 suite('Code Style: общий контекст BSL', () => {
 	let e: Environment;
@@ -336,13 +337,72 @@ suite('Code Style: общий контекст BSL', () => {
 			const first = await engine.checkTarget(e.project, e.target, queryProvider, [legacy], { old: effective }, token, () => 0);
 			assert.equal(first.pairs[0].status, 'completed', first.pairs[0].error?.message ?? 'Host legacy result');
 			assert.deepEqual(requests, []);
-			const definition = rule('semantics', { check: semanticsConsumer });
-			const result = await engine.checkTarget(e.project, e.target, queryProvider, [definition],
-				{ semantics: { ...effective, options: { metadata: true, metadataFirst } } }, token, () => 0);
-			assert.equal(result.pairs[0].status, 'completed', result.pairs[0].error?.message ?? 'Host result');
+			const definitions = ['semantic-a', 'semantic-b'].map(id => rule(id, { check: semanticsConsumer }));
+			const settings = { ...effective, options: { metadata: true, metadataFirst } };
+			const result = await engine.checkTarget(e.project, e.target, queryProvider, definitions,
+				{ 'semantic-a': settings, 'semantic-b': settings }, token, () => 0);
+			for (const pair of result.pairs) {
+				assert.equal(pair.status, 'completed', pair.error?.message ?? 'Host result');
+				assert.equal(pair.issues.length, 1);
+				assert.deepEqual(pair.issues[0].location.range, semanticsConsumer.expectedRange);
+				assert.match(pair.issues[0].message, /Неоднозначное поле «Склад».*«А».*«Б»/u);
+			}
+			assert.equal(semanticAnalyses, 3);
 			assert.deepEqual(requests, [['РегистрНакопления', 'Товары', 'Остатки']]);
 		});
 	}
+
+	test('Host: связанная схема читается один раз за снимок и входит в зависимости обоих потребителей', async () => {
+		const related = identity.canonicalFileUri(projects.fileUri(await e.write('Catalogs/Контрагенты.xml', 'Код')));
+		const text = queryModule(`ВЫБРАТЬ Поставщик.Код, Поставщик.Код ИЗ ${items} КАК Н, ${items} КАК М`);
+		await vscode.workspace.fs.writeFile(vscode.Uri.parse(e.target.uri), new TextEncoder().encode(text));
+		e.target = { ...e.target, sourceVersion: await versions.persistedVersion(e.target.uri) };
+		const requests: string[] = [];
+		let changeDuringRead = false;
+		const readQueryTable: NonNullable<SourceProvider['readQueryTable']> = async (_project, _target, parts, fileVersion) => {
+			const schema = await readSchema(parts);
+			assert.ok(schema);
+			requests.push(schema.name);
+			if (schema.name !== partners) { return schema; }
+			const captured = await fileVersion(related);
+			const bytes = await vscode.workspace.fs.readFile(vscode.Uri.parse(related));
+			if (changeDuringRead) { await e.write('Catalogs/Контрагенты.xml', 'ПолеИзменилосьВоВремяЧтения'); }
+			if (captured !== await versions.persistedVersion(related)) {
+				throw new errors.SourceDataError('staleSource', 'Изменена связанная схема');
+			}
+			return { ...schema, fields: schema.fields.filter(field =>
+				field.name !== 'Код' || new TextDecoder().decode(bytes) === 'Код') };
+		};
+		const queryProvider = Object.assign(new BslSourceProvider(), { readQueryTable });
+		let kind = 'ambiguous';
+		const check: RuleDefinition['check'] = async ctx => {
+			const result = await ctx.analyzeQuerySemantics!({ metadata: true });
+			assert.equal(result.status, 'ready');
+			assert.deepEqual(result.packages[0].nameProblems?.map(problem => problem.kind), [kind, kind]);
+			return [];
+		};
+		const rules = ['a', 'b'].map(id => rule(id, { check }));
+		const scan = async () => {
+			const version = await versions.persistedVersion(related);
+			const result = await engine.checkTarget(e.project, e.target, queryProvider, rules, { a: effective, b: effective }, token, () => 0);
+			for (const pair of result.pairs) {
+				assert.equal(pair.status, 'completed', pair.error?.message ?? 'Host result');
+				assert.deepEqual(pair.dependencies, [{ uri: related, version, generation: 0 }]);
+			}
+			return version;
+		};
+		const before = await scan();
+		assert.deepEqual(requests, [items, partners]);
+		await e.write('Catalogs/Контрагенты.xml', 'СкрытоеУдалённоеПоле');
+		kind = 'not-found';
+		assert.notEqual(await scan(), before);
+		assert.deepEqual(requests, [items, partners, items, partners]);
+		changeDuringRead = true;
+		const stale = await engine.checkTarget(e.project, e.target, queryProvider, rules, { a: effective, b: effective }, token, () => 0);
+		assert.deepEqual(stale.pairs.map(pair => [pair.status, pair.error?.code, pair.issues.length]),
+			[['stale', 'staleSource', 0], ['stale', 'staleSource', 0]]);
+		assert.deepEqual(requests, [items, partners, items, partners, items, partners]);
+	});
 
 	test('Ошибка анализа повторно не запускает его и сохраняет результат текстового правила', async () => {
 		failAnalysis = true;

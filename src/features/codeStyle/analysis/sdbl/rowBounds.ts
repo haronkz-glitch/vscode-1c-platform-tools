@@ -19,6 +19,7 @@ export function computeQueryRowUpperBound(
 	branches: readonly QueryScope[],
 	getTempTableUpperBound: (id: number) => number | null,
 	checkCancellation: () => void,
+	uncertainFields: ReadonlySet<QueryName>,
 ): number | null {
 	// ИТОГИ могут добавить строки к общему результату после применения ограничений ветвей.
 	if (query.additionalClauses.some(clause => clause.kind === 'totals')) { return null; }
@@ -27,7 +28,7 @@ export function computeQueryRowUpperBound(
 		const lexeme = scope.branch.top?.lexeme;
 		const top = lexeme && /^[0-9]+$/u.test(lexeme) ? Number(lexeme) : NaN;
 		if (top === 0) { return 0; }
-		const proven = proveBranchUpperBound(scope, getTempTableUpperBound, checkCancellation);
+		const proven = proveBranchUpperBound(scope, getTempTableUpperBound, checkCancellation, uncertainFields);
 		if (!Number.isSafeInteger(top)) { return proven; }
 		return proven === null ? top : Math.min(proven, top);
 	}));
@@ -37,6 +38,7 @@ function proveBranchUpperBound(
 	scope: QueryScope,
 	getTempTableUpperBound: (id: number) => number | null,
 	checkCancellation: () => void,
+	uncertainFields: ReadonlySet<QueryName>,
 ): number | null {
 	const { branch } = scope;
 	if (branch.groupBy?.kind === 'sets' || branch.additionalClauses.some(clause => clause.kind === 'totals')) { return null; }
@@ -49,7 +51,7 @@ function proveBranchUpperBound(
 		if ((projection | having) & ExpressionContent.Aggregate) {
 			return projection & ExpressionContent.RowValue ? null : 1;
 		}
-		if (branch.sources.length === 0 && scope.fields.length === 0 && !(projection & ExpressionContent.RowValue)) { return 1; }
+		if (scope.sources.length === 0 && scope.fields.length === 0 && !(projection & ExpressionContent.RowValue)) { return 1; }
 		// Условие ИМЕЮЩИЕ может применяться к общей группе даже при пустом входе.
 		if (branch.having) { return null; }
 	}
@@ -65,7 +67,7 @@ function proveBranchUpperBound(
 		const bindings = new Map<QueryName, QueryFieldBinding>();
 		for (const binding of scope.fields) {
 			checkCancellation();
-			bindings.set(binding.field, binding);
+			if (!uncertainFields.has(binding.field)) { bindings.set(binding.field, binding); }
 		}
 		const fixed: FixedFields = new Map();
 		collectFixedFields(scope.where.expression, bindings, fixed, checkCancellation);

@@ -3,6 +3,8 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import type { QueryCondition, QueryFieldBinding } from '../../features/codeStyle/analysis/sdbl/sourceResolutionTypes';
+import { analyzeNames, balance, conflicts, goods, itemRef, items, pairedSources, partnerRef,
+	partners, queryModule, rangeText, readSchema, turnovers } from './queryNameFixture';
 
 const token = { isCancellationRequested: false };
 function resolved(binding: QueryFieldBinding) {
@@ -28,6 +30,279 @@ function operand(condition: QueryCondition, expression: QueryCondition['operands
 }
 
 suite('Code Style: семантика запросов', () => {
+	test('R35 S02: конфликт связывает два видимых обращения, включая самосоединение', async () => {
+		for (const sources of [pairedSources, pairedSources.replace(partners, items).replace('Поставщик', 'СамТовар')]) {
+			const { pkg, text } = await analyzeNames(`ВЫБРАТЬ Н.Код ИЗ ${sources} ГДЕ Код = &Код`);
+			const [scope] = pkg.scopes;
+			const ids = scope.sources.map(source => source.id);
+			assert.equal(new Set(ids).size, 2);
+			assert.equal(conflicts(pkg).length, 1);
+			const [problem] = conflicts(pkg);
+			assert.equal(problem.reason, 'multiple-field-sources');
+			assert.equal(problem.section, 'where');
+			assert.equal(rangeText(text, problem.range), 'Код');
+			assert.deepEqual(new Set(problem.candidates.map(candidate => candidate.sourceId)), new Set(ids));
+			assert.deepEqual(problem.candidates.map(candidate => [candidate.interpretation, candidate.fieldPath]),
+				[['unqualified', ['Код']], ['unqualified', ['Код']]]);
+			assert.equal(scope.where?.expression.kind, 'binary');
+			const { left } = scope.where.expression;
+			const binding = scope.where.fields.find(value => value.field === left);
+			assert.deepEqual(binding, { kind: 'unknown', field: left });
+			assert.deepEqual(new Set(operand(scope.where, left).possibleSourceIds), new Set(ids));
+			assert.deepEqual(scope.where.facts?.[0].fixedFields, []);
+			const control = await analyzeNames(`ВЫБРАТЬ К.Код ИЗ ${sources} ГДЕ Н.Код = &Код`);
+			assert.deepEqual(control.pkg.nameProblems, []);
+			assert.equal(resolved(control.pkg.scopes[0].where!.fields[0]).sourceId, ids[0]);
+		}
+	});
+
+	test('R35 S03: совпадение псевдонима с полем и проверка квалифицированного хвоста', async () => {
+		const query = `ВЫБРАТЬ Номенклатура.Ссылка ИЗ ${items} КАК Номенклатура\n` +
+			`ЛЕВОЕ СОЕДИНЕНИЕ ${balance}() КАК Ост ПО Номенклатура.Ссылка = Ост.Номенклатура`;
+		const { pkg } = await analyzeNames(query);
+		assert.deepEqual(conflicts(pkg).map(problem => [problem.section, problem.reason]),
+			[['select', 'qualifier-field-conflict'], ['join', 'qualifier-field-conflict']]);
+		for (const problem of conflicts(pkg)) {
+			const qualified = problem.candidates.find(candidate => candidate.interpretation === 'qualified');
+			assert.deepEqual(qualified?.qualifier, ['Номенклатура']);
+			assert.equal(qualified.qualifierKind, 'explicit-alias');
+			assert.ok(qualified.declarationRange);
+			assert.ok(problem.candidates.some(candidate => candidate.sourceLabel === 'Ост' && candidate.fieldPath[0] === 'Номенклатура'));
+		}
+		const control = await analyzeNames(query.replaceAll('КАК Номенклатура', 'КАК НомИсточник').replaceAll('Номенклатура.Ссылка', 'НомИсточник.Ссылка'));
+		assert.deepEqual(control.pkg.nameProblems, []);
+		for (const [alias, suffix, expected] of [
+			['СамТовар', 'Код', 'ambiguous'], ['Скаляр', 'Код', 'ambiguous'], ['Поставщик', 'СамТовар', 'ambiguous'],
+			['Поставщик', 'ТолькоУКонтрагента', 'not-found'], ['Поставщик', 'Несуществующее', 'not-found'],
+		] as const) {
+			const result = await analyzeNames(`ВЫБРАТЬ ${alias}.${suffix} КАК Результат ИЗ ${items} КАК ${alias}`);
+			const [problem] = result.pkg.nameProblems!;
+			assert.equal(problem?.kind, expected, `${alias}.${suffix}`);
+			assert.equal(result.pkg.scopes[0].fields[0].kind, 'unknown');
+			if (problem.kind === 'ambiguous') {
+				assert.equal(problem.candidates.length, 2);
+				assert.equal(new Set(problem.candidates.map(candidate => candidate.sourceId)).size, 1);
+			}
+		}
+		const tail = await analyzeNames(`ВЫБРАТЬ Н.Поставщик.ТолькоУКонтрагента ИЗ ${items} КАК Н`);
+		assert.deepEqual(tail.pkg.nameProblems, []);
+		assert.equal(tail.pkg.scopes[0].fields[0].kind, 'dereference');
+		const unnamed = await analyzeNames('ВЫБРАТЬ 1 КАК Код ПОМЕСТИТЬ ВТ; ' +
+			'ВЫБРАТЬ ВТ.Код ИЗ ВТ, (ВЫБРАТЬ 1 КАК ВТ) КАК О');
+		assert.equal(conflicts(unnamed.pkg).length, 1);
+		const qualifier = conflicts(unnamed.pkg)[0].candidates.find(candidate => candidate.interpretation === 'qualified');
+		assert.deepEqual(qualifier?.qualifier, ['ВТ']);
+		assert.equal(qualifier.qualifierKind, 'source-name');
+		assert.ok(qualifier.declarationRange);
+		assert.equal(rangeText(unnamed.text, qualifier.declarationRange), 'Код');
+		assert.ok(qualifier.declarationRange.start.character < conflicts(unnamed.pkg)[0].range.start.character);
+		const fullQualifier = await analyzeNames(`ВЫБРАТЬ ${items}.Код ИЗ ${items}, (ВЫБРАТЬ 1 КАК Справочник) КАК О`);
+		assert.deepEqual(conflicts(fullQualifier.pkg).map(problem => [problem.displayName, problem.reason]),
+			[[`${items}.Код`, 'qualifier-field-conflict']]);
+		const wildcard = await analyzeNames(`ВЫБРАТЬ Код ИЗ (ВЫБРАТЬ Поставщик.* ИЗ ${items} КАК Поставщик) КАК Внутр, ${partners} КАК К`);
+		assert.deepEqual(conflicts(wildcard.pkg).map(problem => rangeText(wildcard.text, problem.range)), ['Поставщик']);
+		assert.equal(wildcard.pkg.scopes[1].projection.columns.complete, false);
+	});
+
+	test('R35 S04: неполнота не заменяет доказательства наличия или отсутствия поля', async () => {
+		const partial = async (parts: readonly string[]) => {
+			const schema = await readSchema(parts);
+			return schema?.name === partners ? { ...schema, complete: false, fields: schema.fields.filter(field => field.name !== 'Код') }
+				: schema;
+		};
+		const { pkg } = await analyzeNames(`ВЫБРАТЬ Код, Отсутствует ИЗ ${items} КАК Н, ${items} КАК В, Неизвестная КАК К;\n` +
+			`ВЫБРАТЬ Код, Отсутствует ИЗ ${items} КАК Н, ${partners} КАК К;\n` +
+			'ВЫБРАТЬ Код ИЗ Первая КАК А, Вторая КАК Б', partial);
+		assert.deepEqual(pkg.nameProblems!.map(problem => [problem.kind, problem.displayName]),
+			[['ambiguous', 'Код'], ['indeterminate', 'Отсутствует'], ['indeterminate', 'Код'],
+				['indeterminate', 'Отсутствует'], ['indeterminate', 'Код']]);
+		assert.deepEqual(conflicts(pkg)[0].candidates.map(candidate => candidate.sourceLabel), ['Н', 'В']);
+		const complete = await analyzeNames(`ВЫБРАТЬ Н.Отсутствует ИЗ ${items} КАК Н`);
+		assert.deepEqual(complete.pkg.nameProblems!.map(problem => problem.kind), ['not-found']);
+	});
+
+	test('R35 S05: полные пути без ИЗ связываются с одним экземпляром на объект и сохраняют границу строк', async () => {
+		const { pkg } = await analyzeNames(`ВЫБРАТЬ ${items}.Код, ${items}.Наименование, ${partners}.Код КАК Партнер ПОМЕСТИТЬ ВТ`);
+		const [scope] = pkg.scopes;
+		assert.equal(scope.sources.length, 2);
+		assert.deepEqual(scope.sources.map(source => source.implicit), [true, true]);
+		assert.deepEqual(scope.fields.map(binding => resolved(binding).sourceId),
+			[scope.sources[0].id, scope.sources[0].id, scope.sources[1].id]);
+		assert.deepEqual(pkg.nameProblems, []);
+		assert.equal(pkg.tempTables[0].rowUpperBound, null);
+		const explicit = await analyzeNames(`ВЫБРАТЬ ${items}.Код ИЗ ${items}`);
+		assert.deepEqual(explicit.pkg.nameProblems, []);
+		assert.equal(explicit.pkg.scopes[0].fields[0].kind, 'direct');
+		const mixed = await analyzeNames(`SELECT ${items}.Код AS Первый, Catalog.Номенклатура.CODE AS Второй, Code`);
+		assert.equal(mixed.pkg.scopes[0].sources.length, 2);
+		assert.deepEqual(conflicts(mixed.pkg).map(problem => problem.displayName), ['Code']);
+		const path = await analyzeNames(`ВЫБРАТЬ ${items}.Код, Номенклатура.Код ИЗ ${items} КАК Н`);
+		assert.deepEqual(path.pkg.scopes[0].fields.map(binding => binding.kind), ['unknown', 'unknown']);
+		assert.deepEqual(conflicts(path.pkg), []);
+		const constant = await analyzeNames('ВЫБРАТЬ 1 КАК Результат ПОМЕСТИТЬ ВТ');
+		assert.deepEqual(constant.pkg.scopes[0].sources, []);
+		assert.equal(constant.pkg.tempTables[0].rowUpperBound, 1);
+	});
+
+	test('R35 S06: поля ПО, ГДЕ, группировки и ИМЕЮЩИЕ и область индексов результата', async () => {
+		const cases = [
+			['join', `ВЫБРАТЬ Н.Код ИЗ ${pairedSources.replace('Н.Поставщик = К.Ссылка', 'Код = Н.Код')}`],
+			['group-by', `ВЫБРАТЬ КОЛИЧЕСТВО(*) КАК Число ИЗ ${pairedSources} СГРУППИРОВАТЬ ПО Код`],
+			['having', `ВЫБРАТЬ Н.Код, КОЛИЧЕСТВО(*) КАК Число ИЗ ${pairedSources} СГРУППИРОВАТЬ ПО Н.Код, К.Код ИМЕЮЩИЕ Код = &Код`],
+			['group-by', `ВЫБРАТЬ Н.Код КАК Первый, К.Код КАК Второй ИЗ ${pairedSources}\n` +
+				'СГРУППИРОВАТЬ ПО ГРУППИРУЮЩИМ НАБОРАМ ((Код), (Н.Код, К.Код))'],
+		] as const;
+		for (const [section, query] of cases) {
+			const { pkg } = await analyzeNames(query);
+			assert.deepEqual(pkg.nameProblems!.map(problem => [problem.section, problem.displayName, problem.kind]),
+				[[section, 'Код', 'ambiguous']]);
+		}
+		for (const name of ['Результат', 'Код', 'Другое']) {
+			const { pkg } = await analyzeNames(`ВЫБРАТЬ Н.Код КАК Результат ПОМЕСТИТЬ ВТ ИЗ ${items} КАК Н ИНДЕКСИРОВАТЬ ПО ${name}`);
+			assert.deepEqual(pkg.nameProblems!.map(problem => [problem.section, problem.kind]),
+				name === 'Другое' ? [['index-by', 'not-found']] : []);
+			assert.deepEqual(pkg.tempTables[0].columns.names.map(column => column.text), ['Результат']);
+		}
+		const expanded = await analyzeNames('SELECT Н.* INTO ВТ FROM Catalog.Номенклатура AS Н INDEX BY Н.Код; SELECT Code FROM ВТ');
+		assert.deepEqual(expanded.pkg.nameProblems, []);
+		assert.ok(expanded.pkg.tempTables[0].columns.names.some(column => column.text === 'Код'));
+		assert.equal(expanded.pkg.scopes[1].fields[0].kind, 'direct');
+	});
+
+	test('R35 S06: результат имеет приоритет в сортировке, итогах и индексах на подтверждённых позициях', async () => {
+		for (const [section, suffix, target] of [
+			['order-by', 'УПОРЯДОЧИТЬ ПО Код', ''],
+			['totals', 'ИТОГИ ПО Код', ''],
+			['totals', 'ИТОГИ КОЛИЧЕСТВО(Код) ПО ОБЩИЕ', ''],
+			['index-by', 'ИНДЕКСИРОВАТЬ ПО Код', ' ПОМЕСТИТЬ ВТ'],
+		] as const) {
+			const makeQuery = (alias: string, extra = '') =>
+				`ВЫБРАТЬ Н.Код КАК ${alias}, К.Код КАК Второй${target} ИЗ ${pairedSources}\n${suffix}${extra}`;
+			const { pkg } = await analyzeNames(makeQuery('Первый'));
+			assert.deepEqual(pkg.nameProblems!.map(problem => [problem.section, problem.kind, problem.displayName]), [[section, 'ambiguous', 'Код']]);
+			const result = await analyzeNames(makeQuery('Код'));
+			assert.equal(result.pkg.scopes[0].projection.columns.names[0].text, 'Код');
+			assert.deepEqual(result.pkg.nameProblems, []);
+			if (section === 'order-by') {
+				const expression = await analyzeNames(makeQuery('Код', ' + 1'));
+				assert.deepEqual(conflicts(expression.pkg).map(problem => problem.displayName), ['Код']);
+			}
+		}
+		const union = await analyzeNames('ВЫБРАТЬ 2 КАК Первый ОБЪЕДИНИТЬ ВСЕ ВЫБРАТЬ 1 КАК Второй УПОРЯДОЧИТЬ ПО Второй');
+		assert.deepEqual(union.pkg.nameProblems!.map(problem => [problem.kind, problem.displayName]), [['not-found', 'Второй']]);
+		const subquery = await analyzeNames('SELECT 1 AS Marker ORDER BY 1 IN (SELECT 1)');
+		assert.equal(subquery.pkg.scopes.length, 2);
+		assert.deepEqual(subquery.pkg.nameProblems, []);
+	});
+
+	test('R35 S07–08: имена, звёздочка, тип ВТ и конфликт имён результата вложенной выборки', async () => {
+		const { pkg } = await analyzeNames(`ВЫБРАТЬ Н.Код, Н.Поставщик.Код, Н.Поставщик.Код, Н.Поставщик ПОМЕСТИТЬ ВТ ИЗ ${items} КАК Н;\n` +
+			`ВЫБРАТЬ Код, ВТ.Поставщик.ТолькоУКонтрагента ИЗ ВТ, (ВЫБРАТЬ 1 КАК Код ОБЪЕДИНИТЬ ВСЕ ВЫБРАТЬ 2 КАК Другое) КАК Внутр`);
+		const [state] = pkg.tempTables;
+		assert.equal(state.columns.complete, true);
+		assert.deepEqual(state.columns.names.map(column => column.text), ['Код', 'ПоставщикКод', 'ПоставщикКод1', 'Поставщик']);
+		assert.deepEqual(state.columns.details?.find(column => column.name === 'Поставщик')?.type?.types, [partnerRef]);
+		assert.deepEqual(conflicts(pkg).map(problem => [problem.displayName, problem.candidates.map(candidate => candidate.sourceLabel)]),
+			[['Код', ['ВТ', 'Внутр']]]);
+		const outer = pkg.scopes.find(scope => scope.sources.some(source => source.tempTableStateId === state.id));
+		assert.ok(outer);
+		assert.equal(outer.fields.find(binding => binding.field.segments.at(-1)?.text === 'ТолькоУКонтрагента')?.kind, 'dereference');
+		const star = await analyzeNames(`ВЫБРАТЬ Н.*, Н.Представление КАК ЯвноеПредставление ИЗ ${items} КАК Н`);
+		assert.deepEqual(star.pkg.nameProblems, []);
+		assert.deepEqual(star.pkg.scopes[0].projection.columns.names.map(column => column.text),
+			['Ссылка', 'Код', 'Наименование', 'СамТовар', 'Поставщик', 'Скаляр', 'СмешаннаяСсылка', 'ЯвноеПредставление']);
+		const bilingual = await analyzeNames('SELECT T.Code INTO Tt FROM Catalog.Номенклатура AS T; SELECT X.Code, X.Код FROM Tt AS X');
+		assert.deepEqual(bilingual.pkg.nameProblems, []);
+		assert.deepEqual(bilingual.pkg.scopes[1].fields.map(binding => binding.kind), ['direct', 'direct']);
+		const bilingualStar = await analyzeNames('SELECT X.Код, X.Code FROM (SELECT N.* FROM Catalog.Номенклатура AS N) AS X');
+		assert.deepEqual(bilingualStar.pkg.nameProblems, []);
+		assert.deepEqual(bilingualStar.pkg.scopes[0].fields.map(binding => binding.kind), ['direct', 'direct']);
+		assert.deepEqual(bilingualStar.pkg.scopes[1].projection.columns.names.slice(0, 3).map(column => column.text),
+			['Ссылка', 'Код', 'Наименование']);
+	});
+
+	test('R35 S09: корреляция В видит только ближайшую подходящую область, подзапрос ИЗ изолирован', async () => {
+		for (const [projection, innerFrom, expectedScope] of [
+			['Код', ` ИЗ ${partners} КАК К`, 1],
+			['Скаляр', ` ИЗ ${partners} КАК К`, 0],
+			['Н.Код', '', 0],
+		] as const) {
+			const { pkg } = await analyzeNames(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н ГДЕ Н.Код В (ВЫБРАТЬ ${projection}${innerFrom})`);
+			assert.deepEqual(pkg.nameProblems, []);
+			assert.equal(resolved(pkg.scopes[1].fields[0]).sourceId, pkg.scopes[expectedScope].sources[0].id);
+		}
+		const { pkg } = await analyzeNames(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н, ${partners} КАК К ГДЕ Н.Код В (ВЫБРАТЬ Код)`);
+		assert.deepEqual(conflicts(pkg)[0].candidates.map(candidate => candidate.sourceLabel), ['Н', 'К']);
+		const isolated = await analyzeNames(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н, (ВЫБРАТЬ Н.Поставщик КАК Поставщик) КАК К`);
+		assert.equal(isolated.pkg.scopes[1].fields[0].kind, 'unknown');
+		assert.deepEqual(conflicts(isolated.pkg), []);
+		const visible = await analyzeNames(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н\n` +
+			'ВНУТРЕННЕЕ СОЕДИНЕНИЕ Документ.Поставка КАК Д ПО Код = Д.Номер\n' +
+			`ВНУТРЕННЕЕ СОЕДИНЕНИЕ ${partners} КАК К ПО Д.Номер = К.Код`);
+		assert.deepEqual(visible.pkg.nameProblems, []);
+		const [scope] = visible.pkg.scopes;
+		assert.equal(resolved(scope.joins[0].fields[0]).sourceId, scope.sources[0].id);
+	});
+
+	test('R35 S10: виртуальный аргумент и вложенная табличная часть имеют собственные поля', async () => {
+		const { pkg } = await analyzeNames(`ВЫБРАТЬ Док.Товары.(Номенклатура, Количество), Ост.Номенклатура ИЗ Документ.Поставка КАК Док,\n` +
+			`${items} КАК Номенклатура, ${balance}(, Номенклатура = &ПустаяНоменклатура) КАК Ост;\n` +
+			`ВЫБРАТЬ Док.Товары.Номенклатура ИЗ Документ.Поставка КАК Док; ВЫБРАТЬ Т.Номенклатура ИЗ ${goods} КАК Т;\n` +
+			`ВЫБРАТЬ О.Номенклатура ИЗ ${turnovers}(, , День, Номенклатура = &Товар) КАК О`);
+		assert.deepEqual(pkg.nameProblems, []);
+		const [scope, tabularPath, tabularSource] = pkg.scopes;
+		assert.equal(scope.projection.columns.names[0].text, 'Товары');
+		assert.equal(tabularPath.projection.columns.names[0].text, 'Товары');
+		assert.equal(resolved(tabularSource.fields[0]).column?.name, 'Номенклатура');
+		const argument = scope.sources.find(source => source.source.alias?.text === 'Ост')?.parameters?.[1].condition;
+		assert.equal(argument?.fields.length, 1);
+		assert.deepEqual(resolved(argument.fields[0]).column?.type?.types, [itemRef]);
+		const missing = await analyzeNames('ВЫБРАТЬ Док.Товары.(Номенклатура) ИЗ Документ.Поставка КАК Док',
+			async () => undefined);
+		assert.ok(missing.pkg.nameProblems!.some(problem => problem.kind === 'indeterminate'));
+		assert.deepEqual(conflicts(missing.pkg), []);
+		const incomplete = await analyzeNames('ВЫБРАТЬ Док.НеизвестнаяЧасть.(Номенклатура) ИЗ Документ.Поставка КАК Док',
+			async parts => {
+				const schema = await readSchema(parts);
+				return schema && { ...schema, nestedTablesComplete: undefined };
+			});
+		assert.ok(incomplete.pkg.nameProblems!.some(problem => problem.kind === 'indeterminate'));
+		assert.deepEqual(conflicts(incomplete.pkg), []);
+		const qualifier = await analyzeNames(`ВЫБРАТЬ Товары.Код ИЗ Документ.Поставка КАК Д, ${items} КАК Товары`);
+		assert.deepEqual(conflicts(qualifier.pkg).map(problem => [problem.displayName, problem.reason]),
+			[['Товары.Код', 'qualifier-field-conflict']]);
+	});
+
+	test('R35 S11: типы читаются на требуемом пути, неизвестный тип остаётся неопределённым', async () => {
+		for (const known of [true, false]) {
+			const reads: string[] = [];
+			const { pkg } = await analyzeNames(`ВЫБРАТЬ Н.Поставщик.Код, Н.Поставщик.ТолькоУКонтрагента ИЗ ${items} КАК Н`,
+				async parts => {
+					const schema = await readSchema(parts);
+					if (!schema) { return; }
+					reads.push(schema.name);
+					return known || schema.name !== items ? schema : { ...schema, fields: schema.fields.map(field =>
+						field.name === 'Поставщик' ? { ...field, type: null } : field) };
+				});
+			assert.deepEqual(reads, known ? [items, partners] : [items]);
+			assert.deepEqual(pkg.nameProblems!.map(problem => problem.kind), known ? [] : ['indeterminate', 'indeterminate']);
+		}
+	});
+
+	test('R35 S11: хвост проверяется у первого корня, включая типы выходных колонок', async () => {
+		const ref = `(ВЫБРАТЬ Н.Поставщик КАК Владелец ИЗ ${items} КАК Н) КАК С1`;
+		const scalar = `(ВЫБРАТЬ К.ТолькоУКонтрагента КАК Владелец ИЗ ${partners} КАК К) КАК С2`;
+		for (const [sources, expected] of [[`${ref}, ${scalar}`, 'ambiguous'], [`${scalar}, ${ref}`, 'not-found']] as const) {
+			const { pkg } = await analyzeNames(`ВЫБРАТЬ Владелец.Код ИЗ ${sources}`);
+			assert.deepEqual(pkg.nameProblems!.map(problem => [problem.kind, problem.displayName]), [[expected, 'Владелец.Код']]);
+			assert.equal(pkg.scopes[0].fields[0].kind, 'unknown');
+		}
+		const cast = await analyzeNames(`ВЫБРАТЬ ВЫРАЗИТЬ(Н.СмешаннаяСсылка КАК ${partners}).ТолькоУКонтрагента ИЗ ${items} КАК Н`);
+		assert.deepEqual(cast.pkg.nameProblems, []);
+		assert.equal(cast.pkg.scopes[0].fields[0].kind, 'direct');
+		assert.deepEqual(cast.pkg.scopes[0].projection.columns.names.map(column => column.text), ['Поле1']);
+	});
+
 	test('Пропуск синтаксического анализа сохраняет причину', async () => {
 		const syntax = await analyzeQueries(analyzeBsl({ uri: 'file:///query.bsl', version: '1', text: 'Процедура Тест()' }, token), token);
 		assert.equal(syntax.status, 'skipped');
@@ -41,6 +316,20 @@ suite('Code Style: семантика запросов', () => {
 		const pending = analyzeQuerySemantics(syntax, { get isCancellationRequested() { return cancelled; } });
 		setImmediate(() => { cancelled = true; });
 		await assert.rejects(pending, { code: 'cancelled' });
+	});
+
+	test('R35: отмена после чтения связанной схемы прерывает выдачу результата', async () => {
+		const text = queryModule(`ВЫБРАТЬ Н.Поставщик.Код ИЗ ${items} КАК Н`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri: 'file:///query.bsl', version: '1', text }, token), token);
+		const requests: string[] = [];
+		let cancelled = false;
+		await assert.rejects(analyzeQuerySemantics(syntax, { get isCancellationRequested() { return cancelled; } }, async parts => {
+			const schema = await readSchema(parts);
+			requests.push(schema?.name ?? parts.join('.'));
+			if (schema?.name === partners) { cancelled = true; }
+			return schema;
+		}), { code: 'cancelled' });
+		assert.deepEqual(requests, [items, partners]);
 	});
 
 	test('Доказуемые границы и контрпримеры', async () => {
@@ -176,6 +465,10 @@ suite('Code Style: семантика запросов', () => {
 		const last = pkg.package.instructions[3];
 		assert.equal(last.kind, 'select');
 		assert.equal(pkg.scopes.find(scope => scope.branch === last.first)?.sources[0].tempTableStateId, newState.id);
+		const next = await analyzeNames(`ВЫБРАТЬ Н.Поставщик КАК Поле ПОМЕСТИТЬ ВТ ИЗ ${items} КАК Н;\n` +
+			`ВЫБРАТЬ Н.Поставщик КАК Поле ДОБАВИТЬ ВТ ИЗ ${items} КАК Н;\n` +
+			'ВЫБРАТЬ ВТ.Поле.Код ИЗ ВТ; УНИЧТОЖИТЬ ВТ; ВЫБРАТЬ 2 КАК Новое ПОМЕСТИТЬ ВТ; ВЫБРАТЬ ВТ.Поле.Код ИЗ ВТ');
+		assert.deepEqual(next.pkg.nameProblems!.map(problem => [problem.displayName, problem.kind]), [['ВТ.Поле.Код', 'not-found']]);
 	});
 
 	test('Повторное помещение делает имя неопределённым до уничтожения', async () => {
@@ -231,7 +524,7 @@ suite('Code Style: семантика запросов', () => {
 			['SELECT T.Code AS Code FROM Source1 AS U', true, 'external'],
 			['SELECT U.* FROM Source1 AS U WHERE U.Code = T.Code', false, 'external'],
 			['SELECT U.* FROM Source1 AS U WHERE U.Code = &Code', false, 'independent'],
-			['SELECT U.Code FROM Source1 AS U ORDER BY T.Code', true, 'unknown'],
+			['SELECT TOP 1 U.Code FROM Source1 AS U ORDER BY T.Code', true, 'external'],
 		] as const) {
 			const pkg = await analyze(`SELECT T.Code FROM Source AS T WHERE T.Code IN (${subquery})`);
 			const outer = pkg.scopes[0];
@@ -239,7 +532,7 @@ suite('Code Style: семантика запросов', () => {
 			assert.ok(where);
 			const [membership] = where.memberships;
 			assert.equal(membership.branches[0].pairs !== null, hasPairs, subquery);
-			const expected = dependency === 'unknown' ? null : dependency === 'external' ? [outer.sources[0].id] : [];
+			const expected = dependency === 'external' ? [outer.sources[0].id] : [];
 			assert.deepEqual(operand(where, membership.expression.right).possibleSourceIds, expected, subquery);
 		}
 	});

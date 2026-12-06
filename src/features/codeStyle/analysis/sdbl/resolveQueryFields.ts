@@ -1,4 +1,8 @@
-import type { QueryColumns, QueryFieldBinding, QuerySourceAccess } from './sourceResolutionTypes';
+import { followQueryPath, schemaField, type QueryPathProof } from './queryFieldPath';
+import type { QueryTableField, QueryTableSchema, ReadQuerySchema } from './queryTableSchema';
+import type {
+	QueryColumnDetail, QueryColumns, QueryFieldBinding, QueryNameCandidate, QueryNameProblem, QueryNameSection, QuerySourceAccess,
+} from './sourceResolutionTypes';
 import type { QueryIdentifier, QueryName } from './types';
 
 export type PossibleSourceIds = readonly number[] | null;
@@ -9,6 +13,7 @@ export interface Source {
 	readonly columns?: QueryColumns;
 	readonly columnNames?: ReadonlySet<string>;
 	readonly metadataFields?: ReadonlyMap<string, QueryTableField | null>;
+	readonly nestedSchema?: QueryTableSchema;
 }
 
 export interface Visibility {
@@ -17,6 +22,20 @@ export interface Visibility {
 	/** Внешняя область для проверки зависимостей там, где поля разрешаются изолированно. */
 	readonly inherited?: Visibility;
 	readonly branchSources?: readonly Source[];
+	readonly section?: QueryNameSection;
+	readonly nested?: boolean;
+	readonly uncertainSources?: boolean;
+}
+
+export type NameProblem = Omit<Extract<QueryNameProblem, { kind: 'ambiguous' }>, 'range' | 'displayName' | 'section'> |
+	{ readonly kind: 'not-found' | 'indeterminate' };
+
+interface FieldResolution {
+	readonly binding: QueryFieldBinding;
+	readonly possibleSourceIds: PossibleSourceIds;
+	readonly uncertainOuter: boolean;
+	readonly problem?: NameProblem;
+	readonly proof?: QueryPathProof;
 }
 
 export function normalize(identifier: QueryIdentifier): string {
@@ -32,58 +51,193 @@ export function sourceQualifier(source: QuerySourceAccess['source']): readonly Q
 	}
 }
 
-export function bindField(field: QueryName, visible: Visibility): {
-	readonly binding: QueryFieldBinding;
-	readonly possibleSourceIds: PossibleSourceIds;
-	readonly uncertainOuter: boolean;
-} {
+export async function bindField(field: QueryName, visible: Visibility, readSchema?: ReadQuerySchema): Promise<FieldResolution> {
 	const path = field.segments.map(normalize);
 	let source: Source | undefined;
 	let candidates: readonly Source[] = [];
 	let width = 0;
 	let hiddenQualifier = false;
 	let inherited: Visibility | undefined;
+	let proof: QueryPathProof | undefined;
+	let lexicalScope: Visibility | undefined;
+	let qualifiedAlternatives: readonly Source[] = [];
 	if (path.length > 1) {
 		for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
 			const match = findQualifier(path, scope.sources, false);
 			if (match.width > 0) {
 				width = match.width;
 				candidates = match.sources.filter(entry => canProvide(entry, path[width]));
-				if (match.sources.length === 1) { source = candidates[0]; }
+				if (match.sources.length > 1) {
+					// Повтор декларации псевдонима — отдельная ошибка платформы.
+					return unknown(field, candidates, false, 'indeterminate');
+				}
+				source = candidates[0];
+				if (source && readSchema) {
+					proof = await followQueryPath(sourceField(source, path[width]), path.slice(width + 1), readSchema);
+					if (proof.state === 'impossible') { return unknown(field, [], false, 'not-found'); }
+				}
+				if (source) {
+					const competitors = scope.sources.filter(entry => canProvide(entry, path[0]));
+					const confirmed = confirmedSources(competitors, scope.sources, path[0]);
+					const first = field.segments.slice(0, 1).map(part => part.text);
+					if ((proof?.state === 'confirmed' || (!readSchema && hasColumn(source, path[width]) && path.length === width + 1)) &&
+						confirmed.length) {
+						// Платформа проверяет хвост квалификатора, а для конкурирующего поля достаточно начала пути.
+						return {
+							...unknown(field, [source, ...competitors], false, 'indeterminate'),
+							problem: { kind: 'ambiguous', reason: 'qualifier-field-conflict', candidates: [
+								nameCandidate(source, 'qualified', field.segments.slice(width).map(part => part.text)),
+								...confirmed.map(entry => nameCandidate(entry, 'unqualified', first)),
+							] },
+						};
+					}
+					if (readSchema) { qualifiedAlternatives = competitors; }
+				}
 				break;
 			}
 			if (scope.branchSources && findQualifier(path, scope.branchSources, false).width > 0) { hiddenQualifier = true; }
 			inherited = scope.inherited;
+			if (readSchema && !hiddenQualifier) {
+				const roots = scope.sources.filter(entry => canProvide(entry, path[0]));
+				if (roots.length) { lexicalScope = scope; break; }
+			}
 		}
 	}
-	const uncertainOuter = inherited !== undefined && canReferenceInheritedSource(path, inherited);
+	const uncertainOuter = (inherited !== undefined && canReferenceInheritedSource(path, inherited)) ||
+		(lexicalScope?.outer !== undefined && !lexicalScope.sources.some(entry => sourceField(entry, path[0]).state === 'confirmed') &&
+			canReferenceInheritedSource(path, lexicalScope.outer));
 	if (width === 0 && !hiddenQualifier) {
-		const local = visible.sources.filter(entry => canProvide(entry, path[0]));
-		if (local.length === 1 && (visible.sources.length === 1 || local[0].columnNames?.has(path[0]))) {
+		let local: readonly Source[] = [];
+		let confirmed: readonly Source[] = [];
+		if (readSchema) {
+			for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
+				const roots = scope.sources.filter(entry => canProvide(entry, path[0]));
+				if (scope === visible) { local = roots; }
+				if (!roots.length) { continue; }
+				candidates = roots;
+				proof = await followQueryPath(sourceField(roots[0], path[0]), path.slice(1), readSchema);
+				if (proof.state === 'impossible') { return unknown(field, [], uncertainOuter, 'not-found'); }
+				if (path.length === 1 || proof.state === 'confirmed') {
+					confirmed = confirmedSources(roots, scope.sources, path[0]);
+				}
+				break;
+			}
+		} else {
+			local = visible.sources.filter(entry => canProvide(entry, path[0]));
+			confirmed = path.length === 1 ? confirmedUnqualifiedSources(path[0], visible) : [];
+		}
+		if (confirmed.length > 1) {
+			return {
+				...unknown(field, readSchema ? candidates : unqualifiedCandidates(path[0], visible, local), uncertainOuter, 'indeterminate'),
+				problem: { kind: 'ambiguous', reason: 'multiple-field-sources', candidates: confirmed.map(entry =>
+					nameCandidate(entry, visible.nested ? 'nested-field' : 'unqualified',
+						field.segments.slice(0, entry === candidates[0] ? undefined : 1).map(part => part.text))) },
+			};
+		}
+		if (readSchema) {
+			if (!visible.uncertainSources && candidates.length === 1 && (confirmed.length === 1 ||
+				(local.length === 1 && visible.sources.length === 1 && !sourceField(local[0], path[0]).nested))) {
+				source = candidates[0];
+			} else if (confirmed.length === 0 && candidates.length && !lexicalScope) {
+				candidates = unqualifiedCandidates(path[0], visible, local);
+			}
+		} else if (local.length === 1 && (visible.sources.length === 1 || local[0].columnNames?.has(path[0]))) {
 			source = local[0];
 		} else {
 			candidates = unqualifiedCandidates(path[0], visible, local);
+			if (candidates.length === 1 && confirmed[0] === candidates[0]) { source = candidates[0]; }
 		}
 	}
 	if (source) {
 		const sourceId = source.access.id;
 		const kind = field.segments.length === width + 1 ? 'direct' : 'dereference';
 		const column = source.metadataFields?.get(path[width]);
-		return { binding: { field, kind, sourceId, name: field.segments[width], ...(column && { column }) },
-			possibleSourceIds: [sourceId], uncertainOuter };
+		const uncertain = proof ? proof.state === 'possible' || qualifiedAlternatives.length > 0 : !hasColumn(source, path[width]);
+		// Старые потребители используют консервативную квалификацию при недоступной схеме соседнего источника.
+		return { binding: { field, kind, sourceId, name: field.segments[width], ...(column && { column }) }, proof,
+			possibleSourceIds: [...new Set([sourceId, ...qualifiedAlternatives.map(entry => entry.access.id)])], uncertainOuter,
+			...(uncertain && { problem: { kind: 'indeterminate' as const } }) };
 	}
-	const possibleSourceIds = candidates.length ? candidates.map(entry => entry.access.id) : null;
-	return { binding: { field, kind: 'unknown' }, possibleSourceIds, uncertainOuter };
+	return unknown(field, candidates, uncertainOuter, candidates.length || uncertainOuter || visible.uncertainSources ? 'indeterminate' : 'not-found');
+}
+
+function sourceField(source: Source, name: string): QueryPathProof {
+	const schema = source.nestedSchema ?? source.access.schema;
+	if (schema && !source.nestedSchema) {
+		const column = source.metadataFields?.get(name);
+		if (column) { return { state: 'confirmed', type: column.type, name: column.name, nameEn: column.nameEn }; }
+		if (column === null) { return { state: 'possible' }; }
+		if (schema.nestedTables?.length) {
+			const proof = schemaField(schema, name);
+			if (proof.nested) { return proof; }
+		}
+	}
+	const detail = findColumnDetail(source.columns, name);
+	if (detail || hasColumn(source, name)) { return { state: 'confirmed', type: detail?.type ?? source.metadataFields?.get(name)?.type,
+		name: detail?.name, nameEn: detail?.nameEn }; }
+	return { state: canProvide(source, name) ? 'possible' : 'impossible' };
+}
+
+export function findColumnDetail(columns: QueryColumns | undefined, name: string): QueryColumnDetail | undefined {
+	return columns?.details?.find(column => column.name.toLowerCase() === name)
+		?? columns?.details?.find(column => column.nameEn?.toLowerCase() === name);
+}
+
+function unknown(field: QueryName, candidates: readonly Source[], uncertainOuter: boolean,
+	kind: 'not-found' | 'indeterminate'): FieldResolution {
+	return {
+		binding: { field, kind: 'unknown' },
+		possibleSourceIds: candidates.length ? [...new Set(candidates.map(entry => entry.access.id))] : null,
+		uncertainOuter,
+		problem: { kind },
+	};
+}
+
+function confirmedUnqualifiedSources(name: string, visible: Visibility): readonly Source[] {
+	for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
+		const confirmed = confirmedSources(scope.sources, scope.sources, name);
+		if (confirmed.length || scope.sources.some(entry => canProvide(entry, name))) { return confirmed; }
+	}
+	return [];
+}
+
+function confirmedSources(candidates: readonly Source[], scope: readonly Source[], name: string): readonly Source[] {
+	const used = new Set<string>();
+	const repeated = new Set<string>();
+	for (const source of scope) {
+		const key = source.qualifier.join('.');
+		if (used.has(key)) { repeated.add(key); }
+		used.add(key);
+	}
+	return candidates.filter(source => !repeated.has(source.qualifier.join('.')) &&
+		(source.qualifier.length > 0 || source.access.source.kind !== 'subquery') &&
+		sourceField(source, name).state === 'confirmed');
+}
+
+function hasColumn(source: Source, name: string): boolean {
+	return source.columnNames?.has(name) === true && source.metadataFields?.get(name) !== null;
+}
+
+function nameCandidate(source: Source, interpretation: QueryNameCandidate['interpretation'], fieldPath: readonly string[]): QueryNameCandidate {
+	const origin = source.access.source;
+	const qualifier = sourceQualifier(origin).map(part => part.text);
+	const range = origin.alias?.range ?? source.columns?.details?.find(column =>
+		column.name.toLowerCase() === fieldPath[0]?.toLowerCase())?.declarationRange;
+	return {
+		interpretation, sourceId: source.access.id, sourceLabel: qualifier.join('.') || 'Вложенный запрос', fieldPath,
+		...(interpretation === 'qualified' && { qualifier, qualifierKind: origin.alias ? 'explicit-alias' : 'source-name' }),
+		...(range && { declarationRange: range }),
+	};
 }
 
 function unqualifiedCandidates(name: string, visible: Visibility, local: readonly Source[]): readonly Source[] {
 	const enclosing = visible.outer ?? visible.inherited;
-	if (!enclosing || local.some(entry => entry.columnNames?.has(name))) { return local; }
+	if (!enclosing || local.some(entry => hasColumn(entry, name))) { return local; }
 	const candidates = [...local];
 	for (let scope: Visibility | undefined = enclosing; scope; scope = scope.outer ?? scope.inherited) {
 		const matches = scope.sources.filter(entry => canProvide(entry, name));
 		candidates.push(...matches);
-		if (matches.some(entry => entry.columnNames?.has(name))) { break; }
+		if (matches.some(entry => hasColumn(entry, name))) { break; }
 	}
 	return candidates;
 }
@@ -97,7 +251,10 @@ function canReferenceInheritedSource(path: readonly string[], inherited: Visibil
 }
 
 function canProvide(source: Source, name: string): boolean {
-	return !source.columns?.complete || source.columnNames?.has(name) === true;
+	return !source.columns?.complete || source.columnNames?.has(name) === true ||
+		(!source.nestedSchema && source.access.schema?.kind === 'main' && source.access.schema.nestedTablesComplete !== true) ||
+		(!source.nestedSchema && source.access.schema?.nestedTables?.some(table =>
+			table.name.split('.').at(-1)?.toLowerCase() === name || table.nameEn?.split('.').at(-1)?.toLowerCase() === name) === true);
 }
 
 function findQualifier(path: readonly string[], sources: readonly Source[], exact: boolean): {
@@ -133,4 +290,3 @@ export function wildcardDependencies(qualifier: QueryName | undefined, visible: 
 	}
 	return null;
 }
-import type { QueryTableField } from './queryTableSchema';

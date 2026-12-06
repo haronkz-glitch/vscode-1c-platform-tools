@@ -1,3 +1,4 @@
+import { queryReferenceObject, queryTableObjectKind } from '../../../metadata/queryObjectKinds';
 import type { QueryName } from './types';
 
 export interface QueryTableField {
@@ -24,10 +25,27 @@ export interface QueryTableSchema {
 	readonly complete: boolean;
 	readonly fields: readonly QueryTableField[];
 	readonly parameters: readonly QueryTableParameter[];
+	/** Табличные части владельца из того же ответа md-sparrow. */
+	readonly nestedTables?: readonly QueryTableSchema[];
+	/** Полнота списка частей учитывается независимо от обычных полей. */
+	readonly nestedTablesComplete?: boolean;
 }
 
-export type ReadQuerySchema = (name: QueryName) => Promise<QueryTableSchema | undefined>;
+export type ReadQuerySchema = (name: readonly string[]) => Promise<QueryTableSchema | undefined>;
 
 export function queryNameKey(name: QueryName): string {
 	return name.segments.map(part => part.text.toLowerCase()).join('.');
+}
+
+export function queryTableNameKey(name: readonly string[]): string {
+	return name.map(part => part.toLowerCase()).join('.');
+}
+
+export function isQueryTableObjectKind(name: string): boolean {
+	return queryTableObjectKind(name) !== undefined;
+}
+
+export function referenceQueryTable(typeName: string): readonly string[] | undefined {
+	const object = queryReferenceObject(typeName);
+	return object && [object.kind.ru, object.name];
 }

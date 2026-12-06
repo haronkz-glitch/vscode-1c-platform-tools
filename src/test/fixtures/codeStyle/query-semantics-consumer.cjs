@@ -1,6 +1,15 @@
 const assert = require('node:assert/strict');
+const { rule: ambiguousFieldRule } = require('../../../../user-rules/query-ambiguous-field.js');
+const metadataSnapshots = new WeakMap();
 
 module.exports = async function (context) {
+	if (context.settings.options.plainOnly) {
+		const plain = await context.analyzeQuerySemantics();
+		assert.equal(plain.status, 'ready');
+		assert.equal(plain.metadataMode, undefined);
+		assert.equal(plain.nameResolutionVersion, undefined);
+		return [];
+	}
 	if (context.settings.options.metadata) { return enhanced(context); }
 	const result = await context.analyzeQuerySemantics();
 	assert.strictEqual(await context.analyzeQuerySemantics(), result);
@@ -71,13 +80,18 @@ async function enhanced(context) {
 	assert.strictEqual(await plain(), legacy);
 	assert.equal(result.status, 'ready');
 	assert.equal(result.metadataMode, 'query-tables');
+	assert.equal(result.nameResolutionVersion, 1);
 	assert.strictEqual(await metadata(), result);
 	assert.strictEqual(result.model, syntax.model);
 	assert.strictEqual(legacy.model, syntax.model);
 	assert.notStrictEqual(legacy.packages, result.packages);
 	assert.equal(syntax.model.skippedPackages.length, 0);
 	assert.equal(result.packages.length, 1);
-	const [scope] = result.packages[0].scopes;
+	const [pkg] = result.packages;
+	const previous = metadataSnapshots.get(syntax.model);
+	if (previous) { assert.strictEqual(previous, result); }
+	metadataSnapshots.set(syntax.model, result);
+	const [scope] = pkg.scopes;
 	const [left, right] = scope.sources;
 	assert.notEqual(left.id, right.id);
 	assert.strictEqual(left.schema, right.schema);
@@ -100,19 +114,31 @@ async function enhanced(context) {
 	assert.deepEqual(equality.nullRejectingSourceIds, [right.id]);
 	assert.deepEqual(alternatives.nullRejectingSourceIds, [right.id]);
 	assert.ok(right.parameters[1].condition.mandatoryKeys.includes(equality.key));
-	for (const part of [result, scope, right.schema.fields, right.parameters, scope.where.facts, alternatives.nullRejectingSourceIds]) {
+	const [problem] = pkg.nameProblems;
+	assert.equal(pkg.nameProblems.length, 1);
+	assert.equal(problem.kind, 'ambiguous');
+	assert.equal(problem.reason, 'multiple-field-sources');
+	assert.equal(problem.section, 'select');
+	assert.equal(problem.displayName, 'Склад');
+	assert.deepEqual(problem.candidates.map(({ sourceId }) => sourceId), [left.id, right.id]);
+	assert.deepEqual(problem.range, scope.branch.fields[2].expression.range);
+	assert.strictEqual(scope.fields.find(binding => binding.field === scope.branch.fields[2].expression).kind, 'unknown');
+	for (const part of [result, scope, right.schema.fields, right.parameters, scope.where.facts, alternatives.nullRejectingSourceIds,
+		pkg.nameProblems, problem, problem.candidates]) {
 		assert.ok(Object.isFrozen(part));
 	}
-	return [];
+	return ambiguousFieldRule.check(context);
 }
 
 module.exports.metadataText = [
 	'Процедура Тест()',
-	'Запрос.Текст = "ВЫБРАТЬ А.Склад, Б.Склад ИЗ РегистрНакопления.Товары.Остатки() КАК А',
+	'Запрос.Текст = "ВЫБРАТЬ А.Склад, Б.Склад, Склад ИЗ РегистрНакопления.Товары.Остатки() КАК А',
 	'|ЛЕВОЕ СОЕДИНЕНИЕ РегистрНакопления.Товары.Остатки(, &Склад = Склад) КАК Б ПО А.Номенклатура = Б.Номенклатура',
 	'|ГДЕ Б.Склад = &СКЛАД И (Б.Склад = &А ИЛИ Б.Склад = &Б)";',
 	'КонецПроцедуры',
 ].join('\n');
+
+module.exports.expectedRange = { start: { line: 1, character: 42 }, end: { line: 1, character: 47 } };
 
 module.exports.text = ambiguous => [
 	'Процедура Тест()',

@@ -8,6 +8,7 @@
  */
 
 import type { MdSparrowOp, MdSparrowParams } from './mdSparrowParams';
+import { queryObjectIdentifier as MD_NAME_RE, queryReferenceObject, queryTableObjectKind } from './queryObjectKinds';
 
 /** Сообщение webview; состав полей зависит от типа сообщения. */
 export interface DcsPanelMessage {
@@ -953,43 +954,6 @@ export function dcsQueryTablesRequestOf(message: DcsPanelMessage): { relativePat
 /** Чтение подсказки через точку: описание объекта конфигурации по типу или таблице языка запросов. */
 export const DCS_DESCRIBE_TYPE_MESSAGE = 'dcs/describe-type';
 
-/**
- * Вид объекта языка запросов. Состав совпадает с OBJECT_KINDS webview (dcs-editor-field-types.js)
- * и видами cf-md-query-tables.
- */
-interface DcsQueryObjectKind {
-	ru: string;
-	en: string;
-	folder: string;
-	ref?: string;
-}
-
-const DCS_QUERY_OBJECT_KINDS: readonly DcsQueryObjectKind[] = [
-	{ ru: 'Справочник', en: 'Catalog', folder: 'Catalogs', ref: 'CatalogRef' },
-	{ ru: 'Документ', en: 'Document', folder: 'Documents', ref: 'DocumentRef' },
-	{ ru: 'ЖурналДокументов', en: 'DocumentJournal', folder: 'DocumentJournals' },
-	{ ru: 'Перечисление', en: 'Enum', folder: 'Enums', ref: 'EnumRef' },
-	{ ru: 'ПланВидовХарактеристик', en: 'ChartOfCharacteristicTypes', folder: 'ChartsOfCharacteristicTypes', ref: 'ChartOfCharacteristicTypesRef' },
-	{ ru: 'ПланСчетов', en: 'ChartOfAccounts', folder: 'ChartsOfAccounts', ref: 'ChartOfAccountsRef' },
-	{ ru: 'ПланВидовРасчета', en: 'ChartOfCalculationTypes', folder: 'ChartsOfCalculationTypes', ref: 'ChartOfCalculationTypesRef' },
-	{ ru: 'ПланОбмена', en: 'ExchangePlan', folder: 'ExchangePlans', ref: 'ExchangePlanRef' },
-	{ ru: 'БизнесПроцесс', en: 'BusinessProcess', folder: 'BusinessProcesses', ref: 'BusinessProcessRef' },
-	{ ru: 'Задача', en: 'Task', folder: 'Tasks', ref: 'TaskRef' },
-	{ ru: 'РегистрСведений', en: 'InformationRegister', folder: 'InformationRegisters' },
-	{ ru: 'РегистрНакопления', en: 'AccumulationRegister', folder: 'AccumulationRegisters' },
-	{ ru: 'РегистрБухгалтерии', en: 'AccountingRegister', folder: 'AccountingRegisters' },
-	{ ru: 'РегистрРасчета', en: 'CalculationRegister', folder: 'CalculationRegisters' },
-	{ ru: 'Константа', en: 'Constant', folder: 'Constants' },
-	{ ru: 'КритерийОтбора', en: 'FilterCriterion', folder: 'FilterCriteria' },
-	{ ru: 'Последовательность', en: 'Sequence', folder: 'Sequences' },
-];
-
-/**
- * Имя объекта метаданных. Оно станет именем файла, поэтому всё вне идентификатора (разделители
- * каталогов, `..`) отклоняется.
- */
-const MD_NAME_RE = /^[\p{L}_][\p{L}\p{N}_]*$/u;
-
 /** Разобранный запрос dcs/describe-type: эхо запроса для ответа, каталог и имя файла объекта. */
 export interface DcsDescribeRequest {
 	echo: { typeName: string } | { queryTable: string };
@@ -1019,20 +983,14 @@ export function dcsDescribeRequestOf(message: DcsPanelMessage): DcsDescribeReque
 		return { error: 'Описание объекта не запрошено: нужен ровно один из typeName (ссылочный тип) и queryTable (таблица запроса).' };
 	}
 	if (typeName !== '') {
-		const match = /^[A-Za-z0-9]+:([A-Za-z]+Ref)\.(.+)$/.exec(typeName);
-		const kind = match ? DCS_QUERY_OBJECT_KINDS.find((candidate) => candidate.ref === match[1]) : undefined;
-		if (!match || !kind || !MD_NAME_RE.test(match[2])) {
+		const object = queryReferenceObject(typeName);
+		if (!object) {
 			return { error: `Тип «${typeName}» не называет объект конфигурации с таблицей запроса.` };
 		}
-		return { echo: { typeName }, folder: kind.folder, name: match[2] };
+		return { echo: { typeName }, folder: object.kind.folder, name: object.name };
 	}
 	const segments = queryTable.split('.');
-	const kind =
-		segments.length >= 2
-			? DCS_QUERY_OBJECT_KINDS.find(
-					(candidate) => upperName(candidate.ru) === upperName(segments[0]) || upperName(candidate.en) === upperName(segments[0])
-				)
-			: undefined;
+	const kind = segments.length >= 2 ? queryTableObjectKind(segments[0]) : undefined;
 	if (!kind || !segments.slice(1).every((segment) => MD_NAME_RE.test(segment))) {
 		return { error: `Таблица «${queryTable}» не называет объект конфигурации.` };
 	}
