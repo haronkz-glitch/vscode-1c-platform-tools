@@ -173,7 +173,7 @@ async function sourceText(
 				return oneScriptLaunchProfileText(root);
 			}
 			return path.posix.basename(relPath).startsWith('autumn-properties')
-				? buildAutumnPropertiesWithSections(root)
+				? buildAutumnPropertiesWithSections()
 				: buildEnvJsonWithSections();
 		case 'environment':
 			return newEnvironmentText(await projectEnvironmentVariables(root));

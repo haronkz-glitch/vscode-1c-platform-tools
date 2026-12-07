@@ -5,7 +5,6 @@ import { VRunnerManager } from '../../shared/vrunnerManager';
 import { runCancellableCommand, CancellableProcessResult } from '../../shared/cancellableProcess';
 import { logger } from '../../shared/logger';
 import { EdtCommandError } from '../edt/edtRunner';
-import { signalCommandSucceeded } from '../tasks/taskFinishSignal';
 import { TestFrameworkAdapter, RunUnit, AdapterRunPlan, AdapterRunStep, FileTreeLocation, type TestFrameworkId } from './frameworkAdapter';
 import { DiscoveredFile } from './parsers/parserTypes';
 import { frameworkRootId, fileItemId } from './testItemIds';
@@ -96,15 +95,6 @@ const ERROR_OUTPUT_TAIL_LENGTH = 4096;
 /** Задержка дебаунса пересборки дерева (мс) — схлопывает массовые файловые события */
 const REBUILD_DEBOUNCE_MS = 400;
 
-type TestRunOutcome = 'passed' | 'failed' | 'skipped';
-
-function testRunOutcome(result: CancellableProcessResult, cases: readonly JUnitCase[]): TestRunOutcome {
-	if (!result.success || cases.some((item) => item.status === 'failed' || item.status === 'error')) {
-		return 'failed';
-	}
-	return cases.some((item) => item.status === 'passed') ? 'passed' : 'skipped';
-}
-
 /**
  * Подсказка при падении прогона из-за отсутствующего раннера
  *
@@ -140,8 +130,8 @@ function missingDependencyHint(result: { stdout: string; stderr: string }): stri
 		return '';
 	}
 	return (
-		`\nНе найдена библиотека «${match[1]}», которую используют тесты. ` +
-		'Похоже, зависимости проекта не установлены. Выполните «Установить зависимости» ' +
+		`\nНе найдена библиотека «${match[1]}», которую используют тесты — ` +
+		'похоже, зависимости проекта не установлены. Выполните «Установить зависимости» ' +
 		'(opm install --dev -l) и повторите прогон.'
 	);
 }
@@ -938,14 +928,10 @@ export class TestingController implements vscode.Disposable {
 
 			await this.queue.enqueue(() =>
 				runWithProject(root, async () => {
-					let passed: boolean;
 					try {
-						passed = await this.runUnits(run, launch.units, token, root);
+						await this.runUnits(run, launch.units, token, root);
 					} finally {
 						run.end();
-					}
-					if (passed && launch.refused.length === 0 && !token.isCancellationRequested) {
-						signalCommandSucceeded();
 					}
 				})
 			);
@@ -972,10 +958,9 @@ export class TestingController implements vscode.Disposable {
 		units: RequestUnit[],
 		token: vscode.CancellationToken,
 		root: string
-	): Promise<boolean> {
+	): Promise<void> {
 		const batches = new Map<string, RequestUnit[]>();
 		const individual: RequestUnit[] = [];
-		const outcomes: TestRunOutcome[] = [];
 
 		for (const unit of units) {
 			const uri = unit.entry.item.uri;
@@ -995,26 +980,28 @@ export class TestingController implements vscode.Disposable {
 
 		for (const group of batches.values()) {
 			if (token.isCancellationRequested) {
-				return false;
+				return;
 			}
 			// Один файл проще и не дешевле прогнать обычным путём (без раскладки общего отчёта)
-			const outcome = group.length < 2 ? 'fallback' : await this.runBatch(run, group, token, root);
-			if (outcome === 'fallback') {
+			if (group.length < 2 || !(await this.runBatch(run, group, token, root))) {
 				individual.push(...group);
-			} else {
-				outcomes.push(outcome);
 			}
 		}
 
 		for (const unit of individual) {
 			if (token.isCancellationRequested) {
-				return false;
+				break;
 			}
-			outcomes.push(await this.runUnit(run, unit, token, root));
+			await this.runUnit(run, unit, token, root);
 		}
-		return outcomes.includes('passed') && !outcomes.includes('failed');
 	}
 
+	/**
+	 * Прогоняет несколько файлов одним процессом и раскладывает общий отчёт по файлам
+	 *
+	 * @returns true — батч обработан (исполнен или размечен ошибкой); false — батч
+	 *          в текущей конфигурации недоступен, файлы нужно прогнать поштучно
+	 */
 	/**
 	 * Все известные дереву файлы одного адаптера.
 	 *
@@ -1034,16 +1021,12 @@ export class TestingController implements vscode.Disposable {
 		return found;
 	}
 
-	/**
-	 * Прогоняет несколько файлов одним процессом и раскладывает общий отчёт по файлам.
-	 * @returns Исход батча или 'fallback', когда файлы нужно прогнать поштучно
-	 */
 	private async runBatch(
 		run: vscode.TestRun,
 		units: RequestUnit[],
 		token: vscode.CancellationToken,
 		root: string
-	): Promise<TestRunOutcome | 'fallback'> {
+	): Promise<boolean> {
 		const adapter = units[0].entry.adapter;
 		const entries = units.map((unit) => unit.entry);
 		const allLeaves = entries.flatMap((entry) => this.leafItems(entry.item));
@@ -1055,7 +1038,7 @@ export class TestingController implements vscode.Disposable {
 		for (const unit of units) {
 			if (!unit.entry.item.uri) {
 				this.markAll(run, allLeaves, 'errored', 'У элемента теста нет привязанного файла', allSuites);
-				return 'failed';
+				return true;
 			}
 			runUnits.push({ fileUri: unit.entry.item.uri, ...(unit.tags ? { tags: unit.tags } : {}) });
 		}
@@ -1065,7 +1048,7 @@ export class TestingController implements vscode.Disposable {
 			const created = await this.createReportDir(adapter.id, root);
 			if (!created) {
 				this.markAll(run, allLeaves, 'errored', 'Не удалось создать каталог отчёта прогона', allSuites);
-				return 'failed';
+				return true;
 			}
 			reportDir = created;
 		}
@@ -1077,7 +1060,7 @@ export class TestingController implements vscode.Disposable {
 			plan = await adapter.buildBatchRunPlan!(runUnits, reportDir, discovered);
 			if (!plan) {
 				await this.cleanupReportDir(reportDir);
-				return 'fallback';
+				return false;
 			}
 
 			if (plan.reportTarget) {
@@ -1099,7 +1082,7 @@ export class TestingController implements vscode.Disposable {
 			for (const step of plan.prepare ?? []) {
 				if (token.isCancellationRequested) {
 					await this.cleanupReportDir(reportDir);
-					return 'failed';
+					return true;
 				}
 				run.appendOutput(`\r\n--- ${step.title} ---\r\n`);
 				const stepResult = step.tool === 'action'
@@ -1107,7 +1090,7 @@ export class TestingController implements vscode.Disposable {
 					: await this.executeStep(step.tool, step.args, plan.env, token, onOutput, root);
 				if (stepResult.cancelled) {
 					await this.cleanupReportDir(reportDir);
-					return 'failed';
+					return true;
 				}
 				if (!stepResult.success) {
 					const tail = (stepResult.stdout + '\n' + stepResult.stderr).slice(-ERROR_OUTPUT_TAIL_LENGTH);
@@ -1119,7 +1102,7 @@ export class TestingController implements vscode.Disposable {
 						allSuites
 					);
 					await this.cleanupReportDir(reportDir);
-					return 'failed';
+					return true;
 				}
 			}
 
@@ -1127,12 +1110,12 @@ export class TestingController implements vscode.Disposable {
 		} catch (error) {
 			this.markAll(run, allLeaves, 'errored', `Ошибка запуска: ${(error as Error).message}`, allSuites);
 			await this.cleanupReportDir(reportDir);
-			return 'failed';
+			return true;
 		}
 
 		if (result.cancelled) {
 			await this.cleanupReportDir(reportDir);
-			return 'failed';
+			return true;
 		}
 
 		const target: ReportTarget = plan.reportTarget ?? { format: 'junit', path: reportDir };
@@ -1155,7 +1138,7 @@ export class TestingController implements vscode.Disposable {
 				allSuites
 			);
 			await this.cleanupReportDir(reportDir);
-			return 'failed';
+			return true;
 		}
 
 		// Раскладываем общий отчёт по файлам (по атрибуту file/classname кейса)
@@ -1183,7 +1166,7 @@ export class TestingController implements vscode.Disposable {
 		}
 
 		await this.cleanupReportDir(reportDir);
-		return testRunOutcome(result, junitCases);
+		return true;
 	}
 
 	/**
@@ -1347,7 +1330,7 @@ export class TestingController implements vscode.Disposable {
 		unit: RequestUnit,
 		token: vscode.CancellationToken,
 		root: string
-	): Promise<TestRunOutcome> {
+	): Promise<void> {
 		const { entry, caseNames, tags } = unit;
 		const adapter = entry.adapter;
 		const leaves = this.leafItems(entry.item);
@@ -1363,7 +1346,7 @@ export class TestingController implements vscode.Disposable {
 		const fileUri = entry.item.uri;
 		if (!fileUri) {
 			this.markAll(run, leaves, 'errored', 'У элемента теста нет привязанного файла', suite ? [suite] : undefined);
-			return 'failed';
+			return;
 		}
 
 		// Временный scratch-каталог нужен не всем адаптерам (OneScript/1bdd
@@ -1373,7 +1356,7 @@ export class TestingController implements vscode.Disposable {
 			const created = await this.createReportDir(adapter.id, root);
 			if (!created) {
 				this.markAll(run, leaves, 'errored', 'Не удалось создать каталог отчёта прогона', suite ? [suite] : undefined);
-				return 'failed';
+				return;
 			}
 			reportDir = created;
 		}
@@ -1400,7 +1383,7 @@ export class TestingController implements vscode.Disposable {
 			for (const step of plan.prepare ?? []) {
 				if (token.isCancellationRequested) {
 					await this.cleanupReportDir(reportDir);
-					return 'failed';
+					return;
 				}
 				run.appendOutput(`\r\n--- ${step.title} ---\r\n`, undefined, entry.item);
 				const stepResult = step.tool === 'action'
@@ -1408,7 +1391,7 @@ export class TestingController implements vscode.Disposable {
 					: await this.executeStep(step.tool, step.args, plan.env, token, onOutput, root);
 				if (stepResult.cancelled) {
 					await this.cleanupReportDir(reportDir);
-					return 'failed';
+					return;
 				}
 				if (!stepResult.success) {
 					const tail = (stepResult.stdout + '\n' + stepResult.stderr).slice(-ERROR_OUTPUT_TAIL_LENGTH);
@@ -1420,7 +1403,7 @@ export class TestingController implements vscode.Disposable {
 						suite ? [suite] : undefined
 					);
 					await this.cleanupReportDir(reportDir);
-					return 'failed';
+					return;
 				}
 			}
 
@@ -1428,12 +1411,12 @@ export class TestingController implements vscode.Disposable {
 		} catch (error) {
 			this.markAll(run, leaves, 'errored', `Ошибка запуска: ${(error as Error).message}`, suite ? [suite] : undefined);
 			await this.cleanupReportDir(reportDir);
-			return 'failed';
+			return;
 		}
 
 		if (result.cancelled) {
 			await this.cleanupReportDir(reportDir);
-			return 'failed';
+			return;
 		}
 
 		const target: ReportTarget = plan.reportTarget ?? { format: 'junit', path: reportDir };
@@ -1455,12 +1438,11 @@ export class TestingController implements vscode.Disposable {
 				suite ? [suite] : undefined
 			);
 			await this.cleanupReportDir(reportDir);
-			return 'failed';
+			return;
 		}
 
 		this.applyResults(run, entry, junitCases);
 		await this.cleanupReportDir(reportDir);
-		return testRunOutcome(result, junitCases);
 	}
 
 	/**

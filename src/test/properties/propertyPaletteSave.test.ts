@@ -2,7 +2,6 @@ import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { choiceEdits } from '../../features/properties/choicePaletteFields';
 import { requestSaveInActiveForm, SAVE_REQUEST_MESSAGE } from '../../features/editors/formPanels';
 import {
 	PROPERTY_PALETTE_FOCUSED,
@@ -112,17 +111,10 @@ suite('панель свойств: запись по Ctrl+S', () => {
 			await new Promise<void>(resolve => setImmediate(resolve));
 			resolvePreview({ title: 'Черновик', groups: [] });
 			await new Promise<void>(resolve => setImmediate(resolve));
-			assert.deepStrictEqual(posted, [{ type: 'applied', ok: true, state: saved, savedDocument: false }]);
+			assert.deepStrictEqual(posted, [{ type: 'applied', ok: true, state: saved }]);
 		} finally {
 			dispose();
 		}
-	});
-
-	test('запись заполнения сверяет версию черновика с актуальным файлом', () => {
-		const latest = { generation: 'latest', readonly: false, parameters: [], links: [], fillFromData: false };
-		const edits = { fillFromFillingValue: 'true' };
-		assert.throws(() => choiceEdits(latest, { fillFromFillingValue: 'old' }, edits), /изменились на диске/);
-		assert.strictEqual(choiceEdits(latest, { fillFromFillingValue: 'latest' }, edits).fillFromData, true);
 	});
 
 	test('Ctrl+S панели свойств идёт той же командой, что и у вкладки', () => {

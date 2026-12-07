@@ -7,7 +7,8 @@ import { logger } from '../shared/logger';
 import { readTemplate } from '../features/serviceFiles/templates';
 import { serviceFilesFor, getServiceFileSpec, resolveLaunchProfileSpec, serviceFileLabel, type ServiceFileSpec } from '../features/serviceFiles/registry';
 import { canRecreateServiceFile, oneScriptLaunchProfileText, recreatePicksParts, recreateServiceFile } from '../features/serviceFiles/recreate';
-import { serviceRowOf, templateRecreationOf } from '../features/serviceFiles/serviceFilesTree';
+import { PIPELINES_FILE_REL_PATH } from '../shared/pipelines/pipelineTypes';
+import { isPipelineTemplatesNode, serviceRowOf } from '../features/serviceFiles/serviceFilesTree';
 import { isOneScriptProject } from '../shared/workspaceProjects';
 import { buildEnvJsonWithSections, buildAutumnPropertiesWithSections } from '../features/serviceFiles/envJsonBuilder';
 import {
@@ -290,7 +291,7 @@ export class ServiceFilesCommands extends BaseCommand {
 	 * @returns true, если файл создан
 	 */
 	private async createAutumnWithSections(fullPath: string, nonInteractive = false): Promise<boolean> {
-		const content = await buildAutumnPropertiesWithSections(path.dirname(fullPath), nonInteractive);
+		const content = await buildAutumnPropertiesWithSections(nonInteractive);
 		if (content === undefined) {
 			return false;
 		}
@@ -399,7 +400,7 @@ export class ServiceFilesCommands extends BaseCommand {
 			profilePath = path.join(workspaceRoot, profileName);
 			if (!fsSync.existsSync(profilePath)) {
 				profileContent = schema === 'v3'
-					? await buildAutumnPropertiesWithSections(workspaceRoot, true)
+					? await buildAutumnPropertiesWithSections(true)
 					: await buildEnvJsonWithSections(true);
 			}
 		}
@@ -502,20 +503,14 @@ export class ServiceFilesCommands extends BaseCommand {
 	/**
 	 * Записывает лежащий файл строки заново из шаблона, если человек подтвердил.
 	 *
+	 * Строка типовых пайплайнов пересоздаёт тот же файл пайплайнов.
+	 *
 	 * @param element - Строка панели «Служебные файлы»
 	 */
 	async recreate(element: unknown): Promise<void> {
 		const workspaceRoot = this.ensureWorkspace();
-		if (!workspaceRoot) {
-			return;
-		}
-		const templates = templateRecreationOf(element);
-		if (templates) {
-			await vscode.commands.executeCommand(templates.command, ...(templates.arguments ?? []));
-			return;
-		}
-		const relPath = serviceRowOf(element)?.relPath;
-		if (!relPath) {
+		const relPath = isPipelineTemplatesNode(element) ? PIPELINES_FILE_REL_PATH : serviceRowOf(element)?.relPath;
+		if (!workspaceRoot || !relPath) {
 			return;
 		}
 		const oneScript = isOneScriptProject(workspaceRoot);

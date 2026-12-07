@@ -40,12 +40,9 @@ export interface MetadataFileMove {
 	readonly from: string;
 	/** Новый путь переименованного объекта; у удалённого его нет. */
 	readonly to?: string;
-	/** Перемещён каталог со всеми файлами содержимого. */
-	readonly directory?: boolean;
 }
 
 const moved = new vscode.EventEmitter<MetadataFileMove>();
-export const onDidMoveMetadataFile: vscode.Event<MetadataFileMove> = moved.event;
 
 /**
  * Сообщает, что объект переименован или удалён: о записи его файлов сообщают отдельно.
@@ -101,19 +98,13 @@ export interface MetadataFileWatch extends vscode.Disposable {
  * @param file - Путь к файлу описания
  * @param known - Версия, с которой читали файл, от {@link metadataFileVersion}
  * @param settleMs - Пауза, после которой проверяется версия
- * @param baseDirectory - Существующий каталог, если родительский каталог файла ещё не создан
  */
-export function watchMetadataFile(
-	file: string,
-	known: string,
-	settleMs = SETTLE_MS,
-	revisions?: { known: string; onIdenticalContent(revision: string): void },
-	baseDirectory = path.dirname(file)
-): MetadataFileWatch {
+export function watchMetadataFile(file: string, known: string, settleMs = SETTLE_MS,
+	revisions?: { known: string; onIdenticalContent(revision: string): void }): MetadataFileWatch {
 	const key = directoryKey(file);
 	const emitter = new vscode.EventEmitter<void>();
 	const watcher = vscode.workspace.createFileSystemWatcher(
-		new vscode.RelativePattern(vscode.Uri.file(baseDirectory), path.relative(baseDirectory, file).split(path.sep).join('/'))
+		new vscode.RelativePattern(vscode.Uri.file(path.dirname(file)), path.basename(file))
 	);
 	let version = known;
 	let revision = revisions?.known;

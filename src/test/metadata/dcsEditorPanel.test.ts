@@ -105,10 +105,8 @@ const VALID_AUTOFILL: Record<string, Record<string, unknown>> = {
 	'dcs/autofill-fields': { dataSet: 'ОсновнойЗапрос' },
 };
 
-/** Сообщения, которые обрабатывает сама панель без отдельной операции записи схемы. */
-const DCS_PANEL_ACTIONS: ReadonlySet<string> = new Set([
-	'formList/close',
-	'formList/accept',
+/** Читающие dcs/-сообщения панели: мутациями не разбираются. */
+const DCS_READ_MESSAGES: ReadonlySet<string> = new Set([
 	'dcs/load-variant',
 	'dcs/validate',
 	// дерево объектов конструктора запроса
@@ -399,7 +397,7 @@ suite('Автозаполнение, чтения и пакеты из сооб�
 	});
 
 	test('читающие сообщения панели мутациями не разбираются', () => {
-		for (const type of DCS_PANEL_ACTIONS) {
+		for (const type of DCS_READ_MESSAGES) {
 			assert.strictEqual(parse({ type, variant: 'Основной', dataSet: 'Основной' }), undefined, type);
 		}
 	});
@@ -765,7 +763,7 @@ suite('Редактор СКД: разметка и скрипт', () => {
 		assert.deepStrictEqual(unstyled, [], `нет оформления: ${unstyled.join(', ')}`);
 		const sent = sentTypes(dialog);
 		assert.ok(sent.includes('dcs/apply-query'), 'ОК конструктора не шлёт dcs/apply-query');
-		const known = new Set([...DCS_PANEL_ACTIONS, ...Object.keys(DCS_BATCH_MESSAGES)]);
+		const known = new Set([...DCS_READ_MESSAGES, ...Object.keys(DCS_BATCH_MESSAGES)]);
 		assert.deepStrictEqual(
 			sent.filter((type) => !known.has(type)),
 			[],
@@ -797,7 +795,7 @@ suite('Редактор СКД: разметка и скрипт', () => {
 			...Object.keys(VALID),
 			...Object.keys(VALID_SETTINGS),
 			...Object.keys(VALID_AUTOFILL),
-			...DCS_PANEL_ACTIONS,
+			...DCS_READ_MESSAGES,
 			...Object.keys(DCS_BATCH_MESSAGES),
 			'setQuery',
 			'addCalculatedField',
@@ -808,7 +806,7 @@ suite('Редактор СКД: разметка и скрипт', () => {
 
 	test('каждое dcs/-сообщение скрипта разбирается маппером панели', () => {
 		const sent = sentTypes(readEditorScript()).filter(
-			(type) => type.startsWith(DCS_MESSAGE_PREFIX) && !DCS_PANEL_ACTIONS.has(type) && !(type in DCS_BATCH_MESSAGES)
+			(type) => type.startsWith(DCS_MESSAGE_PREFIX) && !DCS_READ_MESSAGES.has(type) && !(type in DCS_BATCH_MESSAGES)
 		);
 		assert.ok(sent.length > 0, 'dcs/-сообщения в скрипте не разобраны');
 		for (const type of sent) {

@@ -320,7 +320,7 @@ export function registerCommands(
 			commands.pipelines.run(opts)
 		),
 		registerRunningCommand('1c-platform-tools.pipelines.runWith', uiOnlyHandler(
-			'Выберите профиль и окружение в VS Code или передайте profile и environment в pipelines.run.',
+			'Профиль и окружение прогона выбираются в окне VS Code; агенту — pipelines.run с параметрами profile и environment.',
 			(source?: unknown) => commands.pipelines.runWith(source as { pipelineId?: string } | undefined)
 		)),
 		registerProjectCommand('1c-platform-tools.pipelines.openEditor', (pipelineId?: string) =>

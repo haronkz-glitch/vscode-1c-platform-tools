@@ -98,11 +98,8 @@ window.DcsEditorSettingsPanels = function (core, settingsTab) {
 	 */
 	function renderNodePanels(host, settings, variantName) {
 		const path = uiState.nodePath;
-		const listSettings = core.formListMode === 'settings';
-		const captionText = listSettings ? 'Настройки списка' : 'Настройки: ' + nodeCaption(settings, path);
-		if (!listSettings) {
-			host.appendChild(nameEl('div', 'dcs-setv-caption', captionText));
-		}
+		const captionText = 'Настройки: ' + nodeCaption(settings, path);
+		host.appendChild(nameEl('div', 'dcs-setv-caption', captionText));
 		if (isPseudoPath(path)) {
 			host.appendChild(
 				el(
@@ -119,8 +116,7 @@ window.DcsEditorSettingsPanels = function (core, settingsTab) {
 			host.appendChild(el('div', 'dcs-plate', 'Вложенный отчёт: настройки хранятся в его схеме и здесь не редактируются.'));
 			return;
 		}
-		const panels = NODE_PANELS.filter((panel) => panel.kinds.indexOf(kind) >= 0
-			&& (!listSettings || ['filter', 'order', 'appearance'].includes(panel.id)));
+		const panels = NODE_PANELS.filter((panel) => panel.kinds.indexOf(kind) >= 0);
 		if (!panels.some((panel) => panel.id === uiState.panel)) {
 			uiState.panel = panels.some((panel) => panel.id === DEFAULT_NODE_PANEL) ? DEFAULT_NODE_PANEL : panels[0].id;
 		}

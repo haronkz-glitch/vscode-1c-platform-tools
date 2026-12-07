@@ -312,15 +312,15 @@ export function commandModuleFileOf(objectFile: string, commandName: string): st
  * @param formContentFile - Полный путь к содержимому формы
  */
 export function formOwnerFileOf(formContentFile: string): string | undefined {
-	const edt = formatOfFile(formContentFile) === 'edt';
-	const directory = path.dirname(formContentFile);
-	const formDirectory = edt ? directory : path.dirname(directory);
-	const forms = path.dirname(formDirectory);
-	if (path.basename(forms) !== 'Forms') {
+	const parts = formContentFile.split(/[\\/]/);
+	const forms = parts.lastIndexOf('Forms');
+	if (forms < 1) {
 		return undefined;
 	}
-	const owner = path.dirname(forms);
-	return edt ? path.join(owner, `${path.basename(owner)}.mdo`) : `${owner}.xml`;
+	const objectDirectory = path.join(...parts.slice(0, forms));
+	return formatOfFile(formContentFile) === 'edt'
+		? path.join(objectDirectory, `${path.basename(objectDirectory)}.mdo`)
+		: `${objectDirectory}.xml`;
 }
 
 /**

@@ -269,7 +269,7 @@ export class ExternalFilesCommands extends BaseCommand {
 	}
 
 	async clearCache(opts?: CommandExecutionOptions): Promise<StructuredCommandResult | void> {
-		const reject = this.rejectIfWait(opts, 'Очистка кэша выполняется без запуска vrunner');
+		const reject = this.rejectIfWait(opts, 'Очистка кэша — файловая операция, не vrunner');
 		if (reject) {
 			return reject;
 		}

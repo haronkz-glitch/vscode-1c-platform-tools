@@ -15,7 +15,7 @@
     "oscript",
     "cursor"
   ],
-  "version": "0.9.31-rev1",
+  "version": "0.9.32",
   "publisher": "yellow-hammer",
   "extensionKind": [
     "workspace"
@@ -149,7 +149,7 @@
           },
           "environment": {
             "type": "string",
-            "description": "Окружение для этого прогона. Пустая строка выбирает окружение по умолчанию"
+            "description": "Окружение на этот прогон вместо выбранного в редакторе; пустая строка — по умолчанию"
           },
           "project": {
             "type": "string",
@@ -192,7 +192,7 @@
           "id": "1c-platform-tools-properties",
           "title": "1С: Свойства",
           "icon": "resources/activitybar-properties.svg",
-          "when": "1c-platform-tools.is1CProject == true || activeCustomEditorId == '1c-platform-tools.formEditor'"
+          "when": "1c-platform-tools.is1CProject == true"
         },
         {
           "id": "1c-platform-tools-code-style",
@@ -334,7 +334,7 @@
           "name": "Палитра",
           "type": "webview",
           "icon": "resources/activitybar-properties.svg",
-          "when": "1c-platform-tools.is1CProject == true || activeCustomEditorId == '1c-platform-tools.formEditor'"
+          "when": "1c-platform-tools.is1CProject == true"
         }
       ],
       "1c-platform-tools-code-style": [
@@ -709,19 +709,6 @@
       }
     ],
     "customEditors": [
-      {
-        "viewType": "1c-platform-tools.formEditor",
-        "displayName": "Управляемая форма 1С",
-        "selector": [
-          {
-            "filenamePattern": "**/Ext/Form.xml"
-          },
-          {
-            "filenamePattern": "**/Form.form"
-          }
-        ],
-        "priority": "option"
-      },
       {
         "viewType": "1c-platform-tools.artifactPreview",
         "displayName": "Файл 1С",
@@ -1291,11 +1278,6 @@
         "category": "1С: Метаданные"
       },
       {
-        "command": "1c-platform-tools.metadata.newFormPrototype",
-        "title": "Создать набросок формы",
-        "category": "1С: Метаданные"
-      },
-      {
         "command": "1c-platform-tools.metadata.openForm",
         "title": "Открыть форму",
         "shortTitle": "Форма",
@@ -1308,13 +1290,19 @@
       },
       {
         "command": "1c-platform-tools.metadata.openDcs",
-        "title": "Открыть",
+        "title": "Открыть схему компоновки",
         "category": "1С: Метаданные"
       },
       {
         "command": "1c-platform-tools.metadata.dcsTemplateAdd",
-        "title": "Добавить СКД…",
+        "title": "Создать схему компоновки данных…",
         "icon": "$(add)",
+        "category": "1С: Метаданные"
+      },
+      {
+        "command": "1c-platform-tools.metadata.dcsTemplateRemove",
+        "title": "Удалить схему компоновки данных",
+        "icon": "$(trash)",
         "category": "1С: Метаданные"
       },
       {
@@ -2516,19 +2504,13 @@
       },
       {
         "command": "1c-platform-tools.tasks.runOscript",
-        "title": "Запустить скрипт OneScript",
+        "title": "Запустить oscript (opm run)",
         "category": "1С: Задачи"
       },
       {
         "command": "1c-platform-tools.tasks.addOscript",
         "title": "Добавить oscript",
         "category": "1С: Задачи"
-      },
-      {
-        "command": "1c-platform-tools.tasks.addOscriptTemplates",
-        "title": "Добавить задачи проекта 1С",
-        "category": "1С: Служебные файлы",
-        "icon": "$(add)"
       },
       {
         "command": "1c-platform-tools.tasks.edit",
@@ -2614,11 +2596,6 @@
         "title": "С чего начать?",
         "category": "1С: Помощь и поддержка",
         "icon": "$(lightbulb)"
-      },
-      {
-        "command": "1c-platform-tools.help.showHolidayGreeting",
-        "title": "Новогоднее настроение",
-        "category": "1С: Помощь и поддержка"
       },
       {
         "command": "1c-platform-tools.help.openDocs",
@@ -2928,14 +2905,6 @@
         {
           "command": "1c-platform-tools.projects.editCodeStyleRuleSettings",
           "when": "false"
-        },
-        {
-          "command": "1c-platform-tools.tasks.addOscriptTemplates",
-          "when": "1c-platform-tools.project.kind =~ /^(designer|edt|onec)$/"
-        },
-        {
-          "command": "1c-platform-tools.help.showHolidayGreeting",
-          "when": "config.1c-platform-tools.holidayGreeting.enabled"
         },
         {
           "command": "1c-platform-tools.clusters.properties",
@@ -3531,6 +3500,10 @@
         },
         {
           "command": "1c-platform-tools.metadata.dcsTemplateAdd",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.metadata.dcsTemplateRemove",
           "when": "false"
         },
         {
@@ -4690,7 +4663,7 @@
         },
         {
           "command": "1c-platform-tools.metadata.deleteChildNode",
-          "when": "view == 1c-platform-tools-metadata-tree && viewItem =~ /(^| )mdChildEdit( |$)/",
+          "when": "view == 1c-platform-tools-metadata-tree && viewItem =~ /(^| )(mdChildEdit|mdChildDelete)( |$)/",
           "group": "7_delete@1"
         },
         {
@@ -4807,6 +4780,11 @@
           "command": "1c-platform-tools.metadata.dcsTemplateAdd",
           "when": "view == 1c-platform-tools-metadata-tree && (viewItem =~ /(^| )mdDcsTemplateAdd( |$)/ || viewItem == metadataSubgroup_common_common_commontemplate || viewItem == metadataSubgroupExt_common_common_commontemplate)",
           "group": "3_create@2"
+        },
+        {
+          "command": "1c-platform-tools.metadata.dcsTemplateRemove",
+          "when": "view == 1c-platform-tools-metadata-tree && viewItem =~ /(^| )metadataChild_template( |$)/ && viewItem =~ /(^| )mdDcs( |$)/",
+          "group": "7_delete@1"
         },
         {
           "command": "1c-platform-tools.metadata.openCommandInterface",
@@ -5002,7 +4980,7 @@
         "command": "1c-platform-tools.editors.save",
         "key": "ctrl+s",
         "mac": "cmd+s",
-        "when": "1c-platform-tools.propertiesPaletteFocused || focusedView == '1c-platform-tools-properties-palette' || activeCustomEditorId == '1c-platform-tools.formEditor' || activeCustomEditorId == '1c-platform-tools.pipelineEditor' || activeCustomEditorId == '1c-platform-tools.hooksEditor' || activeWebviewPanelId == '1cMetadataObjectProperties' || activeWebviewPanelId == '1cMetadataSourceProperties' || activeWebviewPanelId == '1cClusterObjectProperties' || activeWebviewPanelId == '1cClusterAdminProperties' || activeWebviewPanelId == '1cClusterConnections'"
+        "when": "1c-platform-tools.propertiesPaletteFocused || focusedView == '1c-platform-tools-properties-palette' || activeCustomEditorId == '1c-platform-tools.pipelineEditor' || activeCustomEditorId == '1c-platform-tools.hooksEditor' || activeWebviewPanelId == '1cMetadataObjectProperties' || activeWebviewPanelId == '1cMetadataSourceProperties' || activeWebviewPanelId == '1cClusterObjectProperties' || activeWebviewPanelId == '1cClusterAdminProperties' || activeWebviewPanelId == '1cClusterConnections'"
       },
       {
         "command": "1c-platform-tools.metadata.revealInTree",
@@ -5450,12 +5428,6 @@
             "type": "boolean",
             "default": true,
             "description": "Звук по завершении команды: успех и ошибка звучат по-разному. На Windows берутся звуки системной схемы, на macOS и Linux - системные звуки рабочего окружения."
-          },
-          "1c-platform-tools.holidayGreeting.enabled": {
-            "type": "boolean",
-            "default": true,
-            "scope": "application",
-            "description": "Разрешить новогоднюю сцену. С 28 декабря по 3 января она показывается один раз после первой успешной задачи, пайплайна или прогона тестов 1cpt. Отключение также запрещает запуск из палитры команд."
           },
           "1c-platform-tools.vrunner.path.initSettings": {
             "type": "string",
@@ -6103,9 +6075,6 @@
       }
     ],
     "configurationDefaults": {
-      "files.exclude": {
-        "**/.1cpt-form-*": true
-      },
       "material-icon-theme.folders.associations": {
         ".1cpt": "tools"
       },
@@ -6161,19 +6130,17 @@
   },
   "dependencies": {
     "@vscode/debugadapter": "^1.68.0",
-    "cross-spawn": "^7.1.2",
     "cytoscape": "^3.35.0",
     "cytoscape-elk": "^2.4.0",
-    "elkjs": "^0.12.2",
+    "elkjs": "^0.12.1",
     "fast-xml-parser": "^5.12.1",
-    "glob": "^15.0.1",
+    "glob": "^14.0.6",
     "jsonc-parser": "^3.3.1",
-    "minimatch": "^11.0.10",
+    "minimatch": "^11.0.8",
     "web-tree-sitter": "0.27.2",
     "yauzl": "^3.4.0"
   },
   "devDependencies": {
-    "@types/cross-spawn": "^6.0.6",
     "@types/cytoscape": "^3.31.0",
     "@types/minimatch": "^6.0.0",
     "@types/node": "26.x",
@@ -6184,9 +6151,9 @@
     "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
-    "eslint": "^10.16.0",
+    "eslint": "^10.15.0",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.74.0",
+    "typescript-eslint": "^8.72.2",
     "vitepress": "^1.6.4",
     "yazl": "^3.3.1"
   }

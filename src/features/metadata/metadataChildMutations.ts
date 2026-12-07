@@ -21,15 +21,11 @@ export type MutatableChildKind =
 	| 'dimension'
 	| 'resource'
 	| 'value'
-	| 'command'
-	| 'form'
-	| 'template';
+	| 'command';
 
 interface ChildMutationSpec {
 	/** Общая часть имени операций md-sparrow. */
 	readonly op: string;
-	/** Отдельный файл описания и каталог содержимого. */
-	readonly withFiles?: boolean;
 	/** md-sparrow умеет дублировать узел. */
 	readonly duplicate: boolean;
 	/** Операция требует имени табличной части, в которой лежит узел. */
@@ -38,7 +34,12 @@ interface ChildMutationSpec {
 	readonly typed: boolean;
 }
 
-/** Виды узлов и их операции. */
+/**
+ * Виды узлов и их операции.
+ *
+ * Проверено по списку подкоманд md-sparrow: у команды объекта дублирования нет,
+ * у остальных видов есть.
+ */
 const SPEC_BY_KIND: Readonly<Record<MutatableChildKind, ChildMutationSpec>> = {
 	attribute: { op: 'cf-md-attribute', duplicate: true, typed: true },
 	tabularSection: { op: 'cf-md-tabular-section', duplicate: true, typed: false },
@@ -47,8 +48,6 @@ const SPEC_BY_KIND: Readonly<Record<MutatableChildKind, ChildMutationSpec>> = {
 	resource: { op: 'cf-md-resource', duplicate: true, typed: true },
 	value: { op: 'cf-md-enum-value', duplicate: true, typed: false },
 	command: { op: 'cf-md-command', duplicate: false, typed: false },
-	form: { op: 'cf-md-form', duplicate: false, typed: false, withFiles: true },
-	template: { op: 'cf-md-template', duplicate: false, typed: false, withFiles: true },
 	accountingFlag: { op: 'cf-md-accounting-flag', duplicate: false, typed: true },
 	extDimensionAccountingFlag: { op: 'cf-md-ext-dimension-accounting-flag', duplicate: false, typed: true },
 };
@@ -61,7 +60,6 @@ const CHILD_KIND_BY_SECTION: Readonly<Record<string, MutatableChildKind>> = {
 	resources: 'resource',
 	values: 'value',
 	commands: 'command',
-	forms: 'form',
 	accountingFlags: 'accountingFlag',
 	extDimensionAccountingFlags: 'extDimensionAccountingFlag',
 };
@@ -97,8 +95,6 @@ export function childKindTitle(kind: MutatableChildKind): string {
 		resource: 'Новый ресурс',
 		value: 'Новое значение перечисления',
 		command: 'Новая команда',
-		form: 'Новая форма',
-		template: 'Новый макет',
 		accountingFlag: 'Новый признак учёта',
 		extDimensionAccountingFlag: 'Новый признак учёта субконто',
 	};
@@ -115,8 +111,6 @@ export function childKindAddedMessage(kind: MutatableChildKind, name: string): s
 		resource: `Ресурс «${name}» добавлен.`,
 		value: `Значение «${name}» добавлено.`,
 		command: `Команда «${name}» добавлена.`,
-		form: `Форма «${name}» создана`,
-		template: `Макет «${name}» создан`,
 		accountingFlag: `Признак учёта «${name}» добавлен`,
 		extDimensionAccountingFlag: `Признак учёта субконто «${name}» добавлен`,
 	};
@@ -128,21 +122,7 @@ export type ChildMutationMode = 'add' | 'rename' | 'delete' | 'duplicate';
 
 /** Операция md-sparrow для вида узла и режима. */
 export function childMutationOp(kind: MutatableChildKind, mode: ChildMutationMode): MdSparrowOp {
-	// Для создания формы и макета СКД уже есть операции с эталонами платформы.
-	if (mode === 'add' && childKindHasFiles(kind)) {
-		return kind === 'form' ? 'cf-form-add' : 'cf-dcs-template-add';
-	}
 	return `${SPEC_BY_KIND[kind].op}-${mode}` as MdSparrowOp;
-}
-
-/**
- * Проверяет, принадлежат ли узлу отдельные файлы формы или макета.
- *
- * @param kind Вид узла состава
- * @returns Нужно ли учитывать файлы содержимого при удалении
- */
-export function childKindHasFiles(kind: MutatableChildKind): boolean {
-	return SPEC_BY_KIND[kind].withFiles === true;
 }
 
 /** Операции вида требуют имени табличной части. */
@@ -168,9 +148,6 @@ export function childSupportElementKey(
 		return undefined;
 	}
 	const spec = SPEC_BY_KIND[kind];
-	if (spec.withFiles) {
-		return undefined;
-	}
 	const path = spec.insideTabularSection && tabularSection ? `${tabularSection}/${name}` : name;
 	return `element:${spec.op}:${path}`;
 }

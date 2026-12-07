@@ -43,7 +43,7 @@ export function metadataPaletteDiagnostics(target: PalettePresentationTarget, ve
 		return { target, version, fields };
 	}
 	const type = fields[target.propertyKey];
-	return { target, version, fields: type ? { types: type, typeSingle: type, typeText: type } : {} };
+	return { target, version, fields: type ? { typeSingle: type, typeText: type } : {} };
 }
 
 export class MetadataPaletteAdapter implements Disposable {
@@ -67,7 +67,7 @@ export class MetadataPaletteAdapter implements Disposable {
 		filePath: string,
 		contentVersion: string | undefined,
 		snapshot: PropertyPaletteState['diagnostics'],
-		readState: () => Promise<{ state: PropertyPaletteState; accept(): void }>,
+		readState: () => Promise<PropertyPaletteState>,
 	): void {
 		this.stopWatching();
 		if (!contentVersion || !snapshot?.version) {
@@ -89,9 +89,8 @@ export class MetadataPaletteAdapter implements Disposable {
 			}
 			try {
 				await watch.remember();
-				const { state, accept } = await readState();
-				if (this.watch === watch && request === revision && this.palette.diagnostics?.target === target) {
-					accept();
+				const state = await readState();
+				if (this.watch === watch && request === revision) {
 					this.palette.updateSavedValues(state);
 				}
 			} catch (error) {

@@ -85,8 +85,7 @@ suite('Webview: отображение диагностики свойств', (
 		const updated = state({ types: ['xs:string'], typeSets: ['cfg:AnyIBRef'] }, {
 			typeText: { state: 'warning', tooltip: 'Широкая ссылка\nСмешаны типы' },
 		});
-		const setup = 'const testBridge = acquireVsCodeApi(); const posted = []; ' +
-			'globalThis.acquireVsCodeApi = () => ({ postMessage: (message) => posted.push(message) });';
+		const setup = 'const testBridge = acquireVsCodeApi(); globalThis.acquireVsCodeApi = () => testBridge;';
 		const assertions = `
 			try {
 				const ensure = (ok, message) => { if (!ok) throw new Error(message); };
@@ -131,36 +130,6 @@ suite('Webview: отображение диагностики свойств', (
 				const unmarked = control('typeText');
 				ensure(unmarked.textContent.includes('AnyIBRef') && !unmarked.dataset.codeStyle && !unmarked.title,
 					'Отмена черновика не возвращает предупреждение отключённого правила');
-				const list = (types, summary, state) => ({
-					title: 'Реквизит',
-					groups: [{ title: 'Основные', rows: [{ key: 'types', label: 'Тип', kind: 'list', value: JSON.stringify(types), summary }] }],
-					diagnostics: { target, fields: { types: { state, tooltip: 'Результат проверки типа' } } },
-				});
-				send({ type: 'state', state: list(['xs:string'], 'Строка', 'valid'), editable: true });
-				const picker = control('types');
-				ensure(picker.tagName === 'BUTTON' && picker.dataset.codeStyle === 'valid', 'Пикер получил диагностику типа');
-				send({ type: 'savedFieldValues', state: list(['xs:string', 'xs:decimal'], 'Строка, Число', 'warning') });
-				ensure(control('types') === picker && picker.textContent === 'Строка, Число' && picker.dataset.codeStyle === 'warning',
-					'При внешней записи текст и диагностика обновились на самой кнопке');
-				send({ type: 'listEdited', key: 'types', value: JSON.stringify(['xs:string']), summary: 'Строка' });
-				ensure(!control('types').dataset.codeStyle, 'Пикер со своим черновиком не показывает диагностику сохранённого типа');
-				send({ type: 'listEdited', key: 'types', value: JSON.stringify(['xs:string', 'xs:decimal']), summary: 'Строка, Число' });
-				ensure(control('types').dataset.codeStyle === 'warning', 'Возврат к сохранённому составу восстановил диагностику');
-				const choice = (generation) => ({
-					title: 'Реквизит',
-					groups: [{ title: 'Заполнение', rows: [{ key: 'fillValue', label: 'Значение', kind: 'list', generation, value: '0' }] }],
-					diagnostics: { target, fields: {} },
-				});
-				send({ type: 'state', state: choice('old'), editable: true });
-				control('fillValue').click();
-				ensure(posted.at(-1).generation === 'old', 'Диалог открылся на старой версии файла');
-				send({ type: 'savedFieldValues', state: choice('fresh') });
-				send({ type: 'listEdited', key: 'fillValue', value: '1', summary: '1', generation: 'old' });
-				send({ type: 'saveRequested' });
-				ensure(posted.at(-1).generations.fillValue === 'old', 'Поздний результат диалога сохранил версию черновика');
-				send({ type: 'listEdited', key: 'fillValue', value: '0', summary: '0', generation: 'old' });
-				control('fillValue').click();
-				ensure(posted.at(-1).generation === 'fresh', 'Новый диалог открылся на обновлённой версии файла');
 				testBridge.postMessage({ result: 'ok' });
 			} catch (error) { testBridge.postMessage({ result: String(error.stack || error) }); }
 		`;

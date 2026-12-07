@@ -1,23 +1,25 @@
 /**
- * Дерево исходников и задач проекта OneScript.
+ * Дерево пакета OneScript: классы, модули и программы из `packagedef`, задачи из каталога задач.
  */
 
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { oneScriptTasksDirectory } from '../../shared/oneScriptLayout';
-import { directoryKey, PROJECT_FILE } from '../../shared/projectLayout';
-import { packageMembers, parsePackagedef, type PackageMember, type PackageMemberKind } from '../../shared/packagedef';
-import type { OneScriptLibraryMember } from './oneScriptLibrary';
+import { PROJECT_FILE } from '../../shared/projectLayout';
+import { packageMembers, parsePackagedef, type PackageMemberKind } from '../../shared/packagedef';
 
-type OneScriptTreeKind = PackageMemberKind | OneScriptLibraryMember['kind'];
+const GROUP_LABEL: Readonly<Record<PackageMemberKind, string>> = {
+	class: 'Классы',
+	module: 'Модули',
+	executable: 'Программы',
+};
 
-const GROUPS = {
-	class: { label: 'Классы', icon: 'symbol-class', context: 'oneScriptPackageGroupClass' },
-	module: { label: 'Модули', icon: 'symbol-module', context: 'oneScriptPackageGroupModule' },
-	controller: { label: 'Контроллеры', icon: 'symbol-event', context: 'oneScriptPackageGroupController' },
-	executable: { label: 'Программы', icon: 'terminal', context: 'oneScriptPackageGroupExecutable' },
-} satisfies Record<OneScriptTreeKind, { label: string; icon: string; context: string }>;
+const GROUP_ICON: Readonly<Record<PackageMemberKind, string>> = {
+	class: 'symbol-class',
+	module: 'symbol-module',
+	executable: 'terminal',
+};
 
 /** Цвет обычной иконки темы. Без него VS Code красит `symbol-*` своим цветом символа. */
 const PLAIN_ICON = new vscode.ThemeColor('icon.foreground');
@@ -26,7 +28,7 @@ function plainIcon(id: string): vscode.ThemeIcon {
 	return new vscode.ThemeIcon(id, PLAIN_ICON);
 }
 
-function oneScriptExpansionId(kind: OneScriptTreeKind | 'tasks'): string {
+function oneScriptExpansionId(kind: PackageMemberKind | 'tasks'): string {
 	return `oscript:${kind}`;
 }
 
@@ -42,34 +44,37 @@ function groupState(hasChildren: boolean, expanded: boolean | undefined): vscode
 
 /** Группа состава пакета. */
 export class OneScriptGroupTreeItem extends vscode.TreeItem {
-	readonly kind: OneScriptTreeKind;
+	readonly kind: PackageMemberKind;
 
 	readonly members: readonly OneScriptMemberTreeItem[];
 
 	readonly expansionId: string;
 
-	constructor(kind: OneScriptTreeKind, members: readonly OneScriptMemberTreeItem[], expanded?: boolean) {
-		super(GROUPS[kind].label, groupState(members.length > 0, expanded));
+	constructor(kind: PackageMemberKind, members: readonly OneScriptMemberTreeItem[], expanded?: boolean) {
+		super(GROUP_LABEL[kind], groupState(members.length > 0, expanded));
 		this.kind = kind;
 		this.members = members;
 		this.expansionId = oneScriptExpansionId(kind);
-		this.contextValue = GROUPS[kind].context;
-		this.iconPath = plainIcon(GROUPS[kind].icon);
+		this.contextValue = kind === 'class'
+			? 'oneScriptPackageGroupClass'
+			: kind === 'module'
+				? 'oneScriptPackageGroupModule'
+				: 'oneScriptPackageGroupExecutable';
+		this.iconPath = plainIcon(GROUP_ICON[kind]);
 	}
 }
 
-/** Исходник проекта. Удаление доступно узлам с объявлением в packagedef. */
+/** Класс, модуль или программа пакета. */
 export class OneScriptMemberTreeItem extends vscode.TreeItem {
 	constructor(
-		readonly kind: OneScriptTreeKind,
+		readonly kind: PackageMemberKind,
 		name: string,
 		readonly file: string,
-		root: string,
-		readonly declared: boolean
+		root: string
 	) {
 		super(name, vscode.TreeItemCollapsibleState.None);
 		this.description = file;
-		this.contextValue = declared ? 'oneScriptPackageMemberDeletable' : 'oneScriptPackageMember';
+		this.contextValue = 'oneScriptPackageMemberDeletable';
 		this.resourceUri = vscode.Uri.file(path.resolve(root, file));
 		this.command = { command: 'vscode.open', title: 'Открыть', arguments: [this.resourceUri] };
 		this.iconPath = plainIcon('file');
@@ -136,15 +141,13 @@ export async function oneScriptTasksGroup(
 }
 
 /**
- * Корень дерева пакета: объявления `packagedef` и классы с модулями библиотек проекта.
+ * Корень дерева пакета.
  *
  * @param root - Корень проекта
- * @param library - Классы и модули библиотек проекта
  * @returns Группы или текст пояснения, если файла `packagedef` нет
  */
 export async function oneScriptPackageRoot(
 	root: string,
-	library: readonly OneScriptLibraryMember[],
 	expanded?: (id: string) => boolean | undefined
 ): Promise<OneScriptGroupTreeItem[] | string> {
 	let source: string;
@@ -153,28 +156,11 @@ export async function oneScriptPackageRoot(
 	} catch {
 		return 'Нет файла packagedef';
 	}
-	const manifest = parsePackagedef(source);
-	const declared = packageMembers(manifest);
-	for (const executable of manifest.executables) {
-		if (executable.file && !executable.name && !manifest.name) {
-			declared.push({ kind: 'executable', name: path.basename(executable.file), file: executable.file });
-		}
-	}
-	const fileKey = (file: string) => directoryKey(path.resolve(root, file));
-	const key = (member: PackageMember | OneScriptLibraryMember) => `${member.kind}|${member.name.toLowerCase()}|${fileKey(member.file)}`;
-	const known = new Set(declared.map(key));
-	// Программы и задачи стоят в своих группах: модулем тот же файл не показываем
-	const programs = new Set(declared.filter((member) => member.kind === 'executable').map((member) => fileKey(member.file)));
-	const tasks = directoryKey(oneScriptTasksDirectory(root));
-	const members = [
-		...declared.map((member) => new OneScriptMemberTreeItem(member.kind, member.name, member.file, root, true)),
-		...library
-			.filter((member) => !known.has(key(member)) && !programs.has(fileKey(member.file))
-				&& path.dirname(fileKey(member.file)) !== tasks)
-			.map((member) => new OneScriptMemberTreeItem(member.kind, member.name, member.file, root, false)),
-	];
-	return (['class', 'module', 'controller', 'executable'] as const).flatMap((kind) => {
-		const items = members.filter((member) => member.kind === kind);
+	const members = packageMembers(parsePackagedef(source));
+	return (['class', 'module', 'executable'] as const).flatMap((kind) => {
+		const items = members
+			.filter((member) => member.kind === kind)
+			.map((member) => new OneScriptMemberTreeItem(member.kind, member.name, member.file, root));
 		if (items.length === 0) {
 			return [];
 		}

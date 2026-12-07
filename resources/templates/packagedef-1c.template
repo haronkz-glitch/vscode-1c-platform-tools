@@ -9,7 +9,6 @@
     .ЗависитОт("add")
     .ЗависитОт("vanessa-automation-single")
     .ЗависитОт("vanessa-runner")
-    .РазработкаЗависитОт("v8runner")
     .РазработкаЗависитОт("1testrunner")
     .РазработкаЗависитОт("oneunit")
     .РазработкаЗависитОт("depos")

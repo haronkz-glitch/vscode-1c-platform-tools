@@ -195,7 +195,7 @@ suite('Code Style: отображение результатов', () => {
 		const target = module.presentationTarget!;
 		const palette = new PropertyPaletteViewProvider(context.extensionUri);
 		const selection = new vscode.EventEmitter<vscode.TreeViewSelectionChangeEvent<vscode.TreeItem>>();
-		const { disposables: paletteSubscriptions } = registerMetadataPaletteSource({
+		const paletteSubscriptions = registerMetadataPaletteSource({
 			context, metadataTreeProvider: tree, propertyPaletteProvider: palette,
 			metadataTreeView: { selection: [], onDidChangeSelection: selection.event } as unknown as vscode.TreeView<vscode.TreeItem>,
 		});
