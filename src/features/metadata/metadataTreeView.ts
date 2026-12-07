@@ -28,6 +28,7 @@ import { configurationScope, type ConfigurationScope } from '../../shared/active
 import { detectProjectKind } from '../../shared/projectKind';
 import { directoryKey, externalEntry, PROJECT_FILE, resolveProjectLayout, type ExternalRoot, type ProjectLayout } from '../../shared/projectLayout';
 import { readExternalVersions } from './sourceVersions';
+import { affectsLibrary, loadOneScriptLibrary, type OneScriptLibrary } from './oneScriptLibrary';
 import {
 	OneScriptGroupTreeItem,
 	OneScriptMemberTreeItem,
@@ -103,12 +104,6 @@ interface MdObjectStructureDto {
 /** Общая форма — сама объект, не узел «Формы» у справочника. */
 export function isMetadataCommonForm(objectType: string): boolean {
 	return normalizeMetadataObjectType(objectType) === 'CommonForm';
-}
-
-/** Свойство «Основная схема компоновки данных» есть только у отчётов и внешних отчётов. */
-export function metadataObjectTypeHasMainDcs(objectType: string): boolean {
-	const normalized = normalizeMetadataObjectType(objectType);
-	return normalized === 'Report' || normalized === 'ExternalReport';
 }
 
 interface ObjectModuleDescriptor {
@@ -651,7 +646,7 @@ export class MetadataObjectSectionTreeItem extends vscode.TreeItem {
  * md-sparrow с нуля не создаёт.
  */
 function sectionContextValue(sectionKind: MetadataSectionKind): string {
-	if (childKindOfSection(sectionKind) || sectionKind === 'forms') {
+	if (childKindOfSection(sectionKind)) {
 		return 'metadataObjectSection mdSectionAdd';
 	}
 	if (sectionKind === 'templates') {
@@ -706,7 +701,7 @@ export function childNodeSupport(
 export function childNodeContextValue(nodeKind: MetadataNodeKind): string {
 	const parts = [`metadataChild_${nodeKind}`];
 	if (nodeKind === 'form') {
-		parts.push('metadataObjectForm', 'mdFormModule', 'mdChildDelete');
+		parts.push('metadataObjectForm', 'mdFormModule');
 	}
 	if (childKindIsMutatable(nodeKind)) {
 		parts.push('mdChildEdit');
@@ -770,7 +765,7 @@ export class MetadataObjectNodeTreeItem extends vscode.TreeItem {
 			}
 			this.command = {
 				command: token === 'mdDcs' ? '1c-platform-tools.metadata.openDcs' : '1c-platform-tools.metadata.openTemplate',
-				title: token === 'mdDcs' ? 'Открыть схему компоновки' : 'Открыть макет',
+				title: token === 'mdDcs' ? 'Открыть' : 'Открыть макет',
 				arguments: [this],
 			};
 		}
@@ -1321,10 +1316,10 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 	/** Почему дерева нет, когда это не ошибка: например, проект OneScript. */
 	private _notice: string | undefined;
 	private _workspaceRoot: string | undefined;
-	/** `packagedef` текущего проекта: состав OneScript читается из него. */
-	private packagedefWatcher: vscode.Disposable | undefined;
-	private packagedefWatchRoot: string | undefined;
-	private packagedefTimer: ReturnType<typeof setTimeout> | undefined;
+	/** `packagedef` проекта OneScript и пути, от которых зависит состав его библиотеки. */
+	private oneScriptWatcher: vscode.Disposable | undefined;
+	private oneScriptWatchRoot: string | undefined;
+	private oneScriptTimer: ReturnType<typeof setTimeout> | undefined;
 	private _subsystemFilter:
 		| {
 				readonly subsystemName: string;
@@ -1364,7 +1359,8 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 	private _contentExternalKey = '';
 	constructor(
 		private readonly _context: vscode.ExtensionContext,
-		private readonly readVersions = readExternalVersions
+		private readonly readVersions = readExternalVersions,
+		private readonly readLibrary = loadOneScriptLibrary
 	) {
 		initAdoptedIcons(path.join(_context.globalStorageUri.fsPath, 'metadata-tree-icons'));
 		this.presentation = new MetadataTreePresentation(_context, leaf => this._onDidChange.fire(leaf));
@@ -1561,40 +1557,46 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 	}
 
 	/**
-	 * Состав пакета OneScript берётся из `packagedef`. Вид проекта на правку файла
-	 * уже пересчитывает наблюдатель проектов; само дерево перечитывается здесь.
+	 * Состав пакета OneScript берётся из `packagedef` и библиотеки в корне проекта. Вид проекта
+	 * на правку `packagedef` уже пересчитывает наблюдатель проектов; само дерево перечитывается здесь.
 	 */
-	private watchPackagedef(root: string | undefined): void {
-		if (root === this.packagedefWatchRoot) {
+	private watchOneScript(root: string | undefined): void {
+		if (root === this.oneScriptWatchRoot) {
 			return;
 		}
-		this.packagedefWatcher?.dispose();
-		this.packagedefWatcher = undefined;
-		if (this.packagedefTimer !== undefined) {
-			clearTimeout(this.packagedefTimer);
-			this.packagedefTimer = undefined;
+		this.oneScriptWatcher?.dispose();
+		this.oneScriptWatcher = undefined;
+		this._osLibrary = undefined;
+		if (this.oneScriptTimer !== undefined) {
+			clearTimeout(this.oneScriptTimer);
+			this.oneScriptTimer = undefined;
 		}
-		this.packagedefWatchRoot = root;
+		this.oneScriptWatchRoot = root;
 		if (root === undefined) {
 			return;
 		}
-		const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, PROJECT_FILE));
-		const schedule = (): void => {
-			if (this.packagedefTimer !== undefined) {
-				clearTimeout(this.packagedefTimer);
+		const packagedef = directoryKey(path.join(root, PROJECT_FILE));
+		const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root, '**'));
+		const schedule = (uri: vscode.Uri, listing: boolean): void => {
+			const library = this._osLibrary;
+			if (directoryKey(uri.fsPath) !== packagedef && !(library && affectsLibrary(root, library, uri.fsPath, listing))) {
+				return;
 			}
-			this.packagedefTimer = setTimeout(() => {
-				this.packagedefTimer = undefined;
+			if (this.oneScriptTimer !== undefined) {
+				clearTimeout(this.oneScriptTimer);
+			}
+			this.oneScriptTimer = setTimeout(() => {
+				this.oneScriptTimer = undefined;
 				if (projectByRoot(root)?.kind === 'onescript') {
 					void this.refresh();
 				}
 			}, 400);
 		};
-		this.packagedefWatcher = vscode.Disposable.from(
+		this.oneScriptWatcher = vscode.Disposable.from(
 			watcher,
-			watcher.onDidCreate(schedule),
-			watcher.onDidChange(schedule),
-			watcher.onDidDelete(schedule)
+			watcher.onDidCreate((uri) => schedule(uri, true)),
+			watcher.onDidChange((uri) => schedule(uri, false)),
+			watcher.onDidDelete((uri) => schedule(uri, true))
 		);
 	}
 
@@ -1622,11 +1624,12 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 		this._osNotice = undefined;
 		this._osCacheRoot = undefined;
 		this._osLoaded = false;
+		this._osLoad = undefined;
 
 		const root = this.selectedRoot();
 		this._workspaceRoot = root;
-		this.watchPackagedef(root);
 		if (!root) {
+			this.watchOneScript(undefined);
 			this._contentOneScript = false;
 			this._contentExternalKey = '';
 			this._notice = 'Нет открытой папки workspace';
@@ -1638,6 +1641,7 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 			return;
 		}
 		this._contentOneScript = oneScript;
+		this.watchOneScript(oneScript ? root : undefined);
 		if (oneScript) {
 			this._contentConfigurationDir = undefined;
 			this._contentExtensionDirs = [];
@@ -1955,6 +1959,8 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 	private _osGroups: OneScriptGroupTreeItem[] = [];
 	private _osTasks: OneScriptTasksGroupTreeItem | undefined;
 	private _osNotice: string | undefined;
+	/** Последний прочитанный состав библиотеки: по нему наблюдатель решает, перечитывать ли дерево. */
+	private _osLibrary: OneScriptLibrary | undefined;
 	private _osCacheRoot: string | undefined;
 	private _osLoaded = false;
 	private _osLoad: Promise<void> | undefined;
@@ -1988,25 +1994,42 @@ export class MetadataTreeDataProvider implements vscode.TreeDataProvider<vscode.
 		}
 		if (!this._osLoad) {
 			const generation = this._osGeneration;
-			this._osLoad = this.loadOsTree(root, generation).finally(() => {
-				this._osLoad = undefined;
+			const loading = this.loadOsTree(root, generation).finally(() => {
+				if (this._osLoad === loading) {
+					this._osLoad = undefined;
+				}
 			});
+			this._osLoad = loading;
 		}
 		await this._osLoad;
 	}
 
 	private async loadOsTree(root: string, generation: number): Promise<void> {
 		const expanded = (id: string) => this.savedTopLevelExpanded(id);
-		const packageTree = this._contentOneScript ? await oneScriptPackageRoot(root, expanded) : [];
+		const library = this._contentOneScript ? await this.readOneScriptLibrary(root) : undefined;
+		const packageTree = this._contentOneScript ? await oneScriptPackageRoot(root, library?.members ?? [], expanded) : [];
 		const tasks = await oneScriptTasksGroup(root, expanded);
 		if (generation !== this._osGeneration || this._workspaceRoot !== root) {
 			return;
+		}
+		if (library && root === this.oneScriptWatchRoot) {
+			this._osLibrary = library;
 		}
 		this._osGroups = Array.isArray(packageTree) ? packageTree : [];
 		this._osNotice = typeof packageTree === 'string' ? packageTree : undefined;
 		this._osTasks = tasks;
 		this._osCacheRoot = root;
 		this._osLoaded = true;
+	}
+
+	/** Без md-sparrow дерево показывает то, что объявлено в `packagedef`. */
+	private async readOneScriptLibrary(root: string): Promise<OneScriptLibrary | undefined> {
+		try {
+			return await this.readLibrary(this._context, root);
+		} catch (error) {
+			log.warn(`библиотека OneScript: ${error instanceof Error ? error.message : String(error)}`);
+			return undefined;
+		}
 	}
 
 	private textMatches(value: string): boolean {

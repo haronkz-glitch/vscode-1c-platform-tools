@@ -22,7 +22,7 @@ import { runMdSparrow, type MdSparrowRunResult } from './mdSparrowRunner';
 import { cachedByFiles, forgetCachedReads } from './mdSparrowCache';
 import { notifyMetadataFileMoved, notifyMetadataFilesChanged, type MetadataFileMove } from './metadataFileChanges';
 import type { MdSparrowRuntime } from './mdSparrowBootstrap';
-import { renamedObjectFileOf } from '../../shared/objectPaths';
+import { formDescriptorFileOf, objectDirectoryOf, renamedObjectFileOf, templateDescriptorFileOf } from '../../shared/objectPaths';
 
 /** Операция; значения совпадают с именами одиночных подкоманд md-sparrow. */
 export type MdSparrowOp =
@@ -76,6 +76,8 @@ export type MdSparrowOp =
 	| 'cf-md-command-delete'
 	| 'cf-md-command-reorder'
 	| 'cf-md-object-set'
+	| 'cf-md-object-inheritance-reset'
+	| 'cf-md-object-patch'
 	| 'cf-configuration-properties-set'
 	| 'configuration-version-set'
 	| 'bsp-external-version-set'
@@ -83,18 +85,41 @@ export type MdSparrowOp =
 	| 'bsp-external-versions-get'
 	| 'bsp-libraries-get'
 	| 'cf-form-item-properties-set'
+	| 'cf-form-item-add'
+	| 'cf-form-item-delete'
+	| 'cf-form-item-rename'
+	| 'cf-form-item-move'
+	| 'cf-form-item-bind'
+	| 'cf-form-attribute-add'
+	| 'cf-form-attribute-delete'
+	| 'cf-form-attribute-rename'
+	| 'cf-form-attribute-set'
+	| 'cf-form-command-add'
+	| 'cf-form-command-delete'
+	| 'cf-form-command-rename'
+	| 'cf-form-command-set'
+	| 'cf-form-parameter-add'
+	| 'cf-form-parameter-delete'
+	| 'cf-form-parameter-rename'
+	| 'cf-form-parameter-set'
+	| 'cf-form-event-set'
+	| 'cf-form-command-interface-edit'
 	| 'init-empty-cf'
 	| 'init-empty-cfe'
 	| 'add-md-object'
 	// чтение (read-json)
 	| 'cf-md-object-get'
+	| 'cf-md-object-inheritance-get'
 	| 'cf-enum-labels'
 	| 'cf-format-versions'
 	| 'cf-md-object-enums'
 	| 'cf-list-ref-types'
 	| 'cf-md-object-structure-get'
 	| 'cf-form-content-get'
+	| 'cf-form-list-schema'
+	| 'cf-form-list-settings-preview'
 	| 'cf-form-item-properties'
+	| 'cf-form-item-kinds'
 	| 'cf-form-standard-commands'
 	| 'external-artifact-properties-get'
 	| 'cf-configuration-properties-get'
@@ -104,8 +129,24 @@ export type MdSparrowOp =
 	| 'cf-form-add'
 	| 'cf-form-compile'
 	| 'cf-md-form-delete'
+	| 'cf-md-form-rename'
+	| 'cf-md-template-rename'
+	| 'cf-md-template-delete'
 	| 'cf-md-exchange-plan-content-get'
+	| 'cf-md-predefined-get'
+	| 'cf-md-child-choice-get'
+	| 'cf-md-additional-indexes-get'
+	| 'cf-md-characteristics-get'
+	| 'cf-md-standard-attributes-get'
+	| 'cf-md-characteristics-options'
+	| 'cf-object-composition-get'
 	| 'cf-md-exchange-plan-content-set'
+	| 'cf-md-predefined-set'
+	| 'cf-md-child-choice-set'
+	| 'cf-md-additional-indexes-set'
+	| 'cf-md-characteristics-set'
+	| 'cf-md-standard-attributes-set'
+	| 'cf-object-composition-set'
 	| 'cf-list-catalogs'
 	| 'cf-md-subsystem-tree'
 	| 'cf-md-subsystem-command-interface-get'
@@ -178,6 +219,7 @@ export type MdSparrowOp =
 	// пакет операций (apply-mutation, поле operations)
 	| 'batch'
 	| 'project-metadata-tree'
+	| 'onescript-library'
 	| 'cf-md-graph'
 	| 'cf-validate-dump';
 
@@ -190,6 +232,12 @@ export interface MdSparrowParams {
 	moduleFiles?: string[];
 	/** Файл содержимого формы: `Ext/Form.xml` в выгрузке конфигуратора, `Form.form` в проекте EDT. */
 	formXml?: string;
+	itemId?: string;
+	parentId?: string;
+	beforeId?: string;
+	event?: string;
+	handler?: string;
+	callType?: string;
 	artifactsRoot?: string;
 	targetCfRoot?: string;
 	/** Каталог проверяемой выгрузки: src/cf или каталог расширения. */
@@ -207,6 +255,7 @@ export interface MdSparrowParams {
 	/** Назначение расширения: patch, customization или add-on. */
 	purpose?: string;
 	projectRoot?: string;
+	oneScriptExcludedDirs?: string[];
 	/** Каталоги исходников относительно projectRoot; пусто — стандартные src/cf, src/cfe, src/epf, src/erf. */
 	cfDir?: string;
 	cfeDir?: string;
@@ -310,15 +359,36 @@ export async function runMdSparrowParamsMutation(
 		token?: vscode.CancellationToken;
 	}
 ): Promise<MdSparrowRunResult> {
+	const moves = (params.operations ?? [params]).flatMap(movedFilesOf);
+	if (moves.some((move) => move.directory)) {
+		const unsaved = vscode.workspace.textDocuments.find((document) => {
+			if (!document.isDirty || document.uri.scheme !== 'file') {
+				return false;
+			}
+			return moves.some((move) => {
+				const relative = path.relative(move.from, document.uri.fsPath);
+				return relative === '' || (move.directory && relative !== '..'
+					&& !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative));
+			});
+		});
+		if (unsaved) {
+			return {
+				exitCode: 2,
+				stdout: '',
+				stderr: `Сначала сохраните или отмените правки в файле «${path.basename(unsaved.fileName)}».`,
+			};
+		}
+	}
 	// Правка меняет файлы: прочитанное в этом сеансе больше не годится
 	forgetCachedReads();
 	const result = await writeParamsAndRun(runtime, 'apply-mutation', params, options);
 	if (result.exitCode === 0) {
-		const move = movedObjectFile(params);
-		if (move) {
+		const files = changedFilesOf(params);
+		for (const move of moves) {
 			notifyMetadataFileMoved(move);
+			files.push(move.from, move.to);
 		}
-		notifyMetadataFilesChanged(changedFilesOf(params));
+		notifyMetadataFilesChanged(files);
 	}
 	return result;
 }
@@ -335,18 +405,33 @@ function changedFilesOf(params: MdSparrowParams): Array<string | undefined> {
 	return [...new Set(files)];
 }
 
-/** Куда ушло описание объекта после переименования или удаления. */
-function movedObjectFile(params: MdSparrowParams): MetadataFileMove | undefined {
-	if (!params.objectXml) {
-		return undefined;
+/** Пути описания и содержимого после переименования или удаления. */
+function movedFilesOf(params: MdSparrowParams): MetadataFileMove[] {
+	const { objectXml, op, newName } = params;
+	if (!objectXml) {
+		return [];
 	}
-	if (params.op === 'cf-md-object-rename' && params.newName) {
-		return { from: params.objectXml, to: renamedObjectFileOf(params.objectXml, params.newName) };
+	if (op === 'cf-md-object-rename' && newName) {
+		return [{ from: objectXml, to: renamedObjectFileOf(objectXml, newName) }];
 	}
-	if (params.op === 'cf-md-object-delete') {
-		return { from: params.objectXml };
+	if (op === 'cf-md-object-delete') {
+		return [{ from: objectXml }];
 	}
-	return undefined;
+	const form = op === 'cf-md-form-rename' || op === 'cf-md-form-delete';
+	const template = op === 'cf-md-template-rename' || op === 'cf-md-template-delete';
+	const name = newName ? params.oldName : params.name;
+	if ((!form && !template) || !name) {
+		return [];
+	}
+	const descriptor = form ? formDescriptorFileOf : templateDescriptorFileOf;
+	const from = descriptor(objectXml, name);
+	const folder = path.join(objectDirectoryOf(objectXml), form ? 'Forms' : 'Templates');
+	const directory: MetadataFileMove = {
+		from: path.join(folder, name),
+		to: newName ? path.join(folder, newName) : undefined,
+		directory: true,
+	};
+	return from ? [{ from, to: newName ? descriptor(objectXml, newName) : undefined }, directory] : [directory];
 }
 
 /**

@@ -50,7 +50,8 @@
 	const BUSY = 'Предыдущая правка ещё сохраняется.';
 
 	/** Открытая закладка: id из реестра TABS. */
-	let activeTabId = 'dataSets';
+	const formListMode = model.formListMode;
+	let activeTabId = formListMode === 'settings' ? 'variants' : 'dataSets';
 	/** Строка под полем набора {key, repaint, rebase(text)}; rebase сверяет имена с записанным текстом. */
 	let queryStatusRefresh = null;
 	/** Идёт перерисовка вкладки: blur убираемого поля не считается концом правки. */
@@ -2984,7 +2985,17 @@
 	 */
 	let validateQueued = false;
 
+	if (formListMode) {
+		document.querySelector('.kind-badge').textContent = 'Динамический список';
+		validateBtn.textContent = 'Применить';
+		validateBtn.classList.toggle('hidden', formListMode === 'query');
+		tabsRoot.classList.add('hidden');
+	}
 	validateBtn.addEventListener('click', () => {
+		if (formListMode) {
+			if (!saving && !dialogStack.depth()) { post('formList/accept'); }
+			return;
+		}
 		if (validating) {
 			return;
 		}
@@ -3923,6 +3934,13 @@
 		if (!msg || typeof msg !== 'object') {
 			return;
 		}
+		if (msg.type === 'metadataTitleChanged' && typeof msg.title === 'string') {
+			const heading = document.querySelector('.page-header .title');
+			if (heading) {
+				heading.textContent = msg.title;
+			}
+			return;
+		}
 		if (msg.type === 'validation') {
 			// Вердикт строгой проверки схемы
 			validating = false;
@@ -4393,6 +4411,7 @@
 	 * core.model, а не в копию.
 	 */
 	const core = Object.freeze({
+		formListMode,
 		actionsCell, actionSelect, announceCompletion, attachCompletion, autofillNoticeLines, browseSelect, BUSY,
 		calculatedFieldPaths, cell, checkbox, checkRow, clearReplyFocus, closeDialog, codeEditor, completer,
 		completionCatalog, completionTypeOptions, confirmRemove, dataSetFieldPaths, dataSetNames, dataTable, DCS_ZERO_DATE,

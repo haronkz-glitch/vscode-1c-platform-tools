@@ -94,12 +94,13 @@ import {
 } from './vrunnerVersion';
 import { VRunnerIntent } from './vrunnerCli';
 import { planIntents } from './vrunnerCli/planner';
-import { overlaySettings, parseSettingsJson, readSettingsJson, readSettingsJsonSync } from './settingsJson';
+import { isJsonObject, overlaySettings, parseSettingsJson, readSettingsJson, readSettingsJsonSync } from './settingsJson';
 import { applyLinkedCommands, readVrunnerLink } from '../features/serviceFiles/vrunnerLink';
 import { serviceFileLabel } from '../features/serviceFiles/registry';
 import { translateArgsToV3 } from './vrunnerCommandMap';
 import { createVRunnerTask, type TaskOutputChain } from '../features/tasks/vrunnerTask';
 import { decodeProcessOutput } from './processOutput';
+import { runOneScriptTool } from './oneScriptProcess';
 import { ACTIVE_ENV_OVERRIDES_STATE, ACTIVE_ENV_PROFILE_STATE, ACTIVE_ENVIRONMENT_STATE, projectMemento } from './projectState';
 import { currentRoot, outsideProject, projectByRoot, projectRootKey, runWithProject, sameProjectRoot } from './workspaceProjects';
 import { projectConfiguration } from './projectConfiguration';
@@ -772,20 +773,14 @@ export class VRunnerManager {
 		if (known) {
 			return known;
 		}
-		const reading = new Promise<EngineVersion | undefined>((resolve) => {
-			if (untrustedWorkspaceBlocks(`версия ${oscript}`)) {
-				resolve(undefined);
-				return;
-			}
-			const options = {
-				timeout: 10000,
-				encoding: 'buffer' as const,
-				env: this.childEnv(undefined, this.oscriptBinDir(oscript)),
-			};
-			exec(buildProcessCommand(oscript, ['-version']), options, (error, stdout, stderr) => {
-				resolve(error ? undefined : parseEngineVersion(decodeProcessOutput(Buffer.concat([stdout, stderr]))));
-			});
-		}).then((version) => {
+		if (untrustedWorkspaceBlocks(`версия ${oscript}`)) {
+			return Promise.resolve(undefined);
+		}
+		const reading = runOneScriptTool(oscript, ['-version'], {
+			timeout: 10000,
+			env: this.childEnv(undefined, this.oscriptBinDir(oscript)),
+		}).then(({ success, stdout, stderr }) => {
+			const version = success ? parseEngineVersion(stdout + stderr) : undefined;
 			// Не ответивший движок спрашивается снова: его могли переустановить
 			if (version === undefined) {
 				this.engineVersions.delete(key);
@@ -855,19 +850,12 @@ export class VRunnerManager {
 	 * @param args - Аргументы команды
 	 * @returns Промис, который разрешается true при exit code 0
 	 */
-	private runCommandForCheck(commandPath: string, args: string[], binDir?: string): Promise<boolean> {
-		return new Promise((resolve) => {
-			// Проверка запускает найденный бинарь, в том числе из oscript_modules проекта
-			if (untrustedWorkspaceBlocks(`проверка ${commandPath}`)) {
-				resolve(false);
-				return;
-			}
-			const command = buildProcessCommand(commandPath, args);
-			const options = { maxBuffer: 1024 * 1024, timeout: 10000, env: this.childEnv(undefined, binDir) };
-			exec(command, options, (error) => {
-				resolve(!error);
-			});
-		});
+	private async runCommandForCheck(commandPath: string, args: string[], binDir?: string): Promise<boolean> {
+		if (untrustedWorkspaceBlocks(`проверка ${commandPath}`)) {
+			return false;
+		}
+		const result = await runOneScriptTool(commandPath, args, { timeout: 10000, env: this.childEnv(undefined, binDir) });
+		return result.success;
 	}
 
 	/**
@@ -1091,7 +1079,16 @@ export class VRunnerManager {
 	 * Схема файлов настроек: 2.x читает env.json, 3.x — autumn-properties.json.
 	 */
 	private activeSettingsSchema(): SettingsSchema {
-		return this.isCli3() ? 'v3' : 'v2';
+		if (!this.usesVanessaRunner()) {
+			return 'v3';
+		}
+		const version = this.vrunnerVersionCacheByRoot.get(this.versionCacheKey());
+		// Профиль нужен также задачам OneScript без установленного vanessa-runner.
+		const root = this.getEffectiveRoot();
+		if (!version && root && fsSync.existsSync(path.join(root, BASE_ENV_FILE)) && !fsSync.existsSync(path.join(root, BASE_AUTUMN_FILE))) {
+			return 'v2';
+		}
+		return isV3Cli(version) ? 'v3' : 'v2';
 	}
 
 	/**
@@ -2658,29 +2655,11 @@ export class VRunnerManager {
 		if (problem !== undefined) {
 			return { success: false, stdout: '', stderr: problem, exitCode: 1 };
 		}
-		return new Promise((resolve) => {
-			const { path: opmPath, leadingArgs } = this.getOpmInvocation();
-			const command = buildProcessCommand(opmPath, [...leadingArgs, ...args]);
-			const cwd = options?.cwd || this.getEffectiveRoot();
-			const execOptions = {
-				cwd,
-				env: this.childEnv(),
-				maxBuffer: MAX_EXEC_BUFFER_SIZE,
-				encoding: 'buffer' as const
-			};
-			log.info(`exec: ${command} (cwd: ${cwd ?? 'не задан'})`);
-			exec(command, execOptions, (error, stdout, stderr) => {
-				const errorOutput = decodeProcessOutput(stderr);
-				// процесс, который не удалось запустить, ничего не пишет в stderr: причина только в ошибке
-				const notStarted = error !== null && typeof error.code !== 'number';
-				resolve({
-					success: !error,
-					stdout: decodeProcessOutput(stdout),
-					stderr: notStarted && errorOutput === '' ? error.message : errorOutput,
-					exitCode: error ? (typeof error.code === 'number' ? error.code : 1) : 0
-				});
-			});
-		});
+		const { path: opmPath, leadingArgs } = this.getOpmInvocation();
+		const argv = [...leadingArgs, ...args];
+		const cwd = options?.cwd || this.getEffectiveRoot();
+		log.info(`exec: ${opmPath} ${JSON.stringify(argv)} (cwd: ${cwd ?? 'не задан'})`);
+		return runOneScriptTool(opmPath, argv, { cwd, env: this.childEnv(), maxBuffer: MAX_EXEC_BUFFER_SIZE });
 	}
 
 	/**
@@ -3094,12 +3073,12 @@ export class VRunnerManager {
 	 *
 	 * @returns Перекрытия из значений профиля с переменными (может быть пусто)
 	 */
-	private readProfileVariableOverrides(): EnvOverrides {
+	private readProfileVariableOverrides(snapshot?: SettingsDocument): EnvOverrides {
 		const root = this.getEffectiveRoot();
 		if (!root) {
 			return {};
 		}
-		const settings = this.readSettingsLayersSync(root, this.getActiveEnvFile(), this.activeSettingsSchema());
+		const settings = snapshot ?? this.readSettingsLayersSync(root, this.getActiveEnvFile(), this.activeSettingsSchema());
 		// секции default (2.x) / vrunner (3.x) разбирает parseLocalOverrides
 		const { overrides } = parseLocalOverrides(settings);
 		const withVariables: EnvOverrides = {};
@@ -3127,6 +3106,69 @@ export class VRunnerManager {
 			this.getActiveEnvOverrides()
 		);
 		return merged ? this.substituteOverrideValues(merged) : undefined;
+	}
+
+	/**
+	 * Параметры базы для самостоятельного скрипта OneScript. Повреждённый
+	 * или потерянный выбранный слой нельзя заменить базой по умолчанию.
+	 *
+	 * @returns Подключение, учётная запись и версия платформы активного профиля
+	 * @throws Если профиль, окружение или их параметры не читаются
+	 */
+	public readOneScriptTaskProfile(): { connection?: string; user: string; password: string; version?: string } {
+		const problem = this.launchProblem();
+		if (problem) {
+			throw new Error(problem);
+		}
+		const schema = this.activeSettingsSchema();
+		const fileName = this.getActiveEnvFile();
+		const base = baseSettingsFileName(schema);
+		const files = this.settingsLayerFiles(fileName, schema);
+		const otherBase = baseSettingsFileName(schema === 'v3' ? 'v2' : 'v3');
+		if (fileName === base && !fsSync.existsSync(this.settingsAbsolutePath(base)) && fsSync.existsSync(this.settingsAbsolutePath(otherBase))) {
+			throw new Error(`Профиль запуска использует ${base}. Проверьте настройки базы в проекте.`);
+		}
+		const documents = files.map((file) => this.readTaskSettingsFile(file, file === base, schema));
+		let settings = overlaySettings(documents);
+		const link = readVrunnerLink(documents[files.indexOf(fileName)], schema);
+		if (link) {
+			// Связанный файл может быть в другой схеме: applyLinkedCommands знает обе.
+			settings = applyLinkedCommands(settings, this.readTaskSettingsFile(link, false)!, schema);
+		}
+		const local = launchSelectionOverride()?.profile === undefined
+			? this.readTaskSettingsFile(LOCAL_OVERRIDES_FILE, true) : undefined;
+		const merged = mergeEnvOverrides(
+			mergeEnvOverrides(this.readProfileVariableOverrides(settings), parseLocalOverrides(local).overrides),
+			this.getActiveEnvOverrides()
+		);
+		const overrides = merged ? this.substituteOverrideValues(merged) : undefined;
+		return {
+			connection: overrides?.ibConnection || this.profileOptionValue(settings, schema, 'ibconnection'),
+			user: overrides?.dbUser || this.profileOptionValue(settings, schema, 'db-user') || '',
+			password: overrides?.dbPwd || this.profileOptionValue(settings, schema, 'db-pwd') || '',
+			version: overrides?.v8version || this.profileOptionValue(settings, schema, 'v8version'),
+		};
+	}
+
+	private readTaskSettingsFile(file: string, optional: boolean, schema?: SettingsSchema): Record<string, unknown> | undefined {
+		let document: unknown;
+		try {
+			document = readSettingsJsonSync(this.settingsAbsolutePath(file));
+		} catch (error) {
+			if (optional && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+				return undefined;
+			}
+			throw new Error(`Не удалось прочитать файл настроек ${file}: ${(error as Error).message}`);
+		}
+		const format = detectSettingsFormat(document);
+		if (!isJsonObject(document) || format === 'unknown' || (schema && format !== schema)) {
+			throw new Error(`Проверьте формат файла настроек ${file}.`);
+		}
+		const section = document[format === 'v3' ? 'vrunner' : 'default'];
+		if (section !== undefined && !isJsonObject(section)) {
+			throw new Error(`Проверьте параметры профиля в файле ${file}.`);
+		}
+		return document;
 	}
 
 	/**

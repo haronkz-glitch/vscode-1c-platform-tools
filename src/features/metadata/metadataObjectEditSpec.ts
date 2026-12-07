@@ -73,12 +73,14 @@ export interface MetadataEditField {
 	readonly enabledWhen?: readonly MetadataEditCondition[];
 	/** Элементы staticList, когда они берутся не из DTO (формы, команды из структуры). */
 	readonly items?: readonly string[];
-	/** Элементы списка открываются и удаляются: формы объекта. */
-	readonly itemsKind?: 'objectForms';
+	/** Файлы формы или макета, открываемые из списка состава. */
+	readonly itemsKind?: 'objectForms' | 'objectTemplates';
 	/** От значения зависит состав полей: палитра пересобирает показ сразу после выбора. */
 	readonly rebuilds?: boolean;
 	/** Состояние свойства у заимствованного узла расширения: отметка рядом с подписью. */
 	readonly state?: MetadataEditPropertyState;
+	/** Значение основной конфигурации и отпечаток локального переопределения. */
+	readonly inheritance?: { readonly key: string; readonly generation: string; readonly value: unknown };
 }
 
 /** Отметка состояния свойства заимствованного узла. */
@@ -93,6 +95,7 @@ export interface MetadataEditPropertyState {
 export const PROPERTY_STATE_MARKS: Readonly<Record<string, MetadataEditPropertyState>> = {
 	Checked: { label: 'контролируется', hint: 'Значение сверяется с расширяемой конфигурацией', changed: false },
 	Extended: { label: 'изменено', hint: 'Значение задано расширением', changed: true },
+	Notify: { label: 'изменено', hint: 'Значение задано расширением', changed: true },
 	MultiState: { label: 'дополнено', hint: 'Тип дополнен расширением', changed: true },
 };
 
@@ -172,6 +175,49 @@ export function withPropertyStates(
 			}),
 		})),
 	}));
+}
+
+export interface ObjectPropertyInheritance {
+	readonly base: unknown;
+	readonly present: readonly string[];
+	readonly resettable: Readonly<Record<string, string>>;
+}
+
+/** Унаследованные значения нужны для показа, а при записи используются только изменённые поля. */
+export function projectInheritedProperties<T extends object>(
+	props: T, tabs: readonly MetadataEditTabSpec[], model: ObjectPropertyInheritance, readonly = false
+): { props: T; tabs: MetadataEditTabSpec[] } {
+	const present = new Set(model.present);
+	const states = propertyStatesOf(props);
+	const projected = structuredClone(props);
+	const updated = tabs.map((tab) => ({
+		...tab,
+		groups: tab.groups.map((group) => ({
+			...group,
+			fields: group.fields.map((field) => {
+				const key = propertyStateKey(field.path);
+				if (!field.path || field.control === 'moduleLink' || field.control === 'staticList' ||
+					key === 'name' || key === 'comment' || key === 'objectBelonging') {
+					return field;
+				}
+				const inherited = readPath(model.base, field.path);
+				if (inherited === undefined) {
+					return field;
+				}
+				if ((!present.has(key) && !states?.[key]) || states?.[key] === 'Checked') {
+					writePath(projected as Record<string, unknown>, field.path, inherited);
+					return field.state ? field : { ...field, state: {
+						label: 'унаследовано', hint: 'Значение из основной конфигурации', changed: false,
+					} };
+				}
+				const generation = model.resettable[key];
+				return !readonly && !field.readonly && generation
+					? { ...field, inheritance: { key, generation, value: inherited } }
+					: field;
+			}),
+		})),
+	}));
+	return { props: projected, tabs: updated };
 }
 
 export interface MetadataEditGroup {
@@ -4353,6 +4399,8 @@ const PROPERTY_GROUP: Readonly<Record<string, string>> = {
 	auxiliarySettingsForm: 'Вспомогательные формы',
 	auxiliaryVariantForm: 'Вспомогательные формы',
 	choiceHistoryOnInput: 'Поле ввода',
+	formType: 'Основные',
+	templateType: 'Основные',
 	includeHelpInContents: 'Прочее',
 	additionalIndexes: 'Прочее',
 	predefinedDataUpdate: 'Прочее',
@@ -4716,7 +4764,8 @@ export function buildScalarGroups(
 		}
 		const group = PROPERTY_GROUP[key] ?? 'Прочее';
 		const fields = byGroup.get(group) ?? [];
-		fields.push(field);
+		// Смена вида требует преобразования файла содержимого.
+		fields.push(name === 'FormType' || name === 'TemplateType' ? { ...field, readonly: true } : field);
 		byGroup.set(group, fields);
 	}
 	return [...byGroup.entries()].map(([title, fields]) => ({ title, fields }));
@@ -4762,7 +4811,7 @@ export function withTemplatesTab(
 			groups: [
 				{
 					title: 'Макеты',
-					fields: [{ path: '', label: 'Макеты объекта', control: 'staticList', items: templateNames }],
+					fields: [{ path: '', label: 'Макеты объекта', control: 'staticList', items: templateNames, itemsKind: 'objectTemplates' }],
 				},
 			],
 		},

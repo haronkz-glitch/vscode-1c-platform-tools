@@ -1,14 +1,14 @@
 # Фикстуры дерева метаданных
 
-Ответы `md-sparrow project-metadata-tree` на маленькие проекты из репозитория md-sparrow.
-Используются в `src/test/metadata/metadataTreeView.test.ts`, чтобы дерево строилось
+Ответы md-sparrow на маленькие проекты, чтобы дерево в тестах строилось
 из того же JSON, что приходит в панель.
 
 ## unsupported-extension-tree.json
 
-Проект `fixtures/unsupported-extension` из md-sparrow: основная конфигурация 2.20,
-расширение `New` того же формата и расширение `Old` формата 2.9, которое библиотека
-не читает. У `Old` в ответе `schemaSupported: false` и пустой `groups`.
+Ответ `md-sparrow project-metadata-tree` на проект `fixtures/unsupported-extension` из md-sparrow:
+основная конфигурация 2.20, расширение `New` того же формата и расширение `Old` формата 2.9,
+которое библиотека не читает. У `Old` в ответе `schemaSupported: false` и пустой `groups`.
+Используется в `src/test/metadata/metadataTreeView.test.ts`.
 
 `projectRoot` заменён на `fixture://unsupported-extension`, чтобы фикстура не зависела от машины.
 
@@ -17,3 +17,71 @@
 ```bash
 java -jar md-sparrow-*-all.jar project-metadata-tree <md-sparrow>/fixtures/unsupported-extension --pretty
 ```
+
+## prometheus-library.json, prometheus.packagedef
+
+Ответ `md-sparrow onescript-library` на проект [yellow-hammer/prometheus](https://github.com/yellow-hammer/prometheus)
+и его `packagedef`. Классы и модули лежат в `src/Классы` и `src/Модули`, `packagedef` объявляет их же.
+Используются в `src/test/metadata/oneScriptLibrary.test.ts`.
+
+### Регенерация
+
+```bash
+java -jar md-sparrow-*-all.jar onescript-library <prometheus> --pretty > prometheus-library.json
+cp <prometheus>/packagedef prometheus.packagedef
+```
+
+## Контроллеры и программы OneScript
+
+Снимок `prometheus-metrics-controllers.json` берётся из
+[yellow-hammer/prometheus-metrics](https://github.com/yellow-hammer/prometheus-metrics/tree/7facebd).
+Выполните `onescript-library` для корня репозитория и оставьте контроллеры и файлы,
+от которых зависит их обнаружение. Время изменения в снимке замените на нули.
+
+`onescript-app-template.packagedef` взят из
+[шаблона приложения](https://github.com/oscript-library/oscript-app-template/blob/f1fc642/packagedef).
+Путь программы задан строкой, имя команды вычисляется.
+
+
+## catalog-without-file-children.json
+
+Срез ответов `cf-md-object-get` и `cf-md-object-structure-get` для пустого справочника
+`snapshots/2.22/cf-bare-objects/Catalogs/Справочник1.xml` из samples-1c-platform.
+Фикстура проверяет доступность вкладок с пустыми списками форм и макетов.
+
+Для регенерации вызовите `java -jar md-sparrow-*-all.jar read-json --params params.json`
+с каждой из двух операций в поле `op`. В `objectXml` укажите путь к описанию справочника,
+в `schemaVersion` укажите `V2_22`. Из первого ответа сохраните `kind`, `internalName`,
+`catalog` и `attributes` под ключом `props`. Из второго сохраните `kind`, `forms` и
+`templates` под ключом `structure`.
+
+## file-child-properties.json
+
+Срезы `cf-md-object-get` для основного макета СКД отчёта
+`Reports/_ДемоДинамикаИзмененийФайлов` из `fixtures/ssl31/src/cf`, формы
+`Forms/ФормаОтчета.xml` из `snapshots/2.22/external-files/empty-full-objects/ВнешнийОтчет1/ВнешнийОтчет1`
+и `CommonTemplates/ОбщийМакет1.xml` из `snapshots/2.22/cf-dcs`.
+Снимки из `snapshots` лежат в `fixtures/samples-1c-platform` репозитория md-sparrow.
+Для регенерации вызовите `read-json --params params.json` с операцией `cf-md-object-get`,
+путём к описанию в `objectXml` и `schemaVersion: "V2_22"`. Сохраните поля
+`kind`, `internalName`, `synonym`, `comment`, `languageCode`, `scalars` и `scalarMeta`.
+
+## edt-file-child-structure.json
+
+Выгрузка `fixtures/ssl31-edt/ssl31/src` репозитория md-sparrow. Для регенерации
+вызовите `read-json --params params.json` с операцией `cf-md-object-structure-get`
+и путём к `.mdo` справочника «Валюты» или отчёта «_ДемоДинамикаИзмененийФайлов»
+в `objectXml`. Сохраните запись «ФормаСписка» из `forms` и запись
+«ОсновнаяСхемаКомпоновкиДанных» из `templates`. Из ответа `cf-enum-labels`
+сохраните подписи типов под ключом `labels`.
+
+## currency-list-form.json
+
+Срез формы списка справочника «Валюты» из БСП для проверки порядка элементов,
+допустимых контейнеров и привязок к данным. Для регенерации выполните
+`java -jar md-sparrow-*-all.jar read-json --params params.json` для операций
+`cf-form-content-get` и `cf-form-item-kinds`. В обоих запросах укажите
+`schemaVersion: "V2_20"` и путь к `Catalogs/Валюты/Forms/ФормаСписка/Ext/Form.xml`
+в поле `formXml`. В дереве оставьте узлы с идентификаторами из среза, сохраняя
+их порядок, вложенность, привязки и признак `attached`. В `catalog` сохраните
+описания поля ввода, кнопки, таблицы и страницы вместе с допустимыми родителями.

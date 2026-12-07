@@ -2,13 +2,13 @@
  * Свойства дочерних узлов объекта метаданных: реквизитов, табличных частей, значений и прочего.
  *
  * Правится то, что умеет писать `cf-md-object-set`: синоним, комментарий и свойства палитры узла.
- * Составной тип и множества типов показываются строкой.
+ * Палитра показывает квалификаторы для каждого примитива в типе реквизита.
  *
  * @module childNodePropertiesSpec
  */
 
-import { typeDisplayText } from '../metadata/metadataObjectEditSpec';
-import type { MetadataEditField, MetadataEditGroup, MetadataEditTabSpec } from '../metadata/metadataObjectEditSpec';
+import { labelOf, typeDisplayText } from '../metadata/metadataObjectEditSpec';
+import type { EnumValueLabels, MetadataEditField, MetadataEditGroup, MetadataEditTabSpec } from '../metadata/metadataObjectEditSpec';
 
 /** Узел состава в плоском виде: спека работает с ним, а не с местом в массиве DTO. */
 export interface ChildNodeDto extends Record<string, unknown> {
@@ -23,6 +23,7 @@ export interface ChildNodeDto extends Record<string, unknown> {
 	extendable?: readonly string[];
 	/** Тип строкой представления: показывается, когда типов несколько. */
 	typeText?: string;
+	types?: readonly string[];
 	/** Единственный тип: правится списком прямо в палитре. */
 	typeSingle?: string;
 	/** Квалификаторы типа: набор зависит от примитива, у ссылочного их нет. */
@@ -142,6 +143,31 @@ export function childNodeDtoList(nodeKind: string): string | undefined {
 	return DTO_LIST_BY_NODE_KIND[nodeKind];
 }
 
+/** В EDT имя и тип формы или макета приходят со структурой владельца. */
+export function fileChildPaletteProperties(
+	kind: 'form' | 'template',
+	name: string,
+	structure: Readonly<Record<string, unknown>>,
+	labels: EnumValueLabels
+): { dto: Record<string, unknown>; tabs: readonly MetadataEditTabSpec[] } {
+	const items = kind === 'form' ? structure.forms : structure.templates;
+	const property = kind === 'form' ? 'formType' : 'templateType';
+	const item = Array.isArray(items) ? items.find((item) => item?.name === name) : undefined;
+	const value: unknown = item?.[property];
+	const tabs = childNodeTabs(false);
+	if (typeof value !== 'string' || value.length === 0) {
+		return { dto: { name }, tabs };
+	}
+	const label = kind === 'form' ? 'Тип формы' : 'Тип макета';
+	const [tab] = tabs;
+	const [group] = tab.groups;
+	const field: MetadataEditField = { path: property, label, control: 'text', readonly: true };
+	return {
+		dto: { name, [property]: labelOf(labels, property, value) },
+		tabs: [{ ...tab, groups: [{ ...group, fields: [...group.fields, field] }] }],
+	};
+}
+
 /**
  * Спека узла состава.
  *
@@ -150,7 +176,9 @@ export function childNodeDtoList(nodeKind: string): string | undefined {
 export function childNodeTabs(
 	editable: boolean,
 	node?: ChildNodeDto,
-	typeOptions: readonly { value: string; label: string; hint?: string }[] = []
+	typeOptions: readonly { value: string; label: string; hint?: string }[] = [],
+	hasChoiceEditor = false,
+	hasTypePicker = false
 ): readonly MetadataEditTabSpec[] {
 	// У вида узла, которого нет в свойствах объекта, читается только имя: пустые
 	// «Синоним» и «Тип» выглядели бы как потерянные значения
@@ -172,7 +200,9 @@ export function childNodeTabs(
 		{ path: 'synonym', label: 'Синоним', control: 'text' as const },
 		{ path: 'comment', label: 'Комментарий', control: 'text' as const },
 	];
-	if (node?.typeSingle !== undefined) {
+	if (hasTypePicker && node?.types) {
+		main.push(...node.types.flatMap((type) => qualifierFields(type)));
+	} else if (node?.typeSingle !== undefined) {
 		// Кандидаты приходят от md-sparrow; без них список был бы пустым, и тип не посмотреть
 		main.push(
 			typeOptions.length > 0
@@ -184,7 +214,8 @@ export function childNodeTabs(
 		main.push({ path: 'typeText', label: 'Тип', control: 'text' as const, readonly: true });
 	}
 	const groups: MetadataEditGroup[] = [{ title: 'Основные', fields: main }];
-	const palette = PALETTE_FIELDS.filter((field) => present.has(field.path)).map((field) => ({
+	const palette = PALETTE_FIELDS.filter((field) => present.has(field.path) &&
+		(!hasChoiceEditor || (field.path !== 'choiceParametersText' && field.path !== 'choiceParameterLinksText'))).map((field) => ({
 		path: field.path,
 		label: field.label,
 		control: field.control,
@@ -220,14 +251,16 @@ export function findTabularAttribute(
 	name: string,
 	kindLabels: Readonly<Record<string, string>> = {}
 ): ChildNodeDto | undefined {
+	const section = findTabularSection(objectDto, tabularSection);
+	return section ? nodeFrom(section.attributes, name, kindLabels) : undefined;
+}
+
+function findTabularSection(objectDto: Record<string, unknown>, tabularSection: string): Record<string, unknown> | undefined {
 	const sections = objectDto.tabularSections;
 	if (!Array.isArray(sections)) {
 		return undefined;
 	}
-	const section = sections.find((item) => (item as { name?: string }).name === tabularSection) as
-		| Record<string, unknown>
-		| undefined;
-	return section ? nodeFrom(section.attributes, name, kindLabels) : undefined;
+	return sections.find((item) => (item as { name?: string }).name === tabularSection);
 }
 
 function isStateMap(value: unknown): value is Readonly<Record<string, string>> {
@@ -267,10 +300,12 @@ function nodeFrom(
 	if (Array.isArray(found.extendable)) {
 		node.extendable = found.extendable.filter((item): item is string => typeof item === 'string');
 	}
-	// Один тип правится списком, составной показывается строкой: список его не выражает
-	if (isSingleType(found.type, types, typeSets)) {
-		node.typeSingle = types[0];
+	if (types.length > 0) {
+		node.types = types;
 		readQualifiers(found.type, node);
+	}
+	if (types.length === 1 && !hasAdditionalTypeParts(found.type)) {
+		node.typeSingle = types[0];
 	} else if (types.length > 0 || typeSets.length > 0) {
 		node.typeText = [...new Set([...types, ...typeSets])]
 			.map((item) => typeDisplayText(item, kindLabels)).join(', ');
@@ -375,7 +410,7 @@ function readQualifiers(type: unknown, node: ChildNodeDto): void {
 function qualifierFields(type: string | undefined): MetadataEditField[] {
 	if (type === 'xs:string') {
 		return [
-			{ path: 'typeLength', label: 'Длина', control: 'number' },
+			{ path: 'typeLength', label: 'Длина строки', control: 'number' },
 			{
 				path: 'typeAllowedLength',
 				label: 'Допустимая длина',
@@ -389,8 +424,8 @@ function qualifierFields(type: string | undefined): MetadataEditField[] {
 	}
 	if (type === 'xs:decimal') {
 		return [
-			{ path: 'typeDigits', label: 'Длина', control: 'number' },
-			{ path: 'typeFractionDigits', label: 'Точность', control: 'number' },
+			{ path: 'typeDigits', label: 'Разрядность', control: 'number' },
+			{ path: 'typeFractionDigits', label: 'Разрядность дробной части', control: 'number' },
 			{
 				path: 'typeAllowedSign',
 				label: 'Неотрицательное',
@@ -425,9 +460,9 @@ function typeList(type: unknown, key: 'types' | 'typeSets' = 'types'): string[] 
 	return Array.isArray(types) ? types.filter((item): item is string => typeof item === 'string') : [];
 }
 
-function isSingleType(type: unknown, types: readonly string[], typeSets = typeList(type, 'typeSets')): boolean {
+function hasAdditionalTypeParts(type: unknown): boolean {
 	const typeIds = (type as { typeIds?: unknown })?.typeIds;
-	return types.length === 1 && typeSets.length === 0 && !(Array.isArray(typeIds) && typeIds.length > 0);
+	return typeList(type, 'typeSets').length > 0 || (Array.isArray(typeIds) && typeIds.length > 0);
 }
 
 /**
@@ -439,44 +474,65 @@ export function applyChildNodeEdits(
 	objectDto: Record<string, unknown>,
 	listName: string,
 	name: string,
-	edits: Readonly<Record<string, string>>
+	edits: Readonly<Record<string, string>>,
+	tabularSection?: string
 ): Record<string, unknown> | undefined {
 	const next = structuredClone(objectDto);
-	const list = next[listName];
-	if (!Array.isArray(list)) {
-		return undefined;
-	}
-	const found = list.find((item) => (item as { name?: string }).name === name) as Record<string, unknown> | undefined;
+	const found = childRecord(next, listName, name, tabularSection);
 	if (!found) {
 		return undefined;
 	}
+	Object.assign(found, childFieldsPatch(found, edits));
+	return next;
+}
+
+export function childRecord(
+	objectDto: Record<string, unknown>, listName: string, name: string, tabularSection?: string
+): Record<string, unknown> | undefined {
+	const owner = tabularSection ? findTabularSection(objectDto, tabularSection) : objectDto;
+	const list = owner?.[listName];
+	return Array.isArray(list) ? list.find((item) => (item as { name?: string }).name === name) : undefined;
+}
+
+export function childFieldsPatch(
+	found: Readonly<Record<string, unknown>>, edits: Readonly<Record<string, string>>
+): Record<string, unknown> {
+	const patch: Record<string, unknown> = {};
 	const writable = PALETTE_FIELDS.filter((field) => !field.readonly).map((field) => field.path);
 	for (const key of ['synonym', 'comment', ...writable]) {
 		if (edits[key] !== undefined) {
-			found[key] = edits[key];
+			patch[key] = edits[key];
 		}
 	}
-	const editedTypeKeys = Object.keys(edits).filter(key => key.startsWith('type'));
-	if (editedTypeKeys.length) {
+	const editedTypeKeys = Object.keys(edits).filter((key) => key.startsWith('type'));
+	if (editedTypeKeys.length > 0) {
 		const currentTypes = typeList(found.type);
-		if (!isSingleType(found.type, currentTypes)) {
+		if (currentTypes.length === 0 || (edits.typeSingle !== undefined &&
+			(currentTypes.length !== 1 || hasAdditionalTypeParts(found.type)))) {
 			throw new Error('Тип реквизита в файле изменился. Откройте свойства заново, чтобы проверить тип перед сохранением.');
 		}
-		const current = currentTypes[0];
-		if (edits.typeSingle && edits.typeSingle !== current) {
-			found.type = typeValue(edits.typeSingle);
-		} else {
-			const qualifiers = editedTypeKeys.filter(key => key !== 'typeSingle');
-			const allowed = qualifierFields(current);
-			if (qualifiers.some(key => !allowed.some(field => field.path === key))) {
+		const types = edits.types !== undefined ? parseChildTypes(edits.types)
+			: edits.typeSingle ? [edits.typeSingle] : currentTypes;
+		if (edits.types === undefined && !edits.typeSingle) {
+			const allowed = types.flatMap(qualifierFields);
+			if (editedTypeKeys.some((key) => !allowed.some((field) => field.path === key))) {
 				throw new Error('Квалификаторы типа в файле изменились. Откройте свойства заново, чтобы проверить тип перед сохранением.');
 			}
-			if (qualifiers.length) {
-				found.type = withQualifiers(current, found.type as Record<string, unknown>, edits);
+		}
+		const type: Record<string, unknown> = { ...(found.type as Record<string, unknown> | undefined), types };
+		for (const [primitive, defaults] of Object.entries(DEFAULT_QUALIFIERS)) {
+			if (!types.includes(primitive)) {
+				for (const qualifier of Object.keys(defaults)) {
+					delete type[qualifier];
+				}
+			} else {
+				const current = currentTypes.includes(primitive) ? type : { ...type, ...defaults };
+				Object.assign(type, withQualifiers(primitive, current, edits));
 			}
 		}
+		patch.type = type;
 	}
-	return next;
+	return patch;
 }
 
 /**
@@ -488,7 +544,7 @@ function withQualifiers(
 	current: Record<string, unknown>,
 	edits: Readonly<Record<string, string>>
 ): Record<string, unknown> {
-	const value = { ...current };
+	const value: Record<string, unknown> = { ...current };
 	if (type === 'xs:string') {
 		const qualifiers = { ...((value.stringQualifiers as Record<string, unknown>) ?? {}) };
 		applyEdit(qualifiers, 'length', edits.typeLength);
@@ -523,7 +579,11 @@ const DEFAULT_QUALIFIERS: Readonly<Record<string, Record<string, unknown>>> = {
 	'xs:dateTime': { dateQualifiers: { dateFractions: 'DATE' } },
 };
 
-/** Описание типа из выбранного значения: платформа хранит типы списком. */
-function typeValue(type: string): Record<string, unknown> {
-	return { types: [type], ...(DEFAULT_QUALIFIERS[type] ?? {}) };
+/** Значение строки списка типов в черновике палитры. */
+export function parseChildTypes(value: string): string[] {
+	const types: unknown = JSON.parse(value);
+	if (!Array.isArray(types) || types.length === 0 || !types.every((item) => typeof item === 'string' && item)) {
+		throw new Error('Выберите хотя бы один тип.');
+	}
+	return [...new Set(types as string[])];
 }

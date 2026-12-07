@@ -32,6 +32,7 @@
 
 	const vscodeApi = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
 	const editable = model.editable && typeof model.editable === 'object' ? model.editable : null;
+	const pendingInheritanceResets = new Set();
 	let editedProps = editable ? deepClone(editable.props) : null;
 	let editedStructure =
 		model.structureLists && structureEditable(model.structureLists)
@@ -344,6 +345,7 @@
 	let externalNotice = '';
 	let externalError = '';
 	let reloading = false;
+	let fileChildPending = false;
 
 	function deepClone(value) {
 		return JSON.parse(JSON.stringify(value ?? null));
@@ -370,6 +372,9 @@
 			current = current[part];
 		}
 		current[parts[parts.length - 1]] = value;
+		if (target === editedProps) {
+			pendingInheritanceResets.delete(path);
+		}
 	}
 
 	function editableFields() {
@@ -644,6 +649,8 @@
 			return false;
 		}
 		if (
+			pendingInheritanceResets.size > 0 ||
+			dataEditors.isDirty() ||
 			editedSubsystems.size > 0 ||
 			editedContent.size > 0 ||
 			editedCommandVisibility.size > 0 ||
@@ -667,6 +674,12 @@
 		return normalizeForCompare(getPath(editedProps, field.path)) !== normalizeForCompare(getPath(editable.props, field.path));
 	}
 
+	function returnsToInherited(field) {
+		return field.inheritance && (pendingInheritanceResets.has(field.path) ||
+			(fieldEdited(field) && normalizeForCompare(getPath(editedProps, field.path)) ===
+				normalizeForCompare(field.inheritance.value)));
+	}
+
 	/**
 	 * Правленые поля: запись кладёт их поверх того, что сейчас в файле, остальные
 	 * свойства остаются как в файле.
@@ -674,7 +687,7 @@
 	function editedFieldValues() {
 		const out = {};
 		for (const field of editableFields()) {
-			if (!fieldEdited(field)) {
+			if (!fieldEdited(field) || returnsToInherited(field)) {
 				continue;
 			}
 			putPath(out, field.path, getPath(editedProps, field.path));
@@ -892,6 +905,19 @@
 				return;
 			case 'roleRights':
 				renderRoleRightsTab();
+				return;
+			case 'composition':
+				contentRoot.textContent = '';
+				dataEditors.renderComposition(contentRoot, tab.id, tab.data);
+				return;
+			case 'additionalIndexes':
+				dataEditors.renderAdditionalIndexes(tab.data || []);
+				return;
+			case 'characteristics':
+				dataEditors.renderCharacteristics();
+				return;
+			case 'predefined':
+				dataEditors.renderPredefinedTab();
 				return;
 			case 'objectRights':
 				renderObjectRightsTab(tab.data || {});
@@ -2235,54 +2261,19 @@
 			rerenderSelected.push(renderSelected);
 
 			function refRow(ref, name) {
-				const row = document.createElement('div');
-				row.className = 'subsys-node';
-				row.dataset.name = String(name).toLowerCase();
-				const inner = document.createElement('div');
-				inner.className = 'subsys-row';
-				const pad = document.createElement('span');
-				pad.className = 'subsys-twist';
-				inner.appendChild(pad);
-				const label = document.createElement('label');
-				label.className = 'subsys-label';
-				const box = document.createElement('input');
-				box.type = 'checkbox';
-				box.checked = contentChecked(section, ref);
-				box.disabled = readonly;
-				label.appendChild(box);
-				label.appendChild(document.createTextNode(' ' + name));
-				inner.appendChild(label);
-				let modeSelect = null;
-				if (section.modes) {
-					// Режим участника: у общего реквизита это использование
-					modeSelect = document.createElement('select');
-					modeSelect.className = 'subsys-mode';
-					for (const option of section.modes.options) {
-						const el = document.createElement('option');
-						el.value = option.value;
-						el.textContent = option.label;
-						modeSelect.appendChild(el);
-					}
-					const current = contentEdit(section, ref);
-					modeSelect.value = current.mode;
-					modeSelect.disabled = readonly || !current.member;
-					modeSelect.addEventListener('change', function () {
-						setContentEdit(section, ref, true, modeSelect.value);
+				const current = contentEdit(section, ref);
+				const row = createMembershipRow({
+					name,
+					member: current.member,
+					mode: current.mode,
+					modeOptions: section.modes?.options,
+					readonly,
+					onChange(member, mode) {
+						setContentEdit(section, ref, member, mode);
 						renderSelected();
 						renderSaveBar();
-					});
-					inner.appendChild(modeSelect);
-				}
-				box.addEventListener('change', function () {
-					const mode = modeSelect ? modeSelect.value : '';
-					setContentEdit(section, ref, box.checked, mode);
-					if (modeSelect) {
-						modeSelect.disabled = readonly || !box.checked;
-					}
-					renderSelected();
-					renderSaveBar();
+					},
 				});
-				row.appendChild(inner);
 				rowByRef.set(ref, row);
 				return row;
 			}
@@ -2678,23 +2669,11 @@
 				const items = Array.isArray(field.items) && field.items.length > 0
 					? field.items
 					: (Array.isArray(value) ? value : []);
+				if (field.itemsKind === 'objectForms' || field.itemsKind === 'objectTemplates') {
+					return fileChildrenHtml(field, items);
+				}
 				if (items.length === 0) {
 					return '<div class="edit-static-empty">(пусто)</div>';
-				}
-				if (field.itemsKind === 'objectForms') {
-					const addButton = editable && editable.readonly !== true
-						? `<button type="button" class="struct-add-btn" data-form-create="1">+ Форма…</button>`
-						: '';
-					// Форма открывается щелчком, крестик удаляет её вместе с файлами
-					return `<div class="edit-chips">${items
-						.map(function (item) {
-							const name = escapeHtml(toDisplayText(item));
-							const remove = editable && editable.readonly !== true
-								? `<button type="button" class="edit-chip-remove" data-form-delete="${name}" title="Удалить форму">✕</button>`
-								: '';
-							return `<span class="edit-chip edit-chip-action"><button type="button" class="edit-chip-open" data-form-open="${name}" title="Открыть форму">${name}</button>${remove}</span>`;
-						})
-						.join('')}</div><div class="struct-add-row">${addButton}</div>`;
 				}
 				return `<div class="edit-chips">${items
 					.map((item) => `<span class="edit-chip">${escapeHtml(toDisplayText(item))}</span>`)
@@ -2705,26 +2684,76 @@
 		}
 	}
 
+	function fileChildrenHtml(field, items) {
+		const kind = field.itemsKind === 'objectForms' ? 'form' : 'template';
+		const readonly = field.readonly || editable?.readonly;
+		const action = (name, value) =>
+			`data-child-kind="${kind}" data-child-action="${name}" data-child-name="${value}"`;
+		const rows = items.map(function (item) {
+			const name = escapeHtml(toDisplayText(item));
+			const controls = readonly ? '' : `<span class="struct-actions-inline">
+				<button type="button" class="struct-btn" ${action('rename', name)}
+					title="Переименовать" aria-label="Переименовать ${name}">✎</button>
+				${structDeleteButton(false, action('delete', name))}
+			</span>`;
+			return `<div class="struct-item">
+				<button type="button" class="edit-module-link struct-item-name" ${action('open', name)}>${name}</button>
+				<span class="struct-item-syn"></span>
+				${controls}
+			</div>`;
+		}).join('');
+		const addButton = readonly ? '' : `<div class="struct-add-row">${structAddButton(
+			kind === 'form' ? '+ Форма…' : '+ СКД…',
+			action('add', '')
+		)}</div>`;
+		return `<div class="struct-list">${rows || '<div class="edit-ref-empty">(пусто)</div>'}${addButton}</div>`;
+	}
+
+	function updateFileChildButtons(dirty = isDirty()) {
+		for (const button of contentRoot?.querySelectorAll('[data-child-action]:not([data-child-action="open"])') ?? []) {
+			button.disabled = dirty || saving || reloading || fileChildPending || externalStale;
+			const title = button.getAttribute('aria-label') || button.textContent;
+			button.title = dirty ? 'Сначала сохраните или отмените правки' : title;
+		}
+	}
+
 	if (contentRoot) {
 		contentRoot.addEventListener('click', function (event) {
-			const open = event.target.closest ? event.target.closest('[data-form-open]') : null;
-			if (open) {
-				vscodeApi.postMessage({ type: 'openObjectForm', name: open.dataset.formOpen });
+			const inherit = event.target.closest?.('[data-inherit-field]');
+			if (inherit) {
+				const spec = editable?.tabs.find((tab) => tab.id === activeTabId);
+				const field = spec && fieldByPath(spec, inherit.dataset.inheritField);
+				if (field?.inheritance && !field.readonly && !editable.readonly) {
+					const undo = returnsToInherited(field);
+					putPath(editedProps, field.path, deepClone(undo
+						? getPath(editable.props, field.path) : field.inheritance.value));
+					if (undo) {
+						pendingInheritanceResets.delete(field.path);
+					} else {
+						pendingInheritanceResets.add(field.path);
+					}
+					renderEditTab(activeTabId);
+					renderSaveBar();
+				}
 				return;
 			}
-			const remove = event.target.closest ? event.target.closest('[data-form-delete]') : null;
-			if (remove) {
-				vscodeApi.postMessage({ type: 'deleteObjectForm', name: remove.dataset.formDelete });
+			const child = event.target.closest?.('[data-child-action]');
+			if (child && vscodeApi) {
+				const { childAction: action, childKind, childName: name } = child.dataset;
+				if (action !== 'open') {
+					if (isDirty() || externalStale || saving || reloading || fileChildPending) {
+						return;
+					}
+					fileChildPending = true;
+					renderSaveBar();
+				}
+				vscodeApi.postMessage({ type: 'objectFileChild', childKind, action, name });
 				return;
 			}
 			const command = event.target.closest ? event.target.closest('[data-command-open]') : null;
 			if (command) {
 				vscodeApi.postMessage({ type: 'openObjectCommand', name: command.dataset.commandOpen });
 				return;
-			}
-			const create = event.target.closest ? event.target.closest('[data-form-create]') : null;
-			if (create) {
-				vscodeApi.postMessage({ type: 'createObjectForm' });
 			}
 		});
 	}
@@ -2749,9 +2778,14 @@
 						const state = field.state
 							? `<span class="edit-state${field.state.changed ? ' edit-state-changed' : ''}" title="${escapeHtml(field.state.hint)}">${escapeHtml(field.state.label)}</span>`
 							: '';
+						const reset = field.inheritance && !editable.readonly && !field.readonly && fieldEnabled(field)
+							? `<button type="button" class="ghost-btn" data-inherit-field="${escapeHtml(field.path)}"
+								title="${returnsToInherited(field) ? 'Отменить возврат' : 'Вернуть унаследованное значение'}"
+								aria-label="${returnsToInherited(field) ? 'Отменить возврат' : 'Вернуть унаследованное значение'}">↩</button>`
+							: '';
 						return `<div class="edit-row${changed}">
 							<label class="edit-label" title="${escapeHtml(field.path)}">${escapeHtml(field.label)}${state}</label>
-							<div class="edit-control">${control}</div>
+							<div class="edit-control">${control}${reset}</div>
 						</div>`;
 					})
 					.join('');
@@ -2786,11 +2820,14 @@
 			bindStructEditInputs(spec);
 			bindEditFilter();
 			paintStructureDiagnostics();
+			dataEditors.renderDataSections(tabId);
 			return;
 		}
 		contentRoot.innerHTML = `${filterHtml}<div class="edit-columns">${groupsHtml}</div>`;
 		bindEditInputs(spec);
 		bindEditFilter();
+		dataEditors.renderDataSections(tabId);
+		updateFileChildButtons();
 	}
 
 	function bindEditFilter() {
@@ -2856,7 +2893,7 @@
 		const before = getPath(editable.props, path);
 		const after = getPath(editedProps, path);
 		const norm = (value) => (value === null || value === undefined ? '' : JSON.stringify(value));
-		return norm(before) !== norm(after);
+		return pendingInheritanceResets.has(path) || norm(before) !== norm(after);
 	}
 
 	function markRowChanged(input, path) {
@@ -3045,15 +3082,16 @@
 			return;
 		}
 		const dirty = isDirty();
-		const structError = structValidationError();
+		updateFileChildButtons(dirty);
+		const structError = structValidationError() || dataEditors.validationError();
 		// Пока объект изменён вне панели, полоса остаётся и без правок: «Отменить» перечитывает объект
 		const visible = Boolean(editable) && (dirty || saving || Boolean(saveError) || savedFlash || externalStale);
 		bar.classList.toggle('hidden', !visible);
 		if (!visible) {
 			return;
 		}
-		saveBtn.disabled = saving || reloading || !dirty || Boolean(structError);
-		resetBtn.disabled = saving || reloading || (!dirty && !externalStale);
+		saveBtn.disabled = fileChildPending || saving || reloading || !dirty || Boolean(structError);
+		resetBtn.disabled = fileChildPending || saving || reloading || (!dirty && !externalStale);
 		status.classList.toggle('save-status-error', Boolean(saveError) || Boolean(structError));
 		if (saving) {
 			status.textContent = 'Сохранение…';
@@ -3084,7 +3122,7 @@
 	function renderExternalChange() {
 		// Пока объект перечитывается, правки некуда класть: новая модель их заменит
 		if (contentRoot) {
-			contentRoot.toggleAttribute('inert', reloading);
+			contentRoot.toggleAttribute('inert', reloading || saving || fileChildPending);
 		}
 		const bar = document.getElementById('externalChange');
 		const text = document.getElementById('externalChangeText');
@@ -3140,6 +3178,11 @@
 				renderSaveBar();
 				return;
 			}
+			if (msg && msg.type === 'objectFileChildDone') {
+				fileChildPending = false;
+				renderSaveBar();
+				return;
+			}
 			if (msg && msg.type === 'externalChange') {
 				externalStale = true;
 				structureDiagnosticsCurrent = false;
@@ -3186,16 +3229,21 @@
 			}
 		});
 		saveBtn.addEventListener('click', function () {
-			if (saving || reloading || !isDirty() || structValidationError()) {
+			if (fileChildPending || saving || reloading || !isDirty() || structValidationError() || dataEditors.validationError()) {
 				return;
 			}
 			saving = true;
 			saveError = '';
 			savedFlash = false;
 			renderSaveBar();
+			const inheritanceResets = editableFields().filter(returnsToInherited).map((field) => ({
+				path: field.path, generation: field.inheritance.generation,
+			}));
 			vscodeApi.postMessage({
 				type: 'save',
 				payload: editedFieldValues(),
+				...(inheritanceResets.length ? { inheritanceResets } : {}),
+				...dataEditors.edits(),
 				structure: serializeStructureEdits(),
 				subsystems: [...editedSubsystems.entries()].map(([xmlPath, member]) => ({ xmlPath, member })),
 				commandVisibility:
@@ -3244,7 +3292,7 @@
 			});
 		});
 		resetBtn.addEventListener('click', function () {
-			if (saving || !editable) {
+			if (fileChildPending || saving || !editable) {
 				return;
 			}
 			// Прочитанное устарело: отмена правок возвращает к тому, что сейчас в файле
@@ -3254,8 +3302,10 @@
 				return;
 			}
 			editedProps = deepClone(editable.props);
+			pendingInheritanceResets.clear();
 			editedStructure = model.structureLists ? structureEditsFromLists(model.structureLists) : null;
 			structBaselineOrderKey = structOrderKey(editedStructure);
+			dataEditors.reset();
 			editedSubsystems.clear();
 			editedContent.clear();
 			editedCommandVisibility.clear();
@@ -3276,6 +3326,10 @@
 			if (msg && msg.type === 'modelUpdated') {
 				propertyDiagnostics = {};
 				structureDiagnosticsCurrent = true;
+				pendingInheritanceResets.clear();
+				dataEditors.reload();
+				model.commonAttributes = msg.commonAttributes;
+				model.standardAttributes = msg.standardAttributes;
 				externalStale = false;
 				externalNotice = '';
 				reloading = false;
@@ -3383,6 +3437,65 @@
 		return ts;
 	}
 
+	function createMembershipRow({ name, member, mode, modeOptions, modeLabel = 'Режим', readonly, onChange }) {
+		const row = document.createElement('div');
+		row.className = 'subsys-node';
+		row.dataset.name = String(name).toLowerCase();
+		const inner = document.createElement('div');
+		inner.className = 'subsys-row';
+		const pad = document.createElement('span');
+		pad.className = 'subsys-twist';
+		const label = document.createElement('label');
+		label.className = 'subsys-label';
+		const box = document.createElement('input');
+		box.type = 'checkbox';
+		box.checked = member;
+		box.disabled = readonly;
+		label.append(box, ' ' + name);
+		inner.append(pad, label);
+		let modeSelect;
+		if (modeOptions) {
+			modeSelect = document.createElement('select');
+			modeSelect.className = 'subsys-mode';
+			modeSelect.setAttribute('aria-label', name + ', ' + modeLabel.toLowerCase());
+			modeSelect.title = modeLabel;
+			for (const option of modeOptions) {
+				const item = document.createElement('option');
+				item.value = option.value;
+				item.textContent = option.label;
+				modeSelect.append(item);
+			}
+			modeSelect.value = mode;
+			modeSelect.disabled = readonly || !member;
+			modeSelect.addEventListener('change', () => onChange(true, modeSelect.value));
+			inner.append(modeSelect);
+		}
+		box.addEventListener('change', function () {
+			if (modeSelect) {
+				modeSelect.disabled = readonly || !box.checked;
+			}
+			onChange(box.checked, modeSelect?.value ?? '');
+		});
+		row.append(inner);
+		return row;
+	}
+
+	function structInputHtml(value, label, attributes, classes = '') {
+		return '<input class="edit-input struct-input' + classes + '" value="' + escapeHtml(value) +
+			'" aria-label="' + escapeHtml(label) + '" placeholder="' + escapeHtml(label) + '" ' + attributes + '>';
+	}
+
+	function structAddButton(label, attributes) {
+		return '<button type="button" class="struct-add-btn" ' + attributes + '>' + escapeHtml(label) + '</button>';
+	}
+
+	function structDeleteButton(deleted, attributes, blocked = '') {
+		const label = deleted ? 'Вернуть' : 'Удалить';
+		return '<button type="button" class="struct-btn' + (deleted ? '' : ' struct-btn-danger') + '" ' +
+			attributes + ' title="' + escapeHtml(blocked || label) + '" aria-label="' + label + '"' +
+			(blocked ? ' disabled' : '') + '>' + (deleted ? '↩' : '×') + '</button>';
+	}
+
 	function structEditRowHtml(row, spath, options) {
 		const deleted = row.deleted;
 		const invalid = !deleted && !structNameValid(row.name) ? ' struct-input-invalid' : '';
@@ -3392,12 +3505,12 @@
 			? `<button type="button" class="struct-btn" data-command-open="${escapeHtml(row.originalName)}" title="Открыть модуль команды">⌘</button>`
 			: '';
 		return `<div class="struct-item${deleted ? ' struct-item-deleted' : ''}"${diagnosticAttribute(row.propertyKey)}${row.comment ? ` title="${escapeHtml(row.comment)}"` : ''}>
-			<input class="edit-input struct-input struct-input-name${invalid}" data-spath="${spath}" data-sfield="name" value="${escapeHtml(row.name)}" placeholder="Имя" spellcheck="false"${dis} />
-			<input class="edit-input struct-input" data-spath="${spath}" data-sfield="synonym" value="${escapeHtml(row.synonym)}" placeholder="Синоним"${dis} />
+			${structInputHtml(row.name, 'Имя', `data-spath="${spath}" data-sfield="name" spellcheck="false"${dis}`, ' struct-input-name' + invalid)}
+			${structInputHtml(row.synonym, 'Синоним', `data-spath="${spath}" data-sfield="synonym"${dis}`)}
 			<span class="struct-actions-inline">${moduleButton}
 				<button type="button" class="struct-btn" data-smove="${spath}" data-smove-dir="-1" title="Вверх"${dis}>↑</button>
 				<button type="button" class="struct-btn" data-smove="${spath}" data-smove-dir="1" title="Вниз"${dis}>↓</button>
-				<button type="button" class="struct-btn${deleted ? '' : ' struct-btn-danger'}" data-sdel="${spath}" title="${deleted ? 'Вернуть' : 'Удалить'}">${deleted ? '↩' : '×'}</button>
+				${structDeleteButton(deleted, `data-sdel="${spath}"`)}
 			</span>
 		</div>`;
 	}
@@ -3461,9 +3574,7 @@
 			.map((row, idx) => structEditRowHtml(row, `l.${listIdx}.${idx}`, { commandModule }))
 			.join('');
 		return `<div class="struct-list">${rows || '<div class="edit-ref-empty">(пусто)</div>'}</div>
-			<div class="struct-add-row"><button type="button" class="struct-add-btn" data-sadd="l.${listIdx}">${escapeHtml(
-				list.addLabel || '+ Строка…'
-			)}</button></div>`;
+			<div class="struct-add-row">${structAddButton(list.addLabel || '+ Строка…', `data-sadd="l.${listIdx}"`)}</div>`;
 	}
 
 	function structEditTsHtml() {
@@ -3807,8 +3918,15 @@
 		EnumValue: 'Значение',
 	};
 
-	function humanizeMetadataReference(value) {
+	function humanizeMetadataReference(value, fullPath = false) {
 		const parts = value.split('.');
+		if (fullPath && parts.length % 2 === 0 && objectKindLabel(parts[0])) {
+			const labels = [objectKindLabel(parts[0]) + ' ' + parts[1]];
+			for (let i = 2; i < parts.length; i += 2) {
+				labels.push([memberKindLabels[parts[i]], parts[i + 1]].filter(Boolean).join(' '));
+			}
+			return labels.join(' / ');
+		}
 		if (parts.length === 4 && memberKindLabels[parts[2]]) {
 			return `${memberKindLabels[parts[2]]}: ${parts[3]}`;
 		}
@@ -3835,6 +3953,24 @@
 			.replaceAll('"', '&quot;')
 			.replaceAll("'", '&#39;');
 	}
+
+	const dataEditors = window.createMetadataObjectDataEditors({
+		vscodeApi,
+		contentRoot,
+		model,
+		editable,
+		activeTab: () => activeTabId,
+		renderContent,
+		renderSaveBar,
+		deepClone,
+		escapeHtml,
+		selectOptionsHtml,
+		humanizeMetadataReference,
+		structInputHtml,
+		structAddButton,
+		structDeleteButton,
+		createMembershipRow,
+	});
 
 	renderOriginBadges();
 	renderWarnings();

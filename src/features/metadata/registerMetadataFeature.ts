@@ -28,7 +28,10 @@ import {
 import { parseMdBoilerplateKindFromCommandArgs } from './metadataBoilerplateNames';
 import {
 	childKindAddedMessage,
+	childKindHasFiles,
+	childKindHasType,
 	childKindIsMutatable,
+	childKindSupportsDuplicate,
 	childKindNeedsTabularSection,
 	childKindOfSection,
 	childKindTitle,
@@ -37,19 +40,20 @@ import {
 	type ChildMutationMode,
 	type MutatableChildKind,
 } from './metadataChildMutations';
+import { askChildName, askDcsTemplate, confirmChildDelete } from './metadataChildDialogs';
 import { runMdSparrowMutation } from './mdSparrowMutationQueue';
 import { stopMdSparrowResidents } from './mdSparrowRunner';
 import type { MetadataFilterViewProvider } from './metadataFilterView';
 import { MetadataSearchViewProvider } from './metadataSearchView';
 import { computeSubsystemFilter, findSubsystemByName, loadSubsystemTrees } from './metadataSubsystemFilter';
 import {
-	mdObjectKindLabel,
+	mdObjectKindLabels,
 	openMetadataObjectPropertiesEditor,
 	runMdSparrowJson,
 } from './metadataObjectPropertiesPanel';
-import { PRIMITIVE_TYPES, refTypeName } from './metadataObjectEditSpec';
+import { pickChildTypes } from '../properties/childNodeTypePicker';
 import { childNodeDtoList } from '../properties/childNodePropertiesSpec';
-import { openFormViewer } from './formViewerPanel';
+import { openFormViewer, openObjectFormViewer, registerFormEditor } from './formViewerPanel';
 import {
 	configurationModuleFile,
 	formContentFileOf,
@@ -58,7 +62,6 @@ import {
 	formModuleNextTo,
 	formatOfFile,
 	moduleFileOf,
-	objectDirectoryOf,
 	templateContentFileOf,
 	templateDescriptorFileOf,
 } from '../../shared/objectPaths';
@@ -82,10 +85,8 @@ import {
 	supportEnabled,
 } from './mdSparrowParams';
 import { registerDcsAgentCommands } from './dcsAgentCommands';
-import { openDcsEditorPanel } from './dcsEditorPanel';
-import { dcsEditorUnsupportedReason, dcsTemplateMutationParams, resolveDcsOwnerTarget, type DcsTemplateOp } from './dcsTargets';
-import { openSpreadsheetPanel } from '../spreadsheet/openSpreadsheetPanel';
-import { findTemplateContent } from '../spreadsheet/templateContent';
+import { dcsTemplateMutationParams, metadataObjectTypeHasMainDcs, resolveDcsOwnerTarget } from './dcsTargets';
+import { openMetadataTemplate } from './metadataTemplateEditor';
 import { mdSparrowFileReader } from './mdSparrowFileInfo';
 import { loadProjectMetadataTree } from './metadataTreeService';
 import { openErCanvasPanel } from './er/erCanvasPanel';
@@ -100,10 +101,8 @@ import {
 	MetadataObjectNodeTreeItem,
 	MetadataObjectSectionTreeItem,
 	MetadataSourceTreeItem,
-	childNodeSupport,
 	metadataCommandConfiguration,
 	metadataCommandRoot,
-	metadataObjectTypeHasMainDcs,
 	objectModuleFilePath,
 	objectModuleKindsForType,
 	type MetadataTreeDataProvider,
@@ -401,7 +400,7 @@ export function registerMetadataFeature(
 		title: string,
 		owner: { metadataRootAbs?: string; configurationXmlAbs?: string; resourceUri: vscode.Uri }
 	): Promise<void> {
-		await openFormViewer(context, {
+		await openFormViewer({
 			formXmlFsPath: formXml,
 			moduleFsPath,
 			title,
@@ -428,92 +427,6 @@ export function registerMetadataFeature(
 			configurationXmlAbs: node.configurationXmlAbs,
 			resourceUri: node.resourceUri,
 		});
-	}
-
-	/**
-	 * Открывает свойства объекта метаданных отдельной вкладкой.
-	 *
-	 * Общая форма сюда не попадает: её свойства живут в самой форме, поэтому для
-	 * неё открывается просмотрщик формы.
-	 */
-	/** Удаляет форму объекта вместе с файлами после подтверждения. */
-	async function deleteObjectFormFromTree(node: MetadataObjectNodeTreeItem): Promise<void> {
-		const owner = node.owner;
-		if (!owner.resourceUri) {
-			return;
-		}
-		// У формы своё правило поддержки: разрешение на объект её не открывает
-		if (refuseLockedBySupport(childNodeSupport(owner.support, node.support, true), 'Форма')) {
-			return;
-		}
-		const answer = await vscode.window.showWarningMessage(
-			`Удалить форму «${node.name}» вместе с файлами?`,
-			{ modal: true },
-			'Удалить'
-		);
-		if (answer !== 'Удалить') {
-			return;
-		}
-		const schema = owner.configurationXmlAbs
-			? await mdSparrowSchemaFlagFromConfigurationXml(owner.configurationXmlAbs)
-			: await mainSchemaFlag();
-		if (schema === undefined) {
-			return;
-		}
-		const runtime = await ensureMdSparrowRuntime(context);
-		const res = await runMdSparrowParamsMutation(
-			runtime,
-			{ op: 'cf-md-form-delete', objectXml: owner.resourceUri.fsPath, name: node.name, schemaVersion: schema },
-			{ cwd: owner.metadataRootAbs ?? path.dirname(owner.resourceUri.fsPath) }
-		);
-		if (res.exitCode !== 0) {
-			void vscode.window.showErrorMessage(
-				`Не удалось удалить форму. ${(res.stderr || res.stdout).trim()}`.slice(0, 400)
-			);
-			return;
-		}
-		notifyQuiet(`Форма «${node.name}» удалена`);
-		void vscode.commands.executeCommand('1c-platform-tools.metadata.refresh');
-	}
-
-	/** Создаёт пустую управляемую форму объекта из эталона платформы. */
-	async function addObjectFormFromTree(leaf: MetadataLeafTreeItem): Promise<void> {
-		if (!leaf.resourceUri) {
-			void vscode.window.showInformationMessage('У объекта нет файла в выгрузке.');
-			return;
-		}
-		if (refuseLockedBySupport(leaf.support)) {
-			return;
-		}
-		const name = await vscode.window.showInputBox({
-			title: 'Новая форма',
-			placeHolder: 'Имя',
-			validateInput: (value) => (!value.trim() ? 'Введите имя.' : null),
-		});
-		if (!name) {
-			return;
-		}
-		const schema = leaf.configurationXmlAbs
-			? await mdSparrowSchemaFlagFromConfigurationXml(leaf.configurationXmlAbs)
-			: await mainSchemaFlag();
-		if (schema === undefined) {
-			void vscode.window.showWarningMessage('Не удалось определить схему для правки состава.');
-			return;
-		}
-		const runtime = await ensureMdSparrowRuntime(context);
-		const res = await runMdSparrowParamsMutation(
-			runtime,
-			{ op: 'cf-form-add', objectXml: leaf.resourceUri.fsPath, name: name.trim(), schemaVersion: schema },
-			{ cwd: leaf.metadataRootAbs ?? path.dirname(leaf.resourceUri.fsPath) }
-		);
-		if (res.exitCode !== 0) {
-			void vscode.window.showErrorMessage(
-				`Не удалось создать форму. ${(res.stderr || res.stdout).trim()}`.slice(0, 400)
-			);
-			return;
-		}
-		notifyQuiet(`Форма «${name.trim()}» создана`);
-		void vscode.commands.executeCommand('1c-platform-tools.metadata.refresh');
 	}
 
 	/** Владелец нового макета СКД: объект с разделом «Макеты» или конфигурация. */
@@ -577,14 +490,12 @@ export function registerMetadataFeature(
 	}
 
 	/**
-	 * Создаёт или удаляет макет СКД в общей очереди правок: вкладка схемы может в это время
-	 * писать тот же макет.
+	 * Создаёт макет СКД в общей очереди правок метаданных.
 	 *
 	 * @returns Промис, который разрешается текстом отказа; undefined, если правка выполнена
 	 */
-	async function mutateDcsTemplate(
+	async function createDcsTemplate(
 		ownerXml: string,
-		op: DcsTemplateOp,
 		name: string,
 		makeMain?: boolean
 	): Promise<string | undefined> {
@@ -600,7 +511,7 @@ export function registerMetadataFeature(
 		}
 		const owner = resolved.target;
 		const res = await runMdSparrowMutation(() =>
-			runMdSparrowParamsMutation(runtime, dcsTemplateMutationParams(op, owner, name, makeMain), { cwd: owner.cwd })
+			runMdSparrowParamsMutation(runtime, dcsTemplateMutationParams('cf-dcs-template-add', owner, name, makeMain), { cwd: owner.cwd })
 		);
 		if (res.exitCode === 0) {
 			return undefined;
@@ -647,46 +558,13 @@ export function registerMetadataFeature(
 			void vscode.window.showInformationMessage('Выберите макет в дереве.');
 			return;
 		}
-		const content = await findTemplateContent(objectFile, templateName);
-		if (!content) {
-			void vscode.window.showInformationMessage('Файл макета не найден.');
-			return;
-		}
-		const runtime = await ensureMdSparrowRuntime(context);
-		const kind = await mdSparrowFileReader(runtime).templateKind(content);
-		if (kind === 'dcs') {
-			const schema = await templateSchemaFlag(configurationXmlAbs ?? objectFile);
-			if (schema !== undefined) {
-				await openDcsEditorPanel(context, {
-					templateXmlFsPath: content,
-					title,
-					cwd,
-					schemaFlag: schema,
-					enqueueMutation: runMdSparrowMutation,
-				});
-			}
-			return;
-		}
-		if (requireDcs) {
-			void vscode.window.showInformationMessage('Макет не является схемой компоновки данных.');
-			return;
-		}
-		if (kind === 'binary') {
-			return;
-		}
-		if (kind === 'text') {
-			await openTextFile(content);
-			return;
-		}
-		const schema = await templateSchemaFlag(configurationXmlAbs ?? objectFile);
-		if (schema === undefined) {
-			return;
-		}
-		await openSpreadsheetPanel(context, {
-			templateXmlFsPath: content,
+		await openMetadataTemplate(context, {
+			objectXml: objectFile,
+			name: templateName,
 			title,
 			cwd,
-			schemaFlag: schema,
+			schema: () => templateSchemaFlag(configurationXmlAbs ?? objectFile),
+			requireDcs,
 		});
 	}
 
@@ -700,91 +578,26 @@ export function registerMetadataFeature(
 		if (refuseLockedBySupport(owner.support)) {
 			return;
 		}
-		const rawName = await vscode.window.showInputBox({
-			title: 'Новая схема компоновки данных',
-			placeHolder: 'Имя макета',
-			validateInput: (value) => (!value.trim() ? 'Введите имя.' : null),
-		});
-		if (!rawName) {
+		const picked = await askDcsTemplate(owner.askMakeMain);
+		if (!picked) {
 			return;
 		}
-		const name = rawName.trim();
-		let makeMain: boolean | undefined;
-		if (owner.askMakeMain) {
-			const pick = await vscode.window.showQuickPick(
-				[
-					{ label: 'Да', description: 'Заполнить свойство «Основная схема компоновки данных»', main: true },
-					{ label: 'Нет', main: false },
-				],
-				{ placeHolder: 'Назначить макет основной схемой компоновки данных отчёта?' }
-			);
-			if (!pick) {
-				return;
-			}
-			makeMain = pick.main;
-		}
-		const refusal = await mutateDcsTemplate(owner.ownerXml, 'cf-dcs-template-add', name, makeMain);
+		const { name, makeMain } = picked;
+		const refusal = await createDcsTemplate(owner.ownerXml, name, makeMain);
 		if (refusal !== undefined) {
 			void vscode.window.showErrorMessage(`Не удалось создать макет. ${refusal}`.trim().slice(0, 400));
 			return;
 		}
 		notifyQuiet(`Макет «${name}» создан`);
 		void vscode.commands.executeCommand('1c-platform-tools.metadata.refresh');
-		// За созданием обычно следует наполнение: редактор открывается сразу
-		const content = await findTemplateContent(owner.templateDescriptorOf(name), owner.templateNameFor(name));
-		if (!content) {
-			void vscode.window.showInformationMessage(`Файл содержимого макета «${name}» не найден.`);
-			return;
-		}
-		const schema = await templateSchemaFlag(owner.configurationXmlAbs ?? owner.ownerXml);
-		if (schema === undefined) {
-			return;
-		}
-		// Редактор проверит формат и сам, но отказ здесь должен сказать, что макет создан
-		const unsupported = dcsEditorUnsupportedReason(schema);
-		if (unsupported) {
-			void vscode.window.showInformationMessage(`Макет «${name}» создан. ${unsupported}`);
-			return;
-		}
-		await openDcsEditorPanel(context, {
-			templateXmlFsPath: content,
+		await openMetadataTemplate(context, {
+			objectXml: owner.templateDescriptorOf(name),
+			name: owner.templateNameFor(name),
 			title: owner.ownerName ? `${owner.ownerName}.${name}` : name,
 			cwd: owner.metadataRootAbs ?? path.dirname(owner.ownerXml),
-			schemaFlag: schema,
-			enqueueMutation: runMdSparrowMutation,
+			schema: () => templateSchemaFlag(owner.configurationXmlAbs ?? owner.ownerXml),
+			requireDcs: true,
 		});
-	}
-
-	/** Удаляет макет СКД объекта вместе с файлами после подтверждения. */
-	async function removeDcsTemplateFromTree(item?: vscode.TreeItem): Promise<void> {
-		const selected = item ?? metadataTreeView.selection[0];
-		if (
-			!(selected instanceof MetadataObjectNodeTreeItem)
-			|| selected.nodeKind !== 'template'
-			|| !selected.owner.resourceUri
-		) {
-			void vscode.window.showInformationMessage('Выберите макет со схемой компоновки в дереве.');
-			return;
-		}
-		// У макета своё правило поддержки: разрешение на объект его не открывает
-		if (refuseLockedBySupport(childNodeSupport(selected.owner.support, selected.support, true), 'Макет')) {
-			return;
-		}
-		const answer = await vscode.window.showWarningMessage(
-			`Удалить макет «${selected.name}» вместе с файлами?`,
-			{ modal: true },
-			'Удалить'
-		);
-		if (answer !== 'Удалить') {
-			return;
-		}
-		const refusal = await mutateDcsTemplate(selected.owner.resourceUri.fsPath, 'cf-dcs-template-remove', selected.name);
-		if (refusal !== undefined) {
-			void vscode.window.showErrorMessage(`Не удалось удалить макет. ${refusal}`.trim().slice(0, 400));
-			return;
-		}
-		notifyQuiet(`Макет «${selected.name}» удалён`);
-		void vscode.commands.executeCommand('1c-platform-tools.metadata.refresh');
 	}
 
 	async function openObjectPropertiesTab(node: MetadataLeafTreeItem, initialTabId?: string): Promise<void> {
@@ -801,10 +614,12 @@ export function registerMetadataFeature(
 			objectXmlFsPath: node.resourceUri.fsPath,
 			presentationTarget: node.presentationTarget,
 			cfgPath: node.configurationXmlAbs,
+			mainCfgPath: metadataTreeProvider.configurationXml,
 			schemaFlag: schemaFlagFallback,
 			cwd: node.metadataRootAbs ?? path.dirname(node.resourceUri.fsPath),
 			objectType: node.objectType,
 			initialTabId,
+			propertyPalette: propertyPaletteProvider,
 			enqueueMutation: runMdSparrowMutation,
 		});
 	}
@@ -1156,6 +971,7 @@ export function registerMetadataFeature(
 			schemaFlag,
 			cwd,
 			objectType,
+			propertyPalette: propertyPaletteProvider,
 			enqueueMutation: runMdSparrowMutation,
 		});
 	}
@@ -1292,14 +1108,6 @@ export function registerMetadataFeature(
 		owner: MetadataLeafTreeItem & { resourceUri: vscode.Uri };
 	};
 
-	/**
-	 * Возвращает выбранный узел состава для операций rename/delete/duplicate.
-	 *
-	 * @param item Узел из контекстного меню.
-	 * @param unsupportedMessage Текст для видов узлов, которых md-sparrow не правит.
-	 * @returns Узел с поддерживаемым видом или {@code undefined}.
-	 */
-	/** Файл описания формы или макета: у них свои свойства и своё правило поддержки. */
 	/** Свой файл описания формы или макета; у EDT их свойства записаны в описании владельца. */
 	function childDescriptorXmlPath(node: MetadataObjectNodeTreeItem): string | undefined {
 		const owner = node.owner;
@@ -1499,21 +1307,17 @@ export function registerMetadataFeature(
 			return;
 		}
 		const current = typeListOf(target.type);
-		const options = await typePickItems(runtime, node, schema, cwd, current);
-		const picked = await vscode.window.showQuickPick(options, {
-			title: `Тип: ${node.name}`,
-			placeHolder: 'Отметьте типы; несколько отмеченных дают составной тип',
-			canPickMany: true,
-			matchOnDescription: true,
-		});
-		if (!picked) {
+		const referenceTypes = node.owner.configurationXmlAbs
+			? await runMdSparrowJson<Record<string, unknown>>(
+				runtime, { op: 'cf-list-ref-types', configurationXml: node.owner.configurationXmlAbs, schemaVersion: schema }, cwd
+			) : undefined;
+		if (referenceTypes && !referenceTypes.ok) {
+			void vscode.window.showWarningMessage(`Не удалось прочитать ссылочные типы. ${referenceTypes.error}`.slice(0, MD_SPARROW_CLI_ERR_PREVIEW));
+		}
+		const next = await pickChildTypes(node.name, current, referenceTypes?.ok ? referenceTypes.value : {}, mdObjectKindLabels());
+		if (!next) {
 			return;
 		}
-		if (picked.length === 0) {
-			void vscode.window.showWarningMessage('Тип обязателен: платформа не примет узел без типа.');
-			return;
-		}
-		const next = picked.map((option) => option.value);
 		if (next.length === current.length && next.every((type, index) => type === current[index])) {
 			return;
 		}
@@ -1563,57 +1367,6 @@ export function registerMetadataFeature(
 		return Array.isArray(types) ? types.filter((item): item is string => typeof item === 'string') : [];
 	}
 
-	/** Кандидаты в тип: примитивы платформы и ссылочные типы конфигурации. */
-	async function typePickItems(
-		runtime: Awaited<ReturnType<typeof ensureMdSparrowRuntime>>,
-		node: MutatableChildNode,
-		schema: string,
-		cwd: string,
-		current: readonly string[]
-	): Promise<(vscode.QuickPickItem & { value: string })[]> {
-		const items: (vscode.QuickPickItem & { value: string })[] = PRIMITIVE_TYPES.map((option) => ({
-			label: option.label,
-			description: option.value,
-			value: option.value,
-			picked: current.includes(option.value),
-		}));
-		const configurationXml = node.owner.configurationXmlAbs;
-		if (!configurationXml) {
-			return items;
-		}
-		const refTypes = await runMdSparrowJson<Record<string, string[]>>(
-			runtime,
-			{ op: 'cf-list-ref-types', configurationXml, schemaVersion: schema },
-			cwd
-		);
-		if (!refTypes.ok) {
-			void vscode.window.showWarningMessage(`Не удалось прочитать ссылочные типы: ${refTypes.error}`.slice(0, MD_SPARROW_CLI_ERR_PREVIEW));
-			return items;
-		}
-		for (const [objectType, types] of Object.entries(refTypes.value)) {
-			const kind = mdObjectKindLabel(objectType) ?? objectType;
-			for (const type of types) {
-				items.push({
-					label: refTypeName(type),
-					description: kind,
-					value: type,
-					picked: current.includes(type),
-				});
-			}
-		}
-		// Выбранное наверх: в конфигурации сотни типов, и без этого не видно, что стоит сейчас
-		const chosen = items.filter((item) => item.picked);
-		const rest = items.filter((item) => !item.picked);
-		return chosen.length === 0
-			? items
-			: [
-					{ label: 'Выбрано', kind: vscode.QuickPickItemKind.Separator, value: '' },
-					...chosen,
-					{ label: 'Остальные типы', kind: vscode.QuickPickItemKind.Separator, value: '' },
-					...rest,
-				];
-	}
-
 	async function runChildNodeMutation(
 		node: MutatableChildNode,
 		params: MdSparrowParams,
@@ -1651,7 +1404,7 @@ export function registerMetadataFeature(
 			if (arg instanceof OneScriptTasksGroupTreeItem) {
 				return 'task';
 			}
-			if (arg instanceof OneScriptGroupTreeItem) {
+			if (arg instanceof OneScriptGroupTreeItem && arg.kind !== 'controller') {
 				return arg.kind;
 			}
 		}
@@ -1789,7 +1542,7 @@ export function registerMetadataFeature(
 			const member = item instanceof OneScriptMemberTreeItem ? item : undefined;
 			const task = item instanceof OneScriptTaskTreeItem ? item : undefined;
 			const target = member ?? task;
-			if (!target || typeof target.label !== 'string') {
+			if (!target || typeof target.label !== 'string' || (member && !member.declared)) {
 				return;
 			}
 			const answer = await vscode.window.showWarningMessage(`Удалить «${target.label}»?`, { modal: true }, 'Удалить');
@@ -1803,7 +1556,7 @@ export function registerMetadataFeature(
 			if (target.resourceUri) {
 				await fs.promises.unlink(target.resourceUri.fsPath).catch(() => undefined);
 			}
-			if (member) {
+			if (member && member.kind !== 'controller') {
 				const packagedefPath = path.join(root, PROJECT_FILE);
 				try {
 					const source = await fs.promises.readFile(packagedefPath, 'utf8');
@@ -2239,11 +1992,6 @@ export function registerMetadataFeature(
 						tabularSection = selected.name;
 					} else if (selected instanceof MetadataObjectSectionTreeItem) {
 						leaf = selected.owner;
-						if (selected.sectionKind === 'forms') {
-							// Форма создаётся из эталона платформы своей операцией
-							await addObjectFormFromTree(selected.owner);
-							return;
-						}
 						kind = childKindOfSection(selected.sectionKind);
 						if (!kind) {
 							void vscode.window.showWarningMessage('В этот раздел добавление не поддерживается.');
@@ -2260,11 +2008,7 @@ export function registerMetadataFeature(
 					if (refuseLockedBySupport(leaf.support)) {
 						return;
 					}
-					const name = await vscode.window.showInputBox({
-						title: childKindTitle(kind),
-						placeHolder: 'Имя',
-						validateInput: (value) => (!value.trim() ? 'Введите имя.' : null),
-					});
+					const name = await askChildName(childKindTitle(kind));
 					if (!name) {
 						return;
 					}
@@ -2309,12 +2053,8 @@ export function registerMetadataFeature(
 					if (!node) {
 						return;
 					}
-					const newName = await vscode.window.showInputBox({
-						title: 'Переименование',
-						value: node.name,
-						validateInput: (value) => (!value.trim() ? 'Введите имя.' : null),
-					});
-					if (!newName || newName.trim() === node.name) {
+					const newName = await askChildName('Переименование', node.name);
+					if (!newName) {
 						return;
 					}
 					const params = buildChildNodeMutationParams(node, 'rename', newName.trim());
@@ -2326,17 +2066,11 @@ export function registerMetadataFeature(
 			'1c-platform-tools.metadata.deleteChildNode',
 			async (item?: MetadataObjectNodeTreeItem) => {
 				await runMdSparrowMutation(async () => {
-					const selectedNode = item ?? (metadataTreeView.selection[0] as MetadataObjectNodeTreeItem | undefined);
-					if (selectedNode instanceof MetadataObjectNodeTreeItem && selectedNode.nodeKind === 'form') {
-						await deleteObjectFormFromTree(selectedNode);
-						return;
-					}
 					const node = resolveChildNodeForMutation(item, 'Этот узел нельзя удалить.');
 					if (!node) {
 						return;
 					}
-					const answer = await vscode.window.showWarningMessage(`Удалить «${node.name}»?`, { modal: true }, 'Удалить');
-					if (answer !== 'Удалить') {
+					if (!(await confirmChildDelete(node.name, childKindHasFiles(node.nodeKind)))) {
 						return;
 					}
 					const params = buildChildNodeMutationParams(node, 'delete', node.name);
@@ -2352,6 +2086,10 @@ export function registerMetadataFeature(
 					if (!node) {
 						return;
 					}
+					if (!childKindHasType(node.nodeKind)) {
+						void vscode.window.showInformationMessage('У этого узла типа нет.');
+						return;
+					}
 					await editChildNodeType(node);
 				});
 			}
@@ -2362,6 +2100,10 @@ export function registerMetadataFeature(
 				await runMdSparrowMutation(async () => {
 					const node = resolveChildNodeForMutation(item, 'Этот узел нельзя дублировать.');
 					if (!node) {
+						return;
+					}
+					if (!childKindSupportsDuplicate(node.nodeKind)) {
+						void vscode.window.showInformationMessage('Этот узел нельзя дублировать.');
 						return;
 					}
 					const newName = await vscode.window.showInputBox({
@@ -2537,20 +2279,15 @@ export function registerMetadataFeature(
 				// Вид формы и файл её содержимого знает md-sparrow: у обычной формы файл свой
 				const structure = await readObjectStructure(objectFile, cwd, owner.configurationXmlAbs);
 				const form = structure?.forms?.find((entry) => entry.name === node.name);
-				if (form?.formType === 'ORDINARY') {
-					void vscode.window.showInformationMessage(
-						`Форма «${node.name}» обычная: её показывает только конфигуратор. Модуль формы открывается отсюда.`
-					);
-					return;
-				}
-				const formXml = form?.contentFile
-					? path.join(objectDirectoryOf(objectFile), form.contentFile)
-					: formContentFileOf(objectFile, node.name);
-				await openFormViewerForXml(formXml, formModuleNextTo(formXml), `${owner.name}.${node.name}`, {
-					metadataRootAbs: owner.metadataRootAbs,
-					configurationXmlAbs: owner.configurationXmlAbs,
-					resourceUri: owner.resourceUri,
-				});
+				await openObjectFormViewer({
+					objectXml: objectFile,
+					name: node.name,
+					title: `${owner.name}.${node.name}`,
+					cwd,
+					cfgPath: owner.configurationXmlAbs,
+					schemaFlag: owner.configurationXmlAbs ? undefined : await mainSchemaFlag(),
+					propertyPalette: propertyPaletteProvider,
+				}, form);
 			}
 		),
 		registerMetadataCommand(
@@ -2574,6 +2311,10 @@ export function registerMetadataFeature(
 						});
 						return;
 					}
+					if (selected !== metadataTreeView.selection[0]) {
+						await metadataTreeView.reveal(selected, { select: true });
+					}
+					await paletteSource.showItem(selected);
 					await vscode.commands.executeCommand('1c-platform-tools.properties.show');
 					return;
 				}
@@ -2832,9 +2573,6 @@ export function registerMetadataFeature(
 		registerMetadataCommand('1c-platform-tools.metadata.openDcs', (item?: vscode.TreeItem) => openTemplate(true, item)),
 		registerMetadataCommand('1c-platform-tools.metadata.dcsTemplateAdd', async (item?: vscode.TreeItem) => {
 			await addDcsTemplateFromTree(item);
-		}),
-		registerMetadataCommand('1c-platform-tools.metadata.dcsTemplateRemove', async (item?: vscode.TreeItem) => {
-			await removeDcsTemplateFromTree(item);
 		}),
 		registerMetadataCommand(
 			'1c-platform-tools.metadata.supportRemove',
@@ -3370,7 +3108,11 @@ export function registerMetadataFeature(
 				'1c-platform-tools.components.autoload.java',
 			];
 			const componentsChanged = components.some((section) => e.affectsConfiguration(section));
-			if (!componentsChanged && !e.affectsConfiguration('1c-platform-tools.metadata')) {
+			if (!componentsChanged && ![
+				'1c-platform-tools.metadata',
+				'1c-platform-tools.path.onescriptTasks',
+				'1c-platform-tools.test.path.onescriptTests',
+			].some((section) => e.affectsConfiguration(section))) {
 				return;
 			}
 			// Дерево перечитывается уже процессом новой сборки
@@ -3390,7 +3132,7 @@ export function registerMetadataFeature(
 
 	// Команды агента пишут в той же очереди правок, что дерево и вкладки СКД
 	metadataDisposables.push(...registerDcsAgentCommands(context, runMdSparrowMutation));
-	return [...metadataDisposables, ...paletteSource];
+	return [registerFormEditor(context, propertyPaletteProvider), ...metadataDisposables, ...paletteSource.disposables];
 }
 
 /** Собирает файл выбранного узла. */

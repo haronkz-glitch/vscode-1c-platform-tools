@@ -1,15 +1,55 @@
 import * as assert from 'node:assert';
-import { applyEditedScalars } from '../../features/metadata/metadataObjectEditSpec';
+import { readFileSync } from 'node:fs';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { applyEditedScalars, type MetadataEditField, type MetadataEditTabSpec } from '../../features/metadata/metadataObjectEditSpec';
 import {
 	buildMetadataObjectPropertiesEditableForTest,
 	buildRefContentSectionsForTest,
 	buildMetadataObjectPropertiesTabsForTest,
 	buildStructureListsForTest,
 	objectPropsNeedWrite,
+	parsePredefinedDraft,
+	projectStructNames,
 	withEditLanguage,
 } from '../../features/metadata/metadataObjectPropertiesPanel';
 
 suite('metadataObjectPropertiesPanel tabs', () => {
+	test('подчинённые формы и макеты показывают свои свойства без вкладок объекта конфигурации', () => {
+		const fixtures = JSON.parse(readFileSync(fixturePath('metadata', 'file-child-properties.json'), 'utf8'));
+		for (const [type, props, folder, property] of [
+			['Template', fixtures.template, 'Templates', 'TemplateType'],
+			['Form', fixtures.form, 'Forms', 'FormType'],
+		] as const) {
+			assert.strictEqual(props.kind, type.toLowerCase());
+			assert.strictEqual(typeof props.scalars[property], 'string');
+			const tabs = buildMetadataObjectPropertiesTabsForTest(type, props, null, {}, {
+				objectXmlPath: `Reports/Отчет1/${folder}/${props.internalName}.xml`,
+				schema: 'V2_22',
+			});
+			assert.deepStrictEqual(tabs.map((tab) => tab.id), ['edit_main'], type);
+			const model = buildMetadataObjectPropertiesEditableForTest(type, props, null);
+			assert.ok(model, type);
+			const fields = model.tabs[0].groups.find((group) => group.title === 'Основные')?.fields;
+			assert.strictEqual(fields?.find((field) => field.path === `scalars.${property}`)?.readonly, true, type);
+			const otherType = props.scalarMeta[property].allowed.find((value: string) => value !== props.scalars[property]);
+			assert.ok(otherType, type);
+			const next = applyEditedScalars(props, { synonym: 'Новый синоним', scalars: { [property]: otherType } }, model.tabs);
+			assert.deepStrictEqual(next.scalars, props.scalars, type);
+			assert.strictEqual(next.synonym, 'Новый синоним', type);
+		}
+	});
+
+	test('общий макет сохраняет вкладку функциональных опций', () => {
+		const fixtures = JSON.parse(readFileSync(fixturePath('metadata', 'file-child-properties.json'), 'utf8'));
+		const props = fixtures['common-template'];
+		assert.strictEqual(props.kind, 'commonTemplate');
+		const tabs = buildMetadataObjectPropertiesTabsForTest('CommonTemplate', props, null, {}, {
+			objectXmlPath: `CommonTemplates/${props.internalName}.xml`,
+			schema: 'V2_22',
+		});
+		assert.deepStrictEqual(tabs.map((tab) => tab.id), ['edit_main', 'functionalOptions']);
+	});
+
 	test('subsystem content builds grouped summary and full list', () => {
 		const props = {
 			kind: 'subsystem',
@@ -32,6 +72,43 @@ suite('metadataObjectPropertiesPanel tabs', () => {
 			'сводка должна покрывать весь состав'
 		);
 		assert.ok(data.summary.length > 0, 'сводка должна содержать хотя бы один тип');
+	});
+
+	test('пустые списки форм и макетов остаются доступны на своих вкладках', () => {
+		const { props, structure } = JSON.parse(readFileSync(
+			fixturePath('metadata', 'catalog-without-file-children.json'), 'utf8'
+		));
+		assert.strictEqual(props.kind, 'catalog');
+		assert.deepStrictEqual(structure.forms, []);
+		assert.deepStrictEqual(structure.templates, []);
+		const editable = buildMetadataObjectPropertiesEditableForTest('Catalog', props, structure);
+		assert.ok(editable);
+		for (const [tabId, kind] of [['edit_forms', 'objectForms'], ['edit_templates', 'objectTemplates']]) {
+			const tab: MetadataEditTabSpec | undefined = editable.tabs.find((item) => item.id === tabId);
+			const field: MetadataEditField | undefined = tab?.groups.flatMap((group) => group.fields).find((item) => item.itemsKind === kind);
+			assert.ok(field, tabId);
+			assert.deepStrictEqual(field.items, []);
+			assert.ok(!field.readonly);
+		}
+	});
+
+	test('характеристики и дополнительные индексы идут между данными и формами', () => {
+		const props = { kind: 'catalog', internalName: 'СтраныМира', catalog: {}, attributes: [] };
+		const structure = { kind: 'catalog', forms: [{ name: 'ФормаЭлемента' }] };
+		for (const [objectXmlPath, schema, supported] of [
+			['Catalogs/СтраныМира.xml', 'V2_19', true],
+			['Catalogs/СтраныМира/СтраныМира.mdo', '', true],
+			['Catalogs/СтраныМира.xml', 'V2_18', false],
+		] as const) {
+			const tabs = buildMetadataObjectPropertiesTabsForTest('Catalog', props, structure, {}, { objectXmlPath, schema });
+			const ids = tabs.map((tab) => tab.id);
+			const dataIndex = ids.indexOf('edit_data');
+			const formsIndex = ids.indexOf('edit_forms');
+			assert.ok(dataIndex >= 0 && formsIndex > dataIndex, ids.join(', '));
+			assert.deepStrictEqual(ids.slice(dataIndex + 1, formsIndex),
+				supported ? ['characteristics', 'additionalIndexes'] : ['characteristics']);
+			assert.strictEqual(ids.includes('additionalIndexes'), supported);
+		}
 	});
 
 	test('tabular sections are merged with structure attributes', () => {
@@ -655,5 +732,57 @@ suite('metadataObjectPropertiesPanel: права ролей на объект', 
 		assert.strictEqual(objectPropsNeedWrite(language, rightsOnly), false);
 		assert.strictEqual(objectPropsNeedWrite(language, same), false);
 		assert.strictEqual(objectPropsNeedWrite(language, edited), true);
+	});
+});
+
+
+suite('Редактируемые данные метаданных', () => {
+	test('предопределённые данные доступны только у поддерживаемых видов', () => {
+		for (const kind of ['catalog', 'chartOfCharacteristicTypes', 'chartOfAccounts', 'chartOfCalculationTypes']) {
+			const tabs = buildMetadataObjectPropertiesTabsForTest('', { kind, internalName: 'Объект' }, null);
+			assert.ok(tabs.some((tab) => tab.render === 'predefined'), kind);
+		}
+		const documentTabs = buildMetadataObjectPropertiesTabsForTest('Document', { kind: 'document', internalName: 'Заказ' }, null);
+		assert.ok(!documentTabs.some((tab) => tab.render === 'predefined'));
+	});
+
+	test('пустое дерево передаётся для удаления последнего элемента', () => {
+		const draft = { generation: 'прочитанная версия', items: [] };
+		assert.deepStrictEqual(parsePredefinedDraft(draft), draft);
+		assert.strictEqual(parsePredefinedDraft({ ...draft, items: [{ name: 'НекорректнаяСтрока' }] }), undefined);
+	});
+
+	test('черновик сохраняет признаки счёта, субконто и связи расчёта', () => {
+		const item = { id: 'id', parentId: '', name: 'Элемент', code: '19', description: '', folder: false };
+		const account = {
+			type: 'Passive', order: '19', offBalance: true, flags: ['Флаг'],
+			subconto: [{ type: 'Контрагенты', turnover: true, flags: ['Суммовой'] }],
+		};
+		const calculation = { actionPeriodIsBase: true, displaced: [], base: ['id:другой'], leading: [] };
+		const draft = { generation: 'g', items: [{ ...item, account }, { ...item, calculation }] };
+		assert.deepStrictEqual(parsePredefinedDraft(draft), draft);
+		assert.strictEqual(parsePredefinedDraft({ ...draft, items: [{ ...item, account: { ...account, flags: [1] } }] }),
+			undefined);
+	});
+
+	test('порядок вычисляется после правок состава с сохранением возникших снаружи строк', () => {
+		const row = (originalName: string, name = originalName, deleted = false) => ({ originalName, name, deleted });
+		const projected = projectStructNames(
+			{
+				lists: [{ kind: 'attributes', rows: [row('Старый', 'Новый'), row('Удалить', 'Удалить', true), row('', 'Добавить')] }],
+				tabularSections: [{
+					...row('Товары', 'Позиции'),
+					attributes: [row('Цена', 'Стоимость'), row('', 'Единица')],
+				}],
+			},
+			{
+				attributes: [{ name: 'Старый' }, { name: 'Удалить' }, { name: 'Снаружи' }],
+				tabularSections: [{ name: 'Товары', attributes: [{ name: 'Цена' }] }],
+			}
+		);
+		assert.deepStrictEqual(projected, {
+			attributes: [{ name: 'Новый' }, { name: 'Снаружи' }, { name: 'Добавить' }],
+			tabularSections: [{ name: 'Позиции', attributes: [{ name: 'Стоимость' }, { name: 'Единица' }] }],
+		});
 	});
 });
