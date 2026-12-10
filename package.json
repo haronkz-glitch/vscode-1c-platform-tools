@@ -15,7 +15,7 @@
     "oscript",
     "cursor"
   ],
-  "version": "0.9.31-rev1",
+  "version": "0.9.40-rev1",
   "publisher": "yellow-hammer",
   "extensionKind": [
     "workspace"
@@ -709,6 +709,19 @@
       }
     ],
     "customEditors": [
+      {
+        "viewType": "1c-platform-tools.formEditor",
+        "displayName": "Управляемая форма 1С",
+        "selector": [
+          {
+            "filenamePattern": "**/Ext/Form.xml"
+          },
+          {
+            "filenamePattern": "**/Form.form"
+          }
+        ],
+        "priority": "option"
+      },
       {
         "viewType": "1c-platform-tools.artifactPreview",
         "displayName": "Файл 1С",
@@ -5183,7 +5196,7 @@
           {
             "id": "step14-server",
             "title": "Автономный сервер",
-            "description": "Публикация файловой информационной базы: запуск, выбор сервисов, открытие в браузере и отладка.\n\n[Запустить сервер](command:1c-platform-tools.server.start)\n[Выбрать публикуемые сервисы](command:1c-platform-tools.server.selectServices)",
+            "description": "Публикация информационной базы: запуск, выбор сервисов, открытие в браузере и отладка.\n\n[Запустить сервер](command:1c-platform-tools.server.start)\n[Выбрать публикуемые сервисы](command:1c-platform-tools.server.selectServices)",
             "media": {
               "markdown": "walkthrough/step14-server.md"
             }
