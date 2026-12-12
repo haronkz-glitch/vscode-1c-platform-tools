@@ -4,6 +4,8 @@
 
 ## ID-041-01-0001 · Появление описания общего модуля
 
+Потребители — `bsp-user-messages` и `bsp-predefined-values`, метод `readCommonModuleFlags`.
+
 **Сценарий.** В Designer проверить CommonModules/Late/Ext/Module.bsl с двумя вызовами при отсутствующем CommonModules/Late.xml.
 
 ```bsl
