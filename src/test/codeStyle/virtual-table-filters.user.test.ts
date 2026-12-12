@@ -4,13 +4,17 @@ import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
-import type { QuerySemanticAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
+import { unwrapGroups } from '../../features/codeStyle/analysis/sdbl/rowBounds';
+import type { QueryExpression } from '../../features/codeStyle/analysis/sdbl/types';
+import type { QueryMetadataAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { RangeDto, RuleCheckResult, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
+import { validateRule } from '../../features/codeStyle/core/validateRule';
+import { ruleCancellation } from './ruleCancellation';
 import { readVirtualTableFixture } from './virtualTableFiltersFixture';
 
-type Context = {
-	cancellation: { isCancellationRequested: boolean };
-	analyzeQuerySemantics?: (options?: { metadata: true }) => Promise<QuerySemanticAnalysisResult>;
+type Context = ReturnType<typeof ruleCancellation> & {
+	analyzeQuerySemantics(options: { metadata: true }): Promise<QueryMetadataAnalysisResult>;
+	unwrapQueryGroups(expression: QueryExpression | null | undefined): QueryExpression | null | undefined;
 };
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
 type Expected = readonly [expression: string, action?: 'move' | 'keep' | 'choose', parameter?: string, table?: string];
@@ -44,13 +48,19 @@ function sourceText(text: string, range: RangeDto) {
 }
 
 suite('Code Style: пользовательское правило virtual-table-filters', () => {
-	let rule: Rule;
-	let apiVersion: number;
-	suiteSetup(() => {
-		({ apiVersion, rule } = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'virtual-table-filters.js')) as {
-			apiVersion: number; rule: Rule;
-		});
-	});
+	const rule = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'virtual-table-filters.js')) as Rule;
+
+	function contextFor(result: QueryMetadataAnalysisResult, cancellation = token): Context {
+		const methods = ruleCancellation(cancellation);
+		return {
+			...methods,
+			unwrapQueryGroups: expression => expression && unwrapGroups(expression, methods.checkCancellation),
+			async analyzeQuerySemantics(options) {
+				assert.deepEqual(options, { metadata: true });
+				return result;
+			},
+		};
+	}
 
 	async function runModule(text: string, expected: readonly Expected[], fields: readonly string[], packages = 1, skipped = 0) {
 		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
@@ -65,10 +75,7 @@ suite('Code Style: пользовательское правило virtual-table
 		const names = new Set(columns.flatMap(bindings => bindings.flatMap(binding =>
 			binding.kind === 'unknown' || !binding.column ? [] : [binding.column.name])));
 		for (const field of fields) { assert.ok(names.has(field), `Поле ${field} должно разрешаться по метаданным: ${text}`); }
-		const result = await rule.check({ cancellation: token, analyzeQuerySemantics: async options => {
-			assert.deepEqual(options, { metadata: true });
-			return semantic;
-		} });
+		const result = await rule.check(contextFor(semantic));
 		assert.ok(Array.isArray(result));
 		const issues = result as readonly RuleIssue[];
 		assert.equal(issues.length, expected.length, JSON.stringify(issues));
@@ -93,18 +100,36 @@ suite('Code Style: пользовательское правило virtual-table
 		return runModule(moduleText(`Запрос.Текст = ${literal(query)};`), expected, fields);
 	}
 
-	test('R32-02: контракт поставки, штатные настройки и ошибка совместимости', async () => {
-		assert.deepEqual([apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity, rule.defaultEnabled, rule.sourceKinds],
-			[1, 'virtual-table-filters', 'Перенос условий отбора в параметры виртуальных таблиц', 'queries', 'performance', 'warning', true, ['bsl']]);
+	test('R32-02: контракт поставки, штатные настройки и совместимость при загрузке', () => {
+		validateRule(rule);
+		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
+			['1.0.0', '0.9.40-rev2', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity, rule.defaultEnabled, rule.sourceKinds],
+			[2, 'virtual-table-filters', 'Перенос условий отбора в параметры виртуальных таблиц', 'queries', 'performance', 'warning', true, ['bsl']]);
 		assert.equal(rule.options, undefined);
 		assert.ok(rule.references?.some(reference => reference.title.includes('657')));
 		assert.ok(rule.references?.some(reference => reference.title.includes('733')));
-		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text: moduleText(`Запрос.Текст = ${literal(select(stock(), filter))};`) }, token), token);
-		const old = await analyzeQuerySemantics(syntax, token);
-		assert.equal(old.status, 'ready');
-		for (const analyze of [undefined, async () => old]) {
-			await assert.rejects(rule.check({ cancellation: token, analyzeQuerySemantics: analyze }), /анализ|верси|метадан/u);
-		}
+		assert.throws(() => validateRule({ ...rule, minPlatformToolsVersion: '999.0.0' }), /minPlatformToolsVersion/u);
+		assert.throws(() => validateRule({ ...rule, requires: ['unknown'] }), /requires/u);
+	});
+
+	test('Вложенные скобки сохраняют привязки и границы условия, отмена и ошибка анализа прерывают проверку', async () => {
+		const grouped = '((Ост.Склад)) = ((&Склад))';
+		const { semantic, issues } = await run(select(stock(), grouped), [[grouped]]);
+		assert.equal(issues[0].message, 'Передайте условие по полю «Склад» в параметр «Условие» ' +
+			'виртуальной таблицы «РегистрНакопления.Товары.Остатки» (псевдоним «Ост»).');
+		const failure = new Error('Ошибка чтения схемы');
+		await assert.rejects(rule.check({
+			...contextFor(semantic), analyzeQuerySemantics: async () => { throw failure; },
+		}), error => error === failure);
+		let checks = 0;
+		await assert.rejects(rule.check(contextFor(semantic, {
+			get isCancellationRequested() { return ++checks === 4; },
+		})), { code: 'cancelled' });
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text: 'Процедура Тест()' }, token), token);
+		const skipped = await analyzeQuerySemantics(syntax, token, readVirtualTableFixture);
+		assert.equal(skipped.status, 'skipped');
+		assert.deepEqual(await rule.check(contextFor(skipped)), { status: 'skipped' });
 	});
 
 	test('S01: пустые аргументы, существующий отбор и отсутствие внешнего условия', async () => {
