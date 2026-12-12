@@ -13,14 +13,12 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { sameProjectRoot } from '../../shared/workspaceProjects';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { unusedContextMethods, effective, environment, token, type Environment } from './helpers';
+import { unusedContextMethods, deferred, effective, environment, token, type Environment } from './helpers';
+import { ruleCancellation } from './ruleCancellation';
 
 const root = path.resolve(__dirname, '../../..');
 const scriptPath = path.join(root, 'user-rules', 'read-attributes-by-reference.js');
-const script = createRequire(__filename)(scriptPath) as {
-	apiVersion: number;
-	rule: RuleDefinition;
-};
+const script = createRequire(__filename)(scriptPath) as RuleDefinition;
 const reference = {
 	title: 'Чтение отдельных реквизитов объекта из базы данных',
 	url: 'https://its.1c.ru/db/content/v8std/src/300/300/i8100496.htm',
@@ -52,7 +50,7 @@ suite('Code Style: пользовательское правило read-attribut
 		const snapshot = { kind: 'bsl', uri: target.uri, text: lines.join('\n'), version: '1' } as const;
 		return {
 			...unusedContextMethods,
-			project: e.project, target, sourceVersion: snapshot.version, cancellation: token,
+			project: e.project, target, sourceVersion: snapshot.version, ...ruleCancellation(token),
 			settings: { ...effective, category: 'performance', severity: 'error' },
 			read: async () => snapshot,
 			analyzeBsl: async () => analyzeBsl(snapshot, token),
@@ -66,7 +64,7 @@ suite('Code Style: пользовательское правило read-attribut
 	}
 
 	async function assertIssues(lines: readonly string[], expected: readonly Expected[], context: RuleContext): Promise<readonly RuleIssue[]> {
-		const issues = await script.rule.check(context);
+		const issues = await script.check(context);
 		assert.ok(Array.isArray(issues), JSON.stringify(issues));
 		assert.equal(issues.length, expected.length, JSON.stringify({ lines, issues }));
 		for (const [index, [line, selection, name = selection]] of expected.entries()) {
@@ -85,6 +83,9 @@ suite('Code Style: пользовательское правило read-attribut
 
 	test('Объявляет пользовательское правило BSL, ошибку производительности и стандарт №496', () => {
 		const { rule, execution } = exportedRule(script);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.0.0', '0.9.40-rev2']);
+		assert.deepEqual(rule.requires, ['analyzeBsl', 'readBslMetadata', 'checkCancellation']);
+		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultSeverity, execution],
 			['read-attributes-by-reference', 'bsl', 'performance', ['bsl'], 'error', 'worker']);
 		assert.equal(rule.fix, undefined);
@@ -167,7 +168,65 @@ suite('Code Style: пользовательское правило read-attribut
 			'    Значение = Ссылка.Код;',
 			'КонецПроцедуры',
 		];
-		await assertIssues(lines, [[1, 'Код'], [8, 'Код']], contextFor(lines, [catalog, other], owner));
+		const context = contextFor(lines, [catalog, other], owner);
+		const reads: string[] = [];
+		await assertIssues(lines, [[1, 'Код'], [8, 'Код']], {
+			...context,
+			readBslMetadata: async (...args: [] | [string, string]) => {
+				reads.push(args.join('.'));
+				return args.length ? context.readBslMetadata(...args) : context.readBslMetadata();
+			},
+		});
+		assert.deepEqual(reads, ['', 'Catalog.Контрагенты', 'Catalog.Организации']);
+	});
+
+	test('После ветвей препроцессора повторно использует владельца и сохраняет текст цепочки без комментария', async () => {
+		const lines = [
+			'#Если Клиент Тогда',
+			'    Ссылка = Родитель;',
+			'#Иначе',
+			'    Ссылка = Справочники.контрагенты.ПустаяСсылка();',
+			'#КонецЕсли',
+			'Значение = Ссылка. // комментарий',
+			'    Родитель["Код"];',
+		];
+		let reads = 0;
+		const issues = await assertIssues(lines, [[6, 'Родитель'], [6, 'Код']], {
+			...contextFor(lines),
+			readBslMetadata: async (...args: [] | [string, string]) => {
+				assert.deepEqual(args, []);
+				reads++;
+				return catalog;
+			},
+		});
+		assert.equal(reads, 1);
+		assert.equal(issues[1].message, 'Чтение реквизита "Код" по ссылке. В серверном коде используйте '
+			+ 'ОбщегоНазначения.ЗначениеРеквизитаОбъекта(Ссылка. Родитель, "Код").');
+	});
+
+	test('При ошибках разных вариантов ссылки передаёт первую полученную ошибку', async () => {
+		const context = contextFor([
+			'Ссылка = ?(Условие, Справочники.Контрагенты.ПустаяСсылка(), Справочники.Организации.ПустаяСсылка());',
+			'Значение = Ссылка.Код;',
+		]);
+		const delayed = deferred<void>();
+		const failure = new Error('Недоступны метаданные организаций');
+		const reads: string[] = [];
+		try {
+			await assert.rejects(async () => script.check({
+				...context,
+				readBslMetadata: async (_kind?: string, name?: string) => {
+					if (!name) { return undefined; }
+					reads.push(name);
+					if (name === 'Контрагенты') {
+						await delayed.promise;
+						throw new Error('Недоступны метаданные контрагентов');
+					}
+					throw failure;
+				},
+			}), failure);
+			assert.deepEqual(reads, ['Контрагенты', 'Организации']);
+		} finally { delayed.resolve(); }
 	});
 
 	test('Учитывает ранний выход, вложенный цикл и неявное изменение переменной модуля', async () => {
@@ -228,12 +287,20 @@ suite('Code Style: пользовательское правило read-attribut
 	});
 
 	test('Сохраняет штатный пропуск анализа и отмену проверки', async () => {
-		assert.deepEqual(await script.rule.check(contextFor(['Текст = "Незакрытая строка'])), { status: 'skipped' });
+		assert.deepEqual(await script.check({
+			...contextFor(['Текст = "Незакрытая строка']),
+			readBslMetadata: async () => assert.fail('Метаданные пропущенного модуля не запрашиваются'),
+		}), { status: 'skipped' });
 		const context = contextFor(['Текст = "Строка";']);
 		const cancellation = new vscode.CancellationTokenSource();
 		try {
-			cancellation.cancel();
-			await assert.rejects(async () => script.rule.check({ ...context, cancellation: cancellation.token }), /отменена/iu);
+			const check = { ...context, ...ruleCancellation(cancellation.token) };
+			await assert.rejects(async () => script.check({
+				...check, readBslMetadata: async () => { cancellation.cancel(); return undefined; },
+			}), /отменена/iu);
+			await assert.rejects(async () => script.check({
+				...check, analyzeBsl: async () => assert.fail('Анализ после отмены не запускается'),
+			}), /отменена/iu);
 		} finally { cancellation.dispose(); }
 	});
 
@@ -257,7 +324,7 @@ suite('Code Style: пользовательское правило read-attribut
 		const commonUri = canonicalFileUri(vscode.Uri.file(await commonAttribute('Use')).toString());
 		const moduleUri = vscode.Uri.file(await e.write('Catalogs/Контрагенты/Ext/ObjectModule.bsl',
 			'ПолученныйКод = Ссылка.Код;\nПолученныйРегион = Ссылка.Регион;')).toString();
-		const definition = { ...script.rule, check: () => assert.fail('Ожидалось выполнение проверки в Worker') };
+		const definition = { ...script, check: () => assert.fail('Ожидалось выполнение проверки в Worker') };
 		const settings = { ...effective, category: definition.category, severity: 'error' } as const;
 		const { project, store } = e;
 		store.setRuleRevisions(project.key, { [definition.id]: settings.revision });

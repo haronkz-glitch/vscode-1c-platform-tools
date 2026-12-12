@@ -1,6 +1,13 @@
+// @ts-check
 'use strict';
 
-const rule = {
+//#region Манифест
+/** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
+const manifest = {
+	apiVersion: 2,
+	version: '1.0.0',
+	minPlatformToolsVersion: '0.9.40-rev2',
+	requires: ['analyzeBsl', 'readBslMetadata', 'checkCancellation'],
 	id: 'read-attributes-by-reference',
 	title: 'Чтение реквизитов по ссылке',
 	description: 'Чтение одного реквизита по ссылке может загрузить объект с табличными частями. '
@@ -15,9 +22,47 @@ const rule = {
 	defaultSeverity: 'error',
 	defaultEnabled: true,
 	sourceKinds: ['bsl'],
-	check,
 };
+//#endregion
 
+//#region Документация
+const documentation = `Правило проверяет каждый шаг цепочки в сохранённом модуле BSL по стандарту 1С №496.
+Оно отмечает чтение стандартного, прикладного или применимого общего реквизита через ссылку.
+Например, в выражении ДокументОбъект.Контрагент.ИНН отмечается ИНН, если Контрагент — ссылка
+на справочник с этим реквизитом. В квадратных скобках допустимы литерал и однозначно известное имя.
+
+Поддерживаются справочники, документы, планы обмена, счетов, видов характеристик и видов расчёта,
+бизнес-процессы и задачи. Тип определяется по метаданным, известным вызовам менеджеров и присваиваниям.
+После слияния ветвей и при составном типе реквизит должен подтверждаться у всех вариантов ссылки.
+Неизвестные типы и имена пропускаются. Если анализатор BSL пропустил модуль, его метаданные не запрашиваются.
+
+Правило не отмечает запись в конечное поле, вызов метода, табличную часть, поля объекта, структуры
+или строки таблицы, комментарии и текст запроса. Если поле содержит ссылку, следующий шаг проверяется.
+В серверном коде используйте ОбщегоНазначения.ЗначениеРеквизитаОбъекта(Контрагент, "ИНН"),
+для нескольких реквизитов одной ссылки — ОбщегоНазначения.ЗначенияРеквизитовОбъекта.
+Правило не меняет код автоматически.`;
+//#endregion
+
+//#region Изменения
+const changes = `Версия 1.0.0 переводит скрипт на API 2. Общий анализатор предоставляет токены без комментариев,
+загрузчик проверяет наличие readBslMetadata, а checkCancellation прерывает проверку при отмене.
+Сохранены условия чтения метаданных, диапазоны и порядок замечаний.`;
+//#endregion
+
+//#region Типы значений и менеджеры
+/**
+ * @typedef {import('../docs/code-style-authoring/code-style').BslToken} Token
+ * @typedef {import('../docs/code-style-authoring/code-style').BslMetadataObject} Metadata
+ * @typedef {import('../docs/code-style-authoring/code-style').RangeDto} RangeDto
+ * @typedef {{ kind: string, ref: Set<string>, object: Set<string> }} Manager
+ * @typedef {{ kind: string, name: string }} ObjectName
+ * @typedef {ObjectName & { mode: 'ref' | 'object' | 'section' | 'row', section?: string }} ObjectValue
+ * @typedef {ObjectValue | (ObjectName & { mode: 'manager', methods: Manager }) |
+ *   { mode: 'literal', literal: string } | { mode: 'structure', fields: Environment }} Variant
+ * @typedef {Variant[] | undefined} Values
+ * @typedef {Map<string, Values>} Environment
+ * @typedef {{ kind: import('../docs/code-style-authoring/code-style').BslBodyKind, start: number, content: number, end: number }} Clause
+ */
 const managerKinds = [
 	['Catalog', 'Catalogs', 'Справочники', 'code description', 'CreateItem СоздатьЭлемент CreateFolder СоздатьГруппу'],
 	['Document', 'Documents', 'Документы', 'number', 'CreateDocument СоздатьДокумент'],
@@ -30,12 +75,15 @@ const managerKinds = [
 	['BusinessProcess', 'BusinessProcesses', 'БизнесПроцессы', 'number', 'CreateBusinessProcess СоздатьБизнесПроцесс'],
 	['Task', 'Tasks', 'Задачи', 'number description', 'CreateTask СоздатьЗадачу'],
 ];
+/** @type {Record<string, string>} */
 const searchMethods = {
 	code: 'FindByCode НайтиПоКоду',
 	description: 'FindByDescription НайтиПоНаименованию',
 	number: 'FindByNumber НайтиПоНомеру',
 };
+/** @type {Map<string, Manager>} */
 const managers = new Map();
+/** @type {Map<string, string>} */
 const referenceKinds = new Map();
 for (const [kind, en, ru, searches, create] of managerKinds) {
 	const ref = new Set(['FindByAttribute НайтиПоРеквизиту GetRef ПолучитьСсылку EmptyRef ПустаяСсылка',
@@ -45,99 +93,138 @@ for (const [kind, en, ru, searches, create] of managerKinds) {
 	managers.set(ru.toLowerCase(), manager);
 	referenceKinds.set(kind.toLowerCase(), kind);
 }
+/** @param {Token} token */
 const word = (token) => token?.kind === 'word' && /^[\p{L}_]/u.test(token.text);
+/** @param {Token} token */
 const keyOf = (token) => token?.text.toLowerCase();
 const filled = new Set(['значениезаполнено', 'valueisfilled']);
 const each = new Set(['каждого', 'each']);
 const earlyLoopExit = new Set(['прервать', 'break', 'продолжить', 'continue', 'перейти', 'goto']);
+/** @param {Token} token */
 const literal = (token) => token?.kind === 'string' && /^"(?:[^"]|"")*"$/u.test(token.text)
 	? token.text.slice(1, -1).replaceAll('""', '"') : undefined;
 
+/** @param {readonly string[]} types @returns {Values} */
 function fieldTypes(types) {
 	if (!types.length) { return undefined; }
-	const values = types.map(type => {
+	/** @type {ObjectValue[]} */
+	const values = [];
+	for (const type of types) {
 		const match = /^(?:cfg:)?(\w+?)(Ref|Object)\.([\p{L}\p{M}\p{N}_]+)$/iu.exec(type);
 		const kind = match && referenceKinds.get(match[1].toLowerCase());
-		return kind ? { kind, name: match[3], mode: match[2].toLowerCase() } : undefined;
-	});
-	return values.every(Boolean) ? values : undefined;
+		if (!kind) { return undefined; }
+		values.push({ kind, name: match[3], mode: match[2].toLowerCase() === 'ref' ? 'ref' : 'object' });
+	}
+	return values;
 }
 
+/** @param {Variant} value @param {Variant} other */
+function sameVariant(value, other) {
+	if (value.mode === 'literal') { return other.mode === 'literal' && value.literal === other.literal; }
+	if (value.mode === 'structure') { return other.mode === 'structure' && value.fields === other.fields; }
+	return other.mode === value.mode && other.kind === value.kind && other.name === value.name
+		&& (other.mode === 'manager' || value.mode === 'manager' || other.section === value.section);
+}
+
+/** @param {Values[]} values @returns {Values} */
 function merge(values) {
-	if (!values.length || values.some(value => !value)) { return undefined; }
+	if (!values.length) { return undefined; }
+	/** @type {Variant[]} */
 	const merged = [];
-	for (const value of values.flat()) {
-		if (!merged.some(other => other.mode === value.mode && other.kind === value.kind && other.name === value.name
-			&& other.section === value.section && other.literal === value.literal && other.fields === value.fields)) {
-			merged.push(value);
+	for (const variants of values) {
+		if (!variants) { return undefined; }
+		for (const value of variants) {
+			if (!merged.some(other => sameVariant(value, other))) { merged.push(value); }
 		}
 	}
 	return merged;
 }
 
+/** @param {Environment} target @param {Environment[]} branches */
 function join(target, branches) {
 	for (const name of new Set(branches.flatMap(branch => [...branch.keys()]))) {
 		target.set(name, merge(branches.map(branch => branch.get(name))));
 	}
 }
 
+/** @param {Environment} environment */
 function clearStructures(environment) {
 	for (const [name, values] of environment) {
 		if (values?.some(value => value.mode === 'structure')) { environment.set(name, undefined); }
 	}
 }
+//#endregion
 
-function pairs(tokens) {
+//#region Границы выражений и ветвей
+/**
+ * @param {import('../docs/code-style-authoring/code-style').BslModel} model
+ * @param {() => void} checkCancellation
+ */
+function indexTokens(model, checkCancellation) {
+	/** @type {Map<Token, number>} */
+	const indices = new Map();
+	/** @type {Map<number, Clause[]>} */
+	const groups = new Map();
+	/** @type {Clause[][]} */
+	const directives = [];
+	/** @type {Map<number, number>} */
+	const close = new Map();
+	/** @type {[number, string][]} */
 	const stack = [];
-	const result = new Map();
-	for (const [index, token] of tokens.entries()) {
+
+	for (const [index, token] of model.codeTokens.entries()) {
+		checkCancellation();
+		if (model.bodies.length) { indices.set(token, index); }
 		if (token.text === '(' || token.text === '[') { stack.push([index, token.text === '(' ? ')' : ']']); }
 		if (token.text === ')' || token.text === ']') {
 			const open = stack.pop();
-			if (open?.[1] === token.text) { result.set(open[0], index); }
+			if (open?.[1] === token.text) { close.set(open[0], index); }
 		}
-	}
-	return result;
-}
-
-function flowGroups(model, tokens) {
-	const indices = new Map(tokens.map((token, index) => [token, index]));
-	const groups = new Map();
-	for (const body of model.bodies) {
-		const start = indices.get(body.headerStart);
-		const groupStart = indices.get(model.bodies[body.constructIndex].headerStart);
-		const clauses = groups.get(groupStart) ?? [];
-		clauses.push({ kind: body.kind, start, content: indices.get(body.headerEnd) + 1, end: indices.get(body.boundary) });
-		groups.set(groupStart, clauses);
-	}
-	const directives = [];
-	for (const [index, token] of tokens.entries()) {
 		if (token.kind !== 'preprocessor') { continue; }
 		const directive = /^#\s*(\p{L}+)/u.exec(keyOf(token))?.[1];
 		switch (directive) {
 			case 'если': case 'if':
-				directives.push([{ kind: 'if', start: index, content: index + 1 }]);
+				directives.push([{ kind: 'if', start: index, content: index + 1, end: 0 }]);
 				break;
 			case 'иначеесли': case 'elsif': case 'иначе': case 'else': {
 				const clauses = directives.at(-1);
 				if (!clauses) { break; }
-				clauses.at(-1).end = index;
+				clauses[clauses.length - 1].end = index;
 				clauses.push({ kind: directive === 'else' || directive === 'иначе' ? 'else' : 'elsif',
-					start: index, content: index + 1 });
+					start: index, content: index + 1, end: 0 });
 				break;
 			}
 			case 'конецесли': case 'endif': {
 				const clauses = directives.pop();
 				if (!clauses) { break; }
-				clauses.at(-1).end = index;
+				clauses[clauses.length - 1].end = index;
 				groups.set(clauses[0].start, clauses);
 				break;
 			}
 		}
 	}
-	return groups;
+
+	/** @param {Token} token */
+	function indexOf(token) {
+		const index = indices.get(token);
+		if (index === undefined) { throw new Error('Граница блока отсутствует в токенах BSL.'); }
+		return index;
+	}
+
+	for (const body of model.bodies) {
+		checkCancellation();
+		const groupStart = indexOf(model.bodies[body.constructIndex].headerStart);
+		const clauses = groups.get(groupStart) ?? [];
+		clauses.push({
+			kind: body.kind, start: indexOf(body.headerStart),
+			content: indexOf(body.headerEnd) + 1, end: indexOf(body.boundary),
+		});
+		groups.set(groupStart, clauses);
+	}
+	return { groups, close };
 }
 
+/** @param {Token} first @param {Token} last */
 function positionRange(first, last) {
 	const start = first.range.start;
 	const end = last.range.end;
@@ -147,44 +234,65 @@ function positionRange(first, last) {
 	} : { start, end };
 }
 
-async function check(context) {
-	const result = await context.analyzeBsl();
-	if (result.status === 'skipped') { return { status: 'skipped' }; }
-	if (!context.readBslMetadata) { return []; }
-	const { model } = result;
-	const tokens = model.tokens.filter(token => token.kind !== 'comment');
-	const groups = flowGroups(model, tokens);
-	const close = pairs(tokens);
-	const issues = [];
-	const metadata = new Map();
-	const owner = await context.readBslMetadata();
-	let globals;
+//#endregion
 
-	function checkCancellation() {
-		if (context.cancellation.isCancellationRequested) { throw new Error('Проверка отменена.'); }
+//#region Проверка
+/**
+ * @param {import('../docs/code-style-authoring/code-style').RuleContext} context
+ * @returns {Promise<import('../docs/code-style-authoring/code-style').RuleCheckResult>}
+ */
+async function check(context) {
+	const { checkCancellation } = context;
+	checkCancellation();
+	const result = await context.analyzeBsl();
+	checkCancellation();
+	if (result.status === 'skipped') { return { status: 'skipped' }; }
+
+	const { model } = result;
+	const tokens = model.codeTokens;
+	const { groups, close } = indexTokens(model, checkCancellation);
+	/** @type {import('../docs/code-style-authoring/code-style').RuleIssue[]} */
+	const issues = [];
+	const owner = await context.readBslMetadata();
+	checkCancellation();
+	/** @type {Map<string, Metadata | Promise<Metadata | undefined>>} */
+	const metadata = new Map();
+	if (owner) { metadata.set(metadataKey(owner), owner); }
+
+	//#region Метаданные и обращения
+	/** @param {ObjectName} value */
+	function metadataKey(value) {
+		return value.kind.toLowerCase() + '.' + value.name.toLowerCase();
 	}
+
+	/** @param {ObjectName} variant */
 	function object(variant) {
-		const key = [variant.kind.toLowerCase(), variant.name.toLowerCase()].join('.');
-		if (!metadata.has(key)) {
-			const current = owner?.kind.toLowerCase() === variant.kind.toLowerCase() &&
-				owner.name.toLowerCase() === variant.name.toLowerCase() ? owner : context.readBslMetadata(variant.kind, variant.name);
-			metadata.set(key, current);
+		const key = metadataKey(variant);
+		let read = metadata.get(key);
+		if (!read) {
+			read = context.readBslMetadata(variant.kind, variant.name);
+			metadata.set(key, read);
 		}
-		return metadata.get(key);
+		return read;
 	}
+
+	/** @param {number} start @param {number} end @param {RangeDto} range @param {string} name */
 	function report(start, end, range, name) {
-		const receiver = tokens.slice(start, end).map((token, index) => {
-			const previous = tokens[start + index - 1]?.range.end;
-			const position = token.range.start;
-			const separator = index && (previous.line !== position.line || previous.character !== position.character) ? ' ' : '';
-			return separator + token.text;
-		}).join('');
+		let receiver = tokens[start].text;
+		for (let index = start + 1; index < end; index++) {
+			const previous = tokens[index - 1].range.end;
+			const position = tokens[index].range.start;
+			if (previous.line !== position.line || previous.character !== position.character) { receiver += ' '; }
+			receiver += tokens[index].text;
+		}
 		const replacement = 'ОбщегоНазначения.ЗначениеРеквизитаОбъекта(' + receiver + ', "' + name + '")';
 		issues.push({
 			message: 'Чтение реквизита "' + name + '" по ссылке. В серверном коде используйте ' + replacement + '.',
 			location: { uri: model.uri, range },
 		});
 	}
+
+	/** @param {Token} token @param {Environment} environment @returns {Values} */
 	function initial(token, environment) {
 		const name = keyOf(token);
 		if (environment.has(name)) { return environment.get(name); }
@@ -195,36 +303,70 @@ async function check(context) {
 		const section = owner.tabularSections.find(section => section.name.toLowerCase() === name);
 		return section && [{ kind: owner.kind, name: owner.name, mode: 'section', section: section.name }];
 	}
+
+	/** @param {Metadata['attributes']} fields @param {string} name */
 	function findAttribute(fields, name) {
 		return fields.find(field => field.name.toLowerCase() === name || field.aliases?.some(alias => alias.toLowerCase() === name));
 	}
+
+	/**
+	 * @param {Values} values
+	 * @param {string} name
+	 * @returns {Promise<{ confirmed: boolean, next: Values }>}
+	 */
 	async function member(values, name) {
-		const results = await Promise.all((values ?? []).map(async value => {
+		if (!values) { return { confirmed: false, next: undefined }; }
+		/** @param {Variant} value @returns {Promise<{ referenceAttribute?: boolean, next?: Values }>} */
+		async function resolveVariant(value) {
 			if (value.mode === 'structure') { return { next: value.fields.get(name) }; }
-			if (!['ref', 'object', 'row'].includes(value.mode)) { return {}; }
+			if (value.mode !== 'ref' && value.mode !== 'object' && value.mode !== 'row') { return {}; }
 			const dto = await object(value);
+			checkCancellation();
 			if (!dto) { return {}; }
-			const section = value.mode === 'row' && dto.tabularSections.find(entry => entry.name === value.section);
-			const attr = findAttribute(section?.attributes ?? (value.mode === 'row' ? [] : dto.attributes), name);
+			const fields = value.mode === 'row'
+				? dto.tabularSections.find(entry => entry.name === value.section)?.attributes ?? []
+				: dto.attributes;
+			const attr = findAttribute(fields, name);
 			if (attr) { return { referenceAttribute: value.mode === 'ref', next: fieldTypes(attr.types) }; }
 			if (value.mode !== 'row') {
 				const section = dto.tabularSections.find(entry => entry.name.toLowerCase() === name);
 				if (section) { return { next: [{ ...value, mode: 'section', section: section.name }] }; }
 			}
 			return {};
-		}));
+		}
+		const results = await Promise.all(values.map(resolveVariant));
 		return { confirmed: results.length > 0 && results.every(entry => entry.referenceAttribute),
 			next: merge(results.map(entry => entry.next)) };
 	}
+
+	/** @param {Values} values @returns {Values} */
 	function rows(values) {
-		if (values?.every(value => value.mode === 'section')) { return values.map(value => ({ ...value, mode: 'row' })); }
-		return undefined;
+		if (!values) { return undefined; }
+		/** @type {ObjectValue[]} */
+		const result = [];
+		for (const value of values) {
+			if (value.mode !== 'section') { return undefined; }
+			result.push({ ...value, mode: 'row' });
+		}
+		return result;
 	}
+
+	//#endregion
+
+	//#region Выражения
+	/**
+	 * @param {number} open
+	 * @param {number} end
+	 * @param {Environment} environment
+	 * @param {boolean} [mayWrite]
+	 * @returns {Promise<Values[]>}
+	 */
 	async function argumentsOf(open, end, environment, mayWrite = false) {
 		const args = [];
 		const writable = [];
 		let start = open + 1;
 		for (let index = start; index <= end; index++) {
+			checkCancellation();
 			if (index === end || tokens[index].text === ',') {
 				args.push(await expression(start, index, environment));
 				if (mayWrite && index === start + 1 && word(tokens[start])) { writable.push(keyOf(tokens[start])); }
@@ -242,14 +384,22 @@ async function check(context) {
 		}
 		return args;
 	}
+
+	/** @param {Values} values */
 	function stringName(values) {
-		const first = values?.[0].literal;
-		return first !== undefined && values.every(value => value.literal?.toLowerCase() === first.toLowerCase()) ? first : undefined;
+		if (!values || values[0]?.mode !== 'literal') { return undefined; }
+		const first = values[0].literal;
+		const key = first.toLowerCase();
+		return values.every(value => value.mode === 'literal' && value.literal.toLowerCase() === key) ? first : undefined;
 	}
+
+	/** @param {Values[]} args @returns {Values} */
 	function structure(args) {
 		const names = stringName(args[0])?.split(',').map(name => name.trim().toLowerCase());
 		return names && [{ mode: 'structure', fields: new Map(names.map((name, index) => [name, args[index + 1]])) }];
 	}
+
+	/** @param {Variant} value @param {string} method @returns {Values} */
 	function callResult(value, method) {
 		if (value.mode === 'manager') {
 			const mode = value.methods.ref.has(method) ? 'ref' : value.methods.object.has(method) ? 'object' : undefined;
@@ -260,34 +410,46 @@ async function check(context) {
 		}
 		return undefined;
 	}
+
+	/**
+	 * @param {number} start
+	 * @param {number} end
+	 * @param {Environment} environment
+	 * @param {boolean} [write]
+	 * @returns {Promise<{ values: Values, end: number }>}
+	 */
 	async function chain(start, end, environment, write = false) {
 		const token = tokens[start];
 		const name = keyOf(token);
 		const next = tokens[start + 1];
 		const label = literal(token);
 		let index = start + 1;
+		/** @type {Values} */
 		let values;
 		const manager = managers.get(name);
+		const groupEnd = token.text === '(' ? close.get(start) : undefined;
+		const callEnd = next?.text === '(' ? close.get(index) : undefined;
 		if (manager && next?.text === '.' && word(tokens[start + 2]) &&
 			!environment.has(name) && !findAttribute(owner?.attributes ?? [], name)) {
 			values = [{ mode: 'manager', kind: manager.kind, name: tokens[start + 2].text, methods: manager }];
 			index = start + 3;
 		} else if (label !== undefined) {
 			values = [{ mode: 'literal', literal: label }];
-		} else if (token.text === '(' && close.get(start) < end) {
-			index = close.get(start) + 1;
+		} else if (groupEnd !== undefined && groupEnd < end) {
+			index = groupEnd + 1;
 			values = await expression(start + 1, index - 1, environment);
 		} else if ((name === 'новый' || name === 'new') && word(next)) {
 			index = start + 2;
 			const type = keyOf(next);
-			if (close.get(index) < end && tokens[index].text === '(') {
-				const args = await argumentsOf(index, close.get(index), environment);
-				index = close.get(index) + 1;
+			const constructorEnd = close.get(index);
+			if (constructorEnd !== undefined && constructorEnd < end && tokens[index].text === '(') {
+				const args = await argumentsOf(index, constructorEnd, environment);
+				index = constructorEnd + 1;
 				if (type === 'структура' || type === 'structure') { values = structure(args); }
 			}
-		} else if ((word(token) || token.text === '?') && next?.text === '(' && close.get(index) < end) {
-			const args = await argumentsOf(index, close.get(index), environment, token.text !== '?' && !filled.has(name));
-			index = close.get(index) + 1;
+		} else if ((word(token) || token.text === '?') && callEnd !== undefined && callEnd < end) {
+			const args = await argumentsOf(index, callEnd, environment, token.text !== '?' && !filled.has(name));
+			index = callEnd + 1;
 			if (token.text === '?' && args.length === 3) { values = merge(args.slice(1)); }
 		} else if (word(token)) {
 			values = initial(token, environment);
@@ -303,41 +465,49 @@ async function check(context) {
 				range = property.range;
 				memberName = property.text;
 				index += 2;
-				if (tokens[index]?.text === '(' && close.get(index) < end) {
+				const methodEnd = tokens[index]?.text === '(' ? close.get(index) : undefined;
+				if (methodEnd !== undefined && methodEnd < end) {
 					const method = memberName.toLowerCase();
 					const returned = merge((values ?? []).map(value => callResult(value, method)));
-					await argumentsOf(index, close.get(index), environment, !returned);
+					await argumentsOf(index, methodEnd, environment, !returned);
 					if (values?.some(value => value.mode === 'structure')) { clearStructures(environment); }
 					values = returned;
-					index = close.get(index) + 1;
+					index = methodEnd + 1;
 					continue;
 				}
-			} else if (operator === '[' && close.get(index) < end) {
+			} else if (operator === '[') {
 				const last = close.get(index);
+				if (last === undefined || last >= end) { break; }
 				const key = await expression(index + 1, last, environment);
-				memberName = stringName(key);
-				if (memberName !== undefined) {
-					let firstToken = index + 1;
-					let lastToken = last - 1;
-					while (tokens[firstToken].text === '(' && close.get(firstToken) === lastToken) {
-						firstToken++;
-						lastToken--;
-					}
-					range = positionRange(tokens[firstToken], tokens[lastToken]);
-				}
 				index = last + 1;
 				const row = rows(values);
 				if (row) { values = row; continue; }
+				memberName = stringName(key);
+				if (memberName === undefined) { values = undefined; continue; }
+				let firstToken = receiverEnd + 1;
+				let lastToken = last - 1;
+				while (tokens[firstToken].text === '(' && close.get(firstToken) === lastToken) {
+					firstToken++;
+					lastToken--;
+				}
+				range = positionRange(tokens[firstToken], tokens[lastToken]);
 			} else {
 				break;
 			}
-			if (memberName === undefined) { values = undefined; continue; }
 			const access = await member(values, memberName.toLowerCase());
 			if (access.confirmed && !(write && index === end)) { report(start, receiverEnd, range, memberName); }
 			values = access.next;
 		}
 		return { values, end: index };
 	}
+
+	/**
+	 * @param {number} start
+	 * @param {number} end
+	 * @param {Environment} environment
+	 * @param {boolean} [write]
+	 * @returns {Promise<Values>}
+	 */
 	async function expression(start, end, environment, write = false) {
 		let sole;
 		for (let index = start; index < end;) {
@@ -348,6 +518,11 @@ async function check(context) {
 		}
 		return sole;
 	}
+
+	//#endregion
+
+	//#region Объявления и присваивания
+	/** @param {number} start @param {number} end */
 	function assignment(start, end) {
 		if (!word(tokens[start])) { return undefined; }
 		let index = start + 1;
@@ -355,13 +530,19 @@ async function check(context) {
 			const token = tokens[index];
 			if (token.text === '=') { return index; }
 			if (token.text === '.' && word(tokens[index + 1])) { index += 2; }
-			else if (token.text === '[' && close.get(index) < end) { index = close.get(index) + 1; }
-			else { break; }
+			else if (token.text === '[') {
+				const last = close.get(index);
+				if (last === undefined || last >= end) { break; }
+				index = last + 1;
+			} else { break; }
 		}
 		return undefined;
 	}
+
+	/** @param {number} start @param {number} end @param {Environment} environment */
 	function declarations(start, end, environment) {
 		for (let index = start; index < end; index++) {
+			checkCancellation();
 			if (!['перем', 'var'].includes(keyOf(tokens[index])) || tokens[index - 1]?.text === '.') { continue; }
 			do {
 				if (word(tokens[++index])) { environment.set(keyOf(tokens[index]), undefined); }
@@ -369,9 +550,12 @@ async function check(context) {
 			} while (tokens[index]?.text === ',');
 		}
 	}
+
+	/** @param {number} start @param {number} end @param {Environment} incoming */
 	function withoutAssignments(start, end, incoming) {
 		const environment = new Map(incoming);
 		for (let index = start; index < end; index++) {
+			checkCancellation();
 			const previous = tokens[index - 1]?.text;
 			const next = tokens[index + 1]?.text;
 			if (tokens[index].keyword === 'for' && each.has(keyOf(tokens[index + 1])) && word(tokens[index + 2])) {
@@ -388,6 +572,8 @@ async function check(context) {
 		clearStructures(environment);
 		return environment;
 	}
+
+	/** @param {Clause} clause @param {Environment} environment */
 	function parameters(clause, environment) {
 		const open = clause.start + 2;
 		const end = close.get(open);
@@ -400,6 +586,20 @@ async function check(context) {
 			index = close.get(index) ?? index;
 		}
 	}
+	//#endregion
+
+	//#region Обход модуля
+	/** @param {Clause} clause */
+	function hasEarlyExit(clause) {
+		for (let index = clause.content; index < clause.end; index++) {
+			checkCancellation();
+			const token = tokens[index];
+			if (word(token) && earlyLoopExit.has(keyOf(token)) && tokens[index - 1]?.text !== '.') { return true; }
+		}
+		return false;
+	}
+
+	/** @type {Environment} */
 	const moduleEnvironment = new Map();
 	let declarationStart = 0;
 	for (const clauses of groups.values()) {
@@ -409,17 +609,24 @@ async function check(context) {
 		declarationStart = clause.end + 1;
 	}
 	declarations(declarationStart, tokens.length, moduleEnvironment);
-	globals = new Set(moduleEnvironment.keys());
+	let globals = new Set(moduleEnvironment.keys());
 
+	/**
+	 * @param {number} start
+	 * @param {number} end
+	 * @param {Environment} environment
+	 * @returns {Promise<void>}
+	 */
 	async function scan(start, end, environment) {
 		for (let index = start; index < end;) {
 			checkCancellation();
 			const clauses = groups.get(index);
 			if (clauses) {
 				const first = clauses[0];
-				const last = clauses.at(-1);
+				const last = clauses[clauses.length - 1];
 				switch (first.kind) {
 					case 'procedure': case 'function': {
+						/** @type {Environment} */
 						const declared = new Map();
 						parameters(first, declared);
 						declarations(first.content, first.end, declared);
@@ -454,9 +661,7 @@ async function check(context) {
 							await expression(first.start + 1, first.content - 1, loop);
 						}
 						await scan(first.content, first.end, loop);
-						const hasEarlyExit = tokens.slice(first.content, first.end).some((token, index) =>
-							word(token) && earlyLoopExit.has(keyOf(token)) && tokens[first.content + index - 1]?.text !== '.');
-						const exit = hasEarlyExit ? possibleWrites : withoutAssignments(first.start, first.content, environment);
+						const exit = hasEarlyExit(first) ? possibleWrites : withoutAssignments(first.start, first.content, environment);
 						join(environment, [exit, loop]);
 						break;
 					}
@@ -498,8 +703,17 @@ async function check(context) {
 			index = stop;
 		}
 	}
+	//#endregion
+
 	await scan(0, tokens.length, new Map(moduleEnvironment));
+	checkCancellation();
 	return issues;
 }
 
-module.exports = { apiVersion: 1, rule };
+//#endregion
+
+//#region Экспорт
+module.exports = /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */ (
+	{ ...manifest, documentation, changes, check }
+);
+//#endregion
