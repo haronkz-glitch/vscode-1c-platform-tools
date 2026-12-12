@@ -2,30 +2,29 @@ import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import type { BslAnalysisResult } from '../../features/codeStyle/analysis/bsl/types';
 import type { RuleCheckResult, RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
+import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
+import { ruleCancellation } from './ruleCancellation';
 
 const uri = 'file:///workspace/Module.bsl';
 const scope = { publicInterface: false, internalInterface: false, privateMethods: false, exportedMethods: false };
 const content = { purpose: false, minimumPurposeLength: false, parameters: false, returnValue: false, formatting: false };
 type Options = Partial<Record<keyof typeof scope | keyof typeof content, boolean> & { maxShortProcedureLines: number }>;
-type Context = {
+type Context = Pick<RuleContext, 'analyzeBsl' | 'checkCancellation'> & {
 	target: Pick<RuleContext['target'], 'uri'>;
 	settings: Pick<RuleContext['settings'], 'options'>;
 	cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
-	analyzeBsl: () => Promise<BslAnalysisResult>;
 };
 
-const { rule } = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'method-description.js')) as {
-	rule: Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
-};
+const rule = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'method-description.js')) as
+	Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
 const defaults = Object.fromEntries(Object.entries(rule.options ?? {}).map(([id, option]) => [id, option.default]));
 
 function contextFor(text: string, options: Options = {}): Context {
 	const snapshot = { kind: 'bsl', uri, version: '1', text } as const;
 	const cancellation = { isCancellationRequested: false };
 	return {
-		target: { uri }, settings: { options: { ...defaults, ...options } }, cancellation,
+		target: { uri }, settings: { options: { ...defaults, ...options } }, ...ruleCancellation(cancellation),
 		analyzeBsl: async () => analyzeBsl(snapshot, cancellation),
 	};
 }
@@ -61,6 +60,30 @@ function assertMessages(issues: RuleIssue[], expected: readonly RegExp[]) {
 }
 
 suite('Пользовательское правило «Описание процедур и функций»', () => {
+	test('API 2 сохраняет настройки и ссылки на стандарты', () => {
+		const validated = exportedRule(rule);
+		assert.equal(validated.execution, 'worker');
+		assert.equal(validated.rule, rule);
+		assert.equal(rule.apiVersion, 2);
+		assert.equal(rule.version, '1.0.0');
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev2');
+		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation']);
+		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultEnabled, rule.defaultSeverity],
+			['method-description', 'bsl', 'style', ['bsl'], true, 'warning']);
+		assert.deepEqual(rule.references?.map(({ url, points }) => [url, points]), [
+			['https://its.1c.ru/db/content/v8std/src/400/100/i8100453.htm', ['2–6']],
+			['https://its.1c.ru/db/content/v8std/src/400/100/i8100455.htm', ['1.2–1.7', '2.3', '2.6']],
+			['https://its.1c.ru/db/content/v8std/src/400/100/i8100641.htm', ['1.4–1.5']],
+		]);
+		assert.deepEqual(Object.entries(rule.options ?? {}).map(([key, option]) => [key, option.type, option.default]), [
+			...Object.keys({ ...scope, ...content }).map(key => [key, 'boolean', true]),
+			['maxShortProcedureLines', 'number', 5],
+		]);
+		assert.equal(rule.options?.maxShortProcedureLines.integer, true);
+		assert.equal(rule.options?.maxShortProcedureLines.min, 1);
+		for (const key of Object.keys(defaults)) { assert.ok(rule.documentation.includes(key)); }
+	});
+
 	test('Четыре условия применимости независимы, учитывают вложенность и не дублируют замечания', async () => {
 		const text = [
 			'#Область программныйинтерфейс', '#Region Nested',
@@ -78,7 +101,10 @@ suite('Пользовательское правило «Описание про
 		] as const) {
 			assertMissing(text, await issuesFor(text, { ...scope, ...content, [option]: true }), expected);
 		}
-		assert.deepEqual(await issuesFor(text, scope), []);
+		assert.deepEqual(await rule.check({
+			...contextFor(text, scope),
+			analyzeBsl: async () => assert.fail('Если все области выключены, анализатор не вызывается'),
+		}), []);
 	});
 
 	test('Исключение зависит от непустых физических строк и доступно только неэкспортной процедуре без параметров', async () => {
@@ -130,6 +156,23 @@ suite('Пользовательское правило «Описание про
 		assertMessages(await issuesFor(text), [short, absent]);
 		assertMessages(await issuesFor(text, { minimumPurposeLength: false }), [absent]);
 		assert.deepEqual(await issuesFor(text, { purpose: false }), []);
+	});
+
+	test('Длина назначения учитывает символы Unicode, замечания в одной позиции сохраняют порядок', async () => {
+		const text = [
+			'// 12345678😀', '// Parameters:', '//  Value -', 'Function Example(Value, Missing) Export', 'EndFunction',
+		].join('\n');
+		const location = (line: number, start: number, end: number) => ({
+			uri, range: { start: { line, character: start }, end: { line, character: end } },
+		});
+		const expected = [
+			{ message: 'Описание назначения метода содержит менее 10 символов', location: location(0, 3, 13) },
+			{ message: 'Не указан тип «Value»', location: location(2, 4, 11) },
+			{ message: 'Отсутствует описание параметра «Missing»', location: location(3, 9, 16) },
+			{ message: 'Отсутствует секция «Возвращаемое значение»', location: location(3, 9, 16) },
+		];
+		assert.deepEqual(await issuesFor(text), expected);
+		assert.deepEqual(await issuesFor(text.replace('😀', '😀1')), expected.slice(1));
 	});
 
 	test('Параметры, результат и оформление можно отключить независимо', async () => {
@@ -193,6 +236,7 @@ suite('Пользовательское правило «Описание про
 		const text = 'Procedure WithoutDoc() Export\nEndProcedure';
 		assert.deepEqual(await rule.check(contextFor(`${text}\nFunction Unfinished()`)), { status: 'skipped' });
 		const context = contextFor(text);
+		const cancelled = { code: 'cancelled', message: 'Операция отменена.' };
 		const cancellation = { isCancellationRequested: true };
 		let calls = 0;
 		const analyze = async () => {
@@ -201,10 +245,16 @@ suite('Пользовательское правило «Описание про
 			cancellation.isCancellationRequested = true;
 			return result;
 		};
-		await assert.rejects(rule.check({ ...context, cancellation, analyzeBsl: analyze }));
+		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBsl: analyze }), cancelled);
 		assert.equal(calls, 0);
 		cancellation.isCancellationRequested = false;
-		await assert.rejects(rule.check({ ...context, cancellation, analyzeBsl: analyze }));
+		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBsl: analyze }), cancelled);
 		assert.equal(calls, 1);
+
+		let checks = 0;
+		await assert.rejects(rule.check({
+			...contextFor(`${text}\n${text}`),
+			...ruleCancellation({ get isCancellationRequested() { return ++checks > 4; } }),
+		}), cancelled);
 	});
 });
