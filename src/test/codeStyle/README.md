@@ -82,11 +82,18 @@ npx vscode-test --grep 'Code Style:' --timeout 10000
 
 В обычной сборке `PUBLISH_TO_PROBLEMS` в `src/features/codeStyle/service.ts` равна `false`. Code Style показывает замечания в дереве «Ошибки» и в метаданных. Тесты публикации явно передают `true` в `new CodeStyleService(context, undefined, true)` или `registerCodeStyleFeature(context, true)`. Штатный `npm test` проверяет оба режима при исходном значении `false`.
 
-Для smoke с публикацией скопируйте рабочие исходники во временный каталог, установите там зависимости через `npm ci` и замените значение константы на `true`. В этой копии соберите VSIX командой `npm run package -- --no-dependencies --out $vsix`. Установите пакет в отдельные каталоги расширений и профиля. Укажите абсолютные пути к JAR md-sparrow и Java в `MD_SPARROW_JAR` и `MD_SPARROW_JAVA`. Затем из рабочего репозитория выполните команды с путями к `Code.exe` и каталогу расширений:
+Для проверки штатного VSIX укажите абсолютные пути к JAR md-sparrow и Java в `MD_SPARROW_JAR` и `MD_SPARROW_JAVA`. Используйте отдельные каталоги расширений и профиля. Сценарий без третьего аргумента дважды открывает проект, проверяет восстановление девяти пользовательских правил, выдачу команд Code Style для MCP и отсутствие замечаний Code Style в Problems.
 
 ```powershell
+npm run package -- --no-dependencies --out $vsix
 code --install-extension $vsix --extensions-dir $extensions --user-data-dir $testProfile --force
 node src/test/codeStyle/installedVsixSmoke.cjs $codeExecutable $extensions
+```
+
+Для проверки с публикацией в Problems скопируйте рабочие исходники во временный каталог, установите там зависимости через `npm ci` и замените значение константы на `true`. В этой копии повторите сборку и установку с отдельными путями к VSIX, каталогу расширений и профилю. Запустите три сценария.
+
+```powershell
+node src/test/codeStyle/installedVsixSmoke.cjs $codeExecutable $extensions problems
 node src/test/codeStyle/installedVsixSmoke.cjs $codeExecutable $extensions scope
 node src/test/codeStyle/installedVsixSmoke.cjs $codeExecutable $extensions changes
 ```

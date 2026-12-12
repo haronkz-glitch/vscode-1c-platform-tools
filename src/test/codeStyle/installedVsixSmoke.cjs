@@ -8,6 +8,10 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { promisify } = require('node:util');
 
 const extensionId = 'yellow-hammer.1c-platform-tools';
+const userRules = [
+	'alignment', 'block-blank-lines', 'bsp-predefined-values', 'bsp-user-messages', 'method-description',
+	'query-ambiguous-field', 'read-attributes-by-reference', 'temp-table-index', 'virtual-table-filters',
+];
 const pathKey = file => process.platform === 'win32' ? file.toLowerCase() : file;
 const exec = promisify(execFile);
 
@@ -76,7 +80,8 @@ async function verifyChanges(vscode, extension, root) {
 		const row = mode => waitFor(async () => {
 			const children = await settings.getChildren();
 			const [node] = children;
-			if (node?.kind !== 'checkMode' || node.mode !== mode || node.gitState !== 'available') { return undefined; }
+			const gitState = mode === 'changes' ? 'available' : 'unavailable';
+			if (node?.kind !== 'checkMode' || node.mode !== mode || node.gitState !== gitState) { return undefined; }
 			assert.equal(children[1]?.kind, 'scope');
 			const item = settings.getTreeItem(node);
 			assert.equal(item.label, 'Режим проверки');
@@ -167,7 +172,34 @@ exports.run = async function () {
 		} while (Date.now() < deadline);
 		assert.fail('Unexpected diagnostics: ' + JSON.stringify({ codes: [...codes], modules: [...modules], extensionIssues: extensionIssues.length }));
 	}
-	await verify(scoped);
+	const problems = process.env.SMOKE_PROBLEMS === '1';
+	if (scoped || problems) { await verify(scoped); }
+	if (!scoped) {
+		await vscode.commands.executeCommand('1c-platform-tools-code-style-issues.focus');
+		const command = async (name, params) => {
+			const response = await vscode.commands.executeCommand('1c-platform-tools.codeStyle.' + name, { wait: true, params });
+			assert.ok(response.success, response.stderr);
+			assert.doesNotMatch(JSON.stringify(response.data), /"(documentation|changes)":/);
+			return response.data.result;
+		};
+		const { rules } = await waitFor(async () => {
+			const result = await command('manage', { action: 'getSettings', section: 'rules' });
+			return result.rules?.filter(rule => rule.origin === 'user').length === userRules.length && result;
+		}, 'Installed scripts were not restored');
+		assert.deepEqual(rules.filter(rule => rule.origin === 'user').map(rule => rule.ruleId).sort(), userRules);
+		const issues = await waitFor(async () => {
+			const result = await command('getIssues', { action: 'listIssues' });
+			return result.status === 'ready' && result;
+		}, 'Installed Code Style issue snapshot did not become ready');
+		assert.ok(issues.items.some(item => item.ruleId === 'common-module-type'));
+		const bsl = issues.items.filter(item => item.ruleId === 'block-blank-lines');
+		assert.deepEqual(bsl.map(item => [path.basename(item.file).toLowerCase(), item.range.start.line]).sort(),
+			[['fallback.bsl', 1], ['fallback.bsl', 6], ['module.bsl', 1], ['module.bsl', 6]]);
+		if (!problems) {
+			assert.ok(!vscode.languages.getDiagnostics().some(([, items]) => items.some(item => item.source === '1C Code Style')));
+		}
+		console.log('Installed VSIX Code Style commands returned all user rules and both BSL boundaries per module.');
+	}
 	if (scoped) {
 		await vscode.commands.executeCommand('1c-platform-tools-code-style-settings.focus');
 		const projectKey = pathKey(root);
@@ -214,6 +246,7 @@ exports.run = async function () {
 async function launch() {
 	const { runTests } = require('@vscode/test-electron');
 	const [executable, installedDir, mode] = process.argv.slice(2);
+	assert.ok([undefined, 'problems', 'scope', 'changes'].includes(mode), 'Unexpected smoke mode: ' + mode);
 	assert.ok(executable && installedDir && process.env.MD_SPARROW_JAR && process.env.MD_SPARROW_JAVA,
 		'Expected VS Code executable, isolated extensions-dir, MD_SPARROW_JAR and MD_SPARROW_JAVA.');
 	const extensions = path.resolve(installedDir);
@@ -230,9 +263,13 @@ async function launch() {
 	try {
 		await write(path.join(harness, 'package.json'), JSON.stringify({ name: 'vsix-smoke', publisher: 'test',
 			version: '1.0.0', engines: { vscode: '*' } }));
-		await write(path.join(profile, 'User/globalStorage', extensionId, 'code-style/user-rules/installed.cjs'),
-			await fs.readFile(path.join(extensions, installed, 'user-rules/block-blank-lines.js')));
+		for (const id of ['scope', 'changes'].includes(mode) ? ['block-blank-lines'] : userRules) {
+			await write(path.join(profile, 'User/globalStorage', extensionId, 'code-style/user-rules/current', id + '.cjs'),
+				await fs.readFile(path.join(extensions, installed, 'user-rules', id + '.js')));
+		}
 		await write(path.join(profile, 'User/settings.json'), JSON.stringify({
+			'extensions.autoUpdate': false,
+			'extensions.autoCheckUpdates': false,
 			'1c-platform-tools.components.path.metadataJar': path.resolve(process.env.MD_SPARROW_JAR),
 			'1c-platform-tools.components.path.java': path.resolve(process.env.MD_SPARROW_JAVA),
 		}));
@@ -258,7 +295,8 @@ async function launch() {
 				'<ObjectBelonging>Adopted</ObjectBelonging></Properties><ChildObjects><CommonModule>Second</CommonModule>' +
 				'</ChildObjects></Configuration></MetaDataObject>');
 			await write(path.join(ext, 'CommonModules/Second.xml'), header +
-				'<CommonModule uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60004"><Properties><Name>Second</Name></Properties></CommonModule></MetaDataObject>');
+				'<CommonModule uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60004"><Properties><Name>Second</Name>' +
+				'<ReturnValuesReuse>DontUse</ReturnValuesReuse></Properties></CommonModule></MetaDataObject>');
 			await write(path.join(ext, 'CommonModules/Second/Ext/Module.bsl'), '\uFEFF' + moduleText());
 		}
 		if (mode === 'changes') {
@@ -274,6 +312,7 @@ async function launch() {
 		const launchOptions = { vscodeExecutablePath: path.resolve(executable), extensionDevelopmentPath: harness, extensionTestsPath: __filename,
 			launchArgs: [workspace, '--extensions-dir=' + extensions, '--user-data-dir=' + profile],
 			extensionTestsEnv: { SMOKE_EXTENSIONS: extensions, SMOKE_WORKSPACE: workspace,
+				...(mode === 'problems' && { SMOKE_PROBLEMS: '1' }),
 				...(mode === 'scope' && { SMOKE_SOURCE_SCOPE: '1' }),
 				...(mode === 'changes' && { SMOKE_CHECK_CHANGES: '1' }) } };
 		if (!['scope', 'changes'].includes(mode)) { await runTests(launchOptions); }
