@@ -10,13 +10,13 @@
 
 **Граница.** Сохранить отдельные кэши цели для BSL, синтаксиса запросов и двух режимов семантики, токен цели и независимые пути `read` и `readRelated`. При анализе с метаданными оставить отдельный `.then` для передачи URI каждому потребителю до завершения. Общий результат здесь не требует тождества возвращаемых обещаний.
 
-**Проверка.** `bslExecution.test.ts` (156–268, 321–417), `metadataSource.test.ts` (172–183), `workerPool.node.ts` (311–366). Дополнительно через `runTarget` вызвать только `analyzeBsl` из двух правил без последующего `read`, который маскирует пропуск регистрации. Ожидать один анализ и вход target у обоих, пустые входы у правила, читающего лишь дескриптор. Проверить отслеживание ошибки при вызове без await на неподходящей цели. См. ID-011-03-0008/0009 и ID-015-04-0004/0005.
+**Проверка.** [`bslExecution.test.ts`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/6e797007b05269e917094581e3bb94fcbba49e58/src/test/codeStyle/bslExecution.test.ts) (156–268, 321–417), [`metadataSource.test.ts`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/6e797007b05269e917094581e3bb94fcbba49e58/src/test/codeStyle/metadataSource.test.ts) (172–183), [`workerPool.node.ts`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/6e797007b05269e917094581e3bb94fcbba49e58/src/test/codeStyle/workerPool.node.ts) (311–366). Дополнительно через `runTarget` вызвать только `analyzeBsl` из двух правил без последующего `read`, который маскирует пропуск регистрации. Ожидать один анализ и вход target у обоих, пустые входы у правила, читающего лишь дескриптор. Проверить отслеживание ошибки при вызове без await на неподходящей цели. См. ID-011-03-0008/0009 и ID-015-04-0004/0005.
 
 ## ID-038-05-0002 · P3 · Переходы препроцессора
 
 В [`analysis/bsl/analyzeBsl.ts:61-141`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/6e797007b05269e917094581e3bb94fcbba49e58/src/features/codeStyle/analysis/bsl/analyzeBsl.ts#L61-L141) цикл `parseBodies` меняет два стека по разным правилам. Изолировать обработку директив в функции этого же файла. Она принимает текст, текущее тело либо undefined и стек директив, меняет только этот стек и возвращает существующий `Skipped` либо undefined. Цикл сохраняет проверку отмены, ранний возврат, переход к следующему токену и итоговую проверку обоих стеков.
 
-**Почему важно тождество.** Обычный `Else` заменяет тело при неизменной глубине и индексе конструкции. Сравнивать нужно сам `OpenBody`. Проверить `bslAnalysis.test.ts` (77–98) и дополнить случаем равной глубины, ожидая `ambiguous-structure`.
+**Почему важно тождество.** Обычный `Else` заменяет тело при неизменной глубине и индексе конструкции. Сравнивать нужно сам `OpenBody`. Проверить [`bslAnalysis.test.ts`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/6e797007b05269e917094581e3bb94fcbba49e58/src/test/codeStyle/bslAnalysis.test.ts) (77–98) и дополнить случаем равной глубины, ожидая `ambiguous-structure`.
 
 ```bsl
 If X Then
