@@ -7,6 +7,7 @@ import type { ConfigurationProperties, MetadataProperties, RuleContext, SourcePr
 import { commonModuleTypeRule } from '../../features/codeStyle/rules/metadata/common-module-type.check';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { unusedContextMethods, effective, environment, token, type Environment } from './helpers';
+import { ruleCancellation } from './ruleCancellation';
 
 const propertyKeys = [
 	'clientManagedApplication', 'clientOrdinaryApplication', 'server', 'serverCall',
@@ -53,7 +54,7 @@ function context(
 			projectKey: 'test', sourceKey: 'test-source', targetKey: 'test-target', sourceKind: 'metadata',
 			format: 'designer', uri, sourceRoot: '/', objectType: 'CommonModule', name: 'ИмяИзДерева', ...target,
 		},
-		settings: effective, cancellation: token, sourceVersion: '1',
+		settings: effective, ...ruleCancellation(token), sourceVersion: '1',
 		analyzeBsl: async () => assert.fail('Запрошен анализ BSL для метаданных'),
 		analyzeQueries: async () => assert.fail('Запрошен анализ запросов для метаданных'),
 		analyzeQuerySemantics: async () => assert.fail('Запрошен семантический анализ запросов для метаданных'),
@@ -76,6 +77,7 @@ suite('Code Style: common-module-type', () => {
 		assert.strictEqual(rule.area, 'metadata');
 		assert.strictEqual(rule.category, 'metadata');
 		assert.deepStrictEqual(rule.sourceKinds, ['metadata']);
+		assert.deepStrictEqual(rule.requires, ['read', 'readConfiguration', 'checkCancellation']);
 		assert.strictEqual(rule.defaultEnabled, true);
 		assert.strictEqual(rule.defaultSeverity, 'error');
 		assert.strictEqual(rule.options, undefined);
@@ -96,6 +98,22 @@ suite('Code Style: common-module-type', () => {
 		assert.deepStrictEqual(await rule.check({
 			...adopted, readConfiguration: async () => assert.fail('Пропущенная цель не читает конфигурацию'),
 		}), { status: 'skipped' });
+	});
+
+	test('Проверяет отмену до чтения и после каждого ожидания', async () => {
+		const input = context(flags('0110100N'), 'Test');
+		const cancellation = { ...token, isCancellationRequested: true };
+		const current = { ...input, ...ruleCancellation(cancellation) };
+		await assert.rejects(check({ ...current, read: async () => assert.fail('Проверка уже отменена') }), { code: 'cancelled' });
+		cancellation.isCancellationRequested = false;
+		await assert.rejects(check({
+			...current, read: async () => { cancellation.isCancellationRequested = true; return input.read(); },
+			readConfiguration: async () => assert.fail('Лишнее чтение конфигурации'),
+		}), { code: 'cancelled' });
+		cancellation.isCancellationRequested = false;
+		await assert.rejects(check({
+			...current, readConfiguration: async () => { cancellation.isCancellationRequested = true; return input.readConfiguration(); },
+		}), { code: 'cancelled' });
 	});
 
 	for (const [id, ru, en, values] of profiles) {
@@ -226,6 +244,7 @@ suite('Code Style: common-module-type', () => {
 				{ readConfiguration: async () => { throw new Error('Сбой чтения конфигурации'); } },
 				{ readConfiguration: async () => ({ usePurposes: [], scriptVariant: 'Unknown' }) },
 				{ readConfiguration: async () => ({ usePurposes: ['UNKNOWN'] }) },
+				{ readConfiguration: async () => ({ usePurposes: ['PersonalComputer', 'UNKNOWN'] }) },
 			]) {
 				const [invalid] = await run(overrides);
 				assert.strictEqual(invalid.status, 'error');

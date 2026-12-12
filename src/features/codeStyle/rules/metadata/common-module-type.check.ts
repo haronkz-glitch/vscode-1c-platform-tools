@@ -109,14 +109,16 @@ function isMobileOnly(usePurposes: readonly string[]): boolean {
 	if (!Array.isArray(usePurposes)) {
 		throw new SourceDataError('metadataPropertiesInvalid', 'Не удалось прочитать назначение использования конфигурации.');
 	}
-	const purposes = usePurposes.map((purpose: unknown) => {
+	let mobileOnly = usePurposes.length > 0;
+	usePurposes.forEach((purpose: unknown) => {
 		const normalized = typeof purpose === 'string' ? purpose.toUpperCase().replaceAll('_', '') : '';
-		if (!mobilePurposes.includes(normalized) && !desktopPurposes.includes(normalized)) {
+		if (desktopPurposes.includes(normalized)) {
+			mobileOnly = false;
+		} else if (!mobilePurposes.includes(normalized)) {
 			throw new SourceDataError('metadataPropertiesInvalid', 'Некорректное назначение использования конфигурации.');
 		}
-		return normalized;
 	});
-	return purposes.length > 0 && purposes.every((purpose) => mobilePurposes.includes(purpose));
+	return mobileOnly;
 }
 
 function readProperties(dto: Readonly<Record<string, unknown>>, mobile: boolean): CheckedProperty[] {
@@ -147,14 +149,15 @@ export const commonModuleTypeRule: RuleDefinition = {
 	id: 'common-module-type',
 	version: '1.0.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
-	requires: ['read', 'readConfiguration'],
+	requires: ['read', 'readConfiguration', 'checkCancellation'],
 	documentation: `Для **общих модулей**, кроме заимствованных, правило сверяет контексты выполнения, вызов сервера,
 глобальность, привилегированный режим и повторное использование возвращаемых значений с 14 профилями.
 Для исключительно мобильных конфигураций оно пропускает внешнее соединение и привилегированный режим.
 
-Если подходит хотя бы один профиль, замечания нет. Иначе правило показывает отличия от профиля,
+Если подходит хотя бы один профиль, замечания нет независимо от имени модуля. Иначе правило показывает отличия от профиля,
 выбранного по самому длинному суффиксу имени на языке конфигурации. По умолчанию профиль серверный.`,
-	changes: 'Первый выпуск в формате API 2. Проверка свойств не изменилась.',
+	changes: 'Первый выпуск в формате API 2. Проверка отмены выполняется через контекст до и после чтения. ' +
+		'Сохранены 14 профилей, выбор по суффиксу и исключения для мобильных конфигураций.',
 	title: 'Некорректный тип общего модуля',
 	description: 'Сопоставляет сочетание свойств общего модуля с 14 профилями Code Style. ' +
 		'Стандарт 469 описывает основные контексты выполнения и соглашения для специальных разновидностей модулей. ' +
@@ -176,7 +179,9 @@ export const commonModuleTypeRule: RuleDefinition = {
 	showSuccessBadge: true,
 	async check(context) {
 		if (!supportsTarget(context.target)) { return { status: 'skipped' }; }
+		context.checkCancellation();
 		const { dto } = await context.read();
+		context.checkCancellation();
 		const rawModule = dto?.commonModule;
 		if (!rawModule || typeof rawModule !== 'object' || Array.isArray(rawModule)) {
 			throw new SourceDataError('metadataPropertiesInvalid', 'Не удалось прочитать свойства общего модуля.');
@@ -188,6 +193,7 @@ export const commonModuleTypeRule: RuleDefinition = {
 			throw new SourceDataError('metadataPropertiesInvalid', 'Не удалось прочитать свойства общего модуля.');
 		}
 		const configuration = await context.readConfiguration();
+		context.checkCancellation();
 		const properties = readProperties(module, isMobileOnly(configuration.usePurposes));
 		const violation = findViolation(name, configurationLanguage(configuration.scriptVariant), properties);
 		const issues = violation ? [{
