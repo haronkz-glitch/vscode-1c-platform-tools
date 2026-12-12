@@ -231,6 +231,23 @@ suite('Code Style: общий контекст BSL', () => {
 			assert.equal(disabled.pairs[0].status, 'completed', disabled.pairs[0].error?.message ?? descriptor);
 		});
 
+		test('API 2: флаги общего модуля учитывают обычный текст рядом с CDATA, ' + format, async () => {
+			await selectCommon();
+			for (const [props, expected] of [
+				['<Server>true<![CDATA[]]></Server>', true],
+				['<Server><![CDATA[ ]]>1</Server>', true],
+				['<Server>t<![CDATA[]]>rue</Server>', true],
+				['<Server><![CDATA[true]]></Server><ServerCall>true</ServerCall>', false],
+				['<Server>true<![CDATA[]]><Other/></Server>', false],
+				['<Server>true</Server><Server>1</Server>', false],
+			] as const) {
+				const text = `<CommonModule>${edt ? props : `<Properties>${props}</Properties>`}</CommonModule>`;
+				const context = moduleInfo.createModuleInfo(e.project, e.target);
+				const flags = await context.readCommonModuleFlags(async uri => ({ uri, text, version: '1' }));
+				assert.equal(flags?.server, expected, props);
+			}
+		});
+
 		test('API 2: отсутствие файла или блока отличается от ошибки чтения, ' + format, async () => {
 			await selectCommon();
 			const read = rule('flags', { requires: ['readCommonModuleFlags'], check: async ctx => {

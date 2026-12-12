@@ -47,7 +47,13 @@ function parseFlags(text: string, format: TargetDescriptor['format']): CommonMod
 	const common = (document.metadataobject ?? document).commonmodule;
 	const properties = format === 'edt' ? common : common?.properties;
 	if (properties === undefined) { return undefined; }
-	const enabled = (value: unknown) => typeof value === 'string' && /^(true|1)$/i.test(value);
+	const enabled = (value: unknown) => {
+		// With CDATA the parser stores adjacent plain text separately, even for an empty section.
+		if (value && typeof value === 'object' && '#text' in value && '#cdata' in value && Object.keys(value).length === 2) {
+			value = value['#text'];
+		}
+		return typeof value === 'string' && /^(true|1)$/i.test(value);
+	};
 	return Object.freeze({
 		clientManagedApplication: enabled(properties.clientmanagedapplication),
 		clientOrdinaryApplication: enabled(properties.clientordinaryapplication),
