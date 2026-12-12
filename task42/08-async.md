@@ -21,3 +21,15 @@
 **Изменение.** Выделить прежний расчёт в локальную функцию. Вызов из service передаёт признак expectedRevision !== undefined. С курсором считать сразу для сохранения приоритета staleCursor. Без курсора вычислять синхронно при достижении ready, включая повторную проверку isCurrent. Не делить кэш, таймер и предел ожидания разных клиентов. Экономия пропорциональна числу фактических неготовых пробуждений без курсора.
 
 **Проверка.** Несколько читателей, поток событий и таймер, смена ревизии при сборке страницы, устаревший курсор до pending или ошибки, retry с прежним общим дедлайном 60 с, dispose, отсутствие новых сканов. Сверить счётчики построения каталога и хэша, resultsReadiness.test.ts (16–91), codeStyleWorkspace.test.ts (160–217, 286) и [контракт #23](../task23/03-readiness.md).
+
+## ID-042-08-0004 · P3 · Анализ · Прямая привязка поля
+
+В [`resolveQueryFields.ts:75-78`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/analysis/sdbl/resolveQueryFields.ts#L75-L78) и [`resolveQueryFields.ts:117-120`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/analysis/sdbl/resolveQueryFields.ts#L117-L120) сначала получить прежнее доказательство из sourceField. Вызывать followQueryPath только для непустого хвоста, при длине пути больше width + 1 или 1 соответственно. Для прямых полей Код и Т.Код функция в [`queryFieldPath.ts:34-35`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/analysis/sdbl/queryFieldPath.ts#L34-L35) возвращает исходное значение. Для N прямых привязок исчезнут N пустых срезов, вызовов async и внутренних ожиданий.
+
+Сохранить проверку impossible, внешний await bindField, порядок чтения схем, setImmediate и отмену. Сравнить итоговую модель, неоднозначные и скрытые имена, пустую схему, реальные разыменования, диагностики и последовательность загрузок. См. querySemantics.test.ts, query-ambiguous-field.user.test.ts (74–129), методику замеров task38-sdbl.md.
+
+## ID-042-08-0005 · Исследование · Запоздалый отказ при смене словаря
+
+В [`queryMetadataSource.ts:159-168`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/sources/queryMetadataSource.ts#L159-L168) один слот словаря используется между проектами. Последовательность разных загрузок A₁ → B → A₂ с той же меткой A позволяет позднему отказу A₁ удалить текущий A₂. Третий запрос A₃ тогда повторно открывает JAR вместо ожидания A₂.
+
+Рассмотреть сравнение идентичности обещания names в catch, без изменения ключей и размера кэша. В этом порядке четыре чтения превращаются в три. **Это меняет исход при втором отказе.** A₃ разделит отказ A₂ вместо возможности самостоятельно получить данные. До согласования оставить прежнее поведение. В queryMetadataSource.test.ts проверить оба исхода A₂, смену версии, отмену, общий результат A₃ и отдельную попытку A₄ после отказа актуального A₂.
