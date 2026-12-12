@@ -14,6 +14,7 @@ import { registerRules } from '../../features/codeStyle/rules/registerRules';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { environment, token } from './helpers';
+import { ruleCancellation } from './ruleCancellation';
 import { checked, context, ownerDto, taskDto, typeDto } from './storedFieldTypesHelpers';
 
 const catalog = 'cfg:CatalogRef.Номенклатура';
@@ -32,6 +33,7 @@ suite('Code Style: db-object-ref-non-ref-type', () => {
 		assert.equal(rule.defaultSeverity, 'warning');
 		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual(rule.sourceKinds, ['metadata']);
+		assert.deepEqual(rule.requires, ['read', 'checkCancellation']);
 		assert.equal(rule.options, undefined);
 		assert.equal(rule.fix, undefined);
 	});
@@ -58,6 +60,17 @@ suite('Code Style: db-object-ref-non-ref-type', () => {
 			assert.deepEqual(result.unverifiedPropertyKeys, unverified ? [propertyKey] : []);
 		});
 	}
+
+	test('Прерывает проверку после чтения и учитывает неизвестный тип, повторённый в typeSets', async () => {
+		const unknown = 'cfg:НераскрытыйТип.Имя';
+		const input = context(ownerDto([{ name: 'Поле', type: typeDto([unknown], [unknown]) }]));
+		const cancellation = { ...token, isCancellationRequested: false };
+		await assert.rejects(checked(rule, {
+			...input, ...ruleCancellation(cancellation),
+			read: async () => { cancellation.isCancellationRequested = true; return input.read(); },
+		}), { code: 'cancelled' });
+		assert.deepEqual(await checked(rule, input), { issues: [], checkedPropertyKeys: [], unverifiedPropertyKeys: [propertyKey] });
+	});
 
 	test('Учитывает все семейства R и точные типы N', async () => {
 		const families = ['CatalogRef', 'DocumentRef', 'ExchangePlanRef', 'BusinessProcessRef', 'BusinessProcessRoutePointRef',

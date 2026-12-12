@@ -1,20 +1,21 @@
 import { PLATFORM_TOOLS_VERSION } from '../../core/ruleVersions';
 import type { RuleDefinition, RuleIssue } from '../../core/types';
-import { checkCancellation, readStoredFields, supportsStoredFields, supportsStoredObjectType } from './stored-field-types';
+import { readStoredFields, supportsStoredFields, supportsStoredObjectType } from './stored-field-types';
 
 export const dbObjectAnyRefTypeRule: RuleDefinition = {
 	apiVersion: 2,
 	id: 'db-object-anyref-type',
 	version: '1.0.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
-	requires: ['read'],
+	requires: ['read', 'checkCancellation'],
 	documentation: `Правило проверяет **хранимые поля** объектов и табличных частей, реквизиты адресации задач,
 измерения и ресурсы регистров. Заимствованные объекты, табличные части и поля исключены.
 
 Одно замечание на поле перечисляет обобщённые ссылки, например \`AnyRef\` или \`CatalogRef\` без имени справочника.
 Правило не раскрывает определяемые типы и характеристики. Если есть нераскрытые типы и обобщённая ссылка
 не найдена, поле остаётся непроверенным. Исключения для универсальных механизмов оценивает разработчик.`,
-	changes: 'Первый выпуск в формате API 2. Условия проверки типов не изменились.',
+	changes: 'Первый выпуск в формате API 2. При обходе полей и типов используется общая проверка отмены. ' +
+		'Сохранены классификация типов, порядок имён и учёт непроверенных полей.',
 	title: 'Обобщённый ссылочный тип реквизита',
 	description: 'Выявляет обобщённые ссылочные типы хранимых реквизитов. Они расширяют набор возможных таблиц, ' +
 		'из-за чего в запросах могут возникать лишние соединения и снижаться производительность. ' +
@@ -40,8 +41,12 @@ export const dbObjectAnyRefTypeRule: RuleDefinition = {
 		const checkedPropertyKeys: string[] = [];
 		const unverifiedPropertyKeys: string[] = [];
 		for (const { propertyKey, label, types, opaque } of fields) {
-			checkCancellation(context);
-			const broad = types.filter(({ kind }) => kind === 'broadReference').map(({ name }) => name);
+			context.checkCancellation();
+			const broad: string[] = [];
+			for (const { name, kind } of types) {
+				context.checkCancellation();
+				if (kind === 'broadReference') { broad.push(name); }
+			}
 			if (broad.length > 0) {
 				const message = `${label}: обобщённые ссылочные типы (${broad.join(', ')}). ` +
 					'Рекомендуется указать конкретные допустимые ссылочные типы.';

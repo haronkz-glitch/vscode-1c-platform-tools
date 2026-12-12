@@ -4,6 +4,7 @@ import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { freezeSnapshot, SourceDataError } from '../../features/codeStyle/core/sourceVersion';
 import { dbObjectAnyRefTypeRule as rule } from '../../features/codeStyle/rules/metadata/db-object-anyref-type.check';
 import { registerRules } from '../../features/codeStyle/rules/registerRules';
+import { ruleCancellation } from './ruleCancellation';
 import { checked, context, ownerDto, taskDto, typeDto } from './storedFieldTypesHelpers';
 
 const broadTypes = [
@@ -23,6 +24,7 @@ suite('Code Style: db-object-anyref-type', () => {
 		assert.equal(rule.defaultSeverity, 'warning');
 		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual(rule.sourceKinds, ['metadata']);
+		assert.deepEqual(rule.requires, ['read', 'checkCancellation']);
 		assert.equal(rule.options, undefined);
 		assert.equal(rule.fix, undefined);
 	});
@@ -148,7 +150,7 @@ suite('Code Style: db-object-anyref-type', () => {
 				{ get name() { cancellation.cancel(); return 'Первое'; }, type: typeDto(['xs:boolean']) },
 				{ get name() { return assert.fail('Следующее поле не читается'); } },
 			]));
-			await assert.rejects(checked(rule, { ...input, cancellation: cancellation.token }), { code: 'cancelled' });
+			await assert.rejects(checked(rule, { ...input, ...ruleCancellation(cancellation.token) }), { code: 'cancelled' });
 		} finally { cancellation.dispose(); }
 	});
 });

@@ -1,20 +1,21 @@
 import { PLATFORM_TOOLS_VERSION } from '../../core/ruleVersions';
 import type { RuleDefinition, RuleIssue } from '../../core/types';
-import { checkCancellation, readStoredFields, supportsStoredFields, supportsStoredObjectType } from './stored-field-types';
+import { readStoredFields, supportsStoredFields, supportsStoredObjectType } from './stored-field-types';
 
 export const dbObjectRefNonRefTypeRule: RuleDefinition = {
 	apiVersion: 2,
 	id: 'db-object-ref-non-ref-type',
 	version: '1.0.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
-	requires: ['read'],
+	requires: ['read', 'checkCancellation'],
 	documentation: `Правило проверяет **хранимые поля** объектов и табличных частей, реквизиты адресации задач,
 измерения и ресурсы регистров. Заимствованные объекты, табличные части и поля исключены.
 
 Замечание возникает, когда поле допускает одновременно конкретную или обобщённую ссылку и нессылочный тип,
 например строку или число. Если сочетание не обнаружено, но остались нераскрытые типы, например характеристики,
 поле остаётся непроверенным. Правило не оценивает объём таблицы и использование поля в запросах.`,
-	changes: 'Первый выпуск в формате API 2. Условия проверки типов не изменились.',
+	changes: 'Первый выпуск в формате API 2. При обходе полей и типов используется общая проверка отмены. ' +
+		'Сохранены классификация типов, порядок имён и учёт непроверенных полей.',
 	title: 'Смешение ссылочных и нессылочных типов реквизита',
 	description: 'Выявляет смешение ссылочных и нессылочных типов хранимых реквизитов, которое может замедлять запросы. ' +
 		'Пункт 1.1 стандарта 728 относится к реквизитам, используемым в соединениях, отборах и сортировке. ' +
@@ -40,9 +41,14 @@ export const dbObjectRefNonRefTypeRule: RuleDefinition = {
 		const checkedPropertyKeys: string[] = [];
 		const unverifiedPropertyKeys: string[] = [];
 		for (const { propertyKey, label, types, opaque } of fields) {
-			checkCancellation(context);
-			const references = types.filter(({ kind }) => kind === 'broadReference' || kind === 'reference').map(({ name }) => name);
-			const nonReferences = types.filter(({ kind }) => kind === 'nonReference').map(({ name }) => name);
+			context.checkCancellation();
+			const references: string[] = [];
+			const nonReferences: string[] = [];
+			for (const { name, kind } of types) {
+				context.checkCancellation();
+				if (kind === 'broadReference' || kind === 'reference') { references.push(name); }
+				if (kind === 'nonReference') { nonReferences.push(name); }
+			}
 			const violation = references.length > 0 && nonReferences.length > 0;
 			if (violation) {
 				const message = `${label}: составной тип смешивает ссылочные (${references.join(', ')}) и ` +

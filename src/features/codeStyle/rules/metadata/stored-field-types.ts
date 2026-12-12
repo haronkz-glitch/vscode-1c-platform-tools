@@ -119,26 +119,23 @@ function text(value: unknown, label: string): string {
 	return value;
 }
 
-export function checkCancellation(context: RuleContext): void {
-	if (context.cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-}
-
 function readTypes(value: unknown, context: RuleContext, label: string): Pick<StoredField, 'types' | 'opaque'> {
 	const type = record(value, `Ожидалось описание типа (${label}).`);
 	const typeIds = type.typeIds === undefined ? [] : collection(type.typeIds, `${label}: typeIds`);
 	const types = new Map<string, StoredField['types'][number]>();
 	let opaque = typeIds.length > 0;
 	for (const typeId of typeIds) {
-		checkCancellation(context);
+		context.checkCancellation();
 		text(typeId, `${label}: typeIds`);
 	}
 	for (const part of ['types', 'typeSets'] as const) {
 		for (const item of collection(type[part], `${label}: ${part}`)) {
-			checkCancellation(context);
+			context.checkCancellation();
 			const name = text(item, `${label}: ${part}`);
 			const canonical = canonicalType(name);
-			const kind = classify(canonical);
-			if (!types.has(canonical)) { types.set(canonical, { name, kind }); }
+			const existing = types.get(canonical);
+			const kind = existing?.kind ?? classify(canonical);
+			if (!existing) { types.set(canonical, { name, kind }); }
 			if (kind === 'opaque' || (part === 'typeSets' && kind === 'unrecognized')) { opaque = true; }
 		}
 	}
@@ -158,13 +155,13 @@ export function supportsStoredFields(target: TargetDescriptor): boolean {
 
 export async function readStoredFields(context: RuleContext): Promise<readonly StoredField[] | undefined> {
 	if (!supportsStoredFields(context.target)) { return undefined; }
-	checkCancellation(context);
+	context.checkCancellation();
 	validateBelonging(context.target.objectBelonging);
 	if (context.target.metadata?.schemaSupported === false) {
 		throw new SourceDataError('unsupportedSource', 'Формат выгрузки метаданных не поддерживается.');
 	}
 	const snapshot = await context.read();
-	checkCancellation(context);
+	context.checkCancellation();
 	const dto = record(snapshot.dto, 'Ожидались свойства объекта метаданных.');
 	if (isAdoptedNode(dto)) { return undefined; }
 	const objectType = normalizeMetadataObjectType(context.target.objectType ?? '');
@@ -175,7 +172,7 @@ export async function readStoredFields(context: RuleContext): Promise<readonly S
 	const fields = new Map<string, StoredField>();
 	const collectFields = (rows: unknown, part: StoredFieldCollection, section?: string): void => {
 		for (const item of collection(rows, part)) {
-			checkCancellation(context);
+			context.checkCancellation();
 			const row = record(item, `Ожидалось описание поля (${part}).`);
 			if (isAdoptedNode(row)) { continue; }
 			const name = text(row.name, `имени поля (${part})`);
@@ -192,7 +189,7 @@ export async function readStoredFields(context: RuleContext): Promise<readonly S
 	} else {
 		const sections = new Set<string>();
 		for (const item of collection(dto.tabularSections, 'tabularSections')) {
-			checkCancellation(context);
+			context.checkCancellation();
 			const section = record(item, 'Ожидалось описание табличной части.');
 			if (isAdoptedNode(section)) { continue; }
 			const name = text(section.name, 'имени табличной части');
