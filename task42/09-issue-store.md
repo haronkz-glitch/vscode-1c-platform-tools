@@ -16,6 +16,8 @@
 
 **Проверка.** Сравнить полную структуру и порядок собственных ключей, включая ошибки, мутации исходного и возвращённого значений, 101-й запуск при queued/running, отбор истории, изменения Git, правил и источников, invalidateProject и dispose. Не сокращать историю, не менять события и полноту. См. issueStore.test.ts (103, 407–467), planner.test.ts (211–231), scheduler.test.ts (367), service.test.ts (229). Усложнение допустимо только при подтверждении затрат сериализации, пика и удержания после сборки мусора.
 
+**Уточнение к 0002.** invalidateLayout оставляет устаревшую историю. Фактическое освобождение контролировать на removeProject, при смене области Git и dispose. Сохранить срок жизни и статус записей.
+
 ## ID-042-09-0003 · P2 · Анализ · Повторная запись равной пары
 
 В [`issueStore.ts:91-104`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L91-L104) признак changed для успешно завершённой пары учитывает глубокое равенство замечаний. При повторном приёме [`issueStore.ts:663-695`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L663-L695) снова копирует K уже совпавших замечаний. Для completed при наличии previous и строго changed=false проверить возможность оставить приватную previous.issues. Не применять этот путь, если меняется наблюдаемый порядок собственных полей. Одного глубокого равенства для произвольных входов недостаточно.
@@ -28,11 +30,9 @@
 
 Временные ссылки O(K) вместо O(U), сам обход остаётся линейным даже для постороннего файла. Отличать отсутствие потомков (undefined) от найденного каталога без зависимостей ([]). Сохранить rescheduleAffected для пустого списка и обработку удаления корня даже при K=0. Проверить skipped-only, общие ключи, пустой источник, чужой файл, повторное удаление и повторный вход из подписчика. См. events.test.ts (450, 468, 500), issueIndex.test.ts (103–139).
 
-**Уточнение к 0002.** invalidateLayout оставляет устаревшую историю. Фактическое освобождение контролировать на removeProject, при смене области Git и dispose. Сохранить срок жизни и статус записей.
-
 ## ID-042-09-0005 · P3 · Анализ · Канонизация в одиночной записи
 
-В [`issueStore.ts:468-520`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L468-L520) и [`issueStore.ts:645-731`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L645-L731) на штатной успешной паре метаданных с configurationVersion возможны пять преобразований одного raw URI самой целью Store. Использовать уже существующий bslBatchUriResolver в рамках одного commit или deactivatePair. Передавать его к isTicketCurrent, verifyCurrentVersions и applyEntry, для descriptorOnly получать актуальное поколение по каноническому ключу. Не переносить между вызовами состояние диска, доверенных корней, поколений и dirty.
+В [`issueStore.ts:468-520`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L468-L520) и [`issueStore.ts:645-731`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L645-L731) на штатной успешной паре метаданных с configurationVersion возможны пять преобразований одного исходного URI цели внутри Store. Использовать уже существующий bslBatchUriResolver в рамках одного commit или deactivatePair. Передавать его к isTicketCurrent, verifyCurrentVersions и applyEntry, для descriptorOnly получать актуальное поколение по каноническому ключу. Не переносить между вызовами состояние диска, доверенных корней, поколений и dirty.
 
 Для одного совпавшего исходного URI оценка прямых преобразований внутри Store — с пяти до одного. Не убирать собственную проверку persistedVersion, оба этапа isTicketCurrent и allowDirty. Сверить счётчик, алиасы путей, изменение XML и удаление при ожидании, отсутствие файла и ошибки доступа в issueUriContext.test.ts (15), metadataSource.test.ts (357–378), issueStore.test.ts (74, 194).
 
