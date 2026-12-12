@@ -147,7 +147,7 @@ export class CodeStyleEngine {
 				this.ruleProjects.set(project, ruleProject);
 			}
 			const data: TargetData = { project: ruleProject, target: descriptor, targetUri: sources.targetUri, sourceVersion, prefetched };
-			const source: RequestSource = (_id, request) => sources.request(request, targetToken, token, sourceVersion);
+			const source: RequestSource = (id, request) => sources.request(request, targetToken, token, sourceVersion, id);
 			const ready = refs.filter(ref => keepActive(ref.id));
 			let executed: readonly WorkerPair[];
 			if (runtime && ready.every((ref): ref is RuleRef & { settings: EffectiveRuleSettings } => ref.kind !== 'host')) {

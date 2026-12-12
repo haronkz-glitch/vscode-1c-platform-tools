@@ -22,7 +22,7 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { effective, token, type Environment } from './helpers';
 
-function rights(flag: boolean, value?: boolean) {
+export function rights(flag: boolean, value?: boolean) {
 	const grant = value === undefined ? '' :
 		`<right><name>InteractiveDelete</name><value>${value}</value><restrictionByCondition><condition>Test</condition></restrictionByCondition></right>`;
 	return `<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.21">
@@ -34,24 +34,27 @@ function rights(flag: boolean, value?: boolean) {
 </Rights>`;
 }
 
-async function fixture(e: Environment, format: 'designer' | 'edt') {
+export async function roleFixture(e: Environment, format: 'designer' | 'edt', additional: string[][] = []) {
 	const designer = format === 'designer';
 	e.project.layout.configuration = { dir: e.dir, name: 'Test', format, isExtension: false };
-	const object = async (kind: string, name: string, n: number, children = '') => {
-		const uuid = '00000000-0000-4000-8000-00000000000' + n;
+	const object = async (kind: string, name: string, n: number, children = '', properties = '') => {
+		const uuid = '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 		const group = kind === 'Configuration' ? '' : kind + 's/';
 		return designer ? e.write(group + name + '.xml',
-			`<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21"><${kind} uuid="${uuid}"><Properties>` +
-			`<Name>${kind === 'Configuration' ? 'Test' : name}</Name></Properties><ChildObjects>${children}</ChildObjects></${kind}></MetaDataObject>`)
+			'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" ' +
+			`xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.21"><${kind} uuid="${uuid}"><Properties>` +
+			`<Name>${kind === 'Configuration' ? 'Test' : name}</Name>${properties}</Properties><ChildObjects>${children}</ChildObjects></${kind}></MetaDataObject>`)
 			: e.write(`src/${group}${name}/${name}.mdo`,
 				`<mdclass:${kind} xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="${uuid}">` +
-				`<name>${kind === 'Configuration' ? 'Test' : name}</name>${children}</mdclass:${kind}>`);
+				`<name>${kind === 'Configuration' ? 'Test' : name}</name>${properties}${children}</mdclass:${kind}>`);
 	};
 	if (!designer) { await fs.unlink(path.join(e.dir, 'Configuration.xml')); }
 	const configure = (extra = false, role = true) => object('Configuration', 'Configuration', 1,
-		[['Catalog', 'Goods'], ['Role', 'Other'], ...(role ? [['Role', 'Test']] : []), ...(extra ? [['Catalog', 'Extra']] : [])]
-			.map(([kind, name]) => designer ? `<${kind}>${name}</${kind}>` :
-				`<${kind.toLowerCase()}s>${kind}.${name}</${kind.toLowerCase()}s>`).join(''));
+		[['Catalog', 'Goods'], ['Role', 'Other'], ...(role ? [['Role', 'Test']] : []), ...(extra ? [['Catalog', 'Extra']] : []), ...additional]
+			.map(([kind, name]) => {
+				const group = kind[0].toLowerCase() + kind.slice(1) + 's';
+				return designer ? `<${kind}>${name}</${kind}>` : `<${group}>${kind}.${name}</${group}>`;
+			}).join(''));
 	await configure();
 	await object('Catalog', 'Goods', 2);
 	await object('Role', 'Other', 3);
@@ -109,7 +112,7 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 export async function checkRoleRightsFormat(e: Environment, format: 'designer' | 'edt', jar: string,
 	rules: RuleRegistry, sources: SourceRegistry, planner: ScanPlanner) {
 	const { root, project, store } = e;
-	const { role, file, configure, object } = await fixture(e, format);
+	const { role, file, configure, object } = await roleFixture(e, format);
 	const uri = canonicalFileUri(fileUri(file));
 	const targetKey = targetKeyOf(sourceRoots(project)[0], 'metadata', role);
 	const scripts = ['right-interactive-delete', 'right-delete', 'right-predefined-data-deletion']
@@ -119,15 +122,7 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 	const provider = new MetadataSourceProvider(createMockExtensionContext(root, root), key => store.inventoryRevision(key));
 	sources.register(provider);
 	const reads = mock.method(provider, 'readRoleRights');
-	const getConfiguration = vscode.workspace.getConfiguration;
-	const config = mock.method(vscode.workspace, 'getConfiguration', (...[section, scope]: Parameters<typeof getConfiguration>) => {
-		const settings = getConfiguration(section, scope);
-		if (section !== '1c-platform-tools' || !(scope instanceof vscode.Uri) || !sameProjectRoot(scope.fsPath, root)) { return settings; }
-		const paths: Record<string, string> = {
-			'components.path.metadataJar': jar, 'components.path.java': process.env.MD_SPARROW_JAVA ?? 'java',
-		};
-		return { ...settings, get: (key: string, fallback?: unknown) => paths[key] ?? settings.get(key, fallback) } as vscode.WorkspaceConfiguration;
-	});
+	const config = metadataRuntime(root, jar);
 	let sequence = 0;
 	const scan = async (partial = true, ruleIds = [script.id]) => planner.scan({ projectRoot: root, ruleIds,
 		...partial ? { mode: 'partial', files: [uri] } : { mode: 'full' } }, 'rights-' + ++sequence, sequence, token);
@@ -258,4 +253,16 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 		status.dispose();
 		await stopMdSparrowResidents();
 	}
+}
+
+export function metadataRuntime(root: string, jar: string) {
+	const getConfiguration = vscode.workspace.getConfiguration;
+	return mock.method(vscode.workspace, 'getConfiguration', (...[section, scope]: Parameters<typeof getConfiguration>) => {
+		const settings = getConfiguration(section, scope);
+		if (section !== '1c-platform-tools' || !(scope instanceof vscode.Uri) || !sameProjectRoot(scope.fsPath, root)) { return settings; }
+		const paths: Record<string, string> = {
+			'components.path.metadataJar': jar, 'components.path.java': process.env.MD_SPARROW_JAVA ?? 'java',
+		};
+		return { ...settings, get: (key: string, fallback?: unknown) => paths[key] ?? settings.get(key, fallback) } as vscode.WorkspaceConfiguration;
+	});
 }

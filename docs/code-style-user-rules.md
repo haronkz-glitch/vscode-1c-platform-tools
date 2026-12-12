@@ -137,6 +137,47 @@ async function check(context) {
 
 Поле `key` стабильно при смене происхождения права. В текущем выпуске `location` указывает на начало файла прав (0:0), поскольку md-sparrow не возвращает диапазоны записей.
 
+### Свойства и связи объектов метаданных
+
+С версии `0.9.40-rev6` правила API 2 для целей `metadata` могут запрашивать свойства и связи независимо друг от друга. Добавьте используемые методы в `requires`. Передайте полное внутреннее имя объекта, например `Document.Sale`, или идентичность из предыдущего ответа. Платформа разрешает имя без учёта регистра в пределах состава источников проекта.
+
+Оба метода возвращают неизменяемый снимок. В результате `ready` поле `object` содержит вид `kind`, короткое имя `name`, полное имя `fullName`, представление `displayName`, `uri` и ключи `sourceKey`, `targetKey`. По этим ключам можно обратиться к тому же объекту. Для отсутствующего или неоднозначного имени, неподдерживаемой цели или неприменимой связи возвращается `skipped` с причиной `reason`. Ошибки чтения и отмена прерывают проверку.
+
+`readMetadataProperties` возвращает в `properties` все доступные свойства объекта из `cf-md-object-get`. Набор полей зависит от вида объекта, формата и версии md-sparrow. Если значение отсутствует, не подменяйте его значением `false`. При неподтверждённом действующем составе `complete` равно `false`, свойств нет, а `incomplete` содержит ключ и причину.
+
+```js
+const sale = await context.readMetadataProperties('Document.Sale');
+context.checkCancellation();
+if (sale.status === 'ready' && sale.complete) {
+    const records = sale.properties?.document?.registerRecords;
+    // Список доступен отдельно от метода связей.
+}
+```
+
+`readMetadataRelations` поддерживает связь `documentPostingRegisters`. Направление `outgoing` возвращает регистры документа, `incoming` — документы регистра. В `objects` находятся готовые идентичности в порядке полных имён. Пустой массив при `complete: true` означает отсутствие связей. Если список неполный, используйте `incomplete.key` и ключи затронутых проверок в `unverifiedPropertyKeys`.
+
+```js
+const registers = await context.readMetadataRelations('Document.Sale', 'documentPostingRegisters', 'outgoing');
+context.checkCancellation();
+
+const links = await context.readMetadataRelations('AccumulationRegister.Stock', 'documentPostingRegisters', 'incoming');
+context.checkCancellation();
+if (links.status === 'ready' && links.complete) {
+    for (const object of links.objects) {
+        const result = await context.readMetadataProperties(object);
+        context.checkCancellation();
+        if (result.status === 'ready' && result.complete) {
+            const posting = result.properties?.document?.posting;
+            // md-sparrow 0.8.0 возвращает ALLOW или DENY, поле может отсутствовать.
+        }
+    }
+}
+```
+
+В Designer и EDT индекс строится по `document.registerRecords` всех документов, независимо от прав роли и фильтра Git. Методы используют одни и те же снимки свойств. Для регистров сведений md-sparrow 0.8.0 возвращает `register.writeMode` со значениями `RECORDER_SUBORDINATE` и `INDEPENDENT`. Значения `document.postInPrivilegedMode` и `document.unpostInPrivilegedMode` могут быть `false`, в том числе если поставщик применил умолчание.
+
+Платформа учитывает основную конфигурацию и связанные расширения. Для однозначных собственных объектов доступны свойства, для связей внутри одного источника — подтверждённые пары. Платформа не моделирует активность расширений. Для заимствованных объектов, расширений без подтверждённой базовой конфигурации и связей между разными источниками действующие значения или полнота списка могут остаться неизвестными. Если нельзя определить движения документа, любой список входящих связей может быть неполным.
+
 ### Модули BSL
 
 Для BSL-цели `await context.analyzeBsl()` разбирает текст сохранённого файла. Несохранённые изменения редактора в снимок не входят. В одном запуске все правила этого модуля получают один неизменяемый результат. Разбор выполняется при первом запросе, а следующий запуск строит модель заново.

@@ -79,10 +79,41 @@ export interface TargetSnapshot {
 	readonly text?: string;
 	readonly dto?: MetadataProperties;
 }
-export type MetadataProperties = Readonly<Record<string, unknown>> & (
+export type MetadataProperties = Readonly<Record<string, unknown>> & {
+	readonly document?: Readonly<Record<string, unknown>> & {
+		readonly posting?: 'ALLOW' | 'DENY';
+		readonly postInPrivilegedMode?: boolean;
+		readonly unpostInPrivilegedMode?: boolean;
+		readonly registerRecords?: readonly string[];
+	};
+	readonly register?: Readonly<Record<string, unknown>> & {
+		readonly writeMode?: 'INDEPENDENT' | 'RECORDER_SUBORDINATE';
+	};
+} & (
 	{ readonly name: string; readonly version: string } |
 	{ readonly kind: string; readonly internalName: string; readonly commonModule?: Readonly<Record<string, unknown>> }
 );
+
+export interface MetadataObjectIdentity {
+	readonly sourceKey: string;
+	readonly targetKey: string;
+	readonly kind: string;
+	readonly name: string;
+	readonly fullName: string;
+	readonly displayName: string;
+	readonly uri: string;
+}
+export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey'>;
+export type MetadataDirection = 'incoming' | 'outgoing';
+type MetadataSkipped = { readonly status: 'skipped'; readonly reason: string };
+type MetadataReady = {
+	readonly status: 'ready';
+	readonly object: MetadataObjectIdentity;
+	readonly complete: boolean;
+	readonly incomplete?: { readonly key: string; readonly reason: string };
+};
+export type MetadataRelationsReadResult = MetadataSkipped | (MetadataReady & { readonly objects: readonly MetadataObjectIdentity[] });
+export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties });
 export interface DependencySnapshot {
 	readonly uri: string;
 	readonly version: string;
@@ -133,6 +164,11 @@ export interface SourceProvider {
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<BslMetadataObject | undefined>;
 	readRoleRights?(project: ProjectRef, target: TargetDescriptor,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<RoleRightsSnapshot>;
+	readMetadataProperties?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object): Promise<MetadataPropertiesReadResult>;
+	readMetadataRelations?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
+		direction: MetadataDirection, fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken,
+		consumer?: object): Promise<MetadataRelationsReadResult>;
 	readQueryTable?(project: ProjectRef, target: TargetDescriptor, name: readonly string[],
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<QueryTableSchema | undefined>;
 }
@@ -296,6 +332,9 @@ export interface RuleContext {
 	readBslMetadata(): Promise<BslMetadataObject | undefined>;
 	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
 	readRoleRights(): Promise<RoleRightsReadResult>;
+	readMetadataProperties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
+	readMetadataRelations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
+		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
@@ -310,6 +349,7 @@ export interface RuleReference {
 export type RuleInput = 'target' | 'configuration';
 export const RULE_CONTEXT_METHODS = [
 	'read', 'readConfiguration', 'readRelated', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics',
+	'readMetadataProperties', 'readMetadataRelations',
 	'readBslMetadata', 'readRoleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
 ] as const satisfies readonly (keyof RuleContext)[];
 export type RuleContextMethod = typeof RULE_CONTEXT_METHODS[number];

@@ -14,6 +14,7 @@ import { baseConfiguration } from './bslMetadataSource';
 import type { MetadataSourceProvider } from './metadataSource';
 import { fileUri, prepareProjectSources, sameFile } from './projectSource';
 import { roleRightsCatalog, roleRightsData } from './roleRightsDto';
+import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
 
 type Token = vscode.CancellationToken;
 type Catalog = ReturnType<typeof roleRightsCatalog>;
@@ -25,12 +26,6 @@ type Composition = {
 	baseRoles: Set<string>;
 	dependencies: Map<string, string>;
 };
-type Entry<T> = { stamp: string; value: Promise<T> };
-
-function checkCancellation(token: Token): void {
-	if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-}
-
 function stale(): never {
 	throw new SourceDataError('staleSource', 'Состав метаданных или права роли изменились во время чтения.');
 }
@@ -41,30 +36,6 @@ async function readJson(runtime: MdSparrowRuntime, params: MdSparrowParams, cwd:
 	checkCancellation(token);
 	if (result.exitCode !== 0) { throw new Error(result.stderr.trim() || result.stdout.trim() || 'Ошибка чтения ' + params.op); }
 	return JSON.parse(result.stdout) as unknown;
-}
-
-/** Share in-flight reads without propagating the first caller's cancellation to other targets. */
-async function shared<T>(cache: Map<string, Entry<T>>, key: string, stamp: string, token: Token,
-	read: () => Promise<T>, reusable: (value: T) => boolean): Promise<T> {
-	checkCancellation(token);
-	const previous = cache.get(key);
-	const entry = previous?.stamp === stamp ? previous : {
-		stamp, value: read().catch(error => { checkCancellation(token); throw error; }),
-	};
-	cache.set(key, entry);
-	try {
-		const value = await entry.value;
-		if (!reusable(value) && cache.get(key) === entry) { cache.delete(key); }
-		checkCancellation(token);
-		return value;
-	} catch (error) {
-		if (cache.get(key) === entry) { cache.delete(key); }
-		checkCancellation(token);
-		if (entry === previous && error instanceof SourceDataError && error.code === 'cancelled') {
-			return shared(cache, key, stamp, token, read, reusable);
-		}
-		throw error;
-	}
 }
 
 export class RoleRightsSource {

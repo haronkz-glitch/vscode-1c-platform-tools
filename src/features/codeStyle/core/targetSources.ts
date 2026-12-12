@@ -34,6 +34,7 @@ export class TargetSources {
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
 	private missingRights?: string;
 	private readonly related = new Map<string, RelatedFile>();
+	private readonly metadataDependencies = new Map<string, { uris: Set<string>; fileVersion: (uri: string) => Promise<string> }>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
 		private readonly provider: SourceProvider, private readonly generationOf: (uri: string) => number,
@@ -96,7 +97,7 @@ export class TargetSources {
 	}
 
 	async request(req: SourceRequest, token: vscode.CancellationToken, runToken: vscode.CancellationToken,
-		version: string): Promise<SourceValue> {
+		version: string, ruleId?: string): Promise<SourceValue> {
 		try {
 			if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 			switch (req.kind) {
@@ -113,6 +114,27 @@ export class TargetSources {
 					return { kind: 'decodedBslTarget', text };
 				}
 				case 'readConfiguration': return await this.readConfiguration(runToken);
+				case 'readMetadataProperties':
+				case 'readMetadataRelations': {
+					if (!ruleId) { throw new SourceDataError('workerFailed', 'Не указан потребитель метаданных.'); }
+					// Keep the shared document list in Host instead of sending it for every register.
+					let dependencies = this.metadataDependencies.get(ruleId);
+					if (!dependencies) {
+						const uris = new Set<string>();
+						dependencies = { uris, fileVersion: raw => {
+							const uri = canonicalFileUri(raw);
+							uris.add(uri);
+							return this.file(uri).version;
+						} };
+						this.metadataDependencies.set(ruleId, dependencies);
+					}
+					const { fileVersion } = dependencies;
+					const result = req.kind === 'readMetadataProperties'
+						? this.provider.readMetadataProperties?.(this.project, this.target, req.object, fileVersion, token, dependencies)
+						: this.provider.readMetadataRelations?.(this.project, this.target, req.object, req.relationKind, req.direction,
+							fileVersion, token, dependencies);
+					return result ? await result : { status: 'skipped', reason: 'Источник метаданных недоступен.' };
+				}
 				case 'readRoleRights':
 				case 'readBslMetadata':
 				case 'readQueryTable': {
@@ -195,8 +217,9 @@ export class TargetSources {
 		if (pair.usedInputs.includes('target') && !targetRead || pair.usedInputs.includes('configuration') && !this.configurationRead) {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
 		}
-		if (!this.configuration && !pair.missingCommonModule && !pair.usedRelatedUris.length) { return []; }
 		const used = new Set(pair.usedRelatedUris);
+		for (const uri of this.metadataDependencies.get(pair.ruleId)?.uris ?? []) { used.add(uri); }
+		if (!this.configuration && !pair.missingCommonModule && !used.size) { return []; }
 		let missing: string | undefined;
 		if (pair.missingCommonModule) {
 			const expected = createModuleInfo(this.project, this.target).commonModuleUri();

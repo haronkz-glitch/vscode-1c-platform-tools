@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { checkRoleRightsFormat } from './roleRightsFormats';
+import { checkMetadataObjects } from './metadataObjectsFormats';
 import { environment, type Environment, rule, token, deferred } from './helpers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
@@ -69,6 +70,12 @@ suite('Code Style: Planner', () => {
 			if (!jar) { this.skip(); }
 			this.timeout(60_000);
 			await checkRoleRightsFormat(e, format, jar, rules, sources, planner);
+		});
+		test('ID-046: свойства и связи метаданных, ' + format, async function () {
+			const jar = process.env.MD_SPARROW_JAR;
+			if (!jar) { this.skip(); }
+			this.timeout(60_000);
+			await checkMetadataObjects(e, format, jar, rules, sources, planner);
 		});
 	}
 

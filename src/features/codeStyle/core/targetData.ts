@@ -1,8 +1,14 @@
 import type { RoleRightsSnapshot } from './roleRights';
+import type { MetadataDirection, MetadataObjectRef, MetadataPropertiesReadResult, MetadataRelationsReadResult } from './types';
 import type { BslMetadataObject, BslMetadataName, CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
 	PairStatus, ProjectRef, PropertyCoverage, RuleInput, RuleIssue, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan } from './types';
 
 export type { WorkerBslReadPlan } from './types';
+
+export function validMetadataRef(value: MetadataObjectRef): boolean {
+	return typeof value === 'string' ? !!value : !!value && typeof value === 'object' && !Array.isArray(value) &&
+		typeof value.sourceKey === 'string' && !!value.sourceKey && typeof value.targetKey === 'string' && !!value.targetKey;
+}
 
 export interface ModuleBinding {
 	readonly kind: 'module';
@@ -15,6 +21,8 @@ export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
 export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration' } |
 	{ kind: 'readRoleRights' } |
+	{ kind: 'readMetadataProperties'; object: MetadataObjectRef } |
+	{ kind: 'readMetadataRelations'; object: MetadataObjectRef; relationKind: 'documentPostingRegisters'; direction: MetadataDirection } |
 	{ kind: 'readBslMetadata'; object?: BslMetadataName } |
 	{ kind: 'readQueryTable'; name: readonly string[] } |
 	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[]; optional?: true } |
@@ -24,7 +32,7 @@ export type BslMetadataRead = { readonly object?: BslMetadataObject; readonly ur
 export type QueryTableRead = { readonly schema?: QueryTableSchema; readonly uris: readonly string[] };
 export type RoleRightsRead = { readonly snapshot: RoleRightsSnapshot; readonly uris: readonly string[] };
 export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
-	DecodedBslTarget | RoleRightsRead | BslMetadataRead | QueryTableRead;
+	DecodedBslTarget | RoleRightsRead | BslMetadataRead | QueryTableRead | MetadataPropertiesReadResult | MetadataRelationsReadResult;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Resource<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
 

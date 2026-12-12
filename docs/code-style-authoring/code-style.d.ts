@@ -5,6 +5,7 @@ export type RuleCategory = 'style' | 'metadata' | 'performance' | 'security' | '
 export type SourceKind = 'bsl' | 'metadata' | 'form' | 'query' | 'rights';
 export type Severity = 'error' | 'warning' | 'information' | 'hint';
 export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
+	| 'readMetadataProperties' | 'readMetadataRelations'
 	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'readBslMetadata' | 'readRoleRights' | 'checkCancellation'
 	| 'moduleInfo' | 'readCommonModuleFlags' | 'createBranchTracker' | 'unwrapQueryGroups';
 
@@ -85,6 +86,9 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	readBslMetadata(): Promise<BslMetadataObject | undefined>;
 	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
 	readRoleRights(): Promise<RoleRightsReadResult>;
+	readMetadataProperties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
+	readMetadataRelations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
+		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
@@ -246,10 +250,41 @@ export interface TargetSnapshot {
 	readonly dto?: MetadataProperties;
 }
 
-export type MetadataProperties = Readonly<Record<string, unknown>> & (
+export type MetadataProperties = Readonly<Record<string, unknown>> & {
+	readonly document?: Readonly<Record<string, unknown>> & {
+		readonly posting?: 'ALLOW' | 'DENY';
+		readonly postInPrivilegedMode?: boolean;
+		readonly unpostInPrivilegedMode?: boolean;
+		readonly registerRecords?: readonly string[];
+	};
+	readonly register?: Readonly<Record<string, unknown>> & {
+		readonly writeMode?: 'INDEPENDENT' | 'RECORDER_SUBORDINATE';
+	};
+} & (
 	{ readonly name: string; readonly version: string } |
 	{ readonly kind: string; readonly internalName: string; readonly commonModule?: Readonly<Record<string, unknown>> }
 );
+
+export interface MetadataObjectIdentity {
+	readonly sourceKey: string;
+	readonly targetKey: string;
+	readonly kind: string;
+	readonly name: string;
+	readonly fullName: string;
+	readonly displayName: string;
+	readonly uri: string;
+}
+export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey'>;
+export type MetadataDirection = 'incoming' | 'outgoing';
+type MetadataSkipped = { readonly status: 'skipped'; readonly reason: string };
+type MetadataReady = {
+	readonly status: 'ready';
+	readonly object: MetadataObjectIdentity;
+	readonly complete: boolean;
+	readonly incomplete?: { readonly key: string; readonly reason: string };
+};
+export type MetadataRelationsReadResult = MetadataSkipped | (MetadataReady & { readonly objects: readonly MetadataObjectIdentity[] });
+export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties });
 
 export interface DependencySnapshot {
 	readonly uri: string;

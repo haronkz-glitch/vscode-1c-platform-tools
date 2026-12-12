@@ -10,6 +10,8 @@ import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult } from '.
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/types';
 import { freezeSnapshot } from './freezeSnapshot';
 import { roleRightsResult } from './roleRights';
+import { validMetadataRef } from './targetData';
+import type { MetadataPropertiesReadResult, MetadataRelationsReadResult } from './types';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
 import type { BslMetadataRead, CompactIssue, QueryTableRead, RequestSource, Resource, RoleRightsRead, RuleBinding, TargetData, WorkerPair } from './targetData';
@@ -167,6 +169,25 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
 				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
 				analyzeQuerySemantics: semantics,
+				readMetadataProperties: object => track((async () => {
+					assertActive();
+					if (target.sourceKind !== 'metadata' || !validMetadataRef(object)) {
+						return freezeSnapshot({ status: 'skipped' as const, reason: 'Цель или объект метаданных недоступны.' });
+					}
+					const snapshot = await source(ruleId, { kind: 'readMetadataProperties', object }) as MetadataPropertiesReadResult;
+					assertActive();
+					return freezeSnapshot(snapshot);
+				})()),
+				readMetadataRelations: (object, relationKind, direction) => track((async () => {
+					assertActive();
+					if (target.sourceKind !== 'metadata' || !validMetadataRef(object) || relationKind !== 'documentPostingRegisters' ||
+						(direction !== 'incoming' && direction !== 'outgoing')) {
+						return freezeSnapshot({ status: 'skipped' as const, reason: 'Запрошенная связь недоступна для этой цели.' });
+					}
+					const snapshot = await source(ruleId, { kind: 'readMetadataRelations', object, relationKind, direction }) as MetadataRelationsReadResult;
+					assertActive();
+					return freezeSnapshot(snapshot);
+				})()),
 				readRoleRights: () => track((async () => {
 					assertActive();
 					if (target.sourceKind !== 'metadata' || target.isSourceRoot || target.objectType !== 'Role') {

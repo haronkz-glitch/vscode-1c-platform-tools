@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { completeIssue, validIssueLocation } from '../core/completeIssue';
+import { validMetadataRef } from '../core/targetData';
 import type { CompactIssue, DecodedBslTarget, ExecuteTarget, RequestSource, SourceRequest, SourceValue,
 	WorkerBslReadReceipt, WorkerPair, WorkerResult } from '../core/targetData';
 import type { CancellationToken } from 'vscode';
@@ -119,6 +120,13 @@ export function isDecodedBslTarget(value: unknown): value is DecodedBslTarget {
 export function validRequest(request: SourceRequest): boolean {
 	switch (request?.kind) {
 		case 'readRoleRights': return Object.keys(request).length === 1;
+		case 'readMetadataProperties':
+		case 'readMetadataRelations': {
+			const { object } = request;
+			return validMetadataRef(object) &&
+				(request.kind === 'readMetadataProperties' || request.relationKind === 'documentPostingRegisters' &&
+					(request.direction === 'incoming' || request.direction === 'outgoing'));
+		}
 		case 'readTarget':
 		case 'readConfiguration': return true;
 		case 'readBslMetadata': return request.object === undefined ||

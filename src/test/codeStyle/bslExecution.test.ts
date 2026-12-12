@@ -14,6 +14,7 @@ import * as errors from '../../features/codeStyle/core/sourceError';
 import * as trust from '../../shared/workspaceTrust';
 import * as objectPaths from '../../shared/objectPaths';
 import * as roleRights from '../../features/codeStyle/core/roleRights';
+import * as targetData from '../../features/codeStyle/core/targetData';
 import type * as runner from '../../features/codeStyle/core/targetRunner';
 import * as sources from '../../features/codeStyle/core/targetSources';
 import type { CodeStyleEngine } from '../../features/codeStyle/core/engine';
@@ -54,6 +55,7 @@ suite('Code Style: общий контекст BSL', () => {
 		relatedReads = [];
 		ownershipChecks = [];
 		targetRunner = await loadSubject<typeof runner>('core/targetRunner.ts', {
+			'./targetData': targetData,
 			'./roleRights': roleRights,
 			'../analysis/bsl/branchTracker': branchTracker, '../analysis/bsl/moduleInfo': moduleInfo,
 			'../analysis/sdbl/rowBounds': rowBounds,
