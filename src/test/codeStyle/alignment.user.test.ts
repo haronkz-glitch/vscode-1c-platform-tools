@@ -4,19 +4,16 @@ import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import type { RuleCheckResult, RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
+import { ruleCancellation } from './ruleCancellation';
 
-type CheckContext = Pick<RuleContext, 'read' | 'analyzeBsl'> & {
+type CheckContext = Pick<RuleContext, 'analyzeBsl' | 'checkCancellation'> & {
 	readonly target: Pick<RuleContext['target'], 'uri'>;
 	readonly settings: Pick<RuleContext['settings'], 'options'>;
 	readonly cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
 };
 
-const script = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'alignment.js')) as {
-	apiVersion: number;
-	rule: Omit<RuleDefinition, 'check'> & {
-		check(context: CheckContext): Promise<RuleCheckResult>;
-	};
-};
+const script = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'alignment.js')) as
+	Omit<RuleDefinition, 'check'> & { check(context: CheckContext): Promise<RuleCheckResult> };
 const uri = 'file:///workspace/Module.bsl';
 const optionTitles = {
 	alignAssignments: 'Присваивание свойствам объекта',
@@ -24,7 +21,7 @@ const optionTitles = {
 	alignStructureInsertions: 'Заполнение структуры',
 };
 const defaultOptions = Object.fromEntries(
-	Object.entries(script.rule.options ?? {}).map(([key, option]) => [key, option.default]),
+	Object.entries(script.options ?? {}).map(([key, option]) => [key, option.default]),
 );
 
 function contextFor(lines: readonly string[], options: Partial<Record<keyof typeof optionTitles, boolean>> = {}): CheckContext {
@@ -33,8 +30,7 @@ function contextFor(lines: readonly string[], options: Partial<Record<keyof type
 	return {
 		target: { uri },
 		settings: { options: { ...defaultOptions, ...options } },
-		cancellation,
-		read: async () => snapshot,
+		...ruleCancellation(cancellation),
 		analyzeBsl: async () => analyzeBsl(snapshot, cancellation),
 	};
 }
@@ -44,7 +40,7 @@ type ExpectedIssue = readonly [line: number, character: number, token: string, t
 async function assertIssues(
 	lines: readonly string[], expected: readonly ExpectedIssue[], context = contextFor(lines),
 ): Promise<void> {
-	const issues = await script.rule.check(context);
+	const issues = await script.check(context);
 	assert.ok(Array.isArray(issues), 'Ожидался массив замечаний');
 	assert.equal(issues.length, expected.length, JSON.stringify({ lines, issues }));
 	const anchors = new Set<string>();
@@ -53,6 +49,7 @@ async function assertIssues(
 		assert.equal(location.uri, uri);
 		assert.equal(fix, undefined);
 		assert.ok(typeof anchor === 'string' && anchor.length > 0 && !anchors.has(anchor), String(anchor));
+		assert.equal(anchor, `${line}:${character}`);
 		anchors.add(anchor);
 		assert.deepEqual(location.range, {
 			start: { line, character },
@@ -83,8 +80,13 @@ suite('Code Style: пользовательское правило alignment', (
 	test('ID-021-03-0002 — CommonJS-модуль проходит штатную валидацию', async () => {
 		const { rule, execution } = exportedRule(script);
 		assert.equal(execution, 'worker');
-		assert.equal(script.apiVersion, 1);
-		assert.deepEqual(Object.keys(script).sort(), ['apiVersion', 'rule']);
+		assert.equal(rule, script);
+		assert.equal(rule.apiVersion, 2);
+		assert.equal(rule.version, '1.0.0');
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev2');
+		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation']);
+		assert.ok(!('rule' in script));
+		for (const key of Object.keys(optionTitles)) { assert.ok(rule.documentation.includes(key)); }
 		assert.deepEqual(
 			[rule.id, rule.title, rule.area, rule.category, rule.sourceKinds, rule.prefetch, rule.defaultEnabled, rule.defaultSeverity],
 			['alignment', 'Выравнивание кода', 'bsl', 'style', ['bsl'], ['target'], true, 'warning'],
@@ -94,7 +96,7 @@ suite('Code Style: пользовательское правило alignment', (
 			Object.entries(rule.options ?? {}).map(([key, { type, title, default: value }]) => [key, type, title, value]),
 			Object.entries(optionTitles).map(([key, title]) => [key, 'boolean', title, true]),
 		);
-		const result = script.rule.check(contextFor([]));
+		const result = script.check(contextFor([]));
 		assert.ok(result instanceof Promise);
 		assert.deepEqual(await result, []);
 	});
@@ -241,6 +243,14 @@ suite('Code Style: пользовательское правило alignment', (
 
 	test('ID-021-03-0012 — Одно замечание на строку в порядке исходного текста', async () => {
 		await assertIssues(mixedLines, mixedIssues, { ...contextFor(mixedLines), target: { uri: 'file:///target.bsl' } });
+		const result = await script.check(contextFor(['O.A=1;', 'O.B=2;', 'O.Insert("A",1);', 'O.Insert("B",2);',
+			'O.SetParameter("A",1);', 'O.SetParameter("B",2);']));
+		assert.ok(Array.isArray(result));
+		assert.deepEqual(result.map(issue => issue.message), [
+			'Перед знаком = требуется табуляций: 1.', 'Перед знаком = требуется табуляций: 1.',
+			'Перед значением в вызове Вставить требуется табуляций: 1.', 'Перед значением в вызове Вставить требуется табуляций: 1.',
+			'Перед значением параметра запроса требуется табуляций: 1.', 'Перед значением параметра запроса требуется табуляций: 1.',
+		]);
 	});
 
 	test('ID-021-03-0013 — Направления независимо отключаются настройками', async () => {
@@ -271,22 +281,30 @@ suite('Code Style: пользовательское правило alignment', (
 		};
 		await assertIssues(mixedLines, mixedIssues, countingContext);
 		assert.equal(calls, 1);
-		assert.deepEqual(await script.rule.check(contextFor([...mixedLines, 'Text = "Unclosed'])), { status: 'skipped' });
+		assert.deepEqual(await script.check(contextFor([...mixedLines, 'Text = "Unclosed'])), { status: 'skipped' });
 
+		const cancelled = { code: 'cancelled', message: 'Операция отменена.' };
 		const cancellation = { isCancellationRequested: true };
-		await assert.rejects(script.rule.check({ ...countingContext, cancellation }), /Проверка отменена/u);
+		await assert.rejects(script.check({ ...countingContext, ...ruleCancellation(cancellation) }), cancelled);
 		assert.equal(calls, 1);
 		cancellation.isCancellationRequested = false;
-		await assert.rejects(script.rule.check({
+		await assert.rejects(script.check({
 			...countingContext,
-			cancellation,
+			...ruleCancellation(cancellation),
 			analyzeBsl: async () => {
 				const analysis = await countingContext.analyzeBsl();
 				cancellation.isCancellationRequested = true;
 				return analysis;
 			},
-		}), /Проверка отменена/u);
+		}), cancelled);
 		assert.equal(calls, 2);
+
+		let checks = 0;
+		await assert.rejects(script.check({
+			...countingContext,
+			...ruleCancellation({ get isCancellationRequested() { return ++checks > 10; } }),
+		}), cancelled);
+		assert.equal(calls, 3);
 	});
 
 	test('ID-021-03-0017 — Многострочные операторы и диагностика на первой строке', async () => {

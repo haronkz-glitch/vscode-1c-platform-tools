@@ -1,28 +1,143 @@
+// @ts-check
 'use strict';
 
-const TAB_SIZE = 4;
-const IDENTIFIER = /^[\p{L}_][\p{L}\p{M}\p{Nd}_]*$/u;
+//#region Манифест
+/** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
+const manifest = {
+	apiVersion: 2,
+	version: '1.0.0',
+	minPlatformToolsVersion: '0.9.40-rev2',
+	requires: ['analyzeBsl', 'checkCancellation'],
+	id: 'alignment',
+	title: 'Выравнивание кода',
+	description: 'Проверяет выравнивание табуляцией присваиваний свойствам одного объекта, параметров одного запроса и последовательных вызовов Вставить со строковым ключом у одного объекта (в том числе структуры или соответствия).',
+	area: 'bsl',
+	category: 'style',
+	sourceKinds: ['bsl'],
+	prefetch: ['target'],
+	defaultEnabled: true,
+	defaultSeverity: 'warning',
+};
+//#endregion
 
-function checkCancellation(cancellation) {
-	if (cancellation.isCancellationRequested) {
-		throw new Error('Проверка отменена.');
-	}
+//#region Документация
+const documentation = `В модуле BSL проверяются группы из двух и более соседних операторов одного вида.
+Все три настройки включены по умолчанию и действуют независимо.
+
+- **alignAssignments** проверяет отступ перед знаком = в присваиваниях свойствам.
+  Простые переменные пропускаются. Значение может начинаться на следующей строке.
+- **alignQueryParameters** проверяет отступ после запятой перед вторым аргументом
+  УстановитьПараметр или SetParameter. Имя параметра может быть выражением.
+- **alignStructureInsertions** проверяет тот же отступ у Вставить или Insert.
+  Ключом должен быть один строковый литерал. Тип объекта не определяется, поэтому
+  проверяются также соответствия. Числовые и вычисляемые ключи пропускаются.
+
+Для обоих вызовов нужны ровно два непустых аргумента. Знак = или начало второго
+аргумента должны быть на первой строке оператора. Продолжения выражения, включая
+пустые строки и комментарии внутри него, не влияют на выравнивание.
+
+Операторы группы имеют одинаковый визуальный отступ и общего получателя
+(имя или цепочка имён через точку без учёта регистра, без вызовов и индексов).
+Следующий оператор начинается на строке сразу после завершающей точки с запятой.
+Конечный комментарий допустим. Операторы на общей строке пропускаются.
+Пустая строка, отдельный комментарий, другая операция, директива или граница
+блока разделяют группы, даже если соседняя проверка отключена.
+
+Шаг табуляции равен четырём колонкам. Самая длинная левая часть с учётом
+отступа требует одного TAB, остальные дополняются до той же колонки только TAB.
+Даже при совпадении колонок пробелы в этом промежутке дают замечание.
+У каждой ошибки указано требуемое число табуляций. Если выключить все три
+настройки, правило пропустит анализ модуля.`;
+//#endregion
+
+//#region Изменения
+const changes = `1.0.0 — первый нумерованный выпуск. Правило перешло на API 2 и штатную отмену.
+Вместо отдельных обходов и сортировки замечаний все включённые проверки выполняются
+за один проход по операторам. Настройки и критерии выравнивания сохранены.`;
+//#endregion
+
+//#region Параметры
+/** @satisfies {import('../docs/code-style-authoring/code-style').RuleOptions} */
+const options = {
+	alignAssignments: {
+		type: 'boolean',
+		title: 'Присваивание свойствам объекта',
+		description: 'Проверять табуляции перед знаком присваивания в группе свойств одного объекта.',
+		default: true,
+	},
+	alignQueryParameters: {
+		type: 'boolean',
+		title: 'Параметры запроса',
+		description: 'Проверять табуляции перед значениями параметров одного запроса.',
+		default: true,
+	},
+	alignStructureInsertions: {
+		type: 'boolean',
+		title: 'Заполнение структуры',
+		description: 'Проверять табуляции перед значениями в вызовах Вставить со строковым ключом у одного объекта, включая структуры и соответствия.',
+		default: true,
+	},
+};
+//#endregion
+
+//#region Проверка
+/**
+ * @typedef {import('../docs/code-style-authoring/code-style').BslModel} BslModel
+ * @typedef {import('../docs/code-style-authoring/code-style').BslToken} BslToken
+ * @typedef {import('../docs/code-style-authoring/code-style').RuleContext<typeof options>} Context
+ * @typedef {Context['checkCancellation']} CheckCancellation
+ * @typedef {{ first: number, last: number, endLine: number }} Statement
+ * @typedef {{ receiver: string, member: string, next: number }} Chain
+ * @typedef {{ prefix: BslToken, point: BslToken }} Alignment
+ * @typedef {(tokens: readonly BslToken[], statement: Statement, chain: Chain, checkCancellation: CheckCancellation) => Alignment | undefined} Matcher
+ * @typedef {{ option: keyof typeof options, run: Matcher, messageStart: string }} Check
+ */
+
+/** @type {Check[]} */
+const checks = [
+	{ option: 'alignAssignments', run: checkAssignments, messageStart: 'Перед знаком =' },
+	{ option: 'alignQueryParameters', run: checkQueryParameters, messageStart: 'Перед значением параметра запроса' },
+	{ option: 'alignStructureInsertions', run: checkStructureInsertions, messageStart: 'Перед значением в вызове Вставить' },
+];
+
+/**
+ * @param {Context} context
+ * @returns {Promise<import('../docs/code-style-authoring/code-style').RuleCheckResult>}
+ */
+async function check(context) {
+	const { checkCancellation, settings } = context;
+	checkCancellation();
+	const enabled = checks.filter(({ option }) => settings.options[option]);
+	if (enabled.length === 0) { return []; }
+	const result = await context.analyzeBsl();
+	checkCancellation();
+	if (result.status === 'skipped') { return { status: 'skipped' }; }
+	return checkGroups(result.model, enabled, checkCancellation);
 }
+//#endregion
 
-function isSymbol(token, text) {
-	return token?.kind === 'symbol' && token.text === text;
-}
+//#region Границы операторов
+/**
+ * @typedef {{ text: string, depth: number, previous?: Closer }} Closer
+ * @typedef {{ first: number, malformed: boolean, closer?: Closer }} OpenStatement
+ * @typedef {{ entry?: OpenStatement, exit?: OpenStatement, hasElse?: boolean }} Condition
+ */
 
-function isIdentifier(token) {
-	return token?.kind === 'word' && !token.keyword && IDENTIFIER.test(token.text);
-}
-
+/**
+ * @param {OpenStatement | undefined} first
+ * @param {OpenStatement | undefined} second
+ */
 function moreOpen(first, second) {
 	if (!first) { return second; }
 	if (!second) { return first; }
 	return (second.closer?.depth ?? 0) > (first.closer?.depth ?? 0) ? second : first;
 }
 
+/**
+ * @param {BslToken} token
+ * @param {OpenStatement | undefined} statement
+ * @param {Condition[]} conditions
+ */
 function crossDirective(token, statement, conditions) {
 	if (statement) { statement.malformed = true; }
 	if (token.kind !== 'preprocessor') { return statement; }
@@ -32,13 +147,14 @@ function crossDirective(token, statement, conditions) {
 			conditions.push({ entry: statement && { ...statement } });
 			break;
 		case 'elsif': case 'иначеесли': case 'else': case 'иначе': {
-			const condition = conditions.at(-1);
+			const condition = conditions[conditions.length - 1];
 			condition.exit = moreOpen(condition.exit, statement);
 			condition.hasElse = directive === 'else' || directive === 'иначе';
 			return condition.entry && { ...condition.entry };
 		}
 		case 'endif': case 'конецесли': {
-			const { entry, exit, hasElse } = conditions.pop();
+			const { entry, exit, hasElse } = conditions[conditions.length - 1];
+			conditions.pop();
 			// shortcut: keep the deepest unfinished branch, revisit if the analyzer correlates conditions across directives.
 			return moreOpen(moreOpen(exit, statement), hasElse ? undefined : entry);
 		}
@@ -46,22 +162,31 @@ function crossDirective(token, statement, conditions) {
 	return statement;
 }
 
-function* statements(model, cancellation) {
+/**
+ * @param {BslModel} model
+ * @param {CheckCancellation} checkCancellation
+ * @returns {Generator<Statement>}
+ */
+function* statements(model, checkCancellation) {
+	/** @type {Map<BslToken, BslToken>} */
 	const headers = new Map();
+	/** @type {Set<BslToken>} */
 	const boundaries = new Set();
 	for (const body of model.bodies) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		headers.set(body.headerStart, body.headerEnd);
 		boundaries.add(body.boundary);
 	}
 	const { tokens } = model;
+	/** @type {Condition[]} */
 	const conditions = [];
 	let headerEnd;
+	/** @type {OpenStatement | undefined} */
 	let statement;
 	let previous = -1;
 	let pending;
 	for (let index = 0; index < tokens.length; index++) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		const token = tokens[index];
 		if (token.kind === 'comment') { continue; }
 		const { line } = token.range.start;
@@ -117,29 +242,43 @@ function* statements(model, cancellation) {
 	}
 	if (pending) { yield pending; }
 }
+//#endregion
 
-function readChain(tokens, statement, cancellation) {
+//#region Распознавание вида операции
+/**
+ * @param {readonly BslToken[]} tokens
+ * @param {Statement} statement
+ * @param {CheckCancellation} checkCancellation
+ * @returns {Chain | undefined}
+ */
+function readChain(tokens, statement, checkCancellation) {
 	const names = [];
 	let next = statement.first;
 	while (next <= statement.last) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		const token = tokens[next++];
 		if (!isIdentifier(token)) { return undefined; }
 		names.push(token.text.toLowerCase());
 		if (!isSymbol(tokens[next], '.')) { break; }
 		next++;
 	}
-	if (names.length < 2) { return undefined; }
 	const member = names.pop();
+	if (!member || !names.length) { return undefined; }
 	return { receiver: names.join('.'), member, next };
 }
 
-function callAlignment(tokens, statement, open, cancellation) {
+/**
+ * @param {readonly BslToken[]} tokens
+ * @param {Statement} statement
+ * @param {number} open
+ * @param {CheckCancellation} checkCancellation
+ */
+function callAlignment(tokens, statement, open, checkCancellation) {
 	if (!isSymbol(tokens[open], '(')) { return undefined; }
 	let depth = 1;
 	let comma;
 	for (let index = open + 1; index <= statement.last; index++) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		const token = tokens[index];
 		if (token.kind !== 'symbol') { continue; }
 		if (token.text === '(' || token.text === '[') {
@@ -160,6 +299,116 @@ function callAlignment(tokens, statement, open, cancellation) {
 	return undefined;
 }
 
+/** @type {Matcher} */
+function checkAssignments(tokens, statement, { next }) {
+	if (next >= statement.last || !isSymbol(tokens[next], '=')) { return undefined; }
+	return { prefix: tokens[next - 1], point: tokens[next] };
+}
+
+/** @type {Matcher} */
+function checkQueryParameters(tokens, statement, { member, next }, checkCancellation) {
+	if (member !== 'установитьпараметр' && member !== 'setparameter') { return undefined; }
+	return callAlignment(tokens, statement, next, checkCancellation);
+}
+
+/** @type {Matcher} */
+function checkStructureInsertions(tokens, statement, { member, next }, checkCancellation) {
+	if (member !== 'вставить' && member !== 'insert') { return undefined; }
+	if (tokens[next + 1]?.kind !== 'string' || !isSymbol(tokens[next + 2], ',')) { return undefined; }
+	return callAlignment(tokens, statement, next, checkCancellation);
+}
+//#endregion
+
+//#region Выравнивание группы
+/**
+ * @param {BslModel} model
+ * @param {Check[]} enabled
+ * @param {CheckCancellation} checkCancellation
+ */
+function checkGroups(model, enabled, checkCancellation) {
+	const { tokens, lines, uri } = model;
+	/** @type {import('../docs/code-style-authoring/code-style').RuleIssue[]} */
+	const issues = [];
+	/** @type {{ prefixEnd: number, prefixColumn: number, point: BslToken }[]} */
+	const group = [];
+	/** @type {Check | undefined} */
+	let current;
+	let receiver = '';
+	let indent = 0;
+	let endLine = -1;
+	let maxColumn = 0;
+
+	function finishGroup() {
+		if (current && group.length >= 2) {
+			const targetStop = Math.floor(maxColumn / TAB_SIZE) + 1;
+			for (const { prefixEnd, point, prefixColumn } of group) {
+				checkCancellation();
+				const { line, character } = point.range.start;
+				const expectedTabs = targetStop - Math.floor(prefixColumn / TAB_SIZE);
+				if (character - prefixEnd === expectedTabs
+					&& lines[line].slice(prefixEnd, character) === '\t'.repeat(expectedTabs)) { continue; }
+				issues.push({
+					message: `${current.messageStart} требуется табуляций: ${expectedTabs}.`,
+					location: { uri, range: point.range },
+					anchor: `${line}:${character}`,
+				});
+			}
+		}
+		group.length = 0;
+		maxColumn = 0;
+	}
+
+	nextStatement: for (const statement of statements(model, checkCancellation)) {
+		const chain = readChain(tokens, statement, checkCancellation);
+		if (!chain) { finishGroup(); continue; }
+		const { line, character } = tokens[statement.first].range.start;
+		for (const check of enabled) {
+			const alignment = check.run(tokens, statement, chain, checkCancellation);
+			if (!alignment) { continue; }
+			const { prefix, point } = alignment;
+			if (point.kind === 'comment' || point.range.start.line !== line) { break; }
+			const column = columnAt(lines[line], character);
+			if (current !== check || receiver !== chain.receiver || indent !== column || line !== endLine + 1) {
+				finishGroup();
+			}
+			current = check;
+			receiver = chain.receiver;
+			indent = column;
+			endLine = statement.endLine;
+			const prefixEnd = prefix.range.end.character;
+			const prefixColumn = columnAt(lines[line], prefixEnd);
+			maxColumn = Math.max(maxColumn, prefixColumn);
+			group.push({ prefixEnd, prefixColumn, point });
+			continue nextStatement;
+		}
+		finishGroup();
+	}
+	finishGroup();
+	return issues;
+}
+//#endregion
+
+//#region Вспомогательные функции
+const TAB_SIZE = 4;
+const IDENTIFIER = /^[\p{L}_][\p{L}\p{M}\p{Nd}_]*$/u;
+
+/**
+ * @param {BslToken | undefined} token
+ * @param {string} text
+ */
+function isSymbol(token, text) {
+	return token?.kind === 'symbol' && token.text === text;
+}
+
+/** @param {BslToken | undefined} token */
+function isIdentifier(token) {
+	return token?.kind === 'word' && !token.keyword && IDENTIFIER.test(token.text);
+}
+
+/**
+ * @param {string} line
+ * @param {number} end
+ */
 function columnAt(line, end) {
 	let column = 0;
 	for (let index = 0; index < end; index++) {
@@ -167,134 +416,10 @@ function columnAt(line, end) {
 	}
 	return column;
 }
+//#endregion
 
-function checkGroups(model, cancellation, messageStart, findAlignment) {
-	const { tokens, lines, uri } = model;
-	const issues = [];
-	let group = [];
-
-	function finishGroup() {
-		if (group.length >= 2) {
-			let maxColumn = 0;
-			for (const item of group) {
-				checkCancellation(cancellation);
-				maxColumn = Math.max(maxColumn, item.prefixColumn);
-			}
-			const targetStop = Math.floor(maxColumn / TAB_SIZE) + 1;
-			for (const { prefixEnd, point, prefixColumn } of group) {
-				checkCancellation(cancellation);
-				const { line, character } = point.range.start;
-				const expectedTabs = targetStop - Math.floor(prefixColumn / TAB_SIZE);
-				if (character - prefixEnd === expectedTabs
-					&& lines[line].slice(prefixEnd, character) === '\t'.repeat(expectedTabs)) { continue; }
-				issues.push({
-					message: `${messageStart} требуется табуляций: ${expectedTabs}.`,
-					location: { uri, range: point.range },
-					anchor: `${line}:${character}`,
-				});
-			}
-		}
-		group = [];
-	}
-
-	for (const statement of statements(model, cancellation)) {
-		const chain = readChain(tokens, statement, cancellation);
-		const alignment = chain && findAlignment(tokens, statement, chain, cancellation);
-		const { line, character } = tokens[statement.first].range.start;
-		if (!alignment || alignment.point.kind === 'comment' || alignment.point.range.start.line !== line) {
-			finishGroup();
-			continue;
-		}
-		const indent = columnAt(lines[line], character);
-		const previous = group.at(-1);
-		if (previous && (chain.receiver !== previous.receiver || indent !== previous.indent || line !== previous.endLine + 1)) {
-			finishGroup();
-		}
-		const prefixEnd = alignment.prefix.range.end.character;
-		group.push({
-			receiver: chain.receiver, indent, endLine: statement.endLine,
-			prefixEnd, prefixColumn: columnAt(lines[line], prefixEnd), point: alignment.point,
-		});
-	}
-	finishGroup();
-	return issues;
-}
-
-function checkAssignments(model, cancellation) {
-	return checkGroups(model, cancellation, 'Перед знаком =', (tokens, statement, { next }) => {
-		if (next >= statement.last || !isSymbol(tokens[next], '=')) { return undefined; }
-		return { prefix: tokens[next - 1], point: tokens[next] };
-	});
-}
-
-function checkQueryParameters(model, cancellation) {
-	return checkGroups(model, cancellation, 'Перед значением параметра запроса', (tokens, statement, { member, next }, token) => {
-		if (member !== 'установитьпараметр' && member !== 'setparameter') { return undefined; }
-		return callAlignment(tokens, statement, next, token);
-	});
-}
-
-function checkStructureInsertions(model, cancellation) {
-	return checkGroups(model, cancellation, 'Перед значением в вызове Вставить', (tokens, statement, { member, next }, token) => {
-		if (member !== 'вставить' && member !== 'insert') { return undefined; }
-		const alignment = callAlignment(tokens, statement, next, token);
-		if (alignment && alignment.prefix === tokens[next + 2] && tokens[next + 1]?.kind === 'string') { return alignment; }
-		return undefined;
-	});
-}
-
-const checks = [
-	{ option: 'alignAssignments', run: checkAssignments },
-	{ option: 'alignQueryParameters', run: checkQueryParameters },
-	{ option: 'alignStructureInsertions', run: checkStructureInsertions },
-];
-
-async function check(context) {
-	const { cancellation, settings } = context;
-	checkCancellation(cancellation);
-	const enabled = checks.filter(({ option }) => settings.options[option]);
-	if (enabled.length === 0) { return []; }
-	const result = await context.analyzeBsl();
-	checkCancellation(cancellation);
-	if (result.status === 'skipped') { return { status: 'skipped' }; }
-	return enabled.flatMap(({ run }) => run(result.model, cancellation)).sort((a, b) => {
-		const first = a.location.range.start;
-		const second = b.location.range.start;
-		return first.line - second.line || first.character - second.character;
-	});
-}
-
-const rule = {
-	id: 'alignment',
-	title: 'Выравнивание кода',
-	description: 'Проверяет выравнивание табуляцией присваиваний свойствам одного объекта, параметров одного запроса и последовательных вызовов Вставить со строковым ключом у одного объекта (в том числе структуры или соответствия).',
-	area: 'bsl',
-	category: 'style',
-	sourceKinds: ['bsl'],
-	prefetch: ['target'],
-	defaultEnabled: true,
-	defaultSeverity: 'warning',
-	options: {
-		alignAssignments: {
-			type: 'boolean',
-			title: 'Присваивание свойствам объекта',
-			description: 'Проверять табуляции перед знаком присваивания в группе свойств одного объекта.',
-			default: true,
-		},
-		alignQueryParameters: {
-			type: 'boolean',
-			title: 'Параметры запроса',
-			description: 'Проверять табуляции перед значениями параметров одного запроса.',
-			default: true,
-		},
-		alignStructureInsertions: {
-			type: 'boolean',
-			title: 'Заполнение структуры',
-			description: 'Проверять табуляции перед значениями в вызовах Вставить со строковым ключом у одного объекта, включая структуры и соответствия.',
-			default: true,
-		},
-	},
-	check,
-};
-
-module.exports = { apiVersion: 1, rule };
+//#region Экспорт
+module.exports = /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition<typeof options>} */ (
+	{ ...manifest, documentation, changes, options, check }
+);
+//#endregion
