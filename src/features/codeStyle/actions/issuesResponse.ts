@@ -5,6 +5,10 @@ import type { JsonObject, JsonValue } from './types';
 export const ISSUE_DATA_LIMIT = 95_000;
 const shortened = '… [текст причины сокращён]';
 
+export function actionData(action: string, incomplete: boolean, result: JsonValue): JsonObject {
+	return { action, incomplete, result };
+}
+
 function jsonStringLength(text: string): number { return JSON.stringify(text).length - 2; }
 
 export function boundedIssueCauses<T>(

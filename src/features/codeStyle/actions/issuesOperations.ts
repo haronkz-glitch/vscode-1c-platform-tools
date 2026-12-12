@@ -6,7 +6,7 @@ import { compareText, stableHash } from '../core/stableIdentity';
 import type { CheckMode, CodeStyleError, Issue, IssueLocation, RuleDescriptor, TargetDescriptor } from '../core/types';
 import { filePath } from '../sources/projectSource';
 import { createIssueCursor } from './issueCursor';
-import { boundedIssueCauses, ISSUE_DATA_LIMIT } from './issuesResponse';
+import { actionData, boundedIssueCauses, ISSUE_DATA_LIMIT } from './issuesResponse';
 import type { ActionContext, ActionResult, JsonObject } from './types';
 
 export const issueFilterFields = {
@@ -112,7 +112,7 @@ function compareIssue(left: LocatedIssue, right: LocatedIssue): number {
 }
 
 function pageSize(action: IssueRequest['action'], result: JsonObject): number {
-	return JSON.stringify({ action, incomplete: false, result }).length;
+	return JSON.stringify(actionData(action, false, result)).length;
 }
 
 function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: readonly LocatedIssue[],

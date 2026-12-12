@@ -1,8 +1,8 @@
 import { isAbsolute } from 'node:path';
-import type { DecodedBslTarget, ExecuteTarget, SourceRequest, SourceValue, WorkerBslReadReceipt, WorkerResult } from '../core/targetData';
+import type { DecodedBslTarget, ExecuteTarget, RequestSource, SourceRequest, SourceValue, WorkerBslReadReceipt, WorkerResult } from '../core/targetData';
 import type { CancellationToken } from 'vscode';
 
-export type { ExecuteTarget, SourceRequest, SourceValue, WorkerPair, WorkerResult } from '../core/targetData';
+export type { ExecuteTarget, RequestSource as ReadSource, SourceRequest, SourceValue, WorkerPair, WorkerResult } from '../core/targetData';
 
 export interface WorkerIdentity {
 	readonly generation: number;
@@ -11,9 +11,8 @@ export interface WorkerIdentity {
 export interface Assignment extends WorkerIdentity {
 	readonly taskId: number;
 }
-export type ReadSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Execute = (task: ExecuteTarget, token: CancellationToken,
-	ruleToken: (id: string) => CancellationToken, source: ReadSource, bslTiming?: WorkerBslTiming) => Promise<WorkerResult>;
+	ruleToken: (id: string) => CancellationToken, source: RequestSource, bslTiming?: WorkerBslTiming) => Promise<WorkerResult>;
 
 export type HostMessage =
 	| (Assignment & { type: 'execute'; task: ExecuteTarget; flags: SharedArrayBuffer; measure: boolean })
@@ -65,6 +64,19 @@ export function validBslRead(task: ExecuteTarget, result: WorkerResult): boolean
 	if (receipt.uri !== task.target.uri || receipt.version !== task.sourceVersion) { return false; }
 	return (receipt.state === 'read' && size === 3) ||
 		(receipt.state === 'failed' && size === 4 && typeof receipt.code === 'string' && receipt.code.length > 0);
+}
+
+export function validResultPairs(task: ExecuteTarget, msg: Extract<WorkerMessage, { type: 'result' }>,
+	ids: ReadonlyMap<string, ExecuteTarget['rules'][number]>): boolean {
+	return msg.projectKey === task.project.key && msg.targetKey === task.target.targetKey &&
+		msg.sourceKey === task.target.sourceKey && Array.isArray(msg.pairs) && msg.pairs.length === ids.size &&
+		new Set(msg.pairs.map(pair => pair.ruleId)).size === ids.size && msg.pairs.every(pair => {
+			const rule = ids.get(pair.ruleId);
+			return rule && rule.definitionRevision === pair.definitionRevision && rule.settings.revision === pair.settingsRevision &&
+				pair.sourceVersion === task.sourceVersion && Array.isArray(pair.issues) &&
+				Array.isArray(pair.usedInputs) && Array.isArray(pair.usedRelatedUris) &&
+				['completed', 'error', 'stale', 'unsupported', 'skipped', 'cancelled'].includes(pair.status);
+		});
 }
 
 export function isDecodedBslTarget(value: unknown): value is DecodedBslTarget {

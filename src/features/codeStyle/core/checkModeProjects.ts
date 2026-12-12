@@ -7,7 +7,7 @@ import {
 import type { GitRepository, GitStatusProvider, GitStatusResult } from '../git/gitStatus';
 import { prepareProjectSources, sameOrUnderPathKey } from '../sources/projectSource';
 import { resolveSettingsProject } from '../sources/sourceSettings';
-import { ChangedTargets } from './checkScope';
+import { ChangedTargets, gitBranch, type CheckScope } from './checkScope';
 import { gitCoverage } from './gitCoverage';
 import { compareText, keyOfPath, projectKeyOf } from './identity';
 import type { IssueStore } from './issueStore';
@@ -56,6 +56,72 @@ const messageOf = (error: unknown): string => error instanceof Error ? error.mes
 const log = logger.scope('code-style');
 const emptySnapshot: ProjectGitSnapshot = { repositories: [], sources: [], errors: [] };
 const overlaps = (a: string, b: string): boolean => sameOrUnderPathKey(a, b) || sameOrUnderPathKey(b, a);
+
+function blockedPaths(projectKey: string, discovery: GitDiscoveryResult | undefined): string[] {
+	const markers = new Set(discovery?.repositories.map(repo => keyOfPath(path.join(repo.root, '.git'))));
+	return discovery?.failures.map(failure => keyOfPath(failure.path)).filter(failed =>
+		!markers.has(failed) && sameOrUnderPathKey(failed, projectKey)).sort(compareText) ?? [];
+}
+
+function gitCheckScope(entry: Pick<Entry, 'project' | 'paths' | 'repositories' | 'discovery'>) {
+	const { key } = entry.project;
+	const items = [...entry.repositories.values()].sort((a, b) => compareText(a.repository.key, b.repository.key));
+	const repositories: RepositoryGitState[] = [];
+	const errors: CodeStyleError[] = [];
+	const traversalFailures = entry.discovery?.failures.filter(failure =>
+		!items.some(item => keyOfPath(path.join(item.repository.root, '.git')) === keyOfPath(failure.path))) ?? [];
+	for (const failure of traversalFailures) {
+		const sources = entry.paths.roots.filter(source => overlaps(keyOfPath(failure.path), keyOfPath(source.root)));
+		const error = { code: 'gitDiscoveryFailed', message: failure.reason, projectKey: key, path: failure.path };
+		errors.push(...(sources.length ? sources.map(source => ({ ...error, sourceKey: source.key })) : [error]));
+	}
+	const available = new Set<string>();
+	for (const { repository, result, sourceKeys, discoveryFailure } of items) {
+		const repo = { repositoryKey: repository.key, repositoryRoot: repository.root };
+		if (!result) { repositories.push({ ...repo, sourceKeys, state: 'checking' }); }
+		else if (result.state === 'available') {
+			const { branch, head } = result.snapshot;
+			repositories.push({ ...repo, sourceKeys, state: 'available', branch, head });
+			available.add(repository.key);
+		} else {
+			const reason = result.reason;
+			repositories.push({ ...repo, sourceKeys, state: 'error', reason });
+			const error = {
+				...repo, code: discoveryFailure ? 'gitDiscoveryFailed' : 'gitStatusFailed',
+				projectKey: key, message: reason, path: discoveryFailure?.path,
+			};
+			errors.push(...(sourceKeys.length ? sourceKeys.map(sourceKey => ({ ...error, sourceKey })) : [error]));
+		}
+	}
+	const gitPending = !entry.discovery || repositories.some(repo => repo.state === 'checking');
+	const sources = entry.paths.roots.map(({ key: sourceKey }) => {
+		const related = repositories.filter(repo => repo.sourceKeys.includes(sourceKey));
+		const failures = errors.filter(error => error.sourceKey === sourceKey);
+		return {
+			sourceKey, repositoryKeys: related.map(repo => repo.repositoryKey), errors: failures,
+			state: failures.length ? 'error' as const :
+				!entry.discovery || related.some(repo => repo.state === 'checking') ? 'checking' as const :
+					related.some(repo => repo.state === 'available') ? 'available' as const : 'none' as const,
+		};
+	});
+	const git: ProjectGitSnapshot = { repositories, sources, errors };
+	const roots = items.map(item => item.repository);
+	const blocked = blockedPaths(key, entry.discovery);
+	const admission = {
+		key: JSON.stringify([roots.map(repo => [repo.key, available.has(repo.key)]), blocked]),
+		sourceKeys: new Map(entry.paths.roots.map(({ key, root }) => [key, JSON.stringify([
+			items.filter(item => item.sourceKeys.includes(key)).map(({ repository }) => [repository.key, available.has(repository.key)]),
+			blocked.filter(file => overlaps(keyOfPath(root), file)),
+		])])),
+		allows: (file: string) => !blocked.some(root => sameOrUnderPathKey(file, root)) &&
+			available.has(repositoryOwner(roots, file)?.key ?? ''),
+	};
+	const files = items.flatMap(({ repository, result }) => result?.state === 'available' ?
+		[...result.snapshot.paths.values()].filter(file => repositoryOwner(roots, keyOfPath(file.path))?.key === repository.key) : []);
+	const changed = new ChangedTargets(entry.project, files, admission);
+	const branchKey = JSON.stringify(repositories.map(gitBranch));
+	return { mode: 'changes', changed, branchKey, git, gitPending } satisfies Omit<CheckScope, 'revision'>;
+}
 
 /** One applied Git selection per project. Repository processes and watches are shared by the provider. */
 export class CheckModeProjects {
@@ -157,7 +223,7 @@ export class CheckModeProjects {
 	private updateRepositories(entry: Entry, discovery: GitDiscoveryResult): void {
 		const roots = new Set(discovery.repositories.map(repository => repository.key));
 		const failures = new Map(discovery.failures.map(error => [keyOfPath(error.path), error]));
-		const blocked = this.blockedPaths(entry, discovery);
+		const blocked = blockedPaths(entry.project.key, discovery);
 		const relevant = repositorySources(entry.project, entry.paths.roots, discovery.repositories, blocked);
 		for (const [key, old] of entry.repositories) {
 			if (!roots.has(key)) { old.subscription?.dispose(); entry.repositories.delete(key); }
@@ -205,78 +271,17 @@ export class CheckModeProjects {
 		if (!entry.cycle) { this.finish(entry); }
 	}
 
-	private blockedPaths(entry: Entry, discovery: GitDiscoveryResult | undefined): string[] {
-		const markers = new Set(discovery?.repositories.map(repo => keyOfPath(path.join(repo.root, '.git'))));
-		return discovery?.failures.map(failure => keyOfPath(failure.path)).filter(failed =>
-			!markers.has(failed) && sameOrUnderPathKey(failed, entry.project.key)).sort(compareText) ?? [];
-	}
-
 	private apply(entry: Entry): void {
 		const { key } = entry.project;
-		const items = [...entry.repositories.values()].sort((a, b) => compareText(a.repository.key, b.repository.key));
-		const repositories: RepositoryGitState[] = [];
-		const errors: CodeStyleError[] = [];
-		const traversalFailures = entry.discovery?.failures.filter(failure =>
-			!items.some(item => keyOfPath(path.join(item.repository.root, '.git')) === keyOfPath(failure.path))) ?? [];
-		for (const failure of traversalFailures) {
-			const sources = entry.paths.roots.filter(source => overlaps(keyOfPath(failure.path), keyOfPath(source.root)));
-			const error = { code: 'gitDiscoveryFailed', message: failure.reason, projectKey: key, path: failure.path };
-			errors.push(...(sources.length ? sources.map(source => ({ ...error, sourceKey: source.key })) : [error]));
-		}
-		const available = new Set<string>();
-		for (const { repository, result, sourceKeys, discoveryFailure } of items) {
-			const repo = { repositoryKey: repository.key, repositoryRoot: repository.root };
-			if (!result) { repositories.push({ ...repo, sourceKeys, state: 'checking' }); }
-			else if (result.state === 'available') {
-				const { branch, head } = result.snapshot;
-				repositories.push({ ...repo, sourceKeys, state: 'available', branch, head });
-				available.add(repository.key);
-			} else {
-				const reason = result.reason;
-				repositories.push({ ...repo, sourceKeys, state: 'error', reason });
-				const error = {
-					...repo, code: discoveryFailure ? 'gitDiscoveryFailed' : 'gitStatusFailed',
-					projectKey: key, message: reason, path: discoveryFailure?.path,
-				};
-				errors.push(...(sourceKeys.length ? sourceKeys.map(sourceKey => ({ ...error, sourceKey })) : [error]));
-			}
-		}
-		const gitPending = !entry.discovery || repositories.some(repo => repo.state === 'checking');
-		const sources = entry.paths.roots.map(({ key: sourceKey }) => {
-			const related = repositories.filter(repo => repo.sourceKeys.includes(sourceKey));
-			const failures = errors.filter(error => error.sourceKey === sourceKey);
-			return {
-				sourceKey, repositoryKeys: related.map(repo => repo.repositoryKey), errors: failures,
-				state: failures.length ? 'error' as const :
-					!entry.discovery || related.some(repo => repo.state === 'checking') ? 'checking' as const :
-						related.some(repo => repo.state === 'available') ? 'available' as const : 'none' as const,
-			};
-		});
-		const git: ProjectGitSnapshot = { repositories, sources, errors };
-		const roots = items.map(item => item.repository);
-		const blockedPaths = this.blockedPaths(entry, entry.discovery);
-		const admission = {
-			key: JSON.stringify([roots.map(repo => [repo.key, available.has(repo.key)]), blockedPaths]),
-			sourceKeys: new Map(entry.paths.roots.map(({ key, root }) => [key, JSON.stringify([
-				items.filter(item => item.sourceKeys.includes(key)).map(({ repository }) => [repository.key, available.has(repository.key)]),
-				blockedPaths.filter(blocked => overlaps(keyOfPath(root), blocked)),
-			])])),
-			allows: (file: string) => !blockedPaths.some(root => sameOrUnderPathKey(file, root)) &&
-				available.has(repositoryOwner(roots, file)?.key ?? ''),
-		};
-		const files = items.flatMap(({ repository, result }) => result?.state === 'available' ?
-			[...result.snapshot.paths.values()].filter(file => repositoryOwner(roots, keyOfPath(file.path))?.key === repository.key) : []);
-		const changed = new ChangedTargets(entry.project, files, admission);
-		const branchKey = JSON.stringify(repositories.map(repo =>
-			[repo.repositoryKey, repo.state, repo.branch, repo.branch === '(detached)' ? repo.head : undefined]));
+		const scope = gitCheckScope(entry);
 		const previous = this.store.checkScope(key);
-		if (this.store.applyCheckScope(key, { mode: 'changes', changed, branchKey, git, gitPending })) {
+		if (this.store.applyCheckScope(key, scope)) {
 			this.scheduler.cancelProject(key, 'oldScope');
 			entry.selectionChanged = true;
 			entry.targets = undefined;
 		}
-		if (previous.changed?.pathCount !== changed.pathCount || previous.gitPending !== gitPending ||
-			JSON.stringify(previous.git) !== JSON.stringify(git)) { this.notify(key); }
+		if (previous.changed?.pathCount !== scope.changed.pathCount || previous.gitPending !== scope.gitPending ||
+			JSON.stringify(previous.git) !== JSON.stringify(scope.git)) { this.notify(key); }
 	}
 	private finish(entry: Entry): void {
 		if (entry.applied) { return; }

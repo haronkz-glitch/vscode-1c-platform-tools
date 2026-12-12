@@ -1,8 +1,10 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
-import { canonicalFileUri, compareText } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, compareText, targetKeyOf } from '../../features/codeStyle/core/identity';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
+import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { Issue, IssueTreeBranch, StoreChange } from '../../features/codeStyle/core/types';
+import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { environment, type Environment } from './helpers';
 
 /** Full reads are the independent oracle for the small mutation fixtures only. */
@@ -39,6 +41,64 @@ suite('Code Style: индекс текущих замечаний', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+
+	for (const removal of ['XML', 'Git', 'URI', 'project', 'sources', 'rule', 'full']) {
+		test('038-09-0001: подписчик видит согласованные индексы при удалении — ' + removal, async () => {
+			const { store, project, target: dependency } = e;
+			const file = await e.write('CommonModules/Test.xml');
+			const uri = fileUri(file);
+			const target = { ...dependency, sourceKind: 'metadata' as const, uri,
+				targetKey: targetKeyOf(sourceRoots(project)[0], 'metadata', file) };
+			const base = await e.ticket();
+			const ticket = store.ticket({ ...base, target, sourceVersion: await persistedVersion(uri),
+				dependencies: [{ uri: dependency.uri, version: base.sourceVersion, generation: base.sourceGeneration }] });
+			const { projectKey, ruleId, projectGeneration } = ticket;
+			const { sourceKey } = target;
+			const inventoryGeneration = store.inventoryRevision(projectKey);
+			const events: unknown[] = [];
+			store.onDidChange(({ reason }) => {
+				try {
+					checkIndex(store);
+					events.push([reason, store.tracksUri(uri), store.tracksUri(dependency.uri),
+						store.getPairStates({ uri: dependency.uri }).length]);
+				} catch (error) { events.push(error); }
+			});
+			const issue = { ...e.issue(), ...target, location: { ...e.issue().location, uri } };
+			assert.ok(await store.commit(ticket, [issue]));
+			switch (removal) {
+				case 'XML':
+					store.applyCoverageInventory({ projectKey, projectGeneration, inventoryGeneration, sourceKey, ruleId,
+						kind: 'metadata', sequence: 2, observedAt: store.resultRevision(projectKey),
+						sourceGeneration: ticket.sourceScopeGeneration, ruleEpoch: ticket.settingsGeneration,
+						ruleDefinitionRevision: ticket.ruleDefinitionRevision, ruleRevision: ticket.settingsRevision },
+					false, new Set(), undefined, uri);
+					break;
+				case 'Git': store.applyCheckScope(projectKey, { mode: 'changes' }); break;
+				case 'URI': store.removeUri(uri); break;
+				case 'project': store.removeProject(projectKey); break;
+				case 'sources': store.removeSources(projectKey, [sourceKey]); break;
+				case 'rule': store.removeRule(ruleId, true); break;
+				case 'full': store.reconcileFull({ projectKey, projectGeneration, inventoryGeneration,
+					sequence: 2, ruleIds: [ruleId], kinds: ['metadata'], applicablePairs: new Set() }); break;
+			}
+			const reason = removal === 'Git' || removal === 'sources' ? 'settings' : 'remove';
+			const invalidated = removal === 'URI' || removal === 'project';
+			assert.deepEqual(events, [['commit', true, true, 1], ...(invalidated ? [['invalidate', true, true, 1]] : []),
+				[reason, false, false, 0]]);
+			assert.deepEqual(store.getPairStates(), []);
+		});
+	}
+
+	test('038-09-0001: при одинаковом начале дерево учитывает конец диапазона до ID', async () => {
+		const first = e.issue('a'), second = e.issue('b');
+		const shorter = { ...second, location: { uri: e.target.uri, range: {
+			start: first.location.range.start, end: { line: 0, character: 1 },
+		} } };
+		assert.ok(await e.store.commit(await e.ticket(), [first, shorter]));
+		assert.deepEqual(e.store.getIssues({ status: 'current' }).map(issue => issue.id), ['a', 'b']);
+		const [file] = e.store.getIssueTreeFiles({ grouping: 'severity', groupKey: 'warning', ruleId: first.ruleId });
+		assert.deepEqual(e.store.getIssueTreeIssues(file).map(issue => issue.id), ['b', 'a']);
+	});
 
 	test('012-06-0009: индекс совпадает с полной выборкой после каждой мутации', async () => {
 		let sequence = 0;

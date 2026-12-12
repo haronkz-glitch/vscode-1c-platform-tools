@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
 import { filePath, fileUri, projectByExplicitRoot } from '../sources/projectSource';
-import { resolveScanSelection, scanFileKind, scanTargetPath } from './scanSelection';
+import { prepareRuleSelection, resolveScanSelection } from './scanSelection';
 import { gitCoverage } from './gitCoverage';
 import { SourceRegistry } from '../sources/sourceRegistry';
 import { RuleRegistry } from './ruleRegistry';
@@ -26,17 +26,40 @@ function matchesSelectors(scope: ScanScope, kind: SourceKind): boolean {
 	if (kind === 'metadata') { return scope.files.some((uri) => /\.(xml|mdo)$/i.test(filePath(uri) ?? '')); }
 	return true;
 }
-function checkRules(target: TargetDescriptor, selected: readonly RuleDefinition[], scope: ScanScope): readonly RuleDefinition[] {
-	const fromFile = scope.files?.some((uri) => {
-		try { return canonicalFileUri(uri) === canonicalFileUri(target.uri); } catch { return false; }
-	}) ?? false;
-	const direct = scope.mode === 'full' || fromFile || scope.targetKeys?.includes(target.targetKey);
-	return selected.filter((rule) =>
-		rule.sourceKinds.includes(target.sourceKind) &&
-		((direct && (!scope.ruleIds || scope.ruleIds.includes(rule.id))) ||
-			(scope.pairs?.some((pair) => pair.ruleId === rule.id && pair.targetKey === target.targetKey) ?? false))
-	);
+function scanOutcome(pairs: readonly PairResult[], errors: readonly CodeStyleError[], facts: {
+	cancelled: boolean; enumerateComplete: boolean; inventoryCurrent: boolean; missing: number;
+	gitStatus?: 'partial' | 'error'; unsupported: boolean; inventoryCount: number; checkedTargets: number;
+}): Pick<ScanResult, 'status' | 'complete'> {
+	const { cancelled, enumerateComplete, inventoryCurrent, missing, gitStatus, unsupported, inventoryCount, checkedTargets } = facts;
+	const pairSuccessful = pairs.every((pair) => pair.status === 'completed' || pair.status === 'skipped');
+	const allSkipped = pairs.every((pair) => pair.status === 'skipped');
+	const finished = !cancelled && enumerateComplete && inventoryCurrent && missing === 0 &&
+		errors.length === 0 && pairSuccessful;
+	const staleOnly = !cancelled &&
+		(!inventoryCurrent || pairs.some((pair) => pair.status === 'stale')) &&
+		pairs.every((pair) => pair.status === 'stale' || pair.status === 'skipped') &&
+		errors.every((error) => ['staleInventory', 'staleSource', 'dirtySource', 'staleSettings'].includes(error.code));
+	let status: ScanResult['status'];
+	if (cancelled) { status = 'cancelled'; }
+	else if (staleOnly) { status = 'stale'; }
+	else if (gitStatus) { status = gitStatus; }
+	else if (unsupported && inventoryCount === 0) { status = 'unsupported'; }
+	else if (missing > 0 && checkedTargets === 0) { status = 'unsupported'; }
+	else if (finished && allSkipped) { status = 'noApplicableRules'; }
+	else if (pairs.some((pair) => pair.status === 'unsupported') &&
+		pairs.every((pair) => pair.status === 'unsupported' || pair.status === 'skipped')) {
+		status = 'unsupported';
+	}
+	else if (finished) { status = 'completed'; }
+	else if (pairs.length && pairs.every((pair) => pair.status === 'cancelled' || pair.status === 'skipped')) {
+		status = 'cancelled';
+	}
+	else if (checkedTargets > 0) { status = 'partial'; }
+	else if (pairs.some((pair) => pair.status === 'stale')) { status = 'stale'; }
+	else { status = 'error'; }
+	return { status, complete: finished };
 }
+
 /** Maps a scope to descriptors once, runs independent targets, and delegates commit to Store. */
 export class ScanPlanner {
 	private readonly work: ScanWorkQueue;
@@ -199,6 +222,7 @@ export class ScanPlanner {
 				[...errors, ...(explicit && !gitStatus ? [{ code: 'unsupportedSource', message: 'Нет поставщика для выбранной цели.', projectKey: key }] : [])]),
 				selectedRules };
 		}
+		const rulesForTarget = prepareRuleSelection(scope, selected);
 		const inventories = new Map<SourceKind, SourceInventory>();
 		const coverageUpdates: (() => void)[] = [];
 		const sourceCompleteness: Partial<Record<SourceKind, boolean>> = {};
@@ -239,7 +263,7 @@ export class ScanPlanner {
 			rejected: Map<string, Set<string>>,
 			targetToken: vscode.CancellationToken): Promise<void> => {
 			if (!current(target.sourceKey)) { return; }
-			const rules = checkRules(target, selected, scope);
+			const rules = rulesForTarget(target);
 			if (rules.length === 0) { return; }
 			const tickets = new Map<string, CommitTicket>();
 			for (const rule of rules) {
@@ -299,29 +323,12 @@ export class ScanPlanner {
 				group.push(target);
 				bySource.set(target.sourceKey, group);
 			}
+			const coverageSelectors = selection.coverageSelectors(kind, route);
 			for (const sourceKey of route.sourceKeys) {
 				if (!current(sourceKey)) { continue; }
 				const sourceTargets = bySource.get(sourceKey) ?? [];
 				const files = new Set(sourceTargets.map(target => canonicalFileUri(target.uri)));
-				const selectors = new Map<string, Set<string> | undefined>();
-				const scanTarget = (targetKey: string) => scanTargetPath(targetKey, file => selection.sourceForFile(file)?.key);
-				for (const uri of route.scope.files ?? []) {
-					const file = filePath(uri);
-					if (file && scanFileKind(file) === kind && selection.sourceForFile(file)?.key === sourceKey) {
-						selectors.set(canonicalFileUri(uri), undefined);
-					}
-				}
-				for (const targetKey of route.scope.targetKeys ?? []) {
-					const target = scanTarget(targetKey);
-					if (target?.kind === kind && target.sourceKey === sourceKey) { selectors.set(canonicalFileUri(fileUri(target.file)), undefined); }
-				}
-				for (const { ruleId, targetKey } of route.scope.pairs ?? []) {
-					const target = scanTarget(targetKey);
-					if (target?.kind !== kind || target.sourceKey !== sourceKey) { continue; }
-					const uri = canonicalFileUri(fileUri(target.file));
-					if (!selectors.has(uri)) { selectors.set(uri, new Set()); }
-					selectors.get(uri)?.add(ruleId);
-				}
+				const selectors = coverageSelectors?.get(sourceKey);
 				for (const rule of selected) {
 					if (!rule.sourceKinds.includes(kind) || cancellationForRule(rule.id).isCancellationRequested) { continue; }
 					const coverage = { projectKey: key, projectGeneration: projectEpoch, inventoryGeneration: inventoryEpoch,
@@ -336,7 +343,7 @@ export class ScanPlanner {
 					if (route.scope.mode === 'full') {
 						let unlocated: CodeStyleError | undefined;
 						for (const failure of applicable) {
-							const file = failure.targetKey ? scanTarget(failure.targetKey)?.file : failure.path;
+							const file = failure.targetKey ? selection.scanTarget(failure.targetKey)?.file : failure.path;
 							const error = { ...failure, sourceKey, sourceKind: kind };
 							if (file) { this.store.applyCoverageInventory(coverage, false, files, error, fileUri(file)); }
 							else { unlocated ??= error; }
@@ -344,10 +351,10 @@ export class ScanPlanner {
 						this.store.applyCoverageInventory(coverage, inventoryComplete && reconciled, files, unlocated);
 						continue;
 					}
-					for (const [uri, ruleIds] of selectors) {
+					for (const [uri, ruleIds] of selectors ?? []) {
 						if (ruleIds && !ruleIds.has(rule.id)) { continue; }
 						const failure = applicable.find(error => {
-							const file = error.targetKey ? scanTarget(error.targetKey)?.file : error.path;
+							const file = error.targetKey ? selection.scanTarget(error.targetKey)?.file : error.path;
 							return !file || canonicalFileUri(fileUri(file)) === uri;
 						});
 						if (failure || (kind === 'metadata' && inventoryComplete && !files.has(uri))) {
@@ -497,40 +504,18 @@ export class ScanPlanner {
 				errors.push({ code: 'staleSettings', projectKey: key, ruleId: id, message: 'Настройки правила изменились.' });
 			}
 		}
-		const pairSuccessful = pairs.every((pair) => pair.status === 'completed' || pair.status === 'skipped');
-		const allSkipped = pairs.every((pair) => pair.status === 'skipped');
 		cancelled ||= token.isCancellationRequested;
 		if (!cancelled) { for (const update of coverageUpdates) { update(); } }
-		const finished = !cancelled && enumerateComplete && inventoryCurrent && missing.length === 0 &&
-			errors.length === 0 && pairSuccessful;
-		const staleOnly = !cancelled &&
-			(!inventoryCurrent || pairs.some((pair) => pair.status === 'stale')) &&
-			pairs.every((pair) => pair.status === 'stale' || pair.status === 'skipped') &&
-			errors.every((error) => ['staleInventory', 'staleSource', 'dirtySource', 'staleSettings'].includes(error.code));
-		let status: ScanResult['status'];
-		if (cancelled) { status = 'cancelled'; }
-		else if (staleOnly) { status = 'stale'; }
-		else if (gitStatus) { status = gitStatus; }
-		else if (unsupported && inventories.size === 0) { status = 'unsupported'; }
-		else if (missing.length > 0 && checkedTargets.size === 0) { status = 'unsupported'; }
-		else if (finished && allSkipped) { status = 'noApplicableRules'; }
-		else if (pairs.some((pair) => pair.status === 'unsupported') &&
-			pairs.every((pair) => pair.status === 'unsupported' || pair.status === 'skipped')) {
-			status = 'unsupported';
-		}
-		else if (finished) { status = 'completed'; }
-		else if (pairs.length && pairs.every((pair) => pair.status === 'cancelled' || pair.status === 'skipped')) {
-			status = 'cancelled';
-		}
-		else if (checkedTargets.size > 0) { status = 'partial'; }
-		else if (pairs.some((pair) => pair.status === 'stale')) { status = 'stale'; }
-		else { status = 'error'; }
+		const { status, complete } = scanOutcome(pairs, errors, {
+			cancelled, enumerateComplete, inventoryCurrent, missing: missing.length,
+			gitStatus, unsupported, inventoryCount: inventories.size, checkedTargets: checkedTargets.size,
+		});
 		return this.store.currentScan({ runId, projectKey: key, requested, registryRevision, ruleDefinitionRevisions,
 			checkMode, checkScopeRevision, inventoryTargetCount,
 			selectedRules, ruleRevisions, ruleEpochs, sourceCompleteness,
 			sourceScopeRevision, sourceGenerations: Object.fromEntries(inventorySources.map(key => [key, snapshot.generation(key)])),
 			inventoryCurrent, inventoryEpoch, inventorySources, allTargetKinds,
 			actualTargets: [...new Set(pairs.map((pair) => pair.targetKey))].sort(compareText), pairs,
-			inventoryRevision, complete: finished, status, issues: acceptedCount, errors });
+			inventoryRevision, complete, status, issues: acceptedCount, errors });
 	}
 }

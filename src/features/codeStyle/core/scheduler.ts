@@ -221,28 +221,27 @@ export class ScanScheduler implements vscode.Disposable {
 			pending.due = undefined;
 			if (pending.targets.size) { this.flushAt(key, pending, nextDue); }
 			else { this.pending.delete(key); }
-			for (const scopes of ready.values()) {
-				const scope = mergeScopes(scopes);
-				const waiting = this.waitForBackground?.(scope);
-				if (waiting) {
-					this.waitingForGit.set(scope, scope);
-					void waiting.then(ready => {
-						const current = this.waitingForGit.get(scope);
-						this.waitingForGit.delete(scope);
-						if (current && ready) { void this.start(current, true); }
-					}, error => {
-						const current = this.waitingForGit.get(scope);
-						this.waitingForGit.delete(scope);
-						if (current) {
-							const key = projectKeyOf(current.projectRoot);
-							this.publish({ ...this.shortResult(current, 'error'),
-								errors: [{ code: 'gitStatusUnavailable', projectKey: key, message: String(error) }] });
-						}
-					});
-				}
-				else { void this.start(scope, true); }
-			}
+			for (const scopes of ready.values()) { this.startBackground(mergeScopes(scopes)); }
 		}, Math.max(0, due - Date.now()));
+	}
+	private startBackground(scope: ScanScope): void {
+		const waiting = this.waitForBackground?.(scope);
+		if (!waiting) { void this.start(scope, true); return; }
+		this.waitingForGit.set(scope, scope);
+		const takeCurrent = () => {
+			const current = this.waitingForGit.get(scope);
+			this.waitingForGit.delete(scope);
+			return current;
+		};
+		void waiting.then(ready => {
+			const current = takeCurrent();
+			if (current && ready) { void this.start(current, true); }
+		}, error => {
+			const current = takeCurrent();
+			if (!current) { return; }
+			this.publish({ ...this.shortResult(current, 'error'),
+				errors: [{ code: 'gitStatusUnavailable', projectKey: projectKeyOf(current.projectRoot), message: String(error) }] });
+		});
 	}
 	private scheduleScope(scope: ScanScope): void {
 		if (this.disposed || this.registry.list().length === 0) { return; }

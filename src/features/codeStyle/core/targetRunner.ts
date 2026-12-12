@@ -6,7 +6,7 @@ import { analyzeQuerySemantics } from '../analysis/sdbl/analyzeQuerySemantics';
 import type { QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
 import type { QueryAnalysisResult } from '../analysis/sdbl/types';
 import { freezeSnapshot } from './freezeSnapshot';
-import { normalizeIssues } from './normalizeIssues';
+import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
 import type { BslMetadataRead, QueryTableRead, RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, PairStatus, RuleContext,
@@ -27,6 +27,8 @@ function input<T>(prefetched: Resource<T> | undefined, read: () => Promise<T>): 
 }
 
 type SelectedRule = RuleBinding & { settings: EffectiveRuleSettings };
+const unsupportedQuery = 'Анализ запросов доступен только для модуля BSL.';
+
 /** The same ordered runner is used inside Worker isolates and for compatible host-only rules. */
 export async function runTarget<T extends SelectedRule>(data: TargetData, rules: readonly T[],
 	load: (ref: T) => RuleDefinition, token: vscode.CancellationToken,
@@ -84,6 +86,13 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		};
 		const getBslAnalysis = () => bslAnalysis ??= readBsl().then(snapshot => analyzeBsl(snapshot, token));
 		const getQueryAnalysis = () => queryAnalysis ??= getBslAnalysis().then(bsl => analyzeQueries(bsl, token));
+		const trackAnalysis = <T>(message: string, analyze: () => Promise<T>): Promise<T> => {
+			if (target.sourceKind !== 'bsl') {
+				return track(Promise.reject(new SourceDataError('unsupportedSource', message)));
+			}
+			usedInputs.add('target');
+			return track(analyze());
+		};
 		const assertActive = (): void => {
 			if (token.isCancellationRequested || cancellation.isCancellationRequested) {
 				throw new SourceDataError('cancelled', 'Операция отменена.');
@@ -113,38 +122,22 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			const context: RuleContext = {
 				project, target, sourceVersion, settings: freezeSnapshot(settings), cancellation,
 				read: () => track(read()),
-				analyzeBsl: () => {
-					if (target.sourceKind !== 'bsl') {
-						return track(Promise.reject(new SourceDataError('unsupportedSource', 'Анализ BSL доступен только для модуля.')));
-					}
-					usedInputs.add('target');
-					return track(getBslAnalysis());
-				},
-				analyzeQueries: () => {
-					if (target.sourceKind !== 'bsl') {
-						return track(Promise.reject(new SourceDataError('unsupportedSource', 'Анализ запросов доступен только для модуля BSL.')));
-					}
-					usedInputs.add('target');
-					return track(getQueryAnalysis());
-				},
-				analyzeQuerySemantics: options => {
-					if (target.sourceKind !== 'bsl') {
-						return track(Promise.reject(new SourceDataError('unsupportedSource', 'Анализ запросов доступен только для модуля BSL.')));
-					}
-					usedInputs.add('target');
+				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
+				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
+				analyzeQuerySemantics: options => trackAnalysis(unsupportedQuery, () => {
 					if (options?.metadata === true) {
 						queryMetadataSemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token, async name => {
 							const result = await source(ruleId, { kind: 'readQueryTable', name }) as QueryTableRead;
 							for (const uri of result.uris) { queryMetadataUris.add(uri); }
 							return result.schema;
 						}));
-						return track(queryMetadataSemantics.then(result => {
+						return queryMetadataSemantics.then(result => {
 							for (const uri of queryMetadataUris) { usedRelatedUris.add(uri); }
 							return result;
-						}));
+						});
 					}
-					return track(querySemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token)));
-				},
+					return querySemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token));
+				}),
 				readBslMetadata: (kind, name) => track((async () => {
 					if (target.sourceKind !== 'bsl') { return undefined; }
 					if ((kind !== undefined || name !== undefined) && (typeof kind !== 'string' || typeof name !== 'string')) {
@@ -171,18 +164,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			const raw = await rule.check(Object.freeze(context));
 			await Promise.all(pending);
 			assertActive();
-			const skipped = 'status' in raw && raw.status === 'skipped';
-			const checkedPropertyKeys = 'checkedPropertyKeys' in raw ? raw.checkedPropertyKeys : undefined;
-			const unverifiedPropertyKeys = 'unverifiedPropertyKeys' in raw ? raw.unverifiedPropertyKeys : undefined;
-			const entries = skipped ? [] : 'issues' in raw ? raw.issues : raw;
-			if (!Array.isArray(entries) || [checkedPropertyKeys, unverifiedPropertyKeys].some(keys =>
-				keys !== undefined && (!Array.isArray(keys) || !keys.every(key => typeof key === 'string' && key.trim())))) {
-				throw new Error('Некорректный результат проверки правила.');
-			}
-			const checked = new Set(checkedPropertyKeys);
-			if (unverifiedPropertyKeys?.some(key => checked.has(key))) {
-				throw new Error('Проверенное свойство помечено как непроверенное.');
-			}
+			const { entries, skipped, checked, checkedPropertyKeys, unverifiedPropertyKeys } = unpackRuleResult(raw);
 			const uris = new Set<string>();
 			for (const entry of entries) {
 				uris.add(entry.location.uri);
@@ -193,10 +175,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				const uri = canonical(rawUri);
 				if (uri !== targetUri) { usedRelatedUris.add(uri); }
 			}
-			const issues = normalizeIssues(entries, rule, target, settings, sourceVersion, canonical);
-			if (issues.some(issue => issue.propertyFindings?.some(finding => !checked.has(finding.propertyKey)))) {
-				throw new Error('Замечание относится к непроверенному свойству.');
-			}
+			const issues = normalizeIssues(entries, rule, target, settings, sourceVersion, canonical, checked);
 			assertActive();
 			results.push({ ...base, status: skipped ? 'skipped' : 'completed', issues,
 				checkedPropertyKeys: checkedPropertyKeys && [...checked],

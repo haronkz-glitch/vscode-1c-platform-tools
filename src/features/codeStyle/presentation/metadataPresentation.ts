@@ -83,6 +83,10 @@ export function savedPropertyDiagnostics(target: PresentationTarget, displayedVe
 	return displayedVersion && result.sourceVersion === displayedVersion ? result.fields : {};
 }
 
+export function affectsPropertyDiagnostics(target: PresentationTarget, uris?: ReadonlySet<string>, projects?: readonly string[]): boolean {
+	return !uris || (uris.has(target.uri) && projects?.includes(currentMetadataPresentationTarget(target).projectKey) === true);
+}
+
 export function onMetadataPresentationChange(listener: (uris?: ReadonlySet<string>, projects?: readonly string[]) => void): vscode.Disposable {
 	const service = getCodeStyleService();
 	if (!service) { return new vscode.Disposable(() => undefined); }

@@ -35,6 +35,37 @@ export interface WorkerExecution {
 	onHostExecution?(): void;
 }
 
+function linkCancellation(token: vscode.CancellationToken, selected: ReadonlyMap<string, RuleDefinition>,
+	cancellationForRule: (ruleId: string) => vscode.CancellationToken) {
+	const target = new vscode.CancellationTokenSource();
+	const refresh = () => {
+		if (token.isCancellationRequested || [...selected.keys()].every(id => cancellationForRule(id).isCancellationRequested)) {
+			target.cancel();
+		}
+	};
+	const subscriptions = [...new Set([token, ...[...selected.keys()].map(cancellationForRule)])]
+		.map(t => t.onCancellationRequested(refresh));
+	refresh();
+	const targetToken = target.token;
+	return {
+		token: targetToken,
+		// Worker flag tokens already include target cancellation. Host rules expose the same contract.
+		hostToken(id: string, single: boolean): vscode.CancellationToken {
+			const ruleToken = cancellationForRule(id);
+			if (single || targetToken.isCancellationRequested) { return targetToken; }
+			if (ruleToken.isCancellationRequested) { return ruleToken; }
+			const linked = new vscode.CancellationTokenSource();
+			subscriptions.push(linked, targetToken.onCancellationRequested(() => linked.cancel()),
+				ruleToken.onCancellationRequested(() => linked.cancel()));
+			return linked.token;
+		},
+		dispose() {
+			for (const sub of subscriptions) { sub.dispose(); }
+			target.dispose();
+		},
+	};
+}
+
 /** Checks descriptors and prepares source data before asking for a computation slot. */
 export class CodeStyleEngine {
 	private readonly ruleProjects = new WeakMap<ProjectRef, ProjectRef>();
@@ -95,16 +126,8 @@ export class CodeStyleEngine {
 		for (const id of selected.keys()) { keepActive(id); }
 		if (!selected.size) { return { pairs, sourceVersion: '' }; }
 
-		const targetCancellation = new vscode.CancellationTokenSource();
-		const refresh = () => {
-			if (token.isCancellationRequested || [...selected.keys()].every(id => cancellationForRule(id).isCancellationRequested)) {
-				targetCancellation.cancel();
-			}
-		};
-		const subscriptions = [...new Set([token, ...[...selected.keys()].map(cancellationForRule)])]
-			.map(t => t.onCancellationRequested(refresh));
-		refresh();
-		const targetToken = targetCancellation.token;
+		const cancellation = linkCancellation(token, selected, cancellationForRule);
+		const targetToken = cancellation.token;
 		try {
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
 			sources.assertSaved();
@@ -143,17 +166,8 @@ export class CodeStyleEngine {
 				executed = result.pairs;
 			} else {
 				runtime?.onHostExecution?.();
-				// Worker flag tokens already include target cancellation. Host rules expose the same contract.
-				const hostToken = (id: string): vscode.CancellationToken => {
-					const ruleToken = cancellationForRule(id);
-					if (ready.length === 1 || targetToken.isCancellationRequested) { return targetToken; }
-					if (ruleToken.isCancellationRequested) { return ruleToken; }
-					const linked = new vscode.CancellationTokenSource();
-					subscriptions.push(linked, targetToken.onCancellationRequested(() => linked.cancel()),
-						ruleToken.onCancellationRequested(() => linked.cancel()));
-					return linked.token;
-				};
-				executed = await runTarget(data, ready, ref => selected.get(ref.id)!, targetToken, hostToken, source);
+				executed = await runTarget(data, ready, ref => selected.get(ref.id)!, targetToken,
+					id => cancellation.hostToken(id, ready.length === 1), source);
 			}
 			for (const pair of executed) {
 				try {
@@ -174,8 +188,7 @@ export class CodeStyleEngine {
 				pairs.push(failure(id, targetToken.isCancellationRequested || cancellationForRule(id).isCancellationRequested ? cancelled() : resolved));
 			}
 		} finally {
-			for (const sub of subscriptions) { sub.dispose(); }
-			targetCancellation.dispose();
+			cancellation.dispose();
 		}
 		return { pairs, sourceVersion };
 	}

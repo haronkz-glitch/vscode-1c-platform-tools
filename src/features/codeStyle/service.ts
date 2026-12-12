@@ -28,7 +28,7 @@ import { registerRules } from './rules/registerRules';
 import { ActionRegistry } from './actions/registry';
 import { ActionDispatcher } from './actions/dispatcher';
 import { registerActions } from './actions/registerActions';
-import type { ActionDefinition, ActionResult, ActionTool } from './actions/types';
+import type { ActionContext, ActionDefinition, ActionEffect, ActionResult, ActionTool } from './actions/types';
 import type {
 	CheckMode, CheckModeState, IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
 	RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope, SourceSettingsChange, SourceSettingsState,
@@ -114,26 +114,8 @@ export class CodeStyleService implements vscode.Disposable {
 		if (publishToProblems) {
 			this.publisher = new CodeStyleProblemsPublisher(this.store);
 		}
-		this.dispatcher = new ActionDispatcher(this.actions, (projectRoot, effect, handle) => {
-			this.ensureActive();
-			const invoke = async (writer: SettingsWriter) => {
-				const project = await resolveSettingsProjectRoot(projectRoot);
-				this.ensureActive();
-				return handle({
-					projectRoot: project.root,
-					projectKey: project.key,
-					listRules: () => this.listRules(),
-					getSettingsState: (ruleIds) => this.getSettingsState(project.root, { ruleIds }),
-					getCheckModeState: () => this.getCheckModeState(project.root),
-					updateCheckMode: (mode) => this.updateCheckMode(project.root, mode, writer),
-					getSourceSettingsState: () => this.getSourceSettingsState(project.root),
-					updateSourceSettings: (changes) => this.updateSourceSettings(project.root, changes, writer),
-					updateRuleSettings: (changes) => this.updateRuleSettings(project.root, changes, writer),
-					readIssueSnapshot: (revision) => this.readIssueSnapshot(project.key, revision),
-				});
-			};
-			return effect === 'settingsWrite' ? this.settings.withWrite(invoke) : invoke(this.settings);
-		}, (effect) => effect === 'read' || effect === 'settingsWrite');
+		this.dispatcher = new ActionDispatcher(this.actions, this.runActionInContext.bind(this),
+			effect => effect === 'read' || effect === 'settingsWrite');
 		this.events = new CodeStyleEvents(this.rules, this.settings, this.store, this.scheduler,
 			(event) => this.settingsEmitter.fire(event), this.modes);
 		this.editorDecorations = new CodeStyleEditorIssueDecorations(this.store, id => this.rules.get(id));
@@ -195,15 +177,14 @@ export class CodeStyleService implements vscode.Disposable {
 			await this.settings.replaceRuleSettings(previous!, definition, projects.map(project => project.root), () => {
 				this.ensureRuleChangeAllowed();
 				ensureCurrent();
-				this.changingRules = true;
-				try {
+				this.withRuleChange(() => {
 					cancelled = true;
 					this.scheduler.cancelRules(undefined, [id]);
 					beforeCommit?.();
 					ensureCurrent();
 					this.rules.updateUserRule(definition, binding);
 					appliedBinding = this.rules.bindingOf(id);
-				} finally { this.changingRules = false; }
+				});
 			}, () => this.publishRuleChange('updated', [id], false, oldBinding), ensureCurrent);
 		} catch (error) {
 			if (!appliedBinding) {
@@ -241,13 +222,15 @@ export class CodeStyleService implements vscode.Disposable {
 		this.ensureActive();
 		if (this.changingRules) { throw new Error('Предыдущее изменение правил Code Style ещё не завершено.'); }
 	}
+	private withRuleChange<T>(operation: () => T): T {
+		this.changingRules = true;
+		try { return operation(); }
+		finally { this.changingRules = false; }
+	}
 	private changeRules(kind: RulesChangedEvent['kind'], mutate: () => readonly string[], previous?: RuleBinding): boolean {
 		this.ensureRuleChangeAllowed();
 		const first = kind === 'added' && this.rules.list().length === 0;
-		let ruleIds: readonly string[];
-		this.changingRules = true;
-		try { ruleIds = mutate(); }
-		finally { this.changingRules = false; }
+		const ruleIds = this.withRuleChange(mutate);
 		if (!ruleIds.length) { return false; }
 		this.publishRuleChange(kind, ruleIds, first, previous);
 		return true;
@@ -257,15 +240,14 @@ export class CodeStyleService implements vscode.Disposable {
 			try { operation(); }
 			catch (error) { log.error(`Обработка изменения правил ${ruleIds.join(', ')}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); }
 		};
-		this.changingRules = true;
-		try {
+		this.withRuleChange(() => {
 			if (kind !== 'added') {
 				notify(() => this.scheduler.cancelRules(undefined, ruleIds));
 				if (previous?.kind === 'module') { notify(() => this.pool.invalidateRules(previous.id, previous.definitionRevision)); }
 				notify(() => this.store.removeRule(ruleIds[0], kind === 'removed'));
 			}
 			if (!this.disposed) { notify(() => this.events.rulesChanged(ruleIds, first)); }
-		} finally { this.changingRules = false; }
+		});
 		if (!this.disposed) { notify(() => this.rulesEmitter.fire({ kind, ruleIds })); }
 	}
 	getSettingsState(projectRoot: string, onlyRules?: { readonly ruleIds?: readonly string[] }): ProjectSettingsState {
@@ -376,6 +358,27 @@ export class CodeStyleService implements vscode.Disposable {
 	listActions(): readonly ActionDefinition[] { return this.actions.list(); }
 	dispatch(actionId: string, payload: unknown, projectRoot: string, tool?: ActionTool): Promise<ActionResult> {
 		return this.dispatcher.dispatch(actionId, payload, projectRoot, tool);
+	}
+	private runActionInContext(projectRoot: string, effect: ActionEffect,
+		handle: (context: ActionContext) => Promise<ActionResult>): Promise<ActionResult> {
+		this.ensureActive();
+		const invoke = async (writer: SettingsWriter) => {
+			const project = await resolveSettingsProjectRoot(projectRoot);
+			this.ensureActive();
+			return handle({
+				projectRoot: project.root,
+				projectKey: project.key,
+				listRules: () => this.listRules(),
+				getSettingsState: ruleIds => this.getSettingsState(project.root, { ruleIds }),
+				getCheckModeState: () => this.getCheckModeState(project.root),
+				updateCheckMode: mode => this.updateCheckMode(project.root, mode, writer),
+				getSourceSettingsState: () => this.getSourceSettingsState(project.root),
+				updateSourceSettings: changes => this.updateSourceSettings(project.root, changes, writer),
+				updateRuleSettings: changes => this.updateRuleSettings(project.root, changes, writer),
+				readIssueSnapshot: revision => this.readIssueSnapshot(project.key, revision),
+			});
+		};
+		return effect === 'settingsWrite' ? this.settings.withWrite(invoke) : invoke(this.settings);
 	}
 	dispose(): Promise<void> {
 		if (this.disposed) { return this.pool.dispose(); }

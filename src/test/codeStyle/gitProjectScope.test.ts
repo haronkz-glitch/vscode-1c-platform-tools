@@ -14,8 +14,8 @@ import { filePath, fileUri, sourceRoots } from '../../features/codeStyle/sources
 import { deferred, effective, environment, token, type Environment } from './helpers';
 
 const repositoryOf = (root: string) => ({ key: keyOfPath(root), root });
-const statusOf = (repository: GitRepository, files: readonly string[] = []): GitStatusResult => ({
-	state: 'available', snapshot: { branch: 'main', head: 'a', repository,
+const statusOf = (repository: GitRepository, files: readonly string[] = [], branch = 'main', head = 'a'): GitStatusResult => ({
+	state: 'available', snapshot: { branch, head, repository,
 		paths: new Map(files.map(file => [keyOfPath(file), { path: file, exists: true }])) },
 });
 
@@ -30,6 +30,7 @@ suite('Code Style: Git в области проекта', () => {
 	let failures: { path: string; reason: string }[];
 	let discoveryCalls: number;
 	let statusCalls: string[];
+	let notifications: number, cancellations: number;
 
 	const result = (checkMode: CheckMode) => state = { ...state, checkMode };
 	const ready = async () => modes.waitForBackground({ projectRoot: e.root, mode: 'full' });
@@ -50,6 +51,7 @@ suite('Code Style: Git в области проекта', () => {
 		failures = [];
 		discoveryCalls = 0;
 		statusCalls = [];
+		notifications = cancellations = 0;
 		const git: CheckModeGit = {
 			discover: async () => { discoveryCalls++; return { repositories: [...active], failures }; },
 			status: async repo => {
@@ -66,8 +68,8 @@ suite('Code Style: Git в области проекта', () => {
 			},
 			invalidate() {}, pending: () => false, dispose() {},
 		};
-		const scheduler = { cancelProject() {}, cancelForFile() {}, schedule() {}, scopeResult() {} } as unknown as ScanScheduler;
-		modes = new CheckModeProjects(git, { safeRead: () => state } as unknown as SettingsProvider, e.store, scheduler, () => {});
+		const scheduler = { cancelProject() { cancellations++; }, cancelForFile() {}, schedule() {}, scopeResult() {} } as unknown as ScanScheduler;
+		modes = new CheckModeProjects(git, { safeRead: () => state } as unknown as SettingsProvider, e.store, scheduler, () => { notifications++; });
 	});
 	teardown(async () => {
 		for (const gate of listeners.values()) { gate.release.resolve(); }
@@ -124,15 +126,61 @@ suite('Code Style: Git в области проекта', () => {
 				[error.repositoryKey, error.sourceKey, error.message]), [[nested.key, source.key, 'Вложенный Git недоступен']]);
 		}
 		assert.equal(targetKeyOf(source, 'bsl', child), childKey);
-		signal(repo, statusOf(repo));
+		const before = e.store.checkScope(e.project.key);
+		notifications = cancellations = 0;
 		signal(nested, { state: 'error', reason: 'Новая причина' });
+		const after = e.store.checkScope(e.project.key);
+		assert.equal(after.revision, before.revision);
+		assert.equal(after.branchKey, before.branchKey);
+		assert.deepEqual(after.changed?.bslFiles([source.key]), [e.target.uri]);
+		assert.equal(notifications, 1);
+		assert.equal(cancellations, 0);
 		assert.equal(modes.getState(e.project).gitState, 'partial');
 		assert.equal(e.store.query({ targetKey: childKey }).errors[0].message, 'Новая причина');
+		signal(repo, statusOf(repo));
 		revisions.set(nested.key, statusOf(nested, [child]));
 		modes.recheck(e.project.key);
 		await ready();
 		assert.deepEqual(e.store.query({ projectKey: e.project.key }).errors, []);
 		assert.equal(modes.getState(e.project).gitState, 'available');
+	});
+
+	test('ID-038-11-0001: HEAD меняет область только для detached HEAD включённого источника', async () => {
+		const repo = repositoryOf(e.dir), files = [filePath(e.target.uri)!];
+		active.push(repo);
+		revisions.set(repo.key, statusOf(repo, files));
+		modes.configure(e.project, state);
+		await ready();
+		const scope = () => e.store.checkScope(e.project.key);
+		const initial = scope();
+		notifications = cancellations = 0;
+		signal(repo, statusOf(repo, files, 'main', 'b'));
+		await ready();
+		assert.equal(scope().revision, initial.revision);
+		assert.equal(scope().branchKey, initial.branchKey);
+		assert.equal(notifications, 1);
+		assert.equal(cancellations, 0);
+
+		signal(repo, statusOf(repo, files, '(detached)', 'b'));
+		await ready();
+		const detached = scope();
+		assert.equal(detached.revision, initial.revision + 1);
+		signal(repo, statusOf(repo, files, '(detached)', 'c'));
+		await ready();
+		assert.notEqual(scope().branchKey, detached.branchKey);
+		assert.equal(scope().revision, detached.revision + 1);
+		assert.deepEqual(scope().changed?.bslFiles([e.target.sourceKey]), [e.target.uri]);
+		assert.equal(notifications, 3);
+		assert.equal(cancellations, 2);
+
+		e.store.sourceScope.apply(e.project.key, new Set([e.target.sourceKey]));
+		const disabled = scope();
+		signal(repo, statusOf(repo, files, 'other', 'c'));
+		await ready();
+		assert.notEqual(scope().branchKey, disabled.branchKey);
+		assert.equal(scope().revision, disabled.revision);
+		assert.equal(notifications, 4);
+		assert.equal(cancellations, 2);
 	});
 
 	test('ID-020-08-0024 ID-020-08-0026 ID-020-08-0027 ID-020-08-0028: топология, чтение снимка и поздний status после all', async () => {

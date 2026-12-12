@@ -39,10 +39,37 @@ interface OpenBody {
 	headerEndIndex: number;
 }
 
+interface OpenDirective {
+	body: OpenBody | undefined;
+	sawElse: boolean;
+}
+
+function handleDirective(text: string, body: OpenBody | undefined, directives: OpenDirective[]): Skipped | undefined {
+	const directive = /^#\s*([\p{L}\p{M}\p{N}_]+)/u.exec(text)?.[1].toLowerCase();
+	switch (directive) {
+		case 'вставка': case 'конецвставки': case 'удаление': case 'конецудаления':
+		case 'insert': case 'endinsert': case 'delete': case 'enddelete':
+			return { status: 'skipped', reason: 'unsupported-preprocessor' };
+		case 'если': case 'if':
+			directives.push({ body, sawElse: false });
+			break;
+		case 'иначеесли': case 'elsif': case 'иначе': case 'else': case 'конецесли': case 'endif': {
+			const entry = directives.at(-1);
+			if (!entry || entry.body !== body) { return { status: 'skipped', reason: 'ambiguous-structure' }; }
+			if (directive === 'endif' || directive === 'конецесли') { directives.pop(); }
+			else {
+				if (entry.sawElse) { return { status: 'skipped', reason: 'ambiguous-structure' }; }
+				entry.sawElse = directive === 'else' || directive === 'иначе';
+			}
+			break;
+		}
+	}
+}
+
 function parseBodies(tokens: BslToken[], checkCancellation: () => void): BslBody[] | Skipped {
 	const bodies: BslBody[] = [];
 	const stack: OpenBody[] = [];
-	const directives: { body: OpenBody | undefined; sawElse: boolean }[] = [];
+	const directives: OpenDirective[] = [];
 	let nextIndex = 0;
 
 	function finish(body: OpenBody, boundaryIndex: number) {
@@ -63,25 +90,8 @@ function parseBodies(tokens: BslToken[], checkCancellation: () => void): BslBody
 		const token = tokens[index];
 		const body = stack.at(-1);
 		if (token.kind === 'preprocessor') {
-			const directive = /^#\s*([\p{L}\p{M}\p{N}_]+)/u.exec(token.text)?.[1].toLowerCase();
-			switch (directive) {
-				case 'вставка': case 'конецвставки': case 'удаление': case 'конецудаления':
-				case 'insert': case 'endinsert': case 'delete': case 'enddelete':
-					return { status: 'skipped', reason: 'unsupported-preprocessor' };
-				case 'если': case 'if':
-					directives.push({ body, sawElse: false });
-					break;
-				case 'иначеесли': case 'elsif': case 'иначе': case 'else': case 'конецесли': case 'endif': {
-					const entry = directives.at(-1);
-					if (!entry || entry.body !== body) { return { status: 'skipped', reason: 'ambiguous-structure' }; }
-					if (directive === 'endif' || directive === 'конецесли') { directives.pop(); }
-					else {
-						if (entry.sawElse) { return { status: 'skipped', reason: 'ambiguous-structure' }; }
-						entry.sawElse = directive === 'else' || directive === 'иначе';
-					}
-					break;
-				}
-			}
+			const skipped = handleDirective(token.text, body, directives);
+			if (skipped) { return skipped; }
 			continue;
 		}
 

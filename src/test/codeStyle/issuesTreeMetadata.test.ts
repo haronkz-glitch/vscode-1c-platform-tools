@@ -6,7 +6,7 @@ import { resolveBslPathFromMetadata } from '../../features/diagnostics/metadataP
 import { configurationModuleFile, nestedSubsystemFileOf, objectFile } from '../../shared/objectPaths';
 import { environment } from './helpers';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { childrenOfKind, treeHarness } from './issuesTreeHarness';
+import { childrenOfKind, nextTreeEvent, treeHarness } from './issuesTreeHarness';
 
 suite('Code Style: классификация файлов метаданных', () => {
 	test('источники расширения и внешней обработки не смешиваются с конфигурацией', async () => {
@@ -83,6 +83,60 @@ suite('Code Style: классификация файлов метаданных'
 
 
 suite('Code Style: дерево объектов метаданных', () => {
+	test('038-10-0001: изменение суммы у скрытого и видимого объекта сохраняет модуль и кэш описания', async () => {
+		const env = await environment();
+		const { provider, calls, dispose } = treeHarness(env.store, env.root);
+		try {
+			const description = vscode.Uri.file(await env.write('CommonModules/Test.xml')).toString();
+			const other = vscode.Uri.file(await env.write('Other.bsl')).toString();
+			const at = (id: string, uri: string) => ({ ...env.issue(id), location: { ...env.issue().location, uri } });
+			const ticket = await env.ticket();
+			const xml = { ...ticket, target: { ...ticket.target, targetKey: 'xml', uri: description },
+				sourceVersion: await persistedVersion(description) };
+			const commit = async (sequence: number, extra: string) => {
+				assert.ok(await env.store.commit({ ...ticket, sequence }, [env.issue(), at('extra', extra), at('other', other)]));
+			};
+			let classifications = 0;
+			const classify = provider['classifyFile'];
+			provider['classifyFile'] = (...args) => { classifications++; return classify(...args); };
+			const initial = nextTreeEvent(provider);
+			await commit(1, other);
+			const group = childrenOfKind(provider, 'group').find(node => node.count)!;
+			const [rule] = childrenOfKind(provider, 'rule', group);
+			const [module, neighbor] = childrenOfKind(provider, 'file', rule);
+			const owner = module.owner!;
+			const moduleId = module.id, ownerId = owner.id;
+			assert.deepEqual(await initial, [group]);
+			assert.equal(owner.count, 1);
+			const hidden = nextTreeEvent(provider);
+			await commit(2, env.target.uri);
+			assert.deepEqual(await hidden, [module, neighbor]);
+			assert.deepEqual([owner.count, module.count, classifications], [2, 2, 2]);
+			const added = nextTreeEvent(provider);
+			assert.ok(await env.store.commit(xml, [at('description', description)]));
+			assert.deepEqual(await added, [group]);
+			assert.equal(provider.getChildren(rule)[0], owner);
+			assert.equal(owner.count, 3);
+			const leaf = provider.getChildren(owner)[1];
+			const item = provider.getTreeItem(leaf);
+			const visible = nextTreeEvent(provider);
+			await commit(3, other);
+			assert.deepEqual(await visible, [owner, neighbor]);
+			assert.deepEqual([owner.count, module.count, rule.count], [2, 1, 4]);
+			assert.equal(provider.getTreeItem(provider.getChildren(owner)[1]), item);
+			const replaced = nextTreeEvent(provider);
+			assert.ok(await env.store.commit({ ...xml, sequence: 4 }, [at('changed', description)]));
+			assert.deepEqual(await replaced, [owner]);
+			assert.equal(provider.getChildren(owner)[1].id, 'issue:changed');
+			const removed = nextTreeEvent(provider);
+			assert.ok(await env.store.commit({ ...xml, sequence: 5 }, []));
+			assert.deepEqual(await removed, [group]);
+			assert.equal(provider.getChildren(rule)[0], module);
+			assert.deepEqual([module.id, owner.id, owner.count], [moduleId, ownerId, 1]);
+			assert.deepEqual([calls.lists, classifications], [1, 3]);
+		} finally { dispose(); await env.cleanup(); }
+	});
+
 	test('переименование источника обновляет владельца двух модулей с прежним id', async () => {
 		const env = await environment();
 		const { provider, dispose } = treeHarness(env.store, env.root);

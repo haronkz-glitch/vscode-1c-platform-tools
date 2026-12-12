@@ -1,8 +1,9 @@
 import { setImmediate } from 'node:timers/promises';
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import { SourceDataError } from '../../core/sourceError';
+import { createQueryMetadata, type QueryMetadata } from './queryMetadata';
 import { querySyntaxNodes } from './querySyntaxNodes';
-import { queryTableNameKey, type QueryTableSchema, type ReadQuerySchema } from './queryTableSchema';
+import type { ReadQuerySchema } from './queryTableSchema';
 import { mergeQueryColumnTypes, resolveQuerySelect } from './resolveQuerySelect';
 import { computeQueryRowUpperBound, sumRowUpperBounds } from './rowBounds';
 import type { QuerySemanticAnalysisResult, QuerySemanticPackage, QueryTempTableState } from './semanticTypes';
@@ -18,46 +19,28 @@ export async function analyzeQuerySemantics(syntax: QueryAnalysisResult,
 	if (syntax.status === 'skipped') { return freezeSnapshot(syntax); }
 
 	const packages: QuerySemanticPackage[] = [];
-	const schemas = new Map<string, QueryTableSchema | undefined>();
-	const loadSchema: ReadQuerySchema | undefined = readSchema && (async parts => {
-		checkCancellation();
-		const key = queryTableNameKey(parts);
-		if (!schemas.has(key)) {
-			const schema = await readSchema(parts);
-			checkCancellation();
-			schemas.set(key, schema);
-			if (schema) {
-				schemas.set(schema.name.toLowerCase(), schema);
-				if (schema.nameEn) { schemas.set(schema.nameEn.toLowerCase(), schema); }
-				for (const nested of schema.nestedTables ?? []) {
-					schemas.set(nested.name.toLowerCase(), nested);
-					if (nested.nameEn) { schemas.set(nested.nameEn.toLowerCase(), nested); }
-				}
-			}
-		}
-		return schemas.get(key);
-	});
+	const metadata = readSchema && createQueryMetadata(readSchema, checkCancellation);
 	for (const queryPackage of syntax.model.packages) {
-		if (loadSchema) {
+		if (metadata) {
 			for (const node of querySyntaxNodes(queryPackage)) {
 				checkCancellation();
 				if (node.kind !== 'table' && node.kind !== 'virtual-table') { continue; }
 				const name = node.name as QueryName;
 				if (name.segments.length < 2) { continue; }
-				await loadSchema(name.segments.map(segment => segment.text));
+				await metadata.loadSchema(name.segments.map(segment => segment.text));
 			}
 		}
-		packages.push(await analyzePackage(queryPackage, checkCancellation, loadSchema && schemas, loadSchema));
+		packages.push(await analyzePackage(queryPackage, checkCancellation, metadata));
 	}
 	// Host может получить запрос отмены во время последней инструкции.
 	await setImmediate();
 	checkCancellation();
 	return freezeSnapshot({ status: 'ready', model: syntax.model, packages,
-		...(loadSchema && { metadataMode: 'query-tables', nameResolutionVersion: 1 }) });
+		...(metadata && { metadataMode: 'query-tables', nameResolutionVersion: 1 }) });
 }
 
 async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () => void,
-	schemas?: ReadonlyMap<string, QueryTableSchema | undefined>, loadSchema?: ReadQuerySchema): Promise<QuerySemanticPackage> {
+	metadata?: QueryMetadata): Promise<QuerySemanticPackage> {
 	const scopes: QueryScope[] = [];
 	const tempTables: QueryTempTableState[] = [];
 	const nameProblems: QueryNameProblem[] = [];
@@ -74,7 +57,7 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 			active.delete(instruction.name.text.toLowerCase());
 			continue;
 		}
-		const resolved = await resolveQuerySelect(instruction, active, checkCancellation, nextSourceId, schemas, loadSchema);
+		const resolved = await resolveQuerySelect(instruction, active, checkCancellation, nextSourceId, metadata);
 		for (const scope of resolved.scopes) { scopes.push(scope); }
 		for (const problem of resolved.nameProblems) { nameProblems.push(problem); }
 		const { target } = instruction;
@@ -109,5 +92,5 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 	}
 	nameProblems.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character ||
 		a.range.end.line - b.range.end.line || a.range.end.character - b.range.end.character);
-	return { package: queryPackage, scopes, tempTables, ...(loadSchema && { nameProblems }) };
+	return { package: queryPackage, scopes, tempTables, ...(metadata && { nameProblems }) };
 }

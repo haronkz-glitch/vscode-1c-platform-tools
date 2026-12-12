@@ -15,6 +15,85 @@ suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('038-09-0003: Git сверяется один раз на проект с фильтром запроса и сохраняет порядок истории', () => {
+		const { store, project: { key } } = e;
+		const other = projectKeyOf(path.join(e.root, '..', 'neighbor'));
+		const errors = ['a', 'b', 'c'].map(sourceKey => ({ projectKey: key, sourceKey,
+			code: 'gitStatusFailed', repositoryKey: sourceKey, message: 'Git ' + sourceKey }));
+		let reads = 0;
+		const apply = () => store.applyCheckScope(key, { mode: 'changes', git: { repositories: [],
+			get errors() { reads++; return errors; },
+			sources: errors.map(error => ({ sourceKey: error.sourceKey, state: 'error',
+				repositoryKeys: [error.repositoryKey], errors: [error] })) } });
+		apply();
+		store.applyCheckScope(other, { mode: 'all' });
+		const scan: ScanResult = { runId: 'scan-1', projectKey: key, requested: { mode: 'full', projectRoot: e.root },
+			status: 'partial', actualTargets: [], pairs: [], complete: false, issues: 0, errors: [...errors] };
+		store.recordScan(scan);
+		store.recordScan({ ...scan, runId: 'scan-2', requested: { ...scan.requested, sourceKeys: ['b', 'c'] } });
+		store.recordScan({ ...scan, runId: 'scan-3', projectKey: other, requested: { mode: 'full', projectRoot: other },
+			status: 'completed', complete: true, errors: [] });
+		for (const message of ['Первая причина', 'Новая причина']) {
+			errors[1] = { ...errors[1], message };
+			apply();
+			reads = 0;
+			const result = store.query();
+			assert.deepStrictEqual(result.errors, [errors[1], errors[2], errors[0]]);
+			assert.equal(result.complete, false);
+			// Two scan requests are projected separately, plus one pass for the query filter.
+			assert.equal(reads, 3);
+			reads = 0;
+			assert.deepStrictEqual(store.query({ sourceKey: 'b' }).errors, [errors[1]]);
+			assert.equal(reads, 3);
+			assert.equal(store.query({ projectKey: other }).complete, true);
+		}
+	});
+	test('038-09-0002: после сбоя и инвалидации URI и статус по-разному отбирают замечания и пары', async () => {
+		const { store, target } = e;
+		const uri = fileUri(await e.write('Related.bsl'));
+		const ticket = { ...await e.ticket(), dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] };
+		const filter = { projectKey: e.project.key, sourceKey: target.sourceKey, targetKey: target.targetKey,
+			ruleId: ticket.ruleId, area: ticket.area, category: ticket.category, severity: ticket.severity };
+		assert.ok(await store.commit(ticket, [e.issue()]));
+		assert.ok(store.fail({ ...ticket, sequence: 2 }, 'error'));
+		for (const stale of [false, true]) {
+			if (stale) { assert.equal(store.invalidateUri(uri).length, 1); }
+			for (const status of [undefined, 'current', 'stale', 'all'] as const) {
+				const primary = store.query({ ...filter, uri: target.uri, status });
+				const related = store.query({ ...filter, uri, status });
+				const pair = !status || status === 'all' || status === (stale ? 'stale' : 'current');
+				assert.deepStrictEqual(primary.pairStates.map(state => state.stale), pair ? [stale] : []);
+				assert.deepStrictEqual(related.pairStates, primary.pairStates);
+				const found = status === 'all' || status === (stale ? 'stale' : undefined);
+				assert.deepStrictEqual(primary.issues.map(issue => issue.id), found ? ['one'] : []);
+				assert.deepStrictEqual(related.issues, []);
+				assert.equal(primary.complete, false);
+			}
+		}
+	});
+	test('038-09-0004: ревизия учитывает покрытие полей и зависимости пропуска, игнорирует номер запуска', async () => {
+		const { store, project: { key }, target } = e;
+		const revision = () => store.resultRevision(key);
+		const commit = async (sequence: number, checked = ['a']) => {
+			assert.ok(await store.commit(await e.ticket(sequence), [], checked));
+			return revision();
+		};
+		const initial = await commit(1);
+		assert.equal(await commit(2), initial);
+		assert.equal(await commit(3, ['b']), initial + 1);
+		store.invalidateFileCoverage(key, target.sourceKey, 'bsl', target.uri, 'changed', undefined, ['test-a']);
+		const gap = revision();
+		assert.equal(await commit(4, ['b']), gap + 1);
+		const skip = async (sequence: number, uri: string) => {
+			const dependencies = [{ uri, version: await persistedVersion(uri), generation: 0 }];
+			assert.ok(await store.deactivatePair({ ...await e.ticket(sequence), dependencies }));
+			return revision();
+		};
+		const first = fileUri(await e.write('A.bsl')), second = fileUri(await e.write('B.bsl'));
+		const skipped = await skip(5, first);
+		assert.equal(await skip(6, first), skipped);
+		assert.equal(await skip(7, second), skipped + 1);
+	});
 	test('017: текущая ошибка области сохраняется после вытеснения истории другими проектами', () => {
 		const key = e.project.key, other = projectKeyOf(path.join(e.root, '..', 'neighbor'));
 		const error = { projectKey: key, code: 'gitStatusFailed', message: 'status failed' };

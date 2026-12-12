@@ -25,6 +25,7 @@ import type { MetadataSourceDto, ProjectMetadataTreeDto } from '../../features/m
 async function isolatedProvider(e: Environment, loader?: typeof treeService.loadProjectMetadataTree) {
 	const tree: ProjectMetadataTreeDto = JSON.parse(await fs.readFile(fixturePath('codeStyle', 'tree.json'), 'utf8'));
 	let runtimeCalls = 0;
+	const parsed: string[] = [];
 	const calls: {
 		params: Record<string, unknown>;
 		options: {
@@ -55,13 +56,16 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 				token: vscode.CancellationToken;
 			}) => { calls.push({ params, options }); return read(params.op); } },
 		'../core/sourceVersion': versions, '../../metadata/mdSparrowSchemaVersion': schema,
-		'../core/identity': identity, './projectSource': projects, './metadataTreeScope': scopes,
+		'../core/identity': identity, './projectSource': { ...projects, filePath: (uri: string) => {
+			parsed.push(uri);
+			return projects.filePath(uri);
+		} }, './metadataTreeScope': scopes,
 	};
 	const exports = await loadSubject<{
 		MetadataSourceProvider: typeof MetadataSourceProvider;
 	}>('sources/metadataSource.ts', dependencies);
 	const provider = new exports.MetadataSourceProvider!(createMockExtensionContext(e.root));
-	return { provider, tree, calls, runtimeCalls: () => runtimeCalls, setLoad: (fn: typeof load) => { load = fn; }, setRead: (fn: typeof read) => { read = fn; } };
+	return { provider, tree, calls, parsed, runtimeCalls: () => runtimeCalls, setLoad: (fn: typeof load) => { load = fn; }, setRead: (fn: typeof read) => { read = fn; } };
 }
 suite('Code Style: метаданные', () => {
 	let e: Environment;
@@ -84,6 +88,70 @@ suite('Code Style: метаданные', () => {
 		assert.deepEqual(await select({ path: projects.filePath(e.target.uri)!, exists: true }), []);
 		await fs.unlink(object);
 		assert.deepEqual(await select(aux, { path: object, exists: false }), []);
+	});
+	test('ID-038-04-0001: объединение файлов и ключей сохраняет порядок, пустой отбор и запрет цели', async () => {
+		const all = await h.provider.enumerate(e.project, {}, token);
+		const [object, root] = all.targets;
+		const files = ['untitled:other', object.uri, object.uri];
+		const targetKeys = [root.targetKey, root.targetKey];
+		const mixed = await h.provider.enumerate(e.project, { files, targetKeys }, token);
+		assert.deepStrictEqual(mixed, all);
+		for (const selection of [{ files: [] }, { targetKeys: [] }, { files: ['untitled:other'] }]) {
+			const empty = await h.provider.enumerate(e.project, selection, token);
+			assert.strictEqual(empty.complete, true);
+			assert.deepStrictEqual(empty.targets, []);
+		}
+		await fs.unlink(projects.filePath(object.uri)!);
+		const filtered = await h.provider.enumerate(e.project, { files, targetKeys, allowsTarget: t => t.isSourceRoot === true }, token);
+		assert.strictEqual(filtered.complete, true);
+		assert.deepStrictEqual(filtered.targets, [root]);
+	});
+	test('ID-038-04-0001: число разборов селектора не растёт с деревом метаданных', async () => {
+		const group = h.tree.sources[0].groups[0];
+		const selector = 'untitled:other';
+		for (const size of [1, 64]) {
+			while (group.items.length < size) { group.items.push(group.items[0]); }
+			h.parsed.length = 0;
+			const result = await h.provider.enumerate(e.project, { files: [selector] }, token);
+			assert.strictEqual(result.complete, true);
+			assert.strictEqual(h.parsed.filter(uri => uri === selector).length, 1);
+		}
+	});
+	test('ID-038-04-0002: неполный обход различает ошибку маршрута, пропуск корня и неподдерживаемую схему', async () => {
+		const configs = ['failed', 'absent', 'unsupported'].map(name => ({
+			dir: path.join(e.dir, name), format: 'designer' as const, isExtension: false, name,
+		}));
+		for (const { name } of configs) { await e.write(name + '/Configuration.xml', '<configuration/>'); }
+		const project = { ...e.project, layout: { ...e.project.layout, others: configs } };
+		const [failed, absent, unsupported] = configs.map(({ dir }) => projects.sourceForFile(project, path.join(dir, 'Configuration.xml'))!);
+		const [original] = h.tree.sources;
+		for (const { name } of configs) {
+			h.tree.sources.push({ ...original, schemaSupported: false, groups: [], metadataRootRelativePath: 'configuration/' + name,
+				configurationXmlRelativePath: 'configuration/' + name + '/Configuration.xml' });
+		}
+		h.setLoad(async (_, scope) => {
+			if (scope?.roots.includes(failed.root)) { throw new Error('Ошибка дерева'); }
+			const sources = scope?.roots.includes(absent.root) ? [] : [scope?.roots.includes(unsupported.root) ? h.tree.sources[3] : original];
+			return { ...h.tree, sources };
+		});
+		const result = await h.provider.enumerate(project, {}, token);
+		assert.strictEqual(result.complete, false);
+		assert.deepStrictEqual(result.errors.map(error => [error.code, error.sourceKey]), [
+			['metadataTreeFailed', failed.key], ['metadataSchemaUnsupported', unsupported.key], ['metadataRootNotEnumerated', absent.key],
+		]);
+		assert.deepStrictEqual(result.unsupportedSourceKeys, [unsupported.key]);
+		assert.ok(result.targets.some(t => t.sourceKey === e.target.sourceKey));
+		assert.ok(result.targets.some(t => t.sourceKey === absent.key && t.isSourceRoot));
+		assert.strictEqual(await h.provider.fullInventoryCovering(project, [e.target.sourceKey], 0), undefined);
+	});
+	test('ID-038-04-0002: отмена после корня останавливает обход без ошибок', async () => {
+		const cancel = new vscode.CancellationTokenSource();
+		try {
+			const result = await h.provider.enumerate(e.project, { allowsTarget: () => { cancel.cancel(); return false; } }, cancel.token);
+			assert.strictEqual(result.complete, false);
+			assert.deepStrictEqual(result.errors, []);
+			assert.deepStrictEqual(result.targets, []);
+		} finally { cancel.dispose(); }
 	});
 	test('0026: descriptors сохраняют реальные пути, отсутствующая цель не синтезируется', async () => {
 		const result = await h.provider.enumerate(e.project, {}, token);

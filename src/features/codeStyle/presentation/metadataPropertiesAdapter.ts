@@ -3,7 +3,7 @@ import { metadataFileVersion } from '../../metadata/metadataFileChanges';
 import { isStoredFieldCollection, storedFieldTypeKey } from '../core/metadataPropertyKeys';
 import { canonicalFileUri, targetKeyOf } from '../core/identity';
 import {
-	currentMetadataPresentationTarget, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
+	affectsPropertyDiagnostics, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
 	type PresentationTarget,
 } from './metadataPresentation';
 export type { PresentationTarget } from './metadataPresentation';
@@ -57,7 +57,7 @@ export async function prepareMetadataPropertiesAdapter(owner: PresentationTarget
 			};
 			const subscriptions = vscode.Disposable.from(
 				onMetadataPresentationChange((uris, projects) => {
-					if (!uris || (uris.has(target.uri) && projects?.includes(currentMetadataPresentationTarget(target).projectKey))) {
+					if (affectsPropertyDiagnostics(target, uris, projects)) {
 						send();
 					}
 				}),

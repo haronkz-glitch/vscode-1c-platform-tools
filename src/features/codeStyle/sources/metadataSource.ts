@@ -93,9 +93,8 @@ export class MetadataSourceProvider implements SourceProvider {
 		}
 		const targets: TargetDescriptor[] = [];
 		const errors: CodeStyleError[] = [];
-		let complete = true;
 		if (selection.sourceKeys?.length === 0) {
-			return { targets, errors, complete, revision: stableHash() };
+			return { targets, errors, complete: true, revision: stableHash() };
 		}
 		const paths = prepareProjectSources(project);
 		const selectedKeys = selection.sourceKeys && new Set(selection.sourceKeys);
@@ -103,7 +102,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		const primary = project.layout.configuration && paths.sourceByEntry(sourceEntry(project.layout.configuration));
 		const routes = treeRoutes(selected, primary);
 		const sources: { dto: MetadataSourceDto; base: string }[] = [];
-		const failed = new Set<string>();
+		const accountedSourceKeys = new Set<string>();
 		const versions = routes.length ? new Map<string, string>() : undefined;
 		let trusted: TrustedRoots;
 		try {
@@ -121,9 +120,8 @@ export class MetadataSourceProvider implements SourceProvider {
 					for (const dto of tree.sources) { sources.push({ dto, base: scope.projectRoot }); }
 				} catch (error) {
 					const code = error instanceof MetadataTreeChangedError ? 'sourceInventoryChanged' : 'metadataTreeFailed';
-					complete = false;
 					for (const root of route.roots) {
-						failed.add(root.key);
+						accountedSourceKeys.add(root.key);
 						errors.push({ code, message: String(error), projectKey: project.key, sourceKey: root.key });
 					}
 				}
@@ -135,17 +133,14 @@ export class MetadataSourceProvider implements SourceProvider {
 		if (token.isCancellationRequested) {
 			return { targets: [], revision: '', complete: false, errors: [{ code: 'cancelled', message: 'Отменено.', projectKey: project.key }] };
 		}
-		const treeRoots = new Set<string>();
+		let interrupted = false;
 		const unsupportedSourceKeys: string[] = [];
+		const targetKeys = selection.targetKeys && new Set(selection.targetKeys);
+		const fileKeys = selection.files && new Set(selection.files.map(filePath).filter(file => file !== undefined).map(keyOfPath));
 		const push = async (descriptor: TargetDescriptor, candidate: Candidate, configuration = candidate): Promise<void> => {
 			if ((selectedKeys && !selectedKeys.has(descriptor.sourceKey)) || selection.allowsTarget?.(descriptor) === false) { return; }
 			const file = filePath(descriptor.uri);
-			const byFile = selection.files?.some((uri) => {
-				const selected = filePath(uri);
-				return selected !== undefined && sameFile(selected, file ?? '');
-			}) ?? false;
-			const byKey = selection.targetKeys?.includes(descriptor.targetKey) ?? false;
-			if ((selection.files || selection.targetKeys) && !byFile && !byKey) { return; }
+			if ((fileKeys || targetKeys) && !fileKeys?.has(keyOfPath(file ?? '')) && !targetKeys?.has(descriptor.targetKey)) { return; }
 			try {
 				const target = file === candidate.file ? candidate : file ? paths.resolve(file) : undefined;
 				const source = target?.source;
@@ -164,13 +159,12 @@ export class MetadataSourceProvider implements SourceProvider {
 				if (!targetVersion || !configurationVersion) { throw new Error('Файл отсутствовал при построении дерева метаданных.'); }
 				targets.push({ ...descriptor, metadata: { ...descriptor.metadata!, targetVersion, configurationVersion } });
 			} catch (error) {
-				complete = false;
 				errors.push({ code: 'metadataTargetFailed', message: String(error), targetKey: descriptor.targetKey,
 					sourceKey: descriptor.sourceKey, projectKey: project.key });
 			}
 		};
 		for (const { dto: treeSource, base } of sources) {
-			if (token.isCancellationRequested) { complete = false; break; }
+			if (token.isCancellationRequested) { interrupted = true; break; }
 			const sourceFile = treeSource.configurationXmlRelativePath
 				? path.resolve(base, treeSource.configurationXmlRelativePath) : undefined;
 			const declaredSource = sourceFile ? paths.sourceByEntry(sourceFile) : undefined;
@@ -184,12 +178,11 @@ export class MetadataSourceProvider implements SourceProvider {
 				if (!relevant) { continue; }
 			}
 			if (treeSource.schemaSupported === false) {
-				complete = false;
 				errors.push({ code: 'metadataSchemaUnsupported', message: `Не поддерживается схема: ${treeSource.label}`,
 					projectKey: project.key, sourceKey: declaredSource?.key });
 				// Unsupported is distinct from an absent source; do not synthesize a readable root.
 				if (declaredSource) {
-					treeRoots.add(declaredSource.key);
+					accountedSourceKeys.add(declaredSource.key);
 					unsupportedSourceKeys.push(declaredSource.key);
 				}
 				continue;
@@ -199,7 +192,6 @@ export class MetadataSourceProvider implements SourceProvider {
 			const metadataRoot = treeSource.metadataRootRelativePath
 				? path.resolve(base, treeSource.metadataRootRelativePath) : undefined;
 			if (metadataRoot && !sameOrUnder(metadataRoot, project.root)) {
-				complete = false;
 				errors.push({ code: 'metadataRootOutsideProject', projectKey: project.key, sourceKey: declaredSource?.key,
 					message: 'metadataRootRelativePath выходит за проект: ' + treeSource.label });
 				continue;
@@ -215,7 +207,7 @@ export class MetadataSourceProvider implements SourceProvider {
 					}
 				}
 				if (configuration && rootSource && (rootSource.kind === 'configuration' || rootSource.kind === 'extension')) {
-					treeRoots.add(rootSource.key);
+					accountedSourceKeys.add(rootSource.key);
 					const configFile = configuration.file;
 					await push({
 						projectKey: project.key, sourceKey: rootSource.key,
@@ -229,14 +221,13 @@ export class MetadataSourceProvider implements SourceProvider {
 					}, configuration);
 				}
 			} catch (error) {
-				complete = false;
 				errors.push({ code: 'metadataSourceFailed', message: String(error), projectKey: project.key,
 					sourceKey: declaredSource?.key ?? configuration?.source?.key });
 				continue;
 			}
 			const metadataRootKey = metadataRoot && keyOfPath(metadataRoot);
 			for (const item of itemsOf(treeSource)) {
-				if (token.isCancellationRequested) { complete = false; break; }
+				if (token.isCancellationRequested) { interrupted = true; break; }
 				let source = rootSource;
 				try {
 					const file = path.resolve(base, item.relativePath);
@@ -246,7 +237,7 @@ export class MetadataSourceProvider implements SourceProvider {
 						(metadataRootKey && !sameOrUnderPathKey(candidate.key, metadataRootKey))) {
 						throw new Error('Metadata-объект находится вне metadataRootRelativePath или принадлежит другому источнику.');
 					}
-					treeRoots.add(source.key);
+					accountedSourceKeys.add(source.key);
 					const entry = configuration ?? (file === source.entry ? candidate : paths.resolve(source.entry));
 					await push({
 						projectKey: project.key, sourceKey: source.key,
@@ -258,7 +249,6 @@ export class MetadataSourceProvider implements SourceProvider {
 							schemaSupported: treeSource.schemaSupported },
 					}, candidate, entry);
 				} catch (error) {
-					complete = false;
 					errors.push({ code: 'metadataTargetFailed', message: String(error), projectKey: project.key,
 						sourceKey: rootSource?.key ?? source?.key });
 				}
@@ -266,9 +256,8 @@ export class MetadataSourceProvider implements SourceProvider {
 		}
 		// Every recognized selected source must be accounted for, even in a partial request.
 		for (const root of selected) {
-			if (token.isCancellationRequested) { complete = false; break; }
-			if (treeRoots.has(root.key) || failed.has(root.key)) { continue; }
-			complete = false;
+			if (token.isCancellationRequested) { interrupted = true; break; }
+			if (accountedSourceKeys.has(root.key)) { continue; }
 			errors.push({ code: 'metadataRootNotEnumerated', projectKey: project.key,
 				message: 'Дерево не содержит источник: ' + root.entry, sourceKey: root.key });
 			if (root.kind === 'processor' || root.kind === 'report') { continue; }
@@ -283,6 +272,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		}
 		const byKey = new Map(targets.map((target) => [target.targetKey, target]));
 		const sorted = [...byKey.values()].sort(targetCompare);
+		const complete = errors.length === 0 && !interrupted;
 		return { targets: sorted, complete, errors, unsupportedSourceKeys, revision: stableHash(...sorted.map((target) => target.targetKey)) };
 	}
 

@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { filePath, fileUri, prepareProjectSources, sameOrUnderPathKey } from '../sources/projectSource';
 import { keyOfPath } from './identity';
-import type { CheckMode, CodeStyleError, ProjectGitSnapshot, ProjectRef, SourceKind, SourceRef, TargetDescriptor } from './types';
+import type { CheckMode, CodeStyleError, ProjectGitSnapshot, ProjectRef, RepositoryGitState, SourceKind, SourceRef, TargetDescriptor } from './types';
 
 export interface CheckScope {
 	readonly mode?: CheckMode;
@@ -12,6 +12,8 @@ export interface CheckScope {
 	readonly git?: ProjectGitSnapshot;
 	readonly gitPending?: boolean;
 }
+
+export const gitBranch = (repo: RepositoryGitState) => [repo.repositoryKey, repo.state, repo.branch, repo.branch === '(detached)' ? repo.head : undefined];
 
 interface SourceChanges {
 	source: SourceRef;

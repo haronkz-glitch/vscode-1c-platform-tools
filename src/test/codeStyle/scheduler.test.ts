@@ -126,6 +126,34 @@ suite('Code Style: очередь', () => {
 			assert.deepEqual(calls.map(call => call.scope.sourceKeys), [[e.target.sourceKey]]);
 		} finally { gate.resolve(true); schedulerWithGit.dispose(); time.restore(); }
 	});
+	for (const outcome of ['ready', 'failed', 'notReady', 'cancelled']) {
+		test('ID-038-02-0003: ожидание Git после отмены части правил, ' + outcome, async () => {
+			const time = clock();
+			let resolve!: (ready: boolean) => void, reject!: () => void;
+			const waiting = new Promise<boolean>((done, fail) => { resolve = done; reject = fail; });
+			rules.register(rule('test-b'));
+			const queue = new Scheduler(scheduler['planner'], rules, e.store, () => waiting);
+			const events: ScanResult[] = [];
+			queue.onDidChangeScanState(scan => events.push(scan));
+			try {
+				queue.schedule(e.root, e.target.uri, ['test-a', 'test-b']);
+				time.advance(300);
+				time.fire();
+				queue.cancelRules(e.project.key, ['test-a']);
+				assert.equal(queue.hasWork(e.project.key), true);
+				if (outcome === 'cancelled') { queue.cancelRules(e.project.key, ['test-b']); }
+				if (outcome === 'failed' || outcome === 'cancelled') { reject(); }
+				else { resolve(outcome === 'ready'); }
+				await Promise.resolve();
+				assert.equal(queue.hasWork(e.project.key), outcome === 'ready');
+				assert.deepEqual(calls.map(call => call.scope.ruleIds), outcome === 'ready' ? [['test-b']] : []);
+				if (outcome === 'failed') {
+					assert.deepEqual(events.map(event => [event.requested.ruleIds, event.errors[0]?.code]),
+						[[['test-b'], 'gitStatusUnavailable']]);
+				} else if (outcome !== 'ready') { assert.deepEqual(events, []); }
+			} finally { queue.dispose(); time.restore(); }
+		});
+	}
 	test('016: debounce удаляет пары, файлы и часть пакетной проверки отключённых источников', () => {
 		const time = clock();
 		try {

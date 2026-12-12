@@ -8,8 +8,24 @@ import type { ActionDefinition, JsonObject, JsonValue } from './types';
 
 const sections = ['all', 'checkMode', 'sources', 'rules', 'groups'] as const satisfies readonly SettingsSection[];
 const checkModes = ['all', 'changes'] as const satisfies readonly CheckMode[];
-const sourceSelectors = ['sourceKeys', 'group'] as const;
-const ruleSelectors = ['ruleIds', 'area', 'category', 'severity', 'all'] as const;
+const sourceSelectors = {
+	sourceKeys: idSchema('Подставьте вместо <sourceKey из getSettings> технический идентификатор из getSettings с section=sources. Для исключения расширения возьмите sourceKey этого расширения.'),
+	group: {
+		type: 'string',
+		enum: SOURCE_GROUPS,
+		description: 'all — вся область, primary — основная конфигурация, extensions — расширения, processors — внешние обработки, reports — внешние отчёты, otherConfigurations — другие конфигурации без основной.',
+	},
+};
+const sourceSelectorNames = Object.keys(sourceSelectors);
+
+const ruleSelectors = {
+	ruleIds: idSchema('Технические ruleId из getSettings с section=rules.'),
+	area: { type: 'string', enum: RULE_AREAS, description: 'Область правила. bsl — код BSL, metadata — метаданные, forms — формы, queries — запросы, rights — роли и права.' },
+	category: { type: 'string', enum: RULE_CATEGORIES, description: 'Категория правила. style — стиль, metadata — метаданные, performance — производительность, security — безопасность, reliability — надёжность, compatibility — совместимость.' },
+	severity: { type: 'string', enum: SEVERITIES, description: 'Важность правила. error — ошибка, warning — предупреждение, information — информация, hint — подсказка.' },
+	all: { type: 'boolean', const: true, description: 'Выбрать все правила с доступными настройками.' },
+};
+const ruleSelectorNames = Object.keys(ruleSelectors);
 
 function request(input: JsonValue, action: string, field: string): JsonObject {
 	const params = objectFields(input, 'params', ['action', field]);
@@ -56,7 +72,7 @@ function inputSchema(action: string, field: string, schema: JsonObject, optional
 	};
 }
 
-function changesSchema(selectors: JsonObject): JsonObject {
+function changesSchema(selectors: JsonObject, names: readonly string[]): JsonObject {
 	return {
 		type: 'array',
 		minItems: 1,
@@ -67,7 +83,7 @@ function changesSchema(selectors: JsonObject): JsonObject {
 			description: 'Укажите состояние галочки и ровно один селектор.',
 			required: ['enabled'],
 			properties: { enabled: { type: 'boolean', description: 'Включить (true) или выключить (false) галочки выбранных элементов.' }, ...selectors },
-			oneOf: Object.keys(selectors).map(selector => ({ required: [selector] })),
+			oneOf: names.map(selector => ({ required: [selector] })),
 		},
 	};
 }
@@ -127,14 +143,7 @@ export const settingsActions: readonly ActionDefinition[] = [
 		title: 'Изменить область проверки',
 		description: 'Изменить галочки отдельных источников и групп одним упорядоченным массивом условий.',
 		effect: 'settingsWrite',
-		inputSchema: inputSchema('setSources', 'changes', changesSchema({
-			sourceKeys: idSchema('Подставьте вместо <sourceKey из getSettings> технический идентификатор из getSettings с section=sources. Для исключения расширения возьмите sourceKey этого расширения.'),
-			group: {
-				type: 'string',
-				enum: SOURCE_GROUPS,
-				description: 'all — вся область, primary — основная конфигурация, extensions — расширения, processors — внешние обработки, reports — внешние отчёты, otherConfigurations — другие конфигурации без основной.',
-			},
-		})),
+		inputSchema: inputSchema('setSources', 'changes', changesSchema(sourceSelectors, sourceSelectorNames)),
 		examples: [
 			{ action: 'setSources', changes: [{ group: 'extensions', enabled: false }] },
 			{ action: 'setSources', changes: [{ sourceKeys: ['<sourceKey из getSettings>'], enabled: true }] },
@@ -144,7 +153,7 @@ export const settingsActions: readonly ActionDefinition[] = [
 				{ sourceKeys: ['<sourceKey из getSettings>'], enabled: false },
 			] },
 		],
-		validate: input => validateChanges(input, 'setSources', sourceSelectors, (selector, value, field) => {
+		validate: input => validateChanges(input, 'setSources', sourceSelectorNames, (selector, value, field) => {
 			if (selector === 'sourceKeys') { validateIds(value, field); }
 			else { enumeration(value, field, SOURCE_GROUPS); }
 		}),
@@ -156,13 +165,7 @@ export const settingsActions: readonly ActionDefinition[] = [
 		title: 'Изменить галочки правил',
 		description: 'Изменить галочки отдельных правил и групп по области, категории или важности одним упорядоченным массивом условий.',
 		effect: 'settingsWrite',
-		inputSchema: inputSchema('setRules', 'changes', changesSchema({
-			ruleIds: idSchema('Технические ruleId из getSettings с section=rules.'),
-			area: { type: 'string', enum: RULE_AREAS, description: 'Область правила. bsl — код BSL, metadata — метаданные, forms — формы, queries — запросы, rights — роли и права.' },
-			category: { type: 'string', enum: RULE_CATEGORIES, description: 'Категория правила. style — стиль, metadata — метаданные, performance — производительность, security — безопасность, reliability — надёжность, compatibility — совместимость.' },
-			severity: { type: 'string', enum: SEVERITIES, description: 'Важность правила. error — ошибка, warning — предупреждение, information — информация, hint — подсказка.' },
-			all: { type: 'boolean', const: true, description: 'Выбрать все правила с доступными настройками.' },
-		})),
+		inputSchema: inputSchema('setRules', 'changes', changesSchema(ruleSelectors, ruleSelectorNames)),
 		examples: [
 			{ action: 'setRules', changes: [{ ruleIds: ['common-module-type'], enabled: false }] },
 			{ action: 'setRules', changes: [{ area: 'queries', enabled: true }] },
@@ -170,7 +173,7 @@ export const settingsActions: readonly ActionDefinition[] = [
 			{ action: 'setRules', changes: [{ all: true, enabled: false }, { area: 'metadata', enabled: true },
 				{ ruleIds: ['common-module-type'], enabled: false }] },
 		],
-		validate: input => validateChanges(input, 'setRules', ruleSelectors, (selector, value, field) => {
+		validate: input => validateChanges(input, 'setRules', ruleSelectorNames, (selector, value, field) => {
 			if (selector === 'ruleIds') { validateIds(value, field); }
 			else if (selector === 'all') {
 				if (value !== true) { throw new Error(`${field}: допустимо только true.`); }

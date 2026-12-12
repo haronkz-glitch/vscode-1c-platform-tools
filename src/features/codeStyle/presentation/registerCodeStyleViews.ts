@@ -3,12 +3,12 @@ import { getCodeStyleService } from '../registerCodeStyleFeature';
 import type { Grouping } from './issuesTreeModel';
 import { IssuesTreeProvider } from './issuesTreeProvider';
 import { registerCodeStyleSettingsView } from './registerCodeStyleSettingsView';
+import { restoreGrouping, selectGrouping } from './treeGrouping';
 
 const groupingKey = '1c-platform-tools.codeStyle.grouping';
 
 export function registerCodeStyleViews(context: vscode.ExtensionContext): vscode.Disposable[] {
-	const stored = context.workspaceState.get<unknown>(groupingKey);
-	const mode: Grouping = stored === 'area' || stored === 'category' ? stored : 'severity';
+	const mode = restoreGrouping(context.workspaceState, groupingKey);
 	const service = getCodeStyleService();
 	const provider = new IssuesTreeProvider(service, context.extensionUri, mode);
 	const view = vscode.window.createTreeView('1c-platform-tools-code-style-issues', { treeDataProvider: provider });
@@ -16,13 +16,7 @@ export function registerCodeStyleViews(context: vscode.ExtensionContext): vscode
 	const updateTitle = () => { view.title = `Ошибки (${provider.total})`; };
 	updateTitle();
 	void vscode.commands.executeCommand('setContext', groupingKey, mode);
-	const select = async (grouping: Grouping) => {
-		provider.setGrouping(grouping);
-		await Promise.all([
-			vscode.commands.executeCommand('setContext', groupingKey, grouping),
-			context.workspaceState.update(groupingKey, grouping),
-		]);
-	};
+	const select = (grouping: Grouping) => selectGrouping(context.workspaceState, groupingKey, provider, grouping);
 	return [
 		provider, view, provider.onDidChangeTreeData(updateTitle),
 		view.onDidChangeVisibility(({ visible }) => provider.setVisible(visible)),

@@ -17,6 +17,7 @@ import { commandSupportsWait, isCommandExposedToMcp } from '../../shared/mcpComm
 import { workspaceProjectsSource } from '../../features/projects/workspaceProjectsSource';
 import { normalizeProjectRoot, projectOverride, runWithProject } from '../../shared/workspaceProjects';
 import * as trust from '../../shared/workspaceTrust';
+import { effective, environment, rule } from './helpers';
 import { loadSubject } from './loadSubject';
 
 const idFor = (name: string) => '1c-platform-tools.codeStyle.' + name;
@@ -223,6 +224,37 @@ suite('Code Style MCP: команды и канал', () => {
 		const refused = await channel('getIssues', { wait: false, params: { action: 'listIssues' } }, requested);
 		assert.equal((refused.result as { commandResult: StructuredCommandResult }).commandResult.success, false);
 		assert.equal(reads, 0);
+	});
+
+	test('038-12-0001: команда принимает ready ровно в 95000 символов JSON и отклоняет лишний символ', async () => {
+		const e = await environment();
+		try {
+			const projectKey = selected = e.project.key;
+			const item = { issueId: 'one', ruleId: 'test-a', sourceKey: e.target.sourceKey, message: 'ё😀"\n',
+				file: 'configuration/CommonModules/Test/Ext/Module.bsl',
+				range: { start: { line: 1, column: 1 }, end: { line: 1, column: 3 } } };
+			const expected = { action: 'listIssues', incomplete: false, result: {
+				status: 'ready', projectKey, checkMode: 'all', total: 1, items: [item], hasMore: false,
+				rules: { 'test-a': { title: 'Правило', area: 'bsl', category: 'style', severity: 'warning' } },
+			} };
+			item.message += 'я'.repeat(95_000 - JSON.stringify(expected).length);
+			const command = (message: string) => {
+				read = { status: 'ready', snapshot: {
+					project: e.project, revision: 'v1', checkMode: 'all', targets: new Map(), sourceKeys: [e.target.sourceKey],
+					rules: [{ ...rule('test-a', { title: 'Правило' }), origin: 'builtin' }], issues: [{ ...e.issue(), message }],
+					settings: { projectKey, enabled: true, scanOnSave: true, maxConcurrency: 1, rules: { 'test-a': effective },
+						categories: { style: true, metadata: true, performance: true, security: true, reliability: true, compatibility: true } },
+				} };
+				return invoke('getIssues', { params: { action: 'listIssues' } });
+			};
+			const ready = await command(item.message);
+			assert.equal(ready.success, true);
+			assert.equal(JSON.stringify(ready.data).length, 95_000);
+			assert.deepEqual(ready.data, expected);
+			const over = await command(item.message + '!');
+			assert.equal(over.success, false);
+			assert.equal((over.data as { error: { code: string } }).error.code, 'issueTooLarge');
+		} finally { await e.cleanup(); }
 	});
 
 	test('ID-023-04-0015: реальный диспетчер и канал сохраняют pending, причины Git и ограничение data', async () => {

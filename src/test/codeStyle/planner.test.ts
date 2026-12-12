@@ -314,7 +314,7 @@ suite('Code Style: Planner', () => {
 		const subject = workerPlanner(), waiting = deferred<void>();
 		const queue = scanWorkQueue.ScanWorkQueue.prototype;
 		const ready = queue.ready;
-		const available = mock.getter(subject.pool, 'available', () => 0);
+		const available = mock.method(subject.pool, 'restoreAndCountAvailable', () => 0);
 		const execute = mock.method(subject.pool, 'execute');
 		queue.ready = function<T>(kind: SourceKind, cancel: vscode.CancellationToken, dispatch: () => Promise<T>) {
 			const result = ready.call(this, kind, cancel, dispatch) as Promise<T>;
@@ -563,6 +563,21 @@ suite('Code Style: Planner', () => {
 		sources.register({ kind: 'metadata', enumerate, read: async () => assert.fail('Правило не читает содержимое XML') });
 	}
 
+	test('ID-038-02-0001: пара не сужает покрытие прямого выбора при пустом XML', async () => {
+		const xml = await metadataTarget(), neighbor = await metadataTarget('Neighbor.xml');
+		registerMetadata(async () => inventory([]));
+		rules.register(rule('second', { sourceKinds: ['metadata'] }));
+		const applied = mock.method(e.store, 'applyCoverageInventory');
+		const scan = await planner.scan({ projectRoot: e.root, mode: 'partial', files: [xml.uri],
+			ruleIds: ['issue-metadata'], pairs: [xml, neighbor].map(target => ({ targetKey: target.targetKey, ruleId: 'second' })) },
+			'empty-xml', 1, token);
+		assert.deepEqual([scan.status, scan.complete], ['unsupported', false]);
+		assert.deepEqual(applied.mock.calls.map(({ arguments: [route, , , , uri] }) => [route.ruleId, uri]), [
+			['issue-metadata', identity.canonicalFileUri(xml.uri)],
+			['second', identity.canonicalFileUri(xml.uri)],
+			['second', identity.canonicalFileUri(neighbor.uri)],
+		]);
+	});
 	test('ID-023-04-0009/0011: сбой инвентаря XML, независимые цели и подтверждённые изменения', async () => {
 		const xml = await metadataTarget(), neighbor = await metadataTarget('Neighbor.xml');
 		const xmlPath = projects.filePath(xml.uri)!;
@@ -839,6 +854,23 @@ suite('Code Style: Planner', () => {
 		} finally {
 			scanWorkQueue.ScanWorkQueue.prototype.run = original;
 			subject.dispose();
+		}
+	});
+	test('ID-038-02-0001/0004: прямой выбор и точная пара одной цели не расширяют соседний корень', async () => {
+		const nested = await nestedModule();
+		const pair = { targetKey: e.target.targetKey, ruleId: 'test-b' };
+		const requested: ScanScope = { projectRoot: e.root, mode: 'partial',
+			files: [e.target.uri, nested.uri, e.target.uri], ruleIds: ['test-a'], pairs: [pair, pair] };
+		const scan = await planner.scan(requested, 'mixed', 1, token);
+		assert.equal(scan.status, 'completed');
+		assert.equal(scan.complete, true);
+		assert.deepEqual(scan.pairs.filter(p => p.targetKey === e.target.targetKey).map(p => p.ruleId), ['test-a', 'test-b']);
+		assert.deepEqual(scan.pairs.filter(p => p.targetKey === nested.targetKey).map(p => p.ruleId), ['test-a']);
+		for (const mode of ['partial', 'full'] as const) {
+			const scope = { ...requested, mode, ruleIds: [], files: mode === 'full' ? undefined : requested.files };
+			const selected = await planner.scan(scope, mode, mode === 'partial' ? 2 : 3, token);
+			assert.deepEqual(selected.requested, scope);
+			assert.deepEqual(selected.pairs.map(p => [p.ruleId, p.targetKey]), [['test-b', e.target.targetKey]]);
 		}
 	});
 	test('ID-012-06-0007: точные пары и sourceKeys не расширяют запрошенные цели и правила', async () => {

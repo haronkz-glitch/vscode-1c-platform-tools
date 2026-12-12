@@ -29,6 +29,7 @@ const semanticsConsumer = require(fixturePath('codeStyle', 'query-semantics-cons
 suite('Code Style: общий контекст BSL', () => {
 	let e: Environment;
 	let engine: CodeStyleEngine;
+	let targetRunner: typeof runner;
 	let analyses: number;
 	let relatedReads: string[];
 	let ownershipChecks: string[];
@@ -44,7 +45,7 @@ suite('Code Style: общий контекст BSL', () => {
 		failAnalysis = false;
 		relatedReads = [];
 		ownershipChecks = [];
-		const targetRunner = await loadSubject<typeof runner>('core/targetRunner.ts', {
+		targetRunner = await loadSubject<typeof runner>('core/targetRunner.ts', {
 			'../analysis/bsl/analyzeBsl': { analyzeBsl: (...args: Parameters<typeof analyzeBsl>) => {
 				analyses++;
 				if (failAnalysis) { throw new Error('Ошибка анализатора'); }
@@ -181,6 +182,45 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.notStrictEqual(models[0], models[2]);
 		assert.deepEqual(relatedReads, []);
 		assert.deepEqual(ownershipChecks, []);
+	});
+
+	test('ID-038-05-0001: обращение к общему анализу отмечает вход у каждого правила', async () => {
+		const data = { project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: '1', prefetched: {} };
+		const rules = ['a', 'b', 'descriptor'].map(id => ({ id, definitionRevision: 1, kind: 'host' as const, settings: effective }));
+		const pairs = await targetRunner.runTarget(data, rules, ({ id }) => rule(id, { check: async ctx => {
+			if (id !== 'descriptor') { await ctx.analyzeBsl(); }
+			return [];
+		} }), token, () => token, async () => ({ kind: 'bsl', uri: e.target.uri, version: '1', text: 'A = 1;' }));
+		assert.equal(analyses, 1);
+		assert.deepEqual(pairs.map(pair => [pair.status, pair.usedInputs]),
+			[['completed', ['target']], ['completed', ['target']], ['completed', []]]);
+		const [unsupported] = await targetRunner.runTarget({ ...data, target: { ...e.target, sourceKind: 'metadata' } },
+			rules.slice(0, 1), ({ id }) => rule(id, { check: ctx => { void ctx.analyzeBsl(); return []; } }),
+			token, () => token, async () => assert.fail('Запрос данных метаданных'));
+		assert.equal(unsupported.error?.code, 'unsupportedSource');
+		assert.deepEqual(unsupported.usedInputs, []);
+	});
+
+	test('ID-038-07-0001: ошибки результата проверяются в прежнем порядке до запроса внешнего URI', async () => {
+		const good = e.issue();
+		const external = { ...good, location: { ...good.location, uri: projects.fileUri(await e.write('Other.bsl')) } };
+		const unverified = { ...good, propertyFindings: [{ propertyKey: 'key', message: 'Ошибка' }] };
+		const { pairs } = await run([
+			rule('overlap', { check: () => ({ issues: [external], checkedPropertyKeys: ['key'], unverifiedPropertyKeys: ['key'] }) }),
+			rule('message', { check: () => [unverified, { ...good, message: '' }] }),
+			rule('property', { check: () => [unverified, good] }),
+			rule('ok'),
+		]);
+		assert.deepEqual(Object.fromEntries(pairs.map(pair => [pair.ruleId, pair.error?.message])), {
+			overlap: 'Проверенное свойство помечено как непроверенное.',
+			message: 'Правило вернуло некорректную локацию или сообщение.',
+			property: 'Замечание относится к непроверенному свойству.',
+			ok: undefined,
+		});
+		assert.deepEqual(ownershipChecks, []);
+		const valid = await run([rule('valid', { check: () => [external] })]);
+		assert.equal(valid.pairs[0].status, 'completed');
+		assert.deepEqual(ownershipChecks, [identity.canonicalFileUri(external.location.uri)]);
 	});
 
 	test('Отмена одного правила позволяет соседнему получить общий анализ', async () => {

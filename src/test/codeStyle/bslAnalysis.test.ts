@@ -81,6 +81,7 @@ suite('Code Style: общая структурная модель BSL', () => {
 
 	test('Причины пропуска представляют весь модуль, пустой модуль пригоден для анализа', () => {
 		assert.deepEqual(modelOf('').bodies, []);
+		assert.deepEqual(modelOf('#Unknown Directive').bodies, []);
 		for (const [text, reason] of [
 			['A = "незакрытая', 'incomplete'], ["D = '2012", 'incomplete'], ['Function F()', 'incomplete'],
 			['If A(B Then', 'incomplete'], ['If A; Then', 'incomplete'], ['#If X Then', 'incomplete'],
@@ -89,6 +90,8 @@ suite('Code Style: общая структурная модель BSL', () => {
 			['If X Then\nElse\nElsIf Y Then\nEndIf', 'ambiguous-structure'],
 			['Procedure F()\nProcedure G()\nEndProcedure\nEndProcedure', 'ambiguous-structure'],
 			['#If Client Then\nTry\n#Else\nExcept\nEndTry\n#EndIf', 'ambiguous-structure'],
+			['If X Then\n#If Client Then\nElse\n#Else\n#EndIf\nEndIf', 'ambiguous-structure'],
+			['#If Client Then\n#Else\n#Else\n#EndIf', 'ambiguous-structure'],
 			['#КонецУдаления', 'unsupported-preprocessor'], ['# Insert', 'unsupported-preprocessor'],
 		]) {
 			assert.deepEqual(analyze('Procedure Good()\nEndProcedure\n' + text), { status: 'skipped', reason }, text);

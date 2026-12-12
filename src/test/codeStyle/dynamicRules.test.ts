@@ -66,6 +66,7 @@ suite('Code Style: динамическое управление правила�
 	let includeExplicitInSnapshot: boolean;
 	let projectRules: Record<string, unknown> | undefined;
 	let beforeRuleSave: (() => Promise<void>) | undefined;
+	let onResolveRoot: (() => void) | undefined;
 	let rejectSourceLayout: boolean;
 	const configuration = vscode.workspace.getConfiguration;
 	const enumerate = BslSourceProvider.prototype.enumerate, read = BslSourceProvider.prototype.read;
@@ -144,6 +145,7 @@ suite('Code Style: динамическое управление правила�
 			'./sources/projectSource': { resolveSettingsProjectRoot: async (root: string) => {
 				const match = [a, b].find(item => item.root === root);
 				assert.ok(match);
+				onResolveRoot?.();
 				return match.project;
 			} },
 			'../../shared/logger': { logger }, '../../shared/workspaceTrust': trust, './core/validateRule': validateRule,
@@ -168,6 +170,7 @@ suite('Code Style: динамическое управление правила�
 		configs = new Map();
 		projectRules = undefined;
 		beforeRuleSave = undefined;
+		onResolveRoot = undefined;
 		rejectSourceLayout = false;
 		saved = new vscode.EventEmitter();
 		projectChanges = new vscode.EventEmitter();
@@ -225,8 +228,24 @@ suite('Code Style: динамическое управление правила�
 		assert.equal(read(a.root).settings?.rules[id].configuredEnabled, false);
 	});
 
+	test('ID-038-01-0001: освобождение при выборе проекта прерывает действие до чтения настроек', async () => {
+		await open(rule(id));
+		const queue = mock.method(service['settings'], 'withWrite');
+		const read = mock.method(service, 'getSettingsState');
+		onResolveRoot = () => { void service.dispose(); };
+		const change = () => service.dispatch('setRules', { action: 'setRules', changes: [{ ruleIds: [id], enabled: false }] }, a.root);
+		for (const result of [await change(), await change()]) {
+			assert.equal(result.error?.code, 'actionFailed');
+			assert.match(result.error.message, /завершил работу/);
+		}
+		assert.equal(queue.mock.callCount(), 1);
+		assert.equal(read.mock.callCount(), 0);
+		assert.equal(projectRules, undefined);
+	});
+
 	test('MCP читает правила и сохраняет доступные разделы при ошибке раскладки проекта', async () => {
 		await open(rule(id));
+		const queue = mock.method(service['settings'], 'withWrite');
 		rejectSourceLayout = true;
 		const section = await service.dispatch('getSettings', { action: 'getSettings', section: 'rules' }, a.root);
 		assert.equal(section.success, true);
@@ -234,6 +253,7 @@ suite('Code Style: динамическое управление правила�
 		assert.match(JSON.stringify(section.data), new RegExp(id));
 		const all = await service.dispatch('getSettings', { action: 'getSettings' }, a.root);
 		assert.equal(all.success, true);
+		assert.equal(queue.mock.callCount(), 0);
 		assert.equal(all.incomplete, true);
 		const data = all.data as { rules: object[]; warnings: { section: string; reason: string }[] };
 		assert.equal(data.rules.length, 1);
@@ -833,6 +853,22 @@ suite('Code Style: динамическое управление правила�
 			service.removeUserRule(id);
 		}
 		assert.equal(predicates, 0);
+	});
+	test('ID-038-08-0002: после исключения при замене слушатель onDidChangeRules может изменить правила', async () => {
+		await open();
+		const original = rule(id), replacement = rule(id, { title: 'Новое' });
+		service.addUserRule(original);
+		await assert.rejects(service.updateUserRule(replacement, undefined, () => service.removeUserRule(id)),
+			/Предыдущее изменение правил/);
+		assert.strictEqual(registry.get(id), original);
+		const changes: string[] = [];
+		service.onDidChangeRules(event => {
+			changes.push(event.kind);
+			if (event.kind === 'updated') { service.removeUserRule(id); }
+		});
+		await service.updateUserRule(replacement);
+		assert.deepEqual(changes, ['updated', 'removed']);
+		assert.equal(registry.get(id), undefined);
 	});
 	test('0006, 0026: слушатель очистки не прерывает согласование вложенной заменой или освобождением', async () => {
 		await open();

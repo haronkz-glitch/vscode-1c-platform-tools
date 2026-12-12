@@ -1,7 +1,9 @@
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { mock } from 'node:test';
 import * as vscode from 'vscode';
+import { WorkspaceProjects } from '../../shared/workspaceProjects';
 import { MetadataLeafTreeItem, MetadataMdGroupTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSectionTreeItem,
 	MetadataTreeDataProvider } from '../../features/metadata/metadataTreeView';
 import { type ThemedIcon } from '../../features/metadata/objectBelonging';
@@ -12,7 +14,7 @@ import { getCodeStyleService, registerCodeStyleFeature } from '../../features/co
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { storedFieldTypeKey } from '../../features/codeStyle/core/metadataPropertyKeys';
 import { sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
@@ -232,6 +234,28 @@ suite('Code Style: отображение результатов', () => {
 			palette.show('metadataTree', { title: 'Test', groups: [], diagnostics: {
 				target, version: await persistedVersion(uri.toString()), fields: {},
 			} });
+			if (!publishToProblems) {
+				const nested = projectKeyOf(env.dir);
+				const notify = (projectKey: string, file = target.uri) =>
+					store['emitter'].fire({ reason: 'settings', uris: [file], projectKeys: [projectKey], ruleIds: [], issueBuckets: [] });
+				const update = mock.method(palette, 'updateDiagnostics');
+				const projects = mock.method(WorkspaceProjects.prototype, 'snapshotNow', () => ({
+					complete: true, candidates: [], projects: [env.root, env.dir].map(root => ({
+						root, name: path.basename(root), folder: env.root, subProject: root === env.dir,
+					})),
+				}));
+				try {
+					notify(nested, env.target.uri);
+					assert.equal(projects.mock.callCount(), 0);
+					notify(target.projectKey);
+					assert.deepEqual([update.mock.callCount(), tabMessages.length], [0, 1]);
+					notify(nested);
+					assert.deepEqual([update.mock.callCount(), tabMessages.length], [1, 2]);
+				} finally {
+					projects.mock.restore();
+					update.mock.restore();
+				}
+			}
 			assert.equal(palette.visible, false);
 			assert.equal(tree.getTreeItem(module).iconPath, module.iconPath);
 			assert.equal(tree.getTreeItem(other).iconPath, other.iconPath);

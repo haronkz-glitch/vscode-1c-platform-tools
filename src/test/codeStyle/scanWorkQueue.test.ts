@@ -13,7 +13,7 @@ suite('Code Style: общий диспетчер', () => {
 		test('ID-013-08-0020/0022: восемь подготовок, четыре исполнения, поздняя очередь после ' + early, async () => {
 			const changed = new vscode.EventEmitter<void>();
 			let available = 4, admitted = 0;
-			const pool = { start: async () => {}, get available() { return available; }, onDidChangeCapacity: changed.event };
+			const pool = { start: async () => {}, restoreAndCountAvailable() { return available; }, onDidChangeCapacity: changed.event };
 			const queue = new ScanWorkQueue(pool);
 			const late = early === 'bsl' ? 'metadata' : 'bsl';
 			const tasks = Array.from({ length: 9 }, () => ({
@@ -64,12 +64,47 @@ suite('Code Style: общий диспетчер', () => {
 		});
 	}
 
+	test('ID-038-03-0003: пул восстанавливается только для ожидающей готовой цели', async () => {
+		const changed = new vscode.EventEmitter<void>(), cancel = new vscode.CancellationTokenSource();
+		const waiting = deferred<void>();
+		let checks = 0, available = 0;
+		const queue = new ScanWorkQueue({
+			async start() {}, onDidChangeCapacity: changed.event,
+			restoreAndCountAvailable() { checks++; waiting.resolve(); return available; },
+		});
+		try {
+			changed.fire();
+			await turn();
+			assert.equal(checks, 0);
+			const pending = queue.run('a', 'bsl', 1, cancel.token, () => queue.ready('bsl', cancel.token, () => assert.fail()));
+			const cancelled = assert.rejects(pending, error => error === workCancelled);
+			await waiting.promise;
+			cancel.cancel();
+			await cancelled;
+			const total = checks;
+			changed.fire();
+			await turn();
+			assert.equal(checks, total);
+			const ready = deferred<void>();
+			const next = queue.run('b', 'bsl', 1, token, () => {
+				ready.resolve();
+				return queue.ready('bsl', token, async () => 42);
+			});
+			await ready.promise;
+			await turn();
+			assert.ok(checks > total);
+			available = 1;
+			changed.fire();
+			assert.equal(await next, 42);
+		} finally { cancel.dispose(); queue.dispose(); changed.dispose(); }
+	});
+
 	test('ID-013-08-0020: отмена во время старта пула завершает только своё ожидание', async () => {
 		const changed = new vscode.EventEmitter<void>(), initialized = deferred<void>(), starting = deferred<void>();
 		let available = 0, starts = 0;
 		const queue = new ScanWorkQueue({
 			async start() { starts++; starting.resolve(); await initialized.promise; available++; changed.fire(); },
-			get available() { return available; }, onDidChangeCapacity: changed.event,
+			restoreAndCountAvailable() { return available; }, onDidChangeCapacity: changed.event,
 		});
 		const cancel = new vscode.CancellationTokenSource();
 		const first = queue.run('a', 'bsl', 2, cancel.token, () => queue.ready('bsl', cancel.token, () => assert.fail()));

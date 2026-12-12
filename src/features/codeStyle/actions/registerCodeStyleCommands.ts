@@ -4,7 +4,7 @@ import { currentRoot } from '../../../shared/workspaceProjects';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
 import type { CodeStyleError } from '../core/types';
 import type { CodeStyleService } from '../service';
-import { ISSUE_DATA_LIMIT, issueFailure } from './issuesResponse';
+import { actionData, ISSUE_DATA_LIMIT, issueFailure } from './issuesResponse';
 import { copyJson, isJsonObject } from './json';
 import type { ActionTool, JsonObject, JsonValue } from './types';
 
@@ -68,7 +68,7 @@ async function execute(service: ActionService, tool: ActionTool, params: unknown
 	if (!answer.success) {
 		return reject(answer.error ?? { code: 'actionFailed', message: 'Действие Code Style не выполнено.' }, answer.data);
 	}
-	const data = { action, incomplete: answer.incomplete, result: answer.data ?? null };
+	const data = actionData(action, answer.incomplete, answer.data ?? null);
 	if (issues && JSON.stringify(data).length > ISSUE_DATA_LIMIT) {
 		return reject({ code: 'actionFailed', message: 'Ответ Code Style превышает допустимый размер.' }, answer.data);
 	}

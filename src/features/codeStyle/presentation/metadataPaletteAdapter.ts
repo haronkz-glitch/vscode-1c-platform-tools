@@ -4,7 +4,7 @@ import { watchMetadataFile, type MetadataFileWatch } from '../../metadata/metada
 import type { PropertyPaletteState, PropertyPaletteViewProvider } from '../../properties/propertyPaletteView';
 import { storedFieldCollection, storedFieldTypeKey } from '../core/metadataPropertyKeys';
 import {
-	currentMetadataPresentationTarget, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
+	affectsPropertyDiagnostics, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
 	type PresentationTarget,
 } from './metadataPresentation';
 
@@ -57,7 +57,7 @@ export class MetadataPaletteAdapter implements Disposable {
 				return;
 			}
 			const { target, version } = snapshot;
-			if (!uris || (uris.has(target.uri) && projects?.includes(currentMetadataPresentationTarget(target).projectKey))) {
+			if (affectsPropertyDiagnostics(target, uris, projects)) {
 				palette.updateDiagnostics(target, metadataPaletteDiagnostics(target, version).fields);
 			}
 		});

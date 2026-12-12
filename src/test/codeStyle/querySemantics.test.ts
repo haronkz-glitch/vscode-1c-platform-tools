@@ -4,7 +4,8 @@ import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQu
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import type { QueryCondition, QueryFieldBinding } from '../../features/codeStyle/analysis/sdbl/sourceResolutionTypes';
 import { analyzeNames, balance, conflicts, goods, itemRef, items, pairedSources, partnerRef,
-	partners, queryModule, rangeText, readSchema, turnovers } from './queryNameFixture';
+	partners, queryLiteral, queryModule, rangeText, readSchema, turnovers, uri } from './queryNameFixture';
+import { readVirtualTableFixture } from './virtualTableFiltersFixture';
 
 const token = { isCancellationRequested: false };
 function resolved(binding: QueryFieldBinding) {
@@ -30,6 +31,50 @@ function operand(condition: QueryCondition, expression: QueryCondition['operands
 }
 
 suite('Code Style: семантика запросов', () => {
+	test('Схемы, их вторые имена, табличные части и отрицательные ответы повторно используются между пакетами', async () => {
+		const first = queryLiteral('ВЫБРАТЬ 1 ИЗ Документ.Поставка, Справочник.Отсутствует');
+		const second = queryLiteral('SELECT 1 FROM Document.Поставка, Document.Поставка.Товары, Справочник.Отсутствует');
+		const text = `Процедура Тест()\nА = ${first};\nБ = ${second};\nКонецПроцедуры`;
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		assert.equal(syntax.status, 'ready');
+		assert.equal(syntax.model.packages.length, 2);
+		const plain = await analyzeQuerySemantics(syntax, token);
+		assert.equal(plain.status, 'ready');
+		assert.strictEqual(plain.model, syntax.model);
+		assert.equal(plain.metadataMode, undefined);
+		assert.equal(plain.packages[1].nameProblems, undefined);
+		const reads: string[] = [];
+		const result = await analyzeQuerySemantics(syntax, token, async parts => {
+			reads.push(parts.join('.'));
+			return readSchema(parts);
+		});
+		assert.equal(result.status, 'ready');
+		assert.strictEqual(result.model, syntax.model);
+		assert.equal(result.metadataMode, 'query-tables');
+		assert.equal(result.nameResolutionVersion, 1);
+		assert.deepEqual(reads.sort(), ['Документ.Поставка', 'Справочник.Отсутствует']);
+		const [owner, nested, missing] = result.packages[1].scopes[0].sources;
+		assert.equal(nested.schema?.name, goods);
+		assert.strictEqual(owner.schema?.nestedTables?.[0], nested.schema);
+		assert.equal(missing.schema, undefined);
+	});
+
+	test('Виртуальные параметры различают пустую сигнатуру, пропуски, лишний аргумент и неизвестную таблицу', async () => {
+		const { pkg } = await analyzeNames('ВЫБРАТЬ 1 ИЗ Последовательность.Заказы.Границы() КАК Г, ' +
+			'РегистрНакопления.Товары.Остатки КАК О, РегистрНакопления.Товары.Остатки(,, &А) КАК Б, ' +
+			'РегистрНакопления.Другие.Остатки() КАК В', readVirtualTableFixture);
+		const sources = pkg.scopes[0].sources;
+		assert.deepEqual(sources.map(source => source.id), [0, 1, 2, 3]);
+		assert.deepEqual(sources.map(source => source.parameters?.map(parameter => parameter.argument)), [[], [null, null], undefined, undefined]);
+	});
+
+	test('Служебное имя в аргументе сохраняет неопределённую зависимость подзапроса', async () => {
+		const { pkg } = await analyzeNames(`ВЫБРАТЬ 1 ГДЕ 1 В (ВЫБРАТЬ 1 ИЗ ${turnovers}(,, День) КАК О)`);
+		const { where } = pkg.scopes[0];
+		assert.equal(where?.expression.kind, 'membership');
+		assert.equal(operand(where, where.expression.right).possibleSourceIds, null);
+	});
+
 	test('R35 S02: конфликт связывает два видимых обращения, включая самосоединение', async () => {
 		for (const sources of [pairedSources, pairedSources.replace(partners, items).replace('Поставщик', 'СамТовар')]) {
 			const { pkg, text } = await analyzeNames(`ВЫБРАТЬ Н.Код ИЗ ${sources} ГДЕ Код = &Код`);
@@ -330,6 +375,25 @@ suite('Code Style: семантика запросов', () => {
 			return schema;
 		}), { code: 'cancelled' });
 		assert.deepEqual(requests, [items, partners]);
+	});
+
+	test('Отмена при загрузке виртуальной таблицы, пути в её аргументе и перед выдачей результата', async () => {
+		const text = queryModule(`ВЫБРАТЬ 1 ИЗ ${balance}(, Номенклатура.Код = &Код) КАК О`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		for (const stage of ['preload', 'argument', 'return']) {
+			const requests: string[] = [];
+			const cancellation = { isCancellationRequested: false };
+			await assert.rejects(analyzeQuerySemantics(syntax, cancellation, async parts => {
+				const name = parts.join('.');
+				requests.push(name);
+				if (name === (stage === 'preload' ? balance : items)) {
+					if (stage === 'return') { setImmediate(() => { cancellation.isCancellationRequested = true; }); }
+					else { cancellation.isCancellationRequested = true; }
+				}
+				return readSchema(parts);
+			}), { code: 'cancelled' });
+			assert.deepEqual(requests, stage === 'preload' ? [balance] : [balance, items]);
+		}
 	});
 
 	test('Доказуемые границы и контрпримеры', async () => {

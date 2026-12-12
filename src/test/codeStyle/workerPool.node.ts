@@ -49,7 +49,7 @@ const snapshot = { kind: 'bsl', uri, version: '1', text: 'Сообщить(123);
 function untilReady(pool: WorkerPool): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const check = () => {
-			try { if (!pool.available) { return; } sub.dispose(); resolve(); }
+			try { if (!pool.restoreAndCountAvailable()) { return; } sub.dispose(); resolve(); }
 			catch (error) { sub.dispose(); reject(error); }
 		};
 		const sub = pool.onDidChangeCapacity(check);
@@ -104,7 +104,7 @@ for (const count of [1, 4, 6]) {
 	test('live worker bundle uses all ' + count + ' slots for both kinds', { timeout: 20_000 }, async t => {
 		const pool = open(t, count);
 		await pool.start();
-		assert.equal(pool.available, count);
+		assert.equal(pool.restoreAndCountAvailable(), count);
 		const lock = new Int32Array(new SharedArrayBuffer(8));
 		const scope = new AsyncLocalStorage<number>();
 		const jobs = Array.from({ length: count }, (_, index) => scope.run(index, () =>
@@ -116,7 +116,7 @@ for (const count of [1, 4, 6]) {
 		const running = Promise.all(jobs);
 		void running.catch(() => {});
 		await waitForCount(lock, count);
-		assert.equal(pool.available, 0);
+		assert.equal(pool.restoreAndCountAvailable(), 0);
 		Atomics.store(lock, 1, 1);
 		Atomics.notify(lock, 1);
 		const results = (await running).map(valueOf);
@@ -126,7 +126,7 @@ for (const count of [1, 4, 6]) {
 		const metadata = { ...task, target: { ...task.target, sourceKind: 'metadata' as const } };
 		const next = valueOf(await pool.execute(metadata, never, () => never, async () => ({ ...snapshot, kind: 'metadata' })));
 		assert.ok(results.some(result => result.threadId === next.threadId));
-		assert.equal(pool.available, count);
+		assert.equal(pool.restoreAndCountAvailable(), count);
 	});
 }
 
@@ -230,7 +230,7 @@ else { parentPort.on('message', () => {}); }`);
 	const pool = open(t, 2, file);
 	const starting = assert.rejects(pool.start(), { code: 'workerUnavailable' });
 	await untilReady(pool);
-	assert.equal(pool.available, 1);
+	assert.equal(pool.restoreAndCountAvailable(), 1);
 	valueOf(await pool.execute(task, never, () => never, async () => snapshot));
 	const lock = new Int32Array(new SharedArrayBuffer(8));
 	const executing = assert.rejects(pool.execute(task, never, () => never, async () => ({
@@ -238,7 +238,7 @@ else { parentPort.on('message', () => {}); }`);
 	})), { code: 'workerUnavailable' });
 	await waitForCount(lock, 1);
 	await Promise.all([pool.dispose(), starting, executing]);
-	assert.throws(() => pool.available, { code: 'workerUnavailable' });
+	assert.throws(() => pool.restoreAndCountAvailable(), { code: 'workerUnavailable' });
 });
 
 test('a rule observes synchronous cancellation and one-shot events while its neighbor completes', { timeout: 15_000 }, async t => {
@@ -507,7 +507,7 @@ test('the atomic target flag is observed after a held read returns', { timeout: 
 	const state = new Int32Array(assignment.probe);
 	const result = assert.rejects(pool.execute(assignment, stopTarget.token, () => never, unexpectedSource), { code: 'cancelled' });
 	await waitForCount(state, 1);
-	assert.equal(pool.available, 0);
+	assert.equal(pool.restoreAndCountAvailable(), 0);
 	stopTarget.cancel();
 	Atomics.store(state, 3, 1);
 	Atomics.notify(state, 3);
@@ -542,7 +542,7 @@ test('cancellation past grace keeps a held reader slot occupied until Worker exi
 		stopTarget.cancel();
 		await stopping;
 		assert.equal(settled, false);
-		assert.equal(pool.available, 0);
+		assert.equal(pool.restoreAndCountAvailable(), 0);
 		await assert.rejects(pool.execute(directTask(file, [reader], true), never, () => never, unexpectedSource),
 			{ code: 'workerFailed' });
 	} finally {
@@ -622,12 +622,12 @@ function answer(msg, extra) {
 	parentPort.postMessage({ ...workerData, taskId: msg.taskId, type: 'result',
 		targetKey: task.target.targetKey, projectKey: task.project.key, sourceKey: task.target.sourceKey,
 		pairs: task.rules.map(rule => ({ ruleId: rule.id, definitionRevision: rule.definitionRevision,
-			settingsRevision: rule.settings.revision, sourceVersion: task.sourceVersion, status: 'completed',
+			settingsRevision: rule.settings.revision, sourceVersion: task.sourceVersion, status: rule.status ?? 'completed',
 			issues: [], usedInputs: [], usedRelatedUris: [] })), ...extra });
 }
-function request(msg, requestId, data) {
+function request(msg, requestId, data, ruleId = 'worker-probe') {
 	parentPort.postMessage({ ...workerData, type: 'sourceRequest', taskId: msg.taskId,
-		ruleId: 'worker-probe', requestId, request: { kind: 'decodeBslTarget', ...data } });
+		ruleId, requestId, request: { kind: 'decodeBslTarget', ...data } });
 }
 let previous, assignment;
 parentPort.postMessage({ ...workerData, type: 'ready' });
@@ -641,6 +641,36 @@ parentPort.on('message', msg => {
 	return pool;
 }
 
+test('ID-038-03-0001: пары проверяются по идентификатору, порядок сохраняется', { timeout: 15_000 }, async t => {
+	const input = { ...task, rules: [ref, { ...ref, id: 'other' }] };
+	const pool = await protocolProbe(t, 'msg.task.rules.reverse(); answer(msg);');
+	const result = await pool.execute(input, never, () => never, unexpectedSource);
+	assert.deepEqual(result.pairs.map(pair => pair.ruleId), ['other', ref.id]);
+	for (const change of [
+		'first.id = second.id', 'first.id = "unknown"', 'first.definitionRevision++',
+		'first.settings.revision = "old"', 'first.status = "unknown"', 'task.sourceVersion = "old"', 'task.target.targetKey = "other"',
+	]) {
+		const invalid = await protocolProbe(t, `const { task } = msg; const [first, second] = task.rules; ${change}; answer(msg);`);
+		await assert.rejects(invalid.execute(input, never, () => never, unexpectedSource),
+			{ code: 'workerFailed', message: /пакет результатов Worker/ });
+		await invalid.dispose();
+	}
+});
+
+test('ID-038-03-0002: неверный ruleId и повторный requestId не доходят до источника', { timeout: 15_000 }, async t => {
+	for (const [body, expected] of [
+		["request(msg, 1, { kind: 'readTarget' }, 'other')", 0],
+		["request(msg, 1, { kind: 'readTarget' }); request(msg, 1, { kind: 'readTarget' })", 1],
+	] as const) {
+		const pool = await protocolProbe(t, body);
+		let calls = 0;
+		await assert.rejects(pool.execute(task, never, () => never, async () => { calls++; return snapshot; }),
+			{ code: 'workerFailed', message: /запрос данных от Worker/ });
+		assert.equal(calls, expected);
+		await pool.dispose();
+	}
+});
+
 test('a malformed plan or a conflicting Host snapshot is rejected before Worker I/O', { timeout: 15_000 }, async t => {
 	const { pool, file } = await bslScenario(t);
 	const assignment = directTask(file);
@@ -652,7 +682,7 @@ test('a malformed plan or a conflicting Host snapshot is rejected before Worker 
 	await assert.rejects(pool.execute({ ...assignment, prefetched: { target: { ok: true, value: snapshot } } },
 		never, () => never, unexpectedSource), { code: 'workerFailed', message: /план/ });
 	assert.equal(Atomics.load(new Int32Array(assignment.probe), 2), 0);
-	assert.equal(pool.available, 1);
+	assert.equal(pool.restoreAndCountAvailable(), 1);
 });
 
 test('Worker receipt and decode guards reject malformed messages', { timeout: 15_000 }, async t => {

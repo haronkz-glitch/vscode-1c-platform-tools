@@ -45,7 +45,7 @@ class KindQueues {
 	}
 }
 
-type PoolCapacity = Pick<WorkerPool, 'start' | 'available' | 'onDidChangeCapacity'>;
+type PoolCapacity = Pick<WorkerPool, 'start' | 'restoreAndCountAvailable' | 'onDidChangeCapacity'>;
 
 /** One logical slot covers preparation, waiting for a worker, execution and commit. */
 export class ScanWorkQueue implements vscode.Disposable {
@@ -117,7 +117,7 @@ export class ScanWorkQueue implements vscode.Disposable {
 		if (this.disposed || this.pending || !(this.waiting.hasWork() || this.prepared.hasWork())) { return; }
 		this.pending = setImmediate(() => {
 			this.pending = undefined;
-			try { this.prepared.drain(() => this.pool!.available > 0); }
+			try { this.prepared.drain(() => this.pool!.restoreAndCountAvailable() > 0); }
 			catch (error) { this.prepared.cancel(error); }
 			this.waiting.drain(work => this.active.size < Math.min(work.limit!, ...this.active.values()));
 		});

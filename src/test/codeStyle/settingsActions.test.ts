@@ -108,6 +108,34 @@ function fixture() {
 }
 
 suite('Code Style MCP: операции настроек', () => {
+	test('038-12-0002: схема и валидатор требуют enabled и один селектор в порядке справки', async () => {
+		const f = fixture();
+		for (const [action, examples] of [
+			['setSources', { sourceKeys: ['primary'], group: 'extensions' }],
+			['setRules', { ruleIds: ['query-kept'], area: 'bsl', category: 'style', severity: 'warning', all: true }],
+		] as const) {
+			const definition = f.registry.get(action)!;
+			const { changes: { items } } = definition.inputSchema.properties as { changes: { items: {
+				required: string[]; properties: Record<string, { type: string; const?: boolean }>; oneOf: object[];
+			} } };
+			const names = Object.keys(examples);
+			assert.deepEqual(items.required, ['enabled']);
+			assert.deepEqual(Object.keys(items.properties), ['enabled', ...names]);
+			assert.equal(items.properties.enabled.type, 'boolean');
+			assert.deepEqual(items.oneOf, names.map(name => ({ required: [name] })));
+			if (action === 'setRules') { assert.equal(items.properties.all.const, true); }
+			for (const [key, value] of Object.entries(examples)) {
+				const params = { action, changes: [{ [key]: value, enabled: false }] };
+				assert.deepEqual(definition.validate(params), params);
+			}
+			for (const selectors of [{}, examples]) {
+				const answer = await f.dispatch(action, { changes: [{ ...selectors, enabled: false }] });
+				assert.equal(answer.error?.message, 'changes[0]: укажите ровно один селектор из ' + names.join(', ') + '.');
+			}
+		}
+		assert.equal(f.writeCount(), 0);
+	});
+
 	test('ID-022-03-0003: опубликованные примеры проходят валидацию и передаются обработчикам', async () => {
 		for (const action of fixture().registry.list()) {
 			assert.ok(action.examples.length > 0, action.id);

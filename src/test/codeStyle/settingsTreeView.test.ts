@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import * as workspaceProjects from '../../shared/workspaceProjects';
 import * as webviewTemplate from '../../shared/webviewTemplate';
@@ -8,6 +9,8 @@ import * as identity from '../../features/codeStyle/core/identity';
 import type { ProjectSettingsState, RuleDescriptor, RuleSettingsChange, SourceSettingsChange, SourceSettingsEntry,
 	SourceSettingsState } from '../../features/codeStyle/core/types';
 import * as issuesTreeModel from '../../features/codeStyle/presentation/issuesTreeModel';
+import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
+import type { registerCodeStyleViews } from '../../features/codeStyle/presentation/registerCodeStyleViews';
 import * as rulePresentation from '../../features/codeStyle/presentation/rulePresentation';
 import * as ruleOptionDraft from '../../features/codeStyle/presentation/ruleOptionDraft';
 import * as settingsTreeItem from '../../features/codeStyle/presentation/settingsTreeItem';
@@ -51,6 +54,9 @@ type Command = (node?: Node) => unknown;
 
 suite('Code Style: представление настроек', () => {
 	let register: typeof registerCodeStyleSettingsView;
+	let registerViews: typeof registerCodeStyleViews;
+	let settingsPrototype: SettingsTreeProvider;
+	let issues: IssuesTreeProvider;
 	let subscriptions: vscode.Disposable[];
 	let provider: SettingsTreeProvider;
 	let selected: string | undefined;
@@ -145,7 +151,14 @@ suite('Code Style: представление настроек', () => {
 	suiteSetup(async () => {
 		const api = {
 			...vscode, window: {
-				createTreeView: (id: string, options: { treeDataProvider: SettingsTreeProvider; manageCheckboxStateManually?: boolean }) => {
+				createTreeView: (id: string, options: { treeDataProvider: SettingsTreeProvider | IssuesTreeProvider; manageCheckboxStateManually?: boolean }) => {
+					if (options.treeDataProvider instanceof IssuesTreeProvider) {
+						assert.equal(id, '1c-platform-tools-code-style-issues');
+						issues = options.treeDataProvider;
+						const subscribe = () => new vscode.Disposable(() => undefined);
+						return { visible: true, onDidChangeVisibility: subscribe, onDidExpandElement: subscribe,
+							onDidCollapseElement: subscribe, dispose: () => undefined };
+					}
 					assert.equal(id, '1c-platform-tools-code-style-settings');
 					assert.equal(options.manageCheckboxStateManually, true);
 					provider = options.treeDataProvider;
@@ -175,7 +188,7 @@ suite('Code Style: представление настроек', () => {
 				},
 			},
 		};
-		const treeProvider = await loadSubject('presentation/settingsTreeProvider.ts', {
+		const treeProvider = await loadSubject<{ SettingsTreeProvider: typeof SettingsTreeProvider }>('presentation/settingsTreeProvider.ts', {
 			vscode: api,
 			'../../../shared/workspaceProjects': {
 				...workspaceProjects,
@@ -192,10 +205,20 @@ suite('Code Style: представление настроек', () => {
 			vscode: api, './issuesTreeModel': issuesTreeModel, './rulePresentation': rulePresentation, './ruleOptionDraft': ruleOptionDraft,
 			'../../../shared/webviewTemplate': webviewTemplate,
 		});
+		settingsPrototype = treeProvider.SettingsTreeProvider.prototype;
+		const treeGrouping = await loadSubject('presentation/treeGrouping.ts', { vscode: api });
 		({ registerCodeStyleSettingsView: register } = await loadSubject<{
 			registerCodeStyleSettingsView: typeof registerCodeStyleSettingsView;
 		}>('presentation/registerCodeStyleSettingsView.ts', {
 			vscode: api, './ruleSettingsView': formProvider, './settingsTreeProvider': treeProvider, './sourceGitDecorations': sourceGitDecorations,
+			'./treeGrouping': treeGrouping,
+		}));
+		({ registerCodeStyleViews: registerViews } = await loadSubject<{
+			registerCodeStyleViews: typeof registerCodeStyleViews;
+		}>('presentation/registerCodeStyleViews.ts', {
+			vscode: api, './treeGrouping': treeGrouping, './issuesTreeProvider': { IssuesTreeProvider },
+			'../registerCodeStyleFeature': { getCodeStyleService: () => undefined },
+			'./registerCodeStyleSettingsView': { registerCodeStyleSettingsView: register },
 		}));
 	});
 
@@ -263,6 +286,47 @@ suite('Code Style: представление настроек', () => {
 	teardown(() => {
 		for (const disposable of [...subscriptions, projectsChanged, layoutChanged, currentChanged, settingsChanged, rulesChanged]) {
 			disposable.dispose();
+		}
+	});
+
+	test('038-10-0003: все команды группировки независимы, регистрация только восстанавливает выбор', async () => {
+		const issuesKey = '1c-platform-tools.codeStyle.grouping';
+		memento.set(groupingKey, 'unknown');
+		const issueChange = mock.method(IssuesTreeProvider.prototype, 'setGrouping');
+		const settingsChange = mock.method(settingsPrototype, 'setGrouping');
+		const update = mock.method(context.workspaceState, 'update');
+		try {
+			const restore = (issueMode: string, settingsMode: string) => {
+				contexts.clear();
+				subscriptions = registerViews(context);
+				assert.deepEqual([issues['mode'], provider['mode']], [issueMode, settingsMode]);
+				assert.deepEqual([contexts.get(issuesKey), contexts.get(groupingKey)], [issueMode, settingsMode]);
+				assert.deepEqual([issueChange.mock.callCount(), settingsChange.mock.callCount(), update.mock.callCount()], [0, 0, 0]);
+			};
+			restore('category', 'severity');
+			for (const [prefix, key, other] of [['', issuesKey, groupingKey], ['Settings', groupingKey, issuesKey]]) {
+				const unchanged = memento.get(other);
+				for (const suffix of ['', 'Active']) {
+					for (const name of (prefix ? ['Severity', 'Area', 'Category'] : ['Severity', 'Category', 'Area'])) {
+						const mode = name.toLowerCase();
+						const pending = commands.get('1c-platform-tools.codeStyle.groupBy' + prefix + name + suffix)!();
+						assert.equal(prefix ? provider['mode'] : issues['mode'], mode);
+						assert.equal(contexts.get(key), mode);
+						assert.equal(memento.get(key), mode);
+						assert.equal(memento.get(other), unchanged);
+						await pending;
+					}
+				}
+			}
+			assert.deepEqual([issueChange.mock.callCount(), settingsChange.mock.callCount(), update.mock.callCount()], [6, 6, 12]);
+			for (const sub of subscriptions) { sub.dispose(); }
+			for (const spy of [issueChange, settingsChange, update]) { spy.mock.resetCalls(); }
+			restore('area', 'category');
+			assert.deepEqual([writes, sourceWrites], [[], []]);
+		} finally {
+			issueChange.mock.restore();
+			settingsChange.mock.restore();
+			update.mock.restore();
 		}
 	});
 

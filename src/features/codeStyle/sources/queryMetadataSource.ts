@@ -128,25 +128,30 @@ export class QueryMetadataSource {
 		const cacheKey = JSON.stringify(['code-style-query-tables', project.key, owner.sourceKey, object.objectFile,
 			roots.map(root => root.key)]);
 		const salt = [runtime.jarPath, runtimeVersion, schemaVersion ?? root.format, 'ru', String(complete), JSON.stringify([...dependencies])];
-		const fingerprint = await fileFingerprint([...files], salt, directories);
+		const inputFiles = [...files];
+		const currentFingerprint = () => fileFingerprint(inputFiles, salt, directories);
+		const fingerprint = await currentFingerprint();
 		const assertSnapshot = async () => {
 			await assertCurrent(dependencies, token);
 			if (revision !== this.inventoryRevision(project.key)) { throw staleMetadata(); }
 		};
 		await assertSnapshot();
-		const tables = await this.readTables(cacheKey, [...files], directories, salt, `${revision}:${fingerprint}`, async () => {
+		const read = async () => {
 			const result = await runMdSparrowParamsRead(runtime, {
 				op: 'cf-md-query-tables', objectXml: object.objectFile, schemaVersion, lang: 'ru',
 			}, { cwd: project.root, token }).catch(error => { checkCancellation(token); throw error; });
 			await assertSnapshot();
-			if (await fileFingerprint([...files], salt, directories) !== fingerprint) { throw staleMetadata(); }
+			if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
 			if (result.exitCode !== 0) {
 				log.debug(`cf-md-query-tables: ${result.stderr.trim() || result.stdout.trim()}`);
 				return undefined;
 			}
 			return queryTables(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, complete);
-		}, token);
-		if (await fileFingerprint([...files], salt, directories) !== fingerprint) { throw staleMetadata(); }
+		};
+		const readCached = () => cachedByFiles(cacheKey, inputFiles, salt, read,
+			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
+		const tables = await this.readTables(`${cacheKey}:${revision}:${fingerprint}`, readCached, token);
+		if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
 		await assertSnapshot();
 		return tables?.find(schema => queryTableMatches(schema, name));
 	}
@@ -200,19 +205,17 @@ export class QueryMetadataSource {
 		return inventory;
 	}
 
-	private async readTables(cacheKey: string, files: readonly string[], directories: readonly string[], salt: readonly string[],
-		pendingStamp: string, read: () => Promise<readonly QueryTableSchema[] | undefined>, token: Token): Promise<readonly QueryTableSchema[] | undefined> {
-		const key = `${cacheKey}:${pendingStamp}`;
+	private async readTables(key: string, read: () => Promise<readonly QueryTableSchema[] | undefined>,
+		token: Token): Promise<readonly QueryTableSchema[] | undefined> {
 		const shared = this.pending.get(key);
-		const result = shared ?? cachedByFiles(cacheKey, files, salt, read,
-			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
+		const result = shared ?? read();
 		this.pending.set(key, result);
 		try { return await result; }
 		catch (error) {
 			checkCancellation(token);
 			if (shared && error instanceof SourceDataError && error.code === 'cancelled') {
 				if (this.pending.get(key) === result) { this.pending.delete(key); }
-				return this.readTables(cacheKey, files, directories, salt, pendingStamp, read, token);
+				return this.readTables(key, read, token);
 			}
 			throw error;
 		} finally {

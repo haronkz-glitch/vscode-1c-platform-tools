@@ -3,14 +3,14 @@ import { propertiesViewId, RuleSettingsView, settingsViewId } from './ruleSettin
 import type { Grouping } from './issuesTreeModel';
 import { SettingsTreeProvider, type SettingsService, type SettingsTreeEntry } from './settingsTreeProvider';
 import { SourceGitDecorations } from './sourceGitDecorations';
+import { restoreGrouping, selectGrouping } from './treeGrouping';
 
 const groupingKey = '1c-platform-tools.codeStyle.settings.grouping';
 
 export function registerCodeStyleSettingsView(context: vscode.ExtensionContext, service: SettingsService | undefined,
 	describeIssues?: (description?: string) => void):
 vscode.Disposable[] {
-	const stored = context.workspaceState.get<unknown>(groupingKey);
-	const mode: Grouping = stored === 'area' || stored === 'category' ? stored : 'severity';
+	const mode = restoreGrouping(context.workspaceState, groupingKey);
 	const provider = new SettingsTreeProvider(service, context.extensionUri, mode);
 	const view = vscode.window.createTreeView(settingsViewId, {
 		treeDataProvider: provider, manageCheckboxStateManually: true,
@@ -26,13 +26,7 @@ vscode.Disposable[] {
 	};
 	updateView();
 	void vscode.commands.executeCommand('setContext', groupingKey, mode);
-	const select = async (grouping: Grouping) => {
-		provider.setGrouping(grouping);
-		await Promise.all([
-			vscode.commands.executeCommand('setContext', groupingKey, grouping),
-			context.workspaceState.update(groupingKey, grouping),
-		]);
-	};
+	const select = (grouping: Grouping) => selectGrouping(context.workspaceState, groupingKey, provider, grouping);
 	const edit = (node?: SettingsTreeEntry) => {
 		if (node?.kind === 'rule' && provider.isCurrent(node)) { return properties.open(node.projectKey, node.rule.id); }
 	};

@@ -177,27 +177,35 @@ class QueryAdapter {
 
 	private branch(node: Node): QueryBranch {
 		this.checkCancellation();
-		const top = child(node, 'top_clause');
-		const from = child(node, 'from_clause');
-		const where = child(node, 'where_clause');
-		const groupBy = child(node, 'group_by_clause');
-		const having = child(node, 'having_clause');
+		let allowed = false;
+		let distinct = false;
+		let top: Node | undefined;
+		let fieldList: Node | undefined;
+		let from: Node | undefined;
+		let where: Node | undefined;
+		let groupBy: Node | undefined;
+		let having: Node | undefined;
 		const additionalClauses: QueryAdditionalClause[] = [];
 		for (const section of children(node)) {
 			switch (section.type) {
-				case 'SELECT_KEYWORD': case 'ALLOWED_KEYWORD': case 'DISTINCT_KEYWORD': case 'top_clause':
-				case 'field_list': case 'into_clause': case 'add_clause': case 'from_clause':
-				case 'where_clause': case 'group_by_clause': case 'having_clause': case 'index_by_clause':
-					break;
+				case 'SELECT_KEYWORD': case 'into_clause': case 'add_clause': case 'index_by_clause': break;
+				case 'ALLOWED_KEYWORD': allowed = true; break;
+				case 'DISTINCT_KEYWORD': distinct = true; break;
+				case 'top_clause': top ??= section; break;
+				case 'field_list': fieldList ??= section; break;
+				case 'from_clause': from ??= section; break;
+				case 'where_clause': where ??= section; break;
+				case 'group_by_clause': groupBy ??= section; break;
+				case 'having_clause': having ??= section; break;
 				default: additionalClauses.push(this.additionalClause(section));
 			}
 		}
 		return {
 			range: this.range(node),
-			allowed: Boolean(child(node, 'ALLOWED_KEYWORD')),
-			distinct: Boolean(child(node, 'DISTINCT_KEYWORD')),
+			allowed,
+			distinct,
 			top: top ? { ...this.lexeme(field(top, 'count')), clauseRange: this.range(top) } : undefined,
-			fields: children(required(child(node, 'field_list'))).map(item => this.projectedField(item)),
+			fields: children(required(fieldList)).map(item => this.projectedField(item)),
 			sources: from ? children(required(child(from, 'source_list'))).map(source => this.tableSource(source)) : [],
 			where: where ? this.expression(required(child(where, 'query_expression'))) : undefined,
 			groupBy: groupBy ? this.grouping(groupBy) : undefined,

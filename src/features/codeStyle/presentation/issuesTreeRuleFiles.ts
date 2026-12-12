@@ -93,12 +93,23 @@ export class IssueTreeRuleFiles {
 		if (!owner.count) { this.objects.delete(owner.id); }
 	}
 
+	update(file: FileNode, current: IssueTreeFileSummary): ObjectNode | undefined {
+		const delta = current.count - file.count;
+		const { owner } = file;
+		const visibleOwner = owner && objectDisplayNode(owner) === owner;
+		file.context = current.context;
+		file.count = current.count;
+		if (owner) { owner.count += delta; }
+		return delta && visibleOwner ? owner : undefined;
+	}
+
 	change(file: FileNode, present: boolean): { parent: RuleNode | ObjectNode; before?: RuleChild; after?: RuleChild } {
 		const owner = present ? this.findOrCreateOwner(file) : file.owner;
 		const before = owner ? owner.count ? objectDisplayNode(owner) : undefined : present ? undefined : file;
 		const index = before ? position(this.children, before, childOrder) : -1;
 		const oldMetadata = owner?.metadata;
 		this.setMembership(file, owner, present);
+		if (!present) { file.count = 0; }
 		const after = owner ? owner.count ? objectDisplayNode(owner) : undefined : present ? file : undefined;
 		if (owner && before === after && oldMetadata && !objectOrder(oldMetadata, owner.metadata)) { return { parent: owner }; }
 		if (before) { this.children.splice(index, 1); }

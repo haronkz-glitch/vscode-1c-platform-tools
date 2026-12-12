@@ -195,79 +195,85 @@ export class SettingsProvider {
 		return this.enqueue(() => this.saveRuleSettings(root, changes));
 	}
 
+	private prepareRuleSettings(previous: RuleDefinition, next: RuleDefinition, projectRoots: readonly string[]) {
+		const id = previous.id;
+		const folders = vscode.workspace.workspaceFolders ?? [];
+		const inheritedLayers = [
+			new RuleSettingsLayer(inheritedRulesKey, 'globalValue'),
+			new RuleSettingsLayer(inheritedRulesKey, 'workspaceValue'),
+			// A single-folder workspace stores its Workspace setting in the folder's settings.json.
+			...(vscode.workspace.workspaceFile || folders.length > 1
+				? folders.map(folder => new RuleSettingsLayer(inheritedRulesKey, 'workspaceFolderValue', folder.uri)) : []),
+		];
+		const projectsLayer = new RuleSettingsLayer(projectRulesKey, 'globalValue');
+		const readInherited = (uri: vscode.Uri | null) => configuredRule(
+			vscode.workspace.getConfiguration('1c-platform-tools', uri).get(inheritedRulesKey, {}), id);
+		const active = new Map(projectRoots.map(root => [projectKeyOf(root), readInherited(vscode.Uri.file(root))]));
+		const folderValues = new Map(folders.map(folder => [folder.uri.toString(), readInherited(folder.uri)]));
+		const unscoped = readInherited(null);
+		const inheritedFor = (key: string, includeWorkspace: boolean): unknown => {
+			if (active.has(key)) { return active.get(key); }
+			const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(key));
+			return folder ? folderValues.get(folder.uri.toString()) : includeWorkspace
+				? unscoped : entry(inheritedLayers[0].initial ?? {}, id);
+		};
+		const optionValues = (options: unknown) => {
+			if (!isRecord(options)) { throw new Error(`${id}.options: ожидается объект`); }
+			return members(options);
+		};
+		const optionsFor = (patch: unknown) => isRecord(patch) && Object.hasOwn(patch, 'options')
+			? optionValues(entry(patch, 'options')) : {};
+		const reconcile = (options: Record<string, unknown>) => reconcileRuleOptions(previous, next, options);
+		const patchFor = (value: unknown): Record<string, unknown> | undefined => {
+			if (value === undefined) { return undefined; }
+			if (!isRecord(value)) { throw new Error(`Настройки правила ${id}: ожидается объект`); }
+			return Object.hasOwn(value, 'options') ? { ...members(value), options: reconcile(optionsFor(value)) } : members(value);
+		};
+		const writes: { layer: RuleSettingsLayer; changes: readonly RulePatchChange[] }[] = inheritedLayers.map(layer => {
+			const before = entry(layer.initial ?? {}, id), after = patchFor(before);
+			// Validate this ID even when a more specific layer normally hides its fields.
+			this.ruleValues(next, after, undefined);
+			return { layer, changes: isDeepStrictEqual(before, after) ? [] : [{ before, after }] };
+		});
+		const projects = projectsLayer.initial ?? {};
+		const beforeProjects = new Map<string, unknown>();
+		const changes: RulePatchChange[] = [];
+		for (const projectKey of new Set([...active.keys(), ...Object.keys(projects)])) {
+			const row = entry(projects, projectKey);
+			if (row !== undefined && !isRecord(row)) {
+				if (!active.has(projectKey)) { continue; }
+				throw new Error(`${projectRulesKey}[${projectKey}]: ожидается объект`);
+			}
+			const before = entry(row ?? {}, id);
+			beforeProjects.set(projectKey, before);
+			const inherited = inheritedFor(projectKey, false);
+			const old = this.ruleValues(previous, inherited, before, () => ({}));
+			const cleaned = patchFor(before);
+			const effective = this.ruleValues(next, patchFor(inherited), cleaned);
+			const options = reconcile({ ...defaultOptions(previous), ...optionsFor(inherited), ...optionsFor(before) });
+			const delta = Object.fromEntries(Object.entries(options).filter(([key, value]) => effective.options[key] !== value));
+			const nextPatch = {
+				...cleaned,
+				...(Object.keys(delta).length && { options: { ...optionsFor(cleaned), ...delta } }),
+				...(old.configuredEnabled !== effective.configuredEnabled && { enabled: old.configuredEnabled }),
+				...(old.severity !== effective.severity && { severity: old.severity }),
+				...(old.area !== effective.area && { area: old.area }),
+				...(old.category !== effective.category && { category: old.category }),
+			};
+			const after = Object.keys(nextPatch).length ? nextPatch : cleaned;
+			if (!isDeepStrictEqual(before, after)) { changes.push({ projectKey, hadProject: !!row, before, after }); }
+		}
+		writes.push({ layer: projectsLayer, changes });
+		return { writes, previousRuleSettings: { id, inherited: (key: string) => inheritedFor(key, true), projects: beforeProjects } };
+	}
+
 	replaceRuleSettings(previous: RuleDefinition, next: RuleDefinition, projectRoots: readonly string[],
 		commit: () => void, onCommitted: () => void, ensureCurrent?: () => void): Promise<void> {
 		return this.enqueue(async () => {
 			ensureCurrent?.();
-			const id = previous.id;
-			const folders = vscode.workspace.workspaceFolders ?? [];
-			const inheritedLayers = [
-				new RuleSettingsLayer(inheritedRulesKey, 'globalValue'),
-				new RuleSettingsLayer(inheritedRulesKey, 'workspaceValue'),
-				// A single-folder workspace stores its Workspace setting in the folder's settings.json.
-				...(vscode.workspace.workspaceFile || folders.length > 1
-					? folders.map(folder => new RuleSettingsLayer(inheritedRulesKey, 'workspaceFolderValue', folder.uri)) : []),
-			];
-			const projectsLayer = new RuleSettingsLayer(projectRulesKey, 'globalValue');
-			const readInherited = (uri: vscode.Uri | null) => configuredRule(
-				vscode.workspace.getConfiguration('1c-platform-tools', uri).get(inheritedRulesKey, {}), id);
-			const active = new Map(projectRoots.map(root => [projectKeyOf(root), readInherited(vscode.Uri.file(root))]));
-			const folderValues = new Map(folders.map(folder => [folder.uri.toString(), readInherited(folder.uri)]));
-			const unscoped = readInherited(null);
-			const inheritedFor = (key: string, includeWorkspace: boolean): unknown => {
-				if (active.has(key)) { return active.get(key); }
-				const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(key));
-				return folder ? folderValues.get(folder.uri.toString()) : includeWorkspace
-					? unscoped : entry(inheritedLayers[0].initial ?? {}, id);
-			};
-			const optionValues = (options: unknown) => {
-				if (!isRecord(options)) { throw new Error(`${id}.options: ожидается объект`); }
-				return members(options);
-			};
-			const optionsFor = (patch: unknown) => isRecord(patch) && Object.hasOwn(patch, 'options')
-				? optionValues(entry(patch, 'options')) : {};
-			const reconcile = (options: Record<string, unknown>) => reconcileRuleOptions(previous, next, options);
-			const patchFor = (value: unknown): Record<string, unknown> | undefined => {
-				if (value === undefined) { return undefined; }
-				if (!isRecord(value)) { throw new Error(`Настройки правила ${id}: ожидается объект`); }
-				return Object.hasOwn(value, 'options') ? { ...members(value), options: reconcile(optionsFor(value)) } : members(value);
-			};
-			const writes: { layer: RuleSettingsLayer; changes: readonly RulePatchChange[] }[] = inheritedLayers.map(layer => {
-				const before = entry(layer.initial ?? {}, id), after = patchFor(before);
-				// Validate this ID even when a more specific layer normally hides its fields.
-				this.ruleValues(next, after, undefined);
-				return { layer, changes: isDeepStrictEqual(before, after) ? [] : [{ before, after }] };
-			});
-			const projects = projectsLayer.initial ?? {};
-			const beforeProjects = new Map<string, unknown>();
-			const changes: RulePatchChange[] = [];
-			for (const projectKey of new Set([...active.keys(), ...Object.keys(projects)])) {
-				const row = entry(projects, projectKey);
-				if (row !== undefined && !isRecord(row)) {
-					if (!active.has(projectKey)) { continue; }
-					throw new Error(`${projectRulesKey}[${projectKey}]: ожидается объект`);
-				}
-				const before = entry(row ?? {}, id);
-				beforeProjects.set(projectKey, before);
-				const inherited = inheritedFor(projectKey, false);
-				const old = this.ruleValues(previous, inherited, before, () => ({}));
-				const cleaned = patchFor(before);
-				const effective = this.ruleValues(next, patchFor(inherited), cleaned);
-				const options = reconcile({ ...defaultOptions(previous), ...optionsFor(inherited), ...optionsFor(before) });
-				const delta = Object.fromEntries(Object.entries(options).filter(([key, value]) => effective.options[key] !== value));
-				const nextPatch = {
-					...cleaned,
-					...(Object.keys(delta).length && { options: { ...optionsFor(cleaned), ...delta } }),
-					...(old.configuredEnabled !== effective.configuredEnabled && { enabled: old.configuredEnabled }),
-					...(old.severity !== effective.severity && { severity: old.severity }),
-					...(old.area !== effective.area && { area: old.area }),
-					...(old.category !== effective.category && { category: old.category }),
-				};
-				const after = Object.keys(nextPatch).length ? nextPatch : cleaned;
-				if (!isDeepStrictEqual(before, after)) { changes.push({ projectKey, hadProject: !!row, before, after }); }
-			}
-			writes.push({ layer: projectsLayer, changes });
-			this.previousRuleSettings = { id, inherited: key => inheritedFor(key, true), projects: beforeProjects };
+			const { writes, previousRuleSettings } = this.prepareRuleSettings(previous, next, projectRoots);
+			const { id } = previousRuleSettings;
+			this.previousRuleSettings = previousRuleSettings;
 			const attempted: typeof writes = [];
 			try {
 				for (const write of writes) {

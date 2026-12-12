@@ -12,6 +12,23 @@ async function analyze(text: string) {
 }
 
 suite('Code Style: анализ запросов', () => {
+	test('Секции и диапазоны первой ветви SELECT не переходят в следующую ветвь UNION', async () => {
+		const text = queryModule('SELECT ALLOWED DISTINCT TOP 2 // комментарий\n' +
+			'"😀" AS Label FROM Source AS S WHERE S.Code > 0 GROUP BY S.Code HAVING COUNT(*) > 1 FOR UPDATE UNION ALL SELECT 1');
+		const result = await analyze(text);
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.model.skippedPackages, []);
+		const [select] = result.model.packages[0].instructions;
+		assert.equal(select.kind, 'select');
+		const { first, unions } = select;
+		assert.deepEqual([first.allowed, first.distinct, first.additionalClauses[0].kind], [true, true, 'for-update']);
+		assert.deepEqual([first.top?.clauseRange, first.fields[0].range, first.sources[0].range, first.where?.range,
+			first.groupBy?.range, first.having?.range, first.additionalClauses[0].range].map(range => range && rangeText(text, range)),
+		['TOP 2', '""😀"" AS Label', 'Source AS S', 'S.Code > 0', 'GROUP BY S.Code', 'COUNT(*) > 1', 'FOR UPDATE']);
+		const { branch } = unions[0];
+		assert.deepEqual([branch.allowed, branch.distinct, branch.top, branch.additionalClauses], [false, false, undefined, []]);
+	});
+
 	test('R35 S01: группировка, общая сортировка и структурированные итоги объединения', async () => {
 		const text = queryModule('SELECT S.DayValue AS WhenValue, SUM(S.Amount) AS Amount INTO T FROM Source AS S\n' +
 			'GROUP BY S.DayValue INDEX BY WhenValue\n' +

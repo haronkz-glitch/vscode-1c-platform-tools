@@ -348,6 +348,36 @@ suite('Code Style: настройки', () => {
 			vscode.workspace.getConfiguration = cfg;
 		}
 	});
+	test('ID-038-11-0002: сбой отката сохраняет определение правила и обе причины отказа', async () => {
+		const id = 'failed-rollback', key = 'codeStyle.projectRules';
+		const previous = rule(id, { options: { old: { type: 'boolean', default: true } } });
+		const next = rule(id);
+		rules.addUserRules([previous]);
+		values[key] = { [e.project.key]: { [id]: { options: { old: false } } } };
+		const failure = new Error('Ошибка записи');
+		const config = vscode.workspace.getConfiguration;
+		vscode.workspace.getConfiguration = (section, scope) => {
+			const cfg = config(section, scope);
+			if (section !== '1c-platform-tools') { return cfg; }
+			return { ...cfg, update: async (name, value) => {
+				assert.strictEqual(name, key);
+				if (++writes === 1) {
+					values[key] = value;
+					throw failure;
+				}
+				throw new Error('Ошибка отката');
+			} };
+		};
+		await assert.rejects(settings.replaceRuleSettings(previous, next, [e.root],
+			() => rules.updateUserRule(next), () => assert.fail('Замена не подтверждена')), (error: Error) => {
+			assert.strictEqual(error.cause, failure);
+			assert.match(error.message, /Ошибка записи.*codeStyle\.projectRules.*Ошибка отката/);
+			return true;
+		});
+		assert.strictEqual(writes, 2);
+		assert.strictEqual(rules.get(id), previous);
+		assert.deepStrictEqual(settings.read(e.root).rules[id].options, { old: true });
+	});
 	test('Частичные опции наследуются по ключам, очередь сохраняет переопределения и независимые ревизии', async () => {
 		const id = 'four-options', name = 'codeStyle.projectRules';
 		rules.register(rule(id, { options: {

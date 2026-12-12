@@ -1,4 +1,4 @@
-import type { EffectiveRuleSettings, Issue, IssueLocation, RuleDefinition, RuleIssue, TargetDescriptor } from './types';
+import type { EffectiveRuleSettings, Issue, IssueLocation, PropertyCoverage, RuleCheckResult, RuleDefinition, RuleIssue, TargetDescriptor } from './types';
 import { compareText, stableIssueId } from './stableIdentity';
 
 export function normalizeLocation({ uri, range }: IssueLocation, canonical: (uri: string) => string): IssueLocation {
@@ -13,8 +13,27 @@ export function normalizeLocation({ uri, range }: IssueLocation, canonical: (uri
 	return { uri: canonical(uri), range: { start: first, end: last } };
 }
 
+export function unpackRuleResult(raw: RuleCheckResult): PropertyCoverage & {
+	entries: readonly RuleIssue[]; skipped: boolean; checked: ReadonlySet<string>;
+} {
+	const skipped = 'status' in raw && raw.status === 'skipped';
+	const checkedPropertyKeys = 'checkedPropertyKeys' in raw ? raw.checkedPropertyKeys : undefined;
+	const unverifiedPropertyKeys = 'unverifiedPropertyKeys' in raw ? raw.unverifiedPropertyKeys : undefined;
+	const entries = skipped ? [] : 'issues' in raw ? raw.issues : raw;
+	if (!Array.isArray(entries) || [checkedPropertyKeys, unverifiedPropertyKeys].some(keys =>
+		keys !== undefined && (!Array.isArray(keys) || !keys.every(key => typeof key === 'string' && key.trim())))) {
+		throw new Error('Некорректный результат проверки правила.');
+	}
+	const checked = new Set(checkedPropertyKeys);
+	if (unverifiedPropertyKeys?.some(key => checked.has(key))) {
+		throw new Error('Проверенное свойство помечено как непроверенное.');
+	}
+	return { entries, skipped, checked, checkedPropertyKeys, unverifiedPropertyKeys };
+}
+
 export function normalizeIssues(raw: readonly RuleIssue[], rule: RuleDefinition, target: TargetDescriptor,
-	{ area, category, severity }: EffectiveRuleSettings, sourceVersion: string, canonical: (uri: string) => string): readonly Issue[] {
+	{ area, category, severity }: EffectiveRuleSettings, sourceVersion: string, canonical: (uri: string) => string,
+	checked: ReadonlySet<string>): readonly Issue[] {
 	const normalizeIssueLocation = (location: IssueLocation) => normalizeLocation(location, canonical);
 	const validated: RuleIssue[] = [];
 	for (const issue of raw) {
@@ -61,7 +80,7 @@ export function normalizeIssues(raw: readonly RuleIssue[], rule: RuleDefinition,
 		a.location.range.start.character - b.location.range.start.character ||
 		compareText(a.anchor ?? '', b.anchor ?? '') || compareText(a.message, b.message));
 	const duplicates = new Map<string, number>();
-	return validated.map((issue) => {
+	const issues = validated.map((issue) => {
 		const anchor = issue.anchor ?? JSON.stringify([issue.location.uri, issue.location.range, issue.message]);
 		const occurrence = duplicates.get(anchor) ?? 0;
 		duplicates.set(anchor, occurrence + 1);
@@ -73,4 +92,8 @@ export function normalizeIssues(raw: readonly RuleIssue[], rule: RuleDefinition,
 			sourceVersion,
 		};
 	});
+	if (issues.some(issue => issue.propertyFindings?.some(finding => !checked.has(finding.propertyKey)))) {
+		throw new Error('Замечание относится к непроверенному свойству.');
+	}
+	return issues;
 }

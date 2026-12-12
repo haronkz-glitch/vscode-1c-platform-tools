@@ -95,7 +95,9 @@ suite('Code Style: URI-контекст хранилища', () => {
 		const first = await withDependency(1, oldDependency);
 		assert.ok(await e.store.commit(first, [located('first', oldUri)]));
 		assert.ok(await e.store.commit(await e.ticket(1, 'test-b'), [e.issue('neighbor', 'test-b')]));
+		const order = [...e.store['pairs'].keys()];
 		assert.ok(await e.store.commit(await withDependency(2, newDependency), [located('second', newUri)]));
+		assert.deepEqual([...e.store['pairs'].keys()], order);
 		assert.deepEqual(changes.at(-1)?.uris, [e.target.uri, oldUri, newUri].map(canonicalFileUri));
 		assert.equal(e.store.tracksUri(oldUri), false);
 		assert.equal(e.store.tracksUri(oldDependency), false);
@@ -114,6 +116,10 @@ suite('Code Style: URI-контекст хранилища', () => {
 		assert.equal(e.store.tracksUri(newUri), false);
 		assert.equal(e.store.tracksUri(newDependency), false);
 		assert.deepEqual(e.store.getIssues().map(issue => issue.id), ['neighbor']);
+		e.store.setRuleRevisions(e.project.key, { 'test-a': 'r1' });
+		assert.ok(e.store.fail(await withDependency(5, newDependency), 'error'));
+		assert.deepEqual(e.store.getPairStates({ uri: newDependency }).map(pair => pair.status), ['error']);
+		assert.equal(e.store.invalidateUri(newDependency).length, 1);
 		e.store.dispose();
 		assert.equal(e.store.tracksUri(e.target.uri), false);
 	});

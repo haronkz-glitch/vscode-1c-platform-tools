@@ -120,6 +120,34 @@ suite('Code Style: движок', () => {
 		} finally { hinted.dispose(); }
 	});
 
+	test('ID-038-07-0002: общая отмена после последнего правила, подписки освобождены при исключении', async () => {
+		const a = new vscode.CancellationTokenSource(), b = new vscode.CancellationTokenSource();
+		let subscriptions = 0;
+		const watch = (source: vscode.CancellationTokenSource): vscode.CancellationToken => ({
+			get isCancellationRequested() { return source.token.isCancellationRequested; },
+			onCancellationRequested: listener => {
+				subscriptions++;
+				const subscription = source.token.onCancellationRequested(listener);
+				return new vscode.Disposable(() => { subscriptions--; subscription.dispose(); });
+			},
+		});
+		const first = watch(a), second = watch(b);
+		const rules = [rule('a'), rule('b')];
+		const flags: boolean[] = [];
+		const runtime = worker(rules, async (_, target) => {
+			a.cancel();
+			flags.push(target.isCancellationRequested);
+			b.cancel();
+			flags.push(target.isCancellationRequested);
+			throw new Error('Ошибка выполнения');
+		});
+		try {
+			const result = await run(rules, undefined, token, runtime, id => id === 'a' ? first : second);
+			assert.deepStrictEqual(flags, [false, true]);
+			assert.deepStrictEqual(result.pairs.map(pair => pair.status), ['cancelled', 'cancelled']);
+			assert.strictEqual(subscriptions, 0);
+		} finally { a.dispose(); b.dispose(); }
+	});
 	test('Неудачное или пропущенное чтение не подтверждает usedInputs пары', async () => {
 		for (const state of ['failed', 'unused'] as const) {
 			const rules = [rule('a'), rule('b'), rule('c')];

@@ -76,6 +76,10 @@ export class UserRuleLoader {
 		let copy: vscode.Uri | undefined;
 		let prepared: PreparedRule | undefined, previous: StoredRule | undefined, retired: vscode.Uri | undefined;
 		let result: ImportScriptResult;
+		const removeCandidate = (uri: vscode.Uri) => {
+			if (prepared) { delete nativeRequire.cache[prepared.moduleId]; }
+			return this.storage.removeCopy(uri);
+		};
 		try {
 			await this.restore();
 			this.ensureActive();
@@ -84,7 +88,7 @@ export class UserRuleLoader {
 			}
 			copy = await this.storage.save(source);
 			prepared = this.prepare(copy);
-			const { rule, binding, moduleId } = prepared;
+			const { rule, binding } = prepared;
 			const { id: ruleId, title } = rule;
 			const existing = this.service.userRuleImportTarget(ruleId);
 			if (existing?.origin === 'builtin') { throw new Error(`Нельзя заменить встроенное правило Code Style: ${ruleId}`); }
@@ -100,8 +104,6 @@ export class UserRuleLoader {
 					if (this.installed.get(ruleId) !== previous) { throw new Error(`Правило Code Style уже изменилось: ${ruleId}`); }
 					if (previous) { retired = this.storage.retire(previous.uri); }
 				});
-				if (!this.disposed) { this.installed.set(ruleId, { uri: copy, moduleId }); }
-				else { delete nativeRequire.cache[moduleId]; }
 				result = { status: 'updated', ruleId, title };
 			} else { result = { status: 'cancelled' }; }
 		} catch (error) {
@@ -110,9 +112,8 @@ export class UserRuleLoader {
 				try { this.storage.restoreRetired(previous.uri, retired); }
 				catch (failure) { failures.push(`Не удалось восстановить ${previous.uri.fsPath} из ${retired.fsPath}: ${failure instanceof Error ? failure.message : String(failure)}`); }
 			}
-			if (prepared) { delete nativeRequire.cache[prepared.moduleId]; }
 			if (copy) {
-				try { await this.storage.removeCopy(copy); }
+				try { await removeCandidate(copy); }
 				catch (failure) { failures.push(`Не удалось удалить копию ${copy.fsPath}: ${failure instanceof Error ? failure.message : String(failure)}`); }
 			}
 			const reason = failures.length ? new Error(`${error instanceof Error ? error.message : String(error)} ${failures.join('; ')}`, { cause: error }) : error;
@@ -120,13 +121,15 @@ export class UserRuleLoader {
 			throw reason;
 		}
 		if (result.status === 'cancelled') {
-			delete nativeRequire.cache[prepared!.moduleId];
-			try { await this.storage.removeCopy(copy!); }
+			try { await removeCandidate(copy); }
 			catch (error) {
-				logFailure('Очистка отменённого импорта', copy!, error);
-				throw new Error(`Не удалось удалить копию ${copy!.fsPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+				logFailure('Очистка отменённого импорта', copy, error);
+				throw new Error(`Не удалось удалить копию ${copy.fsPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 			}
 		} else {
+			const { uri, moduleId } = prepared;
+			if (!this.disposed) { this.installed.set(result.ruleId, { uri, moduleId }); }
+			else { delete nativeRequire.cache[moduleId]; }
 			if (previous) { delete nativeRequire.cache[previous.moduleId]; }
 			if (retired) {
 				try { await this.storage.removeCopy(retired); }

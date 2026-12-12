@@ -70,6 +70,30 @@ suite('Code Style: замена скрипта', () => {
 		assert.deepEqual((await storage.list()).map(file => file.fsPath), [current.fsPath]);
 	});
 
+	test('ID-038-08-0001: при отказе удаления после отмены кандидат исчезает из кеша без повторной попытки', async () => {
+		const { current, candidate, oldBinding } = await install();
+		const previous = service.getSettings(e.root);
+		const failure = new Error('unlink failed');
+		const attempts: string[] = [];
+		storage.removeCopy = async file => {
+			attempts.push(file.fsPath);
+			throw failure;
+		};
+		await assert.rejects(loader.importScript(candidate, async () => false), (error: Error) => {
+			assert.strictEqual(error.cause, failure);
+			assert.match(error.message, /unlink failed/);
+			assert.equal(attempts.length, 1);
+			assert.ok(error.message.includes(attempts[0]));
+			return true;
+		});
+		const copy = (await storage.list()).find(file => file.fsPath !== current.fsPath);
+		assert.ok(copy);
+		assert.equal(attempts[0], copy.fsPath);
+		assert.equal(nativeRequire.cache[nativeRequire.resolve(copy.fsPath)], undefined);
+		assert.strictEqual(service['rules'].bindingOf(id), oldBinding);
+		assert.deepEqual(service.getSettings(e.root), previous);
+	});
+
 	test('ID-020-08-0005: сбои настроек и переименования, а также сбой перед commit восстанавливают рабочую копию', async () => {
 		const { current, candidate, oldBinding } = await install();
 		const oldSettings = service.getSettings(e.root), before = await fsp.readFile(current.fsPath);

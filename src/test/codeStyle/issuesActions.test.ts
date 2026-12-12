@@ -241,7 +241,7 @@ suite('Code Style MCP: операции чтения', () => {
 		for (const action of [list, details]) {
 			const request = action === list ? {} : { issueIds: ['edge', 'next'] };
 			const edge = issue('edge', 'constructor', { message: 'ё' });
-			const next = issue('next', 'constructor', { message: 'я'.repeat(10_000) });
+			const next = issue('next', 'metadata', { message: 'я'.repeat(10_000) });
 			const boundary = fixture([edge, next]);
 			const first = ready(await boundary.send(action, { ...request, limit: 1 }));
 			const length = (page: Page) => JSON.stringify({ action, incomplete: false, result: page }).length;
@@ -250,7 +250,12 @@ suite('Code Style MCP: операции чтения', () => {
 			const exact = ready(await full.send(action, request));
 			assert.equal(length(exact), 95_000);
 			assert.deepEqual(ids(exact), ['edge']);
-			assert.deepEqual(ids(ready(await full.send(action, { ...request, cursor: exact.nextCursor }))), ['next']);
+			assert.deepEqual(Object.keys(exact.rules), ['constructor']);
+			assert.ok(exact.nextCursor);
+			const tail = ready(await full.send(action, { ...request, cursor: exact.nextCursor }));
+			assert.deepEqual(ids(tail), ['next']);
+			assert.deepEqual(Object.keys(tail.rules), ['metadata']);
+			assert.equal(Object.hasOwn(tail, 'nextCursor'), false);
 			const over = fixture([{ ...edge, message: edge.message + filler + 'ф' }, next]);
 			const error = await over.send(action, request);
 			assert.equal(error.success, false);

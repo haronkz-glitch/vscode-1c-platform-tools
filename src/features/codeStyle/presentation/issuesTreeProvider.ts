@@ -119,7 +119,7 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 			groupKey: parent.key, ruleId, rule: this.descriptors.get(ruleId), parent, count };
 	}
 
-	private setCount(node: ChangedNode, count: number): void {
+	private setCount(node: GroupNode | RuleNode, count: number): void {
 		if (node.count === count) { return; }
 		node.count = count;
 		this.refresh(node);
@@ -180,23 +180,17 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		const metadata = sameContext ? previous.metadata : file && this.classifyFile(file.uri, file.context);
 		if (previous) { this.releaseLeaves(previous); }
 		if (previous && file && (sameContext || isDeepStrictEqual(previous.metadata, metadata))) {
-			const owner = previous.owner;
-			if (owner) {
-				const count = owner.count + file.count - previous.count;
-				if (objectDisplayNode(owner) === owner) { this.setCount(owner, count); }
-				else { owner.count = count; }
-			}
 			if (previous.count !== file.count || !sameContext) {
 				this.items.delete(previous);
 			}
-			previous.context = file.context;
-			previous.count = file.count;
+			const changedOwner = files.update(previous, file);
+			if (changedOwner) { this.refresh(changedOwner); }
+			const owner = previous.owner;
 			this.notifications.add(owner?.descriptionFile === previous ? owner : previous);
 			return;
 		}
 		if (previous) {
 			this.changeMembership(files, previous, false);
-			previous.count = 0;
 			this.items.delete(previous);
 		}
 		if (file) {
