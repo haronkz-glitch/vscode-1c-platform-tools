@@ -4,7 +4,7 @@
 
 ## ID-038-05-0001 · P2 · Учёт обращения правила к анализу
 
-В [`core/targetRunner.ts:116-147`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/6e797007b05269e917094581e3bb94fcbba49e58/src/features/codeStyle/core/targetRunner.ts#L116-L147) три метода анализа повторяют проверку вида цели, регистрацию входа и отслеживание обещания. При попадании в кэш чтения может не быть, но каждое правило должно отметить собственную зависимость от цели. Это проверяется в [`core/targetSources.ts:166-170`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/6e797007b05269e917094581e3bb94fcbba49e58/src/features/codeStyle/core/targetSources.ts#L166-L170).
+В [`core/targetRunner.ts:116-147`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/6e797007b05269e917094581e3bb94fcbba49e58/src/features/codeStyle/core/targetRunner.ts#L116-L147) три метода анализа повторяют проверку вида цели, регистрацию входа и отслеживание обещания. При попадании в кэш чтения может не быть, но каждое правило должно отметить собственную зависимость от цели. В [`core/targetSources.ts:166-170`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/6e797007b05269e917094581e3bb94fcbba49e58/src/features/codeStyle/core/targetSources.ts#L166-L170) проверяется подтверждение уже заявленного входа. Пропуск регистрации у второго потребителя обнаружит прямой тест `runTarget`.
 
 **Изменение.** В области одного правила выделить синхронную локальную функцию с ленивой фабрикой результата и соответствующим текстом ошибки. Для неподходящей цели вернуть через `track` отклонённое обещание `unsupportedSource` без чтения. Для BSL сначала зарегистрировать `usedInputs.add('target')`, затем передать в `track` результат фабрики без дополнительной async-обёртки.
 
