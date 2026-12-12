@@ -118,6 +118,7 @@ export function isDecodedBslTarget(value: unknown): value is DecodedBslTarget {
 
 export function validRequest(request: SourceRequest): boolean {
 	switch (request?.kind) {
+		case 'readRoleRights': return Object.keys(request).length === 1;
 		case 'readTarget':
 		case 'readConfiguration': return true;
 		case 'readBslMetadata': return request.object === undefined ||

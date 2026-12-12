@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as util from 'node:util';
 import * as vscode from 'vscode';
+import * as roleRightsPath from '../../features/codeStyle/sources/roleRightsPath';
 import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { CheckModeProjects } from '../../features/codeStyle/core/checkModeProjects';
 import { CodeStyleService } from '../../features/codeStyle/service';
@@ -103,6 +104,7 @@ suite('Code Style: динамическое управление правила�
 			return knownB ? [a.project, b.project] : [a.project];
 		};
 		const deps = { vscode: { ...vscode, workspace }, '../../../shared/logger': { logger }, './identity': identity,
+			'../sources/roleRightsPath': roleRightsPath,
 			'../../../shared/gitHeadWatch': { watchWindowsDirectory: () => undefined },
 			'../sources/projectSource': { ...projectSource, projectsForWorkspace: resolveProjects,
 				workspaceProjectResolutions: async () => (await resolveProjects()).map(project => ({

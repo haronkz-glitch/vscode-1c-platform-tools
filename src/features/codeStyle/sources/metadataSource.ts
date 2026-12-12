@@ -12,6 +12,7 @@ import {
 	filePath, fileUri, prepareProjectSources, sameFile, sameOrUnderPathKey, sourceForFile,
 	type PreparedProjectSources, type TrustedRoots,
 } from './projectSource';
+import { RoleRightsSource } from './roleRightsSource';
 import { treeRoutes, treeScope } from './metadataTreeScope';
 
 type Candidate = ReturnType<PreparedProjectSources['resolve']>;
@@ -65,8 +66,12 @@ export class MetadataSourceProvider implements SourceProvider {
 		readonly revision: number;
 		readonly inventory: Promise<SourceInventory>;
 	}>();
+	readonly readRoleRights: NonNullable<SourceProvider['readRoleRights']>;
 	constructor(private readonly extensionContext: vscode.ExtensionContext,
-		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {}
+		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {
+		const rights = new RoleRightsSource(extensionContext, this, inventoryRevision);
+		this.readRoleRights = rights.read.bind(rights);
+	}
 
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
 		const revision = this.inventoryRevision(project.key);

@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
 import { filePath, fileUri, projectByExplicitRoot } from '../sources/projectSource';
-import { prepareRuleSelection, resolveScanSelection } from './scanSelection';
+import { prepareRuleSelection, resolveScanSelection, scanFileKind } from './scanSelection';
 import { gitCoverage } from './gitCoverage';
 import { SourceRegistry } from '../sources/sourceRegistry';
 import { RuleRegistry } from './ruleRegistry';
@@ -22,8 +22,9 @@ function matchesSelectors(scope: ScanScope, kind: SourceKind): boolean {
 	if (scope.mode !== 'partial' || scope.targetKeys?.length) { return true; }
 	if (scope.pairs?.some((pair) => pair.targetKey.includes('|' + kind + '|'))) { return true; }
 	if (!scope.files?.length) { return !scope.pairs?.length; }
-	if (kind === 'bsl') { return scope.files.some((uri) => filePath(uri)?.toLowerCase().endsWith('.bsl')); }
-	if (kind === 'metadata') { return scope.files.some((uri) => /\.(xml|mdo)$/i.test(filePath(uri) ?? '')); }
+	if (kind === 'bsl' || kind === 'metadata') {
+		return scope.files.some(uri => scanFileKind(filePath(uri) ?? '') === kind);
+	}
 	return true;
 }
 function scanOutcome(pairs: readonly PairResult[], errors: readonly CodeStyleError[], facts: {

@@ -1,3 +1,4 @@
+import { isMetadataFile, roleRightsOwner } from '../sources/roleRightsPath';
 import * as path from 'node:path';
 import { filePath, fileUri, prepareProjectSources } from '../sources/projectSource';
 import { canonicalFileUri, keyOfPath } from './identity';
@@ -8,7 +9,7 @@ import {
 
 export function scanFileKind(file: string) {
 	if (/\.bsl$/i.test(file)) { return 'bsl'; }
-	if (/\.(xml|mdo)$/i.test(file)) { return 'metadata'; }
+	if (isMetadataFile(file)) { return 'metadata'; }
 	return undefined;
 }
 
@@ -52,6 +53,16 @@ export function prepareRuleSelection(scope: ScanScope, selected: readonly RuleDe
 /** Resolve owners against every logical root once, including disabled, nested sources. */
 export function resolveScanSelection(project: ProjectRef, requested: ScanScope, changed?: ChangedTargets) {
 	const paths = prepareProjectSources(project);
+	if (requested.mode === 'partial' && requested.files?.length) {
+		// All selectors, coverage and missing-target checks operate on the same Role descriptor.
+		requested = { ...requested, files: requested.files.map(uri => {
+			const file = filePath(uri);
+			if (!file || !/[\\/]Rights\.(xml|rights)$/i.test(file)) { return uri; }
+			const source = paths.sourceForFile(file);
+			const owner = source && roleRightsOwner(source, file);
+			return owner && paths.sourceForFile(owner)?.key === source?.key ? fileUri(owner) : uri;
+		}) };
+	}
 	const scanTarget = (key: string) => scanTargetPath(key, file => paths.sourceForFile(file)?.key);
 	const known = new Map(paths.roots.map(root => [root.key, root]));
 	const explicit = requested.sourceKeys && new Set(requested.sourceKeys);

@@ -130,6 +130,14 @@ export function objectFileInDirectory(format: SourceFormat, directory: string, n
 	return format === 'edt' ? `${directory}/${name}/${name}.mdo` : `${directory}/${name}.xml`;
 }
 
+/** Файл прав по описанию роли. */
+export function roleRightsFileOf(objectFile: string): string {
+	const directory = objectDirectoryOf(objectFile);
+	return formatOfFile(objectFile) === 'edt'
+		? path.join(directory, 'Rights.rights')
+		: path.join(directory, 'Ext', 'Rights.xml');
+}
+
 /**
  * Файл модуля объекта относительно каталога исходников.
  *

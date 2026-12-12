@@ -9,9 +9,10 @@ import { unwrapGroups } from '../analysis/sdbl/rowBounds';
 import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/types';
 import { freezeSnapshot } from './freezeSnapshot';
+import { roleRightsResult } from './roleRights';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
-import type { BslMetadataRead, CompactIssue, QueryTableRead, RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
+import type { BslMetadataRead, CompactIssue, QueryTableRead, RequestSource, Resource, RoleRightsRead, RuleBinding, TargetData, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, PairStatus, RuleContext,
 	RuleDefinition, RuleInput, TargetSnapshot } from './types';
 
@@ -66,6 +67,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		if (!value) { throw new Error('Правило вернуло некорректную локацию.'); }
 		return value;
 	};
+	let roleRights: Promise<RoleRightsRead> | undefined;
 	let detail: Promise<TargetSnapshot> | undefined;
 	let configuration: Promise<ConfigurationProperties> | undefined;
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
@@ -165,6 +167,17 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
 				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
 				analyzeQuerySemantics: semantics,
+				readRoleRights: () => track((async () => {
+					assertActive();
+					if (target.sourceKind !== 'metadata' || target.isSourceRoot || target.objectType !== 'Role') {
+						return { status: 'skipped' as const, reason: 'Цель не является ролью.' };
+					}
+					roleRights ??= (source(ruleId, { kind: 'readRoleRights' }) as Promise<RoleRightsRead>).then(freezeSnapshot);
+					const { snapshot, uris } = await roleRights;
+					assertActive();
+					for (const uri of uris) { usedRelatedUris.add(uri); }
+					return roleRightsResult(snapshot, assertActive);
+				})()),
 				readBslMetadata: (...[kind, name]: [] | [string, string]) => track((async () => {
 					if (target.sourceKind !== 'bsl') { return undefined; }
 					if ((kind !== undefined || name !== undefined) && (typeof kind !== 'string' || typeof name !== 'string')) {

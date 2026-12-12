@@ -106,6 +106,37 @@ return compareFiles(left, right);
 
 `readRelated(uri, { optional: true })` возвращает `undefined`, если связанного файла нет на момент запроса. Для существующего файла действуют обычные проверки принадлежности проекту и актуальности снимка. Code Style отслеживает зависимости от существующих файлов, а появившийся файл учитывает при следующей проверке цели.
 
+### Права роли
+
+С версии `0.9.40-rev5` правило API 2 может вызвать `await context.readRoleRights()`. Выберите `sourceKinds: ['metadata']` и цель `Role`. Для этого примера укажите `requires: ['readRoleRights', 'checkCancellation']`. Метод `effectiveRights` принадлежит результату чтения и выполняется синхронно.
+
+```js
+async function check(context) {
+    context.checkCancellation();
+    const rights = await context.readRoleRights();
+    context.checkCancellation();
+    if (rights.status === 'skipped') { return { status: 'skipped' }; }
+    const issues = [];
+    const unverifiedPropertyKeys = rights.incomplete ? [rights.incomplete.key] : [];
+    for (const row of rights.effectiveRights('Delete')) {
+        context.checkCancellation();
+        if (row.value === 'unknown') {
+            unverifiedPropertyKeys.push(row.key);
+        } else if (row.value) {
+            issues.push({ anchor: row.key, location: row.location,
+                message: `Роль «${rights.roleName}» разрешает удаление объекта «${row.displayName}».` });
+        }
+    }
+    return { issues, unverifiedPropertyKeys };
+}
+```
+
+Для другой цели или отсутствующего файла метод возвращает `skipped` с причиной. Ошибка чтения прерывает проверку. В результате `ready` доступны имя роли, URI файла прав, флаги роли, записи `records` (включая подчинённые объекты), состав `objects` и каталог `rightsByKind`. При неполном составе `complete` равно `false`, а `incomplete` содержит ключ и причину. Все правила цели используют один снимок.
+
+В `effectiveRights` передайте внутреннее имя права. Обход пропускает неподдерживаемые виды и возвращает по строке на объект верхнего уровня. Явная запись (`explicit`) приоритетна. Для основной конфигурации умолчание (`default`) определяется флагом `setForNewObjects`. В расширении права конфигурации пропускаются, собственная роль по умолчанию автоматически не получает прав на заимствованные объекты. При неподтверждённом наследовании или применимости права результат равен `'unknown'` с причиной `reason`. Поле `restricted` показывает наличие ограничения в записи. Текст ограничения и суммарные права пользователя не вычисляются.
+
+Поле `key` стабильно при смене происхождения права. В текущем выпуске `location` указывает на начало файла прав (0:0), поскольку md-sparrow не возвращает диапазоны записей.
+
 ### Модули BSL
 
 Для BSL-цели `await context.analyzeBsl()` разбирает текст сохранённого файла. Несохранённые изменения редактора в снимок не входят. В одном запуске все правила этого модуля получают один неизменяемый результат. Разбор выполняется при первом запросе, а следующий запуск строит модель заново.

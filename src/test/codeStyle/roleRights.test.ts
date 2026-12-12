@@ -1,0 +1,122 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import * as path from 'node:path';
+import * as vscode from 'vscode';
+import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
+import { roleRightsResult, type RoleRightsData } from '../../features/codeStyle/core/roleRights';
+import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
+import type { RuleDefinition, SourceProvider } from '../../features/codeStyle/core/types';
+import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
+import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { effective, environment, token } from './helpers';
+
+const root = fixturePath('..', '..', '..');
+const fullName = 'Catalog.Goods';
+const data: RoleRightsData = {
+	status: 'ready', roleName: 'Test', rightsUri: 'file:///Rights.xml', complete: true,
+	setForNewObjects: false, setForAttributesByDefault: true, independentRightsOfChildObjects: false,
+	rightsByKind: { Catalog: ['Delete', 'InteractiveDelete'], Role: [] },
+	objects: [
+		{ name: 'Goods', fullName, displayName: 'Справочник.Goods', kind: 'Catalog' },
+		{ name: 'Test', fullName: 'Role.Test', displayName: 'Роль.Test', kind: 'Role' },
+	],
+	records: [{ fullName: 'catalog.GOODS', name: 'interactiveDelete', value: true, restricted: true }],
+};
+
+suite('Code Style: readRoleRights', () => {
+	test('Различает неприменимость, отсутствие каталога и правила заимствования', () => {
+		const read = (snapshot: Parameters<typeof roleRightsResult>[0]) => {
+			const result = roleRightsResult(snapshot, () => {});
+			assert.equal(result.status, 'ready');
+			return [...result.effectiveRights('InteractiveDelete')];
+		};
+		const extension = { nativeDefaultRole: true, adopted: [fullName] };
+		const [explicit] = read({ ...data, extension });
+		assert.deepEqual([explicit.value, explicit.origin, explicit.restricted], [true, 'explicit', true]);
+		const defaults = { ...data, records: [], setForNewObjects: true };
+		assert.deepEqual(read({ ...defaults, extension }).map(row => row.value), [false]);
+		assert.deepEqual(read({ ...defaults, extension: { ...extension, nativeDefaultRole: false } }).map(row => row.value), ['unknown']);
+		assert.deepEqual(read(defaults).map(row => [row.value, row.key]), [[true, explicit.key]]);
+		assert.deepEqual(read({ ...data, rightsByKind: {} }).map(row => row.value), ['unknown', 'unknown']);
+	});
+
+	test('Host и Worker делят снимок, зависимости, отмену и ошибки двух потребителей', async function () {
+		this.timeout(30_000);
+		const e = await environment();
+		const pool = new WorkerPool(path.join(root, 'out/codeStyle/worker.js'), 1);
+		try {
+			await pool.start();
+			const paths = [path.join(root, 'user-rules/right-interactive-delete.js'), fixturePath('codeStyle', 'role-rights-consumer.cjs')];
+			const definitions = paths.map(file => createRequire(__filename)(file) as RuleDefinition);
+			const bindings = new Map(definitions.map(({ id }, i) => [id, {
+				id, kind: 'module' as const, definitionRevision: 1, path: paths[i], fingerprint: fingerprint(paths[i]),
+			}]));
+			const objectFile = await e.write('Roles/Test.xml');
+			const configurationFile = path.join(e.dir, 'Configuration.xml');
+			const rights = await e.write('Roles/Test/Ext/Rights.xml');
+			const rightsUri = canonicalFileUri(fileUri(rights));
+			const source = sourceRoots(e.project)[0];
+			const target = { ...e.target, uri: fileUri(objectFile), sourceKind: 'metadata' as const, objectType: 'Role', name: 'Test',
+				targetKey: targetKeyOf(source, 'metadata', objectFile), metadata: { objectFile, configurationFile,
+					targetVersion: await persistedVersion(fileUri(objectFile)), configurationVersion: await persistedVersion(fileUri(configurationFile)) } };
+			let sequence = 0;
+			const run = async (worker: boolean, mode: 'ok' | 'error' | 'cancel' | 'missing' | 'excluded' | 'disabled' | 'other' | 'invalid') => {
+				const cancel = new vscode.CancellationTokenSource();
+				let reads = 0;
+				const provider: SourceProvider = {
+					kind: 'metadata', enumerate: async () => assert.fail(), read: async () => assert.fail(),
+					readRoleRights: async () => {
+						reads++;
+						if (mode === 'error') { throw new Error('Ошибка чтения прав'); }
+						if (mode === 'cancel') { cancel.cancel(); }
+						return { ...data, rightsUri };
+					},
+				};
+				const settings = { ...effective, enabled: mode !== 'disabled', options: {
+					excludeRoleNamePattern: mode === 'excluded' ? 'Test' : '', excludeObjectNamePattern: mode === 'invalid' ? '[' : '',
+				} };
+				const rules = mode === 'excluded' ? definitions.slice(0, 1) : definitions;
+				const runtime = worker ? { runId: 'test-' + ++sequence, pool, bindings,
+					dispatch: <T>(_token: vscode.CancellationToken, start: () => Promise<T>) => start() } : undefined;
+				try {
+					const result = await new CodeStyleEngine().checkTarget(e.project, mode === 'other' ? { ...target, objectType: 'Catalog' } : target,
+						provider, rules, Object.fromEntries(rules.map(rule => [rule.id, settings])), token, () => 7,
+						id => id === definitions[0].id ? cancel.token : token, new Map(), runtime);
+					assert.equal(reads, ['excluded', 'missing', 'disabled', 'other'].includes(mode) ? 0 : 1, JSON.stringify(result));
+					return result.pairs;
+				} finally { cancel.dispose(); }
+			};
+			for (const mode of ['ok', 'cancel', 'error', 'excluded', 'disabled', 'other', 'invalid', 'missing'] as const) {
+				if (mode === 'missing') { await fs.unlink(rights); }
+				const pairs = await run(false, mode);
+				assert.deepEqual(await run(true, mode), pairs, mode);
+				if (mode === 'disabled') { assert.equal(pairs.length, 0); continue; }
+				if (mode === 'error') { assert.deepEqual(pairs.map(pair => pair.status), ['error', 'error']); continue; }
+				if (mode === 'excluded' || mode === 'other') { assert.ok(pairs.every(pair => pair.status === 'skipped')); continue; }
+				if (mode === 'missing') {
+					assert.equal(pairs.length, 2);
+					for (const pair of pairs) {
+						assert.equal(pair.status, 'skipped');
+						assert.deepEqual(pair.dependencies.find(dep => dep.uri === rightsUri), { uri: rightsUri, version: null, generation: 7 });
+					}
+					continue;
+				}
+				const [interactive, other] = pairs;
+				assert.equal(other.status, 'completed', JSON.stringify(other.error));
+				const row = JSON.parse(other.issues[0].message);
+				assert.deepEqual([row.value, row.origin, row.fullName], [false, 'default', fullName]);
+				if (mode === 'ok') {
+					assert.equal(interactive.issues.length, 1, JSON.stringify(interactive));
+					assert.notEqual(interactive.issues[0].anchor, row.key);
+					assert.deepEqual(interactive.issues[0].location, row.location);
+					assert.deepEqual(interactive.dependencies, other.dependencies);
+					assert.ok(other.dependencies.some(dep => dep.uri === rightsUri && dep.version));
+				} else { assert.equal(interactive.status, mode === 'cancel' ? 'cancelled' : 'error'); }
+			}
+		} finally { await pool.dispose(); await e.cleanup(); }
+	});
+});

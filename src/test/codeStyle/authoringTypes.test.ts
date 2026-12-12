@@ -48,6 +48,16 @@ const check = async (context) => {
 	context.analyzeBLS();
 	// @ts-expect-error нужны оба аргумента или ни одного
 	context.readBslMetadata('Catalog');
+	const rights = await context.readRoleRights();
+	// @ts-expect-error обход доступен только после ready
+	rights.effectiveRights('Delete');
+	if (rights.status === 'ready') {
+		for (const row of rights.effectiveRights('Delete')) {
+			row.location.uri.toLowerCase();
+			// @ts-expect-error значение может быть неизвестным
+			/** @type {boolean} */ const granted = row.value;
+		}
+	}
 	const related = await context.readRelated('file:///x', { optional: true });
 	// @ts-expect-error файл может отсутствовать
 	related.text;

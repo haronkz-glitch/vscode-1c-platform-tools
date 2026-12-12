@@ -1,3 +1,4 @@
+import { isMetadataFile as isMetadata, roleRightsOwner } from '../sources/roleRightsPath';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { sameOrUnder } from '../../../shared/projectLayout';
@@ -18,7 +19,6 @@ export type { SettingsChangedEvent } from './eventProjects';
 
 const log = logger.scope('code-style');
 const isBsl = (file: string): boolean => /\.bsl$/i.test(file);
-const isMetadata = (file: string): boolean => /\.(?:xml|mdo)$/i.test(file);
 
 /** Routes file/project/settings signals into Store invalidation and coalesced schedules. */
 export class CodeStyleEvents implements vscode.Disposable {
@@ -94,11 +94,15 @@ export class CodeStyleEvents implements vscode.Disposable {
 		return [...this.fileWork].some(read => (!layoutOnly || read.layout) &&
 			(read.projects.has(key) || (read.unresolved && sameOrUnder(read.path, key))));
 	}
-	private fileTarget(known: KnownProject | undefined, file: string): { source: SourceRef; kind: SourceKind } | undefined {
+	private fileTarget(known: KnownProject | undefined, file: string): { source: SourceRef; kind: SourceKind; role?: string } | undefined {
 		if (!known || (!isBsl(file) && !isMetadata(file))) { return undefined; }
 		const source = known.paths.sourceForFile(file);
 		if (!source || !this.store.sourceScope.snapshot(known.project.key).enabled(source.key)) { return undefined; }
-		if (isMetadata(file)) { return { source, kind: 'metadata' }; }
+		if (isMetadata(file)) {
+			const role = roleRightsOwner(source, file);
+			if (/\.rights$/i.test(file) && !role) { return undefined; }
+			return { source, kind: 'metadata', role: role && canonicalFileUri(vscode.Uri.file(role).toString()) };
+		}
 		return known.paths.excludedDirectory(path.dirname(file)) ? undefined : { source, kind: 'bsl' };
 	}
 	private markDirty(id: string, known: KnownProject | undefined, file: string): void {
@@ -107,7 +111,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		this.reads.delete(id);
 		this.versions.delete(id);
 		const target = this.fileTarget(known, file);
-		if (known && target) { this.invalidateFileCoverage(known, target.source, target.kind, id, 'dirty'); }
+		if (known && target) { this.invalidateFileCoverage(known, target.source, target.kind, target.role ?? id, 'dirty'); }
 		this.store.invalidateUri(id);
 		this.scheduler.cancelForFile(id);
 	}
@@ -165,7 +169,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (known && !known.paths.excludedDirectory(path.dirname(uri.fsPath))) {
 			this.modes?.signal(known.project.key, undefined, undefined, uri.fsPath);
 		}
-		const { kind, source: owner } = this.fileTarget(known, uri.fsPath) ?? {};
+		const { kind, source: owner, role } = this.fileTarget(known, uri.fsPath) ?? {};
 		const generation = owner ? this.store.sourceScope.snapshot(owner.projectKey).generation(owner.key) : 0;
 		const stillActive = (): boolean => !!owner && this.projects.owner(uri.fsPath) === known &&
 			this.store.sourceScope.snapshot(owner.projectKey).current(owner.key, generation);
@@ -186,7 +190,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		let inventoryBumped = previous?.inventoryBumped === true;
 		if (created && this.existence.get(id) !== true) {
 			this.existence.set(id, true);
-			if (known && kind && !this.versions.has(id) && (wasDeleted || !this.store.knownSourceVersion(id)) &&
+			if (known && kind && !role && !this.versions.has(id) && (wasDeleted || !this.store.knownSourceVersion(id)) &&
 				this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false) {
 				this.store.bumpInventory(known.project.key);
 				inventoryBumped = true;
@@ -209,14 +213,14 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (wasDeleted) { this.existence.set(id, true); }
 			if (!reverted && recorded === version) { return; }
 			// Metadata edits can change the inventory of a source even when its entry file keeps its name.
-			if (known && active && !read.inventoryBumped && (read.created || wasDeleted || kind === 'metadata') &&
+			if (known && active && !role && !read.inventoryBumped && (read.created || wasDeleted || kind === 'metadata') &&
 				this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false) {
 				this.store.bumpInventory(known.project.key);
 			}
 			this.versions.set(id, version);
 			if (known && active && kind && owner) {
-				this.invalidateFileCoverage(known, owner, kind, id, 'changed');
-				if (kind === 'metadata' && (this.modes?.isChanges(known.project.key) || sameFile(owner.entry, uri.fsPath))) {
+				this.invalidateFileCoverage(known, owner, kind, role ?? id, 'changed');
+				if (!role && kind === 'metadata' && (this.modes?.isChanges(known.project.key) || sameFile(owner.entry, uri.fsPath))) {
 					this.store.invalidateSourceCoverage(known.project.key, [owner.key], [kind]);
 				}
 			}
@@ -227,7 +231,10 @@ export class CodeStyleEvents implements vscode.Disposable {
 				if (!(known && kind && owner && stillActive() && this.projects.auto(known, kind))) {
 					this.rescheduleAffected(dependents, known?.project.key); return;
 				}
-				if (kind === 'metadata' && (gitMode || sameFile(owner.entry, uri.fsPath))) {
+				if (role) {
+					this.scheduler.schedule(known.project.root, role, undefined, [kind], [owner.key]);
+					dependents = dependents.filter(item => item.targetUri !== role);
+				} else if (kind === 'metadata' && (gitMode || sameFile(owner.entry, uri.fsPath))) {
 					this.scheduler.scheduleSource(known.project.root, owner.key, kind);
 					dependents = dependents.filter(item => item.sourceKind !== kind || item.sourceKey !== owner.key);
 				} else {
@@ -253,7 +260,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			const failure = { code: 'sourceReadFailed', message, path: uri.fsPath };
 			const affected = invalidate(active);
 			if (known && active && kind && owner) {
-				this.invalidateFileCoverage(known, owner, kind, id, 'changed', {
+				this.invalidateFileCoverage(known, owner, kind, role ?? id, 'changed', {
 					...failure, projectKey: known.project.key, sourceKey: owner.key, sourceKind: kind,
 				});
 			}
@@ -273,7 +280,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		this.versions.delete(id);
 		const known = this.projects.owner(uri.fsPath);
 		known?.directoryErrors.delete(id);
-		const { kind, source } = this.fileTarget(known, uri.fsPath) ?? {};
+		const { kind, source, role } = this.fileTarget(known, uri.fsPath) ?? {};
 		if (known && !known.paths.excludedDirectory(path.dirname(uri.fsPath))) {
 			this.modes?.signal(known.project.key, undefined, undefined, uri.fsPath, !kind);
 		}
@@ -284,20 +291,25 @@ export class CodeStyleEvents implements vscode.Disposable {
 			for (const work of this.fileWork) { if (work.uri === id) { this.fileWork.delete(work); } }
 			this.dirty.delete(id);
 			if (known && kind && source) {
-				this.invalidateFileCoverage(known, source, kind, id, 'deleted');
-				if (kind === 'metadata') { this.store.invalidateSourceCoverage(known.project.key, [source.key], [kind]); }
+				this.invalidateFileCoverage(known, source, kind, role ?? id, role ? 'changed' : 'deleted');
+				if (kind === 'metadata' && !role) { this.store.invalidateSourceCoverage(known.project.key, [source.key], [kind]); }
 			}
-			if (known && kind && this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false) { this.store.bumpInventory(known.project.key); }
+			if (known && kind && !role && this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false) { this.store.bumpInventory(known.project.key); }
 			this.scheduler.cancelForFile(id);
 			const affected = this.store.removeUri(id);
 			if (known && kind === 'metadata' && this.modes?.isChanges(known.project.key)) {
 				this.store.invalidateMetadataFile(known.project, uri.fsPath);
 			}
 			const schedule = () => {
-				this.rescheduleAffected(affected, known?.project.key);
 				if (known && source && kind === 'metadata' && this.projects.auto(known, kind)) {
+					if (role) {
+						this.scheduler.schedule(known.project.root, role, undefined, [kind], [source.key]);
+						this.rescheduleAffected(affected.filter(item => item.targetUri !== role), known.project.key);
+						return;
+					}
 					this.scheduler.scheduleSource(known.project.root, source.key, kind);
 				}
+				this.rescheduleAffected(affected, known?.project.key);
 			};
 			if (!known || !this.modes?.signal(known.project.key, id, schedule, uri.fsPath)) { schedule(); }
 		} else {

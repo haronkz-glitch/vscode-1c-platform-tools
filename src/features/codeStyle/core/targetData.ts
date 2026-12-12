@@ -1,3 +1,4 @@
+import type { RoleRightsSnapshot } from './roleRights';
 import type { BslMetadataObject, BslMetadataName, CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
 	PairStatus, ProjectRef, PropertyCoverage, RuleInput, RuleIssue, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan } from './types';
 
@@ -13,6 +14,7 @@ export type RuleRef = Revision & ({ readonly kind: 'builtin' } | ModuleBinding);
 export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
 export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration' } |
+	{ kind: 'readRoleRights' } |
 	{ kind: 'readBslMetadata'; object?: BslMetadataName } |
 	{ kind: 'readQueryTable'; name: readonly string[] } |
 	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[]; optional?: true } |
@@ -20,8 +22,9 @@ export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration'
 export type DecodedBslTarget = { readonly kind: 'decodedBslTarget'; readonly text: string };
 export type BslMetadataRead = { readonly object?: BslMetadataObject; readonly uris: readonly string[] };
 export type QueryTableRead = { readonly schema?: QueryTableSchema; readonly uris: readonly string[] };
+export type RoleRightsRead = { readonly snapshot: RoleRightsSnapshot; readonly uris: readonly string[] };
 export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
-	DecodedBslTarget | BslMetadataRead | QueryTableRead;
+	DecodedBslTarget | RoleRightsRead | BslMetadataRead | QueryTableRead;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Resource<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
 

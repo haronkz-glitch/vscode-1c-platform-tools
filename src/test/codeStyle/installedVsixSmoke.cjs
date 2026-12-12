@@ -10,7 +10,7 @@ const { promisify } = require('node:util');
 const extensionId = 'yellow-hammer.1c-platform-tools';
 const userRules = [
 	'alignment', 'block-blank-lines', 'bsp-predefined-values', 'bsp-user-messages', 'method-description',
-	'query-ambiguous-field', 'read-attributes-by-reference', 'temp-table-index', 'virtual-table-filters',
+	'query-ambiguous-field', 'read-attributes-by-reference', 'right-interactive-delete', 'temp-table-index', 'virtual-table-filters',
 ];
 const pathKey = file => process.platform === 'win32' ? file.toLowerCase() : file;
 const exec = promisify(execFile);

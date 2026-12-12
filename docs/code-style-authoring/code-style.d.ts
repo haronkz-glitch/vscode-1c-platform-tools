@@ -5,7 +5,7 @@ export type RuleCategory = 'style' | 'metadata' | 'performance' | 'security' | '
 export type SourceKind = 'bsl' | 'metadata' | 'form' | 'query' | 'rights';
 export type Severity = 'error' | 'warning' | 'information' | 'hint';
 export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
-	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'readBslMetadata' | 'checkCancellation'
+	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'readBslMetadata' | 'readRoleRights' | 'checkCancellation'
 	| 'moduleInfo' | 'readCommonModuleFlags' | 'createBranchTracker' | 'unwrapQueryGroups';
 
 export interface RuleReference {
@@ -84,12 +84,55 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	/** Resolve a concrete object, or the implicit owner of an object module. */
 	readBslMetadata(): Promise<BslMetadataObject | undefined>;
 	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
+	readRoleRights(): Promise<RoleRightsReadResult>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
 	/** Returns undefined when the file is absent at the start of reading. */
 	readRelated(uri: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
 }
+
+export interface RoleRightRecord {
+	readonly fullName: string;
+	readonly name: string;
+	readonly value: boolean;
+	readonly restricted: boolean;
+}
+
+export interface RoleRightsObject {
+	readonly kind: string;
+	readonly name: string;
+	readonly fullName: string;
+	readonly displayName: string;
+	readonly objectUri?: string;
+}
+
+export type EffectiveRoleRight = RoleRightsObject & {
+	readonly key: string;
+	readonly location: IssueLocation;
+	readonly restricted?: boolean;
+} & (
+	| { readonly value: boolean; readonly origin: 'explicit' | 'default' }
+	| { readonly value: 'unknown'; readonly origin: 'unknown'; readonly reason: string }
+);
+
+export interface RoleRightsData {
+	readonly status: 'ready';
+	readonly roleName: string;
+	readonly rightsUri: string;
+	readonly setForNewObjects: boolean;
+	readonly setForAttributesByDefault: boolean;
+	readonly independentRightsOfChildObjects: boolean;
+	readonly records: readonly RoleRightRecord[];
+	readonly objects: readonly RoleRightsObject[];
+	readonly rightsByKind: Readonly<Record<string, readonly string[]>>;
+	readonly complete: boolean;
+	readonly incomplete?: { readonly key: string; readonly reason: string };
+}
+
+export type RoleRightsReadResult =
+	| { readonly status: 'skipped'; readonly reason: string }
+	| (RoleRightsData & { effectiveRights(rightName: string): Iterable<EffectiveRoleRight> });
 
 export interface EffectiveRuleSettings<O extends RuleOptions = Record<never, never>> {
 	readonly configuredEnabled: boolean;

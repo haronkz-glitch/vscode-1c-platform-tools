@@ -7,6 +7,7 @@ import { mock } from 'node:test';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
+import { checkRoleRightsFormat } from './roleRightsFormats';
 import { environment, type Environment, rule, token, deferred } from './helpers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
@@ -61,6 +62,15 @@ suite('Code Style: Planner', () => {
 		planner = new subject.ScanPlanner(rules, sources, settings, new CodeStyleEngine(), e.store);
 	});
 	teardown(async () => { planner.dispose(); await e.cleanup(); });
+
+	for (const format of ['designer', 'edt'] as const) {
+		test('ID-043: адресные проверки прав, Git и md-sparrow, ' + format, async function () {
+			const jar = process.env.MD_SPARROW_JAR;
+			if (!jar) { this.skip(); }
+			this.timeout(60_000);
+			await checkRoleRightsFormat(e, format, jar, rules, sources, planner);
+		});
+	}
 
 	async function nestedModule() {
 		const dir = path.join(e.dir, 'Nested');

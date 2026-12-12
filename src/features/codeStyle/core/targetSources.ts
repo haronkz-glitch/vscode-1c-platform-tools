@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { roleRightsFileOf } from '../../../shared/objectPaths';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
 import { ensureOwnedUri, fileUri, sourceForFile } from '../sources/projectSource';
 import { canonicalFileUri } from './identity';
@@ -31,6 +32,7 @@ export class TargetSources {
 	private configurationRead?: ConfigurationRead;
 	private detail?: Promise<TargetSnapshot>;
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
+	private missingRights?: string;
 	private readonly related = new Map<string, RelatedFile>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
@@ -111,6 +113,7 @@ export class TargetSources {
 					return { kind: 'decodedBslTarget', text };
 				}
 				case 'readConfiguration': return await this.readConfiguration(runToken);
+				case 'readRoleRights':
 				case 'readBslMetadata':
 				case 'readQueryTable': {
 					const uris = new Set<string>();
@@ -120,6 +123,24 @@ export class TargetSources {
 						uris.add(uri);
 						return version;
 					};
+					if (req.kind === 'readRoleRights') {
+						const { metadata, sourceKey, objectType, isSourceRoot } = this.target;
+						if (!metadata || objectType !== 'Role' || isSourceRoot || !this.provider.readRoleRights) {
+							throw new SourceDataError('unsupportedSource', 'Чтение прав роли недоступно.');
+						}
+						const expected = canonicalFileUri(fileUri(roleRightsFileOf(metadata.objectFile)));
+						if (sourceForFile(this.project, vscode.Uri.parse(expected).fsPath)?.key !== sourceKey) {
+							throw new SourceDataError('unsupportedSource', 'Файл прав вне источника роли.');
+						}
+						try { await fileVersion(expected); }
+						catch (error) {
+							if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+							this.missingRights = expected;
+							return { snapshot: { status: 'skipped', reason: 'Файл прав роли отсутствует.' }, uris: [expected] };
+						}
+						const snapshot = await this.provider.readRoleRights(this.project, this.target, fileVersion, token);
+						return { snapshot, uris: [...uris] };
+					}
 					if (req.kind === 'readQueryTable') {
 						const schema = await this.provider.readQueryTable?.(this.project, this.target, req.name, fileVersion, token);
 						return { schema, uris: [...uris] };
@@ -198,7 +219,7 @@ export class TargetSources {
 			}
 			const file = this.related.get(uri);
 			if (!file) { throw new SourceDataError('workerFailed', 'Worker вернул неизвестную зависимость.'); }
-			return { uri, generation: file.generation, version: uri === missing ? null : await file.version };
+			return { uri, generation: file.generation, version: uri === missing || uri === this.missingRights ? null : await file.version };
 		}));
 	}
 }

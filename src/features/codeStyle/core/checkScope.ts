@@ -1,3 +1,4 @@
+import { isMetadataFile, roleRightsOwner } from '../sources/roleRightsPath';
 import * as path from 'node:path';
 import { filePath, fileUri, prepareProjectSources, sameOrUnderPathKey } from '../sources/projectSource';
 import { keyOfPath } from './identity';
@@ -39,9 +40,10 @@ export class ChangedTargets {
 			seen.add(key);
 			count++;
 			const bsl = /\.bsl$/i.test(file);
-			if (bsl ? !exists : !/\.(xml|mdo)$/i.test(file)) { continue; }
+			if (bsl ? !exists : !isMetadataFile(file)) { continue; }
 			const source = paths.sourceForPathKey(key);
 			if (!source || paths.excludedDirectory(path.dirname(file))) { continue; }
+			if (/\.rights$/i.test(file) && !roleRightsOwner(source, file)) { continue; }
 			let group = this.sources.get(source.key);
 			if (!group) {
 				group = { source, bsl: new Map(), metadata: new Map(), directories: new Set() };

@@ -1,3 +1,4 @@
+import type { RoleRightsReadResult, RoleRightsSnapshot } from './roleRights';
 import type * as vscode from 'vscode';
 import type { BslAnalysisResult, BslModuleInfo, BslToken, CommonModuleFlags } from '../analysis/bsl/types';
 import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
@@ -130,6 +131,8 @@ export interface SourceProvider {
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
 	readBslMetadata?(project: ProjectRef, target: TargetDescriptor, object: BslMetadataName | undefined,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<BslMetadataObject | undefined>;
+	readRoleRights?(project: ProjectRef, target: TargetDescriptor,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<RoleRightsSnapshot>;
 	readQueryTable?(project: ProjectRef, target: TargetDescriptor, name: readonly string[],
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<QueryTableSchema | undefined>;
 }
@@ -292,6 +295,7 @@ export interface RuleContext {
 	/** Resolve a concrete object, or the implicit owner of an object module. */
 	readBslMetadata(): Promise<BslMetadataObject | undefined>;
 	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
+	readRoleRights(): Promise<RoleRightsReadResult>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
@@ -306,7 +310,7 @@ export interface RuleReference {
 export type RuleInput = 'target' | 'configuration';
 export const RULE_CONTEXT_METHODS = [
 	'read', 'readConfiguration', 'readRelated', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics',
-	'readBslMetadata', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
+	'readBslMetadata', 'readRoleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
 ] as const satisfies readonly (keyof RuleContext)[];
 export type RuleContextMethod = typeof RULE_CONTEXT_METHODS[number];
 export interface RuleDefinition {

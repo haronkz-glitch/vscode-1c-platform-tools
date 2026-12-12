@@ -83,7 +83,7 @@ npx vscode-test --grep 'Code Style:' --timeout 10000
 
 В обычной сборке `PUBLISH_TO_PROBLEMS` в `src/features/codeStyle/service.ts` равна `false`. Code Style показывает замечания в дереве «Ошибки» и в метаданных. Тесты публикации явно передают `true` в `new CodeStyleService(context, undefined, true)` или `registerCodeStyleFeature(context, true)`. Штатный `npm test` проверяет оба режима при исходном значении `false`.
 
-Для проверки штатного VSIX укажите абсолютные пути к JAR md-sparrow и Java в `MD_SPARROW_JAR` и `MD_SPARROW_JAVA`. Используйте отдельные каталоги расширений и профиля. Сценарий без третьего аргумента дважды открывает проект, проверяет восстановление девяти пользовательских правил, выдачу команд Code Style для MCP и отсутствие замечаний Code Style в Problems.
+Для проверки штатного VSIX укажите абсолютные пути к JAR md-sparrow и Java в `MD_SPARROW_JAR` и `MD_SPARROW_JAVA`. Используйте отдельные каталоги расширений и профиля. Сценарий без третьего аргумента дважды открывает проект, проверяет восстановление десяти пользовательских правил, выдачу команд Code Style для MCP и отсутствие замечаний Code Style в Problems.
 
 ```powershell
 npm run package -- --no-dependencies --out $vsix

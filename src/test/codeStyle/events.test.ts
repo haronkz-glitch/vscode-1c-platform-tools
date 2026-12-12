@@ -16,6 +16,7 @@ import type { GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as projects from '../../features/codeStyle/sources/projectSource';
+import * as roleRightsPath from '../../features/codeStyle/sources/roleRightsPath';
 import * as layout from '../../shared/projectLayout';
 import { logger } from '../../shared/logger';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
@@ -113,6 +114,7 @@ suite('Code Style: события', () => {
 		}).map(([key, value]) => [key, { value, configurable: true }])));
 		const api = { ...vscode, workspace };
 		const dependencies = {
+			'../sources/roleRightsPath': roleRightsPath,
 			'node:path': path,
 			'node:fs/promises': { constants: { R_OK: 4 }, access: async () => {}, stat: async () => {
 				if (markerError) { throw Object.assign(new Error(markerError), { code: markerError }); }
@@ -668,6 +670,60 @@ suite('Code Style: события', () => {
 			assert.deepStrictEqual(settingsEvents.sort(), [e.project.key, other.project.key].sort());
 		} finally { await other.cleanup(); }
 	});
+	for (const format of ['designer', 'edt'] as const) {
+		test('ID-043: создание, сохранение и удаление файла прав назначают только роль, ' + format, async () => {
+			const dir = path.join(e.root, 'extension');
+			projectsNow = [{ ...e.project, layout: { ...e.project.layout, extensions: [{ dir, name: 'Test', format, isExtension: true }] } }];
+			layoutChanged.fire();
+			await settle();
+			scopes.length = 0;
+			const source = projects.sourceRoots(projectsNow[0]).find(item => item.kind === 'extension')!;
+			const rights = vscode.Uri.file(path.join(source.root, 'Roles/Test', format === 'edt' ? 'Rights.rights' : 'Ext/Rights.xml'));
+			const role = vscode.Uri.file(path.join(source.root, format === 'edt' ? 'Roles/Test/Test.mdo' : 'Roles/Test.xml'));
+			await fs.mkdir(path.dirname(role.fsPath), { recursive: true });
+			await fs.mkdir(path.dirname(rights.fsPath), { recursive: true });
+			await fs.writeFile(role.fsPath, '<Role/>');
+			const uri = identity.canonicalFileUri(role.toString());
+			const target = { ...e.target, sourceKey: source.key, sourceRoot: source.root, format, sourceKind: 'metadata' as const,
+				objectType: 'Role', name: 'Test', uri, targetKey: identity.targetKeyOf(source, 'metadata', role.fsPath) };
+			const { store } = e;
+			const base = await e.ticket();
+			const { projectKey, ruleId } = base;
+			const inventoryGeneration = store.inventoryRevision(projectKey);
+			const coverage = () => store.coverageErrors(projectsNow[0], [source], [rule(ruleId, { sourceKinds: ['metadata'] })]);
+			store.applyCoverageInventory({ projectKey, projectGeneration: base.projectGeneration, inventoryGeneration,
+				sourceKey: source.key, kind: 'metadata', ruleId, sequence: 1, observedAt: store.resultRevision(projectKey),
+				sourceGeneration: store.sourceScope.snapshot(projectKey).generation(source.key), ruleEpoch: base.settingsGeneration,
+				ruleDefinitionRevision: base.ruleDefinitionRevision, ruleRevision: base.settingsRevision }, true, new Set([uri]));
+			assert.deepStrictEqual(coverage(), []);
+			let sequence = 1;
+			for (const action of ['create', 'save', 'delete']) {
+				const absent = action === 'delete';
+				if (absent) { await fs.unlink(rights.fsPath); }
+				else {
+					await fs.writeFile(rights.fsPath, action);
+					version = await persistedVersion(rights.toString());
+				}
+				if (action === 'create') { created.fire(rights); }
+				else if (absent) { deleted.fire(rights); }
+				else {
+					dirty.fire({ document: { uri: rights, isDirty: true } } as vscode.TextDocumentChangeEvent);
+					assert.ok(coverage().some(error => error.code === 'dirtySource'));
+					saved.fire({ uri: rights } as vscode.TextDocument);
+				}
+				await settle();
+				assert.deepStrictEqual(scopes.splice(0), [[e.root, uri, undefined, ['metadata'], [source.key]]]);
+				const ticket = store.ticket({ ...base, project: projectsNow[0], target, sequence: ++sequence,
+					sourceScopeGeneration: store.sourceScope.snapshot(projectKey).generation(source.key), sourceVersion: await persistedVersion(uri),
+					dependencies: [{ uri: rights.toString(), version: absent ? null : version, generation: store.fileGeneration(rights.toString()) }] });
+				assert.ok(await (absent ? store.deactivatePair(ticket) : store.commit(ticket, [])));
+				assert.deepStrictEqual(coverage(), [], action);
+			}
+			created.fire(vscode.Uri.file(path.join(source.root, 'Misc/Roles/Test/Rights.rights')));
+			await settle();
+			assert.deepStrictEqual(scopes, []);
+		});
+	}
 	test('0058: штатный metadata-сигнал и watcher ограничены одним source', async () => {
 		const uri = vscode.Uri.file(e.dir + '/Configuration.xml');
 		metadata.fire([uri.fsPath]);

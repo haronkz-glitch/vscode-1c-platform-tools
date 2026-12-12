@@ -20,6 +20,7 @@ function unexpectedContextCall(): never {
 }
 export const unusedContextMethods = {
 	checkCancellation: unexpectedContextCall, readBslMetadata: unexpectedContextCall,
+	readRoleRights: unexpectedContextCall,
 	moduleInfo: unexpectedContextCall, readCommonModuleFlags: unexpectedContextCall,
 	createBranchTracker: unexpectedContextCall, unwrapQueryGroups: unexpectedContextCall,
 };

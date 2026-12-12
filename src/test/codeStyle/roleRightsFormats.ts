@@ -1,0 +1,227 @@
+import * as assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import * as path from 'node:path';
+import { mock } from 'node:test';
+import { promisify } from 'node:util';
+import * as vscode from 'vscode';
+import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
+import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
+import type { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
+import type { RuleDefinition } from '../../features/codeStyle/core/types';
+import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
+import type { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
+import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
+import { sameProjectRoot } from '../../shared/workspaceProjects';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
+import { effective, token, type Environment } from './helpers';
+
+function rights(flag: boolean, value?: boolean) {
+	const grant = value === undefined ? '' :
+		`<right><name>InteractiveDelete</name><value>${value}</value><restrictionByCondition><condition>Test</condition></restrictionByCondition></right>`;
+	return `<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.21">
+	<setForNewObjects>${flag}</setForNewObjects>
+	<setForAttributesByDefault>true</setForAttributesByDefault>
+	<independentRightsOfChildObjects>true</independentRightsOfChildObjects>
+	<object><name>Catalog.Goods</name>${grant}<right><name>Delete</name><value>true</value></right></object>
+	<object><name>Catalog.Goods.Attribute.Code</name><right><name>View</name><value>true</value></right></object>
+</Rights>`;
+}
+
+async function fixture(e: Environment, format: 'designer' | 'edt') {
+	const designer = format === 'designer';
+	e.project.layout.configuration = { dir: e.dir, name: 'Test', format, isExtension: false };
+	const object = async (kind: string, name: string, n: number, children = '') => {
+		const uuid = '00000000-0000-4000-8000-00000000000' + n;
+		const group = kind === 'Configuration' ? '' : kind + 's/';
+		return designer ? e.write(group + name + '.xml',
+			`<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21"><${kind} uuid="${uuid}"><Properties>` +
+			`<Name>${kind === 'Configuration' ? 'Test' : name}</Name></Properties><ChildObjects>${children}</ChildObjects></${kind}></MetaDataObject>`)
+			: e.write(`src/${group}${name}/${name}.mdo`,
+				`<mdclass:${kind} xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="${uuid}">` +
+				`<name>${kind === 'Configuration' ? 'Test' : name}</name>${children}</mdclass:${kind}>`);
+	};
+	if (!designer) { await fs.unlink(path.join(e.dir, 'Configuration.xml')); }
+	const configure = (extra = false, role = true) => object('Configuration', 'Configuration', 1,
+		[['Catalog', 'Goods'], ['Role', 'Other'], ...(role ? [['Role', 'Test']] : []), ...(extra ? [['Catalog', 'Extra']] : [])]
+			.map(([kind, name]) => designer ? `<${kind}>${name}</${kind}>` :
+				`<${kind.toLowerCase()}s>${kind}.${name}</${kind.toLowerCase()}s>`).join(''));
+	await configure();
+	await object('Catalog', 'Goods', 2);
+	await object('Role', 'Other', 3);
+	const role = await object('Role', 'Test', 4);
+	const file = await e.write(designer ? 'Roles/Test/Ext/Rights.xml' : 'src/Roles/Test/Rights.rights', rights(false, true));
+	return { role, file, configure, object };
+}
+
+async function checkExtension(e: Environment, provider: MetadataSourceProvider, script: RuleDefinition) {
+	const dir = path.join(e.root, 'extension');
+	const project = { ...e.project, layout: { ...e.project.layout, extensions: [{ dir, name: 'Ext', format: 'designer' as const, isExtension: true }] } };
+	const write = async (relative: string, text: string) => {
+		const file = path.join(dir, relative);
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(file, text);
+		return canonicalFileUri(fileUri(file));
+	};
+	const object = (kind: string, name: string, n: number, adopted: boolean, properties = '', children = '') =>
+		`<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.21">` +
+		`<${kind} uuid="00000000-0000-4000-8000-00000000000${n}"><Properties><Name>${name}</Name>` +
+		(adopted ? '<ObjectBelonging>Adopted</ObjectBelonging>' : '') +
+		`${properties}</Properties><ChildObjects>${children}</ChildObjects></${kind}></MetaDataObject>`;
+	await write('Configuration.xml', object('Configuration', 'Ext', 6, true,
+		'<DefaultRoles><xr:Item>Role.Native</xr:Item></DefaultRoles>', '<Role>Native</Role><Role>Test</Role><Catalog>Goods</Catalog>'));
+	const goods = await write('Catalogs/Goods.xml', object('Catalog', 'Goods', 7, true));
+	await write('Roles/Test.xml', object('Role', 'Test', 8, true));
+	await write('Roles/Native.xml', object('Role', 'Native', 9, false));
+	await write('Roles/Test/Ext/Rights.xml', rights(true, false));
+	const native = 'Roles/Native/Ext/Rights.xml';
+	const rightsUri = await write(native, rights(true));
+	const inventory = await provider.enumerate(project, {}, token);
+	assert.ok(inventory.complete, JSON.stringify(inventory.errors));
+	const engine = new CodeStyleEngine();
+	const settings = { ...effective, options: { excludeRoleNamePattern: '', excludeObjectNamePattern: '' } };
+	const run = async (name: string, extension: boolean) => {
+		const target = inventory.targets.find(item => item.name === name && item.objectType === 'Role' && (item.sourceRoot === dir) === extension);
+		assert.ok(target, JSON.stringify(inventory.targets));
+		const { pairs: [pair] } = await engine.checkTarget(project, target, provider, [script], { [script.id]: settings }, token, () => 0);
+		assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+		return pair;
+	};
+	assert.equal((await run('Test', false)).issues.length, 2);
+	assert.equal((await run('Test', true)).issues.length, 0);
+	const own = await run('Native', true);
+	assert.equal(own.issues.length, 0);
+	assert.deepEqual(own.unverifiedPropertyKeys ?? [], []);
+	const base = canonicalFileUri(fileUri(path.join(e.dir, 'Configuration.xml')));
+	for (const uri of [base, goods, rightsUri]) { assert.ok(own.dependencies.some(dep => dep.uri === uri), uri); }
+	await write(native, rights(true, true));
+	const explicit = await run('Native', true);
+	assert.equal(explicit.issues.length, 1);
+	assert.equal(canonicalFileUri(explicit.issues[0].location.uri), rightsUri);
+}
+
+export async function checkRoleRightsFormat(e: Environment, format: 'designer' | 'edt', jar: string,
+	rules: RuleRegistry, sources: SourceRegistry, planner: ScanPlanner) {
+	const { root, project, store } = e;
+	const { role, file, configure, object } = await fixture(e, format);
+	const uri = canonicalFileUri(fileUri(file));
+	const targetKey = targetKeyOf(sourceRoots(project)[0], 'metadata', role);
+	const script = createRequire(__filename)(fixturePath('..', '..', '..', 'user-rules', 'right-interactive-delete.js')) as RuleDefinition;
+	rules.addUserRules([script]);
+	const provider = new MetadataSourceProvider(createMockExtensionContext(root, root), key => store.inventoryRevision(key));
+	sources.register(provider);
+	const reads = mock.method(provider, 'readRoleRights');
+	const getConfiguration = vscode.workspace.getConfiguration;
+	const config = mock.method(vscode.workspace, 'getConfiguration', (...[section, scope]: Parameters<typeof getConfiguration>) => {
+		const settings = getConfiguration(section, scope);
+		if (section !== '1c-platform-tools' || !(scope instanceof vscode.Uri) || !sameProjectRoot(scope.fsPath, root)) { return settings; }
+		const paths: Record<string, string> = {
+			'components.path.metadataJar': jar, 'components.path.java': process.env.MD_SPARROW_JAVA ?? 'java',
+		};
+		return { ...settings, get: (key: string, fallback?: unknown) => paths[key] ?? settings.get(key, fallback) } as vscode.WorkspaceConfiguration;
+	});
+	let sequence = 0;
+	const scan = async (partial = true) => planner.scan({ projectRoot: root, ruleIds: [script.id],
+		...partial ? { mode: 'partial', files: [uri] } : { mode: 'full' } }, 'rights-' + ++sequence, sequence, token);
+	const check = async (count: number, partial = true) => {
+		const result = await scan(partial);
+		assert.deepEqual(result.errors, [], JSON.stringify(result));
+		assert.ok(result.complete, JSON.stringify(result));
+		if (partial) { assert.deepEqual(result.actualTargets, [targetKey]); }
+		const issues = store.getIssues({ ruleId: script.id });
+		assert.equal(issues.length, count, JSON.stringify(result));
+		assert.ok(issues.every(issue => issue.targetKey === targetKey && canonicalFileUri(issue.location.uri) === uri));
+		return issues;
+	};
+	const status = new GitStatusProvider();
+	const git = (...args: string[]) => promisify(execFile)('git', ['-C', root, ...args], { windowsHide: true });
+	const commit = async () => {
+		await git('add', '.');
+		await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Test');
+	};
+	const changes = async () => {
+		const result = await status.status({ root, key: project.key });
+		assert.equal(result.state, 'available');
+		store.applyCheckScope(project.key, { mode: 'changes', changed: new ChangedTargets(project, result.snapshot.paths.values()) });
+	};
+	try {
+		const enumerate = provider.enumerate.bind(provider);
+		const interrupted = mock.method(provider, 'enumerate', async (...args: Parameters<typeof enumerate>) => {
+			const inventory = await enumerate(...args);
+			if (!args[1].files && !args[1].targetKeys) { store.bumpInventory(project.key); }
+			return inventory;
+		});
+		try {
+			const stale = await scan();
+			assert.ok(!stale.complete && !stale.issues, JSON.stringify(stale));
+			assert.deepEqual(store.getIssues(), []);
+		} finally {
+			interrupted.mock.restore();
+			reads.mock.resetCalls();
+		}
+		const [first] = await check(1);
+		assert.match(first.message, /Справочник\.Goods.*\(явно\)/u);
+		assert.equal(reads.mock.callCount(), 1);
+		const dto = await reads.mock.calls[0].result;
+		assert.ok(dto?.status === 'ready');
+		assert.ok(dto.setForAttributesByDefault && dto.independentRightsOfChildObjects && !dto.setForNewObjects);
+		assert.ok(dto.records.some(record => record.name === 'InteractiveDelete' && record.restricted));
+		assert.ok(dto.records.some(record => record.fullName === 'Catalog.Goods.Attribute.Code'));
+		assert.ok(dto.rightsByKind.Catalog.includes('InteractiveDelete'));
+		assert.deepEqual(await check(1, false), [first]);
+		await git('init', '-q');
+		await commit();
+		await fs.writeFile(file, rights(true));
+		await changes();
+		const [second] = await check(1, false);
+		assert.deepEqual([second.anchor, second.id], [first.anchor, first.id]);
+		assert.match(second.message, /по умолчанию/u);
+		await commit();
+		await changes();
+		assert.deepEqual(store.getIssues(), []);
+		await check(0, false);
+		store.applyCheckScope(project.key, { mode: 'all' });
+		await fs.writeFile(file, rights(true, false).replaceAll('\t', ' '));
+		await check(0);
+		await fs.writeFile(file, rights(false));
+		await check(0);
+		for (const invalid of ['<Rights>', '<Rights>garbage</Rights>', '<Rights><garbage/></Rights>',
+			'<Rights><setForNewObjects>true</setForNewObjects><setForNewObjects>false</setForNewObjects></Rights>',
+			'<Rights><object><name>Catalog.Goods</name><right><name>Delete</name></right></object></Rights>',
+			rights(true, false).replace('<value>false</value>', '<value>invalid</value>'),
+			rights(true, false).replace('<name>Delete</name>', '<name>InteractiveDelete</name>')]) {
+			await fs.writeFile(file, invalid);
+			const broken = await scan();
+			assert.ok(!broken.complete && broken.errors.length, JSON.stringify(broken));
+		}
+		await fs.unlink(file);
+		await check(0);
+		await fs.writeFile(file, rights(true));
+		assert.ok(store.invalidateUri(uri).some(pair => pair.targetKey === targetKey));
+		await check(1);
+		await object('Catalog', 'Extra', 5);
+		await configure(true);
+		store.bumpInventory(project.key);
+		await check(2);
+		await fs.unlink(file);
+		await check(0);
+		assert.ok(reads.mock.calls.every(call => call.arguments[1].targetKey === targetKey));
+		await fs.writeFile(file, rights(true));
+		await check(2);
+		if (format === 'designer') { await checkExtension(e, provider, script); }
+		await fs.unlink(role);
+		await configure(true, false);
+		store.bumpInventory(project.key);
+		await check(0, false);
+	} finally {
+		config.mock.restore();
+		status.dispose();
+		await stopMdSparrowResidents();
+	}
+}
