@@ -1,74 +1,17 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import { projectKeyOf, sourceKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
-import type { DependencySnapshot, RuleContext, RuleDefinition, RuleIssue, SourceRef } from '../../features/codeStyle/core/types';
-import { filePath, fileUri } from '../../features/codeStyle/sources/projectSource';
-import { sourceDirectory } from '../../shared/objectPaths';
-import { sourceEntry, type SourceFormat } from '../../shared/projectLayout';
-import { unusedContextMethods, effective, token } from './helpers';
+import type { RuleContext, RuleIssue } from '../../features/codeStyle/core/types';
+import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
+import { bspContext as contextFor } from './bspRuleHelpers';
+import { token } from './helpers';
+import { ruleCancellation } from './ruleCancellation';
 
-const { rule } = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'bsp-predefined-values.js')) as {
-	rule: RuleDefinition;
-};
+const { rule, execution } = exportedRule(createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'bsp-predefined-values.js')));
 const call = 'ПредопределенноеЗначение';
 const lookup = `${call}(Имя);`;
 const clientDescription = '<ClientManagedApplication>true</ClientManagedApplication>';
 const formModule = 'CommonForms/Проверка/Ext/Form/Module.bsl';
-
-interface ModuleFixture {
-	name?: string;
-	format?: SourceFormat;
-	extension?: boolean;
-	relative?: string;
-	properties?: string;
-}
-
-function contextFor(lines: readonly string[], fixture: ModuleFixture = {}): RuleContext {
-	const { name, format = 'designer', extension = false, relative, properties } = fixture;
-	const root = path.resolve('Проект проверки');
-	const layoutRoot = { dir: path.join(root, 'Источник'), format, name: 'Проверка', isExtension: extension };
-	const sourceRoot = sourceDirectory(layoutRoot);
-	const projectKey = projectKeyOf(root);
-	const sourceDescriptor = { projectKey, root: sourceRoot, kind: extension ? 'extension' : 'configuration', format,
-		entry: sourceEntry(layoutRoot) } as const;
-	const source: SourceRef = { ...sourceDescriptor, key: sourceKeyOf({ key: projectKey }, sourceDescriptor) };
-	const file = path.join(sourceRoot, relative ?? `CommonModules/${name}/${format === 'designer' ? 'Ext/' : ''}Module.bsl`);
-	const uri = fileUri(file);
-	const snapshot = { kind: 'bsl', uri, version: '1', text: lines.join('\n') } as const;
-	function readRelated(related: string): Promise<DependencySnapshot>;
-	function readRelated(related: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
-	async function readRelated(related: string, options?: { readonly optional: true }): Promise<DependencySnapshot | undefined> {
-		assert.ok(name, related);
-		const descriptionPath = format === 'designer' ? `CommonModules/${name}.xml` : `CommonModules/${name}/${name}.mdo`;
-		assert.equal(filePath(related), filePath(fileUri(path.join(sourceRoot, descriptionPath))));
-		if (properties === undefined && options?.optional) { return undefined; }
-		assert.notEqual(properties, undefined);
-		const text = format === 'designer' ? `<MetaDataObject><CommonModule><Properties>${properties}</Properties></CommonModule></MetaDataObject>`
-			: `<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass">${properties}</mdclass:CommonModule>`;
-		return { uri: related, text, version: '1' };
-	}
-	return {
-		...unusedContextMethods,
-		project: { key: projectKey, root, candidate: false, excludedRoots: [], layout: {
-			configuration: extension ? undefined : layoutRoot,
-			extensions: extension ? [layoutRoot] : [], testExtensions: [], others: [], processors: [], reports: [],
-			testProcessors: [], externals: [], subProjects: [],
-		} },
-		target: { uri, sourceRoot, sourceKey: source.key, sourceKind: 'bsl', targetKey: targetKeyOf(source, 'bsl', file),
-			projectKey, format, sourceVersion: snapshot.version },
-		sourceVersion: snapshot.version,
-		settings: effective,
-		cancellation: token,
-		read: async () => snapshot,
-		analyzeBsl: async () => analyzeBsl(snapshot, token),
-		analyzeQueries: async () => assert.fail('Правило запросило анализ запросов'),
-		analyzeQuerySemantics: async () => assert.fail('Правило запросило семантический анализ запросов'),
-		readConfiguration: async () => assert.fail('Свойства конфигурации не требуются'),
-		readRelated,
-	};
-}
 
 async function assertIssues(lines: readonly string[], expected: readonly number[], context: RuleContext, spelling = call): Promise<void> {
 	const result = await rule.check(context);
@@ -86,6 +29,15 @@ async function assertIssues(lines: readonly string[], expected: readonly number[
 }
 
 suite('Code Style: пользовательское правило bsp-predefined-values', () => {
+	test('Плоское правило API 2, Worker, предупреждение без параметров', () => {
+		assert.deepEqual(
+			[rule.apiVersion, rule.version, rule.minPlatformToolsVersion, rule.id, rule.area, rule.category, rule.sourceKinds,
+				rule.defaultEnabled, rule.defaultSeverity, execution, rule.options],
+			[2, '1.0.0', '0.9.40-rev2', 'bsp-predefined-values', 'bsl', 'style', ['bsl'], true, 'warning', 'worker', undefined],
+		);
+		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker']);
+	});
+
 	for (const [spelling, first, second, header, returnWord, end] of [
 		['пРеДоПрЕдЕлЕнНоЕзНаЧеНиЕ', '"Перечисление.Состояния.Утвержден"', '"Справочник.Товары.ПустаяСсылка"',
 			['&НаКлиенте', 'Функция Получить()'], 'Возврат', 'КонецФункции'],
@@ -128,7 +80,8 @@ suite('Code Style: пользовательское правило bsp-predefine
 		const branches = ['Процедура Выполнить()',
 			...['#If Client Then', '#Если Клиент Тогда', '#If Server Then', '#Если Сервер Тогда'].flatMap(condition =>
 				[condition, lookup, '#EndIf']),
-			'#Если ТонкийКлиент Тогда', lookup, '#Иначе', lookup, '#КонецЕсли', 'КонецПроцедуры',
+			'#Если ТонкийКлиент Тогда', lookup, '#Иначе', lookup, '#КонецЕсли',
+			'#If ThinClient And And Then', lookup, '#EndIf', 'КонецПроцедуры',
 		];
 		await assertIssues(branches, [14], contextFor(branches, {
 			name: 'Общий', properties: `${clientDescription}<Server>true</Server>`,
@@ -147,6 +100,30 @@ suite('Code Style: пользовательское правило bsp-predefine
 		await assertIssues(external, [5], contextFor(external, {
 			name: 'Общий', properties: `${clientDescription}<ExternalConnection>true</ExternalConnection>`,
 		}));
+	});
+
+	test('Пропускает чтение в неклиентской ветви, повторно использует свойства и передаёт ошибку и отмену', async () => {
+		const fixture = { name: 'Общий', format: 'edt', properties: clientDescription } as const;
+		const lines = ['#If ExternalConnection Or MobileAppServer Then', lookup, '#EndIf'];
+		await assertIssues(lines, [], {
+			...contextFor(lines, fixture), readCommonModuleFlags: async () => assert.fail('Ветвь исключает клиент'),
+		});
+		const calls = [lookup, lookup];
+		const ready = contextFor(calls, fixture);
+		let reads = 0;
+		await assertIssues(calls, [0, 1], {
+			...ready, readCommonModuleFlags: async () => { reads++; return ready.readCommonModuleFlags(); },
+		});
+		assert.equal(reads, 1);
+		const error = new Error('Ошибка чтения MDO');
+		await assert.rejects(async () => rule.check({
+			...ready, readCommonModuleFlags: async () => { throw error; },
+		}), error);
+		const cancellation = { ...token, isCancellationRequested: false };
+		await assert.rejects(async () => rule.check({
+			...ready, ...ruleCancellation(cancellation),
+			readCommonModuleFlags: async () => { cancellation.isCancellationRequested = true; return undefined; },
+		}), { code: 'cancelled' });
 	});
 
 	test('Исключает только тело исходной функции БСП базовой конфигурации', async () => {
@@ -176,7 +153,7 @@ suite('Code Style: пользовательское правило bsp-predefine
 
 		const ready = contextFor(['&AtClient', 'Procedure Text()', lookup, 'EndProcedure'], { relative: formModule });
 		const cancellation = { ...token, isCancellationRequested: false };
-		await assert.rejects(async () => rule.check({ ...ready, cancellation, analyzeBsl: async () => {
+		await assert.rejects(async () => rule.check({ ...ready, ...ruleCancellation(cancellation), analyzeBsl: async () => {
 			const analysis = await ready.analyzeBsl();
 			cancellation.isCancellationRequested = true;
 			return analysis;

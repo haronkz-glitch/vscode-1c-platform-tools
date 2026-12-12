@@ -1,8 +1,51 @@
+// @ts-check
 'use strict';
 
-const path = require('node:path');
-const { fileURLToPath, pathToFileURL } = require('node:url');
+//#region Манифест
+/** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
+const manifest = {
+	apiVersion: 2,
+	version: '1.0.0',
+	minPlatformToolsVersion: '0.9.40-rev2',
+	requires: ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker'],
+	id: 'bsp-predefined-values',
+	title: 'Предопределённые значения через БСП',
+	description: 'Проверяет прямые вызовы ПредопределенноеЗначение и PredefinedValue в клиентском коде.',
+	area: 'bsl',
+	category: 'style',
+	sourceKinds: ['bsl'],
+	defaultEnabled: true,
+	defaultSeverity: 'warning',
+	references: [{
+		title: '№443 «Получение предопределенных значений на клиенте»',
+		url: 'https://its.1c.ru/db/content/v8std/src/500/i8100443.htm',
+	}],
+};
+//#endregion
 
+//#region Документация
+const documentation = `В подтверждённо клиентском коде BSL замените глобальные вызовы ПредопределенноеЗначение
+и PredefinedValue на ОбщегоНазначенияКлиент.ПредопределенныйЭлемент. Правило отмечает имя вызова
+при любом аргументе, включая значения перечислений, пустые ссылки, точки маршрута и вычисляемые имена.
+Наличие БСП и доступность функции проверьте перед заменой.
+
+Правило учитывает директивы метода, вид модуля, свойства общего модуля и ветви препроцессора.
+Серверный, смешанный и неизвестный контексты пропускаются. В общем клиент-серверном модуле
+одного условия Клиент недостаточно. Для кода инициализации формы возможны управляемый клиент и сервер.
+
+Исключены методы объектов, локальные объявления и вызовы одноимённых методов, строки и комментарии.
+В базовой конфигурации пропускается тело функции ОбщегоНазначенияКлиент.ПредопределенныйЭлемент,
+чтобы замена не привела к рекурсии. Соседние методы и перехватчики расширений проверяются.`;
+//#endregion
+
+//#region Изменения
+const changes = '1.0.0 — переход на API 2. Имена методов, токены без комментариев, ветви препроцессора, ' +
+	'сведения о модуле и проверку отмены теперь предоставляет платформа. Некорректное условие препроцессора ' +
+	'больше не сужает контекст. Текст рекомендации сохранён.';
+//#endregion
+
+//#region Контекст выполнения
+/** @typedef {import('../docs/code-style-authoring/code-style').BslToken} BslToken */
 const MANAGED_CLIENT = 1;
 const ORDINARY_CLIENT = 2;
 const CLIENT = MANAGED_CLIENT | ORDINARY_CLIENT;
@@ -20,10 +63,6 @@ const annotationContexts = new Map([
 	['наклиентенасервере', CLIENT_SERVER], ['atclientatserver', CLIENT_SERVER],
 	['наклиентенасерверебезконтекста', CLIENT_SERVER], ['atclientatservernocontext', CLIENT_SERVER],
 ]);
-const metadataContexts = new Map([
-	['clientmanagedapplication', MANAGED_CLIENT], ['clientordinaryapplication', ORDINARY_CLIENT],
-	['server', SERVER], ['externalconnection', EXTERNAL],
-]);
 // Client, Server and the thick-client flags can be defined on both sides in file mode.
 const branchContexts = new Map([
 	['тонкийклиент', MANAGED_CLIENT], ['thinclient', MANAGED_CLIENT],
@@ -36,195 +75,95 @@ const branchContexts = new Map([
 	['мобильныйавтономныйсервер', SERVER], ['mobilestandaloneserver', SERVER],
 	['внешнеесоединение', EXTERNAL], ['externalconnection', EXTERNAL],
 ]);
+const moduleContexts = new Map([
+	['managedApplication', MANAGED_CLIENT], ['ordinaryApplication', ORDINARY_CLIENT],
+]);
 
-function checkCancellation(cancellation) {
-	if (cancellation.isCancellationRequested) { throw new Error('Проверка отменена.'); }
+/** @param {import('../docs/code-style-authoring/code-style').CommonModuleFlags | undefined} flags */
+function commonModuleContext(flags) {
+	return (flags?.clientManagedApplication ? MANAGED_CLIENT : 0) |
+		(flags?.clientOrdinaryApplication ? ORDINARY_CLIENT : 0) |
+		(flags?.server ? SERVER : 0) |
+		(flags?.externalConnection ? EXTERNAL : 0);
 }
+//#endregion
 
-function moduleInfo(context) {
-	const { uri, sourceRoot, format } = context.target;
-	const edt = format === 'edt';
-	const relative = path.relative(sourceRoot, fileURLToPath(uri)).split(path.sep).join('/');
-	const common = (edt ? /^CommonModules\/([^/]+)\/Module\.bsl$/i : /^CommonModules\/([^/]+)\/Ext\/Module\.bsl$/i).exec(relative);
-	if (common) {
-		const name = common[1];
-		const { configuration, others } = context.project.layout;
-		const excluded = name.toLowerCase() === bspModule.toLowerCase() &&
-			[configuration, ...others].some(source => source && !source.isExtension && source.format === format &&
-				path.relative(sourceRoot, edt ? path.join(source.dir, 'src') : source.dir) === '');
-		const metadata = edt ? path.join(sourceRoot, 'CommonModules', name, name + '.mdo') :
-			path.join(sourceRoot, 'CommonModules', name + '.xml');
-		return { metadata: pathToFileURL(metadata).href, excluded };
-	}
-	const application = edt ? /^Configuration\/(Managed|Ordinary)ApplicationModule\.bsl$/i :
-		/^Ext\/(Managed|Ordinary)ApplicationModule\.bsl$/i;
-	const mode = application.exec(relative)?.[1].toLowerCase();
-	if (mode === 'managed') { return { sides: MANAGED_CLIENT }; }
-	if (mode === 'ordinary') { return { sides: ORDINARY_CLIENT }; }
-	const form = edt ? /^(?:CommonForms|(?:[^/]+\/[^/]+\/)?Forms)\/[^/]+\/Module\.bsl$/i :
-		/^(?:CommonForms|(?:[^/]+\/[^/]+\/)?Forms)\/[^/]+\/Ext\/Form\/Module\.bsl$/i;
-	return { sides: 0, form: form.test(relative) };
-}
-
-async function readModuleContext(context, module) {
-	if (!module.metadata) { return module.sides; }
-	const snapshot = await context.readRelated(module.metadata, { optional: true });
-	checkCancellation(context.cancellation);
-	if (!snapshot) { return 0; }
-
-	const xml = snapshot.text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, '');
-	const common = /<(?:[\w.-]+:)?CommonModule\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?CommonModule\s*>/i.exec(xml)?.[1];
-	const properties = context.target.format === 'edt' ? common :
-		/<(?:[\w.-]+:)?Properties\s*>([\s\S]*?)<\/(?:[\w.-]+:)?Properties\s*>/i.exec(common ?? '')?.[1];
-	if (!properties) { return 0; }
-
-	const enabled = /<((?:[\w.-]+:)?([\w.-]+))\s*>\s*(?:true|1)\s*<\/\1\s*>/gi;
-	let sides = 0;
-	for (const match of properties.matchAll(enabled)) {
-		sides |= metadataContexts.get(match[2].toLowerCase()) ?? 0;
-	}
-	return sides;
-}
-
-function conditionSides(text) {
-	const tokens = text.match(/[\p{L}\p{M}\p{N}_]+|\S/gu) ?? [];
-	let index = 0;
-	let valid = true;
-
-	// Each mask records the sides on which the condition can be true or false.
-	// shortcut: masks lose flag correlations within a side, track individual modes if unreachable branches must be excluded.
-	function term() {
-		const token = tokens[index++];
-		switch (token) {
-			case '(': {
-				const value = either();
-				if (tokens[index++] !== ')') { valid = false; }
-				return value;
-			}
-			case 'не': case 'not': {
-				const [yes, no] = term();
-				return [no, yes];
-			}
-			default: {
-				if (!token || !/^[\p{L}_]/u.test(token)) { valid = false; }
-				const yes = branchContexts.get(token) ?? ALL_CONTEXTS;
-				return [yes, yes === EXTERNAL ? CLIENT_SERVER : ALL_CONTEXTS];
-			}
-		}
-	}
-	function all() {
-		let [yes, no] = term();
-		while (tokens[index] === 'и' || tokens[index] === 'and') {
-			index++;
-			const [nextYes, nextNo] = term();
-			yes &= nextYes;
-			no |= nextNo;
-		}
-		return [yes, no];
-	}
-	function either() {
-		let [yes, no] = all();
-		while (tokens[index] === 'или' || tokens[index] === 'or') {
-			index++;
-			const [nextYes, nextNo] = all();
-			yes |= nextYes;
-			no &= nextNo;
-		}
-		return [yes, no];
-	}
-	const result = either();
-	return valid && index === tokens.length ? result : [ALL_CONTEXTS, ALL_CONTEXTS];
-}
-
-function branchSides(token, stack, sides) {
-	const directive = token.text.split('//', 1)[0].toLowerCase();
-	const [, keyword, expression] = /^#\s*([\p{L}\p{M}\p{N}_]+)\s*(.*?)\s*$/u.exec(directive) ?? [];
-	switch (keyword) {
-		case 'конецесли': case 'endif':
-			return stack.pop().outer;
-		case 'если': case 'if':
-			stack.push({ outer: sides, remaining: sides });
-			break;
-		case 'иначеесли': case 'elsif':
-			break;
-		case 'иначе': case 'else':
-			return stack.at(-1).remaining;
-		default:
-			return sides;
-	}
-	const frame = stack.at(-1);
-	const condition = /^(.*?)(?<![\p{L}\p{M}\p{N}_])(?:тогда|then)$/u.exec(expression)?.[1] ?? '';
-	const [yes, no] = conditionSides(condition);
-	const branch = frame.remaining & yes;
-	frame.remaining &= no;
-	return branch;
-}
-
+//#region Проверка
+/**
+ * @param {import('../docs/code-style-authoring/code-style').RuleContext} context
+ * @returns {Promise<import('../docs/code-style-authoring/code-style').RuleCheckResult>}
+ */
 async function check(context) {
-	const { cancellation } = context;
-	checkCancellation(cancellation);
+	const { checkCancellation } = context;
+	checkCancellation();
 	const result = await context.analyzeBsl();
-	checkCancellation(cancellation);
+	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
-	const { uri, bodies } = result.model;
-	const module = moduleInfo(context);
-	const tokens = result.model.tokens.filter(token => token.kind !== 'comment');
+	const { uri, bodies, codeTokens: tokens } = result.model;
+	const module = context.moduleInfo();
+	const bsp = module.kind === 'common' && module.isBase && module.name.toLowerCase() === bspModule.toLowerCase();
+	/** @type {Map<BslToken, { boundary: BslToken, excluded: boolean }>} */
 	const routines = new Map();
-	for (const body of bodies) {
-		checkCancellation(cancellation);
-		if (body.kind === 'procedure' || body.kind === 'function') { routines.set(body.headerStart, body); }
-	}
+	/** @type {Set<string>} */
 	const localNames = new Set();
-	for (let index = 0; index < tokens.length; index++) {
-		checkCancellation(cancellation);
-		if (routines.has(tokens[index])) { localNames.add(tokens[index + 1].text.toLowerCase()); }
+	for (const body of bodies) {
+		checkCancellation();
+		if (body.kind !== 'procedure' && body.kind !== 'function') { continue; }
+		const name = body.name.text.toLowerCase();
+		const excluded = bsp && body.kind === 'function' && name === bspFunction.toLowerCase();
+		routines.set(body.headerStart, { boundary: body.boundary, excluded });
+		if (callNames.has(name)) { localNames.add(name); }
 	}
 
-	const issues = [];
-	const branches = [];
+	// shortcut: masks lose flag correlations within a side, track individual modes if unreachable branches must be excluded.
+	const trackBranch = context.createBranchTracker(ALL_CONTEXTS, name => {
+		const yes = branchContexts.get(name);
+		return yes === undefined ? undefined : [yes, yes === EXTERNAL ? CLIENT_SERVER : ALL_CONTEXTS];
+	});
 	let branch = ALL_CONTEXTS;
-	let body;
-	let excluded = false;
+	let defaultContext = module.kind === 'common' ? undefined : moduleContexts.get(module.kind) ?? 0;
+	let routine;
 	let annotation;
 	let routineContext;
-	let defaultContext;
+	const issues = [];
 	for (let index = 0; index < tokens.length; index++) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		const token = tokens[index];
 		if (token.kind === 'preprocessor') {
-			branch = branchSides(token, branches, branch);
+			branch = trackBranch(token);
 			annotation = undefined;
 			continue;
 		}
 		if (token.kind === 'annotation') {
 			const name = /^&\s*([\p{L}]+)/u.exec(token.text)?.[1].toLowerCase();
-			annotation = annotationContexts.get(name) ?? annotation;
+			if (name) { annotation = annotationContexts.get(name) ?? annotation; }
 			continue;
 		}
 		const opening = routines.get(token);
 		if (opening) {
-			body = opening;
-			excluded = module.excluded && body.kind === 'function' &&
-				tokens[index + 1].text.toLowerCase() === bspFunction.toLowerCase();
+			routine = opening;
 			routineContext = annotation;
 		}
 		if (token.keyword !== 'async') { annotation = undefined; }
-		if (token === body?.boundary) {
-			body = undefined;
-			excluded = false;
+		if (token === routine?.boundary) {
+			routine = undefined;
 			routineContext = undefined;
 		}
-		if (excluded || !(branch & CLIENT) || token.kind !== 'word') { continue; }
+		if (routine?.excluded || !(branch & CLIENT) || token.kind !== 'word') { continue; }
 		const name = token.text.toLowerCase();
 		if (!callNames.has(name) || localNames.has(name) || tokens[index + 1]?.text !== '(') { continue; }
 		const previous = tokens[index - 1]?.text.toLowerCase();
 		if (previous === '.' || previous === 'новый' || previous === 'new') { continue; }
 
 		// Managed forms can initialize variables on both the client and the server.
-		const initialization = module.form && !body ? MANAGED_CLIENT | SERVER : undefined;
-		const sides = routineContext ?? initialization ?? (defaultContext ??= await readModuleContext(context, module));
-		checkCancellation(cancellation);
+		const initialization = module.kind === 'form' && !routine ? MANAGED_CLIENT | SERVER : undefined;
+		let sides = routineContext ?? initialization ?? defaultContext;
+		if (sides === undefined) {
+			const flags = await context.readCommonModuleFlags();
+			checkCancellation();
+			sides = defaultContext = commonModuleContext(flags);
+		}
 		const possible = sides & branch;
 		if (!possible || (possible & CLIENT) !== possible) { continue; }
 		issues.push({
@@ -234,21 +173,10 @@ async function check(context) {
 	}
 	return issues;
 }
+//#endregion
 
-const rule = {
-	id: 'bsp-predefined-values',
-	title: 'Предопределённые значения через БСП',
-	description: 'Проверяет прямые вызовы ПредопределенноеЗначение и PredefinedValue в клиентском коде.',
-	area: 'bsl',
-	category: 'style',
-	sourceKinds: ['bsl'],
-	defaultEnabled: true,
-	defaultSeverity: 'warning',
-	references: [{
-		title: '№443 «Получение предопределенных значений на клиенте»',
-		url: 'https://its.1c.ru/db/content/v8std/src/500/i8100443.htm',
-	}],
-	check,
-};
-
-module.exports = { apiVersion: 1, rule };
+//#region Экспорт
+module.exports = /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */ (
+	{ ...manifest, documentation, changes, check }
+);
+//#endregion
