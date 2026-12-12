@@ -1,93 +1,32 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import { projectKeyOf, sourceKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
-import type { DependencySnapshot, RuleContext, RuleDefinition, RuleIssue, SourceRef } from '../../features/codeStyle/core/types';
-import { filePath, fileUri } from '../../features/codeStyle/sources/projectSource';
+import type { RuleContext, RuleIssue } from '../../features/codeStyle/core/types';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
-import { sourceDirectory } from '../../shared/objectPaths';
-import { externalDirectory, externalEntry, sourceEntry, type SourceFormat } from '../../shared/projectLayout';
-import { unusedContextMethods, effective, token } from './helpers';
+import { bspContext, type ModuleFixture } from './bspRuleHelpers';
+import { token } from './helpers';
+import { ruleCancellation } from './ruleCancellation';
 
-const script = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'bsp-user-messages.js')) as {
-	apiVersion: number;
-	rule: RuleDefinition;
-};
+const { rule, execution } = exportedRule(createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'bsp-user-messages.js')));
 const optionTitles = {
 	checkGlobalMessage: 'Глобальный вызов «Сообщить»',
 	checkUserMessageConstructor: 'Создание «СообщениеПользователю»',
 	checkDeprecatedBspCall: 'Устаревшая процедура БСП',
 };
-const defaults = Object.fromEntries(Object.entries(script.rule.options ?? {}).map(([id, option]) => [id, option.default]));
+const defaults = Object.fromEntries(Object.entries(rule.options ?? {}).map(([id, option]) => [id, option.default]));
 const server = 'ОбщегоНазначения.СообщитьПользователю';
 const client = 'ОбщегоНазначенияКлиент.СообщитьПользователю';
 
-interface ModuleFixture {
-	name?: string;
-	format?: SourceFormat;
-	extension?: boolean;
-	external?: 'processor' | 'report';
-	relative?: string;
-	description?: string;
-}
-
 function contextFor(lines: readonly string[], fixture: ModuleFixture = {},
 	options: Partial<Record<keyof typeof optionTitles, boolean>> = {}): RuleContext {
-	const { name, format = 'designer', extension = false, external, description } = fixture;
-	const root = path.resolve('Проект проверки');
-	const dir = path.join(root, 'Источник');
-	const layoutRoot = { dir, format, name: 'Тестовые данные', isExtension: extension };
-	const externalRoot = external && { dir, format, kind: external, name: 'ВнешнийОбъект', file: 'ВнешнийОбъект' };
-	const sourceRoot = externalRoot ? externalDirectory(externalRoot) : sourceDirectory(layoutRoot);
-	const projectKey = projectKeyOf(root);
-	const sourceDescriptor = {
-		projectKey, root: sourceRoot, kind: external ?? (extension ? 'extension' : 'configuration'), format,
-		entry: externalRoot ? externalEntry(externalRoot) : sourceEntry(layoutRoot),
-	} as const;
-	const source: SourceRef = { ...sourceDescriptor, key: sourceKeyOf({ key: projectKey }, sourceDescriptor) };
-	const ext = format === 'designer' ? 'Ext/Module.bsl' : 'Module.bsl';
-	const module = fixture.relative ?? (name ? `CommonModules/${name}/${ext}` : 'Module.bsl');
-	const file = path.join(sourceRoot, module);
-	const uri = fileUri(file);
-	const snapshot = { kind: 'bsl', uri, version: '1', text: lines.join('\n') } as const;
-	function readRelated(related: string): Promise<DependencySnapshot>;
-	function readRelated(related: string, readOptions: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
-	async function readRelated(related: string, readOptions?: { readonly optional: true }): Promise<DependencySnapshot | undefined> {
-		const relative = format === 'designer' ? `CommonModules/${name}.xml` : `CommonModules/${name}/${name}.mdo`;
-		assert.ok(name, related);
-		assert.equal(filePath(related), filePath(fileUri(path.join(sourceRoot, relative))));
-		if (description === undefined && readOptions?.optional) { return undefined; }
-		if (description === undefined) { throw Object.assign(new Error('Нет описания'), { code: 'ENOENT' }); }
-		return { uri: related, text: description, version: '1' };
-	}
-	return {
-		...unusedContextMethods,
-		project: { key: projectKey, root, candidate: false, excludedRoots: [], layout: {
-			...(extension || external ? {} : { configuration: layoutRoot }),
-			extensions: extension ? [layoutRoot] : [], testExtensions: [], others: [],
-			processors: externalRoot?.kind === 'processor' ? [externalRoot] : [],
-			reports: externalRoot?.kind === 'report' ? [externalRoot] : [], testProcessors: [], externals: [], subProjects: [],
-		} },
-		target: { uri, sourceRoot, sourceKey: source.key, sourceKind: 'bsl', targetKey: targetKeyOf(source, 'bsl', file),
-			projectKey, format, sourceVersion: snapshot.version },
-		sourceVersion: snapshot.version,
-		settings: { ...effective, options: { ...defaults, ...options } },
-		cancellation: token,
-		read: async () => snapshot,
-		analyzeBsl: async () => analyzeBsl(snapshot, token),
-		analyzeQueries: async () => assert.fail('Правило запросило анализ запросов'),
-		analyzeQuerySemantics: async () => assert.fail('Правило запросило семантический анализ запросов'),
-		readConfiguration: async () => assert.fail('Не требуется чтение конфигурации'),
-		readRelated,
-	};
+	return bspContext(lines, fixture, { ...defaults, ...options });
 }
 
 type Context = 'client' | 'server' | 'shared' | 'unknown';
 type ExpectedIssue = readonly [line: number, spelling: string, context?: Context];
 
 async function assertIssues(lines: readonly string[], expected: readonly ExpectedIssue[], context = contextFor(lines)): Promise<void> {
-	const issues = await script.rule.check(context);
+	const issues = await rule.check(context);
 	assert.ok(Array.isArray(issues), JSON.stringify(issues));
 	assert.equal(issues.length, expected.length, JSON.stringify({ lines, issues }));
 	for (const [index, [line, spelling, side]] of expected.entries()) {
@@ -118,9 +57,11 @@ const mixedIssues = [[0, 'Сообщить'], [1, 'СообщениеПольз�
 
 suite('Code Style: пользовательское правило bsp-user-messages', () => {
 	test('CommonJS-модуль, предупреждение, Worker и три включённые опции', () => {
-		const { rule, execution } = exportedRule(script);
-		assert.equal(script.apiVersion, 1);
-		assert.deepEqual(Object.keys(script).sort(), ['apiVersion', 'rule']);
+		assert.equal(rule.apiVersion, 2);
+		assert.equal(rule.version, '1.0.0');
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev2');
+		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker']);
+		for (const key of Object.keys(optionTitles)) { assert.ok(rule.documentation.includes(key), key); }
 		assert.deepEqual(
 			[rule.id, rule.title, rule.area, rule.category, rule.sourceKinds, rule.defaultEnabled, rule.defaultSeverity, execution],
 			['bsp-user-messages', 'Сообщения пользователю через БСП', 'bsl', 'style', ['bsl'], true, 'warning', 'worker'],
@@ -197,11 +138,32 @@ suite('Code Style: пользовательское правило bsp-user-mess
 			['designer', 'unknown', undefined],
 		] as const) {
 			const lines = ['Процедура ВывестиНаКлиенте()', mixed[0], 'КонецПроцедуры'];
-			const description = content === undefined ? undefined : format === 'edt'
-				? `<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass">${content}</mdclass:CommonModule>`
-				: `<MetaDataObject><CommonModule><Properties>${content}</Properties></CommonModule></MetaDataObject>`;
-			await assertIssues(lines, [[1, 'Сообщить', side]], contextFor(lines, { name: 'СвойМодульСервер', format, description }));
+			await assertIssues(lines, [[1, 'Сообщить', side]], contextFor(lines, { name: 'СвойМодульСервер', format, properties: content }));
 		}
+	});
+
+	test('Читает свойства только при первом нарушении без директивы, передаёт ошибку и отмену', async () => {
+		const lines = ['&НаКлиенте', 'Процедура Вывести()', mixed[0], 'КонецПроцедуры'];
+		const context = contextFor(lines, { name: 'Общий' });
+		await assertIssues(lines, [[2, 'Сообщить', 'client']], {
+			...context, readCommonModuleFlags: async () => assert.fail('Директива уже определила контекст'),
+		});
+
+		const ready = contextFor(mixed, { name: 'Общий' });
+		let reads = 0;
+		await assertIssues(mixed, mixedIssues, {
+			...ready, readCommonModuleFlags: async () => { reads++; return ready.readCommonModuleFlags(); },
+		});
+		assert.equal(reads, 1);
+		const error = new Error('Ошибка чтения XML');
+		await assert.rejects(async () => rule.check({
+			...ready, readCommonModuleFlags: async () => { throw error; },
+		}), error);
+		const cancellation = { ...token, isCancellationRequested: false };
+		await assert.rejects(async () => rule.check({
+			...contextFor([mixed[0]], { name: 'Общий' }), ...ruleCancellation(cancellation),
+			readCommonModuleFlags: async () => { cancellation.isCancellationRequested = true; return undefined; },
+		}), { code: 'cancelled' });
 	});
 
 	test('Без директивы использует контекст известного вида модуля', async () => {
@@ -220,13 +182,13 @@ suite('Code Style: пользовательское правило bsp-user-mess
 		const conditions = [
 			['#Если Сервер Тогда', 'shared'], ['#Если Клиент Тогда', 'shared'],
 			['#If Server Then', 'shared'], ['#If Client Then', 'shared'], ['#If ThinClient Then', 'client'],
+			['#If ThinClient And And Then', 'shared'], ['#If ExternalConnection Or MobileAppServer Then', 'shared'],
 		] as const;
 		const lines = ['Процедура Вывести()',
 			...conditions.flatMap(([condition]) => [condition, mixed[0], '#КонецЕсли']), 'КонецПроцедуры'];
 		const fixture = {
 			name: 'Общий',
-			description: '<MetaDataObject><CommonModule><Properties><ClientManagedApplication>true</ClientManagedApplication>' +
-				'<Server>true</Server></Properties></CommonModule></MetaDataObject>',
+			properties: '<ClientManagedApplication>true</ClientManagedApplication><Server>true</Server>',
 		};
 		await assertIssues(lines, conditions.map(([, side], index) => [2 + 3 * index, 'Сообщить', side]), contextFor(lines, fixture));
 	});
@@ -271,16 +233,16 @@ suite('Code Style: пользовательское правило bsp-user-mess
 			analyzeBsl: async () => { analysisCount++; return context.analyzeBsl(); },
 		});
 		assert.equal(analysisCount, 1);
-		assert.deepEqual(await script.rule.check(contextFor([...mixed, 'Text = "Unclosed'])), { status: 'skipped' });
+		assert.deepEqual(await rule.check(contextFor([...mixed, 'Text = "Unclosed'])), { status: 'skipped' });
 
 		const cancellation = { ...token, isCancellationRequested: true };
-		await assert.rejects(async () => script.rule.check({
-			...context, cancellation, analyzeBsl: async () => assert.fail('Проверка уже отменена'),
+		await assert.rejects(async () => rule.check({
+			...context, ...ruleCancellation(cancellation), analyzeBsl: async () => assert.fail('Проверка уже отменена'),
 		}), /отменена/iu);
 		cancellation.isCancellationRequested = false;
-		await assert.rejects(async () => script.rule.check({
+		await assert.rejects(async () => rule.check({
 			...context,
-			cancellation,
+			...ruleCancellation(cancellation),
 			analyzeBsl: async () => {
 				const analysis = await context.analyzeBsl();
 				cancellation.isCancellationRequested = true;

@@ -1,8 +1,77 @@
+// @ts-check
 'use strict';
 
-const path = require('node:path');
-const { fileURLToPath, pathToFileURL } = require('node:url');
+//#region Манифест
+/** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
+const manifest = {
+	apiVersion: 2,
+	version: '1.0.0',
+	minPlatformToolsVersion: '0.9.40-rev2',
+	requires: ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker'],
+	id: 'bsp-user-messages',
+	title: 'Сообщения пользователю через БСП',
+	description: 'Проверяет прямой вывод сообщений средствами платформы и вызовы устаревшей процедуры БСП.',
+	area: 'bsl',
+	category: 'style',
+	sourceKinds: ['bsl'],
+	defaultEnabled: true,
+	defaultSeverity: 'warning',
+	references: [
+		{
+			title: '№418 «Ограничение на использование метода Сообщить»',
+			url: 'https://its.1c.ru/db/content/v8std/src/1%C2%A0200/900/i8100418.htm',
+		},
+		{
+			title: '№439 «Использование директив компиляции и инструкций препроцессора»',
+			url: 'https://its.1c.ru/db/content/v8std/src/400/200/i8100439.htm',
+			points: ['2'],
+		},
+		{
+			title: '№440 «Использование дублирующего кода»',
+			url: 'https://its.1c.ru/db/content/v8std/src/400/200/i8100440.htm',
+			points: ['2'],
+		},
+	],
+};
+//#endregion
 
+//#region Документация
+const documentation = `В коде BSL отмечается имя вызова или создаваемого типа. Для замены на клиенте
+используйте ОбщегоНазначенияКлиент.СообщитьПользователю, на сервере — ОбщегоНазначения.СообщитьПользователю.
+Если код общий, вынесите вывод в вызывающий код. При неизвестном контексте указаны обе процедуры.
+Правило учитывает директивы метода, вид модуля, свойства общего модуля и ветви препроцессора.
+Условия Клиент и Сервер сами по себе не разделяют стороны в файловом режиме.
+
+Все три параметра включены по умолчанию. Отключение каждого снимает только соответствующую проверку.
+- **checkGlobalMessage** — глобальный вызов Сообщить или Message. Методы объектов и имена,
+  объявленные в текущем модуле, исключены.
+- **checkUserMessageConstructor** — прямое создание СообщениеПользователю или UserMessage
+  с аргументами или без них, даже если сообщение ещё не выведено.
+- **checkDeprecatedBspCall** — вызов ОбщегоНазначенияКлиентСервер.СообщитьПользователю.
+
+В базовой конфигурации пропускаются тела СообщитьПользователю в модулях ОбщегоНазначения,
+ОбщегоНазначенияКлиент и ОбщегоНазначенияКлиентСервер, а также СообщениеПользователю
+в ОбщегоНазначенияСлужебныйКлиентСервер. Соседние методы и расширения проверяются.
+Строки и комментарии игнорируются. Автоматической замены нет.`;
+//#endregion
+
+//#region Изменения
+const changes = '1.0.0 — переход на API 2. Имена методов, токены без комментариев, ветви препроцессора, ' +
+	'сведения о модуле и проверку отмены теперь предоставляет платформа. Некорректное условие препроцессора ' +
+	'больше не сужает контекст. Параметры и тексты рекомендаций сохранены.';
+//#endregion
+
+//#region Параметры
+/** @satisfies {import('../docs/code-style-authoring/code-style').RuleOptions} */
+const options = {
+	checkGlobalMessage: { type: 'boolean', title: 'Глобальный вызов «Сообщить»', default: true },
+	checkUserMessageConstructor: { type: 'boolean', title: 'Создание «СообщениеПользователю»', default: true },
+	checkDeprecatedBspCall: { type: 'boolean', title: 'Устаревшая процедура БСП', default: true },
+};
+//#endregion
+
+//#region Контекст выполнения
+/** @typedef {import('../docs/code-style-authoring/code-style').BslToken} BslToken */
 const CLIENT = 1;
 const SERVER = 2;
 const BOTH = CLIENT | SERVER;
@@ -31,163 +100,53 @@ const branchContexts = new Map([
 	['мобильноеприложениесервер', SERVER], ['mobileappserver', SERVER],
 	['мобильныйавтономныйсервер', SERVER], ['mobilestandaloneserver', SERVER],
 ]);
+const moduleContexts = new Map([
+	['managedApplication', CLIENT], ['ordinaryApplication', CLIENT],
+	['session', SERVER], ['form', SERVER], ['command', SERVER], ['service', SERVER],
+]);
 
-function checkCancellation(cancellation) {
-	if (cancellation.isCancellationRequested) {
-		throw new Error('Проверка отменена.');
-	}
+/** @param {import('../docs/code-style-authoring/code-style').CommonModuleFlags | undefined} flags */
+function commonModuleContext(flags) {
+	const client = flags?.clientManagedApplication || flags?.clientOrdinaryApplication;
+	return (client ? CLIENT : 0) | (flags?.server ? SERVER : 0);
 }
+//#endregion
 
-function moduleInfo(context) {
-	const { uri, sourceRoot, format } = context.target;
-	const edt = format === 'edt';
-	const relative = path.relative(sourceRoot, fileURLToPath(uri)).split(path.sep).join('/');
-	const common = (edt ? /^CommonModules\/([^/]+)\/Module\.bsl$/i : /^CommonModules\/([^/]+)\/Ext\/Module\.bsl$/i)
-		.exec(relative);
-	if (common) {
-		const name = common[1];
-		const { configuration, others } = context.project.layout;
-		const base = [configuration, ...others].some(source => source && !source.isExtension &&
-			source.format === format && path.relative(sourceRoot, edt ? path.join(source.dir, 'src') : source.dir) === '');
-		const metadata = edt ? path.join(sourceRoot, 'CommonModules', name, name + '.mdo') :
-			path.join(sourceRoot, 'CommonModules', name + '.xml');
-		return {
-			metadata: pathToFileURL(metadata).href,
-			excludedBody: base ? bspImplementations.get(name.toLowerCase()) : undefined,
-		};
-	}
-	const configurationModule = (edt ? /^Configuration\/([^/]+)\.bsl$/i : /^Ext\/([^/]+)\.bsl$/i)
-		.exec(relative)?.[1].toLowerCase();
-	switch (configurationModule) {
-		case 'managedapplicationmodule':
-		case 'ordinaryapplicationmodule':
-			return { context: CLIENT };
-		case 'sessionmodule':
-			return { context: SERVER };
-	}
-	const form = edt ? /^(?:CommonForms|(?:[^/]+\/[^/]+\/)?Forms)\/[^/]+\/Module\.bsl$/i :
-		/^(?:CommonForms|(?:[^/]+\/[^/]+\/)?Forms)\/[^/]+\/Ext\/Form\/Module\.bsl$/i;
-	const command = edt ? /^(?:CommonCommands|(?:[^/]+\/[^/]+\/)?Commands)\/[^/]+\/CommandModule\.bsl$/i :
-		/^(?:CommonCommands|(?:[^/]+\/[^/]+\/)?Commands)\/[^/]+\/Ext\/CommandModule\.bsl$/i;
-	const service = edt ? /^(?:HTTP|Web)Services\/[^/]+\/Module\.bsl$/i :
-		/^(?:HTTP|Web)Services\/[^/]+\/Ext\/Module\.bsl$/i;
-	return form.test(relative) || command.test(relative) || service.test(relative) ? { context: SERVER } : {};
-}
-
-async function readModuleContext(context, module) {
-	if (!module.metadata) { return module.context; }
-	const snapshot = await context.readRelated(module.metadata, { optional: true });
-	checkCancellation(context.cancellation);
-	if (!snapshot) { return undefined; }
-
-	const xml = snapshot.text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, '');
-	const common = /<(?:[\w.-]+:)?CommonModule\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?CommonModule\s*>/i.exec(xml)?.[1];
-	const properties = context.target.format === 'edt' ? common :
-		/<(?:[\w.-]+:)?Properties\s*>([\s\S]*?)<\/(?:[\w.-]+:)?Properties\s*>/i.exec(common ?? '')?.[1];
-	if (!properties) { return undefined; }
-
-	const enabled = /<((?:[\w.-]+:)?(ClientManagedApplication|ClientOrdinaryApplication|Server))\s*>\s*(?:true|1)\s*<\/\1\s*>/gi;
-	let sides = 0;
-	for (const match of properties.matchAll(enabled)) {
-		sides |= match[2].toLowerCase() === 'server' ? SERVER : CLIENT;
-	}
-	return sides || undefined;
-}
-
-function conditionSides(text) {
-	const tokens = text.match(/[\p{L}\p{M}\p{N}_]+|\S/gu) ?? [];
-	let index = 0;
-	let valid = true;
-	// A mask keeps all possible true and false sides, including those for unrecognized flags.
-	function term() {
-		const token = tokens[index++];
-		switch (token) {
-			case '(': {
-				const value = either();
-				if (tokens[index++] !== ')') { valid = false; }
-				return value;
-			}
-			case 'не': case 'not': {
-				const [yes, no] = term();
-				return [no, yes];
-			}
-			default:
-				if (!token || !/^[\p{L}_]/u.test(token)) { valid = false; }
-				return [branchContexts.get(token) ?? BOTH, BOTH];
-		}
-	}
-	function all() {
-		let [yes, no] = term();
-		while (tokens[index] === 'и' || tokens[index] === 'and') {
-			index++;
-			const [nextYes, nextNo] = term();
-			yes &= nextYes;
-			no |= nextNo;
-		}
-		return [yes, no];
-	}
-	function either() {
-		let [yes, no] = all();
-		while (tokens[index] === 'или' || tokens[index] === 'or') {
-			index++;
-			const [nextYes, nextNo] = all();
-			yes |= nextYes;
-			no &= nextNo;
-		}
-		return [yes, no];
-	}
-	const result = either();
-	return valid && index === tokens.length ? result : [BOTH, BOTH];
-}
-
-function branchSides(token, stack, sides) {
-	const directive = token.text.split('//', 1)[0].toLowerCase();
-	const [, keyword, expression] = /^#\s*([\p{L}\p{M}\p{N}_]+)\s*(.*?)\s*$/u.exec(directive) ?? [];
-	switch (keyword) {
-		case 'конецесли': case 'endif':
-			return stack.pop().outer;
-		case 'если': case 'if':
-			stack.push({ outer: sides, remaining: sides });
-			break;
-		case 'иначеесли': case 'elsif':
-			break;
-		case 'иначе': case 'else':
-			return stack.at(-1).remaining;
-		default:
-			return sides;
-	}
-	const frame = stack.at(-1);
-	const condition = /^(.*?)(?<![\p{L}\p{M}\p{N}_])(?:тогда|then)$/u.exec(expression)?.[1] ?? '';
-	const [yes, no] = conditionSides(condition);
-	const branch = frame.remaining & yes;
-	frame.remaining &= no;
-	return branch;
-}
-
-function violation(tokens, index, options, localNames) {
+//#region Замечания
+/**
+ * @param {readonly BslToken[]} tokens
+ * @param {number} index
+ * @param {import('../docs/code-style-authoring/code-style').RuleContext<typeof options>['settings']['options']} settings
+ * @param {ReadonlySet<string>} localNames
+ */
+function violation(tokens, index, settings, localNames) {
 	const token = tokens[index];
 	if (token.kind !== 'word') { return undefined; }
 	const name = token.text.toLowerCase();
 	const previous = tokens[index - 1]?.text.toLowerCase();
 	const constructor = previous === 'новый' || previous === 'new';
 	if (constructor) {
-		if (options.checkUserMessageConstructor && (name === 'сообщениепользователю' || name === 'usermessage')) {
+		if (settings.checkUserMessageConstructor && (name === 'сообщениепользователю' || name === 'usermessage')) {
 			return `вместо прямого создания ${token.text}`;
 		}
 		return undefined;
 	}
 	if (tokens[index + 1]?.text !== '(') { return undefined; }
-	if (options.checkGlobalMessage && (name === 'сообщить' || name === 'message') &&
+	if (settings.checkGlobalMessage && (name === 'сообщить' || name === 'message') &&
 		previous !== '.' && !localNames.has(name)) {
 		return `вместо глобального вызова ${token.text}`;
 	}
-	if (options.checkDeprecatedBspCall && name === 'сообщитьпользователю' && previous === '.' &&
+	if (settings.checkDeprecatedBspCall && name === 'сообщитьпользователю' && previous === '.' &&
 		tokens[index - 2]?.text.toLowerCase() === deprecatedModule && tokens[index - 3]?.text !== '.') {
 		return `вместо устаревшего вызова ${tokens[index - 2].text}.${token.text}`;
 	}
 	return undefined;
 }
 
+/**
+ * @param {number} sides
+ * @param {string} replacement
+ */
 function recommendation(sides, replacement) {
 	switch (sides) {
 		case CLIENT:
@@ -200,69 +159,77 @@ function recommendation(sides, replacement) {
 			return `На клиенте используйте ${clientProcedure}, на сервере — ${serverProcedure} ${replacement}.`;
 	}
 }
+//#endregion
 
+//#region Проверка
+/**
+ * @param {import('../docs/code-style-authoring/code-style').RuleContext<typeof options>} context
+ * @returns {Promise<import('../docs/code-style-authoring/code-style').RuleCheckResult>}
+ */
 async function check(context) {
-	checkCancellation(context.cancellation);
-	const options = context.settings.options;
-	if (!options.checkGlobalMessage && !options.checkUserMessageConstructor && !options.checkDeprecatedBspCall) { return []; }
+	const { checkCancellation } = context;
+	checkCancellation();
+	const settings = context.settings.options;
+	if (!settings.checkGlobalMessage && !settings.checkUserMessageConstructor && !settings.checkDeprecatedBspCall) { return []; }
 	const result = await context.analyzeBsl();
-	checkCancellation(context.cancellation);
+	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
-	const { uri, bodies } = result.model;
-	const module = moduleInfo(context);
-	const tokens = result.model.tokens.filter(token => token.kind !== 'comment');
+	const { uri, bodies, codeTokens: tokens } = result.model;
+	const module = context.moduleInfo();
+	const excludedBody = module.kind === 'common' && module.isBase ? bspImplementations.get(module.name.toLowerCase()) : undefined;
+	/** @type {Map<BslToken, { boundary: BslToken, excluded: boolean }>} */
 	const routines = new Map();
-	for (const body of bodies) {
-		checkCancellation(context.cancellation);
-		if (body.kind === 'procedure' || body.kind === 'function') { routines.set(body.headerStart, body); }
-	}
+	/** @type {Set<string>} */
 	const localNames = new Set();
-	if (options.checkGlobalMessage) {
-		for (let index = 0; index < tokens.length; index++) {
-			checkCancellation(context.cancellation);
-			if (routines.has(tokens[index])) { localNames.add(tokens[index + 1].text.toLowerCase()); }
-		}
+	for (const body of bodies) {
+		checkCancellation();
+		if (body.kind !== 'procedure' && body.kind !== 'function') { continue; }
+		const name = body.name.text.toLowerCase();
+		routines.set(body.headerStart, { boundary: body.boundary, excluded: name === excludedBody });
+		if (settings.checkGlobalMessage) { localNames.add(name); }
 	}
 
-	const issues = [];
-	const branches = [];
+	const trackBranch = context.createBranchTracker(BOTH, name => [branchContexts.get(name) ?? BOTH, BOTH]);
 	let branch = BOTH;
-	let body;
-	let excluded = false;
+	let defaultContext = module.kind === 'common' ? undefined : moduleContexts.get(module.kind) ?? 0;
+	let routine;
 	let annotation;
 	let routineContext;
-	let defaultContext;
+	const issues = [];
 	for (let index = 0; index < tokens.length; index++) {
-		checkCancellation(context.cancellation);
+		checkCancellation();
 		const token = tokens[index];
 		if (token.kind === 'preprocessor') {
-			branch = branchSides(token, branches, branch);
+			branch = trackBranch(token);
 			annotation = undefined;
 			continue;
 		}
 		if (token.kind === 'annotation') {
 			const name = /^&\s*([\p{L}]+)/u.exec(token.text)?.[1].toLowerCase();
-			annotation = annotationContexts.get(name) ?? annotation;
+			if (name) { annotation = annotationContexts.get(name) ?? annotation; }
 			continue;
 		}
 		const opening = routines.get(token);
 		if (opening) {
-			body = opening;
-			excluded = tokens[index + 1].text.toLowerCase() === module.excludedBody;
+			routine = opening;
 			routineContext = annotation;
 		}
 		if (token.keyword !== 'async') { annotation = undefined; }
-		if (token === body?.boundary) {
-			body = undefined;
-			excluded = false;
+		if (token === routine?.boundary) {
+			routine = undefined;
 			routineContext = undefined;
 		}
-		if (excluded) { continue; }
-		const replacement = violation(tokens, index, options, localNames);
+		if (routine?.excluded) { continue; }
+		const replacement = violation(tokens, index, settings, localNames);
 		if (!replacement) { continue; }
-		const sides = routineContext ?? await (defaultContext ??= readModuleContext(context, module));
-		const effectiveSides = branch === BOTH ? sides : ((sides ?? BOTH) & branch) || sides;
+		let sides = routineContext ?? defaultContext;
+		if (sides === undefined) {
+			const flags = await context.readCommonModuleFlags();
+			checkCancellation();
+			sides = defaultContext = commonModuleContext(flags);
+		}
+		const effectiveSides = branch === BOTH ? sides : ((sides || BOTH) & branch) || sides;
 		issues.push({
 			message: recommendation(effectiveSides, replacement),
 			location: { uri, range: token.range },
@@ -270,39 +237,10 @@ async function check(context) {
 	}
 	return issues;
 }
+//#endregion
 
-module.exports = {
-	apiVersion: 1,
-	rule: {
-		id: 'bsp-user-messages',
-		title: 'Сообщения пользователю через БСП',
-		description: 'Проверяет прямой вывод сообщений средствами платформы и вызовы устаревшей процедуры БСП.',
-		area: 'bsl',
-		category: 'style',
-		sourceKinds: ['bsl'],
-		defaultEnabled: true,
-		defaultSeverity: 'warning',
-		references: [
-			{
-				title: '№418 «Ограничение на использование метода Сообщить»',
-				url: 'https://its.1c.ru/db/content/v8std/src/1%C2%A0200/900/i8100418.htm',
-			},
-			{
-				title: '№439 «Использование директив компиляции и инструкций препроцессора»',
-				url: 'https://its.1c.ru/db/content/v8std/src/400/200/i8100439.htm',
-				points: ['2'],
-			},
-			{
-				title: '№440 «Использование дублирующего кода»',
-				url: 'https://its.1c.ru/db/content/v8std/src/400/200/i8100440.htm',
-				points: ['2'],
-			},
-		],
-		options: {
-			checkGlobalMessage: { type: 'boolean', title: 'Глобальный вызов «Сообщить»', default: true },
-			checkUserMessageConstructor: { type: 'boolean', title: 'Создание «СообщениеПользователю»', default: true },
-			checkDeprecatedBspCall: { type: 'boolean', title: 'Устаревшая процедура БСП', default: true },
-		},
-		check,
-	},
-};
+//#region Экспорт
+module.exports = /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition<typeof options>} */ (
+	{ ...manifest, documentation, changes, options, check }
+);
+//#endregion
