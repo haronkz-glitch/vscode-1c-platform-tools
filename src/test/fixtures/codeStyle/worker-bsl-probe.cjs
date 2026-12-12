@@ -5,7 +5,7 @@ let deferredRead;
 
 module.exports = (id, action, prefetch) => ({
 	apiVersion: 2, version: '1.0.0', minPlatformToolsVersion: '0.0.0',
-	requires: ['read', 'readRelated', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics'],
+	requires: ['read', 'readRelated', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics', 'checkCancellation'],
 	documentation: 'Проверяет совместное использование снимка BSL и результатов анализа.', changes: 'Первый выпуск',
 	id, title: id, description: 'Probe the local BSL snapshot and analysis.',
 	area: 'bsl', category: 'style', defaultEnabled: true, defaultSeverity: 'warning', sourceKinds: ['bsl'],

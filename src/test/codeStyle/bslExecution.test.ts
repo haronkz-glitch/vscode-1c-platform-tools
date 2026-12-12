@@ -635,7 +635,7 @@ suite('Code Style: общий контекст BSL', () => {
 			assert.equal(first.pairs[0].status, 'completed', first.pairs[0].error?.message ?? 'Host legacy result');
 			assert.deepEqual(requests, []);
 			const definitions = ['semantic-a', 'semantic-b'].map(id => rule(id, {
-				requires: ['analyzeQueries', 'analyzeQuerySemantics'], check: semanticsConsumer,
+				requires: ['analyzeQueries', 'analyzeQuerySemantics', 'checkCancellation'], check: semanticsConsumer,
 			}));
 			const settings = { ...effective, options: { metadata: true, metadataFirst } };
 			const result = await engine.checkTarget(e.project, e.target, queryProvider, definitions,

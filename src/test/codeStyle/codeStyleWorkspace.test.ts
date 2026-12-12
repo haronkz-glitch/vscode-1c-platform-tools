@@ -645,7 +645,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		test('Fallback Worker использует кодировку папки исходного BSL-файла', verifyFolderEncodings);
 	}
 
-	test('block-blank-lines: импорт, проблемы, настройки, повторная проверка и восстановление', async () => {
+	test('block-blank-lines: импорт, проблемы, настройки, повторная проверка, замена и восстановление', async () => {
 		const file = fixturePath('..', '..', '..', 'user-rules', 'block-blank-lines.js');
 		await verifyBlockBlankLines(await fs.readFile(file, 'utf8'));
 	}).timeout(10000);
@@ -787,6 +787,15 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const changed = await scan(service);
 			assert.equal(changed.status, 'completed', JSON.stringify(changed.errors));
 			assertIssues(service, 'hint', 2);
+			const [original] = await storage.list();
+			const replacement = await loader.importScript(source, async ({ ruleId, previousVersion, version }) => {
+				assert.deepEqual([ruleId, previousVersion, version], [id, '1.0.0', '1.0.0']);
+				return true;
+			});
+			assert.equal(replacement.status, 'updated');
+			const copies = await storage.list();
+			assert.equal(copies.length, 1);
+			assert.notEqual(copies[0].fsPath, original.fsPath);
 			await fs.unlink(source.fsPath);
 			tree.dispose();
 			tree = undefined;

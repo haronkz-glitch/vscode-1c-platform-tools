@@ -143,27 +143,32 @@ test('ID-039-02-0001: Worker validates each new revision before check and contin
 	}
 });
 
-test('one loaded block-blank-lines module uses each project’s effective threshold', { timeout: 10_000 }, async t => {
+test('one loaded block-blank-lines module uses each project’s effective threshold in Worker and Host', { timeout: 10_000 }, async t => {
 	const pool = open(t, 1);
 	await pool.start();
 	const script = path.resolve(__dirname, '../../../user-rules/block-blank-lines.js');
+	const host = exportedRule(require(script));
 	const rule = { ...ref, id: 'block-blank-lines', path: script, fingerprint: fingerprint(script) };
 	const text = ['Procedure Example()', '    A();', '    B();', '    C();', 'EndProcedure'].join('\n');
 	for (const [key, maxCompactLines, expectedIssues] of [['first', 2, 2], ['second', 10, 0]] as const) {
 		const root = path.join(task.project.root, key);
 		const targetUri = pathToFileURL(path.join(root, 'Module.bsl')).href;
-		const { pairs: [pair] } = await pool.execute({
+		const assignment: ExecuteTarget = {
 			...task,
 			project: { ...task.project, key, root },
 			target: { ...task.target, projectKey: key, uri: targetUri },
 			targetUri,
 			prefetched: { target: { ok: true, value: { ...snapshot, uri: targetUri, text } } },
 			rules: [{ ...rule, settings: { ...settings, options: { maxCompactLines }, revision: key } }],
-		}, never, () => never, () => assert.fail('Expected the prefetched BSL snapshot'));
+		};
+		const { pairs: [pair] } = await pool.execute(assignment, never, () => never, unexpectedSource);
 		assert.equal(pair.status, 'completed', pair.error?.message ?? 'worker result');
 		assert.equal(pair.settingsRevision, key);
 		assert.equal(pair.issues.length, expectedIssues);
 		for (const issue of pair.issues) { assert.match(issue.message, /порог — 2\./u); }
+		const [result] = await runTarget(assignment, [{ ...assignment.rules[0], kind: 'host' }],
+			() => host.rule, never, () => never, unexpectedSource);
+		assert.deepEqual(result, pair);
 	}
 });
 
