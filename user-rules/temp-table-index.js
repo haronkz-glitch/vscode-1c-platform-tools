@@ -1,26 +1,121 @@
+// @ts-check
 'use strict';
 
-function checkCancellation(cancellation) {
-	if (cancellation.isCancellationRequested) { throw new Error('Проверка отменена.'); }
+//#region Манифест
+/** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
+const manifest = {
+	apiVersion: 2,
+	id: 'temp-table-index',
+	version: '1.0.0',
+	minPlatformToolsVersion: '0.9.40-rev2',
+	requires: ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation'],
+	title: 'Корректное индексирование временных таблиц',
+	description: 'Проверяет наличие, состав и порядок полей индекса временной таблицы по условиям её использования в пакетном запросе.',
+	area: 'queries',
+	category: 'performance',
+	sourceKinds: ['bsl'],
+	defaultSeverity: 'warning',
+	defaultEnabled: true,
+	references: [
+		{
+			title: 'Стандарт 1С №777 «Использование временных таблиц»',
+			url: 'https://its.1c.ru/db/content/v8std/src/300/200/i8100777.htm',
+			points: ['3', '3.1.1', '3.1.2', '3.2', '3.3'],
+		},
+		{
+			title: 'Стандарт 1С №658 «Эффективные условия запросов»',
+			url: 'https://its.1c.ru/db/content/v8std/src/300/200/i8100658.htm',
+			points: ['1', '1.1', '2.1', '2.2', '3', '4', '5', '6'],
+		},
+		{
+			title: 'Стандарт 1С №652 «Несоответствие индексов и условий запроса»',
+			url: 'https://its.1c.kz/db/content/v8std/src/300/200/i8100652.htm',
+			points: ['1.1', '1.2', '2', '3'],
+		},
+		{
+			title: 'Стандарт 1С №726 «Особенности использования в запросах оператора ПОДОБНО»',
+			url: 'https://its.1c.ru/db/content/v8std/src/300/100/i8100726.htm',
+			points: ['2', '3'],
+		},
+	],
+};
+//#endregion
+
+//#region Документация
+const documentation = `Проверяются обращения к временным таблицам внутри одного статического пакетного запроса BSL.
+Для каждого чтения учитываются обязательные условия ПО и ГДЕ, а также соответствие полей
+в подзапросах В. При простом чтении без таких условий индекс не требуется.
+
+В начале одного индекса должны подряд идти все поля равенства в любом порядке.
+Если есть диапазонные условия, следом нужно одно из их полей. При отсутствии равенств
+оно должно стоять первым. Для ИЛИ учитываются общие поля равенств, для ПОДОБНО нужен
+фиксированный префикс. Выражения с неясной зависимостью от той же таблицы пропускаются.
+Замечание на имени после ПОМЕСТИТЬ различает отсутствие индекса, неверный состав и порядок полей.
+Одинаковые требования к одному созданию таблицы выводятся один раз.
+
+**minRowsForIndex** — минимальное количество записей для индексирования, целое от 1,
+по умолчанию 1000. Чем выше порог, тем больше небольших таблиц можно пропустить.
+Чтение пропускается только при доказанной верхней границе ниже порога на момент обращения.
+При равенстве порогу или неизвестном размере проверка выполняется. Статистика СУБД
+не используется. Отдельные тексты запросов между собой не связываются.`;
+//#endregion
+
+//#region Изменения
+const changes = `Версия 1.0.0. Переход на API 2. Проверка совместимости перенесена на загрузку.
+Скобки снимаются через unwrapQueryGroups, отмена передаётся через checkCancellation.
+Сохранены порог, критерии пригодности индекса и место замечания.`;
+//#endregion
+
+//#region Параметры
+/** @satisfies {import('../docs/code-style-authoring/code-style').RuleOptions} */
+const options = {
+	minRowsForIndex: {
+		type: 'number',
+		title: 'Минимальное количество записей для индексирования',
+		default: 1000,
+		integer: true,
+		min: 1,
+	},
+};
+//#endregion
+
+//#region Условия использования таблицы
+/**
+ * @typedef {import('../docs/code-style-authoring/code-style').RuleContext<typeof options>} Context
+ * @typedef {import('../docs/code-style-authoring/code-style').QueryExpression} Expression
+ * @typedef {import('../docs/code-style-authoring/code-style').QueryIdentifier} Identifier
+ * @typedef {import('../docs/code-style-authoring/code-style').QueryScope} Scope
+ * @typedef {import('../docs/code-style-authoring/code-style').QueryTempTableState} State
+ * @typedef {Map<string, string>} Fields
+ * @typedef {{ state: State, scope: Scope, equality: Fields, range: Fields }} TableUse
+ * @typedef {Map<number, TableUse>} Uses
+ */
+
+/** @param {Identifier} identifier */
+function normalize(identifier) {
+	return identifier.text.toLowerCase();
 }
 
-function ungroup(expression) {
-	while (expression?.kind === 'group') { expression = expression.expression; }
-	return expression;
+/**
+ * @param {Fields} fields
+ * @param {Identifier} name
+ */
+function addField(fields, name) {
+	const key = normalize(name);
+	if (!fields.has(key)) { fields.set(key, name.text); }
 }
 
-function directField(expression, bindings) {
-	const field = bindings.get(ungroup(expression));
-	return field?.kind === 'direct' ? field : undefined;
-}
-
-function fixedLikePrefix(expression) {
-	const pattern = ungroup(expression.pattern);
-	if (pattern?.literalKind !== 'string' || !pattern.value) { return false; }
+/**
+ * @param {Extract<Expression, { kind: 'like' }>} expression
+ * @param {Context['unwrapQueryGroups']} unwrap
+ */
+function fixedLikePrefix(expression, unwrap) {
+	const pattern = unwrap(expression.pattern);
+	if (pattern.kind !== 'literal' || pattern.literalKind !== 'string' || !pattern.value) { return false; }
 	const [first, second] = pattern.value;
 	if (expression.escape) {
-		const escape = ungroup(expression.escape);
-		if (escape?.literalKind !== 'string') { return false; }
+		const escape = unwrap(expression.escape);
+		if (escape.kind !== 'literal' || escape.literalKind !== 'string') { return false; }
 		const [marker, extra] = escape.value;
 		if (!marker || extra) { return false; }
 		if (first === marker) { return second !== undefined; }
@@ -28,71 +123,106 @@ function fixedLikePrefix(expression) {
 	return !'%_['.includes(first);
 }
 
-function disjunctionFields(expression, equalityFields, cancellation) {
-	const pending = [expression];
-	let common;
-	while (pending.length) {
-		checkCancellation(cancellation);
-		const node = ungroup(pending.pop());
-		if (node.kind === 'binary' && node.operator === 'or') {
-			pending.push(node.right, node.left);
-			continue;
+/**
+ * @param {import('../docs/code-style-authoring/code-style').QueryMembership} membership
+ * @param {Uses} uses
+ * @param {Context} context
+ */
+function collectProjection(membership, uses, { checkCancellation, unwrapQueryGroups }) {
+	for (const { branch, pairs } of membership.branches) {
+		for (const { right } of pairs ?? []) {
+			checkCancellation();
+			let field = right.expandedField;
+			if (!field) {
+				const projected = unwrapQueryGroups(right.expression);
+				if (projected.kind !== 'name') { continue; }
+				const binding = right.fields.find(item => item.field === projected && item.kind === 'direct');
+				if (binding?.kind !== 'direct') { continue; }
+				field = binding;
+			}
+			const use = uses.get(field.sourceId);
+			if (use?.scope.branch === branch) { addField(use.equality, field.name); }
 		}
-		if (node.kind !== 'binary' || node.operator !== '=') { return []; }
-		const fields = equalityFields(node);
-		common = common ? common.filter(field => fields.some(other =>
-			other.sourceId === field.sourceId && normalize(other.name) === normalize(field.name))) : fields;
-		if (!common.length) { return []; }
 	}
-	return common;
 }
 
-function normalize(identifier) {
-	return identifier.text.toLowerCase();
-}
-
-function addField(fields, name) {
-	const key = normalize(name);
-	if (!fields.has(key)) { fields.set(key, name.text); }
-}
-
-function collectCondition(condition, scope, uses, cancellation) {
-	if (!Array.isArray(condition.operands)) {
-		throw new Error('Обновите расширение 1C: Platform Tools для работы temp-table-index с анализом зависимости операндов (condition.operands).');
-	}
+/**
+ * @param {import('../docs/code-style-authoring/code-style').QueryCondition} condition
+ * @param {Scope} scope
+ * @param {Uses} uses
+ * @param {Context} context
+ */
+function collectCondition(condition, scope, uses, context) {
+	const { checkCancellation, unwrapQueryGroups } = context;
+	/** @type {Map<Expression, import('../docs/code-style-authoring/code-style').QueryFieldBinding>} */
 	const bindings = new Map();
 	for (const field of condition.fields) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		bindings.set(field.field, field);
 	}
+	/** @typedef {import('../docs/code-style-authoring/code-style').QueryConditionOperand} Operand */
+	/** @type {Map<Operand['expression'], Operand['possibleSourceIds']>} */
 	const possibleSources = new Map();
 	for (const { expression, possibleSourceIds } of condition.operands) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		possibleSources.set(expression, possibleSourceIds);
 	}
+	/** @type {Map<Expression, import('../docs/code-style-authoring/code-style').QueryMembership>} */
 	const memberships = new Map(condition.memberships.map(item => [item.expression, item]));
 
+	/**
+	 * @param {Expression} expression
+	 * @param {Operand['expression']} opposite
+	 */
 	function eligibleField(expression, opposite) {
-		const field = directField(expression, bindings);
-		const use = field && uses.get(field.sourceId);
-		if (use?.scope !== scope) { return undefined; }
-		return possibleSources.get(opposite)?.includes(field.sourceId) === false ? field : undefined;
+		const field = bindings.get(unwrapQueryGroups(expression));
+		if (field?.kind !== 'direct') { return undefined; }
+		const use = uses.get(field.sourceId);
+		if (use?.scope !== scope || possibleSources.get(opposite)?.includes(field.sourceId) !== false) { return undefined; }
+		return { use, name: field.name };
 	}
 
+	/**
+	 * @param {Expression} left
+	 * @param {Expression} right
+	 */
 	function comparisonFields(left, right) {
-		return [eligibleField(left, right), eligibleField(right, left)].filter(Boolean);
+		return [eligibleField(left, right), eligibleField(right, left)].filter(field => field !== undefined);
+	}
+
+	/** @param {Expression} expression */
+	function disjunctionFields(expression) {
+		const pending = [expression];
+		/** @type {ReturnType<typeof comparisonFields> | undefined} */
+		let common;
+		while (pending.length) {
+			checkCancellation();
+			const node = unwrapQueryGroups(pending.pop());
+			if (node?.kind !== 'binary') { return []; }
+			if (node.operator === 'or') {
+				pending.push(node.right, node.left);
+				continue;
+			}
+			if (node.operator !== '=') { return []; }
+			const fields = comparisonFields(node.left, node.right);
+			common = common ? common.filter(field => fields.some(other =>
+				other.use === field.use && normalize(other.name) === normalize(field.name))) : fields;
+			if (!common.length) { return []; }
+		}
+		return common ?? [];
 	}
 
 	for (const expression of condition.required) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		let fields;
+		/** @type {'equality' | 'range'} */
 		let group = 'equality';
 		switch (expression.kind) {
 			case 'binary':
 				switch (expression.operator) {
 					case '=': fields = comparisonFields(expression.left, expression.right); break;
 					case 'or':
-						fields = disjunctionFields(expression, node => comparisonFields(node.left, node.right), cancellation);
+						fields = disjunctionFields(expression);
 						break;
 					case '>': case '>=': case '<': case '<=':
 						group = 'range';
@@ -110,7 +240,7 @@ function collectCondition(condition, scope, uses, cancellation) {
 				];
 				break;
 			case 'like':
-				if (expression.negated || !fixedLikePrefix(expression)) { continue; }
+				if (expression.negated || !fixedLikePrefix(expression, unwrapQueryGroups)) { continue; }
 				group = 'range';
 				fields = [eligibleField(expression.left, expression.pattern)];
 				break;
@@ -118,48 +248,60 @@ function collectCondition(condition, scope, uses, cancellation) {
 				if (expression.negated || expression.hierarchy) { continue; }
 				const left = expression.left.kind === 'tuple' ? expression.left.items : [expression.left];
 				fields = left.map(operand => eligibleField(operand, expression.right));
-				for (const { branch, pairs } of memberships.get(expression)?.branches ?? []) {
-					for (const { right } of pairs ?? []) {
-						checkCancellation(cancellation);
-						const projected = ungroup(right.expression);
-						const field = right.expandedField ?? (projected.kind === 'name'
-							? right.fields.find(binding => binding.field === projected && binding.kind === 'direct') : undefined);
-						const use = field && uses.get(field.sourceId);
-						if (use?.scope.branch === branch) { addField(use.equality, field.name); }
-					}
-				}
+				const membership = memberships.get(expression);
+				if (membership) { collectProjection(membership, uses, context); }
 				break;
 			}
 			default: continue;
 		}
 		for (const field of fields) {
-			if (field) { addField(uses.get(field.sourceId)[group], field.name); }
+			if (field) { addField(field.use[group], field.name); }
 		}
 	}
 }
+//#endregion
 
-function indexColumns(fields) {
-	return fields.map(field =>
+//#region Пригодность индекса
+/**
+ * @param {import('../docs/code-style-authoring/code-style').QueryIndexSet} index
+ */
+function indexColumns(index) {
+	return index.fields.map(field =>
 		field.kind === 'name' && field.segments.length === 1 ? normalize(field.segments[0]) : undefined);
 }
 
+/**
+ * @typedef {ReturnType<typeof indexColumns>[]} Indexes
+ * @typedef {'missing' | 'composition' | 'order'} IndexProblem
+ * @param {Indexes} indexes
+ * @param {Fields} equality
+ * @param {Fields} range
+ * @returns {IndexProblem | undefined}
+ */
 function indexProblem(indexes, equality, range) {
 	if (!indexes.length) { return 'missing'; }
 	const equalityFields = [...equality.keys()];
 	let hasRequiredFields = false;
 	for (const index of indexes) {
 		const prefix = new Set(index.slice(0, equality.size));
+		const next = index[equality.size];
 		if (equalityFields.every(field => prefix.has(field)) &&
-			(!range.size || range.has(index[equality.size]))) { return undefined; }
+			(!range.size || next !== undefined && range.has(next))) { return undefined; }
 		if (!hasRequiredFields) {
 			const fields = new Set(index);
 			hasRequiredFields = equalityFields.every(field => fields.has(field)) &&
-				(!range.size || index.some(field => range.has(field)));
+				(!range.size || index.some(field => field !== undefined && range.has(field)));
 		}
 	}
 	return hasRequiredFields ? 'order' : 'composition';
 }
 
+/**
+ * @param {string} table
+ * @param {IndexProblem} problem
+ * @param {Fields} equality
+ * @param {Fields} range
+ */
 function issueMessage(table, problem, equality, range) {
 	const equalityFields = [...equality.values()].join(', ');
 	const rangeFields = [...range.values()].join(', ');
@@ -182,18 +324,31 @@ function issueMessage(table, problem, equality, range) {
 		}
 	}
 }
+//#endregion
 
-function checkPackage({ scopes, tempTables }, uri, minRows, cancellation, issues) {
+//#region Проверка
+/**
+ * @param {import('../docs/code-style-authoring/code-style').QuerySemanticPackage} queryPackage
+ * @param {string} uri
+ * @param {Context} context
+ * @param {import('../docs/code-style-authoring/code-style').RuleIssue[]} issues
+ */
+function checkPackage({ scopes, tempTables }, uri, context, issues) {
+	const { checkCancellation } = context;
+	const { minRowsForIndex } = context.settings.options;
+	/** @type {Map<number, State>} */
 	const states = new Map();
 	for (const state of tempTables) {
-		checkCancellation(cancellation);
-		if (state.rowUpperBound === null || state.rowUpperBound >= minRows) { states.set(state.id, state); }
+		checkCancellation();
+		if (state.rowUpperBound === null || state.rowUpperBound >= minRowsForIndex) { states.set(state.id, state); }
 	}
 	if (!states.size) { return; }
+	/** @type {Uses} */
 	const uses = new Map();
 	for (const scope of scopes) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		for (const source of scope.sources) {
+			if (source.tempTableStateId === undefined) { continue; }
 			const state = states.get(source.tempTableStateId);
 			if (state) {
 				uses.set(source.id, { state, scope, equality: new Map(), range: new Map() });
@@ -202,24 +357,25 @@ function checkPackage({ scopes, tempTables }, uri, minRows, cancellation, issues
 	}
 	if (!uses.size) { return; }
 	for (const scope of scopes) {
-		checkCancellation(cancellation);
-		for (const join of scope.joins) { collectCondition(join, scope, uses, cancellation); }
-		if (scope.where) { collectCondition(scope.where, scope, uses, cancellation); }
+		checkCancellation();
+		for (const join of scope.joins) { collectCondition(join, scope, uses, context); }
+		if (scope.where) { collectCondition(scope.where, scope, uses, context); }
 	}
 
 	const seen = new Set();
+	/** @type {Map<State['indexes'], Indexes>} */
 	const indexesByState = new Map();
 	for (const { state, equality, range } of uses.values()) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		for (const field of equality.keys()) { range.delete(field); }
 		if (!equality.size && !range.size) { continue; }
 		const key = JSON.stringify([state.createInstructionIndex, [...equality.keys()].sort(), [...range.keys()].sort()]);
 		if (seen.has(key)) { continue; }
 		seen.add(key);
-		let indexes = indexesByState.get(state.id);
+		let indexes = indexesByState.get(state.indexes);
 		if (!indexes) {
-			indexes = state.indexes.map(index => indexColumns(index.fields));
-			indexesByState.set(state.id, indexes);
+			indexes = state.indexes.map(indexColumns);
+			indexesByState.set(state.indexes, indexes);
 		}
 		const problem = indexProblem(indexes, equality, range);
 		if (problem) {
@@ -231,67 +387,29 @@ function checkPackage({ scopes, tempTables }, uri, minRows, cancellation, issues
 	}
 }
 
+/**
+ * @param {Context} context
+ * @returns {Promise<import('../docs/code-style-authoring/code-style').RuleCheckResult>}
+ */
 async function check(context) {
-	const { cancellation } = context;
-	checkCancellation(cancellation);
-	if (typeof context.analyzeQuerySemantics !== 'function') {
-		throw new Error('Для temp-table-index требуется версия Code Style с анализом семантики запросов (context.analyzeQuerySemantics).');
-	}
+	const { checkCancellation } = context;
+	checkCancellation();
 	const result = await context.analyzeQuerySemantics();
-	checkCancellation(cancellation);
+	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
-	const { minRowsForIndex } = context.settings.options;
+	/** @type {import('../docs/code-style-authoring/code-style').RuleIssue[]} */
 	const issues = [];
 	for (const queryPackage of result.packages) {
-		checkCancellation(cancellation);
-		checkPackage(queryPackage, result.model.uri, minRowsForIndex, cancellation, issues);
+		checkCancellation();
+		checkPackage(queryPackage, result.model.uri, context, issues);
 	}
 	return issues;
 }
+//#endregion
 
-module.exports = {
-	apiVersion: 1,
-	rule: {
-		id: 'temp-table-index',
-		title: 'Корректное индексирование временных таблиц',
-		description: 'Проверяет наличие, состав и порядок полей индекса временной таблицы по условиям её использования в пакетном запросе.',
-		area: 'queries',
-		category: 'performance',
-		sourceKinds: ['bsl'],
-		defaultSeverity: 'warning',
-		defaultEnabled: true,
-		options: {
-			minRowsForIndex: {
-				type: 'number',
-				title: 'Минимальное количество записей для индексирования',
-				default: 1000,
-				integer: true,
-				min: 1,
-			},
-		},
-		references: [
-			{
-				title: 'Стандарт 1С №777 «Использование временных таблиц»',
-				url: 'https://its.1c.ru/db/content/v8std/src/300/200/i8100777.htm',
-				points: ['3', '3.1.1', '3.1.2', '3.2', '3.3'],
-			},
-			{
-				title: 'Стандарт 1С №658 «Эффективные условия запросов»',
-				url: 'https://its.1c.ru/db/content/v8std/src/300/200/i8100658.htm',
-				points: ['1', '1.1', '2.1', '2.2', '3', '4', '5', '6'],
-			},
-			{
-				title: 'Стандарт 1С №652 «Несоответствие индексов и условий запроса»',
-				url: 'https://its.1c.kz/db/content/v8std/src/300/200/i8100652.htm',
-				points: ['1.1', '1.2', '2', '3'],
-			},
-			{
-				title: 'Стандарт 1С №726 «Особенности использования в запросах оператора ПОДОБНО»',
-				url: 'https://its.1c.ru/db/content/v8std/src/300/100/i8100726.htm',
-				points: ['2', '3'],
-			},
-		],
-		check,
-	},
-};
+//#region Экспорт
+module.exports = /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition<typeof options>} */ (
+	{ ...manifest, documentation, changes, options, check }
+);
+//#endregion

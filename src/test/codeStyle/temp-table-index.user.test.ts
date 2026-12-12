@@ -4,19 +4,21 @@ import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
+import { unwrapGroups } from '../../features/codeStyle/analysis/sdbl/rowBounds';
+import type { QueryExpression } from '../../features/codeStyle/analysis/sdbl/types';
 import type { QuerySemanticAnalysisResult, QuerySemanticPackage } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { RangeDto, RuleCheckResult, RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
+import { validateRule } from '../../features/codeStyle/core/validateRule';
+import { ruleCancellation } from './ruleCancellation';
 
-type Context = {
+type Context = ReturnType<typeof ruleCancellation> & {
 	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
 	settings: Pick<RuleContext['settings'], 'options'>;
-	cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
+	unwrapQueryGroups(expression: QueryExpression): QueryExpression;
 };
 
-const { apiVersion, rule } = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'temp-table-index.js')) as {
-	apiVersion: number;
-	rule: Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
-};
+type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
+const rule = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'temp-table-index.js')) as Rule;
 const uri = 'file:///workspace/Module.bsl';
 const token = { isCancellationRequested: false };
 const defaults = Object.fromEntries(Object.entries(rule.options ?? {}).map(([id, option]) => [id, option.default]));
@@ -36,12 +38,16 @@ function queryModule(query: string): string {
 	return moduleText(`Запрос.Текст = ${literal(query)};`);
 }
 
-function contextFor(text: string, minRows?: number) {
+function contextFor(text: string, minRows?: number, cancellation = token) {
 	let analysis: QuerySemanticAnalysisResult | undefined;
 	let count = 0;
+	const methods = ruleCancellation(cancellation);
 	const context: Context = {
-		settings: { options: minRows === undefined ? defaults : { minRowsForIndex: minRows } }, cancellation: token,
-		async analyzeQuerySemantics() {
+		...methods,
+		unwrapQueryGroups: expression => unwrapGroups(expression, methods.checkCancellation),
+		settings: { options: minRows === undefined ? defaults : { minRowsForIndex: minRows } },
+		async analyzeQuerySemantics(...args) {
+			assert.deepEqual(args, []);
 			count++;
 			const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
 			analysis = await analyzeQuerySemantics(syntax, token);
@@ -103,9 +109,13 @@ function assertIssue(issue: RuleIssue, { name = 'ВТ', cause = 'missing', requi
 
 suite('Пользовательское правило «Корректное индексирование временных таблиц»', () => {
 	test('Поставка: ID, классификация, единственный параметр и ссылки на стандарты', () => {
-		assert.deepEqual({ apiVersion, id: rule.id, title: rule.title, area: rule.area, sourceKinds: rule.sourceKinds,
+		validateRule(rule);
+		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
+			['1.0.0', '0.9.40-rev2', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+		assert.match(rule.documentation, /minRowsForIndex/u);
+		assert.deepEqual({ apiVersion: rule.apiVersion, id: rule.id, title: rule.title, area: rule.area, sourceKinds: rule.sourceKinds,
 			category: rule.category, defaultSeverity: rule.defaultSeverity, defaultEnabled: rule.defaultEnabled }, {
-			apiVersion: 1, id: 'temp-table-index', title: 'Корректное индексирование временных таблиц', area: 'queries',
+			apiVersion: 2, id: 'temp-table-index', title: 'Корректное индексирование временных таблиц', area: 'queries',
 			sourceKinds: ['bsl'], category: 'performance', defaultSeverity: 'warning', defaultEnabled: true,
 		});
 		assert.deepEqual(rule.options, { minRowsForIndex: { type: 'number', title: 'Минимальное количество записей для индексирования',
@@ -429,10 +439,11 @@ suite('Пользовательское правило «Корректное и
 	});
 
 	test('Отмена при обходе пакета прерывает обработку модели', async () => {
-		const run = contextFor(queryModule(`${create}; ${twoEqualities}; ${equalityRanges}`));
 		let readsAfterAnalysis = 0;
-		const cancellation = { get isCancellationRequested() { return run.analysis?.status === 'ready' && ++readsAfterAnalysis >= 4; } };
-		await assert.rejects(rule.check({ ...run.context, cancellation }), /отмен/iu);
+		const run = contextFor(queryModule(`${create}; ${twoEqualities}; ${equalityRanges}`), undefined, {
+			get isCancellationRequested(): boolean { return run.analysis?.status === 'ready' && ++readsAfterAnalysis >= 4; },
+		});
+		await assert.rejects(rule.check(run.context), { code: 'cancelled' });
 		assert.equal(run.count, 1);
 		assert.equal(readsAfterAnalysis, 4);
 	});
@@ -527,20 +538,16 @@ suite('Пользовательское правило «Корректное и
 		assert.deepEqual(issues, []);
 	});
 
-	test('Старая модель условия требует обновить расширение', async () => {
-		const { context } = contextFor(queryModule(`${create}; ${lookup}`));
-		const current = await context.analyzeQuerySemantics();
-		assert.equal(current.status, 'ready');
-		const [pkg] = current.packages;
-		const [creation, reading] = pkg.scopes;
-		assert.ok(reading.where);
-		const { expression, fields, required, memberships } = reading.where;
-		const oldModel = { ...current, packages: [{ ...pkg, scopes: [creation, {
-			...reading, where: { expression, fields, required, memberships },
-		}] }] };
-		await assert.rejects(rule.check({
-			...context,
-			analyzeQuerySemantics: async () => oldModel as typeof current,
-		}), /обновите расширение.*condition\.operands/iu);
+	test('Контракт API 2 проверяется при загрузке, вложенные скобки снимаются при проверке запроса', async () => {
+		assert.throws(() => validateRule({ ...rule, minPlatformToolsVersion: '999.0.0' }), /minPlatformToolsVersion/u);
+		assert.throws(() => validateRule({ ...rule, requires: ['unknown'] }), /requires/u);
+		const { packages: [pkg], issues } = await ready(queryModule(`${create}; ${read} ГДЕ ((ВТ.Код)) = &Код`));
+		const where = pkg.scopes[1].where;
+		assert.ok(where);
+		assert.equal(where.expression.kind, 'binary');
+		assert.equal(where.expression.left.kind, 'group');
+		assert.equal(where.expression.left.expression.kind, 'group');
+		assert.ok(where.operands.length);
+		assert.deepEqual(issues.map(issue => issue.message), ['Временная таблица ВТ: отсутствует индекс с необходимыми полями: Код.']);
 	});
 });
