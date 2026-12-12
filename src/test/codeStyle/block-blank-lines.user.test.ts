@@ -2,26 +2,25 @@ import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import type { BslAnalysisResult } from '../../features/codeStyle/analysis/bsl/types';
 import type { RuleCheckResult, RuleContext, RuleDefinition } from '../../features/codeStyle/core/types';
+import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
+import { ruleCancellation } from './ruleCancellation';
 
 type CheckContext = {
 	readonly target: Pick<RuleContext['target'], 'uri'>;
 	readonly settings: Pick<RuleContext['settings'], 'options'>;
 	readonly cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
 	readonly read: RuleContext['read'];
-	readonly analyzeBsl?: () => Promise<BslAnalysisResult>;
+	readonly analyzeBsl: RuleContext['analyzeBsl'];
+	readonly checkCancellation: RuleContext['checkCancellation'];
 };
 
-const script = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'block-blank-lines.js')) as {
-	apiVersion: number;
-	rule: Omit<RuleDefinition, 'check'> & {
-		readonly options: { readonly maxCompactLines: { readonly default: number } };
-		check(context: CheckContext): Promise<RuleCheckResult>;
-	};
+const rule = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'block-blank-lines.js')) as Omit<RuleDefinition, 'check'> & {
+	readonly options: { readonly maxCompactLines: { readonly default: number } };
+	check(context: CheckContext): Promise<RuleCheckResult>;
 };
 const uri = 'file:///workspace/Module.bsl';
-const defaultMaxCompactLines = script.rule.options.maxCompactLines.default;
+const defaultMaxCompactLines = rule.options.maxCompactLines.default;
 
 function contextFor(text = '', maxCompactLines = defaultMaxCompactLines) {
 	const snapshot = Object.freeze({ kind: 'bsl', uri, version: '1', text } as const);
@@ -29,7 +28,7 @@ function contextFor(text = '', maxCompactLines = defaultMaxCompactLines) {
 	return Object.freeze({
 		target: Object.freeze({ uri }),
 		settings: Object.freeze({ options: Object.freeze({ maxCompactLines }) }),
-		cancellation,
+		...ruleCancellation(cancellation),
 		read: async () => snapshot,
 		analyzeBsl: async () => analyzeBsl(snapshot, cancellation),
 	});
@@ -44,7 +43,7 @@ type Boundary = {
 
 async function assertIssues(lines: readonly string[], expected: readonly Boundary[],
 	{ eol = '\n', maxCompactLines = defaultMaxCompactLines } = {}): Promise<void> {
-	const result = await script.rule.check(contextFor(lines.join(eol), maxCompactLines));
+	const result = await rule.check(contextFor(lines.join(eol), maxCompactLines));
 	assert.ok(Array.isArray(result), 'Ожидался массив замечаний');
 	assert.equal(result.length, expected.length, JSON.stringify(result));
 	const remaining = [...result];
@@ -85,10 +84,12 @@ const procedure = 'Процедура Проверка()';
 const endProcedure = 'КонецПроцедуры';
 
 suite('Code Style: пользовательское правило block-blank-lines', () => {
-	test('CommonJS-модуль экспортирует контракт версии 1', async () => {
-		const { rule, apiVersion } = script;
-		assert.equal(apiVersion, 1);
-		assert.deepEqual(Object.keys(script).sort(), ['apiVersion', 'rule']);
+	test('CommonJS-модуль экспортирует одно правило API 2', async () => {
+		assert.equal(exportedRule(rule).execution, 'worker');
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.0.0', '0.9.40-rev2']);
+		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation']);
+		assert.deepEqual(rule.prefetch, ['target']);
+		assert.match(rule.documentation, /maxCompactLines/u);
 		assert.deepEqual([rule.id, rule.title, rule.area, rule.category, rule.defaultEnabled, rule.defaultSeverity, rule.sourceKinds],
 			['block-blank-lines', 'Пустые строки в блочных конструкциях', 'bsl', 'style', true, 'warning', ['bsl']]);
 		assert.match(rule.description, /ветв/u);
@@ -308,14 +309,14 @@ suite('Code Style: пользовательское правило block-blank-l
 	] as const) {
 		test(`Накопленные замечания отбрасываются: ${label}`, async () => {
 			const context = contextFor([procedure, ...statements, endProcedure, ...lines].join('\n'));
-			assert.deepEqual(await script.rule.check(context), { status: 'skipped' });
+			assert.deepEqual(await rule.check(context), { status: 'skipped' });
 		});
 	}
 
-	test('Ошибка общего анализатора передаётся движку, для старой версии расширения указана причина', async () => {
+	test('Ошибка общего анализатора передаётся движку, несовместимость выявляется при загрузке', async () => {
 		const failure = new Error('Снимок недоступен');
-		await assert.rejects(script.rule.check({ ...contextFor(), analyzeBsl: async () => { throw failure; } }), failure);
-		await assert.rejects(script.rule.check({ ...contextFor(), analyzeBsl: undefined }), /общим анализатором BSL/);
+		await assert.rejects(rule.check({ ...contextFor(), analyzeBsl: async () => { throw failure; } }), failure);
+		assert.throws(() => exportedRule({ ...rule, requires: ['unknownAnalyzer'] }), /unknownAnalyzer/u);
 	});
 
 	test('Отмена до анализа исключает его вызов, отмена при анализе исключает результат', async () => {
@@ -327,18 +328,26 @@ suite('Code Style: пользовательское правило block-blank-l
 			cancellation.isCancellationRequested = true;
 			return context.analyzeBsl();
 		};
-		await assert.rejects(script.rule.check({ ...context, cancellation, analyzeBsl: analyze }));
+		const check = () => rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBsl: analyze });
+		await assert.rejects(check(), /Операция отменена/u);
 		assert.equal(calls, 0);
 		cancellation.isCancellationRequested = false;
-		await assert.rejects(script.rule.check({ ...context, cancellation, analyzeBsl: analyze }));
+		await assert.rejects(check(), /Операция отменена/u);
 		assert.equal(calls, 1);
+	});
+
+	test('Отмена между телами прерывает проверку без выдачи частичного результата', async () => {
+		const context = contextFor(['Try', ...statements, 'Except', ...statements, 'EndTry;'].join('\n'));
+		let checks = 0;
+		const cancellation = { get isCancellationRequested() { return ++checks === 4; } };
+		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation) }), /Операция отменена/u);
 	});
 
 	test('Повторный запуск сохраняет порядок, anchors и неизменный снимок', async () => {
 		const text = ['Try', '', ...statements, 'Except', '', statements[0], 'EndTry;'].join('\n');
 		const context = contextFor(text);
 		const snapshot = await context.read();
-		const first = await script.rule.check(context);
+		const first = await rule.check(context);
 		assert.ok(Array.isArray(first));
 		const range = { start: { line: 6, character: 0 }, end: { line: 6, character: 6 } };
 		assert.deepEqual(first, [
@@ -347,7 +356,7 @@ suite('Code Style: пользовательское правило block-blank-l
 			{ message: 'Перед «Except» нужна пустая строка: непустых строк в теле — 4, порог — 3.',
 				location: { uri, range }, anchor: 'try:0:0:before-boundary' },
 		]);
-		assert.deepEqual(await script.rule.check(context), first);
+		assert.deepEqual(await rule.check(context), first);
 		assert.equal(await context.read(), snapshot);
 		assert.equal(snapshot.text, text);
 		assert.equal(context.target.uri, uri);
