@@ -22,7 +22,7 @@
 
 Проверить пустой массив, Unicode, кавычки, дубли и 200 000 коротких ключей через независимый расчёт. Граница длины JSON остаётся. Отказ на размерах реальных проектов пока не подтверждён.
 
-## ID-042-04-0004 · Исследование · Повторное чтение состава Designer после отказа
+## ID-042-04-0004 · P3 · Исследование · Повторное чтение состава Designer после отказа
 
 В [`bslMetadataSource.ts:86-88`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/sources/bslMetadataSource.ts#L86-L88) и [`bslMetadataSource.ts:239-248`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/sources/bslMetadataSource.ts#L239-L248) отклонённое обещание children может остаться в записи корня при том же ProjectRef и прежней версии. Например, при первом чтении файл редактировался, затем правку отменили без изменения stat. Последующее обращение получит прежний отказ. Для объектов и EDT уже предусмотрена очистка по идентичности.
 

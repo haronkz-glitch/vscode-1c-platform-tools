@@ -2,7 +2,7 @@
 
 [Task 42](00-index.md) · [База rev3](https://github.com/haronkz-glitch/vscode-1c-platform-tools/tree/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle)
 
-## ID-042-11-0001 · Исследование · Достижимость выгруженных модулей
+## ID-042-11-0001 · P2 · Исследование · Достижимость выгруженных модулей
 
 В [`workerRules.ts:9-48`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/workers/workerRules.ts#L9-L48) и [`userRuleLoader.ts:55-74`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/userRules/userRuleLoader.ts#L55-L74) удаление записи require.cache может оставлять ссылку на модуль в children долгоживущего родителя, созданного через createRequire. Риск относится к повторным успешным загрузкам с последующей заменой или отказом валидатора. Штатное обращение к принятой ревизии через кэш — другой случай.
 
