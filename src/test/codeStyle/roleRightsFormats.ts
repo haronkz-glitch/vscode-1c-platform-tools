@@ -113,7 +113,8 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 	const uri = canonicalFileUri(fileUri(file));
 	const targetKey = targetKeyOf(sourceRoots(project)[0], 'metadata', role);
 	const script = createRequire(__filename)(fixturePath('..', '..', '..', 'user-rules', 'right-interactive-delete.js')) as RuleDefinition;
-	rules.addUserRules([script]);
+	const deletion = createRequire(__filename)(fixturePath('..', '..', '..', 'user-rules', 'right-delete.js')) as RuleDefinition;
+	rules.addUserRules([script, deletion]);
 	const provider = new MetadataSourceProvider(createMockExtensionContext(root, root), key => store.inventoryRevision(key));
 	sources.register(provider);
 	const reads = mock.method(provider, 'readRoleRights');
@@ -127,7 +128,7 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 		return { ...settings, get: (key: string, fallback?: unknown) => paths[key] ?? settings.get(key, fallback) } as vscode.WorkspaceConfiguration;
 	});
 	let sequence = 0;
-	const scan = async (partial = true) => planner.scan({ projectRoot: root, ruleIds: [script.id],
+	const scan = async (partial = true, ruleIds = [script.id]) => planner.scan({ projectRoot: root, ruleIds,
 		...partial ? { mode: 'partial', files: [uri] } : { mode: 'full' } }, 'rights-' + ++sequence, sequence, token);
 	const check = async (count: number, partial = true) => {
 		const result = await scan(partial);
@@ -175,6 +176,19 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 		assert.ok(dto.records.some(record => record.fullName === 'Catalog.Goods.Attribute.Code'));
 		assert.ok(dto.rightsByKind.Catalog.includes('InteractiveDelete'));
 		assert.deepEqual(await check(1, false), [first]);
+		const together = async (partial: boolean) => {
+			const result = await scan(partial, [script.id, deletion.id]);
+			assert.ok(result.complete, JSON.stringify(result));
+			if (partial) { assert.deepEqual(result.actualTargets, [targetKey]); }
+			return store.getIssues().filter(issue => issue.targetKey === targetKey);
+		};
+		const initial = await together(true);
+		assert.deepEqual(initial.map(issue => issue.ruleId).sort(), [deletion.id, script.id]);
+		await fs.writeFile(file, rights(false, false));
+		const remaining = await together(true);
+		assert.deepEqual(remaining, initial.filter(issue => issue.ruleId === deletion.id));
+		assert.deepEqual(await together(false), remaining);
+		await fs.writeFile(file, rights(false, true));
 		await git('init', '-q');
 		await commit();
 		await fs.writeFile(file, rights(true));

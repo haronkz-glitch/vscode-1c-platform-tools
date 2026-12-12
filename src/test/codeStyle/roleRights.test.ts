@@ -50,7 +50,8 @@ suite('Code Style: readRoleRights', () => {
 		const pool = new WorkerPool(path.join(root, 'out/codeStyle/worker.js'), 1);
 		try {
 			await pool.start();
-			const paths = [path.join(root, 'user-rules/right-interactive-delete.js'), fixturePath('codeStyle', 'role-rights-consumer.cjs')];
+			const paths = [path.join(root, 'user-rules/right-interactive-delete.js'), fixturePath('codeStyle', 'role-rights-consumer.cjs'),
+				path.join(root, 'user-rules/right-delete.js')];
 			const definitions = paths.map(file => createRequire(__filename)(file) as RuleDefinition);
 			const bindings = new Map(definitions.map(({ id }, i) => [id, {
 				id, kind: 'module' as const, definitionRevision: 1, path: paths[i], fingerprint: fingerprint(paths[i]),
@@ -64,6 +65,39 @@ suite('Code Style: readRoleRights', () => {
 				targetKey: targetKeyOf(source, 'metadata', objectFile), metadata: { objectFile, configurationFile,
 					targetVersion: await persistedVersion(fileUri(objectFile)), configurationVersion: await persistedVersion(fileUri(configurationFile)) } };
 			let sequence = 0;
+			const execution = (worker: boolean) => worker ? { runId: 'test-' + ++sequence, pool, bindings,
+				dispatch: <T>(_token: vscode.CancellationToken, start: () => Promise<T>) => start() } : undefined;
+			const [interactiveRule, consumer, deleteRule] = definitions;
+			const both = async (worker: boolean, name: string, enabled = true, excludeObjectNamePattern = '') => {
+				let reads = 0;
+				const provider: SourceProvider = {
+					kind: 'metadata', enumerate: async () => assert.fail(), read: async () => assert.fail(),
+					readRoleRights: async () => {
+						reads++;
+						return { ...data, roleName: name, rightsUri, records: [...data.records, { fullName, name: 'Delete', value: true, restricted: false }] };
+					},
+				};
+				const settings = {
+					[interactiveRule.id]: { ...effective, options: { excludeRoleNamePattern: '', excludeObjectNamePattern: '' } },
+					[deleteRule.id]: { ...effective, enabled, options: {
+						excludeRoleNamePattern: deleteRule.options!.excludeRoleNamePattern.default, excludeObjectNamePattern,
+					} },
+				};
+				const { pairs } = await new CodeStyleEngine().checkTarget(e.project, { ...target, name }, provider,
+					[interactiveRule, deleteRule], settings, token, () => 7, () => token, new Map(), execution(worker));
+				assert.equal(reads, 1);
+				return pairs;
+			};
+			for (const [name, enabled, pattern] of [['Test', true, ''], ['ПолныеПрава', true, ''], ['Test', false, ''],
+				['Test', true, 'Goods'], ['Test', true, '[']] as const) {
+				const pairs = await both(false, name, enabled, pattern);
+				assert.deepEqual(await both(true, name, enabled, pattern), pairs);
+				const issues = pairs.flatMap(pair => pair.issues);
+				assert.deepEqual(issues.map(issue => issue.ruleId).sort(), name === 'Test' && enabled && !pattern
+					? ['right-delete', 'right-interactive-delete'] : ['right-interactive-delete']);
+				assert.ok(issues.every(issue => canonicalFileUri(issue.location.uri) === rightsUri));
+				if (pattern === '[') { assert.equal(pairs.find(pair => pair.ruleId === deleteRule.id)?.status, 'error'); }
+			}
 			const run = async (worker: boolean, mode: 'ok' | 'error' | 'cancel' | 'missing' | 'excluded' | 'disabled' | 'other' | 'invalid') => {
 				const cancel = new vscode.CancellationTokenSource();
 				let reads = 0;
@@ -79,13 +113,11 @@ suite('Code Style: readRoleRights', () => {
 				const settings = { ...effective, enabled: mode !== 'disabled', options: {
 					excludeRoleNamePattern: mode === 'excluded' ? 'Test' : '', excludeObjectNamePattern: mode === 'invalid' ? '[' : '',
 				} };
-				const rules = mode === 'excluded' ? definitions.slice(0, 1) : definitions;
-				const runtime = worker ? { runId: 'test-' + ++sequence, pool, bindings,
-					dispatch: <T>(_token: vscode.CancellationToken, start: () => Promise<T>) => start() } : undefined;
+				const rules = mode === 'excluded' ? [interactiveRule] : [interactiveRule, consumer];
 				try {
 					const result = await new CodeStyleEngine().checkTarget(e.project, mode === 'other' ? { ...target, objectType: 'Catalog' } : target,
 						provider, rules, Object.fromEntries(rules.map(rule => [rule.id, settings])), token, () => 7,
-						id => id === definitions[0].id ? cancel.token : token, new Map(), runtime);
+						id => id === interactiveRule.id ? cancel.token : token, new Map(), execution(worker));
 					assert.equal(reads, ['excluded', 'missing', 'disabled', 'other'].includes(mode) ? 0 : 1, JSON.stringify(result));
 					return result.pairs;
 				} finally { cancel.dispose(); }
