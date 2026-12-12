@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import * as identity from '../../features/codeStyle/core/identity';
 import type { ProjectRef } from '../../features/codeStyle/core/types';
 import { sourceRoots } from '../../features/codeStyle/sources/projectSource';
-import { GitStatusProvider, type GitRepository, type GitStatusResult } from '../../features/codeStyle/git/gitStatus';
+import type { GitStatusProvider, GitRepository, GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import * as gitCommands from '../../features/codeStyle/git/gitCommands';
 import * as gitRepositories from '../../features/codeStyle/git/gitRepositories';
 import * as gitPorcelain from '../../features/codeStyle/git/gitPorcelain';
@@ -14,7 +14,7 @@ import * as workspaceTrust from '../../shared/workspaceTrust';
 import { gitHeadFile } from '../../shared/gitHead';
 import { deferred } from './helpers';
 import { loadSubject } from './loadSubject';
-import { git, initGit as init } from './task20Fixtures';
+import { fixtureGitProvider, git, initGit as init } from './task20Fixtures';
 
 const oid = 'a'.repeat(40);
 const header = `# branch.oid ${oid}\0# branch.head main\0`;
@@ -46,7 +46,7 @@ suite('Code Style: Git status', function () {
 
 	setup(async () => {
 		tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'code-style-git-'));
-		provider = new GitStatusProvider();
+		provider = await fixtureGitProvider(tmp);
 	});
 	teardown(async () => {
 		provider.dispose();

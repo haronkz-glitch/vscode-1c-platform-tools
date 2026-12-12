@@ -30,7 +30,7 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { deferred, effective, environment, rule, token } from './helpers';
 import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
-import { git, initGit, task20Project } from './task20Fixtures';
+import { fixtureGitProvider, git, initGit, task20Project } from './task20Fixtures';
 
 function folderUri(name: string): vscode.Uri {
 	const folder = vscode.workspace.workspaceFolders?.find(item => item.name === name);
@@ -562,7 +562,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await setFolders(0, ...folders);
 			added = true;
 			const context = createMockExtensionContext(f.directory, f.directory);
-			service = new CodeStyleService(context);
+			service = new CodeStyleService(context, undefined, undefined, await fixtureGitProvider(f.directory));
 			loader = new UserRuleLoader(new UserRuleStorage(context.globalStorageUri), service);
 			const version1 = await writeScript('old'), version2 = await writeScript('new');
 			assert.equal((await loader.importScript(version1)).status, 'added');

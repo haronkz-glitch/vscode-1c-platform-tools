@@ -4,12 +4,10 @@ import * as path from 'node:path';
 import { keyOfPath } from '../../features/codeStyle/core/identity';
 import * as repositories from '../../features/codeStyle/git/gitRepositories';
 import * as commands from '../../features/codeStyle/git/gitCommands';
-import * as identity from '../../features/codeStyle/core/identity';
 import * as sources from '../../features/codeStyle/sources/projectSource';
-import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
+import type { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { resolveProjectLayout, invalidateProjectLayout } from '../../shared/projectLayout';
-import { git, initGit, task20Project } from './task20Fixtures';
-import { loadSubject } from './loadSubject';
+import { fixtureGitProvider, git, initGit, loadGitDiscovery, task20Project } from './task20Fixtures';
 
 suite('Code Style: обнаружение Git в источниках', function () {
 	this.timeout(20_000);
@@ -17,7 +15,7 @@ suite('Code Style: обнаружение Git в источниках', function
 	let provider: GitStatusProvider;
 	setup(async () => {
 		f = await task20Project();
-		provider = new GitStatusProvider();
+		provider = await fixtureGitProvider(f.directory);
 	});
 	teardown(async () => {
 		provider.dispose();
@@ -88,15 +86,14 @@ suite('Code Style: обнаружение Git в источниках', function
 		assert.deepStrictEqual(await provider.discover(p, roots, signal()), { repositories: [], failures: [] });
 		await initGit(f.primary);
 		const blocked = f.extensions[0];
-		const subject = await loadSubject<typeof repositories>('git/gitRepositories.ts', {
+		const discoverWithFailures = await loadGitDiscovery(f.directory, {
 			'node:fs/promises': { ...fs, readdir: async (file: string, options: { withFileTypes: true }) => {
 				if (file === blocked) { throw new Error('Нет доступа к каталогу'); }
 				return fs.readdir(file, options);
 			} },
-			'node:path': path, '../core/identity': identity, '../sources/projectSource': sources,
 			'./gitCommands': { ...commands, runGit: async () => { throw new Error('CLI недоступен'); } },
 		});
-		const result = await subject.discoverGitRepositories(p, roots, signal());
+		const result = await discoverWithFailures(p, roots, signal());
 		assert.equal(result.repositories.length, 1);
 		assert.deepStrictEqual(new Map(result.failures.map(error => [error.path, error.reason])),
 			new Map([[blocked, 'Нет доступа к каталогу'], [path.join(f.primary, '.git'), 'CLI недоступен']]));

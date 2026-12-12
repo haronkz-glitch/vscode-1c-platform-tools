@@ -4,6 +4,26 @@ import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
+import * as identity from '../../features/codeStyle/core/identity';
+import * as commands from '../../features/codeStyle/git/gitCommands';
+import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
+import * as sources from '../../features/codeStyle/sources/projectSource';
+import { loadSubject } from './loadSubject';
+
+export async function loadGitDiscovery(directory: string, overrides: Record<string, unknown> = {}) {
+	// TEMP может находиться в репозитории разработчика. Для теста корень файловой системы — каталог фикстуры.
+	const subject = await loadSubject<typeof import('../../features/codeStyle/git/gitRepositories')>('git/gitRepositories.ts', {
+		'node:path': { ...path, dirname: (file: string) => sources.sameFile(file, directory) ? file : path.dirname(file) },
+		'node:fs/promises': fs, '../core/identity': identity, '../sources/projectSource': sources,
+		'./gitCommands': commands, ...overrides,
+	});
+	return subject.discoverGitRepositories;
+}
+
+export async function fixtureGitProvider(directory: string): Promise<GitStatusProvider> {
+	const discover = await loadGitDiscovery(directory);
+	return Object.assign(new GitStatusProvider(), { discover });
+}
 
 const exec = promisify(execFile);
 export async function git(root: string, ...args: string[]): Promise<string> {
