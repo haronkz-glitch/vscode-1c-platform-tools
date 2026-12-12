@@ -112,9 +112,10 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 	const { role, file, configure, object } = await fixture(e, format);
 	const uri = canonicalFileUri(fileUri(file));
 	const targetKey = targetKeyOf(sourceRoots(project)[0], 'metadata', role);
-	const script = createRequire(__filename)(fixturePath('..', '..', '..', 'user-rules', 'right-interactive-delete.js')) as RuleDefinition;
-	const deletion = createRequire(__filename)(fixturePath('..', '..', '..', 'user-rules', 'right-delete.js')) as RuleDefinition;
-	rules.addUserRules([script, deletion]);
+	const scripts = ['right-interactive-delete', 'right-delete', 'right-predefined-data-deletion']
+		.map(id => createRequire(__filename)(fixturePath('..', '..', '..', 'user-rules', id + '.js')) as RuleDefinition);
+	const [script, deletion, predefined] = scripts;
+	rules.addUserRules(scripts);
 	const provider = new MetadataSourceProvider(createMockExtensionContext(root, root), key => store.inventoryRevision(key));
 	sources.register(provider);
 	const reads = mock.method(provider, 'readRoleRights');
@@ -177,11 +178,30 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 		assert.ok(dto.rightsByKind.Catalog.includes('InteractiveDelete'));
 		assert.deepEqual(await check(1, false), [first]);
 		const together = async (partial: boolean) => {
-			const result = await scan(partial, [script.id, deletion.id]);
+			const before = reads.mock.callCount();
+			const result = await scan(partial, scripts.map(rule => rule.id));
 			assert.ok(result.complete, JSON.stringify(result));
-			if (partial) { assert.deepEqual(result.actualTargets, [targetKey]); }
+			if (partial) {
+				assert.deepEqual(result.actualTargets, [targetKey]);
+				assert.equal(reads.mock.callCount() - before, 1);
+			}
 			return store.getIssues().filter(issue => issue.targetKey === targetKey);
 		};
+		const grants = ['Read', 'View', 'Update', 'Edit', 'InteractiveSetDeletionMark', 'InteractiveClearDeletionMark',
+			'InteractiveDeleteMarked', 'InteractiveDeleteMarkedPredefinedData', 'InteractiveSetDeletionMarkPredefinedData',
+			'InteractiveClearDeletionMarkPredefinedData', 'InteractiveDeletePredefinedData']
+			.map(name => '<right><name>' + name + '</name><value>true</value></right>').join('');
+		const all = rights(false, true).replace('</object>', grants + '</object>');
+		await fs.writeFile(file, all);
+		const granted = await together(true);
+		assert.deepEqual(granted.map(issue => issue.ruleId).sort(), [deletion.id, script.id, ...Array(4).fill(predefined.id)]);
+		const removed = granted.find(issue => issue.ruleId === predefined.id && issue.message.includes('Интерактивное удаление предопределённых'));
+		assert.ok(removed);
+		await fs.writeFile(file, all.replace('InteractiveDeletePredefinedData</name><value>true', 'InteractiveDeletePredefinedData</name><value>false'));
+		const updated = await together(true);
+		assert.deepEqual(updated, granted.filter(issue => issue !== removed));
+		assert.deepEqual(await together(false), updated);
+		await fs.writeFile(file, rights(false, true));
 		const initial = await together(true);
 		assert.deepEqual(initial.map(issue => issue.ruleId).sort(), [deletion.id, script.id]);
 		await fs.writeFile(file, rights(false, false));

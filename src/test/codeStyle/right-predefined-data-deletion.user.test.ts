@@ -1,0 +1,117 @@
+import * as assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import type { RuleContext, RuleDefinition } from '../../features/codeStyle/core/types';
+import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+
+const file = fixturePath('..', '..', '..', 'user-rules', 'right-predefined-data-deletion.js');
+const script = createRequire(__filename)(file) as RuleDefinition;
+const titles = {
+	InteractiveDelete: 'Интерактивное удаление предопределённых данных',
+	InteractiveDeleteMarked: 'Интерактивное удаление помеченных предопределённых данных',
+	InteractiveSetDeletionMark: 'Интерактивная пометка удаления предопределённых данных',
+	InteractiveClearDeletionMark: 'Интерактивное снятие пометки удаления предопределённых данных',
+};
+const checks = Object.entries(titles).map(([name, title], index) => ({
+	key: 'check' + name, right: name + 'PredefinedData', title, origin: index % 2 ? 'default' : 'explicit',
+}));
+const defaults = Object.fromEntries(Object.entries(script.options!).map(([key, option]) => [key, option.default]));
+const location = { uri: 'file:///Rights.xml', range: { start: { line: 2, character: 3 }, end: { line: 2, character: 4 } } };
+
+suite('Code Style: right-predefined-data-deletion', () => {
+	test('Манифест, предикаты и шесть настроек', () => {
+		assert.equal(exportedRule(script, file).execution, 'worker');
+		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion],
+			['right-predefined-data-deletion', 'Удаление предопределённых данных', '1.0.0', '0.9.40-rev5']);
+		assert.deepEqual(script.requires, ['readRoleRights', 'checkCancellation']);
+		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
+		assert.deepEqual(script.sourceKinds, ['metadata']);
+		assert.deepEqual(defaults, { ...Object.fromEntries(checks.map(({ key }) => [key, true])),
+			excludeRoleNamePattern: '', excludeObjectNamePattern: '' });
+		for (const objectType of ['Role', 'Catalog']) {
+			const target = { sourceKind: 'metadata', objectType } as RuleContext['target'];
+			assert.equal(script.supportsMetadataObjectType!(objectType), objectType === 'Role');
+			assert.equal(script.supportsTarget!(target), objectType === 'Role');
+			assert.equal(script.supportsTarget!({ ...target, isSourceRoot: true }), false);
+			assert.equal(script.supportsTarget!({ ...target, sourceKind: 'bsl' }), false);
+		}
+	});
+
+	async function check(options: Record<string, string | boolean> = {}, { role = 'ПолныеПрава', excluded = false,
+		unnamed = false, mode = 'normal', cancelAt = 0 } = {}) {
+		const settings = { ...defaults, ...options };
+		const active = checks.filter(({ key }) => settings[key]);
+		let reads = 0, cancellations = 0;
+		const calls: string[] = [];
+		const result = await script.check({
+			target: { name: unnamed ? undefined : role }, settings: { options: settings },
+			checkCancellation() { if (++cancellations === cancelAt) { throw new Error('Отмена'); } },
+			readRoleRights: async () => {
+				assert.ok(mode !== 'invalid');
+				reads++;
+				if (mode === 'error') { throw new Error('Ошибка чтения'); }
+				if (mode === 'skip') { return { status: 'skipped' }; }
+				return {
+					status: 'ready', roleName: role, incomplete: mode === 'partial' ? { key: 'inventory' } : undefined,
+					*effectiveRights(right: string) {
+						calls.push(right);
+						const item = active.find(check => check.right === right);
+						assert.ok(item, right);
+						if (mode === 'empty') { return; }
+						yield { name: 'AB', displayName: 'Справочник.AB', key: right, value: mode !== 'false', origin: item.origin, restricted: true, location };
+						if (mode === 'partial') {
+							yield { name: 'Цены', key: right + '.Цены', value: 'unknown' };
+							yield { name: 'Склады', key: right + '.Склады', value: 'unknown' };
+						}
+					},
+				};
+			},
+		} as unknown as RuleContext);
+		assert.equal(reads, !active.length || (excluded && !unnamed) ? 0 : 1);
+		if (excluded || !active.length || mode === 'skip') {
+			assert.deepEqual(result, { status: 'skipped' });
+			assert.deepEqual(calls, []);
+			return [];
+		}
+		assert.deepEqual(calls.sort(), active.map(item => item.right).sort());
+		assert.ok('issues' in result);
+		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), mode === 'partial'
+			? ['inventory', ...active.map(item => item.right + '.Цены')].sort() : []);
+		return result.issues;
+	}
+
+	test('Один снимок, независимые обходы, ключи и сообщения', async () => {
+		const all = await check();
+		assert.equal(all.length, 4);
+		for (const { right, title, origin, key } of checks) {
+			const issue = all.find(item => item.anchor === right);
+			assert.ok(issue);
+			assert.ok(issue.message.includes(title) && issue.message.includes(origin === 'explicit' ? '(явно)' : '(по умолчанию)'));
+			assert.match(issue.message, /ПолныеПрава.*Справочник\.AB/u);
+			assert.deepEqual(issue.location, location);
+			assert.deepEqual(await check({ [key]: false, excludeObjectNamePattern: 'Склады' }, { mode: 'partial' }),
+				all.filter(item => item.anchor !== right));
+		}
+		await check(Object.fromEntries(checks.map(({ key }) => [key, false])));
+		for (const mode of ['false', 'empty']) { assert.deepEqual(await check({}, { mode }), []); }
+	});
+
+	test('Применяет общие исключения ко всем активным правам', async () => {
+		const role = 'АдминистраторСистемы';
+		await check({ excludeRoleNamePattern: role }, { role, excluded: true });
+		await check({ excludeRoleNamePattern: 'Администратор.*' }, { role, excluded: true });
+		await check({ excludeRoleNamePattern: role }, { role, excluded: true, unnamed: true });
+		assert.equal((await check({ excludeRoleNamePattern: '' }, { role })).length, 4);
+		assert.equal((await check({ excludeRoleNamePattern: 'полныеправа|Права', excludeObjectNamePattern: 'A|ab' })).length, 4);
+		assert.deepEqual(await check({ excludeObjectNamePattern: 'A|AB' }), []);
+	});
+
+	test('Пропуск и ошибки до и после чтения', async () => {
+		await check({}, { mode: 'skip' });
+		for (const key of ['excludeRoleNamePattern', 'excludeObjectNamePattern']) {
+			await assert.rejects(check({ [key]: 'A)|(?:B' }, { mode: 'invalid' }), new RegExp(key));
+		}
+		await assert.rejects(check({}, { mode: 'error' }), /Ошибка чтения/u);
+		for (const cancelAt of [1, 2, 4]) { await assert.rejects(check({}, { cancelAt }), /Отмена/u); }
+	});
+});
