@@ -5,6 +5,14 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 и этот проект придерживается [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.9.40-rev4] - 2026-12-12
+
+
+### Рефакторинг
+
+- **code-style:** Сократить повторные вычисления и передачу данных между Worker и Host (#42)
+
+
 ## [0.9.40-rev3] - 2026-12-12
 
 
