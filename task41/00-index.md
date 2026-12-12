@@ -2,7 +2,7 @@
 
 [Техническое задание #41](https://github.com/haronkz-glitch/vscode-1c-platform-tools/issues/41) · [Перенос #40](https://github.com/haronkz-glitch/vscode-1c-platform-tools/issues/40) · [Базовая реализация #39](https://github.com/haronkz-glitch/vscode-1c-platform-tools/tree/58504f438658c193982d8dc1e1e82931c4230224)
 
-**Проекты для контрольного прогона выбраны. Реализация и испытания выполняются в отдельной сессии.** Номера строк относятся к исходной версии #39, если не указано иное. Итоговая [версия #40](https://github.com/haronkz-glitch/vscode-1c-platform-tools/tree/6b8aabe) · [отчёт приёмки](../task40/00-results.md).
+**[Результаты приёмки #41](04-results.md).** По решению владельца Весовая проверена полностью, УТ и Жалтыртас — на выборках. Ниже сохранена исходная методика. Номера строк относятся к исходной версии #39, если не указано иное. Итоговая [версия #40](https://github.com/haronkz-glitch/vscode-1c-platform-tools/tree/6b8aabe) · [отчёт приёмки](../task40/00-results.md).
 
 - [01. Актуальность зависимостей](01-dependencies.md)
 - [02. Стоимость свойств общего модуля](02-performance.md)
