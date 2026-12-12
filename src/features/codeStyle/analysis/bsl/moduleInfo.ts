@@ -67,16 +67,20 @@ export function createModuleInfo(project: ProjectRef, target: TargetDescriptor) 
 	let uri: string | undefined;
 	let flags: CommonModuleFlags | undefined | null;
 	const moduleInfo = () => info ??= Object.freeze(describeModule(project, target));
-	async function readCommonModuleFlags(readRelated: RuleContext['readRelated']) {
+	function commonModuleUri() {
 		const module = moduleInfo();
 		if (module.kind !== 'common') { return undefined; }
-		uri ??= pathToFileURL(path.join(target.sourceRoot,
+		return uri ??= pathToFileURL(path.join(target.sourceRoot,
 			objectFileInDirectory(target.format, COMMON_MODULES_DIRECTORY, module.name))).href;
+	}
+	async function readCommonModuleFlags(readRelated: RuleContext['readRelated'], onMissing?: () => void) {
+		const description = commonModuleUri();
+		if (!description) { return undefined; }
 		// Register the dependency for each rule even when the parsed flags are shared.
-		const snapshot = await readRelated(uri, { optional: true });
-		if (!snapshot) { return undefined; }
+		const snapshot = await readRelated(description, { optional: true });
+		if (!snapshot) { onMissing?.(); return undefined; }
 		if (flags === undefined) { flags = parseFlags(snapshot.text, target.format) ?? null; }
 		return flags ?? undefined;
 	}
-	return { moduleInfo, readCommonModuleFlags };
+	return { moduleInfo, commonModuleUri, readCommonModuleFlags };
 }

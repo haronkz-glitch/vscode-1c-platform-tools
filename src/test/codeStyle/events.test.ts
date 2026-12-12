@@ -417,6 +417,26 @@ suite('Code Style: события', () => {
 		assert.strictEqual(e.store.inventoryRevision(e.project.key), initial + 2);
 		assert.strictEqual(scopes.length, 2);
 	});
+	for (const [scanOnSave, delivered] of [[false, true], [true, true], [true, false]]) {
+		test(`ID-041-01-0001: описание появилось до первой публикации, scanOnSave=${scanOnSave}, watcher=${delivered}`, async () => {
+			auto = scanOnSave;
+			configuration.fire({ affectsConfiguration: () => true });
+			const uri = vscode.Uri.file(path.join(e.dir, 'CommonModules/Test.xml'));
+			const dependency = { uri: uri.toString(), version: null, generation: e.store.fileGeneration(uri.toString()) };
+			const ticket = { ...await e.ticket(), dependencies: [dependency] };
+			await fs.writeFile(uri.fsPath, '<CommonModule/>');
+			if (delivered) { await events['changedFile'](uri, true); }
+			scopes.length = 0;
+			const result = await e.store.commitTarget([
+				{ ticket, status: 'completed', issues: [e.issue()] },
+				{ ticket: await e.ticket(1, 'test-b'), status: 'completed', issues: [e.issue('neighbor', 'test-b')] },
+			]);
+			assert.deepStrictEqual(result.map(pair => [pair.status, pair.applied]), [['stale', false], ['completed', true]]);
+			assert.deepStrictEqual(e.store.getIssues().map(issue => issue.id), ['neighbor']);
+			assert.deepStrictEqual(scopes, scanOnSave
+				? [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], e.target.sourceKey]] : []);
+		});
+	}
 	test('0058: внешняя правка прочитанного JSON скрывает и назначает только зависимую пару', async () => {
 		const uri = vscode.Uri.file(await e.write('settings.json', '{}'));
 		const dependency = { uri: uri.toString(), version: await persistedVersion(uri.toString()), generation: 0 };

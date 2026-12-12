@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { ensureOwnedUri, fileUri } from '../sources/projectSource';
+import { createModuleInfo } from '../analysis/bsl/moduleInfo';
+import { ensureOwnedUri, fileUri, sourceForFile } from '../sources/projectSource';
 import { canonicalFileUri } from './identity';
 import { assertSavedCanonical, freezeSnapshot, readPersisted } from './sourceVersion';
 import { SourceDataError, sourceError } from './sourceError';
@@ -8,10 +9,11 @@ import type { ExecuteTarget, Resource, SourceRequest, SourceValue, TargetData, W
 import type { ConfigurationProperties, DependencySnapshot, ProjectRef, RuleInput, SourceProvider, TargetDescriptor,
 	TargetSnapshot, WorkerBslReadPlan } from './types';
 
-export type Dependency = { uri: string; version: string; generation: number };
+/** null records a checked absence, not a file revision. */
+export type Dependency = { uri: string; version: string | null; generation: number };
 type ConfigurationRead = { generation: number; version: string; data: Promise<ConfigurationProperties> };
 export type ConfigurationCache = Map<string, ConfigurationRead>;
-type RelatedFile = { generation: number; version: Promise<string>; snapshot?: Promise<DependencySnapshot> };
+type RelatedFile = { generation: number; version: Promise<string>; missing?: true; snapshot?: Promise<DependencySnapshot> };
 
 async function resource<T>(read: () => Promise<T>): Promise<Resource<T>> {
 	try { return { ok: true, value: await read() }; }
@@ -129,9 +131,13 @@ export class TargetSources {
 					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string] | undefined> => {
 						const uri = canonicalFileUri(raw);
 						if (uri !== this.targetUri) {
-							try { await this.file(uri).version; }
+							const file = this.file(uri);
+							try { await file.version; }
 							catch (error) {
-								if (req.optional && (error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+								if (req.optional && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+									file.missing = true;
+									return undefined;
+								}
 								throw error;
 							}
 						}
@@ -169,6 +175,16 @@ export class TargetSources {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
 		}
 		const used = new Set(pair.usedRelatedUris);
+		let missing: string | undefined;
+		if (pair.missingCommonModule) {
+			const expected = createModuleInfo(this.project, this.target).commonModuleUri();
+			missing = expected && canonicalFileUri(expected);
+			if (!missing || !this.related.get(missing)?.missing ||
+				sourceForFile(this.project, vscode.Uri.parse(missing).fsPath)?.key !== this.target.sourceKey) {
+				throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённое отсутствие описания общего модуля.');
+			}
+			used.add(missing);
+		}
 		const root = this.configuration;
 		const cached = pair.usedInputs.includes('configuration') ? this.configurationRead : undefined;
 		if (root && (root !== this.targetUri || cached && cached.generation !== this.configurationGeneration)) {
@@ -181,7 +197,7 @@ export class TargetSources {
 			}
 			const file = this.related.get(uri);
 			if (!file) { throw new SourceDataError('workerFailed', 'Worker вернул неизвестную зависимость.'); }
-			return { uri, generation: file.generation, version: await file.version };
+			return { uri, generation: file.generation, version: uri === missing ? null : await file.version };
 		}));
 	}
 }

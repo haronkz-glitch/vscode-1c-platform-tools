@@ -73,6 +73,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		const cancellation = ruleToken(ruleId);
 		const usedInputs = new Set<RuleInput>();
 		const usedRelatedUris = new Set<string>();
+		let missingCommonModule: true | undefined;
 		const pending = new Set<Promise<unknown>>();
 		const track = <T>(promise: Promise<T>): Promise<T> => {
 			pending.add(promise);
@@ -151,7 +152,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			const context: RuleContext = {
 				project, target, sourceVersion, settings: freezeSnapshot(settings), cancellation,
 				checkCancellation, moduleInfo, createBranchTracker, unwrapQueryGroups,
-				readCommonModuleFlags: () => track(readCommonModuleFlags(readRelated)),
+				readCommonModuleFlags: () => track(readCommonModuleFlags(readRelated, () => { missingCommonModule = true; })),
 				read: () => track(read()),
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
 				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
@@ -198,7 +199,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			results.push({ ...base, status: skipped ? 'skipped' : 'completed', issues,
 				checkedPropertyKeys: checkedPropertyKeys && [...checked],
 				unverifiedPropertyKeys: unverifiedPropertyKeys && [...new Set(unverifiedPropertyKeys)],
-				usedInputs: [...usedInputs], usedRelatedUris: [...usedRelatedUris] });
+				usedInputs: [...usedInputs], usedRelatedUris: [...usedRelatedUris], ...(missingCommonModule && { missingCommonModule }) });
 		} catch (error) {
 			await Promise.allSettled(pending);
 			const resolved = token.isCancellationRequested || cancellation.isCancellationRequested

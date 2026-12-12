@@ -1,6 +1,7 @@
 import * as assert from 'node:assert';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import fs, { unlink, writeFile } from 'node:fs/promises';
 import { mock } from 'node:test';
 import * as path from 'node:path';
@@ -24,6 +25,7 @@ import { logger } from '../../shared/logger';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
+import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import type { ScanResult, ScanScope, SourceInventory, SourceKind, SourceProvider, TargetDescriptor } from '../../features/codeStyle/core/types';
 suite('Code Style: Planner', () => {
@@ -362,6 +364,50 @@ suite('Code Style: Planner', () => {
 			{ projectRoot: e.root, files: [e.target.uri], mode: 'partial', ruleIds }, 'worker', 1, token, forRule);
 		return { scan, pool, dispose: () => { subject.dispose(); return pool.dispose(); } };
 	}
+
+	for (const format of ['designer', 'edt'] as const) {
+		for (const worker of [false, true]) {
+			test('ID-041-01-0001: появление описания общего модуля, ' + format + (worker ? ', Worker' : ', Host'), async () => {
+				const edt = format === 'edt';
+				const configuration = { ...e.project.layout.configuration!, format };
+				e.project = { ...e.project, layout: { ...e.project.layout, configuration } };
+				const ids = ['bsp-user-messages', 'bsp-predefined-values'];
+				for (const id of ids) {
+					const script = fixturePath('../../../user-rules', id + '.js');
+					const { rule } = exportedRule(createRequire(__filename)(script));
+					rules.addUserRules([rule], worker ? new Map([[id, {
+						kind: 'module', path: script, fingerprint: fingerprint(script),
+					}]]) : undefined);
+				}
+				const subject = workerPlanner();
+				try {
+					const calls = ['Message("hello");', 'PredefinedValue("Catalog.X.Default");'];
+					const flag = '<ClientManagedApplication>true</ClientManagedApplication>';
+					const xml = '<CommonModule>' + (edt ? flag : '<Properties>' + flag + '</Properties>') + '</CommonModule>';
+					for (const count of [0, 1, 2]) {
+						const name = 'Late' + count;
+						const base = (edt ? 'src/' : '') + 'CommonModules/' + name;
+						const file = await e.write(base + (edt ? '/Module.bsl' : '/Ext/Module.bsl'), calls.slice(0, count).join('\n') || 'X = 1;');
+						const descriptor = base + (edt ? '/' + name + '.mdo' : '.xml');
+						const uri = projects.fileUri(path.join(e.dir, descriptor));
+						e.target = { ...e.target, uri: projects.fileUri(file) };
+						const before = await subject.scan(ids);
+						assert.deepStrictEqual(before.pairs.map(pair => pair.status), ['completed', 'completed'], JSON.stringify(before.errors));
+						assert.strictEqual(e.store.getIssues().length, count ? 1 : 0);
+						assert.strictEqual(e.store.tracksUri(uri), count > 0);
+						assert.strictEqual(e.store.knownSourceVersion(uri), undefined);
+						await e.write(descriptor, xml);
+						assert.deepStrictEqual(e.store.invalidateUri(uri).map(pair => pair.ruleId).sort(), ids.slice(0, count).sort());
+						assert.deepStrictEqual(e.store.getIssues(), []);
+					}
+					const fresh = await subject.scan(ids);
+					assert.deepStrictEqual(fresh.pairs.map(pair => pair.issues), [1, 1], JSON.stringify(fresh.errors));
+					assert.ok(e.store.getIssues().every(issue => issue.message.includes('Клиент')));
+				} finally { await subject.dispose(); }
+			});
+		}
+	}
+
 	test('ID-013-08-0020: предикаты и отмена дают полный пакет вместе с одной worker-парой', async () => {
 		rules.addUserRules([
 			rule('skip', { prefetch: ['target'], supportsTarget: () => false }),

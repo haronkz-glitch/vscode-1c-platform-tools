@@ -44,8 +44,9 @@ export function requiresBslVersion(entry: CommitEntry): boolean {
 
 /** Owned by enumeration/Engine. Finish all dependency I/O before checking the module. */
 export async function finalBslVersions(moduleUri: string, checked: readonly CommitEntry[],
-	keyFor: (uri: string) => string): Promise<Map<string, string | undefined>> {
-	const versions = new Map<string, string | undefined>();
+	keyFor: (uri: string) => string): Promise<Map<string, string | null | undefined>> {
+	// null confirms absence. Failed checks must never match a missing dependency.
+	const versions = new Map<string, string | null | undefined>();
 	if (!checked.length) { return versions; }
 	for (const { ticket } of checked) {
 		for (const dependency of ticket.dependencies) {
@@ -54,7 +55,7 @@ export async function finalBslVersions(moduleUri: string, checked: readonly Comm
 		}
 	}
 	const verify = async (uri: string): Promise<void> => {
-		try { versions.set(uri, await persistedVersion(uri)); }
+		try { versions.set(uri, await persistedVersion(uri, false, true)); }
 		catch { versions.set(uri, undefined); }
 	};
 	await Promise.all([...versions.keys()].map(verify));

@@ -75,6 +75,7 @@ export function validResultPairs(task: ExecuteTarget, msg: Extract<WorkerMessage
 			return rule && rule.definitionRevision === pair.definitionRevision && rule.settings.revision === pair.settingsRevision &&
 				pair.sourceVersion === task.sourceVersion && Array.isArray(pair.issues) &&
 				Array.isArray(pair.usedInputs) && Array.isArray(pair.usedRelatedUris) &&
+				(pair.missingCommonModule === undefined || pair.missingCommonModule === true) &&
 				['completed', 'error', 'stale', 'unsupported', 'skipped', 'cancelled'].includes(pair.status);
 		});
 }

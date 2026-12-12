@@ -58,6 +58,7 @@ export interface WorkerPair extends PropertyCoverage {
 	readonly sourceVersion: string;
 	readonly usedInputs: readonly RuleInput[];
 	readonly usedRelatedUris: readonly string[];
+	readonly missingCommonModule?: true;
 	readonly error?: CodeStyleError;
 	readonly errorStack?: string;
 }

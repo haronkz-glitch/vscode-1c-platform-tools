@@ -35,13 +35,19 @@ export async function verifyDescriptorVersion(target: TargetDescriptor, allowDir
 	return targetVersion;
 }
 /** File metadata is a cheap source revision. No full BSL read for descriptor-only rules. */
-export async function persistedVersion(uri: string, allowDirty = false): Promise<string> {
+export function persistedVersion(uri: string, allowDirty?: boolean): Promise<string>;
+export function persistedVersion(uri: string, allowDirty: boolean, optional: true): Promise<string | null>;
+export async function persistedVersion(uri: string, allowDirty = false, optional = false): Promise<string | null> {
 	const canonical = canonicalFileUri(uri);
 	if (!allowDirty) { assertSavedCanonical(canonical); }
 	const parsed = vscode.Uri.parse(canonical);
 	let stat: import('node:fs').BigIntStats;
 	try { stat = await fs.stat(parsed.fsPath, { bigint: true }); }
-	catch (error) { throw sourceError(error); }
+	catch (error) {
+		if (!optional || (error as NodeJS.ErrnoException).code !== 'ENOENT') { throw sourceError(error); }
+		if (!allowDirty) { assertSavedCanonical(canonical); }
+		return null;
+	}
 	if (!allowDirty) { assertSavedCanonical(canonical); }
 	if (!stat.isFile()) { throw new SourceDataError('unsupportedSource', 'Ожидался файл источника.'); }
 	return fileStatVersion(stat);

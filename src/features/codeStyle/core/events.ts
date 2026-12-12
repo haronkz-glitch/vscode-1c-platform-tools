@@ -41,6 +41,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		this.projects = new EventProjects(rules, settings, store, scheduler,
 			(uri, created) => { void this.changedFile(uri, created); }, uri => this.deleted(uri), onSettingsChanged, modes);
 		this.subscriptions.push(
+			store.onDidChangeBeforeCommit(affected => this.rescheduleAffected(affected)),
 			vscode.workspace.onDidChangeTextDocument(({ document }) => {
 				if (this.disposed || !this.rules.list().length || document.uri.scheme !== 'file') { return; }
 				const id = canonicalFileUri(document.uri.toString());

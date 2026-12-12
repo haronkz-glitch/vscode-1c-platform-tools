@@ -74,7 +74,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return projects.ensureOwnedUri(...args);
 		} };
 		const targetSources = await loadSubject<typeof sources>('core/targetSources.ts', {
-			vscode,
+			vscode, '../analysis/bsl/moduleInfo': moduleInfo,
 			'../sources/projectSource': projectSource, './identity': identity, './stableIdentity': identity,
 			'./sourceError': errors, './sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
 				relatedReads.push(args[0]);
@@ -254,10 +254,14 @@ suite('Code Style: общий контекст BSL', () => {
 				assert.equal(await ctx.readCommonModuleFlags(), undefined);
 				return [];
 			} });
-			const absent = await run([read]);
-			assert.equal(absent.pairs[0].status, 'completed', absent.pairs[0].error?.message ?? descriptor);
-			assert.deepEqual(absent.pairs[0].dependencies, []);
-			const uri = identity.canonicalFileUri(projects.fileUri(await e.write(descriptor, '<Other><Server>true</Server></Other>')));
+			const uri = identity.canonicalFileUri(projects.fileUri(path.join(e.dir, descriptor)));
+			const absent = await run([read, rule('optional', { requires: ['readRelated'], check: async ctx => {
+				assert.equal(await ctx.readRelated(uri, { optional: true }), undefined);
+				return [];
+			} })]);
+			assert.deepEqual(absent.pairs.map(pair => pair.status), ['completed', 'completed']);
+			assert.deepEqual(absent.pairs.map(pair => pair.dependencies), [[{ uri, version: null, generation: 0 }], []]);
+			await e.write(descriptor, '<Other><Server>true</Server></Other>');
 			const missing = await run([read, { ...read, id: 'second' }]);
 			assert.deepEqual(missing.pairs.map(pair => [pair.status, pair.dependencies[0]?.uri]),
 				[['completed', uri], ['completed', uri]]);
