@@ -1,21 +1,21 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import type { QuerySemanticAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
+import type { QueryMetadataAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { RuleDefinition } from '../../features/codeStyle/core/types';
+import { validateRule } from '../../features/codeStyle/core/validateRule';
 import { analyzeModule, balance, items, pairedSources, partners, queryLiteral, queryModule, rangeText, token, uri } from './queryNameFixture';
+import { ruleCancellation } from './ruleCancellation';
 
-type Context = {
-	cancellation: { readonly isCancellationRequested: boolean };
-	analyzeQuerySemantics?: (options: { metadata: true }) => Promise<QuerySemanticAnalysisResult>;
+type Context = ReturnType<typeof ruleCancellation> & {
+	analyzeQuerySemantics(options: { metadata: true }): Promise<QueryMetadataAnalysisResult>;
 };
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): ReturnType<RuleDefinition['check']> };
 
-const { apiVersion, rule } = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'query-ambiguous-field.js')) as
-	{ apiVersion: number; rule: Rule };
+const rule = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'query-ambiguous-field.js')) as Rule;
 
-function contextFor(result: QuerySemanticAnalysisResult): Context {
-	return { cancellation: token, analyzeQuerySemantics: async options => {
+function contextFor(result: QueryMetadataAnalysisResult): Context {
+	return { ...ruleCancellation(token), analyzeQuerySemantics: async options => {
 		assert.deepEqual(options, { metadata: true });
 		return result;
 	} };
@@ -44,7 +44,8 @@ suite('Code Style: пользовательское правило query-ambiguo
 			{ start: { line: 3, character: 6 }, end: { line: 3, character: 9 } },
 			{ start: { line: 5, character: 12 }, end: { line: 5, character: 16 } },
 		]);
-		assert.match(issues[0].message, /кОд.*«Н».*«К».*псевдоним/u);
+		assert.equal(issues[0].message, 'Неоднозначное поле «кОд». Поле доступно в источниках «Н» и «К». ' +
+			'Укажите однозначный псевдоним нужного источника. При необходимости назначьте такой псевдоним.');
 	});
 
 	test('R35 S03/S12: отдельные употребления конфликтующего квалификатора и рекомендация', async () => {
@@ -100,9 +101,14 @@ suite('Code Style: пользовательское правило query-ambiguo
 	});
 
 	test('R35 S14: метаданные правила, совместимость публичного API и отмена', async () => {
-		assert.deepEqual([apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity,
+		validateRule(rule);
+		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
+			['1.0.0', '0.9.40-rev2', ['analyzeQuerySemantics', 'checkCancellation']]);
+		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity,
 			rule.defaultEnabled, rule.sourceKinds, rule.options],
-		[1, 'query-ambiguous-field', 'Неоднозначное поле в запросе', 'queries', 'reliability', 'error', true, ['bsl'], undefined]);
+		[2, 'query-ambiguous-field', 'Неоднозначное поле в запросе', 'queries', 'reliability', 'error', true, ['bsl'], undefined]);
+		assert.throws(() => validateRule({ ...rule, minPlatformToolsVersion: '999.0.0' }), /minPlatformToolsVersion/u);
+		assert.throws(() => validateRule({ ...rule, requires: ['unknown'] }), /requires/u);
 		const ready = await analyzeModule(queryModule('ВЫБРАТЬ 1 КАК Результат'));
 		assert.equal(ready.status, 'ready');
 		assert.deepEqual(await rule.check(contextFor(ready)), []);
@@ -114,22 +120,18 @@ suite('Code Style: пользовательское правило query-ambiguo
 		const skipped = await analyzeModule('Процедура Тест()');
 		assert.equal(skipped.status, 'skipped');
 		assert.deepEqual(await rule.check(contextFor(skipped)), { status: 'skipped' });
-		for (const context of [
-			{ cancellation: token },
-			contextFor({ ...ready, metadataMode: undefined }),
-			contextFor({ ...ready, nameResolutionVersion: undefined }),
-			contextFor({ ...ready, packages: [{ ...ready.packages[0], nameProblems: undefined }] }),
-		]) {
-			await assert.rejects(async () => rule.check(context), /query-ambiguous-field.*версия Code Style/u);
-		}
+		const failure = new Error('Ошибка чтения схемы');
 		await assert.rejects(async () => rule.check({
-			cancellation: { isCancellationRequested: true },
+			...ruleCancellation(token), analyzeQuerySemantics: async () => { throw failure; },
+		}), error => error === failure);
+		await assert.rejects(async () => rule.check({
+			...ruleCancellation({ isCancellationRequested: true }),
 			analyzeQuerySemantics: async () => assert.fail('API вызван после отмены'),
-		}), /отмен/u);
+		}), { code: 'cancelled' });
 		let cancelled = false;
 		await assert.rejects(async () => rule.check({
-			cancellation: { get isCancellationRequested() { return cancelled; } },
+			...ruleCancellation({ get isCancellationRequested() { return cancelled; } }),
 			analyzeQuerySemantics: async () => { cancelled = true; return ready; },
-		}), /отмен/u);
+		}), { code: 'cancelled' });
 	});
 });

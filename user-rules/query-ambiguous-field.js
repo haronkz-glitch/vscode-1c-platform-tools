@@ -1,15 +1,54 @@
+// @ts-check
 'use strict';
 
+//#region Манифест
+/** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
+const manifest = {
+	apiVersion: 2,
+	id: 'query-ambiguous-field',
+	version: '1.0.0',
+	minPlatformToolsVersion: '0.9.40-rev2',
+	requires: ['analyzeQuerySemantics', 'checkCancellation'],
+	title: 'Неоднозначное поле в запросе',
+	description: 'Выявляет доказанную неоднозначность обращения к полю статического запроса 1С, указывает причину и возможное устранение.',
+	area: 'queries',
+	category: 'reliability',
+	sourceKinds: ['bsl'],
+	defaultSeverity: 'error',
+	defaultEnabled: true,
+};
+//#endregion
+
+//#region Документация
+const documentation = `В статических запросах сохранённого модуля BSL проверяются обращения к полям.
+Если поле доступно в нескольких источниках, укажите псевдоним нужного источника.
+Если имя источника или его псевдоним совпадает с полем, выберите однозначный псевдоним
+и обновите обращения в его области видимости. При конфликте с выходной колонкой
+учтите имена результата, которые используются за пределами запроса.
+
+Для каждого места обращения выводится одно замечание с подтверждёнными трактовками.
+Отсутствующее поле или недостаток сведений о схеме сами по себе замечания не вызывают.
+Динамический текст и пакеты, которые анализатор не разобрал, пропускаются.
+Дополнительных параметров и автоматического исправления нет.`;
+//#endregion
+
+//#region Изменения
+const changes = `Версия 1.0.0. Переход на API 2. Совместимость проверяется при загрузке,
+отмена передаётся через checkCancellation. Убран предварительный обход пакетов
+для проверки формата данных. Условия диагностики и рекомендации сохранены.`;
+//#endregion
+
+//#region Сообщения
 const list = new Intl.ListFormat('ru');
+/** @type {Partial<Record<import('../docs/code-style-authoring/code-style').QueryNameSection, string>>} */
+const sections = { 'order-by': 'УПОРЯДОЧИТЬ ПО', totals: 'ИТОГИ', 'index-by': 'ИНДЕКСИРОВАТЬ ПО' };
 
-function checkCancellation(cancellation) {
-	if (cancellation.isCancellationRequested) { throw new Error('Проверка отменена.'); }
-}
-
+/** @param {string} name */
 function quote(name) {
 	return `«${name}»`;
 }
 
+/** @param {import('../docs/code-style-authoring/code-style').QueryNameCandidate} candidate */
 function describeCandidate(candidate) {
 	const source = quote(candidate.sourceLabel);
 	const path = candidate.fieldPath.join('.');
@@ -25,6 +64,7 @@ function describeCandidate(candidate) {
 	}
 }
 
+/** @param {Extract<import('../docs/code-style-authoring/code-style').QueryNameProblem, { kind: 'ambiguous' }>} problem */
 function messageFor(problem) {
 	const name = quote(problem.displayName);
 	const { candidates } = problem;
@@ -38,8 +78,9 @@ function messageFor(problem) {
 	const description = `Подтверждённые трактовки — ${interpretations}.`;
 	if (problem.reason === 'qualifier-field-conflict') {
 		const qualifiers = candidates.filter(candidate => candidate.interpretation === 'qualified');
-		const shared = qualifiers.filter(({ sourceId }) => sourceId !== undefined &&
-			candidates.some(candidate => candidate.interpretation !== 'qualified' && candidate.sourceId === sourceId));
+		const fieldSources = new Set(candidates.filter(candidate => candidate.interpretation !== 'qualified')
+			.map(candidate => candidate.sourceId));
+		const shared = qualifiers.filter(({ sourceId }) => sourceId !== undefined && fieldSources.has(sourceId));
 		const sameSource = shared.length
 			? ` Квалификатор совпадает с полем того же источника в ${list.format(shared.map(candidate => quote(candidate.sourceLabel)))}.`
 			: '';
@@ -53,7 +94,7 @@ function messageFor(problem) {
 
 	const message = `Неоднозначное обращение ${name}. ${description}`;
 	if (candidates.some(candidate => candidate.interpretation === 'result-column')) {
-		const section = { 'order-by': 'УПОРЯДОЧИТЬ ПО', totals: 'ИТОГИ', 'index-by': 'ИНДЕКСИРОВАТЬ ПО' }[problem.section];
+		const section = sections[problem.section];
 		const use = section ? ` в секции «${section}»` : '';
 		return message + ` Устраните конфликт с именем выходной колонки и уточните обращение${use}. ` +
 			'Если имя выходной колонки должно сохраниться, уточните конкурирующее обращение или измените его псевдоним.';
@@ -64,33 +105,31 @@ function messageFor(problem) {
 	return message + ' Задайте источникам различимые псевдонимы и укажите псевдоним нужного источника.';
 }
 
+//#endregion
+
+//#region Проверка
+/**
+ * @param {import('../docs/code-style-authoring/code-style').RuleContext} context
+ * @returns {Promise<import('../docs/code-style-authoring/code-style').RuleCheckResult>}
+ */
 async function check(context) {
-	const { cancellation } = context;
-	checkCancellation(cancellation);
-	const compatibilityError = 'Для query-ambiguous-field требуется версия Code Style с анализом неоднозначности имён полей запросов.';
-	if (typeof context.analyzeQuerySemantics !== 'function') { throw new Error(compatibilityError); }
+	const { checkCancellation } = context;
+	checkCancellation();
 	const result = await context.analyzeQuerySemantics({ metadata: true });
-	checkCancellation(cancellation);
+	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
-	if (result.metadataMode !== 'query-tables' || result.nameResolutionVersion !== 1) {
-		throw new Error(compatibilityError);
-	}
-	for (const queryPackage of result.packages) {
-		checkCancellation(cancellation);
-		if (!Array.isArray(queryPackage.nameProblems)) { throw new Error(compatibilityError); }
-	}
 
 	const { uri } = result.model;
 	const seen = new Set();
 	const issues = [];
 	for (const { nameProblems } of result.packages) {
-		checkCancellation(cancellation);
+		checkCancellation();
 		for (const problem of nameProblems) {
-			checkCancellation(cancellation);
+			checkCancellation();
 			if (problem.kind !== 'ambiguous') { continue; }
 			const { range } = problem;
 			const { start, end } = range;
-			const key = JSON.stringify([uri, start.line, start.character, end.line, end.character]);
+			const key = `${start.line}:${start.character}-${end.line}:${end.character}`;
 			if (seen.has(key)) { continue; }
 			seen.add(key);
 			issues.push({ message: messageFor(problem), location: { uri, range } });
@@ -104,17 +143,10 @@ async function check(context) {
 	});
 }
 
-module.exports = {
-	apiVersion: 1,
-	rule: {
-		id: 'query-ambiguous-field',
-		title: 'Неоднозначное поле в запросе',
-		description: 'Выявляет доказанную неоднозначность обращения к полю статического запроса 1С, указывает причину и возможное устранение.',
-		area: 'queries',
-		category: 'reliability',
-		sourceKinds: ['bsl'],
-		defaultSeverity: 'error',
-		defaultEnabled: true,
-		check,
-	},
-};
+//#endregion
+
+//#region Экспорт
+module.exports = /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */ (
+	{ ...manifest, documentation, changes, check }
+);
+//#endregion
