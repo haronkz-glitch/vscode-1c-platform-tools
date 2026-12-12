@@ -29,3 +29,15 @@
 Временные ссылки O(K) вместо O(U), сам обход остаётся линейным даже для постороннего файла. Отличать отсутствие потомков (undefined) от найденного каталога без зависимостей ([]). Сохранить rescheduleAffected для пустого списка и обработку удаления корня даже при K=0. Проверить skipped-only, общие ключи, пустой источник, чужой файл, повторное удаление и повторный вход из подписчика. См. events.test.ts (450, 468, 500), issueIndex.test.ts (103–139).
 
 **Уточнение к 0002.** invalidateLayout оставляет устаревшую историю. Фактическое освобождение контролировать на removeProject, при смене области Git и dispose. Сохранить срок жизни и статус записей.
+
+## ID-042-09-0005 · P3 · Анализ · Канонизация в одиночной записи
+
+В [`issueStore.ts:468-520`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L468-L520) и [`issueStore.ts:645-731`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L645-L731) на штатной успешной паре метаданных с configurationVersion возможны пять преобразований одного raw URI самой целью Store. Использовать уже существующий bslBatchUriResolver в рамках одного commit или deactivatePair. Передавать его к isTicketCurrent, verifyCurrentVersions и applyEntry, для descriptorOnly получать актуальное поколение по каноническому ключу. Не переносить между вызовами состояние диска, доверенных корней, поколений и dirty.
+
+Для одного совпавшего исходного URI оценка прямых преобразований внутри Store — с пяти до одного. Не убирать собственную проверку persistedVersion, оба этапа isTicketCurrent и allowDirty. Сверить счётчик, алиасы путей, изменение XML и удаление при ожидании, отсутствие файла и ошибки доступа в issueUriContext.test.ts (15), metadataSource.test.ts (357–378), issueStore.test.ts (74, 194).
+
+## ID-042-09-0006 · P2 · Анализ · Обход без снимка всей карты
+
+В [`issueStore.ts:838-861`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L838-L861) и [`issueStore.ts:910-929`](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/514ae6b50b5807e1b732a4df5199eb08148d7595/src/features/codeStyle/core/issueStore.ts#L910-L929) removeProject и reconcileFull предварительно копируют все P пар окна, включая чужие проекты, даже при отсутствии удалений. В двух этих синхронных циклах обходить карту напрямую по образцу removeSources и removeRule. Допускается только удаление текущей записи без добавлений, ожиданий и обратных вызовов с мутациями. Публикацию оставить после цикла.
+
+Исчезает одновременное удержание массива P кортежей. Итератор создаёт кортежи и по-прежнему посещает P записей. Проверить несколько последовательных удалений, соседний проект, другой kind, более новый sequence, смену epoch, removedAt и порядок событий URI и buckets. См. issueIndex.test.ts (78–81, 129–130), issueStore.test.ts (423, 478–480), planner.test.ts (1001–1024). Не применять этот приём к снимку потомков из 0004.
