@@ -160,7 +160,7 @@ export class QueryMetadataSource {
 		const stamp = JSON.stringify([runtime.jarPath, version]);
 		if (this.dictionary?.stamp === stamp) { return this.dictionary.names; }
 		const names = readQueryMetadataNames(runtime.jarPath).catch(error => {
-			if (this.dictionary?.stamp === stamp) { this.dictionary = undefined; }
+			if (this.dictionary?.names === names) { this.dictionary = undefined; }
 			throw error;
 		});
 		this.dictionary = { stamp, names };

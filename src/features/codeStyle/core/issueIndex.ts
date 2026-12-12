@@ -38,14 +38,19 @@ export class IssueIndex {
 	add(pairId: string, issues: readonly Issue[], changes: BucketChanges, uris: ReadonlyMap<string, string>): void {
 		if (!issues.length) { return; }
 		const partitions = new Map<string, Partition>();
+		let partition: Partition | undefined;
 		for (const issue of issues) {
 			const { projectKey, ruleId, area, category, severity } = issue;
 			const uri = uris.get(issue.location.uri)!;
-			const id = JSON.stringify([projectKey, ruleId, uri, area, category, severity]);
-			let partition = partitions.get(id);
-			if (!partition) {
-				partition = { key: { projectKey, ruleId, uri, area, category, severity }, issues: [] };
-				partitions.set(id, partition);
+			if (!partition || partition.key.projectKey !== projectKey || partition.key.ruleId !== ruleId ||
+				partition.key.uri !== uri || partition.key.area !== area || partition.key.category !== category ||
+				partition.key.severity !== severity) {
+				const id = JSON.stringify([projectKey, ruleId, uri, area, category, severity]);
+				partition = partitions.get(id);
+				if (!partition) {
+					partition = { key: { projectKey, ruleId, uri, area, category, severity }, issues: [] };
+					partitions.set(id, partition);
+				}
 			}
 			partition.issues.push(issue);
 		}

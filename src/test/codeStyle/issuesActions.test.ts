@@ -1,5 +1,7 @@
 import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
+import { mock } from 'node:test';
+import * as vscode from 'vscode';
 import { ActionDispatcher } from '../../features/codeStyle/actions/dispatcher';
 import { ActionRegistry } from '../../features/codeStyle/actions/registry';
 import { registerActions } from '../../features/codeStyle/actions/registerActions';
@@ -129,6 +131,29 @@ function ready(reply: ActionResult): Page {
 const ids = (page: Page) => page.items.map(item => item.issueId);
 
 suite('Code Style MCP: операции чтения', () => {
+	test('ID-042-10-0001: путь проверяется для каждой серии выбранных URI на каждой странице', async () => {
+		const a = location('a/One.bsl').uri, b = location('a/Two.bsl').uri;
+		const alias = a.replace('One', '%4Fne'), lower = a.replace('One', 'one');
+		const located = (uri: string, index: number) => issue(String(index), 'constructor', {
+			location: { ...location('a/One.bsl'), uri },
+		});
+		const rows = [a, a, b, b, a, alias, lower].map(located);
+		rows.splice(1, 0, detailed);
+		const f = fixture(rows);
+		const params = { filters: { ruleIds: ['constructor'] }, limit: 1 };
+		const parse = mock.method(vscode.Uri, 'parse');
+		try {
+			const first = ready(await f.send(list, params));
+			assert.equal(first.total, 7);
+			assert.ok(first.nextCursor);
+			ready(await f.send(list, { ...params, cursor: first.nextCursor }));
+			const runs = [a, b, a, alias, lower];
+			assert.deepEqual(parse.mock.calls.map(call => call.arguments[0]).filter(uri => runs.includes(uri)), [...runs, ...runs]);
+			f.replace([...rows, located(location('../outside.bsl').uri, 7)]);
+			assert.equal((await f.send(list, params)).error?.code, 'resultsUnavailable');
+		} finally { parse.mock.restore(); }
+	});
+
 	test('ID-023-04-0001: строгая валидация, ИЛИ внутри фильтра и И между фильтрами', async () => {
 		const f = fixture();
 		assert.deepEqual(ready(await f.send(list, { filters: {} })), ready(await f.send(list)));

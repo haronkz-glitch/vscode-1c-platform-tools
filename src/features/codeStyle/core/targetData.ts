@@ -1,5 +1,5 @@
 import type { BslMetadataObject, BslMetadataName, CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
-	PairStatus, ProjectRef, PropertyCoverage, RuleInput, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan } from './types';
+	PairStatus, ProjectRef, PropertyCoverage, RuleInput, RuleIssue, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan } from './types';
 
 export type { WorkerBslReadPlan } from './types';
 
@@ -49,12 +49,13 @@ export interface WorkerResult {
 	readonly pairs: readonly WorkerPair[];
 	readonly bslRead?: WorkerBslReadReceipt;
 }
-export interface WorkerPair extends PropertyCoverage {
+export type CompactIssue = RuleIssue & Pick<Issue, 'id' | 'ruleId'>;
+export interface WorkerPair<T extends CompactIssue = Issue> extends PropertyCoverage {
 	readonly ruleId: string;
 	readonly definitionRevision: number;
 	readonly settingsRevision: string;
 	readonly status: PairStatus;
-	readonly issues: readonly Issue[];
+	readonly issues: readonly T[];
 	readonly sourceVersion: string;
 	readonly usedInputs: readonly RuleInput[];
 	readonly usedRelatedUris: readonly string[];

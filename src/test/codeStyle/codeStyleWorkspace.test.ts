@@ -157,11 +157,17 @@ suite('Code Style: интеграция в рабочей области VS Code
 			let finished = false;
 			const waiting = ready().then(result => { finished = true; return result; });
 			await gate.entered.promise;
+			const page = service.dispatch('listIssues', { action: 'listIssues', limit: 1 }, root);
 			assert.equal(await code(key, disabledRule.revision), 'staleCursor');
 			assert.equal(finished, false);
 			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
 			gate.continue.resolve();
-			assert.equal((await waiting).issues[0].severity, 'hint');
+			const updated = await waiting;
+			assert.equal(updated.issues[0].severity, 'hint');
+			const answer = await page;
+			assert.equal(answer.success, true, JSON.stringify(answer.error));
+			assert.equal(answer.incomplete, false);
+			assert.equal((answer.data as { total: number }).total, updated.issues.length);
 			gate = undefined;
 			const refreshed = await ready();
 
@@ -223,6 +229,117 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await Promise.all([file, skip, missing, related].map(uri => fs.rm(uri.fsPath, { force: true })));
 		}
 	});
+
+	for (const scanOnSave of [false, true]) {
+		test('ID-042-03-0001/10-0002: появление XML для двух правил БСП в панели и MCP, scanOnSave=' + scanOnSave, async function () {
+			this.timeout(15_000);
+			const folder = folderUri('standalone'), root = folder.fsPath, key = projectKeyOf(root);
+			const name = 'Late' + randomUUID().replaceAll('-', '');
+			const moduleDir = vscode.Uri.joinPath(folder, 'CommonModules', name);
+			const file = vscode.Uri.joinPath(moduleDir, 'Ext', 'Module.bsl');
+			const xml = vscode.Uri.joinPath(folder, 'CommonModules', name + '.xml');
+			const neighbor = vscode.Uri.joinPath(folder, name + '.bsl');
+			const ids = ['bsp-user-messages', 'bsp-predefined-values'];
+			const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+			const rules = 'codeStyle.projectRules', auto = 'codeStyle.scanOnSave';
+			const previous = cfg.inspect(rules)?.globalValue, previousAuto = cfg.inspect(auto)?.globalValue;
+			const storage = await createTestWorkspace({ template: 'empty-project' });
+			const context = createMockExtensionContext(root);
+			let service: CodeStyleService | undefined, loader: UserRuleLoader | undefined, tree: IssuesTreeProvider | undefined;
+			try {
+				await cfg.update(auto, scanOnSave, vscode.ConfigurationTarget.Global);
+				await cfg.update(rules, { [key]: {
+					'common-module-type': { enabled: false }, 'db-object-anyref-type': { enabled: false },
+					'db-object-ref-non-ref-type': { enabled: false }, [ids[1]]: { severity: 'hint' },
+				} }, vscode.ConfigurationTarget.Global);
+				await listCandidates();
+				service = new CodeStyleService(context);
+				loader = new UserRuleLoader(new UserRuleStorage(vscode.Uri.file(storage)), service);
+				for (const id of ids) {
+					const script = vscode.Uri.file(fixturePath('../../../user-rules', id + '.js'));
+					assert.equal((await loader.importScript(script)).status, 'added');
+				}
+				await service['events']['projects'].ready;
+				// Deliver creation explicitly so delayed native events from other tests cannot invalidate the full scan.
+				service['events'].knownProject(key)!.watchers?.dispose();
+				await fs.mkdir(path.dirname(file.fsPath), { recursive: true });
+				await fs.writeFile(file.fsPath, 'Message("😀"); Message("hello");\nPredefinedValue("Catalog.X.Default");');
+				await fs.writeFile(neighbor.fsPath, 'Message("neighbor");');
+				const full = await service.scanProject(root);
+				assert.equal(full.status, 'completed', JSON.stringify(full.errors));
+				const initial = service.getIssues({ projectKey: key }).issues;
+				assert.equal(initial.length, 3);
+				const other = initial.find(issue => canonicalFileUri(issue.location.uri) === canonicalFileUri(neighbor.toString()));
+				assert.ok(other);
+				const targetKey = initial.find(issue => issue !== other)!.targetKey;
+				const page = (cursor?: string) => service!.dispatch('listIssues', {
+					action: 'listIssues', detail: 'full', filters: { ruleIds: ids }, limit: 1, ...(cursor && { cursor }),
+				}, root);
+				const first = await page();
+				assert.equal(first.success, true, JSON.stringify(first.error));
+				const { nextCursor } = first.data as { nextCursor: string };
+				assert.ok(nextCursor);
+				tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
+				const panel = () => tree!.getChildren().flatMap(group => tree!.getChildren(group))
+					.flatMap(rule => tree!.getChildren(rule)).flatMap(file => childrenOfKind(tree!, 'issue', file)).map(node => node.issue);
+				assert.equal(panel().length, initial.length);
+				const runs = new Map<string, ScanResult>();
+				service.onDidChangeScanState(scan => { if (scan.projectKey === key) { runs.set(scan.runId, scan); } });
+				await saveAndObserveBsl(service, xml,
+					'<CommonModule><Properties><ClientManagedApplication>true</ClientManagedApplication></Properties></CommonModule>', true);
+				assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
+				if (!scanOnSave) {
+					assert.deepEqual(panel(), [other]);
+					assert.equal((await page()).error?.code, 'resultsUnavailable');
+					assert.equal(runs.size, 0);
+					const repeat = await service.scan({ projectRoot: root, mode: 'partial', targetKeys: [targetKey], ruleIds: ids });
+					assert.equal(repeat.status, 'completed', JSON.stringify(repeat.errors));
+				}
+				const snapshot = await service.readIssueSnapshot(key);
+				assert.equal(snapshot.status, 'ready', JSON.stringify(snapshot));
+				assert.equal(snapshot.snapshot.targets.size, 2);
+				const current = snapshot.snapshot.issues;
+				assert.deepEqual(current.filter(issue => issue.id === other.id), [other]);
+				assert.deepEqual(current.filter(issue => issue.ruleId === ids[1]).map(issue => issue.severity), ['hint']);
+				assert.equal(current.length, 4);
+				const visible = panel();
+				assert.equal(visible.length, current.length);
+				assert.deepEqual(new Set(visible), new Set(current));
+				const expected = current.filter(issue => issue.targetKey === targetKey).sort((a, b) =>
+					a.location.range.start.line - b.location.range.start.line || a.location.range.start.character - b.location.range.start.character);
+				assert.deepEqual(expected.map(issue => issue.ruleId), [ids[0], ids[0], ids[1]]);
+				assert.equal(expected[1].location.range.start.character, 'Message("😀"); '.length);
+				let cursor: string | undefined;
+				for (const issue of [...expected, other]) {
+					const result = await page(cursor);
+					assert.equal(result.success, true, JSON.stringify(result.error));
+					const { items, nextCursor } = result.data as {
+						items: { issueId: string; message: string; range: { start: { column: number } } }[];
+						nextCursor?: string;
+					};
+					assert.deepEqual(items.map(item => [item.issueId, item.message, item.range.start.column]),
+						[[issue.id, issue.message, issue.location.range.start.character + 1]]);
+					cursor = nextCursor;
+				}
+				assert.equal(cursor, undefined);
+				assert.equal(runs.size, 1);
+				const [run] = runs.values();
+				assert.equal(run.requested.mode, 'partial');
+				assert.deepEqual(run.pairs.map(pair => [pair.targetKey, pair.ruleId, pair.status]),
+					[[targetKey, ids[1], 'completed'], [targetKey, ids[0], 'completed']]);
+			} finally {
+				tree?.dispose();
+				loader?.dispose();
+				await service?.dispose();
+				await cfg.update(rules, previous, vscode.ConfigurationTarget.Global);
+				await cfg.update(auto, previousAuto, vscode.ConfigurationTarget.Global);
+				await fs.rm(moduleDir.fsPath, { recursive: true, force: true });
+				await fs.rm(xml.fsPath, { force: true });
+				await fs.rm(neighbor.fsPath, { force: true });
+				await cleanupTestWorkspace(storage);
+			}
+		});
+	}
 
 	test('ID-023-04-0008/0010: режим Git без панели обрабатывает переход, ошибку, восстановление и commit', async function () {
 		this.timeout(30_000);

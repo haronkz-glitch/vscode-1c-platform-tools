@@ -15,9 +15,9 @@ export function gitErrorKey(error: CodeStyleError): string {
 }
 
 export function gitCoverage(check: CheckScope, enabled: (sourceKey: string) => boolean,
-	request?: ScanScope, filter?: IssueFilter): { errors: CodeStyleError[]; available: boolean } {
+	request?: ScanScope, filter?: IssueFilter, failures = check.git?.errors): { errors: CodeStyleError[]; available: boolean } {
 	const git = check.git;
-	if (check.mode !== 'changes' || !git) { return { errors: [], available: false }; }
+	if (check.mode !== 'changes' || !git || !failures) { return { errors: [], available: false }; }
 	const sources = git.sources.filter(source => enabled(source.sourceKey) &&
 		(!request?.sourceKeys || request.sourceKeys.includes(source.sourceKey)) &&
 		(!filter?.sourceKey || filter.sourceKey === source.sourceKey));
@@ -25,7 +25,7 @@ export function gitCoverage(check: CheckScope, enabled: (sourceKey: string) => b
 	const selectedKeys = new Set(sources.flatMap(source => source.repositoryKeys));
 	if (request?.mode !== 'partial' && !filter?.uri && !filter?.targetKey) {
 		return {
-			errors: git.errors.filter(error => error.sourceKey ? sourceKeys.has(error.sourceKey) :
+			errors: failures.filter(error => error.sourceKey ? sourceKeys.has(error.sourceKey) :
 				!filter?.sourceKey && !request?.sourceKeys),
 			available: git.repositories.some(repository => selectedKeys.has(repository.repositoryKey) && repository.state === 'available'),
 		};
@@ -52,7 +52,7 @@ export function gitCoverage(check: CheckScope, enabled: (sourceKey: string) => b
 		const key = keyOfPath(file);
 		const owner = repositoryOwner(repositories, key);
 		let blocked = false;
-		for (const error of git.errors) {
+		for (const error of failures) {
 			if (error.sourceKey && error.sourceKey !== source.key) { continue; }
 			const failed = error.path && keyOfPath(error.path);
 			const matches = error.repositoryKey ? error.repositoryKey === owner?.key : failed &&

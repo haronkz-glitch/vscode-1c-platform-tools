@@ -174,6 +174,7 @@ export class TargetSources {
 		if (pair.usedInputs.includes('target') && !targetRead || pair.usedInputs.includes('configuration') && !this.configurationRead) {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
 		}
+		if (!this.configuration && !pair.missingCommonModule && !pair.usedRelatedUris.length) { return []; }
 		const used = new Set(pair.usedRelatedUris);
 		let missing: string | undefined;
 		if (pair.missingCommonModule) {

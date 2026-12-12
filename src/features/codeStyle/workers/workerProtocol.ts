@@ -1,5 +1,7 @@
 import { isAbsolute } from 'node:path';
-import type { DecodedBslTarget, ExecuteTarget, RequestSource, SourceRequest, SourceValue, WorkerBslReadReceipt, WorkerResult } from '../core/targetData';
+import { completeIssue, validIssueLocation } from '../core/completeIssue';
+import type { CompactIssue, DecodedBslTarget, ExecuteTarget, RequestSource, SourceRequest, SourceValue,
+	WorkerBslReadReceipt, WorkerPair, WorkerResult } from '../core/targetData';
 import type { CancellationToken } from 'vscode';
 
 export type { ExecuteTarget, RequestSource as ReadSource, SourceRequest, SourceValue, WorkerPair, WorkerResult } from '../core/targetData';
@@ -11,8 +13,13 @@ export interface WorkerIdentity {
 export interface Assignment extends WorkerIdentity {
 	readonly taskId: number;
 }
+type RuleMap = ReadonlyMap<string, ExecuteTarget['rules'][number]>;
+interface CompactResult {
+	readonly pairs: readonly WorkerPair<CompactIssue>[];
+	readonly bslRead?: WorkerBslReadReceipt;
+}
 export type Execute = (task: ExecuteTarget, token: CancellationToken,
-	ruleToken: (id: string) => CancellationToken, source: RequestSource, bslTiming?: WorkerBslTiming) => Promise<WorkerResult>;
+	ruleToken: (id: string) => CancellationToken, source: RequestSource, bslTiming?: WorkerBslTiming) => Promise<CompactResult>;
 
 export type HostMessage =
 	| (Assignment & { type: 'execute'; task: ExecuteTarget; flags: SharedArrayBuffer; measure: boolean })
@@ -40,7 +47,7 @@ export interface WorkerTiming extends Readonly<WorkerBslTiming> {
 export type WorkerMessage =
 	| (WorkerIdentity & { type: 'ready' })
 	| (Assignment & { type: 'sourceRequest'; ruleId: string; requestId: number; request: SourceRequest })
-	| (Assignment & WorkerResult & { type: 'result'; targetKey: string; projectKey: string; sourceKey: string;
+	| (Assignment & CompactResult & { type: 'result'; targetKey: string; projectKey: string; sourceKey: string;
 		timing?: WorkerTiming });
 
 export function validBslInput(task: ExecuteTarget): boolean {
@@ -55,7 +62,7 @@ export function validBslInput(task: ExecuteTarget): boolean {
 		input.prefetchTarget === task.rules.some(ref => ref.prefetchBslTarget === true));
 }
 
-export function validBslRead(task: ExecuteTarget, result: WorkerResult): boolean {
+export function validBslRead(task: ExecuteTarget, result: Pick<WorkerResult, 'bslRead'>): boolean {
 	if (!task.bslInput) { return !('bslRead' in result); }
 	const receipt: WorkerBslReadReceipt | undefined = result.bslRead;
 	if (!receipt || typeof receipt !== 'object') { return false; }
@@ -67,7 +74,7 @@ export function validBslRead(task: ExecuteTarget, result: WorkerResult): boolean
 }
 
 export function validResultPairs(task: ExecuteTarget, msg: Extract<WorkerMessage, { type: 'result' }>,
-	ids: ReadonlyMap<string, ExecuteTarget['rules'][number]>): boolean {
+	ids: RuleMap): boolean {
 	return msg.projectKey === task.project.key && msg.targetKey === task.target.targetKey &&
 		msg.sourceKey === task.target.sourceKey && Array.isArray(msg.pairs) && msg.pairs.length === ids.size &&
 		new Set(msg.pairs.map(pair => pair.ruleId)).size === ids.size && msg.pairs.every(pair => {
@@ -78,6 +85,30 @@ export function validResultPairs(task: ExecuteTarget, msg: Extract<WorkerMessage
 				(pair.missingCommonModule === undefined || pair.missingCommonModule === true) &&
 				['completed', 'error', 'stale', 'unsupported', 'skipped', 'cancelled'].includes(pair.status);
 		});
+}
+
+function validCompactIssue(issue: CompactIssue): boolean {
+	const related = issue?.relatedLocations;
+	if (related !== undefined) {
+		if (!Array.isArray(related)) { return false; }
+		for (const location of related) { if (!validIssueLocation(location)) { return false; } }
+	}
+	return typeof issue?.id === 'string' && typeof issue.ruleId === 'string' &&
+		typeof issue.message === 'string' && validIssueLocation(issue.location) &&
+		!('area' in issue || 'category' in issue || 'severity' in issue || 'projectKey' in issue ||
+			'sourceKey' in issue || 'targetKey' in issue || 'sourceKind' in issue || 'sourceVersion' in issue);
+}
+
+export function restoreResult(task: ExecuteTarget, { pairs, bslRead }: CompactResult, ids: RuleMap): WorkerResult {
+	for (const pair of pairs) {
+		if (!pair.issues.length) { continue; }
+		const { settings } = ids.get(pair.ruleId)!;
+		for (const issue of pair.issues) {
+			if (!validCompactIssue(issue)) { throw new Error('Некорректное замечание Worker.'); }
+			completeIssue(issue, task.target, settings, task.sourceVersion);
+		}
+	}
+	return (bslRead ? { pairs, bslRead } : { pairs }) as WorkerResult;
 }
 
 export function isDecodedBslTarget(value: unknown): value is DecodedBslTarget {

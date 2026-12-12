@@ -6,7 +6,7 @@ import { sameOrUnder } from '../../../shared/projectLayout';
 import { logger } from '../../../shared/logger';
 import { affectsProjectLayout, onDidChangeProjectLayout, type ProjectLayoutChange } from '../../../shared/projectLayoutWatch';
 import { onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
-import { codeStyleProjectRoots, isExcludedBslFile, prepareProjectSources, projectsForWorkspace, sourceRoots, workspaceProjectResolutions,
+import { codeStyleProjectRoots, prepareProjectSources, projectsForWorkspace, sourceRoots, workspaceProjectResolutions,
 	type PreparedProjectSources } from '../sources/projectSource';
 import { projectKeyOf } from './identity';
 import type { RuleRegistry } from './ruleRegistry';
@@ -359,7 +359,7 @@ export class EventProjects implements vscode.Disposable {
 			this.store.invalidateLayout(project.key, (target, dependencies) => {
 				const file = vscode.Uri.parse(target.uri).fsPath;
 				return owns(file, target.sourceKey) &&
-					(target.sourceKind !== 'bsl' || !isExcludedBslFile(project, file)) &&
+					(target.sourceKind !== 'bsl' || !paths.excludedDirectory(path.dirname(file))) &&
 					dependencies.every(uri => {
 						const dependency = vscode.Uri.parse(uri).fsPath;
 						return owns(dependency, previousOwner(dependency));

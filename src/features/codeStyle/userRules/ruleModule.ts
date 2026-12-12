@@ -4,6 +4,10 @@ import { readFileSync } from 'node:fs';
 import { validateRule } from '../core/validateRule';
 import type { RuleDefinition } from '../core/types';
 
+export function forgetRuleModule(moduleId: string): void {
+	delete require.cache[moduleId];
+}
+
 export function fingerprint(path: string): string {
 	const bytes = readFileSync(path);
 	if (!isUtf8(bytes)) { throw new Error(`Скрипт должен быть в кодировке UTF-8: ${path}`); }

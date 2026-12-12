@@ -137,22 +137,37 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.deepEqual(await storage.list(), []);
 	});
 
-	test('Файловая ревизия использует новый CommonJS-код и выдерживает позднюю инвалидацию', async () => {
-		const uri = await write(script('cached', 'Первая версия'), 'revision.cjs');
+	test('ID-042-11-0001: файловая ревизия выдерживает отказ замены и позднюю инвалидацию', async () => {
+		const marker = path.join(root, 'executed.txt');
+		const count = `require('node:fs').appendFileSync(${JSON.stringify(marker)}, 'x');`;
+		const uri = await write(count + script('cached', 'Первая версия'), 'revision.cjs');
+		const moduleId = nativeRequire.resolve(uri.fsPath);
 		const cache = new WorkerRules();
 		const first = { kind: 'module', id: 'cached', path: uri.fsPath,
 			fingerprint: fingerprint(uri.fsPath), definitionRevision: 1 } as const;
 		const definition = cache.load(first);
 		assert.equal(definition.title, 'Первая версия');
 		assert.strictEqual(cache.load(first), definition);
-		await fs.writeFile(uri.fsPath, script('cached', 'Вторая версия'));
+		const previous = nativeRequire.cache[moduleId];
+		assert.strictEqual(previous?.exports, definition);
+		for (const broken of ['throw Error("broken");', script('other')]) {
+			await fs.writeFile(uri.fsPath, count + broken);
+			assert.throws(() => cache.load({ ...first, definitionRevision: 2, fingerprint: fingerprint(uri.fsPath) }),
+				/broken|Поле id/);
+			assert.strictEqual(nativeRequire.cache[moduleId], previous);
+			assert.strictEqual(cache.load(first), definition);
+		}
+		await fs.writeFile(uri.fsPath, count + script('cached', 'Вторая версия'));
 		assert.throws(() => cache.load({ ...first, definitionRevision: 2 }), { code: 'userRuleVersionMismatch' });
 		const second = { ...first, fingerprint: fingerprint(uri.fsPath), definitionRevision: 2 };
 		const updated = cache.load(second);
 		assert.equal(updated.title, 'Вторая версия');
 		cache.invalidate(first.id, first.definitionRevision);
 		assert.strictEqual(cache.load(second), updated);
+		assert.strictEqual(nativeRequire.cache[moduleId]?.exports, updated);
+		assert.equal(await fs.readFile(marker, 'utf8'), 'xxxx');
 		cache.invalidate(second.id, second.definitionRevision);
+		assert.equal(nativeRequire.cache[moduleId], undefined);
 	});
 
 	test('Кеш модуля разделяет определение между проектами и применяет настройки текущей цели', async () => {

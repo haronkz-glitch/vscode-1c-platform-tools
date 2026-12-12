@@ -1,6 +1,6 @@
 import { runTarget } from '../core/targetRunner';
 import { sourceError } from '../core/sourceError';
-import type { Resource, RuleRef, WorkerBslReadReceipt, WorkerPair } from '../core/targetData';
+import type { CompactIssue, Resource, RuleRef, WorkerBslReadReceipt, WorkerPair } from '../core/targetData';
 import type { TargetSnapshot } from '../core/types';
 import { createWorkerBslInput } from './workerBslInput';
 import type { Execute } from './workerProtocol';
@@ -11,9 +11,9 @@ const rules = new WorkerRules();
 const load = (ref: RuleRef) => rules.load(ref);
 
 const execute: Execute = async (task, token, ruleToken, source, timing) => {
-	if (!task.bslInput) { return { pairs: await runTarget(task, task.rules, load, token, ruleToken, source) }; }
+	if (!task.bslInput) { return { pairs: await runTarget(task, task.rules, load, token, ruleToken, source, 'compact') }; }
 	const session = createWorkerBslInput(task, task.bslInput, token, source, timing);
-	let pairs: WorkerPair[];
+	let pairs: WorkerPair<CompactIssue>[];
 	let bslRead: WorkerBslReadReceipt;
 	try {
 		let prefetched: Resource<TargetSnapshot> | undefined;
@@ -30,7 +30,7 @@ const execute: Execute = async (task, token, ruleToken, source, timing) => {
 		const data = !token.isCancellationRequested && prefetched
 			? { ...task, prefetched: { ...task.prefetched, target: prefetched } } : task;
 		pairs = await runTarget(data, task.rules, load, token, ruleToken,
-			(ruleId, request) => request.kind === 'readTarget' ? session.readTarget(ruleId) : source(ruleId, request));
+			(ruleId, request) => request.kind === 'readTarget' ? session.readTarget(ruleId) : source(ruleId, request), 'compact');
 	} finally {
 		bslRead = await session.finish();
 	}

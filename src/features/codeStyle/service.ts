@@ -91,7 +91,8 @@ export class CodeStyleService implements vscode.Disposable {
 		registerRules(this.rules);
 		registerActions(this.actions);
 		this.settings = new SettingsProvider(this.rules, (root, state) => this.events.applyRuleSettings(root, state));
-		this.store.setRevisionResolver((root, ruleId) => this.settings.revisionFor(root, ruleId));
+		this.store.setRevisionResolver((root, ruleId) => this.settings.revisionFor(root, ruleId),
+			root => this.settings.revisionsFor(root));
 		const inventoryRevision = (key: string) => this.store.inventoryRevision(key);
 		const metadata = new MetadataSourceProvider(context, inventoryRevision);
 		const queryMetadata = new QueryMetadataSource(context, metadata, inventoryRevision);
@@ -341,10 +342,12 @@ export class CodeStyleService implements vscode.Disposable {
 	}
 	readIssueSnapshot(projectKey: string, expectedRevision?: string): Promise<IssueReadResult> {
 		const { instance, events, modes, rules, scheduler, settings, store } = this;
-		return this.issueReadiness.read(() => inspectIssueResults(projectKey,
-			{ instance, events, modes, rules, scheduler, settings, store, listRules: () => this.listRules(),
-				isUpdatingRule: id => [...this.ruleUpdates].some(work => work.id === id &&
-					(!work.projects || work.projects.has(projectKey))) }), expectedRevision, projectKey);
+		const inspect = () => inspectIssueResults(projectKey, {
+			instance, events, modes, rules, scheduler, settings, store, listRules: () => this.listRules(),
+			isUpdatingRule: id => [...this.ruleUpdates].some(work => work.id === id &&
+				(!work.projects || work.projects.has(projectKey))),
+		}, expectedRevision !== undefined);
+		return this.issueReadiness.read(inspect, expectedRevision, projectKey);
 	}
 	scan(scope: ScanScope): Promise<ScanResult> { return this.modes.scan(scope); }
 	scanProject(projectRoot: string, ruleIds?: readonly string[]): Promise<ScanResult> {
@@ -352,9 +355,6 @@ export class CodeStyleService implements vscode.Disposable {
 	}
 	scanFiles(projectRoot: string, files: readonly string[], ruleIds?: readonly string[]): Promise<ScanResult> {
 		return this.scan({ projectRoot, mode: 'partial', files, ruleIds });
-	}
-	scanTargets(projectRoot: string, targetKeys: readonly string[], ruleIds?: readonly string[]): Promise<ScanResult> {
-		return this.scan({ projectRoot, mode: 'partial', targetKeys, ruleIds });
 	}
 	listActions(): readonly ActionDefinition[] { return this.actions.list(); }
 	dispatch(actionId: string, payload: unknown, projectRoot: string, tool?: ActionTool): Promise<ActionResult> {

@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import type { CancellationToken } from 'vscode';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
-import type { ExecuteTarget, SourceValue, WorkerResult } from '../../features/codeStyle/workers/workerProtocol';
+import type { ExecuteTarget, HostMessage, SourceValue, WorkerMessage, WorkerResult } from '../../features/codeStyle/workers/workerProtocol';
 import type { RangeDto } from '../../features/codeStyle/core/types';
 import { RULE_CONTEXT_METHODS } from '../../features/codeStyle/core/types';
 import { PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleVersions';
@@ -143,6 +143,34 @@ test('ID-039-02-0001: Worker validates each new revision before check and contin
 	}
 });
 
+test('ID-042-11-0001: invalidation waits for the active check and never removes a later revision', async t => {
+	const pool = open(t, 1);
+	await pool.start();
+	const file = path.join(await tempDir(t), 'revision.cjs');
+	const version = async (definitionRevision: number) => {
+		await fs.writeFile(file, `module.exports = { ...require(${JSON.stringify(fixture)}), async check(ctx) {
+			const issues = await require(${JSON.stringify(fixture)}).check(ctx);
+			if (require.cache[__filename] !== module) { throw Error('evicted during check'); }
+			issues[0].message = '${definitionRevision}';
+			return issues;
+		} };`);
+		return { ...ref, definitionRevision, path: file, fingerprint: fingerprint(file) };
+	};
+	const first = await version(1);
+	let second!: Awaited<ReturnType<typeof version>>;
+	const result = await pool.execute({ ...task, rules: [first] }, never, () => never, async () => {
+		second = await version(2);
+		pool.invalidateRules(first.id, first.definitionRevision);
+		return snapshot;
+	});
+	assert.equal(result.pairs[0].issues[0].message, '1');
+	const next = () => pool.execute({ ...task, rules: [second] }, never, () => never, async () => snapshot);
+	assert.equal((await next()).pairs[0].issues[0].message, '2');
+	pool.invalidateRules(first.id, first.definitionRevision);
+	await fs.unlink(file);
+	assert.equal((await next()).pairs[0].issues[0].message, '2');
+});
+
 test('one loaded block-blank-lines module uses each project’s effective threshold in Worker and Host', { timeout: 10_000 }, async t => {
 	const pool = open(t, 1);
 	await pool.start();
@@ -224,6 +252,35 @@ test('cancellation drains source I/O and an earlier timer cannot kill a reused w
 	finishRead(snapshot);
 	await check;
 	valueOf(await next);
+});
+
+test('ID-042-03-0002: late reads are suppressed only after full cancellation', { timeout: 15_000 }, async t => {
+	const pool = open(t, 1);
+	await pool.start();
+	const file = path.join(await tempDir(t), 'neighbor.cjs');
+	await fs.writeFile(file, `module.exports = { ...require(${JSON.stringify(fixture)}), id: 'neighbor' };`);
+	const neighbor = { ...ref, id: 'neighbor', path: file, fingerprint: fingerprint(file) };
+	const input = { ...task, rules: [ref, neighbor] };
+	const sent = t.mock.method(Worker.prototype, 'postMessage');
+	for (const fail of [false, true]) {
+		const stop = cancellation();
+		await assert.rejects(pool.execute(input, stop.token, () => never, async () => {
+			stop.cancel();
+			if (fail) { throw new Error('late rejection'); }
+			return snapshot;
+		}), { code: 'cancelled' });
+		assert.equal(pool.restoreAndCountAvailable(), 1);
+	}
+	const replies = () => sent.mock.calls.filter(call => call.arguments[0].type === 'sourceResponse');
+	assert.equal(replies().length, 0);
+	const partial = cancellation();
+	const { pairs } = await pool.execute(input, never, id => id === ref.id ? partial.token : never, async () => {
+		partial.cancel();
+		return snapshot;
+	});
+	assert.equal(replies().length, 1);
+	assert.equal(pairs[0].status, 'cancelled');
+	valueOf({ pairs: [pairs[1]] });
 });
 
 test('repeated failure without a successful target disables the pool and lost checks do not repeat', { timeout: 15_000 }, async t => {
@@ -708,7 +765,7 @@ function answer(msg, extra) {
 		targetKey: task.target.targetKey, projectKey: task.project.key, sourceKey: task.target.sourceKey,
 		pairs: task.rules.map(rule => ({ ruleId: rule.id, definitionRevision: rule.definitionRevision,
 			settingsRevision: rule.settings.revision, sourceVersion: task.sourceVersion, status: rule.status ?? 'completed',
-			issues: [], usedInputs: [], usedRelatedUris: [] })), ...extra });
+			issues: rule.issues ?? [], usedInputs: [], usedRelatedUris: [] })), ...extra });
 }
 function request(msg, requestId, data, ruleId = 'worker-probe') {
 	parentPort.postMessage({ ...workerData, type: 'sourceRequest', taskId: msg.taskId,
@@ -726,11 +783,25 @@ parentPort.on('message', msg => {
 	return pool;
 }
 
-test('ID-038-03-0001: пары проверяются по идентификатору, порядок сохраняется', { timeout: 15_000 }, async t => {
-	const input = { ...task, rules: [ref, { ...ref, id: 'other' }] };
+test('ID-038-03-0001 ID-042-03-0001: пары восстанавливаются по идентификатору, порядок сохраняется', { timeout: 15_000 }, async t => {
+	const position = { line: 1, character: 2 };
+	const location = { uri, range: { start: position, end: position } };
+	const issue = { message: 'text', location, id: 'hash', ruleId: 'changed' };
+	const input = { ...task, rules: [{ ...ref, issues: [issue] }, { ...ref, id: 'other',
+		issues: [{ ...issue, id: 'other-hash' }],
+		settings: { ...settings, area: 'queries', category: 'performance', severity: 'hint', revision: 'r2' } }] } as const;
 	const pool = await protocolProbe(t, 'msg.task.rules.reverse(); answer(msg);');
 	const result = await pool.execute(input, never, () => never, unexpectedSource);
 	assert.deepEqual(result.pairs.map(pair => pair.ruleId), ['other', ref.id]);
+	for (const [index, rule] of [...input.rules].reverse().entries()) {
+		const { area, category, severity } = rule.settings;
+		const { projectKey, sourceKey, targetKey, sourceKind } = task.target;
+		const expected = { ...rule.issues[0], area, category, severity, projectKey, sourceKey, targetKey, sourceKind,
+			sourceVersion: task.sourceVersion };
+		const actual = result.pairs[index].issues[0];
+		assert.deepEqual(actual, expected);
+		assert.deepEqual(Object.keys(actual), Object.keys(expected));
+	}
 	for (const change of [
 		'first.id = second.id', 'first.id = "unknown"', 'first.definitionRevision++',
 		'first.settings.revision = "old"', 'first.status = "unknown"', 'task.sourceVersion = "old"', 'task.target.targetKey = "other"',
@@ -740,6 +811,47 @@ test('ID-038-03-0001: пары проверяются по идентифика�
 			{ code: 'workerFailed', message: /пакет результатов Worker/ });
 		await invalid.dispose();
 	}
+	for (const change of ['item.sourceVersion = "forged"', 'delete item.message', 'delete item.location',
+		'delete item.location.uri', 'delete item.location.range.end.character', 'item.location.uri = "untitled:x"',
+		'item.relatedLocations = {}', 'item.relatedLocations = new Array(1)',
+		'item.relatedLocations = [{ ...item.location, uri: "untitled:x" }]']) {
+		const corrupt = await protocolProbe(t, `const item = msg.task.rules[1].issues[0]; ${change}; answer(msg);`);
+		await assert.rejects(corrupt.execute(input, never, () => never, unexpectedSource),
+			{ code: 'workerFailed', message: /замечание Worker/ });
+		await corrupt.dispose();
+	}
+});
+
+test('ID-042-03-0001: Worker sends normalized IDs and no pair fields, Host restores exact keys', async t => {
+	const file = path.join(await tempDir(t), 'changed-id.cjs');
+	await fs.writeFile(file, `module.exports = { ...require(${JSON.stringify(fixture)}), check(ctx) {
+		let reads = 0;
+		Object.defineProperty(this, 'id', { get: () => 'changed-' + ++reads });
+		const point = { line: 0, character: 2 };
+		const location = { uri: ctx.target.uri, range: { start: point, end: point } };
+		const issue = { message: '😀', anchor: 'repeat', location, relatedLocations: [location] };
+		return { issues: [issue, issue], checkedPropertyKeys: ['p'], unverifiedPropertyKeys: ['q'] };
+	} };`);
+	const rule = { ...ref, path: file, fingerprint: fingerprint(file) };
+	const input = { ...task, rules: [rule] };
+	const host = await runTarget(input, input.rules, () => exportedRule(require(file)).rule, never, () => never, unexpectedSource);
+	t.after(() => { delete require.cache[file]; });
+	const pool = open(t, 1);
+	await pool.start();
+	let wireKeys: string[][] = [];
+	const post = Worker.prototype.postMessage;
+	t.mock.method(Worker.prototype, 'postMessage', function (this: Worker, msg: HostMessage) {
+		this.prependOnceListener('message', (response: WorkerMessage) => {
+			if (response.type === 'result') { wireKeys = response.pairs[0].issues.map(issue => Object.keys(issue)); }
+		});
+		post.call(this, msg);
+	});
+	const { pairs } = await pool.execute(input, never, () => never, unexpectedSource);
+	assert.deepEqual(pairs, host);
+	assert.deepEqual(pairs[0].issues.map(issue => issue.ruleId), ['changed-2', 'changed-4']);
+	const keys = host[0].issues.map(issue => Object.keys(issue));
+	assert.deepEqual(pairs[0].issues.map(issue => Object.keys(issue)), keys);
+	assert.deepEqual(wireKeys, keys.map(fields => fields.slice(0, -8)));
 });
 
 test('ID-038-03-0002: неверный ruleId и повторный requestId не доходят до источника', { timeout: 15_000 }, async t => {

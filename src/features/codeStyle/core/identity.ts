@@ -1,10 +1,8 @@
 import { compareText } from './stableIdentity';
-import { normalizeLocation } from './normalizeIssues';
-export { compareText, stableHash, stableIssueId } from './stableIdentity';
+export { compareText, stableHash, stableHashParts, stableIssueId } from './stableIdentity';
 import * as vscode from 'vscode';
-import * as path from 'node:path';
-import { directoryKey, sameOrUnder } from '../../../shared/projectLayout';
-import type { IssueLocation, ProjectRef, SourceRef, TargetDescriptor } from './types';
+import { directoryKey } from '../../../shared/projectLayout';
+import type { ProjectRef, SourceRef, TargetDescriptor } from './types';
 
 export const keyOfPath = (file: string): string => directoryKey(file);
 /** Normalize file URI spelling and Windows path case for indexing and dependency tracking. */
@@ -23,19 +21,6 @@ export const targetKeyOf = (source: Pick<SourceRef, 'key'>, kind: string, uri: s
 export const targetKeyOfPathKey = (source: Pick<SourceRef, 'key'>, kind: string, fileKey: string): string =>
 	`${source.key}|${kind}|${fileKey}`;
 
-export function within(file: string, root: string): boolean {
-	return sameOrUnder(file, root);
-}
-export function safeResolve(root: string, candidate: string): string {
-	const resolved = path.resolve(root, candidate);
-	if (!within(resolved, root)) {
-		throw new Error('Путь выходит за границу источника.');
-	}
-	return resolved;
-}
-export function normalizeIssueLocation(location: IssueLocation): IssueLocation {
-	return normalizeLocation(location, canonicalFileUri);
-}
 export function targetCompare(a: TargetDescriptor, b: TargetDescriptor): number {
 	return compareText(a.sourceKey, b.sourceKey) || compareText(a.targetKey, b.targetKey);
 }

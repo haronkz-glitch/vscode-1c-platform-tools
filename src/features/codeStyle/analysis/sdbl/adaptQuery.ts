@@ -39,16 +39,20 @@ function validateTree(root: Node, text: string, checkCancellation: () => void): 
 			if (node.isError || node.isMissing) { return 'parse-error'; }
 			if (!tooDeep) {
 				const depth = cursor.currentDepth;
+				const type = node.type;
 				// Sibling joins become nested left operands in the public model.
-				const joins = node.type === 'table_source' || node.type === 'join_clause' ? children(node, 'join_clause').length : 0;
+				const joins = type === 'table_source' || type === 'join_clause' ? children(node, 'join_clause').length : 0;
 				adaptationDepth[depth + 1] = adaptationDepth[depth] + 1 + joins;
 				tooDeep = adaptationDepth[depth + 1] > maxAdaptationDepth;
 			}
 			if (cursor.gotoFirstChild()) { continue; }
-			if (node.startIndex < end || node.endIndex > text.length || /\S/u.test(text.slice(end, node.startIndex))) {
+			const start = node.startIndex;
+			if (start < end) { return 'parse-error'; }
+			const nextEnd = node.endIndex;
+			if (nextEnd > text.length || /\S/u.test(text.slice(end, start))) {
 				return 'parse-error';
 			}
-			end = node.endIndex;
+			end = nextEnd;
 			while (!cursor.gotoNextSibling()) {
 				if (!cursor.gotoParent()) {
 					if (/\S/u.test(text.slice(end))) { return 'parse-error'; }
@@ -65,8 +69,8 @@ function children(node: Node, type?: string): Node[] {
 	return node.namedChildren.filter(child => !child.isExtra && (type === undefined || child.type === type));
 }
 
-function child(node: Node, type: string): Node | undefined {
-	return children(node, type)[0];
+function child(node: Node, type?: string): Node | undefined {
+	return node.namedChildren.find(child => !child.isExtra && (type === undefined || child.type === type));
 }
 
 function required(node: Node | null | undefined): Node {
@@ -279,8 +283,8 @@ class QueryAdapter {
 			periods: {
 				range: this.range(periods),
 				unit: this.identifier(field(periods, 'period')),
-				start: start ? this.expression(required(children(start)[0])) : undefined,
-				end: end ? this.expression(required(children(end)[0])) : undefined,
+				start: start ? this.expression(required(child(start))) : undefined,
+				end: end ? this.expression(required(child(end))) : undefined,
 			},
 		};
 	}
@@ -384,7 +388,7 @@ class QueryAdapter {
 
 	private expression(wrapper: Node): QueryExpression {
 		this.checkCancellation();
-		const node = wrapper.type === 'query_expression' ? required(children(wrapper)[0]) : wrapper;
+		const node = wrapper.type === 'query_expression' ? required(child(wrapper)) : wrapper;
 		const range = this.range(node);
 		switch (node.type) {
 			case 'identifier': case 'dotted_identifier': return this.name(node);
@@ -541,7 +545,7 @@ class QueryAdapter {
 	}
 
 	private type(node: Node): Extract<QueryExpression, { kind: 'cast' }>['targetType'] {
-		const nameNode = required(children(node)[0]);
+		const nameNode = required(child(node));
 		const range = this.range(node);
 		const typeKind = {
 			BOOLEAN_TYPE_KEYWORD: 'boolean', DATE_TYPE_KEYWORD: 'date',

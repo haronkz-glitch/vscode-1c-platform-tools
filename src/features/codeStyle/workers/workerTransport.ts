@@ -8,7 +8,9 @@ class FlagToken implements CancellationToken {
 	private readonly listeners = new Set<() => void>();
 	constructor(private readonly flags: Int32Array, private readonly index = 0) {}
 
-	get isCancellationRequested(): boolean { return !!(Atomics.load(this.flags, 0) || Atomics.load(this.flags, this.index)); }
+	get isCancellationRequested(): boolean {
+		return !!(Atomics.load(this.flags, 0) || (this.index && Atomics.load(this.flags, this.index)));
+	}
 	readonly onCancellationRequested: CancellationToken['onCancellationRequested'] = (fn, thisArg, disposables) => {
 		const notify = () => fn.call(thisArg, undefined);
 		const sub: Disposable = { dispose: () => { this.listeners.delete(notify); } };

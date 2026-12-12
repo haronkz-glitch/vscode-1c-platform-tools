@@ -5,7 +5,7 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.0.0',
+	version: '1.0.1',
 	minPlatformToolsVersion: '0.9.40-rev2',
 	requires: ['analyzeBsl', 'readBslMetadata', 'checkCancellation'],
 	id: 'read-attributes-by-reference',
@@ -44,9 +44,8 @@ const documentation = `Правило проверяет каждый шаг ц�
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.0.0 переводит скрипт на API 2. Общий анализатор предоставляет токены без комментариев,
-загрузчик проверяет наличие readBslMetadata, а checkCancellation прерывает проверку при отмене.
-Сохранены условия чтения метаданных, диапазоны и порядок замечаний.`;
+const changes = `Версия 1.0.1. Индексируются только границы блоков.
+Для неизвестного получателя пропускается ожидание поля.`;
 //#endregion
 
 //#region Типы значений и менеджеры
@@ -161,7 +160,8 @@ function clearStructures(environment) {
  * @param {() => void} checkCancellation
  */
 function indexTokens(model, checkCancellation) {
-	/** @type {Map<Token, number>} */
+	const { bodies, codeTokens } = model;
+	/** @type {Map<Token, number | undefined>} */
 	const indices = new Map();
 	/** @type {Map<number, Clause[]>} */
 	const groups = new Map();
@@ -172,9 +172,16 @@ function indexTokens(model, checkCancellation) {
 	/** @type {[number, string][]} */
 	const stack = [];
 
-	for (const [index, token] of model.codeTokens.entries()) {
+	for (const body of bodies) {
 		checkCancellation();
-		if (model.bodies.length) { indices.set(token, index); }
+		indices.set(body.headerStart, undefined);
+		indices.set(body.headerEnd, undefined);
+		indices.set(body.boundary, undefined);
+	}
+	for (let index = 0; index < codeTokens.length; index++) {
+		checkCancellation();
+		const token = codeTokens[index];
+		if (indices.has(token)) { indices.set(token, index); }
 		if (token.text === '(' || token.text === '[') { stack.push([index, token.text === '(' ? ')' : ']']); }
 		if (token.text === ')' || token.text === ']') {
 			const open = stack.pop();
@@ -211,12 +218,13 @@ function indexTokens(model, checkCancellation) {
 		return index;
 	}
 
-	for (const body of model.bodies) {
+	for (const body of bodies) {
 		checkCancellation();
-		const groupStart = indexOf(model.bodies[body.constructIndex].headerStart);
+		const first = bodies[body.constructIndex];
+		const groupStart = indexOf(first.headerStart);
 		const clauses = groups.get(groupStart) ?? [];
 		clauses.push({
-			kind: body.kind, start: indexOf(body.headerStart),
+			kind: body.kind, start: first === body ? groupStart : indexOf(body.headerStart),
 			content: indexOf(body.headerEnd) + 1, end: indexOf(body.boundary),
 		});
 		groups.set(groupStart, clauses);
@@ -310,12 +318,11 @@ async function check(context) {
 	}
 
 	/**
-	 * @param {Values} values
+	 * @param {Variant[]} values
 	 * @param {string} name
 	 * @returns {Promise<{ confirmed: boolean, next: Values }>}
 	 */
 	async function member(values, name) {
-		if (!values) { return { confirmed: false, next: undefined }; }
 		/** @param {Variant} value @returns {Promise<{ referenceAttribute?: boolean, next?: Values }>} */
 		async function resolveVariant(value) {
 			if (value.mode === 'structure') { return { next: value.fields.get(name) }; }
@@ -494,6 +501,7 @@ async function check(context) {
 			} else {
 				break;
 			}
+			if (!values) { continue; }
 			const access = await member(values, memberName.toLowerCase());
 			if (access.confirmed && !(write && index === end)) { report(start, receiverEnd, range, memberName); }
 			values = access.next;

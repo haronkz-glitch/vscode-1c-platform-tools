@@ -4,9 +4,8 @@ import { SourceDataError } from '../core/sourceError';
 import type { RuleRef } from '../core/targetData';
 import type { RuleDefinition } from '../core/types';
 import { registerRules } from '../rules/registerRules';
-import { exportedRule, fingerprint } from '../userRules/ruleModule';
+import { exportedRule, fingerprint, forgetRuleModule } from '../userRules/ruleModule';
 
-const nativeRequire = createRequire(__filename);
 export class WorkerRules {
 	private readonly builtins = new RuleRegistry();
 	private readonly modules = new Map<string, { revision: number; path: string; fingerprint: string; moduleId: string; definition: RuleDefinition }>();
@@ -21,12 +20,13 @@ export class WorkerRules {
 		}
 		const cached = this.modules.get(ref.id);
 		if (cached?.revision === ref.definitionRevision && cached.path === ref.path && cached.fingerprint === ref.fingerprint) { return cached.definition; }
+		const nativeRequire = createRequire(__filename);
 		const moduleId = nativeRequire.resolve(ref.path);
 		if (fingerprint(moduleId) !== ref.fingerprint) {
 			throw new SourceDataError('userRuleVersionMismatch', `Установленный скрипт ${ref.id} отличается от зарегистрированной версии.`);
 		}
 		const previous = nativeRequire.cache[moduleId];
-		delete nativeRequire.cache[moduleId];
+		forgetRuleModule(moduleId);
 		try {
 			const { rule, execution } = exportedRule(nativeRequire(moduleId), moduleId);
 			if (rule.id !== ref.id) { throw new Error(`Поле id не соответствует регистрации. Ожидалось ${ref.id}, получено ${rule.id}.`); }
@@ -36,7 +36,7 @@ export class WorkerRules {
 			return rule;
 		} catch (error) {
 			if (previous) { nativeRequire.cache[moduleId] = previous; }
-			else { delete nativeRequire.cache[moduleId]; }
+			else { forgetRuleModule(moduleId); }
 			throw error;
 		}
 	}
@@ -45,6 +45,6 @@ export class WorkerRules {
 		const cached = this.modules.get(id);
 		if (cached?.revision !== revision) { return; }
 		this.modules.delete(id);
-		delete nativeRequire.cache[cached.moduleId];
+		forgetRuleModule(cached.moduleId);
 	}
 }

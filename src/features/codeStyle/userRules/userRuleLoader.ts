@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { extname } from 'node:path';
 import { inspect } from 'node:util';
-import { exportedRule, fingerprint } from './ruleModule';
+import { exportedRule, fingerprint, forgetRuleModule } from './ruleModule';
 import type * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
@@ -11,7 +11,6 @@ import type { CodeStyleService } from '../service';
 import type { UserRuleStorage } from './userRuleStorage';
 
 const log = logger.scope('code-style');
-const nativeRequire = createRequire(__filename);
 
 interface RestoreResult {
 	loaded: number;
@@ -62,6 +61,8 @@ export class UserRuleLoader {
 
 	private prepare(file: vscode.Uri, importSource?: vscode.Uri): PreparedRule {
 		this.ensureActive();
+		// A shared require would retain replaced modules through its parent's children.
+		const nativeRequire = createRequire(__filename);
 		// Host keeps the original require.cache key even after the pending file is published.
 		const moduleId = nativeRequire.resolve(file.fsPath);
 		try {
@@ -71,7 +72,7 @@ export class UserRuleLoader {
 			const binding = execution === 'worker' ? { kind: 'module' as const, path: uri.fsPath, fingerprint: hash } : undefined;
 			return { uri, moduleId, rule, hash, binding };
 		} catch (error) {
-			delete nativeRequire.cache[moduleId];
+			forgetRuleModule(moduleId);
 			throw error instanceof Error ? error : new Error(inspect(error, { depth: 0, customInspect: false }));
 		}
 	}
@@ -87,7 +88,7 @@ export class UserRuleLoader {
 		let prepared: PreparedRule | undefined, previous: StoredRule | undefined, retired: vscode.Uri | undefined;
 		let result: ImportScriptResult;
 		const removeCandidate = (uri: vscode.Uri) => {
-			if (prepared) { delete nativeRequire.cache[prepared.moduleId]; }
+			if (prepared) { forgetRuleModule(prepared.moduleId); }
 			return this.storage.removeCopy(uri);
 		};
 		try {
@@ -160,8 +161,8 @@ export class UserRuleLoader {
 		} else {
 			const { uri, moduleId } = prepared;
 			if (!this.disposed) { this.installed.set(result.ruleId, { uri, moduleId }); }
-			else { delete nativeRequire.cache[moduleId]; }
-			if (previous) { delete nativeRequire.cache[previous.moduleId]; }
+			else { forgetRuleModule(moduleId); }
+			if (previous) { forgetRuleModule(previous.moduleId); }
 			if (retired) {
 				try { await this.storage.removeCopy(retired); }
 				catch (error) { logFailure('Очистка заменённого скрипта', retired, error); }
@@ -208,7 +209,7 @@ export class UserRuleLoader {
 				this.add(prepared);
 				result.loaded++;
 			} catch (error) {
-				delete nativeRequire.cache[prepared.moduleId];
+				forgetRuleModule(prepared.moduleId);
 				failed(prepared.uri, error);
 			}
 		}
@@ -218,7 +219,7 @@ export class UserRuleLoader {
 	dispose(): void {
 		this.disposed = true;
 		for (const { moduleId } of this.installed.values()) {
-			delete nativeRequire.cache[moduleId];
+			forgetRuleModule(moduleId);
 		}
 		this.installed.clear();
 	}

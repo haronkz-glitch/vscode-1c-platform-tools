@@ -1,7 +1,9 @@
 import * as assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { fileUri } from '../../features/codeStyle/sources/projectSource';
 import type { Issue, StoreChange } from '../../features/codeStyle/core/types';
@@ -11,6 +13,49 @@ suite('Code Style: URI-контекст хранилища', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+
+	test('042-09-0005: отсутствие зависимости отличается от отказа доступа и появления файла', async () => {
+		const file = vscode.Uri.joinPath(vscode.Uri.file(e.dir), 'Missing.xml');
+		const ticket = { ...await e.ticket(), dependencies: [{ uri: file.toString(), version: null, generation: 0 }] };
+		assert.ok(await e.store.commit(ticket, [e.issue()]));
+		const realpath = mock.method(fs, 'realpath', new Proxy(fs.realpath, { apply(method, receiver, args) {
+			if (args[0] === file.fsPath) { return Promise.reject(Object.assign(new Error('Access denied'), { code: 'EACCES' })); }
+			return Reflect.apply(method, receiver, args);
+		} }));
+		try {
+			assert.equal(await e.store.deactivatePair(ticket), false);
+		} finally { realpath.mock.restore(); }
+		await e.write('Missing.xml');
+		assert.equal(await e.store.commit(ticket, []), false);
+		assert.equal(e.store.getIssues().length, 1);
+	});
+
+	test('042-09-0005: commit и пропуск по описанию канонизируют каждый URI один раз помимо persistedVersion', async () => {
+		const configurationFile = vscode.Uri.joinPath(vscode.Uri.file(e.dir), 'Configuration.xml').fsPath;
+		const objectFile = await e.write('CommonModules/Test.xml');
+		const uri = fileUri(objectFile), config = fileUri(configurationFile);
+		const configurationVersion = await persistedVersion(config), targetVersion = await persistedVersion(uri);
+		const target = { ...e.target, uri, sourceKind: 'metadata' as const,
+			metadata: { configurationFile, objectFile, configurationVersion, targetVersion } };
+		const ticket = e.store.ticket({ ...await e.ticket(), target, sourceVersion: targetVersion,
+			dependencies: [{ uri: config, version: configurationVersion, generation: 0 }] });
+		const parse = mock.method(vscode.Uri, 'parse');
+		const count = (key: string) => parse.mock.calls.filter(call => call.arguments[1] === true && call.arguments[0] === key).length;
+		try {
+			assert.ok(await e.store.commit(ticket, []));
+			assert.deepEqual([count(uri), count(config)], [2, 2]);
+			e.store.invalidateUri(config);
+			const descriptor = { ...ticket, sequence: 2, dependencies: [], sourceVersion: '' };
+			parse.mock.resetCalls();
+			assert.ok(await e.store.deactivatePair(descriptor));
+			assert.deepEqual([count(uri), count(config)], [2, 2]);
+			const pending = e.store.deactivatePair({ ...descriptor, sequence: 3 });
+			e.store.removeUri(config);
+			assert.equal(await pending, false);
+			await e.write('Configuration.xml', '<changed/>');
+			assert.equal(await e.store.deactivatePair(descriptor), false);
+		} finally { parse.mock.restore(); }
+	});
 
 	test('015-05-0013: канонизации зависят от числа URI, а не числа замечаний', async () => {
 		const primary = fileUri(await e.write('Основное место.bsl'));
@@ -122,5 +167,28 @@ suite('Code Style: URI-контекст хранилища', () => {
 		assert.equal(e.store.invalidateUri(newDependency).length, 1);
 		e.store.dispose();
 		assert.equal(e.store.tracksUri(e.target.uri), false);
+	});
+
+	test('ID-042-10-0003: все причины публикации передают канонические URI, включая обновление индикатора', async () => {
+		const store = new IssueStore(() => true);
+		const events: StoreChange[] = [];
+		store.onDidChange(event => events.push(event));
+		try {
+			const { key } = e.project;
+			store.setRuleRevisions(key, { 'test-a': 'r1', 'test-b': 'r1' });
+			const uri = fileUri(await e.write('Roles/Test.xml', '<Role/>')).replace('Test.xml', '%54est.xml');
+			const target = { ...e.target, sourceKind: 'metadata' as const, uri };
+			const ticket = store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(uri) });
+			const unc = 'file://Server/Share/%52elated%20File.xml';
+			const issue = { ...e.issue(), sourceKind: target.sourceKind, location: { ...e.issue().location, uri: unc } };
+			assert.ok(await store.commit(ticket, [issue]));
+			store.setRuleRevisions(key, { 'test-b': 'r2' });
+			store.removeProject(key);
+			const files = [target.uri, unc].map(canonicalFileUri);
+			assert.deepEqual(events.map(({ reason, uris }) => [reason, uris]), [
+				['commit', files], ['settings', [files[0]]], ['invalidate', files], ['remove', files],
+			]);
+			assert.deepEqual(events[1].issueBuckets, []);
+		} finally { store.dispose(); }
 	});
 });

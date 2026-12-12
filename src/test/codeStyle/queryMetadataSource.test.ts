@@ -1,5 +1,6 @@
 import * as assert from 'node:assert';
 import * as path from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import * as vscode from 'vscode';
 import { logger } from '../../shared/logger';
 import * as paths from '../../shared/objectPaths';
@@ -15,7 +16,10 @@ import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, environment, type Environment, token } from './helpers';
 import { loadSubject } from './loadSubject';
 
-async function querySource(e: Environment) {
+async function querySource(e: Environment, dictionary?: {
+	version(): string;
+	read(): Promise<boolean | undefined>;
+}) {
 	const context = createMockExtensionContext(e.root);
 	const metadata = new MetadataSourceProvider(context);
 	const objectFile = await e.write('AccountingRegisters/Test.xml');
@@ -38,9 +42,12 @@ async function querySource(e: Environment) {
 		'../core/sourceError': errors, '../core/sourceVersion': versions, './projectSource': projects,
 		'./bslMetadataSource': {}, '../../metadata/isAdopted': adoption, '../../metadata/mdSparrowSchemaVersion': {},
 		'../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
-		'./queryMetadataDto': { ...dto, readQueryMetadataNames: async () => ({ objects: new Map([[kind.ru.toLowerCase(), kind]]) }) },
+		'./queryMetadataDto': { ...dto, readQueryMetadataNames: async () => {
+			if (dictionary && !await dictionary.read()) { return undefined; }
+			return { objects: new Map([[kind.ru.toLowerCase(), kind]]) };
+		} },
 		'../../metadata/mdSparrowCache': {
-			fileFingerprint: cache.fileFingerprint, runtimeSalt: async () => 'test',
+			fileFingerprint: cache.fileFingerprint, runtimeSalt: async () => dictionary?.version() ?? 'test',
 			cachedByFiles: async (...args: Parameters<typeof cache.cachedByFiles>) => {
 				cacheCalls++;
 				const tables = await cache.cachedByFiles(...args);
@@ -72,6 +79,52 @@ suite('Code Style: совместное чтение схем запросов',
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+
+	for (const outcome of ['success', 'undefined', 'error']) {
+		test('ID-042-08-0005: поздний отказ A₁ не стирает A₂ после B, результат ' + outcome, async () => {
+			const old = deferred<void>(), current = deferred<void>();
+			let version = 'A', reads = 0;
+			const h = await querySource(e, {
+				version: () => version,
+				async read() {
+					switch (++reads) {
+						case 1: await old.promise; throw new Error('A₁');
+						case 2: return undefined;
+						case 3:
+							await current.promise;
+							if (outcome === 'error') { throw new Error('A₂'); }
+							return outcome === 'success';
+						default: return true;
+					}
+				},
+			});
+			h.release.resolve();
+			const first = h.read();
+			await nextTurn();
+			version = 'B';
+			assert.strictEqual(await h.read(), undefined);
+			version = 'A';
+			const second = h.read();
+			await nextTurn();
+			old.resolve();
+			assert.strictEqual(await first, undefined);
+			const third = h.read();
+			const cancellation = new vscode.CancellationTokenSource();
+			try {
+				const cancelled = outcome === 'error' && h.read(cancellation.token);
+				await nextTurn();
+				assert.strictEqual(reads, 3);
+				cancellation.cancel();
+				current.resolve();
+				if (cancelled) { await assert.rejects(cancelled, { code: 'cancelled' }); }
+				const [a, b] = await Promise.all([second, third]);
+				assert.deepStrictEqual(a, b);
+				assert.strictEqual(a?.complete, outcome === 'success' ? true : undefined);
+				assert.strictEqual((await h.read())?.complete, outcome === 'undefined' ? undefined : true);
+				assert.strictEqual(reads, outcome === 'error' ? 4 : 3);
+			} finally { current.resolve(); cancellation.dispose(); }
+		});
+	}
 
 	for (const cancelFirst of [false, true]) {
 		test('Отмена ' + (cancelFirst ? 'инициатора повторяет чтение' : 'ожидающего сохраняет общее чтение'), async () => {

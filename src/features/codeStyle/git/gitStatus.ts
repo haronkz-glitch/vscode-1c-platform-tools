@@ -3,7 +3,6 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { gitHeadFile } from '../../../shared/gitHead';
 import { gitMarkerParent, watchGitHead, watchGitMarkerFiles } from '../../../shared/gitHeadWatch';
-import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
 import { keyOfPath } from '../core/identity';
 import { gitLine, GitCommandError, GitUnavailableError, runGit, STATUS_TIMEOUT_MS } from './gitCommands';
 import { parseGitStatus } from './gitPorcelain';
@@ -35,12 +34,6 @@ export interface GitStatusSnapshot {
 type GitFailure = { readonly state: 'unavailable' | 'error'; readonly reason: string };
 export type GitRepositoryState = { readonly state: 'available'; readonly repository: GitRepository } | GitFailure;
 export type GitStatusResult = { readonly state: 'available'; readonly snapshot: GitStatusSnapshot } | GitFailure;
-
-interface Resolution {
-	readonly controller: AbortController;
-	readonly result: Promise<GitRepositoryState>;
-	pending: boolean;
-}
 
 interface RepositoryStatus {
 	readonly repository: GitRepository;
@@ -107,9 +100,16 @@ async function readStatus(repository: GitRepository, signal: AbortSignal): Promi
 	// After removal of a nested repository, Git can silently look for a parent repository.
 	const before = await repositoryMarker(root);
 	const { branch, head, entries } = parseGitStatus(await runGit(root, STATUS_ARGUMENTS, signal, STATUS_TIMEOUT_MS), root);
-	const paths = new Map(await Promise.all(Array.from(entries, async ([key, entry]) => [
-		key, { path: entry.path, exists: !entry.possiblyDeleted || await workingFileExists(entry.path) },
-	] as const)));
+	const paths = new Map<string, GitChangedPath>();
+	const checks: Promise<void>[] = [];
+	for (const [key, entry] of entries) {
+		const file = { path: entry.path, exists: true };
+		paths.set(key, file);
+		if (entry.possiblyDeleted) {
+			checks.push(workingFileExists(entry.path).then(exists => { file.exists = exists; }));
+		}
+	}
+	await Promise.all(checks);
 	const after = await repositoryMarker(root);
 	if (before.dev !== after.dev || before.ino !== after.ino) {
 		throw new GitUnavailableError('Рабочее дерево Git изменилось. Необходимо заново определить репозиторий.');
@@ -154,32 +154,9 @@ async function watchGitFile(file: string, onChange: (parentChanged: boolean) => 
 
 export class GitStatusProvider implements vscode.Disposable {
 	readonly discover = discoverGitRepositories;
-	private readonly resolutions = new Map<string, Resolution>();
 	private readonly repositories = new Map<string, RepositoryStatus>();
 	private readonly inFlight = new Map<string, Promise<GitStatusResult>>();
 	private disposed = false;
-
-	resolve(projectRoot: string, refresh = false): Promise<GitRepositoryState> {
-		if (this.disposed) { return Promise.resolve(cancelled); }
-		if (!isWorkspaceTrusted()) { return Promise.resolve({ state: 'unavailable', reason: WORKSPACE_TRUST_REQUIRED }); }
-		const key = keyOfPath(projectRoot);
-		const current = this.resolutions.get(key);
-		if (current && (!refresh || current.pending)) { return current.result; }
-		const controller = new AbortController();
-		const resolution: Resolution = {
-			controller,
-			pending: true,
-			result: readRepository(projectRoot, controller.signal).finally(() => { resolution.pending = false; }),
-		};
-		this.resolutions.set(key, resolution);
-		return resolution.result;
-	}
-
-	forget(projectRoot: string): void {
-		const key = keyOfPath(projectRoot);
-		this.resolutions.get(key)?.controller.abort();
-		this.resolutions.delete(key);
-	}
 
 	status(repository: GitRepository): Promise<GitStatusResult> {
 		return this.disposed ? Promise.resolve(cancelled) : this.request(this.entry(repository));
@@ -222,8 +199,6 @@ export class GitStatusProvider implements vscode.Disposable {
 	dispose(): void {
 		if (this.disposed) { return; }
 		this.disposed = true;
-		for (const resolution of this.resolutions.values()) { resolution.controller.abort(); }
-		this.resolutions.clear();
 		for (const entry of this.repositories.values()) { this.release(entry); }
 	}
 

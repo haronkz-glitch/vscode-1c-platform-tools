@@ -11,7 +11,7 @@ import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/type
 import { freezeSnapshot } from './freezeSnapshot';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
-import type { BslMetadataRead, QueryTableRead, RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
+import type { BslMetadataRead, CompactIssue, QueryTableRead, RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, PairStatus, RuleContext,
 	RuleDefinition, RuleInput, TargetSnapshot } from './types';
 
@@ -30,23 +30,31 @@ function input<T>(prefetched: Resource<T> | undefined, read: () => Promise<T>): 
 }
 
 type SelectedRule = RuleBinding & { settings: EffectiveRuleSettings };
+type TargetArgs<T extends SelectedRule> = [data: TargetData, rules: readonly T[],
+	load: (ref: T) => RuleDefinition, token: vscode.CancellationToken,
+	ruleToken: (id: string) => vscode.CancellationToken, source: RequestSource];
 const unsupportedQuery = 'Анализ запросов доступен только для модуля BSL.';
 
 /** The same ordered runner is used inside Worker isolates and for compatible host-only rules. */
+export function runTarget<T extends SelectedRule>(...args: TargetArgs<T>): Promise<WorkerPair[]>;
+export function runTarget<T extends SelectedRule>(...args: [...TargetArgs<T>, 'compact']): Promise<WorkerPair<CompactIssue>[]>;
 export async function runTarget<T extends SelectedRule>(data: TargetData, rules: readonly T[],
 	load: (ref: T) => RuleDefinition, token: vscode.CancellationToken,
-	ruleToken: (id: string) => vscode.CancellationToken, source: RequestSource): Promise<WorkerPair[]> {
+	ruleToken: (id: string) => vscode.CancellationToken, source: RequestSource, format?: 'compact'): Promise<WorkerPair<CompactIssue>[]> {
 	const { project, target, targetUri, sourceVersion, prefetched } = data;
 	freezeSnapshot(project);
 	freezeSnapshot(target);
 	freezeSnapshot(prefetched);
-	const results: WorkerPair[] = [];
+	const results: WorkerPair<CompactIssue>[] = [];
 	const locations = new Map([[target.uri, targetUri], [targetUri, targetUri]]);
 	const resolve = async (uris: Set<string>, ruleId: string, optional?: true): Promise<void> => {
-		if ([...uris].some(uri => typeof uri !== 'string' || !uri.startsWith('file:'))) {
-			throw new Error('Правило вернуло некорректный файловый URI.');
+		const missing: string[] = [];
+		for (const uri of uris) {
+			if (typeof uri !== 'string' || !uri.startsWith('file:')) {
+				throw new Error('Правило вернуло некорректный файловый URI.');
+			}
+			if (!locations.has(uri)) { missing.push(uri); }
 		}
-		const missing = [...uris].filter(uri => !locations.has(uri));
 		if (!missing.length) { return; }
 		const resolved = await source(ruleId, {
 			kind: 'resolveLocations', uris: missing, ...(optional && { optional }),
@@ -194,7 +202,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				const uri = canonical(rawUri);
 				if (uri !== targetUri) { usedRelatedUris.add(uri); }
 			}
-			const issues = normalizeIssues(entries, rule, target, settings, sourceVersion, canonical, checked);
+			const issues = normalizeIssues(entries, rule, target, settings, sourceVersion, canonical, checked, format);
 			assertActive();
 			results.push({ ...base, status: skipped ? 'skipped' : 'completed', issues,
 				checkedPropertyKeys: checkedPropertyKeys && [...checked],

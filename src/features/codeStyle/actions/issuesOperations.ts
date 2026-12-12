@@ -214,8 +214,13 @@ function readyPage(snapshot: IssueReadSnapshot, request: IssueRequest, offset: n
 				'Результат проверки расходится с применёнными настройками проекта.', { issueId: issue.id });
 		}
 		if ((missing && !missing.delete(issue.id)) || conditions.some(([key, ids]) => !ids.has(issue[key]))) { continue; }
-		const file = checkedFile(issue.location.uri, project);
-		selected.push({ issue, file, fileKey: keyOfPath(file) });
+		const previous = selected.at(-1);
+		if (previous && previous.issue.location.uri === issue.location.uri) {
+			selected.push({ issue, file: previous.file, fileKey: previous.fileKey });
+		} else {
+			const file = checkedFile(issue.location.uri, project);
+			selected.push({ issue, file, fileKey: keyOfPath(file) });
+		}
 	}
 	if (offset > 0 && offset >= selected.length + (missing?.size ?? 0)) {
 		return failure(project.key, checkMode, 'invalidCursor', 'Позиция курсора недопустима. Начните новую выдачу без cursor.');

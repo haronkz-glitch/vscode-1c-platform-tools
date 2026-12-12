@@ -82,13 +82,6 @@ export async function projectByExplicitRoot(root: string): Promise<ProjectRef | 
 	const exact = exactProject(root, known);
 	return exact ? makeProject(exact, known) : undefined;
 }
-export async function projectForFile(uri: string): Promise<ProjectRef | undefined> {
-	const parsed = vscode.Uri.parse(uri);
-	if (parsed.scheme !== 'file') { return undefined; }
-	const known = await knownProjects();
-	const ref = deepestProject(known, parsed.fsPath);
-	return ref ? makeProject(ref, known) : undefined;
-}
 export async function projectsForWorkspace(): Promise<readonly ProjectRef[]> {
 	return Promise.all((await workspaceProjectResolutions()).map(project => project.resolve()));
 }
@@ -182,18 +175,16 @@ export function excludedDirectory(root: string, directory: string, names: Readon
 	}
 	return false;
 }
-export function isExcludedBslFile(project: ProjectRef, file: string): boolean {
-	return excludedDirectory(project.root, path.dirname(file), excludedDirectories(project));
-}
 
-/** Local to one enumeration. Files still need their own physical check. */
+/** Local to one enumeration or read. Files still need their own physical check. */
 export class PreparedProjectSources {
 	readonly roots: readonly SourceRef[];
 	private readonly logicalRoots: ReturnType<typeof collectSourceRoots>;
 	private readonly excludedKeys: readonly string[];
 	private entries?: ReadonlyMap<string, SourceRef>;
+	private directories?: ReadonlySet<string>;
 
-	constructor(private readonly project: ProjectRef, private directories?: ReadonlySet<string>) {
+	constructor(private readonly project: ProjectRef) {
 		this.excludedKeys = project.excludedRoots.map(keyOfPath);
 		this.logicalRoots = collectSourceRoots(project, keyOfPath(project.root), this.excludedKeys);
 		this.roots = this.logicalRoots.map(entry => entry.source);
@@ -316,19 +307,6 @@ class ResolvedSourcePath {
 	}
 }
 
-export function trustedRoots(project: ProjectRef): Promise<TrustedRoots> {
-	return prepareProjectSources(project).trustedRoots();
-}
-/** Verify both the logical owner and the owner reached through junctions. */
-export async function ownedPath(project: ProjectRef, file: string, source: SourceRef, trusted: TrustedRoots): Promise<string> {
-	return new PreparedProjectSources(project, trusted.directories).ownedPath(file, source, trusted);
-}
-export async function ensureSafeFile(
-	project: ProjectRef, file: string, source: SourceRef, trusted?: TrustedRoots
-): Promise<string> {
-	const prepared = new PreparedProjectSources(project, trusted?.directories);
-	return prepared.ensureSafeFile(file, source, trusted ?? await prepared.trustedRoots());
-}
 export async function ensureOwnedUri(project: ProjectRef, uri: string, expectedSourceKey?: string): Promise<string> {
 	const file = filePath(uri);
 	if (!file) { throw new Error('URI не относится к ожидаемому источнику проекта.'); }

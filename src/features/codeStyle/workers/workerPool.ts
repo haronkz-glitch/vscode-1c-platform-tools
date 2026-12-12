@@ -3,7 +3,7 @@ import { Worker } from 'node:worker_threads';
 import type { CancellationToken, Disposable } from 'vscode';
 import type { Assignment, ExecuteTarget, HostMessage, ReadSource, WorkerIdentity, WorkerMessage,
 	WorkerResult, WorkerTiming } from './workerProtocol';
-import { validBslInput, validBslRead, validRequest, validResultPairs } from './workerProtocol';
+import { restoreResult, validBslInput, validBslRead, validRequest, validResultPairs } from './workerProtocol';
 
 export const WORKER_COUNT = 4;
 const CANCEL_GRACE_MS = 100;
@@ -176,7 +176,7 @@ export class WorkerPool {
 			if (Atomics.load(flags, 0)) { return; }
 			if (decode) { decodeState = 'pending'; }
 			const respond = (response: Extract<HostMessage, { type: 'sourceResponse' }>) => {
-				if (!active() || (decode && Atomics.load(flags, 0))) { return; }
+				if (!active() || Atomics.load(flags, 0)) { return; }
 				if (decode) { decodeState = response.ok ? 'read' : 'failed'; }
 				post(response);
 			};
@@ -222,12 +222,13 @@ export class WorkerPool {
 					throw new Error('Некорректное подтверждение чтения BSL от Worker.');
 				}
 				if (!validResultPairs(task, msg, ids)) { throw new Error('Некорректный пакет результатов Worker.'); }
+				const result = restoreResult(task, msg, ids);
 				if (this.observe && msg.timing) {
 					resource.runInAsyncScope(this.observe, undefined, { ...msg.timing, runId: task.runId,
 						targetKey: task.target.targetKey, roundTripMs: performance.now() - started });
 				}
 				slot.retried = false;
-				finish(undefined, msg.bslRead ? { pairs: msg.pairs, bslRead: msg.bslRead } : { pairs: msg.pairs });
+				finish(undefined, result);
 			} };
 			for (const t of new Set([token, ...tokens])) { subscriptions.push(t.onCancellationRequested(refreshCancellation)); }
 			refreshCancellation();

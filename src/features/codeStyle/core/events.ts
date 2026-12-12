@@ -300,9 +300,11 @@ export class CodeStyleEvents implements vscode.Disposable {
 				}
 			};
 			if (!known || !this.modes?.signal(known.project.key, id, schedule, uri.fsPath)) { schedule(); }
-		} else if (this.store.tracksDirectory(id) || [...this.projects.known.values()].some(({ paths }) =>
-			paths.roots.some(source => sameOrUnder(source.root, uri.fsPath)))) {
-			this.rescheduleAffected(this.store.removeDirectory(id));
+		} else {
+			const pairs = this.store.removeDirectory(id);
+			if (!pairs && ![...this.projects.known.values()].some(({ paths }) =>
+				paths.roots.some(source => sameOrUnder(source.root, uri.fsPath)))) { return; }
+			this.rescheduleAffected(pairs ?? []);
 			for (const entry of this.projects.known.values()) {
 				if (sameOrUnder(entry.project.root, uri.fsPath)) { this.scheduler.cancelProject(entry.project.key); }
 				const owner = entry.paths.sourceForFile(uri.fsPath);

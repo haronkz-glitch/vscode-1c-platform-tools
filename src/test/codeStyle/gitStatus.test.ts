@@ -1,11 +1,11 @@
 import * as assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import * as identity from '../../features/codeStyle/core/identity';
+import type { ProjectRef } from '../../features/codeStyle/core/types';
+import { sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { GitStatusProvider, type GitRepository, type GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import * as gitCommands from '../../features/codeStyle/git/gitCommands';
 import * as gitRepositories from '../../features/codeStyle/git/gitRepositories';
@@ -14,33 +14,29 @@ import * as workspaceTrust from '../../shared/workspaceTrust';
 import { gitHeadFile } from '../../shared/gitHead';
 import { deferred } from './helpers';
 import { loadSubject } from './loadSubject';
+import { git, initGit as init } from './task20Fixtures';
 
-const exec = promisify(execFile);
 const oid = 'a'.repeat(40);
 const header = `# branch.oid ${oid}\0# branch.head main\0`;
 const ordinary = (xy: string, file: string) => `1 ${xy} N... 100644 100644 100644 ${oid} ${oid} ${file}\0`;
-
-async function git(root: string, ...args: string[]): Promise<string> {
-	const { stdout } = await exec('git', ['-C', root, ...args], { windowsHide: true });
-	return stdout.trimEnd();
-}
-
-async function init(root: string): Promise<void> {
-	await git(root, 'init', '-b', 'main');
-	await git(root, 'config', 'user.name', 'Code Style');
-	await git(root, 'config', 'user.email', 'code-style@example.invalid');
-	await git(root, 'config', 'commit.gpgsign', 'false');
-}
 
 function snapshot(read: GitStatusResult) {
 	assert.equal(read.state, 'available', read.state === 'available' ? '' : read.reason);
 	return read.snapshot;
 }
 
-async function repository(provider: GitStatusProvider, root: string): Promise<GitRepository> {
-	const resolved = await provider.resolve(root);
-	assert.equal(resolved.state, 'available', resolved.state === 'available' ? '' : resolved.reason);
-	return resolved.repository;
+function repository(root: string): GitRepository {
+	return { root, key: identity.keyOfPath(root) };
+}
+
+async function discover(provider: GitStatusProvider, root: string) {
+	const project: ProjectRef = { ...repository(root), candidate: true, excludedRoots: [], layout: {
+		configuration: { dir: root, format: 'designer', name: 'Test', isExtension: false },
+		others: [], extensions: [], testExtensions: [], processors: [], reports: [], testProcessors: [], externals: [], subProjects: [],
+	} };
+	const result = await provider.discover(project, sourceRoots(project), new AbortController().signal);
+	assert.deepEqual(result.failures, []);
+	return result.repositories;
 }
 
 suite('Code Style: Git status', function () {
@@ -87,7 +83,7 @@ suite('Code Style: Git status', function () {
 		const files = ['изменённый.bsl', 'удалённый.bsl', 'старое имя.bsl', 'воссозданный.bsl'];
 		for (const file of files) { await fs.writeFile(path.join(sub, file), 'initial\n'); }
 		await fs.writeFile(path.join(tmp, '.gitignore'), '*.ignored\n');
-		const repo = await repository(provider, sub);
+		const [repo] = await discover(provider, sub);
 		assert.equal(repo.key, identity.keyOfPath(tmp));
 		assert.equal(snapshot(await provider.status(repo)).head, '(initial)');
 		await git(tmp, 'add', '.');
@@ -133,7 +129,7 @@ suite('Code Style: Git status', function () {
 		await fs.writeFile(file, 'main\n');
 		await git(tmp, 'commit', '-am', 'main');
 		await assert.rejects(git(tmp, 'merge', 'other'));
-		const repo = await repository(provider, tmp);
+		const repo = repository(tmp);
 		assert.deepEqual([...snapshot(await provider.status(repo)).paths.values()], [{ path: file, exists: true }]);
 	});
 
@@ -150,7 +146,7 @@ suite('Code Style: Git status', function () {
 			await init(main);
 			await git(main, 'commit', '--allow-empty', '-m', 'initial');
 			await git(main, 'worktree', 'add', '-b', 'linked-branch', linked);
-			const repo = await repository(provider, linked);
+			const repo = repository(linked);
 			assert.notEqual(repo.key, identity.keyOfPath(main));
 			const file = path.join(linked, 'Новый модуль.bsl');
 			await fs.writeFile(file, 'new');
@@ -179,13 +175,14 @@ suite('Code Style: Git status', function () {
 	});
 
 	test('недоверенная область и отсутствие репозитория отличаются от пустого статуса', async () => {
-		workspaceTrust.setWorkspaceTrustProbe(() => false);
-		assert.deepEqual(await provider.resolve(tmp), { state: 'unavailable', reason: workspaceTrust.WORKSPACE_TRUST_REQUIRED });
-		workspaceTrust.setWorkspaceTrustProbe(() => true);
-		assert.equal((await provider.resolve(tmp)).state, 'unavailable');
+		assert.deepEqual(await discover(provider, tmp), []);
 		await init(tmp);
-		assert.equal((await provider.resolve(tmp)).state, 'unavailable');
-		assert.equal((await provider.resolve(tmp, true)).state, 'available');
+		const [repo] = await discover(provider, tmp);
+		assert.equal(repo.key, identity.keyOfPath(tmp));
+		workspaceTrust.setWorkspaceTrustProbe(() => false);
+		assert.deepEqual(await provider.status(repo), { state: 'unavailable', reason: workspaceTrust.WORKSPACE_TRUST_REQUIRED });
+		workspaceTrust.setWorkspaceTrustProbe(() => true);
+		assert.equal(snapshot(await provider.status(repo)).paths.size, 0);
 	});
 
 	test('исчезновение вложенного репозитория не подменяет его статус статусом родительского', async () => {
@@ -193,13 +190,63 @@ suite('Code Style: Git status', function () {
 		const nested = path.join(tmp, 'nested');
 		await fs.mkdir(nested);
 		await init(nested);
-		const repo = await repository(provider, nested);
+		const [repo] = await discover(provider, nested);
 		assert.equal(repo.key, identity.keyOfPath(nested));
 		await fs.rename(path.join(nested, '.git'), path.join(tmp, 'former-git'));
 		assert.equal((await provider.status(repo)).state, 'error');
-		const parent = await provider.resolve(nested, true);
-		assert.equal(parent.state, 'available');
-		assert.equal(parent.repository.key, identity.keyOfPath(tmp));
+		const [parent] = await discover(provider, nested);
+		assert.equal(parent.key, identity.keyOfPath(tmp));
+	});
+
+	test('ID-042-02-0001: параллельные lstat сохраняют порядок путей, первый отказ и отмену', async () => {
+		let delayed = deferred<void>();
+		let started = deferred<void>();
+		const calls: string[] = [];
+		let fail = false;
+		const output = header + ordinary('.D', 'first') + '? ordinary\0' + ordinary('D.', 'last');
+		const subject = await loadSubject<typeof import('../../features/codeStyle/git/gitStatus')>('git/gitStatus.ts', {
+			'node:path': path, vscode, '../../../shared/gitHead': {}, '../../../shared/gitHeadWatch': {},
+			'../core/identity': identity, './gitPorcelain': gitPorcelain, './gitRepositories': gitRepositories,
+			'./gitCommands': { ...gitCommands, runGit: async (_: string, args: string[]) =>
+				args.includes('--show-toplevel') ? tmp + '\n' : output },
+			'node:fs/promises': { lstat: async (file: string) => {
+				const name = path.basename(file);
+				calls.push(name);
+				if (name === '.git') { return { dev: 1, ino: 2 }; }
+				if (name === 'first') {
+					await delayed.promise;
+					if (fail) { throw new Error('late failure'); }
+					throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+				}
+				started.resolve();
+				if (fail) { throw Object.assign(new Error('denied'), { code: 'EACCES' }); }
+				return { isFile: () => false, isSymbolicLink: () => true };
+			} },
+		});
+		const managed = new subject.GitStatusProvider(), repo = repository(tmp);
+		try {
+			const pending = managed.status(repo);
+			await started.promise;
+			assert.deepEqual(calls, ['.git', 'first', 'last']);
+			delayed.resolve();
+			const result = snapshot(await pending);
+			assert.deepEqual(calls, ['.git', 'first', 'last', '.git']);
+			assert.deepEqual([...result.paths.values()].map(item => [path.basename(item.path), item.exists]),
+				[['first', false], ['ordinary', true], ['last', true]]);
+			fail = true;
+			delayed = deferred<void>();
+			assert.deepEqual(await managed.status(repo), { state: 'error', reason: 'denied' });
+			delayed.resolve();
+			await delayed.promise;
+			fail = false;
+			started = deferred<void>();
+			delayed = deferred<void>();
+			const cancelled = managed.status(repo);
+			await started.promise;
+			managed.dispose();
+			delayed.resolve();
+			assert.deepEqual(await cancelled, { state: 'error', reason: 'Получение состояния Git отменено.' });
+		} finally { delayed.resolve(); managed.dispose(); }
 	});
 
 	test('ID-020-08-0019 ID-020-08-0024 ID-020-08-0027: объединяет подписки, отбрасывает отложенный статус, отменяет последнюю подписку', async () => {
@@ -227,7 +274,6 @@ suite('Code Style: Git status', function () {
 			'../../../shared/gitHeadWatch': {
 				gitMarkerParent: () => undefined, watchGitHead: () => new vscode.Disposable(() => undefined),
 			},
-			'../../../shared/workspaceTrust': workspaceTrust,
 			'../core/identity': identity,
 			'./gitCommands': { ...gitCommands, runGit }, './gitPorcelain': gitPorcelain, './gitRepositories': gitRepositories,
 		});

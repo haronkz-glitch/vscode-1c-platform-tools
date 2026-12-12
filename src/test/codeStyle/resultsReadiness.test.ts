@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import { inspectIssueResults } from '../../features/codeStyle/core/issueReadState';
 import {
 	ISSUE_READ_TIMEOUT_MS, ResultsReadiness, type IssueReadSnapshot, type IssueReadState,
 } from '../../features/codeStyle/core/resultsReadiness';
@@ -13,6 +14,61 @@ const ready = (revision = 'a'): IssueReadState => ({
 const failed: IssueReadState = { status: 'error', code: 'checkFailed', message: 'Проверка отменена' };
 
 suite('Code Style MCP: ожидание готовности', () => {
+	test('ID-042-08-0003/10-0002: ревизия одной инспекции и допуск только подтверждённых целей', () => {
+		let refreshing = true, failed = false, revisions = 0;
+		const checks: string[] = [];
+		const settings = { rules: { a: { enabled: true }, b: { enabled: true } } };
+		const rows = ['missing', 'denied', 'ok', 'denied', 'ok'].map((targetKey, index) => ({
+			targetKey, sourceKey: 'source', ruleId: index === 4 ? 'b' : 'a', location: { uri: String(index) },
+		}));
+		const context = {
+			instance: 'test',
+			events: {
+				knownProject: () => ({ project: { root: 'root' }, settings, paths: { roots: [{ key: 'source' }] },
+					unconfirmed: [], layoutErrors: [], directoryErrors: new Map() }),
+				isRefreshing: () => refreshing, isReadingFile: () => false, projectError: () => failed && { code: 'failed' },
+			},
+			settings: { safeRead: () => ({ checkMode: 'changes', settings }), isApplying: () => false },
+			modes: { readiness: () => ({ mode: 'changes' }) },
+			rules: {
+				list: () => { revisions++; return [{ id: 'a' }, { id: 'b' }, { id: 'off' }]; },
+				revisionOf: (id: string) => { assert.notEqual(id, 'off'); return 1; },
+				select: () => [{ sourceKinds: ['bsl'] }],
+			},
+			listRules: () => [], isUpdatingRule: () => false, scheduler: { hasWork: () => false },
+			store: {
+				projectGeneration: () => 1, resultRevision: () => 2,
+				sourceScope: { snapshot: () => ({ disabled: [], enabled: () => true, generation: () => 0 }) },
+				checkScope: () => ({ mode: 'changes', git: {
+					sources: [{ sourceKey: 'source', repositoryKeys: ['repo'] }], errors: [],
+					repositories: [{ repositoryKey: 'repo', state: 'available' }],
+				}, changed: { hasSource: () => true, allows: ({ targetKey }: typeof rows[number]) => {
+					checks.push(targetKey);
+					return targetKey === 'ok';
+				} } }),
+				coverageErrors: () => [], getTarget: (row: typeof rows[number]) => row.targetKey === 'missing' ? undefined : row,
+				getIssues: () => [...rows, { ...rows[2], sourceKey: 'other' }, { ...rows[2], ruleId: 'off' }],
+			},
+		} as unknown as Parameters<typeof inspectIssueResults>[1];
+		const inspect = (cursor = false) => inspectIssueResults('project', context, cursor);
+		assert.equal(inspect().revision, undefined);
+		const revision = inspect(true).revision;
+		assert.ok(revision);
+		refreshing = false;
+		failed = true;
+		assert.equal(inspect().revision, undefined);
+		assert.equal(inspect(true).revision, revision);
+		failed = false;
+		const state = inspect();
+		assert.equal(state.status, 'ready');
+		const snapshot = state.snapshot();
+		assert.equal(snapshot.revision, revision);
+		assert.deepEqual(snapshot.issues, [rows[2], rows[4]]);
+		assert.deepEqual([...snapshot.targets.keys()], ['ok']);
+		assert.deepEqual(checks, ['denied', 'ok', 'denied']);
+		assert.equal(revisions, 3);
+	});
+
 	test('ID-023-04-0013: параллельные читатели, единый deadline 60 с, повтор и оценка на границе', async () => {
 		assert.equal(ISSUE_READ_TIMEOUT_MS, 60_000);
 		let time = 0;

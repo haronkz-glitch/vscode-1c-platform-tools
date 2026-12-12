@@ -7,7 +7,7 @@ import { assertSavedCanonical, persistedVersion } from './sourceVersion';
 import type { Dependency } from './targetSources';
 import { bslBatchUriResolver, finalBslVersions, requiresBslVersion, validateBslBatch, type CommitEntry, type CommitResult } from './bslBatch';
 import { IssueIndex, type BucketChanges } from './issueIndex';
-import { summarizeScans } from './scanSummary';
+import { copyScan, summarizeScans } from './scanSummary';
 import { gitCoverage, gitErrorKey, isGitError } from './gitCoverage';
 import { SourceScope } from './sourceScope';
 import { ChangedTargets, gitBranch, type CheckScope } from './checkScope';
@@ -46,6 +46,7 @@ export interface AffectedPair {
 	readonly targetUri: string;
 	readonly sourceKind: SourceKind;
 }
+type RuleRevisionReader = (ruleId: string) => string | undefined;
 interface StoredPair extends PropertyCoverage {
 	readonly ticket: CommitTicket;
 	readonly issues: readonly Issue[];
@@ -167,6 +168,7 @@ export class IssueStore implements vscode.Disposable {
 	private readonly coverage = new ResultCoverage();
 	private disposed = false;
 	private revisionResolver?: (projectKey: string, ruleId: string) => string | undefined;
+	private revisionsFor?: (projectKey: string) => RuleRevisionReader;
 
 	constructor(private readonly appliesToTarget?: (ruleId: string, target: TargetDescriptor) => boolean,
 		private readonly definitionRevision?: (id: string) => number | undefined,
@@ -174,11 +176,13 @@ export class IssueStore implements vscode.Disposable {
 
 	readonly onDidChange = this.emitter.event;
 	readonly onDidChangeBeforeCommit = this.dependencyChanged.event;
-	setRevisionResolver(resolve: (projectKey: string, ruleId: string) => string | undefined): void {
+	setRevisionResolver(resolve: (projectKey: string, ruleId: string) => string | undefined,
+		revisionsFor?: (projectKey: string) => RuleRevisionReader): void {
 		this.revisionResolver = resolve;
+		this.revisionsFor = revisionsFor;
 	}
-	private currentRevision(projectKey: string, ruleId: string): string | undefined {
-		try { return this.revisionResolver?.(projectKey, ruleId); }
+	private currentRevision(projectKey: string, ruleId: string, read?: RuleRevisionReader): string | undefined {
+		try { return read ? read(ruleId) : this.revisionResolver?.(projectKey, ruleId); }
 		catch { return undefined; }
 	}
 	fileGeneration(uri: string): number { return this.fileGenerationForKey(canonicalFileUri(uri)); }
@@ -316,7 +320,7 @@ export class IssueStore implements vscode.Disposable {
 	}
 
 	/** A same-branch HEAD update can leave both paths and working files untouched. Stat shared inputs once. */
-	async changedVersionUris(key: string): Promise<string[]> {
+	async changedVersionUris(key: string, current: () => boolean): Promise<string[]> {
 		const expected = new Map<string, Set<string | null>>();
 		const remember = (uri: string, version: string | null) => {
 			if (version === '') { return; }
@@ -336,6 +340,7 @@ export class IssueStore implements vscode.Disposable {
 		}
 		const changed: string[] = [];
 		for (const [uri, versions] of expected) {
+			if (!current()) { return []; }
 			try { if (versions.size === 1 && versions.has(await persistedVersion(uri, true, true))) { continue; } }
 			catch { /* Unreadable inputs are treated as changed. */ }
 			changed.push(uri);
@@ -387,13 +392,6 @@ export class IssueStore implements vscode.Disposable {
 	trackedProjects(uri: string): readonly string[] {
 		const key = canonicalFileUri(uri);
 		return [...new Set([...this.pairsForUriKey(key), ...this.skipsForUri(key)].map(pair => pair.ticket.projectKey))];
-	}
-	tracksDirectory(uri: string): boolean {
-		const directory = vscode.Uri.parse(uri).fsPath;
-		for (const tracked of new Set([...this.byUri.keys(), ...this.skippedByUri.keys()])) {
-			if (sameOrUnder(vscode.Uri.parse(tracked).fsPath, directory)) { return true; }
-		}
-		return false;
 	}
 	knownSourceVersion(uri: string): string | undefined {
 		uri = canonicalFileUri(uri);
@@ -465,7 +463,7 @@ export class IssueStore implements vscode.Disposable {
 		return [...rules];
 	}
 
-	private isTicketCurrent(ticket: CommitTicket, allowCancelled = false, keyFor = canonicalFileUri): boolean {
+	private isTicketCurrent(ticket: CommitTicket, allowCancelled = false, keyFor = canonicalFileUri, read?: RuleRevisionReader): boolean {
 		const scope = this.checkScopes.get(ticket.projectKey);
 		const targetUri = keyFor(ticket.target.uri);
 		if (this.disposed || (!allowCancelled && ticket.cancellation.isCancellationRequested) ||
@@ -475,7 +473,7 @@ export class IssueStore implements vscode.Disposable {
 			this.settings.get(configKey(ticket.projectKey, ticket.ruleId)) !== ticket.settingsRevision ||
 			this.ruleGeneration(ticket.projectKey, ticket.ruleId) !== ticket.settingsGeneration ||
 			(this.revisionResolver !== undefined &&
-				this.currentRevision(ticket.projectKey, ticket.ruleId) !== ticket.settingsRevision) ||
+				this.currentRevision(ticket.projectKey, ticket.ruleId, read) !== ticket.settingsRevision) ||
 			this.projectGeneration(ticket.projectKey) !== ticket.projectGeneration ||
 			this.targetGenerationForKey(targetUri) !== ticket.sourceGeneration ||
 			ticket.dependencies.some((dep) => this.fileGenerationForKey(keyFor(dep.uri)) !== dep.generation)) {
@@ -489,7 +487,7 @@ export class IssueStore implements vscode.Disposable {
 		return !this.definitionRevision || (revision !== undefined && this.definitionRevision(id) === revision);
 	}
 	/** Verify files and symlink boundaries inside Store rather than trusting the planner. */
-	private async verifyCurrentVersions(ticket: CommitTicket, allowDirty = false): Promise<boolean> {
+	private async verifyCurrentVersions(ticket: CommitTicket, keyFor: (uri: string) => string, allowDirty = false): Promise<boolean> {
 		if (!ticket.sourceVersion) { return false; }
 		const metadata = ticket.target.metadata;
 		if (metadata?.targetVersion && metadata.targetVersion !== ticket.sourceVersion) { return false; }
@@ -502,15 +500,15 @@ export class IssueStore implements vscode.Disposable {
 		if (ticket.project.key !== ticket.projectKey || ticket.target.projectKey !== ticket.projectKey ||
 			!(await verify(ticket.target.uri, ticket.sourceVersion, ticket.target.sourceKey))) { return false; }
 		if (metadata?.configurationVersion) {
-			const uri = canonicalFileUri(vscode.Uri.file(metadata.configurationFile).toString());
-			const revision = canonicalFileUri(ticket.target.uri) === uri ? ticket.sourceVersion :
-				ticket.dependencies.find((dep) => canonicalFileUri(dep.uri) === uri)?.version;
+			const uri = keyFor(vscode.Uri.file(metadata.configurationFile).toString());
+			const revision = keyFor(ticket.target.uri) === uri ? ticket.sourceVersion :
+				ticket.dependencies.find((dep) => keyFor(dep.uri) === uri)?.version;
 			if (revision !== metadata.configurationVersion) { return false; }
 		}
 		for (const dependency of ticket.dependencies) {
 			if (dependency.version === null) {
 				try {
-					assertSavedCanonical(canonicalFileUri(dependency.uri));
+					assertSavedCanonical(keyFor(dependency.uri));
 					await ensureOwnedUri(ticket.project, dependency.uri, ticket.target.sourceKey);
 					return false;
 				} catch (error) {
@@ -584,10 +582,14 @@ export class IssueStore implements vscode.Disposable {
 		const keyFor = bslBatchUriResolver();
 		const uri = validateBslBatch(entries, keyFor);
 		const first = entries[0].ticket;
-		const candidates = entries.filter(entry => entry.status !== 'cancelled' &&
-			(entry.status !== 'completed' || entry.ticket.sourceVersion) && this.isTicketCurrent(entry.ticket, false, keyFor));
+		const filterCurrent = (batch: readonly CommitEntry[]) => {
+			const read = this.revisionsFor?.(first.projectKey);
+			return batch.filter(entry => entry.status !== 'cancelled' &&
+				(entry.status !== 'completed' || entry.ticket.sourceVersion) && this.isTicketCurrent(entry.ticket, false, keyFor, read));
+		};
+		const candidates = filterCurrent(entries);
 		const versions = await finalBslVersions(uri, candidates.filter(requiresBslVersion), keyFor);
-		const current = new Set(candidates.filter(entry => this.isTicketCurrent(entry.ticket, false, keyFor)));
+		const current = new Set(filterCurrent(candidates));
 		const buckets: BucketChanges = new Map();
 		const changedUris = new Set<string>(), changedRules = new Set<string>();
 		// A document may have acquired unsaved edits while another stat was pending.
@@ -696,10 +698,11 @@ export class IssueStore implements vscode.Disposable {
 	}
 	async commit(ticket: CommitTicket, issues: readonly Issue[], checkedPropertyKeys?: readonly string[],
 		unverifiedPropertyKeys?: readonly string[]): Promise<boolean> {
-		if (!this.isTicketCurrent(ticket) || !(await this.verifyCurrentVersions(ticket)) ||
-			!this.isTicketCurrent(ticket)) { return false; }
+		const keyFor = bslBatchUriResolver();
+		if (!this.isTicketCurrent(ticket, false, keyFor) || !(await this.verifyCurrentVersions(ticket, keyFor)) ||
+			!this.isTicketCurrent(ticket, false, keyFor)) { return false; }
 		const buckets: BucketChanges = new Map();
-		const uris = this.applyEntry({ ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys, status: 'completed' }, buckets);
+		const uris = this.applyEntry({ ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys, status: 'completed' }, buckets, keyFor);
 		this.fire('commit', buckets, uris, [ticket.projectKey], [ticket.ruleId]);
 		return true;
 	}
@@ -714,19 +717,20 @@ export class IssueStore implements vscode.Disposable {
 	}
 	/** A previously applicable rule can become inapplicable without a successful check. */
 	async deactivatePair(ticket: CommitTicket): Promise<boolean> {
-		if (!this.isTicketCurrent(ticket)) { return false; }
+		const keyFor = bslBatchUriResolver();
+		if (!this.isTicketCurrent(ticket, false, keyFor)) { return false; }
 		let versionTicket = ticket;
 		const descriptorOnly = !ticket.sourceVersion;
 		const metadata = ticket.target.metadata;
 		if (descriptorOnly && metadata?.targetVersion && metadata.configurationVersion) {
 			const uri = vscode.Uri.file(metadata.configurationFile).toString();
 			versionTicket = { ...ticket, sourceVersion: metadata.targetVersion,
-				dependencies: [{ uri, version: metadata.configurationVersion, generation: this.fileGeneration(uri) }] };
+				dependencies: [{ uri, version: metadata.configurationVersion, generation: this.fileGenerationForKey(keyFor(uri)) }] };
 		}
-		if (versionTicket.sourceVersion && (!(await this.verifyCurrentVersions(versionTicket, descriptorOnly)) ||
-			!this.isTicketCurrent(versionTicket))) { return false; }
+		if (versionTicket.sourceVersion && (!(await this.verifyCurrentVersions(versionTicket, keyFor, descriptorOnly)) ||
+			!this.isTicketCurrent(versionTicket, false, keyFor))) { return false; }
 		const buckets: BucketChanges = new Map();
-		const uris = this.applyEntry({ ticket: versionTicket, status: 'skipped', issues: [] }, buckets);
+		const uris = this.applyEntry({ ticket: versionTicket, status: 'skipped', issues: [] }, buckets, keyFor);
 		if (uris.length) { this.fire('invalidate', buckets, uris, [ticket.projectKey], [ticket.ruleId]); }
 		return true;
 	}
@@ -797,11 +801,19 @@ export class IssueStore implements vscode.Disposable {
 		return affected.filter((pair) => pair.targetUri !== uri);
 	}
 	/** Confirmed directory removal: remove descendant targets and invalidate dependent pairs. */
-	removeDirectory(directoryUri: string): readonly AffectedPair[] {
+	removeDirectory(directoryUri: string): readonly AffectedPair[] | undefined {
 		const directory = vscode.Uri.parse(canonicalFileUri(directoryUri)).fsPath;
+		// Snapshot matches before removeUriKey notifies subscribers that may change both indexes.
+		const matches: string[] = [];
+		for (const uri of this.byUri.keys()) {
+			if (sameOrUnder(vscode.Uri.parse(uri).fsPath, directory)) { matches.push(uri); }
+		}
+		for (const uri of this.skippedByUri.keys()) {
+			if (!this.byUri.has(uri) && sameOrUnder(vscode.Uri.parse(uri).fsPath, directory)) { matches.push(uri); }
+		}
+		if (!matches.length) { return undefined; }
 		const affected = new Map<string, AffectedPair>();
-		for (const uri of new Set([...this.byUri.keys(), ...this.skippedByUri.keys()])) {
-			if (!sameOrUnder(vscode.Uri.parse(uri).fsPath, directory)) { continue; }
+		for (const uri of matches) {
 			for (const pair of this.removeUriKey(uri)) {
 				affected.set(pairKey(pair.projectKey, pair.ruleId, pair.targetKey), pair);
 			}
@@ -843,13 +855,13 @@ export class IssueStore implements vscode.Disposable {
 		this.sourceScope.removeProject(key);
 		const buckets: BucketChanges = new Map();
 		const uris = new Set<string>(), rules = new Set<string>();
-		for (const [id, pair] of [...this.pairs]) {
+		for (const [id, pair] of this.pairs) {
 			if (pair.ticket.projectKey !== key) { continue; }
 			for (const uri of presentationUris(pair)) { uris.add(uri); }
 			rules.add(pair.ticket.ruleId);
 			this.replacePair(id, buckets, pair);
 		}
-		for (const item of [...this.settings.keys()]) {
+		for (const item of this.settings.keys()) {
 			if (JSON.parse(item)[0] === key) { this.settings.delete(item); this.settingsEpoch.delete(item); }
 		}
 		for (const [id, scan] of this.scans) {
@@ -915,7 +927,7 @@ export class IssueStore implements vscode.Disposable {
 		if (sources?.size === 0) { return true; }
 		const buckets: BucketChanges = new Map();
 		const uris = new Set<string>(), rules = new Set<string>();
-		for (const [key, pair] of [...this.pairs]) {
+		for (const [key, pair] of this.pairs) {
 			if (pair.ticket.projectKey !== input.projectKey ||
 				!input.ruleIds.includes(pair.ticket.ruleId) ||
 				!this.definitionCurrent(pair.ticket.ruleId, input.ruleDefinitionRevisions?.[pair.ticket.ruleId]) ||
@@ -946,10 +958,12 @@ export class IssueStore implements vscode.Disposable {
 		}
 		if (scan.status === 'queued' || scan.status === 'running') { return scan; }
 		const snapshot = this.sourceScope.snapshot(scan.projectKey);
-		const git = gitCoverage(scope, sourceKey => snapshot.enabled(sourceKey), scan.requested);
-		if (scan.errors.some(isGitError) || (git.errors.length && scan.status !== 'cancelled' && scan.status !== 'stale')) {
-			const errors = [...scan.errors.filter(error => !isGitError(error)), ...git.errors];
-			scan = { ...scan, errors, complete: scan.complete && !git.errors.length };
+		const failures = scope.git?.errors;
+		const gitErrors = failures?.length
+			? gitCoverage(scope, sourceKey => snapshot.enabled(sourceKey), scan.requested, undefined, failures).errors : [];
+		if (scan.errors.some(isGitError) || (gitErrors.length && scan.status !== 'cancelled' && scan.status !== 'stale')) {
+			const errors = [...scan.errors.filter(error => !isGitError(error)), ...gitErrors];
+			scan = { ...scan, errors, complete: scan.complete && !gitErrors.length };
 		}
 		const registryChanged = this.registryRevision && scan.registryRevision !== this.registryRevision();
 		const selectionChanged = scan.sourceScopeRevision !== undefined && scan.sourceScopeRevision !== snapshot.revision;
@@ -970,7 +984,7 @@ export class IssueStore implements vscode.Disposable {
 	recordScan(scan: ScanResult, projectGeneration = this.projectGeneration(scan.projectKey)): boolean {
 		if (this.disposed || this.projectGeneration(scan.projectKey) !== projectGeneration ||
 			(scan.checkScopeRevision !== undefined && this.checkScope(scan.projectKey).revision !== scan.checkScopeRevision)) { return false; }
-		this.scans.set(scan.runId, JSON.parse(JSON.stringify(scan)) as ScanResult);
+		this.scans.set(scan.runId, copyScan(scan));
 		if (this.scans.size > 100) {
 			for (const [id, item] of this.scans) {
 				if (item.status !== 'queued' && item.status !== 'running') { this.scans.delete(id); break; }
@@ -1074,8 +1088,10 @@ export class IssueStore implements vscode.Disposable {
 		for (const [key, scope] of this.checkScopes) {
 			if (scope.error) { failures.set(key, scope.error); }
 			if (filter.projectKey && key !== filter.projectKey) { continue; }
+			const current = scope.git?.errors;
+			if (!current?.length) { continue; }
 			const snapshot = this.sourceScope.snapshot(key);
-			const { errors } = gitCoverage(scope, sourceKey => snapshot.enabled(sourceKey), undefined, filter);
+			const { errors } = gitCoverage(scope, sourceKey => snapshot.enabled(sourceKey), undefined, filter, current);
 			if (errors.length) { gitErrors.set(key, { errors, keys: new Set(errors.map(gitErrorKey)) }); }
 		}
 		const selector = filter.sourceKey ?? filter.targetKey;
@@ -1105,7 +1121,7 @@ export class IssueStore implements vscode.Disposable {
 				return revision === undefined || !this.revisionResolver || this.currentRevision(scan.projectKey, id) === revision;
 			},
 		});
-		const errors = [...summary.errors];
+		const errors = summary.errors.map(error => ({ ...error }));
 		const seenGit = new Set(errors.filter(isGitError).map(gitErrorKey));
 		for (const current of gitErrors.values()) {
 			for (const error of current.errors) {

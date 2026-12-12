@@ -203,7 +203,7 @@ class SelectResolver {
 		}
 		const entry: Source = {
 			access, columns, qualifier: sourceQualifier(source).map(normalize),
-			metadataFields, columnNames: metadataFields ? new Set(metadataFields.keys()) : columnNames(columns),
+			metadataFields, columnNames: metadataFields ?? columnNames(columns),
 		};
 		const parameters = source.kind === 'virtual-table' || schema?.kind === 'virtual'
 			? await this.virtualParameters(entry, inherited, bindings, dependencies) : undefined;
@@ -225,16 +225,20 @@ class SelectResolver {
 			parameters = [];
 			for (const [position, parameter] of schema.parameters.entries()) {
 				const argument = argumentsByPosition[position] ?? null;
+				if (!argument) {
+					parameters.push({ ...parameter, position, argument });
+					continue;
+				}
 				const accountName = accountFieldNames.get(parameter.kind);
 				const owned = accountName ? schema.fields.filter(field => field.kind === 'standard' && field.nameEn?.toLowerCase() === accountName) : undefined;
 				const fields = owned && tableFields(owned);
-				const visible: Visibility = { sources: [fields ? { ...argumentSource, metadataFields: fields, columnNames: new Set(fields.keys()),
+				const visible: Visibility = { sources: [fields ? { ...argumentSource, metadataFields: fields, columnNames: fields,
 					columns: { names: [], complete: true } } : argumentSource], inherited, section: 'virtual-argument' };
-				const condition = argument && (parameter.kind === 'condition' || accountName)
+				const condition = parameter.kind === 'condition' || accountName
 					? await this.condition(argument, visible, bindings, dependencies, true) : undefined;
-				if (argument && !condition && argument.kind !== 'name') {
+				if (!condition && argument.kind !== 'name') {
 					dependencies.push(await this.bindExpression(argument, visible, bindings));
-				} else if (argument && !condition) {
+				} else if (!condition) {
 					// У периодичности и других служебных аргументов та же синтаксическая форма, что у поля.
 					dependencies.push(null);
 				}
@@ -425,7 +429,7 @@ class SelectResolver {
 				if (!problem) { this.fieldProofs.set(expression, proof); }
 				const fields = tableFields(proof.nested.fields);
 				const nested: Source = { ...source, qualifier: [], nestedSchema: proof.nested, metadataFields: fields,
-					columnNames: new Set(fields.keys()), columns: { names: [], complete: proof.nested.complete } };
+					columnNames: fields, columns: { names: [], complete: proof.nested.complete } };
 				local = { sources: [nested], section: visible.section, nested: true };
 			} else if (!problem) {
 				this.addNameProblem(expression.table, visible.section ?? 'select', { kind: 'indeterminate' });
@@ -447,7 +451,10 @@ class SelectResolver {
 				const inner = unwrapGroups(base.value, this.checkCancellation);
 				if (inner.kind === 'name' && this.nameProblems.get(nameLocationKey(inner))?.kind === 'ambiguous') { return dependencies; }
 				const schema = await this.metadata.loadSchema(base.targetType.name.segments.map(segment => segment.text));
-				const path = await followQueryPath(schemaField(schema, normalize(fields[0])), fields.slice(1).map(normalize), this.metadata.loadSchema);
+				let path = schemaField(schema, normalize(fields[0]));
+				if (fields.length > 1) {
+					path = await followQueryPath(path, fields.slice(1).map(normalize), this.metadata.loadSchema);
+				}
 				if (path.state === 'confirmed') {
 					this.fieldProofs.set(expression, { state: 'confirmed', type: path.type });
 				} else {
@@ -660,9 +667,10 @@ export function mergeQueryColumnTypes(columns: QueryColumns, others: readonly Qu
 function tableFields(fields: readonly QueryTableField[]): ReadonlyMap<string, QueryTableField | null> {
 	const result = new Map<string, QueryTableField | null>();
 	for (const field of fields) {
-		for (const name of new Set([field.name, field.nameEn ?? field.name].map(name => name.toLowerCase()))) {
-			result.set(name, result.has(name) ? null : field);
-		}
+		const name = field.name.toLowerCase();
+		const nameEn = field.nameEn?.toLowerCase() ?? name;
+		result.set(name, result.has(name) ? null : field);
+		if (nameEn !== name) { result.set(nameEn, result.has(nameEn) ? null : field); }
 	}
 	return result;
 }

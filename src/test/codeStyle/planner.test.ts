@@ -610,6 +610,33 @@ suite('Code Style: Planner', () => {
 		sources.register({ kind: 'metadata', enumerate, read: async () => assert.fail('Правило не читает содержимое XML') });
 	}
 
+	test('ID-042-02-0006: targetKeys сохраняет диагностику метаданных при точном выборе BSL', async () => {
+		const xml = await metadataTarget();
+		const failure = { code: 'metadataTreeFailed', message: 'Ошибка дерева', sourceKey: e.target.sourceKey };
+		let broken = false;
+		registerMetadata(async (_project, selection) => broken
+			? { ...inventory([]), complete: false, errors: [failure] }
+			: inventory(selection.targetKeys?.includes(xml.targetKey) ? [xml] : []));
+		const scope = { projectRoot: e.root, mode: 'partial', targetKeys: [e.target.targetKey] } as const;
+		const single = await planner.scan(scope, 'single', 1, token);
+		assert.deepEqual(single.sourceCompleteness, { bsl: true, metadata: true });
+		assert.match(single.inventoryRevision!, /\|metadata:fixture$/);
+		assert.ok(single.selectedRules?.some(rule => rule.id === 'issue-metadata'));
+		assert.deepEqual(single.actualTargets, scope.targetKeys);
+		const mixed = await planner.scan({ ...scope, targetKeys: [...scope.targetKeys, xml.targetKey, 'invalid'] }, 'mixed', 2, token);
+		assert.deepEqual(new Set(mixed.actualTargets), new Set([e.target.targetKey, xml.targetKey]));
+		assert.deepEqual(mixed.errors.map(item => item.code), ['unknownTarget']);
+		broken = true;
+		const failed = await planner.scan(scope, 'broken', 3, token);
+		assert.deepEqual(failed.sourceCompleteness, { bsl: true, metadata: false });
+		assert.deepEqual(failed.errors.map(item => item.code), ['metadataTreeFailed']);
+		assert.equal(failed.complete, false);
+		const file = identity.keyOfPath(path.join(e.dir, 'prefix|bsl|suffix', 'Test.xml'));
+		const sourceKey = e.target.sourceKey;
+		assert.deepEqual(scanSelection.resolveScanSelection(e.project, scope).scanTarget(sourceKey + '|metadata|' + file),
+			{ file, sourceKey, kind: 'metadata' });
+	});
+
 	test('ID-038-02-0001: пара не сужает покрытие прямого выбора при пустом XML', async () => {
 		const xml = await metadataTarget(), neighbor = await metadataTarget('Neighbor.xml');
 		registerMetadata(async () => inventory([]));

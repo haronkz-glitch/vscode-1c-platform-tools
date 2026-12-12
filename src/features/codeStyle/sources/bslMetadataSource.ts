@@ -1,7 +1,6 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
-import { XMLParser } from 'fast-xml-parser';
 import { fileStatVersion } from '../../../shared/fileVersion';
 import { moduleFile, objectFile, typeDirectory } from '../../../shared/objectPaths';
 import { externalEntry } from '../../../shared/projectLayout';
@@ -9,9 +8,10 @@ import { edtBaseProjectOf } from '../../edt/edtSourceBridge';
 import { edtProjectName } from '../../edt/edtRunner';
 import { hasAdoptedProperties } from '../../metadata/isAdopted';
 import { targetKeyOf } from '../core/identity';
-import { readPersisted, SourceDataError, sourceError } from '../core/sourceVersion';
+import { SourceDataError, sourceError } from '../core/sourceVersion';
 import type { BslMetadataAttribute, BslMetadataName, BslMetadataObject, ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
 import { bslStandardAttributes } from './bslStandardAttributes';
+import { DesignerChildren } from './designerChildren';
 import type { MetadataSourceProvider } from './metadataSource';
 import { filePath, fileUri, prepareProjectSources, sameFile, type PreparedProjectSources, type TrustedRoots } from './projectSource';
 
@@ -22,7 +22,6 @@ const kinds = new Map([
 	['DataProcessor', 'Обработка'], ['Report', 'Отчет'], ['CommonAttribute', 'ОбщийРеквизит'],
 ]);
 const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
-const xml = new XMLParser({ ignoreAttributes: true, parseTagValue: false, processEntities: false, removeNSPrefix: true });
 type FileVersion = (uri: string) => Promise<string>;
 type RecordDto = Readonly<Record<string, unknown>>;
 type ObjectRead = {
@@ -83,9 +82,7 @@ export function baseConfiguration(project: ProjectRef, source: SourceRef, paths:
 
 /** Metadata facts for a single known object, with the source revisions used by the rule. */
 export class BslMetadataSource {
-	private readonly configurations = new WeakMap<ProjectRef, Map<string, {
-		readonly version: string; readonly children: Promise<RecordDto>;
-	}>>();
+	private readonly configurations = new DesignerChildren();
 	private readonly edtDirectories = new WeakMap<ProjectRef, Map<string, {
 		readonly version: string; readonly names: Promise<string[]>;
 	}>>();
@@ -236,15 +233,6 @@ export class BslMetadataSource {
 				}
 			} catch (error) { if (absent(error)) { return []; } throw error; }
 		}
-		let roots = this.configurations.get(project);
-		if (!roots) { this.configurations.set(project, roots = new Map()); }
-		let entry = roots.get(root.key);
-		if (!entry || entry.version !== version) {
-			const children = readPersisted(fileUri(root.entry), version).then(({ text }) =>
-				record(xml.parse(text).MetaDataObject?.Configuration?.ChildObjects));
-			entry = { version, children };
-			roots.set(root.key, entry);
-		}
-		return names((await entry.children)[kind]);
+		return names(record(await this.configurations.read(project, root, version))[kind]);
 	}
 }

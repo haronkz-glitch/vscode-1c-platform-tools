@@ -1,16 +1,17 @@
 import type { EffectiveRuleSettings, Issue, IssueLocation, PropertyCoverage, RuleCheckResult, RuleDefinition, RuleIssue, TargetDescriptor } from './types';
+import type { CompactIssue } from './targetData';
+import { completeIssue, validIssueLocation } from './completeIssue';
 import { compareText, stableIssueId } from './stableIdentity';
 
-export function normalizeLocation({ uri, range }: IssueLocation, canonical: (uri: string) => string): IssueLocation {
+function normalizeLocation({ uri, range }: IssueLocation, canonical: (uri: string) => string): IssueLocation {
 	const { start, end } = range;
-	const first = { line: start.line, character: start.character };
-	const last = { line: end.line, character: end.character };
-	if (typeof uri !== 'string' || !uri.startsWith('file:') ||
-		![first.line, first.character, last.line, last.character].every(n => Number.isSafeInteger(n) && n >= 0) ||
-		last.line < first.line || (last.line === first.line && last.character < first.character)) {
-		throw new Error('Правило вернуло некорректную локацию.');
-	}
-	return { uri: canonical(uri), range: { start: first, end: last } };
+	const location = { uri, range: {
+		start: { line: start.line, character: start.character },
+		end: { line: end.line, character: end.character },
+	} };
+	if (!validIssueLocation(location)) { throw new Error('Правило вернуло некорректную локацию.'); }
+	location.uri = canonical(uri);
+	return location;
 }
 
 export function unpackRuleResult(raw: RuleCheckResult): PropertyCoverage & {
@@ -32,14 +33,14 @@ export function unpackRuleResult(raw: RuleCheckResult): PropertyCoverage & {
 }
 
 export function normalizeIssues(raw: readonly RuleIssue[], rule: RuleDefinition, target: TargetDescriptor,
-	{ area, category, severity }: EffectiveRuleSettings, sourceVersion: string, canonical: (uri: string) => string,
-	checked: ReadonlySet<string>): readonly Issue[] {
+	settings: EffectiveRuleSettings, sourceVersion: string, canonical: (uri: string) => string,
+	checked: ReadonlySet<string>, format?: 'compact'): readonly CompactIssue[] {
 	const normalizeIssueLocation = (location: IssueLocation) => normalizeLocation(location, canonical);
-	const validated: RuleIssue[] = [];
+	const validated: (RuleIssue & { id: string; ruleId: string })[] = [];
 	for (const issue of raw) {
 		const relatedLocations = issue?.relatedLocations ?? undefined;
 		if (!issue || typeof issue.message !== 'string' || !issue.message.trim() ||
-			!Array.isArray(relatedLocations ?? []) ||
+			(relatedLocations !== undefined && !Array.isArray(relatedLocations)) ||
 			(issue.anchor !== undefined && (typeof issue.anchor !== 'string' || issue.anchor.length === 0))) {
 			throw new Error('Правило вернуло некорректную локацию или сообщение.');
 		}
@@ -72,6 +73,7 @@ export function normalizeIssues(raw: readonly RuleIssue[], rule: RuleDefinition,
 				({ propertyKey, actual, expected, message })),
 			location: normalizeIssueLocation(issue.location),
 			relatedLocations: relatedLocations && Array.from(relatedLocations, normalizeIssueLocation),
+			id: '', ruleId: '',
 		});
 	}
 	validated.sort((a, b) =>
@@ -80,20 +82,16 @@ export function normalizeIssues(raw: readonly RuleIssue[], rule: RuleDefinition,
 		a.location.range.start.character - b.location.range.start.character ||
 		compareText(a.anchor ?? '', b.anchor ?? '') || compareText(a.message, b.message));
 	const duplicates = new Map<string, number>();
-	const issues = validated.map((issue) => {
+	for (const issue of validated) {
 		const anchor = issue.anchor ?? JSON.stringify([issue.location.uri, issue.location.range, issue.message]);
 		const occurrence = duplicates.get(anchor) ?? 0;
 		duplicates.set(anchor, occurrence + 1);
-		return {
-			...issue, id: stableIssueId(rule.id, target, anchor, occurrence),
-			ruleId: rule.id, area, category, severity,
-			projectKey: target.projectKey, sourceKey: target.sourceKey,
-			targetKey: target.targetKey, sourceKind: target.sourceKind,
-			sourceVersion,
-		};
-	});
-	if (issues.some(issue => issue.propertyFindings?.some(finding => !checked.has(finding.propertyKey)))) {
+		issue.id = stableIssueId(rule.id, target, anchor, occurrence);
+		issue.ruleId = rule.id;
+		if (!format) { completeIssue(issue, target, settings, sourceVersion); }
+	}
+	if (validated.some(issue => issue.propertyFindings?.some(finding => !checked.has(finding.propertyKey)))) {
 		throw new Error('Замечание относится к непроверенному свойству.');
 	}
-	return issues;
+	return validated;
 }

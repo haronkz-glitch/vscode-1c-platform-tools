@@ -359,6 +359,22 @@ suite('Code Style: движок', () => {
 		} })]);
 		assert.deepStrictEqual(result.pairs.map((pair) => pair.status), ['completed', 'completed']);
 	});
+	test('ID-042-08-0002: отмена при ожидании пустых зависимостей не затрагивает соседнюю пару', async () => {
+		const first = new vscode.CancellationTokenSource();
+		const rules = [rule('a'), rule('b')];
+		const runtime = worker(rules, async task => ({
+			get pairs() {
+				queueMicrotask(() => first.cancel());
+				return task.rules.map(ref => completed(task, ref, []));
+			},
+		}));
+		try {
+			const { pairs } = await run(rules, undefined, token, runtime, id => id === 'a' ? first.token : token);
+			assert.deepStrictEqual(pairs.map(pair => [pair.ruleId, pair.status, pair.dependencies]),
+				[['a', 'cancelled', []], ['b', 'completed', []]]);
+		} finally { first.dispose(); }
+	});
+
 	test('0036: Связанные файлы и отмена', async () => {
 		const uri = fileUri(await e.write('Related.bsl', 'Тестовые данные'));
 		const result = await run([rule('test-a', { check: async (ctx) => { assert.strictEqual((await ctx.readRelated(uri)).text, 'Тестовые данные'); return []; } })]);

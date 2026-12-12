@@ -1,6 +1,7 @@
 import * as assert from 'node:assert';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
@@ -465,6 +466,33 @@ suite('Code Style: события', () => {
 		await settle();
 		assert.deepStrictEqual(e.store.getIssues(), []);
 	});
+	for (const option of ['artifacts.exclude', 'path.out']) {
+		test('ID-042-02-0003: новая раскладка учитывает ' + option + ' для результата и пропуска', async () => {
+			assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
+			assert.ok(await e.store.deactivatePair(await e.ticket(1, 'test-b')));
+			const directory = path.relative(e.root, path.dirname(vscode.Uri.parse(e.target.uri).fsPath));
+			const getConfiguration = vscode.workspace.getConfiguration;
+			let reads = 0;
+			const configRead = mock.method(vscode.workspace, 'getConfiguration', (...args: Parameters<typeof getConfiguration>) => {
+				const [section, scope] = args;
+				const config = getConfiguration(section, scope);
+				if (section !== '1c-platform-tools') { return config; }
+				return { ...config, get: (key: string, fallback?: unknown) => {
+					if (key !== option) { return config.get(key, fallback); }
+					reads++;
+					return option === 'path.out' ? directory : [directory];
+				} } as vscode.WorkspaceConfiguration;
+			});
+			try {
+				layoutChanged.fire();
+				await settle();
+				assert.equal(reads, 2); // layoutOptions and one shared directory set
+				assert.deepStrictEqual(e.store.getIssues(), []);
+				assert.deepStrictEqual(e.store.getPairStates({ status: 'stale' }).map(pair => pair.ruleId), ['test-a']);
+				assert.deepStrictEqual(e.store.invalidateUri(e.target.uri).map(pair => pair.ruleId), ['test-a']);
+			} finally { configRead.mock.restore(); }
+		});
+	}
 	test('0058: удаление маркера скрывает цели и зависимости ушедшего источника, отказ доступа сохраняет их', async () => {
 		auto = false;
 		configuration.fire({ affectsConfiguration: () => true });
@@ -509,6 +537,22 @@ suite('Code Style: события', () => {
 		await settle();
 		assert.strictEqual(scopes.length, 1);
 		assert.strictEqual(e.store.inventoryRevision(e.project.key), before + 1);
+	});
+	test('042-09-0004: удаление каталога с пропуском и пустого корня отличается от постороннего пути', async () => {
+		const calls: number[] = [];
+		events['rescheduleAffected'] = pairs => { calls.push(pairs.length); };
+		assert.ok(await e.store.deactivatePair(await e.ticket()));
+		const directory = vscode.Uri.joinPath(vscode.Uri.parse(e.target.uri), '..');
+		deleted.fire(vscode.Uri.file(path.join(e.root, 'foreign.txt')));
+		assert.deepStrictEqual(calls, []);
+		deleted.fire(directory);
+		assert.deepStrictEqual(calls, [0]);
+		assert.ok(!e.store.tracksUri(e.target.uri));
+		deleted.fire(directory);
+		assert.deepStrictEqual(calls, [0]);
+		deleted.fire(vscode.Uri.file(e.dir));
+		assert.deepStrictEqual(calls, [0, 0]);
+		assert.deepStrictEqual(scopes, [[e.root, [e.target.sourceKey]], [e.root, [e.target.sourceKey]]]);
 	});
 	test('0058: та же версия после ошибки чтения повторно назначает зависимую пару', async () => {
 		const uri = vscode.Uri.file(await e.write('settings.json', '{}'));

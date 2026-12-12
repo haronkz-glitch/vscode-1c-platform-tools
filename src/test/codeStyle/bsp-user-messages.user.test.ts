@@ -58,7 +58,7 @@ const mixedIssues = [[0, 'Сообщить'], [1, 'СообщениеПольз�
 suite('Code Style: пользовательское правило bsp-user-messages', () => {
 	test('CommonJS-модуль, предупреждение, Worker и три включённые опции', () => {
 		assert.equal(rule.apiVersion, 2);
-		assert.equal(rule.version, '1.0.0');
+		assert.equal(rule.version, '1.0.1');
 		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev2');
 		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker']);
 		for (const key of Object.keys(optionTitles)) { assert.ok(rule.documentation.includes(key), key); }
@@ -95,6 +95,16 @@ suite('Code Style: пользовательское правило bsp-user-mess
 			'    Text = "Message(""Текст"");',
 			'    |Новый СообщениеПользователю;";',
 		], [[0, 'mEsSaGe'], [2, 'сОоБщИтЬ'], [4, 'uSeRmEsSaGe'], [5, 'СообщениеПользователю'], [8, 'сообщитьПОЛЬЗОВАТЕЛЮ']]);
+	});
+
+	test('ID-042-07-0004: имена конструкторов не считаются глобальными вызовами при обеих настройках', async () => {
+		const lines = ['А = нОвЫй Сообщить(); Б = NeW Message(); Объект.Message();'];
+		for (const checkUserMessageConstructor of [true, false]) {
+			await assertIssues(lines, [], {
+				...contextFor(lines, { name: 'Общий' }, { checkUserMessageConstructor }),
+				readCommonModuleFlags: async () => assert.fail('Нет нарушения для чтения свойств'),
+			});
+		}
 	});
 
 	test('Видимые локальные объявления и вызовы одноимённых процедур допустимы', async () => {

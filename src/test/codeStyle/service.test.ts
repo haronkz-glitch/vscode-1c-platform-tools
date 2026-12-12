@@ -196,7 +196,7 @@ suite('Code Style: сервис', () => {
 			assert.strictEqual(full.requested.mode, 'full');
 			const files = await service.scanFiles(e.root, [e.target.uri], ['test-a']);
 			assert.deepStrictEqual(files.requested.files, [e.target.uri]);
-			const targets = await service.scanTargets(e.root, [e.target.targetKey], ['test-a']);
+			const targets = await service.scan({ projectRoot: e.root, mode: 'partial', targetKeys: [e.target.targetKey], ruleIds: ['test-a'] });
 			assert.deepStrictEqual(targets.requested.targetKeys, [e.target.targetKey]);
 			for (const result of [full, files, targets]) {
 				assert.strictEqual(result.status, 'noApplicableRules');
@@ -229,7 +229,8 @@ suite('Code Style: сервис', () => {
 			const scan = service.getScanState({ projectKey: e.project.key }).scans.find(item => item.runId === event.runId);
 			if (scan) { queryStates.push(scan.status); }
 		});
-		const pending = [service.scanProject(e.root), service.scanFiles(e.root, [e.target.uri]), service.scanTargets(e.root, [e.target.targetKey])];
+		const pending = [service.scanProject(e.root), service.scanFiles(e.root, [e.target.uri]),
+			service.scan({ projectRoot: e.root, mode: 'partial', targetKeys: [e.target.targetKey], ruleIds: undefined })];
 		try {
 			assert.deepStrictEqual(states, ['queued', 'queued', 'queued']);
 			admit[0]();

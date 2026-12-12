@@ -42,6 +42,27 @@ suite('Code Style: индекс текущих замечаний', () => {
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
 
+	test('042-09-0001: повтор раздела после смены ключа, алиасы и дубли сохраняют порядок событий', async () => {
+		const { store } = e;
+		const changes: StoreChange[] = [];
+		store.onDidChange(change => changes.push(change));
+		const issue = e.issue(), uri = fileUri(await e.write('Shared.bsl'));
+		const alias = { ...issue, location: { ...issue.location, uri: uri.replace('Shared', '%53hared') } };
+		const first = { ...issue, location: { ...issue.location, uri } };
+		const mixed: Issue[] = [first, alias, { ...first, category: 'performance' }, first,
+			{ ...first, severity: 'hint' }, { ...first, area: 'queries' }, issue];
+		assert.ok(await store.commit(await e.ticket(), mixed));
+		checkIndex(store);
+		const keys = changes[0].issueBuckets;
+		assert.deepEqual(keys.map(key => [key.uri, key.category, key.severity, key.area]), [first, mixed[2], mixed[4], mixed[5], issue]
+			.map(item => [canonicalFileUri(item.location.uri), item.category, item.severity, item.area]));
+		assert.ok(await store.commit(await e.ticket(2), [issue]));
+		assert.deepEqual(changes[1].issueBuckets, keys);
+		checkIndex(store);
+		store.removeUri(e.target.uri);
+		checkIndex(store);
+	});
+
 	for (const removal of ['XML', 'Git', 'URI', 'project', 'sources', 'rule', 'full']) {
 		test('038-09-0001: подписчик видит согласованные индексы при удалении — ' + removal, async () => {
 			const { store, project, target: dependency } = e;

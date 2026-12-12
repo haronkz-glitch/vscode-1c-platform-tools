@@ -208,15 +208,19 @@ suite('Code Style: замена скрипта', () => {
 
 	test('ID-020-08-0005 ID-020-08-0006: commit переживает ошибки уведомления, check и очистки, восстановление загружает только новую версию', async () => {
 		const logged: string[] = [];
+		let loads = 0;
 		const { UserRuleLoader: LoggedLoader } = await loadSubject<{ UserRuleLoader: typeof UserRuleLoader }>('userRules/userRuleLoader.ts', {
-			'node:path': path, 'node:module': { createRequire }, 'node:util': { inspect }, './ruleModule': ruleModule,
+			'node:path': path, 'node:module': { createRequire(file: string) { loads++; return createRequire(file); } },
+			'node:util': { inspect }, './ruleModule': ruleModule,
 			'../../../shared/workspaceTrust': trust, '../../../shared/logger': { logger: { scope: () => ({
 				error: (line: string) => logged.push(line),
 			}) } },
 		}, { __filename });
 		loader.dispose();
 		loader = new LoggedLoader(storage, service);
+		assert.equal(loads, 0);
 		const { current, candidate, oldBinding } = await install();
+		assert.equal(loads, 1);
 		const registry = service['rules'], event = service['rulesEmitter'];
 		const oldModule = nativeRequire.resolve(current.fsPath).replace(/\.cjs$/, '.pending.cjs');
 		assert.strictEqual(nativeRequire.cache[oldModule]?.exports, registry.get(id));
@@ -240,6 +244,7 @@ suite('Code Style: замена скрипта', () => {
 		assert.strictEqual(bindingAfterRename, registry.bindingOf(id));
 		assert.equal(nativeRequire.cache[oldModule], undefined);
 		assert.throws(() => registry.get(id)!.check({} as never), /test check failure/);
+		assert.equal(loads, 2);
 		assert.equal((await storage.list()).length, 1);
 		assert.equal(fs.existsSync(current.fsPath + '.replacing'), true);
 		assert.match(logged.join('\n'), /Очистка заменённого скрипта.*\.replacing.*test cleanup failure/);

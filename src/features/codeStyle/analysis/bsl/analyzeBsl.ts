@@ -166,6 +166,13 @@ export function analyzeBsl(source: DependencySnapshot, cancellation: { readonly 
 	const codeTokens = Object.freeze(lexical.tokens.filter(token => token.kind !== 'comment'));
 	const bodies = parseBodies(codeTokens, checkCancellation);
 	if (!Array.isArray(bodies)) { return Object.freeze(bodies); }
+	for (const token of lexical.tokens) {
+		Object.freeze(token.range.start);
+		Object.freeze(token.range.end);
+		Object.freeze(token.range);
+		Object.freeze(token);
+	}
+	Object.freeze(lexical.tokens);
 	return freezeSnapshot({
 		status: 'ready',
 		model: { uri: source.uri, sourceVersion: source.version, text: source.text, lines, ...lexical, codeTokens, bodies },

@@ -1,10 +1,11 @@
 import * as assert from 'node:assert';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
-import { keyOfPath, stableHash, targetCompare, targetKeyOf } from '../../features/codeStyle/core/identity';
+import { keyOfPath, stableHash, stableHashParts, targetCompare, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bslSource';
 import { ensureOwnedUri, fileUri, PreparedProjectSources, sourceRoots } from '../../features/codeStyle/sources/projectSource';
 import { environment, type Environment, token } from './helpers';
@@ -13,6 +14,13 @@ suite('Code Style: BSL-источники', () => {
 	const provider = new BslSourceProvider();
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('ID-042-04-0003: ревизия списка сохраняет JSON и не зависит от предела числа аргументов', () => {
+		for (const keys of [[], ['Ё🚀', '"', 'Ё🚀', ''], Array.from({ length: 200_000 }, (_, i) => String(i))]) {
+			const expected = createHash('sha256').update(JSON.stringify(keys)).digest('hex').slice(0, 24);
+			assert.strictEqual(stableHashParts(keys), expected);
+			if (keys.length < 10) { assert.strictEqual(stableHash(...keys), expected); }
+		}
+	});
 	test('План Worker сохраняет написание пути и проверяет только дескриптор', async () => {
 		const file = await e.write('MixedCase # % Модуль.bsl');
 		const { targets: [target] } = await provider.enumerate(e.project, { files: [fileUri(file)] }, token);

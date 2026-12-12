@@ -67,6 +67,52 @@ suite('Code Style: настройки', () => {
 		settings = new Provider(rules);
 	});
 	teardown(async () => { vscode.workspace.getConfiguration = restore; await e.cleanup(); });
+	test('ID-042-02-0005: ленивое чтение повторяется после отказа и не запоминает определения', () => {
+		let reads = 0;
+		Object.defineProperty(values, 'codeStyle.enabled', { get: () => ++reads === 1 ? 'invalid' : true });
+		const read = settings.revisionsFor(e.root);
+		assert.equal(read('missing'), undefined);
+		assert.equal(reads, 0);
+		assert.throws(() => read('test-a'), /codeStyle.enabled/);
+		assert.ok(read('test-b'));
+		rules.addUserRules([rule('test-new')]);
+		const initial = read('test-new');
+		rules.updateUserRule(rule('test-new', { defaultSeverity: 'error' }));
+		assert.notEqual(read('test-new'), initial);
+		assert.equal(reads, 2);
+	});
+	test('ID-042-02-0005: фильтры пакета повторно читают настройки после ожидания', async () => {
+		const { store, project } = e;
+		const revisions = Object.fromEntries(rules.list().map(({ id }) => [id, settings.revisionFor(e.root, id)!]));
+		store.setRuleRevisions(project.key, revisions);
+		store.setRevisionResolver((root, id) => settings.revisionFor(root, id), root => settings.revisionsFor(root));
+		const entries = await Promise.all(Object.entries(revisions).map(async ([id, settingsRevision]) => ({
+			status: id === 'test-a' ? 'completed' as const : 'skipped' as const, issues: [],
+			ticket: { ...await e.ticket(1, id), settingsRevision },
+		})));
+		let reads = 0;
+		Object.defineProperty(values, 'codeStyle.enabled', { get: () => { reads++; return true; } });
+		const pending = store.commitTarget(entries);
+		assert.equal(reads, 1);
+		values['codeStyle.rules'] = { 'test-a': { severity: 'error' } };
+		assert.deepStrictEqual((await pending).map(item => [item.status, item.applied]), [['stale', false], ['skipped', true]]);
+		assert.equal(reads, 2);
+	});
+	test('ID-042-02-0005: появление зависимости проверяет актуальность перед адресным повтором', async () => {
+		const { store, project } = e;
+		const settingsRevision = settings.revisionFor(e.root, 'test-a')!;
+		store.setRuleRevisions(project.key, { 'test-a': settingsRevision });
+		store.setRevisionResolver((root, id) => settings.revisionFor(root, id), root => settings.revisionsFor(root));
+		const uri = vscode.Uri.file(await e.write('Test.xml')).toString();
+		const ticket = { ...await e.ticket(), settingsRevision, dependencies: [{ uri, version: null, generation: 0 }] };
+		let reads = 0, retries = 0;
+		Object.defineProperty(values, 'codeStyle.enabled', { get: () => ++reads < 3 });
+		store.onDidChangeBeforeCommit(() => retries++);
+		const [result] = await store.commitTarget([{ ticket, status: 'completed', issues: [] }]);
+		assert.equal(result.status, 'stale');
+		assert.equal(reads, 3);
+		assert.equal(retries, 0);
+	});
 	test('Режим проекта восстанавливается после невалидной настройки и разделяет очередь записи с правилами и источниками', async () => {
 		const name = 'codeStyle.projectCheckModes', key = e.project.key, other = identity.projectKeyOf(e.dir);
 		const noop = async () => {};

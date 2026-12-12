@@ -158,6 +158,18 @@ suite('Code Style: анализ запросов', () => {
 		assert.ok(Object.isFrozen(result.model.packages[0].instructions));
 	});
 
+	test('ID-042-06-0001: поиск первого узла пропускает комментарий перед выражением', async () => {
+		const text = queryModule('SELECT ( // 😀\n T.X + U.X) FROM T JOIN U ON T.X = U.X');
+		const result = await analyze(text);
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.model.skippedPackages, []);
+		const [instruction] = result.model.packages[0].instructions;
+		assert.equal(instruction.kind, 'select');
+		const group = instruction.first.fields[0].expression;
+		assert.equal(group.kind, 'group');
+		assert.equal(rangeText(text, group.expression.range), 'T.X + U.X');
+	});
+
 	test('Ошибочный пакет изолирован; динамическая строка исключена', async () => {
 		const result = await analyze('Процедура Тест()\nА = "ВЫБРАТЬ 1; ВЫБРАТЬ (";\nБ = "ВЫБРАТЬ 2";\nВ = "ВЫБРАТЬ 3" + Х;\nКонецПроцедуры');
 		assert.equal(result.status, 'ready');

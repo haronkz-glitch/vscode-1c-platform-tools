@@ -10,8 +10,8 @@ import { loadSubject } from './loadSubject';
 import * as assert from 'node:assert';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { ensureOwnedUri, sourceRoots, sourceForFile, fileUri, projectForFile } from '../../features/codeStyle/sources/projectSource';
-import { safeResolve, targetKeyOf } from '../../features/codeStyle/core/identity';
+import { ensureOwnedUri, sourceRoots, sourceForFile, fileUri, filePath } from '../../features/codeStyle/sources/projectSource';
+import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import { environment, token, type Environment } from './helpers';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { task20Project } from './task20Fixtures';
@@ -62,13 +62,14 @@ suite('Code Style: проекты', () => {
 		assert.strictEqual(sources.find(s => s.format === 'edt')?.entry, path.join(e.root, 'edt', 'src', 'Configuration', 'Configuration.mdo'));
 	});
 	test('0021: Запрет выхода за границы проекта', async () => {
-		assert.strictEqual(await projectForFile('untitled:test'), undefined);
+		assert.strictEqual(filePath('untitled:test'), undefined);
 		await assert.rejects(() => ensureOwnedUri(e.project, 'https://example.com/test'));
-		assert.throws(() => safeResolve(e.dir, '../outside'));
 		await assert.rejects(() => ensureOwnedUri(e.project, fileUri(e.dir + '-neighbor/Module.bsl')));
 		const outside = path.join(e.root, 'outside');
 		await fs.mkdir(outside);
 		await fs.writeFile(path.join(outside, 'Module.bsl'), '');
+		await assert.rejects(ensureOwnedUri(e.project, fileUri(path.resolve(e.dir, '../outside/Module.bsl'))),
+			/URI не относится к ожидаемому источнику проекта/);
 		const link = path.join(e.dir, 'link');
 		try {
 			await fs.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
@@ -120,22 +121,24 @@ suite('Code Style: проекты', () => {
 			assert.equal(new Set(extras.map(extra => extra.sourceKey)).size, 4);
 			assert.ok(extras.every(extra => extra.enabled));
 			assert.ok(extras.some((extra, index) => extras.slice(index + 1).some(other => extra.name === other.name && extra.root !== other.root)));
+			const owners = async (root: string) => (await subject.projectsForWorkspace())
+				.filter(project => subject.sourceForFile(project, f.module(root))).map(project => project.key);
 			for (const root of f.extras) {
 				const candidate = snapshot!.candidates.find(item => layout.sameOrUnder(item.configuration.dir, root))!;
 				assert.ok(candidate, JSON.stringify({ root, entries: snapshot.candidates.map(item => item.configuration.dir) }));
 				assert.ok(layout.sameOrUnder(subject.settingsProjectForSelection(candidate.root, snapshot)!.root, f.parent));
 				assert.strictEqual(await subject.projectByExplicitRoot(candidate.root), undefined);
-				assert.strictEqual((await subject.projectForFile(fileUri(f.module(root))))?.key, identity.keyOfPath(f.parent));
+				assert.deepStrictEqual(await owners(root), [identity.keyOfPath(f.parent)]);
 			}
 			assert.equal(await subject.projectByExplicitRoot(path.join(f.parent, 'unknown')), undefined);
-			const edt = f.extras[3], file = fileUri(f.module(edt));
+			const edt = f.extras[3];
 			await fs.writeFile(f.packagedef(edt), f.manifest);
 			await discover();
-			assert.strictEqual((await subject.projectForFile(file))?.key, identity.keyOfPath(edt));
+			assert.deepStrictEqual(await owners(edt), [identity.keyOfPath(edt)]);
 			assert.ok((await subject.projectByExplicitRoot(f.parent))?.excludedRoots.map(identity.keyOfPath).includes(identity.keyOfPath(edt)));
 			await fs.unlink(f.packagedef(edt));
 			await discover();
-			assert.strictEqual((await subject.projectForFile(file))?.key, identity.keyOfPath(f.parent));
+			assert.deepStrictEqual(await owners(edt), [identity.keyOfPath(f.parent)]);
 			await fs.rm(edt, { recursive: true });
 			await discover();
 			assert.equal(describeSources((await subject.projectByExplicitRoot(f.parent))!, []).sources

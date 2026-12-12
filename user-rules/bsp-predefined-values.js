@@ -5,7 +5,7 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.0.0',
+	version: '1.0.1',
 	minPlatformToolsVersion: '0.9.40-rev2',
 	requires: ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker'],
 	id: 'bsp-predefined-values',
@@ -39,9 +39,7 @@ const documentation = `В подтверждённо клиентском код
 //#endregion
 
 //#region Изменения
-const changes = '1.0.0 — переход на API 2. Имена методов, токены без комментариев, ветви препроцессора, ' +
-	'сведения о модуле и проверку отмены теперь предоставляет платформа. Некорректное условие препроцессора ' +
-	'больше не сужает контекст. Текст рекомендации сохранён.';
+const changes = '1.0.1 — проверка имени вызываемой функции выполняется только перед открывающей скобкой.';
 //#endregion
 
 //#region Контекст выполнения
@@ -150,9 +148,9 @@ async function check(context) {
 			routine = undefined;
 			routineContext = undefined;
 		}
-		if (routine?.excluded || !(branch & CLIENT) || token.kind !== 'word') { continue; }
+		if (routine?.excluded || !(branch & CLIENT) || token.kind !== 'word' || tokens[index + 1]?.text !== '(') { continue; }
 		const name = token.text.toLowerCase();
-		if (!callNames.has(name) || localNames.has(name) || tokens[index + 1]?.text !== '(') { continue; }
+		if (!callNames.has(name) || localNames.has(name)) { continue; }
 		const previous = tokens[index - 1]?.text.toLowerCase();
 		if (previous === '.' || previous === 'новый' || previous === 'new') { continue; }
 

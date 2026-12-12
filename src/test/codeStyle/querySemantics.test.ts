@@ -31,6 +31,16 @@ function operand(condition: QueryCondition, expression: QueryCondition['operands
 }
 
 suite('Code Style: семантика запросов', () => {
+	test('ID-042-08-0004: прямые поля, приведение типа и разыменование сохраняют порядок чтения схем', async () => {
+		const loaded: string[] = [];
+		const { pkg } = await analyzeNames(
+			`ВЫБРАТЬ Код, Н.Код, ВЫРАЗИТЬ(Н.СмешаннаяСсылка КАК ${partners}).Код, Н.Поставщик.Код ИЗ ${items} КАК Н`,
+			async parts => { loaded.push(parts.join('.')); return readSchema(parts); });
+		assert.deepEqual(loaded, [items, partners]);
+		assert.deepEqual(pkg.nameProblems, []);
+		assert.equal(pkg.scopes[0].fields.length, 4);
+	});
+
 	test('API 2: пустая или недоступная схема сохраняет режим и пустой список проблем имён', async () => {
 		const text = queryModule(`SELECT 1 FROM ${items}`);
 		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
@@ -81,6 +91,34 @@ suite('Code Style: семантика запросов', () => {
 		const sources = pkg.scopes[0].sources;
 		assert.deepEqual(sources.map(source => source.id), [0, 1, 2, 3]);
 		assert.deepEqual(sources.map(source => source.parameters?.map(parameter => parameter.argument)), [[], [null, null], undefined, undefined]);
+	});
+
+	test('ID-042-06-0002: пропуски вокруг условия счёта сохраняют позиции без условий', async () => {
+		const { pkg } = await analyzeNames('SELECT 1 FROM РегистрБухгалтерии.Учет.Остатки(, Account = &A,) AS X', readVirtualTableFixture);
+		assert.deepEqual(pkg.nameProblems, []);
+		const parameters = pkg.scopes[0].sources[0].parameters;
+		assert.ok(parameters);
+		assert.deepEqual(parameters.map(p => [p.position, p.kind, p.argument === null, 'condition' in p]), [
+			[0, 'period', true, false], [1, 'account', false, true],
+			[2, 'extDimensions', true, false], [3, 'condition', true, false],
+		]);
+		assert.equal(resolved(parameters[1].condition!.fields[0]).column?.name, 'Счет');
+	});
+
+	test('ID-042-06-0002: одинаковые имена одного поля и коллизия двух полей различаются', async () => {
+		const schema = await readSchema(items.split('.'));
+		assert.ok(schema);
+		const field = schema.fields[0];
+		const { pkg } = await analyzeNames(`SELECT X.UniqueName, X.SameName, X.Conflict, X.UnknownName FROM ${items} AS X`,
+			async () => ({ ...schema, fields: [
+				{ ...field, name: 'UniqueName', nameEn: '' }, { ...field, name: 'SameName', nameEn: 'SAMENAME' },
+				{ ...field, name: 'Conflict', nameEn: 'AnotherName' }, { ...field, name: 'Other', nameEn: 'CONFLICT' },
+			] }));
+		assert.deepEqual(pkg.nameProblems?.map(problem => [problem.displayName, problem.kind]),
+			[['X.Conflict', 'indeterminate'], ['X.UnknownName', 'not-found']]);
+		const [first, same] = pkg.scopes[0].fields;
+		assert.equal(resolved(first).column?.nameEn, '');
+		assert.equal(resolved(same).column?.name, 'SameName');
 	});
 
 	test('Служебное имя в аргументе сохраняет неопределённую зависимость подзапроса', async () => {

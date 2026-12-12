@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { stableHash, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../core/identity';
+import { stableHash, stableHashParts, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../core/identity';
 import { bslSourceVersion, persistedVersion, readSnapshotText, SourceDataError } from '../core/sourceVersion';
 import { BslMetadataSource } from './bslMetadataSource';
 import type { MetadataSourceProvider } from './metadataSource';
@@ -147,7 +147,7 @@ export class BslSourceProvider implements SourceProvider {
 			}
 		}
 		targets.sort(targetCompare);
-		return { targets, complete, errors, revision: stableHash(...targets.map((target) => target.targetKey)) };
+		return { targets, complete, errors, revision: stableHashParts(targets.map((target) => target.targetKey)) };
 	}
 
 	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot> {

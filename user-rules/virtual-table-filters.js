@@ -6,7 +6,7 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'virtual-table-filters',
-	version: '1.0.0',
+	version: '1.0.1',
 	minPlatformToolsVersion: '0.9.40-rev2',
 	requires: ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation'],
 	title: 'Перенос условий отбора в параметры виртуальных таблиц',
@@ -55,9 +55,7 @@ const documentation = `В статических запросах сохранё
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.0.0. Переход на API 2. Совместимость проверяется при загрузке.
-Добавлено общее снятие скобок через unwrapQueryGroups с проверкой отмены.
-Сохранены критерии переноса, сохранения внешних условий и выбора подзапроса.`;
+const changes = 'Версия 1.0.1. Условия отбора разбираются только в областях с виртуальными таблицами и известными параметрами.';
 //#endregion
 
 //#region Модель запроса
@@ -514,12 +512,14 @@ function checkPackage(queryPackage, uri, { checkCancellation, unwrapQueryGroups 
 		checkCancellation();
 		const conditions = scope.where ? [...scope.joins, scope.where] : scope.joins;
 		if (!conditions.length) { continue; }
-		const entries = filterEntries(conditions, checkCancellation);
+		let entries;
 		for (const access of scope.sources) {
 			checkCancellation();
 			const schema = access.schema;
+			if (schema?.kind !== 'virtual' || !access.parameters) { continue; }
+			entries ??= filterEntries(conditions, checkCancellation);
 			const sourceEntries = entries.get(access.id);
-			if (schema?.kind !== 'virtual' || !access.parameters || !sourceEntries) { continue; }
+			if (!sourceEntries) { continue; }
 			const table = schema.name.slice(schema.name.lastIndexOf('.') + 1).toLowerCase();
 			if (!tables.get(schema.objectKind)?.has(table)) { continue; }
 			const parameters = new Map(access.parameters.map(parameter => [parameter.kind, parameter]));

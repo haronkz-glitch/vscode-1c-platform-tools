@@ -83,7 +83,7 @@ suite('Code Style: пользовательское правило read-attribut
 
 	test('Объявляет пользовательское правило BSL, ошибку производительности и стандарт №496', () => {
 		const { rule, execution } = exportedRule(script);
-		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.0.0', '0.9.40-rev2']);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.0.1', '0.9.40-rev2']);
 		assert.deepEqual(rule.requires, ['analyzeBsl', 'readBslMetadata', 'checkCancellation']);
 		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultSeverity, execution],
@@ -286,6 +286,27 @@ suite('Code Style: пользовательское правило read-attribut
 		await assertIssues(lines, [], contextFor(lines, [catalog, owner]));
 	});
 
+	test('ID-042-08-0001: неизвестный получатель сохраняет чтение ссылок в индексе и аргументе', async () => {
+		const lines = [
+			'Ссылка = Справочники.Контрагенты.НайтиПоКоду("1");',
+			'Результат = X' + '.a'.repeat(1024) + '[Ссылка.Код].b;',
+			'Результат = X.a.f(Ссылка.Code);',
+		];
+		await assertIssues(lines, [[1, 'Код'], [2, 'Code']], contextFor(lines, [catalog]));
+	});
+
+	test('ID-042-07-0002: граница с индексом ноль, смежные ветви и потерянная ссылка', async () => {
+		const lines = ['Procedure Test() Export // заголовок', 'If X Then', 'Else', 'EndIf', 'EndProcedure'];
+		const context = contextFor(lines);
+		await assertIssues(lines, [], context);
+		const analysis = await context.analyzeBsl();
+		assert.equal(analysis.status, 'ready');
+		const model = { ...analysis.model, codeTokens: analysis.model.codeTokens.slice(1) };
+		await assert.rejects(async () => script.check({
+			...context, analyzeBsl: async () => ({ status: 'ready', model }),
+		}), /Граница блока отсутствует/);
+	});
+
 	test('Сохраняет штатный пропуск анализа и отмену проверки', async () => {
 		assert.deepEqual(await script.check({
 			...contextFor(['Текст = "Незакрытая строка']),
@@ -322,8 +343,12 @@ suite('Code Style: пользовательское правило read-attribut
 			`<xr:Metadata>Catalog.Контрагенты</xr:Metadata><xr:Use>${use}</xr:Use>` +
 			'</xr:Item></Content></Properties></CommonAttribute></MetaDataObject>');
 		const commonUri = canonicalFileUri(vscode.Uri.file(await commonAttribute('Use')).toString());
-		const moduleUri = vscode.Uri.file(await e.write('Catalogs/Контрагенты/Ext/ObjectModule.bsl',
-			'ПолученныйКод = Ссылка.Код;\nПолученныйРегион = Ссылка.Регион;')).toString();
+		const moduleUri = vscode.Uri.file(await e.write('Catalogs/Контрагенты/Ext/ObjectModule.bsl', [
+			'ПолученныйКод = Ссылка.Код;',
+			'ПолученныйРегион = Ссылка.Регион;',
+			'Результат = X' + '.a'.repeat(1024) + '[Ссылка.Код].b;',
+			'Результат = X.a.f(Ссылка.Код);',
+		].join('\n'))).toString();
 		const definition = { ...script, check: () => assert.fail('Ожидалось выполнение проверки в Worker') };
 		const settings = { ...effective, category: definition.category, severity: 'error' } as const;
 		const { project, store } = e;
@@ -366,11 +391,11 @@ suite('Code Style: пользовательское правило read-attribut
 		};
 		try {
 			await pool.start();
-			assert.deepEqual(await run(), [0, 1]);
+			assert.deepEqual(await run(), [0, 1, 2, 3]);
 			await commonAttribute('DontUse');
 			assert.equal(store.invalidateUri(commonUri)[0]?.targetUri, canonicalFileUri(moduleUri));
 			assert.deepEqual(store.getIssues({ ruleId: definition.id }), []);
-			assert.deepEqual(await run(), [0]);
+			assert.deepEqual(await run(), [0, 2, 3]);
 		} finally {
 			workspace.getConfiguration = previous;
 			await pool.dispose();

@@ -1,5 +1,7 @@
 import * as assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import { CheckModeProjects, type CheckModeGit } from '../../features/codeStyle/core/checkModeProjects';
@@ -68,7 +70,9 @@ suite('Code Style: Git в области проекта', () => {
 			},
 			invalidate() {}, pending: () => false, dispose() {},
 		};
-		const scheduler = { cancelProject() { cancellations++; }, cancelForFile() {}, schedule() {}, scopeResult() {} } as unknown as ScanScheduler;
+		const scheduler = { cancelProject() { cancellations++; }, cancelForFile() {}, schedule() {}, scopeResult() {},
+			run: () => ({ status: 'completed' }), cancelled: () => ({ status: 'cancelled' }),
+		} as unknown as ScanScheduler;
 		modes = new CheckModeProjects(git, { safeRead: () => state } as unknown as SettingsProvider, e.store, scheduler, () => { notifications++; });
 	});
 	teardown(async () => {
@@ -182,6 +186,96 @@ suite('Code Style: Git в области проекта', () => {
 		assert.equal(notifications, 4);
 		assert.equal(cancellations, 2);
 	});
+
+	test('ID-042-02-0004: чистая область удаляет ошибки Git из истории без повторного разбора путей', () => {
+		const { store, project: { key }, target } = e;
+		const changed = new ChangedTargets(e.project, [{ path: filePath(target.uri)!, exists: true }]);
+		const error = { code: 'gitDiscoveryFailed', projectKey: key, sourceKey: target.sourceKey, path: e.dir, message: 'Git' };
+		const apply = (errors: typeof error[]) => store.applyCheckScope(key, { mode: 'changes', changed,
+			git: { errors, repositories: [], sources: [{ sourceKey: target.sourceKey, repositoryKeys: [], state: 'none', errors }] } });
+		apply([]);
+		const scan = { runId: 'target', projectKey: key, requested: { projectRoot: e.root, mode: 'partial', targetKeys: [target.targetKey] },
+			status: 'completed', actualTargets: [], pairs: [], complete: true, issues: 0, errors: [] } as const;
+		let reads = 0;
+		const source = changed.sourceForFile.bind(changed);
+		changed.sourceForFile = file => { reads++; return source(file); };
+		const filter = { targetKey: target.targetKey };
+		assert.equal(store.currentScan(scan), scan);
+		assert.equal(reads, 0);
+		assert.equal(apply([error]), false);
+		for (const status of ['cancelled', 'stale'] as const) {
+			assert.deepEqual(store.currentScan({ ...scan, status }).errors, []);
+		}
+		const failed = store.currentScan(scan);
+		assert.equal(failed.complete, false);
+		assert.deepEqual(failed.errors, [error]);
+		store.recordScan(failed);
+		assert.deepEqual(store.query(filter).errors, [error]);
+		assert.ok(reads > 0);
+		assert.equal(apply([]), false);
+		reads = 0;
+		assert.deepEqual(store.query(filter).errors, []);
+		assert.equal(store.currentScan(failed).complete, false);
+		assert.equal(reads, 0);
+	});
+
+	test('ID-042-02-0002: разные версии одной цели не требуют stat, зависимость пропуска проверяется', async () => {
+		const uri = fileUri(path.join(e.dir, 'Missing.xml'));
+		assert.ok(await e.store.deactivatePair({ ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] }));
+		assert.ok(e.store.fail({ ...await e.ticket(2, 'test-b'), sourceVersion: 'old' }, 'error'));
+		const stat = mock.method(fs, 'stat');
+		try {
+			const changed = await e.store.changedVersionUris(e.project.key, () => true);
+			assert.deepEqual(changed.map(file => keyOfPath(filePath(file)!)), [keyOfPath(filePath(e.target.uri)!)]);
+			assert.deepEqual(stat.mock.calls.filter(call => String(call.arguments[0]).startsWith(keyOfPath(e.dir)))
+				.map(call => keyOfPath(String(call.arguments[0]))), [keyOfPath(filePath(uri)!)]);
+		} finally { stat.mock.restore(); }
+	});
+
+	for (const change of ['all', 'remove', 'branch', 'head']) {
+		test('ID-042-02-0002: смена ' + change + ' во время проверки HEAD', async () => {
+			const repo = repositoryOf(e.dir), files = [filePath(e.target.uri)!];
+			active.push(repo);
+			revisions.set(repo.key, statusOf(repo, files));
+			modes.configure(e.project, state);
+			await ready();
+			const uri = fileUri(path.join(e.dir, 'Missing.xml'));
+			assert.ok(await e.store.commit({ ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] }, [e.issue()]));
+			const entered = deferred<void>(), release = deferred<void>();
+			const reads: string[] = [];
+			const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { apply(method, receiver, args) {
+				if (typeof args[0] === 'string' && keyOfPath(args[0]).startsWith(repo.key + path.sep)) {
+					reads.push(path.basename(args[0]).toLowerCase());
+					if (reads.length === 1) {
+						entered.resolve();
+						return release.promise.then(() => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); });
+					}
+				}
+				return Reflect.apply(method, receiver, args);
+			} }));
+			try {
+				signal(repo, statusOf(repo, files, 'main', 'b'));
+				await entered.promise;
+				const background = ready();
+				const scan = modes.scan({ projectRoot: e.root, mode: 'full' });
+				if (change === 'all') { modes.configure(e.project, result('all')); }
+				else if (change === 'remove') { modes.remove(e.project.key); }
+				else {
+					revisions.set(repo.key, statusOf(repo, files, change === 'branch' ? 'other' : 'main', 'c'));
+					await new Promise(resolve => setImmediate(resolve));
+				}
+				release.resolve();
+				const replaced = change === 'all' || change === 'remove';
+				assert.equal((await scan).status, replaced ? 'cancelled' : 'completed');
+				assert.equal(await background, !replaced);
+				await ready();
+				assert.deepEqual(reads, replaced ? ['module.bsl'] : change === 'branch'
+					? ['module.bsl', 'module.bsl', 'missing.xml'] : ['module.bsl', 'missing.xml']);
+				assert.equal(e.store.fileGeneration(e.target.uri), change === 'head' ? 1 : 0);
+				assert.equal(e.store.fileGeneration(uri), 0);
+			} finally { release.resolve(); stat.mock.restore(); }
+		});
+	}
 
 	test('ID-020-08-0024 ID-020-08-0026 ID-020-08-0027 ID-020-08-0028: топология, чтение снимка и поздний status после all', async () => {
 		const primary = repositoryOf(e.dir);

@@ -23,7 +23,7 @@ interface IssueReadContext {
 	isUpdatingRule(id: string): boolean;
 }
 
-export function inspectIssueResults(key: string, context: IssueReadContext): IssueReadState {
+export function inspectIssueResults(key: string, context: IssueReadContext, withCursor: boolean): IssueReadState {
 	const { instance, events, modes, rules, scheduler, settings, store } = context;
 	const known = events.knownProject(key);
 	const project = known?.project;
@@ -32,21 +32,25 @@ export function inspectIssueResults(key: string, context: IssueReadContext): Iss
 	const check = store.checkScope(key);
 	const mode = modes.readiness(key);
 	const checkMode = current ? current.checkMode : mode.mode;
-	const appliedSettings = known?.settings;
-	const catalogue = rules.list().map(rule => {
-		const applied = appliedSettings?.rules[rule.id];
-		return [rule.id, applied?.enabled ? [rules.revisionOf(rule.id), applied.revision] : undefined];
-	});
-	const revision = stableHash(instance, key, JSON.stringify([
-		store.projectGeneration(key), store.resultRevision(key), check.revision, catalogue,
-		known?.signature, known?.unconfirmed.map(root => root.key), known?.layoutErrors,
-		known && [...known.directoryErrors.values()],
-		appliedSettings && [appliedSettings.enabled, appliedSettings.scanOnSave, appliedSettings.maxConcurrency, appliedSettings.categories],
-		known?.paths.roots.map(root => [root.key, source.generation(root.key), source.enabled(root.key)]),
-	]));
-	const pending = (message: string): IssueReadState => ({ status: 'pending', checkMode, revision, code: 'resultsPending', message });
+	function calculateRevision(): string {
+		const appliedSettings = known?.settings;
+		const catalogue = rules.list().map(rule => {
+			const applied = appliedSettings?.rules[rule.id];
+			return [rule.id, applied?.enabled ? [rules.revisionOf(rule.id), applied.revision] : undefined];
+		});
+		return stableHash(instance, key, JSON.stringify([
+			store.projectGeneration(key), store.resultRevision(key), check.revision, catalogue,
+			known?.signature, known?.unconfirmed.map(root => root.key), known?.layoutErrors,
+			known && [...known.directoryErrors.values()],
+			appliedSettings && [appliedSettings.enabled, appliedSettings.scanOnSave, appliedSettings.maxConcurrency, appliedSettings.categories],
+			known?.paths.roots.map(root => [root.key, source.generation(root.key), source.enabled(root.key)]),
+		]));
+	}
+	const cursorRevision = withCursor ? calculateRevision() : undefined;
+	const pending = (message: string): IssueReadState =>
+		({ status: 'pending', checkMode, revision: cursorRevision, code: 'resultsPending', message });
 	const failed = (code: string, message: string, errors?: readonly CodeStyleError[]): IssueReadState =>
-		({ status: 'error', checkMode, revision, code, message, errors });
+		({ status: 'error', checkMode, revision: cursorRevision, code, message, errors });
 	const unavailable = () => failed('resultsUnavailable',
 		'Актуальные результаты Code Style недоступны. Сохраните изменения или выполните штатную проверку проекта.');
 	const errors = (details: readonly CodeStyleError[]): IssueReadState => failed(details[0].code, details[0].message, details);
@@ -98,6 +102,7 @@ export function inspectIssueResults(key: string, context: IssueReadContext): Iss
 		}
 	}
 
+	const revision = cursorRevision ?? calculateRevision();
 	return { status: 'ready', revision, checkMode, snapshot: () => {
 		const issues: Issue[] = [];
 		const targets = new Map<string, TargetDescriptor>();
@@ -105,9 +110,11 @@ export function inspectIssueResults(key: string, context: IssueReadContext): Iss
 			const activeSources = new Set(sources.map(root => root.key));
 			for (const issue of store.getIssues({ projectKey: key, status: 'current' })) {
 				if (!applied.rules[issue.ruleId]?.enabled || !activeSources.has(issue.sourceKey)) { continue; }
-				const target = targets.get(issue.targetKey) ?? store.getTarget(issue);
-				if (!target || (checkMode === 'changes' && !check.changed?.allows(target))) { continue; }
-				targets.set(issue.targetKey, target);
+				if (!targets.has(issue.targetKey)) {
+					const target = store.getTarget(issue);
+					if (!target || (checkMode === 'changes' && !check.changed?.allows(target))) { continue; }
+					targets.set(issue.targetKey, target);
+				}
 				issues.push(issue);
 			}
 		}

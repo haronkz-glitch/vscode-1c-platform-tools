@@ -8,7 +8,7 @@ import { MetadataLeafTreeItem, MetadataMdGroupTreeItem, MetadataObjectNodeTreeIt
 	MetadataTreeDataProvider } from '../../features/metadata/metadataTreeView';
 import { type ThemedIcon } from '../../features/metadata/objectBelonging';
 import { composeMetadataBadge } from '../../features/codeStyle/presentation/metadataBadge';
-import { metadataPresentation, savedPropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
+import { metadataPresentation, onMetadataPresentationChange, savedPropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
 import { prepareMetadataPropertiesAdapter } from '../../features/codeStyle/presentation/metadataPropertiesAdapter';
 import { getCodeStyleService, registerCodeStyleFeature } from '../../features/codeStyle/registerCodeStyleFeature';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
@@ -50,12 +50,20 @@ suite('Code Style: отображение результатов', () => {
 			const settingsRevision = service.getSettings(env.root)!.rules[id].revision;
 			store.setRuleRevisions(env.project.key, { [id]: settingsRevision });
 			const coverageEvents: number[] = [];
+			const notifications: ReadonlySet<string>[] = [];
+			for (let i = 0; i < 2; i++) {
+				context.subscriptions.push(onMetadataPresentationChange(uris => {
+					if (uris?.has(target.uri)) { notifications.push(uris); }
+				}));
+			}
 			context.subscriptions.push(service.onDidChangeIssues(change => {
 				if (change.uris.includes(canonicalFileUri(target.uri))) { coverageEvents.push(change.issueBuckets.length); }
 			}));
 			assert.ok(await store.commit(store.ticket({ ...await env.ticket(1, id), target: descriptor, settingsRevision,
 				sourceVersion: await persistedVersion(target.uri), ruleDefinitionRevision: rules.revisionOf(id)! }), [], ['name']));
 			assert.deepEqual(coverageEvents, [0]);
+			assert.deepEqual(notifications, [new Set([target.uri]), new Set([target.uri])]);
+			assert.notStrictEqual(notifications[0], notifications[1]);
 			assert.notEqual(tree.getTreeItem(leaf).iconPath, leaf.iconPath);
 			await service.updateUserRule({ ...def, supportsMetadataObjectType: () => { throw new Error('Ошибка предиката'); } });
 			assert.equal(tree.getTreeItem(leaf), leaf);

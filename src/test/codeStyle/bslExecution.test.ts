@@ -94,6 +94,23 @@ suite('Code Style: общий контекст BSL', () => {
 		engine.checkTarget(e.project, e.target, provider, rules, Object.fromEntries(rules.map(r => [r.id, effective])),
 			token, () => 0, cancellationForRule);
 
+	test('ID-042-08-0002: пустые зависимости требуют подтверждения входов и отсутствия корня метаданных', async () => {
+		const pair = { ruleId: 'test-a', definitionRevision: 1, settingsRevision: 'r1', status: 'completed',
+			issues: [], sourceVersion: 'v', usedInputs: [], usedRelatedUris: [] } as const;
+		const bsl = new sources.TargetSources(e.project, e.target, provider, () => 0, new Map());
+		assert.deepEqual(await bsl.dependencies(pair), []);
+		for (const input of ['target', 'configuration'] as const) {
+			await assert.rejects(bsl.dependencies({ ...pair, usedInputs: [input] }), { code: 'workerFailed' });
+		}
+		const configurationFile = path.join(e.dir, 'Configuration.xml');
+		const target = { ...e.target, sourceKind: 'metadata' as const,
+			metadata: { configurationFile, configurationVersion: 'cfg', objectFile: path.join(e.dir, 'Object.xml') } };
+		const metadata = new sources.TargetSources(e.project, target, provider, () => 7, new Map());
+		assert.deepEqual(await metadata.dependencies(pair), [
+			{ uri: identity.canonicalFileUri(projects.fileUri(configurationFile)), generation: 7, version: 'cfg' },
+		]);
+	});
+
 	test('API 2: вложенные ветви RU/EN независимо ведут две системы масок', async () => {
 		const text = [
 			'# If ExternalConnection Or MobileAppServer Then // комментарий',
@@ -408,6 +425,45 @@ suite('Code Style: общий контекст BSL', () => {
 		const valid = await run([rule('valid', { check: () => [external] })]);
 		assert.equal(valid.pairs[0].status, 'completed');
 		assert.deepEqual(ownershipChecks, [identity.canonicalFileUri(external.location.uri)]);
+	});
+
+	test('ID-042-07-0001: последний ошибочный URI исключает запрос уже собранных внешних адресов', async () => {
+		const good = e.issue();
+		const external = { ...good.location, uri: 'file:///external.bsl' };
+		const bad = { ...good.location, uri: 'https://invalid' };
+		const data = { project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: '1', prefetched: {} };
+		const [pair] = await targetRunner.runTarget(data, [{ id: 'bad-uri', definitionRevision: 1, kind: 'host', settings: effective }],
+			({ id }) => rule(id, { check: () => [{ ...good, relatedLocations: [external, bad] }] }),
+			token, () => token, async () => assert.fail('Источник не должен вызываться'));
+		assert.equal(pair.error?.message, 'Правило вернуло некорректный файловый URI.');
+	});
+
+	test('ID-042-07-0001: одинаковые замечания сохраняют порядок, копии, ключи и два чтения id после check', async () => {
+		const { message, location } = e.issue('😀');
+		const raw = Object.freeze([{ message, location, relatedLocations: [] }, { message, location }]);
+		let reads = 0;
+		const definition = rule('binding', { check: () => {
+			Object.defineProperty(definition, 'id', { get: () => `id-${++reads}` });
+			return raw;
+		} });
+		const data = { project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: '1', prefetched: {} };
+		const [pair] = await targetRunner.runTarget(data, [{ id: 'binding', definitionRevision: 1, kind: 'host', settings: effective }],
+			() => definition, token, () => token, async () => assert.fail());
+		assert.equal(pair.status, 'completed');
+		assert.equal(reads, 4);
+		const anchor = JSON.stringify([location.uri, location.range, message]);
+		assert.deepEqual(pair.issues.map(issue => [issue.ruleId, issue.id, issue.relatedLocations]), [
+			['id-2', identity.stableIssueId('id-1', e.target, anchor, 0), []],
+			['id-4', identity.stableIssueId('id-3', e.target, anchor, 1), undefined],
+		]);
+		for (const issue of pair.issues) {
+			assert.deepEqual(Object.keys(issue), ['message', 'anchor', 'fix', 'profileId', 'profileLabel', 'propertyFindings',
+				'propertyDifferences', 'location', 'relatedLocations', 'id', 'ruleId', 'area', 'category', 'severity',
+				'projectKey', 'sourceKey', 'targetKey', 'sourceKind', 'sourceVersion']);
+			assert.notStrictEqual(issue.location.range.start, location.range.start);
+		}
+		assert.notStrictEqual(pair.issues[0].relatedLocations, raw[0].relatedLocations);
+		assert.deepEqual(raw, [{ message, location, relatedLocations: [] }, { message, location }]);
 	});
 
 	test('Отмена одного правила позволяет соседнему получить общий анализ', async () => {

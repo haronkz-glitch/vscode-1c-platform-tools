@@ -11,7 +11,7 @@ export interface Source {
 	readonly access: QuerySourceAccess;
 	readonly qualifier: readonly string[];
 	readonly columns?: QueryColumns;
-	readonly columnNames?: ReadonlySet<string>;
+	readonly columnNames?: Pick<ReadonlySet<string>, 'has'>;
 	readonly metadataFields?: ReadonlyMap<string, QueryTableField | null>;
 	readonly nestedSchema?: QueryTableSchema;
 }
@@ -73,7 +73,8 @@ export async function bindField(field: QueryName, visible: Visibility, readSchem
 				}
 				source = candidates[0];
 				if (source && readSchema) {
-					proof = await followQueryPath(sourceField(source, path[width]), path.slice(width + 1), readSchema);
+					proof = sourceField(source, path[width]);
+					if (path.length > width + 1) { proof = await followQueryPath(proof, path.slice(width + 1), readSchema); }
 					if (proof.state === 'impossible') { return unknown(field, [], false, 'not-found'); }
 				}
 				if (source) {
@@ -115,7 +116,8 @@ export async function bindField(field: QueryName, visible: Visibility, readSchem
 				if (scope === visible) { local = roots; }
 				if (!roots.length) { continue; }
 				candidates = roots;
-				proof = await followQueryPath(sourceField(roots[0], path[0]), path.slice(1), readSchema);
+				proof = sourceField(roots[0], path[0]);
+				if (path.length > 1) { proof = await followQueryPath(proof, path.slice(1), readSchema); }
 				if (proof.state === 'impossible') { return unknown(field, [], uncertainOuter, 'not-found'); }
 				if (path.length === 1 || proof.state === 'confirmed') {
 					confirmed = confirmedSources(roots, scope.sources, path[0]);

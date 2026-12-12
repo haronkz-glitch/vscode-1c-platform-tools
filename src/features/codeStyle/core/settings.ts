@@ -186,9 +186,17 @@ export class SettingsProvider {
 
 	/** Re-evaluate only one rule at commit, not all definitions for every checked pair. */
 	revisionFor(projectRoot: string, ruleId: string): string | undefined {
-		const rule = this.registry.get(ruleId);
-		if (!rule) { return undefined; }
-		return this.effectiveRule(rule, this.configuration(projectRoot)).revision;
+		return this.revisionsFor(projectRoot)(ruleId);
+	}
+
+	/** Share a successful configuration read only within one synchronous batch filter. */
+	revisionsFor(projectRoot: string) {
+		let config: ReturnType<SettingsProvider['configuration']> | undefined;
+		return (ruleId: string): string | undefined => {
+			const rule = this.registry.get(ruleId);
+			if (!rule) { return undefined; }
+			return this.effectiveRule(rule, config ??= this.configuration(projectRoot)).revision;
+		};
 	}
 
 	updateRuleSettings(root: string, changes: readonly RuleSettingsChange[]): Promise<void> {

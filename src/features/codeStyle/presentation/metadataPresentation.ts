@@ -91,7 +91,7 @@ export function onMetadataPresentationChange(listener: (uris?: ReadonlySet<strin
 	const service = getCodeStyleService();
 	if (!service) { return new vscode.Disposable(() => undefined); }
 	return vscode.Disposable.from(
-		service.onDidChangeIssues(event => listener(new Set(event.uris.map(canonicalFileUri)), event.projectKeys)),
+		service.onDidChangeIssues(event => listener(new Set(event.uris), event.projectKeys)),
 		service.onDidChangeRules(() => listener()),
 		onDidChangeProjects(() => listener()),
 	);

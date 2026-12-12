@@ -15,6 +15,63 @@ suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('042-09-0002: история сохраняет JSON-форму и изолирует ошибки и вложенные данные', async () => {
+		const { store, project, target: { sourceKey, targetKey } } = e;
+		const error = { code: 'error', message: 'Ошибка', path: undefined };
+		const pair = { issues: 1, sourceKey, status: 'completed' as const, targetKey, error: undefined, ruleId: 'test-a' };
+		const extended = { ...pair, extra: { value: 1 }, optional: undefined };
+		const scan: ScanResult = { runId: 'scan-1', projectKey: project.key, requested: { mode: 'full', projectRoot: project.root },
+			status: 'partial', complete: false, actualTargets: [targetKey], issues: 3, errors: [error],
+			pairs: [pair, { ...pair, sourceKey: undefined }, { ...pair, status: 'error', issues: 0, error }, extended] };
+		const json = JSON.stringify(scan);
+		assert.ok(store.recordScan(scan));
+		pair.issues = 99;
+		extended.extra.value = 2;
+		error.message = 'Изменено';
+		Object.assign(scan.requested, { mode: 'partial' });
+		Object.assign(scan.actualTargets, ['другая цель']);
+		const result = store.query();
+		assert.deepStrictEqual(result.scans, [JSON.parse(json)]);
+		assert.strictEqual(JSON.stringify(result.scans[0]), json);
+		Object.assign(result.errors[0], { message: 'Изменена сводка' });
+		assert.strictEqual(result.scans[0].errors[0].message, 'Ошибка');
+		Object.assign(result.scans[0].pairs[0], { issues: 99 });
+		Object.assign(result.scans[0].pairs[2].error!, { message: 'Изменена пара' });
+		Object.assign(result.scans[0].actualTargets, ['другая цель']);
+		assert.strictEqual(JSON.stringify(store.query().scans[0]), json);
+		assert.strictEqual(store.query().errors[0].message, 'Ошибка');
+		assert.ok(store.fail(await e.ticket(), 'error', error));
+		const failed = store.query();
+		assert.deepStrictEqual(Object.keys(failed.errors[0]), Object.keys(error));
+		assert.notStrictEqual(failed.errors[0], failed.pairStates[0].error);
+	});
+	test('042-09-0002: 101-й запуск сохраняет активные, смена области очищает устаревшие', () => {
+		const { store, project } = e;
+		for (let i = 1; i <= 101; i++) {
+			store.recordScan({ runId: 'scan-' + i, projectKey: project.key, requested: { mode: 'full', projectRoot: project.root },
+				status: i === 1 ? 'queued' : i === 2 ? 'running' : 'completed',
+				complete: i > 2, actualTargets: [], issues: 0, errors: [], pairs: [] });
+		}
+		assert.strictEqual(store['scans'].size, 100);
+		assert.ok(!store['scans'].has('scan-3'));
+		assert.deepStrictEqual(store.query().scans.map(scan => scan.runId), ['scan-101', 'scan-2', 'scan-1']);
+		store.invalidateProject(project.key);
+		assert.strictEqual(store.query().scans[0].status, 'stale');
+		store.applyCheckScope(project.key, { mode: 'changes' });
+		assert.deepStrictEqual(store.query().scans, []);
+	});
+	test('042-09-0003: повторная запись равных замечаний сохраняет новый порядок вложенных ключей', async () => {
+		const issue = e.issue();
+		const start = { character: 0, line: 0 };
+		assert.ok(await e.store.commit(await e.ticket(), [issue]));
+		const next = { ...e.store.getIssues()[0], location: { ...issue.location, range: { ...issue.location.range, start } } };
+		const revision = e.store.resultRevision(e.project.key);
+		assert.ok(await e.store.commit(await e.ticket(2), [next]));
+		assert.equal(e.store.resultRevision(e.project.key), revision);
+		const result = e.store.getIssues();
+		assert.deepStrictEqual(Object.keys(result[0].location.range.start), Object.keys(start));
+		assert.strictEqual(JSON.stringify(result), JSON.stringify([next]));
+	});
 	test('038-09-0003: Git сверяется один раз на проект с фильтром запроса и сохраняет порядок истории', () => {
 		const { store, project: { key } } = e;
 		const other = projectKeyOf(path.join(e.root, '..', 'neighbor'));
@@ -327,6 +384,27 @@ suite('Code Style: хранилище', () => {
 		e.store.invalidateUri(e.target.uri);
 		assert.deepStrictEqual(e.store.getIssues(), []);
 	});
+	test('042-09-0004: удаление фиксирует общие и пропущенные URI до вызова подписчиков', async () => {
+		const { store } = e;
+		const base = await e.ticket(), skip = await e.ticket(2, 'test-b');
+		const directory = fileUri(e.dir);
+		const target = async (name: string) => ({ ...e.target, uri: fileUri(await e.write(name)), targetKey: name });
+		const second = await target('Second.bsl'), late = await target('Late.bsl');
+		assert.ok(await store.commit(base, [e.issue()]));
+		assert.ok(await store.deactivatePair(skip));
+		assert.ok(await store.deactivatePair({ ...skip, target: second, sourceVersion: await persistedVersion(second.uri) }));
+		let added = false;
+		const subscription = store.onDidChange(() => {
+			subscription.dispose();
+			store.removeRule('test-b', true);
+			added = store.fail({ ...base, target: late }, 'error');
+		});
+		assert.deepStrictEqual(store.removeDirectory(directory), []);
+		assert.ok(added);
+		assert.deepStrictEqual([e.target, second, late].map(item => store.fileGeneration(item.uri)), [1, 1, 0]);
+		assert.deepStrictEqual(store.removeDirectory(directory), []);
+		assert.strictEqual(store.removeDirectory(directory), undefined);
+	});
 	test('0040: Технические ошибки сохраняют результат', async () => {
 		await e.store.commit(await e.ticket(), [e.issue()]);
 		for (const status of ['error', 'cancelled', 'unsupported'] as const) {
@@ -479,6 +557,39 @@ suite('Code Style: хранилище', () => {
 		assert.strictEqual(e.store.getIssues().length, 2);
 		assert.ok(e.store.reconcileFull({ ...input, inventoryGeneration: 1 }));
 		assert.deepStrictEqual(e.store.getIssues().map(i => i.id), ['neighbor']);
+	});
+	test('042-09-0006: последовательное удаление сохраняет порядок, новые и чужие пары и отзывает старый билет', async () => {
+		const { store, project } = e;
+		const other = await environment();
+		try {
+			const base = await e.ticket();
+			const events: { uris: readonly string[]; buckets: string[] }[] = [];
+			const files = [e.target.uri, fileUri(await e.write('Two.bsl')), fileUri(await e.write('Three.xml')),
+				fileUri(await e.write('Four.bsl'))];
+			for (const [index, uri] of files.entries()) {
+				const target = { ...e.target, uri, targetKey: index ? uri : e.target.targetKey,
+					sourceKind: index === 2 ? 'metadata' as const : 'bsl' as const };
+				assert.ok(await store.commit({ ...base, target, sourceVersion: await persistedVersion(uri), sequence: index + 1 },
+					[{ ...e.issue(), targetKey: target.targetKey, location: { ...e.issue().location, uri } }]));
+			}
+			store.setRuleRevisions(other.project.key, { 'test-a': 'r1' });
+			assert.ok(await store.commit(await other.ticket(), [other.issue()]));
+			store.onDidChange(change => events.push({ uris: change.uris, buckets: change.issueBuckets.map(key => key.uri) }));
+			const input = { projectKey: project.key, inventoryGeneration: 0, projectGeneration: 0, sequence: 3,
+				ruleIds: ['test-a'], kinds: ['bsl'] as const, applicablePairs: new Set<string>() };
+			assert.ok(store.reconcileFull({ ...input, ruleEpochs: { 'test-a': 1 } }));
+			assert.strictEqual(events.length, 0);
+			assert.ok(store.reconcileFull(input));
+			const removed = files.slice(0, 2).map(canonicalFileUri);
+			assert.deepStrictEqual(events, [{ uris: removed, buckets: removed }]);
+			assert.strictEqual(await store.commit(base, []), false);
+			assert.strictEqual(store.getIssues().length, 3);
+			store.removeProject(project.key);
+			assert.deepStrictEqual(events[1].buckets, files.slice(2).map(canonicalFileUri));
+			assert.deepStrictEqual(events[2].uris, files.slice(2).map(canonicalFileUri));
+			assert.deepStrictEqual(store.getIssues().map(issue => issue.projectKey), [other.project.key]);
+			assert.deepStrictEqual([...store['settings'].keys()], [JSON.stringify([other.project.key, 'test-a'])]);
+		} finally { await other.cleanup(); }
 	});
 	test('0044: Фильтры, копии, события и удаление', async () => {
 		const changes: string[][] = [];

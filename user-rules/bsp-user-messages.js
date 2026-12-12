@@ -5,7 +5,7 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.0.0',
+	version: '1.0.1',
 	minPlatformToolsVersion: '0.9.40-rev2',
 	requires: ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker'],
 	id: 'bsp-user-messages',
@@ -56,9 +56,7 @@ const documentation = `В коде BSL отмечается имя вызова 
 //#endregion
 
 //#region Изменения
-const changes = '1.0.0 — переход на API 2. Имена методов, токены без комментариев, ветви препроцессора, ' +
-	'сведения о модуле и проверку отмены теперь предоставляет платформа. Некорректное условие препроцессора ' +
-	'больше не сужает контекст. Параметры и тексты рекомендаций сохранены.';
+const changes = '1.0.1 — сокращён разбор соседних токенов при поиске вызовов и конструкторов сообщений.';
 //#endregion
 
 //#region Параметры
@@ -123,20 +121,17 @@ function violation(tokens, index, settings, localNames) {
 	const token = tokens[index];
 	if (token.kind !== 'word') { return undefined; }
 	const name = token.text.toLowerCase();
-	const previous = tokens[index - 1]?.text.toLowerCase();
-	const constructor = previous === 'новый' || previous === 'new';
-	if (constructor) {
-		if (settings.checkUserMessageConstructor && (name === 'сообщениепользователю' || name === 'usermessage')) {
-			return `вместо прямого создания ${token.text}`;
+	const constructor = settings.checkUserMessageConstructor && (name === 'сообщениепользователю' || name === 'usermessage');
+	const call = tokens[index + 1]?.text === '(';
+	const globalCall = call && settings.checkGlobalMessage && (name === 'сообщить' || name === 'message') && !localNames.has(name);
+	if (constructor || globalCall) {
+		const previous = tokens[index - 1]?.text.toLowerCase();
+		if (previous === 'новый' || previous === 'new') {
+			return constructor ? `вместо прямого создания ${token.text}` : undefined;
 		}
-		return undefined;
+		if (globalCall && previous !== '.') { return `вместо глобального вызова ${token.text}`; }
 	}
-	if (tokens[index + 1]?.text !== '(') { return undefined; }
-	if (settings.checkGlobalMessage && (name === 'сообщить' || name === 'message') &&
-		previous !== '.' && !localNames.has(name)) {
-		return `вместо глобального вызова ${token.text}`;
-	}
-	if (settings.checkDeprecatedBspCall && name === 'сообщитьпользователю' && previous === '.' &&
+	if (call && settings.checkDeprecatedBspCall && name === 'сообщитьпользователю' && tokens[index - 1]?.text === '.' &&
 		tokens[index - 2]?.text.toLowerCase() === deprecatedModule && tokens[index - 3]?.text !== '.') {
 		return `вместо устаревшего вызова ${tokens[index - 2].text}.${token.text}`;
 	}

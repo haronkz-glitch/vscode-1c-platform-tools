@@ -34,10 +34,9 @@ async function checkChangedMetadata(project: ProjectRef, provider: MetadataSourc
 	await git('add', '.');
 	await git('-c', 'user.name=Code Style Test', '-c', 'user.email=code-style@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Baseline');
 	try {
-		const found = await readGit.resolve(project.root);
-		assert.equal(found.state, 'available');
+		const repository = { root: project.root, key: keyOfPath(project.root) };
 		const select = async (expected: TargetDescriptor[], sourceKeys?: string[], complete = true) => {
-			const result = await readGit.status(found.repository);
+			const result = await readGit.status(repository);
 			assert.equal(result.state, 'available');
 			const changed = new ChangedTargets(project, result.snapshot.paths.values());
 			const selected = (sourceKeys ?? [object.sourceKey, report.sourceKey]).filter(key => changed.hasSource(key, 'metadata'));

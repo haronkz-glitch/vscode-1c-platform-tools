@@ -308,7 +308,8 @@ export class CheckModeProjects {
 		entry.headChanged = false;
 		if (changedHead) {
 			const revision = this.store.checkScope(key).revision;
-			const uris = await this.store.changedVersionUris(key);
+			const uris = await this.store.changedVersionUris(key, () =>
+				this.current(entry) && revision === this.store.checkScope(key).revision);
 			if (!this.current(entry)) { return; }
 			if (revision !== this.store.checkScope(key).revision) { entry.headChanged = true; return; }
 			for (const uri of uris) { this.store.invalidateUri(uri); this.scheduler.cancelForFile(uri); }

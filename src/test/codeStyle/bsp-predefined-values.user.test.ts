@@ -33,7 +33,7 @@ suite('Code Style: пользовательское правило bsp-predefine
 		assert.deepEqual(
 			[rule.apiVersion, rule.version, rule.minPlatformToolsVersion, rule.id, rule.area, rule.category, rule.sourceKinds,
 				rule.defaultEnabled, rule.defaultSeverity, execution, rule.options],
-			[2, '1.0.0', '0.9.40-rev2', 'bsp-predefined-values', 'bsl', 'style', ['bsl'], true, 'warning', 'worker', undefined],
+			[2, '1.0.1', '0.9.40-rev2', 'bsp-predefined-values', 'bsl', 'style', ['bsl'], true, 'warning', 'worker', undefined],
 		);
 		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker']);
 	});

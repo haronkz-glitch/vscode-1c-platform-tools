@@ -63,6 +63,11 @@ suite('Code Style: общая структурная модель BSL', () => {
 	});
 
 	test('Физические строки, UTF-16 и лексемы сохранены при LF, CR и CRLF', () => {
+		function assertDeepFrozen(value: unknown): void {
+			if (!value || typeof value !== 'object') { return; }
+			assert.ok(Object.isFrozen(value));
+			for (const child of Object.values(value)) { assertDeepFrozen(child); }
+		}
 		const lines = [
 			'\ufeff\t&AtClient', 'aSyNc Function F() Export // текст 😀',
 			'  X = "EndIf ""a"" 😀', '  // " между фрагментами', '\t', '\t|#Delete";',
@@ -89,9 +94,7 @@ suite('Code Style: общая структурная модель BSL', () => {
 				assert.equal(start.line, end.line);
 				assert.equal(model.lines[start.line].slice(start.character, end.character), token.text);
 			}
-			for (const item of [model, model.tokens, model.tokens[0].range.start, model.nonBlankPrefix, model.lines, model.bodies[0]]) {
-				assert.ok(Object.isFrozen(item));
-			}
+			assertDeepFrozen(model);
 		}
 	});
 

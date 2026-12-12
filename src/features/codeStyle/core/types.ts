@@ -461,6 +461,7 @@ export interface IssueTreeSummary {
 export type IssueBucketKey = Pick<Issue, 'projectKey' | 'ruleId' | 'area' | 'category' | 'severity'> & { readonly uri: string };
 export interface StoreChange {
 	readonly reason: 'commit' | 'invalidate' | 'remove' | 'settings';
+	/** Canonical file URIs of affected targets and primary issue locations. */
 	readonly uris: readonly string[];
 	readonly projectKeys: readonly string[];
 	readonly ruleIds: readonly string[];

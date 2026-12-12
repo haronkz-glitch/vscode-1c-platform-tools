@@ -6,10 +6,10 @@ import { ensureMdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../metadata/mdSparrowParams';
 import { persistedVersion, verifyDescriptorVersion, freezeSnapshot, SourceDataError } from '../core/sourceVersion';
 import { mdSparrowSchemaFlagFromConfigurationXml, designerXmlVersionToMdSparrowFlag } from '../../metadata/mdSparrowSchemaVersion';
-import { keyOfPath, stableHash, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../core/identity';
+import { keyOfPath, stableHash, stableHashParts, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../core/identity';
 import type { CodeStyleError, ConfigurationProperties, MetadataProperties, ProjectRef, SourceInventory, SourceProvider, SourceSelection, TargetDescriptor, TargetSnapshot, SourceRef } from '../core/types';
 import {
-	ensureSafeFile, filePath, fileUri, prepareProjectSources, sameFile, sameOrUnderPathKey, sourceForFile, trustedRoots,
+	filePath, fileUri, prepareProjectSources, sameFile, sameOrUnderPathKey, sourceForFile,
 	type PreparedProjectSources, type TrustedRoots,
 } from './projectSource';
 import { treeRoutes, treeScope } from './metadataTreeScope';
@@ -273,7 +273,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		const byKey = new Map(targets.map((target) => [target.targetKey, target]));
 		const sorted = [...byKey.values()].sort(targetCompare);
 		const complete = errors.length === 0 && !interrupted;
-		return { targets: sorted, complete, errors, unsupportedSourceKeys, revision: stableHash(...sorted.map((target) => target.targetKey)) };
+		return { targets: sorted, complete, errors, unsupportedSourceKeys, revision: stableHashParts(sorted.map((target) => target.targetKey)) };
 	}
 
 	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot> {
@@ -281,14 +281,16 @@ export class MetadataSourceProvider implements SourceProvider {
 			throw new SourceDataError('unsupportedSource', 'metadata-цель не поддерживается.');
 		}
 		const file = filePath(target.uri);
-		const source = file && sourceForFile(project, file);
-		if (!file || !source || source.key !== target.sourceKey || target.projectKey !== project.key ||
+		if (!file) { throw new Error('metadata-цель больше не принадлежит источнику.'); }
+		const paths = prepareProjectSources(project);
+		const source = paths.sourceForFile(file);
+		if (!source || source.key !== target.sourceKey || target.projectKey !== project.key ||
 			!sameFile(target.metadata.objectFile, file) || !sameFile(target.metadata.configurationFile, source.entry)) {
 			throw new Error('metadata-цель больше не принадлежит источнику.');
 		}
-		const trusted = await trustedRoots(project);
-		await ensureSafeFile(project, file, source, trusted);
-		if (!sameFile(file, source.entry)) { await ensureSafeFile(project, source.entry, source, trusted); }
+		const trusted = await paths.trustedRoots();
+		await paths.ensureSafeFile(file, source, trusted);
+		if (!sameFile(file, source.entry)) { await paths.ensureSafeFile(source.entry, source, trusted); }
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		const version = await verifyDescriptorVersion(target);
 		const config = target.metadata.configurationFile;

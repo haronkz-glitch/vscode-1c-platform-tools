@@ -72,6 +72,17 @@ suite('Code Style: метаданные', () => {
 	let h: Awaited<ReturnType<typeof isolatedProvider>>;
 	setup(async () => { e = await environment(); h = await isolatedProvider(e); await e.write('CommonModules/Test.xml', '<object/>'); });
 	teardown(async () => { await e.cleanup(); });
+	test('ID-042-04-0001: корни собираются один раз на чтение объекта и один раз на чтение конфигурации', async () => {
+		const inventory = await h.provider.enumerate(e.project, {}, token);
+		let layouts = 0;
+		const project = { ...e.project, get layout() { layouts++; return e.project.layout; } };
+		for (const root of [false, true]) {
+			layouts = 0;
+			const target = inventory.targets.find(item => !!item.isSourceRoot === root)!;
+			await h.provider.read(project, target, token);
+			assert.strictEqual(layouts, 1);
+		}
+	});
 	test('017: вспомогательный XML выбирает DTO объекта, удалённое описание исключает его даже при изменении дочернего XML', async () => {
 		const object = path.join(e.dir, 'CommonModules', 'Test.xml');
 		const aux = { path: path.join(e.dir, 'CommonModules', 'Test', 'Forms', 'Form.xml'), exists: false };

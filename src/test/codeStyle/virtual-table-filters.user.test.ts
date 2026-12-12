@@ -103,7 +103,7 @@ suite('Code Style: пользовательское правило virtual-table
 	test('R32-02: контракт поставки, штатные настройки и совместимость при загрузке', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.0.0', '0.9.40-rev2', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+			['1.0.1', '0.9.40-rev2', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
 		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity, rule.defaultEnabled, rule.sourceKinds],
 			[2, 'virtual-table-filters', 'Перенос условий отбора в параметры виртуальных таблиц', 'queries', 'performance', 'warning', true, ['bsl']]);
 		assert.equal(rule.options, undefined);
@@ -130,6 +130,16 @@ suite('Code Style: пользовательское правило virtual-table
 		const skipped = await analyzeQuerySemantics(syntax, token, readVirtualTableFixture);
 		assert.equal(skipped.status, 'skipped');
 		assert.deepEqual(await rule.check(contextFor(skipped)), { status: 'skipped' });
+	});
+
+	test('ID-042-07-0003: условия обычных таблиц не индексируются', async () => {
+		const { semantic } = await run(select(catalog, 'Т.Ссылка = &Товар', 'Т.Ссылка'), [], ['Ссылка']);
+		const [pkg] = semantic.packages;
+		const [scope] = pkg.scopes;
+		assert.ok(scope.where);
+		const where = { ...scope.where, get operands(): never { return assert.fail('Нет виртуальной таблицы'); } };
+		const result = { ...semantic, packages: [{ ...pkg, scopes: [{ ...scope, where }] }] };
+		assert.deepEqual(await rule.check(contextFor(result)), []);
 	});
 
 	test('S01: пустые аргументы, существующий отбор и отсутствие внешнего условия', async () => {
