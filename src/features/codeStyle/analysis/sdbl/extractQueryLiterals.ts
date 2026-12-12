@@ -156,18 +156,8 @@ function decodeLiteral(tokens: readonly BslToken[], first: number, last: number,
  * @returns Асинхронный итератор литералов с отображением диапазонов UTF-16 в исходный BSL.
  */
 export async function* extractQueryLiterals(model: BslModel, checkCancellation: () => void): AsyncGenerator<QueryLiteral> {
-	const tokens: BslToken[] = [];
 	checkCancellation();
-	for (let index = 0; index < model.tokens.length; index++) {
-		checkCancellation();
-		if (index && index % tokenChunkSize === 0) {
-			await setImmediate();
-			checkCancellation();
-		}
-		const token = model.tokens[index];
-		if (token.kind !== 'comment') { tokens.push(token); }
-	}
-
+	const tokens = model.codeTokens;
 	const stack: Delimiter[] = [];
 	const headerEnds = new Set(model.bodies.map(body => body.headerEnd));
 	let statementStart = 0;

@@ -343,10 +343,10 @@ suite('Code Style: Planner', () => {
 	}
 
 	async function workerRule(id: string, body: string, prefetch?: readonly ('target' | 'configuration')[]) {
-		const definition = rule(id, { prefetch, check: () => assert.fail('Проверка должна выполняться в Worker') });
-		const script = `module.exports = {apiVersion: 1, rule: {...${JSON.stringify(definition)},
+		const definition = rule(id, { prefetch, requires: ['read', 'readRelated'], check: () => assert.fail('Проверка должна выполняться в Worker') });
+		const script = `module.exports = {...${JSON.stringify(definition)},
 			async check(ctx) { ${body} }
-		}};`;
+		};`;
 		const path = await e.write(id + '.cjs', script);
 		rules.addUserRules([definition], new Map([[id, {
 			kind: 'module', path, fingerprint: createHash('sha256').update(script).digest('hex'),
@@ -493,6 +493,7 @@ suite('Code Style: Planner', () => {
 				const [call] = execute.mock.calls;
 				const task = call.arguments[0];
 				assert.ok(task.bslInput);
+				assert.doesNotMatch(JSON.stringify(task), /"documentation"|"changes"/);
 				assert.strictEqual(task.sourceVersion, e.target.sourceVersion);
 				assert.strictEqual((await call.result)?.bslRead?.state, removed ? 'failed' : 'read');
 				assert.deepStrictEqual(result.pairs.map(pair => pair.status), ['stale', 'stale']);

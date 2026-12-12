@@ -3,13 +3,15 @@ import { renameSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
 
+const pendingSuffix = '.pending.cjs';
+
 export class UserRuleStorage {
 	readonly directory: vscode.Uri;
 
 	constructor(globalStorageUri: vscode.Uri) {
 		// Настольный VS Code может адресовать каталог профиля через vscode-userdata.
 		const location = globalStorageUri.scheme === 'vscode-userdata' ? globalStorageUri.with({ scheme: 'file' }) : globalStorageUri;
-		this.directory = vscode.Uri.joinPath(location, 'code-style', 'user-rules');
+		this.directory = vscode.Uri.joinPath(location, 'code-style', 'user-rules', 'current');
 	}
 
 	private get directoryPath(): string {
@@ -22,7 +24,7 @@ export class UserRuleStorage {
 	async list(): Promise<vscode.Uri[]> {
 		try {
 			const entries = await fs.readdir(this.directoryPath, { withFileTypes: true });
-			return entries.filter(entry => entry.isFile() && entry.name.endsWith('.cjs'))
+			return entries.filter(entry => entry.isFile() && entry.name.endsWith('.cjs') && !entry.name.endsWith(pendingSuffix))
 				.map(entry => entry.name).sort().map(name => vscode.Uri.joinPath(this.directory, name));
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return []; }
@@ -34,7 +36,7 @@ export class UserRuleStorage {
 		const directory = this.directoryPath;
 		const bytes = await vscode.workspace.fs.readFile(source);
 		await fs.mkdir(directory, { recursive: true });
-		const copy = vscode.Uri.joinPath(this.directory, randomUUID() + '.cjs');
+		const copy = vscode.Uri.joinPath(this.directory, randomUUID() + pendingSuffix);
 		const handle = await fs.open(copy.fsPath, 'wx');
 		try {
 			await handle.writeFile(bytes).finally(() => handle.close());
@@ -48,14 +50,18 @@ export class UserRuleStorage {
 		}
 	}
 
-	retire(copy: vscode.Uri): vscode.Uri {
-		const retired = copy.with({ path: copy.path + '.replacing' });
-		renameSync(copy.fsPath, retired.fsPath);
-		return retired;
+	activeUri(pending: vscode.Uri): vscode.Uri {
+		return pending.with({ path: pending.path.slice(0, -pendingSuffix.length) + '.cjs' });
 	}
 
-	restoreRetired(original: vscode.Uri, retired: vscode.Uri): void {
-		renameSync(retired.fsPath, original.fsPath);
+	move(from: vscode.Uri, to: vscode.Uri): void {
+		renameSync(from.fsPath, to.fsPath);
+	}
+
+	retire(copy: vscode.Uri): vscode.Uri {
+		const retired = copy.with({ path: copy.path + '.replacing' });
+		this.move(copy, retired);
+		return retired;
 	}
 
 	removeCopy(copy: vscode.Uri): Promise<void> {

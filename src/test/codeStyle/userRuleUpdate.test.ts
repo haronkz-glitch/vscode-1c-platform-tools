@@ -39,10 +39,10 @@ suite('Code Style: замена скрипта', () => {
 		await e.cleanup();
 	});
 
-	const write = async (name: string, check: string) => {
+	const write = async (name: string, check: string, version = '1.0.0') => {
 		const uri = vscode.Uri.file(path.join(e.root, name + '.js'));
-		await fsp.writeFile(uri.fsPath, `module.exports = { apiVersion: 1, execution: 'host',
-			rule: { ...${JSON.stringify(rule(id, { title: name }))}, check() { ${check} } } };`);
+		const definition = rule(id, { title: name, version, execution: 'host' });
+		await fsp.writeFile(uri.fsPath, `module.exports = { ...${JSON.stringify(definition)}, check() { ${check} } };`);
 		return uri;
 	};
 	const install = async () => {
@@ -51,20 +51,69 @@ suite('Code Style: замена скрипта', () => {
 		const candidate = await write('Новое', 'throw new Error("test check failure");');
 		return { current, candidate, oldBinding: service['rules'].bindingOf(id) };
 	};
+	const pendingPath = async () => {
+		const pending = (await fsp.readdir(storage.directory.fsPath)).filter(name => name.endsWith('.pending.cjs'));
+		assert.equal(pending.length, 1);
+		return path.join(storage.directory.fsPath, pending[0]);
+	};
+
+	test('ID-039-02-0002: повтор, обновление и возврат версии требуют отдельного подтверждения', async () => {
+		await install();
+		for (const [previous, version] of [['1.0.0', '1.0.0'], ['1.0.0', '2.0.0'], ['2.0.0', '0.9.0']]) {
+			const before = service['rules'].revisionOf(id)!;
+			const candidate = await write('Кандидат', 'return [];', version);
+			const confirmations: string[][] = [];
+			const result = await loader.importScript(candidate, async prompt => {
+				confirmations.push([prompt.previousVersion, prompt.version]);
+				return true;
+			});
+			assert.deepEqual(confirmations, [[previous, version]]);
+			assert.equal(result.status, 'updated');
+			assert.equal(service['rules'].get(id)?.version, version);
+			assert.ok(service['rules'].revisionOf(id)! > before);
+			assert.equal((await storage.list()).length, 1);
+		}
+	});
+
+	test('ID-039-02-0004: подтверждение устарело при одновременной замене той же версии', async () => {
+		const { candidate } = await install();
+		const concurrent = await write('Параллельное', 'return [];');
+		await assert.rejects(loader.importScript(candidate, async () => {
+			assert.equal((await loader.importScript(concurrent, yes)).status, 'updated');
+			return true;
+		}), /уже изменилось/);
+		assert.equal(service['rules'].get(id)?.title, 'Параллельное');
+		assert.equal((await storage.list()).length, 1);
+	});
+
+	test('ID-039-02-0004: подмена байтов до подтверждения не меняет рабочую копию и привязку', async () => {
+		const { current, candidate, oldBinding } = await install();
+		const bytes = await fsp.readFile(current.fsPath);
+		for (const execution of ['host', 'worker']) {
+			await fsp.appendFile(candidate.fsPath, `\nmodule.exports.execution = '${execution}';`);
+			await assert.rejects(loader.importScript(candidate, async () => {
+				await fsp.appendFile(await pendingPath(), '\n// изменено после загрузки');
+				return true;
+			}), /Скрипт изменился/);
+			assert.strictEqual(service['rules'].bindingOf(id), oldBinding);
+			assert.deepEqual(await fsp.readdir(storage.directory.fsPath), [path.basename(current.fsPath)]);
+			assert.deepEqual(await fsp.readFile(current.fsPath), bytes);
+		}
+	});
 
 	test('ID-020-08-0003: отмена удаляет копию и кеш модуля, не трогая установленные настройки и binding', async () => {
 		const { current, candidate, oldBinding } = await install();
 		const previous = service.getSettings(e.root);
 		let moduleId: string | undefined;
 		assert.deepEqual(await loader.importScript(candidate, async () => {
-			const copy = (await storage.list()).find(item => item.fsPath !== current.fsPath);
-			assert.ok(copy);
-			moduleId = nativeRequire.resolve(copy.fsPath);
+			assert.deepEqual((await storage.list()).map(file => file.fsPath), [current.fsPath]);
+			moduleId = nativeRequire.resolve(await pendingPath());
 			assert.ok(nativeRequire.cache[moduleId]);
 			return false;
 		}), { status: 'cancelled' });
 		assert.ok(moduleId);
 		assert.equal(nativeRequire.cache[moduleId], undefined);
+		assert.equal(fs.existsSync(moduleId), false);
 		assert.strictEqual(service['rules'].bindingOf(id), oldBinding);
 		assert.deepEqual(service.getSettings(e.root), previous);
 		assert.deepEqual((await storage.list()).map(file => file.fsPath), [current.fsPath]);
@@ -86,12 +135,39 @@ suite('Code Style: замена скрипта', () => {
 			assert.ok(error.message.includes(attempts[0]));
 			return true;
 		});
-		const copy = (await storage.list()).find(file => file.fsPath !== current.fsPath);
-		assert.ok(copy);
-		assert.equal(attempts[0], copy.fsPath);
-		assert.equal(nativeRequire.cache[nativeRequire.resolve(copy.fsPath)], undefined);
+		assert.deepEqual((await storage.list()).map(file => file.fsPath), [current.fsPath]);
+		assert.match(attempts[0], /\.pending\.cjs$/);
+		assert.equal(nativeRequire.cache[nativeRequire.resolve(attempts[0])], undefined);
 		assert.strictEqual(service['rules'].bindingOf(id), oldBinding);
 		assert.deepEqual(service.getSettings(e.root), previous);
+		loader.dispose();
+		await service.dispose();
+		start();
+		assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
+		assert.equal(service['rules'].get(id)?.title, 'Старое');
+	});
+
+	test('ID-039-02-0004: отказ регистрации и удаления не оставляет новую копию активной', async () => {
+		const { current, candidate, oldBinding } = await install();
+		const registry = service['rules'];
+		const update = registry.updateUserRule;
+		registry.updateUserRule = () => {
+			const files = fs.readdirSync(storage.directory.fsPath);
+			assert.ok(files.includes(path.basename(current.fsPath) + '.replacing'));
+			assert.ok(files.some(name => /^[a-f0-9-]+\.cjs$/.test(name)));
+			throw new Error('test-register');
+		};
+		storage.removeCopy = async () => { throw new Error('test-unlink'); };
+		try { await assert.rejects(loader.importScript(candidate, yes), /test-register.*test-unlink/); }
+		finally { registry.updateUserRule = update; }
+		assert.deepEqual((await storage.list()).map(file => file.fsPath), [current.fsPath]);
+		assert.equal(nativeRequire.cache[nativeRequire.resolve(await pendingPath())], undefined);
+		assert.strictEqual(registry.bindingOf(id), oldBinding);
+		loader.dispose();
+		await service.dispose();
+		start();
+		assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
+		assert.equal(service['rules'].get(id)?.title, 'Старое');
 	});
 
 	test('ID-020-08-0005: сбои настроек и переименования, а также сбой перед commit восстанавливают рабочую копию', async () => {
@@ -142,7 +218,8 @@ suite('Code Style: замена скрипта', () => {
 		loader = new LoggedLoader(storage, service);
 		const { current, candidate, oldBinding } = await install();
 		const registry = service['rules'], event = service['rulesEmitter'];
-		const oldModule = nativeRequire.resolve(current.fsPath);
+		const oldModule = nativeRequire.resolve(current.fsPath).replace(/\.cjs$/, '.pending.cjs');
+		assert.strictEqual(nativeRequire.cache[oldModule]?.exports, registry.get(id));
 		const remove = storage.removeCopy.bind(storage);
 		storage.removeCopy = async file => {
 			if (file.fsPath.endsWith('.replacing')) { throw new Error('test cleanup failure'); }

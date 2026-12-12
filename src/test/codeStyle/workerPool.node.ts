@@ -11,8 +11,11 @@ import type { CancellationToken } from 'vscode';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
 import type { ExecuteTarget, SourceValue, WorkerResult } from '../../features/codeStyle/workers/workerProtocol';
 import type { RangeDto } from '../../features/codeStyle/core/types';
+import { RULE_CONTEXT_METHODS } from '../../features/codeStyle/core/types';
+import { PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleVersions';
+import { runTarget } from '../../features/codeStyle/core/targetRunner';
 import { tryDecodeUtf8Bom } from '../../features/codeStyle/sources/bslDecoding';
-import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
+import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { queryTableFixture } from './virtualTableFiltersFixture';
 
 const workerEntry = process.env.CODE_STYLE_NODE_TEST_WORKER ?? path.resolve(__dirname, '../../codeStyle/worker.js');
@@ -75,6 +78,70 @@ function valueOf({ pairs }: WorkerResult): { threadId: number; start: number; en
 	assert.equal(pairs[0].status, 'completed', pairs[0].error?.message ?? 'worker result');
 	return JSON.parse(pairs[0].issues[0].message);
 }
+
+test('ID-039-06-0002: standalone author template uses each project’s UTF-16 limit in Worker and Host', { timeout: 10_000 }, async t => {
+	const pool = open(t, 1);
+	await pool.start();
+	const file = path.join(await tempDir(t), 'template.js');
+	await fs.copyFile(path.resolve(__dirname, '../../../docs/code-style-authoring/template.js'), file);
+	const { rule, execution } = exportedRule(require(file));
+	t.after(() => { delete require.cache[file]; });
+	assert.equal(execution, 'worker');
+	assert.deepEqual([rule.id, rule.defaultEnabled, rule.defaultSeverity, rule.requires],
+		['sample-long-comment', false, 'hint', ['analyzeBsl', 'checkCancellation']]);
+	const limit = rule.options?.maxLength;
+	assert.deepEqual([limit?.type, limit?.default, limit?.min, limit?.integer], ['number', 80, 1, true]);
+	const text = 'Текст = "// это строковый литерал";\n//😀\n//😀а\n//😀аб';
+	const workerRule = { ...ref, id: rule.id, path: file, fingerprint: fingerprint(file) };
+	const results = [];
+	for (const [key, maxLength, expected] of [['first', 4, [2, 3]], ['second', 6, []]] as const) {
+		const project = { ...task.project, key, root: path.join(task.project.root, key) };
+		const targetUri = pathToFileURL(path.join(project.root, 'Module.bsl')).href;
+		const assignment = {
+			...task, project, targetUri, target: { ...task.target, projectKey: key, uri: targetUri },
+			prefetched: { target: { ok: true as const, value: { ...snapshot, uri: targetUri, text } } },
+			rules: [{ ...workerRule, settings: { ...settings, options: { maxLength }, revision: key } }],
+		};
+		const { pairs: [pair] } = await pool.execute(assignment, never, () => never, unexpectedSource);
+		assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
+		assert.equal(pair.settingsRevision, key);
+		assert.deepEqual(pair.issues.map(issue => issue.location.range), expected.map(line => ({
+			start: { line, character: 0 }, end: { line, character: text.split('\n')[line].length },
+		})));
+		results.push({ assignment, pair });
+	}
+	await fs.appendFile(file, "\nmodule.exports.execution = 'host';");
+	delete require.cache[file];
+	const host = exportedRule(require(file));
+	assert.equal(host.execution, 'host');
+	for (const { assignment, pair } of results) {
+		const [result] = await runTarget(assignment, [{ ...assignment.rules[0], kind: 'host' }],
+			() => host.rule, never, () => never, unexpectedSource);
+		assert.deepEqual(result, pair);
+	}
+});
+
+test('ID-039-02-0001: Worker validates each new revision before check and continues with its neighbor', async t => {
+	const pool = open(t, 1);
+	await pool.start();
+	const file = path.join(await tempDir(t), 'validation.cjs');
+	let definitionRevision = 0;
+	for (const [patch, reason] of [
+		['apiVersion: 1', 'apiVersion'], ["minPlatformToolsVersion: '9007199254740991.0.0'", PLATFORM_TOOLS_VERSION],
+		["requires: ['constructor']", 'constructor'], ["requires: ['read', 'read']", 'read'],
+		['requires: [,]', 'requires'], ["requires: ['missing']", 'missing'],
+	] as const) {
+		await fs.writeFile(file, `module.exports = { ...require(${JSON.stringify(fixture)}), id: 'invalid', ${patch},
+			check() { throw new Error('check must not run'); } };`);
+		const invalid = { ...ref, id: 'invalid', path: file, fingerprint: fingerprint(file), definitionRevision: ++definitionRevision };
+		const { pairs: [first, neighbor] } = await pool.execute({ ...task, rules: [invalid, ref] },
+			never, () => never, async () => snapshot);
+		assert.equal(first.status, 'error');
+		assert.ok(first.error?.message.includes(reason), first.error?.message ?? reason);
+		assert.deepEqual(first.issues, []);
+		valueOf({ pairs: [neighbor] });
+	}
+});
 
 test('one loaded block-blank-lines module uses each project’s effective threshold', { timeout: 10_000 }, async t => {
 	const pool = open(t, 1);
@@ -245,7 +312,10 @@ test('a rule observes synchronous cancellation and one-shot events while its nei
 	const dir = await tempDir(t);
 	const file = path.join(dir, 'cancel-probe.cjs');
 	await fs.writeFile(file, `const probe = require(${JSON.stringify(fixture)});
-module.exports = {apiVersion: 1, rule: {...probe.rule, id: 'cancel-probe', async check(ctx) {
+module.exports = {...probe, id: 'cancel-probe', requires: ${JSON.stringify(RULE_CONTEXT_METHODS)}, async check(ctx) {
+	for (const method of module.exports.requires) { require('node:assert/strict').equal(typeof ctx[method], 'function', method); }
+	const { checkCancellation } = ctx;
+	checkCancellation();
 	const state = new Int32Array((await ctx.read()).dto.signal);
 	let notified;
 	const event = new Promise(resolve => { notified = resolve; });
@@ -254,20 +324,29 @@ module.exports = {apiVersion: 1, rule: {...probe.rule, id: 'cancel-probe', async
 	token.onCancellationRequested(() => Atomics.add(state, 3, 1)).dispose();
 	Atomics.store(state, 0, 1);
 	const deadline = performance.now() + 10000;
-	while (!token.isCancellationRequested && performance.now() < deadline) {}
+	try {
+		while (performance.now() < deadline) { checkCancellation(); }
+		throw new Error('Cancellation check timed out');
+	} catch (error) {
+		if (error.code !== 'cancelled') { throw error; }
+	}
 	if (!token.isCancellationRequested) { throw new Error('Cancellation flag timed out'); }
 	Atomics.store(state, 1, 1);
 	await event;
 	const late = new Promise(resolve => token.onCancellationRequested(() => { Atomics.add(state, 4, 1); resolve(); }));
 	token.onCancellationRequested(() => Atomics.add(state, 3, 1)).dispose();
 	await late;
-	return [];
-}}};`);
+	require('node:assert/strict').throws(checkCancellation, { code: 'cancelled' });
+	Atomics.store(state, 5, 1);
+	return [{ message: 'partial', location: { uri: ctx.target.uri, range: {
+		start: { line: 0, character: 0 }, end: { line: 0, character: 1 }
+	} } }];
+}};`);
 	const selected = { ...ref, path: file, fingerprint: fingerprint(file), id: 'cancel-probe' };
 	const pool = open(t, 1);
 	await pool.start();
 	const token = cancellation();
-	const state = new Int32Array(new SharedArrayBuffer(5 * Int32Array.BYTES_PER_ELEMENT));
+	const state = new Int32Array(new SharedArrayBuffer(6 * Int32Array.BYTES_PER_ELEMENT));
 	const work = pool.execute({ ...task, rules: [selected, ref] }, never, id => id === selected.id ? token.token : never, async () => ({
 		...snapshot, dto: { kind: 'probe', internalName: 'cancel', signal: state.buffer },
 	}));
@@ -276,8 +355,9 @@ module.exports = {apiVersion: 1, rule: {...probe.rule, id: 'cancel-probe', async
 	token.cancel();
 	const { pairs: [first, neighbor] } = await work;
 	assert.equal(first.status, 'cancelled');
+	assert.deepEqual(first.issues, []);
 	valueOf({ pairs: [neighbor] });
-	assert.deepEqual(Array.from(state), [1, 1, 1, 0, 1]);
+	assert.deepEqual(Array.from(state), [1, 1, 1, 0, 1, 1]);
 });
 
 function directTask(file: string, rules = task.rules, prefetchTarget = false) {

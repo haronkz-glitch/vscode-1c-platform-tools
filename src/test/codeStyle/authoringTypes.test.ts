@@ -1,0 +1,110 @@
+import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import * as ts from 'typescript';
+import type * as author from '../../../docs/code-style-authoring/code-style';
+import type * as core from '../../features/codeStyle/core/types';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+
+type Assert<T extends true> = T;
+type Same<A, B> = [A, B] extends [B, A] ? true : false;
+type Context = author.RuleContext<author.RuleOptions>;
+
+// npm run typecheck проверяет обе стороны перегрузок и модели всех методов.
+export type AuthoringContract = [
+	Assert<Same<keyof author.RuleDefinition, keyof core.RuleDefinition>>,
+	Assert<Same<keyof Context, keyof core.RuleContext>>,
+	Assert<Same<author.RuleContextMethod, core.RuleContextMethod>>,
+	Assert<Same<Pick<Context, author.RuleContextMethod>, Pick<core.RuleContext, core.RuleContextMethod>>>,
+	Assert<core.RuleContext extends Context ? true : false>,
+	Assert<Same<Omit<author.RuleDefinition<author.RuleOptions>, 'check'>, Omit<core.RuleDefinition, 'check'>>>,
+	Assert<Same<author.RuleCheckResult, core.RuleCheckResult>>,
+	Assert<Same<ReturnType<author.RuleDefinition['check']>, ReturnType<core.RuleDefinition['check']>>>,
+];
+
+const probe = `// @ts-check
+/** @satisfies {import('./code-style').RuleOptions} */
+const options = {
+	flag: { type: 'boolean', default: false },
+	length: { type: 'number', default: 80 },
+	mode: { type: 'enum', default: 'a', choices: /** @type {const} */ (['a', 'b']) },
+};
+/** @param {import('./code-style').RuleContext<typeof options>} context */
+const check = async (context) => {
+	const values = context.settings.options;
+	/** @type {typeof values.flag} */
+	const flag = true;
+	/** @type {typeof values.length} */
+	const length = 100;
+	length.toFixed();
+	/** @type {typeof values.mode} */
+	let mode = 'b';
+	// @ts-expect-error значение вне choices
+	mode = 'c';
+	// @ts-expect-error неизвестный параметр
+	values.missing;
+	// @ts-expect-error опечатка в методе
+	context.analyzeBLS();
+	// @ts-expect-error нужны оба аргумента или ни одного
+	context.readBslMetadata('Catalog');
+	const related = await context.readRelated('file:///x', { optional: true });
+	// @ts-expect-error файл может отсутствовать
+	related.text;
+	const result = await context.analyzeBsl();
+	// @ts-expect-error модель доступна только после ready
+	result.model.tokens;
+	if (result.status === 'ready') {
+		// @ts-expect-error токены неизменяемы
+		result.model.tokens[0].text = '';
+	}
+	const queries = await context.analyzeQuerySemantics({ metadata: true });
+	if (queries.status === 'ready') {
+		queries.packages[0].nameProblems.length;
+	}
+};
+/** @type {import('./code-style').RuleDefinition['check']} */
+const noOptions = context => [];
+`;
+
+suite('Code Style: комплект автора', () => {
+	test('JS и подсказки работают в отдельном каталоге без типов проекта', async function () {
+		this.timeout(15000);
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-style-author-'));
+		const root = fixturePath('..', '..', '..');
+		const template = path.join(dir, 'template.js');
+		const example = path.join(dir, 'probe.js');
+		const service = ts.createLanguageService({
+			...ts.sys,
+			useCaseSensitiveFileNames: () => ts.sys.useCaseSensitiveFileNames,
+			getCurrentDirectory: () => dir,
+			getCompilationSettings: () => ({
+				allowJs: true, checkJs: true, noEmit: true, strict: true,
+				target: ts.ScriptTarget.ES2022, lib: ['lib.es2022.d.ts'], types: [],
+			}),
+			getDefaultLibFileName: options => path.join(root, 'node_modules/typescript/lib', ts.getDefaultLibFileName(options)),
+			getScriptFileNames: () => [template, example],
+			getScriptVersion: () => '1',
+			getScriptSnapshot: file => {
+				const text = ts.sys.readFile(file);
+				return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
+			},
+		});
+		try {
+			for (const file of ['template.js', 'code-style.d.ts']) {
+				await fs.copyFile(path.join(root, 'docs/code-style-authoring', file), path.join(dir, file));
+			}
+			await fs.writeFile(example, probe);
+			const diagnostics = ts.getPreEmitDiagnostics(service.getProgram()!);
+			assert.deepEqual(diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), []);
+			const text = await fs.readFile(template, 'utf8');
+			const completions = service.getCompletionsAtPosition(template, text.indexOf('analyzeBsl()'), {});
+			assert.ok(completions?.entries.some(entry => entry.name === 'analyzeBsl'));
+			const options = service.getCompletionsAtPosition(example, probe.indexOf('missing'), {});
+			assert.deepEqual(options?.entries.map(entry => entry.name).sort(), ['flag', 'length', 'mode']);
+		} finally {
+			service.dispose();
+			await fs.rm(dir, { recursive: true, force: true });
+		}
+	});
+});

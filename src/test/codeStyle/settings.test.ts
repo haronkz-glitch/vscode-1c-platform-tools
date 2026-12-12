@@ -223,6 +223,27 @@ suite('Code Style: настройки', () => {
 		await settings.updateRuleSettings(e.root, [fix]);
 		assert.equal(settings.safeRead(e.root).settings!.rules['test-a'].options.limit, 3);
 	});
+	test('ID-039-02-0005: первая установка по сохранённому ID применяет схему отдельно для двух проектов', async () => {
+		const id = 'not-installed', first = e.project.key, second = identity.projectKeyOf(e.dir);
+		const inherited = { [id]: { severity: 'error', options: { limit: 3 } } };
+		const projects = { [first]: { [id]: { options: { limit: 4 } } }, [second]: { [id]: { options: { limit: '4' } } } };
+		values['codeStyle.rules'] = structuredClone(inherited);
+		values['codeStyle.projectRules'] = structuredClone(projects);
+		for (const root of [e.root, e.dir]) { assert.equal(settings.read(root).rules[id], undefined); }
+		const patch = { enabled: true };
+		await settings.updateRuleSettings(e.root, [{ ruleId: 'test-b', patch }]);
+		rules.addUserRules([rule(id, { options: { limit: { type: 'number', default: 1 } } })]);
+		const valid = settings.read(e.root).rules[id];
+		assert.equal(valid.severity, 'error');
+		assert.equal(valid.options.limit, 4);
+		const invalid = settings.safeRead(e.dir);
+		assert.match(invalid.ruleErrors![id], /not-installed\.limit/);
+		assert.equal(invalid.settings!.rules[id], undefined);
+		assert.ok(invalid.settings!.rules['test-b']);
+		assert.deepStrictEqual(values['codeStyle.rules'], inherited);
+		assert.deepStrictEqual(values['codeStyle.projectRules'], { ...projects, [first]: { ...projects[first], 'test-b': patch } });
+		assert.equal(writes, 1);
+	});
 	test('0054: идентификатор и опции constructor/tojson читаются и сохраняются как буквальные члены', async () => {
 		const registry = new RuleRegistry();
 		registry.register(rule('constructor', { options: { constructor: { type: 'number' as const, default: 10 },
@@ -323,6 +344,7 @@ suite('Code Style: настройки', () => {
 			},
 		})) as typeof cfg;
 		const oldWorkspaceFile = Object.getOwnPropertyDescriptor(vscode.workspace, 'workspaceFile')!;
+		const binding = rules.bindingOf(id);
 		Object.defineProperty(vscode.workspace, 'workspaceFile', { configurable: true, value: folderUri });
 		try {
 			const replace = () => settings.replaceRuleSettings(previous, next, [e.root], () => rules.updateUserRule(next), () => {});
@@ -335,6 +357,9 @@ suite('Code Style: настройки', () => {
 			blocked.resolve();
 			await assert.rejects(running, /Ошибка Workspace/);
 			assert.deepStrictEqual(raw, original);
+			assert.strictEqual(rules.bindingOf(id), binding);
+			assert.strictEqual(rules.get(id), previous);
+			assert.deepStrictEqual(settings.safeRead(e.root).settings?.rules[id].options, { limit: 7, old: false });
 			fail = false;
 			await replace();
 			assert.deepStrictEqual(raw.get('global'), { [id]: { options: { limit: 3 } }, 'test-a': { options: { limit: 'invalid' } } });

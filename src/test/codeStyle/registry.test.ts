@@ -1,11 +1,86 @@
 import * as assert from 'node:assert';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { comparePlatformToolsVersions, PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleVersions';
+import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
+import { builtinRules, registerRules } from '../../features/codeStyle/rules/registerRules';
+import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { rule } from './helpers';
 import type { RuleDefinition } from '../../features/codeStyle/core/types';
 suite('Code Style: реестры', () => {
+	test('ID-039-01-0001: один плоский экспорт, Markdown и независимая рекомендация о платформе', () => {
+		const registry = new RuleRegistry();
+		const documentation = '  # Описание\n\n**Параметр**\n', changes = '\n* Первый выпуск\n';
+		const first = rule('first', { documentation, changes, platformVersion: '8.3.20–8.5' });
+		const second = rule('second', { execution: 'host', platformVersion: '99.1+',
+			options: { flag: { type: 'boolean', default: false } } });
+		assert.deepStrictEqual(exportedRule(first), { rule: first, execution: 'worker' });
+		assert.deepStrictEqual(exportedRule(second), { rule: second, execution: 'host' });
+		registry.addUserRules([first, second]);
+		assert.strictEqual(registry.get(first.id)?.documentation, documentation);
+		assert.strictEqual(registry.get(first.id)?.changes, changes);
+		for (const value of [[first], () => first, Object.assign(Promise.resolve(), first),
+			{ apiVersion: 2, rule: first }, { apiVersion: 2, rules: [first, second] }]) {
+			assert.throws(() => exportedRule(value));
+		}
+		assert.throws(() => exportedRule({ apiVersion: 1, rule: first }), /apiVersion(?=.*1)(?=.*2)/);
+	});
+	test('ID-039-02-0001: отказ не запускает check и не меняет реестр или привязку', () => {
+		const registry = new RuleRegistry();
+		const existing = rule('existing');
+		registry.addUserRules([existing]);
+		const binding = registry.bindingOf(existing.id);
+		let calls = 0;
+		for (const [field, values] of Object.entries({
+			apiVersion: [undefined, 1, '2'], version: [undefined, 1, '1.0.0-rev1', '0.01.0', '1.2', '1.2.3.4', '0.0.9007199254740992'],
+			minPlatformToolsVersion: [undefined, 1, '0.0.0-rev0', '9007199254740991.0.0'],
+			requires: [undefined, {}, Array(1), ['read', 'read'], ['Read'], ['target'], [''], ['constructor'],
+				['toString'], ['__proto__'], [Symbol('read')], ['missingA', 'missingB']],
+			platformVersion: [null, 5, '  '], documentation: [undefined, 1, ' \n'], changes: [undefined, false, '\t'],
+			execution: ['builtin', null],
+		})) {
+			for (const value of values) {
+				const candidate = { ...existing, [field]: value, check() { calls++; return []; } };
+				const expected = new RegExp(field);
+				assert.throws(() => exportedRule(candidate), expected);
+				assert.throws(() => registry.addUserRules([rule('valid'), { ...candidate, id: 'invalid' }]), expected);
+				assert.throws(() => registry.updateUserRule(candidate), expected);
+				assert.deepStrictEqual(registry.list(), [existing]);
+				assert.strictEqual(registry.bindingOf(existing.id), binding);
+				assert.strictEqual(registry.registryRevision, binding!.definitionRevision);
+			}
+		}
+		assert.strictEqual(calls, 0);
+		assert.throws(() => exportedRule({ ...existing, requires: ['missingA', 'missingB'] }), /missingA.*missingB/);
+	});
+	test('ID-039-02-0002: числовой порядок выпусков и строгая грамматика', () => {
+		const releases = ['0.0.0', '0.9.9', '0.9.10', '0.9.40', '0.9.40-rev2', '0.9.40-rev10',
+			'0.9.41', '0.10.0', '1.0.0', '9007199254740991.0.0'];
+		for (const [i, left] of releases.entries()) {
+			for (const [j, right] of releases.entries()) {
+				assert.strictEqual(Math.sign(comparePlatformToolsVersions(left, right)!), Math.sign(i - j));
+			}
+		}
+		for (const invalid of ['1', '0.0', '1.2.3.4', ' 1.2.3', '1.2.3\n', '+1.2.3', '1.-2.3', '01.2.3', '1.2.03',
+			'1.2.3-rev', '1.2.3-rev0', '1.2.3-rev01', '1.2.3-rev9007199254740992', '9007199254740992.2.3']) {
+			assert.strictEqual(comparePlatformToolsVersions(invalid, PLATFORM_TOOLS_VERSION), undefined, invalid);
+			assert.strictEqual(comparePlatformToolsVersions(PLATFORM_TOOLS_VERSION, invalid), undefined, invalid);
+		}
+		assert.strictEqual(exportedRule(rule('equal', { minPlatformToolsVersion: PLATFORM_TOOLS_VERSION })).rule.id, 'equal');
+	});
+	test('ID-039-07-0001: три встроенных определения доступны реестру и Worker', () => {
+		const registry = new RuleRegistry(), worker = new WorkerRules();
+		registerRules(registry);
+		assert.strictEqual(builtinRules.length, 3);
+		for (const definition of builtinRules) {
+			const binding = registry.bindingOf(definition.id);
+			assert.ok(binding?.kind === 'builtin');
+			assert.strictEqual(registry.get(definition.id), definition);
+			assert.strictEqual(worker.load(binding), definition);
+		}
+	});
 	test('0011: Регистрация и стабильный порядок', () => {
 		const r = new RuleRegistry();
 		const a = rule('test-a', { area: 'metadata', category: 'security', sourceKinds: ['bsl', 'metadata'] });

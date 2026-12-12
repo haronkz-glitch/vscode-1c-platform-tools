@@ -7,7 +7,7 @@ import type { DependencySnapshot, RuleContext, RuleDefinition, RuleIssue, Source
 import { filePath, fileUri } from '../../features/codeStyle/sources/projectSource';
 import { sourceDirectory } from '../../shared/objectPaths';
 import { sourceEntry, type SourceFormat } from '../../shared/projectLayout';
-import { effective, token } from './helpers';
+import { unusedContextMethods, effective, token } from './helpers';
 
 const { rule } = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'bsp-predefined-values.js')) as {
 	rule: RuleDefinition;
@@ -50,6 +50,7 @@ function contextFor(lines: readonly string[], fixture: ModuleFixture = {}): Rule
 		return { uri: related, text, version: '1' };
 	}
 	return {
+		...unusedContextMethods,
 		project: { key: projectKey, root, candidate: false, excludedRoots: [], layout: {
 			configuration: extension ? undefined : layoutRoot,
 			extensions: extension ? [layoutRoot] : [], testExtensions: [], others: [], processors: [], reports: [],

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodeStyleService } from '../../features/codeStyle/service';
+import { PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleVersions';
 import { runTarget } from '../../features/codeStyle/core/targetRunner';
 import type { TargetData } from '../../features/codeStyle/core/targetData';
 import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
@@ -20,8 +21,8 @@ import { loadSubject } from './loadSubject';
 
 const nativeRequire = createRequire(__filename);
 const script = (id = 'test-script', title = 'Тест загрузчика') =>
-	`module.exports = { apiVersion: 1, rule: { ...${JSON.stringify(rule(id, { title }))},
-		origin: 'builtin', check() { throw new Error('Проверка вызвана при импорте'); } } };`;
+	`module.exports = { ...${JSON.stringify(rule(id, { title }))},
+		origin: 'builtin', check() { throw new Error('Проверка вызвана при импорте'); } };`;
 
 suite('Code Style: загрузчик пользовательских скриптов', () => {
 	let root: string;
@@ -65,8 +66,13 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.notEqual(copy.fsPath, source.fsPath);
 		assert.match(path.basename(copy.fsPath), /^[a-f0-9-]+\.cjs$/);
 		assert.equal(await fs.readFile(copy.fsPath, 'utf8'), script());
-		const moduleId = nativeRequire.resolve(copy.fsPath);
-		assert.ok(nativeRequire.cache[moduleId]);
+		const binding = service['rules'].bindingOf('test-script');
+		assert.ok(binding?.kind === 'module');
+		assert.equal(binding.path, copy.fsPath);
+		assert.equal(binding.fingerprint, crypto.createHash('sha256').update(script()).digest('hex'));
+		const moduleId = nativeRequire.resolve(copy.fsPath).replace(/\.cjs$/, '.pending.cjs');
+		assert.strictEqual(nativeRequire.cache[moduleId]?.exports, service['rules'].get('test-script'));
+		assert.equal(nativeRequire.cache[nativeRequire.resolve(copy.fsPath)], undefined);
 		await fs.unlink(source.fsPath);
 		loader.dispose();
 		service.dispose();
@@ -74,6 +80,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		start();
 		assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
 		assert.equal(service.listRules().find(item => item.id === 'test-script')?.title, 'Тест загрузчика');
+		assert.strictEqual(nativeRequire.cache[nativeRequire.resolve(copy.fsPath)]?.exports, service['rules'].get('test-script'));
 	});
 
 	test('ID-020-08-0004: ошибочные файлы и встроенный ID сохраняют установленные правила, настройки и файлы', async () => {
@@ -85,9 +92,14 @@ suite('Code Style: загрузчик пользовательских скри�
 		const cases: [string, RegExp][] = [
 			['const =', /SyntaxError/], ['throw new Error("test-error")', /test-error/],
 			['throw Symbol("script-error")', /Symbol\(script-error\)/],
-			['module.exports = []', /apiVersion/], ['module.exports = { apiVersion: 2 }', /apiVersion/],
+			['module.exports = []', /apiVersion/], ['module.exports = { apiVersion: 2 }', /\bid\b/],
 			[script('promise-export') + 'module.exports = Object.assign(Promise.resolve(), module.exports);', /apiVersion/],
-			['module.exports = { apiVersion: 1, rule: [] }', /объект rule/],
+			['module.exports = { apiVersion: 1, rule: [] }', /apiVersion.*2.*1/],
+			[script() + 'module.exports = { apiVersion: 1, rule: module.exports };', /apiVersion.*2.*1/],
+			[script() + 'module.exports.requires = ["read", "read"];', /requires.*read/],
+			[script() + 'module.exports.requires = [, "read"];', /requires/],
+			[script() + 'module.exports.requires = ["unknown", "constructor", "toString", "__proto__"];',
+				/requires.*unknown.*constructor.*toString.*__proto__/],
 			[script('invalid') + 'module.exports.execution = "other";', /режим исполнения/],
 			[script('invalid id'), /Некорректное определение/],
 			[script(builtin, 'Дубликат'), new RegExp(`Нельзя заменить встроенное правило Code Style: ${builtin}`)],
@@ -100,6 +112,29 @@ suite('Code Style: загрузчик пользовательских скри�
 		}
 		await assert.rejects(loader.importScript(await write(script('wrong-extension'), 'правило.txt')), /расширением/);
 		assert.deepEqual(await storage.list(), files);
+	});
+
+	test('ID-039-02-0001: допуск зависит от выпуска расширения, справочная версия 1С не ограничивает импорт', async () => {
+		const candidate = script() + 'module.exports.platformVersion = "1С 99.0 и новее";';
+		const required = '9999.0.0';
+		await assert.rejects(loader.importScript(await write(candidate + `module.exports.minPlatformToolsVersion = "${required}";`)),
+			(error: Error) => {
+				for (const field of ['test-script', 'minPlatformToolsVersion', PLATFORM_TOOLS_VERSION, required]) {
+					assert.ok(error.message.includes(field), error.message);
+				}
+				return true;
+			});
+		assert.equal(service['rules'].get('test-script'), undefined);
+		const accepted = await write(candidate + `module.exports.minPlatformToolsVersion = "${PLATFORM_TOOLS_VERSION}";`, 'rule.cjs');
+		assert.equal((await loader.importScript(accepted)).status, 'added');
+		assert.equal(service['rules'].get('test-script')?.platformVersion, '1С 99.0 и новее');
+	});
+
+	test('Неверную кодировку отклоняем до исполнения верхнего уровня', async () => {
+		const source = await write('throw new Error("executed"); //');
+		await fs.appendFile(source.fsPath, Buffer.from([0xff]));
+		await assert.rejects(loader.importScript(source), /UTF-8/);
+		assert.deepEqual(await storage.list(), []);
 	});
 
 	test('Файловая ревизия использует новый CommonJS-код и выдерживает позднюю инвалидацию', async () => {
@@ -122,7 +157,7 @@ suite('Code Style: загрузчик пользовательских скри�
 
 	test('Кеш модуля разделяет определение между проектами и применяет настройки текущей цели', async () => {
 		const file = await write(script('project-options') + `
-			module.exports.rule.check = ctx => [{message: ctx.settings.options.name, location: {uri: ctx.target.uri,
+			module.exports.check = ctx => [{message: ctx.settings.options.name, location: {uri: ctx.target.uri,
 				range: {start: {line: 0, character: 0}, end: {line: 0, character: 0}}}}];`, 'options.cjs');
 		const e = await environment(), cache = new WorkerRules();
 		const ref = { kind: 'module', id: 'project-options', definitionRevision: 1, path: file.fsPath,
@@ -171,7 +206,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		storage = new UserRuleStorage(profileStorage.with({ scheme: 'vscode-userdata' }));
 		loader = new UserRuleLoader(storage, service);
 		await loader.importScript(source);
-		const diskDirectory = path.join(profileStorage.fsPath, 'code-style', 'user-rules');
+		const diskDirectory = path.join(profileStorage.fsPath, 'code-style', 'user-rules', 'current');
 		const [name] = await fs.readdir(diskDirectory);
 		assert.equal(await fs.readFile(path.join(diskDirectory, name), 'utf8'), script());
 		assert.equal(service.listRules().find(item => item.id === 'test-script')?.origin, 'user');
@@ -190,7 +225,10 @@ suite('Code Style: загрузчик пользовательских скри�
 		storage = new FaultyStorage(vscode.Uri.file(root));
 		loader = new UserRuleLoader(storage, service);
 		await assert.rejects(loader.importScript(await write('throw new Error("test-load")')), /test-load.*test-unlink/);
-		assert.equal((await storage.list()).length, 1);
+		assert.deepEqual(await storage.list(), []);
+		const files = await fs.readdir(storage.directory.fsPath);
+		assert.equal(files.length, 1);
+		assert.match(files[0], /\.pending\.cjs$/);
 		assert.equal(service.listRules().some(item => item.origin === 'user'), false);
 	});
 
@@ -200,6 +238,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		for (const [name, body] of [
 			['b.cjs', "throw new Error('test-restore')"], ['c.cjs', script('last')], ['a.cjs', script('first')],
 			['ignore.js', script('ignored')], ['nested.cjs/rule.cjs', script('nested')],
+			['d.pending.cjs', "throw new Error('pending')"], ['e.cjs.replacing', "throw new Error('retired')"],
 		]) {
 			await fs.writeFile(path.join(dir, name), body);
 		}
@@ -220,6 +259,26 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.match(result.errors[0], /b\.cjs.*test-restore/);
 		assert.deepEqual(events, ['first', 'last']);
 		assert.equal((await storage.list()).length, 3);
+	});
+
+	test('ID-039-02-0002: при восстановлении дубликатов ID имя файла и версия не определяют победителя', async () => {
+		const dir = storage.directory.fsPath;
+		await fs.mkdir(dir, { recursive: true });
+		await fs.writeFile(path.join(dir, 'a.cjs'), script('duplicate'));
+		await fs.writeFile(path.join(dir, 'b.cjs'), script('duplicate') + 'module.exports.version = "2.0.0";');
+		await fs.writeFile(path.join(dir, 'c.cjs'), script('neighbor'));
+		const result = await loader.restore();
+		assert.equal(result.loaded, 1);
+		assert.match(result.errors.join('\n'), /duplicate/);
+		assert.equal(service['rules'].get('duplicate'), undefined);
+		assert.ok(service['rules'].get('neighbor'));
+		for (const name of ['a.cjs', 'b.cjs']) {
+			assert.equal(nativeRequire.cache[nativeRequire.resolve(path.join(dir, name))], undefined);
+		}
+		const before = await fs.readdir(dir);
+		await assert.rejects(loader.importScript(await write(script('duplicate'))), /Найдено несколько копий/);
+		assert.equal(service['rules'].get('duplicate'), undefined);
+		assert.deepEqual(await fs.readdir(dir), before);
 	});
 
 	test('В Restricted Mode сохранённый и выбранный модули не выполняются до выдачи доверия', async () => {

@@ -6,7 +6,7 @@ import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { ConfigurationProperties, MetadataProperties, RuleContext, SourceProvider, TargetDescriptor } from '../../features/codeStyle/core/types';
 import { commonModuleTypeRule } from '../../features/codeStyle/rules/metadata/common-module-type.check';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
-import { effective, environment, token, type Environment } from './helpers';
+import { unusedContextMethods, effective, environment, token, type Environment } from './helpers';
 
 const propertyKeys = [
 	'clientManagedApplication', 'clientOrdinaryApplication', 'server', 'serverCall',
@@ -47,6 +47,7 @@ function context(
 ): RuleContext {
 	const uri = 'file:///CommonModules/Test.xml';
 	return {
+		...unusedContextMethods,
 		project: {} as RuleContext['project'],
 		target: {
 			projectKey: 'test', sourceKey: 'test-source', targetKey: 'test-target', sourceKind: 'metadata',

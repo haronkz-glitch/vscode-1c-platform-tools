@@ -5,10 +5,12 @@ import { defineConfig } from 'vitepress';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
-// Картинки сайта берутся из ресурсов расширения, чтобы не хранить копии в docs/.
+// Сохраняем файлы комплекта автора в исходном виде, без обработки Vite.
 const sharedAssets: Record<string, string> = {
 	'favicon.png': path.join(repoRoot, 'resources', '1c-icon.png'),
 	'cat-hi.png': path.join(repoRoot, 'resources', 'brand', 'cat-hi.png'),
+	'code-style-authoring/template.js': path.join(repoRoot, 'docs', 'code-style-authoring', 'template.js'),
+	'code-style-authoring/code-style.d.ts': path.join(repoRoot, 'docs', 'code-style-authoring', 'code-style.d.ts'),
 };
 
 const contentTypes: Record<string, string> = {
@@ -101,7 +103,9 @@ export default defineConfig({
 	vite: { plugins: [sharedAssetsPlugin()] },
 	async buildEnd(siteConfig) {
 		for (const [name, source] of Object.entries(sharedAssets)) {
-			await fs.promises.copyFile(source, path.join(siteConfig.outDir, name));
+			const destination = path.join(siteConfig.outDir, name);
+			await fs.promises.mkdir(path.dirname(destination), { recursive: true });
+			await fs.promises.copyFile(source, destination);
 		}
 	},
 	themeConfig: {

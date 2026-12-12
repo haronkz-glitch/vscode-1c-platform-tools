@@ -26,16 +26,17 @@ export function registerUserRuleImport(loader: Pick<UserRuleLoader, 'importScrip
 			const answer = await vscode.window.showWarningMessage(`Загрузить скрипт «${fileName}»?`, {
 				modal: true,
 				detail: 'Скрипт выполняется с правами расширения. Загружайте только доверенные файлы. '
+					+ 'Код верхнего уровня выполняется до проверки экспорта. '
 					+ 'Сохранённая копия будет автоматически загружаться в следующих доверенных сеансах.',
 			}, confirmImport);
 			if (answer !== confirmImport) { return; }
 
-			const result = await loader.importScript(uri, async ({ ruleId, title }) => {
+			const result = await loader.importScript(uri, async ({ ruleId, title, previousVersion, version }) => {
 				const yes: vscode.MessageItem = { title: 'Да' };
 				const no: vscode.MessageItem = { title: 'Нет' };
 				const cancel: vscode.MessageItem = { title: 'Отмена', isCloseAffordance: true };
 				const selected = await vscode.window.showWarningMessage('Вы уверены, что хотите перезаписать правило?', {
-					modal: true, detail: `«${title}» (${ruleId})`,
+					modal: true, detail: `«${title}» (${ruleId})\nУстановленная версия: ${previousVersion}\nВыбранная версия: ${version}`,
 				}, yes, no, cancel);
 				return selected === yes;
 			});

@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import type { MetadataProperties, RuleContext, RuleDefinition, TargetDescriptor } from '../../features/codeStyle/core/types';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { effective, token } from './helpers';
+import { unusedContextMethods, effective, token } from './helpers';
 
 export function typeDto(types: string[] = [], typeSets: string[] = [], typeIds?: string[]) {
 	return { types, typeSets, typeIds };
@@ -18,6 +18,7 @@ export function context(dto: MetadataProperties, targetPatch: Partial<TargetDesc
 		format: 'designer', uri: 'file:///Documents/Order.xml', sourceRoot: '/', objectType: 'Document', ...targetPatch,
 	};
 	return {
+		...unusedContextMethods,
 		project: {} as RuleContext['project'], target, settings: effective, cancellation: token, sourceVersion: '1',
 		analyzeBsl: async () => assert.fail('Запрошен анализ BSL для метаданных'),
 		analyzeQueries: async () => assert.fail('Запрошен анализ запросов для метаданных'),

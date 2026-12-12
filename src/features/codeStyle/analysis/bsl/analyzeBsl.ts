@@ -6,7 +6,7 @@ import type { BslAnalysisResult, BslBody, BslBodyKind, BslKeyword, BslToken } fr
 type Terminator = ')' | 'then' | 'do';
 type Skipped = Extract<BslAnalysisResult, { status: 'skipped' }>;
 
-function findHeaderEnd(tokens: BslToken[], start: number, terminator: Terminator, checkCancellation: () => void): number {
+function findHeaderEnd(tokens: readonly BslToken[], start: number, terminator: Terminator, checkCancellation: () => void): number {
 	const closers: string[] = [];
 	let index = start + 1;
 	if (terminator === ')') {
@@ -35,7 +35,7 @@ interface OpenBody {
 	kind: BslBodyKind;
 	close: BslKeyword;
 	constructIndex: number;
-	headerStart: BslToken;
+	headerStartIndex: number;
 	headerEndIndex: number;
 }
 
@@ -66,7 +66,7 @@ function handleDirective(text: string, body: OpenBody | undefined, directives: O
 	}
 }
 
-function parseBodies(tokens: BslToken[], checkCancellation: () => void): BslBody[] | Skipped {
+function parseBodies(tokens: readonly BslToken[], checkCancellation: () => void): BslBody[] | Skipped {
 	const bodies: BslBody[] = [];
 	const stack: OpenBody[] = [];
 	const directives: OpenDirective[] = [];
@@ -77,9 +77,11 @@ function parseBodies(tokens: BslToken[], checkCancellation: () => void): BslBody
 		const headerEnd = tokens[body.headerEndIndex];
 		const boundary = tokens[boundaryIndex];
 		const hasContent = boundaryIndex > body.headerEndIndex + 1;
+		const { kind, headerStartIndex } = body;
 		bodies[body.index] = {
-			kind: body.kind, parentIndex: stack.at(-1)?.index ?? null, constructIndex: body.constructIndex,
-			headerStart: body.headerStart, headerEnd, boundary,
+			...(kind === 'procedure' || kind === 'function' ? { kind, name: tokens[headerStartIndex + 1] } : { kind }),
+			parentIndex: stack.at(-1)?.index ?? null, constructIndex: body.constructIndex,
+			headerStart: tokens[headerStartIndex], headerEnd, boundary,
 			inlineStart: hasContent && tokens[body.headerEndIndex + 1].range.start.line === headerEnd.range.end.line,
 			inlineEnd: hasContent && tokens[boundaryIndex - 1].range.end.line === boundary.range.start.line,
 		};
@@ -142,11 +144,12 @@ function parseBodies(tokens: BslToken[], checkCancellation: () => void): BslBody
 				finish(body, index);
 				continue;
 		}
+		const headerStartIndex = index;
 		if (terminator) {
 			index = findHeaderEnd(tokens, index, terminator, checkCancellation);
 			if (index < 0) { return { status: 'skipped', reason: 'incomplete' }; }
 		}
-		stack.push({ index: nextIndex++, kind, close, constructIndex, headerStart: token, headerEndIndex: index });
+		stack.push({ index: nextIndex++, kind, close, constructIndex, headerStartIndex, headerEndIndex: index });
 	}
 	return stack.length || directives.length ? { status: 'skipped', reason: 'incomplete' } : bodies;
 }
@@ -160,10 +163,11 @@ export function analyzeBsl(source: DependencySnapshot, cancellation: { readonly 
 	const lines = source.text.split(/\r\n|\r|\n/);
 	const lexical = tokenize(lines, checkCancellation);
 	if (!lexical) { return Object.freeze({ status: 'skipped', reason: 'incomplete' }); }
-	const bodies = parseBodies(lexical.tokens.filter(token => token.kind !== 'comment'), checkCancellation);
+	const codeTokens = Object.freeze(lexical.tokens.filter(token => token.kind !== 'comment'));
+	const bodies = parseBodies(codeTokens, checkCancellation);
 	if (!Array.isArray(bodies)) { return Object.freeze(bodies); }
 	return freezeSnapshot({
 		status: 'ready',
-		model: { uri: source.uri, sourceVersion: source.version, text: source.text, lines, ...lexical, bodies },
+		model: { uri: source.uri, sourceVersion: source.version, text: source.text, lines, ...lexical, codeTokens, bodies },
 	});
 }

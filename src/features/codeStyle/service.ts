@@ -135,9 +135,10 @@ export class CodeStyleService implements vscode.Disposable {
 			})) }),
 		}));
 	}
-	userRuleImportTarget(id: string): Pick<RuleDescriptor, 'id' | 'title' | 'origin'> | undefined {
+	userRuleImportTarget(id: string) {
 		const rule = this.rules.get(id);
-		return rule && { id, title: rule.title, origin: this.rules.originOf(id)! };
+		return rule && { id, title: rule.title, version: rule.version, origin: this.rules.originOf(id)!,
+			definitionRevision: this.rules.revisionOf(id)! };
 	}
 	addUserRule(definition: RuleDefinition, binding?: ModuleBinding): void {
 		this.addUserRules([definition], binding && new Map([[definition.id, binding]]));

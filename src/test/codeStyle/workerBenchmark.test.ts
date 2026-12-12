@@ -14,7 +14,8 @@ import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as workQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import type { MetadataProperties, ProjectRef, RuleDefinition, TargetDescriptor } from '../../features/codeStyle/core/types';
+import type { MetadataProperties, ProjectRef, TargetDescriptor } from '../../features/codeStyle/core/types';
+import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { registerRules } from '../../features/codeStyle/rules/registerRules';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
@@ -72,21 +73,23 @@ function moduleText(module: number, procedures: number): string {
 }
 
 suite('Task13 benchmark', () => {
-	for (const workload of ['findings', 'analyzer'] as const) {
+	for (const workload of ['findings', 'template', 'analyzer'] as const) {
 		test(workload + ' — одинаковый результат Host, одного и четырёх Worker', async function () {
 			this.timeout(heavy ? 30 * 60_000 : 60_000);
 			const e = await environment();
 			const files = heavy ? (workload === 'findings' ? 3000 : 240) : 8;
 			const procedures = heavy ? 100 : 4;
-			const text = (n: number) => workload === 'findings' ? '// synthetic' : moduleText(n, procedures);
+			const text = (n: number) => workload === 'findings' ? '// synthetic' :
+				(workload === 'template' ? '//' + 'А'.repeat(80) + '\n' : '') + moduleText(n, procedures);
 			const fixture = workload === 'findings' ? fixturePath('codeStyle/worker-load.cjs')
+				: workload === 'template' ? path.join(repoRoot, 'docs/code-style-authoring/template.js')
 				: path.join(repoRoot, 'user-rules/block-blank-lines.js');
 			const installed = path.join(e.root, 'Правило для теста.cjs');
 			const fingerprints = new Set<string>();
 			try {
 				await fs.copyFile(fixture, installed);
 				const fingerprint = createHash('sha256').update(await fs.readFile(installed)).digest('hex');
-				const { rule } = nativeRequire(installed) as { rule: RuleDefinition };
+				const { rule } = exportedRule(nativeRequire(installed));
 				await fs.writeFile(vscode.Uri.parse(e.target.uri).fsPath, text(0));
 				for (let i = 1; i < files; i += 32) {
 					await Promise.all(Array.from({ length: Math.min(32, files - i) }, (_, offset) =>
@@ -99,7 +102,8 @@ suite('Task13 benchmark', () => {
 					const bsl = new BslSourceProvider(), sources = new SourceRegistry(), rules = new RuleRegistry();
 					const samples: WorkerMeasurement[] = [];
 					const pool = workers ? new WorkerPool(path.join(repoRoot, 'out/codeStyle/worker.js'), workers, sample => samples.push(sample)) : undefined;
-					rules.addUserRules([rule], workers ? new Map([[rule.id, { kind: 'module', path: installed, fingerprint }]]) : undefined);
+					rules.addUserRules([workload === 'template' ? { ...rule, defaultEnabled: true } : rule],
+						workers ? new Map([[rule.id, { kind: 'module', path: installed, fingerprint }]]) : undefined);
 					const settings = new SettingsProvider(rules);
 					const effective = settings.read(e.root);
 					settings.safeRead = () => ({ settings: { ...effective, maxConcurrency: 8 } });
@@ -174,8 +178,8 @@ suite('Task13 benchmark', () => {
 							assert.equal(result.status, 'completed', JSON.stringify(result.errors.slice(0, 4)));
 							assert.equal(bslBatches, files);
 							const localReads = samples.filter(sample => sample.bslRoute !== undefined).length;
-							assert.equal(reads, workload === 'analyzer' && !workers ? files : 0);
-							assert.equal(localReads, workload === 'analyzer' && workers ? files : 0);
+							assert.equal(reads, workload !== 'findings' && !workers ? files : 0);
+							assert.equal(localReads, workload !== 'findings' && workers ? files : 0);
 							assert.equal(samples.length, workers ? result.actualTargets.length : 0);
 							const heapByThread = new Map<number, number>();
 							let roundTrip = 0, workerMs = 0, sourceMs = 0;

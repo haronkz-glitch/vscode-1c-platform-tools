@@ -1,11 +1,11 @@
-import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, stableIssueId } from '../../features/codeStyle/core/identity';
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
 import { CodeStyleEngine, type WorkerExecution } from '../../features/codeStyle/core/engine';
 import type { ExecuteTarget, WorkerBslReadReceipt, WorkerPair } from '../../features/codeStyle/core/targetData';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { fileUri } from '../../features/codeStyle/sources/projectSource';
-import type { RuleDefinition, RuleIssue, SourceProvider } from '../../features/codeStyle/core/types';
+import { RULE_CONTEXT_METHODS, type RuleDefinition, type RuleIssue, type SourceProvider } from '../../features/codeStyle/core/types';
 import { environment, type Environment, rule, effective, token, deferred } from './helpers';
 suite('Code Style: движок', () => {
 	let e: Environment;
@@ -225,6 +225,29 @@ suite('Code Style: движок', () => {
 		assert.deepStrictEqual(first[0].location, { ...issue.location, uri: canonicalFileUri(issue.location.uri) });
 		assert.ok(first[0].sourceVersion);
 	});
+	test('API 2: порядок правил и ID совпадающих позиций не зависят от задержек', async () => {
+		const scan = async (slow: string) => {
+			const order: string[] = [];
+			const definitions = ['b', 'a'].map(id => rule(id, { check: async () => {
+				order.push(id);
+				if (id === slow) { await new Promise<void>(resolve => setImmediate(resolve)); }
+				order.push(id);
+				return ['z', 'a', 'a'].map(anchor => ({ anchor, message: 'Текст', location: e.issue().location }));
+			} }));
+			const { pairs } = await run(definitions);
+			assert.deepStrictEqual(order, ['a', 'a', 'b', 'b']);
+			assert.deepStrictEqual(pairs.map(pair => pair.ruleId), ['a', 'b']);
+			for (const { ruleId, issues } of pairs) {
+				assert.deepStrictEqual(issues.map(issue => [issue.anchor, issue.id]), [
+					['a', stableIssueId(ruleId, e.target, 'a', 0)],
+					['a', stableIssueId(ruleId, e.target, 'a', 1)],
+					['z', stableIssueId(ruleId, e.target, 'z', 0)],
+				]);
+			}
+			return pairs;
+		};
+		assert.deepStrictEqual(await scan('a'), await scan('b'));
+	});
 	test('0035: Некорректные результаты отклоняются целиком', async () => {
 		const good = e.issue();
 		const invalid: unknown[] = [null, [good, { ...good, location: { ...good.location, range: { start: { line: -1, character: 0 }, end: { line: 0, character: 0 } } } }],
@@ -279,6 +302,47 @@ suite('Code Style: движок', () => {
 		assert.deepStrictEqual(pairs[0].issues[0].propertyDifferences, [difference]);
 		assert.strictEqual(pairs[1].checkedPropertyKeys, undefined);
 	});
+	test('API 2: методы Host совпадают со списком requires', async () => {
+		const { pairs } = await run([rule('all', { requires: RULE_CONTEXT_METHODS, check: ctx => {
+			const functions = Object.entries(ctx).filter(([, value]) => typeof value === 'function').map(([key]) => key);
+			assert.deepStrictEqual(functions.sort(), [...RULE_CONTEXT_METHODS].sort());
+			return [];
+		} })]);
+		assert.strictEqual(pairs[0].status, 'completed', pairs[0].error?.message ?? 'Host');
+	});
+
+	for (const phase of ['before', 'loop', 'await', 'target']) {
+		test('API 2: Host отменяет проверку без частичных замечаний, этап ' + phase, async () => {
+			const source = new vscode.CancellationTokenSource();
+			const entered: string[] = [];
+			try {
+				if (phase === 'before') { source.cancel(); }
+				const { pairs } = await run([rule('a', { requires: ['checkCancellation'], check: async ctx => {
+					entered.push('a');
+					const { checkCancellation } = ctx;
+					const issues: RuleIssue[] = [];
+					for (let i = 0; i < 3; i++) {
+						if (i === 1) {
+							source.cancel();
+							if (phase === 'await') { await Promise.resolve(); }
+						}
+						try { checkCancellation(); }
+						catch (error) {
+							entered.push(ctx.cancellation.isCancellationRequested ? (error as { code: string }).code : 'inactive');
+							throw error;
+						}
+						issues.push(e.issue());
+					}
+					return issues;
+				} }), rule('b', { check: () => { entered.push('b'); return [e.issue()]; } })], undefined,
+				phase === 'target' ? source.token : token, undefined, id => phase !== 'target' && id === 'a' ? source.token : token);
+				assert.deepStrictEqual(entered, phase === 'before' ? ['b'] : phase === 'target' ? ['a', 'cancelled'] : ['a', 'cancelled', 'b']);
+				assert.deepStrictEqual(pairs.map(pair => [pair.status, pair.issues.length]),
+					[['cancelled', 0], phase === 'target' ? ['cancelled', 0] : ['completed', 1]]);
+			} finally { source.dispose(); }
+		});
+	}
+
 	test('0032: правило получает неизменяемый контекст и не меняет снимок соседнего правила', async () => {
 		const result = await run([rule('test-a', { check: async (ctx) => {
 			assert.ok(Object.isFrozen(ctx));

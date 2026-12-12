@@ -105,6 +105,9 @@ suite('Code Style: сервис', () => {
 		];
 		service.addUserRules([rule('with-links', { references }), rule('without-links'), rule('empty-links', { references: [] })]);
 		const descriptors = service.listRules();
+		for (const item of descriptors) {
+			assert.strictEqual('documentation' in item || 'changes' in item, false);
+		}
 		const getDescriptor = (id: string): RuleDescriptor => descriptors.find(descriptor => descriptor.id === id)!;
 		const descriptor = getDescriptor('with-links');
 		assert.deepStrictEqual(descriptor.references, references);

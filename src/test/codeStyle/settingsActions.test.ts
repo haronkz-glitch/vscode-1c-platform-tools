@@ -196,6 +196,7 @@ suite('Code Style MCP: операции настроек', () => {
 		assert.equal(all.projectKey, projectKey);
 		assert.equal(all.checkMode.mode, 'all');
 		assert.equal(all.rules.length, 4);
+		assert.doesNotMatch(JSON.stringify(data), /"documentation"|"changes"/);
 		assert.deepEqual(all.rules.find(item => item.ruleId === 'query-kept'), {
 			ruleId: 'query-kept', title: 'Тестовые данные', origin: 'user', ...query, severity: 'warning',
 			configuredEnabled: true, enabled: false,

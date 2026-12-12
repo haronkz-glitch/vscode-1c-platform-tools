@@ -8,7 +8,7 @@ import { filePath, fileUri } from '../../features/codeStyle/sources/projectSourc
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { sourceDirectory } from '../../shared/objectPaths';
 import { externalDirectory, externalEntry, sourceEntry, type SourceFormat } from '../../shared/projectLayout';
-import { effective, token } from './helpers';
+import { unusedContextMethods, effective, token } from './helpers';
 
 const script = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'bsp-user-messages.js')) as {
 	apiVersion: number;
@@ -62,6 +62,7 @@ function contextFor(lines: readonly string[], fixture: ModuleFixture = {},
 		return { uri: related, text: description, version: '1' };
 	}
 	return {
+		...unusedContextMethods,
 		project: { key: projectKey, root, candidate: false, excludedRoots: [], layout: {
 			...(extension || external ? {} : { configuration: layoutRoot }),
 			extensions: extension ? [layoutRoot] : [], testExtensions: [], others: [],

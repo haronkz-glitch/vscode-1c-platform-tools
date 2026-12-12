@@ -1,5 +1,6 @@
 import { COMMON_MODULES_DIRECTORY } from '../../../../shared/objectPaths';
 import { isAdopted } from '../../../metadata/isAdopted';
+import { PLATFORM_TOOLS_VERSION } from '../../core/ruleVersions';
 import { SourceDataError } from '../../core/sourceError';
 import type { PropertyDifference, RuleDefinition, TargetDescriptor } from '../../core/types';
 
@@ -142,7 +143,18 @@ function supportsTarget(target: TargetDescriptor): boolean {
 }
 
 export const commonModuleTypeRule: RuleDefinition = {
+	apiVersion: 2,
 	id: 'common-module-type',
+	version: '1.0.0',
+	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
+	requires: ['read', 'readConfiguration'],
+	documentation: `Для **общих модулей**, кроме заимствованных, правило сверяет контексты выполнения, вызов сервера,
+глобальность, привилегированный режим и повторное использование возвращаемых значений с 14 профилями.
+Для исключительно мобильных конфигураций оно пропускает внешнее соединение и привилегированный режим.
+
+Если подходит хотя бы один профиль, замечания нет. Иначе правило показывает отличия от профиля,
+выбранного по самому длинному суффиксу имени на языке конфигурации. По умолчанию профиль серверный.`,
+	changes: 'Первый выпуск в формате API 2. Проверка свойств не изменилась.',
 	title: 'Некорректный тип общего модуля',
 	description: 'Сопоставляет сочетание свойств общего модуля с 14 профилями Code Style. ' +
 		'Стандарт 469 описывает основные контексты выполнения и соглашения для специальных разновидностей модулей. ' +

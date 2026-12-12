@@ -10,9 +10,19 @@ import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { ProjectRef, RuleDefinition, Issue } from '../../features/codeStyle/core/types';
 export const token = new vscode.CancellationTokenSource().token;
 export const rule = (id = 'test-a', patch: Partial<RuleDefinition> = {}): RuleDefinition => ({
+	apiVersion: 2, version: '1.0.0', minPlatformToolsVersion: '0.0.0', requires: [],
+	documentation: 'Описание проверки', changes: 'Первый выпуск',
 	id, title: 'Тестовые данные', description: 'Тестовые данные', area: 'bsl', category: 'style',
 	defaultEnabled: true, defaultSeverity: 'warning', sourceKinds: ['bsl'], check: () => [], ...patch,
 });
+function unexpectedContextCall(): never {
+	throw new Error('Неожиданный вызов метода контекста');
+}
+export const unusedContextMethods = {
+	checkCancellation: unexpectedContextCall, readBslMetadata: unexpectedContextCall,
+	moduleInfo: unexpectedContextCall, readCommonModuleFlags: unexpectedContextCall,
+	createBranchTracker: unexpectedContextCall, unwrapQueryGroups: unexpectedContextCall,
+};
 export const effective = {
 	enabled: true, configuredEnabled: true, area: 'bsl', category: 'style', severity: 'warning', options: {}, revision: 'r1',
 } as const;

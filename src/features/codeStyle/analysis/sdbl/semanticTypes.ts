@@ -9,6 +9,12 @@ export type QuerySemanticAnalysisResult =
 		readonly metadataMode?: 'query-tables'; readonly nameResolutionVersion?: 1 }
 	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
 
+export type QueryMetadataAnalysisResult =
+	| { readonly status: 'ready'; readonly model: QueryModel; readonly metadataMode: 'query-tables';
+		readonly nameResolutionVersion: 1;
+		readonly packages: readonly (QuerySemanticPackage & { readonly nameProblems: readonly QueryNameProblem[] })[] }
+	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
+
 export interface QuerySemanticPackage {
 	readonly package: QueryPackage;
 	readonly scopes: readonly QueryScope[];

@@ -1,8 +1,8 @@
 import type * as vscode from 'vscode';
-import type { BslAnalysisResult } from '../analysis/bsl/types';
-import type { QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
+import type { BslAnalysisResult, BslModuleInfo, BslToken, CommonModuleFlags } from '../analysis/bsl/types';
+import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
 import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
-import type { QueryAnalysisResult } from '../analysis/sdbl/types';
+import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/types';
 import type { SourceFormat, ProjectLayout, ProjectLayoutFailure } from '../../../shared/projectLayout';
 
 export const RULE_AREAS = ['bsl', 'metadata', 'forms', 'queries', 'rights'] as const;
@@ -276,15 +276,22 @@ export interface RuleContext {
 	readonly project: ProjectRef;
 	readonly target: TargetDescriptor;
 	readonly settings: EffectiveRuleSettings;
-	/** Version of the persisted target snapshot, available even without detailed read(). */
 	readonly cancellation: vscode.CancellationToken;
+	/** Version of the persisted target snapshot, available even without detailed read(). */
 	readonly sourceVersion: string;
+	checkCancellation(): void;
 	read(): Promise<TargetSnapshot>;
 	analyzeBsl(): Promise<BslAnalysisResult>;
+	moduleInfo(): BslModuleInfo;
+	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
+	createBranchTracker(all: number, resolveFlag: (lowerName: string) => readonly [number, number] | undefined): (directive: BslToken) => number;
 	analyzeQueries(): Promise<QueryAnalysisResult>;
-	analyzeQuerySemantics(options?: { readonly metadata?: true }): Promise<QuerySemanticAnalysisResult>;
+	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
+	analyzeQuerySemantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
+	unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
 	/** Resolve a concrete object, or the implicit owner of an object module. */
-	readBslMetadata?(kind?: string, name?: string): Promise<BslMetadataObject | undefined>;
+	readBslMetadata(): Promise<BslMetadataObject | undefined>;
+	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
@@ -297,11 +304,24 @@ export interface RuleReference {
 	readonly points?: readonly string[];
 }
 export type RuleInput = 'target' | 'configuration';
+export const RULE_CONTEXT_METHODS = [
+	'read', 'readConfiguration', 'readRelated', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics',
+	'readBslMetadata', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
+] as const satisfies readonly (keyof RuleContext)[];
+export type RuleContextMethod = typeof RULE_CONTEXT_METHODS[number];
 export interface RuleDefinition {
+	readonly apiVersion: 2;
+	readonly version: string;
+	readonly minPlatformToolsVersion: string;
+	readonly requires: readonly RuleContextMethod[];
+	readonly platformVersion?: string;
+	readonly execution?: 'worker' | 'host';
 	readonly prefetch?: readonly RuleInput[];
 	readonly id: string;
 	readonly title: string;
 	readonly description: string;
+	readonly documentation: string;
+	readonly changes: string;
 	readonly references?: readonly RuleReference[];
 	readonly area: RuleArea;
 	readonly category: RuleCategory;

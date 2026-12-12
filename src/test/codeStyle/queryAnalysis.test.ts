@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
+import { extractQueryLiterals } from '../../features/codeStyle/analysis/sdbl/extractQueryLiterals';
 import type { QueryPackage } from '../../features/codeStyle/analysis/sdbl/types';
 import { queryModule, rangeText } from './queryNameFixture';
 
@@ -12,6 +13,29 @@ async function analyze(text: string) {
 }
 
 suite('Code Style: анализ запросов', () => {
+	test('API 2: комментарии до запроса не меняют привязку диапазонов к исходному модулю', async () => {
+		const text = '// SELECT 0\n'.repeat(8192) + queryModule('SELECT 42');
+		const result = await analyze(text);
+		assert.equal(result.status, 'ready');
+		assert.equal(result.model.packages.length, 1);
+		const [select] = result.model.packages[0].instructions;
+		assert.equal(select.kind, 'select');
+		const { range } = select.first.fields[0];
+		assert.equal(range.start.line, 8193);
+		assert.equal(rangeText(text, range), '42');
+	});
+
+	test('API 2: длинный проход по токенам BSL уступает управление до первого литерала запроса', async () => {
+		const text = 'A = 1;\n'.repeat(1025) + queryModule('SELECT 1');
+		const bsl = analyzeBsl({ uri, version: '1', text }, token);
+		assert.equal(bsl.status, 'ready');
+		let cancelled = false;
+		setImmediate(() => { cancelled = true; });
+		const error = new Error('Отмена');
+		const literals = extractQueryLiterals(bsl.model, () => { if (cancelled) { throw error; } });
+		await assert.rejects(literals.next(), error);
+	});
+
 	test('Секции и диапазоны первой ветви SELECT не переходят в следующую ветвь UNION', async () => {
 		const text = queryModule('SELECT ALLOWED DISTINCT TOP 2 // комментарий\n' +
 			'"😀" AS Label FROM Source AS S WHERE S.Code > 0 GROUP BY S.Code HAVING COUNT(*) > 1 FOR UPDATE UNION ALL SELECT 1');

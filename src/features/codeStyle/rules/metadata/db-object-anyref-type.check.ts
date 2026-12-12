@@ -1,8 +1,20 @@
+import { PLATFORM_TOOLS_VERSION } from '../../core/ruleVersions';
 import type { RuleDefinition, RuleIssue } from '../../core/types';
 import { checkCancellation, readStoredFields, supportsStoredFields, supportsStoredObjectType } from './stored-field-types';
 
 export const dbObjectAnyRefTypeRule: RuleDefinition = {
+	apiVersion: 2,
 	id: 'db-object-anyref-type',
+	version: '1.0.0',
+	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
+	requires: ['read'],
+	documentation: `Правило проверяет **хранимые поля** объектов и табличных частей, реквизиты адресации задач,
+измерения и ресурсы регистров. Заимствованные объекты, табличные части и поля исключены.
+
+Одно замечание на поле перечисляет обобщённые ссылки, например \`AnyRef\` или \`CatalogRef\` без имени справочника.
+Правило не раскрывает определяемые типы и характеристики. Если есть нераскрытые типы и обобщённая ссылка
+не найдена, поле остаётся непроверенным. Исключения для универсальных механизмов оценивает разработчик.`,
+	changes: 'Первый выпуск в формате API 2. Условия проверки типов не изменились.',
 	title: 'Обобщённый ссылочный тип реквизита',
 	description: 'Выявляет обобщённые ссылочные типы хранимых реквизитов. Они расширяют набор возможных таблиц, ' +
 		'из-за чего в запросах могут возникать лишние соединения и снижаться производительность. ' +

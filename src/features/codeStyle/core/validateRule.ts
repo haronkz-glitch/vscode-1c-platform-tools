@@ -1,4 +1,5 @@
-import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, SOURCE_KINDS } from './types';
+import { RULE_AREAS, RULE_CATEGORIES, RULE_CONTEXT_METHODS, SEVERITIES, SOURCE_KINDS } from './types';
+import { comparePlatformToolsVersions, PLATFORM_TOOLS_VERSION, validRuleVersion } from './ruleVersions';
 import type { RuleDefinition, RuleOptionDefinition } from './types';
 
 const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T =>
@@ -46,26 +47,79 @@ const validOption = (option: unknown): boolean => {
 	return validOptionValue(option as unknown as RuleOptionDefinition, option.default);
 };
 
-export function validateRule(definition: RuleDefinition): void {
-	if (!definition || typeof definition.id !== 'string' || !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(definition.id) ||
-		!validText(definition.title) || !validText(definition.description) ||
-		(definition.references !== undefined && (!Array.isArray(definition.references) ||
-			!Array.from(definition.references).every(validReference))) ||
-		!oneOf(RULE_AREAS, definition.area) || !oneOf(RULE_CATEGORIES, definition.category) ||
-		!oneOf(SEVERITIES, definition.defaultSeverity) || typeof definition.defaultEnabled !== 'boolean' ||
-		!Array.isArray(definition.sourceKinds) || definition.sourceKinds.length === 0 ||
-		!Array.from(definition.sourceKinds).every((kind) => oneOf(SOURCE_KINDS, kind)) ||
-		new Set(definition.sourceKinds).size !== definition.sourceKinds.length ||
-		(definition.prefetch !== undefined && (!Array.isArray(definition.prefetch) ||
-			!Array.from(definition.prefetch).every(input => oneOf(['target', 'configuration'], input)) ||
-			new Set(definition.prefetch).size !== definition.prefetch.length)) ||
-		typeof definition.check !== 'function' ||
-		(definition.showSuccessBadge !== undefined && typeof definition.showSuccessBadge !== 'boolean') ||
-		(definition.supportsMetadataObjectType !== undefined && typeof definition.supportsMetadataObjectType !== 'function') ||
-		(definition.supportsTarget !== undefined && typeof definition.supportsTarget !== 'function') ||
-		(definition.fix !== undefined && typeof definition.fix !== 'function') ||
-		(definition.options !== undefined && (!optionRecord(definition.options) ||
-			Object.entries(definition.options).some(([name, value]) => !/^[a-z][a-zA-Z0-9]*$/.test(name) || !validOption(value))))) {
-		throw new Error('Некорректное определение правила Code Style: ' + (definition?.id ?? 'без ID'));
+export function validateRule(definition: unknown, path?: string): asserts definition is RuleDefinition {
+	const rule = record(definition) ? definition : undefined;
+	const id = typeof rule?.id === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(rule.id) ? rule.id : undefined;
+	function invalid(field: string, reason: string): never {
+		throw new Error(`Некорректное определение правила Code Style: ${id ?? path ?? 'без ID'}. ${field} — ${reason}.`);
 	}
+	if (!rule || rule.apiVersion !== 2) {
+		const actual = definition && typeof definition === 'object' && 'apiVersion' in definition ? definition.apiVersion : undefined;
+		const found = typeof actual === 'string' ? JSON.stringify(actual) :
+			typeof actual === 'object' && actual !== null ? 'объект' : String(actual);
+		invalid('apiVersion', `ожидается один плоский объект с числом 2, получено ${found}`);
+	}
+	if ('rule' in rule || 'rules' in rule) { invalid('rule', 'ожидается одно правило без вложенной оболочки'); }
+	if (!id) { invalid('id', 'ожидается идентификатор из строчных латинских букв, цифр и дефисов'); }
+	if (!validRuleVersion(rule.version)) { invalid('version', 'ожидается версия X.Y.Z'); }
+	for (const field of ['title', 'description', 'documentation', 'changes', 'platformVersion']) {
+		if (field === 'platformVersion' && rule[field] === undefined) { continue; }
+		if (!validText(rule[field])) { invalid(field, 'ожидается непустая строка'); }
+	}
+	if (!oneOf(RULE_AREAS, rule.area)) { invalid('area', 'неизвестная область'); }
+	if (!oneOf(RULE_CATEGORIES, rule.category)) { invalid('category', 'неизвестная категория'); }
+	if (!oneOf(SEVERITIES, rule.defaultSeverity)) { invalid('defaultSeverity', 'неизвестная важность'); }
+	if (typeof rule.defaultEnabled !== 'boolean') { invalid('defaultEnabled', 'ожидается логическое значение'); }
+	if (!Array.isArray(rule.sourceKinds) || !rule.sourceKinds.length ||
+		!Array.from(rule.sourceKinds).every(kind => oneOf(SOURCE_KINDS, kind)) ||
+		new Set(rule.sourceKinds).size !== rule.sourceKinds.length) {
+		invalid('sourceKinds', 'ожидается непустой список видов источников без повторов');
+	}
+	if (rule.prefetch !== undefined && (!Array.isArray(rule.prefetch) ||
+		!Array.from(rule.prefetch).every(input => oneOf(['target', 'configuration'], input)) ||
+		new Set(rule.prefetch).size !== rule.prefetch.length)) {
+		invalid('prefetch', 'ожидается список входов target или configuration без повторов');
+	}
+	if (rule.references !== undefined && (!Array.isArray(rule.references) || !Array.from(rule.references).every(validReference))) {
+		invalid('references', 'ожидаются ссылки HTTP или HTTPS с заголовками и необязательными пунктами');
+	}
+	if (rule.showSuccessBadge !== undefined && typeof rule.showSuccessBadge !== 'boolean') {
+		invalid('showSuccessBadge', 'ожидается логическое значение');
+	}
+	if ('execution' in rule && !oneOf(['worker', 'host'], rule.execution)) {
+		invalid('execution', 'недопустимый режим исполнения, ожидается worker или host');
+	}
+	for (const field of ['check', 'supportsMetadataObjectType', 'supportsTarget', 'fix']) {
+		if ((field === 'check' || rule[field] !== undefined) && typeof rule[field] !== 'function') {
+			invalid(field, 'ожидается функция');
+		}
+	}
+	if (rule.options !== undefined) {
+		if (!optionRecord(rule.options)) { invalid('options', 'ожидается словарь параметров'); }
+		for (const [name, value] of Object.entries(rule.options)) {
+			if (!/^[a-z][a-zA-Z0-9]*$/.test(name)) { invalid('options', 'недопустимое имя параметра'); }
+			if (!validOption(value)) { invalid('options.' + name, 'ошибка схемы или значения по умолчанию'); }
+		}
+	}
+
+	if (!Array.isArray(rule.requires)) { invalid('requires', 'ожидается список методов контекста'); }
+	const required = new Set<string>();
+	for (let index = 0; index < rule.requires.length; index++) {
+		const method = rule.requires[index];
+		if (!Object.hasOwn(rule.requires, index) || !validText(method)) {
+			invalid(`requires[${index}]`, 'ожидается непустое имя метода');
+		}
+		if (required.has(method)) { invalid('requires', 'повторяется метод ' + method); }
+		required.add(method);
+	}
+	const minimum = rule.minPlatformToolsVersion;
+	const order = typeof minimum === 'string' ? comparePlatformToolsVersions(PLATFORM_TOOLS_VERSION, minimum) : undefined;
+	if (order === undefined) {
+		invalid('minPlatformToolsVersion', `ожидается версия X.Y.Z или X.Y.Z-revN, установлена ${PLATFORM_TOOLS_VERSION}`);
+	}
+	if (order < 0) {
+		invalid('minPlatformToolsVersion', `установлена версия ${PLATFORM_TOOLS_VERSION}, требуется ${minimum}`);
+	}
+	const missing = [...required].filter(method => !oneOf(RULE_CONTEXT_METHODS, method));
+	if (missing.length) { invalid('requires', 'нет методов ' + missing.join(', ')); }
 }

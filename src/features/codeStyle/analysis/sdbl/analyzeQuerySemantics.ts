@@ -6,12 +6,18 @@ import { querySyntaxNodes } from './querySyntaxNodes';
 import type { ReadQuerySchema } from './queryTableSchema';
 import { mergeQueryColumnTypes, resolveQuerySelect } from './resolveQuerySelect';
 import { computeQueryRowUpperBound, sumRowUpperBounds } from './rowBounds';
-import type { QuerySemanticAnalysisResult, QuerySemanticPackage, QueryTempTableState } from './semanticTypes';
+import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticPackage, QueryTempTableState } from './semanticTypes';
 import type { QueryNameProblem, QueryScope } from './sourceResolutionTypes';
 import type { QueryAnalysisResult, QueryName, QueryPackage } from './types';
 
-export async function analyzeQuerySemantics(syntax: QueryAnalysisResult,
-	token: { readonly isCancellationRequested: boolean }, readSchema?: ReadQuerySchema): Promise<QuerySemanticAnalysisResult> {
+type Cancellation = { readonly isCancellationRequested: boolean };
+
+export function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: Cancellation,
+	readSchema: ReadQuerySchema): Promise<QueryMetadataAnalysisResult>;
+export function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: Cancellation,
+	readSchema?: ReadQuerySchema): Promise<QuerySemanticAnalysisResult>;
+export async function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: Cancellation,
+	readSchema?: ReadQuerySchema): Promise<QuerySemanticAnalysisResult> {
 	const checkCancellation = () => {
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 	};

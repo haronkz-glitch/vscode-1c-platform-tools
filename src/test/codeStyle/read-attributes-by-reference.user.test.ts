@@ -13,7 +13,7 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { sameProjectRoot } from '../../shared/workspaceProjects';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { effective, environment, token, type Environment } from './helpers';
+import { unusedContextMethods, effective, environment, token, type Environment } from './helpers';
 
 const root = path.resolve(__dirname, '../../..');
 const scriptPath = path.join(root, 'user-rules', 'read-attributes-by-reference.js');
@@ -51,6 +51,7 @@ suite('Code Style: пользовательское правило read-attribut
 		const target = e.target;
 		const snapshot = { kind: 'bsl', uri: target.uri, text: lines.join('\n'), version: '1' } as const;
 		return {
+			...unusedContextMethods,
 			project: e.project, target, sourceVersion: snapshot.version, cancellation: token,
 			settings: { ...effective, category: 'performance', severity: 'error' },
 			read: async () => snapshot,
@@ -59,7 +60,7 @@ suite('Code Style: пользовательское правило read-attribut
 			analyzeQuerySemantics: async () => assert.fail('Правило запросило семантический анализ запросов'),
 			readConfiguration: async () => assert.fail('Тест предоставляет сведения о метаданных через readBslMetadata'),
 			readRelated: async () => assert.fail('Тест предоставляет сведения о метаданных через readBslMetadata'),
-			readBslMetadata: async (kind, name) => kind === undefined ? owner :
+			readBslMetadata: async (kind?: string, name?: string) => kind === undefined ? owner :
 				[...objects, owner].find(object => object?.kind === kind && object?.name.toLowerCase() === name?.toLowerCase()),
 		};
 	}

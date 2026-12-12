@@ -24,6 +24,9 @@ export class RuleRegistry {
 		}
 	}
 	register(definition: RuleDefinition, kind: 'builtin' | 'host' = 'host'): void { this.add([definition], 'builtin', undefined, kind); }
+	registerBuiltins(definitions: readonly RuleDefinition[]): void {
+		this.add(definitions, 'builtin', undefined, 'builtin');
+	}
 	addUserRules(definitions: readonly RuleDefinition[], bindings?: ReadonlyMap<string, ModuleBinding>): void {
 		this.add(definitions, 'user', bindings);
 	}

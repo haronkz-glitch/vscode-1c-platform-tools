@@ -1,10 +1,13 @@
 import type * as vscode from 'vscode';
 import { analyzeBsl } from '../analysis/bsl/analyzeBsl';
+import { createBranchTracker } from '../analysis/bsl/branchTracker';
+import { createModuleInfo } from '../analysis/bsl/moduleInfo';
 import type { BslAnalysisResult } from '../analysis/bsl/types';
 import { analyzeQueries } from '../analysis/sdbl/analyzeQueries';
 import { analyzeQuerySemantics } from '../analysis/sdbl/analyzeQuerySemantics';
-import type { QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
-import type { QueryAnalysisResult } from '../analysis/sdbl/types';
+import { unwrapGroups } from '../analysis/sdbl/rowBounds';
+import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
+import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/types';
 import { freezeSnapshot } from './freezeSnapshot';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
@@ -60,7 +63,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
 	let querySemantics: Promise<QuerySemanticAnalysisResult> | undefined;
-	let queryMetadataSemantics: Promise<QuerySemanticAnalysisResult> | undefined;
+	let queryMetadataSemantics: Promise<QueryMetadataAnalysisResult> | undefined;
+	const { moduleInfo, readCommonModuleFlags } = createModuleInfo(project, target);
 	const queryMetadataUris = new Set<string>();
 	const related = new Map<string, Promise<DependencySnapshot>>();
 	const bslMetadata = new Map<string, Promise<BslMetadataRead>>();
@@ -98,6 +102,31 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				throw new SourceDataError('cancelled', 'Операция отменена.');
 			}
 		};
+		const checkCancellation = (): void => {
+			if (cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+		};
+		function unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
+		function unwrapQueryGroups(expression: QueryExpression | null | undefined) {
+			return expression === null || expression === undefined ? expression : unwrapGroups(expression, checkCancellation);
+		}
+		function semantics(): Promise<QuerySemanticAnalysisResult>;
+		function semantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
+		function semantics(options?: { readonly metadata: true }): Promise<QuerySemanticAnalysisResult> {
+			return trackAnalysis(unsupportedQuery, () => {
+				if (options?.metadata !== true) {
+					return querySemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token));
+				}
+				queryMetadataSemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token, async name => {
+					const result = await source(ruleId, { kind: 'readQueryTable', name }) as QueryTableRead;
+					for (const uri of result.uris) { queryMetadataUris.add(uri); }
+					return result.schema;
+				}));
+				return queryMetadataSemantics.then(result => {
+					for (const uri of queryMetadataUris) { usedRelatedUris.add(uri); }
+					return result;
+				});
+			});
+		}
 		function readRelated(requested: string): Promise<DependencySnapshot>;
 		function readRelated(requested: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
 		function readRelated(requested: string, options?: { readonly optional: true }): Promise<DependencySnapshot | undefined> {
@@ -121,24 +150,13 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			const rule = load(ref);
 			const context: RuleContext = {
 				project, target, sourceVersion, settings: freezeSnapshot(settings), cancellation,
+				checkCancellation, moduleInfo, createBranchTracker, unwrapQueryGroups,
+				readCommonModuleFlags: () => track(readCommonModuleFlags(readRelated)),
 				read: () => track(read()),
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
 				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
-				analyzeQuerySemantics: options => trackAnalysis(unsupportedQuery, () => {
-					if (options?.metadata === true) {
-						queryMetadataSemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token, async name => {
-							const result = await source(ruleId, { kind: 'readQueryTable', name }) as QueryTableRead;
-							for (const uri of result.uris) { queryMetadataUris.add(uri); }
-							return result.schema;
-						}));
-						return queryMetadataSemantics.then(result => {
-							for (const uri of queryMetadataUris) { usedRelatedUris.add(uri); }
-							return result;
-						});
-					}
-					return querySemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token));
-				}),
-				readBslMetadata: (kind, name) => track((async () => {
+				analyzeQuerySemantics: semantics,
+				readBslMetadata: (...[kind, name]: [] | [string, string]) => track((async () => {
 					if (target.sourceKind !== 'bsl') { return undefined; }
 					if ((kind !== undefined || name !== undefined) && (typeof kind !== 'string' || typeof name !== 'string')) {
 						throw new TypeError('Ожидались вид и имя объекта метаданных.');

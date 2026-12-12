@@ -106,7 +106,7 @@ suite('Code Style: команда импорта скрипта', () => {
 		context = { ...createMockExtensionContext(temp), globalStorageUri, globalStoragePath: globalStorageUri.fsPath };
 		source = vscode.Uri.joinPath(root, 'Выбранное правило.JS');
 		marker = vscode.Uri.joinPath(root, 'executions');
-		installed = vscode.Uri.joinPath(context.globalStorageUri, 'code-style', 'user-rules');
+		installed = vscode.Uri.joinPath(context.globalStorageUri, 'code-style', 'user-rules', 'current');
 		const script = await fs.readFile(fixturePath('codeStyle', 'user-rule.cjs'), 'utf8');
 		await fs.writeFile(source.fsPath, `require('node:fs').appendFileSync(${JSON.stringify(marker.fsPath)}, 'x');\n${script}`);
 		select = async () => undefined;
@@ -155,6 +155,7 @@ suite('Code Style: команда импорта скрипта', () => {
 			assert.equal(prompt.action, 'Загрузить и разрешить выполнение');
 			assert.equal(prompt.options.modal, true);
 			assert.match(prompt.options.detail ?? '', /правами расширения.*только доверенные.*автоматически.*доверенных сеансах/);
+			assert.match(prompt.options.detail ?? '', /верхнего уровня.*до проверки/);
 			await assertNotExecuted();
 			assert.equal(dialogs.length, 2);
 		} finally {
@@ -199,13 +200,15 @@ suite('Code Style: команда импорта скрипта', () => {
 		const [oldFile] = await fs.readdir(installed.fsPath);
 		const beforeSettings = subject.getCodeStyleService()!.getSettings(temp);
 		const next = vscode.Uri.joinPath(vscode.Uri.file(temp), 'Другая версия.js');
-		await fs.writeFile(next.fsPath, (await fs.readFile(source.fsPath, 'utf8')).replace('Проверка из скрипта', 'Обновлённое правило'));
+		await fs.writeFile(next.fsPath, (await fs.readFile(source.fsPath, 'utf8'))
+			.replace('Проверка из скрипта', 'Обновлённое правило') + "\nmodule.exports.version = '2.1.0';");
 		select = async () => [next];
 		for (const title of ['Нет', 'Отмена', undefined]) {
 			replace = choices => choices.find(item => item.title === title);
 			await run();
 			assert.equal(replacePrompt?.message, 'Вы уверены, что хотите перезаписать правило?');
 			assert.match(replacePrompt?.options.detail ?? '', new RegExp(ruleId));
+			assert.match(replacePrompt?.options.detail ?? '', /1\.0\.0[\s\S]*2\.1\.0/);
 			assert.deepEqual(replacePrompt?.choices, [{ title: 'Да' }, { title: 'Нет' }, { title: 'Отмена', isCloseAffordance: true }]);
 			assert.deepEqual(await fs.readdir(installed.fsPath), [oldFile]);
 			assert.deepEqual(subject.getCodeStyleService()!.getSettings(temp), beforeSettings);
@@ -224,6 +227,9 @@ suite('Code Style: команда импорта скрипта', () => {
 
 	test('ID-020-08-0003: в Restricted Mode команда и восстановление блокируются до выдачи доверия', async () => {
 		await fs.mkdir(installed.fsPath, { recursive: true });
+		const legacyPath = vscode.Uri.joinPath(installed, '..', 'legacy.cjs').fsPath;
+		const legacy = `require('node:fs').appendFileSync(${JSON.stringify(marker.fsPath)}, 'legacy'); module.exports = { apiVersion: 1, rule: {} };`;
+		await fs.writeFile(legacyPath, legacy);
 		await fs.copyFile(source.fsPath, vscode.Uri.joinPath(installed, '02-valid.cjs').fsPath);
 		await fs.writeFile(vscode.Uri.joinPath(installed, '01-invalid.cjs').fsPath, 'module.exports = 42;');
 		await fs.writeFile(vscode.Uri.joinPath(installed, '03-invalid.cjs').fsPath, 'module.exports = {};');
@@ -242,6 +248,7 @@ suite('Code Style: команда импорта скрипта', () => {
 		assert.equal(warnings.length, 2);
 		assert.equal(loaded().length, 1);
 		assert.equal(await fs.readFile(marker.fsPath, 'utf8'), 'x');
+		assert.equal(await fs.readFile(legacyPath, 'utf8'), legacy);
 		assert.equal((await fs.readdir(installed.fsPath)).length, 3);
 		assert.deepEqual(notifications, []);
 		assert.deepEqual(errors, []);

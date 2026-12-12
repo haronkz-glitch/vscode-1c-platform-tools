@@ -1,5 +1,4 @@
 const assert = require('node:assert/strict');
-const { rule: ambiguousFieldRule } = require('../../../../user-rules/query-ambiguous-field.js');
 const metadataSnapshots = new WeakMap();
 
 module.exports = async function (context) {
@@ -127,7 +126,11 @@ async function enhanced(context) {
 		pkg.nameProblems, problem, problem.candidates]) {
 		assert.ok(Object.isFrozen(part));
 	}
-	return ambiguousFieldRule.check(context);
+	const labels = problem.candidates.map(candidate => `«${candidate.sourceLabel}»`);
+	return [{
+		message: `Неоднозначное поле «${problem.displayName}» в ${labels.join(' и ')}`,
+		location: { uri: context.target.uri, range: problem.range },
+	}];
 }
 
 module.exports.metadataText = [

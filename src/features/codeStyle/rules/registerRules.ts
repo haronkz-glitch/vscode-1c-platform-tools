@@ -6,5 +6,5 @@ import { dbObjectRefNonRefTypeRule } from './metadata/db-object-ref-non-ref-type
 export const builtinRules = [commonModuleTypeRule, dbObjectAnyRefTypeRule, dbObjectRefNonRefTypeRule];
 
 export function registerRules(registry: RuleRegistry): void {
-	for (const rule of builtinRules) { registry.register(rule, 'builtin'); }
+	registry.registerBuiltins(builtinRules);
 }

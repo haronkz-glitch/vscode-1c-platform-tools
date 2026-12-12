@@ -31,6 +31,21 @@ function operand(condition: QueryCondition, expression: QueryCondition['operands
 }
 
 suite('Code Style: семантика запросов', () => {
+	test('API 2: пустая или недоступная схема сохраняет режим и пустой список проблем имён', async () => {
+		const text = queryModule(`SELECT 1 FROM ${items}`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		const schema = await readSchema(items.split('.'));
+		assert.ok(schema);
+		for (const table of [undefined, { ...schema, fields: [] }]) {
+			const result = await analyzeQuerySemantics(syntax, token, async () => table);
+			assert.equal(result.status, 'ready');
+			assert.equal(result.metadataMode, 'query-tables');
+			assert.equal(result.nameResolutionVersion, 1);
+			assert.deepEqual(result.packages.map(pkg => pkg.nameProblems), [[]]);
+			assert.deepEqual(result.packages[0].scopes[0].sources[0].schema, table);
+		}
+	});
+
 	test('Схемы, их вторые имена, табличные части и отрицательные ответы повторно используются между пакетами', async () => {
 		const first = queryLiteral('ВЫБРАТЬ 1 ИЗ Документ.Поставка, Справочник.Отсутствует');
 		const second = queryLiteral('SELECT 1 FROM Document.Поставка, Document.Поставка.Товары, Справочник.Отсутствует');
@@ -352,6 +367,7 @@ suite('Code Style: семантика запросов', () => {
 		const syntax = await analyzeQueries(analyzeBsl({ uri: 'file:///query.bsl', version: '1', text: 'Процедура Тест()' }, token), token);
 		assert.equal(syntax.status, 'skipped');
 		assert.deepEqual(await analyzeQuerySemantics(syntax, token), syntax);
+		assert.deepEqual(await analyzeQuerySemantics(syntax, token, readSchema), syntax);
 	});
 
 	test('Отмена цели между инструкциями прерывает семантический проход', async () => {

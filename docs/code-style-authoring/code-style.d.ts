@@ -1,0 +1,752 @@
+/** Code Style API 2. Только для разработки, распространяйте один JS-файл. */
+
+export type RuleArea = 'bsl' | 'metadata' | 'forms' | 'queries' | 'rights';
+export type RuleCategory = 'style' | 'metadata' | 'performance' | 'security' | 'reliability' | 'compatibility';
+export type SourceKind = 'bsl' | 'metadata' | 'form' | 'query' | 'rights';
+export type Severity = 'error' | 'warning' | 'information' | 'hint';
+export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
+	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'readBslMetadata' | 'checkCancellation'
+	| 'moduleInfo' | 'readCommonModuleFlags' | 'createBranchTracker' | 'unwrapQueryGroups';
+
+export interface RuleReference {
+	readonly title: string;
+	readonly url: string;
+	readonly points?: readonly string[];
+}
+
+export type RuleInput = 'target' | 'configuration';
+
+export interface RuleManifest {
+	readonly apiVersion: 2;
+	readonly version: string;
+	readonly minPlatformToolsVersion: string;
+	readonly requires: readonly RuleContextMethod[];
+	readonly platformVersion?: string;
+	readonly execution?: 'worker' | 'host';
+	readonly prefetch?: readonly RuleInput[];
+	readonly id: string;
+	readonly title: string;
+	readonly description: string;
+	readonly references?: readonly RuleReference[];
+	readonly area: RuleArea;
+	readonly category: RuleCategory;
+	readonly defaultEnabled: boolean;
+	readonly defaultSeverity: Severity;
+	readonly sourceKinds: readonly SourceKind[];
+	readonly showSuccessBadge?: boolean;
+}
+
+export interface RuleOptionDefinition {
+	readonly type: 'boolean' | 'string' | 'number' | 'enum';
+	readonly default: string | boolean | number;
+	readonly title?: string;
+	readonly description?: string;
+	readonly choices?: readonly string[];
+	readonly min?: number;
+	readonly max?: number;
+	readonly integer?: boolean;
+}
+
+export type RuleOptions = Readonly<Record<string, RuleOptionDefinition>>;
+type OptionValue<T extends RuleOptionDefinition> = {
+	boolean: boolean;
+	number: number;
+	string: string;
+	enum: NonNullable<T['choices']>[number];
+}[T['type']];
+
+export interface RuleDefinition<O extends RuleOptions = Record<never, never>> extends RuleManifest {
+	readonly documentation: string;
+	readonly changes: string;
+	readonly options?: O;
+	readonly supportsMetadataObjectType?: (type: string) => boolean;
+	readonly supportsTarget?: (target: TargetDescriptor) => boolean;
+	readonly check: (context: RuleContext<O>) => RuleCheckResult | Promise<RuleCheckResult>;
+	readonly fix?: (issue: Issue) => unknown;
+}
+
+export interface RuleContext<O extends RuleOptions = Record<never, never>> {
+	readonly project: ProjectRef;
+	readonly target: TargetDescriptor;
+	readonly settings: EffectiveRuleSettings<O>;
+	readonly cancellation: CancellationToken;
+	readonly sourceVersion: string;
+	checkCancellation(): void;
+	read(): Promise<TargetSnapshot>;
+	analyzeBsl(): Promise<BslAnalysisResult>;
+	moduleInfo(): BslModuleInfo;
+	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
+	createBranchTracker(all: number, resolveFlag: (lowerName: string) => readonly [number, number] | undefined): (directive: BslToken) => number;
+	analyzeQueries(): Promise<QueryAnalysisResult>;
+	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
+	analyzeQuerySemantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
+	unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
+	/** Resolve a concrete object, or the implicit owner of an object module. */
+	readBslMetadata(): Promise<BslMetadataObject | undefined>;
+	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
+	readConfiguration(): Promise<ConfigurationProperties>;
+	/** Only existing files belonging to the same project may be requested. */
+	readRelated(uri: string): Promise<DependencySnapshot>;
+	/** Returns undefined when the file is absent at the start of reading. */
+	readRelated(uri: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
+}
+
+export interface EffectiveRuleSettings<O extends RuleOptions = Record<never, never>> {
+	readonly configuredEnabled: boolean;
+	readonly enabled: boolean;
+	readonly area: RuleArea;
+	readonly category: RuleCategory;
+	readonly severity: Severity;
+	readonly options: { readonly [K in keyof O]: OptionValue<O[K]> };
+	readonly revision: string;
+}
+
+interface Disposable { dispose(): void }
+export interface CancellationToken {
+	readonly isCancellationRequested: boolean;
+	readonly onCancellationRequested: (listener: () => void, thisArgs?: unknown, disposables?: Disposable[]) => Disposable;
+}
+
+export interface PositionDto { readonly line: number; readonly character: number }
+
+export interface RangeDto { readonly start: PositionDto; readonly end: PositionDto }
+
+export interface IssueLocation { readonly uri: string; readonly range: RangeDto }
+
+export interface FixAvailability {
+	readonly kind: string;
+	readonly description?: string;
+}
+
+export interface RuleIssue {
+	readonly message: string;
+	readonly location: IssueLocation;
+	readonly anchor?: string;
+	readonly relatedLocations?: readonly IssueLocation[];
+	readonly fix?: FixAvailability;
+	readonly profileId?: string;
+	readonly profileLabel?: string;
+	readonly propertyDifferences?: readonly PropertyDifference[];
+	readonly propertyFindings?: readonly PropertyFinding[];
+}
+
+export interface PropertyFinding {
+	readonly propertyKey: string;
+	readonly message: string;
+}
+
+export interface PropertyDifference extends PropertyFinding {
+	readonly actual: boolean | string;
+	readonly expected: boolean | string;
+}
+
+export interface PropertyCoverage {
+	readonly checkedPropertyKeys?: readonly string[];
+	readonly unverifiedPropertyKeys?: readonly string[];
+}
+
+export type RuleCheckResult = readonly RuleIssue[] | (PropertyCoverage & { readonly issues: readonly RuleIssue[] })
+	| { readonly status: 'skipped' };
+
+export interface Issue extends RuleIssue {
+	readonly id: string;
+	readonly ruleId: string;
+	readonly area: RuleArea;
+	readonly category: RuleCategory;
+	readonly severity: Severity;
+	readonly projectKey: string;
+	readonly sourceKey: string;
+	readonly targetKey: string;
+	readonly sourceKind: SourceKind;
+	readonly sourceVersion: string;
+}
+
+export interface ProjectRef {
+	readonly key: string;
+	readonly root: string;
+	readonly layout: ProjectLayout;
+	readonly layoutFailures?: readonly ProjectLayoutFailure[];
+	readonly candidate: boolean;
+	/** Deeper registered projects/candidates belong to their own lifecycle. */
+	readonly excludedRoots: readonly string[];
+}
+
+export interface TargetDescriptor {
+	readonly projectKey: string;
+	readonly sourceKey: string;
+	readonly targetKey: string;
+	readonly sourceKind: SourceKind;
+	readonly uri: string;
+	readonly sourceRoot: string;
+	readonly sourceVersion?: string;
+	readonly format: SourceFormat;
+	readonly objectType?: string;
+	readonly objectBelonging?: string;
+	readonly name?: string;
+	readonly isSourceRoot?: boolean;
+	readonly metadata?: {
+		readonly configurationFile: string;
+		readonly objectFile: string;
+		readonly schemaVersion?: string;
+		readonly schemaSupported?: boolean;
+		/** Persisted revisions observed by the tree reader, before any rule sees this descriptor. */
+		readonly targetVersion?: string;
+		readonly configurationVersion?: string;
+	};
+}
+
+export interface TargetSnapshot {
+	readonly kind: SourceKind;
+	readonly uri: string;
+	readonly version: string;
+	readonly text?: string;
+	readonly dto?: MetadataProperties;
+}
+
+export type MetadataProperties = Readonly<Record<string, unknown>> & (
+	{ readonly name: string; readonly version: string } |
+	{ readonly kind: string; readonly internalName: string; readonly commonModule?: Readonly<Record<string, unknown>> }
+);
+
+export interface DependencySnapshot {
+	readonly uri: string;
+	readonly version: string;
+	readonly text: string;
+}
+
+export interface ConfigurationProperties {
+	readonly usePurposes: readonly string[];
+	readonly scriptVariant?: string;
+}
+
+export interface BslMetadataAttribute {
+	readonly name: string;
+	readonly aliases?: readonly string[];
+	readonly types: readonly string[];
+}
+
+export interface BslMetadataObject {
+	readonly kind: string;
+	readonly name: string;
+	readonly attributes: readonly BslMetadataAttribute[];
+	readonly tabularSections: readonly { readonly name: string; readonly attributes: readonly BslMetadataAttribute[] }[];
+}
+
+export type SourceFormat = 'designer' | 'edt';
+
+export interface SourceRoot {
+	readonly dir: string;
+	readonly format: SourceFormat;
+	readonly name: string;
+	readonly version?: string;
+	readonly isExtension: boolean;
+}
+
+export type ExternalKind = 'processor' | 'report';
+
+export interface ExternalRoot {
+	readonly dir: string;
+	readonly format: SourceFormat;
+	readonly kind: ExternalKind;
+	readonly name: string;
+	readonly file: string;
+}
+
+export interface ProjectLayout {
+	readonly configuration?: SourceRoot;
+	readonly extensions: readonly SourceRoot[];
+	readonly testExtensions: readonly SourceRoot[];
+	readonly others: readonly SourceRoot[];
+	readonly processors: readonly ExternalRoot[];
+	readonly reports: readonly ExternalRoot[];
+	readonly testProcessors: readonly ExternalRoot[];
+	readonly externals: readonly string[];
+	readonly subProjects: readonly string[];
+}
+
+export interface ProjectLayoutFailure {
+	readonly path: string;
+	readonly message: string;
+}
+
+// BSL
+
+export type BslAnalysisResult =
+	| { readonly status: 'ready'; readonly model: BslModel }
+	| { readonly status: 'skipped'; readonly reason: 'incomplete' | 'ambiguous-structure' | 'unsupported-preprocessor' };
+
+export type BslBodyKind = 'procedure' | 'function' | 'if' | 'elsif' | 'else' | 'for' | 'while' | 'try' | 'except';
+
+export type BslKeyword = BslBodyKind | 'endprocedure' | 'endfunction' | 'then' | 'endif' | 'do' | 'enddo'
+	| 'endtry' | 'async' | 'export';
+
+export interface BslToken {
+	readonly kind: 'word' | 'symbol' | 'string' | 'date' | 'comment' | 'preprocessor' | 'annotation';
+	readonly text: string;
+	readonly range: RangeDto;
+	readonly keyword?: BslKeyword;
+}
+
+export type BslBody = {
+	readonly parentIndex: number | null;
+	readonly constructIndex: number;
+	readonly headerStart: BslToken;
+	readonly headerEnd: BslToken;
+	readonly boundary: BslToken;
+	readonly inlineStart: boolean;
+	readonly inlineEnd: boolean;
+} & (
+	| { readonly kind: 'procedure' | 'function'; readonly name: BslToken }
+	| { readonly kind: Exclude<BslBodyKind, 'procedure' | 'function'> }
+);
+
+export interface BslModel {
+	readonly uri: string;
+	readonly sourceVersion: string;
+	readonly text: string;
+	readonly lines: readonly string[];
+	readonly nonBlankPrefix: readonly number[];
+	readonly tokens: readonly BslToken[];
+	readonly codeTokens: readonly BslToken[];
+	readonly bodies: readonly BslBody[];
+}
+
+export type BslModuleInfo =
+	| { readonly kind: 'common'; readonly name: string; readonly isBase: boolean }
+	| { readonly kind: 'managedApplication' | 'ordinaryApplication' | 'session' | 'form' | 'command' | 'service' | 'other' };
+
+export interface CommonModuleFlags {
+	readonly clientManagedApplication: boolean;
+	readonly clientOrdinaryApplication: boolean;
+	readonly server: boolean;
+	readonly externalConnection: boolean;
+}
+
+// SDBL
+
+export type QueryAnalysisResult =
+	| { readonly status: 'ready'; readonly model: QueryModel }
+	| Extract<BslAnalysisResult, { status: 'skipped' }>;
+
+export type QueryPackageSkipReason = 'parse-error' | 'unsupported-syntax';
+
+export interface QueryModel {
+	readonly uri: string;
+	readonly sourceVersion: string;
+	readonly packages: readonly QueryPackage[];
+	readonly skippedPackages: readonly (Located & { readonly reason: QueryPackageSkipReason })[];
+}
+
+interface Located {
+	readonly range: RangeDto;
+}
+
+export interface QueryPackage extends Located {
+	readonly instructions: readonly QueryInstruction[];
+}
+
+export type QueryInstruction = QuerySelect | (Located & {
+	readonly kind: 'destroy';
+	readonly name: QueryIdentifier;
+});
+
+export interface QuerySelect extends Located {
+	readonly kind: 'select';
+	readonly first: QueryBranch;
+	readonly unions: readonly (Located & { readonly kind: 'union' | 'union-all'; readonly branch: QueryBranch })[];
+	readonly target?: Located & {
+		readonly kind: 'into' | 'add';
+		readonly name: QueryIdentifier;
+		/** Zero denotes the first branch. */
+		readonly branchIndex: number;
+	};
+	readonly index?: Located & {
+		readonly branchIndex: number;
+		readonly sets: readonly QueryIndexSet[];
+	};
+	readonly additionalClauses: readonly QueryAdditionalClause[];
+}
+
+export interface QueryBranch extends Located {
+	readonly allowed: boolean;
+	readonly distinct: boolean;
+	readonly top?: QueryLexeme & { readonly clauseRange: RangeDto };
+	readonly fields: readonly QueryField[];
+	readonly sources: readonly QuerySource[];
+	readonly where?: QueryExpression;
+	readonly groupBy?: QueryGrouping;
+	readonly having?: QueryExpression;
+	readonly additionalClauses: readonly QueryAdditionalClause[];
+}
+
+export interface QueryField extends Located {
+	readonly expression: QueryExpression;
+	readonly alias?: QueryIdentifier;
+}
+
+export interface QueryIndexSet extends Located {
+	readonly unique: boolean;
+	readonly fields: readonly QueryExpression[];
+}
+
+export type QueryGrouping =
+	| (Located & { readonly kind: 'fields'; readonly fields: readonly QueryExpression[] })
+	| (Located & {
+		readonly kind: 'sets';
+		readonly sets: readonly (Located & { readonly fields: readonly QueryExpression[] })[];
+	});
+
+export interface QueryAdditionalClause extends Located {
+	readonly kind: 'order-by' | 'auto-order' | 'totals' | 'for-update';
+	readonly subqueries: readonly QuerySubquery[];
+	readonly ordering?: readonly QueryOrderingItem[];
+	readonly totals?: QueryTotalsData;
+}
+
+export interface QueryOrderingItem extends Located {
+	readonly expression: QueryExpression;
+	readonly direction?: QueryIdentifier;
+}
+
+export interface QueryTotalsData {
+	readonly general: boolean;
+	readonly fields: readonly QueryField[];
+	readonly groups: readonly QueryTotalsGroup[];
+}
+
+export interface QueryTotalsGroup extends QueryField {
+	readonly hierarchy?: 'hierarchy' | 'only-hierarchy';
+	readonly periods?: Located & {
+		readonly unit: QueryIdentifier;
+		readonly start?: QueryExpression;
+		readonly end?: QueryExpression;
+	};
+}
+
+interface QueryAliasedSource extends Located {
+	readonly alias?: QueryIdentifier;
+}
+
+export type QuerySource =
+	| (QueryAliasedSource & { readonly kind: 'table'; readonly name: QueryName })
+	| (QueryAliasedSource & {
+		readonly kind: 'virtual-table';
+		readonly name: QueryName;
+		readonly arguments: readonly (QueryExpression | null)[];
+	})
+	| (QueryAliasedSource & { readonly kind: 'parameter'; readonly parameter: QueryParameter })
+	| (QueryAliasedSource & QuerySubquery)
+	| (Located & {
+		readonly kind: 'join';
+		readonly joinKind: 'inner' | 'left' | 'right' | 'full';
+		readonly left: QuerySource;
+		readonly right: QuerySource;
+		readonly condition: QueryExpression;
+	});
+
+export interface QueryIdentifier extends Located {
+	readonly text: string;
+}
+
+export interface QueryName extends Located {
+	readonly kind: 'name';
+	readonly segments: readonly QueryIdentifier[];
+}
+
+export interface QueryParameter extends Located {
+	readonly kind: 'parameter';
+	readonly name: QueryIdentifier;
+}
+
+interface QueryLexeme extends Located {
+	readonly lexeme: string;
+}
+
+type QueryLiteralExpression = QueryLexeme & { readonly kind: 'literal' } & (
+	| { readonly literalKind: 'number' | 'date' | 'null' | 'undefined' }
+	| { readonly literalKind: 'string'; readonly value: string }
+	| { readonly literalKind: 'boolean'; readonly value: boolean }
+	| { readonly literalKind: 'datetime'; readonly parts: readonly QueryLexeme[] }
+	| { readonly literalKind: 'type'; readonly type: QueryType }
+	| { readonly literalKind: 'predefined-value'; readonly name: QueryName }
+);
+
+interface QueryType extends Located {
+	readonly name: QueryName;
+	readonly typeKind: 'boolean' | 'date' | 'number' | 'string' | 'reference';
+	readonly length?: QueryLexeme;
+	readonly precision?: QueryLexeme;
+}
+
+export interface QuerySubquery extends Located {
+	readonly kind: 'subquery';
+	readonly query: QuerySelect;
+}
+
+interface QueryExpressionItems extends Located {
+	readonly items: readonly QueryExpression[];
+}
+
+interface QueryOperation extends Located {
+	readonly operatorRange: RangeDto;
+}
+
+export type QueryBinaryOperator = 'or' | 'and' | '=' | '<>' | '<=' | '>=' | '<' | '>' | '+' | '-' | '*' | '/';
+
+export type QueryAggregate = 'sum' | 'average' | 'min' | 'max' | 'count';
+
+export type QueryExpression =
+	| QueryName
+	| QueryParameter
+	| QueryLiteralExpression
+	| (Located & { readonly kind: 'wildcard'; readonly qualifier?: QueryName })
+	| (Located & { readonly kind: 'group'; readonly expression: QueryExpression })
+	| (QueryOperation & { readonly kind: 'unary'; readonly operator: 'not' | '+' | '-'; readonly argument: QueryExpression })
+	| (QueryOperation & {
+		readonly kind: 'binary';
+		readonly operator: QueryBinaryOperator;
+		readonly left: QueryExpression;
+		readonly right: QueryExpression;
+	})
+	| (QueryOperation & {
+		readonly kind: 'membership';
+		readonly left: QueryExpression | (QueryExpressionItems & { readonly kind: 'tuple' });
+		readonly right: QueryExpression | QuerySubquery | (QueryExpressionItems & { readonly kind: 'list' });
+		readonly negated: boolean;
+		readonly hierarchy: boolean;
+	})
+	| (QueryOperation & {
+		readonly kind: 'between';
+		readonly left: QueryExpression;
+		readonly lower: QueryExpression;
+		readonly upper: QueryExpression;
+		readonly negated: boolean;
+	})
+	| (QueryOperation & {
+		readonly kind: 'like';
+		readonly left: QueryExpression;
+		readonly pattern: QueryExpression;
+		readonly escape?: QueryExpression;
+		readonly negated: boolean;
+	})
+	| (QueryOperation & { readonly kind: 'null-check'; readonly left: QueryExpression; readonly negated: boolean })
+	| (QueryOperation & { readonly kind: 'reference-check'; readonly left: QueryExpression; readonly table: QueryName })
+	| (Located & { readonly kind: 'call'; readonly name: QueryIdentifier; readonly arguments: readonly QueryExpression[] })
+	| (Located & {
+		readonly kind: 'aggregate';
+		readonly aggregate: QueryAggregate;
+		readonly name: QueryIdentifier;
+		readonly argument: QueryExpression;
+		readonly distinct: boolean;
+		readonly wildcard: boolean;
+	})
+	| (Located & {
+		readonly kind: 'case';
+		readonly value?: QueryExpression;
+		readonly branches: readonly (Located & { readonly condition: QueryExpression; readonly result: QueryExpression })[];
+		readonly otherwise?: QueryExpression;
+	})
+	| (Located & { readonly kind: 'cast'; readonly value: QueryExpression; readonly targetType: QueryType })
+	| (Located & { readonly kind: 'dereference'; readonly value: QueryExpression; readonly fields: readonly QueryIdentifier[] })
+	| (Located & { readonly kind: 'nested-fields'; readonly table: QueryName; readonly fields: readonly QueryField[] })
+	| (Located & { readonly kind: 'empty-table'; readonly fields: readonly QueryIdentifier[] });
+
+export type QuerySemanticAnalysisResult =
+	| { readonly status: 'ready'; readonly model: QueryModel; readonly packages: readonly QuerySemanticPackage[];
+		readonly metadataMode?: 'query-tables'; readonly nameResolutionVersion?: 1 }
+	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
+
+export type QueryMetadataAnalysisResult =
+	| { readonly status: 'ready'; readonly model: QueryModel; readonly metadataMode: 'query-tables';
+		readonly nameResolutionVersion: 1;
+		readonly packages: readonly (QuerySemanticPackage & { readonly nameProblems: readonly QueryNameProblem[] })[] }
+	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
+
+export interface QuerySemanticPackage {
+	readonly package: QueryPackage;
+	readonly scopes: readonly QueryScope[];
+	readonly tempTables: readonly QueryTempTableState[];
+	readonly nameProblems?: readonly QueryNameProblem[];
+}
+
+export interface QueryTempTableState {
+	readonly id: number;
+	/** Индекс инструкции создания с нуля, общий для версий одного жизненного цикла. */
+	readonly createInstructionIndex: number;
+	readonly name: QueryIdentifier;
+	readonly columns: QueryColumns;
+	readonly indexes: readonly QueryIndexSet[];
+	readonly rowUpperBound: number | null;
+}
+
+export interface QueryColumns {
+	readonly names: readonly QueryIdentifier[];
+	readonly complete: boolean;
+	readonly details?: readonly QueryColumnDetail[];
+}
+
+export interface QueryColumnDetail {
+	readonly name: string;
+	readonly nameEn?: string;
+	readonly declarationRange?: RangeDto;
+	readonly type?: Readonly<Record<string, unknown>> | null;
+	readonly position?: number;
+}
+
+export interface QueryNameCandidate {
+	readonly interpretation: 'qualified' | 'unqualified' | 'result-column' | 'nested-field';
+	readonly sourceId?: number;
+	readonly sourceLabel: string;
+	readonly qualifier?: readonly string[];
+	readonly qualifierKind?: 'explicit-alias' | 'source-name';
+	readonly fieldPath: readonly string[];
+	readonly declarationRange?: RangeDto;
+}
+
+export type QueryNameSection =
+	'select' | 'join' | 'where' | 'group-by' | 'having' | 'order-by' | 'totals' | 'index-by' | 'virtual-argument';
+
+export type QueryNameProblem = {
+	readonly range: RangeDto;
+	readonly displayName: string;
+	readonly section: QueryNameSection;
+} & (
+	| {
+		readonly kind: 'ambiguous';
+		readonly reason: 'multiple-field-sources' | 'qualifier-field-conflict' | 'multiple-name-interpretations';
+		readonly candidates: readonly QueryNameCandidate[];
+	}
+	| {
+		readonly kind: 'not-found' | 'indeterminate';
+		readonly candidates?: readonly QueryNameCandidate[];
+	}
+);
+
+export interface QuerySourceAccess {
+	readonly id: number;
+	readonly source: Exclude<QuerySource, { kind: 'join' }>;
+	readonly implicit?: true;
+	readonly tempTableStateId?: number;
+	readonly schema?: QueryTableSchema;
+	readonly parameters?: readonly QueryParameterAccess[];
+	readonly joinPath?: readonly QueryJoinStep[];
+}
+
+type QueryJoin = Extract<QuerySource, { kind: 'join' }>;
+
+export interface QueryJoinStep {
+	readonly join: QueryJoin;
+	readonly side: 'left' | 'right';
+	readonly nullable: boolean;
+}
+
+export interface QueryParameterAccess extends QueryTableParameter {
+	readonly position: number;
+	readonly argument: QueryExpression | null;
+	readonly condition?: QueryCondition;
+}
+
+export type QueryFieldBinding = { readonly field: QueryName } & (
+	| { readonly kind: 'unknown' }
+	| { readonly kind: 'direct' | 'dereference'; readonly sourceId: number; readonly name: QueryIdentifier;
+		readonly column?: QueryTableField }
+);
+
+export interface QueryResolvedExpression {
+	readonly expression: QueryExpression;
+	readonly fields: readonly QueryFieldBinding[];
+}
+
+export interface QueryProjectedColumn extends QueryResolvedExpression {
+	readonly name?: QueryIdentifier;
+	/** Исходная колонка, полученная при раскрытии звёздочки. */
+	readonly expandedField?: { readonly sourceId: number; readonly name: QueryIdentifier; readonly column?: QueryTableField };
+}
+
+export interface QueryProjection {
+	readonly items: readonly QueryProjectedColumn[];
+	/** Известны позиция каждой колонки и их общее число. */
+	readonly ordered: boolean;
+	readonly columns: QueryColumns;
+}
+
+export interface QueryMembershipPair {
+	readonly left: QueryResolvedExpression;
+	readonly right: QueryProjectedColumn;
+}
+
+export interface QueryMembership {
+	readonly expression: Extract<QueryExpression, { kind: 'membership' }> & { readonly right: QuerySubquery };
+	readonly branches: readonly {
+		readonly branch: QueryBranch;
+		readonly pairs: readonly QueryMembershipPair[] | null;
+	}[];
+}
+
+type MembershipExpression = Extract<QueryExpression, { kind: 'membership' }>;
+
+export interface QueryConditionOperand {
+	readonly expression: QueryExpression | MembershipExpression['left'] | MembershipExpression['right'];
+	readonly possibleSourceIds: readonly number[] | null;
+}
+
+export interface QueryCondition extends QueryResolvedExpression {
+	readonly required: readonly QueryExpression[];
+	readonly memberships: readonly QueryMembership[];
+	readonly operands: readonly QueryConditionOperand[];
+	readonly predicate?: boolean;
+	readonly key?: string;
+	readonly facts?: readonly QueryConditionFact[];
+	readonly mandatoryKeys?: readonly string[];
+	readonly subqueryCount?: number;
+}
+
+export interface QueryConditionFact {
+	readonly expression: QueryExpression;
+	readonly fields: readonly QueryFieldBinding[];
+	readonly key?: string;
+	readonly nullRejectingSourceIds: readonly number[];
+	readonly fixedFields: readonly QueryFieldBinding[];
+}
+
+export interface QueryScope {
+	readonly branch: QueryBranch;
+	readonly sources: readonly QuerySourceAccess[];
+	readonly fields: readonly QueryFieldBinding[];
+	readonly where?: QueryCondition;
+	readonly joins: readonly (QueryCondition & { readonly join: QueryJoin;
+		readonly leftSourceIds?: readonly number[]; readonly rightSourceIds?: readonly number[] })[];
+	readonly memberships: readonly QueryMembership[];
+	readonly projection: QueryProjection;
+	readonly otherFieldUses?: readonly QueryFieldBinding[];
+}
+
+export interface QueryTableField {
+	readonly name: string;
+	readonly nameEn?: string;
+	readonly kind: string;
+	readonly type?: Readonly<Record<string, unknown>> | null;
+	readonly source?: string;
+	readonly balance?: boolean;
+}
+
+export interface QueryTableParameter {
+	readonly name: string;
+	readonly nameEn?: string;
+	readonly kind: string;
+}
+
+export interface QueryTableSchema {
+	readonly name: string;
+	readonly nameEn?: string;
+	readonly object: string;
+	readonly objectKind: string;
+	readonly kind: 'main' | 'tabularSection' | 'standardTabularSection' | 'virtual';
+	readonly complete: boolean;
+	readonly fields: readonly QueryTableField[];
+	readonly parameters: readonly QueryTableParameter[];
+	/** Табличные части владельца из того же ответа md-sparrow. */
+	readonly nestedTables?: readonly QueryTableSchema[];
+	/** Полнота списка частей учитывается независимо от обычных полей. */
+	readonly nestedTablesComplete?: boolean;
+}

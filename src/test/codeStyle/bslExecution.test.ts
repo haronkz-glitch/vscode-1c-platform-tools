@@ -1,10 +1,14 @@
 import * as assert from 'node:assert/strict';
+import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import * as branchTracker from '../../features/codeStyle/analysis/bsl/branchTracker';
+import * as moduleInfo from '../../features/codeStyle/analysis/bsl/moduleInfo';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
+import * as rowBounds from '../../features/codeStyle/analysis/sdbl/rowBounds';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
-import type { BslAnalysisResult } from '../../features/codeStyle/analysis/bsl/types';
+import type { BslAnalysisResult, BslModuleInfo, CommonModuleFlags } from '../../features/codeStyle/analysis/bsl/types';
 import * as normalization from '../../features/codeStyle/core/normalizeIssues';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as trust from '../../shared/workspaceTrust';
@@ -34,6 +38,7 @@ suite('Code Style: общий контекст BSL', () => {
 	let relatedReads: string[];
 	let ownershipChecks: string[];
 	let failAnalysis: boolean;
+	let failRelatedRead: boolean;
 	let queryAnalyses: number;
 	let semanticAnalyses: number;
 	const provider = new BslSourceProvider();
@@ -43,9 +48,12 @@ suite('Code Style: общий контекст BSL', () => {
 		queryAnalyses = 0;
 		semanticAnalyses = 0;
 		failAnalysis = false;
+		failRelatedRead = false;
 		relatedReads = [];
 		ownershipChecks = [];
 		targetRunner = await loadSubject<typeof runner>('core/targetRunner.ts', {
+			'../analysis/bsl/branchTracker': branchTracker, '../analysis/bsl/moduleInfo': moduleInfo,
+			'../analysis/sdbl/rowBounds': rowBounds,
 			'../analysis/bsl/analyzeBsl': { analyzeBsl: (...args: Parameters<typeof analyzeBsl>) => {
 				analyses++;
 				if (failAnalysis) { throw new Error('Ошибка анализатора'); }
@@ -70,6 +78,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'../sources/projectSource': projectSource, './identity': identity, './stableIdentity': identity,
 			'./sourceError': errors, './sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
 				relatedReads.push(args[0]);
+				if (failRelatedRead) { throw new Error('Файл недоступен'); }
 				return versions.readPersisted(...args);
 			} },
 		});
@@ -84,6 +93,163 @@ suite('Code Style: общий контекст BSL', () => {
 	const run = (rules: RuleDefinition[], cancellationForRule = (_id: string) => token) =>
 		engine.checkTarget(e.project, e.target, provider, rules, Object.fromEntries(rules.map(r => [r.id, effective])),
 			token, () => 0, cancellationForRule);
+
+	test('API 2: вложенные ветви RU/EN независимо ведут две системы масок', async () => {
+		const text = [
+			'# If ExternalConnection Or MobileAppServer Then // комментарий',
+			'#Если НЕ (Клиент ИЛИ ExternalConnection) Тогда', '#Область Тест', '#КонецОбласти',
+			'#ИначеЕсли Клиент Тогда', '#Else', '#КонецЕсли', '#ElsIf CLIENT Then', '#Иначе', '#EndIf',
+			'#If Client Or Server And Not Client Then', '#EndIf',
+			'#Если Клиент И Неизвестно Тогда', '#Иначе', '#КонецЕсли',
+			'#If Client And ( Then', '#Else', '#EndIf',
+		].join('\n');
+		const result = analyzeBsl({ text, uri: e.target.uri, version: '1' }, token);
+		assert.equal(result.status, 'ready');
+		const { pairs } = await run([rule('branches', { requires: ['createBranchTracker'], check: ({ createBranchTracker }) => {
+			const full = createBranchTracker(15, name => {
+				switch (name) {
+					case 'client': case 'клиент': return [3, 12];
+					case 'server': case 'mobileappserver': return [4, 11];
+					case 'externalconnection': return [8, 7];
+				}
+			});
+			const simple = createBranchTracker(3, name => {
+				switch (name) {
+					case 'client': case 'клиент': return [1, 2];
+					case 'server': case 'mobileappserver': return [2, 1];
+				}
+			});
+			const branches = result.model.codeTokens.map(token => [full(token), simple(token)]);
+			assert.deepEqual(branches, [
+				[12, 3], [4, 2], [4, 2], [4, 2], [0, 1], [8, 2], [12, 3], [3, 1], [0, 0], [15, 3],
+				[7, 3], [15, 3], [3, 1], [15, 3], [15, 3], [15, 3], [15, 3], [15, 3],
+			]);
+			return [];
+		} })]);
+		assert.equal(pairs[0].status, 'completed', pairs[0].error?.message ?? 'Ветви препроцессора');
+	});
+
+	for (const format of ['designer', 'edt'] as const) {
+		const edt = format === 'edt';
+		const descriptor = edt ? 'src/CommonModules/Test/Test.mdo' : 'CommonModules/Test.xml';
+		const selectCommon = async () => {
+			if (!edt) { return; }
+			const configuration = { ...e.project.layout.configuration!, format };
+			e.project = { ...e.project, layout: { ...e.project.layout, configuration } };
+			const uri = projects.fileUri(await e.write('src/CommonModules/Test/Module.bsl'));
+			const result = await provider.enumerate(e.project, { files: [uri] }, token);
+			assert.equal(result.targets.length, 1);
+			e.target = result.targets[0];
+		};
+
+		test('API 2: вид модуля и базовый корень без чтения файлов, ' + format, async () => {
+			const config = edt ? 'Configuration' : 'Ext';
+			const ext = edt ? '' : 'Ext/';
+			const form = edt ? 'Module.bsl' : 'Ext/Form/Module.bsl';
+			const root = { ...e.project.layout.configuration!, format };
+			const sourceRoot = edt ? path.join(e.dir, 'src') : e.dir;
+			const kinds = [
+				[`${config}/ManagedApplicationModule.bsl`, 'managedApplication'],
+				[`${config}/OrdinaryApplicationModule.bsl`, 'ordinaryApplication'],
+				[`${config}/SessionModule.bsl`, 'session'],
+				[`CommonForms/Main/${form}`, 'form'], [`Catalogs/C/Forms/Main/${form}`, 'form'],
+				[`CommonCommands/Run/${ext}CommandModule.bsl`, 'command'],
+				[`Documents/D/Commands/Run/${ext}CommandModule.bsl`, 'command'],
+				[`HTTPServices/S/${ext}Module.bsl`, 'service'], [`WebServices/W/${ext}Module.bsl`, 'service'],
+				[`Catalogs/C/${ext}ObjectModule.bsl`, 'other'],
+			] as const;
+			for (const layout of [{ others: [root] }, { extensions: [{ ...root, isExtension: true }] }, {}]) {
+				const project = { ...e.project, layout: { ...e.project.layout, configuration: undefined, ...layout } };
+				const checkKind = async (relative: string, expected: BslModuleInfo) => {
+					const uri = projects.fileUri(path.join(sourceRoot, relative));
+					const target = { ...e.target, format, sourceRoot, uri };
+					const context = moduleInfo.createModuleInfo(project, target);
+					const info = context.moduleInfo();
+					assert.ok(Object.isFrozen(info));
+					assert.strictEqual(context.moduleInfo(), info);
+					assert.deepEqual(info, expected, relative);
+					if (info.kind !== 'common') {
+						assert.equal(await context.readCommonModuleFlags(() => assert.fail('Лишнее чтение')), undefined);
+					}
+				};
+				await checkKind(`CommonModules/Модуль/${ext}Module.bsl`, { kind: 'common', name: 'Модуль', isBase: 'others' in layout });
+				if ('others' in layout) {
+					for (const [file, kind] of kinds) { await checkKind(file, { kind }); }
+				}
+			}
+		});
+
+		test('API 2: свойства общего модуля читаются только для потребителей, ' + format, async () => {
+			await selectCommon();
+			const props = '<x:ClientManagedApplication>true</x:ClientManagedApplication><ServerCall>true</ServerCall>' +
+				'<!-- <Server>true</Server> --><![CDATA[<ClientOrdinaryApplication>1</ClientOrdinaryApplication>]]>' +
+				'<x:ExternalConnection>1</x:ExternalConnection>';
+			const xml = (body: string) => `<x:CommonModule xmlns:x="test">${edt ? body : `<x:Properties>${body}</x:Properties>`}</x:CommonModule>`;
+			const uri = identity.canonicalFileUri(projects.fileUri(await e.write(descriptor, xml(props))));
+			for (const count of [0, 1, 2]) {
+				const flags: CommonModuleFlags[] = [];
+				const infos: BslModuleInfo[] = [];
+				relatedReads.length = 0;
+				const { pairs } = await run(['test-a', 'test-b'].map((id, index) => rule(id, {
+					requires: ['moduleInfo', 'readCommonModuleFlags'], check: async ctx => {
+						infos.push(ctx.moduleInfo());
+						if (index < count) {
+							const value = await ctx.readCommonModuleFlags();
+							assert.ok(value && Object.isFrozen(value));
+							flags.push(value);
+						}
+						return [{ message: id, location: { uri: ctx.target.uri, range: e.issue().location.range } }];
+					},
+				})));
+				assert.deepEqual(pairs.map(pair => pair.status), ['completed', 'completed']);
+				assert.deepEqual(infos[0], { kind: 'common', name: 'Test', isBase: true });
+				assert.strictEqual(infos[1], infos[0]);
+				assert.deepEqual(relatedReads, count ? [uri] : []);
+				const dependency = { uri, version: await versions.persistedVersion(uri), generation: 0 };
+				for (const [index, pair] of pairs.entries()) {
+					assert.deepEqual(pair.dependencies, index < count ? [dependency] : []);
+					if (count === 1) {
+						const ticket = e.store.ticket({ ...await e.ticket(1, pair.ruleId), project: e.project, target: e.target,
+							sourceVersion: pair.sourceVersion, dependencies: pair.dependencies });
+						assert.ok(await e.store.commit(ticket, pair.issues));
+					}
+				}
+				if (count) {
+					assert.deepEqual(flags[0], { clientManagedApplication: true, clientOrdinaryApplication: false,
+						server: false, externalConnection: true });
+				}
+				if (count === 2) { assert.strictEqual(flags[1], flags[0]); }
+			}
+			await e.write(descriptor, xml(''));
+			assert.equal(e.store.invalidateUri(uri).length, 1);
+			assert.deepEqual(e.store.getIssues().map(issue => issue.ruleId), ['test-b']);
+			const disabled = await run([rule('flags', { requires: ['readCommonModuleFlags'], check: async ctx => {
+				assert.deepEqual(await ctx.readCommonModuleFlags(), { clientManagedApplication: false,
+					clientOrdinaryApplication: false, server: false, externalConnection: false });
+				return [];
+			} })]);
+			assert.equal(disabled.pairs[0].status, 'completed', disabled.pairs[0].error?.message ?? descriptor);
+		});
+
+		test('API 2: отсутствие файла или блока отличается от ошибки чтения, ' + format, async () => {
+			await selectCommon();
+			const read = rule('flags', { requires: ['readCommonModuleFlags'], check: async ctx => {
+				assert.equal(await ctx.readCommonModuleFlags(), undefined);
+				return [];
+			} });
+			const absent = await run([read]);
+			assert.equal(absent.pairs[0].status, 'completed', absent.pairs[0].error?.message ?? descriptor);
+			assert.deepEqual(absent.pairs[0].dependencies, []);
+			const uri = identity.canonicalFileUri(projects.fileUri(await e.write(descriptor, '<Other><Server>true</Server></Other>')));
+			const missing = await run([read, { ...read, id: 'second' }]);
+			assert.deepEqual(missing.pairs.map(pair => [pair.status, pair.dependencies[0]?.uri]),
+				[['completed', uri], ['completed', uri]]);
+			assert.deepEqual(relatedReads, [uri]);
+			failRelatedRead = true;
+			const { pairs } = await run([read, rule('neighbor')]);
+			assert.deepEqual(pairs.map(pair => [pair.ruleId, pair.error?.code]), [['flags', 'sourceReadFailed'], ['neighbor', undefined]]);
+		});
+	}
 
 	test('Отключённое правило и дескриптор без версии не запускают проверку', async () => {
 		const definition = rule('test', { check: () => assert.fail('Правило запущено') });
@@ -290,6 +456,97 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.equal(semanticAnalyses, 0);
 	});
 
+	test('API 2: вне BSL сведения о модуле недоступны и владелец не определён', async () => {
+		const definitions = [
+			rule('a', { sourceKinds: ['metadata'], requires: ['moduleInfo'], check: ctx => { ctx.moduleInfo(); return []; } }),
+			rule('b', { sourceKinds: ['metadata'], requires: ['readCommonModuleFlags'], check: async ctx => {
+				await ctx.readCommonModuleFlags();
+				return [];
+			} }),
+			rule('c', { sourceKinds: ['metadata'], requires: ['readBslMetadata'], check: async ctx => {
+				assert.equal(await ctx.readBslMetadata(), undefined);
+				return [];
+			} }),
+		];
+		const result = await engine.checkTarget(e.project, { ...e.target, sourceKind: 'metadata' }, provider,
+			definitions, { a: effective, b: effective, c: effective }, token, () => 0);
+		assert.deepEqual(result.pairs.map(pair => [pair.status, pair.error?.code]),
+			[['unsupported', 'unsupportedSource'], ['unsupported', 'unsupportedSource'], ['completed', undefined]]);
+		assert.deepEqual(relatedReads, []);
+	});
+
+	test('API 2: метаданные BSL разделяются без учёта регистра и учитываются у каждого потребителя', async () => {
+		const related = identity.canonicalFileUri(projects.fileUri(await e.write('Catalogs/Goods.xml')));
+		const requests: string[] = [];
+		const readBslMetadata: NonNullable<SourceProvider['readBslMetadata']> = async (_project, _target, object, fileVersion) => {
+			requests.push(object?.name ?? 'owner');
+			if (!object) { return undefined; }
+			await fileVersion(related);
+			return { ...object, attributes: [{ name: 'Code', types: [] }], tabularSections: [] };
+		};
+		const definitions = ['a', 'b'].map(id => rule(id, { requires: ['readBslMetadata'], check: async ctx => {
+			assert.equal(await ctx.readBslMetadata(), undefined);
+			const value = await (id === 'a' ? ctx.readBslMetadata('Catalog', 'Goods') : ctx.readBslMetadata('CATALOG', 'goods'));
+			assert.deepEqual(value?.attributes, [{ name: 'Code', types: [] }]);
+			return [];
+		} }));
+		const { pairs } = await engine.checkTarget(e.project, e.target, Object.assign(new BslSourceProvider(), { readBslMetadata }),
+			definitions, { a: effective, b: effective }, token, () => 0);
+		assert.deepEqual(requests, ['owner', 'Goods']);
+		for (const pair of pairs) {
+			assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
+			assert.deepEqual(pair.dependencies, [{ uri: related, version: await versions.persistedVersion(related), generation: 0 }]);
+		}
+	});
+
+	test('API 2: отсутствие поставщика метаданных BSL отличается от ошибки его чтения', async () => {
+		const definition = rule('owner', { requires: ['readBslMetadata'], check: async ctx => {
+			assert.equal(await ctx.readBslMetadata(), undefined);
+			assert.equal(await ctx.readBslMetadata('Catalog', 'Goods'), undefined);
+			return [];
+		} });
+		assert.equal((await run([definition])).pairs[0].status, 'completed');
+		const broken = Object.assign(new BslSourceProvider(), { async readBslMetadata() { throw new Error('Нет доступа'); } });
+		const { pairs } = await engine.checkTarget(e.project, e.target, broken, [definition], { owner: effective }, token, () => 0);
+		assert.equal(pairs[0].error?.code, 'sourceReadFailed');
+	});
+
+	test('API 2: снятие скобок сохраняет исходный операнд и ссылку на привязку, отмена проверяется на каждом уровне', async () => {
+		const text = queryModule('SELECT A.Code FROM Source AS A WHERE ((A.Code)) = &Code');
+		const data = { project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: '1', prefetched: {} };
+		let checks = 0;
+		let cancelling = false;
+		const cancellation = {
+			onCancellationRequested: token.onCancellationRequested,
+			get isCancellationRequested() { return cancelling && ++checks === 2; },
+		};
+		const [pair] = await targetRunner.runTarget(data, [{ id: 'groups', definitionRevision: 1, kind: 'host', settings: effective }],
+			() => rule('groups', { requires: ['analyzeQuerySemantics', 'unwrapQueryGroups'], check: async ctx => {
+				const { unwrapQueryGroups } = ctx;
+				assert.equal(unwrapQueryGroups(undefined), undefined);
+				assert.equal(unwrapQueryGroups(null), null);
+				const result = await ctx.analyzeQuerySemantics();
+				assert.equal(result.status, 'ready');
+				const { where } = result.packages[0].scopes[0];
+				assert.equal(where?.expression.kind, 'binary');
+				const outer = where.expression.left;
+				assert.equal(outer.kind, 'group');
+				assert.equal(outer.expression.kind, 'group');
+				const inner = outer.expression.expression;
+				assert.strictEqual(unwrapQueryGroups(outer), inner);
+				assert.strictEqual(unwrapQueryGroups(inner), inner);
+				assert.strictEqual(unwrapQueryGroups(where.expression), where.expression);
+				assert.strictEqual(where.fields[0].field, inner);
+				assert.ok(where.operands.some(operand => operand.expression === outer));
+				cancelling = true;
+				assert.throws(() => unwrapQueryGroups(outer), { code: 'cancelled' });
+				cancelling = false;
+				return [];
+			} }), token, () => cancellation, async () => ({ kind: 'bsl', uri: e.target.uri, version: '1', text }));
+		assert.equal(pair.status, 'completed', pair.error?.message ?? 'Группы');
+		assert.equal(checks, 2);
+	});
+
 	test('Отмена одного правила не отменяет общий семантический анализ', async () => {
 		const cancellation = new vscode.CancellationTokenSource();
 		try {
@@ -350,7 +607,7 @@ suite('Code Style: общий контекст BSL', () => {
 			const expectedText = semanticsConsumer.text(ambiguous);
 			await vscode.workspace.fs.writeFile(vscode.Uri.parse(e.target.uri), new TextEncoder().encode(expectedText));
 			e.target = { ...e.target, sourceVersion: await versions.persistedVersion(e.target.uri) };
-			const definition = rule('semantics', { check: semanticsConsumer });
+			const definition = rule('semantics', { requires: ['analyzeQuerySemantics'], check: semanticsConsumer });
 			const result = await engine.checkTarget(e.project, e.target, provider, [definition],
 				{ semantics: { ...effective, options: { expectedText, ambiguous } } }, token, () => 0);
 			assert.equal(result.pairs[0].status, 'completed', result.pairs[0].error?.message ?? 'Host result');
@@ -377,7 +634,9 @@ suite('Code Style: общий контекст BSL', () => {
 			const first = await engine.checkTarget(e.project, e.target, queryProvider, [legacy], { old: effective }, token, () => 0);
 			assert.equal(first.pairs[0].status, 'completed', first.pairs[0].error?.message ?? 'Host legacy result');
 			assert.deepEqual(requests, []);
-			const definitions = ['semantic-a', 'semantic-b'].map(id => rule(id, { check: semanticsConsumer }));
+			const definitions = ['semantic-a', 'semantic-b'].map(id => rule(id, {
+				requires: ['analyzeQueries', 'analyzeQuerySemantics'], check: semanticsConsumer,
+			}));
 			const settings = { ...effective, options: { metadata: true, metadataFirst } };
 			const result = await engine.checkTarget(e.project, e.target, queryProvider, definitions,
 				{ 'semantic-a': settings, 'semantic-b': settings }, token, () => 0);
@@ -416,9 +675,9 @@ suite('Code Style: общий контекст BSL', () => {
 		const queryProvider = Object.assign(new BslSourceProvider(), { readQueryTable });
 		let kind = 'ambiguous';
 		const check: RuleDefinition['check'] = async ctx => {
-			const result = await ctx.analyzeQuerySemantics!({ metadata: true });
+			const result = await ctx.analyzeQuerySemantics({ metadata: true });
 			assert.equal(result.status, 'ready');
-			assert.deepEqual(result.packages[0].nameProblems?.map(problem => problem.kind), [kind, kind]);
+			assert.deepEqual(result.packages[0].nameProblems.map(problem => problem.kind), [kind, kind]);
 			return [];
 		};
 		const rules = ['a', 'b'].map(id => rule(id, { check }));

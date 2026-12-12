@@ -11,6 +11,27 @@ function modelOf(text: string) {
 }
 
 suite('Code Style: общая структурная модель BSL', () => {
+	test('API 2: токены кода и имена методов ссылаются на исходные неизменяемые лексемы', () => {
+		const model = modelOf([
+			'#Область Тест', '&AtClient', 'Процедура // имя ниже', 'ВыполнитьТест()',
+			'If X Then', 'EndIf', 'КонецПроцедуры', 'Function Result()', 'EndFunction', '#КонецОбласти',
+		].join('\n'));
+		const expected = model.tokens.filter(token => token.kind !== 'comment');
+		assert.ok(Object.isFrozen(model.codeTokens));
+		assert.equal(model.codeTokens.length, expected.length);
+		for (const [index, token] of model.codeTokens.entries()) {
+			assert.strictEqual(token, expected[index]);
+			assert.ok(Object.isFrozen(token));
+		}
+		assert.equal('name' in model.bodies[1], false);
+		for (const [index, name] of [[0, 'ВыполнитьТест'], [2, 'Result']] as const) {
+			const body = model.bodies[index];
+			assert.ok(body.kind === 'procedure' || body.kind === 'function');
+			assert.strictEqual(body.name, model.codeTokens[model.codeTokens.indexOf(body.headerStart) + 1]);
+			assert.equal(body.name.text, name);
+		}
+	});
+
 	test('Порядок тел, родители, общие границы и номера конструкций', () => {
 		const model = modelOf([
 			'&AtClient', 'Асинх Процедура Main(', '  Value = Get(Values[0])) Экспорт',
@@ -84,6 +105,7 @@ suite('Code Style: общая структурная модель BSL', () => {
 		assert.deepEqual(modelOf('#Unknown Directive').bodies, []);
 		for (const [text, reason] of [
 			['A = "незакрытая', 'incomplete'], ["D = '2012", 'incomplete'], ['Function F()', 'incomplete'],
+			['Procedure ()\nEndProcedure', 'incomplete'], ['Функция Если()\nКонецФункции', 'incomplete'],
 			['If A(B Then', 'incomplete'], ['If A; Then', 'incomplete'], ['#If X Then', 'incomplete'],
 			['If X Then\nEndDo', 'ambiguous-structure'], ['Try\nEndTry', 'ambiguous-structure'],
 			['Try\nExcept\nExcept\nEndTry', 'ambiguous-structure'],

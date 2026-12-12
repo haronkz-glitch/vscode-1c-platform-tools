@@ -267,10 +267,10 @@ suite('Code Style: динамическое управление правила�
 		await open();
 		const def = rule('versioned', { check: () => assert.fail('Ожидался Worker') });
 		const write = async (message: string) => {
-			const script = `module.exports = {apiVersion: 1, rule: {...${JSON.stringify(def)}, check({target}) {
+			const script = `module.exports = {...${JSON.stringify(def)}, check({target}) {
 				return [{message: ${JSON.stringify(message)}, location: {uri: target.uri,
 					range: {start: {line: 0, character: 0}, end: {line: 0, character: 1}}}}];
-			}}};`;
+			}};`;
 			return { kind: 'module' as const, path: await a.write('versioned.cjs', script),
 				fingerprint: createHash('sha256').update(script).digest('hex') };
 		};
@@ -305,13 +305,13 @@ suite('Code Style: динамическое управление правила�
 			await open(rule('resident'));
 			const target = vscode.Uri.parse(b.target.uri), config = vscode.Uri.file(path.join(b.dir, 'Configuration.xml'));
 			await fs.writeFile(target.fsPath, '\uFEFF' + await fs.readFile(target.fsPath, 'utf8'));
-			const def = rule('worker-freshness', { check: () => assert.fail('Ожидалось назначение Worker') });
-			const script = `module.exports = { apiVersion: 1, rule: { ...${JSON.stringify(def)}, async check(ctx) {
+			const def = rule('worker-freshness', { requires: ['read', 'readRelated'], check: () => assert.fail('Ожидалось назначение Worker') });
+			const script = `module.exports = { ...${JSON.stringify(def)}, async check(ctx) {
 				const {text} = await ctx.read();
 				await ctx.readRelated(${JSON.stringify(config.toString())});
 				return [{ message: text, location: {uri: ctx.target.uri,
 					range: {start: {line: 0, character: 0}, end: {line: 0, character: 1}}} }];
-			} } };`;
+			} };`;
 			const binding = { kind: 'module' as const, path: await b.write('freshness.cjs', script),
 				fingerprint: createHash('sha256').update(script).digest('hex') };
 			service.addUserRule(def, binding);
@@ -432,7 +432,9 @@ suite('Code Style: динамическое управление правила�
 		assert.equal(builtinDescriptor.origin, 'builtin');
 		for (const desc of [builtinDescriptor, descriptors.find(desc => desc.id === ids[0])!]) {
 			assert.deepEqual(desc.options, options);
-			for (const key of ['check', 'fix', 'supportsTarget', 'supportsMetadataObjectType']) { assert.ok(!(key in desc)); }
+			for (const key of ['check', 'fix', 'supportsTarget', 'supportsMetadataObjectType', 'documentation', 'changes']) {
+				assert.ok(!(key in desc));
+			}
 			(desc.options!.mode.choices as string[]).pop();
 			Object.assign(desc.options!.limit, { max: 1 });
 			(desc.sourceKinds as string[]).pop();
@@ -441,8 +443,9 @@ suite('Code Style: динамическое управление правила�
 			assert.deepEqual(service.getSettings(a.root)!.rules[desc.id].options, { mode: 'a', limit: 2 });
 			assert.deepEqual(registry.get(desc.id)!.sourceKinds, ['bsl']);
 		}
-		for (const bad of [rule('bad', { title: '' }), rule('good'), rule(ids[1]), builtin]) {
+		for (const bad of [rule('bad', { title: '' }), rule('invalid', { documentation: ' ' }), rule('good'), rule(ids[1]), builtin]) {
 			assert.throws(() => service.addUserRules([rule('good'), bad]), new RegExp(bad.id));
+			assert.equal(registry.get('good'), undefined);
 		}
 		service.addUserRules([]);
 		await assert.rejects(service.updateUserRule(builtin), /builtin-test/);
@@ -695,9 +698,9 @@ suite('Code Style: динамическое управление правила�
 			['required-related', `await ctx.readRelated(${JSON.stringify(absent)});`],
 			['outside-related', `await ctx.readRelated(${JSON.stringify(outside)}, { optional: true });`],
 		]) {
-			const definition = rule(ruleId, { check: () => assert.fail('Ожидалось назначение Worker') });
-			const script = `module.exports = { apiVersion: 1, rule: { ...${JSON.stringify(definition)},
-				async check(ctx) { ${body} return []; } } };`;
+			const definition = rule(ruleId, { requires: ['readRelated'], check: () => assert.fail('Ожидалось назначение Worker') });
+			const script = `module.exports = { ...${JSON.stringify(definition)},
+				async check(ctx) { ${body} return []; } };`;
 			service.addUserRule(definition, { kind: 'module', path: await a.write(ruleId + '.cjs', script),
 				fingerprint: createHash('sha256').update(script).digest('hex') });
 		}

@@ -7,7 +7,8 @@ import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/an
 import type { QuerySemanticAnalysisResult, QuerySemanticPackage } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { RangeDto, RuleCheckResult, RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
 
-type Context = Pick<RuleContext, 'analyzeQuerySemantics'> & {
+type Context = {
+	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
 	settings: Pick<RuleContext['settings'], 'options'>;
 	cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
 };

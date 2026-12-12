@@ -406,13 +406,13 @@ suite('Code Style: интеграция в рабочей области VS Code
 		});
 		const writeScript = async (version: string) => {
 			const uri = vscode.Uri.file(path.join(f.directory, version + '.js'));
-			const definition = rule(id, { title: version, defaultEnabled: false });
-			await fs.writeFile(uri.fsPath, `module.exports = { apiVersion: 1, execution: 'host', rule: {
+			const definition = rule(id, { title: version, defaultEnabled: false, execution: 'host' });
+			await fs.writeFile(uri.fsPath, `module.exports = {
 				...${JSON.stringify(definition)}, check({project, target}) {
 					require('node:fs').appendFileSync(${JSON.stringify(runnerLog)}, JSON.stringify([${JSON.stringify(version)}, project.key, target.uri]) + '\\n');
 					return [{message: ${JSON.stringify(version)}, location: {uri: target.uri,
 						range: {start: {line: 0, character: 0}, end: {line: 0, character: 1}}}}];
-				} } };`);
+				} };`);
 			return uri;
 		};
 		const awaitScan = (predicate: (result: ScanResult) => boolean) => {
@@ -600,7 +600,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const pool = new WorkerPool(vscode.Uri.joinPath(createMockExtensionContext().extensionUri, 'out', 'codeStyle', 'worker.js').fsPath, 1);
 		const engine = new CodeStyleEngine();
 		const provider = new BslSourceProvider();
-		const definition = rule('encoding-probe', { check: () => assert.fail('Ожидалось правило Worker') });
+		const definition = rule('encoding-probe', { requires: ['read'], check: () => assert.fail('Ожидалось правило Worker') });
 		let added = false;
 		try {
 			for (const [i, { uri }] of folders.entries()) {
@@ -612,11 +612,11 @@ suite('Code Style: интеграция в рабочей области VS Code
 			}
 			await updateFolders(0, ...folders);
 			added = true;
-			const script = `module.exports = { apiVersion: 1, rule: { ...${JSON.stringify(definition)}, async check(ctx) {
+			const script = `module.exports = { ...${JSON.stringify(definition)}, async check(ctx) {
 				const { text } = await ctx.read();
 				return [{ message: text, location: { uri: ctx.target.uri,
 					range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }];
-			} } };`;
+			} };`;
 			const scriptPath = await projects[0].write('encoding-probe.cjs', script);
 			const bindings = new Map([[definition.id, { id: definition.id, kind: 'module' as const, definitionRevision: 1,
 				path: scriptPath, fingerprint: createHash('sha256').update(script).digest('hex') }]]);
@@ -645,8 +645,33 @@ suite('Code Style: интеграция в рабочей области VS Code
 		test('Fallback Worker использует кодировку папки исходного BSL-файла', verifyFolderEncodings);
 	}
 
-	test('block-blank-lines: импорт, проблемы, настройки, повторная проверка и восстановление', async function () {
-		this.timeout(10000);
+	test('block-blank-lines: импорт, проблемы, настройки, повторная проверка и восстановление', async () => {
+		const file = fixturePath('..', '..', '..', 'user-rules', 'block-blank-lines.js');
+		await verifyBlockBlankLines(await fs.readFile(file, 'utf8'));
+	}).timeout(10000);
+
+	test('ID-039-07-0002: импорт, настройки и восстановление тестового правила API 2', async () => {
+		const probe = rule('block-blank-lines', { requires: ['analyzeBsl'], prefetch: ['target'], options: { maxCompactLines: {
+			type: 'number', title: 'Максимум непустых строк компактного блока',
+			description: 'До указанного числа непустых строк включительно пустые строки по краям тела не нужны; при большем числе обязательны.',
+			default: 3, min: 1, integer: true,
+		} } });
+		await verifyBlockBlankLines(`module.exports = { ...${JSON.stringify(probe)}, async check(ctx) {
+			const { model } = await ctx.analyzeBsl();
+			const limit = ctx.settings.options.maxCompactLines;
+			return model.bodies.flatMap(({ headerEnd, boundary }) => {
+				const first = headerEnd.range.end.line + 1;
+				const end = boundary.range.start.line;
+				const count = model.nonBlankPrefix[end] - model.nonBlankPrefix[first];
+				if (count <= limit || count !== end - first) { return []; }
+				return [headerEnd, boundary].map(({ range }) => ({
+					message: 'Тестовый блок, порог — ' + limit + '.', location: { uri: model.uri, range },
+				}));
+			});
+		} };`);
+	}).timeout(10000);
+
+	async function verifyBlockBlankLines(script: string) {
 		const folder = folderUri('standalone');
 		const projectRoot = folder.fsPath;
 		const otherRoot = folderUri('minimal-1c-project').fsPath;
@@ -697,8 +722,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			service = new CodeStyleService(context, undefined, true);
 			loader = new UserRuleLoader(storage, service);
 			assert.equal(service.listRules().some(rule => rule.id === id), false);
-			await fs.copyFile(fixturePath('..', '..', '..', 'user-rules', 'block-blank-lines.js'), source.fsPath);
-			assert.equal(createRequire(__filename)(source.fsPath).apiVersion, 1);
+			await fs.writeFile(source.fsPath, script);
+			assert.equal(createRequire(__filename)(source.fsPath).apiVersion, 2);
 			const loaded = await loader.importScript(source);
 			assert.equal(loaded.status, 'added');
 			assert.equal(loaded.ruleId, id);
@@ -790,7 +815,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await fs.rm(file.fsPath, { force: true });
 			await cleanupTestWorkspace(importDir.fsPath);
 		}
-	});
+	}
 
 	test('Сервис сохраняет настройки без панели и обновляет замечания и Problems изменённого правила', async () => {
 		const folder = folderUri('standalone'), other = folderUri('minimal-1c-project').fsPath;
