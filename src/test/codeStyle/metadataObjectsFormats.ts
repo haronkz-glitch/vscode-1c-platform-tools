@@ -42,7 +42,7 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 	assert.ok(sale.status === 'skipped' || (!sale.complete && !sale.properties));
 }
 
-async function metadataFixture(e: Environment, format: 'designer' | 'edt') {
+export async function metadataFixture(e: Environment, format: 'designer' | 'edt') {
 	const designer = format === 'designer';
 	const entries = [...registers, 'Document.Sale', 'Document.Other'].map(name => name.split('.'));
 	const { object, file, configure } = await roleFixture(e, format, entries);
@@ -69,7 +69,7 @@ async function metadataFixture(e: Environment, format: 'designer' | 'edt') {
 	const xml = rights(false).replace('</Rights>', grants + '</Rights>');
 	await fs.writeFile(file, xml);
 	await e.write(designer ? 'Roles/Other/Ext/Rights.xml' : 'src/Roles/Other/Rights.rights', xml);
-	return { sale, other, document, writeMode, configure, entries };
+	return { sale, other, document, writeMode, configure, entries, object, file };
 }
 
 export async function checkMetadataObjects(e: Environment, format: 'designer' | 'edt', jar: string,

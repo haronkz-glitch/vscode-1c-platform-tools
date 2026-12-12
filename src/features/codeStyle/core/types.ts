@@ -106,6 +106,20 @@ export interface MetadataObjectIdentity {
 export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey'>;
 export type MetadataDirection = 'incoming' | 'outgoing';
 type MetadataSkipped = { readonly status: 'skipped'; readonly reason: string };
+export type MetadataObjectListResult = MetadataSkipped |
+	{ readonly status: 'ready'; readonly objects: readonly MetadataObjectIdentity[]; readonly complete: true } |
+	{ readonly status: 'ready'; readonly objects: readonly MetadataObjectIdentity[]; readonly complete: false;
+		readonly incomplete: { readonly key: string; readonly reason: string } };
+
+export interface MetadataApi {
+	list(kind: string): Promise<MetadataObjectListResult>;
+	properties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
+	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
+		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
+	roleRights(): Promise<RoleRightsReadResult>;
+	roleRights(role: MetadataObjectRef): Promise<RoleRightsReadResult>;
+}
+
 type MetadataReady = {
 	readonly status: 'ready';
 	readonly object: MetadataObjectIdentity;
@@ -162,6 +176,10 @@ export interface SourceProvider {
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
 	readBslMetadata?(project: ProjectRef, target: TargetDescriptor, object: BslMetadataName | undefined,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<BslMetadataObject | undefined>;
+	listMetadata?(project: ProjectRef, target: TargetDescriptor, kind: string,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<MetadataObjectListResult>;
+	resolveRole?(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<TargetDescriptor | undefined>;
 	readRoleRights?(project: ProjectRef, target: TargetDescriptor,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<RoleRightsSnapshot>;
 	readMetadataProperties?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef,
@@ -331,10 +349,7 @@ export interface RuleContext {
 	/** Resolve a concrete object, or the implicit owner of an object module. */
 	readBslMetadata(): Promise<BslMetadataObject | undefined>;
 	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
-	readRoleRights(): Promise<RoleRightsReadResult>;
-	readMetadataProperties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
-	readMetadataRelations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
-		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
+	readonly metadata: Readonly<MetadataApi>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
@@ -349,9 +364,9 @@ export interface RuleReference {
 export type RuleInput = 'target' | 'configuration';
 export const RULE_CONTEXT_METHODS = [
 	'read', 'readConfiguration', 'readRelated', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics',
-	'readMetadataProperties', 'readMetadataRelations',
-	'readBslMetadata', 'readRoleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
-] as const satisfies readonly (keyof RuleContext)[];
+	'metadata.list', 'metadata.properties', 'metadata.relations',
+	'readBslMetadata', 'metadata.roleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
+] as const satisfies readonly (Exclude<keyof RuleContext, 'metadata'> | `metadata.${keyof MetadataApi}`)[];
 export type RuleContextMethod = typeof RULE_CONTEXT_METHODS[number];
 export interface RuleDefinition {
 	readonly apiVersion: 2;

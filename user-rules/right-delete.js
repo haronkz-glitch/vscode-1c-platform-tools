@@ -6,9 +6,9 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'right-delete',
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev5',
-	requires: ['readRoleRights', 'checkCancellation'],
+	version: '1.0.1',
+	minPlatformToolsVersion: '0.9.40-rev7',
+	requires: ['metadata.roleRights', 'checkCancellation'],
 	title: 'Удаление',
 	description: 'Выявляет право физического удаления данных, выданное ролью явно или по умолчанию.',
 	references: [{
@@ -40,11 +40,13 @@ const documentation = `Право «Удаление» позволяет физ
 
 При неполных данных правило отмечает только подтверждённые нарушения.
 Если точные координаты неизвестны, переход открывает начало файла прав (0:0).
-Правило не изменяет права автоматически.`;
+Правило не изменяет права автоматически.
+
+При обновлении до 1С Platform Tools 0.9.40-rev7 или новее повторно загрузите скрипт с тем же ID.`;
 //#endregion
 
 //#region Изменения
-const changes = 'Первый выпуск';
+const changes = 'Версия 1.0.1. Правило получает данные через context.metadata. Настройки сохранены.';
 //#endregion
 
 //#region Настройки
@@ -99,7 +101,7 @@ async function check(context) {
 	const objectPattern = exclusion(excludeObjectNamePattern, 'excludeObjectNamePattern');
 	if (context.target.name && rolePattern?.test(context.target.name)) { return { status: 'skipped' }; }
 
-	const rights = await context.readRoleRights();
+	const rights = await context.metadata.roleRights();
 	context.checkCancellation();
 	if (rights.status === 'skipped') { return { status: 'skipped' }; }
 	if (!context.target.name && rolePattern?.test(rights.roleName)) { return { status: 'skipped' }; }

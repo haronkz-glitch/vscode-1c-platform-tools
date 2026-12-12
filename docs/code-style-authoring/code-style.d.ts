@@ -5,8 +5,8 @@ export type RuleCategory = 'style' | 'metadata' | 'performance' | 'security' | '
 export type SourceKind = 'bsl' | 'metadata' | 'form' | 'query' | 'rights';
 export type Severity = 'error' | 'warning' | 'information' | 'hint';
 export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
-	| 'readMetadataProperties' | 'readMetadataRelations'
-	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'readBslMetadata' | 'readRoleRights' | 'checkCancellation'
+	| 'metadata.list' | 'metadata.properties' | 'metadata.relations'
+	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'readBslMetadata' | 'metadata.roleRights' | 'checkCancellation'
 	| 'moduleInfo' | 'readCommonModuleFlags' | 'createBranchTracker' | 'unwrapQueryGroups';
 
 export interface RuleReference {
@@ -85,10 +85,7 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	/** Resolve a concrete object, or the implicit owner of an object module. */
 	readBslMetadata(): Promise<BslMetadataObject | undefined>;
 	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
-	readRoleRights(): Promise<RoleRightsReadResult>;
-	readMetadataProperties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
-	readMetadataRelations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
-		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
+	readonly metadata: Readonly<MetadataApi>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
@@ -277,6 +274,20 @@ export interface MetadataObjectIdentity {
 export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey'>;
 export type MetadataDirection = 'incoming' | 'outgoing';
 type MetadataSkipped = { readonly status: 'skipped'; readonly reason: string };
+export type MetadataObjectListResult = MetadataSkipped |
+	{ readonly status: 'ready'; readonly objects: readonly MetadataObjectIdentity[]; readonly complete: true } |
+	{ readonly status: 'ready'; readonly objects: readonly MetadataObjectIdentity[]; readonly complete: false;
+		readonly incomplete: { readonly key: string; readonly reason: string } };
+
+export interface MetadataApi {
+	list(kind: string): Promise<MetadataObjectListResult>;
+	properties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
+	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
+		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
+	roleRights(): Promise<RoleRightsReadResult>;
+	roleRights(role: MetadataObjectRef): Promise<RoleRightsReadResult>;
+}
+
 type MetadataReady = {
 	readonly status: 'ready';
 	readonly object: MetadataObjectIdentity;

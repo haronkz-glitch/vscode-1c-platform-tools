@@ -35,6 +35,7 @@ export interface CommitTicket {
 	readonly sourceGeneration: number;
 	readonly sourceScopeGeneration: number;
 	readonly projectGeneration: number;
+	readonly inventoryGeneration?: number;
 	readonly dependencies: readonly Dependency[];
 	readonly cancellation: vscode.CancellationToken;
 }
@@ -422,6 +423,7 @@ export class IssueStore implements vscode.Disposable {
 		& Partial<Pick<CommitTicket, 'sourceScopeGeneration' | 'projectGeneration' | 'settingsGeneration' | 'dependencies'>>): CommitTicket {
 		return {
 			...input, sourceGeneration: this.targetGenerationForKey(canonicalFileUri(input.target.uri)),
+			inventoryGeneration: input.inventoryGeneration ?? this.inventoryRevision(input.projectKey),
 			sourceScopeGeneration: input.sourceScopeGeneration ?? this.sourceScope.snapshot(input.projectKey).generation(input.target.sourceKey),
 			projectGeneration: input.projectGeneration ?? this.projectGeneration(input.projectKey),
 			settingsGeneration: input.settingsGeneration ?? this.ruleGeneration(input.projectKey, input.ruleId),
@@ -476,7 +478,7 @@ export class IssueStore implements vscode.Disposable {
 				this.currentRevision(ticket.projectKey, ticket.ruleId, read) !== ticket.settingsRevision) ||
 			this.projectGeneration(ticket.projectKey) !== ticket.projectGeneration ||
 			this.targetGenerationForKey(targetUri) !== ticket.sourceGeneration ||
-			ticket.dependencies.some((dep) => this.fileGenerationForKey(keyFor(dep.uri)) !== dep.generation)) {
+			this.dependenciesChanged(ticket, keyFor)) {
 			return false;
 		}
 		const id = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
@@ -486,8 +488,22 @@ export class IssueStore implements vscode.Disposable {
 	private definitionCurrent(id: string, revision: number | undefined): boolean {
 		return !this.definitionRevision || (revision !== undefined && this.definitionRevision(id) === revision);
 	}
+	private dependenciesChanged(ticket: CommitTicket, keyFor: (uri: string) => string): boolean {
+		return ticket.dependencies.some(dep => this.fileGenerationForKey(keyFor(dep.uri)) !== dep.generation ||
+			(dep.inventory && ticket.inventoryGeneration !== this.inventoryRevision(ticket.projectKey)));
+	}
+	/** A metadata dependency can change before its first consumer has entered the reverse index. */
+	private retryChangedInput(ticket: CommitTicket, keyFor: (uri: string) => string, appeared = false): false {
+		const { projectKey, ruleId, target } = ticket;
+		if (target.sourceKind === 'metadata' && (appeared || this.dependenciesChanged(ticket, keyFor)) &&
+			this.isTicketCurrent({ ...ticket, dependencies: [] }, false, keyFor)) {
+			this.dependencyChanged.fire([{ projectKey, ruleId, sourceKey: target.sourceKey, sourceKind: target.sourceKind,
+				targetKey: target.targetKey, targetUri: keyFor(target.uri) }]);
+		}
+		return false;
+	}
 	/** Verify files and symlink boundaries inside Store rather than trusting the planner. */
-	private async verifyCurrentVersions(ticket: CommitTicket, keyFor: (uri: string) => string, allowDirty = false): Promise<boolean> {
+	private async verifyCurrentVersions(ticket: CommitTicket, keyFor: (uri: string) => string, allowDirty = false): Promise<boolean | 'appeared'> {
 		if (!ticket.sourceVersion) { return false; }
 		const metadata = ticket.target.metadata;
 		if (metadata?.targetVersion && metadata.targetVersion !== ticket.sourceVersion) { return false; }
@@ -510,7 +526,7 @@ export class IssueStore implements vscode.Disposable {
 				try {
 					assertSavedCanonical(keyFor(dependency.uri));
 					await ensureOwnedUri(ticket.project, dependency.uri, ticket.target.sourceKey);
-					return false;
+					return 'appeared';
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { return false; }
 				}
@@ -699,8 +715,11 @@ export class IssueStore implements vscode.Disposable {
 	async commit(ticket: CommitTicket, issues: readonly Issue[], checkedPropertyKeys?: readonly string[],
 		unverifiedPropertyKeys?: readonly string[]): Promise<boolean> {
 		const keyFor = bslBatchUriResolver();
-		if (!this.isTicketCurrent(ticket, false, keyFor) || !(await this.verifyCurrentVersions(ticket, keyFor)) ||
-			!this.isTicketCurrent(ticket, false, keyFor)) { return false; }
+		if (!this.isTicketCurrent(ticket, false, keyFor)) { return this.retryChangedInput(ticket, keyFor); }
+		const verified = await this.verifyCurrentVersions(ticket, keyFor);
+		if (verified !== true || !this.isTicketCurrent(ticket, false, keyFor)) {
+			return this.retryChangedInput(ticket, keyFor, verified === 'appeared');
+		}
 		const buckets: BucketChanges = new Map();
 		const uris = this.applyEntry({ ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys, status: 'completed' }, buckets, keyFor);
 		this.fire('commit', buckets, uris, [ticket.projectKey], [ticket.ruleId]);
@@ -718,7 +737,7 @@ export class IssueStore implements vscode.Disposable {
 	/** A previously applicable rule can become inapplicable without a successful check. */
 	async deactivatePair(ticket: CommitTicket): Promise<boolean> {
 		const keyFor = bslBatchUriResolver();
-		if (!this.isTicketCurrent(ticket, false, keyFor)) { return false; }
+		if (!this.isTicketCurrent(ticket, false, keyFor)) { return this.retryChangedInput(ticket, keyFor); }
 		let versionTicket = ticket;
 		const descriptorOnly = !ticket.sourceVersion;
 		const metadata = ticket.target.metadata;
@@ -727,8 +746,12 @@ export class IssueStore implements vscode.Disposable {
 			versionTicket = { ...ticket, sourceVersion: metadata.targetVersion,
 				dependencies: [{ uri, version: metadata.configurationVersion, generation: this.fileGenerationForKey(keyFor(uri)) }] };
 		}
-		if (versionTicket.sourceVersion && (!(await this.verifyCurrentVersions(versionTicket, keyFor, descriptorOnly)) ||
-			!this.isTicketCurrent(versionTicket, false, keyFor))) { return false; }
+		if (versionTicket.sourceVersion) {
+			const verified = await this.verifyCurrentVersions(versionTicket, keyFor, descriptorOnly);
+			if (verified !== true || !this.isTicketCurrent(versionTicket, false, keyFor)) {
+				return this.retryChangedInput(versionTicket, keyFor, verified === 'appeared');
+			}
+		}
 		const buckets: BucketChanges = new Map();
 		const uris = this.applyEntry({ ticket: versionTicket, status: 'skipped', issues: [] }, buckets, keyFor);
 		if (uris.length) { this.fire('invalidate', buckets, uris, [ticket.projectKey], [ticket.ruleId]); }
@@ -744,12 +767,23 @@ export class IssueStore implements vscode.Disposable {
 		if (dependenciesOnly) { this.preservedTargetGeneration.set(uri, this.targetGenerationForKey(uri)); }
 		else { this.preservedTargetGeneration.delete(uri); }
 		this.generation.set(uri, this.fileGenerationForKey(uri) + 1);
+		return this.invalidateIndexed(uri, removingTarget ? 'remove' : dependenciesOnly ? 'dependencies' : 'file');
+	}
+	/** A descriptor changed while the source entry file itself stayed intact. */
+	invalidateInventory(rootUri: string): readonly AffectedPair[] {
+		return this.invalidateIndexed(canonicalFileUri(rootUri), 'inventory');
+	}
+	private invalidateIndexed(uri: string, mode: 'file' | 'remove' | 'dependencies' | 'inventory'): readonly AffectedPair[] {
+		const removingTarget = mode === 'remove', dependenciesOnly = mode === 'dependencies', inventoryOnly = mode === 'inventory';
+		const usesInventory = ({ ticket, uris }: SkippedInput) =>
+			ticket.dependencies.some(dep => dep.inventory && uris.keys.get(dep.uri) === uri);
 		const buckets: BucketChanges = new Map();
 		const uris = new Set<string>(), projects = new Set<string>(), rules = new Set<string>();
 		const affected = new Map<string, AffectedPair>();
 		for (const key of this.byUri.get(uri) ?? []) {
 			const pair = this.pairs.get(key);
-			if (!pair || (dependenciesOnly && (pair.uris.target === uri || ticketVersionForUri(pair, uri) === undefined))) { continue; }
+			if (!pair || (inventoryOnly && !usesInventory(pair)) ||
+				(dependenciesOnly && (pair.uris.target === uri || ticketVersionForUri(pair, uri) === undefined))) { continue; }
 			affected.set(key, {
 				projectKey: pair.ticket.projectKey, sourceKey: pair.ticket.target.sourceKey, ruleId: pair.ticket.ruleId,
 				targetKey: pair.ticket.target.targetKey, targetUri: pair.uris.target,
@@ -763,7 +797,7 @@ export class IssueStore implements vscode.Disposable {
 		}
 		for (const skipped of [...this.skipsForUri(uri)]) {
 			const { ticket, uris } = skipped;
-			if (dependenciesOnly && uris.target === uri) { continue; }
+			if ((inventoryOnly && !usesInventory(skipped)) || (dependenciesOnly && uris.target === uri)) { continue; }
 			const { projectKey, target, ruleId } = ticket;
 			const { sourceKey, sourceKind, targetKey } = target;
 			const id = pairKey(projectKey, ruleId, targetKey);
@@ -777,7 +811,7 @@ export class IssueStore implements vscode.Disposable {
 					this.fileGap(projectKey, sourceKey, sourceKind, uris.target), true);
 			}
 		}
-		this.fire('invalidate', buckets, uris, projects, rules);
+		if (!inventoryOnly || affected.size) { this.fire('invalidate', buckets, uris, projects, rules); }
 		return [...affected.values()];
 	}
 	removeUri(uri: string): readonly AffectedPair[] {

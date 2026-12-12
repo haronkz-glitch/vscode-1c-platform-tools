@@ -2,25 +2,21 @@ import type * as vscode from 'vscode';
 import { hasAdoptedProperties, isAdopted } from '../../metadata/isAdopted';
 import { ensureMdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { runtimeSalt } from '../../metadata/mdSparrowCache';
-import { queryTableObjectKind } from '../../metadata/queryObjectKinds';
 import { persistedVersion, SourceDataError } from '../core/sourceVersion';
-import { compareText } from '../core/stableIdentity';
 import type { MetadataDirection, MetadataObjectIdentity, MetadataObjectRef, MetadataProperties, MetadataPropertiesReadResult,
 	MetadataRelationsReadResult, ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
 import { baseConfiguration } from './bslMetadataSource';
 import type { MetadataSourceProvider } from './metadataSource';
-import { filePath, fileUri, prepareProjectSources, sameFile } from './projectSource';
+import { fileUri, prepareProjectSources } from './projectSource';
+import { addItem, metadataSource, order, resolve, stale, type Index, type Item } from './metadataInventory';
 import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
 
 type Token = vscode.CancellationToken;
 type FileVersion = (uri: string) => Promise<string>;
-type Item = { target: TargetDescriptor; object: MetadataObjectIdentity };
 type Relations = { incomingComplete: boolean; uncertain: Set<string>; links: Map<string, MetadataObjectIdentity[]> };
-type Composition = {
+type Composition = Index & {
 	revision: number;
 	complete: boolean;
-	byKey: Map<string, Item>;
-	byName: Map<string, Item | undefined>;
 	documents: Item[];
 	unconfirmedSources: Set<string>;
 	stamp: string;
@@ -32,23 +28,9 @@ const registers = new Set(['InformationRegister', 'AccumulationRegister', 'Accou
 const incomplete = { key: 'metadata-composition', reason: 'Не подтверждён состав источников или действующие свойства метаданных.' };
 const unavailable = { status: 'skipped' as const, reason: 'Объект метаданных отсутствует или неоднозначен.' };
 
-function stale(): never {
-	throw new SourceDataError('staleSource', 'Метаданные изменились во время чтения.');
-}
-
-function resolve(composition: Composition, ref: MetadataObjectRef): Item | undefined {
-	if (typeof ref === 'string') { return composition.byName.get(ref.toLowerCase()); }
-	const item = ref && composition.byKey.get(ref.targetKey);
-	return item && item.object.sourceKey === ref.sourceKey ? item : undefined;
-}
-
 function confirmed(composition: Composition, item: Item): boolean {
 	return composition.complete && !composition.unconfirmedSources.has(item.object.sourceKey) &&
 		resolve(composition, item.object.fullName) === item && !isAdopted(item.target.objectBelonging);
-}
-
-function order(a: MetadataObjectIdentity, b: MetadataObjectIdentity): number {
-	return compareText(a.fullName, b.fullName);
 }
 
 export class MetadataObjectSource {
@@ -117,13 +99,8 @@ export class MetadataObjectSource {
 	private async prepare(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion, token: Token): Promise<Composition | undefined> {
 		checkCancellation(token);
 		const paths = prepareProjectSources(project);
-		const file = filePath(target.uri);
-		const source = file && paths.sourceForFile(file);
-		if (!source || !target.metadata || !sameFile(file, target.metadata.objectFile) ||
-			target.sourceKind !== 'metadata' || target.projectKey !== project.key || source.key !== target.sourceKey ||
-			!sameFile(source.entry, target.metadata.configurationFile) || (source.kind !== 'configuration' && source.kind !== 'extension')) {
-			return undefined;
-		}
+		const source = metadataSource(project, target, paths);
+		if (!source) { return undefined; }
 		const base = source.kind === 'configuration' ? source : baseConfiguration(project, source, paths);
 		const roots = base ? [base] : [source];
 		const unconfirmedSources = new Set<string>();
@@ -140,11 +117,12 @@ export class MetadataObjectSource {
 		let cache = this.inventories.get(project);
 		if (!cache) { this.inventories.set(project, cache = new Map()); }
 		const previous = cache.get(roots[0].key)?.value;
-		return shared(cache, roots[0].key, revision + stamp, token, async () => {
+		return shared(cache, roots[0].key, revision + stamp, token, async token => {
 			const current = await this.inventory(project, roots, versions, revision, token, stamp, unconfirmedSources);
 			const prior = await previous?.catch(() => undefined);
 			if (prior?.stamp === stamp) {
 				for (const [key, entry] of prior.properties) {
+					checkCancellation(token);
 					if (current.byKey.has(key)) { current.properties.set(key, entry); }
 				}
 			}
@@ -154,43 +132,28 @@ export class MetadataObjectSource {
 
 	private async inventory(project: ProjectRef, roots: SourceRef[], versions: string[], revision: number, token: Token,
 		stamp: string, unconfirmedSources: Set<string>): Promise<Composition> {
-		const sourceKeys = roots.map(root => root.key);
-		let inventory = await this.metadata.fullInventoryCovering(project, sourceKeys, revision);
-		const covered = () => roots.every((root, i) => inventory?.targets.some(item => item.isSourceRoot &&
-			item.sourceKey === root.key && item.metadata?.configurationVersion === versions[i]));
-		checkCancellation(token);
-		if (!inventory || !covered()) { inventory = await this.metadata.enumerate(project, { sourceKeys }, token); }
-		checkCancellation(token);
-		if (inventory.errors.some(error => error.code === 'sourceInventoryChanged')) { stale(); }
-		if (inventory.errors.some(error => error.code !== 'metadataSchemaUnsupported')) {
-			throw new SourceDataError('sourceReadFailed', inventory.errors[0].message);
-		}
-		const byKey = new Map<string, Item>();
-		const byName = new Map<string, Item | undefined>();
+		let index: Index = { byKey: new Map(), byName: new Map() };
 		const documents: Item[] = [];
-		let complete = inventory.complete && covered() && roots[0].kind === 'configuration';
-		for (const target of inventory.targets) {
-			checkCancellation(token);
-			const { sourceKey, targetKey, objectType: kind, name, uri } = target;
-			if (target.isSourceRoot) { continue; }
-			if (!kind || !name || !target.metadata || !sourceKeys.includes(sourceKey)) { complete = false; continue; }
-			const fullName = kind + '.' + name;
-			const displayName = (queryTableObjectKind(kind)?.ru ?? kind) + '.' + name;
-			const item = { target, object: { sourceKey, targetKey, kind, name, fullName, displayName, uri } };
-			byKey.set(targetKey, item);
-			const key = fullName.toLowerCase();
-			byName.set(key, byName.has(key) ? undefined : item);
-			if (kind === 'Document') { documents.push(item); }
+		let complete = roots[0].kind === 'configuration';
+		for (const [i, root] of roots.entries()) {
+			const local = await this.metadata.inventory.get(project, root, versions[i], revision, token);
+			complete &&= local.complete;
+			if (roots.length === 1) { index = { byKey: local.byKey, byName: local.byName }; }
+			for (const item of local.byKey.values()) {
+				checkCancellation(token);
+				if (roots.length > 1) { addItem(index, item); }
+				if (item.object.kind === 'Document') { documents.push(item); }
+			}
 		}
 		documents.sort((a, b) => order(a.object, b.object));
-		return { revision, stamp, complete, byKey, byName, documents, unconfirmedSources,
+		return { revision, stamp, complete, ...index, documents, unconfirmedSources,
 			properties: new Map(), relations: new Map(), consumers: new WeakMap() };
 	}
 
 	private async read(project: ProjectRef, composition: Composition, item: Item, version: string, token: Token): Promise<MetadataProperties | undefined> {
 		if (!confirmed(composition, item)) { return undefined; }
 		const { target, object } = item;
-		return shared(composition.properties, object.targetKey, version, token, async () => {
+		return shared(composition.properties, object.targetKey, version, token, async token => {
 			const { dto } = await this.metadata.read(project, {
 				...target, metadata: { ...target.metadata!, targetVersion: version },
 			}, token);
@@ -205,7 +168,7 @@ export class MetadataObjectSource {
 	private async captureRelations(project: ProjectRef, composition: Composition, fileVersion: FileVersion, token: Token): Promise<Relations> {
 		const { documents } = composition;
 		const versions = await Promise.all(documents.map(doc => fileVersion(doc.object.uri)));
-		const index = await shared(composition.relations, 'documentPostingRegisters', JSON.stringify(versions), token, async () => {
+		const index = await shared(composition.relations, 'documentPostingRegisters', JSON.stringify(versions), token, async token => {
 			const links = new Map<string, MetadataObjectIdentity[]>();
 			let incomingComplete = composition.complete;
 			const uncertain = new Set<string>();
@@ -219,6 +182,7 @@ export class MetadataObjectSource {
 				}
 				const outgoing = new Set<MetadataObjectIdentity>();
 				for (const name of records) {
+					checkCancellation(token);
 					const register = typeof name === 'string' && resolve(composition, name);
 					if (!register || !registers.has(register.object.kind) || !confirmed(composition, register)) {
 						uncertain.add(doc.object.targetKey);

@@ -1,4 +1,4 @@
-import { isMetadataFile as isMetadata, roleRightsOwner } from '../sources/roleRightsPath';
+import { isInventoryDescriptor, isMetadataFile as isMetadata, roleRightsOwner } from '../sources/roleRightsPath';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { sameOrUnder } from '../../../shared/projectLayout';
@@ -25,7 +25,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 	private readonly subscriptions: vscode.Disposable[] = [];
 	private readonly projects: EventProjects;
 	private readonly versions = new Map<string, string>();
-	private readonly existence = new Map<string, boolean>();
+	private readonly existence = new Map<string, boolean | 'created'>();
 	private readonly reads = new Map<string, { created: boolean; wasDeleted: boolean; inventoryBumped: boolean }>();
 	private readonly fileWork = new Set<{ uri: string; path: string; projects: Set<string>; unresolved: boolean; layout: boolean }>();
 	private readonly dirty = new Set<string>();
@@ -124,7 +124,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 	}
 	private rescheduleAffected(affected: readonly AffectedPair[], confirmedKey?: string): void {
 		const groups = new Map<string, AffectedPair[]>();
-		for (const pair of affected) {
+		const unique = new Map(affected.map(pair => [IssueStore.pairId(pair.projectKey, pair.ruleId, pair.targetKey), pair]));
+		for (const pair of unique.values()) {
 			const known = this.projects.known.get(pair.projectKey);
 			if (!known?.settings?.scanOnSave || !known.settings.rules[pair.ruleId]?.enabled ||
 				!this.store.sourceScope.snapshot(pair.projectKey).enabled(pair.sourceKey)) { continue; }
@@ -170,6 +171,16 @@ export class CodeStyleEvents implements vscode.Disposable {
 			this.modes?.signal(known.project.key, undefined, undefined, uri.fsPath);
 		}
 		const { kind, source: owner, role } = this.fileTarget(known, uri.fsPath) ?? {};
+		// Git restricts targets, but a metadata lookup sees the whole source.
+		const descriptor = owner && kind === 'metadata' && isInventoryDescriptor(owner, uri.fsPath);
+		const inInventory = known && kind && !role &&
+			(descriptor || this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false);
+		const previous = this.reads.get(id);
+		const existence = this.existence.get(id);
+		const wasDeleted = existence === false || previous?.wasDeleted === true;
+		const firstCreate = created && (existence === undefined || wasDeleted);
+		// Keep a new descriptor pending through dirty editor events until its first saved version.
+		const addedDescriptor = descriptor && (firstCreate || existence === 'created' || wasDeleted);
 		const generation = owner ? this.store.sourceScope.snapshot(owner.projectKey).generation(owner.key) : 0;
 		const stillActive = (): boolean => !!owner && this.projects.owner(uri.fsPath) === known &&
 			this.store.sourceScope.snapshot(owner.projectKey).current(owner.key, generation);
@@ -177,6 +188,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 			const outdated = !active && !!(owner || this.fileTarget(this.projects.owner(uri.fsPath), uri.fsPath));
 			const affected = this.store.invalidateUri(id, outdated);
 			if (!outdated) { this.scheduler.cancelForFile(id); }
+			if (active && owner && addedDescriptor && !sameFile(owner.entry, uri.fsPath)) {
+				return [...affected, ...this.store.invalidateInventory(vscode.Uri.file(owner.entry).toString())];
+			}
 			return affected;
 		};
 		if (!kind && !this.store.tracksUri(id)) {
@@ -185,13 +199,10 @@ export class CodeStyleEvents implements vscode.Disposable {
 			}
 			return;
 		}
-		const previous = this.reads.get(id);
-		const wasDeleted = this.existence.get(id) === false || previous?.wasDeleted === true;
 		let inventoryBumped = previous?.inventoryBumped === true;
-		if (created && this.existence.get(id) !== true) {
-			this.existence.set(id, true);
-			if (known && kind && !role && !this.versions.has(id) && (wasDeleted || !this.store.knownSourceVersion(id)) &&
-				this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false) {
+		if (firstCreate) {
+			this.existence.set(id, addedDescriptor ? 'created' : true);
+			if (inInventory && !this.versions.has(id) && (wasDeleted || !this.store.knownSourceVersion(id))) {
 				this.store.bumpInventory(known.project.key);
 				inventoryBumped = true;
 			}
@@ -202,7 +213,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			return;
 		}
 		const reverted = this.dirty.delete(id);
-		const read = { created: created || previous?.created === true, wasDeleted, inventoryBumped };
+		const read = { created: firstCreate || previous?.created === true, wasDeleted, inventoryBumped };
 		this.reads.set(id, read);
 		try {
 			const version = await fileFingerprint(uri.fsPath);
@@ -210,11 +221,10 @@ export class CodeStyleEvents implements vscode.Disposable {
 			const active = stillActive();
 			if (!active && !this.store.tracksUri(id)) { return; }
 			const recorded = this.versions.get(id) ?? (wasDeleted ? undefined : this.store.knownSourceVersion(id));
-			if (wasDeleted) { this.existence.set(id, true); }
-			if (!reverted && recorded === version) { return; }
+			if (wasDeleted || addedDescriptor) { this.existence.set(id, true); }
+			if (!reverted && !addedDescriptor && recorded === version) { return; }
 			// Metadata edits can change the inventory of a source even when its entry file keeps its name.
-			if (known && active && !role && !read.inventoryBumped && (read.created || wasDeleted || kind === 'metadata') &&
-				this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false) {
+			if (inInventory && active && !read.inventoryBumped && (read.created || wasDeleted || kind === 'metadata')) {
 				this.store.bumpInventory(known.project.key);
 			}
 			this.versions.set(id, version);
@@ -294,9 +304,15 @@ export class CodeStyleEvents implements vscode.Disposable {
 				this.invalidateFileCoverage(known, source, kind, role ?? id, role ? 'changed' : 'deleted');
 				if (kind === 'metadata' && !role) { this.store.invalidateSourceCoverage(known.project.key, [source.key], [kind]); }
 			}
-			if (known && kind && !role && this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false) { this.store.bumpInventory(known.project.key); }
+			const descriptor = source && kind === 'metadata' && isInventoryDescriptor(source, uri.fsPath);
+			if (known && kind && !role && (descriptor || this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false)) {
+				this.store.bumpInventory(known.project.key);
+			}
 			this.scheduler.cancelForFile(id);
-			const affected = this.store.removeUri(id);
+			const affected = [...this.store.removeUri(id)];
+			if (descriptor && !sameFile(source.entry, uri.fsPath)) {
+				affected.push(...this.store.invalidateInventory(vscode.Uri.file(source.entry).toString()));
+			}
 			if (known && kind === 'metadata' && this.modes?.isChanges(known.project.key)) {
 				this.store.invalidateMetadataFile(known.project, uri.fsPath);
 			}
@@ -308,6 +324,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 						return;
 					}
 					this.scheduler.scheduleSource(known.project.root, source.key, kind);
+					this.rescheduleAffected(affected.filter(item => item.sourceKind !== kind || item.sourceKey !== source.key), known.project.key);
+					return;
 				}
 				this.rescheduleAffected(affected, known?.project.key);
 			};

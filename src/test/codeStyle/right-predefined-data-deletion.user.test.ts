@@ -22,8 +22,8 @@ suite('Code Style: right-predefined-data-deletion', () => {
 	test('Манифест, предикаты и шесть настроек', () => {
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion],
-			['right-predefined-data-deletion', 'Удаление предопределённых данных', '1.0.0', '0.9.40-rev5']);
-		assert.deepEqual(script.requires, ['readRoleRights', 'checkCancellation']);
+			['right-predefined-data-deletion', 'Удаление предопределённых данных', '1.0.1', '0.9.40-rev7']);
+		assert.deepEqual(script.requires, ['metadata.roleRights', 'checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
 		assert.deepEqual(script.sourceKinds, ['metadata']);
 		assert.deepEqual(defaults, { ...Object.fromEntries(checks.map(({ key }) => [key, true])),
@@ -46,25 +46,27 @@ suite('Code Style: right-predefined-data-deletion', () => {
 		const result = await script.check({
 			target: { name: unnamed ? undefined : role }, settings: { options: settings },
 			checkCancellation() { if (++cancellations === cancelAt) { throw new Error('Отмена'); } },
-			readRoleRights: async () => {
-				assert.ok(mode !== 'invalid');
-				reads++;
-				if (mode === 'error') { throw new Error('Ошибка чтения'); }
-				if (mode === 'skip') { return { status: 'skipped' }; }
-				return {
-					status: 'ready', roleName: role, incomplete: mode === 'partial' ? { key: 'inventory' } : undefined,
-					*effectiveRights(right: string) {
-						calls.push(right);
-						const item = active.find(check => check.right === right);
-						assert.ok(item, right);
-						if (mode === 'empty') { return; }
-						yield { name: 'AB', displayName: 'Справочник.AB', key: right, value: mode !== 'false', origin: item.origin, restricted: true, location };
-						if (mode === 'partial') {
-							yield { name: 'Цены', key: right + '.Цены', value: 'unknown' };
-							yield { name: 'Склады', key: right + '.Склады', value: 'unknown' };
-						}
-					},
-				};
+			metadata: {
+				roleRights: async () => {
+					assert.ok(mode !== 'invalid');
+					reads++;
+					if (mode === 'error') { throw new Error('Ошибка чтения'); }
+					if (mode === 'skip') { return { status: 'skipped' }; }
+					return {
+						status: 'ready', roleName: role, incomplete: mode === 'partial' ? { key: 'inventory' } : undefined,
+						*effectiveRights(right: string) {
+							calls.push(right);
+							const item = active.find(check => check.right === right);
+							assert.ok(item, right);
+							if (mode === 'empty') { return; }
+							yield { name: 'AB', displayName: 'Справочник.AB', key: right, value: mode !== 'false', origin: item.origin, restricted: true, location };
+							if (mode === 'partial') {
+								yield { name: 'Цены', key: right + '.Цены', value: 'unknown' };
+								yield { name: 'Склады', key: right + '.Склады', value: 'unknown' };
+							}
+						},
+					};
+				},
 			},
 		} as unknown as RuleContext);
 		assert.equal(reads, !active.length || (excluded && !unnamed) ? 0 : 1);

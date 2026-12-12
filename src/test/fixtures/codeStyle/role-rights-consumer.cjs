@@ -5,7 +5,7 @@ module.exports = {
 	...require('../../../../user-rules/right-interactive-delete.js'),
 	id: 'test-delete',
 	async check(context) {
-		const rights = await context.readRoleRights();
+		const rights = await context.metadata.roleRights();
 		if (rights.status === 'skipped') { return { status: 'skipped' }; }
 		const rows = [...rights.effectiveRights('Delete')];
 		assert.deepEqual(rows, [...rights.effectiveRights('Delete')]);

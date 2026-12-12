@@ -19,8 +19,8 @@ suite('Code Style: right-delete', () => {
 	test('Манифест и настройки по умолчанию', () => {
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion],
-			['right-delete', 'Удаление', '1.0.0', '0.9.40-rev5']);
-		assert.deepEqual(script.requires, ['readRoleRights', 'checkCancellation']);
+			['right-delete', 'Удаление', '1.0.1', '0.9.40-rev7']);
+		assert.deepEqual(script.requires, ['metadata.roleRights', 'checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
 		assert.deepEqual(script.sourceKinds, ['metadata']);
 		assert.deepEqual(Object.entries(script.options!).map(([key, value]) => [key, value.type, value.default]),
@@ -41,20 +41,22 @@ suite('Code Style: right-delete', () => {
 			return await script.check({
 				target: { name: unnamed ? undefined : role }, settings: { options: { excludeRoleNamePattern, excludeObjectNamePattern } },
 				checkCancellation() { if (++checks === cancelAt) { throw new Error('Отмена'); } },
-				readRoleRights: async () => {
-					reads++;
-					if (error) { throw new Error('Ошибка чтения'); }
-					if (skip) { return { status: 'skipped' }; }
-					return new Proxy({
-						status: 'ready', roleName: role, incomplete: incomplete ? { key: 'inventory' } : undefined,
-						effectiveRights(name: string) {
-							assert.equal(name, 'Delete');
-							return selected.values();
-						},
-					}, { get(target, key) {
-						assert.ok(key === 'then' || Object.hasOwn(target, key), String(key));
-						return Reflect.get(target, key);
-					} });
+				metadata: {
+					roleRights: async () => {
+						reads++;
+						if (error) { throw new Error('Ошибка чтения'); }
+						if (skip) { return { status: 'skipped' }; }
+						return new Proxy({
+							status: 'ready', roleName: role, incomplete: incomplete ? { key: 'inventory' } : undefined,
+							effectiveRights(name: string) {
+								assert.equal(name, 'Delete');
+								return selected.values();
+							},
+						}, { get(target, key) {
+							assert.ok(key === 'then' || Object.hasOwn(target, key), String(key));
+							return Reflect.get(target, key);
+						} });
+					},
 				},
 			} as unknown as RuleContext);
 		} finally { assert.equal(reads, expectedReads); }

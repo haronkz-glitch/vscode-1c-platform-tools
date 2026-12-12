@@ -13,6 +13,7 @@ import type { ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
 import { baseConfiguration } from './bslMetadataSource';
 import type { MetadataSourceProvider } from './metadataSource';
 import { fileUri, prepareProjectSources, sameFile } from './projectSource';
+import { metadataSource, stale, type Item } from './metadataInventory';
 import { roleRightsCatalog, roleRightsData } from './roleRightsDto';
 import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
 
@@ -26,10 +27,6 @@ type Composition = {
 	baseRoles: Set<string>;
 	dependencies: Map<string, string>;
 };
-function stale(): never {
-	throw new SourceDataError('staleSource', 'Состав метаданных или права роли изменились во время чтения.');
-}
-
 async function readJson(runtime: MdSparrowRuntime, params: MdSparrowParams, cwd: string, token: Token): Promise<unknown> {
 	checkCancellation(token);
 	const result = await runMdSparrowParamsRead(runtime, params, { cwd, token });
@@ -52,9 +49,9 @@ export class RoleRightsSource {
 		check();
 		const { metadata, name } = target;
 		const paths = prepareProjectSources(project);
-		const source = metadata && paths.sourceForFile(metadata.objectFile);
-		if (!metadata || !name || !source || source.key !== target.sourceKey || target.objectType !== 'Role' ||
-			!sameFile(source.entry, metadata.configurationFile) || !/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name) ||
+		const source = metadataSource(project, target, paths);
+		if (!metadata || !name || !source || target.objectType !== 'Role' ||
+			!/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name) ||
 			!sameFile(path.join(source.root, objectFile(source.format, 'Роль', name)!), metadata.objectFile)) {
 			throw new SourceDataError('unsupportedSource', 'Описание роли не принадлежит выбранному источнику.');
 		}
@@ -73,11 +70,11 @@ export class RoleRightsSource {
 		check();
 		const stamp = JSON.stringify([runtime.jarPath, await runtimeSalt(runtime)]);
 		const catalog = await shared(this.catalog, 'labels', stamp, token,
-			async () => roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token)), value => value.valid);
+			async token => roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token)), value => value.valid);
 		let cache = this.compositions.get(project);
 		if (!cache) { this.compositions.set(project, cache = new Map()); }
 		const composition = await shared(cache, source.key, JSON.stringify([revision, versions, stamp]), token,
-			() => this.compose(project, roots, revision, versions, catalog, token), value => value.complete && catalog.valid);
+			token => this.compose(project, roots, revision, versions, catalog, token), value => value.complete && catalog.valid);
 		const { objects, complete, dependencies, defaultRoles, adopted, baseRoles } = composition;
 		const own = /^(own|native)$/i.test(target.objectBelonging ?? '') ||
 			!target.objectBelonging && base && complete && !baseRoles.has(name.toLowerCase());
@@ -92,25 +89,25 @@ export class RoleRightsSource {
 		const schemaVersion = metadata.schemaVersion ?? await mdSparrowSchemaFlagFromConfigurationXml(source.entry);
 		const key = 'code-style-role-rights|' + target.targetKey;
 		const salt = [stamp, schemaVersion, rightsVersion, targetVersion];
-		const verify = async () => {
-			check();
+		const verify = async (token: Token) => {
+			checkCancellation(token);
 			await verifyDescriptorVersion(target);
 			if (await persistedVersion(rightsUri, false, true) !== rightsVersion ||
 				revision !== this.inventoryRevision(project.key)) { stale(); }
-			check();
+			checkCancellation(token);
 		};
-		await verify();
-		const data = await shared(this.pending, key, JSON.stringify(salt), token, () =>
+		await verify(token);
+		const data = await shared(this.pending, key, JSON.stringify(salt), token, token =>
 			cachedByFiles(key, [metadata.objectFile, rightsFile], salt, async () => {
 				const dto = await readJson(runtime, { op: 'cf-role-rights-get', objectXml: metadata.objectFile, schemaVersion },
 					project.root, token);
 				const { text } = await readPersisted(rightsUri, rightsVersion);
-				check();
-				const result = roleRightsData(dto, text, check);
-				await verify();
+				checkCancellation(token);
+				const result = roleRightsData(dto, text, () => checkCancellation(token));
+				await verify(token);
 				return result;
 			}, () => true), () => false);
-		await verify();
+		await verify(token);
 		return {
 			status: 'ready', roleName: name, rightsUri, ...data, objects, rightsByKind: catalog.rightsByKind, complete,
 			incomplete: complete ? undefined : { key: 'role-rights-inventory', reason: 'Неполный состав метаданных.' },
@@ -123,50 +120,39 @@ export class RoleRightsSource {
 	private async compose(project: ProjectRef, roots: SourceRef[], revision: number, versions: string[],
 		catalog: Catalog, token: Token): Promise<Composition> {
 		const [source, base] = roots;
-		const sourceKeys = roots.map(root => root.key);
-		let inventory = await this.metadata.fullInventoryCovering(project, sourceKeys, revision);
-		checkCancellation(token);
-		if (!inventory || !roots.every((root, i) => inventory?.targets.some(item => item.isSourceRoot &&
-			item.sourceKey === root.key && item.metadata?.configurationVersion === versions[i]))) {
-			inventory = await this.metadata.enumerate(project, { sourceKeys }, token);
-		}
-		checkCancellation(token);
-		if (inventory.errors.some(error => error.code === 'sourceInventoryChanged')) { stale(); }
+		const local = await this.metadata.inventory.get(project, source, versions[0], revision, token);
+		const inherited = base && await this.metadata.inventory.get(project, base, versions[1], revision, token);
 		const extension = source.kind === 'extension';
 		const objects = new Map<string, RoleRightsObject>();
 		const defaultRoles = new Set<string>(), baseRoles = new Set<string>();
 		const dependencies = new Map<string, string>();
 		const adopted: string[] = [];
-		let complete = inventory.complete;
-		for (const item of inventory.targets) {
+		const complete = local.complete && (!base || !!inherited?.complete);
+		for (const { object } of inherited?.byKey.values() ?? []) {
 			checkCancellation(token);
-			const { name, objectType: kind, metadata } = item;
-			if (item.sourceKey === base?.key) {
-				if (metadata && metadata.configurationVersion !== versions[1]) { stale(); }
-				if (kind === 'Role' && name) { baseRoles.add(name.toLowerCase()); }
-				continue;
-			}
-			if (item.sourceKey !== source.key) { continue; }
-			if (metadata && metadata.configurationVersion !== versions[0]) { stale(); }
-			if (item.isSourceRoot && extension) {
-				const { dto } = await this.metadata.read(project, item, token);
-				checkCancellation(token);
-				if (Array.isArray(dto?.defaultRoles)) {
-					for (const role of dto.defaultRoles) {
-						if (typeof role === 'string') { defaultRoles.add(role.replace(/^Role\./i, '').toLowerCase()); }
-					}
+			if (object.kind === 'Role') { baseRoles.add(object.name.toLowerCase()); }
+		}
+		if (extension && local.root) {
+			const { dto } = await this.metadata.read(project, local.root.target, token);
+			checkCancellation(token);
+			if (Array.isArray(dto?.defaultRoles)) {
+				for (const role of dto.defaultRoles) {
+					if (typeof role === 'string') { defaultRoles.add(role.replace(/^Role\./i, '').toLowerCase()); }
 				}
-				continue;
-			}
-			if (!kind || !name) { complete = false; continue; }
-			const fullName = kind + '.' + name;
-			const displayName = (catalog.labels[kind] || kind) + '.' + name;
-			objects.set(fullName.toLowerCase(), { name, kind, displayName, fullName, objectUri: item.uri });
-			if (extension && metadata?.targetVersion && catalog.rightsByKind[kind]?.length) {
-				dependencies.set(item.uri, metadata.targetVersion);
-				if (isAdopted(item.objectBelonging)) { adopted.push(fullName); }
 			}
 		}
+		const addObject = ({ target, object }: Item) => {
+			checkCancellation(token);
+			const { kind, name, fullName, uri } = object;
+			const displayName = (catalog.labels[kind] || kind) + '.' + name;
+			objects.set(fullName.toLowerCase(), { name, kind, displayName, fullName, objectUri: uri });
+			if (extension && target.metadata?.targetVersion && catalog.rightsByKind[kind]?.length) {
+				dependencies.set(uri, target.metadata.targetVersion);
+				if (isAdopted(target.objectBelonging)) { adopted.push(fullName); }
+			}
+		};
+		if (!extension && local.root) { addObject(local.root); }
+		for (const item of local.byKey.values()) { addObject(item); }
 		if (revision !== this.inventoryRevision(project.key)) { stale(); }
 		return { objects: [...objects.values()].sort((a, b) => compareText(a.fullName, b.fullName)),
 			complete, dependencies, defaultRoles, adopted, baseRoles };

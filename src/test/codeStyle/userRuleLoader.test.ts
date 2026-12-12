@@ -15,6 +15,7 @@ import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoade
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import { setWorkspaceTrustProbe } from '../../shared/workspaceTrust';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, effective, environment, rule, token } from './helpers';
 import { loadSubject } from './loadSubject';
@@ -49,6 +50,44 @@ suite('Code Style: загрузчик пользовательских скри�
 		loader.dispose();
 		service.dispose();
 		await cleanupTestWorkspace(root);
+	});
+
+	test('ID-047: отклоняет старую копию и восстанавливает пять правил без дублирования и сброса настроек', async () => {
+		const id = 'right-delete';
+		const source = (name: string) => vscode.Uri.file(fixturePath('..', '..', '..', 'user-rules', name + '.js'));
+		const legacy = script(id) + "module.exports.requires = ['readRoleRights'];";
+		await fs.mkdir(storage.directory.fsPath, { recursive: true });
+		const old = path.join(storage.directory.fsPath, 'legacy.cjs');
+		await fs.writeFile(old, legacy);
+		await fs.writeFile(path.join(storage.directory.fsPath, 'valid.cjs'), script('valid'));
+		const original = vscode.workspace.getConfiguration;
+		const options = { excludeRoleNamePattern: 'Saved' };
+		vscode.workspace.getConfiguration = (section, scope) => {
+			const config = original(section, scope);
+			return section === '1c-platform-tools' ? { ...config, get: (key: string, fallback?: unknown) =>
+				key === 'codeStyle.rules' ? { [id]: { options } } : config.get(key, fallback) } as vscode.WorkspaceConfiguration : config;
+		};
+		try {
+			const restored = await loader.restore();
+			assert.equal(restored.loaded, 1);
+			assert.equal(restored.errors.length, 1);
+			assert.match(restored.errors[0], /requires.*readRoleRights/);
+			assert.ok(service['rules'].get('valid'));
+			assert.equal(service['rules'].get(id), undefined);
+			const names = [id, 'right-interactive-delete', 'right-predefined-data-deletion',
+				'right-subordinate-register-update', 'right-related-role-consistency'];
+			for (const name of names) { assert.equal((await loader.importScript(source(name))).status, 'added'); }
+			assert.equal(service.getSettings(root)?.rules[id].options.excludeRoleNamePattern, 'Saved');
+			loader.dispose();
+			await service.dispose();
+			start();
+			const again = await loader.restore();
+			assert.equal(again.loaded, names.length + 1);
+			assert.equal(again.errors.length, 1);
+			assert.equal(await fs.readFile(old, 'utf8'), legacy);
+			assert.equal(service.getSettings(root)?.rules[id].options.excludeRoleNamePattern, 'Saved');
+			for (const name of names) { assert.equal(service.listRules().filter(item => item.id === name).length, 1); }
+		} finally { vscode.workspace.getConfiguration = original; }
 	});
 
 	test('Импорт регистрирует сохранённый CommonJS-файл один раз и восстанавливает его после удаления оригинала', async () => {

@@ -5,6 +5,17 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 и этот проект придерживается [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.9.40-rev7] - 2026-12-12
+
+### Новые возможности
+
+- **Code Style:** В API 2 появился `context.metadata` для получения списка объектов, их свойств, связей и прав выбранной роли (#47).
+- **Правила:** «Согласованность прав связанных ролей» выявляет права, которые младшая роль предоставляет, а старшая теряет (#47).
+
+### Обновление правил
+
+- Правила #43–46 переведены на новый API. После установки повторно импортируйте обновлённые JS с прежними ID. В собственных скриптах замените `readRoleRights`, `readMetadataProperties` и `readMetadataRelations` на `metadata.roleRights`, `metadata.properties` и `metadata.relations` в вызовах и в `requires`.
+
 ## [0.9.40-rev6] - 2026-12-12
 
 

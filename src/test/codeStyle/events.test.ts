@@ -195,6 +195,9 @@ suite('Code Style: события', () => {
 			const xml = vscode.Uri.file(path.join(e.target.sourceRoot, 'restored.xml'));
 			await events['changedFile'](xml);
 			assert.equal(e.store.inventoryRevision(e.project.key), revision);
+			const role = vscode.Uri.file(path.join(e.target.sourceRoot, 'Roles/New.xml'));
+			await events['changedFile'](role, true);
+			assert.equal(e.store.inventoryRevision(e.project.key), revision + 1);
 		} finally { gate.resolve(); modes.dispose(); }
 	});
 	test('ID-020-08-0027: обычный файл и сохранение в отключённом источнике обновляют Git без запуска линтера', async () => {
@@ -724,6 +727,33 @@ suite('Code Style: события', () => {
 			assert.deepStrictEqual(scopes, []);
 		});
 	}
+	test('ID-047: создание описания и прав перепроверяет потребителя состава после сохранения', async () => {
+		const { store } = e;
+		const source = projects.sourceRoots(e.project)[0];
+		const root = vscode.Uri.file(source.entry).toString();
+		const file = await e.write('Roles/EditGoods.xml');
+		const target = { ...e.target, sourceKind: 'metadata' as const, objectType: 'Role', name: 'EditGoods',
+			targetKey: identity.targetKeyOf(source, 'metadata', file), uri: vscode.Uri.file(file).toString() };
+		const ticket = store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
+			dependencies: [{ uri: root, generation: store.fileGeneration(root), version: await persistedVersion(root), inventory: true }] });
+		assert.ok(await store.commit(ticket, []));
+		const rights = vscode.Uri.file(await e.write('Roles/ReadGoods/Ext/Rights.xml'));
+		created.fire(rights);
+		await settle();
+		assert.ok(store.getPairStates().some(pair => pair.targetKey === target.targetKey && !pair.stale));
+		scopes.length = 0;
+		const uri = vscode.Uri.file(await e.write('Roles/ReadGoods.xml'));
+		const gate = deferred<void>();
+		fingerprintGate = gate.promise;
+		created.fire(uri);
+		dirty.fire({ document: { uri, isDirty: true } } as vscode.TextDocumentChangeEvent);
+		gate.resolve();
+		await settle();
+		assert.deepEqual(scopes, []);
+		saved.fire({ uri } as vscode.TextDocument);
+		await settle();
+		assert.ok(scopes.some(scope => Array.isArray(scope[1]) && scope[1][0]?.targetKey === target.targetKey));
+	});
 	test('0058: штатный metadata-сигнал и watcher ограничены одним source', async () => {
 		const uri = vscode.Uri.file(e.dir + '/Configuration.xml');
 		metadata.fire([uri.fsPath]);

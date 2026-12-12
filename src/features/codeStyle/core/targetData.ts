@@ -1,12 +1,12 @@
 import type { RoleRightsSnapshot } from './roleRights';
-import type { MetadataDirection, MetadataObjectRef, MetadataPropertiesReadResult, MetadataRelationsReadResult } from './types';
+import type { MetadataDirection, MetadataObjectListResult, MetadataObjectRef, MetadataPropertiesReadResult, MetadataRelationsReadResult } from './types';
 import type { BslMetadataObject, BslMetadataName, CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
 	PairStatus, ProjectRef, PropertyCoverage, RuleInput, RuleIssue, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan } from './types';
 
 export type { WorkerBslReadPlan } from './types';
 
 export function validMetadataRef(value: MetadataObjectRef): boolean {
-	return typeof value === 'string' ? !!value : !!value && typeof value === 'object' && !Array.isArray(value) &&
+	return typeof value === 'string' ? /^[A-Za-z]+\.[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(value) : !!value && typeof value === 'object' && !Array.isArray(value) &&
 		typeof value.sourceKey === 'string' && !!value.sourceKey && typeof value.targetKey === 'string' && !!value.targetKey;
 }
 
@@ -20,7 +20,8 @@ export type RuleRef = Revision & ({ readonly kind: 'builtin' } | ModuleBinding);
 export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
 export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration' } |
-	{ kind: 'readRoleRights' } |
+	{ kind: 'listMetadata'; objectType: string } |
+	{ kind: 'readRoleRights'; object?: MetadataObjectRef } |
 	{ kind: 'readMetadataProperties'; object: MetadataObjectRef } |
 	{ kind: 'readMetadataRelations'; object: MetadataObjectRef; relationKind: 'documentPostingRegisters'; direction: MetadataDirection } |
 	{ kind: 'readBslMetadata'; object?: BslMetadataName } |
@@ -32,7 +33,7 @@ export type BslMetadataRead = { readonly object?: BslMetadataObject; readonly ur
 export type QueryTableRead = { readonly schema?: QueryTableSchema; readonly uris: readonly string[] };
 export type RoleRightsRead = { readonly snapshot: RoleRightsSnapshot; readonly uris: readonly string[] };
 export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
-	DecodedBslTarget | RoleRightsRead | BslMetadataRead | QueryTableRead | MetadataPropertiesReadResult | MetadataRelationsReadResult;
+	DecodedBslTarget | RoleRightsRead | BslMetadataRead | QueryTableRead | MetadataObjectListResult | MetadataPropertiesReadResult | MetadataRelationsReadResult;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Resource<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
 
@@ -69,6 +70,7 @@ export interface WorkerPair<T extends CompactIssue = Issue> extends PropertyCove
 	readonly issues: readonly T[];
 	readonly sourceVersion: string;
 	readonly usedInputs: readonly RuleInput[];
+	readonly usedRoleUris?: readonly string[];
 	readonly usedRelatedUris: readonly string[];
 	readonly missingCommonModule?: true;
 	readonly error?: CodeStyleError;

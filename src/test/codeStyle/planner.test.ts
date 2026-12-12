@@ -7,6 +7,7 @@ import { mock } from 'node:test';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
+import { checkRelatedRoles } from './relatedRolesFormats';
 import { checkRoleRightsFormat } from './roleRightsFormats';
 import { checkMetadataObjects } from './metadataObjectsFormats';
 import { environment, type Environment, rule, token, deferred } from './helpers';
@@ -70,6 +71,12 @@ suite('Code Style: Planner', () => {
 			if (!jar) { this.skip(); }
 			this.timeout(60_000);
 			await checkRoleRightsFormat(e, format, jar, rules, sources, planner);
+		});
+		test('ID-047: смена связанной роли, адресная проверка и Git, ' + format, async function () {
+			const jar = process.env.MD_SPARROW_JAR;
+			if (!jar) { this.skip(); }
+			this.timeout(60_000);
+			await checkRelatedRoles(e, format, jar, rules, sources, planner);
 		});
 		test('ID-046: свойства и связи метаданных, ' + format, async function () {
 			const jar = process.env.MD_SPARROW_JAR;

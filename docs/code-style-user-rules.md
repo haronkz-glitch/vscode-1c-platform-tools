@@ -106,14 +106,47 @@ return compareFiles(left, right);
 
 `readRelated(uri, { optional: true })` возвращает `undefined`, если связанного файла нет на момент запроса. Для существующего файла действуют обычные проверки принадлежности проекту и актуальности снимка. Code Style отслеживает зависимости от существующих файлов, а появившийся файл учитывает при следующей проверке цели.
 
+### Метаданные конфигурации и расширения
+
+В API 2 с версии `0.9.40-rev7` четыре независимых метода собраны в неизменяемом `context.metadata`. В `requires` перечисляйте только используемые возможности, например `['metadata.list', 'metadata.properties', 'checkCancellation']`. Метод `context.checkCancellation()` остался на верхнем уровне.
+
+| Цель правила | `list`, `properties`, `relations`, `roleRights(ref)` | `roleRights()` |
+| --- | --- | --- |
+| Роль | Доступны | Права текущей роли |
+| Другой объект CF/CFE или корень источника с типом цели `metadata` | Доступны | `skipped` |
+| BSL или неподдерживаемый источник | `skipped` | `skipped` |
+
+`metadata.list(kind)` возвращает объекты верхнего уровня текущего источника без корня и вложенных элементов. Передайте канонический вид, например `Document`, `Role` или `CommonModule`. Для CF в список входит состав самой конфигурации, для CFE — состав этого расширения, в том числе представленные в нём заимствованные объекты. Список не зависит от отбора целей. Порядок определяется полным именем и ключом цели. Чтение списка не запрашивает права, свойства и связи.
+
+Неизвестный вид даёт `status: 'skipped'` с причиной `reason`. При `status: 'ready'` и `complete: true` пустой массив `objects` означает подтверждённое отсутствие объектов. При `complete: false` доступна подтверждённая часть и описание неполноты `incomplete` с полями `key` и `reason`. Полнота списка одного источника не гарантирует полноты действующих свойств, связей или прав.
+
+```js
+const documents = await context.metadata.list('Document');
+context.checkCancellation();
+if (documents.status === 'ready') {
+    for (const document of documents.objects) {
+        context.checkCancellation();
+        const result = await context.metadata.properties(document);
+        context.checkCancellation();
+        // Используйте только подтверждённые свойства.
+    }
+}
+```
+
+Ссылкой служит полное внутреннее имя, например `Role.Auditor`, или пара полей `sourceKey` и `targetKey`. Можно передать объект из списка или связи целиком. Платформа сама определяет URI и вид по дескриптору. Имена сопоставляются без учёта регистра. Путь к файлу, отсутствующий объект и неоднозначное имя дают `skipped`. Читаются сохранённые исходники. Ошибки чтения и отмена прерывают проверку.
+
+В режиме «Текущие изменения» Git ограничивает цели проверки. Выбранная цель может читать неизменённые объекты. Если изменились только права другой роли, замечания на цели вне отбора не публикуются. В полной проверке изменение прочитанного файла вызывает адресную перепроверку зависимых целей. Владельцем результата всегда остаётся исходная цель.
+
+**Миграция с предыдущих выпусков.** Замените `readRoleRights`, `readMetadataProperties` и `readMetadataRelations` в вызовах и в `requires` на `metadata.roleRights`, `metadata.properties` и `metadata.relations` соответственно. Укажите `minPlatformToolsVersion: '0.9.40-rev7'`. Сохранённые копии со старыми требованиями отклоняются до исполнения. Повторно импортируйте обновлённый файл с тем же ID, чтобы заменить копию с сохранением настроек. Исходные JS-файлы автоматически не изменяются.
+
 ### Права роли
 
-С версии `0.9.40-rev5` правило API 2 может вызвать `await context.readRoleRights()`. Выберите `sourceKinds: ['metadata']` и цель `Role`. Для этого примера укажите `requires: ['readRoleRights', 'checkCancellation']`. Метод `effectiveRights` принадлежит результату чтения и выполняется синхронно.
+`await context.metadata.roleRights('Role.Auditor')` читает права роли текущего источника. Та же операция принимает идентичность из `await context.metadata.list('Role')`. Роль другого источника недоступна, совпадение имён в соседних источниках не влияет на выбор. Вызов без аргумента читает текущую роль. Для примера выберите `sourceKinds: ['metadata']`, цель `Role` и `requires: ['metadata.roleRights', 'checkCancellation']`. Метод `effectiveRights` принадлежит результату чтения и выполняется синхронно.
 
 ```js
 async function check(context) {
     context.checkCancellation();
-    const rights = await context.readRoleRights();
+    const rights = await context.metadata.roleRights();
     context.checkCancellation();
     if (rights.status === 'skipped') { return { status: 'skipped' }; }
     const issues = [];
@@ -131,22 +164,22 @@ async function check(context) {
 }
 ```
 
-Для другой цели или отсутствующего файла метод возвращает `skipped` с причиной. Ошибка чтения прерывает проверку. В результате `ready` доступны имя роли, URI файла прав, флаги роли, записи `records` (включая подчинённые объекты), состав `objects` и каталог `rightsByKind`. При неполном составе `complete` равно `false`, а `incomplete` содержит ключ и причину. Все правила цели используют один снимок.
+При отсутствии файла прав метод возвращает `skipped` с причиной. Ошибка чтения прерывает проверку. В результате `ready` доступны имя роли, URI файла прав, флаги роли, записи `records` (включая подчинённые объекты), состав `objects` и каталог `rightsByKind`. При неполном составе `complete` равно `false`, а `incomplete` содержит ключ и причину. Повторные запросы одной роли используют общий снимок. Появление отсутствующего файла учитывается как изменение зависимости.
 
 В `effectiveRights` передайте внутреннее имя права. Обход пропускает неподдерживаемые виды и возвращает по строке на объект верхнего уровня. Явная запись (`explicit`) приоритетна. Для основной конфигурации умолчание (`default`) определяется флагом `setForNewObjects`. В расширении права конфигурации пропускаются, собственная роль по умолчанию автоматически не получает прав на заимствованные объекты. При неподтверждённом наследовании или применимости права результат равен `'unknown'` с причиной `reason`. Поле `restricted` показывает наличие ограничения в записи. Текст ограничения и суммарные права пользователя не вычисляются.
 
-Поле `key` стабильно при смене происхождения права. В текущем выпуске `location` указывает на начало файла прав (0:0), поскольку md-sparrow не возвращает диапазоны записей.
+Поле `key` идентифицирует объект и право, сопоставимо между ролями одного источника и стабильно при смене происхождения права. В текущем выпуске `location` указывает на начало файла прав (0:0), поскольку md-sparrow не возвращает диапазоны записей.
 
 ### Свойства и связи объектов метаданных
 
-С версии `0.9.40-rev6` правила API 2 для целей `metadata` могут запрашивать свойства и связи независимо друг от друга. Добавьте используемые методы в `requires`. Передайте полное внутреннее имя объекта, например `Document.Sale`, или идентичность из предыдущего ответа. Платформа разрешает имя без учёта регистра в пределах состава источников проекта.
+Правила API 2 для целей `metadata` могут запрашивать свойства и связи независимо друг от друга. Добавьте используемые методы в `requires`. Передайте полное внутреннее имя объекта, например `Document.Sale`, или идентичность из предыдущего ответа. Платформа разрешает имя без учёта регистра в пределах состава источников проекта.
 
 Оба метода возвращают неизменяемый снимок. В результате `ready` поле `object` содержит вид `kind`, короткое имя `name`, полное имя `fullName`, представление `displayName`, `uri` и ключи `sourceKey`, `targetKey`. По этим ключам можно обратиться к тому же объекту. Для отсутствующего или неоднозначного имени, неподдерживаемой цели или неприменимой связи возвращается `skipped` с причиной `reason`. Ошибки чтения и отмена прерывают проверку.
 
-`readMetadataProperties` возвращает в `properties` все доступные свойства объекта из `cf-md-object-get`. Набор полей зависит от вида объекта, формата и версии md-sparrow. Если значение отсутствует, не подменяйте его значением `false`. При неподтверждённом действующем составе `complete` равно `false`, свойств нет, а `incomplete` содержит ключ и причину.
+`metadata.properties` возвращает в `properties` все доступные свойства объекта из `cf-md-object-get`. Набор полей зависит от вида объекта, формата и версии md-sparrow. Если значение отсутствует, не подменяйте его значением `false`. При неподтверждённом действующем составе `complete` равно `false`, свойств нет, а `incomplete` содержит ключ и причину.
 
 ```js
-const sale = await context.readMetadataProperties('Document.Sale');
+const sale = await context.metadata.properties('Document.Sale');
 context.checkCancellation();
 if (sale.status === 'ready' && sale.complete) {
     const records = sale.properties?.document?.registerRecords;
@@ -154,17 +187,17 @@ if (sale.status === 'ready' && sale.complete) {
 }
 ```
 
-`readMetadataRelations` поддерживает связь `documentPostingRegisters`. Направление `outgoing` возвращает регистры документа, `incoming` — документы регистра. В `objects` находятся готовые идентичности в порядке полных имён. Пустой массив при `complete: true` означает отсутствие связей. Если список неполный, используйте `incomplete.key` и ключи затронутых проверок в `unverifiedPropertyKeys`.
+`metadata.relations` поддерживает связь `documentPostingRegisters`. Направление `outgoing` возвращает регистры документа, `incoming` — документы регистра. В `objects` находятся готовые идентичности в порядке полных имён. Пустой массив при `complete: true` означает отсутствие связей. Если список неполный, используйте `incomplete.key` и ключи затронутых проверок в `unverifiedPropertyKeys`.
 
 ```js
-const registers = await context.readMetadataRelations('Document.Sale', 'documentPostingRegisters', 'outgoing');
+const registers = await context.metadata.relations('Document.Sale', 'documentPostingRegisters', 'outgoing');
 context.checkCancellation();
 
-const links = await context.readMetadataRelations('AccumulationRegister.Stock', 'documentPostingRegisters', 'incoming');
+const links = await context.metadata.relations('AccumulationRegister.Stock', 'documentPostingRegisters', 'incoming');
 context.checkCancellation();
 if (links.status === 'ready' && links.complete) {
     for (const object of links.objects) {
-        const result = await context.readMetadataProperties(object);
+        const result = await context.metadata.properties(object);
         context.checkCancellation();
         if (result.status === 'ready' && result.complete) {
             const posting = result.properties?.document?.posting;

@@ -1,17 +1,17 @@
 import * as vscode from 'vscode';
 import { roleRightsFileOf } from '../../../shared/objectPaths';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
-import { ensureOwnedUri, fileUri, sourceForFile } from '../sources/projectSource';
+import { ensureOwnedUri, fileUri, prepareProjectSources, sourceForFile } from '../sources/projectSource';
 import { canonicalFileUri } from './identity';
 import { assertSavedCanonical, freezeSnapshot, readPersisted } from './sourceVersion';
 import { SourceDataError, sourceError } from './sourceError';
 import { compareText } from './stableIdentity';
-import type { ExecuteTarget, Resource, SourceRequest, SourceValue, TargetData, WorkerBslReadReceipt, WorkerPair } from './targetData';
-import type { ConfigurationProperties, DependencySnapshot, ProjectRef, RuleInput, SourceProvider, TargetDescriptor,
+import type { ExecuteTarget, Resource, RoleRightsRead, SourceRequest, SourceValue, TargetData, WorkerBslReadReceipt, WorkerPair } from './targetData';
+import type { ConfigurationProperties, DependencySnapshot, MetadataObjectRef, ProjectRef, RuleInput, SourceProvider, TargetDescriptor,
 	TargetSnapshot, WorkerBslReadPlan } from './types';
 
 /** null records a checked absence, not a file revision. */
-export type Dependency = { uri: string; version: string | null; generation: number };
+export type Dependency = { uri: string; version: string | null; generation: number; inventory?: true };
 type ConfigurationRead = { generation: number; version: string; data: Promise<ConfigurationProperties> };
 export type ConfigurationCache = Map<string, ConfigurationRead>;
 type RelatedFile = { generation: number; version: Promise<string>; missing?: true; snapshot?: Promise<DependencySnapshot> };
@@ -32,7 +32,8 @@ export class TargetSources {
 	private configurationRead?: ConfigurationRead;
 	private detail?: Promise<TargetSnapshot>;
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
-	private missingRights?: string;
+	private inventoryRoots?: Set<string>;
+	private readonly rights = new Map<string, Promise<RoleRightsRead>>();
 	private readonly related = new Map<string, RelatedFile>();
 	private readonly metadataDependencies = new Map<string, { uris: Set<string>; fileVersion: (uri: string) => Promise<string> }>();
 
@@ -96,6 +97,53 @@ export class TargetSources {
 		return entry.data;
 	}
 
+	private dependencyReader(uris: Set<string>): (raw: string) => Promise<string> {
+		return raw => {
+			const uri = canonicalFileUri(raw);
+			uris.add(uri);
+			return this.file(uri).version;
+		};
+	}
+
+	private async roleRights(ref: MetadataObjectRef | undefined, token: vscode.CancellationToken): Promise<RoleRightsRead> {
+		const resolved = new Set<string>();
+		const role = ref === undefined ? this.target :
+			await this.provider.resolveRole?.(this.project, this.target, ref, this.dependencyReader(resolved), token);
+		if (!role?.metadata || role.objectType !== 'Role' || role.isSourceRoot || !this.provider.readRoleRights ||
+			role.projectKey !== this.project.key || role.sourceKey !== this.target.sourceKey) {
+			return { snapshot: { status: 'skipped', reason: 'Роль недоступна или неоднозначна.' }, uris: [...resolved] };
+		}
+		let pending = this.rights.get(role.targetKey);
+		if (!pending) {
+			const expected = canonicalFileUri(fileUri(roleRightsFileOf(role.metadata.objectFile)));
+			if (sourceForFile(this.project, vscode.Uri.parse(expected).fsPath)?.key !== role.sourceKey) {
+				throw new SourceDataError('unsupportedSource', 'Файл прав вне источника роли.');
+			}
+			pending = this.readRights(role, expected, token);
+			this.rights.set(role.targetKey, pending);
+		}
+		const result = await pending;
+		if (!resolved.size) { return result; }
+		for (const uri of result.uris) { resolved.add(uri); }
+		return { snapshot: result.snapshot, uris: [...resolved] };
+	}
+
+	private async readRights(role: TargetDescriptor, expected: string, token: vscode.CancellationToken): Promise<RoleRightsRead> {
+		const uris = new Set<string>();
+		const fileVersion = this.dependencyReader(uris);
+		if (await fileVersion(role.uri) !== role.metadata?.targetVersion) {
+			throw new SourceDataError('staleSource', 'Описание роли изменилось во время чтения.');
+		}
+		try { await fileVersion(expected); }
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+			this.file(expected).missing = true;
+			return { snapshot: { status: 'skipped', reason: 'Файл прав роли отсутствует.' }, uris: [...uris] };
+		}
+		const snapshot = await this.provider.readRoleRights!(this.project, role, fileVersion, token);
+		return { snapshot, uris: [...uris] };
+	}
+
 	async request(req: SourceRequest, token: vscode.CancellationToken, runToken: vscode.CancellationToken,
 		version: string, ruleId?: string): Promise<SourceValue> {
 		try {
@@ -114,6 +162,7 @@ export class TargetSources {
 					return { kind: 'decodedBslTarget', text };
 				}
 				case 'readConfiguration': return await this.readConfiguration(runToken);
+				case 'listMetadata':
 				case 'readMetadataProperties':
 				case 'readMetadataRelations': {
 					if (!ruleId) { throw new SourceDataError('workerFailed', 'Не указан потребитель метаданных.'); }
@@ -121,21 +170,21 @@ export class TargetSources {
 					let dependencies = this.metadataDependencies.get(ruleId);
 					if (!dependencies) {
 						const uris = new Set<string>();
-						dependencies = { uris, fileVersion: raw => {
-							const uri = canonicalFileUri(raw);
-							uris.add(uri);
-							return this.file(uri).version;
-						} };
+						dependencies = { uris, fileVersion: this.dependencyReader(uris) };
 						this.metadataDependencies.set(ruleId, dependencies);
 					}
 					const { fileVersion } = dependencies;
+					if (req.kind === 'listMetadata') {
+						return await this.provider.listMetadata?.(this.project, this.target, req.objectType, fileVersion, token) ??
+							{ status: 'skipped', reason: 'Источник метаданных недоступен.' };
+					}
 					const result = req.kind === 'readMetadataProperties'
 						? this.provider.readMetadataProperties?.(this.project, this.target, req.object, fileVersion, token, dependencies)
 						: this.provider.readMetadataRelations?.(this.project, this.target, req.object, req.relationKind, req.direction,
 							fileVersion, token, dependencies);
 					return result ? await result : { status: 'skipped', reason: 'Источник метаданных недоступен.' };
 				}
-				case 'readRoleRights':
+				case 'readRoleRights': return await this.roleRights(req.object, token);
 				case 'readBslMetadata':
 				case 'readQueryTable': {
 					const uris = new Set<string>();
@@ -145,24 +194,6 @@ export class TargetSources {
 						uris.add(uri);
 						return version;
 					};
-					if (req.kind === 'readRoleRights') {
-						const { metadata, sourceKey, objectType, isSourceRoot } = this.target;
-						if (!metadata || objectType !== 'Role' || isSourceRoot || !this.provider.readRoleRights) {
-							throw new SourceDataError('unsupportedSource', 'Чтение прав роли недоступно.');
-						}
-						const expected = canonicalFileUri(fileUri(roleRightsFileOf(metadata.objectFile)));
-						if (sourceForFile(this.project, vscode.Uri.parse(expected).fsPath)?.key !== sourceKey) {
-							throw new SourceDataError('unsupportedSource', 'Файл прав вне источника роли.');
-						}
-						try { await fileVersion(expected); }
-						catch (error) {
-							if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-							this.missingRights = expected;
-							return { snapshot: { status: 'skipped', reason: 'Файл прав роли отсутствует.' }, uris: [expected] };
-						}
-						const snapshot = await this.provider.readRoleRights(this.project, this.target, fileVersion, token);
-						return { snapshot, uris: [...uris] };
-					}
 					if (req.kind === 'readQueryTable') {
 						const schema = await this.provider.readQueryTable?.(this.project, this.target, req.name, fileVersion, token);
 						return { schema, uris: [...uris] };
@@ -218,7 +249,9 @@ export class TargetSources {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
 		}
 		const used = new Set(pair.usedRelatedUris);
-		for (const uri of this.metadataDependencies.get(pair.ruleId)?.uris ?? []) { used.add(uri); }
+		const metadataUris = this.metadataDependencies.get(pair.ruleId)?.uris;
+		for (const uri of metadataUris ?? []) { used.add(uri); }
+		for (const uri of pair.usedRoleUris ?? []) { used.add(uri); }
 		if (!this.configuration && !pair.missingCommonModule && !used.size) { return []; }
 		let missing: string | undefined;
 		if (pair.missingCommonModule) {
@@ -231,18 +264,22 @@ export class TargetSources {
 			used.add(missing);
 		}
 		const root = this.configuration;
+		if (metadataUris || pair.usedRoleUris) {
+			this.inventoryRoots ??= new Set(prepareProjectSources(this.project).roots.map(source => canonicalFileUri(fileUri(source.entry))));
+		}
 		const cached = pair.usedInputs.includes('configuration') ? this.configurationRead : undefined;
 		if (root && (root !== this.targetUri || cached && cached.generation !== this.configurationGeneration)) {
 			used.add(root);
 		}
 		return Promise.all([...used].sort(compareText).map(async uri => {
+			const inventory = this.inventoryRoots?.has(uri) && (metadataUris?.has(uri) || pair.usedRoleUris?.includes(uri)) && { inventory: true as const };
 			if (uri === root && this.target.metadata?.configurationVersion) {
-				return { uri, version: cached?.version ?? this.target.metadata.configurationVersion,
+				return { uri, ...inventory, version: cached?.version ?? this.target.metadata.configurationVersion,
 					generation: cached?.generation ?? this.configurationGeneration };
 			}
 			const file = this.related.get(uri);
 			if (!file) { throw new SourceDataError('workerFailed', 'Worker вернул неизвестную зависимость.'); }
-			return { uri, generation: file.generation, version: uri === missing || uri === this.missingRights ? null : await file.version };
+			return { uri, ...inventory, generation: file.generation, version: uri === missing || file.missing ? null : await file.version };
 		}));
 	}
 }

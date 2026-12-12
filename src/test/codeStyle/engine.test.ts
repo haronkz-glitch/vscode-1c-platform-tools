@@ -302,9 +302,25 @@ suite('Code Style: движок', () => {
 		assert.deepStrictEqual(pairs[0].issues[0].propertyDifferences, [difference]);
 		assert.strictEqual(pairs[1].checkedPropertyKeys, undefined);
 	});
+	test('API 2: на BSL-цели недоступны все операции с метаданными', async () => {
+		const { pairs } = await run([rule('bsl', { requires: RULE_CONTEXT_METHODS, check: async ({ metadata }) => {
+			for (const result of await Promise.all([metadata.list('Role'), metadata.roleRights(), metadata.roleRights('Role.Test'),
+				metadata.properties('Document.Sale'), metadata.relations('Document.Sale', 'documentPostingRegisters', 'outgoing')])) {
+				assert.equal(result.status, 'skipped');
+			}
+			return [];
+		} })]);
+		assert.equal(pairs[0].status, 'completed', pairs[0].error?.message ?? 'BSL');
+	});
+
 	test('API 2: методы Host совпадают со списком requires', async () => {
 		const { pairs } = await run([rule('all', { requires: RULE_CONTEXT_METHODS, check: ctx => {
 			const functions = Object.entries(ctx).filter(([, value]) => typeof value === 'function').map(([key]) => key);
+			assert.ok(Object.isFrozen(ctx.metadata));
+			for (const [key, method] of Object.entries(ctx.metadata)) {
+				assert.equal(typeof method, 'function');
+				functions.push('metadata.' + key);
+			}
 			assert.deepStrictEqual(functions.sort(), [...RULE_CONTEXT_METHODS].sort());
 			return [];
 		} })]);

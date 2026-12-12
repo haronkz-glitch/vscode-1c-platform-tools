@@ -15,6 +15,7 @@ import * as cache from '../../features/metadata/mdSparrowCache';
 import type { MdSparrowParams } from '../../features/metadata/mdSparrowParams';
 import { logger } from '../../shared/logger';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import * as metadataInventory from '../../features/codeStyle/sources/metadataInventory';
 import * as metadataObjectSource from '../../features/codeStyle/sources/metadataObjectSource';
 import * as roleRightsSource from '../../features/codeStyle/sources/roleRightsSource';
 import { CodeStyleEngine, type ConfigurationCache } from '../../features/codeStyle/core/engine';
@@ -40,6 +41,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 	let read = async (op: unknown) => ({ exitCode: 0, stdout: op === 'cf-md-object-get' ? dto : '{"name":"Test","version":"1.0"}', stderr: '' });
 	const dependencies: Record<string, unknown> = {
 		'./metadataObjectSource': metadataObjectSource,
+		'./metadataInventory': metadataInventory,
 		'./roleRightsSource': roleRightsSource,
 		'node:path': path, vscode, '../../../shared/projectLayout': layout,
 		'../../metadata/metadataTreeService': { MetadataTreeChangedError: treeService.MetadataTreeChangedError, loadProjectMetadataTree: loader ?? (async (_ctx: unknown, root: string,

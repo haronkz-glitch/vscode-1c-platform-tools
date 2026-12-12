@@ -16,11 +16,11 @@ const rows = [
 
 suite('Code Style: right-interactive-delete', () => {
 	test('Манифест загружается для Worker и только для ролей', () => {
+		assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.0.1', '0.9.40-rev7']);
 		assert.equal(exportedRule(script, file).execution, 'worker');
-		assert.deepEqual(script.requires, ['readRoleRights', 'checkCancellation']);
+		assert.deepEqual(script.requires, ['metadata.roleRights', 'checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
 		assert.deepEqual(script.sourceKinds, ['metadata']);
-		assert.equal(script.minPlatformToolsVersion, '0.9.40-rev5');
 		for (const objectType of ['Role', 'Catalog']) {
 			const target = { sourceKind: 'metadata', objectType } as RuleContext['target'];
 			assert.equal(script.supportsMetadataObjectType!(objectType), objectType === 'Role');
@@ -36,18 +36,20 @@ suite('Code Style: right-interactive-delete', () => {
 		const result = await script.check({
 			target: { name: 'ПолныеПрава' }, settings: { options: { excludeRoleNamePattern, excludeObjectNamePattern } },
 			checkCancellation() {},
-			readRoleRights: async () => {
-				reads++;
-				return new Proxy({
-					status: 'ready', roleName: 'ПолныеПрава', incomplete: incomplete ? { key: 'inventory' } : undefined,
-					effectiveRights(name: string) {
-						assert.equal(name, 'InteractiveDelete');
-						return selected;
-					},
-				}, { get(target, key) {
-					assert.ok(key === 'then' || Object.hasOwn(target, key), 'Чтение исходных данных: ' + String(key));
-					return Reflect.get(target, key);
-				} });
+			metadata: {
+				roleRights: async () => {
+					reads++;
+					return new Proxy({
+						status: 'ready', roleName: 'ПолныеПрава', incomplete: incomplete ? { key: 'inventory' } : undefined,
+						effectiveRights(name: string) {
+							assert.equal(name, 'InteractiveDelete');
+							return selected;
+						},
+					}, { get(target, key) {
+						assert.ok(key === 'then' || Object.hasOwn(target, key), 'Чтение исходных данных: ' + String(key));
+						return Reflect.get(target, key);
+					} });
+				},
 			},
 		} as unknown as RuleContext);
 		assert.equal(reads, expectedReads);

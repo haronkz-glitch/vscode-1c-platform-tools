@@ -88,6 +88,34 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 	const inventory = await provider.enumerate(project, {}, token);
 	assert.ok(inventory.complete, JSON.stringify(inventory.errors));
 	const engine = new CodeStyleEngine();
+	for (const extension of [false, true]) {
+		const target = inventory.targets.find(item => item.isSourceRoot && (item.sourceRoot === dir) === extension);
+		assert.ok(target);
+		const probe: RuleDefinition = { ...script, supportsTarget: undefined, supportsMetadataObjectType: undefined,
+			requires: ['metadata.list', 'metadata.roleRights'], check: async ({ metadata }) => {
+				const roles = await metadata.list('Role');
+				assert.ok(roles.status === 'ready' && roles.complete);
+				assert.deepEqual(roles.objects.map(item => item.name), extension ? ['Native', 'Test'] : ['Other', 'Test']);
+				const test = roles.objects.find(item => item.name === 'Test')!;
+				const foreign = inventory.targets.find(item => item.name === 'Test' && item.sourceKey !== target.sourceKey);
+				assert.ok(foreign);
+				assert.equal((await metadata.roleRights(foreign)).status, 'skipped');
+				for (const ref of [test, 'Role.Test']) {
+					const result = await metadata.roleRights(ref);
+					assert.ok(result.status === 'ready');
+					assert.equal(result.rightsUri.includes('/extension/'), extension);
+					const rows = [...result.effectiveRights('InteractiveDelete')];
+					assert.equal(rows.find(row => row.fullName === 'Catalog.Goods')?.value, !extension);
+					if (extension) {
+						const implicit = [...result.effectiveRights('Read')].find(row => row.fullName === 'Catalog.Goods');
+						assert.equal(implicit?.value, 'unknown');
+					}
+				}
+				return [];
+			} };
+		const { pairs: [pair] } = await engine.checkTarget(project, target, provider, [probe], { [probe.id]: effective }, token, () => 0);
+		assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+	}
 	const settings = { ...effective, options: { excludeRoleNamePattern: '', excludeObjectNamePattern: '' } };
 	const run = async (name: string, extension: boolean) => {
 		const target = inventory.targets.find(item => item.name === name && item.objectType === 'Role' && (item.sourceRoot === dir) === extension);
@@ -107,6 +135,21 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 	const explicit = await run('Native', true);
 	assert.equal(explicit.issues.length, 1);
 	assert.equal(canonicalFileUri(explicit.issues[0].location.uri), rightsUri);
+}
+
+export function roleGit({ root, project, store }: Environment) {
+	const status = new GitStatusProvider();
+	const git = (...args: string[]) => promisify(execFile)('git', ['-C', root, ...args], { windowsHide: true });
+	const commit = async () => {
+		await git('add', '.');
+		await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Test');
+	};
+	const changes = async () => {
+		const result = await status.status({ root, key: project.key });
+		assert.equal(result.state, 'available');
+		store.applyCheckScope(project.key, { mode: 'changes', changed: new ChangedTargets(project, result.snapshot.paths.values()) });
+	};
+	return { status, git, commit, changes };
 }
 
 export async function checkRoleRightsFormat(e: Environment, format: 'designer' | 'edt', jar: string,
@@ -136,17 +179,7 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 		assert.ok(issues.every(issue => issue.targetKey === targetKey && canonicalFileUri(issue.location.uri) === uri));
 		return issues;
 	};
-	const status = new GitStatusProvider();
-	const git = (...args: string[]) => promisify(execFile)('git', ['-C', root, ...args], { windowsHide: true });
-	const commit = async () => {
-		await git('add', '.');
-		await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Test');
-	};
-	const changes = async () => {
-		const result = await status.status({ root, key: project.key });
-		assert.equal(result.state, 'available');
-		store.applyCheckScope(project.key, { mode: 'changes', changed: new ChangedTargets(project, result.snapshot.paths.values()) });
-	};
+	const { status, git, commit, changes } = roleGit(e);
 	try {
 		const enumerate = provider.enumerate.bind(provider);
 		const interrupted = mock.method(provider, 'enumerate', async (...args: Parameters<typeof enumerate>) => {

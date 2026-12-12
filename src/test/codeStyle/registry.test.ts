@@ -37,7 +37,8 @@ suite('Code Style: реестры', () => {
 			apiVersion: [undefined, 1, '2'], version: [undefined, 1, '1.0.0-rev1', '0.01.0', '1.2', '1.2.3.4', '0.0.9007199254740992'],
 			minPlatformToolsVersion: [undefined, 1, '0.0.0-rev0', '9007199254740991.0.0'],
 			requires: [undefined, {}, Array(1), ['read', 'read'], ['Read'], ['target'], [''], ['constructor'],
-				['toString'], ['__proto__'], [Symbol('read')], ['missingA', 'missingB']],
+				['metadata'], ['metadata.other'], ['metadata.list.call'], ['metadata.__proto__'],
+				['readRoleRights'], ['readMetadataProperties'], ['readMetadataRelations'], ['toString'], ['__proto__'], [Symbol('read')], ['missingA', 'missingB']],
 			platformVersion: [null, 5, '  '], documentation: [undefined, 1, ' \n'], changes: [undefined, false, '\t'],
 			execution: ['builtin', null],
 		})) {

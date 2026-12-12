@@ -11,7 +11,7 @@ import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/type
 import { freezeSnapshot } from './freezeSnapshot';
 import { roleRightsResult } from './roleRights';
 import { validMetadataRef } from './targetData';
-import type { MetadataPropertiesReadResult, MetadataRelationsReadResult } from './types';
+import type { MetadataApi, MetadataObjectListResult, MetadataObjectRef, MetadataPropertiesReadResult, MetadataRelationsReadResult } from './types';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
 import type { BslMetadataRead, CompactIssue, QueryTableRead, RequestSource, Resource, RoleRightsRead, RuleBinding, TargetData, WorkerPair } from './targetData';
@@ -30,6 +30,10 @@ function input<T>(prefetched: Resource<T> | undefined, read: () => Promise<T>): 
 	if (!prefetched) { return read().then(freezeSnapshot); }
 	return prefetched.ok ? Promise.resolve(prefetched.value) :
 		Promise.reject(new SourceDataError(prefetched.code, prefetched.message));
+}
+
+function reference(ref: MetadataObjectRef): MetadataObjectRef {
+	return typeof ref === 'string' ? ref : { sourceKey: ref.sourceKey, targetKey: ref.targetKey };
 }
 
 type SelectedRule = RuleBinding & { settings: EffectiveRuleSettings };
@@ -69,7 +73,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		if (!value) { throw new Error('Правило вернуло некорректную локацию.'); }
 		return value;
 	};
-	let roleRights: Promise<RoleRightsRead> | undefined;
+	const rights = new Map<string, Promise<RoleRightsRead>>();
 	let detail: Promise<TargetSnapshot> | undefined;
 	let configuration: Promise<ConfigurationProperties> | undefined;
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
@@ -85,6 +89,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		const cancellation = ruleToken(ruleId);
 		const usedInputs = new Set<RuleInput>();
 		const usedRelatedUris = new Set<string>();
+		const usedRoleUris = new Set<string>();
 		let missingCommonModule: true | undefined;
 		const pending = new Set<Promise<unknown>>();
 		const track = <T>(promise: Promise<T>): Promise<T> => {
@@ -169,36 +174,55 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
 				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
 				analyzeQuerySemantics: semantics,
-				readMetadataProperties: object => track((async () => {
-					assertActive();
-					if (target.sourceKind !== 'metadata' || !validMetadataRef(object)) {
-						return freezeSnapshot({ status: 'skipped' as const, reason: 'Цель или объект метаданных недоступны.' });
-					}
-					const snapshot = await source(ruleId, { kind: 'readMetadataProperties', object }) as MetadataPropertiesReadResult;
-					assertActive();
-					return freezeSnapshot(snapshot);
-				})()),
-				readMetadataRelations: (object, relationKind, direction) => track((async () => {
-					assertActive();
-					if (target.sourceKind !== 'metadata' || !validMetadataRef(object) || relationKind !== 'documentPostingRegisters' ||
-						(direction !== 'incoming' && direction !== 'outgoing')) {
-						return freezeSnapshot({ status: 'skipped' as const, reason: 'Запрошенная связь недоступна для этой цели.' });
-					}
-					const snapshot = await source(ruleId, { kind: 'readMetadataRelations', object, relationKind, direction }) as MetadataRelationsReadResult;
-					assertActive();
-					return freezeSnapshot(snapshot);
-				})()),
-				readRoleRights: () => track((async () => {
-					assertActive();
-					if (target.sourceKind !== 'metadata' || target.isSourceRoot || target.objectType !== 'Role') {
-						return { status: 'skipped' as const, reason: 'Цель не является ролью.' };
-					}
-					roleRights ??= (source(ruleId, { kind: 'readRoleRights' }) as Promise<RoleRightsRead>).then(freezeSnapshot);
-					const { snapshot, uris } = await roleRights;
-					assertActive();
-					for (const uri of uris) { usedRelatedUris.add(uri); }
-					return roleRightsResult(snapshot, assertActive);
-				})()),
+				metadata: Object.freeze<MetadataApi>({
+					list: objectType => track((async () => {
+						assertActive();
+						if (target.sourceKind !== 'metadata' || typeof objectType !== 'string' || !objectType) {
+							return freezeSnapshot({ status: 'skipped' as const, reason: 'Вид метаданных недоступен.' });
+						}
+						const result = await source(ruleId, { kind: 'listMetadata', objectType }) as MetadataObjectListResult;
+						assertActive();
+						return freezeSnapshot(result);
+					})()),
+					properties: object => track((async () => {
+						assertActive();
+						if (target.sourceKind !== 'metadata' || !validMetadataRef(object)) {
+							return freezeSnapshot({ status: 'skipped' as const, reason: 'Цель или объект метаданных недоступны.' });
+						}
+						const snapshot = await source(ruleId, { kind: 'readMetadataProperties', object: reference(object) }) as MetadataPropertiesReadResult;
+						assertActive();
+						return freezeSnapshot(snapshot);
+					})()),
+					relations: (object, relationKind, direction) => track((async () => {
+						assertActive();
+						if (target.sourceKind !== 'metadata' || !validMetadataRef(object) || relationKind !== 'documentPostingRegisters' ||
+							(direction !== 'incoming' && direction !== 'outgoing')) {
+							return freezeSnapshot({ status: 'skipped' as const, reason: 'Запрошенная связь недоступна для этой цели.' });
+						}
+						const snapshot = await source(ruleId, { kind: 'readMetadataRelations', object: reference(object), relationKind, direction }) as MetadataRelationsReadResult;
+						assertActive();
+						return freezeSnapshot(snapshot);
+					})()),
+					roleRights: (...args: [] | [MetadataObjectRef]) => track((async () => {
+						assertActive();
+						const object = args[0];
+						if (target.sourceKind !== 'metadata' || (args.length ? args.length !== 1 || !validMetadataRef(object!) :
+							target.isSourceRoot || target.objectType !== 'Role')) {
+							return freezeSnapshot({ status: 'skipped' as const, reason: 'Роль недоступна.' });
+						}
+						const ref = object && reference(object);
+						const key = JSON.stringify(typeof ref === 'string' ? ref.toLowerCase() : ref ?? null);
+						let read = rights.get(key);
+						if (!read) {
+							read = (source(ruleId, { kind: 'readRoleRights', ...(ref && { object: ref }) }) as Promise<RoleRightsRead>).then(freezeSnapshot);
+							rights.set(key, read);
+						}
+						const { snapshot, uris } = await read;
+						assertActive();
+						for (const uri of uris) { usedRoleUris.add(uri); }
+						return roleRightsResult(snapshot, assertActive);
+					})()),
+				}),
 				readBslMetadata: (...[kind, name]: [] | [string, string]) => track((async () => {
 					if (target.sourceKind !== 'bsl') { return undefined; }
 					if ((kind !== undefined || name !== undefined) && (typeof kind !== 'string' || typeof name !== 'string')) {
@@ -241,7 +265,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			results.push({ ...base, status: skipped ? 'skipped' : 'completed', issues,
 				checkedPropertyKeys: checkedPropertyKeys && [...checked],
 				unverifiedPropertyKeys: unverifiedPropertyKeys && [...new Set(unverifiedPropertyKeys)],
-				usedInputs: [...usedInputs], usedRelatedUris: [...usedRelatedUris], ...(missingCommonModule && { missingCommonModule }) });
+				usedInputs: [...usedInputs], usedRelatedUris: [...usedRelatedUris],
+				...(usedRoleUris.size && { usedRoleUris: [...usedRoleUris] }), ...(missingCommonModule && { missingCommonModule }) });
 		} catch (error) {
 			await Promise.allSettled(pending);
 			const resolved = token.isCancellationRequested || cancellation.isCancellationRequested

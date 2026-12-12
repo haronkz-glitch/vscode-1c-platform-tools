@@ -12,7 +12,8 @@ import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSo
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { effective, environment, token } from './helpers';
+import { shared, type Entry } from '../../features/codeStyle/sources/sharedMetadataRead';
+import { deferred, effective, environment, token } from './helpers';
 
 const root = fixturePath('..', '..', '..');
 const fullName = 'Catalog.Goods';
@@ -27,7 +28,32 @@ const data: RoleRightsData = {
 	records: [{ fullName: 'catalog.GOODS', name: 'interactiveDelete', value: true, restricted: true }],
 };
 
-suite('Code Style: readRoleRights', () => {
+suite('Code Style: metadata.roleRights', () => {
+	test('Отмена одного подписчика не сбрасывает общее чтение и кэш', async () => {
+		for (const first of [true, false]) {
+			const cache = new Map<string, Entry<number>>();
+			const cancel = new vscode.CancellationTokenSource();
+			const gate = deferred<number>();
+			let reads = 0;
+			const start = (consumer: vscode.CancellationToken) => shared(cache, 'role', 'v1', consumer, async active => {
+				reads++;
+				const value = await gate.promise;
+				assert.equal(active.isCancellationRequested, false);
+				return value;
+			}, () => true);
+			try {
+				const a = start(first ? cancel.token : token);
+				const b = start(first ? token : cancel.token);
+				cancel.cancel();
+				await assert.rejects(first ? a : b, { code: 'cancelled' });
+				gate.resolve(7);
+				assert.equal(await (first ? b : a), 7);
+				assert.equal(await start(token), 7);
+				assert.equal(reads, 1);
+			} finally { cancel.dispose(); }
+		}
+	});
+
 	test('Различает неприменимость, отсутствие каталога и правила заимствования', () => {
 		const read = (snapshot: Parameters<typeof roleRightsResult>[0]) => {
 			const result = roleRightsResult(snapshot, () => {});

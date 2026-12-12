@@ -15,6 +15,26 @@ suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('ID-047: смена состава до первой публикации назначает повторную проверку', async () => {
+		const { project, store } = e;
+		const source = sourceRoots(project)[0];
+		const root = fileUri(source.entry);
+		const role = await e.write('Roles/Test.xml');
+		const target = { ...e.target, sourceKind: 'metadata' as const, objectType: 'Role', name: 'Test',
+			targetKey: targetKeyOf(source, 'metadata', role), uri: fileUri(role) };
+		const retries: string[] = [];
+		const subscription = store.onDidChangeBeforeCommit(pairs => retries.push(...pairs.map(pair => pair.targetKey)));
+		try {
+			for (const skip of [false, true]) {
+				const ticket = store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
+					dependencies: [{ uri: root, generation: store.fileGeneration(root), inventory: true, version: await persistedVersion(root) }] });
+				store.bumpInventory(project.key);
+				assert.equal(await (skip ? store.deactivatePair(ticket) : store.commit(ticket, [e.issue()])), false);
+				assert.deepEqual(retries.splice(0), [target.targetKey]);
+				assert.deepEqual(store.getIssues(), []);
+			}
+		} finally { subscription.dispose(); }
+	});
 	test('042-09-0002: история сохраняет JSON-форму и изолирует ошибки и вложенные данные', async () => {
 		const { store, project, target: { sourceKey, targetKey } } = e;
 		const error = { code: 'error', message: 'Ошибка', path: undefined };

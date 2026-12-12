@@ -118,6 +118,12 @@ const METADATA_OBJECT_TYPE_BY_DIRECTORY = new Map(
 		.map(([type, directory]) => [directory, type])
 );
 
+const TOP_LEVEL_TYPES = new Set(METADATA_OBJECT_TYPE_BY_DIRECTORY.values());
+
+export function isMetadataObjectType(type: string): boolean {
+	return TOP_LEVEL_TYPES.has(type);
+}
+
 export function metadataTypeByDirectory(directory: string): string | undefined {
 	return METADATA_OBJECT_TYPE_BY_DIRECTORY.get(directory);
 }

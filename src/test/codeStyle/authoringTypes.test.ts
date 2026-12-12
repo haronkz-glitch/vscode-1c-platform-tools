@@ -16,7 +16,10 @@ export type AuthoringContract = [
 	Assert<Same<keyof author.RuleDefinition, keyof core.RuleDefinition>>,
 	Assert<Same<keyof Context, keyof core.RuleContext>>,
 	Assert<Same<author.RuleContextMethod, core.RuleContextMethod>>,
-	Assert<Same<Pick<Context, author.RuleContextMethod>, Pick<core.RuleContext, core.RuleContextMethod>>>,
+	Assert<Same<Pick<Context, author.RuleContextMethod & keyof Context>,
+		Pick<core.RuleContext, core.RuleContextMethod & keyof core.RuleContext>>>,
+	Assert<Same<keyof Context['metadata'], keyof core.RuleContext['metadata']>>,
+	Assert<Same<Context['metadata'], core.RuleContext['metadata']>>,
 	Assert<core.RuleContext extends Context ? true : false>,
 	Assert<Same<Omit<author.RuleDefinition<author.RuleOptions>, 'check'>, Omit<core.RuleDefinition, 'check'>>>,
 	Assert<Same<author.RuleCheckResult, core.RuleCheckResult>>,
@@ -48,7 +51,19 @@ const check = async (context) => {
 	context.analyzeBLS();
 	// @ts-expect-error нужны оба аргумента или ни одного
 	context.readBslMetadata('Catalog');
-	const rights = await context.readRoleRights();
+	const roles = await context.metadata.list('Role');
+	if (roles.status === 'ready') {
+		await context.metadata.roleRights(roles.objects[0]);
+		await context.metadata.properties(roles.objects[0]);
+		await context.metadata.relations(roles.objects[0], 'documentPostingRegisters', 'incoming');
+		if (!roles.complete) { roles.incomplete.key.toLowerCase(); }
+	}
+	await context.metadata.roleRights('Role.Example');
+	// @ts-expect-error нет ключа цели
+	await context.metadata.roleRights({ sourceKey: 'x' });
+	// @ts-expect-error метод удалён
+	context.readRoleRights();
+	const rights = await context.metadata.roleRights();
 	// @ts-expect-error обход доступен только после ready
 	rights.effectiveRights('Delete');
 	if (rights.status === 'ready') {

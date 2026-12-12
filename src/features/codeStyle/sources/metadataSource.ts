@@ -13,6 +13,7 @@ import {
 	type PreparedProjectSources, type TrustedRoots,
 } from './projectSource';
 import { RoleRightsSource } from './roleRightsSource';
+import { MetadataInventory } from './metadataInventory';
 import { MetadataObjectSource } from './metadataObjectSource';
 import { treeRoutes, treeScope } from './metadataTreeScope';
 
@@ -67,11 +68,17 @@ export class MetadataSourceProvider implements SourceProvider {
 		readonly revision: number;
 		readonly inventory: Promise<SourceInventory>;
 	}>();
+	readonly inventory: MetadataInventory;
+	readonly listMetadata: MetadataInventory['list'];
+	readonly resolveRole: MetadataInventory['resolveRole'];
 	readonly readRoleRights: NonNullable<SourceProvider['readRoleRights']>;
 	readonly readMetadataProperties: NonNullable<SourceProvider['readMetadataProperties']>;
 	readonly readMetadataRelations: NonNullable<SourceProvider['readMetadataRelations']>;
 	constructor(private readonly extensionContext: vscode.ExtensionContext,
 		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {
+		this.inventory = new MetadataInventory(this, inventoryRevision);
+		this.listMetadata = this.inventory.list.bind(this.inventory);
+		this.resolveRole = this.inventory.resolveRole.bind(this.inventory);
 		const rights = new RoleRightsSource(extensionContext, this, inventoryRevision);
 		this.readRoleRights = rights.read.bind(rights);
 		const objects = new MetadataObjectSource(extensionContext, this, inventoryRevision);

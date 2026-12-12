@@ -6,9 +6,9 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'right-subordinate-register-update',
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev6',
-	requires: ['readRoleRights', 'readMetadataRelations', 'readMetadataProperties', 'checkCancellation'],
+	version: '1.0.1',
+	minPlatformToolsVersion: '0.9.40-rev7',
+	requires: ['metadata.roleRights', 'metadata.relations', 'metadata.properties', 'checkCancellation'],
 	title: 'Избыточные права изменения подчинённых регистров',
 	description: 'Проверяет прямые права изменения регистров с привилегированным проведением и отменой проведения всех регистраторов.',
 	references: [{
@@ -38,11 +38,13 @@ const documentation = `Когда все документы-регистрато
 Примеры для ролей — ПолныеПрава|АдминистраторСистемы, для регистров — ТоварыНаСкладах|ПартииТоваров,
 для документов — КорректировкаРегистров|ОперацияБух или Корректировка.*.
 Совпадение хотя бы одного документа исключает весь связанный регистр.
-Пустой или пробельный шаблон снимает исключение, в том числе для административных ролей.`;
+Пустой или пробельный шаблон снимает исключение, в том числе для административных ролей.
+
+При обновлении до 1С Platform Tools 0.9.40-rev7 или новее повторно загрузите скрипт с тем же ID.`;
 //#endregion
 
 //#region Изменения
-const changes = 'Первый выпуск';
+const changes = 'Версия 1.0.1. Правило получает данные через context.metadata. Настройки сохранены.';
 //#endregion
 
 //#region Настройки
@@ -104,7 +106,7 @@ const registers = new Set(['InformationRegister', 'AccumulationRegister', 'Accou
  */
 async function privileged(context, row, recorderPattern, unverified) {
 	if (row.kind === 'InformationRegister') {
-		const result = await context.readMetadataProperties(row.fullName);
+		const result = await context.metadata.properties(row.fullName);
 		context.checkCancellation();
 		if (result.status === 'skipped') { return undefined; }
 		if (result.incomplete) { unverified.add(result.incomplete.key); }
@@ -112,7 +114,7 @@ async function privileged(context, row, recorderPattern, unverified) {
 		if (mode === 'INDEPENDENT') { return false; }
 		if (mode !== 'RECORDER_SUBORDINATE') { return undefined; }
 	}
-	const links = await context.readMetadataRelations(row.fullName, 'documentPostingRegisters', 'incoming');
+	const links = await context.metadata.relations(row.fullName, 'documentPostingRegisters', 'incoming');
 	context.checkCancellation();
 	if (links.status === 'skipped') { return undefined; }
 	for (const doc of links.objects) {
@@ -123,7 +125,7 @@ async function privileged(context, row, recorderPattern, unverified) {
 	if (!links.complete || !links.objects.length) { return undefined; }
 	for (const doc of links.objects) {
 		context.checkCancellation();
-		const result = await context.readMetadataProperties(doc);
+		const result = await context.metadata.properties(doc);
 		context.checkCancellation();
 		if (result.status === 'skipped') { return undefined; }
 		if (result.incomplete) { unverified.add(result.incomplete.key); }
@@ -148,7 +150,7 @@ async function check(context) {
 	const recorderPattern = exclusion(excludeRecorderNamePattern, 'excludeRecorderNamePattern');
 	if (context.target.name && rolePattern?.test(context.target.name)) { return { status: 'skipped' }; }
 
-	const rights = await context.readRoleRights();
+	const rights = await context.metadata.roleRights();
 	context.checkCancellation();
 	if (rights.status === 'skipped') { return { status: 'skipped' }; }
 	if (!context.target.name && rolePattern?.test(rights.roleName)) { return { status: 'skipped' }; }

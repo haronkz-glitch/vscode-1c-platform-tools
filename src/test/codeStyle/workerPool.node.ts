@@ -375,7 +375,14 @@ test('a rule observes synchronous cancellation and one-shot events while its nei
 	const file = path.join(dir, 'cancel-probe.cjs');
 	await fs.writeFile(file, `const probe = require(${JSON.stringify(fixture)});
 module.exports = {...probe, id: 'cancel-probe', requires: ${JSON.stringify(RULE_CONTEXT_METHODS)}, async check(ctx) {
-	for (const method of module.exports.requires) { require('node:assert/strict').equal(typeof ctx[method], 'function', method); }
+	const assert = require('node:assert/strict');
+	assert.ok(Object.isFrozen(ctx.metadata));
+	const methods = Object.keys(ctx).filter(key => typeof ctx[key] === 'function');
+	for (const [key, method] of Object.entries(ctx.metadata)) {
+		assert.equal(typeof method, 'function');
+		methods.push('metadata.' + key);
+	}
+	assert.deepEqual(methods.sort(), [...module.exports.requires].sort());
 	const { checkCancellation } = ctx;
 	checkCancellation();
 	const state = new Int32Array((await ctx.read()).dto.signal);

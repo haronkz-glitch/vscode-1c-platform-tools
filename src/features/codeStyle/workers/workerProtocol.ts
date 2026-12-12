@@ -83,6 +83,7 @@ export function validResultPairs(task: ExecuteTarget, msg: Extract<WorkerMessage
 			return rule && rule.definitionRevision === pair.definitionRevision && rule.settings.revision === pair.settingsRevision &&
 				pair.sourceVersion === task.sourceVersion && Array.isArray(pair.issues) &&
 				Array.isArray(pair.usedInputs) && Array.isArray(pair.usedRelatedUris) &&
+				(pair.usedRoleUris === undefined || Array.isArray(pair.usedRoleUris) && pair.usedRoleUris.every((uri: unknown) => typeof uri === 'string')) &&
 				(pair.missingCommonModule === undefined || pair.missingCommonModule === true) &&
 				['completed', 'error', 'stale', 'unsupported', 'skipped', 'cancelled'].includes(pair.status);
 		});
@@ -119,7 +120,9 @@ export function isDecodedBslTarget(value: unknown): value is DecodedBslTarget {
 
 export function validRequest(request: SourceRequest): boolean {
 	switch (request?.kind) {
-		case 'readRoleRights': return Object.keys(request).length === 1;
+		case 'listMetadata': return typeof request.objectType === 'string' && !!request.objectType && Object.keys(request).length === 2;
+		case 'readRoleRights': return 'object' in request ? validMetadataRef(request.object!) && Object.keys(request).length === 2 :
+			Object.keys(request).length === 1;
 		case 'readMetadataProperties':
 		case 'readMetadataRelations': {
 			const { object } = request;
