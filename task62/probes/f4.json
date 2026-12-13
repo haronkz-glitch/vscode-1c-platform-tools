@@ -1,0 +1,1118 @@
+[
+  {
+    "rev": "52b0645d234e1697c733394e5cc14cb88f7d9786",
+    "node": "v26.13.1",
+    "seen": {
+      "project": 26,
+      "inventory": 26,
+      "index": 37,
+      "objects": 37
+    },
+    "rows": [
+      {
+        "stage": "warmRemoved",
+        "heapUsed": 8388488,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 1,
+        "partial": 1
+      },
+      {
+        "stage": "partial1",
+        "heapUsed": 9507280,
+        "alive": {
+          "project": 1,
+          "inventory": 1,
+          "index": 1,
+          "objects": 1
+        },
+        "pairs": 1,
+        "owners": 1,
+        "reads": 2,
+        "partial": 2
+      },
+      {
+        "stage": "partial6",
+        "heapUsed": 13348992,
+        "alive": {
+          "project": 6,
+          "inventory": 6,
+          "index": 6,
+          "objects": 6
+        },
+        "pairs": 6,
+        "owners": 6,
+        "reads": 7,
+        "partial": 7
+      },
+      {
+        "stage": "partial12",
+        "heapUsed": 17888384,
+        "alive": {
+          "project": 12,
+          "inventory": 12,
+          "index": 12,
+          "objects": 12
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 13,
+        "partial": 13
+      },
+      {
+        "stage": "replaceSame",
+        "heapUsed": 17954104,
+        "alive": {
+          "project": 12,
+          "inventory": 12,
+          "index": 12,
+          "objects": 12
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 25,
+        "partial": 25
+      },
+      {
+        "stage": "singleOwner",
+        "heapUsed": 10223160,
+        "alive": {
+          "project": 1,
+          "inventory": 1,
+          "index": 1,
+          "objects": 1
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "invalidated",
+        "heapUsed": 10245656,
+        "alive": {
+          "project": 1,
+          "inventory": 1,
+          "index": 1,
+          "objects": 1
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "removed",
+        "heapUsed": 9167392,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 26,
+        "partial": 26
+      }
+    ]
+  },
+  {
+    "rev": "52b0645d234e1697c733394e5cc14cb88f7d9786",
+    "node": "v26.13.1",
+    "seen": {
+      "project": 26,
+      "inventory": 26,
+      "index": 37,
+      "objects": 37
+    },
+    "rows": [
+      {
+        "stage": "warmRemoved",
+        "heapUsed": 8388552,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 1,
+        "partial": 1
+      },
+      {
+        "stage": "partial1",
+        "heapUsed": 9507344,
+        "alive": {
+          "project": 1,
+          "inventory": 1,
+          "index": 1,
+          "objects": 1
+        },
+        "pairs": 1,
+        "owners": 1,
+        "reads": 2,
+        "partial": 2
+      },
+      {
+        "stage": "partial6",
+        "heapUsed": 13349072,
+        "alive": {
+          "project": 6,
+          "inventory": 6,
+          "index": 6,
+          "objects": 6
+        },
+        "pairs": 6,
+        "owners": 6,
+        "reads": 7,
+        "partial": 7
+      },
+      {
+        "stage": "partial12",
+        "heapUsed": 17888464,
+        "alive": {
+          "project": 12,
+          "inventory": 12,
+          "index": 12,
+          "objects": 12
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 13,
+        "partial": 13
+      },
+      {
+        "stage": "replaceSame",
+        "heapUsed": 17954128,
+        "alive": {
+          "project": 12,
+          "inventory": 12,
+          "index": 12,
+          "objects": 12
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 25,
+        "partial": 25
+      },
+      {
+        "stage": "singleOwner",
+        "heapUsed": 10223224,
+        "alive": {
+          "project": 1,
+          "inventory": 1,
+          "index": 1,
+          "objects": 1
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "invalidated",
+        "heapUsed": 10245720,
+        "alive": {
+          "project": 1,
+          "inventory": 1,
+          "index": 1,
+          "objects": 1
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "removed",
+        "heapUsed": 9167456,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 26,
+        "partial": 26
+      }
+    ]
+  },
+  {
+    "rev": "52b0645d234e1697c733394e5cc14cb88f7d9786",
+    "node": "v26.13.1",
+    "seen": {
+      "project": 26,
+      "inventory": 26,
+      "index": 37,
+      "objects": 37
+    },
+    "rows": [
+      {
+        "stage": "warmRemoved",
+        "heapUsed": 8388504,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 1,
+        "partial": 1
+      },
+      {
+        "stage": "partial1",
+        "heapUsed": 9507344,
+        "alive": {
+          "project": 1,
+          "inventory": 1,
+          "index": 1,
+          "objects": 1
+        },
+        "pairs": 1,
+        "owners": 1,
+        "reads": 2,
+        "partial": 2
+      },
+      {
+        "stage": "partial6",
+        "heapUsed": 13348912,
+        "alive": {
+          "project": 6,
+          "inventory": 6,
+          "index": 6,
+          "objects": 6
+        },
+        "pairs": 6,
+        "owners": 6,
+        "reads": 7,
+        "partial": 7
+      },
+      {
+        "stage": "partial12",
+        "heapUsed": 17888304,
+        "alive": {
+          "project": 12,
+          "inventory": 12,
+          "index": 12,
+          "objects": 12
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 13,
+        "partial": 13
+      },
+      {
+        "stage": "replaceSame",
+        "heapUsed": 17954000,
+        "alive": {
+          "project": 12,
+          "inventory": 12,
+          "index": 12,
+          "objects": 12
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 25,
+        "partial": 25
+      },
+      {
+        "stage": "singleOwner",
+        "heapUsed": 10223192,
+        "alive": {
+          "project": 1,
+          "inventory": 1,
+          "index": 1,
+          "objects": 1
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "invalidated",
+        "heapUsed": 10245720,
+        "alive": {
+          "project": 1,
+          "inventory": 1,
+          "index": 1,
+          "objects": 1
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "removed",
+        "heapUsed": 9167456,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 26,
+        "partial": 26
+      }
+    ]
+  },
+  {
+    "rev": "4be8120081878fd3aefd51538b8a28852f014f33",
+    "node": "v26.13.1",
+    "seen": {
+      "project": 26,
+      "inventory": 26,
+      "index": 37,
+      "objects": 37
+    },
+    "rows": [
+      {
+        "stage": "warmRemoved",
+        "heapUsed": 8409664,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 1,
+        "partial": 1
+      },
+      {
+        "stage": "partial1",
+        "heapUsed": 8464296,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 1,
+        "owners": 1,
+        "reads": 2,
+        "partial": 2
+      },
+      {
+        "stage": "partial6",
+        "heapUsed": 8867512,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 6,
+        "owners": 6,
+        "reads": 7,
+        "partial": 7
+      },
+      {
+        "stage": "partial12",
+        "heapUsed": 9101720,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 13,
+        "partial": 13
+      },
+      {
+        "stage": "replaceSame",
+        "heapUsed": 9190920,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 25,
+        "partial": 25
+      },
+      {
+        "stage": "singleOwner",
+        "heapUsed": 9218224,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "invalidated",
+        "heapUsed": 9239584,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "removed",
+        "heapUsed": 9201424,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 26,
+        "partial": 26
+      }
+    ]
+  },
+  {
+    "rev": "4be8120081878fd3aefd51538b8a28852f014f33",
+    "node": "v26.13.1",
+    "seen": {
+      "project": 26,
+      "inventory": 26,
+      "index": 37,
+      "objects": 37
+    },
+    "rows": [
+      {
+        "stage": "warmRemoved",
+        "heapUsed": 8409736,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 1,
+        "partial": 1
+      },
+      {
+        "stage": "partial1",
+        "heapUsed": 8464272,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 1,
+        "owners": 1,
+        "reads": 2,
+        "partial": 2
+      },
+      {
+        "stage": "partial6",
+        "heapUsed": 8867520,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 6,
+        "owners": 6,
+        "reads": 7,
+        "partial": 7
+      },
+      {
+        "stage": "partial12",
+        "heapUsed": 9101776,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 13,
+        "partial": 13
+      },
+      {
+        "stage": "replaceSame",
+        "heapUsed": 9190880,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 25,
+        "partial": 25
+      },
+      {
+        "stage": "singleOwner",
+        "heapUsed": 9218328,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "invalidated",
+        "heapUsed": 9239656,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "removed",
+        "heapUsed": 9201496,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 26,
+        "partial": 26
+      }
+    ]
+  },
+  {
+    "rev": "4be8120081878fd3aefd51538b8a28852f014f33",
+    "node": "v26.13.1",
+    "seen": {
+      "project": 26,
+      "inventory": 26,
+      "index": 37,
+      "objects": 37
+    },
+    "rows": [
+      {
+        "stage": "warmRemoved",
+        "heapUsed": 8409584,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 1,
+        "partial": 1
+      },
+      {
+        "stage": "partial1",
+        "heapUsed": 8464296,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 1,
+        "owners": 1,
+        "reads": 2,
+        "partial": 2
+      },
+      {
+        "stage": "partial6",
+        "heapUsed": 8867448,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 6,
+        "owners": 6,
+        "reads": 7,
+        "partial": 7
+      },
+      {
+        "stage": "partial12",
+        "heapUsed": 9101656,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 13,
+        "partial": 13
+      },
+      {
+        "stage": "replaceSame",
+        "heapUsed": 9190872,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 25,
+        "partial": 25
+      },
+      {
+        "stage": "singleOwner",
+        "heapUsed": 9218352,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "invalidated",
+        "heapUsed": 9239712,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "removed",
+        "heapUsed": 9201552,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 26,
+        "partial": 26
+      }
+    ]
+  },
+  {
+    "rev": "53672447ea5902bcf7ada25c100d408eb4a1d418",
+    "node": "v26.13.1",
+    "seen": {
+      "project": 26,
+      "inventory": 26,
+      "index": 37,
+      "objects": 37
+    },
+    "rows": [
+      {
+        "stage": "warmRemoved",
+        "heapUsed": 8414416,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 1,
+        "partial": 1
+      },
+      {
+        "stage": "partial1",
+        "heapUsed": 8469000,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 1,
+        "owners": 1,
+        "reads": 2,
+        "partial": 2
+      },
+      {
+        "stage": "partial6",
+        "heapUsed": 8871240,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 6,
+        "owners": 6,
+        "reads": 7,
+        "partial": 7
+      },
+      {
+        "stage": "partial12",
+        "heapUsed": 9105448,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 13,
+        "partial": 13
+      },
+      {
+        "stage": "replaceSame",
+        "heapUsed": 9197848,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 25,
+        "partial": 25
+      },
+      {
+        "stage": "singleOwner",
+        "heapUsed": 9219648,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "invalidated",
+        "heapUsed": 9242488,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "removed",
+        "heapUsed": 9204328,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 26,
+        "partial": 26
+      }
+    ]
+  },
+  {
+    "rev": "53672447ea5902bcf7ada25c100d408eb4a1d418",
+    "node": "v26.13.1",
+    "seen": {
+      "project": 26,
+      "inventory": 26,
+      "index": 37,
+      "objects": 37
+    },
+    "rows": [
+      {
+        "stage": "warmRemoved",
+        "heapUsed": 8414416,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 1,
+        "partial": 1
+      },
+      {
+        "stage": "partial1",
+        "heapUsed": 8469000,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 1,
+        "owners": 1,
+        "reads": 2,
+        "partial": 2
+      },
+      {
+        "stage": "partial6",
+        "heapUsed": 8871208,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 6,
+        "owners": 6,
+        "reads": 7,
+        "partial": 7
+      },
+      {
+        "stage": "partial12",
+        "heapUsed": 9105448,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 13,
+        "partial": 13
+      },
+      {
+        "stage": "replaceSame",
+        "heapUsed": 9197752,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 25,
+        "partial": 25
+      },
+      {
+        "stage": "singleOwner",
+        "heapUsed": 9219760,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "invalidated",
+        "heapUsed": 9242488,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "removed",
+        "heapUsed": 9204328,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 26,
+        "partial": 26
+      }
+    ]
+  },
+  {
+    "rev": "53672447ea5902bcf7ada25c100d408eb4a1d418",
+    "node": "v26.13.1",
+    "seen": {
+      "project": 26,
+      "inventory": 26,
+      "index": 37,
+      "objects": 37
+    },
+    "rows": [
+      {
+        "stage": "warmRemoved",
+        "heapUsed": 8414368,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 1,
+        "partial": 1
+      },
+      {
+        "stage": "partial1",
+        "heapUsed": 8469048,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 1,
+        "owners": 1,
+        "reads": 2,
+        "partial": 2
+      },
+      {
+        "stage": "partial6",
+        "heapUsed": 8871176,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 6,
+        "owners": 6,
+        "reads": 7,
+        "partial": 7
+      },
+      {
+        "stage": "partial12",
+        "heapUsed": 9105448,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 13,
+        "partial": 13
+      },
+      {
+        "stage": "replaceSame",
+        "heapUsed": 9197816,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 12,
+        "reads": 25,
+        "partial": 25
+      },
+      {
+        "stage": "singleOwner",
+        "heapUsed": 9219648,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "invalidated",
+        "heapUsed": 9242488,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 12,
+        "owners": 1,
+        "reads": 26,
+        "partial": 26
+      },
+      {
+        "stage": "removed",
+        "heapUsed": 9204328,
+        "alive": {
+          "project": 0,
+          "inventory": 0,
+          "index": 0,
+          "objects": 0
+        },
+        "pairs": 0,
+        "owners": 0,
+        "reads": 26,
+        "partial": 26
+      }
+    ]
+  }
+]
