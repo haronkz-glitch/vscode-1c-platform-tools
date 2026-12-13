@@ -64,14 +64,18 @@ const ordered = ['early', 'tie-a', 'tie-z', 'another-rule', 'meta', 'second-file
 const list = 'listIssues';
 const details = 'getIssueDetails';
 
-function fixture(initial = samples, projectRoot = root) {
-	const key = projectKeyOf(projectRoot);
+function issueRegistry() {
 	const registry = new ActionRegistry();
 	registerActions(registry);
+	return registry;
+}
+
+function fixture(initial = samples, projectRoot = root, registry = issueRegistry(), excludedRoots: string[] = []) {
+	const key = projectKeyOf(projectRoot);
 	let issues = initial;
 	let revision = 'revision-1';
 	let reads = 0;
-	let changeDuringProjection: Issue[] | undefined;
+	let changeDuringProjection: (() => void) | undefined;
 	const forbidden = (): never => assert.fail('Операция вызвала иной метод контекста');
 	const context: ActionContext = {
 		projectKey: key, projectRoot,
@@ -92,14 +96,14 @@ function fixture(initial = samples, projectRoot = root) {
 						rules: classifications,
 					},
 					targets: new Map([[target.targetKey, target], [IssueStore.pairId(key, detailed.ruleId, target.targetKey), target]]),
-					project: { key, root: projectRoot, candidate: true, excludedRoots: [], layout: {
+					project: { key, root: projectRoot, candidate: true, excludedRoots, layout: {
 						others: [], extensions: [], testExtensions: [], processors: [], reports: [], testProcessors: [],
 						externals: [], subProjects: [],
 					} },
 				},
 				isCurrent: () => {
 					if (!changeDuringProjection) { return true; }
-					issues = changeDuringProjection;
+					changeDuringProjection();
 					revision = 'revision-projection';
 					changeDuringProjection = undefined;
 					return false;
@@ -114,13 +118,16 @@ function fixture(initial = samples, projectRoot = root) {
 		reads: () => reads,
 		keepRevision: (next: Issue[]) => { issues = next; },
 		replace: (next: Issue[]) => { issues = next; revision = 'revision-2'; },
-		race: (next: Issue[]) => { changeDuringProjection = next; },
+		race: (next: Issue[], onChange?: () => void) => {
+			changeDuringProjection = () => { onChange?.(); issues = next; };
+		},
 	};
 }
 type Fixture = ReturnType<typeof fixture>;
 type Page = {
 	status: string; projectKey: string; checkMode: string; total: number; hasMore: boolean; nextCursor?: string;
-	items: { issueId: string; ruleId: string; message: string }[]; rules: Record<string, unknown>; notFoundIds?: string[];
+	items: { issueId: string; ruleId: string; message: string; relatedLocations?: { file: string }[] }[];
+	rules: Record<string, unknown>; notFoundIds?: string[];
 };
 function ready(reply: ActionResult): Page {
 	assert.equal(reply.success, true, JSON.stringify(reply.error));
@@ -131,6 +138,9 @@ function ready(reply: ActionResult): Page {
 	return page;
 }
 const ids = (page: Page) => page.items.map(item => item.issueId);
+const position = (file: string, line: number) => ({
+	file, range: { start: { line, column: 4 }, end: { line, column: 7 } },
+});
 
 suite('Code Style MCP: операции чтения', () => {
 	test('ID-042-10-0001: путь проверяется для каждой серии выбранных URI на каждой странице', async () => {
@@ -151,8 +161,83 @@ suite('Code Style MCP: операции чтения', () => {
 			ready(await f.send(list, { ...params, cursor: first.nextCursor }));
 			const runs = [a, b, a, alias, lower];
 			assert.deepEqual(parse.mock.calls.map(call => call.arguments[0]).filter(uri => runs.includes(uri)), [...runs, ...runs]);
-			f.replace([...rows, located(location('../outside.bsl').uri, 7)]);
+			f.replace([...rows, { ...located(location('../outside.bsl').uri, 7), sourceKey: 'z' }]);
 			assert.equal((await f.send(list, params)).error?.code, 'resultsUnavailable');
+			assert.equal((await f.send(details, { issueIds: ['0', '7'], limit: 1 })).error?.code, 'resultsUnavailable');
+		} finally { parse.mock.restore(); }
+	});
+
+	test('Связанные позиции сохраняют диапазоны и разделяют пути только внутри полной страницы', async () => {
+		const a = 'a/A.bsl', b = 'a/B.bsl';
+		const uris = [location(a).uri, location(b).uri];
+		const rows = [3, 0].map(line => issue(String(line), 'constructor', {
+			location: location(a, line), relatedLocations: [location(a, line + 1), location(b, line + 2)],
+		}));
+		const expected = [0, 3].map(line => ({
+			issueId: String(line), message: String(line), ruleId: 'constructor', sourceKey: 'a',
+			targetKey: target.targetKey, sourceKind: 'bsl', ...position(a, line + 1),
+			relatedLocations: [position(a, line + 2), position(b, line + 3)],
+		}));
+		const f = fixture(rows);
+		const parse = mock.method(vscode.Uri, 'parse');
+		try {
+			for (const [action, params] of [[list, { detail: 'full' }], [details, { issueIds: ['3', '0'] }]] as const) {
+				const page = async (options: object = {}) => {
+					parse.mock.resetCalls();
+					const result = ready(await f.send(action, { ...params, ...options }));
+					assert.deepEqual(parse.mock.calls.map(call => call.arguments[0]).filter(uri => uris.includes(uri)), uris);
+					return result;
+				};
+				assert.deepEqual((await page()).items, expected);
+				const first = await page({ limit: 1 });
+				assert.deepEqual(first.items, [expected[0]]);
+				assert.ok(first.nextCursor);
+				const last = await page({ limit: 1, cursor: first.nextCursor });
+				assert.deepEqual(last.items, [expected[1]]);
+				assert.equal(last.hasMore, false);
+			}
+		} finally { parse.mock.restore(); }
+	});
+
+	test('Полная выдача проверяет точные URI связанных позиций, краткая их пропускает', async () => {
+		const a = location('a/A.bsl'), b = location('a/B.bsl');
+		const uris = [b.uri, b.uri.replace('B.bsl', '%42.bsl'), b.uri.replace('B.bsl', 'b.bsl')];
+		const row = issue('one', 'constructor', { location: a, relatedLocations: uris.map(uri => ({ ...b, uri })) });
+		const f = fixture([row]);
+		const parse = mock.method(vscode.Uri, 'parse');
+		try {
+			const full = ready(await f.send(list, { detail: 'full' }));
+			assert.deepEqual(full.items[0].relatedLocations, ['a/B.bsl', 'a/B.bsl', 'a/b.bsl'].map(file => position(file, 3)));
+			assert.deepEqual(parse.mock.calls.map(call => call.arguments[0]).filter(uri => uris.includes(uri)), uris);
+			for (const uri of [location('../outside.bsl').uri, 'https://example.invalid/file.bsl']) {
+				f.replace([{ ...row, relatedLocations: [b, { ...b, uri }] }]);
+				parse.mock.resetCalls();
+				const brief = ready(await f.send(list, { detail: 'brief' }));
+				assert.deepEqual(ids(brief), ['one']);
+				assert.equal(Object.hasOwn(brief.items[0], 'relatedLocations'), false);
+				assert.deepEqual(parse.mock.calls.map(call => call.arguments[0]).filter(value => [a.uri, b.uri, uri].includes(value)), [a.uri]);
+				assert.equal((await f.send(list, { detail: 'full' })).error?.code, 'resultsUnavailable');
+				assert.equal((await f.send(details, { issueIds: ['one'] })).error?.code, 'resultsUnavailable');
+			}
+		} finally { parse.mock.restore(); }
+	});
+
+	test('Общий обработчик заново проверяет связанный путь в исключённом каталоге другого проекта', async () => {
+		const registry = issueRegistry();
+		const sub = path.join(root, 'sub');
+		const relatedLocations = [location('sub/B.bsl')];
+		const primary = issue('one', 'constructor', { location: location('A.bsl') });
+		const parent = fixture([primary], root, registry, [sub]);
+		const child = fixture([{ ...primary, projectKey: projectKeyOf(sub), location: location('sub/A.bsl'), relatedLocations }], sub, registry);
+		const params = { detail: 'full' };
+		assert.deepEqual(ids(ready(await parent.send(list, params))), ['one']);
+		const parse = mock.method(vscode.Uri, 'parse');
+		try {
+			const page = ready(await child.send(list, params));
+			assert.deepEqual(page.items[0].relatedLocations, [position('B.bsl', 3)]);
+			parent.keepRevision([{ ...primary, relatedLocations }]);
+			assert.equal((await parent.send(list, params)).error?.code, 'resultsUnavailable');
+			assert.equal(parse.mock.calls.filter(call => call.arguments[0] === relatedLocations[0].uri).length, 2);
 		} finally { parse.mock.restore(); }
 	});
 
@@ -300,7 +385,8 @@ suite('Code Style MCP: операции чтения', () => {
 	});
 
 	test('ID-023-04-0005: курсор проверяет нормализованные параметры, целостность и область', async () => {
-		const f = fixture();
+		const registry = issueRegistry();
+		const f = fixture(samples, root, registry);
 		const params = { filters: { area: ['queries', 'metadata'] }, limit: 2 };
 		const first = ready(await f.send(list, params));
 		assert.ok(first.nextCursor);
@@ -308,28 +394,31 @@ suite('Code Style MCP: операции чтения', () => {
 		assert.deepEqual(ids(ready(await f.send(list, {
 			limit: 2, detail: 'brief', filters: { area: ['metadata', 'queries', 'metadata'] }, cursor,
 		}))), ordered.slice(2, 4));
-		const mismatch = async (instance: Fixture, action: string, extra: object) => {
+		const mismatch = async (instance: Fixture, action: string, extra: object, code: string) => {
 			const answer = await instance.send(action, extra);
 			assert.equal(answer.success, false);
-			assert.match(answer.error!.code, /^(invalidCursor|cursorMismatch|staleCursor)$/);
+			assert.equal(answer.error?.code, code);
 		};
-		for (const extra of [{ filters: { area: ['queries'] } }, { detail: 'full' }, { limit: 1 },
-			{ cursor: 'invalid-base64' }, { cursor: (cursor[0] === 'x' ? 'y' : 'x') + cursor.slice(1) }]) {
-			await mismatch(f, list, { ...params, cursor, ...extra });
+		for (const extra of [{ filters: { area: ['queries'] } }, { detail: 'full' }, { limit: 1 }]) {
+			await mismatch(f, list, { ...params, cursor, ...extra }, 'cursorMismatch');
 		}
-		await mismatch(f, details, { issueIds: ordered, limit: 2, cursor });
-		await mismatch(fixture(), list, { ...params, cursor });
-		await mismatch(fixture(samples, root + '-other'), list, { ...params, cursor });
+		const tampered = cursor.slice(0, -1) + (cursor.endsWith('x') ? 'y' : 'x');
+		await mismatch(f, list, { ...params, cursor: 'invalid-base64' }, 'invalidCursor');
+		await mismatch(f, list, { ...params, cursor: tampered }, 'invalidCursor');
+		await mismatch(f, details, { issueIds: ordered, limit: 2, cursor }, 'cursorMismatch');
+		await mismatch(fixture(), list, { ...params, cursor }, 'invalidCursor');
+		await mismatch(fixture(samples, root + '-other'), list, { ...params, cursor }, 'invalidCursor');
+		await mismatch(fixture([], root + '-other', registry), list, { ...params, cursor }, 'cursorMismatch');
 		const pick = { issueIds: [...ordered, 'unavailable'], limit: 2 };
 		const selected = ready(await f.send(details, pick));
 		assert.deepEqual(ids(ready(await f.send(details, {
 			issueIds: [...pick.issueIds].reverse(), limit: 2, cursor: selected.nextCursor,
 		}))), ordered.slice(2, 4));
-		await mismatch(f, details, { ...pick, issueIds: ordered, cursor: selected.nextCursor });
+		await mismatch(f, details, { ...pick, issueIds: ordered, cursor: selected.nextCursor }, 'cursorMismatch');
 		f.keepRevision([samples[0]]);
-		await mismatch(f, list, { ...params, cursor });
+		await mismatch(f, list, { ...params, cursor }, 'invalidCursor');
 		f.replace(samples);
-		await mismatch(f, list, { ...params, cursor });
+		await mismatch(f, list, { ...params, cursor }, 'staleCursor');
 	});
 
 	test('ID-023-04-0012: снимок заменён во время подготовки ответа', async () => {
@@ -340,9 +429,33 @@ suite('Code Style MCP: операции чтения', () => {
 		assert.deepEqual(Object.keys(page.rules), ['metadata']);
 		assert.equal(fresh.reads(), 2);
 
+		const b = 'a/B.bsl';
+		const snapshot = (message: string, line: number) => [issue('one', 'constructor', {
+			message, location: location('a/A.bsl', line), relatedLocations: [location(b, line + 1), location(b, line + 2)],
+		})];
+		const f = fixture(snapshot('Старое', 0));
+		const uri = location(b).uri;
+		const parse = mock.method(vscode.Uri, 'parse');
+		try {
+			const count = () => parse.mock.calls.filter(call => call.arguments[0] === uri).length;
+			let beforeRetry = 0;
+			f.race(snapshot('Новое', 5), () => { beforeRetry = count(); });
+			const full = ready(await f.send(list, { detail: 'full' }));
+			assert.equal(f.reads(), 2);
+			assert.equal(beforeRetry, 1);
+			assert.equal(count(), 2);
+			assert.deepEqual(full.items, [{
+				issueId: 'one', message: 'Новое', ruleId: 'constructor', sourceKey: 'a',
+				targetKey: target.targetKey, sourceKind: 'bsl', ...position('a/A.bsl', 6),
+				relatedLocations: [position(b, 7), position(b, 8)],
+			}]);
+		} finally { parse.mock.restore(); }
+
 		const existing = fixture();
 		const first = ready(await existing.send(list, { limit: 1 }));
 		existing.race([{ ...detailed, message: 'Новая ревизия' }]);
-		assert.equal((await existing.send(list, { limit: 1, cursor: first.nextCursor })).error?.code, 'staleCursor');
+		const stale = await existing.send(list, { limit: 1, cursor: first.nextCursor });
+		assert.equal(stale.success, false);
+		assert.equal(stale.error?.code, 'staleCursor');
 	});
 });

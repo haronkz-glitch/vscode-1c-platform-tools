@@ -1,5 +1,6 @@
 import { propertyStateKey, propertyStatesOf } from '../../../../metadata/metadataObjectEditSpec';
 import { memberCollections, memberNodes } from '../../../analysis/metadata/metadataMembers';
+import { createWeakCache } from '../../../cache/cache';
 import { memberPath } from '../../../core/metadata/metadataPropertyKeys';
 import { validPropertyPath } from '../../../core/metadata/metadataPropertySelection';
 import { typeDescription, typeRecord, valueType } from '../../../analysis/metadata/resolveTypes';
@@ -23,7 +24,7 @@ interface EffectiveProperties {
 	members: Map<string, { name: string; section?: string }>;
 }
 
-const effective = new WeakMap<MetadataGroup, EffectiveProperties>();
+const effective = createWeakCache(computeEffectiveProperties);
 
 export function identityConflict(conflicts: ReadonlySet<string>, path: string) {
 	return [path + '.uuid', path + '.objectBelonging'].find(key => conflicts.has(key));
@@ -140,8 +141,12 @@ function collection(result: EffectiveProperties, sources: Part[], key: keyof typ
 }
 
 export function effectiveProperties(group: MetadataGroup): EffectiveProperties {
-	const cached = effective.get(group);
-	if (cached) { return cached; }
+	return group.layers.length > 1
+		? effective.getOrCompute(group)
+		: computeEffectiveProperties(group);
+}
+
+function computeEffectiveProperties(group: MetadataGroup): EffectiveProperties {
 	const [base, ...extensions] = group.layers;
 	const result: EffectiveProperties = { properties: base.properties, origins: new Map(), conflicts: new Set(),
 		changedTypes: new Set(), members: new Map() };
@@ -161,7 +166,6 @@ export function effectiveProperties(group: MetadataGroup): EffectiveProperties {
 		properties.contentMembers = sources.flatMap(({ node }) => memberNodes(node.contentMembers));
 	}
 	result.properties = properties as MetadataProperties;
-	effective.set(group, result);
 	return result;
 }
 

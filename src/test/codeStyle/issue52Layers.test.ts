@@ -24,6 +24,18 @@ function group(kind: string, ...descriptions: Record<string, unknown>[]): Metada
 }
 
 suite('Code Style #52: состав штатных DTO', () => {
+	test('Один слой сохраняет исходные свойства с отдельными служебными коллекциями', () => {
+		const catalog = group('Catalog', { catalog: { codeLength: 9 } });
+		const first = effectiveProperties(catalog);
+		const second = effectiveProperties(catalog);
+		assert.notEqual(first, second);
+		assert.equal(first.properties, catalog.layers[0].properties);
+		assert.equal(second.properties, catalog.layers[0].properties);
+		for (const key of ['origins', 'conflicts', 'changedTypes', 'members'] as const) {
+			assert.notEqual(first[key], second[key]);
+		}
+	});
+
 	test('Два одинаковых изменения длины кода добавляют поле, заимствование без оригинала не добавляет общий реквизит', async () => {
 		const extended = { catalog: { codeLength: 9, propertyStates: { codeLength: 'Extended' } } };
 		const catalog = group('Catalog', { catalog: { codeLength: 0 } }, extended, extended);
@@ -51,6 +63,9 @@ suite('Code Style #52: состав штатных DTO', () => {
 		});
 		const merged = effectiveProperties(catalog);
 		assert.equal(effectiveProperties(catalog), merged);
+		const copy = effectiveProperties({ ...catalog });
+		assert.notEqual(copy, merged);
+		assert.deepEqual(copy, merged);
 		assert.equal(merged.conflicts.size, 0);
 		assert.equal(publicProperties(catalog, true).origins.get('rows.added'), catalog.layers[1].item.object);
 		assert.deepEqual(declaredMembers(merged.properties, 'Rows').fields.map(field => field.name), ['Base', 'Added']);

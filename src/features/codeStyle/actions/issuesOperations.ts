@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import { sameOrUnder } from '../../../shared/projectLayout';
+import { createCache } from '../cache/cache';
 import { keyOfPath } from '../core/identity';
 import type { IssueReadSnapshot } from '../core/resultsReadiness';
 import { compareText, stableHash } from '../core/stableIdentity';
@@ -40,20 +41,21 @@ function technicalReason({ code, message, projectKey, sourceKey, targetKey, rule
 	};
 }
 
-function checkedFile(uri: string, { root, excludedRoots }: IssueReadSnapshot['project']): string {
-	const file = filePath(uri);
+function checkedFile(uri: string, { root, excludedRoots }: IssueReadSnapshot['project']) {
+	const absolute = filePath(uri);
+	const relative = absolute && path.isAbsolute(absolute) ? path.relative(root, absolute) : undefined;
 	// The store already verified physical ownership when it accepted the result.
-	if (!file || !path.isAbsolute(file) || !path.relative(root, file) || !sameOrUnder(file, root) ||
-		excludedRoots.some(excluded => sameOrUnder(file, excluded))) {
+	if (!absolute || !relative || !sameOrUnder(absolute, root) ||
+		excludedRoots.some(excluded => sameOrUnder(absolute, excluded))) {
 		throw new Error('Локация нарушения находится вне области проекта.');
 	}
-	return file;
+	return { absolute, relative: relative.split(path.sep).join('/') };
 }
 
-function locationDto({ range }: IssueLocation, file: string, root: string): JsonObject {
+function locationDto({ range }: IssueLocation, file: string): JsonObject {
 	const { start, end } = range;
 	return {
-		file: path.relative(root, file).split(path.sep).join('/'),
+		file,
 		range: {
 			start: { line: start.line + 1, column: start.character + 1 },
 			end: { line: end.line + 1, column: end.character + 1 },
@@ -72,10 +74,11 @@ function metadataDto(target: TargetDescriptor | undefined, issue: Issue): JsonOb
 	};
 }
 
-function itemDto(issue: Issue, file: string, snapshot: IssueReadSnapshot, full: boolean): JsonObject {
+function itemDto(issue: Issue, file: string, snapshot: IssueReadSnapshot,
+	relatedFiles?: { getOrCompute(uri: string): string }): JsonObject {
 	const { id: issueId, ruleId, sourceKey, message, location } = issue;
-	const brief = { issueId, ruleId, sourceKey, message, ...locationDto(location, file, snapshot.project.root) };
-	if (!full) { return brief; }
+	const brief = { issueId, ruleId, sourceKey, message, ...locationDto(location, file) };
+	if (!relatedFiles) { return brief; }
 	const { targetKey, sourceKind, anchor, relatedLocations, profileId, profileLabel, propertyDifferences, propertyFindings, fix } = issue;
 	const metadata = metadataDto(snapshot.targets.get(targetKey), issue);
 	return {
@@ -83,7 +86,7 @@ function itemDto(issue: Issue, file: string, snapshot: IssueReadSnapshot, full: 
 		...(anchor !== undefined && { anchor }), ...(profileId !== undefined && { profileId }),
 		...(profileLabel !== undefined && { profileLabel }), ...(metadata !== undefined && { metadata }),
 		...(relatedLocations !== undefined && { relatedLocations: relatedLocations.map(loc =>
-			locationDto(loc, checkedFile(loc.uri, snapshot.project), snapshot.project.root)) }),
+			locationDto(loc, loc.uri === location.uri ? file : relatedFiles.getOrCompute(loc.uri))) }),
 		...(propertyDifferences !== undefined && { propertyDifferences: propertyDifferences.map(
 			({ propertyKey, message, actual, expected }) => ({ propertyKey, message, actual, expected })) }),
 		...(propertyFindings !== undefined && { propertyFindings: propertyFindings.map(
@@ -127,6 +130,7 @@ function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: r
 	const positionCount = issuePositionCount + unchecked.length;
 	const details = action === 'getIssueDetails';
 	const full = detail === 'full';
+	const relatedFiles = full ? createCache((uri: string) => checkedFile(uri, snapshot.project).relative) : undefined;
 	const base = {
 		status: 'ready', projectKey, checkMode, total, items: [], rules: {}, hasMore: false, ...(details && { notFoundIds: [] }),
 		...(unchecked.length && { unchecked: [], uncheckedTotal: unchecked.length }),
@@ -140,7 +144,7 @@ function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: r
 		let size = sizes[sizes.length - 1];
 		if (position < total) {
 			const { issue, file } = issues[position];
-			const dto = itemDto(issue, file, snapshot, full);
+			const dto = itemDto(issue, file, snapshot, relatedFiles);
 			size += JSON.stringify(dto).length + (items.length ? 1 : 0);
 			if (!rules.has(issue.ruleId)) {
 				const rule = ruleDto(issue, descriptors.get(issue.ruleId)!, full);
@@ -229,8 +233,8 @@ function readyPage(snapshot: IssueReadSnapshot, request: IssueRequest, offset: n
 		if (previous && previous.issue.location.uri === issue.location.uri) {
 			selected.push({ issue, file: previous.file, fileKey: previous.fileKey });
 		} else {
-			const file = checkedFile(issue.location.uri, project);
-			selected.push({ issue, file, fileKey: keyOfPath(file) });
+			const { absolute, relative } = checkedFile(issue.location.uri, project);
+			selected.push({ issue, file: relative, fileKey: keyOfPath(absolute) });
 		}
 	}
 	const requestedPairs = missing && new Set(selected.map(({ issue }) => JSON.stringify([issue.ruleId, issue.targetKey])));
