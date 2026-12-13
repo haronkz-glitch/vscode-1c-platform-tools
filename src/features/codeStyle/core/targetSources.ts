@@ -20,6 +20,7 @@ export type Dependency = { uri: string; version: string | null; generation: numb
 type ConfigurationRead = { generation: number; version: string; data: Promise<ConfigurationProperties> };
 export type ConfigurationCache = Map<string, ConfigurationRead>;
 type RelatedFile = { generation: number; version: Promise<string>; missing?: true; snapshot?: Promise<DependencySnapshot> };
+type MetadataReader = { uris: Set<string>; fileVersion: (uri: string) => Promise<string> };
 
 async function resource<T>(read: () => Promise<T>): Promise<Resource<T>> {
 	try { return { ok: true, value: await read() }; }
@@ -41,10 +42,11 @@ export class TargetSources {
 	private readonly rights = new Map<string, Promise<RoleRightsRead>>();
 	private commonModuleFlags?: Promise<CommonModuleFlagsRead>;
 	private readonly related = new Map<string, RelatedFile>();
-	private readonly metadataDependencies = new Map<string, Set<string>>();
+	private readonly documentReaders = new WeakMap<object, MetadataReader>();
+	private readonly metadataDependencies = new Map<string, Set<ReadonlySet<string>>>();
 	private readonly queryReads = new Map<string, { uris: ReadonlySet<string>; result: Promise<SourceValue> }>();
 	private readonly queryTables = new Map<string, QueryTableSchema>();
-	private readonly metadataReads = new Map<string, { uris: ReadonlySet<string>; result: Promise<SourceValue> }>();
+	private readonly metadataReads = new Map<string, { groups: ReadonlySet<string>[]; result: Promise<SourceValue> }>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
 		private readonly provider: SourceProvider, private readonly generationOf: (uri: string) => number,
@@ -114,7 +116,7 @@ export class TargetSources {
 		};
 	}
 
-	private metadataConsumer(): { uris: Set<string>; fileVersion: (uri: string) => Promise<string> } {
+	private metadataConsumer(): MetadataReader {
 		const uris = new Set<string>();
 		return { uris, fileVersion: async raw => {
 			const uri = canonicalFileUri(raw);
@@ -126,6 +128,14 @@ export class TargetSources {
 				throw error;
 			}
 		} };
+	}
+
+	private documentVersions(snapshot: object, groups: ReadonlySet<string>[]) {
+		let reader = this.documentReaders.get(snapshot);
+		if (!reader) { this.documentReaders.set(snapshot, reader = this.metadataConsumer()); }
+		// Разворачиваем общий набор документов один раз на правило при сборе зависимостей.
+		groups.push(reader.uris);
+		return reader.fileVersion;
 	}
 
 	private async roleRights(ref: MetadataObjectRef | undefined, token: vscode.CancellationToken): Promise<RoleRightsRead> {
@@ -221,6 +231,7 @@ export class TargetSources {
 		let pending = this.metadataReads.get(key);
 		if (!pending) {
 			const dependencies = this.metadataConsumer();
+			const groups: ReadonlySet<string>[] = [dependencies.uris];
 			const { fileVersion } = dependencies;
 			const { project, target, provider } = this;
 			const unavailable = { status: 'skipped' as const, reason: 'Источник метаданных недоступен.' };
@@ -231,7 +242,7 @@ export class TargetSources {
 						return await provider.readMetadataProperties?.(project, target, req.object, fileVersion, runToken, dependencies, req.selection) ?? unavailable;
 					case 'readMetadataRelations':
 						return await provider.readMetadataRelations?.(project, target, req.object, req.relationKind, req.direction,
-							fileVersion, runToken, dependencies) ?? unavailable;
+							fileVersion, runToken, { documentVersions: snapshot => this.documentVersions(snapshot, groups) }) ?? unavailable;
 					case 'readMetadataOwner': return await provider.readMetadataOwner?.(project, target, fileVersion, runToken, dependencies) ?? unavailable;
 					case 'readMetadataMembers':
 						return await provider.readMetadataMembers?.(project, target, req.object, req.section, fileVersion, runToken,
@@ -243,14 +254,14 @@ export class TargetSources {
 				if (!isStaleSource(error)) { this.metadataReads.delete(key); }
 				throw error;
 			});
-			pending = { uris: dependencies.uris, result };
+			pending = { groups, result };
 			this.metadataReads.set(key, pending);
 		}
 		const result = await pending.result;
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		let dependencies = this.metadataDependencies.get(ruleId);
 		if (!dependencies) { this.metadataDependencies.set(ruleId, dependencies = new Set()); }
-		for (const uri of pending.uris) { dependencies.add(uri); }
+		for (const group of pending.groups) { dependencies.add(group); }
 		return req.kind === 'readMetadataMembers' ? omittedKnownMembers(req, result) : result;
 	}
 
@@ -337,7 +348,8 @@ export class TargetSources {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
 		}
 		const used = new Set(pair.usedRelatedUris);
-		const metadataUris = new Set(this.metadataDependencies.get(pair.ruleId));
+		const groups = new Set(this.metadataDependencies.get(pair.ruleId));
+		const metadataUris = new Set<string>();
 		if (pair.usedCommonModuleFlags) {
 			if (!this.commonModuleFlags) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос флагов модуля.'); }
 			for (const uri of (await this.commonModuleFlags).uris) { metadataUris.add(uri); }
@@ -350,7 +362,10 @@ export class TargetSources {
 		for (const key of pair.usedMetadataReads ?? []) {
 			const read = this.metadataReads.get(key);
 			if (!read) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос метаданных.'); }
-			for (const uri of read.uris) { metadataUris.add(uri); }
+			for (const group of read.groups) { groups.add(group); }
+		}
+		for (const group of groups) {
+			for (const uri of group) { metadataUris.add(uri); }
 		}
 		for (const uri of metadataUris ?? []) { used.add(uri); }
 		for (const uri of pair.usedRoleUris ?? []) { used.add(uri); }

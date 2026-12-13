@@ -5,7 +5,8 @@ import { documentMovements } from './documentMovements';
 import { persistedVersion } from '../core/sourceVersion';
 import { order, resolve, stale, type Item } from './metadataInventory';
 import { checkCancellation, shared } from './sharedMetadataRead';
-import type { MetadataDirection, MetadataObjectIdentity, MetadataObjectRef, MetadataRelationsReadResult, ProjectRef, TargetDescriptor } from '../core/types';
+import type { MetadataDirection, MetadataObjectIdentity, MetadataObjectRef, MetadataRelationsConsumer,
+	MetadataRelationsReadResult, ProjectRef, TargetDescriptor } from '../core/types';
 import { metadataCompositionIncomplete as incomplete } from './metadataMemberProjection';
 import type { MetadataSourceProvider } from './metadataSource';
 import { isAdopted } from '../../metadata/isAdopted';
@@ -43,7 +44,7 @@ export class MetadataConsumers {
 	}
 
 	async relations(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef, relationKind: 'documentPostingRegisters',
-		direction: MetadataDirection, fileVersion: FileVersion, token: Token, consumer?: object): Promise<MetadataRelationsReadResult> {
+		direction: MetadataDirection, fileVersion: FileVersion, token: Token, consumer?: MetadataRelationsConsumer): Promise<MetadataRelationsReadResult> {
 		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token, consumer, ref);
 		if (!composition) { return unavailable; }
 		const item = resolve(composition, ref);
@@ -75,14 +76,17 @@ export class MetadataConsumers {
 			}
 			objects.sort(order);
 		} else {
-			let pending = consumer && composition.consumers.get(consumer);
-			if (pending?.fileVersion !== fileVersion) {
-				const index = this.captureRelations(project, composition, fileVersion, token, view).catch(error => {
-					if (consumer && composition.consumers.get(consumer)?.index === index) { composition.consumers.delete(consumer); }
+			const documents = consumer?.documentVersions?.(composition);
+			const scope = documents ?? consumer;
+			const versions = documents ?? fileVersion;
+			let pending = scope && composition.consumers.get(scope);
+			if (pending?.fileVersion !== versions) {
+				const index = this.captureRelations(project, composition, versions, token, view).catch(error => {
+					if (scope && composition.consumers.get(scope)?.index === index) { composition.consumers.delete(scope); }
 					throw error;
 				});
-				pending = { fileVersion, index };
-				if (consumer) { composition.consumers.set(consumer, pending); }
+				pending = { fileVersion: versions, index };
+				if (scope) { composition.consumers.set(scope, pending); }
 			}
 			const index = await pending.index;
 			complete &&= index.incomingComplete;

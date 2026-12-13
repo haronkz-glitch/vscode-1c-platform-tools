@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { CancellationTokenSource } from 'vscode';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { RuleDefinition } from '../../features/codeStyle/core/types';
@@ -301,6 +302,71 @@ suite('Code Style #53: состав и связи', () => {
 		checks.length = 0;
 		await provider.readMetadataRelations(e.project, e.target, b, relation, 'incoming', uri => version(uri), token, consumer);
 		assert.deepEqual([checks.includes(doc.uri), checks.length, reads.length], [true, 3, 2]);
+	});
+
+	test('На одной цели входящие разных снимков и узкие запросы не обмениваются зависимостями', async () => {
+		const { provider, add, snapshot } = await fixture(e);
+		const base = await add(sale, { document: { posting: 'ALLOW', registerRecords: [a] } });
+		const layer = await add(sale, { document: { registerRecords: [b] } }, 'x');
+		const other = await add('Document.Other', { document: { registerRecords: [] } }, 'y');
+		const first = await add(a, {}), second = await add(b, {});
+		const local = { ...snapshot, documents: snapshot.documents.filter(item => item.object.sourceKey === 'cf'),
+			relations: new Map(), consumers: new WeakMap() };
+		provider.composition.snapshot = async (_project, _target, _version, _token, _consumer, ref) =>
+			typeof ref === 'object' && ref.view === 'local' ? local : snapshot;
+		const scripts = ['composed', 'local', 'narrow'].map(id => rule(id, {
+			requires: ['metadata.relations', 'metadata.properties', 'metadata.members'],
+			async check({ metadata }) {
+				if (id === 'narrow') {
+					await metadata.properties(sale, { select: ['document.posting'] });
+					await metadata.relations(sale, relation, 'outgoing');
+					await metadata.members(first, { select: 'presence', names: ['Recorder'] });
+				} else {
+					const ref = id === 'local' ? { ...second, view: 'local' as const } : second;
+					const result = await metadata.relations(ref, relation, 'incoming');
+					assert.ok(result.status === 'ready');
+					assert.deepEqual(result.objects.map(object => object.fullName), id === 'local' ? [] : [sale]);
+				}
+				return [];
+			},
+		}));
+		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
+			{ composed: effective, local: effective, narrow: effective }, token, () => 0);
+		const expected = [[base, layer, other, second], [base, second], [base, layer, first, second]];
+		assert.deepEqual(pairs.map(pair => pair.status), ['completed', 'completed', 'completed']);
+		assert.deepEqual(pairs.map(pair => new Set(pair.dependencies.map(dep => dep.uri))),
+			expected.map(objects => new Set(objects.map(object => canonicalFileUri(object.uri)))));
+	});
+
+	test('Отмена потребителя и временный отказ не мешают следующему правилу получить связи', async () => {
+		for (const cancel of [false, true]) {
+			const { provider, add } = await fixture(e);
+			const doc = await add(sale, { document: { registerRecords: [a, b] } });
+			await add(a, {}); await add(b, {});
+			const first = new CancellationTokenSource();
+			const read = provider.read;
+			let attempts = 0;
+			provider.read = async (...args) => {
+				if (!attempts++) {
+					if (!cancel) { throw new Error('Temporary failure'); }
+					first.cancel();
+				}
+				return read(...args);
+			};
+			const scripts = ['first', 'second'].map(id => rule(id, { requires: ['metadata.relations'], async check({ metadata }) {
+				const result = await metadata.relations(id === 'first' ? a : b, relation, 'incoming');
+				assert.ok(result.status === 'ready' && result.complete);
+				assert.deepEqual(result.objects.map(object => object.fullName), [sale]);
+				return [];
+			} }));
+			try {
+				const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
+					{ first: effective, second: effective }, token, () => 0, id => id === 'first' ? first.token : token);
+				assert.deepEqual(pairs.map(pair => pair.status), [cancel ? 'cancelled' : 'error', 'completed']);
+				assert.equal(attempts, cancel ? 1 : 2);
+				assert.ok(pairs[1].dependencies.some(dep => dep.uri === canonicalFileUri(doc.uri)));
+			} finally { first.dispose(); }
+		}
 	});
 
 	test('Пустой и неполный набор регистраторов оставляет неизвестность', async () => {

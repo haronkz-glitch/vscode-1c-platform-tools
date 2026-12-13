@@ -229,6 +229,10 @@ export interface MetadataMemberConsumer {
 	readonly metadataTarget: object;
 }
 
+export interface MetadataRelationsConsumer {
+	documentVersions?(snapshot: object): (uri: string) => Promise<string>;
+}
+
 export interface SourceProvider {
 	readonly kind: SourceKind;
 	readCommonModuleFlags?(project: ProjectRef, target: TargetDescriptor, name: string, uri: string,
@@ -255,7 +259,7 @@ export interface SourceProvider {
 		selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
 	readMetadataRelations?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection, fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken,
-		consumer?: object): Promise<MetadataRelationsReadResult>;
+		consumer?: MetadataRelationsConsumer): Promise<MetadataRelationsReadResult>;
 	readQueryTable?(project: ProjectRef, target: TargetDescriptor, name: readonly string[],
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object): Promise<QueryTableSchema | undefined>;
 	readQueryFieldType?(project: ProjectRef, target: TargetDescriptor, table: QueryTableSchema, field: QueryTableField,
