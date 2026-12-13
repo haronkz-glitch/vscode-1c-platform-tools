@@ -1,9 +1,10 @@
 import { followQueryPath, schemaField, type QueryPath, type QueryPathProof } from './queryFieldPath';
 import type { QueryMetadata } from './queryMetadata';
+import { findColumnDetail } from './queryColumnIndex';
 import type { QueryGuard } from './queryTypeRestrictions';
 import type { QueryTableField, QueryTableSchema } from './queryTableSchema';
 import type {
-	QueryColumnDetail, QueryColumns, QueryFieldBinding, QueryNameCandidate, QueryNameProblem, QueryNameSection, QuerySourceAccess,
+	QueryColumns, QueryFieldBinding, QueryNameCandidate, QueryNameProblem, QueryNameSection, QuerySourceAccess,
 } from './sourceResolutionTypes';
 import type { QueryBranch, QueryIdentifier, QueryName, QuerySource } from './types';
 
@@ -246,11 +247,6 @@ function sourceField(source: Source, name: string): QueryPathProof {
 	return { state: canProvide(source, name) ? 'possible' : 'impossible' };
 }
 
-export function findColumnDetail(columns: QueryColumns | undefined, name: string): QueryColumnDetail | undefined {
-	return columns?.details?.find(column => column.name.toLowerCase() === name)
-		?? columns?.details?.find(column => column.nameEn?.toLowerCase() === name);
-}
-
 function unknown(field: QueryName, candidates: readonly Source[], uncertainOuter: boolean,
 	kind: 'not-found' | 'indeterminate'): FieldResolution {
 	return {
@@ -289,8 +285,7 @@ function hasColumn(source: Source, name: string): boolean {
 function nameCandidate(source: Source, interpretation: QueryNameCandidate['interpretation'], fieldPath: readonly string[]): QueryNameCandidate {
 	const origin = source.access.source;
 	const qualifier = sourceQualifier(origin).map(part => part.text);
-	const range = origin.alias?.range ?? source.columns?.details?.find(column =>
-		column.name.toLowerCase() === fieldPath[0]?.toLowerCase())?.declarationRange;
+	const range = origin.alias?.range ?? findColumnDetail(source.columns, fieldPath[0]?.toLowerCase(), true)?.declarationRange;
 	return {
 		interpretation, sourceId: source.access.id, sourceLabel: qualifier.join('.') || 'Вложенный запрос', fieldPath,
 		...(interpretation === 'qualified' && { qualifier, qualifierKind: origin.alias ? 'explicit-alias' : 'source-name' }),

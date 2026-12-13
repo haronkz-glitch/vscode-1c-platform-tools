@@ -31,3 +31,9 @@ export function storedFieldPath(collection: StoredFieldCollection, name: string,
 export function storedFieldTypeKey(collection: StoredFieldCollection, name: string, tabularSectionName?: string): string {
 	return `${storedFieldPath(collection, name, tabularSectionName)}.type`;
 }
+
+export function memberPath(kind: string, name: string, section?: string): string {
+	if (kind === 'table') { return tabularSectionPath(name); }
+	const collection = section ? 'attributes' : storedFieldCollection(kind);
+	return collection ? storedFieldPath(collection, name, section) : itemPath(kind, name);
+}

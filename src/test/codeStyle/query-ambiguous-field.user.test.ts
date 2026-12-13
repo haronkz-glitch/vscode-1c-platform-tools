@@ -22,6 +22,16 @@ function contextFor(result: QueryMetadataAnalysisResult): Context {
 }
 
 suite('Code Style: пользовательское правило query-ambiguous-field', () => {
+	test('#53: звёздочка в ВТ и повторный псевдоним в самосоединении', async () => {
+		const text = queryModule(`ВЫБРАТЬ Н.* ПОМЕСТИТЬ ВТ ИЗ ${items} КАК Н;\nВЫБРАТЬ Код ИЗ ВТ КАК Н, ВТ КАК М`);
+		const result = await analyzeModule(text);
+		assert.equal(result.status, 'ready');
+		const issues = await rule.check(contextFor(result));
+		assert.ok(Array.isArray(issues));
+		assert.deepEqual(issues.map(issue => rangeText(text, issue.location.range)), ['Код']);
+		assert.match(issues[0].message, /«Н» и «М»/u);
+	});
+
 	test('R35 S12–13: независимые диапазоны в CRLF, удвоенные кавычки и изолированный пропуск', async () => {
 		const text = [
 			'Процедура Тест()',

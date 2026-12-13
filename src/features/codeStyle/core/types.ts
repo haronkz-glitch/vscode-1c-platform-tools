@@ -82,7 +82,19 @@ export interface TargetSnapshot {
 	readonly dto?: MetadataProperties;
 }
 export type MetadataProperties = Readonly<Record<string, unknown>> & {
+	readonly catalog?: Readonly<Record<string, unknown>> & {
+		readonly codeLength?: string | number;
+		readonly codeType?: 'STRING' | 'NUMBER';
+		readonly descriptionLength?: string | number;
+		readonly hierarchical?: boolean;
+		readonly hierarchyType?: 'HIERARCHY_FOLDERS_AND_ITEMS' | 'HIERARCHY_OF_ITEMS';
+		readonly limitLevelCount?: boolean;
+		readonly levelCount?: string | number;
+		readonly foldersOnTop?: boolean;
+	};
 	readonly document?: Readonly<Record<string, unknown>> & {
+		readonly numberLength?: string | number;
+		readonly numberType?: 'STRING' | 'NUMBER';
 		readonly posting?: 'ALLOW' | 'DENY';
 		readonly postInPrivilegedMode?: boolean;
 		readonly unpostInPrivilegedMode?: boolean;
@@ -90,10 +102,22 @@ export type MetadataProperties = Readonly<Record<string, unknown>> & {
 	};
 	readonly register?: Readonly<Record<string, unknown>> & {
 		readonly writeMode?: 'INDEPENDENT' | 'RECORDER_SUBORDINATE';
+		readonly informationRegisterPeriodicity?: 'NONPERIODICAL' | 'RECORDER_POSITION' | 'SECOND' | 'DAY' | 'MONTH' | 'QUARTER' | 'YEAR';
 	};
+	readonly commonModule?: Readonly<Record<string, unknown>> & {
+		readonly clientManagedApplication?: boolean;
+		readonly clientOrdinaryApplication?: boolean;
+		readonly server?: boolean;
+		readonly serverCall?: boolean;
+		readonly externalConnection?: boolean;
+		readonly global?: boolean;
+		readonly privileged?: boolean;
+		readonly returnValuesReuse?: 'DONT_USE' | 'DURING_REQUEST' | 'DURING_SESSION';
+	};
+	readonly scalars?: Readonly<Record<string, string | boolean | number>>;
 } & (
 	{ readonly name: string; readonly version: string } |
-	{ readonly kind: string; readonly internalName: string; readonly commonModule?: Readonly<Record<string, unknown>> }
+	{ readonly kind: string; readonly internalName: string }
 );
 
 export interface MetadataProvenance {
@@ -125,8 +149,7 @@ export interface MetadataAlternativeSelection {
 }
 export type MetadataMembersSelection = { readonly select: 'names' } |
 	{ readonly select: 'presence' | 'types'; readonly names: readonly string[] };
-export const metadataPropertyPaths = ['register.writeMode', 'document.posting', 'document.postInPrivilegedMode', 'document.unpostInPrivilegedMode'] as const;
-export interface MetadataPropertiesSelection { readonly select: readonly typeof metadataPropertyPaths[number][] }
+export interface MetadataPropertiesSelection { readonly select: readonly import('./metadataPropertySelection').MetadataPropertyPath[] }
 export type MetadataDirection = 'incoming' | 'outgoing';
 type MetadataSkipped = { readonly status: 'skipped'; readonly reason: string };
 export type MetadataObjectListResult = MetadataSkipped |
@@ -202,6 +225,10 @@ export interface WorkerBslReadPlan {
 	readonly fsPath: string;
 }
 
+export interface MetadataMemberConsumer {
+	readonly metadataTarget: object;
+}
+
 export interface SourceProvider {
 	readonly kind: SourceKind;
 	readCommonModuleFlags?(project: ProjectRef, target: TargetDescriptor, name: string, uri: string,
@@ -213,7 +240,7 @@ export interface SourceProvider {
 	readMetadataOwner?(project: ProjectRef, target: TargetDescriptor, fileVersion: (uri: string) => Promise<string>,
 		token: vscode.CancellationToken, consumer?: object): ReturnType<MetadataApi['owner']>;
 	readMetadataMembers?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef, section: string | undefined,
-		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: MetadataMemberConsumer,
 		selection?: MetadataMembersSelection): Promise<MetadataMembersReadResult>;
 	resolveMetadataType?(project: ProjectRef, target: TargetDescriptor, description: MetadataTypeDescription | MetadataTypeAddress, fileVersion: (uri: string) => Promise<string>,
 		token: vscode.CancellationToken, consumer?: object): Promise<MetadataResolvedTypeResult>;

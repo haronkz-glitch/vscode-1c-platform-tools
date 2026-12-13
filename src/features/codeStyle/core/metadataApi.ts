@@ -4,7 +4,7 @@ import { freezeSnapshot } from './freezeSnapshot';
 import { scopedMembers } from './metadataApiMembers';
 import { comparePlatformToolsVersions } from './ruleVersions';
 import { isMetadataRepresentation, metadataIdentifier, validMembersSelection, validMetadataRef, validMetadataTypeAddress,
-	validPropertiesSelection, validTypeDescription, type RequestSource } from './targetData';
+	propertiesSelection, validTypeDescription, type RequestSource } from './targetData';
 import type { MetadataAlternativeSelection, MetadataApi, MetadataMembersReadResult, MetadataMembersSelection, MetadataObjectListResult, MetadataObjectRef,
 	MetadataPropertiesReadResult, MetadataRelationsReadResult, MetadataResolvedTypeResult, TargetDescriptor } from './types';
 
@@ -14,35 +14,39 @@ export function metadataReference(ref: MetadataObjectRef): MetadataObjectRef {
 	return typeof ref === 'string' ? ref : { sourceKey: ref.sourceKey, targetKey: ref.targetKey, ...(ref.view && { view: ref.view }) };
 }
 
-export function rememberMetadataTypes(value: unknown, types: WeakSet<object>): void {
-	const visited = new WeakSet<object>();
-	const stack = [value];
-	while (stack.length) {
-		const item = stack.pop();
-		if (item === null || typeof item !== 'object' || visited.has(item)) { continue; }
-		visited.add(item);
-		if ('declaration' in item && 'alternatives' in item && 'incomplete' in item && 'composite' in item) { types.add(item); }
-		for (const child of Object.values(item)) { stack.push(child); }
+export class MetadataTypes {
+	readonly known = new WeakSet<object>();
+	private readonly visited = new WeakSet<object>();
+
+	remember(value: unknown): void {
+		const stack = [value];
+		while (stack.length) {
+			const item = stack.pop();
+			if (item === null || typeof item !== 'object' || this.visited.has(item)) { continue; }
+			this.visited.add(item);
+			if ('declaration' in item && 'alternatives' in item && 'incomplete' in item && 'composite' in item) { this.known.add(item); }
+			for (const child of Object.values(item)) { stack.push(child); }
+		}
 	}
 }
 
 type MetadataMethods = Omit<MetadataApi, 'roleRights'>;
 
-export function metadataMethods(target: TargetDescriptor, ruleId: string, source: RequestSource, known: WeakSet<object>,
+export function metadataMethods(target: TargetDescriptor, ruleId: string, source: RequestSource, types: MetadataTypes,
 	assertActive: () => void, track: <T>(promise: Promise<T>) => Promise<T>, minimumVersion = '0.9.40-rev8'): MetadataMethods {
 	const supported = target.sourceKind === 'bsl' || target.sourceKind === 'metadata';
 	const legacy = (comparePlatformToolsVersions(minimumVersion, '0.9.40-rev9') ?? -1) < 0;
 	const read = <T>(promise: Promise<T>): Promise<T> => promise.then(result => {
 		assertActive();
 		const snapshot = freezeSnapshot(result);
-		rememberMetadataTypes(snapshot, known);
+		types.remember(snapshot);
 		return snapshot;
 	});
 	const scoped = scopedMembers((ref, section, selection) => read(source(ruleId, {
 		kind: 'readMetadataMembers', object: metadataReference(ref), ...(section && { section }), ...(selection && { selection }),
 	}) as Promise<MetadataMembersReadResult>));
 	const typeReads = new Map<string, Promise<MetadataResolvedTypeResult>>();
-	const isKnown = (type: unknown): type is MetadataValueType => !!type && typeof type === 'object' && known.has(type);
+	const isKnown = (type: unknown): type is MetadataValueType => !!type && typeof type === 'object' && types.known.has(type);
 	const ready = (type: MetadataValueType): Promise<MetadataResolvedTypeResult> =>
 		read(Promise.resolve({ status: 'ready', type, complete: type.complete, incomplete: type.incomplete[0] }));
 	const members = ((ref: MetadataObjectRef | MetadataValueType, selection?: MetadataMembersSelection) =>
@@ -65,8 +69,10 @@ export function metadataMethods(target: TargetDescriptor, ruleId: string, source
 		})()),
 		properties: (ref, selection) => track((async () => {
 			assertActive();
-			if (!supported || !validMetadataRef(ref) || selection !== undefined && !validPropertiesSelection(selection)) { return skipped; }
-			return await read(source(ruleId, { kind: 'readMetadataProperties', object: metadataReference(ref), ...(selection && { selection }) }) as
+			const selected = propertiesSelection(selection);
+			if (!supported || !validMetadataRef(ref) || selection !== undefined && !selected) { return skipped; }
+			return await read(source(ruleId, { kind: 'readMetadataProperties', object: metadataReference(ref),
+				...(selected && { selection: selected }) }) as
 				Promise<MetadataPropertiesReadResult>);
 		})()),
 		relations: (ref, relationKind, direction) => track((async () => {

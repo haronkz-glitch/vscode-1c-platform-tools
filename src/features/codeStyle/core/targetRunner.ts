@@ -9,13 +9,13 @@ import { unwrapGroups } from '../analysis/sdbl/rowBounds';
 import type { QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact, QuerySemanticOptions } from '../analysis/sdbl/semanticTypes';
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/types';
 import { freezeSnapshot } from './freezeSnapshot';
-import { metadataMethods, metadataReference, rememberMetadataTypes } from './metadataApi';
+import { metadataMethods, metadataReference, MetadataTypes } from './metadataApi';
 import { metadataMemberTransport } from './metadataMemberTransport';
-import { roleRightsResult, validRoleRightsSelection, type RoleRightsSelection } from './roleRights';
+import { roleRightsResult, selectRoleRights, validRoleRightsSelection, type RoleRightsSelection } from './roleRights';
 import { metadataRequestKey, validMetadataRef } from './targetData';
 import type { MetadataApi, MetadataObjectRef } from './types';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
-import { SourceDataError, sourceError } from './sourceError';
+import { isStaleSource, SourceDataError, sourceError } from './sourceError';
 import { comparePlatformToolsVersions } from './ruleVersions';
 import type { CommonModuleFlagsRead, CompactIssue, RequestSource, Resource, RoleRightsRead, RuleBinding, SourceValue, TargetData, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, PairStatus, RuleContext,
@@ -73,6 +73,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		return value;
 	};
 	const rights = new Map<string, Promise<RoleRightsRead>>();
+	const fullRights = new Map<string, RoleRightsRead>();
 	let detail: Promise<TargetSnapshot> | undefined;
 	let configuration: Promise<ConfigurationProperties> | undefined;
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
@@ -82,7 +83,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	const metadataTransport = metadataMemberTransport(source);
 	const { moduleInfo } = createModuleInfo(project, target);
 	let commonModuleFlags: Promise<CommonModuleFlagsRead> | undefined;
-	const knownMetadataTypes = new WeakSet<object>();
+	const knownMetadataTypes = new MetadataTypes();
 	const related = new Map<string, Promise<DependencySnapshot>>();
 	for (const ref of rules) {
 		const { id: ruleId, definitionRevision, settings } = ref;
@@ -135,7 +136,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		function semantics(options?: QuerySemanticOptions): Promise<QuerySemanticAnalysisResult> {
 			return trackAnalysis(unsupportedQuery, async () => {
 				const result = await querySemantics(ruleId, getQueryAnalysis, usedQueryReads, options);
-				rememberMetadataTypes(result, knownMetadataTypes);
+				knownMetadataTypes.remember(result);
 				return result;
 			});
 		}
@@ -146,7 +147,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			let result = metadataReads.get(key);
 			if (!result) {
 				result = metadataTransport(id, request).then(freezeSnapshot).catch(error => {
-					if (sourceError(error).code === 'cancelled') { metadataReads.delete(key); }
+					if (!isStaleSource(error)) { metadataReads.delete(key); }
 					throw error;
 				});
 				metadataReads.set(key, result);
@@ -210,14 +211,19 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 						}
 						const ref = object && metadataReference(object);
 						const normalized = selection && { names: [...new Set(selection.names.map(name => name.toLowerCase()))].sort() };
-						const key = JSON.stringify([typeof ref === 'string' ? ref.toLowerCase() : ref ?? null, normalized]);
+						const role = JSON.stringify(typeof ref === 'string' ? ref.toLowerCase() : ref ?? null);
+						const key = JSON.stringify([role, normalized]);
 						let read = rights.get(key);
 						if (!read) {
-							read = (source(ruleId, { kind: 'readRoleRights', ...(ref && { object: ref }),
-								...(normalized && { selection: normalized }) }) as Promise<RoleRightsRead>).then(freezeSnapshot);
+							const full = normalized && fullRights.get(role);
+							read = full ? Promise.resolve({ uris: full.uris, snapshot: freezeSnapshot(selectRoleRights(full.snapshot, normalized.names)) }) :
+								(source(ruleId, { kind: 'readRoleRights', ...(ref && { object: ref }),
+									...(normalized && { selection: normalized }) }) as Promise<RoleRightsRead>).then(freezeSnapshot);
 							rights.set(key, read);
 						}
-						const { snapshot, uris } = await read;
+						const result = await read;
+						const { snapshot, uris } = result;
+						if (!normalized && snapshot.status === 'ready') { fullRights.set(role, result); }
 						assertActive();
 						if (!revision9 && snapshot.status === 'ready' && snapshot.incomplete?.key === 'role-rights-source-unverified') {
 							throw new SourceDataError('ruleApiMigrationRequired', 'Обновите скрипт правила для работы с неполными правами роли в 0.9.40-rev9.');

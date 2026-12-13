@@ -1,15 +1,17 @@
 import { declaredMembers } from '../analysis/metadata/metadataMembers';
+import { memberPath, tabularSectionPath } from '../core/metadataPropertyKeys';
 import type { MetadataProperties } from '../core/types';
 import type { Item } from './metadataInventory';
 import { typeDescription, typeRecord } from '../analysis/metadata/resolveTypes';
 import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import type { MetadataGroup } from './metadataComposition';
-import { commonAttributeUse, effectiveProperties } from './metadataEffectiveProperties';
+import { commonAttributeUse, effectiveProperties, memberTypeConflict } from './metadataEffectiveProperties';
+import { numberingType } from './standardNumbering';
 
 const commonOwners = new Set(['Catalog', 'Document', 'ChartOfCharacteristicTypes', 'ChartOfAccounts', 'ChartOfCalculationTypes',
 	'ExchangePlan', 'BusinessProcess', 'Task', 'InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister']);
 
-// Свойство задаёт видимость, а имена и типы остаются из соответствующей схемы языка запросов.
+// Слой свойства определяет, в какой схеме SDBL проверять видимость поля.
 const standardProperties = new Map([
 	['Code', 'codeLength'], ['Description', 'descriptionLength'], ['Number', 'numberLength'],
 	['Parent', 'hierarchical'], ['IsFolder', 'hierarchical'], ['Owner', 'owners'], ['Posted', 'posting'],
@@ -18,6 +20,9 @@ const standardProperties = new Map([
 
 type Tables = readonly QueryTableSchema[] | undefined;
 type Common = ReadonlyMap<string, MetadataGroup | undefined>;
+
+// Причина нужна в Host при ленивой типизации, а не в передаваемой схеме имён.
+export const queryFieldConflicts = new WeakMap<QueryTableField, string>();
 
 function applyCommon(table: QueryTableSchema, fields: Map<string, QueryTableField>, common: Common): boolean {
 	if (!table.owner || !commonOwners.has(table.objectKind) || table.kind !== 'main' && table.kind !== 'virtual') { return true; }
@@ -62,34 +67,45 @@ export async function composeQueryTables(item: Item, read: (item: Item, properti
 	for (const [key, parts] of tables) {
 		const [base] = parts;
 		const section = base.kind === 'tabularSection' ? key.split('.')[2] : '';
-		if (section && effective?.conflicts.has(section)) { continue; }
+		const sectionPath = section && tabularSectionPath(section);
+		if (sectionPath && effective?.conflicts.has(sectionPath)) { continue; }
 		if (group && base.owner?.targetKey !== group.object.targetKey &&
-			(!section || effective?.origins.get(section)?.targetKey !== base.owner?.targetKey)) { continue; }
+			(!sectionPath || effective?.origins.get(sectionPath)?.targetKey !== base.owner?.targetKey)) { continue; }
 		const fields = new Map<string, QueryTableField>();
 		const members = new Map(effective?.changedTypes.size ? declaredMembers(effective.properties, section || undefined).fields
-			.map(member => [member.name.toLowerCase(), member]) : []);
+			.map(member => [memberPath(member.kind, member.name, section || undefined), member]) : []);
 		const prefix = base.objectKind.endsWith('Register') ? 'register.' :
 			base.objectKind[0].toLowerCase() + base.objectKind.slice(1) + '.';
 		for (const table of parts) {
 			for (const field of table.fields) {
 				const name = field.name.toLowerCase();
 				const source = (field.source ?? field.name).toLowerCase();
-				const path = (section ? section + '.' : '') + source;
 				if (field.kind === 'standard') {
-					const property = !section && field.nameEn && standardProperties.get(field.nameEn);
+					const alias = field.nameEn;
+					const property = !section && alias && standardProperties.get(alias);
 					const key = property && prefix + property;
 					if (key && effective?.conflicts.has(key)) { continue; }
 					const origin = key ? effective?.origins.get(key) : undefined;
 					if (origin ? table.owner?.targetKey !== origin.targetKey : table !== base) { continue; }
-					fields.set(name, field);
+					const stem = prefix + (alias === 'Code' ? 'code' : 'number');
+					if (base.kind === 'main' && (alias === 'Code' || alias === 'Number') && effective &&
+						(origin || ['Type', 'AllowedLength'].some(key => effective.origins.has(stem + key) || effective.conflicts.has(stem + key)))) {
+						const settings = typeRecord(effective.properties[prefix.slice(0, -1)]);
+						const { name: label, nameEn, kind, source, balance } = field;
+						fields.set(name, { name: label, nameEn, kind, source, balance, get type() { return numberingType(alias, settings); } });
+					} else { fields.set(name, field); }
 					continue;
 				}
+				const path = memberPath(field.kind, source, section || undefined);
 				if (effective?.conflicts.has(path)) { continue; }
 				if (table !== base && effective?.origins.get(path)?.targetKey !== table.owner?.targetKey) { continue; }
-				const member = effective?.changedTypes.has(path) && members.get(source);
-				if (member && table.kind !== 'virtual') {
+				const member = table.kind !== 'virtual' && effective?.changedTypes.has(path) && members.get(path);
+				const issue = effective?.conflicts.size && memberTypeConflict(effective.conflicts, path);
+				if (member || issue) {
 					const { name, nameEn, kind, source, balance } = field;
-					fields.set(name.toLowerCase(), { name, nameEn, kind, source, balance, get type() { return member.description(); } });
+					const column = { name, nameEn, kind, source, balance, get type() { return member ? member.description() : field.type; } };
+					if (issue) { queryFieldConflicts.set(column, issue); }
+					fields.set(name.toLowerCase(), column);
 				} else { fields.set(name, field); }
 			}
 		}

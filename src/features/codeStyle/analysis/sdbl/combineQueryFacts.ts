@@ -4,6 +4,12 @@ import type { QueryCondition, QueryScope } from './sourceResolutionTypes';
 
 type Ready = Extract<QuerySemanticAnalysisResult, { status: 'ready' }>;
 
+// Разрешение имён уже выполнено для остальных фактов. Меняется только выдача проблем.
+export function withoutNameProblems(result: Ready): Ready {
+	const { status, model, metadataMode, packages } = result;
+	return freezeSnapshot({ status, model, metadataMode, packages: packages.map(({ nameProblems: _problems, ...pkg }) => pkg) });
+}
+
 /** Single-fact models share syntax nodes. Their scopes use the same source IDs and instruction order. */
 export function combineQueryFacts(results: ReadonlyMap<QuerySemanticFact, QuerySemanticAnalysisResult>): QuerySemanticAnalysisResult {
 	const base = results.get('conditions') ?? results.get('selects') ?? results.get('expressionBindings') ?? results.values().next().value;

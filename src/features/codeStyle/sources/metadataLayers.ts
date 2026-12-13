@@ -1,29 +1,43 @@
 import { isAdopted } from '../../metadata/isAdopted';
 import { typeRecord } from '../analysis/metadata/resolveTypes';
-import type { MetadataProperties, MetadataProvenance } from '../core/types';
+import type { MetadataProvenance } from '../core/types';
 import type { Composition, MetadataGroup } from './metadataComposition';
 import type { Item } from './metadataInventory';
 
 type Layer = MetadataGroup['layers'][number];
 
-export function ownership(properties: MetadataProperties, kind: string, treeBelonging?: string) {
-	const group = properties[kind[0].toLowerCase() + kind.slice(1)];
-	const holders = [properties, typeRecord(properties.scalars), typeRecord(group), properties.register];
-	const belonging = [treeBelonging, ...holders.map(holder => holder?.objectBelonging ?? holder?.ObjectBelonging)]
-		.filter(value => value !== undefined && value !== null && value !== '');
-	const references = holders.map(holder => holder?.extendedConfigurationObject ?? holder?.ExtendedConfigurationObject)
-		.filter(value => value !== undefined && value !== null && value !== '');
+export function ownership(properties: Readonly<Record<string, unknown>>, kind?: string, treeBelonging?: string) {
+	const holders = [properties, typeRecord(properties.scalars)];
+	if (kind) { holders.push(typeRecord(properties[kind[0].toLowerCase() + kind.slice(1)]), typeRecord(properties.register)); }
+	const present = (value: unknown) => value !== undefined && value !== null && value !== '';
+	const values = (...keys: string[]) => holders.flatMap(holder => keys.map(key => holder[key])).filter(present);
+	const belonging = [treeBelonging, ...values('objectBelonging', 'ObjectBelonging')].filter(present);
+	const references = values('extendedConfigurationObject', 'ExtendedConfigurationObject');
 	return {
 		adopted: belonging.length > 0 && belonging.every(isAdopted),
 		own: !references.length && belonging.every(value => typeof value === 'string' && /^(own|native)$/iu.test(value)),
 		explicit: !!belonging.length,
+		uuids: values('uuid', 'UUID'),
 		references,
 	};
 }
 
-export function matchesOriginal(uuid: unknown, references: readonly unknown[]): boolean {
-	return references.every(value => typeof value === 'string' &&
-		(typeof uuid !== 'string' || !uuid || value.toLowerCase() === uuid.toLowerCase()));
+export function matchesOriginal(uuids: readonly unknown[], references: readonly unknown[]): boolean {
+	const ids = [...uuids, ...references];
+	const first = ids[0];
+	return !ids.length || typeof first === 'string' && !!first.trim() &&
+		ids.every(value => typeof value === 'string' && value.toLowerCase() === first.toLowerCase());
+}
+
+type Evidence = ReturnType<typeof ownership>;
+
+export function borrowingConflict(base: Evidence, candidates: Evidence[]) {
+	const disputed = !base.uuids.length && !matchesOriginal([], candidates.filter(item => item.adopted).flatMap(item => item.references));
+	return (item: Evidence) => {
+		if (!item.adopted) { return 'conflicting-owner'; }
+		if (disputed && item.references.length) { return 'conflicting-uuid'; }
+		if (!matchesOriginal(base.uuids, item.references) || !matchesOriginal(item.uuids, [])) { return 'uuid-mismatch'; }
+	};
 }
 
 /** Индекс выбирает кандидата. Сверка принадлежности и UUID нужна только для запрошенного имени. */
@@ -44,21 +58,21 @@ export function composeLayers(composition: Composition, requested: Item, candida
 			localOwnership.explicit && localOwnership.own;
 		if (!composition.complete && !ownExtensionObject) { issues.push('incomplete-inventory'); }
 		if (composition.unconfirmedSources.size) { issues.push('unconfirmed-source'); }
-		if (original && evidence(original).own) {
+		const base = original && evidence(original);
+		if (!matchesOriginal(localOwnership.uuids, [])) { issues.push('conflicting-uuid:' + requested.object.sourceKey); }
+		if (original && base?.own) {
 			const accepted = [original];
 			const referencesBySource = new Map(candidates.filter(layer => layer !== original).map(layer => [layer, evidence(layer)]));
-			const ids = new Set([...referencesBySource.values()].filter(value => value.adopted)
-				.flatMap(value => value.references).map(value => typeof value === 'string' && value.toLowerCase()));
-			for (const [layer, { adopted, references }] of referencesBySource) {
+			const conflict = borrowingConflict(base, [...referencesBySource.values()]);
+			for (const [layer, item] of referencesBySource) {
 				const sourceKey = layer.item.object.sourceKey;
-				if (!adopted) {
-					ownerStatus = 'ambiguous';
-					issues.push('conflicting-owner:' + sourceKey);
+				const issue = conflict(item);
+				if (issue) {
+					if (issue === 'conflicting-owner') { ownerStatus = 'ambiguous'; }
+					issues.push(issue + ':' + sourceKey);
 				}
-				else if (!original.properties.uuid && ids.size > 1 && references.length) { issues.push('conflicting-uuid:' + sourceKey); }
-				else if (!matchesOriginal(original.properties.uuid, references)) { issues.push('uuid-mismatch:' + sourceKey); }
 				else {
-					if (!references.length || !original.properties.uuid) { matchedByName.push(sourceKey); }
+					if (!item.references.length || !base.uuids.length) { matchedByName.push(sourceKey); }
 					accepted.push(layer);
 				}
 			}

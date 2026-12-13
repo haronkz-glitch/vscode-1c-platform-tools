@@ -6,7 +6,6 @@ import { cachedByFiles, fileFingerprint, runtimeSalt } from '../../metadata/mdSp
 import { hasAdoptedProperties } from '../../metadata/isAdopted';
 import { runMdSparrowParamsRead } from '../../metadata/mdSparrowParams';
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../../metadata/mdSparrowSchemaVersion';
-import { objectType, unknownType, valueType } from '../analysis/metadata/resolveTypes';
 import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import { SourceDataError, sourceError } from '../core/sourceError';
 import { persistedVersion } from '../core/sourceVersion';
@@ -15,7 +14,8 @@ import { bslSource } from './metadataOwnership';
 import { metadataSource, type Item } from './metadataInventory';
 import type { MetadataSourceProvider } from './metadataSource';
 import { fileUri, sameFile } from './projectSource';
-import { composeQueryTables } from './queryMetadataComposition';
+import { composeQueryTables, queryFieldConflicts } from './queryMetadataComposition';
+import { withTypeConflict } from './metadataEffectiveProperties';
 import { queryTableMatches, queryTables, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
 
 type FileVersion = (uri: string) => Promise<string>;
@@ -171,25 +171,20 @@ export class QueryMetadataSource {
 
 	async fieldType(project: ProjectRef, target: TargetDescriptor, table: QueryTableSchema, field: QueryTableField,
 		fileVersion: FileVersion, token: Token, consumer?: object): Promise<MetadataResolvedTypeResult> {
-		const direct = await this.metadata.objects.type(project, target, field.type ?? {}, fileVersion, token, consumer,
+		const number = table.kind === 'main' && table.owner?.kind === 'Document' && field.kind === 'standard' &&
+			field.nameEn?.toLowerCase() === 'number' ? await this.metadata.objects.documentNumberType(project, target, table.owner,
+				fileVersion, token, consumer) : undefined;
+		const direct = await this.metadata.objects.type(project, target, number ?? field.type ?? {}, fileVersion, token, consumer,
 			table.typeCompositions, table.owner);
-		if (direct.status !== 'ready' || direct.complete || field.kind !== 'standard' ||
-			field.nameEn?.toLowerCase() !== 'recorder' || !table.owner ||
-			!['InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister'].includes(table.owner.kind)) {
-			return direct;
+		if (direct.status !== 'ready') { return direct; }
+		const issue = queryFieldConflicts.get(field);
+		let type = direct.type;
+		if (issue) { type = withTypeConflict(type, issue); }
+		else if (field.kind === 'standard' && field.nameEn?.toLowerCase() === 'recorder' && table.owner) {
+			type = await this.metadata.consumers.recorderType(project, target, table.owner, type, fileVersion, token, consumer);
 		}
-		const relations = await this.metadata.consumers.relations(project, target, table.owner, 'documentPostingRegisters',
-			'incoming', fileVersion, token, consumer);
-		if (relations.status !== 'ready' || !relations.objects.length) { return direct; }
-		const alternatives = relations.objects.map(object => objectType('reference', object));
-		const matching = direct.type.alternatives.every(value => alternatives.some(alternative => alternative.key === value.key));
-		const remaining = relations.complete && matching && direct.type.declaration.entries.length === 0
-			? direct.type.incomplete.filter(reason => reason.key !== unknownType.key) : direct.type.incomplete;
-		const complete = relations.complete && matching && remaining.length === 0;
-		const type = { ...valueType(direct.type.declaration, [...direct.type.alternatives, ...alternatives],
-			[...remaining, ...(!relations.complete || !matching ? [relations.incomplete ?? unknownType] : [])]),
-			origins: [...direct.type.origins ?? [], { kind: 'relation' as const, name: 'documentPostingRegisters' }] };
-		return { status: 'ready', type, complete, incomplete: type.incomplete[0] };
+		else { return direct; }
+		return { status: 'ready', type, complete: type.complete, incomplete: type.incomplete[0] };
 	}
 
 	private async readTables(key: string, read: () => Promise<readonly QueryTableSchema[] | undefined>,

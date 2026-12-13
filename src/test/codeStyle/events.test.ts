@@ -16,6 +16,7 @@ import type { GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as projects from '../../features/codeStyle/sources/projectSource';
+import * as edtBindings from '../../features/codeStyle/sources/edtBindings';
 import * as roleRightsPath from '../../features/codeStyle/sources/roleRightsPath';
 import * as layout from '../../shared/projectLayout';
 import { logger } from '../../shared/logger';
@@ -114,6 +115,7 @@ suite('Code Style: события', () => {
 		}).map(([key, value]) => [key, { value, configurable: true }])));
 		const api = { ...vscode, workspace };
 		const dependencies = {
+			'../sources/edtBindings': edtBindings,
 			'../sources/roleRightsPath': roleRightsPath,
 			'node:path': path,
 			'node:fs/promises': { constants: { R_OK: 4 }, access: async () => {}, stat: async () => {
@@ -158,6 +160,67 @@ suite('Code Style: события', () => {
 		}
 		await e.cleanup();
 	});
+	test('#53 EDT: изменение только Base-Project и имени базы обновляет поколение раскладки', async () => {
+		const edt = (name: string, isExtension = false) => ({ dir: path.join(e.dir, name), format: 'edt' as const, name, isExtension });
+		e.project.layout.others.push(edt('A'), edt('B'), edt('Other'));
+		e.project.layout.extensions.push(edt('Ext', true), edt('Dependent', true));
+		await e.write('Dependent/DT-INF/PROJECT.PMF', 'Base-Project: A');
+		const manifest = 'Ext/DT-INF/PROJECT.PMF';
+		const uri = vscode.Uri.file(await e.write(manifest, 'Base-Project: A'));
+		layoutChanged.fire();
+		await settle();
+		const roots = new Map(projects.sourceRoots(e.project).map(source => [path.basename(path.dirname(source.root)), source]));
+		const commit = async (name: string) => {
+			const root = roots.get(name)!;
+			const file = await e.write(name + '/src/Module.bsl');
+			const target = { ...e.target, uri: projects.fileUri(file), sourceKey: root.key, sourceRoot: root.root,
+				targetKey: identity.targetKeyOf(root, 'bsl', file) };
+			const dependency = name === 'Dependent' ? 'A' : name;
+			const entry = projects.fileUri(await e.write(dependency + '/src/Configuration/Configuration.mdo'));
+			const ticket = e.store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
+				dependencies: [{ uri: entry, generation: 0, version: await persistedVersion(entry), inventory: true }] });
+			assert.ok(await e.store.commit(ticket, [{ ...e.issue(name), location: { ...e.issue().location, uri: target.uri },
+				targetKey: target.targetKey, sourceKey: target.sourceKey }]));
+			return ticket;
+		};
+		const pending = await commit('Ext');
+		for (const name of ['A', 'B', 'Other', 'Dependent']) { await commit(name); }
+		scopes.length = 0;
+		const signature = events.knownProject(e.project.key)!.signature;
+		let generation = e.store.projectGeneration(e.project.key);
+		const changed = async (event: typeof watcher, file: vscode.Uri, expected = true) => {
+			event.fire(file);
+			await settle();
+			assert.equal(e.store.projectGeneration(e.project.key), generation + Number(expected));
+			generation += Number(expected);
+		};
+		await e.write(manifest, 'Base-Project: B');
+		await changed(watcher, uri);
+		assert.notEqual(events.knownProject(e.project.key)!.signature, signature);
+		assert.deepEqual(e.store.getIssues().map(issue => issue.id), ['Other']);
+		assert.equal(await e.store.commit(pending, []), false);
+		assert.deepEqual(new Set(scopes[0][1] as string[]), new Set(['A', 'B', 'Ext', 'Dependent'].map(name => roots.get(name)!.key)));
+		await changed(watcher, uri, false);
+		assert.equal(scopes.length, 1);
+		auto = false;
+		events.applyRuleSettings(e.root, settings.safeRead(e.root));
+		scopes.length = 0;
+		await e.write(manifest, 'Base-Project: Missing');
+		await changed(watcher, uri);
+		assert.deepEqual(e.store.getIssues(), []);
+		assert.deepEqual(scopes, []);
+		const project = vscode.Uri.file(await e.write('A/.project', '<projectDescription><name>Missing</name></projectDescription>'));
+		await changed(created, project);
+		await fs.unlink(project.fsPath);
+		await changed(deleted, project);
+		await fs.unlink(uri.fsPath);
+		await changed(deleted, uri, false);
+		await e.write(manifest, 'Base-Project: A');
+		await changed(created, uri);
+		assert.equal(events.knownProject(e.project.key)!.signature, signature);
+		assert.deepEqual(scopes, []);
+	});
+
 	test('включение источника ждёт свежего статуса, смена раскладки восстанавливает проход при том же наборе путей', async () => {
 		events.dispose();
 		auto = false;
@@ -186,10 +249,17 @@ suite('Code Style: события', () => {
 			assert.deepEqual(scopes, [[e.root, [source]]]);
 			auto = true;
 			scopes.length = 0;
+			e.project.layout.others.push({ dir: path.join(e.dir, 'Base'), format: 'edt', name: 'Base', isExtension: false });
+			e.project.layout.extensions.push({ dir: path.join(e.dir, 'Ext'), format: 'edt', name: 'Ext', isExtension: true });
 			projectsNow = [{ ...e.project, excludedRoots: [path.join(e.root, 'new-child')] }];
 			layoutChanged.fire();
 			await settle();
 			await modes.waitForBackground({ projectRoot: projectsNow[0].root, mode: 'full' });
+			assert.deepEqual(scopes, [[e.root]]);
+			scopes.length = 0;
+			const manifest = await e.write('Ext/DT-INF/PROJECT.PMF', 'Base-Project: Base');
+			created.fire(vscode.Uri.file(manifest));
+			await modes.waitForBackground({ projectRoot: e.root, mode: 'full' });
 			assert.deepEqual(scopes, [[e.root]]);
 			const revision = e.store.inventoryRevision(e.project.key);
 			const xml = vscode.Uri.file(path.join(e.target.sourceRoot, 'restored.xml'));

@@ -16,7 +16,7 @@ import {
 } from './projectSource';
 import { RoleRightsSource } from './roleRightsSource';
 import { baseConfiguration, bslSource } from './metadataOwnership';
-import { MetadataInventory } from './metadataInventory';
+import { MetadataInventory, resolve } from './metadataInventory';
 import { MetadataComposition } from './metadataComposition';
 import { MetadataConsumers } from './metadataConsumers';
 import { MetadataObjectSource } from './metadataObjectSource';
@@ -335,7 +335,7 @@ export class MetadataSourceProvider implements SourceProvider {
 			if (paths.sourceForFile(baseFile)?.key !== base.key) { return undefined; }
 			const original = await this.readCommonModule(project, base, name, baseFile, fileVersion, token);
 			if (!original) { return undefined; }
-			if (!matchesOriginal(original.uuid, local.references)) { return undefined; }
+			if (!matchesOriginal(original.uuids, local.references)) { return undefined; }
 			flags = original.flags;
 		}
 		const boolean = (key: string) => typeof flags[key] === 'boolean' ? flags[key] : undefined;
@@ -361,9 +361,21 @@ export class MetadataSourceProvider implements SourceProvider {
 		if (!dto || typeof dto.kind !== 'string' || dto.kind.toLowerCase() !== 'commonmodule' || dto.internalName !== name) { return undefined; }
 		const flags = dto.commonModule;
 		if (!isRecord(flags)) { return undefined; }
-		const { explicit, adopted, own, references } = ownership(dto, 'CommonModule');
+		let evidence = ownership(dto, 'CommonModule');
+		if (source.kind === 'extension' && !evidence.explicit) {
+			const inventory = await this.inventory.get(project, source, configurationVersion, this.inventoryRevision(project.key), token);
+			const item = resolve(inventory, 'CommonModule.' + name);
+			if (!item || item.object.kind !== 'CommonModule' || item.object.name !== name ||
+				item.object.sourceKey !== source.key || item.object.targetKey !== target.targetKey ||
+				item.target.metadata?.targetVersion !== targetVersion || item.target.metadata.configurationVersion !== configurationVersion) {
+				return undefined;
+			}
+			await verifyDescriptorVersion(item.target);
+			evidence = ownership(dto, 'CommonModule', item.target.objectBelonging);
+		}
+		const { explicit, adopted, own, references, uuids } = evidence;
 		if (source.kind === 'extension' ? !explicit || !adopted && !own : !own) { return undefined; }
-		return { flags, adopted, references, uuid: dto.uuid };
+		return matchesOriginal(uuids, []) ? { flags, adopted, references, uuids } : undefined;
 	}
 
 	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot> {

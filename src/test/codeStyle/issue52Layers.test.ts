@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import { declaredMembers } from '../../features/codeStyle/analysis/metadata/metadataMembers';
 import type { QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
 import type { MetadataGroup } from '../../features/codeStyle/sources/metadataComposition';
-import { effectiveProperties } from '../../features/codeStyle/sources/metadataEffectiveProperties';
+import { effectiveProperties, publicProperties } from '../../features/codeStyle/sources/metadataEffectiveProperties';
 import { composeQueryTables } from '../../features/codeStyle/sources/queryMetadataComposition';
 
 const text = { types: ['xs:string'] };
@@ -52,7 +52,7 @@ suite('Code Style #52: состав штатных DTO', () => {
 		const merged = effectiveProperties(catalog);
 		assert.equal(effectiveProperties(catalog), merged);
 		assert.equal(merged.conflicts.size, 0);
-		assert.equal(merged.origins.get('rows.added'), catalog.layers[1].item.object);
+		assert.equal(publicProperties(catalog, true).origins.get('rows.added'), catalog.layers[1].item.object);
 		assert.deepEqual(declaredMembers(merged.properties, 'Rows').fields.map(field => field.name), ['Base', 'Added']);
 		const tables = await composeQueryTables(catalog.layers[0].item, async ({ object: owner }): Promise<QueryTableSchema[]> => {
 			const base = owner === catalog.object;

@@ -8,10 +8,13 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { checkRelatedRoles } from './relatedRolesFormats';
-import { checkRoleRightsFormat } from './roleRightsFormats';
+import { checkRoleRightsFormat, metadataRuntime, metadataWriter, rightsXml, roleFixture } from './roleRightsFormats';
+import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { checkMetadataObjects } from './metadataObjectsFormats';
 import { checkAdoptedFlags } from './adoptedFlagsFormats';
-import { environment, type Environment, rule, token, deferred } from './helpers';
+import { environment, type Environment, rule, token, deferred, effective } from './helpers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
@@ -86,6 +89,113 @@ suite('Code Style: Planner', () => {
 			await checkMetadataObjects(e, format, jar, rules, sources, planner);
 		});
 	}
+
+	test('#53: незаполненный DefinedType не лишает достоверности роли, документы и Delete', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(60_000);
+		const config = metadataRuntime(e.root, jar);
+		try {
+			const { object, file } = await roleFixture(e, 'designer', [['Document', 'Sale'], ['DefinedType', 'Missing']]);
+			await object('Document', 'Sale', 5);
+			await writeFile(file, rightsXml(true));
+			const provider = new MetadataSourceProvider(createMockExtensionContext(e.root));
+			const inventory = await provider.enumerate(e.project, {}, token);
+			assert.deepEqual(inventory.errors.map(error => error.code), ['metadataTypeDefinitionMissing']);
+			const role = inventory.targets.find(target => target.objectType === 'Role' && target.name === 'Test')!;
+			const probe = rule('test-53', { minPlatformToolsVersion: '0.9.40-rev9', sourceKinds: ['metadata'], check: async ({ metadata }) => {
+				const facts = [];
+				for (const options of [undefined, { view: 'composed' }] as const) {
+					for (const kind of ['Role', 'Document', 'DefinedType']) {
+						const list = await metadata.list(kind, options);
+						assert.ok(list.status === 'ready');
+						facts.push(list.complete);
+					}
+				}
+				for (const rights of [await metadata.roleRights(), await metadata.roleRights({ names: ['Delete'] })]) {
+					assert.ok(rights.status === 'ready');
+					const sale = [...rights.effectiveRights('Delete')].find(row => row.fullName === 'Document.Sale');
+					facts.push(sale?.value, sale?.origin);
+				}
+				assert.deepEqual(facts, [true, true, false, true, true, false, true, 'default', true, 'default']);
+				return [];
+			} });
+			const { pairs: [pair] } = await new CodeStyleEngine().checkTarget(e.project, role, provider, [probe],
+				{ [probe.id]: { ...effective, area: 'metadata' } }, token, () => 0);
+			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+			const { rule: deletion } = exportedRule(createRequire(__filename)(fixturePath('../../../user-rules/right-delete.js')));
+			const check = async () => {
+				const { pairs: [audit] } = await new CodeStyleEngine().checkTarget(e.project, role, provider, [deletion],
+					{ [deletion.id]: { ...effective, options: { excludeRoleNamePattern: '', excludeObjectNamePattern: '' } } }, token, () => 0);
+				assert.equal(audit.status, 'completed', JSON.stringify(audit.error));
+				return audit;
+			};
+			const confirmed = await check();
+			assert.match(confirmed.issues.find(issue => issue.anchor === 'document.sale:delete')!.message, /по умолчанию/u);
+			assert.deepEqual(confirmed.unchecked ?? [], []);
+			await unlink(file);
+			const unknown = await check();
+			assert.deepEqual(unknown.issues, []);
+			assert.deepEqual(unknown.unchecked?.map(reason => reason.code), ['role-rights-unavailable']);
+		} finally { config.mock.restore(); await stopMdSparrowResidents(); }
+	});
+
+	test('#53: Planner принимает отсутствие типа в CF и CFE на целях BSL и метаданных', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(60_000);
+		const config = metadataRuntime(e.root, jar);
+		try {
+			const { role } = await roleFixture(e, 'designer');
+			const extension = metadataWriter((name, text) => e.write('Ext/' + name, text), 'designer');
+			await extension('Configuration', 'Configuration', 8, '<DefinedType>Missing</DefinedType>', '<ObjectBelonging>Adopted</ObjectBelonging>');
+			e.project.layout.extensions.push({ dir: path.join(e.dir, 'Ext'), format: 'designer', name: 'Ext', isExtension: true });
+			const provider = new MetadataSourceProvider(createMockExtensionContext(e.root), key => e.store.inventoryRevision(key));
+			const read = provider.read.bind(provider);
+			// Designer 0.8.0 не возвращает состав DefinedType. Подставляем только его после появления файла.
+			provider.read = async (...args) => {
+				const target = args[1];
+				if (target.objectType !== 'DefinedType') { return read(...args); }
+				return { kind: 'metadata', uri: target.uri, version: target.metadata!.targetVersion!,
+					dto: { kind: 'definedType', internalName: 'Missing', definedType: { type: { types: ['xs:string'] } } } };
+			};
+			sources.register(provider);
+			sources.get('bsl')!.resolveMetadataType = provider.resolveMetadataType;
+			const appear = () => extension('DefinedType', 'Missing', 9, '', '<Type><v8:Type>xs:string</v8:Type></Type>');
+			let early = false;
+			const id = 'test-53';
+			rules.register(rule(id, { sourceKinds: ['metadata', 'bsl'], check: async ({ metadata }) => {
+				const result = await metadata.resolveType({ typeSets: ['cfg:DefinedType.Missing'] });
+				assert.ok(result.status === 'ready');
+				if (early) { await appear(); }
+				if (result.complete) { assert.equal(result.type.alternatives[0].name, 'xs:string'); }
+				return result.complete ? [] : { issues: [], unchecked: [{ code: 'missing-type', reason: result.incomplete!.reason }] };
+			} }));
+			const files = [e.target.uri, projects.fileUri(role)];
+			let sequence = 0;
+			const scan = (targets = files) => planner.scan({ projectRoot: e.root, mode: 'partial',
+				files: targets, ruleIds: [id] }, 'missing-' + ++sequence, sequence, token);
+			const retries: string[] = [];
+			const subscription = e.store.onDidChangeBeforeCommit(pairs => retries.push(...pairs.map(pair => pair.sourceKind)));
+			const result = await scan();
+			assert.deepEqual(result.pairs.map(pair => [pair.status, pair.unchecked?.[0]?.code]),
+				[['completed', 'missing-type'], ['completed', 'missing-type']], JSON.stringify(result));
+			assert.deepEqual(retries, []);
+			const file = await appear();
+			e.store.bumpInventory(e.project.key);
+			assert.deepEqual(e.store.invalidateUri(projects.fileUri(file)).map(pair => pair.sourceKind).sort(), ['bsl', 'metadata']);
+			const updated = await scan();
+			assert.deepEqual(updated.pairs.map(pair => [pair.status, pair.unchecked]), [['completed', undefined], ['completed', undefined]]);
+			early = true;
+			for (const target of files) {
+				await unlink(file);
+				e.store.bumpInventory(e.project.key);
+				assert.deepEqual((await scan([target])).pairs.map(pair => pair.status), ['stale']);
+			}
+			assert.deepEqual(retries.sort(), ['bsl', 'metadata']);
+			subscription.dispose();
+		} finally { config.mock.restore(); await stopMdSparrowResidents(); }
+	});
 
 	async function nestedModule() {
 		const dir = path.join(e.dir, 'Nested');

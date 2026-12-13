@@ -2,6 +2,7 @@ import type { CommitTicket } from './issueStore';
 import type { CodeStyleError, Issue, PairResult, PairStatus, PropertyCoverage } from './types';
 import { canonicalFileUri } from './identity';
 import { persistedVersion } from './sourceVersion';
+import { ensureOwnedUri } from '../sources/projectSource';
 
 export interface CommitEntry extends PropertyCoverage {
 	readonly ticket: CommitTicket;
@@ -48,13 +49,20 @@ export async function finalBslVersions(moduleUri: string, checked: readonly Comm
 	// null confirms absence. Failed checks must never match a missing dependency.
 	const versions = new Map<string, string | null | undefined>();
 	if (!checked.length) { return versions; }
+	const missing = new Set<string>();
 	for (const { ticket } of checked) {
 		for (const dependency of ticket.dependencies) {
 			const uri = keyFor(dependency.uri);
+			if (dependency.version === null) { missing.add(uri); }
 			if (uri !== moduleUri) { versions.set(uri, undefined); }
 		}
 	}
 	const verify = async (uri: string): Promise<void> => {
+		if (missing.has(uri)) {
+			try { versions.set(uri, await ensureOwnedUri(checked[0].ticket.project, uri)); }
+			catch (error) { versions.set(uri, (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined); }
+			return;
+		}
 		try { versions.set(uri, await persistedVersion(uri, false, true)); }
 		catch { versions.set(uri, undefined); }
 	};

@@ -6,7 +6,7 @@ import { logger } from '../../shared/logger';
 import * as paths from '../../shared/objectPaths';
 import * as adoption from '../../features/metadata/isAdopted';
 import * as cache from '../../features/metadata/mdSparrowCache';
-import * as metadataTypes from '../../features/codeStyle/analysis/metadata/resolveTypes';
+import * as effectiveProperties from '../../features/codeStyle/sources/metadataEffectiveProperties';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
@@ -45,7 +45,7 @@ async function querySource(e: Environment, dictionary?: {
 	const subject = await loadSubject<{ QueryMetadataSource: typeof QueryMetadataSource }>('sources/queryMetadataSource.ts', {
 		'node:path': path, '../../../shared/logger': { logger }, '../../../shared/objectPaths': paths,
 		'../core/sourceError': errors, '../core/sourceVersion': versions, './projectSource': projects,
-		'./metadataOwnership': ownership, '../analysis/metadata/resolveTypes': metadataTypes,
+		'./metadataOwnership': ownership, './metadataEffectiveProperties': effectiveProperties,
 		'./metadataInventory': { metadataSource },
 		'./queryMetadataComposition': composition,
 		'../../metadata/isAdopted': adoption, '../../metadata/mdSparrowSchemaVersion': {},

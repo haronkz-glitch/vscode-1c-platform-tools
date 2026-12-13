@@ -1,4 +1,7 @@
 import type * as vscode from 'vscode';
+import { objectType, unknownType, valueType } from '../analysis/metadata/resolveTypes';
+import type { MetadataValueType } from '../analysis/metadata/valueTypes';
+import { documentMovements } from './documentMovements';
 import { persistedVersion } from '../core/sourceVersion';
 import { order, resolve, stale, type Item } from './metadataInventory';
 import { checkCancellation, shared } from './sharedMetadataRead';
@@ -51,37 +54,64 @@ export class MetadataConsumers {
 			return { status: 'skipped', reason: 'Связь неприменима для этого объекта или направления.' };
 		}
 		const view = typeof ref === 'string' ? undefined : ref.view;
-		const group = await this.relationEndpoint(project, composition, item, fileVersion, token, view);
+		const document = direction === 'outgoing'
+			? await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view) : undefined;
+		const group = document ?? await this.registerEndpoint(project, composition, item, fileVersion, token, view);
 		if (group.ownerStatus !== 'known') {
 			return { status: 'ready', object: group.object, provenance: group.provenance, objects: [], complete: false, incomplete };
 		}
-		let pending = consumer && composition.consumers.get(consumer);
-		if (!pending) {
-			pending = this.captureRelations(project, composition, fileVersion, token, view);
-			if (consumer) { composition.consumers.set(consumer, pending); }
-		}
-		const index = await pending;
-		const key = group.object.targetKey;
-		let complete = group.complete && (direction === 'outgoing' || index.incomingComplete) && !index.uncertain.has(key);
-		const linkedObjects = index.links.get(key) ?? [];
+		let complete = group.complete;
 		const objects: MetadataObjectIdentity[] = [];
-		if (direction === 'outgoing') {
-			for (const register of linkedObjects) {
-				const linked = await this.relationEndpoint(project, composition, composition.byKey.get(register.targetKey)!, fileVersion, token, view);
+		if (document) {
+			const records = documentMovements(document);
+			complete &&= records.complete;
+			for (const name of records.names) {
+				checkCancellation(token);
+				const register = resolve(composition, name);
+				if (!register || !registers.has(register.object.kind)) { complete = false; continue; }
+				const linked = await this.registerEndpoint(project, composition, register, fileVersion, token, view);
 				complete &&= linked.complete;
 				if (linked.ownerStatus === 'known') { objects.push(linked.object); }
 			}
-		} else { objects.push(...(view ? linkedObjects.map(object => ({ ...object, view })) : linkedObjects)); }
+			objects.sort(order);
+		} else {
+			let pending = consumer && composition.consumers.get(consumer);
+			if (pending?.fileVersion !== fileVersion) {
+				const index = this.captureRelations(project, composition, fileVersion, token, view).catch(error => {
+					if (consumer && composition.consumers.get(consumer)?.index === index) { composition.consumers.delete(consumer); }
+					throw error;
+				});
+				pending = { fileVersion, index };
+				if (consumer) { composition.consumers.set(consumer, pending); }
+			}
+			const index = await pending.index;
+			complete &&= index.incomingComplete;
+			objects.push(...index.links.get(group.object.targetKey) ?? []);
+		}
 		checkCancellation(token);
 		if (composition.revision !== this.revision(project.key)) { stale(); }
 		return { status: 'ready', object: group.object, provenance: group.provenance, objects, complete, incomplete: complete ? undefined : incomplete };
 	}
 
-	private async relationEndpoint(project: ProjectRef, composition: Composition, item: Item, fileVersion: FileVersion, token: Token,
+	async recorderType(project: ProjectRef, target: TargetDescriptor, owner: MetadataObjectIdentity, direct: MetadataValueType,
+		fileVersion: FileVersion, token: Token, consumer?: object): Promise<MetadataValueType> {
+		if (direct.complete || !registers.has(owner.kind)) { return direct; }
+		const relations = await this.relations(project, target, owner, 'documentPostingRegisters', 'incoming', fileVersion, token, consumer);
+		if (relations.status !== 'ready' || !relations.objects.length) { return direct; }
+		const alternatives = relations.objects.map(object => objectType('reference', object));
+		const matching = direct.alternatives.every(value => alternatives.some(alternative => alternative.key === value.key));
+		const remaining = relations.complete && matching && direct.declaration.entries.length === 0
+			? direct.incomplete.filter(reason => reason.key !== unknownType.key) : direct.incomplete;
+		return { ...valueType(direct.declaration, [...direct.alternatives, ...alternatives],
+			[...remaining, ...(!relations.complete || !matching ? [relations.incomplete ?? unknownType] : [])]),
+			origins: [...direct.origins ?? [], { kind: 'relation', name: 'documentPostingRegisters' }] };
+	}
+
+	private async registerEndpoint(project: ProjectRef, composition: Composition, item: Item, fileVersion: FileVersion, token: Token,
 		view?: 'local'): Promise<Omit<MetadataGroup, 'layers'>> {
 		const { object } = item;
 		const base = composition.roots[0];
-		if (object.kind === 'Document' || base.kind !== 'configuration' || object.sourceKey !== base.key ||
+		if (base.kind !== 'configuration' || object.sourceKey !== base.key ||
 			composition.layers.get(object.fullName.toLowerCase())?.length !== 1) {
 			return this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view);
 		}
@@ -101,7 +131,6 @@ export class MetadataConsumers {
 			const capturedVersion = async (uri: string) => captured.get(uri) ?? fileVersion(uri);
 			const links = new Map<string, MetadataObjectIdentity[]>();
 			let incomingComplete = composition.complete;
-			const uncertain = new Set<string>();
 			for (const candidate of documents) {
 				checkCancellation(token);
 				const doc = resolve(composition, candidate.object.fullName);
@@ -109,34 +138,21 @@ export class MetadataConsumers {
 				if (doc !== candidate) { continue; }
 				const group = await this.metadata.composition.readGroup(project, composition, doc, capturedVersion, token, view);
 				if (group.ownerStatus !== 'known') { incomingComplete = false; continue; }
-				const outgoing = new Set<MetadataObjectIdentity>();
-				for (const { properties } of group.layers) {
-					const records = properties.document?.registerRecords;
-					if (!Array.isArray(records)) {
-						incomingComplete = false;
-						uncertain.add(doc.object.targetKey);
+				const records = documentMovements(group);
+				incomingComplete &&= group.complete && records.complete;
+				for (const name of records.names) {
+					checkCancellation(token);
+					const register = resolve(composition, name);
+					if (!register || !registers.has(register.object.kind)) {
+						if (!name.includes('.')) { incomingComplete = false; }
 						continue;
 					}
-					for (const name of records) {
-						checkCancellation(token);
-						const register = typeof name === 'string' && resolve(composition, name);
-						if (!register || !registers.has(register.object.kind)) {
-							uncertain.add(doc.object.targetKey);
-							if (typeof name !== 'string' || !name.includes('.')) { incomingComplete = false; }
-							continue;
-						}
-						outgoing.add(register.object);
-					}
-				}
-				if (!group.complete) { incomingComplete = false; }
-				links.set(doc.object.targetKey, [...outgoing].sort(order));
-				for (const register of outgoing) {
-					let incoming = links.get(register.targetKey);
-					if (!incoming) { links.set(register.targetKey, incoming = []); }
-					incoming.push(doc.object);
+					let incoming = links.get(register.object.targetKey);
+					if (!incoming) { links.set(register.object.targetKey, incoming = []); }
+					incoming.push(group.object);
 				}
 			}
-			return { incomingComplete, uncertain, links };
+			return { incomingComplete, links };
 		}, () => true);
 		await Promise.all(documents.map(async (doc, i) => {
 			if (await persistedVersion(doc.object.uri) !== versions[i]) { stale(); }

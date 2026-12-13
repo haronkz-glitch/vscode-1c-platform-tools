@@ -6,11 +6,14 @@ import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription }
 import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import { hasAdoptedProperties, isAdopted } from '../../metadata/isAdopted';
 import { persistedVersion } from '../core/sourceVersion';
+import { isStaleSource } from '../core/sourceError';
 import { validMetadataRef } from '../core/targetData';
-import type { MetadataMembersReadResult, MetadataMembersSelection, MetadataObjectIdentity, MetadataObjectRef,
+import { memberPath, tabularSectionPath } from '../core/metadataPropertyKeys';
+import type { MetadataMemberConsumer, MetadataMembersReadResult, MetadataMembersSelection, MetadataObjectIdentity, MetadataObjectRef,
 	MetadataPropertiesReadResult, MetadataPropertiesSelection, MetadataResolvedTypeResult,
 	MetadataTypeAddress, ProjectRef, TargetDescriptor } from '../core/types';
 import { bslStandardAttributes } from './bslStandardAttributes';
+import { numberingType } from './standardNumbering';
 import { queryTableObjectKind } from '../../metadata/queryObjectKinds';
 import { metadataCompositionIncomplete as incomplete, projectMembers } from './metadataMemberProjection';
 import { fieldDefinition } from './queryMetadataDto';
@@ -19,7 +22,8 @@ import { fileUri } from './projectSource';
 import { order, resolve, stale, type Item } from './metadataInventory';
 import { checkCancellation } from './sharedMetadataRead';
 import type { MetadataSourceProvider } from './metadataSource';
-import { commonAttributeUse, effectiveProperties } from './metadataEffectiveProperties';
+import { commonAttributeUse, effectiveProperties, identityConflict, memberTypeConflict, publicProperties, withTypeConflict } from './metadataEffectiveProperties';
+import { projectProperties } from './metadataPropertyProjection';
 import { confirmed, requiresGroup, type Composition } from './metadataComposition';
 
 type Token = vscode.CancellationToken;
@@ -63,7 +67,7 @@ export class MetadataObjectSource {
 	}
 
 	async members(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef, section: string | undefined,
-		fileVersion: FileVersion, token: Token, consumer?: object, selection?: MetadataMembersSelection): Promise<MetadataMembersReadResult> {
+		fileVersion: FileVersion, token: Token, consumer?: MetadataMemberConsumer, selection?: MetadataMembersSelection): Promise<MetadataMembersReadResult> {
 		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token, consumer, ref);
 		if (!composition) { return unavailable; }
 		const item = resolve(composition, ref);
@@ -72,26 +76,29 @@ export class MetadataObjectSource {
 		const combined = await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view);
 		if (typeof ref === 'string' && combined.ownerStatus === 'ambiguous') { return unavailable; }
 		const { object: owner, layers } = combined;
-		const { properties, origins, conflicts } = effectiveProperties(combined);
+		const { properties, origins, conflicts, members } = effectiveProperties(combined);
 		const adopted = combined.ownerStatus === 'missing' || isAdopted(layers[0].item.target.objectBelonging) ||
 			hasAdoptedProperties(properties, properties.scalars, properties[owner.kind[0].toLowerCase() + owner.kind.slice(1)]);
 		const local = declaredMembers(properties, section, view ?? (adopted ? 'own' : undefined));
-		const prefix = section ? section.toLowerCase() + '.' : '';
 		const declared: DeclaredMember[] = local.fields.map(field => {
-			const originObject = origins.get(prefix + field.name.toLowerCase());
+			const originObject = origins.get(memberPath(field.kind, field.name, section));
 			const source = originObject ? layers.find(layer => layer.item.object === originObject)?.properties : properties;
 			return { ...field, originObject, compositions: source?.typeCompositions };
 		});
-		const ambiguous = [...conflicts].filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length))
-			.filter(key => !key.includes('.') && !declared.some(field => field.name.toLowerCase() === key));
+		const ambiguous = [...conflicts].flatMap(key => {
+			const member = members.get(key);
+			return member && member.section === section?.toLowerCase() ? [member.name] : [];
+		});
 		let complete = combined.complete && (!adopted || !!view) && local.complete;
+		if (section) { complete &&= !identityConflict(conflicts, tabularSectionPath(section)); }
 		if (section === undefined) {
 			const group = owner.kind[0].toLowerCase() + owner.kind.slice(1);
 			let standardProperties: Readonly<Record<string, unknown>> = { ...typeRecord(properties[group]), ...properties.register };
-			if (!adopted && owner.kind === 'Document' && standardProperties.numerator &&
+			if (!adopted && owner.kind === 'Document' && (standardProperties.numerator || conflicts.has('document.numerator')) &&
 				(!selection || selection.select === 'names' || selection.names.some(name => /^(?:номер|number)$/iu.test(name)))) {
-				const { numberLength, numberType } = await this.numberingProperties(project, composition, standardProperties.numerator, fileVersion, token, view);
-				standardProperties = { ...standardProperties, numberLength, numberType };
+				const { numberLength, numberType, numberAllowedLength } = await this.numberingProperties(project, composition,
+					standardProperties.numerator, fileVersion, token, view);
+				standardProperties = { ...standardProperties, numberLength, numberType, numberAllowedLength };
 			}
 			const standards = bslStandardAttributes(owner.kind, owner.name, standardProperties);
 			const common: DeclaredMember[] = [];
@@ -102,8 +109,7 @@ export class MetadataObjectSource {
 				declared.unshift(...standards.fields, ...common);
 			}
 		}
-		const scope = consumer && 'metadataTarget' in consumer && consumer.metadataTarget;
-		const cacheTarget = scope && typeof scope === 'object' ? scope : {};
+		const cacheTarget = consumer?.metadataTarget ?? {};
 		const version = JSON.stringify([view, ...layers.map(layer => [layer.item.object.targetKey, layer.version])]);
 		const result = await projectMembers(declared, complete, selection, field => this.memberFact(this.memberTypes, cacheTarget,
 			JSON.stringify([owner.sourceKey, owner.targetKey, section, version, field.originObject?.targetKey, field.kind, field.name, field.aliases]),
@@ -125,9 +131,14 @@ export class MetadataObjectSource {
 				field.kind === 'standardAttribute' && field.aliases.includes('Ref') ?
 					valueType(declareType(description), [objectType('reference', owner)]) :
 					await resolveValueType(description, lookup, typeCompositions(field.compositions));
-			const path = prefix + field.name.toLowerCase() + '.type';
-			const type = conflicts.has(path) ? valueType(resolved.declaration, resolved.alternatives,
-				[{ key: 'metadata-property-conflict', reason: 'Противоречивое описание типа: ' + path }]) : resolved;
+			let type = resolved;
+			if (field.kind === 'standardAttribute' && field.aliases.includes('Recorder')) {
+				type = await this.metadata.consumers.recorderType(project, target, owner, resolved, recordVersion, token, consumer);
+			} else if (conflicts.size && field.kind !== 'table') {
+				const path = memberPath(field.kind, field.name, section);
+				const issue = memberTypeConflict(conflicts, path);
+				if (issue) { type = withTypeConflict(resolved, issue); }
+			}
 			return { name: field.name, kind: field.kind, aliases: field.aliases, owner,
 				origin: field.originObject?.fullName ?? owner.fullName, originObject: field.originObject ?? owner, type,
 				...(field.kind === 'table' && { rowType: valueType(undefined, [objectType('row', owner, field.name)]) }) };
@@ -138,6 +149,19 @@ export class MetadataObjectSource {
 		if (composition.revision !== this.revision(project.key)) { stale(); }
 		checkCancellation(token);
 		return result;
+	}
+
+	async documentNumberType(project: ProjectRef, target: TargetDescriptor, owner: MetadataObjectIdentity, fileVersion: FileVersion,
+		token: Token, consumer?: object): Promise<MetadataTypeDescription | undefined> {
+		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token, consumer, owner);
+		const item = composition && resolve(composition, owner);
+		if (!composition || !item) { return {}; }
+		const group = await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, owner.view);
+		const { properties, conflicts } = effectiveProperties(group);
+		if (group.ownerStatus !== 'known' || conflicts.has('document.numerator')) { return {}; }
+		const name = properties.document?.numerator;
+		if (!name) { return undefined; }
+		return numberingType('Number', await this.numberingProperties(project, composition, name, fileVersion, token, owner.view));
 	}
 
 	private async numberingProperties(project: ProjectRef, composition: Composition, name: unknown, fileVersion: FileVersion, token: Token,
@@ -155,7 +179,10 @@ export class MetadataObjectSource {
 		const pending = cache.get(key);
 		if (!pending) {
 			const uris = new Set<string>();
-			const result = read(uri => { uris.add(uri); return fileVersion(uri); });
+			const result = read(uri => { uris.add(uri); return fileVersion(uri); }).catch(error => {
+				if (!isStaleSource(error)) { cache.delete(key); }
+				throw error;
+			});
 			cache.set(key, { uris, result });
 			return result;
 		}
@@ -169,10 +196,13 @@ export class MetadataObjectSource {
 
 	private async commonMembers(project: ProjectRef, composition: Composition, owner: MetadataObjectIdentity,
 		fields: DeclaredMember[], fileVersion: FileVersion, token: Token, selection?: MetadataMembersSelection): Promise<void> {
-		const names = selection && 'names' in selection && new Set(selection.names.map(name => name.toLowerCase()));
-		for (const layers of composition.layers.values()) {
+		const groups = selection && 'names' in selection
+			? [...new Set(selection.names.map(name => name.toLowerCase()))].map(name => composition.layers.get('commonattribute.' + name))
+			: composition.layers.values();
+		for (const layers of groups) {
+			if (!layers) { continue; }
 			const { kind, name } = layers[0].object;
-			if (kind !== 'CommonAttribute' || names && !names.has(name.toLowerCase())) { continue; }
+			if (kind !== 'CommonAttribute') { continue; }
 			const item = resolve(composition, layers[0].object.fullName);
 			if (!item) {
 				if (!owner.view) { fields.push({ name, aliases: [], kind: 'commonAttribute', description: () => ({}), availability: 'unknown' }); }
@@ -280,26 +310,17 @@ export class MetadataObjectSource {
 		if (group.ownerStatus === 'missing') {
 			return { status: 'ready', object: group.object, provenance: group.provenance, complete: false, incomplete };
 		}
-		const { properties, origins, conflicts } = effectiveProperties(group);
-		const selectedPaths = selection && new Set<string>(selection.select);
-		const issues = [...conflicts].filter(path => !selectedPaths || selectedPaths.has(path));
-		const entries = [...origins].filter(([path]) => !selectedPaths || selectedPaths.has(path));
+		const { properties, origins, conflicts } = publicProperties(group, !selection);
+		const selected = selection && projectProperties(group, selection, properties, origins, conflicts);
+		const issues = selected?.missing ?? [...conflicts];
+		const entries = selected?.origins ?? origins;
 		const provenance = issues.length ? { ...group.provenance, issues: [...group.provenance.issues, ...issues] } : group.provenance;
-		const details = { status: 'ready' as const, object: group.object, provenance,
-			...(entries.length && { propertyOrigins: Object.fromEntries(entries) }) };
-		let complete = group.complete && !issues.length;
-		const reason = issues.length ? { key: 'metadata-property-conflict', reason: 'Неоднозначные свойства: ' + issues.join(', ') } : incomplete;
-		if (!selection) { return { ...details, properties, complete, ...(!complete && { incomplete: reason }) }; }
-		const selected: Record<string, Record<string, unknown>> = {};
-		for (const key of selection.select) {
-			const [group, field] = key.split('.');
-			const value = typeRecord(properties[group])[field];
-			const known = field === 'posting' ? value === 'ALLOW' || value === 'DENY' :
-				field === 'writeMode' ? value === 'INDEPENDENT' || value === 'RECORDER_SUBORDINATE' : typeof value === 'boolean';
-			if (known) { (selected[group] ??= {})[field] = value; }
-			else { complete = false; }
-		}
-		return { ...details,
-			properties: { ...selected, kind: item.object.kind, internalName: item.object.name }, complete, ...(!complete && { incomplete: reason }) };
+		const complete = group.complete && !issues.length;
+		const reason = issues.length ? {
+			key: issues.some(path => conflicts.has(path)) ? 'metadata-property-conflict' : 'metadata-property-unconfirmed',
+			reason: 'Не подтверждены свойства: ' + issues.join(', '),
+		} : incomplete;
+		return { status: 'ready', object: group.object, provenance, properties: selected?.properties ?? properties,
+			...(entries.size && { propertyOrigins: Object.fromEntries(entries) }), complete, ...(!complete && { incomplete: reason }) };
 	}
 }

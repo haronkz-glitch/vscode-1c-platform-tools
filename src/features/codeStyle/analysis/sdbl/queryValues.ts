@@ -2,6 +2,7 @@ import { resolveValueType, unionTypes, valueType } from '../metadata/resolveType
 import type { MetadataValueType } from '../metadata/valueTypes';
 import { followQueryPath, queryLiteralColumnType, queryNullType, queryPathStep, queryPathType, unknownQueryType, type QueryPath } from './queryFieldPath';
 import type { QueryMetadata } from './queryMetadata';
+import { findColumnDetail } from './queryColumnIndex';
 import { QueryTypeRestrictions, type QueryGuard } from './queryTypeRestrictions';
 import type { QueryColumnOrigin, QueryExplicitCast, QueryExpressionBinding, QueryMemberAccess, QueryValueBasis } from './queryValueFacts';
 import type { FieldResolution, Source, Visibility } from './resolveQueryFields';
@@ -150,7 +151,7 @@ export class QueryValues {
 	async expanded(source: Source, field: QueryIdentifier, visible: Visibility): Promise<QueryColumnOrigin> {
 		const key = field.text.toLowerCase();
 		const column = source.metadataFields?.get(key);
-		const declaration = source.columns?.details?.find(column => column.name.toLowerCase() === key);
+		const declaration = findColumnDetail(source.columns, key, true);
 		const detail = declaration && await this.metadata.columns.read(declaration);
 		const nested = !column && source.access.schema?.nestedTables?.find(table => table.name.split('.').at(-1)?.toLowerCase() === key);
 		const raw = column ? await this.metadata.fieldType(source.access.schema, column) : detail?.valueType ?? (nested ?

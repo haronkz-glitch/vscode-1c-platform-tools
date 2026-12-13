@@ -150,6 +150,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (this.disposed || !this.rules.list().length || uri.scheme !== 'file') { return; }
 		const id = canonicalFileUri(uri.toString());
 		const known = this.projects.owner(uri.fsPath);
+		if (known && this.projects.bindingChanged(known, uri.fsPath)) { return; }
 		const target = this.fileTarget(known, uri.fsPath);
 		const projects = new Set(this.store.trackedProjects(id));
 		const directory = created && !!known && !known.paths.excludedDirectory(uri.fsPath) &&
@@ -289,6 +290,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		const id = canonicalFileUri(uri.toString());
 		this.versions.delete(id);
 		const known = this.projects.owner(uri.fsPath);
+		if (known && this.projects.bindingChanged(known, uri.fsPath)) { return; }
 		known?.directoryErrors.delete(id);
 		const { kind, source, role } = this.fileTarget(known, uri.fsPath) ?? {};
 		if (known && !known.paths.excludedDirectory(path.dirname(uri.fsPath))) {

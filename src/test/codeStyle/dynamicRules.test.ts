@@ -37,6 +37,7 @@ import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sou
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
 import { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
 import * as projectSource from '../../features/codeStyle/sources/projectSource';
+import * as edtBindings from '../../features/codeStyle/sources/edtBindings';
 import * as sourceSettings from '../../features/codeStyle/sources/sourceSettings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { CodeStyleEditorIssueDecorations } from '../../features/codeStyle/presentation/editorIssueDecorations';
@@ -104,6 +105,7 @@ suite('Code Style: динамическое управление правила�
 			return knownB ? [a.project, b.project] : [a.project];
 		};
 		const deps = { vscode: { ...vscode, workspace }, '../../../shared/logger': { logger }, './identity': identity,
+			'../sources/edtBindings': edtBindings,
 			'../sources/roleRightsPath': roleRightsPath,
 			'../../../shared/gitHeadWatch': { watchWindowsDirectory: () => undefined },
 			'../sources/projectSource': { ...projectSource, projectsForWorkspace: resolveProjects,

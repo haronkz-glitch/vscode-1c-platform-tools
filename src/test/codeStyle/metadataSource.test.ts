@@ -307,6 +307,48 @@ suite('Code Style: метаданные', () => {
 		assert.ok(h.calls.some(c => typeof c.params.objectXml === 'string' && identity.keyOfPath(c.params.objectXml) === identity.keyOfPath(path.join(e.dir, 'CommonModules/Test.xml'))));
 		assert.ok(h.calls.some(c => typeof c.params.configurationXml === 'string' && identity.keyOfPath(c.params.configurationXml) === identity.keyOfPath(path.join(e.dir, 'Configuration.xml'))));
 	});
+	test('#53: заимствование общего модуля подтверждено только актуальным деревом CFE', async () => {
+		const dir = path.join(e.dir, 'Ext');
+		e.project.layout.extensions.push({ dir, format: 'designer', name: 'Extension', isExtension: true });
+		for (const file of ['Configuration.xml', 'Ext/Configuration.xml']) {
+			await e.write(file, '<MetaDataObject version="2.17"/>');
+		}
+		const uri = projects.fileUri(await e.write('Ext/CommonModules/Test.xml', '<object/>'));
+		const file = await e.write('Ext/CommonModules/Test/Ext/Module.bsl');
+		const source = projects.sourceForFile(e.project, file)!;
+		const target = { ...e.target, uri: projects.fileUri(file), sourceKey: source.key, sourceRoot: source.root };
+		const [main] = h.tree.sources;
+		const item = { ...main.groups[0].items[0], relativePath: 'configuration/Ext/CommonModules/Test.xml', objectBelonging: 'Adopted' };
+		h.tree.sources.push({ ...main, id: 'Ext', kind: 'extension', label: 'Extension',
+			configurationXmlRelativePath: 'configuration/Ext/Configuration.xml', metadataRootRelativePath: 'configuration/Ext',
+			groups: [{ ...main.groups[0], items: [item] }] });
+		let loads = 0;
+		h.setLoad(async (_token, scope) => {
+			loads++;
+			assert.deepEqual(scope?.roots, [dir]);
+			return h.tree;
+		});
+		const common = { kind: 'commonModule', internalName: 'Test' };
+		const dto = (local: object, base: object = { commonModule: { server: true } }) => {
+			h.setRead(async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({ ...common,
+				...(projects.sameFile(String(h.calls.at(-1)?.params.objectXml), path.join(dir, 'CommonModules/Test.xml')) ? local : base) }) }));
+		};
+		const read = () => h.provider.readCommonModuleFlags(e.project, target, 'Test', uri, versions.persistedVersion, token);
+		dto({ commonModule: { objectBelonging: 'Adopted', server: false } });
+		assert.equal((await read())?.server, true);
+		dto({});
+		assert.equal(await read(), undefined);
+		assert.equal(loads, 0);
+		dto({ commonModule: { server: false } });
+		assert.equal((await read())?.server, true);
+		assert.equal((await read())?.clientManagedApplication, undefined);
+		assert.equal(loads, 1);
+		dto({ commonModule: { server: false } }, {});
+		assert.equal(await read(), undefined);
+		dto({ commonModule: { server: false } });
+		await e.write('Ext/CommonModules/Test.xml', '<changed/>');
+		assert.equal(await read(), undefined);
+	});
 	test('ID-051: флаги собственного модуля, неполная база и противоречивые DTO', async () => {
 		const dir = path.join(e.root, 'extension');
 		e.project.layout.extensions.push({ dir, format: 'designer', name: 'Extension', isExtension: true });

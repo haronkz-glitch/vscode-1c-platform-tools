@@ -1,6 +1,7 @@
 import { normalizeMetadataObjectType } from '../../metadata/metadataObjectSectionProfiles';
 import type { DeclaredMember } from '../analysis/metadata/metadataMembers';
 import type { MetadataTypeDescription } from '../analysis/metadata/valueTypes';
+import { numberingType, standardLength } from './standardNumbering';
 
 // Platform property names from the Syntax Assistant for the concrete reference families.
 const ref = 'Ref:Ссылка DeletionMark:ПометкаУдаления DataVersion:ВерсияДанных';
@@ -51,9 +52,7 @@ export function bslStandardAttributes(kind: string, name: string, properties: Re
 	const fields = profile.split(' ').flatMap(entry => {
 		const [alias, name] = entry.split(':');
 		const lengthKey = alias === 'Code' ? 'codeLength' : alias === 'Description' ? 'descriptionLength' : alias === 'Number' ? 'numberLength' : undefined;
-		const rawLength = lengthKey && properties[lengthKey];
-		const length = (typeof rawLength === 'string' && /^\d+$/u.test(rawLength) || typeof rawLength === 'number') &&
-			Number.isSafeInteger(Number(rawLength)) && Number(rawLength) >= 0 ? Number(rawLength) : undefined;
+		const length = standardLength(lengthKey && properties[lengthKey]);
 		let available: boolean | undefined = true;
 		if (lengthKey && (kind !== 'Task' || alias !== 'Description')) {
 			available = length === undefined ? undefined : length > 0;
@@ -69,12 +68,8 @@ export function bslStandardAttributes(kind: string, name: string, properties: Re
 		}
 		if (available === false) { return []; }
 		const description = (): MetadataTypeDescription => {
-			if (alias === 'Code' || alias === 'Number') {
-				const type = properties[alias === 'Code' ? 'codeType' : 'numberType'];
-				if (type === 'STRING') { return { types: ['xs:string'], stringQualifiers: { length } }; }
-				if (type === 'NUMBER') { return { types: ['xs:decimal'], numberQualifiers: { digits: length, fractionDigits: 0 } }; }
-				return {};
-			}
+			if (alias === 'Recorder') { return {}; }
+			if (alias === 'Code' || alias === 'Number') { return numberingType(alias, properties); }
 			if (alias === 'Description') { return { types: ['xs:string'], ...(length !== undefined && { stringQualifiers: { length } }) }; }
 			const types = alias === 'Ref' || alias === 'Parent' ? [self] : alias === 'Owner' ? owners : [];
 			if (alias === 'HeadTask' && typeof properties.task === 'string' && properties.task.startsWith('Task.')) {

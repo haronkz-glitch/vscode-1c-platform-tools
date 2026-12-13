@@ -1,0 +1,333 @@
+import * as assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import type { RuleDefinition } from '../../features/codeStyle/core/types';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { composeQueryTables } from '../../features/codeStyle/sources/queryMetadataComposition';
+import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { fixture } from './composition53Fixture';
+import { effective, environment, rule, token, type Environment } from './helpers';
+
+const sale = 'Document.Sale', a = 'AccumulationRegister.A', b = 'AccumulationRegister.B';
+const relation = 'documentPostingRegisters';
+const attribute = (name: string) => ({ name, type: { types: ['xs:string'] }, objectBelonging: 'Own' });
+
+suite('Code Style #53: состав и связи', () => {
+	let e: Environment;
+	setup(async () => { e = await environment(); });
+	teardown(async () => e.cleanup());
+
+	test('Независимый потребитель в Host и Worker, оба порядка слоёв и выборок', async function () {
+		this.timeout(30_000);
+		const path = fixturePath('codeStyle', 'issue53-composition.cjs');
+		const script = createRequire(__filename)(path) as RuleDefinition;
+		const id = script.id;
+		const bindings = new Map([[id, { id, kind: 'module' as const, definitionRevision: 1, path, fingerprint: fingerprint(path) }]]);
+		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), 1);
+		try {
+			await pool.start();
+			for (const reverse of [true, false]) {
+				const { add, provider } = await fixture(e);
+				await add(a, {}); await add(b, {});
+				await add(sale, { document: { posting: 'DENY', registerRecords: [a] }, attributes: [attribute('Value')],
+					tabularSections: [{ name: 'Rows', attributes: [attribute('uuid')] }, { name: 'Document' }] });
+				for (const layer of reverse ? ['y', 'x'] : ['x', 'y']) {
+					const table = { name: 'Rows', objectBelonging: 'Adopted', extendedConfigurationObject: layer, attributes: [attribute(layer)] };
+					await add(sale, layer === 'x' ? {
+						document: { posting: 'ALLOW', registerRecords: [b], propertyStates: { posting: 'Extended' } }, tabularSections: [table],
+					} : { document: { registerRecords: [] }, attributes: [{ name: 'Value', objectBelonging: 'Adopted',
+						extendedConfigurationObject: 'X', ExtendedConfigurationObject: 'Y',
+						type: { types: ['xs:decimal'] }, propertyStates: { type: 'Extended' } }], tabularSections: [table,
+						{ name: 'Document', objectBelonging: 'Adopted', attributes: [attribute('Posting')] }] }, layer);
+				}
+				const engine = new CodeStyleEngine();
+				const run = (worker: boolean) => engine.checkTarget(e.project, e.target, new BslSourceProvider(provider), [script],
+					{ [id]: { ...effective, options: { reverse } } }, token, () => 0, undefined, undefined,
+					worker ? { runId: 'issue53-' + reverse, bindings, pool, dispatch: (_token, start) => start() } : undefined);
+				const host = await run(false);
+				assert.equal(host.pairs[0].status, 'completed', JSON.stringify(host.pairs[0].error));
+				assert.deepEqual((await run(true)).pairs, host.pairs);
+			}
+		} finally { await pool.dispose(); }
+	});
+
+	test('Разные UUID заимствований одной ТЧ не доказывают добавленные поля', async () => {
+		const { provider, add, version, checks } = await fixture(e);
+		const name = 'Rows';
+		await add(sale, { document: { registerRecords: [] }, tabularSections: [{ name, attributes: [attribute('uuid')] }] });
+		for (const id of ['x', 'y']) {
+			await add(sale, { document: { registerRecords: [] }, tabularSections: [{ name, objectBelonging: 'Adopted',
+				extendedConfigurationObject: id, attributes: [attribute(id)] }] }, id);
+		}
+		const props = await provider.readMetadataProperties(e.project, e.target, sale, version, token);
+		const result = await provider.readMetadataMembers(e.project, e.target, sale, name, version, token, undefined,
+			{ select: 'presence', names: ['uuid', 'X', 'Y'] });
+		assert.ok(props.status === 'ready' && result.status === 'ready' && 'fields' in result);
+		assert.deepEqual([props.complete, ...result.fields.map(field => field.alternatives[0].state)], [false, 'present', 'unknown', 'unknown']);
+		assert.equal(new Set(checks).size, 3);
+	});
+
+	test('База и оба представления ссылок проверяются совместно у ТЧ, поля и объекта', async () => {
+		for (const reverse of [false, true]) {
+			const { provider, add, version, snapshot } = await fixture(e);
+			const own = (name: string) => ({ name, uuid: 'X', attributes: [attribute('Base')] });
+			const base = await add(sale, { scalars: { UUID: 'base' }, document: { registerRecords: [a] },
+				tabularSections: [own('Known'), { ...own('Inconsistent'), UUID: 'Y' }, { name: 'Unknown' }],
+				attributes: [{ ...attribute('Field'), uuid: 'X' }, attribute('Neighbor')] });
+			for (const layer of reverse ? ['y', 'x'] : ['x', 'y']) {
+				const adopted = { objectBelonging: 'Adopted', extendedConfigurationObject: layer };
+				await add(sale, { document: { registerRecords: [] }, extendedConfigurationObject: 'BASE',
+					attributes: [{ ...adopted, name: 'Field', scalars: { ExtendedConfigurationObject: 'Y' },
+						type: { types: ['xs:decimal'] }, propertyStates: { type: 'Extended' } }],
+					tabularSections: ['Known', 'Inconsistent', 'Unknown'].map(name => ({ ...adopted, name,
+						extendedConfigurationObject: name === 'Unknown' ? 'X' : layer, attributes: [attribute(layer)] })) }, layer);
+			}
+			const item = snapshot.byKey.get(base.targetKey)!;
+			const group = await provider.composition.readGroup(e.project, snapshot, item, version, token);
+			const tables = await composeQueryTables(item, async ({ object: owner }) => ['Known', 'Inconsistent', 'Unknown'].map(section => ({
+				owner, object: sale, objectKind: 'Document', name: sale + '.' + section, kind: 'tabularSection', parameters: [],
+				complete: true, fields: owner === base && section === 'Unknown' ? [] : [{ name: owner === base ? 'Base' : owner.sourceKey, kind: 'attribute' }],
+			})), group);
+			for (const [section, names] of [['Known', ['Base', 'x']], ['Inconsistent', ['Base']], ['Unknown', ['x', 'y']]] as const) {
+				const members = await provider.readMetadataMembers(e.project, e.target, sale, section, version, token);
+				assert.ok(members.status === 'ready' && 'members' in members);
+				assert.deepEqual(members.members.map(member => member.name).sort(), names);
+				const table = tables?.find(table => table.name.endsWith('.' + section));
+				assert.deepEqual(table?.fields.map(field => field.name).sort(), names);
+			}
+			const fields = await provider.readMetadataMembers(e.project, e.target, sale, undefined, version, token);
+			assert.ok(fields.status === 'ready' && 'members' in fields);
+			const type = fields.members.find(field => field.name === 'Field')?.type;
+			assert.deepEqual(type?.declaration.types, ['xs:string']);
+			assert.equal(type?.complete, false);
+			assert.ok(type?.incomplete.some(issue => issue.reason.includes('attributes["field"].uuid')));
+			assert.equal(fields.members.find(field => field.name === 'Neighbor')?.type.complete, true);
+			const selected = await provider.readMetadataMembers(e.project, e.target, sale, undefined, version, token, undefined,
+				{ select: 'types', names: ['Field', 'Neighbor'] });
+			assert.ok(selected.status === 'ready' && 'select' in selected && selected.select === 'types');
+			assert.deepEqual(selected.fields.map(item => [item.alternatives[0].state, item.complete]), [['present', false], ['present', true]]);
+			const main = await composeQueryTables(item, async ({ object: owner }) => [{
+				owner, object: sale, objectKind: 'Document', name: sale, kind: 'main', parameters: [], complete: true,
+				fields: ['Field', 'Neighbor'].map(name => ({ name, kind: 'attribute', type: { types: ['xs:string'] } })),
+			}], group);
+			assert.ok(main);
+			assert.deepEqual(main[0].fields.map(field => field.name), ['Field', 'Neighbor']);
+			for (const field of main[0].fields) {
+				const result = await provider.queryMetadata.fieldType(e.project, e.target, main[0], field, version, token);
+				assert.ok(result.status === 'ready');
+				assert.deepEqual(result.type, fields.members.find(member => member.name === field.name)?.type);
+			}
+		}
+	});
+
+	test('document.posting не перекрывается полем Document.Posting', async () => {
+		const { provider, add, version } = await fixture(e);
+		await add(sale, { document: { posting: 'DENY', registerRecords: [] }, tabularSections: [{ name: 'Document' }] });
+		await add(sale, { document: { posting: 'ALLOW', registerRecords: [], propertyStates: { posting: 'Extended' } } }, 'x');
+		await add(sale, { document: { registerRecords: [] }, tabularSections: [{ name: 'Document', objectBelonging: 'Adopted',
+			attributes: [attribute('Posting')] }] }, 'y');
+		const props = await provider.readMetadataProperties(e.project, e.target, sale, version, token, undefined, { select: ['document.posting'] });
+		assert.ok(props.status === 'ready');
+		assert.deepEqual([props.properties?.document?.posting, props.propertyOrigins?.['document.posting']?.sourceKey], ['ALLOW', 'x']);
+	});
+
+	test('Одноимённый собственный документ не считается заимствованием', async () => {
+		const { provider, add, version } = await fixture(e);
+		const base = await add(sale, { document: { registerRecords: [a] } });
+		const other = await add(sale, { objectBelonging: 'Own', document: { registerRecords: [b] } }, 'x');
+		const ambiguous = await provider.readMetadataProperties(e.project, e.target, sale, version, token);
+		assert.equal(ambiguous.status, 'skipped');
+		for (const [object, register] of [[base, a], [other, b]] as const) {
+			const props = await provider.readMetadataProperties(e.project, e.target, object, version, token);
+			assert.ok(props.status === 'ready' && !props.complete);
+			assert.deepEqual(props.properties?.document?.registerRecords, [register]);
+			const local = await provider.readMetadataProperties(e.project, e.target, { ...object, view: 'local' }, version, token);
+			assert.ok(local.status === 'ready' && local.complete);
+			assert.deepEqual(local.properties?.document?.registerRecords, [register]);
+		}
+	});
+
+	test('Отдельное изменение свойства или поля не переносит происхождение на Posted', async () => {
+		for (const changed of ['property', 'field']) {
+			const { provider, add, version, snapshot } = await fixture(e);
+			const base = await add(sale, { document: { posting: 'DENY', registerRecords: [] }, tabularSections: [{ name: 'Document' }] });
+			const extension = await add(sale, changed === 'property'
+				? { document: { posting: 'ALLOW', registerRecords: [], propertyStates: { posting: 'Extended' } } }
+				: { document: { registerRecords: [] }, tabularSections: [{ name: 'Document', objectBelonging: 'Adopted',
+					attributes: [attribute('Posting')] }] }, 'x');
+			const props = await provider.readMetadataProperties(e.project, e.target, sale, version, token);
+			assert.ok(props.status === 'ready');
+			assert.equal(props.propertyOrigins?.['document.posting'], changed === 'property' ? extension : undefined);
+			const item = snapshot.byKey.get(base.targetKey)!;
+			const group = await provider.composition.readGroup(e.project, snapshot, item, version, token);
+			const tables = await composeQueryTables(item, async ({ object: owner }) => [{
+				owner, object: sale, objectKind: 'Document', name: sale, kind: 'main', parameters: [], complete: true,
+				fields: [{ name: 'Проведен', nameEn: 'Posted', kind: 'standard', source: owner.sourceKey }],
+			}], group);
+			assert.equal(tables?.[0].fields[0]?.source, changed === 'property' ? 'x' : 'cf');
+		}
+	});
+
+	test('Исходящие связи используют только документ и его регистры', async () => {
+		const { provider, add, version, checks, reads } = await fixture(e);
+		await add(sale, { document: { registerRecords: [a] } });
+		await add(sale, { document: { registerRecords: [b, a.toLowerCase()] } }, 'x');
+		await add(a, {}); await add(b, {});
+		await add('Document.Other', { document: { registerRecords: [] } });
+		const outgoing = await provider.readMetadataRelations(e.project, e.target, sale, relation, 'outgoing', version, token);
+		assert.deepEqual([checks.length, reads.length], [4, 2]);
+		assert.ok(outgoing.status === 'ready' && outgoing.complete);
+		const props = await provider.readMetadataProperties(e.project, e.target, sale, version, token);
+		assert.ok(props.status === 'ready' && props.complete);
+		assert.deepEqual([props.properties?.document?.registerRecords, outgoing.objects.map(object => object.fullName),
+			checks.some(uri => uri.includes('Other'))], [[a, b], [a, b], false]);
+		const dirty = (uri: string) => uri.includes('Other') ? Promise.reject(new Error('dirtySource')) : version(uri);
+		assert.deepEqual(await provider.readMetadataRelations(e.project, e.target, sale, relation, 'outgoing', dirty, token), outgoing);
+		await assert.rejects(provider.readMetadataRelations(e.project, e.target, a, relation, 'incoming', dirty, token), /dirtySource/u);
+	});
+
+	test('Запрос флага не читает списки движений', async () => {
+		const { provider, add, version, snapshot } = await fixture(e);
+		let lists = 0;
+		await add(sale, { document: { posting: 'ALLOW', get registerRecords() { lists++; return [a]; } } });
+		await add(sale, { document: { posting: 'DENY', propertyStates: { posting: 'Extended' },
+			get registerRecords() { lists++; return [b]; } } }, 'x');
+		const props = await provider.readMetadataProperties(e.project, e.target, sale, version, token, undefined,
+			{ select: ['document.posting'] });
+		assert.ok(props.status === 'ready' && props.complete);
+		assert.deepEqual([lists, snapshot.relations.size, props.properties?.document?.posting], [0, 0, 'DENY']);
+	});
+
+	test('После отказа чтения документа другое правило повторяет тот же запрос регистратора', async () => {
+		const { provider, add } = await fixture(e);
+		const doc = await add(sale, { document: { registerRecords: [a] } });
+		await add(a, {});
+		const read = provider.read;
+		let attempts = 0;
+		provider.read = async (...args) => {
+			if (args[1].uri === doc.uri && !attempts++) { throw new Error('Temporary failure'); }
+			return read(...args);
+		};
+		const scripts = ['first', 'retry'].map(id => rule(id, { requires: ['metadata.members'], async check({ metadata }) {
+			const result = await metadata.members(a, { select: 'types', names: ['Recorder'] });
+			assert.ok(result.status === 'ready' && result.complete);
+			return [];
+		} }));
+		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
+			{ first: effective, retry: effective }, token, () => 0);
+		assert.match(pairs[0].error?.message ?? '', /Temporary failure/u);
+		assert.deepEqual([attempts, pairs[1].status, pairs[1].dependencies.some(dep => dep.uri === canonicalFileUri(doc.uri))], [2, 'completed', true]);
+	});
+
+	test('Список имён сохраняет неподтверждённое имя, но не исключённый слой', async () => {
+		const { provider, add, version, checks } = await fixture(e);
+		const missing = 'InformationRegister.Missing';
+		await add(sale, { uuid: 'base', document: { registerRecords: [a, missing] } });
+		const invalid = await add(sale, { extendedConfigurationObject: 'base', ExtendedConfigurationObject: 'other',
+			document: { registerRecords: [b] } }, 'x');
+		await add(sale, { document: {} }, 'y');
+		await add(a, {}); await add(b, {});
+		const props = await provider.readMetadataProperties(e.project, e.target, sale, version, token);
+		assert.ok(props.status === 'ready' && !props.complete);
+		assert.ok(props.provenance?.issues.includes('uuid-mismatch:x') && checks.includes(invalid.uri));
+		assert.deepEqual(props.properties?.document?.registerRecords, [a, missing]);
+		const outgoing = await provider.readMetadataRelations(e.project, e.target, sale, relation, 'outgoing', version, token);
+		assert.ok(outgoing.status === 'ready' && !outgoing.complete);
+		assert.deepEqual(outgoing.objects.map(object => object.fullName), [a]);
+		const local = await provider.readMetadataProperties(e.project, e.target, { ...invalid, view: 'local' }, version, token);
+		assert.ok(local.status === 'ready' && local.complete);
+		assert.deepEqual(local.properties?.document?.registerRecords, [b]);
+		const incoming = await provider.readMetadataRelations(e.project, e.target, a, relation, 'incoming', version, token);
+		assert.ok(incoming.status === 'ready' && !incoming.complete);
+		assert.deepEqual(incoming.objects.map(object => object.fullName), [sale]);
+	});
+
+	test('Тип регистратора и зависимости одного факта при двух запросах', async () => {
+		const { provider, add, version, checks, snapshot } = await fixture(e);
+		const doc = await add(sale, { document: { registerRecords: [a] } });
+		const register = await add(a, {});
+		const metadataTarget = {};
+		const field = { kind: 'standard', nameEn: 'Recorder', name: 'Регистратор' };
+		const table = { owner: register, kind: 'main' as const, name: a, object: a, objectKind: register.kind,
+			fields: [field], parameters: [], complete: true };
+		const direct = await provider.queryMetadata.fieldType(e.project, e.target, table, { ...field, type: { types: ['xs:string'] } }, version, token);
+		assert.ok(direct.status === 'ready' && direct.complete);
+		await add('InformationRegister.Other', { register: { writeMode: 'INDEPENDENT' }, attributes: [attribute('Recorder')] });
+		await provider.readMetadataMembers(e.project, e.target, 'InformationRegister.Other', undefined, version, token, undefined,
+			{ select: 'types', names: ['Recorder'] });
+		for (const selection of [{ select: 'names' }, { select: 'presence', names: ['Recorder'] }, { select: 'types', names: ['Active'] }] as const) {
+			await provider.readMetadataMembers(e.project, e.target, a, undefined, version, token, { metadataTarget }, selection);
+		}
+		assert.deepEqual([snapshot.relations.size, checks.includes(doc.uri)], [0, false]);
+		const failed = (uri: string) => uri === doc.uri ? Promise.reject(new Error('test failure')) : version(uri);
+		await assert.rejects(provider.readMetadataMembers(e.project, e.target, a, undefined, failed, token, { metadataTarget },
+			{ select: 'types', names: ['Recorder'] }), /test failure/u);
+		let first;
+		for (const name of ['Recorder', 'Регистратор']) {
+			checks.length = 0;
+			const result = await provider.readMetadataMembers(e.project, e.target, a, undefined, version, token,
+				{ metadataTarget }, { select: 'types', names: [name] });
+			assert.ok(result.status === 'ready' && 'select' in result && result.select === 'types');
+			const type = result.fields[0].alternatives[0].member?.type;
+			assert.deepEqual([type?.complete, type?.alternatives.map(value => value.object?.fullName), checks.includes(doc.uri),
+				snapshot.relations.size], [true, [sale], true, 1]);
+			first ??= type;
+			assert.equal(type, first);
+		}
+		const query = await provider.queryMetadata.fieldType(e.project, e.target, table, field, version, token);
+		assert.ok(query.status === 'ready');
+		assert.deepEqual(query.type, first);
+		const conflict = await provider.queryMetadata.fieldType(e.project, e.target, table,
+			{ ...field, type: { types: ['xs:string'], typeIds: ['unknown-id'] } }, version, token);
+		assert.ok(conflict.status === 'ready' && !conflict.complete);
+		assert.deepEqual(conflict.type.alternatives.map(alt => alt.name), ['xs:string', 'cfg:DocumentRef.Sale']);
+	});
+
+	test('Входящие переиспользуют обход внутри одного запроса и повторяют учёт зависимостей у другого', async () => {
+		const { provider, add, version, checks, reads } = await fixture(e);
+		const doc = await add(sale, { document: { registerRecords: [a, b] } });
+		await add('Document.Other', { document: { registerRecords: [b] } });
+		await add(a, {}); await add(b, {});
+		const consumer = {};
+		for (const ref of [a, b]) {
+			const result = await provider.readMetadataRelations(e.project, e.target, ref, relation, 'incoming', version, token, consumer);
+			assert.ok(result.status === 'ready' && result.complete);
+			assert.equal(result.objects.length, ref === a ? 1 : 2);
+		}
+		assert.deepEqual([checks.length, reads.length], [4, 2]);
+		checks.length = 0;
+		await provider.readMetadataRelations(e.project, e.target, b, relation, 'incoming', uri => version(uri), token, consumer);
+		assert.deepEqual([checks.includes(doc.uri), checks.length, reads.length], [true, 3, 2]);
+	});
+
+	test('Пустой и неполный набор регистраторов оставляет неизвестность', async () => {
+		const { provider, add, version } = await fixture(e);
+		await add(a, {}); await add(b, {});
+		await add(sale, { document: { registerRecords: [a] } });
+		await add('Document.Other', { document: {} });
+		for (const ref of [a, b]) {
+			const result = await provider.readMetadataMembers(e.project, e.target, ref, undefined, version, token);
+			assert.ok(result.status === 'ready' && 'members' in result);
+			const type = result.members.find(member => member.aliases.includes('Recorder'))?.type;
+			assert.ok(type && !type.complete && type.incomplete.length);
+			assert.deepEqual(type.alternatives.map(alt => alt.object?.fullName), ref === a ? [sale] : []);
+		}
+	});
+
+	test('Один общий реквизит не требует перебора остальных групп', async () => {
+		const { provider, add, version, groups, reads } = await fixture(e);
+		await add(sale, {});
+		for (let i = 0; i < 20; i++) {
+			await add('CommonAttribute.Field' + i, { commonAttribute: { autoUse: 'USE', type: { types: ['xs:string'] } } });
+		}
+		for (const select of ['presence', 'types'] as const) {
+			const result = await provider.readMetadataMembers(e.project, e.target, sale, undefined, version, token,
+				undefined, { select, names: ['field2'] });
+			assert.ok(result.status === 'ready' && result.complete);
+		}
+		assert.deepEqual([groups(), reads.length], [0, 2]);
+	});
+});

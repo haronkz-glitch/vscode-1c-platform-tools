@@ -6,7 +6,7 @@ import { ensureOwnedUri, fileUri, prepareProjectSources, sourceForFile } from '.
 import { canonicalFileUri } from './identity';
 import { omittedKnownMembers } from './metadataMemberTransport';
 import { assertSavedCanonical, freezeSnapshot, readPersisted } from './sourceVersion';
-import { SourceDataError, sourceError } from './sourceError';
+import { isStaleSource, SourceDataError, sourceError } from './sourceError';
 import { compareText } from './stableIdentity';
 import { selectRoleRights, validRoleRightsSelection } from './roleRights';
 import { queryNamesSchema, queryReadKey, querySchemaTypes, type QuerySourceRequest } from './querySourceProjection';
@@ -205,6 +205,7 @@ export class TargetSources {
 			})();
 			pending = { uris: consumer.uris, result };
 			this.queryReads.set(key, pending);
+			result.catch(error => { if (!isStaleSource(error)) { this.queryReads.delete(key); } });
 		}
 		const value = await pending.result;
 		if (req.kind !== 'readQueryTable' || !('schema' in value) || !value.schema) { return value; }
@@ -219,7 +220,7 @@ export class TargetSources {
 		const key = metadataRequestKey(req)!;
 		let pending = this.metadataReads.get(key);
 		if (!pending) {
-			const dependencies = { ...this.metadataConsumer(), metadataTarget: this };
+			const dependencies = this.metadataConsumer();
 			const { fileVersion } = dependencies;
 			const { project, target, provider } = this;
 			const unavailable = { status: 'skipped' as const, reason: 'Источник метаданных недоступен.' };
@@ -233,11 +234,15 @@ export class TargetSources {
 							fileVersion, runToken, dependencies) ?? unavailable;
 					case 'readMetadataOwner': return await provider.readMetadataOwner?.(project, target, fileVersion, runToken, dependencies) ?? unavailable;
 					case 'readMetadataMembers':
-						return await provider.readMetadataMembers?.(project, target, req.object, req.section, fileVersion, runToken, dependencies, req.selection) ?? unavailable;
+						return await provider.readMetadataMembers?.(project, target, req.object, req.section, fileVersion, runToken,
+							{ metadataTarget: this }, req.selection) ?? unavailable;
 					case 'resolveMetadataType':
 						return await provider.resolveMetadataType?.(project, target, req.description, fileVersion, runToken, dependencies) ?? unavailable;
 				}
-			})();
+			})().catch(error => {
+				if (!isStaleSource(error)) { this.metadataReads.delete(key); }
+				throw error;
+			});
 			pending = { uris: dependencies.uris, result };
 			this.metadataReads.set(key, pending);
 		}

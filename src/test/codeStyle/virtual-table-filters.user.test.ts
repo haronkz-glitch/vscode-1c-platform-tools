@@ -6,14 +6,14 @@ import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQu
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import { unwrapGroups } from '../../features/codeStyle/analysis/sdbl/rowBounds';
 import type { QueryExpression } from '../../features/codeStyle/analysis/sdbl/types';
-import type { QueryMetadataAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
+import type { QueryFactsAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { RangeDto, RuleCheckResult, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
 import { validateRule } from '../../features/codeStyle/core/validateRule';
 import { ruleCancellation } from './ruleCancellation';
 import { readVirtualTableFixture } from './virtualTableFiltersFixture';
 
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { facts: ['conditions'] }): Promise<QueryMetadataAnalysisResult>;
+	analyzeQuerySemantics(options: { facts: ['conditions'] }): Promise<QueryFactsAnalysisResult<'conditions'>>;
 	unwrapQueryGroups(expression: QueryExpression | null | undefined): QueryExpression | null | undefined;
 };
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
@@ -50,7 +50,7 @@ function sourceText(text: string, range: RangeDto) {
 suite('Code Style: пользовательское правило virtual-table-filters', () => {
 	const rule = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'virtual-table-filters.js')) as Rule;
 
-	function contextFor(result: QueryMetadataAnalysisResult, cancellation = token): Context {
+	function contextFor(result: QueryFactsAnalysisResult<'conditions'>, cancellation = token): Context {
 		const methods = ruleCancellation(cancellation);
 		return {
 			...methods,
@@ -345,6 +345,27 @@ suite('Code Style: пользовательское правило virtual-table
 		await run(select(source('ДвиженияССубконто'), organization, 'Учет.Организация'),
 			[[organization, 'move', 'Условие', 'Учет']], ['Организация']);
 		await run(select(source('ДвиженияССубконто', ',,,, &Предел'), organization, 'Учет.Организация'), [], ['Организация']);
+	});
+
+	test('#53: одинаковый состав двух планов не меняет объявление Субконто1', async () => {
+		const query = select('РегистрБухгалтерии.Учет.Остатки(,, ЗНАЧЕНИЕ(ПланВидовХарактеристик.ВидыАналитики.Товар)) КАК Учет',
+			'Учет.Субконто1 = &Товар', 'Учет.Субконто1');
+		const text = moduleText(`Запрос.Текст = ${literal(query)};`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		const plans = ['cfg:Characteristic.ВидыАналитики', 'cfg:Characteristic.ДругойПлан'];
+		const typeCompositions = plans.map(source => ({ source, types: ['xs:string'] }));
+		for (const plan of plans) {
+			const result = await analyzeQuerySemantics(syntax, token, async parts => {
+				const schema = await readVirtualTableFixture(parts);
+				assert.ok(schema);
+				return { ...schema, typeCompositions, fields: schema.fields.map(field =>
+					field.name === 'Субконто1' ? { ...field, type: { typeSets: [plan] } } : field) };
+			}, undefined, ['conditions']);
+			const checked = await rule.check(contextFor(result));
+			assert.ok(Array.isArray(checked) || 'issues' in checked);
+			const issues = ('issues' in checked ? checked.issues : checked) as readonly RuleIssue[];
+			assert.deepEqual(issues.map(issue => sourceText(text, issue.location.range)), plan === plans[0] ? ['Учет.Субконто1 = &Товар'] : []);
+		}
 	});
 
 	test('S14: вложенные области, ОБЪЕДИНИТЬ и пакет', async () => {

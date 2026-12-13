@@ -7,7 +7,7 @@ import { matchMember, objectType, resolveValueType, unknownType, valueType } fro
 import type { MetadataMember, MetadataTypeDescription } from '../../features/codeStyle/analysis/metadata/valueTypes';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
-import { metadataMethods } from '../../features/codeStyle/core/metadataApi';
+import { metadataMethods, MetadataTypes } from '../../features/codeStyle/core/metadataApi';
 import type { MetadataObjectIdentity, MetadataObjectRef, RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
@@ -111,7 +111,7 @@ suite('Code Style: пользовательское правило read-attribut
 				}
 				default: return assert.fail('Неожиданный запрос метаданных ' + request.kind);
 			}
-		}, new WeakSet(), cancellation.checkCancellation, promise => promise);
+		}, new MetadataTypes(), cancellation.checkCancellation, promise => promise);
 		return {
 			...unusedContextMethods,
 			project: e.project, target, sourceVersion: snapshot.version, ...cancellation,

@@ -8,10 +8,20 @@ const probes = [
 	['analysis/sdbl/analyzeQueries.ts', 'sdblParses', /(?=const tree = parser\.parse\()/u],
 	['analysis/metadata/resolveTypes.ts', 'typeResolutions', /export async function resolveValueType\([\s\S]*?\)\s*:\s*Promise<[^>]+>\s*\{\n/u],
 	['analysis/sdbl/queryFieldPath.ts', 'transitions', /async function transition\([^\n]+\{\n/u],
+	['analysis/sdbl/analyzeQuerySemantics.ts', 'semantics', /: Promise<QuerySemanticAnalysisResult> \{\n/u],
+	['analysis/sdbl/resolveQuerySelect.ts', 'selects', /: Promise<ResolvedSelect> \{\n/u],
+	['core/metadataApi.ts', 'visited', /(?=for \(const child of Object\.values\(item\)\))/u],
+	['core/sourceVersion.ts', 'versions', /export async function persistedVersion\([^\n]+\{\n/u],
+	['core/targetSources.ts', 'requests', /async request\(req: SourceRequest,[^\n]*\n[^\n]*\{\n/u],
+	['sources/metadataConsumers.ts', 'indexes', /shared\(composition\.relations,[^\n]+\{\n/u],
+	['sources/sharedMetadataRead.ts', 'cacheReads', /let entry = cache\.get\(key\);/u],
+	['sources/sharedMetadataRead.ts', 'cacheMisses', /if \(entry\?\.stamp !== stamp\) \{\n/u],
 ];
 const count = `import { getEnvironmentData, isMainThread } from 'node:worker_threads';
+import { channel } from 'node:diagnostics_channel';
 let issue51Counters;
 function issue51Count(name: string) {
+	if (name === 'versions') { channel('issue51-version').publish(undefined); }
 	const config = getEnvironmentData('issue51-benchmark') as { buffer: SharedArrayBuffer; indices: Record<string, number> };
 	issue51Counters ??= new Int32Array(config.buffer);
 	Atomics.add(issue51Counters, config.indices[name] * 2 + Number(!isMainThread), 1);
@@ -30,12 +40,14 @@ const common = {
 		setup(builder) {
 			builder.onLoad({ filter: /\.ts$/ }, async args => {
 				const relative = path.relative(process.cwd(), args.path).split(path.sep).join('/');
-				const probe = probes.find(([file]) => relative === style + file);
-				if (!probe) { return; }
-				const [, name, pattern] = probe;
-				const source = (await readFile(args.path, 'utf8')).replaceAll('\r\n', '\n');
-				if (!pattern.test(source)) { throw new Error('Не найден счётчик ' + name + ' в ' + relative); }
-				return { contents: count + source.replace(pattern, '$&issue51Count(' + JSON.stringify(name) + ');\n'), loader: 'ts' };
+				const matches = probes.filter(([file]) => relative === style + file);
+				if (!matches.length) { return; }
+				let source = (await readFile(args.path, 'utf8')).replaceAll('\r\n', '\n');
+				for (const [, name, pattern] of matches) {
+					if (!pattern.test(source)) { throw new Error('Не найден счётчик ' + name + ' в ' + relative); }
+					source = source.replace(pattern, '$&issue51Count(' + JSON.stringify(name) + ');\n');
+				}
+				return { contents: count + source, loader: 'ts' };
 			});
 		},
 	}],

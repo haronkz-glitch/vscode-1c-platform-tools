@@ -19,6 +19,8 @@ export type AuthoringContract = [
 	Assert<Same<Pick<Context, author.RuleContextMethod & keyof Context>,
 		Pick<core.RuleContext, core.RuleContextMethod & keyof core.RuleContext>>>,
 	Assert<Same<keyof Context['metadata'], keyof core.RuleContext['metadata']>>,
+	Assert<Same<author.MetadataPropertiesSelection, core.MetadataPropertiesSelection>>,
+	Assert<Same<author.MetadataProperties, core.MetadataProperties>>,
 	Assert<Same<Context['metadata'], core.RuleContext['metadata']>>,
 	Assert<core.RuleContext extends Context ? true : false>,
 	Assert<Same<Omit<author.RuleDefinition<author.RuleOptions>, 'check'>, Omit<core.RuleDefinition, 'check'>>>,
@@ -52,6 +54,14 @@ const check = async (context) => {
 	// @ts-expect-error старый вход удалён
 	context.readBslMetadata('Catalog', 'Example');
 	const owner = await context.metadata.owner();
+	const goods = await context.metadata.properties('Catalog.Товары', { select: ['catalog.codeLength', 'catalog.codeType'] });
+	if (goods.status === 'ready') {
+		goods.properties?.catalog?.codeLength?.toString();
+		goods.properties?.catalog?.codeType?.toLowerCase();
+	}
+	await context.metadata.properties('Subsystem.Продажи', { select: ['scalars.UseOneCommand', 'scalars.IncludeHelpInContents'] });
+	// @ts-expect-error нет адресного доступа к произвольному полю
+	await context.metadata.properties('Catalog.Товары', { select: ['catalog.owners'] });
 	const composed = await context.metadata.list('Catalog', { view: 'composed' });
 	if (composed.status === 'ready') {
 		for (const catalog of composed.objects) {

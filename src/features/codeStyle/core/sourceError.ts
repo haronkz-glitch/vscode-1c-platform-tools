@@ -7,6 +7,12 @@ export class SourceDataError extends Error {
 		this.name = 'SourceDataError';
 	}
 }
+
+// Устаревший снимок нельзя восстановить повторным чтением внутри той же цели.
+export function isStaleSource(error: unknown): boolean {
+	return error instanceof SourceDataError && error.code === 'staleSource';
+}
+
 export function sourceError(error: unknown, code = 'sourceReadFailed'): SourceDataError {
 	if (error instanceof SourceDataError) { return error; }
 	const message = error instanceof Error ? error.message : typeof error === 'string' ? error :

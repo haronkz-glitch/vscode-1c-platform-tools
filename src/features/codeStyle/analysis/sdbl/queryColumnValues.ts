@@ -1,5 +1,6 @@
 import { incompleteType, unionTypes } from '../metadata/resolveTypes';
 import { commonColumnType, queryNullType, unknownQueryType } from './queryFieldPath';
+import { columnAt } from './queryColumnIndex';
 import type { QueryColumnDetail, QueryColumns } from './sourceResolutionTypes';
 import type { QueryColumnFact } from './queryValueFacts';
 
@@ -33,7 +34,7 @@ export function mergeQueryColumnTypes(columns: QueryColumns, others: readonly Qu
 		details: columns.details.map(column => {
 			const { position, type, valueType, ...detail } = column;
 			if (position === undefined) { return column; }
-			const branches = others.map(other => other.details?.find(column => column.position === position));
+			const branches = others.map(other => columnAt(other, position));
 			const common = commonColumnType([type, ...branches.map(branch => branch?.type)]);
 			const merged = { ...detail, position, ...(common !== undefined && { type: common }),
 				...(valueType && mergeValues([column, ...branches], append)) };

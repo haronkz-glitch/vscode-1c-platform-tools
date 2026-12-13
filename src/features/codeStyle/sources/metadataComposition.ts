@@ -10,7 +10,7 @@ import { normalizeMetadataObjectType } from '../../metadata/metadataObjectSectio
 import { queryTableObjectKind } from '../../metadata/queryObjectKinds';
 import type { MetadataSourceProvider } from './metadataSource';
 import { filePath, fileUri, prepareProjectSources, sameFile } from './projectSource';
-import { metadataSource, order, resolve, stale, topLevel, type Index, type Item } from './metadataInventory';
+import { completeForKind, metadataSource, order, resolve, stale, topLevel, type Index, type Item } from './metadataInventory';
 import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
 import type { MetadataApi, MetadataObjectIdentity, MetadataObjectListResult, MetadataObjectRef, MetadataProperties,
 	MetadataProvenance, ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
@@ -20,7 +20,7 @@ import { isMetadataObjectType } from '../../metadata/metadataObjectPaths';
 
 type Token = vscode.CancellationToken;
 type FileVersion = (uri: string) => Promise<string>;
-export type Relations = { incomingComplete: boolean; uncertain: Set<string>; links: Map<string, MetadataObjectIdentity[]> };
+export type Relations = { incomingComplete: boolean; links: Map<string, MetadataObjectIdentity[]> };
 export type MetadataGroup = {
 	ownerStatus: 'known' | 'ambiguous' | 'missing';
 	object: MetadataObjectIdentity;
@@ -38,7 +38,7 @@ export type Composition = Index & {
 	properties: Map<string, Entry<MetadataProperties>>;
 	groups: Map<string, Entry<MetadataGroup>>;
 	relations: Map<string, Entry<Relations>>;
-	consumers: WeakMap<object, Promise<Relations>>;
+	consumers: WeakMap<object, { fileVersion: FileVersion; index: Promise<Relations> }>;
 	roots: readonly SourceRef[];
 	layers: ReadonlyMap<string, readonly Item[]>;
 };
@@ -89,7 +89,7 @@ export class MetadataComposition {
 		const composition = await this.snapshot(project, target, fileVersion, token);
 		if (!composition) { return unavailable; }
 		const objects: MetadataObjectIdentity[] = [];
-		let complete = composition.complete && composition.inventoryComplete && !composition.unconfirmedSources.size;
+		let complete = completeForKind(kind, composition.complete, composition.inventoryComplete) && !composition.unconfirmedSources.size;
 		for (const candidates of composition.layers.values()) {
 			checkCancellation(token);
 			if (candidates[0].object.kind !== kind) { continue; }

@@ -80,7 +80,7 @@ suite('Code Style: общий контекст BSL', () => {
 				return analyzeQuerySemantics(syntax, cancellation, read);
 			} },
 			'../analysis/sdbl/semanticTypes': semanticTypes, '../analysis/sdbl/combineQueryFacts': combineQueryFacts,
-			'./querySourceProjection': querySourceProjection, './freezeSnapshot': versions,
+			'./querySourceProjection': querySourceProjection, './freezeSnapshot': versions, './sourceError': errors,
 		});
 		targetRunner = await loadSubject<typeof runner>('core/targetRunner.ts', {
 			'./targetData': targetData,

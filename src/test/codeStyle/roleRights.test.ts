@@ -1,6 +1,10 @@
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { mock } from 'node:test';
+import { serialize } from 'node:v8';
+import type { Worker } from 'node:worker_threads';
+import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
@@ -13,7 +17,7 @@ import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { shared, type Entry } from '../../features/codeStyle/sources/sharedMetadataRead';
-import { deferred, effective, environment, token } from './helpers';
+import { deferred, effective, environment, rule, token } from './helpers';
 
 const root = fixturePath('..', '..', '..');
 const fullName = 'Catalog.Goods';
@@ -29,6 +33,85 @@ const data: RoleRightsData = {
 };
 
 suite('Code Style: metadata.roleRights', () => {
+	test('#53: полный и выборочный снимки прав в обоих порядках, Host и Worker', async function () {
+		this.timeout(30_000);
+		const e = await environment();
+		const pool = new WorkerPool(path.join(root, 'out/codeStyle/worker.js'), 1);
+		const requireFile = createRequire(__filename);
+		const worker = (requireFile('node:worker_threads') as { Worker: typeof Worker }).Worker.prototype;
+		const inbound = mock.method(worker, 'emit');
+		const outbound = mock.method(worker, 'postMessage');
+		try {
+			await pool.start();
+			const scripts = await Promise.all(['read-a', 'read-b'].map(async id => {
+				const definition = rule(id, { sourceKinds: ['metadata'], minPlatformToolsVersion: '0.9.40-rev9' });
+				const file = await e.write(id + '.cjs', `module.exports = { ...${JSON.stringify(definition)},
+					async check({ metadata, settings }) {
+						const assert = require('node:assert/strict');
+						const rights = settings.options.full ? await metadata.roleRights() : await metadata.roleRights({ names: ['Delete'] });
+						assert.equal(rights.status, 'ready');
+						assert.equal(rights.records.length, settings.options.full ? 1 : 0);
+						assert.ok(Object.isFrozen(rights.objects) && Object.isFrozen(rights.records));
+						const [row] = rights.effectiveRights('Delete');
+						assert.equal(row.value, rights.complete ? false : 'unknown');
+						return [];
+					}
+				};`);
+				return { definition: requireFile(file) as RuleDefinition,
+					binding: { id, kind: 'module' as const, definitionRevision: 1, path: file, fingerprint: fingerprint(file) } };
+			}));
+			const bindings = new Map(scripts.map(({ binding }) => [binding.id, binding]));
+			const objectFile = await e.write('Roles/Test.xml');
+			const configurationFile = path.join(e.dir, 'Configuration.xml');
+			const rightsUri = fileUri(await e.write('Roles/Test/Ext/Rights.xml'));
+			const target = { ...e.target, uri: fileUri(objectFile), sourceKind: 'metadata' as const, objectType: 'Role', name: 'Test',
+				targetKey: targetKeyOf(sourceRoots(e.project)[0], 'metadata', objectFile), metadata: { objectFile, configurationFile,
+					targetVersion: await persistedVersion(fileUri(objectFile)), configurationVersion: await persistedVersion(fileUri(configurationFile)) } };
+			const counts = [];
+			for (const complete of [true, false]) {
+				const provider: SourceProvider = {
+					kind: 'metadata', enumerate: async () => assert.fail(), read: async () => assert.fail(),
+					readRoleRights: async () => ({ ...data, rightsUri, complete, ...(!complete && {
+						incomplete: { key: 'role-rights-source-unverified', reason: 'Нет подтверждения.' } }) }),
+				};
+				const definitions = scripts.map(script => script.definition);
+				for (const fullFirst of [true, false]) {
+					inbound.mock.resetCalls();
+					outbound.mock.resetCalls();
+					const settings = { 'read-a': { ...effective, options: { full: fullFirst } }, 'read-b': { ...effective, options: { full: !fullFirst } } };
+					const run = (worker: boolean) => new CodeStyleEngine().checkTarget(e.project, target, provider, definitions,
+						settings, token, () => 0, undefined, undefined,
+						worker ? { runId: 'rights53', pool, bindings, dispatch: <T>(_token: typeof token, start: () => Promise<T>) => start() } : undefined);
+					const host = await run(false);
+					assert.deepEqual(await run(true), host);
+					const [a, b] = host.pairs;
+					assert.deepEqual([a.status, b.status], ['completed', 'completed'], JSON.stringify(host));
+					assert.deepEqual(a.dependencies, b.dependencies);
+					assert.ok(a.dependencies.some(dep => dep.uri === canonicalFileUri(rightsUri)));
+					const requests = inbound.mock.calls.flatMap(({ arguments: [event, payload] }) => {
+						const message = payload as WorkerMessage;
+						return event === 'message' && message.type === 'sourceRequest' && message.request.kind === 'readRoleRights' ? [message] : [];
+					});
+					const replies = outbound.mock.calls.flatMap(({ arguments: [payload] }) => {
+						const message = payload as HostMessage;
+						return message.type === 'sourceResponse' && message.ok && requests.some(req => req.requestId === message.requestId) ? [message] : [];
+					});
+					const bytes = (items: unknown[]) => items.reduce<number>((sum, item) => sum + serialize(item).length, 0);
+					console.log('Issue53 rights ' + JSON.stringify({ complete, fullFirst, count: requests.length,
+						request: bytes(requests), requestData: bytes(requests.map(m => m.request)),
+						reply: bytes(replies), replyData: bytes(replies.map(m => m.value)) }));
+					assert.equal(replies.length, requests.length);
+					counts.push(requests.length);
+				}
+			}
+			assert.deepEqual(counts, [1, 2, 1, 2]);
+		} finally {
+			inbound.mock.restore();
+			outbound.mock.restore();
+			await pool.dispose();
+			await e.cleanup();
+		}
+	});
 	test('Отмена одного подписчика не сбрасывает общее чтение и кэш', async () => {
 		for (const first of [true, false]) {
 			const cache = new Map<string, Entry<number>>();
@@ -68,6 +151,22 @@ suite('Code Style: metadata.roleRights', () => {
 		assert.deepEqual(read({ ...defaults, extension: { ...extension, nativeDefaultRole: false } }).map(row => row.value), ['unknown']);
 		assert.deepEqual(read(defaults).map(row => [row.value, row.key]), [[true, explicit.key]]);
 		assert.deepEqual(read({ ...data, rightsByKind: {} }).map(row => row.value), ['unknown', 'unknown']);
+	});
+
+	test('#53: пробел DefinedType влияет только на применимые права, известная строка сохраняет умолчание', () => {
+		const incomplete = { key: 'role-rights-definitions', reason: 'Не подтверждён состав определяемых типов.' };
+		const partial = { ...data, complete: false, incomplete, rightsByKind: { ...data.rightsByKind, DefinedType: ['Read'] } };
+		for (const names of [undefined, ['Delete'], ['Read'], ['Read', 'Delete']]) {
+			const result = roleRightsResult(selectRoleRights(partial, names), () => {});
+			assert.equal(result.status, 'ready');
+			assert.equal(result.complete, names?.length === 1 && names[0] === 'Delete');
+			assert.deepEqual(result.incomplete, result.complete ? undefined : incomplete);
+			if (!names || names.includes('Delete')) {
+				assert.deepEqual([...result.effectiveRights('Delete')].map(row => [row.value, row.origin]), [[false, 'default']]);
+			}
+		}
+		const unknown = selectRoleRights({ ...partial, rightsByKind: data.rightsByKind }, ['Delete']);
+		assert.ok(unknown.status === 'ready' && !unknown.complete);
 	});
 
 	test('Неподтверждённые пустые и частичные DTO сохраняют только явные записи', () => {

@@ -257,7 +257,19 @@ export interface TargetSnapshot {
 }
 
 export type MetadataProperties = Readonly<Record<string, unknown>> & {
+	readonly catalog?: Readonly<Record<string, unknown>> & {
+		readonly codeLength?: string | number;
+		readonly codeType?: 'STRING' | 'NUMBER';
+		readonly descriptionLength?: string | number;
+		readonly hierarchical?: boolean;
+		readonly hierarchyType?: 'HIERARCHY_FOLDERS_AND_ITEMS' | 'HIERARCHY_OF_ITEMS';
+		readonly limitLevelCount?: boolean;
+		readonly levelCount?: string | number;
+		readonly foldersOnTop?: boolean;
+	};
 	readonly document?: Readonly<Record<string, unknown>> & {
+		readonly numberLength?: string | number;
+		readonly numberType?: 'STRING' | 'NUMBER';
 		readonly posting?: 'ALLOW' | 'DENY';
 		readonly postInPrivilegedMode?: boolean;
 		readonly unpostInPrivilegedMode?: boolean;
@@ -265,10 +277,22 @@ export type MetadataProperties = Readonly<Record<string, unknown>> & {
 	};
 	readonly register?: Readonly<Record<string, unknown>> & {
 		readonly writeMode?: 'INDEPENDENT' | 'RECORDER_SUBORDINATE';
+		readonly informationRegisterPeriodicity?: 'NONPERIODICAL' | 'RECORDER_POSITION' | 'SECOND' | 'DAY' | 'MONTH' | 'QUARTER' | 'YEAR';
 	};
+	readonly commonModule?: Readonly<Record<string, unknown>> & {
+		readonly clientManagedApplication?: boolean;
+		readonly clientOrdinaryApplication?: boolean;
+		readonly server?: boolean;
+		readonly serverCall?: boolean;
+		readonly externalConnection?: boolean;
+		readonly global?: boolean;
+		readonly privileged?: boolean;
+		readonly returnValuesReuse?: 'DONT_USE' | 'DURING_REQUEST' | 'DURING_SESSION';
+	};
+	readonly scalars?: Readonly<Record<string, string | boolean | number>>;
 } & (
 	{ readonly name: string; readonly version: string } |
-	{ readonly kind: string; readonly internalName: string; readonly commonModule?: Readonly<Record<string, unknown>> }
+	{ readonly kind: string; readonly internalName: string }
 );
 
 export interface MetadataProvenance {
@@ -300,9 +324,16 @@ export interface MetadataAlternativeSelection {
 }
 export type MetadataMembersSelection = { readonly select: 'names' } |
 	{ readonly select: 'presence' | 'types'; readonly names: readonly string[] };
-export interface MetadataPropertiesSelection {
-	readonly select: readonly ('register.writeMode' | 'document.posting' | 'document.postInPrivilegedMode' | 'document.unpostInPrivilegedMode')[];
-}
+export type MetadataPropertyPath =
+	| 'catalog.codeLength' | 'catalog.codeType' | 'catalog.descriptionLength' | 'catalog.hierarchical'
+	| 'catalog.hierarchyType' | 'catalog.limitLevelCount' | 'catalog.levelCount' | 'catalog.foldersOnTop'
+	| 'document.numberLength' | 'document.numberType' | 'document.posting'
+	| 'document.postInPrivilegedMode' | 'document.unpostInPrivilegedMode'
+	| 'register.writeMode' | 'register.informationRegisterPeriodicity'
+	| 'commonModule.clientManagedApplication' | 'commonModule.clientOrdinaryApplication' | 'commonModule.server'
+	| 'commonModule.serverCall' | 'commonModule.externalConnection' | 'commonModule.global' | 'commonModule.privileged'
+	| 'commonModule.returnValuesReuse' | `scalars.${string}`;
+export interface MetadataPropertiesSelection { readonly select: readonly MetadataPropertyPath[] }
 export type MetadataDirection = 'incoming' | 'outgoing';
 type MetadataSkipped = { readonly status: 'skipped'; readonly reason: string };
 export type MetadataObjectListResult = MetadataSkipped |

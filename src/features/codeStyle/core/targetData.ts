@@ -1,5 +1,6 @@
 import type { RoleRightsSnapshot } from './roleRights';
-import { metadataPropertyPaths, type MetadataDirection, type MetadataObjectListResult, type MetadataObjectRef, type MetadataPropertiesReadResult,
+import { metadataIdentifier, validPropertyPath } from './metadataPropertySelection';
+import { type MetadataDirection, type MetadataObjectListResult, type MetadataObjectRef, type MetadataPropertiesReadResult,
 	type MetadataPropertiesSelection, type MetadataRelationsReadResult, type MetadataTypeAddress, type MetadataMembersSelection } from './types';
 import type { MetadataApi, MetadataMembersReadResult, MetadataResolvedTypeResult, CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
 	PairStatus, ProjectRef, PropertyCoverage, RuleInput, RuleIssue, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan } from './types';
@@ -17,7 +18,7 @@ export function validMetadataRef(value: unknown): value is MetadataObjectRef {
 		(!('view' in value) || value.view === 'local');
 }
 
-export const metadataIdentifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
+export { metadataIdentifier };
 export function validMembersSelection(value: unknown): value is MetadataMembersSelection {
 	if (!value || typeof value !== 'object' || !('select' in value) || Array.isArray(value)) { return false; }
 	return value.select === 'names' ? Object.keys(value).length === 1 :
@@ -25,9 +26,17 @@ export function validMembersSelection(value: unknown): value is MetadataMembersS
 		Array.isArray(value.names) && [...value.names].every(name => typeof name === 'string' && metadataIdentifier.test(name));
 }
 
+export function propertiesSelection(value: unknown): MetadataPropertiesSelection | undefined {
+	if (!value || typeof value !== 'object' || Array.isArray(value) || !('select' in value) ||
+		!Object.hasOwn(value, 'select') || Object.keys(value).length !== 1) { return undefined; }
+	const { select } = value;
+	if (!Array.isArray(select)) { return undefined; }
+	const paths: unknown[] = [...select];
+	return paths.every(validPropertyPath) ? { select: paths } : undefined;
+}
+
 export function validPropertiesSelection(value: unknown): value is MetadataPropertiesSelection {
-	return !!value && typeof value === 'object' && 'select' in value && Object.keys(value).length === 1 &&
-		Array.isArray(value.select) && [...value.select].every(path => metadataPropertyPaths.some(valid => valid === path));
+	return propertiesSelection(value) !== undefined;
 }
 
 export function isMetadataRepresentation(value: unknown): value is MetadataTypeAddress['representation'] {

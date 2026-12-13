@@ -3,11 +3,14 @@ import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { mock } from 'node:test';
 import { serialize } from 'node:v8';
-import type * as vscode from 'vscode';
+import * as vscode from 'vscode';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { MetadataTypes } from '../../features/codeStyle/core/metadataApi';
+import { valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
-import type { RuleDefinition, TargetDescriptor } from '../../features/codeStyle/core/types';
+import type { RuleDefinition, SourceProvider, TargetDescriptor } from '../../features/codeStyle/core/types';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
 import { fileUri } from '../../features/codeStyle/sources/projectSource';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
@@ -15,7 +18,7 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { effective, environment, token } from './helpers';
+import { effective, environment, rule, token } from './helpers';
 import { metadataFixture } from './metadataObjectsFormats';
 import { metadataRuntime } from './roleRightsFormats';
 
@@ -25,6 +28,47 @@ const script = requireFile(path) as RuleDefinition;
 const bindings = new Map([[script.id, { id: script.id, kind: 'module' as const, definitionRevision: 1, path, fingerprint: fingerprint(path) }]]);
 
 suite('Code Style: metadata API', () => {
+	test('#53: уже известный результат и его дети обходятся один раз за цель', () => {
+		let visits = 0;
+		const types = new MetadataTypes();
+		const { known } = types;
+		const type = Object.freeze({ declaration: {}, alternatives: [], incomplete: [], composite: false });
+		const first = Object.freeze({ get type() { visits++; return type; } });
+		const next = Object.freeze({ ...type });
+		types.remember(first);
+		types.remember(first);
+		types.remember(Object.freeze({ first, next }));
+		assert.ok(known.has(type) && known.has(next) && !known.has(first) && !known.has({ ...type }));
+		assert.equal(visits, 1);
+	});
+	test('#53: доверие к типу и зависимости разделяются только в пределах цели', async () => {
+		const e = await environment();
+		const cancelled = new vscode.CancellationTokenSource();
+		try {
+			const dependency = fileUri(await e.write('DefinedTypes/Test.xml'));
+			const provider: SourceProvider = new BslSourceProvider();
+			let reads = 0;
+			provider.resolveMetadataType = async (_project, _target, _description, version) => {
+				reads++;
+				await version(dependency);
+				return { status: 'ready', complete: true, type: valueType() };
+			};
+			const rules = ['a', 'b', 'c'].map(id => rule(id, { check: async ({ metadata }) => {
+				const result = await metadata.resolveType({ typeSets: ['cfg:DefinedType.Test'] });
+				assert.ok(result.status === 'ready');
+				assert.equal((await metadata.resolveType(result.type)).status, 'ready');
+				assert.equal((await metadata.resolveType({ ...result.type })).status, 'skipped');
+				if (id === 'b') { cancelled.cancel(); }
+				return [];
+			} }));
+			const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, provider, rules,
+				{ a: effective, b: effective, c: effective }, token, () => 0, id => id === 'b' ? cancelled.token : token);
+			assert.equal(reads, 1);
+			assert.deepEqual(pairs.map(pair => pair.status), ['completed', 'cancelled', 'completed']);
+			assert.deepEqual(pairs[0].dependencies, pairs[2].dependencies);
+			assert.deepEqual(pairs[0].dependencies.map(dep => dep.uri), [canonicalFileUri(dependency)]);
+		} finally { cancelled.dispose(); await e.cleanup(); }
+	});
 	for (const format of ['designer', 'edt'] as const) {
 		test('ID-047: независимые потребители Host и Worker, ' + format, async function () {
 			const jar = process.env.MD_SPARROW_JAR;

@@ -530,7 +530,7 @@ export class IssueStore implements vscode.Disposable {
 			if (dependency.version === null) {
 				try {
 					assertSavedCanonical(keyFor(dependency.uri));
-					await ensureOwnedUri(ticket.project, dependency.uri, ticket.target.sourceKey);
+					await ensureOwnedUri(ticket.project, dependency.uri);
 					return 'appeared';
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { return false; }

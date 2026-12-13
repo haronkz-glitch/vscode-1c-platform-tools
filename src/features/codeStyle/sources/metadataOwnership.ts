@@ -12,13 +12,17 @@ export function bslSource(project: ProjectRef, target: TargetDescriptor, paths =
 		sameFile(target.sourceRoot, source.root) ? source : undefined;
 }
 
+export function edtProjectDirectory(project: ProjectRef, source: SourceRef): string | undefined {
+	if (source.kind === 'configuration' || source.kind === 'extension') { return path.dirname(source.root); }
+	return [...project.layout.processors, ...project.layout.reports, ...project.layout.testProcessors]
+		.find(entry => sameFile(externalEntry(entry), source.entry))?.dir;
+}
+
 export function baseConfiguration(project: ProjectRef, source: SourceRef, paths: PreparedProjectSources): SourceRef | undefined {
 	const candidates = paths.roots.filter(root => root.kind === 'configuration' && root.format === source.format);
 	if (source.format !== 'edt') { return candidates.length === 1 ? candidates[0] : undefined; }
 	if (!candidates.length) { return undefined; }
-	const external = [...project.layout.processors, ...project.layout.reports, ...project.layout.testProcessors]
-		.find(entry => sameFile(externalEntry(entry), source.entry));
-	const directory = source.kind === 'extension' ? path.dirname(source.root) : external?.dir;
+	const directory = source.kind !== 'configuration' && edtProjectDirectory(project, source);
 	if (!directory) { return undefined; }
 	const base = edtBaseProjectOf(directory, {
 		configurations: candidates.map(root => path.dirname(root.root)), projectName: edtProjectName, strict: true,

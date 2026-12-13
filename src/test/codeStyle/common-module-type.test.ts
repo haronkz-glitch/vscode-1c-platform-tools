@@ -234,7 +234,7 @@ suite('Code Style: common-module-type', () => {
 				{ ...dto, commonModule: { ...flags('0110100N'), returnValuesReuse: 'Unknown' } },
 				{ ...dto, commonModule: { ...flags('0110100N'), server: 'true' } },
 			]) {
-				const [invalid] = await run({ read: async () => ({ kind: 'metadata', uri, version: targetVersion, dto: badDto }) });
+				const [invalid] = await run({ read: async () => ({ kind: 'metadata', uri, version: targetVersion, dto: badDto as MetadataProperties | undefined }) });
 				assert.strictEqual(invalid.status, 'error');
 				assert.strictEqual(invalid.checkedPropertyKeys, undefined);
 				assert.deepStrictEqual(invalid.issues, []);

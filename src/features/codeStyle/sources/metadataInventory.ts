@@ -25,6 +25,10 @@ export function stale(): never {
 	throw new SourceDataError('staleSource', 'Состав метаданных или исходные данные изменились во время чтения.');
 }
 
+export function completeForKind(kind: string, objectsComplete: boolean, inventoryComplete: boolean): boolean {
+	return objectsComplete && (kind !== 'DefinedType' || inventoryComplete);
+}
+
 export function metadataSource(project: ProjectRef, target: TargetDescriptor, paths = prepareProjectSources(project)): SourceRef | undefined {
 	const file = filePath(target.uri);
 	const source = file && paths.sourceForFile(file);
@@ -82,7 +86,7 @@ export class MetadataInventory {
 			return { status: 'skipped', reason: 'Неизвестный вид метаданных.' };
 		}
 		objects.sort(order);
-		const result: MetadataObjectListResult = local.complete ? { status: 'ready', objects, complete: true } :
+		const result: MetadataObjectListResult = completeForKind(kind, local.objectsComplete, local.complete) ? { status: 'ready', objects, complete: true } :
 			{ status: 'ready', objects, complete: false, incomplete: { key: 'metadata-inventory', reason: 'Не подтверждён состав источника.' } };
 		local.lists.set(kind, result);
 		return result;

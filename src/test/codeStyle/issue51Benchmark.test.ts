@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { channel } from 'node:diagnostics_channel';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -20,9 +21,9 @@ import type { HostMessage, WorkerMessage } from '../../features/codeStyle/worker
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { environment, token } from './helpers';
+import { environment, token, type Environment } from './helpers';
 import { queryLiteral } from './queryNameFixture';
-import { metadataRuntime } from './roleRightsFormats';
+import { metadataRuntime, rights, roleFixture } from './roleRightsFormats';
 
 const requireFile = createRequire(__filename);
 const register = 'РегистрНакопления.ОстаткиТоваров';
@@ -43,21 +44,51 @@ const filters = 'virtual-table-filters';
 const names = 'query-ambiguous-field';
 const dereference = 'read-attributes-by-reference';
 const coverage = 'query-composite-reference-field-coverage';
+const deletion = 'right-delete';
+const related = 'right-related-role-consistency';
 const batches = [
 	['28', [index]], ['35', [names]], ['28+32+35', [index, filters, names]],
 	['25+28+32+35', [index, filters, names, dereference]],
 	['25', [dereference]], ['32', [filters]], ['50', [coverage]],
 	['25+28+32+35+50', [index, filters, names, dereference, coverage]],
+	['44', [deletion]], ['47', [related]],
+	['43+44+45+46+47', ['right-interactive-delete', deletion, 'right-predefined-data-deletion',
+		'right-subordinate-register-update', related]],
 ] as const;
-const counters = ['bslParses', 'sdblParses', 'typeResolutions', 'transitions'] as const;
+const counters = ['bslParses', 'sdblParses', 'typeResolutions', 'transitions', 'semantics', 'selects',
+	'visited', 'versions', 'requests', 'indexes', 'cacheReads', 'cacheMisses'] as const;
 const indices = Object.fromEntries(counters.map((name, i) => [name, i]));
+
+async function rightsTarget(e: Environment) {
+	const { object } = await roleFixture(e, 'designer', [['Role', 'ReadGoods'], ['Role', 'EditGoods']]);
+	await object('Role', 'ReadGoods', 5);
+	await e.write('Roles/ReadGoods/Ext/Rights.xml', rights(false, true, { Read: true }));
+	await e.write('Roles/EditGoods/Ext/Rights.xml', rights(false, true,
+		{ Read: false, InteractiveDeletePredefinedData: true, InteractiveDeleteMarkedPredefinedData: true }));
+	return object('Role', 'EditGoods', 6);
+}
+
+async function bslTarget(e: Environment) {
+	await fs.cp(fixture, e.dir, { recursive: true });
+	const catalog = path.join(e.dir, 'Catalogs', 'Номенклатура.xml');
+	const xml = await fs.readFile(catalog, 'utf8');
+	const extra = [
+		['ОбобщеннаяСсылка', '<v8:Type>cfg:CatalogRef</v8:Type>'],
+		['СсылкаИлиСтрока', '<v8:Type>cfg:CatalogRef.Номенклатура</v8:Type><v8:Type>xs:string</v8:Type>'],
+		['НеизвестныйТип', '<v8:TypeSet>cfg:DefinedType.Неизвестный</v8:TypeSet>'],
+	].map(([name, type], i) =>
+		`<Attribute uuid="b3133ee1-ec62-46bc-aa51-7ba98e1f000${i + 1}"><Properties><Name>${name}</Name>` +
+		`<Type>${type}</Type></Properties></Attribute>`).join('');
+	await fs.writeFile(catalog, xml.replace(/<\/ChildObjects>(\s*<\/Catalog>)/u, extra + '</ChildObjects>$1'));
+	return e.write('CommonModules/ПроверкиЗапросов/Ext/Module.bsl', text);
+}
 
 function settingsFor(rules: readonly RuleDefinition[]) {
 	return Object.fromEntries(rules.map(rule => [rule.id, {
 		enabled: true, configuredEnabled: true, severity: rule.defaultSeverity,
 		area: rule.area, category: rule.category, revision: 'r1',
 		options: Object.fromEntries(Object.entries(rule.options ?? {}).map(([id, option]) => [id,
-			id === 'minRowsForIndex' ? 0 : option.default])),
+			id === 'minRowsForIndex' ? 0 : id === 'checkInteractiveDeleteMarked' ? false : option.default])),
 	}]));
 }
 
@@ -166,34 +197,27 @@ suite('Code Style #51: измерения', () => {
 			await pool.start();
 			const engine = new CodeStyleEngine();
 			let sequence = 0;
-			for (const [id, ruleIds] of batches) {
+			const allBsl = [...rulesById.values()].filter(rule => rule.sourceKinds.includes('bsl')).map(rule => rule.id);
+			for (const [id, ruleIds] of [...batches, ['bsl', allBsl] as const]) {
 				const rules = ruleIds.map(ruleId => rulesById.get(ruleId)!);
 				let reference: unknown;
 				for (const executor of ['host', 'worker'] as const) {
 					const e = await environment();
 					const config = metadataRuntime(e.root, jar);
 					try {
-						await fs.cp(fixture, e.dir, { recursive: true });
-						const catalog = path.join(e.dir, 'Catalogs', 'Номенклатура.xml');
-						const xml = await fs.readFile(catalog, 'utf8');
-						const extra = [
-							['ОбобщеннаяСсылка', '<v8:Type>cfg:CatalogRef</v8:Type>'],
-							['СсылкаИлиСтрока', '<v8:Type>cfg:CatalogRef.Номенклатура</v8:Type><v8:Type>xs:string</v8:Type>'],
-							['НеизвестныйТип', '<v8:TypeSet>cfg:DefinedType.Неизвестный</v8:TypeSet>'],
-						].map(([name, type], i) =>
-							`<Attribute uuid="b3133ee1-ec62-46bc-aa51-7ba98e1f000${i + 1}"><Properties><Name>${name}</Name>` +
-							`<Type>${type}</Type></Properties></Attribute>`).join('');
-						await fs.writeFile(catalog, xml.replace(/<\/ChildObjects>(\s*<\/Catalog>)/u, extra + '</ChildObjects>$1'));
-						const file = await e.write('CommonModules/ПроверкиЗапросов/Ext/Module.bsl', text);
+						const role = rules[0].area === 'rights';
+						const file = role ? await rightsTarget(e) : await bslTarget(e);
 						const context = createMockExtensionContext(e.root, e.root);
 						const metadata = new MetadataSourceProvider(context);
 						const query = new QueryMetadataSource(context, metadata);
-						const source = new BslSourceProvider(metadata, query);
+						const source = role ? metadata : new BslSourceProvider(metadata, query);
 						const targets = await source.enumerate(e.project, { files: [fileUri(file)] }, token);
 						assert.ok(targets.complete, JSON.stringify(targets.errors));
 						assert.equal(targets.targets.length, 1);
 						const [target] = targets.targets;
 						const inventory = new AsyncLocalStorage<boolean>();
+						let inventoryVersions = 0;
+						const version = () => { if (inventory.getStore()) { inventoryVersions++; } };
 						const native = requireFile('node:fs/promises') as typeof fs;
 						const stat = native.stat;
 						const readFile = native.readFile;
@@ -223,12 +247,14 @@ suite('Code Style #51: измерения', () => {
 								try { return await enumerate(...args); }
 								finally { period.end = performance.now(); }
 							}));
+						channel('issue51-version').subscribe(version);
 						try {
 							const runtime = executor === 'worker' ? { runId: 'issue51-' + ++sequence, bindings, pool,
 								dispatch: <T>(_token: typeof token, execute: () => Promise<T>) => execute() } : undefined;
 							for (const phase of ['first', 'repeat']) {
 								for (const map of Object.values(files)) { map.clear(); }
 								periods.length = 0;
+								inventoryVersions = 0;
 								writes.mock.resetCalls();
 								sizes.reset();
 								samples.length = 0;
@@ -241,14 +267,15 @@ suite('Code Style #51: измерения', () => {
 								const operations = Object.fromEntries(counters.map((name, i) => [name, {
 									host: Atomics.load(shared, i * 2), worker: Atomics.load(shared, i * 2 + 1),
 								}]));
-								assert.equal(operations.bslParses[executor], 1);
-								assert.equal(operations.sdblParses[executor], id === '25' ? 0 : 4);
+								assert.equal(operations.bslParses[executor], role ? 0 : 1);
+								assert.equal(operations.sdblParses[executor], role || id === '25' ? 0 : 4);
 								assert.equal(run.pairs.length, rules.length);
 								assert.ok(run.pairs.every(pair => pair.status === 'completed' || pair.status === 'skipped'),
 									JSON.stringify(run.pairs.map(pair => pair.error)));
 								const pairs = run.pairs.map(pair => ({
 									rule: pair.ruleId, status: pair.status,
-									issues: pair.issues.map(issue => ({ message: issue.message, range: issue.location.range })),
+									issues: pair.issues.map(issue => ({ message: issue.message, range: issue.location.range,
+										severity: issue.severity, anchor: issue.anchor })),
 									dependencies: pair.dependencies.map(dep => ({
 										file: decodeURIComponent(new URL(dep.uri).pathname).split('/configuration/').at(-1),
 										inventory: dep.inventory, missing: dep.version === null,
@@ -256,7 +283,12 @@ suite('Code Style #51: измерения', () => {
 									unverifiedPropertyKeys: pair.unverifiedPropertyKeys,
 									unchecked: 'unchecked' in pair ? pair.unchecked : undefined,
 								}));
-								assert.ok(pairs.every(pair => pair.issues.length === (pair.rule === coverage ? 0 : 1)));
+								if (id !== 'bsl') {
+									const empty = [coverage, 'right-subordinate-register-update'];
+									for (const pair of pairs) {
+										assert.equal(pair.issues.length, empty.includes(pair.rule) ? 0 : 1, pair.rule);
+									}
+								}
 								if (executor === 'host' && phase === 'first') { reference = pairs; }
 								else { assert.deepEqual(pairs, reference); }
 								const jars = writes.mock.calls.flatMap(({ arguments: [name, body] }) => {
@@ -272,13 +304,32 @@ suite('Code Style #51: измерения', () => {
 								assert.equal(messages.incoming.result?.count ?? 0, executor === 'worker' ? 1 : 0);
 								console.log('Issue51 ' + JSON.stringify({
 									id, executor, phase, ms, inventoryMs: periods.reduce((sum, period) => sum + period.end - period.start, 0),
-									inventoryCalls: periods.length, jars, operations, files: Object.fromEntries(Object.entries(files)
+									inventoryCalls: periods.length, inventoryVersions, jars, operations, files: Object.fromEntries(Object.entries(files)
 										.map(([name, entries]) => [name, Object.fromEntries(entries)])),
 									messages, workerTiming: timing && { ...timing, runId: undefined, targetKey: undefined },
 									heapUsed, pairs,
 								}));
+								if (phase === 'repeat' && (id === 'bsl' || id === '43+44+45+46+47')) {
+									const check = (selected: RuleDefinition[]) => engine.checkTarget(e.project, target, source, selected,
+										settingsFor(selected), token, () => 0, undefined, undefined, runtime);
+									for (const rule of rules) {
+										assert.deepEqual((await check([rule])).pairs, run.pairs.filter(pair => pair.ruleId === rule.id));
+									}
+									if (runtime) {
+										// Движок сортирует по ID. Меняем порядок назначения после сортировки, сохраняя сами правила.
+										const execute = pool.execute.bind(pool);
+										const reverse = mock.method(pool, 'execute', (...[task, ...args]: Parameters<typeof execute>) =>
+											execute({ ...task, rules: [...task.rules].reverse() }, ...args));
+										try {
+											sizes.reset();
+											assert.deepEqual((await check(rules)).pairs, [...run.pairs].reverse());
+											console.log('Issue53 reverse ' + JSON.stringify({ id, messages: sizes.sample() }));
+										} finally { reverse.mock.restore(); }
+									}
+								}
 							}
 						} finally {
+							channel('issue51-version').unsubscribe(version);
 							inv.mock.restore();
 							stats.mock.restore();
 							reads.mock.restore();

@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
@@ -13,6 +14,42 @@ suite('Code Style: URI-контекст хранилища', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+
+	test('#53: отсутствие каталога описаний допустимо только при подтверждённом корне', async () => {
+		const dir = path.join(e.dir, 'Ext');
+		e.project.layout.extensions.push({ dir, name: 'Ext', format: 'designer', isExtension: true });
+		const uri = fileUri(path.join(dir, 'DefinedTypes', 'Missing.xml'));
+		const verify = async (expected: boolean) => {
+			const ticket = { ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] };
+			assert.equal(await e.store.commit(ticket, []), expected);
+			const [pair] = await e.store.commitTarget([{ ticket, status: 'completed', issues: [] }]);
+			assert.equal(pair.applied, expected);
+		};
+		await fs.mkdir(dir);
+		await verify(true);
+		await fs.rmdir(dir);
+		await verify(false);
+	});
+
+	test('#53: оба пути публикации отклоняют отсутствие за границей источника и за ссылкой наружу', async function () {
+		const outside = path.join(e.root, 'outside');
+		await fs.mkdir(outside);
+		const check = async (dir: string) => {
+			const uri = fileUri(path.join(dir, 'DefinedTypes/Missing.xml'));
+			const ticket = { ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] };
+			assert.equal(await e.store.commit(ticket, []), false);
+			const [pair] = await e.store.commitTarget([{ ticket, status: 'completed', issues: [] }]);
+			assert.equal(pair.applied, false);
+		};
+		await check(outside);
+		const link = path.join(e.dir, 'link');
+		try { await fs.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir'); }
+		catch (error) {
+			if (['EPERM', 'EACCES', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) { this.skip(); }
+			throw error;
+		}
+		await check(link);
+	});
 
 	test('042-09-0005: отсутствие зависимости отличается от отказа доступа и появления файла', async () => {
 		const file = vscode.Uri.joinPath(vscode.Uri.file(e.dir), 'Missing.xml');

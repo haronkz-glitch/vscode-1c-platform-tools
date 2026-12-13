@@ -1,11 +1,15 @@
-import { hasAdoptedProperties } from '../../metadata/isAdopted';
 import { propertyStateKey, propertyStatesOf } from '../../metadata/metadataObjectEditSpec';
-import { memberCollections, memberNodes, ownMember } from '../analysis/metadata/metadataMembers';
-import { typeDescription, typeRecord } from '../analysis/metadata/resolveTypes';
+import { memberCollections, memberNodes } from '../analysis/metadata/metadataMembers';
+import { memberPath } from '../core/metadataPropertyKeys';
+import { validPropertyPath } from '../core/metadataPropertySelection';
+import { typeDescription, typeRecord, valueType } from '../analysis/metadata/resolveTypes';
+import type { MetadataValueType } from '../analysis/metadata/valueTypes';
 import { compareText } from '../core/stableIdentity';
 import type { MetadataObjectIdentity, MetadataProperties } from '../core/types';
 import type { MetadataGroup } from './metadataComposition';
-import { matchesOriginal } from './metadataLayers';
+import { borrowingConflict, matchesOriginal, ownership } from './metadataLayers';
+import { documentMovements } from './documentMovements';
+import { scalarType } from './metadataPropertyProjection';
 
 type Layer = MetadataGroup['layers'][number];
 type Node = Readonly<Record<string, unknown>>;
@@ -16,9 +20,23 @@ interface EffectiveProperties {
 	origins: Map<string, MetadataObjectIdentity>;
 	conflicts: Set<string>;
 	changedTypes: Set<string>;
+	members: Map<string, { name: string; section?: string }>;
 }
 
 const effective = new WeakMap<MetadataGroup, EffectiveProperties>();
+
+export function identityConflict(conflicts: ReadonlySet<string>, path: string) {
+	return [path + '.uuid', path + '.objectBelonging'].find(key => conflicts.has(key));
+}
+
+export function memberTypeConflict(conflicts: ReadonlySet<string>, path: string) {
+	return identityConflict(conflicts, path) ?? (conflicts.has(path + '.type') ? path + '.type' : undefined);
+}
+
+export function withTypeConflict(type: MetadataValueType, path: string): MetadataValueType {
+	return { ...type, ...valueType(type.declaration, type.alternatives, [...type.incomplete,
+		{ key: 'metadata-property-conflict', reason: 'Противоречивое описание типа: ' + path }]) };
+}
 
 function extendedType(base: unknown, additions: unknown[], path: string, conflicts: Set<string>) {
 	const descriptions = [base, ...additions].map(typeDescription);
@@ -43,6 +61,7 @@ function overlay(result: EffectiveProperties, base: Node, parts: Part[], prefix:
 		const states = propertyStatesOf(part.layer.properties);
 		const local = propertyStatesOf(part.node);
 		for (const key of Object.keys(part.node)) {
+			if (prefix === 'document' && key === 'registerRecords') { continue; }
 			const state = local?.[propertyStateKey(key)] ?? (!member && states?.[propertyStateKey(key)]);
 			if (state !== 'Extended' && state !== 'MultiState') { continue; }
 			const values = changes.get(key) ?? [];
@@ -51,15 +70,18 @@ function overlay(result: EffectiveProperties, base: Node, parts: Part[], prefix:
 		}
 	}
 	if (!changes.size) { return base; }
-	const merged = { ...base };
+	const merged = prefix === 'document'
+		? Object.fromEntries(Object.keys(base).filter(key => key !== 'registerRecords').map(key => [key, base[key]]))
+		: { ...base };
 	for (const [key, changesForKey] of changes) {
 		const memberType = member && key === 'type';
 		const path = prefix ? prefix + '.' + key : key;
 		if (memberType) { result.changedTypes.add(prefix); }
 		const [first] = changesForKey;
 		const value = first.node[key];
-		const additive = (key === 'type' || key === 'valueType') && changesForKey.every(part => part.state === 'MultiState');
-		const conflict = changesForKey.some(part => part.state !== first.state || JSON.stringify(part.node[key]) !== JSON.stringify(value));
+		const additive = prefix !== 'scalars' && (key === 'type' || key === 'valueType') && changesForKey.every(part => part.state === 'MultiState');
+		const conflict = changesForKey.some(part => part.state !== first.state || JSON.stringify(part.node[key]) !== JSON.stringify(value) ||
+			prefix === 'scalars' && scalarType(part.layer.properties, key) !== scalarType(first.layer.properties, key));
 		const selected = additive ? extendedType(base[key], changesForKey.map(({ node }) => node[key]), path, result.conflicts) :
 			conflict ? undefined : value;
 		if (selected === undefined || selected === null) {
@@ -77,39 +99,43 @@ function overlay(result: EffectiveProperties, base: Node, parts: Part[], prefix:
 	return merged;
 }
 
-function collection(result: EffectiveProperties, sources: Part[], key: string, section = ''): Node[] {
+function collection(result: EffectiveProperties, sources: Part[], key: keyof typeof memberCollections, section?: string): Node[] {
 	const entries = new Map<string, Part[]>();
 	for (const source of sources) {
 		const nodes = source.node[key];
 		if (!Array.isArray(nodes)) { continue; }
 		for (const raw of nodes) {
 			const node = typeRecord(raw);
-			if (typeof node.name !== 'string' || !node.name.trim()) { result.conflicts.add(section + key); continue; }
-			const name = section + node.name.toLowerCase();
+			if (typeof node.name !== 'string' || !node.name.trim()) { result.conflicts.add((section ? section + '.' : '') + key); continue; }
+			const name = node.name.toLowerCase();
 			const group = entries.get(name) ?? [];
 			group.push({ layer: source.layer, node });
 			entries.set(name, group);
 		}
 	}
 	return [...entries].flatMap(([name, group]) => {
-		const own = group.filter(({ node }) => !hasAdoptedProperties(node, node.scalars));
+		const path = memberPath(memberCollections[key], name, section);
+		result.members.set(path, { name, section });
+		const candidates = group.map(part => ({ ...part, evidence: ownership(part.node) }));
+		const own = candidates.filter(part => part.evidence.own);
 		const [base] = own;
-		if (own.length !== 1 || base.layer !== sources[0].layer && !ownMember(base.node)) {
-			result.conflicts.add(name);
+		if (own.length !== 1 || base.layer !== sources[0].layer && !base.evidence.explicit) {
+			result.conflicts.add(path);
 			return [];
 		}
-		const uuid = base.node.uuid ?? typeRecord(base.node.scalars).UUID;
-		const borrowed = group.filter(({ node }) => {
-			if (node === base.node) { return false; }
-			const reference = node.extendedConfigurationObject ?? typeRecord(node.scalars).ExtendedConfigurationObject;
-			if (!reference || matchesOriginal(uuid, [reference])) { return true; }
-			result.conflicts.add(name + '.uuid');
+		if (!matchesOriginal(base.evidence.uuids, [])) { result.conflicts.add(path + '.uuid'); }
+		const conflict = borrowingConflict(base.evidence, candidates.map(part => part.evidence));
+		const borrowed = candidates.filter(part => {
+			if (part === base) { return false; }
+			const issue = conflict(part.evidence);
+			if (!issue) { return true; }
+			result.conflicts.add(path + (issue === 'conflicting-owner' ? '.objectBelonging' : '.uuid'));
 			return false;
 		});
-		result.origins.set(name, base.layer.item.object);
-		const node = overlay(result, base.node, borrowed, name, true);
+		result.origins.set(path, base.layer.item.object);
+		const node = overlay(result, base.node, borrowed, path, true);
 		if (key !== 'tabularSections') { return [node]; }
-		return [{ ...node, attributes: collection(result, [base, ...borrowed], 'attributes', name + '.') }];
+		return [{ ...node, attributes: collection(result, [base, ...borrowed], 'attributes', name) }];
 	});
 }
 
@@ -117,7 +143,8 @@ export function effectiveProperties(group: MetadataGroup): EffectiveProperties {
 	const cached = effective.get(group);
 	if (cached) { return cached; }
 	const [base, ...extensions] = group.layers;
-	const result: EffectiveProperties = { properties: base.properties, origins: new Map(), conflicts: new Set(), changedTypes: new Set() };
+	const result: EffectiveProperties = { properties: base.properties, origins: new Map(), conflicts: new Set(),
+		changedTypes: new Set(), members: new Map() };
 	if (!extensions.length) { return result; }
 	const sources = group.layers.map(layer => ({ layer, node: layer.properties }));
 	const properties = { ...overlay(result, base.properties, sources.slice(1), '') };
@@ -127,7 +154,7 @@ export function effectiveProperties(group: MetadataGroup): EffectiveProperties {
 		properties[key] = overlay(result, typeRecord(properties[key]),
 			extensions.map(layer => ({ layer, node: typeRecord(layer.properties[key]) })), key);
 	}
-	for (const key of Object.keys(memberCollections)) {
+	for (const key of Object.keys(memberCollections) as (keyof typeof memberCollections)[]) {
 		if (sources.some(({ node }) => Array.isArray(node[key]))) { properties[key] = collection(result, sources, key); }
 	}
 	if (kind === 'CommonAttribute') {
@@ -136,6 +163,35 @@ export function effectiveProperties(group: MetadataGroup): EffectiveProperties {
 	result.properties = properties as MetadataProperties;
 	effective.set(group, result);
 	return result;
+}
+
+export function publicProperties(group: MetadataGroup, full: boolean) {
+	const effective = effectiveProperties(group);
+	if (!full) { return effective; }
+	const origins = new Map(effective.origins);
+	const conflicts = new Set(effective.conflicts);
+	let { properties } = effective;
+	const aliases = new Map<string, MetadataObjectIdentity | undefined>();
+	for (const [path, origin] of effective.origins) {
+		const prefix = effective.members.has(path) ? path : path.slice(0, path.lastIndexOf('.'));
+		const member = effective.members.get(prefix);
+		if (!member) { continue; }
+		origins.delete(path);
+		const { name, section } = member;
+		const key = (section ? section + '.' + name : name) + path.slice(prefix.length);
+		const [block, field] = key.split('.');
+		if (validPropertyPath(key) || (field ? Object.hasOwn(typeRecord(properties[block]), field) : Object.hasOwn(properties, block))) { continue; }
+		aliases.set(key, aliases.has(key) ? undefined : origin);
+	}
+	for (const [key, origin] of aliases) {
+		if (origin && !origins.has(key) && !conflicts.has(key)) { origins.set(key, origin); }
+	}
+	if (group.object.kind === 'Document') {
+		const records = documentMovements(group);
+		if (!records.complete) { conflicts.add('document.registerRecords'); }
+		if (records.available) { properties = { ...properties, document: { ...properties.document, registerRecords: records.names } }; }
+	}
+	return { properties, origins, conflicts };
 }
 
 export function commonAttributeUse(properties: MetadataProperties, owner: MetadataObjectIdentity): boolean | undefined {

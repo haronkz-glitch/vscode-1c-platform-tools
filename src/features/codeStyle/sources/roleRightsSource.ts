@@ -12,7 +12,7 @@ import { compareText } from '../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
 import type { MetadataSourceProvider } from './metadataSource';
 import { fileUri, prepareProjectSources, sameFile } from './projectSource';
-import { metadataSource, resolve, stale, type Item } from './metadataInventory';
+import { completeForKind, metadataSource, resolve, stale, type Item } from './metadataInventory';
 import { baseConfiguration } from './metadataOwnership';
 import { roleRightsCatalog, roleRightsData } from './roleRightsDto';
 import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
@@ -22,6 +22,7 @@ type Catalog = ReturnType<typeof roleRightsCatalog>;
 type Composition = {
 	objects: RoleRightsObject[];
 	complete: boolean;
+	missingDefinitions: boolean;
 	defaultRoles: Set<string>;
 	dependencies: Map<string, string>;
 };
@@ -80,7 +81,8 @@ export class RoleRightsSource {
 			if (base) {
 				const version = await fileVersion(fileUri(base.entry));
 				const inventory = await this.metadata.inventory.get(project, base, version, revision, token);
-				nativeDefaultRole = inventory.complete && !inventory.byName.has('role.' + name.toLowerCase());
+				nativeDefaultRole = completeForKind('Role', inventory.objectsComplete, inventory.complete) &&
+					!inventory.byName.has('role.' + name.toLowerCase());
 			}
 		}
 		if (nativeDefaultRole) {
@@ -122,10 +124,12 @@ export class RoleRightsSource {
 		const reason = !inventoryComplete ? 'Не подтверждён состав объектов метаданных.' :
 			!catalog.valid ? 'Не подтверждён каталог применимости прав.' :
 			source.kind === 'extension' && !nativeDefaultRole ? 'Не подтверждено наследование прав в расширении.' : undefined;
+		const missingDefinitions = composition.missingDefinitions && !reason && !unresolved && catalog.rightsByKind.DefinedType?.length !== 0;
 		return {
 			status: 'ready', roleName: name, rightsUri, ...data, records, objects, rightsByKind: catalog.rightsByKind,
-			complete: !reason && !unresolved, incomplete: reason ? { key: 'role-rights-source-unverified', reason } :
-				unresolved ? { key: 'role-rights-adoption', reason: 'Не подтверждено заимствование отдельных объектов роли.' } : undefined,
+			complete: !reason && !unresolved && !missingDefinitions, incomplete: reason ? { key: 'role-rights-source-unverified', reason } :
+				unresolved ? { key: 'role-rights-adoption', reason: 'Не подтверждено заимствование отдельных объектов роли.' } :
+				missingDefinitions ? { key: 'role-rights-definitions', reason: 'Не подтверждён состав определяемых типов.' } : undefined,
 			extension: source.kind === 'extension' ? { nativeDefaultRole, adopted: nativeDefaultRole ? adopted : [] } : undefined,
 		};
 	}
@@ -197,7 +201,8 @@ export class RoleRightsSource {
 		if (revision !== this.inventoryRevision(project.key)) { stale(); }
 		return {
 			objects: [...objects.values()].sort((a, b) => compareText(a.fullName, b.fullName)),
-			complete: local.complete && local.byName.size === local.byKey.size,
+			complete: local.objectsComplete && local.byName.size === local.byKey.size,
+			missingDefinitions: !local.complete,
 			defaultRoles, dependencies,
 		};
 	}

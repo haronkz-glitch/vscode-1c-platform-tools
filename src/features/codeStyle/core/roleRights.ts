@@ -64,7 +64,9 @@ export function selectRoleRights(snapshot: RoleRightsSnapshot, names: readonly s
 	const selectedRights = [...new Set(names.map(name => name.toLowerCase()))].sort();
 	const includes = (name: string) => selectedRights.includes(name.toLowerCase());
 	const rightsByKind = Object.fromEntries(Object.entries(snapshot.rightsByKind).map(([kind, rights]) => [kind, rights.filter(includes)]));
-	return { ...snapshot, selectedRights, rightsByKind, records: snapshot.records.filter(record => includes(record.name)),
+	const independent = snapshot.incomplete?.key === 'role-rights-definitions' && rightsByKind.DefinedType?.length === 0;
+	return { ...snapshot, ...(independent && { complete: true, incomplete: undefined }),
+		selectedRights, rightsByKind, records: snapshot.records.filter(record => includes(record.name)),
 		objects: snapshot.objects.filter(object => selectedRights.length && rightsByKind[object.kind]?.length !== 0) };
 }
 
@@ -101,7 +103,7 @@ export function roleRightsResult(snapshot: RoleRightsSnapshot, check: () => void
 				yield { ...row, value: entry.value, origin: 'explicit', restricted: entry.restricted };
 			} else if (data.incomplete?.key === 'role-rights-source-unverified') {
 				yield { ...row, value: 'unknown', origin: 'unknown', code: data.incomplete.key, reason: data.incomplete.reason };
-			} else if (!extension && data.complete && data.setForNewObjects !== undefined) {
+			} else if (!extension && (data.complete || data.incomplete?.key === 'role-rights-definitions') && data.setForNewObjects !== undefined) {
 				yield { ...row, value: data.setForNewObjects, origin: 'default' };
 			} else if (extension?.nativeDefaultRole && adopted.has(object.fullName)) {
 				yield { ...row, value: false, origin: 'default' };

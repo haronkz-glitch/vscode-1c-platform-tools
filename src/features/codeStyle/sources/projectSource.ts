@@ -316,6 +316,28 @@ export async function ensureOwnedUri(project: ProjectRef, uri: string, expectedS
 	if (!source || (expectedSourceKey !== undefined && expectedSourceKey !== source.key)) {
 		throw new Error('URI не относится к ожидаемому источнику проекта.');
 	}
-	return candidate.ensureSafeFile(source, await prepared.trustedRoots());
+	const trusted = await prepared.trustedRoots();
+	try { return await candidate.ensureSafeFile(source, trusted); }
+	catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+		// ENOENT за ссылкой на чужой каталог не подтверждает отсутствие файла в источнике.
+		let parent = file;
+		while (!sameFile(parent, source.root)) {
+			try { await fs.lstat(parent); break; }
+			catch (failure) {
+				if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') { throw failure; }
+				parent = path.dirname(parent);
+			}
+		}
+		try {
+			if (parent === file) { return await candidate.ensureSafeFile(source, trusted); }
+			await prepared.ownedPath(parent, source, trusted);
+		}
+		catch (failure) {
+			if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') { throw failure; }
+			throw new Error('Не подтверждён физический путь зависимости.');
+		}
+		throw error;
+	}
 }
 export function sameFile(left: string, right: string): boolean { return keyOfPath(left) === keyOfPath(right); }

@@ -209,9 +209,43 @@ if (links.status === 'ready' && links.complete) {
 }
 ```
 
-Выбор свойств доступен с `0.9.40-rev9`. `select` принимает `document.posting`, `document.postInPrivilegedMode`, `document.unpostInPrivilegedMode` и `register.writeMode`. При неполном ответе `properties` содержит подтверждённые выбранные значения, а `incomplete` объясняет ограничение. Вызов без `select` читает полное описание.
+Вызов без `select` читает полное описание. С `0.9.40-rev9` можно выбрать `document.posting`, `document.postInPrivilegedMode`, `document.unpostInPrivilegedMode` и `register.writeMode`. Для остальных путей указывайте в `minPlatformToolsVersion` первый фактический выпуск с поддержкой [#53](https://github.com/haronkz-glitch/vscode-1c-platform-tools/issues/53). Например, если эта возможность выйдет в `0.9.40-rev10`, укажите `0.9.40-rev10`. Старые правила с прежними вызовами продолжают работать.
 
-В Designer и EDT индекс строится по `document.registerRecords` всех документов, независимо от прав роли и фильтра Git. Методы используют одни и те же снимки свойств. Для регистров сведений md-sparrow 0.8.0 возвращает `register.writeMode` со значениями `RECORDER_SUBORDINATE` и `INDEPENDENT`. Значения `document.postInPrivilegedMode` и `document.unpostInPrivilegedMode` могут быть `false`, в том числе если поставщик применил умолчание.
+| Группа | Поддержанные имена после точки |
+| --- | --- |
+| `catalog` | `codeLength`, `codeType`, `descriptionLength`, `hierarchical`, `hierarchyType`, `limitLevelCount`, `levelCount`, `foldersOnTop` |
+| `document` | `numberLength`, `numberType`, `posting`, `postInPrivilegedMode`, `unpostInPrivilegedMode` |
+| `register` для регистра сведений | `writeMode`, `informationRegisterPeriodicity` |
+| `commonModule` | `clientManagedApplication`, `clientOrdinaryApplication`, `server`, `serverCall`, `externalConnection`, `global`, `privileged`, `returnValuesReuse` |
+| `scalars` для вида без специальной группы | Одно точное имя из описания поставщика, например `UseOneCommand` у подсистемы |
+
+```js
+const goods = await context.metadata.properties('Catalog.Товары', {
+    select: ['catalog.codeLength', 'catalog.codeType'],
+});
+context.checkCancellation();
+if (goods.status === 'ready') {
+    const length = goods.properties?.catalog?.codeLength;
+    const type = goods.properties?.catalog?.codeType;
+    // Значение длины может быть строкой цифр. Проверяйте length !== undefined.
+}
+
+const part = await context.metadata.properties('Subsystem.Продажи', {
+    select: ['scalars.IncludeHelpInContents', 'scalars.UseOneCommand'],
+});
+context.checkCancellation();
+if (part.status === 'ready' && part.complete) {
+    const oneCommand = part.properties?.scalars?.UseOneCommand;
+}
+```
+
+Ответ содержит идентификаторы объекта, выбранные значения и относящиеся к ним ключи `propertyOrigins`. Перестановки и повторы путей равнозначны. При `complete: false` используйте подтверждённую часть и передавайте причину непроверенности из `incomplete`. Неверный путь или формат запроса даёт `skipped`. В `scalars` важен регистр имени. Вложенные пути, служебные идентификаторы принадлежности, `prototype`, `constructor` и `__proto__` запрещены. Для каждого значения проверяется описание в его источнике. Допустимы строки, булевы значения, конечные числа и значения перечисления из списка поставщика. Значения `false`, `0` и пустая строка сохраняются, когда подтверждены.
+
+Пути `document.numberLength` и `document.numberType` возвращают настройки самого документа. Для итогового типа номера с учётом нумератора используйте `metadata.members(ref, { select: 'types', names: ['Number'] })`. В SDBL итоговый тип выбранной колонки доступен в `selects[].columns.details[].valueType`. Описание поля `schema.fields[].type` относится к исходной схеме таблицы.
+
+Для контекста выполнения заимствованного общего модуля используйте `readCommonModuleFlags()`. Выборка конкретного свойства `commonModule` с `view: 'local'` описывает только локальную выгрузку.
+
+Для `outgoing` платформа читает группу выбранного документа и описания конечных регистров. Для `incoming` и восстановления типа регистратора по связям нужен обратный индекс по `document.registerRecords` всех документов независимо от прав роли и фильтра Git. В Designer и EDT методы используют одни и те же снимки свойств. Для регистров сведений md-sparrow 0.8.0 возвращает `register.writeMode` со значениями `RECORDER_SUBORDINATE` и `INDEPENDENT`. Значения `document.postInPrivilegedMode` и `document.unpostInPrivilegedMode` могут быть `false`, в том числе если поставщик применил умолчание.
 
 В состав движений документа входят его исходные связи и дополнения подтверждённых расширений. Один регистр учитывается один раз, даже если он упомянут в нескольких выгрузках. Обратная связь используется и для определения типа регистратора в запросе. Для локальной проверки передайте идентичность с `view: 'local'`. Тогда обе стороны связи ищутся в одном источнике. Если нельзя определить движения документа, список входящих связей может быть неполным.
 
