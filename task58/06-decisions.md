@@ -1,0 +1,23 @@
+# 06 — Критическая проверка решений и аналоги
+
+[#58](https://github.com/haronkz-glitch/vscode-1c-platform-tools/issues/58) · [Содержание](00-index.md) · Ревизия `50c9034`
+
+## Что могло бы опровергнуть выводы
+
+| Предложение | Проверка критика | Решение |
+|---|---|---|
+| Перенести всё в одну папку и дать один импорт | Перенос сам по себе безопасен, но меняет 45 строк импортов и 18 других ссылок. Общий исполняемый реэкспорт с VS Code не проходит сборку Worker | Оставить прямые импорты, сделать доступной единую памятку |
+| Объединить удаление и все обработчики ошибок | Место удаления похоже, условия различны. Дополнительная операция увеличивает код, а условие при staleSource остаётся у владельца | Не объединять |
+| Отменить слабые кэши из-за роста памяти | В опыте дерева слабые значения освобождаются. В F4 сильная ссылка идёт через результат проверки. Замена WeakMap на Map продлит удержание | Изолировать срок жизни ключа, не добавлять общий реестр |
+| Назвать F4 утечкой после #57 | 12 списков сохраняются и на исходном коде. При замене одной пары число не растёт, при удалении проекта падает до нуля | Накопление при множестве живых результатов. Существенно независимо от момента появления |
+| Исправить все гонки одним изменением shared | F1 возникает до входа в shared, F2 ниже него. У shared нет знания порядка предметных версий и состояния стороннего перечисления | Проверять в точках владения, не менять семантику всех читателей |
+| Считать #55–57 ускорением всей проверки | Повторный доступ к статусам дерева немного дороже, семантика в пределах разброса, снижение числа чтений доказано для отмены инициатора | Не обещать общее ускорение |
+| Ничего не менять | Для размещения модулей и текущего синхронного механизма приемлемо. Не устраняет F4, преждевременное вытеснение F1 и слишком широкий вывод типа F3 | Отдельные адресные меры до расширения соответствующих контрактов |
+
+## Сопоставление с другими проектами
+
+- **TypeScript.** [getOrUpdate](https://github.com/microsoft/TypeScript/blob/68cead182cc24afdc3f1ce7c8ff5853aba14b65a/src/compiler/core.ts#L519-L526) отвечает за получение или создание записи. [DocumentRegistry](https://github.com/microsoft/TypeScript/blob/68cead182cc24afdc3f1ce7c8ff5853aba14b65a/src/services/documentRegistry.ts#L279-L345) сам определяет ключ и проверяет версию. Кэш разрешения модулей [учитывает потребителей](https://github.com/microsoft/TypeScript/blob/68cead182cc24afdc3f1ce7c8ff5853aba14b65a/src/compiler/resolutionCache.ts#L1096-L1118) и [освобождает наблюдатели](https://github.com/microsoft/TypeScript/blob/68cead182cc24afdc3f1ce7c8ff5853aba14b65a/src/compiler/resolutionCache.ts#L1373-L1393). Для Code Style это поддерживает разделение общей записи и регистрации зависимостей правила.
+- **VS Code.** [Базовая коллекция](https://github.com/microsoft/vscode/blob/19e0f9e681ecb8e5c09d8784acaa601316ca4571/src/vs/base/common/lifecycle.ts#L670-L722) считает ссылки, а сервис моделей [определяет идентичность URI](https://github.com/microsoft/vscode/blob/19e0f9e681ecb8e5c09d8784acaa601316ca4571/src/vs/workbench/services/textmodelResolver/common/textModelResolverService.ts#L231-L239) и [повторно проверяет владение после ожидания](https://github.com/microsoft/vscode/blob/19e0f9e681ecb8e5c09d8784acaa601316ca4571/src/vs/workbench/services/textmodelResolver/common/textModelResolverService.ts#L104-L146). У расширения JSON [кэш моделей](https://github.com/microsoft/vscode/blob/19e0f9e681ecb8e5c09d8784acaa601316ca4571/extensions/json-language-features/server/src/languageModelCache.ts#L8-L44) размещён рядом с сервером. Для F1 важно сверять актуальность после асинхронной работы, перед заменой общей записи.
+- **Pyright.** [CacheManager](https://github.com/microsoft/pyright/blob/890401e4cfd2a39429af0155beec0c4c7ba31d2d/packages/pyright-internal/src/analyzer/cacheManager.ts#L16-L37) согласует оценку памяти и очистку. [Program](https://github.com/microsoft/pyright/blob/890401e4cfd2a39429af0155beec0c4c7ba31d2d/packages/pyright-internal/src/analyzer/program.ts#L1012-L1050) знает, что сбрасывать. Общая координация оправдана при подтверждённом дефиците памяти нескольких владельцев. F4 пока указывает на конкретную сильную ссылку.
+
+Примеры подтверждают применимость подходов, но скорость и потребление памяти оценивались на нашем коде. По готовым пакетам остаются применимыми исследования [#55](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/Tasks/task55/02-alternatives.md), [#56](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/Tasks/task56/03-alternatives.md) и [#57](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/Tasks/task57/03-decisions.md). Подключение внешнего пакета не разрывает ссылку IssueStore и не определяет порядок версий инвентаря.
