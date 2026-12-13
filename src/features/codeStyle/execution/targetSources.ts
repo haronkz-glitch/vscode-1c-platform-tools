@@ -3,9 +3,8 @@ import * as vscode from 'vscode';
 import { roleRightsFileOf } from '../../../shared/objectPaths';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
 import { ensureOwnedUri, fileUri, prepareProjectSources, sourceForFile } from '../sources/project/projectSource';
-import { getOrCreate } from '../core/cache';
+import { createCache, createSourceCache, createWeakCache } from '../cache/cache';
 import { canonicalFileUri } from '../core/identity';
-import { getOrCreateSource } from '../core/requests/sourceCache';
 import { omittedKnownMembers } from '../core/requests/metadataMemberTransport';
 import { assertSavedCanonical, freezeSnapshot, readPersisted } from '../core/sourceVersion';
 import { SourceDataError, sourceError } from '../core/sourceError';
@@ -26,9 +25,13 @@ import type { SourceProvider, WorkerBslReadPlan } from '../contracts/sourceProvi
 /** null records a checked absence, not a file revision. */
 export type Dependency = { uri: string; version: string | null; generation: number; inventory?: true };
 type ConfigurationRead = { generation: number; version: string; data: Promise<ConfigurationProperties> };
-export type ConfigurationCache = Map<string, ConfigurationRead>;
+export type ConfigurationCache = ReturnType<typeof createConfigurationCache>;
 type RelatedFile = { generation: number; version: Promise<string>; missing?: true; snapshot?: Promise<DependencySnapshot> };
 type MetadataReader = { uris: Set<string>; fileVersion: (uri: string) => Promise<string> };
+
+export function createConfigurationCache() {
+	return createCache<string, ConfigurationRead>();
+}
 
 async function resource<T>(read: () => Promise<T>): Promise<Resource<T>> {
 	try { return { ok: true, value: await read() }; }
@@ -47,14 +50,14 @@ export class TargetSources {
 	private detail?: Promise<TargetSnapshot>;
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
 	private inventoryRoots?: Set<string>;
-	private readonly rights = new Map<string, Promise<RoleRightsRead>>();
+	private readonly rights = createCache<string, Promise<RoleRightsRead>>();
 	private commonModuleFlags?: Promise<CommonModuleFlagsRead>;
-	private readonly related = new Map<string, RelatedFile>();
-	private readonly documentReaders = new WeakMap<object, MetadataReader>();
+	private readonly related = createCache<string, RelatedFile>();
+	private readonly documentReaders = createWeakCache<object, MetadataReader>(() => this.metadataConsumer());
 	private readonly metadataDependencies = new Map<string, Set<ReadonlySet<string>>>();
-	private readonly queryReads = new Map<string, { uris: ReadonlySet<string>; result: Promise<SourceValue> }>();
+	private readonly queryReads = createSourceCache<string, { uris: ReadonlySet<string>; result: Promise<SourceValue> }>();
 	private readonly queryTables = new Map<string, QueryTableSchema>();
-	private readonly metadataReads = new Map<string, { groups: ReadonlySet<string>[]; result: Promise<SourceValue> }>();
+	private readonly metadataReads = createSourceCache<string, { groups: ReadonlySet<string>[]; result: Promise<SourceValue> }>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
 		private readonly provider: SourceProvider, private readonly generationOf: (uri: string) => number,
@@ -79,7 +82,7 @@ export class TargetSources {
 	}
 
 	private file(uri: string): RelatedFile {
-		return getOrCreate(this.related, uri, () => {
+		return this.related.getOrCompute(uri, () => {
 			assertSavedCanonical(uri);
 			const generation = uri === this.configuration ? this.configurationGeneration : this.generationOf(uri);
 			const schemaVersion = uri === this.configuration ? this.target.metadata?.configurationVersion : undefined;
@@ -104,7 +107,7 @@ export class TargetSources {
 		}
 		const version = this.target.metadata.configurationVersion;
 		const key = JSON.stringify([this.target.sourceKey, this.configuration, version]);
-		this.configurationRead = getOrCreate(this.configurations, key, () => ({
+		this.configurationRead = this.configurations.getOrCompute(key, () => ({
 			generation: this.configurationGeneration, version,
 			data: readConfiguration.call(this.provider, this.project, this.target, runToken).then(freezeSnapshot),
 		}));
@@ -134,7 +137,7 @@ export class TargetSources {
 	}
 
 	private documentVersions(snapshot: object, groups: ReadonlySet<string>[]) {
-		const reader = getOrCreate(this.documentReaders, snapshot, () => this.metadataConsumer());
+		const reader = this.documentReaders.getOrCompute(snapshot);
 		// Разворачиваем общий набор документов один раз на правило при сборе зависимостей.
 		groups.push(reader.uris);
 		return reader.fileVersion;
@@ -149,7 +152,7 @@ export class TargetSources {
 			return { snapshot: { status: 'skipped', reason: 'Роль недоступна или неоднозначна.' }, uris: [...resolved] };
 		}
 		const { objectFile } = role.metadata;
-		const result = await getOrCreate(this.rights, role.targetKey, () => {
+		const result = await this.rights.getOrCompute(role.targetKey, () => {
 			const expected = canonicalFileUri(fileUri(roleRightsFileOf(objectFile)));
 			if (sourceForFile(this.project, vscode.Uri.parse(expected).fsPath)?.key !== role.sourceKey) {
 				throw new SourceDataError('unsupportedSource', 'Файл прав вне источника роли.');
@@ -194,7 +197,7 @@ export class TargetSources {
 
 	private async readQuery(req: QuerySourceRequest, token: vscode.CancellationToken): Promise<SourceValue> {
 		const key = queryReadKey(req);
-		const pending = getOrCreateSource(this.queryReads, key, () => {
+		const pending = this.queryReads.getOrCompute(key, () => {
 			const consumer = this.metadataConsumer();
 			const { project, target, provider } = this;
 			const result = (async (): Promise<SourceValue> => {
@@ -225,7 +228,7 @@ export class TargetSources {
 		ruleId?: string): Promise<SourceValue> {
 		if (!ruleId) { throw new SourceDataError('workerFailed', 'Не указан потребитель метаданных.'); }
 		const key = metadataRequestKey(req)!;
-		const pending = getOrCreateSource(this.metadataReads, key, () => {
+		const pending = this.metadataReads.getOrCompute(key, () => {
 			const dependencies = this.metadataConsumer();
 			const groups: ReadonlySet<string>[] = [dependencies.uris];
 			const { fileVersion } = dependencies;
@@ -347,12 +350,12 @@ export class TargetSources {
 			for (const uri of (await this.commonModuleFlags).uris) { metadataUris.add(uri); }
 		}
 		for (const key of pair.usedQueryReads ?? []) {
-			const read = this.queryReads.get(key);
+			const read = this.queryReads.peek(key);
 			if (!read) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос семантики.'); }
 			for (const uri of read.uris) { metadataUris.add(uri); }
 		}
 		for (const key of pair.usedMetadataReads ?? []) {
-			const read = this.metadataReads.get(key);
+			const read = this.metadataReads.peek(key);
 			if (!read) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос метаданных.'); }
 			for (const group of read.groups) { groups.add(group); }
 		}
@@ -376,7 +379,7 @@ export class TargetSources {
 				return { uri, ...inventory, version: cached?.version ?? this.target.metadata.configurationVersion,
 					generation: cached?.generation ?? this.configurationGeneration };
 			}
-			const file = this.related.get(uri);
+			const file = this.related.peek(uri);
 			if (!file) { throw new SourceDataError('workerFailed', 'Worker вернул неизвестную зависимость.'); }
 			return { uri, ...inventory, generation: file.generation, version: file.missing ? null : await file.version };
 		}));

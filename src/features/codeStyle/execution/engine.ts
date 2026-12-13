@@ -3,19 +3,19 @@ import { logger } from '../../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
 import { ensureOwnedUri, fileUri } from '../sources/project/projectSource';
 import type { WorkerPool } from '../workers/workerPool';
-import { getOrCreate } from '../core/cache';
+import { createWeakCache } from '../cache/cache';
 import { compareText } from '../core/stableIdentity';
 import { bslSourceVersion, freezeSnapshot, verifyDescriptorVersion } from '../core/sourceVersion';
 import { SourceDataError, sourceError } from '../core/sourceError';
 import { errorStatus, runTarget } from './targetRunner';
-import { TargetSources, type ConfigurationCache, type Dependency } from './targetSources';
+import { createConfigurationCache, TargetSources, type Dependency } from './targetSources';
 import type { ExecuteTarget, RequestSource, RuleBinding, RuleRef, TargetData, WorkerPair } from '../core/requests/targetData';
 import type { CodeStyleError, ProjectRef, TargetDescriptor } from '../contracts/targets';
 import type { EffectiveRuleSettings, RuleDefinition } from '../contracts/rule';
 import type { Issue, PropertyCoverage } from '../contracts/diagnostics';
 import type { PairStatus } from '../core/types';
 import type { SourceProvider } from '../contracts/sourceProvider';
-export type { ConfigurationCache } from './targetSources';
+export { createConfigurationCache, type ConfigurationCache } from './targetSources';
 
 const log = logger.scope('code-style');
 export interface EnginePair extends PropertyCoverage {
@@ -72,14 +72,14 @@ function linkCancellation(token: vscode.CancellationToken, selected: ReadonlyMap
 
 /** Checks descriptors and prepares source data before asking for a computation slot. */
 export class CodeStyleEngine {
-	private readonly ruleProjects = new WeakMap<ProjectRef, ProjectRef>();
+	private readonly ruleProjects = createWeakCache((project: ProjectRef) => freezeSnapshot(structuredClone(project)));
 
 	async checkTarget(
 		project: ProjectRef, target: TargetDescriptor, provider: SourceProvider,
 		rules: readonly RuleDefinition[], settings: Readonly<Record<string, EffectiveRuleSettings>>,
 		token: vscode.CancellationToken, generationOf: (uri: string) => number,
 		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token,
-		configurations: ConfigurationCache = new Map(), runtime?: WorkerExecution
+		configurations = createConfigurationCache(), runtime?: WorkerExecution
 	): Promise<EngineTargetResult> {
 		const pairs: EnginePair[] = [];
 		const selected = new Map<string, RuleDefinition>();
@@ -145,7 +145,7 @@ export class CodeStyleEngine {
 			if (plan) { inputs.delete('target'); }
 			const prefetched = plan && !inputs.size ? {} : await sources.prefetch(inputs, targetToken, token, sourceVersion);
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
-			const ruleProject = getOrCreate(this.ruleProjects, project, key => freezeSnapshot(structuredClone(key)));
+			const ruleProject = this.ruleProjects.getOrCompute(project);
 			const data: TargetData = { project: ruleProject, target: descriptor, targetUri: sources.targetUri, sourceVersion, prefetched };
 			const source: RequestSource = (id, request) => sources.request(request, targetToken, token, sourceVersion, id);
 			const ready = refs.filter(ref => keepActive(ref.id));

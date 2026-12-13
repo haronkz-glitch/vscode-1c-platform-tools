@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
-import { getOrCreate } from './cache';
+import { createCache } from '../cache/cache';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
 import { filePath, fileUri, projectByExplicitRoot } from '../sources/project/projectSource';
 import { prepareRuleSelection, resolveScanSelection, scanFileKind } from './scanSelection';
@@ -8,7 +8,7 @@ import { gitCoverage } from './gitCoverage';
 import { SourceRegistry } from '../sources/sourceRegistry';
 import { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import { SettingsProvider } from './settings';
-import { CodeStyleEngine, type ConfigurationCache, type EnginePair, type WorkerExecution } from '../execution/engine';
+import { CodeStyleEngine, createConfigurationCache, type EnginePair, type WorkerExecution } from '../execution/engine';
 import type { WorkerPool } from '../workers/workerPool';
 import { IssueStore, type CommitTicket } from './issueStore';
 import { ScanWorkQueue, workCancelled } from './scanWorkQueue';
@@ -232,7 +232,7 @@ export class ScanPlanner {
 		const checkedTargets = new Set<string>();
 		let acceptedCount = 0, inventoryTargetCount = 0;
 		let unsupported = false, cancelled = false, started = false;
-		const configurations: ConfigurationCache = new Map();
+		const configurations = createConfigurationCache();
 		let hostTargets = 0;
 		const runWork = <T>(kind: SourceKind, workToken: vscode.CancellationToken, callback: () => Promise<T>): Promise<T> =>
 			this.work.run(runId, kind, effective.maxConcurrency, workToken, async () => {
@@ -261,6 +261,8 @@ export class ScanPlanner {
 					dependencies: [], issues: [], error: { ...technical, ruleId: rule.id } }));
 			}
 		};
+		// Сохранённые результаты не должны удерживать ключ временных кэшей сканирования.
+		const ticketProject = { ...project };
 		const checkTarget = async (provider: SourceProvider, target: TargetDescriptor, applicable: Set<string>,
 			rejected: Map<string, Set<string>>,
 			targetToken: vscode.CancellationToken): Promise<void> => {
@@ -271,7 +273,7 @@ export class ScanPlanner {
 			for (const rule of rules) {
 				const { area, category, severity, revision } = effective.rules[rule.id];
 				tickets.set(rule.id, this.store.ticket({
-					runId, sequence, project, projectKey: key, projectGeneration: projectEpoch,
+					runId, sequence, project: ticketProject, projectKey: key, projectGeneration: projectEpoch,
 					ruleId: rule.id, settingsGeneration: ruleEpochs[rule.id], ruleDefinitionRevision: ruleDefinitionRevisions[rule.id],
 					area, category, severity, target, settingsRevision: revision,
 					sourceScopeGeneration: snapshot.generation(target.sourceKey),
@@ -367,10 +369,9 @@ export class ScanPlanner {
 				}
 			}
 		};
-		const sourceTokens = new Map<string, ReturnType<typeof sourceScope.watch>>();
+		const sourceTokens = createCache((sourceKey: string) => sourceScope.watch(key, [sourceKey], snapshot, token));
 		let metadataTargets: vscode.Disposable | undefined;
-		const targetToken = (sourceKey: string) =>
-			getOrCreate(sourceTokens, sourceKey, () => sourceScope.watch(key, [sourceKey], snapshot, token)).token;
+		const targetToken = (sourceKey: string) => sourceTokens.getOrCompute(sourceKey).token;
 		const routes = await Promise.allSettled(kinds.map(async (kind) => {
 			sourceCompleteness[kind] = false;
 			if (token.isCancellationRequested) { return; }

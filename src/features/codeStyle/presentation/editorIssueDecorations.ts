@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { getOrCreate } from '../core/cache';
+import { createCache } from '../cache/cache';
 import { canonicalFileUri } from '../core/identity';
 import type { IssueStore } from '../core/issueStore';
 import { SEVERITIES, type Issue, type PositionDto, type RangeDto, type Severity } from '../contracts/diagnostics';
@@ -82,8 +82,8 @@ export class CodeStyleEditorIssueDecorations implements vscode.Disposable {
 	}
 
 	private refresh(editors: readonly vscode.TextEditor[], affected?: ReadonlySet<string>): void {
-		const issuesByUri = new Map<string, readonly Issue[]>();
-		const decorationsByDocument = new Map<vscode.TextDocument, Decorations>();
+		const issuesByUri = createCache((uri: string) => this.store.getIssues({ uri, status: 'current' }));
+		const decorationsByDocument = createCache<vscode.TextDocument, Decorations>();
 		for (const editor of editors) {
 			const { document } = editor;
 			const uri = bslUri(document);
@@ -92,8 +92,8 @@ export class CodeStyleEditorIssueDecorations implements vscode.Disposable {
 				this.apply(editor);
 				continue;
 			}
-			const decorations = getOrCreate(decorationsByDocument, document, () => {
-				const issues = getOrCreate(issuesByUri, uri, () => this.store.getIssues({ uri, status: 'current' }));
+			const decorations = decorationsByDocument.getOrCompute(document, () => {
+				const issues = issuesByUri.getOrCompute(uri);
 				return this.buildDecorations(document, issues);
 			});
 			this.apply(editor, decorations);

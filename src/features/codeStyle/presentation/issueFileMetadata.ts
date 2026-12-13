@@ -10,11 +10,11 @@ import {
 } from '../../metadata/metadataObjectPaths';
 import { METADATA_OBJECT_SECTION_SOURCES_BY_TYPE, normalizeMetadataObjectType } from '../../metadata/metadataObjectSectionProfiles';
 import { metadataNodeIconName, metadataObjectIconName } from '../../metadata/metadataTreeIcons';
-import { getOrCreate } from '../core/cache';
+import { createWeakCache } from '../cache/cache';
 import { keyOfPath } from '../core/identity';
 import type { IssueTreeFileContext, SourceSettingsEntry } from '../core/types';
 import type { ProjectRef } from '../contracts/targets';
-import { filePath, prepareProjectSources, type PreparedProjectSources } from '../sources/project/projectSource';
+import { filePath, prepareProjectSources } from '../sources/project/projectSource';
 import { describeSources } from '../sources/project/sourceSettings';
 
 export interface IssueFileMetadata {
@@ -192,19 +192,16 @@ function metadataFile(file: string, fileKey: string, source: SourceSettingsEntry
 
 /** Классификатор панели использует готовый снимок проекта и не обращается к файлам. */
 export function createIssueFileClassifier(): (uri: string, context?: IssueTreeFileContext) => IssueFileMetadata | undefined {
-	const projects = new WeakMap<ProjectRef, {
-		readonly paths: PreparedProjectSources;
-		readonly sources: ReadonlyMap<string, SourceSettingsEntry>;
-	}>();
+	const projects = createWeakCache((project: ProjectRef) => {
+		const paths = prepareProjectSources(project);
+		const { sources } = describeSources(project, [], paths.roots);
+		return { paths, sources: new Map(sources.map(source => [source.sourceKey, source])) };
+	});
 	return (uri, context) => {
 		const file = context && filePath(context.target?.uri ?? context.uri ?? uri);
 		if (!context || !file) { return undefined; }
 		const { project, target } = context;
-		const prepared = getOrCreate(projects, project, () => {
-			const paths = prepareProjectSources(project);
-			const { sources } = describeSources(project, [], paths.roots);
-			return { paths, sources: new Map(sources.map(source => [source.sourceKey, source])) };
-		});
+		const prepared = projects.getOrCompute(project);
 		const fileKey = keyOfPath(file);
 		const sourceKey = target?.sourceKey ?? prepared.paths.sourceForPathKey(fileKey)?.key;
 		const source = sourceKey && prepared.sources.get(sourceKey);

@@ -67,7 +67,10 @@ suite('Code Style #53: входящие связи на одной цели ро
 			const excess: number[] = [];
 			for (const worker of [false, true]) {
 				const { source, snapshot, reads, objects, extra, documents, change } = await roleSource(e, rightsUri);
-				const indexes = mock.method(snapshot.relations, 'set');
+				let builds = 0;
+				const get = snapshot.relations.getOrCompute;
+				const indexes = mock.method(snapshot.relations, 'getOrCompute', (...[key, stamp, active, read, reusable]: Parameters<typeof get>) =>
+					get(key, stamp, active, token => { builds++; return read(token); }, reusable));
 				const stats = mock.method(requireFile('node:fs/promises') as typeof import('node:fs/promises'), 'stat');
 				const docStats = () => stats.mock.calls.filter(call => /cf-Document\./iu.test(String(call.arguments[0]))).length;
 				try {
@@ -78,7 +81,7 @@ suite('Code Style #53: входящие связи на одной цели ро
 						const settings = { [audit.id]: { ...effective, options }, [probe.id]: { ...effective, options: { linked } } };
 						reads.length = 0;
 						stats.mock.resetCalls();
-						indexes.mock.resetCalls();
+						builds = 0;
 						const start = performance.now();
 						const { pairs } = await engine.checkTarget(project, target, source, together ? rules : [audit], settings,
 							token, () => 0, undefined, undefined, worker ? { runId, bindings, pool, dispatch: (_token, run) => run() } : undefined);
@@ -93,11 +96,11 @@ suite('Code Style #53: входящие связи на одной цели ро
 								new Set([...documents, ...expected.map(canonicalFileUri), canonicalFileUri(fileUri(configurationFile))]));
 						}
 						assert.equal(pairs[0].issues.length, (count - Number(linked)) * 2);
-						assert.equal(indexes.mock.callCount(), Number(phase === 'cold' || linked));
+						assert.equal(builds, Number(phase === 'cold' || linked));
 						assert.equal(reads.length, phase === 'cold' ? documents.length : Number(linked));
 						assert.ok(checks >= documents.length, 'Счётчик stat должен видеть документы этой цели');
 						// Принадлежность и проверка индекса, при построении ещё и группы, затем свойства только регистраторов.
-						if (checks > documents.length * (2 + indexes.mock.callCount()) + count + Number(linked)) { excess.push(checks); }
+						if (checks > documents.length * (2 + builds) + count + Number(linked)) { excess.push(checks); }
 						if (phase === 'stale') { await change(); }
 						stats.mock.resetCalls();
 						const publish = performance.now();
@@ -109,7 +112,7 @@ suite('Code Style #53: входящие связи на одной цели ро
 						}
 						if (benchmark) {
 							console.log('Incoming53 ' + JSON.stringify({ worker, phase, ms, checks, reads: reads.length,
-								builds: indexes.mock.callCount(), publishMs: Math.round(performance.now() - publish), publishChecks: docStats() }));
+								builds, publishMs: Math.round(performance.now() - publish), publishChecks: docStats() }));
 						}
 					}
 				} finally { stats.mock.restore(); indexes.mock.restore(); }

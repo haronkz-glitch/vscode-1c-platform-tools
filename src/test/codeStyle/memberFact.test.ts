@@ -46,13 +46,14 @@ suite('Code Style #57: зависимости членов метаданных'
 			let neighbor: ReturnType<typeof read> | undefined;
 			try {
 				await within(started.promise);
-				const cache: ReadonlyMap<string, unknown> = provider.objects[kind].get(target)!;
-				const get = cache.get.bind(cache);
-				cache.get = key => {
-					const entry = get(key);
-					if (entry) { joined.resolve(); }
-					return entry;
-				};
+				const cache = provider.objects[kind].getOrCompute(target);
+				cache.getOrCompute = new Proxy(cache.getOrCompute, {
+					apply(get, instance, args) {
+						const entry = Reflect.apply(get, instance, args);
+						joined.resolve();
+						return entry;
+					},
+				});
 				neighbor = read(name, target, track(second, 'ENOENT'));
 				await within(joined.promise);
 				assert.deepEqual([reads, first, second], [1, ['test:1'], []]);

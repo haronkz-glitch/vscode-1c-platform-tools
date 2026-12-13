@@ -8,7 +8,7 @@ import type { ActionContext } from '../../features/codeStyle/actions/types';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { issuesTreeItem } from '../../features/codeStyle/presentation/issuesTreeItem';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
@@ -102,7 +102,7 @@ export async function checkRelatedRoles(e: Environment, format: 'designer' | 'ed
 			path: path(script.id), fingerprint: fingerprint(path(script.id)) }]]);
 		for (const target of inventory.targets.filter(item => keys.slice(1).includes(item.targetKey))) {
 			const run = (worker: boolean) => engine.checkTarget(project, target, provider, [script], { [script.id]: effective },
-				token, () => 0, () => token, new Map(), worker ? { runId: 'worker-' + ++sequence, pool, bindings,
+				token, () => 0, () => token, createConfigurationCache(), worker ? { runId: 'worker-' + ++sequence, pool, bindings,
 					dispatch: <T>(_token: vscode.CancellationToken, start: () => Promise<T>) => start() } : undefined);
 			const host = await run(false);
 			assert.equal(host.pairs[0].issues.length, 1);

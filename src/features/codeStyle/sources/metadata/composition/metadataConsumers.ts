@@ -4,7 +4,7 @@ import type { MetadataValueType } from '../../../analysis/metadata/valueTypes';
 import { documentMovements } from './documentMovements';
 import { persistedVersion } from '../../../core/sourceVersion';
 import { order, resolve, stale, type Item } from '../metadataInventory';
-import { checkCancellation, shared } from '../sharedMetadataRead';
+import { checkCancellation } from '../../../core/sourceError';
 import type { MetadataDirection, MetadataRelationsReadResult } from '../../../contracts/metadata';
 import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, TargetDescriptor } from '../../../contracts/targets';
 import type { MetadataRelationsConsumer } from '../../../contracts/sourceProvider';
@@ -131,7 +131,7 @@ export class MetadataConsumers {
 		view?: 'local'): Promise<Relations> {
 		const { documents } = composition;
 		const versions = await Promise.all(documents.map(doc => fileVersion(doc.object.uri)));
-		const index = await shared(composition.relations, 'documentPostingRegisters', JSON.stringify(versions), token, async token => {
+		const index = await composition.relations.getOrCompute('documentPostingRegisters', JSON.stringify(versions), token, async token => {
 			const captured = new Map(documents.map((doc, i) => [doc.object.uri, versions[i]]));
 			const capturedVersion = async (uri: string) => captured.get(uri) ?? fileVersion(uri);
 			const links = new Map<string, MetadataObjectIdentity[]>();

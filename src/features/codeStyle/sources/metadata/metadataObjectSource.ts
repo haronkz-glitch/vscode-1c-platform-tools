@@ -6,8 +6,7 @@ import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription }
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
 import { hasAdoptedProperties, isAdopted } from '../../../metadata/isAdopted';
 import { persistedVersion } from '../../core/sourceVersion';
-import { getOrCreate } from '../../core/cache';
-import { getOrCreateSource } from '../../core/requests/sourceCache';
+import { createSourceCache, createWeakCache } from '../../cache/cache';
 import { validMetadataRef } from '../../core/requests/metadataRequest';
 import { memberPath, tabularSectionPath } from '../../core/metadata/metadataPropertyKeys';
 import type { MetadataMemberConsumer } from '../../contracts/sourceProvider';
@@ -24,7 +23,7 @@ import { fieldDefinition } from './queries/queryMetadataDto';
 import { objectFile } from '../../../../shared/objectPaths';
 import { fileUri } from '../project/projectSource';
 import { order, resolve, stale, type Item } from './metadataInventory';
-import { checkCancellation } from './sharedMetadataRead';
+import { checkCancellation } from '../../core/sourceError';
 import type { MetadataSourceProvider } from './metadataSource';
 import { commonAttributeUse, effectiveProperties, identityConflict, memberTypeConflict, publicProperties, withTypeConflict } from './composition/metadataEffectiveProperties';
 import { projectProperties } from './composition/metadataPropertyProjection';
@@ -32,13 +31,16 @@ import { confirmed, requiresGroup, type Composition } from './composition/metada
 
 type Token = vscode.CancellationToken;
 type FileVersion = (uri: string) => Promise<string>;
-type MemberCache<T> = WeakMap<object, Map<string, { result: Promise<T>; uris: Set<string> }>>;
 const unavailable = { status: 'skipped' as const, reason: 'Объект метаданных отсутствует или неоднозначен.' };
 const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
+function memberCache<T>() {
+	return createWeakCache((_: object) => createSourceCache<string, { result: Promise<T>; uris: Set<string> }>());
+}
+
 export class MetadataObjectSource {
-	private readonly memberTypes: MemberCache<MetadataMember> = new WeakMap();
-	private readonly memberTables: MemberCache<QueryTableSchema | undefined> = new WeakMap();
+	private readonly memberTypes = memberCache<MetadataMember>();
+	private readonly memberTables = memberCache<QueryTableSchema | undefined>();
 
 	constructor(private readonly metadata: MetadataSourceProvider, private readonly revision: (projectKey: string) => number) {}
 
@@ -176,11 +178,11 @@ export class MetadataObjectSource {
 		return group.ownerStatus === 'known' ? typeRecord(effectiveProperties(group).properties.documentNumerator) : {};
 	}
 
-	private async memberFact<T>(entries: MemberCache<T>, target: object, key: string, fileVersion: FileVersion,
+	private async memberFact<T>(entries: ReturnType<typeof memberCache<T>>, target: object, key: string, fileVersion: FileVersion,
 		read: (fileVersion: FileVersion) => Promise<T>): Promise<T> {
-		const cache = getOrCreate(entries, target, () => new Map());
+		const cache = entries.getOrCompute(target);
 		let created = false;
-		const pending = getOrCreateSource(cache, key, () => {
+		const pending = cache.getOrCompute(key, () => {
 			created = true;
 			const uris = new Set<string>();
 			const result = read(uri => { uris.add(uri); return fileVersion(uri); });

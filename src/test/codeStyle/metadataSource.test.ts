@@ -26,16 +26,16 @@ import * as metadataObjectSource from '../../features/codeStyle/sources/metadata
 import * as sourceOwnership from '../../features/codeStyle/sources/project/sourceOwnership';
 import { QueryMetadataSource } from '../../features/codeStyle/sources/metadata/queries/queryMetadataSource';
 import * as roleRightsSource from '../../features/codeStyle/sources/metadata/rights/roleRightsSource';
-import { CodeStyleEngine, type ConfigurationCache } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { environment, type Environment, rule, effective, token, deferred } from './helpers';
+import { environment, type Environment, rule, effective, token, deferred, within } from './helpers';
 import type { ConfigurationProperties, MetadataProperties } from '../../features/codeStyle/contracts/targets';
 import type { MetadataSourceDto, ProjectMetadataTreeDto } from '../../features/metadata/metadataTreeService';
 // Load the unchanged provider with doubles only at the external tree/runtime boundary.
 async function isolatedProvider(e: Environment, loader?: typeof treeService.loadProjectMetadataTree) {
 	const tree: ProjectMetadataTreeDto = JSON.parse(await fs.readFile(fixturePath('codeStyle', 'tree.json'), 'utf8'));
-	let runtimeCalls = 0;
+	let runtimeCalls = 0, revision = 0;
 	const parsed: string[] = [];
 	const calls: {
 		params: Record<string, unknown>;
@@ -85,14 +85,120 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 	const exports = await loadSubject<{
 		MetadataSourceProvider: typeof MetadataSourceProvider;
 	}>('sources/metadata/metadataSource.ts', dependencies);
-	const provider = new exports.MetadataSourceProvider!(createMockExtensionContext(e.root));
-	return { provider, tree, calls, parsed, runtimeCalls: () => runtimeCalls, setLoad: (fn: typeof load) => { load = fn; }, setRead: (fn: typeof read) => { read = fn; } };
+	const provider = new exports.MetadataSourceProvider!(createMockExtensionContext(e.root), () => revision);
+	return { provider, tree, calls, parsed, next: () => ++revision, runtimeCalls: () => runtimeCalls, setLoad: (fn: typeof load) => { load = fn; }, setRead: (fn: typeof read) => { read = fn; } };
 }
 suite('Code Style: метаданные', () => {
 	let e: Environment;
 	let h: Awaited<ReturnType<typeof isolatedProvider>>;
 	setup(async () => { e = await environment(); h = await isolatedProvider(e); await e.write('CommonModules/Test.xml', '<object/>'); });
 	teardown(async () => { await e.cleanup(); });
+	for (const mode of ['повтор', 'другой проект', 'новая ревизия']) {
+		test('F2: перечисление после отмены последнего читателя, ' + mode, async () => {
+			const { provider, tree } = h;
+			const [source] = projects.sourceRoots(e.project);
+			const version = await versions.persistedVersion(projects.fileUri(source.entry));
+			const cancel = new vscode.CancellationTokenSource();
+			const first = deferred<vscode.CancellationToken>(), second = deferred<void>(), release = deferred<void>();
+			let loads = 0;
+			h.setLoad(async active => {
+				if (++loads === 1) { first.resolve(active); await release.promise; }
+				else { second.resolve(); }
+				return tree;
+			});
+			try {
+				const original = provider.inventory.get(e.project, source, version, 0, cancel.token);
+				const shared = await within(first.promise);
+				const joined = provider.fullInventoryCovering(e.project, [source.key], 0);
+				const cancelled = assert.rejects(original, { code: 'cancelled' });
+				cancel.cancel();
+				await within(cancelled);
+				assert.ok(shared.isCancellationRequested);
+				const project = mode === 'другой проект' ? { ...e.project } : e.project;
+				const revision = mode === 'новая ревизия' ? h.next() : 0;
+				const retry = () => provider.inventory.get(project, source, version, revision, token);
+				const next = retry();
+				await within(second.promise);
+				const result = await within(next);
+				release.resolve();
+				assert.equal(await joined, undefined);
+				assert.ok(result.complete && result.byKey.size);
+				assert.strictEqual(await retry(), result);
+				assert.ok((await provider.fullInventoryCovering(project, [source.key], revision))?.complete);
+				assert.equal(loads, 2);
+			} finally { release.resolve(); cancel.dispose(); }
+		});
+	}
+
+	test('F2: активное перечисление и готовый снимок сохраняются для второго читателя', async () => {
+		const { provider, tree } = h;
+		const [source] = projects.sourceRoots(e.project);
+		const version = await versions.persistedVersion(projects.fileUri(source.entry));
+		const cancel = new vscode.CancellationTokenSource();
+		const started = deferred<void>(), joined = deferred<void>(), release = deferred<void>();
+		let loads = 0;
+		h.setLoad(async () => { loads++; started.resolve(); await release.promise; return tree; });
+		const cover = provider.fullInventoryCovering.bind(provider);
+		provider.fullInventoryCovering = (...args) => {
+			const result = cover(...args);
+			joined.resolve();
+			return result;
+		};
+		try {
+			const original = provider.enumerate(e.project, {}, cancel.token);
+			await within(started.promise);
+			const next = provider.inventory.get(e.project, source, version, 0, token);
+			await within(joined.promise);
+			assert.equal(await within(cover({ ...e.project }, [source.key], 0)), undefined);
+			assert.equal(await within(cover(e.project, [source.key], 1)), undefined);
+			release.resolve();
+			assert.ok((await original).complete);
+			assert.ok((await next).complete);
+			cancel.cancel();
+			assert.ok(!(await provider.enumerate(e.project, {}, cancel.token)).complete);
+			assert.ok((await cover(e.project, [source.key], 0))?.complete);
+			assert.equal(loads, 1);
+		} finally { release.resolve(); cancel.dispose(); }
+	});
+
+	test('F2: поздняя отмена прежнего перечисления не снимает замену', async () => {
+		const { provider, tree } = h;
+		const cancel = new vscode.CancellationTokenSource();
+		const started = deferred<void>(), release = deferred<void>();
+		let loads = 0;
+		h.setLoad(async () => {
+			if (++loads === 1) { started.resolve(); await release.promise; }
+			return tree;
+		});
+		try {
+			const old = provider.enumerate(e.project, {}, cancel.token);
+			await within(started.promise);
+			const current = await provider.enumerate(e.project, {}, token);
+			assert.ok(current.complete);
+			cancel.cancel();
+			release.resolve();
+			assert.ok(!(await old).complete);
+			assert.deepStrictEqual(await provider.fullInventoryCovering(e.project, [e.target.sourceKey], 0), current);
+			assert.equal(loads, 2);
+		} finally { release.resolve(); cancel.dispose(); }
+	});
+
+	test('F2: подписка снимается при успешном перечислении и исключении', async () => {
+		let subscriptions = 0, disposed = 0;
+		const tracked: vscode.CancellationToken = {
+			isCancellationRequested: false,
+			onCancellationRequested() {
+				subscriptions++;
+				return { dispose() { disposed++; } };
+			},
+		};
+		await h.provider.enumerate(e.project, { sourceKeys: [] }, tracked);
+		assert.deepEqual([subscriptions, disposed], [1, 1]);
+		const invalid = { ...e.project, get layout(): never { throw new Error('layout'); } };
+		await assert.rejects(h.provider.enumerate(invalid, {}, tracked), /layout/u);
+		assert.deepEqual([subscriptions, disposed], [2, 2]);
+	});
+
 	test('ID-042-04-0001: корни собираются один раз на чтение объекта и один раз на чтение конфигурации', async () => {
 		const inventory = await h.provider.enumerate(e.project, {}, token);
 		let layouts = 0;
@@ -397,7 +503,7 @@ suite('Code Style: метаданные', () => {
 		assert.ok(targets.some(t => t.objectBelonging === 'Own'));
 		const configuration: ConfigurationProperties = { scriptVariant: 'Russian', usePurposes: ['PersonalComputer'] };
 		h.setRead(async () => ({ exitCode: 0, stdout: JSON.stringify({ name: 'Test', version: '', ...configuration }), stderr: '' }));
-		const engine = new CodeStyleEngine(), cache: ConfigurationCache = new Map();
+		const engine = new CodeStyleEngine(), cache = createConfigurationCache();
 		const definition = rule('test-a', { sourceKinds: ['metadata'], check: async context => {
 			const properties = await context.readConfiguration();
 			assert.deepStrictEqual(properties, configuration);

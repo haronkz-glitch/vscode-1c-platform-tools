@@ -4,7 +4,7 @@ import { isAdopted } from '../../metadata/objectBelonging';
 import type { MetadataLeafTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSectionTreeItem } from '../../metadata/metadataTreeView';
 import { formatOfFile } from '../../../shared/objectPaths';
 import { deepestProject, onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
-import { createWeakCache } from '../core/cache';
+import { createWeakCache } from '../cache/cache';
 import { canonicalFileUri, projectKeyOf, sourceKeyOf, targetKeyOf } from '../core/identity';
 import { isStoredFieldCollection, storedFieldCollection, storedFieldTypeKey, tabularSectionPath } from '../core/metadata/metadataPropertyKeys';
 import type { SourceRef } from '../contracts/targets';
@@ -138,7 +138,7 @@ export class MetadataTreePresentation {
 			this.rendered.set(target.uri, items);
 		}
 		items.add(item);
-		const status = this.cache.getOrCreate(target);
+		const status = this.cache.getOrCompute(target);
 		let diagnostic: Pick<MetadataPresentation, 'state' | 'tooltip'> = status;
 		if ('sectionKind' in item) {
 			diagnostic = subtreeStatus(status, item.sectionKind);

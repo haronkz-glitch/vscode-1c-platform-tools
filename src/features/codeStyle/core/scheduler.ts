@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
-import { getOrCreate } from './cache';
+import { createCache } from '../cache/cache';
 import { projectKeyOf } from './identity';
 import type { CodeStyleError, SourceKind } from '../contracts/targets';
 import type { ScanPair, ScanResult, ScanScope } from './types';
@@ -18,7 +18,7 @@ interface Job {
 	readonly background: boolean;
 	readonly projectGeneration: number;
 	readonly checkScopeRevision: number;
-	readonly ruleSources: Map<string, vscode.CancellationTokenSource>;
+	readonly ruleSources: ReturnType<typeof createCache<string, vscode.CancellationTokenSource>>;
 	readonly source: vscode.CancellationTokenSource;
 }
 interface Pending {
@@ -142,7 +142,8 @@ export class ScanScheduler implements vscode.Disposable {
 		const job: Job = { scope, sequence, runId: 'code-style-' + sequence, background,
 			projectGeneration: this.store.projectGeneration(projectKeyOf(scope.projectRoot)),
 			checkScopeRevision: this.store.checkScope(projectKeyOf(scope.projectRoot)).revision,
-			ruleSources: new Map(), source: new vscode.CancellationTokenSource() };
+			ruleSources: createCache<string, vscode.CancellationTokenSource>(() => new vscode.CancellationTokenSource()),
+			source: new vscode.CancellationTokenSource() };
 		this.jobs.add(job);
 		this.publish(this.shortResult(scope, 'queued', job.runId), job.projectGeneration);
 		return this.execute(job);
@@ -163,7 +164,7 @@ export class ScanScheduler implements vscode.Disposable {
 			else {
 				terminal = this.store.currentScan(await this.planner.scan(execution, job.runId, job.sequence, token, id => {
 					if (token.isCancellationRequested) { return token; }
-					return this.ruleSource(job, id).token;
+					return job.ruleSources.getOrCompute(id).token;
 				}, () => this.publish(this.shortResult(job.scope, 'running', job.runId), job.projectGeneration)));
 			}
 		} catch (error) {
@@ -197,9 +198,6 @@ export class ScanScheduler implements vscode.Disposable {
 		}
 		this.publish(terminal, job.projectGeneration);
 		return terminal;
-	}
-	private ruleSource(job: Job, id: string): vscode.CancellationTokenSource {
-		return getOrCreate(job.ruleSources, id, () => new vscode.CancellationTokenSource());
 	}
 	private flushAt(key: string, pending: Pending, due: number): void {
 		if (pending.due === due) { return; }
@@ -337,7 +335,7 @@ export class ScanScheduler implements vscode.Disposable {
 		// Cancellation listeners may immediately register another job.
 		for (const job of stop) { job.source.cancel(); }
 		for (const job of mixed) {
-			for (const id of cancelled) { this.ruleSource(job, id).cancel(); }
+			for (const id of cancelled) { job.ruleSources.getOrCompute(id).cancel(); }
 		}
 	}
 	cancelProject(projectKey: string, backgroundOnly: boolean | 'oldScope' = false): void {

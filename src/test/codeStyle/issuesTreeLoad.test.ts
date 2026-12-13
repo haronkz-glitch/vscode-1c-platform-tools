@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -18,7 +18,7 @@ import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry'
 import { logger } from '../../shared/logger';
 import { environment, rule, token } from './helpers';
 import { childrenOfKind, nextTreeEvent, treeHarness } from './issuesTreeHarness';
-import * as cache from '../../features/codeStyle/core/cache';
+import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
 
 suite('Code Style: нагрузка дерева и смешанного прохода', () => {
@@ -92,7 +92,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		const effective = settings.read(e.root);
 		settings.safeRead = () => ({ settings: { ...effective, maxConcurrency: 8 } });
 		const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-			vscode, '../../../shared/logger': { logger }, './identity': identity, './cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
+			vscode, '../../../shared/logger': { logger }, './identity': identity, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 			'./gitCoverage': gitCoverage,
 			'./issueStore': { IssueStore },
 			'../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => e.project },
@@ -150,7 +150,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 			assert.deepEqual([provider.total, group.count, metadata.count], [300001, 300000, 1]);
 			assert.ok(treeEvents > 0);
 			assert.equal(calls.lists + calls.files + calls.leaves + issueNodes, 0);
-			assert.equal(provider['leaves'].size, 0);
+			assert.equal([...provider['leaves'].values()].length, 0);
 			memory('collapsed');
 			const [ruleNode] = measure('groupMs', () => childrenOfKind(provider, 'rule', group));
 			assert.equal(calls.lists + calls.leaves, 0);
@@ -211,10 +211,10 @@ suite('Code Style: нагрузка дерева и смешанного про�
 				.find(node => node.id === file.id)!;
 			assert.equal(childrenOfKind(provider, 'issue', largeFile).length, 4096);
 			provider.collapse(ruleNode);
-			assert.equal(provider['leaves'].size, 0);
+			assert.equal([...provider['leaves'].values()].length, 0);
 			assert.equal(provider.getChildren(largeFile).length, 4096);
 			provider.setVisible(false);
-			assert.equal(provider['leaves'].size, 0);
+			assert.equal([...provider['leaves'].values()].length, 0);
 			assert.equal(e.store.getIssueTreeSummary('severity').total, 299901 + 4096);
 			measure('invalidateProjectMs', () => e.store.invalidateProject(e.project.key));
 			assert.equal(e.store.getIssueTreeSummary('severity').total, 0);

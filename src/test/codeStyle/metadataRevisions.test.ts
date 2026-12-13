@@ -6,14 +6,15 @@ import * as adoption from '../../features/metadata/isAdopted';
 import * as profiles from '../../features/metadata/metadataObjectSectionProfiles';
 import * as objectPaths from '../../features/metadata/metadataObjectPaths';
 import * as kinds from '../../features/metadata/queryObjectKinds';
-import * as cache from '../../features/codeStyle/core/cache';
+import * as cache from '../../features/codeStyle/cache/cache';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import * as identity from '../../features/codeStyle/core/stableIdentity';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import * as ownership from '../../features/codeStyle/sources/project/sourceOwnership';
 import * as inventory from '../../features/codeStyle/sources/metadata/metadataInventory';
-import * as shared from '../../features/codeStyle/sources/metadata/sharedMetadataRead';
+import * as host from '../../features/codeStyle/cache/hostCache';
+import * as errors from '../../features/codeStyle/core/sourceError';
 import * as projection from '../../features/codeStyle/sources/metadata/composition/metadataMemberProjection';
 import * as layers from '../../features/codeStyle/sources/metadata/composition/metadataLayers';
 import * as rights from '../../features/codeStyle/sources/metadata/rights/roleRightsDto';
@@ -28,17 +29,29 @@ const runtimeSalt = async () => 'salt';
 const dependencies = {
 	'node:path': path, '../../../../../shared/objectPaths': paths, '../../../../metadata/isAdopted': adoption,
 	'../../../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
-	'../../../../metadata/mdSparrowCache': { runtimeSalt }, '../../../core/cache': cache,
+	'../../../../metadata/mdSparrowCache': { runtimeSalt }, '../../../cache/cache': cache,
 	'../../../core/sourceVersion': versions, '../../project/sourceOwnership': ownership,
-	'../../project/projectSource': projects, '../metadataInventory': inventory, '../sharedMetadataRead': shared,
+	'../../project/projectSource': projects, '../metadataInventory': inventory, '../../../core/sourceError': errors,
 };
 
-function observeShared(joined: (key: string) => void) {
-	return { ...shared, shared: (...args: Parameters<typeof shared.shared>) => {
-		const result = shared.shared(...args);
-		joined(args[1]);
-		return result;
-	} };
+function observeHost(joined: (key: string) => void, afterLabels?: () => Promise<void>) {
+	const observe = <A extends [string, ...unknown[]], T extends { readonly getOrCompute: (...args: A) => Promise<unknown> }>(
+		instance: T, read: (...args: A) => Promise<unknown>) =>
+		Object.assign(instance, { getOrCompute: (...args: A) => {
+			const result = read(...args);
+			joined(args[0]);
+			return args[0] === 'labels' && afterLabels ? result.then(async value => { await afterLabels(); return value; }) : result;
+		} });
+	return {
+		createHostCache() {
+			const cache = host.createHostCache<string, unknown>();
+			return observe(cache, cache.getOrCompute);
+		},
+		createPendingHostCache() {
+			const cache = host.createPendingHostCache<string, unknown>();
+			return observe(cache, cache.getOrCompute);
+		},
+	};
 }
 
 async function fixture(e: Environment) {
@@ -58,10 +71,10 @@ async function fixture(e: Environment) {
 	return { context, metadata, target, item, byKey };
 }
 
-async function compositionSource(e: Environment, observe: typeof shared | ReturnType<typeof observeShared> = shared) {
+async function compositionSource(e: Environment, observe: typeof host | ReturnType<typeof observeHost> = host) {
 	const { context, metadata, item, byKey } = await fixture(e);
 	const { MetadataComposition } = await loadSubject<typeof composition>('sources/metadata/composition/metadataComposition.ts', {
-		...dependencies, '../sharedMetadataRead': observe, '../../../../metadata/metadataObjectSectionProfiles': profiles,
+		...dependencies, '../../../cache/hostCache': observe, '../../../../metadata/metadataObjectSectionProfiles': profiles,
 		'../../../../metadata/queryObjectKinds': kinds, '../../../../metadata/metadataObjectPaths': objectPaths,
 		'./metadataMemberProjection': projection, './metadataLayers': layers,
 	});
@@ -69,14 +82,39 @@ async function compositionSource(e: Environment, observe: typeof shared | Return
 	const source = new MetadataComposition(context, metadata, () => revision);
 	metadata.read = async () => ({ kind: 'metadata', uri: item.object.uri, version: String(++reads),
 		dto: { kind: 'Role', internalName: 'Test' } });
-	const snapshot = async () => {
-		const result = await source.snapshot(e.project, e.target, versions.persistedVersion, token, {});
+	const snapshot = async (cancel = token, fileVersion = versions.persistedVersion) => {
+		const result = await source.snapshot(e.project, e.target, fileVersion, cancel, {});
 		assert.ok(result);
 		return result;
 	};
 	const group = (value: composition.Composition, cancel = token) =>
 		source.readGroup(e.project, value, item, versions.persistedVersion, cancel);
-	return { metadata, byKey, snapshot, group, next: () => revision++, reads: () => reads };
+	return { metadata, byKey, item, snapshot, group, next: () => revision++, reads: () => reads };
+}
+
+async function rightsSource(e: Environment, observe: ReturnType<typeof observeHost>, catalog: () => unknown = () => ({
+	objectKinds: { Role: 'GOOD' }, rightsByKind: { Role: ['Read'] },
+})) {
+	const { context, metadata, target, item } = await fixture(e);
+	await e.write('Roles/Test/Ext/Rights.xml');
+	let revision = 1, salt = 'salt';
+	const { RoleRightsSource } = await loadSubject<typeof roles>('sources/metadata/rights/roleRightsSource.ts', {
+		...dependencies, './roleRightsDto': rights, '../../../core/stableIdentity': identity,
+		'../../../../metadata/mdSparrowSchemaVersion': {}, '../../../cache/hostCache': observe,
+		'../../../../metadata/mdSparrowCache': { runtimeSalt: async () => salt,
+			cachedByFiles: (_key: string, _files: string[], _salt: string[], read: () => Promise<unknown>) => read() },
+		'../../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, { op }: { op: string }) => ({
+			exitCode: 0, stdout: JSON.stringify(op === 'cf-enum-labels' ? catalog() : { objects: [], setForNewObjects: false,
+				setForAttributesByDefault: false, independentRightsOfChildObjects: false }),
+		}) },
+	});
+	const source = new RoleRightsSource(context, metadata, () => revision);
+	const snapshot = async (cancel = token, fileVersion = versions.persistedVersion, project = e.project) => {
+		const result = await source.read(project, target, fileVersion, cancel);
+		assert.ok(result.status === 'ready');
+		return result;
+	};
+	return { metadata, snapshot, item, target, next: () => revision++, salt: (value: string) => { salt = value; } };
 }
 
 suite('Code Style: #57 смена ревизии метаданных', () => {
@@ -84,10 +122,141 @@ suite('Code Style: #57 смена ревизии метаданных', () => {
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
 
+	for (const path of ['S2', 'S7']) {
+		for (const state of ['в работе', 'готов', 'отмена A']) {
+			test('F1: ' + path + ', запоздалый запрос не вытесняет новый, ' + state, async () => {
+				const delayed = deferred<void>(), resume = deferred<void>(), started = deferred<void>();
+				const release = deferred<void>(), joined = deferred<void>();
+				const controller = new vscode.CancellationTokenSource();
+				let calls = 0, requests = 0;
+				const pause = async () => { delayed.resolve(); await resume.promise; };
+				let first = true;
+				const observe = observeHost(key => {
+					if (key === e.target.sourceKey && ++requests === 2) { joined.resolve(); }
+				}, async () => { if (first) { first = false; await pause(); } });
+				const h = path === 'S2' ? await compositionSource(e, observe) : await rightsSource(e, observe);
+				const get = h.metadata.inventory.get;
+				h.metadata.inventory.get = async (...args) => {
+					calls++;
+					started.resolve();
+					await release.promise;
+					return get(...args);
+				};
+				try {
+					const old = assert.rejects(h.snapshot(controller.token, async uri => {
+						if (path === 'S2') { await pause(); }
+						return versions.persistedVersion(uri);
+					}), { code: state === 'отмена A' ? 'cancelled' : 'staleSource' });
+					await within(delayed.promise);
+					h.next();
+					const current = h.snapshot();
+					await within(started.promise);
+					if (state === 'готов') { release.resolve(); await current; }
+					if (state === 'отмена A') { controller.cancel(); }
+					resume.resolve();
+					await within(old);
+					const neighbor = h.snapshot();
+					await within(joined.promise);
+					release.resolve();
+					const [b, c] = await Promise.all([current, neighbor]);
+					assert.equal('objects' in b ? b.objects : b, 'objects' in c ? c.objects : c);
+					assert.equal(calls, 1);
+					assert.equal(requests, 2);
+				} finally { resume.resolve(); release.resolve(); controller.dispose(); }
+			});
+		}
+	}
+
+	for (const valid of [false, true]) {
+		test('S7: разделяет каталоги одинаковой метки, первый valid = ' + valid, async () => {
+			let labels = 0, builds = 0;
+			const h = await rightsSource(e, observeHost(() => {}), () => {
+				const first = !labels++;
+				return { objectKinds: { Role: first ? 'BAD' : 'GOOD' },
+					rightsByKind: first && !valid ? {} : { Role: ['Read'] } };
+			});
+			const started = deferred<void>(), release = deferred<void>();
+			const get = h.metadata.inventory.get;
+			h.metadata.inventory.get = async (...args) => {
+				if (args[0] === e.project && ++builds === 1) { started.resolve(); await release.promise; }
+				const local = await get(...args);
+				const item = { ...h.item, object: { ...h.item.object, name: 'a', fullName: 'Role.a' } };
+				return { ...local, byKey: new Map([[item.target.targetKey, item]]), byName: new Map([['role.a', item]]) };
+			};
+			try {
+				const old = h.snapshot();
+				await within(started.promise);
+				if (valid) {
+					h.salt('other');
+					await h.snapshot(token, versions.persistedVersion, { ...e.project });
+					h.salt('salt');
+				}
+				const b = await within(h.snapshot());
+				release.resolve();
+				const a = await old, c = await h.snapshot();
+				assert.deepEqual([a.complete, b.complete, c.complete], [valid, true, true]);
+				assert.deepEqual([a, b, c].map(value => value.objects[0].displayName), ['BAD.a', 'GOOD.a', 'GOOD.a']);
+				assert.equal(b.objects, c.objects);
+				assert.equal(builds, 2);
+			} finally { release.resolve(); }
+		});
+	}
+
+	test('S7: читатели одного каталога независимы при отмене', async () => {
+		const started = deferred<void>(), joined = deferred<void>(), release = deferred<void>();
+		const cancel = new vscode.CancellationTokenSource();
+		let requests = 0, builds = 0;
+		const h = await rightsSource(e, observeHost(key => {
+			if (key === e.target.sourceKey && ++requests === 2) { joined.resolve(); }
+		}));
+		const get = h.metadata.inventory.get;
+		h.metadata.inventory.get = async (...args) => {
+			builds++;
+			started.resolve();
+			await release.promise;
+			assert.equal(args[4].isCancellationRequested, false);
+			return get(...args);
+		};
+		try {
+			const first = assert.rejects(h.snapshot(cancel.token), { code: 'cancelled' });
+			await within(started.promise);
+			const second = h.snapshot();
+			await within(joined.promise);
+			cancel.cancel();
+			await within(first);
+			release.resolve();
+			assert.equal((await second).objects, (await h.snapshot()).objects);
+			assert.equal(builds, 1);
+		} finally { release.resolve(); cancel.dispose(); }
+	});
+
+	test('S7: каталог определяет зависимости собственной основной роли расширения', async () => {
+		e.project = { ...e.project, layout: { ...e.project.layout, configuration: undefined,
+			extensions: [{ ...e.project.layout.configuration!, isExtension: true }] } };
+		const [root] = projects.sourceRoots(e.project);
+		e.target = { ...e.target, sourceKey: root.key };
+		let labels = 0;
+		const h = await rightsSource(e, observeHost(() => {}), () =>
+			({ rightsByKind: { Role: labels++ ? ['Read'] : [] } }));
+		Object.assign(h.target, { objectBelonging: 'Own' });
+		const get = h.metadata.inventory.get;
+		h.metadata.inventory.get = async (...args) => ({ ...await get(...args), root: h.item });
+		h.metadata.read = async () => ({ kind: 'metadata', uri: h.target.uri, version: 'v1',
+			dto: { kind: 'Configuration', internalName: 'Test', defaultRoles: ['Role.Test'] } });
+		h.metadata.composition.snapshot = async () => undefined;
+		const files: string[] = [];
+		const check = async (uri: string) => { files.push(uri); return versions.persistedVersion(uri); };
+		await h.snapshot(token, check);
+		assert.ok(!files.includes(h.target.uri));
+		h.salt('updated');
+		await h.snapshot(token, check);
+		assert.ok(files.includes(h.target.uri));
+	});
+
 	test('S2: новая ревизия не ждёт прежнее перечисление', async () => {
 		const started = deferred<void>(), release = deferred<void>(), joined = deferred<void>();
 		let calls = 0, requests = 0;
-		const h = await compositionSource(e, observeShared(() => { if (++requests === 2) { joined.resolve(); } }));
+		const h = await compositionSource(e, observeHost(() => { if (++requests === 2) { joined.resolve(); } }));
 		const get = h.metadata.inventory.get;
 		h.metadata.inventory.get = async (...args) => {
 			if (++calls === 1) { started.resolve(); await release.promise; }
@@ -118,9 +287,9 @@ suite('Code Style: #57 смена ревизии метаданных', () => {
 			if (change === 'версия объекта') { await e.write('Roles/Test.xml', '<updated/>'); }
 			if (change === 'удаление') { h.byKey.clear(); }
 			const current = await h.snapshot();
-			assert.equal(current.groups.size, 0);
+			assert.equal(current.groups.peekReady(JSON.stringify([undefined, h.item.object.targetKey])), undefined);
 			if (change === 'удаление') {
-				assert.equal(current.properties.size, 0);
+				assert.equal(current.properties.peekReady(h.item.object.targetKey), undefined);
 			} else {
 				await h.group(current);
 				assert.equal(h.reads(), change === 'нет' ? 1 : 2);
@@ -166,7 +335,7 @@ suite('Code Style: #57 смена ревизии метаданных', () => {
 			const { RoleRightsSource } = await loadSubject<typeof roles>('sources/metadata/rights/roleRightsSource.ts', {
 				...dependencies, './roleRightsDto': rights, '../../../core/stableIdentity': identity,
 				'../../../../metadata/mdSparrowSchemaVersion': {},
-				'../sharedMetadataRead': observeShared(key => {
+				'../../../cache/hostCache': observeHost(key => {
 					if (key.startsWith('code-style-role-rights-dto|') && ++requests === (change === 'нет' ? 2 : 3)) {
 						joined.resolve();
 					}

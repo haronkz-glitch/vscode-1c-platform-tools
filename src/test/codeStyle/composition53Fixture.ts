@@ -1,3 +1,4 @@
+import { createHostCache } from '../../features/codeStyle/cache/hostCache';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { MetadataProperties } from '../../features/codeStyle/contracts/targets';
 import type { Composition } from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
@@ -18,7 +19,7 @@ export async function fixture(e: Environment) {
 	}();
 	const snapshot: Composition = {
 		revision: 0, complete: true, inventoryComplete: true, documents: [], unconfirmedSources: new Set(), stamp: '',
-		properties: new Map(), groups: new Map(), relations: new Map(), consumers: new WeakMap(), layers,
+		properties: createHostCache(), groups: createHostCache(), relations: createHostCache(), consumers: new WeakMap(), layers,
 		byKey: new Map(), byName: new Map(), roots: ['cf', 'x', 'y'].map(key => ({ key, projectKey: project.key,
 			root: e.dir, entry: e.dir + '/Configuration.xml', kind: key === 'cf' ? 'configuration' : 'extension', format: 'designer' })),
 	};

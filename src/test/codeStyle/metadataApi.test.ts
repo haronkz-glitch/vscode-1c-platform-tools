@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { mock } from 'node:test';
 import { serialize } from 'node:v8';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
 import { valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -84,7 +84,7 @@ suite('Code Style: metadata API', () => {
 			let sequence = 0;
 			const run = async (target: TargetDescriptor, probe = '') => {
 				const check = (worker: boolean) => engine.checkTarget(e.project, target, provider, [script],
-					{ [script.id]: { ...effective, options: { probe } } }, token, () => 0, () => token, new Map(),
+					{ [script.id]: { ...effective, options: { probe } } }, token, () => 0, () => token, createConfigurationCache(),
 					worker ? { runId: 'api-' + ++sequence, bindings, pool,
 						dispatch: <T>(_token: vscode.CancellationToken, start: () => Promise<T>) => start() } : undefined);
 				const host = await check(false);

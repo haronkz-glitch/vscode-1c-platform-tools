@@ -9,7 +9,7 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import type { ScanResult, ScanScope } from '../../features/codeStyle/core/types';
 import { environment, type Environment, rule, deferred } from './helpers';
-import * as cache from '../../features/codeStyle/core/cache';
+import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
 import * as identity from '../../features/codeStyle/core/identity';
 import { logger } from '../../shared/logger';
@@ -24,7 +24,7 @@ suite('Code Style: очередь', () => {
 	const timers = { setTimeout, clearTimeout, now: Date.now };
 	suiteSetup(async () => {
 		({ ScanScheduler: Scheduler } = await loadSubject<{ ScanScheduler: typeof ScanScheduler }>('core/scheduler.ts',
-			{ vscode: { ...vscode, CancellationTokenSource: TrackedSource }, '../../../shared/logger': { logger }, './cache': cache, './identity': identity }, {
+			{ vscode: { ...vscode, CancellationTokenSource: TrackedSource }, '../../../shared/logger': { logger }, '../cache/cache': cache, './identity': identity }, {
 				setTimeout: (run: () => void, delay: number) => timers.setTimeout(run, delay),
 				clearTimeout: (id?: NodeJS.Timeout) => timers.clearTimeout(id), Date: { now: () => timers.now() },
 			}));

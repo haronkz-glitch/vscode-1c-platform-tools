@@ -5,7 +5,7 @@ import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { matchMember, objectType, resolveValueType, unknownType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeDescription } from '../../features/codeStyle/analysis/metadata/valueTypes';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
 import type { MetadataObjectIdentity, MetadataObjectRef } from '../../features/codeStyle/contracts/targets';
@@ -420,7 +420,7 @@ suite('Code Style: пользовательское правило read-attribut
 			targetKey = target.targetKey;
 			const runId = `test-${++sequence}`;
 			const { pairs: [pair] } = await engine.checkTarget(project, target, provider, [definition],
-				{ [definition.id]: settings }, token, uri => store.fileGeneration(uri), () => token, new Map(),
+				{ [definition.id]: settings }, token, uri => store.fileGeneration(uri), () => token, createConfigurationCache(),
 				{ runId, pool, bindings, dispatch: (_token, start) => start() });
 			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
 			assert.ok(pair.unchecked?.some(reason => reason.code === 'type-definition'), JSON.stringify(pair.unchecked));

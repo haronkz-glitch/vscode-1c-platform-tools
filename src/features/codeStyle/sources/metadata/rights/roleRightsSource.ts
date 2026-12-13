@@ -7,7 +7,8 @@ import { cachedByFiles, runtimeSalt } from '../../../../metadata/mdSparrowCache'
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../../../metadata/mdSparrowParams';
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../../../../metadata/mdSparrowSchemaVersion';
 import type { RoleRightsObject, RoleRightsSnapshot } from '../../../core/metadata/roleRights';
-import { getOrCreate } from '../../../core/cache';
+import { createWeakCache } from '../../../cache/cache';
+import { createHostCache, createPendingHostCache } from '../../../cache/hostCache';
 import { persistedVersion, SourceDataError, verifyDescriptorVersion } from '../../../core/sourceVersion';
 import { compareText } from '../../../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../../contracts/targets';
@@ -16,7 +17,7 @@ import { fileUri, prepareProjectSources, sameFile } from '../../project/projectS
 import { completeForKind, metadataSource, resolve, stale, type Item } from '../metadataInventory';
 import { baseConfiguration } from '../../project/sourceOwnership';
 import { roleRightsCatalog, roleRightsData } from './roleRightsDto';
-import { checkCancellation, shared, type Entry } from '../sharedMetadataRead';
+import { checkCancellation } from '../../../core/sourceError';
 
 type Token = vscode.CancellationToken;
 type Catalog = ReturnType<typeof roleRightsCatalog>;
@@ -36,9 +37,10 @@ async function readJson(runtime: MdSparrowRuntime, params: MdSparrowParams, cwd:
 }
 
 export class RoleRightsSource {
-	private readonly compositions = new WeakMap<ProjectRef, Map<string, Entry<Composition>>>();
-	private readonly catalog = new Map<string, Entry<Catalog>>();
-	private readonly pending = new Map<string, Entry<ReturnType<typeof roleRightsData>>>();
+	private readonly compositions = createWeakCache((_: ProjectRef) =>
+		createWeakCache((_: Catalog) => createHostCache<string, Composition>()));
+	private readonly catalog = createHostCache<string, Catalog>();
+	private readonly pending = createPendingHostCache<string, ReturnType<typeof roleRightsData>>();
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
 		private readonly inventoryRevision: (key: string) => number = () => 0) {}
@@ -67,10 +69,12 @@ export class RoleRightsSource {
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
 		check();
 		const stamp = JSON.stringify([runtime.jarPath, await runtimeSalt(runtime)]);
-		const catalog = await shared(this.catalog, 'labels', stamp, token,
+		const catalog = await this.catalog.getOrCompute('labels', stamp, token,
 			async token => roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token)), value => value.valid);
-		const cache = getOrCreate(this.compositions, project, () => new Map());
-		const composition = await shared(cache, source.key, JSON.stringify([revision, configurationVersion, stamp]), token,
+		check();
+		if (revision !== this.inventoryRevision(project.key)) { stale(); }
+		const cache = this.compositions.getOrCompute(project).getOrCompute(catalog);
+		const composition = await cache.getOrCompute(source.key, JSON.stringify([revision, configurationVersion, stamp]), token,
 			token => this.compose(project, source, revision, configurationVersion, catalog, token), value => value.complete && catalog.valid);
 		check();
 		const { complete: inventoryComplete, defaultRoles, dependencies } = composition;
@@ -103,14 +107,14 @@ export class RoleRightsSource {
 			checkCancellation(token);
 		};
 		await verify(token);
-		const data = await shared(this.pending, key, JSON.stringify([revision, configurationVersion, salt]), token, token =>
+		const data = await this.pending.getOrCompute(key, JSON.stringify([revision, configurationVersion, salt]), token, token =>
 			cachedByFiles(key, [metadata.objectFile, rightsFile], salt, async () => {
 				const dto = await readJson(runtime, { op: 'cf-role-rights-get', objectXml: metadata.objectFile, schemaVersion },
 					project.root, token);
 				const result = roleRightsData(dto, () => checkCancellation(token));
 				await verify(token);
 				return result;
-			}, () => true), () => false);
+			}, () => true));
 		await verify(token);
 		const { objects, adopted, unresolved } = source.kind === 'extension' ?
 			await this.extensionObjects(project, source, target, composition, catalog, data.records, nativeDefaultRole, fileVersion, token) :

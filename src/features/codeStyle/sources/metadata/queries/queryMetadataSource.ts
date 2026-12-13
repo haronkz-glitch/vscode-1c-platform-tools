@@ -7,12 +7,12 @@ import { hasAdoptedProperties } from '../../../../metadata/isAdopted';
 import { runMdSparrowParamsRead } from '../../../../metadata/mdSparrowParams';
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../../../../metadata/mdSparrowSchemaVersion';
 import type { QueryTableField, QueryTableSchema } from '../../../analysis/sdbl/queryTableSchema';
-import { SourceDataError, sourceError } from '../../../core/sourceError';
+import { checkCancellation, SourceDataError, sourceError } from '../../../core/sourceError';
 import { persistedVersion } from '../../../core/sourceVersion';
 import type { MetadataObjectIdentity, MetadataProperties, ProjectRef, TargetDescriptor } from '../../../contracts/targets';
 import type { MetadataResolvedTypeResult } from '../../../contracts/metadata';
 import { bslSource } from '../../project/sourceOwnership';
-import { checkCancellation, shared, type Entry } from '../sharedMetadataRead';
+import { createPendingHostCache } from '../../../cache/hostCache';
 import { metadataSource, type Item } from '../metadataInventory';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { fileUri, sameFile } from '../../project/projectSource';
@@ -27,7 +27,7 @@ const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
 /** Query-table metadata is read in Host, using the Code Style inventory and md-sparrow runtime. */
 export class QueryMetadataSource {
-	private readonly pending = new Map<string, Entry<readonly QueryTableSchema[] | undefined>>();
+	private readonly pending = createPendingHostCache<string, readonly QueryTableSchema[] | undefined>();
 	private dictionary?: { readonly stamp: string; readonly names: Promise<QueryMetadataNames | undefined> };
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
@@ -151,7 +151,7 @@ export class QueryMetadataSource {
 			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
 		// Внешние определения типов не входят в отпечаток схемы. Для членов схема живёт только в снимке цели.
 		const key = `${cacheKey}:${revision}:${fingerprint}`;
-		const tables = forMember ? await read(token) : await shared(this.pending, key, fingerprint, token, readCached, () => false);
+		const tables = forMember ? await read(token) : await this.pending.getOrCompute(key, fingerprint, token, readCached);
 		if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
 		await assertSnapshot(token);
 		return tables;

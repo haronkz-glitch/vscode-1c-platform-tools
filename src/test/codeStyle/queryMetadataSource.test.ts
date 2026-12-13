@@ -10,7 +10,7 @@ import * as effectiveProperties from '../../features/codeStyle/sources/metadata/
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
-import * as shared from '../../features/codeStyle/sources/metadata/sharedMetadataRead';
+import { createPendingHostCache } from '../../features/codeStyle/cache/hostCache';
 import { metadataSource } from '../../features/codeStyle/sources/metadata/metadataInventory';
 import * as ownership from '../../features/codeStyle/sources/project/sourceOwnership';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
@@ -51,11 +51,14 @@ async function querySource(e: Environment, dictionary?: {
 		'../../../core/sourceError': errors, '../../../core/sourceVersion': versions, '../../project/projectSource': projects,
 		'../../project/sourceOwnership': ownership, '../composition/metadataEffectiveProperties': effectiveProperties,
 		'../metadataInventory': { metadataSource },
-		'../sharedMetadataRead': { ...shared, shared: (...args: Parameters<typeof shared.shared>) => {
-			const result = shared.shared(...args);
-			if (++requests === 2) { joined.resolve(); }
-			if (requests === 3) { third.resolve(); }
-			return result;
+		'../../../cache/hostCache': { createPendingHostCache() {
+			const cache = createPendingHostCache<string, unknown>();
+			return { getOrCompute(...args: Parameters<typeof cache.getOrCompute>) {
+				const result = cache.getOrCompute(...args);
+				if (++requests === 2) { joined.resolve(); }
+				if (requests === 3) { third.resolve(); }
+				return result;
+			} };
 		} },
 		'./queryMetadataComposition': composition,
 		'../../../../metadata/isAdopted': adoption, '../../../../metadata/mdSparrowSchemaVersion': {},

@@ -113,10 +113,13 @@ export class MetadataSourceProvider implements SourceProvider {
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
 		const revision = this.inventoryRevision(project.key);
 		const inventory = this.readInventory(project, selection, token);
-		if (!selection.files && !selection.targetKeys && !selection.allowsTarget) {
-			this.fullInventories.set(project, { sourceKeys: selection.sourceKeys && new Set(selection.sourceKeys), revision, inventory });
-		}
-		return inventory;
+		if (token.isCancellationRequested || selection.files || selection.targetKeys || selection.allowsTarget) { return inventory; }
+		const snapshot = { sourceKeys: selection.sourceKeys && new Set(selection.sourceKeys), revision, inventory };
+		this.fullInventories.set(project, snapshot);
+		const subscription = token.onCancellationRequested(() => {
+			if (this.fullInventories.get(project) === snapshot) { this.fullInventories.delete(project); }
+		});
+		return inventory.finally(() => subscription.dispose());
 	}
 
 	async fullInventoryCovering(project: ProjectRef, sourceKeys: readonly string[], revision: number): Promise<SourceInventory | undefined> {

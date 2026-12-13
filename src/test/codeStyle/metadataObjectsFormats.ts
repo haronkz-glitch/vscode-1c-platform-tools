@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
@@ -154,7 +154,7 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 			const rule = scripts[index];
 			const options = Object.fromEntries(Object.entries(rule.options!).map(([key, option]) => [key, option.default]));
 			const run = (worker: boolean) => engine.checkTarget(project, target, provider, [rule], { [rule.id]: { ...effective, options } },
-				token, () => 0, () => token, new Map(), worker ? { runId: 'test-' + ++sequence, pool, bindings,
+				token, () => 0, () => token, createConfigurationCache(), worker ? { runId: 'test-' + ++sequence, pool, bindings,
 					dispatch: <T>(_token: vscode.CancellationToken, start: () => Promise<T>) => start() } : undefined);
 			const host = await run(false);
 			assert.deepEqual(await run(true), host);

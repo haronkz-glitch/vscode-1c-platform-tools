@@ -148,7 +148,7 @@ suite('Code Style #50: штатные метаданные', () => {
 				assert.equal(restored.complete, true);
 				assert.deepEqual(restored.type.origins, [{ kind: 'relation', name: 'documentPostingRegisters' }]);
 				const composition = await metadata.composition.snapshot(e.project, target, fileVersion, token, consumer);
-				const relationIndex = await composition?.relations.get('documentPostingRegisters')?.value;
+				const relationIndex = await composition?.relations.peekReady('documentPostingRegisters');
 				assert.ok(relationIndex);
 				if (relationIndex !== previousIndex) { builds++; }
 				previousIndex = relationIndex;

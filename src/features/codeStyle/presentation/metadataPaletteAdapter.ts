@@ -2,7 +2,7 @@ import type { Disposable } from 'vscode';
 import { logger } from '../../../shared/logger';
 import { watchMetadataFile, type MetadataFileWatch } from '../../metadata/metadataFileChanges';
 import type { PropertyPaletteState, PropertyPaletteViewProvider } from '../../properties/propertyPaletteView';
-import { getOrCreate } from '../core/cache';
+import { createWeakCache } from '../cache/cache';
 import { storedFieldCollection, storedFieldTypeKey } from '../core/metadata/metadataPropertyKeys';
 import {
 	affectsPropertyDiagnostics, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
@@ -15,7 +15,7 @@ export interface PalettePresentationTarget extends PresentationTarget {
 	readonly propertyKey?: string;
 }
 
-const childTargets = new WeakMap<object, PalettePresentationTarget>();
+const childTargets = createWeakCache<object, PalettePresentationTarget>();
 
 export function metadataChildPaletteTarget(owner: PresentationTarget | undefined, child: {
 	readonly nodeKind: string;
@@ -26,7 +26,7 @@ export function metadataChildPaletteTarget(owner: PresentationTarget | undefined
 	if (!owner || !collection || (child.nodeKind === 'tabularAttribute' && !child.tabularSectionName)) {
 		return undefined;
 	}
-	return getOrCreate(childTargets, child, () => withMetadataSource(owner, {
+	return childTargets.getOrCompute(child, () => withMetadataSource(owner, {
 		...owner,
 		propertyKey: storedFieldTypeKey(collection, child.name, child.tabularSectionName),
 	}));

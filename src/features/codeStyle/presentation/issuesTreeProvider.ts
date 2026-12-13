@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as vscode from 'vscode';
-import { createWeakCache, getOrCreate } from '../core/cache';
+import { createCache, createWeakCache } from '../cache/cache';
 import type { IssueTreeFileKey, IssueTreeSummary, RuleDescriptor } from '../core/types';
 import type { CodeStyleService } from '../service';
 import { metadataSvgIcon } from '../../metadata/metadataTreeIcons';
@@ -24,14 +24,19 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 	private descriptors = new Map<string, RuleDescriptor>();
 	private summary!: IssueTreeSummary;
 	private groups: GroupNode[] = [];
-	private rules = new Map<GroupNode, RuleNode[]>();
-	private files = new Map<RuleNode, IssueTreeRuleFiles>();
-	private leaves = new Map<FileNode, IssueNode[]>();
+	private readonly rules = createCache((node: GroupNode) => {
+		const entry = this.summary.groups.find(g => g.key === node.key)!;
+		return entry.rules.map(rule => this.makeRule(node, rule.ruleId, rule.count)).sort(ruleOrder);
+	});
+	private readonly files = createCache((node: RuleNode) =>
+		new IssueTreeRuleFiles(node, this.service!.getIssueTreeFiles(node, true), this.classifyFile));
+	private readonly leaves = createCache((file: FileNode): IssueNode[] =>
+		this.service!.getIssueTreeIssues(file).map(issue =>
+			({ kind: 'issue', id: 'issue:' + issue.id, issue, rule: file.rule.rule })));
 	private classifyFile!: ReturnType<typeof createIssueFileClassifier>;
-	private readonly metadataIcons = new Map<string, ReturnType<typeof metadataSvgIcon>>();
+	private readonly metadataIcons = createCache((name: string) => metadataSvgIcon(this.extensionUri, name));
 	private readonly items = createWeakCache((node: IssuesTreeNode) =>
-		issuesTreeItem(node, this.extensionUri, name =>
-			getOrCreate(this.metadataIcons, name, () => metadataSvgIcon(this.extensionUri, name))));
+		issuesTreeItem(node, this.extensionUri, this.metadataIcons.getOrCompute));
 	private dirty = new Map<string, IssueTreeFileKey>();
 	private notifications = new Set<ChangedNode>();
 
@@ -52,7 +57,7 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 				this.readDescriptors();
 				if (!this.visible) { return; }
 				const changed = new Set(ruleIds);
-				for (const [group, rules] of this.rules) {
+				for (const [group, rules] of this.rules.entries()) {
 					const affected = rules.filter(rule => changed.has(rule.ruleId));
 					if (!affected.length) { continue; }
 					for (const rule of affected) {
@@ -141,7 +146,7 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		for (const [index, entry] of this.summary.groups.entries()) {
 			const group = this.groups[index];
 			this.setCount(group, entry.count);
-			const rules = this.rules.get(group);
+			const rules = this.rules.peek(group);
 			if (!rules) { continue; }
 			const current = new Map(rules.map(rule => [rule.ruleId, rule]));
 			let membershipChanged = false;
@@ -169,8 +174,8 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		}
 		for (const [id, key] of dirty) {
 			const group = this.groups.find(node => node.key === key.groupKey);
-			const rule = group && this.rules.get(group)?.find(node => node.ruleId === key.ruleId);
-			const files = rule && this.files.get(rule);
+			const rule = group && this.rules.peek(group)?.find(node => node.ruleId === key.ruleId);
+			const files = rule && this.files.peek(rule);
 			if (!files) { continue; }
 			this.updateFile(files, id, key);
 		}
@@ -224,19 +229,14 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 	collapse(node: IssuesTreeNode): void {
 		if (node.kind === 'file') { this.releaseLeaves(node); return; }
 		if (node.kind === 'issue') { return; }
-		for (const file of this.leaves.keys()) {
+		for (const [file] of this.leaves.entries()) {
 			if (file.owner === node || file.rule === node || file.rule.parent === node) { this.releaseLeaves(file); }
 		}
 	}
 
 	private releaseLeaves(file: FileNode): void {
-		for (const leaf of this.leaves.get(file) ?? []) { this.items.delete(leaf); }
+		for (const leaf of this.leaves.peek(file) ?? []) { this.items.delete(leaf); }
 		this.leaves.delete(file);
-	}
-
-	private getLeaves(file: FileNode): IssueNode[] {
-		return getOrCreate(this.leaves, file, () => this.service!.getIssueTreeIssues(file).map(issue =>
-			({ kind: 'issue', id: 'issue:' + issue.id, issue, rule: file.rule.rule })));
 	}
 
 	getChildren(node?: IssuesTreeNode): IssuesTreeNode[] {
@@ -248,23 +248,19 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		if (!this.groups.includes(group) || !node.count) { return []; }
 		switch (node.kind) {
 			case 'group':
-				return getOrCreate(this.rules, node, () => {
-					const entry = this.summary.groups.find(g => g.key === node.key)!;
-					return entry.rules.map(rule => this.makeRule(node, rule.ruleId, rule.count)).sort(ruleOrder);
-				});
+				return this.rules.getOrCompute(node);
 			case 'rule':
-				return getOrCreate(this.files, node, () =>
-					new IssueTreeRuleFiles(node, this.service!.getIssueTreeFiles(node, true), this.classifyFile)).children;
+				return this.files.getOrCompute(node).children;
 			case 'object':
 				if (!node.parent.count || objectDisplayNode(node) !== node) { return []; }
-				return node.descriptionFile ? [...node.modules, ...this.getLeaves(node.descriptionFile)] : node.modules;
+				return node.descriptionFile ? [...node.modules, ...this.leaves.getOrCompute(node.descriptionFile)] : node.modules;
 			case 'file':
-				return node.rule.count ? this.getLeaves(node) : [];
+				return node.rule.count ? this.leaves.getOrCompute(node) : [];
 		}
 	}
 
 	getTreeItem(node: IssuesTreeNode): vscode.TreeItem {
-		return this.items.getOrCreate(node);
+		return this.items.getOrCompute(node);
 	}
 
 	dispose(): void {

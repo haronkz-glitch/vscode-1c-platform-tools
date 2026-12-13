@@ -8,7 +8,7 @@ import { targetQuerySemantics } from '../ruleApi/targetQuerySemantics';
 import { unwrapGroups } from '../analysis/sdbl/syntax/queryExpressions';
 import type { QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact, QuerySemanticOptions } from '../analysis/sdbl/semanticTypes';
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/syntax/types';
-import { getOrCreate } from '../core/cache';
+import { createCache } from '../cache/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { TargetMetadata } from '../ruleApi/metadataApi';
 import type { ConfigurationProperties, DependencySnapshot, TargetSnapshot } from '../contracts/targets';
@@ -78,7 +78,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	const { moduleInfo } = createModuleInfo(project, target);
 	let commonModuleFlags: Promise<CommonModuleFlagsRead> | undefined;
 	const metadata = new TargetMetadata(target, source);
-	const related = new Map<string, Promise<DependencySnapshot>>();
+	const related = createCache<string, Promise<DependencySnapshot>>();
 	for (const ref of rules) {
 		const { id: ruleId, definitionRevision, settings } = ref;
 		const cancellation = ruleToken(ruleId);
@@ -143,7 +143,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				const uri = canonical(requested);
 				if (target.sourceKind === 'bsl' && uri === targetUri) { return readBsl(); }
 				usedRelatedUris.add(uri);
-				return getOrCreate(related, uri, () =>
+				return related.getOrCompute(uri, () =>
 					(source(ruleId, { kind: 'readRelated', uri }) as Promise<DependencySnapshot>).then(freezeSnapshot));
 			})());
 		}

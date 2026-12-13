@@ -4,7 +4,8 @@ import { METADATA_TYPES, moduleFile, typeDirectory, type ModuleKind } from '../.
 import { isAdopted } from '../../../../metadata/isAdopted';
 import { ensureMdSparrowRuntime } from '../../../../metadata/mdSparrowBootstrap';
 import { runtimeSalt } from '../../../../metadata/mdSparrowCache';
-import { getOrCreate } from '../../../core/cache';
+import { createWeakCache } from '../../../cache/cache';
+import { createHostCache } from '../../../cache/hostCache';
 import { persistedVersion, SourceDataError } from '../../../core/sourceVersion';
 import { compositionSources, bslSource } from '../../project/sourceOwnership';
 import { normalizeMetadataObjectType } from '../../../../metadata/metadataObjectSectionProfiles';
@@ -12,7 +13,7 @@ import { queryTableObjectKind } from '../../../../metadata/queryObjectKinds';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { filePath, fileUri, prepareProjectSources, sameFile } from '../../project/projectSource';
 import { completeForKind, metadataSource, order, resolve, stale, topLevel, type Index, type Item } from '../metadataInventory';
-import { checkCancellation, readyEntry, shared, type Entry } from '../sharedMetadataRead';
+import { checkCancellation } from '../../../core/sourceError';
 import type { MetadataApi, MetadataObjectListResult } from '../../../contracts/metadata';
 import type {
 	MetadataObjectIdentity, MetadataObjectRef, MetadataProperties, MetadataProvenance, ProjectRef, SourceRef,
@@ -39,9 +40,9 @@ export type Composition = Index & {
 	documents: Item[];
 	unconfirmedSources: Set<string>;
 	stamp: string;
-	properties: Map<string, Entry<MetadataProperties>>;
-	groups: Map<string, Entry<MetadataGroup>>;
-	relations: Map<string, Entry<Relations>>;
+	properties: ReturnType<typeof createHostCache<string, MetadataProperties>>;
+	groups: ReturnType<typeof createHostCache<string, MetadataGroup>>;
+	relations: ReturnType<typeof createHostCache<string, Relations>>;
 	consumers: WeakMap<object, { fileVersion: FileVersion; index: Promise<Relations> }>;
 	roots: readonly SourceRef[];
 	layers: ReadonlyMap<string, readonly Item[]>;
@@ -80,7 +81,7 @@ export function confirmed(composition: Composition, item: Item): boolean {
 }
 
 export class MetadataComposition {
-	private readonly inventories = new WeakMap<ProjectRef, Map<string, Entry<Composition>>>();
+	private readonly inventories = createWeakCache((_: ProjectRef) => createHostCache<string, Composition>());
 	private readonly sessions = new WeakMap<object, {
 		project: ProjectRef; target: TargetDescriptor; snapshot: Promise<Composition | undefined>;
 	}>();
@@ -165,17 +166,16 @@ export class MetadataComposition {
 		const versions = await Promise.all(roots.map(root => fileVersion(fileUri(root.entry))));
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
 		const stamp = JSON.stringify([roots.map(root => root.key), [...unconfirmedSources], versions, runtime.jarPath, await runtimeSalt(runtime)]);
-		const cache = getOrCreate(this.inventories, project, () => new Map());
+		checkCancellation(token);
+		if (revision !== this.revision(project.key)) { stale(); }
+		const cache = this.inventories.getOrCompute(project);
 		const key = local ? 'local:' + local : roots[0].key;
-		const previous = readyEntry(cache.get(key))?.value;
-		return shared(cache, key, revision + stamp, token, async token => {
+		const previous = cache.peekReady(key);
+		return cache.getOrCompute(key, revision + stamp, token, async token => {
 			const current = await this.inventory(project, roots, versions, revision, token, stamp, unconfirmedSources, !!local);
 			const prior = await previous;
 			if (prior?.stamp === stamp) {
-				for (const [key, entry] of prior.properties) {
-					checkCancellation(token);
-					if (current.byKey.has(key) && readyEntry(entry)) { current.properties.set(key, entry); }
-				}
+				current.properties.copyReadyFrom(prior.properties, token, key => current.byKey.has(key));
 			}
 			return current;
 		}, value => value.inventoryComplete);
@@ -209,7 +209,7 @@ export class MetadataComposition {
 		}
 		documents.sort((a, b) => order(a.object, b.object));
 		return { revision, stamp, complete, inventoryComplete, ...index, layers, documents, unconfirmedSources,
-			properties: new Map(), groups: new Map(), relations: new Map(), consumers: new WeakMap(), roots };
+			properties: createHostCache(), groups: createHostCache(), relations: createHostCache(), consumers: new WeakMap(), roots };
 	}
 
 	async readGroup(project: ProjectRef, composition: Composition, item: Item, fileVersion: FileVersion, token: Token,
@@ -218,7 +218,7 @@ export class MetadataComposition {
 		const candidates = view ? [item] : composition.layers.get(name)!;
 		const versions = await Promise.all(candidates.map(candidate => fileVersion(candidate.object.uri)));
 		const key = JSON.stringify([view, item.object.targetKey]);
-		const group = await shared(composition.groups, key, JSON.stringify(versions), token, async token => {
+		const group = await composition.groups.getOrCompute(key, JSON.stringify(versions), token, async token => {
 			const layers = await Promise.all(candidates.map(async (candidate, i) => {
 				const version = versions[i];
 				const properties = await this.read(project, composition, candidate, version, token);
@@ -236,7 +236,7 @@ export class MetadataComposition {
 
 	private async read(project: ProjectRef, composition: Composition, item: Item, version: string, token: Token): Promise<MetadataProperties> {
 		const { target, object } = item;
-		return shared(composition.properties, object.targetKey, version, token, async token => {
+		return composition.properties.getOrCompute(object.targetKey, version, token, async token => {
 			const { dto } = await this.metadata.read(project, {
 				...target, metadata: { ...target.metadata!, targetVersion: version },
 			}, token);

@@ -1,3 +1,5 @@
+import type { Relations } from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
+import { createHostCache } from '../../features/codeStyle/cache/hostCache';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { CancellationTokenSource } from 'vscode';
@@ -199,7 +201,7 @@ suite('Code Style #53: состав и связи', () => {
 		const props = await provider.readMetadataProperties(e.project, e.target, sale, version, token, undefined,
 			{ select: ['document.posting'] });
 		assert.ok(props.status === 'ready' && props.complete);
-		assert.deepEqual([lists, snapshot.relations.size, props.properties?.document?.posting], [0, 0, 'DENY']);
+		assert.deepEqual([lists, !!snapshot.relations.peekReady('documentPostingRegisters'), props.properties?.document?.posting], [0, false, 'DENY']);
 	});
 
 	test('После отказа чтения документа другое правило повторяет тот же запрос регистратора', async () => {
@@ -262,7 +264,7 @@ suite('Code Style #53: состав и связи', () => {
 		for (const selection of [{ select: 'names' }, { select: 'presence', names: ['Recorder'] }, { select: 'types', names: ['Active'] }] as const) {
 			await provider.readMetadataMembers(e.project, e.target, a, undefined, version, token, { metadataTarget }, selection);
 		}
-		assert.deepEqual([snapshot.relations.size, checks.includes(doc.uri)], [0, false]);
+		assert.deepEqual([!!snapshot.relations.peekReady('documentPostingRegisters'), checks.includes(doc.uri)], [false, false]);
 		const failed = (uri: string) => uri === doc.uri ? Promise.reject(new Error('test failure')) : version(uri);
 		await assert.rejects(provider.readMetadataMembers(e.project, e.target, a, undefined, failed, token, { metadataTarget },
 			{ select: 'types', names: ['Recorder'] }), /test failure/u);
@@ -274,7 +276,7 @@ suite('Code Style #53: состав и связи', () => {
 			assert.ok(result.status === 'ready' && 'select' in result && result.select === 'types');
 			const type = result.fields[0].alternatives[0].member?.type;
 			assert.deepEqual([type?.complete, type?.alternatives.map(value => value.object?.fullName), checks.includes(doc.uri),
-				snapshot.relations.size], [true, [sale], true, 1]);
+				!!snapshot.relations.peekReady('documentPostingRegisters')], [true, [sale], true, true]);
 			first ??= type;
 			assert.equal(type, first);
 		}
@@ -311,7 +313,7 @@ suite('Code Style #53: состав и связи', () => {
 		const other = await add('Document.Other', { document: { registerRecords: [] } }, 'y');
 		const first = await add(a, {}), second = await add(b, {});
 		const local = { ...snapshot, documents: snapshot.documents.filter(item => item.object.sourceKey === 'cf'),
-			relations: new Map(), consumers: new WeakMap() };
+			relations: createHostCache<string, Relations>(), consumers: new WeakMap() };
 		provider.composition.snapshot = async (_project, _target, _version, _token, _consumer, ref) =>
 			typeof ref === 'object' && ref.view === 'local' ? local : snapshot;
 		const scripts = ['composed', 'local', 'narrow'].map(id => rule(id, {

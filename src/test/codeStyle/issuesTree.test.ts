@@ -137,11 +137,11 @@ suite('Code Style: дерево замечаний', () => {
 				const item = provider.getTreeItem(leaf);
 				provider.getTreeItem(file);
 				const caches = ['rules', 'files', 'leaves', 'metadataIcons'] as const;
-				for (const key of caches) { assert.ok(provider[key].size, key); }
+				for (const key of caches) { assert.ok([...provider[key].values()].length, key); }
 				assert.ok(provider['descriptors'].size);
 				if (mode === 'severity') { provider.setVisible(false); }
 				else { provider.dispose(); }
-				for (const key of caches) { assert.equal(provider[key].size, 0, key); }
+				for (const key of caches) { assert.equal([...provider[key].values()].length, 0, key); }
 				assert.notEqual(provider.getTreeItem(leaf), item);
 				if (mode === 'severity') {
 					assert.ok(provider['descriptors'].has(rule.ruleId));
@@ -212,7 +212,7 @@ suite('Code Style: дерево замечаний', () => {
 			const collapsedItem = provider.getTreeItem(collapsed);
 			const reads = calls.leaves;
 			provider.collapse(group);
-			assert.equal(provider['leaves'].size, 0);
+			assert.equal([...provider['leaves'].values()].length, 0);
 			assert.notEqual(provider.getTreeItem(collapsed), collapsedItem);
 			await commit(['same', 'count', 'added']);
 			provider.getChildren(r);

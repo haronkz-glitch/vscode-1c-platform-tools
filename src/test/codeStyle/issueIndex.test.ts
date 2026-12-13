@@ -252,5 +252,8 @@ suite('Code Style: индекс текущих замечаний', () => {
 		assert.equal(ambiguous.context, undefined);
 		assert.ok(await store.commit({ ...other, sequence: 3 }, []));
 		assert.deepEqual(store.getIssueTreeFile(file, true), file);
+		const excluded = { ...other, sequence: 4, project: { ...project, excludedRoots: [e.root + '/nested'] } };
+		assert.ok(await store.commit(excluded, [{ ...e.issue('other'), targetKey: otherTarget.targetKey }]));
+		assert.equal(store.getIssueTreeFile(file, true)?.context, undefined);
 	});
 });

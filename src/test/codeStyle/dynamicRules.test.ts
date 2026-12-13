@@ -10,7 +10,7 @@ import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { CheckModeProjects } from '../../features/codeStyle/core/checkModeProjects';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { EventProjects } from '../../features/codeStyle/core/eventProjects';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
@@ -49,7 +49,7 @@ import * as layout from '../../shared/projectLayout';
 import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, environment, rule, type Environment } from './helpers';
-import * as cache from '../../features/codeStyle/core/cache';
+import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
 
 const options = { mode: { type: 'enum', default: 'a', choices: ['a', 'b'] },
@@ -127,7 +127,7 @@ suite('Code Style: динамическое управление правила�
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-			...deps, './cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
+			...deps, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settingsModule = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
 			vscode, '../../../shared/logger': { logger }, '../contracts/diagnostics': diagnostics, './identity': identity, './ruleCatalog/validateRule': validateRule,

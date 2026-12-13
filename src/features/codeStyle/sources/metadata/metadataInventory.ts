@@ -2,7 +2,8 @@ import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { isMetadataObjectType } from '../../../metadata/metadataObjectPaths';
 import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
-import { getOrCreate } from '../../core/cache';
+import { createWeakCache } from '../../cache/cache';
+import { createHostCache } from '../../cache/hostCache';
 import { persistedVersion, SourceDataError } from '../../core/sourceVersion';
 import { compareText } from '../../core/stableIdentity';
 import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
@@ -10,7 +11,7 @@ import type { MetadataObjectListResult } from '../../contracts/metadata';
 import type { MetadataSourceProvider } from './metadataSource';
 import { bslSource } from '../project/sourceOwnership';
 import { filePath, fileUri, prepareProjectSources, sameFile } from '../project/projectSource';
-import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
+import { checkCancellation } from '../../core/sourceError';
 
 type Token = vscode.CancellationToken;
 type FileVersion = (uri: string) => Promise<string>;
@@ -66,7 +67,7 @@ export function addItem(index: Index, item: Item): void {
 }
 
 export class MetadataInventory {
-	private readonly sources = new WeakMap<ProjectRef, Map<string, Entry<Inventory>>>();
+	private readonly sources = createWeakCache((_: ProjectRef) => createHostCache<string, Inventory>());
 
 	constructor(private readonly provider: MetadataSourceProvider, private readonly revision: (projectKey: string) => number) {}
 
@@ -110,14 +111,14 @@ export class MetadataInventory {
 	}
 
 	async get(project: ProjectRef, source: SourceRef, version: string, revision: number, token: Token): Promise<Inventory> {
-		const cache = getOrCreate(this.sources, project, () => new Map());
+		const cache = this.sources.getOrCompute(project);
 		const verify = async () => {
 			checkCancellation(token);
 			if (await persistedVersion(fileUri(source.entry)) !== version || revision !== this.revision(project.key)) { stale(); }
 			checkCancellation(token);
 		};
 		await verify();
-		const result = await shared(cache, source.key, revision + ':' + version, token, async token => {
+		const result = await cache.getOrCompute(source.key, revision + ':' + version, token, async token => {
 			const sourceKeys = [source.key];
 			let inventory = await this.provider.fullInventoryCovering(project, sourceKeys, revision);
 			checkCancellation(token);

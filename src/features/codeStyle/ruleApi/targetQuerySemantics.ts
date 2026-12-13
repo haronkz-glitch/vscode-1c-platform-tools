@@ -5,15 +5,15 @@ import type { QueryDirectBindings } from '../analysis/sdbl/resolution/resolveQue
 import type { QueryAnalysisResult } from '../analysis/sdbl/syntax/types';
 import { queryNamesSchema, queryReadKey, restoreQuerySchemaTypes, type QuerySourceRequest } from '../core/requests/querySourceProjection';
 import { freezeSnapshot } from '../core/freezeSnapshot';
-import { getOrCreateSource } from '../core/requests/sourceCache';
+import { createSourceCache } from '../cache/cache';
 import type { QueryTableRead, RequestSource, SourceValue } from '../core/requests/targetData';
 import type { MetadataResolvedTypeResult } from '../contracts/metadata';
 
 export function targetQuerySemantics(token: { readonly isCancellationRequested: boolean }, source: RequestSource) {
 	type Request = 'full' | 'base' | readonly QuerySemanticFact[];
 	type Analysis = { readonly facts?: readonly QuerySemanticFact[]; readonly reads: Set<string>; readonly result: Promise<QuerySemanticAnalysisResult> };
-	const analyses = new Map<string, Analysis>();
-	const data = new Map<string, Promise<SourceValue>>();
+	const analyses = createSourceCache<string, Analysis>();
+	const data = createSourceCache<string, Promise<SourceValue>>();
 	const fullTables = new Set<string>();
 	const directBindings: QueryDirectBindings = new WeakMap();
 
@@ -25,16 +25,16 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 			const readKey = queryReadKey(req);
 			reads.add(readKey);
 			const cacheKey = req.kind === 'readQueryTable' ? `${readKey}:${req.full ? 'full' : 'names'}` : readKey;
-			return getOrCreateSource(data, cacheKey, () => {
+			return data.getOrCompute(cacheKey, () => {
 				let result: Promise<SourceValue> | undefined;
 				if (req.kind === 'readQueryTable' && !req.full && fullTables.has(readKey)) {
-					result = data.get(`${readKey}:full`)?.then(value => {
+					result = data.peek(`${readKey}:full`)?.then(value => {
 						const { schema } = value as QueryTableRead;
 						return { schema: schema && freezeSnapshot(queryNamesSchema(schema)) };
 					});
 				}
 				if (req.kind === 'readQueryTable' && req.full) {
-					result = data.get(`${readKey}:names`)?.then(async value => {
+					result = data.peek(`${readKey}:names`)?.then(async value => {
 						const { schema } = value as QueryTableRead;
 						if (!schema) { return value; }
 						const { types } = await source(ruleId, { ...req, typesOnly: true }) as QueryTableRead;
@@ -64,11 +64,12 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 			const rest = facts.slice(1);
 			const narrow = rest.join(',');
 			result.then(value => {
-				if (value.status === 'ready' && !analyses.has(narrow)) {
+				if (value.status !== 'ready') { return; }
+				analyses.seedIfAbsent(narrow, () => {
 					let projection: Promise<QuerySemanticAnalysisResult> | undefined;
-					analyses.set(narrow, { facts: rest, reads,
-						get result() { return projection ??= Promise.resolve(withoutNameProblems(value)); } });
-				}
+					return { facts: rest, reads,
+						get result() { return projection ??= Promise.resolve(withoutNameProblems(value)); } };
+				});
 			}, () => undefined);
 		}
 		return { facts, reads, result };
@@ -76,7 +77,7 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 
 	function analyze(ruleId: string, syntax: () => Promise<QueryAnalysisResult>, request: Request): Analysis {
 		const key = typeof request === 'string' ? request : request.join(',');
-		return getOrCreateSource(analyses, key, () => {
+		return analyses.getOrCompute(key, () => {
 			if (typeof request === 'string' || request.length <= 1) { return direct(ruleId, syntax, request); }
 			const chosen = new Map<QuerySemanticFact, Analysis>();
 			const existing = [...analyses.values()].filter(entry => entry.facts?.every(fact => request.includes(fact)))

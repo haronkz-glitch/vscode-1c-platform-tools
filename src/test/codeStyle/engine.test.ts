@@ -1,7 +1,7 @@
 import { canonicalFileUri, stableIssueId } from '../../features/codeStyle/core/identity';
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
-import { CodeStyleEngine, type WorkerExecution } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache, type WorkerExecution } from '../../features/codeStyle/execution/engine';
 import type { ExecuteTarget, WorkerBslReadReceipt, WorkerPair } from '../../features/codeStyle/core/requests/targetData';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
@@ -17,7 +17,7 @@ suite('Code Style: движок', () => {
 		runtime?: WorkerExecution, ruleToken = (_id: string) => cancellation) =>
 		new CodeStyleEngine().checkTarget(e.project, e.target, provider, rules,
 			Object.fromEntries(rules.map(r => [r.id, { ...effective, area: r.area, category: r.category }])), cancellation, () => 0,
-			ruleToken, new Map(), runtime);
+			ruleToken, createConfigurationCache(), runtime);
 	const worker = (rules: RuleDefinition[], execute: WorkerExecution['pool']['execute'],
 		dispatch: WorkerExecution['dispatch'] = (_token, start) => start()): WorkerExecution => ({
 		runId: 'test', bindings: new Map(rules.map(({ id }) => [id, { kind: 'builtin', id, definitionRevision: 1 }])),

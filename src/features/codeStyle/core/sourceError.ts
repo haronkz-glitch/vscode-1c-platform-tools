@@ -13,6 +13,10 @@ export function isStaleSource(error: unknown): boolean {
 	return error instanceof SourceDataError && error.code === 'staleSource';
 }
 
+export function checkCancellation(token: { readonly isCancellationRequested: boolean }): void {
+	if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+}
+
 export function sourceError(error: unknown, code = 'sourceReadFailed'): SourceDataError {
 	if (error instanceof SourceDataError) { return error; }
 	const message = error instanceof Error ? error.message : typeof error === 'string' ? error :

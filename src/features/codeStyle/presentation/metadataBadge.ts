@@ -3,7 +3,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { viewBox, type IconTheme, type ThemedIcon } from '../../metadata/objectBelonging';
-import { getOrCreate } from '../core/cache';
+import { createCache } from '../cache/cache';
 import { stableHash } from '../core/identity';
 import type { Severity } from '../contracts/diagnostics';
 
@@ -39,14 +39,14 @@ export function composeMetadataBadge(svg: string, state: BadgeState, theme: Icon
 }
 
 export class MetadataBadgeCache {
-	private readonly icons = new Map<string, vscode.Uri | undefined>();
+	private readonly icons = createCache<string, vscode.Uri | undefined>();
 
 	constructor(private readonly storage: vscode.Uri) {}
 
 	decorate(base: ThemedIcon, state: BadgeState): ThemedIcon {
 		const variant = (theme: IconTheme): vscode.Uri | undefined => {
 			const source = base[theme].fsPath;
-			return getOrCreate(this.icons, stableHash(source, theme, state), key => {
+			return this.icons.getOrCompute(stableHash(source, theme, state), key => {
 				try {
 					const svg = composeMetadataBadge(fs.readFileSync(source, 'utf8'), state, theme);
 					const directory = path.join(this.storage.fsPath, 'metadata-tree-icons', 'code-style');

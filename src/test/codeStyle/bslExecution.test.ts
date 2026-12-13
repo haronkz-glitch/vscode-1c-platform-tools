@@ -11,8 +11,7 @@ import * as queryExpressions from '../../features/codeStyle/analysis/sdbl/syntax
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import type { BslAnalysisResult, BslModuleInfo, CommonModuleFlags } from '../../features/codeStyle/analysis/bsl/types';
 import * as normalization from '../../features/codeStyle/execution/normalizeIssues';
-import * as cache from '../../features/codeStyle/core/cache';
-import * as sourceCache from '../../features/codeStyle/core/requests/sourceCache';
+import * as cache from '../../features/codeStyle/cache/cache';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as trust from '../../shared/workspaceTrust';
 import * as objectPaths from '../../shared/objectPaths';
@@ -78,7 +77,7 @@ suite('Code Style: общий контекст BSL', () => {
 		flagsDto = undefined;
 		flagsReads = [];
 		const queryRunner = await loadSubject<typeof import('../../features/codeStyle/ruleApi/targetQuerySemantics')>('ruleApi/targetQuerySemantics.ts', {
-			'../core/requests/sourceCache': sourceCache,
+			'../cache/cache': cache,
 			'../analysis/sdbl/analyzeQuerySemantics': { analyzeQuerySemantics: async (
 				syntax: Parameters<typeof analyzeQuerySemantics>[0], cancellation: Parameters<typeof analyzeQuerySemantics>[1],
 				read?: import('../../features/codeStyle/analysis/sdbl/queryTableSchema').ReadQuerySchema,
@@ -90,7 +89,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/requests/querySourceProjection': querySourceProjection, '../core/freezeSnapshot': versions,
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
-			'../core/cache': cache,
+			'../cache/cache': cache,
 			'../analysis/bsl/branchTracker': branchTracker, '../analysis/bsl/moduleInfo': moduleInfo,
 			'../analysis/sdbl/syntax/queryExpressions': queryExpressions,
 			'../analysis/bsl/analyzeBsl': { analyzeBsl: (...args: Parameters<typeof analyzeBsl>) => {
@@ -110,8 +109,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return projects.ensureOwnedUri(...args);
 		} };
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
-			'../core/cache': cache,
-			'../core/requests/sourceCache': sourceCache,
+			'../cache/cache': cache,
 			'../../../shared/objectPaths': objectPaths, '../core/requests/metadataRequest': metadataRequest, '../core/metadata/roleRights': roleRights,
 			'../core/requests/metadataMemberTransport': metadataMemberTransport,
 			'../core/requests/querySourceProjection': querySourceProjection,
@@ -129,7 +127,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return request.call(this, req, ...args);
 		};
 		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('execution/engine.ts', {
-			'../core/cache': cache,
+			'../cache/cache': cache,
 			vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,
 			'../core/sourceVersion': versions, '../core/sourceError': errors, './targetRunner': targetRunner,
 			'./targetSources': targetSources, '../core/stableIdentity': identity, '../sources/project/projectSource': projectSource,
@@ -144,7 +142,7 @@ suite('Code Style: общий контекст BSL', () => {
 	test('ID-042-08-0002: пустые зависимости требуют подтверждения входов и отсутствия корня метаданных', async () => {
 		const pair = { ruleId: 'test-a', definitionRevision: 1, settingsRevision: 'r1', status: 'completed',
 			issues: [], sourceVersion: 'v', usedInputs: [], usedRelatedUris: [] } as const;
-		const bsl = new sources.TargetSources(e.project, e.target, provider, () => 0, new Map());
+		const bsl = new sources.TargetSources(e.project, e.target, provider, () => 0, sources.createConfigurationCache());
 		assert.deepEqual(await bsl.dependencies(pair), []);
 		for (const input of ['target', 'configuration'] as const) {
 			await assert.rejects(bsl.dependencies({ ...pair, usedInputs: [input] }), { code: 'workerFailed' });
@@ -152,7 +150,7 @@ suite('Code Style: общий контекст BSL', () => {
 		const configurationFile = path.join(e.dir, 'Configuration.xml');
 		const target = { ...e.target, sourceKind: 'metadata' as const,
 			metadata: { configurationFile, configurationVersion: 'cfg', objectFile: path.join(e.dir, 'Object.xml') } };
-		const metadata = new sources.TargetSources(e.project, target, provider, () => 7, new Map());
+		const metadata = new sources.TargetSources(e.project, target, provider, () => 7, sources.createConfigurationCache());
 		assert.deepEqual(await metadata.dependencies(pair), [
 			{ uri: identity.canonicalFileUri(projects.fileUri(configurationFile)), generation: 7, version: 'cfg' },
 		]);
@@ -208,7 +206,7 @@ suite('Code Style: общий контекст BSL', () => {
 						return properties;
 					},
 				} satisfies Partial<SourceProvider>);
-				const source = new sources.TargetSources(e.project, e.target, controlled, uri => uri === y ? 9 : 4, new Map());
+				const source = new sources.TargetSources(e.project, e.target, controlled, uri => uri === y ? 9 : 4, sources.createConfigurationCache());
 				const request = (id: string) => source.request(req, token, token, 'v', id);
 				await assert.rejects(source.dependencies(pair), { code: 'workerFailed' });
 				assert.equal(calls, 0);
@@ -424,7 +422,7 @@ suite('Code Style: общий контекст BSL', () => {
 	});
 
 	test('Резервный decode принимает только байты текущего назначения и использует исходный URI', async () => {
-		const targetSources = new sources.TargetSources(e.project, e.target, provider, () => 0, new Map());
+		const targetSources = new sources.TargetSources(e.project, e.target, provider, () => 0, sources.createConfigurationCache());
 		const bytes = new Uint8Array([0, 65, 66, 0]).subarray(1, 3);
 		const request = { kind: 'decodeBslTarget' as const, bytes };
 		const version = e.target.sourceVersion!;
@@ -449,7 +447,7 @@ suite('Code Style: общий контекст BSL', () => {
 
 	for (const outcome of ['dirtySource', 'cancelled'] as const) {
 		test('Поздний результат резервного decode отклоняется при ' + outcome, async () => {
-			const targetSources = new sources.TargetSources(e.project, e.target, provider, () => 0, new Map());
+			const targetSources = new sources.TargetSources(e.project, e.target, provider, () => 0, sources.createConfigurationCache());
 			targetSources.issueWorkerBslInput(provider.prepareWorkerBslRead(e.project, e.target), true);
 			const cancellation = new vscode.CancellationTokenSource();
 			const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(e.target.uri));

@@ -1,12 +1,11 @@
 import { objectType, supportsObjectRepresentation, unknownType, valueType } from '../analysis/metadata/resolveTypes';
 import type { MetadataValueType } from '../analysis/metadata/valueTypes';
-import { getOrCreate } from '../core/cache';
+import { createCache, createSourceCache } from '../cache/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { scopedMembers } from './metadataApiMembers';
 import { roleRightsResult } from './roleRightsResult';
 import { selectRoleRights, validRoleRightsSelection, type RoleRightsSelection } from '../core/metadata/roleRights';
 import { metadataMemberTransport } from '../core/requests/metadataMemberTransport';
-import { getOrCreateSource } from '../core/requests/sourceCache';
 import { SourceDataError } from '../core/sourceError';
 import {
 	isMetadataRepresentation, metadataRequestKey, validMembersSelection, validMetadataRef, validMetadataTypeAddress, propertiesSelection,
@@ -27,9 +26,9 @@ function metadataReference(ref: MetadataObjectRef): MetadataObjectRef {
 }
 
 export class TargetMetadata {
-	private readonly metadataReads = new Map<string, Promise<SourceValue>>();
+	private readonly metadataReads = createSourceCache<string, Promise<SourceValue>>();
 	private readonly metadataTransport: RequestSource;
-	private readonly rights = new Map<string, Promise<RoleRightsRead>>();
+	private readonly rights = createCache<string, Promise<RoleRightsRead>>();
 	private readonly fullRights = new Map<string, RoleRightsRead>();
 	readonly known = new WeakSet<object>();
 	private readonly visited = new WeakSet<object>();
@@ -56,7 +55,7 @@ export class TargetMetadata {
 			const key = metadataRequestKey(request);
 			if (!key) { return source(id, request); }
 			usedMetadataReads.add(key);
-			return getOrCreateSource(metadataReads, key, () => metadataTransport(id, request).then(freezeSnapshot));
+			return metadataReads.getOrCompute(key, () => metadataTransport(id, request).then(freezeSnapshot));
 		};
 		const supported = target.sourceKind === 'bsl' || target.sourceKind === 'metadata';
 		const read = <T>(promise: Promise<T>): Promise<T> => promise.then(result => {
@@ -68,7 +67,7 @@ export class TargetMetadata {
 		const scoped = scopedMembers((ref, section, selection) => read(metadataSource(ruleId, {
 			kind: 'readMetadataMembers', object: metadataReference(ref), ...(section && { section }), ...(selection && { selection }),
 		}) as Promise<MetadataMembersReadResult>));
-		const typeReads = new Map<string, Promise<MetadataResolvedTypeResult>>();
+		const typeReads = createCache<string, Promise<MetadataResolvedTypeResult>>();
 		const isKnown = (type: unknown): type is MetadataValueType => !!type && typeof type === 'object' && this.known.has(type);
 		const ready = (type: MetadataValueType): Promise<MetadataResolvedTypeResult> =>
 			read(Promise.resolve({ status: 'ready', type, complete: type.complete, incomplete: type.incomplete[0] }));
@@ -134,7 +133,7 @@ export class TargetMetadata {
 					description = { object: validMetadataRef(object) ? metadataReference(object) : object, representation };
 				} else if (!validTypeDescription(description)) { return skipped; }
 				const normalized = description;
-				return await getOrCreate(typeReads, JSON.stringify(normalized), () =>
+				return await typeReads.getOrCompute(JSON.stringify(normalized), () =>
 					read(metadataSource(ruleId, { kind: 'resolveMetadataType', description: normalized }) as Promise<MetadataResolvedTypeResult>));
 			})()),
 			members,
@@ -162,7 +161,7 @@ export class TargetMetadata {
 				const normalized = selection && { names: [...new Set(selection.names.map(name => name.toLowerCase()))].sort() };
 				const role = JSON.stringify(typeof ref === 'string' ? ref.toLowerCase() : ref ?? null);
 				const key = JSON.stringify([role, normalized]);
-				const result = await getOrCreate(rights, key, () => {
+				const result = await rights.getOrCompute(key, () => {
 					const full = normalized && fullRights.get(role);
 					return full ? Promise.resolve({ uris: full.uris, snapshot: freezeSnapshot(selectRoleRights(full.snapshot, normalized.names)) }) :
 						(source(ruleId, { kind: 'readRoleRights', ...(ref && { object: ref }),

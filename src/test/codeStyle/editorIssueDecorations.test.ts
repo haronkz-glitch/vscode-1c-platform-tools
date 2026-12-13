@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
-import * as cache from '../../features/codeStyle/core/cache';
+import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
 import { environment, rule, type Environment } from './helpers';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -60,7 +60,7 @@ suite('Code Style: декорации редактора', () => {
 		Object.defineProperty(workspace, 'onDidChangeTextDocument', { value: textChanged.event });
 		const subject = await loadSubject<typeof import('../../features/codeStyle/presentation/editorIssueDecorations')>(
 			'presentation/editorIssueDecorations.ts', { vscode: { ...vscode, window, workspace },
-				'../core/cache': cache, '../core/identity': identity, '../contracts/diagnostics': diagnostics, './rulePresentation': presentation });
+				'../cache/cache': cache, '../core/identity': identity, '../contracts/diagnostics': diagnostics, './rulePresentation': presentation });
 		instance = new subject.CodeStyleEditorIssueDecorations(e.store, id => id === 'missing' ? undefined : rule(id, {
 			title: 'Название', description: 'Полное описание', references: [
 				{ title: 'Стандарт', url: 'https://example.com/rule', points: ['1.2'] },

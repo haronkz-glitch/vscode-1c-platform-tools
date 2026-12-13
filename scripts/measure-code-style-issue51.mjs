@@ -13,9 +13,9 @@ const probes = [
 	['ruleApi/metadataApi.ts', 'visited', /(?=for \(const child of Object\.values\(item\)\))/u],
 	['core/sourceVersion.ts', 'versions', /export async function persistedVersion\([^\n]+\{\n/u],
 	['execution/targetSources.ts', 'requests', /async request\(req: SourceRequest,[^\n]*\n[^\n]*\{\n/u],
-	['sources/metadata/composition/metadataConsumers.ts', 'indexes', /shared\(composition\.relations,[^\n]+\{\n/u],
-	['sources/metadata/sharedMetadataRead.ts', 'cacheReads', /let entry = cache\.get\(key\);/u],
-	['sources/metadata/sharedMetadataRead.ts', 'cacheMisses', /if \(entry\?\.stamp !== stamp\) \{\n/u],
+	['sources/metadata/composition/metadataConsumers.ts', 'indexes', /composition\.relations\.getOrCompute\('documentPostingRegisters',[^\n]+\{\n/u],
+	['cache/hostCache.ts', 'cacheReads', /(?=const entry = getOrCreate\()/u],
+	['cache/hostCache.ts', 'cacheMisses', /(?=const source = new vscode\.CancellationTokenSource\(\);)/u],
 ];
 const count = `import { getEnvironmentData, isMainThread } from 'node:worker_threads';
 import { channel } from 'node:diagnostics_channel';
@@ -44,7 +44,9 @@ const common = {
 				if (!matches.length) { return; }
 				let source = (await readFile(args.path, 'utf8')).replaceAll('\r\n', '\n');
 				for (const [, name, pattern] of matches) {
-					if (!pattern.test(source)) { throw new Error('Не найден счётчик ' + name + ' в ' + relative); }
+					if (source.match(new RegExp(pattern, 'gu'))?.length !== 1) {
+						throw new Error('Ожидалось одно совпадение для счётчика ' + name + ' в ' + relative);
+					}
 					source = source.replace(pattern, '$&issue51Count(' + JSON.stringify(name) + ');\n');
 				}
 				return { contents: count + source, loader: 'ts' };

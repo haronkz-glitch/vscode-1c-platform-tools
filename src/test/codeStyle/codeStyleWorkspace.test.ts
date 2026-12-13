@@ -8,7 +8,7 @@ import { CodeStyleService } from '../../features/codeStyle/service';
 import type { CheckModeGit } from '../../features/codeStyle/core/checkModeProjects';
 import type { GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
@@ -782,7 +782,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 				await fs.writeFile(vscode.Uri.parse(target.uri).fsPath, new Uint8Array([0xc0]));
 				const { targets: [fresh] } = await provider.enumerate(project, { files: [target.uri] }, token);
 				const result = await engine.checkTarget(project, fresh, provider, [definition], { [definition.id]: effective },
-					token, () => 0, () => token, new Map(), { runId: 'encoding', pool, bindings, dispatch: (_token, start) => start() });
+					token, () => 0, () => token, createConfigurationCache(), { runId: 'encoding', pool, bindings, dispatch: (_token, start) => start() });
 				assert.equal(result.pairs[0]?.status, 'completed', JSON.stringify(result.pairs[0]?.error));
 				messages.push(result.pairs[0].issues[0].message);
 			}

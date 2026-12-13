@@ -6,7 +6,7 @@ import fs, { unlink, writeFile } from 'node:fs/promises';
 import { mock } from 'node:test';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import * as cache from '../../features/codeStyle/core/cache';
+import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
 import { checkRelatedRoles } from './relatedRolesFormats';
 import { checkRoleRightsFormat, metadataRuntime, metadataWriter, rightsXml, roleFixture } from './roleRightsFormats';
@@ -22,7 +22,7 @@ import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
@@ -63,8 +63,8 @@ suite('Code Style: Planner', () => {
 				return root === e.root ? e.project : undefined;
 			} },
 			'../sources/sourceRegistry': { SourceRegistry }, './ruleCatalog/ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
-			'../execution/engine': { CodeStyleEngine }, './issueStore': { IssueStore },
-			'./cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
+			'./issueStore': { IssueStore },
+			'../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);
 		settings.safeRead = root => ({ ...safeRead(root), disabledSources, checkMode: e.store.checkScope(e.project.key).mode });
@@ -803,6 +803,38 @@ suite('Code Style: Planner', () => {
 		rules.register(issueRule('metadata'));
 		sources.register({ kind: 'metadata', enumerate, read: async () => assert.fail('Правило не читает содержимое XML') });
 	}
+
+	test('F4: обе записи сохраняют отдельный общий контекст запуска и принадлежность файлов', async () => {
+		const xml = await metadataTarget();
+		registerMetadata(async project => {
+			assert.strictEqual(project, e.project);
+			return inventory([xml]);
+		});
+		rules.register(issueRule('bsl'));
+		const single = mock.method(e.store, 'commit'), batch = mock.method(e.store, 'commitTarget');
+		let previous;
+		for (const sequence of [1, 2]) {
+			const scan = await planner.scan({ projectRoot: e.root, mode: 'full' }, 'scan-' + sequence, sequence, token);
+			assert.equal(scan.status, 'completed');
+			assert.equal(single.mock.callCount(), sequence);
+			assert.equal(batch.mock.callCount(), sequence);
+			const { project } = single.mock.calls.at(-1)!.arguments[0];
+			assert.notStrictEqual(project, e.project);
+			assert.notStrictEqual(project, previous);
+			assert.deepStrictEqual(project, e.project);
+			for (const { ticket } of batch.mock.calls.at(-1)!.arguments[0]) {
+				assert.strictEqual(ticket.project, project);
+			}
+			for (const target of [xml, e.target]) {
+				const [file] = e.store.getIssueTreeFiles({ grouping: 'severity', groupKey: 'warning',
+					ruleId: 'issue-' + target.sourceKind }, true);
+				assert.equal(file.count, 1);
+				assert.strictEqual(file.context?.project, project);
+				assert.equal(file.context?.target?.uri, target.uri);
+			}
+			previous = project;
+		}
+	});
 
 	test('ID-042-02-0006: targetKeys сохраняет диагностику метаданных при точном выборе BSL', async () => {
 		const xml = await metadataTarget();

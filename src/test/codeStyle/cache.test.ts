@@ -1,81 +1,80 @@
 import * as assert from 'node:assert/strict';
-import { createWeakCache, getOrCreate } from '../../features/codeStyle/core/cache';
+import { createWeakCache, createCache } from '../../features/codeStyle/cache/cache';
 
 suite('Code Style: кэши', () => {
 	const a = { id: 1 };
 	const b = { id: 1 };
 	const unexpected = () => assert.fail('Повторный вызов фабрики');
-	for (const Collection of [Map, WeakMap]) {
+	for (const Collection of [createCache, createWeakCache]) {
 		test(`${Collection.name}: создание, попадание, независимость ключей и карт`, () => {
-			const cache = new Collection<typeof a, object>();
-			const second = new Collection<typeof a, object>();
+			const cache = Collection<typeof a, object>();
+			const second = Collection<typeof a, object>();
 			const existing = {};
-			cache.set(b, existing);
-			let writes = 0;
-			const set = cache.set.bind(cache);
-			cache.set = (key, value) => { writes++; return set(key, value); };
-			assert.equal(getOrCreate(cache, b, unexpected), existing);
+			cache.getOrCompute(b, () => existing);
+			assert.equal(cache.getOrCompute(b, unexpected), existing);
 			let calls = 0;
 			const create = (key: typeof a) => {
 				assert.equal(key, a);
 				calls++;
 				return {};
 			};
-			const first = getOrCreate(cache, a, create);
-			assert.equal(cache.get(a), first);
-			assert.equal(getOrCreate(cache, a, unexpected), first);
+			const first = cache.getOrCompute(a, create);
+			assert.equal(cache.getOrCompute(a, unexpected), first);
 			assert.equal(calls, 1);
-			assert.equal(writes, 1);
 			assert.notEqual(first, existing);
-			const other = getOrCreate(second, a, create);
+			const other = second.getOrCompute(a, create);
 			assert.notEqual(other, first);
-			assert.ok(cache.delete(a));
-			const next = getOrCreate(cache, a, create);
+			cache.delete(a);
+			const next = cache.getOrCompute(a, create);
 			assert.notEqual(next, first);
-			assert.equal(getOrCreate(cache, b, unexpected), existing);
-			if (cache instanceof Map) {
-				cache.clear();
-				assert.notEqual(getOrCreate(cache, a, create), next);
-			}
-			assert.equal(getOrCreate(second, a, unexpected), other);
+			assert.equal(cache.getOrCompute(b, unexpected), existing);
+			cache.clear();
+			assert.notEqual(cache.getOrCompute(a, create), next);
+			assert.equal(second.getOrCompute(a, unexpected), other);
 		});
 
 		test(`${Collection.name}: ложные значения и повтор после ошибки`, () => {
 			for (const value of [false, 0, '', null, undefined]) {
-				const cache = new Collection<typeof a, typeof value>();
+				const cache = Collection<typeof a, typeof value>();
 				const error = new Error();
-				assert.throws(() => getOrCreate(cache, a, () => { throw error; }), e => e === error);
-				assert.ok(!cache.has(a));
-				assert.equal(getOrCreate(cache, a, () => value), value);
-				assert.ok(cache.has(a));
-				assert.equal(getOrCreate(cache, a, unexpected), value);
+				assert.throws(() => cache.getOrCompute(a, () => { throw error; }), e => e === error);
+				assert.equal(cache.getOrCompute(a, () => value), value);
+				assert.equal(cache.getOrCompute(a, unexpected), value);
 			}
 		});
 	}
+
+	test('createCache: просмотр и обход сохранённых значений', () => {
+		const cache = createCache((key: typeof a) => key);
+		assert.equal(cache.peek(a), undefined);
+		assert.equal(cache.getOrCompute(a), a);
+		assert.equal(cache.peek(a), a);
+		assert.deepEqual([...cache.entries()], [[a, a]]);
+		assert.deepEqual([...cache.values()], [a]);
+	});
 
 	test('createWeakCache: ленивое создание, удаление и очистка одного экземпляра', () => {
 		const keys: typeof a[] = [];
 		const cache = createWeakCache((key: typeof a) => { keys.push(key); return {}; });
 		const second = createWeakCache(() => ({}));
-		const otherA = second.getOrCreate(a);
-		const otherB = second.getOrCreate(b);
+		const otherA = second.getOrCompute(a);
+		const otherB = second.getOrCompute(b);
 		assert.equal(keys.length, 0);
-		const first = cache.getOrCreate(a);
-		const neighbor = cache.getOrCreate(b);
-		assert.equal(cache.getOrCreate(a), first);
+		const first = cache.getOrCompute(a);
+		const neighbor = cache.getOrCompute(b);
+		assert.equal(cache.getOrCompute(a), first);
 		assert.equal(keys[0], a);
 		assert.equal(keys[1], b);
-		assert.equal(cache.delete(a), true);
-		assert.equal(cache.delete(a), false);
-		const next = cache.getOrCreate(a);
+		cache.delete(a);
+		const next = cache.getOrCompute(a);
 		assert.notEqual(next, first);
-		assert.equal(cache.getOrCreate(b), neighbor);
+		assert.equal(cache.getOrCompute(b), neighbor);
 		cache.clear();
-		assert.notEqual(cache.getOrCreate(a), next);
-		assert.notEqual(cache.getOrCreate(b), neighbor);
+		assert.notEqual(cache.getOrCompute(a), next);
+		assert.notEqual(cache.getOrCompute(b), neighbor);
 		assert.equal(keys.length, 5);
-		assert.equal(second.getOrCreate(a), otherA);
-		assert.equal(second.getOrCreate(b), otherB);
+		assert.equal(second.getOrCompute(a), otherA);
+		assert.equal(second.getOrCompute(b), otherB);
 	});
 
 	test('createWeakCache: повтор после ошибки и сохранённый undefined', () => {
@@ -85,26 +84,31 @@ suite('Code Style: кэши', () => {
 			if (++calls === 1) { throw error; }
 			return undefined;
 		});
-		assert.throws(() => cache.getOrCreate(a), e => e === error);
-		assert.equal(cache.getOrCreate(a), undefined);
-		assert.equal(cache.getOrCreate(a), undefined);
+		assert.throws(() => cache.getOrCompute(a), e => e === error);
+		assert.equal(cache.getOrCompute(a), undefined);
+		assert.equal(cache.getOrCompute(a), undefined);
 		assert.equal(calls, 2);
 	});
 });
 
 function checkTypes() {
-	const map = new Map<string, 'hit'>();
-	const weak = new WeakMap<{ id: number }, 'hit'>();
-	const fromMap: 'hit' = getOrCreate(map, 'key', () => 'hit');
-	const fromWeak: 'hit' = getOrCreate(weak, { id: 1 }, () => 'hit');
+	const map = createCache<string, 'hit'>();
+	const weak = createWeakCache<{ id: number }, 'hit'>();
+	const fromMap: 'hit' = map.getOrCompute('key', () => 'hit');
+	const fromWeak: 'hit' = weak.getOrCompute({ id: 1 }, () => 'hit');
 	// @ts-expect-error Map требует строковый ключ.
-	getOrCreate(map, 1, () => fromMap);
+	map.getOrCompute(1, () => fromMap);
 	// @ts-expect-error Значение Map ограничено литералом.
-	getOrCreate(map, 'key', () => 'miss');
+	map.getOrCompute('key', () => 'miss');
 	// @ts-expect-error Ключ WeakMap требует id.
-	getOrCreate(weak, {}, () => fromWeak);
+	weak.getOrCompute({}, () => fromWeak);
 	// @ts-expect-error Значение WeakMap ограничено литералом.
-	getOrCreate(weak, { id: 1 }, () => 'miss');
+	weak.getOrCompute({ id: 1 }, () => 'miss');
+	const bound = createCache((key: string) => key);
+	// @ts-expect-error При привязанной фабрике нельзя передать другую.
+	bound.getOrCompute('key', () => 'miss');
+	// @ts-expect-error Без привязки требуется фабрика.
+	weak.getOrCompute({ id: 1 });
 	// @ts-expect-error Слабый ключ не может быть строкой.
 	createWeakCache((key: string) => key);
 }

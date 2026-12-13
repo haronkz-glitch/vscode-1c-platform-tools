@@ -1,7 +1,7 @@
 import { memberResolution, unknownMember } from '../analysis/metadata/resolveTypes';
 import type { MetadataMemberAlternative, MetadataSelectedMember, MetadataTypedAlternative,
 	MetadataTypeAlternative, MetadataValueType } from '../analysis/metadata/valueTypes';
-import { getOrCreate } from '../core/cache';
+import { createCache } from '../cache/cache';
 import { knownMemberNames, ownerFact } from '../core/metadata/memberFacts';
 import { SourceDataError } from '../core/sourceError';
 import { compareText } from '../core/stableIdentity';
@@ -27,8 +27,8 @@ function selectedResult(selection: Selection, fields: readonly Selected[], incom
 }
 
 export function scopedMembers(read: Read) {
-	const requests = new Map<string, Promise<MetadataMembersReadResult>>();
-	const selected = new Map<string, Map<string, Promise<MetadataMembersReadResult>>>();
+	const requests = createCache<string, Promise<MetadataMembersReadResult>>();
+	const selected = createCache<string, Map<string, Promise<MetadataMembersReadResult>>>(() => new Map());
 	const fullSchemas = new Map<string, Extract<MetadataMembersResult, { status: 'ready' }>>();
 	const readOwner: Read = async (ref, section, selection) => {
 		const owner = JSON.stringify([typeof ref === 'string' ? ref.toLowerCase() : [ref.sourceKey, ref.targetKey, ref.view], section?.toLowerCase()]);
@@ -39,7 +39,7 @@ export function scopedMembers(read: Read) {
 			return { status: 'ready', select: 'names', names: knownMemberNames(full), complete, ...(incomplete && { incomplete }) };
 		}
 		if (!selection || selection.select === 'names') {
-			return await getOrCreate(requests, scope, () => read(ref, section, selection).then(result => {
+			return await requests.getOrCompute(scope, () => read(ref, section, selection).then(result => {
 				if (result.status === 'ready' && 'members' in result) { fullSchemas.set(owner, result); }
 				return result;
 			}));
@@ -53,7 +53,7 @@ export function scopedMembers(read: Read) {
 			});
 			return selectedFieldsResult(selection, fields);
 		}
-		const cache = getOrCreate(selected, scope, () => new Map());
+		const cache = selected.getOrCompute(scope);
 		const missing = names.filter(name => !cache.has(name));
 		if (missing.length) {
 			const pending = read(ref, section, { ...selection, names: missing });
