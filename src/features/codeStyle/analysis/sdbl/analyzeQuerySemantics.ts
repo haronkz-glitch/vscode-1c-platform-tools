@@ -1,4 +1,5 @@
 import { setImmediate } from 'node:timers/promises';
+import { createWeakCache } from '../../cache/cache';
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import { SourceDataError } from '../../core/sourceError';
 import { createQueryMetadata, type QueryMetadata, type ReadQueryFieldType } from './queryMetadata';
@@ -15,7 +16,7 @@ import type { QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from 
 import type { QueryAnalysisResult, QueryName, QueryPackage } from './syntax/types';
 
 type Cancellation = { readonly isCancellationRequested: boolean };
-const explicitTables = new WeakMap<QueryPackage, readonly (readonly string[])[]>();
+const explicitTables = createWeakCache<QueryPackage, readonly (readonly string[])[]>();
 
 export function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: Cancellation,
 	readSchema: ReadQuerySchema, readType?: ReadQueryFieldType, facts?: undefined, directBindings?: QueryDirectBindings): Promise<QueryMetadataAnalysisResult>;
@@ -38,7 +39,8 @@ export async function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: 
 	const metadata = readSchema && selected.size ? createQueryMetadata(readSchema, checkCancellation, readType, directBindings) : undefined;
 	for (const queryPackage of syntax.model.packages) {
 		if (metadata) {
-			for (const table of explicitTableNames(queryPackage, checkCancellation)) { await metadata.loadSchema(table); }
+			const tables = explicitTables.getOrCompute(queryPackage, () => explicitTableNames(queryPackage, checkCancellation));
+			for (const table of tables) { await metadata.loadSchema(table); }
 		}
 		packages.push(await analyzePackage(queryPackage, checkCancellation, selected, metadata));
 	}
@@ -50,8 +52,6 @@ export async function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: 
 }
 
 function explicitTableNames(queryPackage: QueryPackage, checkCancellation: () => void): readonly (readonly string[])[] {
-	const known = explicitTables.get(queryPackage);
-	if (known) { return known; }
 	const names: string[][] = [];
 	for (const node of querySyntaxNodes(queryPackage)) {
 		checkCancellation();
@@ -59,7 +59,6 @@ function explicitTableNames(queryPackage: QueryPackage, checkCancellation: () =>
 		const name = node.name as QueryName;
 		if (name.segments.length >= 2) { names.push(name.segments.map(segment => segment.text)); }
 	}
-	explicitTables.set(queryPackage, names);
 	return names;
 }
 

@@ -1,3 +1,4 @@
+import { createCache, createWeakCache } from '../../cache/cache';
 import { resolveValueType, typeDescription } from '../metadata/resolveTypes';
 import type { MetadataValueType } from '../metadata/valueTypes';
 import { QueryColumnValues } from './values/queryColumnValues';
@@ -17,9 +18,9 @@ export interface QueryMetadata {
 export function createQueryMetadata(readSchema: ReadQuerySchema, checkCancellation: () => void, readType?: ReadQueryFieldType,
 	directBindings: QueryDirectBindings = new WeakMap()): QueryMetadata {
 	const schemas = new Map<string, QueryTableSchema | undefined>();
-	const loading = new Map<string, Promise<QueryTableSchema | undefined>>();
+	const loading = createCache<string, Promise<QueryTableSchema | undefined>>();
 	const columns = new QueryColumnValues();
-	const types = new WeakMap<QueryTableField, Promise<MetadataValueType>>();
+	const types = createWeakCache<QueryTableField, Promise<MetadataValueType>>();
 	const remember = (schema: QueryTableSchema) => {
 		const canonical = schema.name.toLowerCase().split('.');
 		const translated = schema.nameEn?.toLowerCase().split('.');
@@ -37,9 +38,7 @@ export function createQueryMetadata(readSchema: ReadQuerySchema, checkCancellati
 		checkCancellation();
 		const key = queryTableNameKey(parts);
 		if (!schemas.has(key)) {
-			let pending = loading.get(key);
-			if (!pending) { pending = readSchema(parts); loading.set(key, pending); }
-			const schema = await pending;
+			const schema = await loading.getOrCompute(key, () => readSchema(parts));
 			checkCancellation();
 			schemas.set(key, schema);
 			if (schema) {
@@ -52,13 +51,8 @@ export function createQueryMetadata(readSchema: ReadQuerySchema, checkCancellati
 	};
 	const fieldType = (schema: QueryTableSchema | undefined, field: QueryTableField): Promise<MetadataValueType> => {
 		if (field.valueType) { return Promise.resolve(field.valueType); }
-		let pending = types.get(field);
-		if (!pending) {
-			pending = (async () => (schema && await readType?.(schema, field)) ??
-				resolveValueType(typeDescription(field.type), { checkCancellation }, schema?.typeCompositions))();
-			types.set(field, pending);
-		}
-		return pending;
+		return types.getOrCompute(field, async () => (schema && await readType?.(schema, field)) ??
+			resolveValueType(typeDescription(field.type), { checkCancellation }, schema?.typeCompositions));
 	};
 	return { schemas, loadSchema, fieldType, columns, directBindings };
 }

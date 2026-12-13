@@ -1,4 +1,5 @@
 import type { Node } from 'web-tree-sitter';
+import { createCache } from '../../../cache/cache';
 import type { RangeDto } from '../../../contracts/diagnostics';
 import type { QueryLiteral } from './extractQueryLiterals';
 import type {
@@ -98,7 +99,7 @@ const aggregateNames: Readonly<Record<string, QueryAggregate | undefined>> = {
 };
 
 class QueryAdapter {
-	private readonly subqueries = new Map<number, QuerySubquery>();
+	private readonly subqueries = createCache<number, QuerySubquery>();
 
 	constructor(
 		private readonly literal: QueryLiteral,
@@ -375,11 +376,9 @@ class QueryAdapter {
 	}
 
 	private subquery(node: Node): QuerySubquery {
-		const previous = this.subqueries.get(node.id);
-		if (previous) { return previous; }
-		const subquery: QuerySubquery = { kind: 'subquery', range: this.range(node), query: this.select(required(child(node, 'query'))) };
-		this.subqueries.set(node.id, subquery);
-		return subquery;
+		return this.subqueries.getOrCompute(node.id, () => ({
+			kind: 'subquery', range: this.range(node), query: this.select(required(child(node, 'query'))),
+		}));
 	}
 
 	private expressionList(node: Node): QueryExpression[] {

@@ -1,3 +1,4 @@
+import { createCache, createWeakCache } from '../../../cache/cache';
 import { memberResolution, objectType, referenceTable, resolveValueType, unionTypes, unknownType, valueType } from '../../metadata/resolveTypes';
 import type { MetadataMember, MetadataMemberAlternative, MetadataMemberResolution, MetadataTypeAlternative,
 	MetadataTypeDescription, MetadataValueType } from '../../metadata/valueTypes';
@@ -34,7 +35,6 @@ export interface QueryPath extends QueryPathProof {
 
 const possible: QueryPathProof = { state: 'possible' };
 const impossible: QueryPathProof = { state: 'impossible' };
-const schemaFields = new WeakMap<QueryTableSchema, ReadonlyMap<string, QueryPathProof>>();
 const literalTypes = {
 	string: 'xs:string',
 	number: 'xs:decimal',
@@ -69,7 +69,7 @@ export async function queryPathType(proof: QueryPathProof, metadata: QueryMetada
 
 type Transition = { readonly value: MetadataMemberAlternative; readonly proof?: QueryPathProof };
 type TransitionProof = { readonly state: 'present' | 'absent' | 'unknown'; readonly proof: QueryPathProof; readonly schema: QueryTableSchema };
-const transitions = new WeakMap<QueryMetadata, Map<string, Promise<Transition>>>();
+const transitions = createWeakCache((_: QueryMetadata) => createCache<string, Promise<Transition>>());
 type TransitionProofs = Map<string | QueryTableSchema, Map<string, Promise<TransitionProof>>>;
 const transitionProofs = new WeakMap<QueryMetadata['directBindings'], TransitionProofs>();
 interface CoverageCache {
@@ -119,13 +119,10 @@ async function queryMember(proof: QueryPathProof, name: string, metadata: QueryM
 export async function queryPathStep(input: MetadataValueType, name: string, metadata: QueryMetadata,
 	nested?: QueryTableSchema, types = true): Promise<{ readonly resolution: MetadataMemberResolution; readonly proofs: readonly QueryPathProof[] }> {
 	const matches: Transition[] = [];
-	let cache = transitions.get(metadata);
-	if (!cache) { transitions.set(metadata, cache = new Map()); }
+	const cache = transitions.getOrCompute(metadata);
 	for (const alternative of input.alternatives) {
 		const key = JSON.stringify([alternative.key, name, types]);
-		let pending = cache.get(key);
-		if (!pending) { pending = readTransition(alternative, name, metadata, types); cache.set(key, pending); }
-		matches.push(await pending);
+		matches.push(await cache.getOrCompute(key, () => readTransition(alternative, name, metadata, types)));
 	}
 	if (nested && !input.alternatives.length) {
 		const field = schemaField(nested, name);
@@ -187,26 +184,26 @@ export async function followQueryPath(start: QueryPathProof, path: readonly stri
 	return { ...proof, nested: start.nested ?? proof.nested, steps };
 }
 
+const schemaFields = createWeakCache((schema: QueryTableSchema) => {
+	const names = new Map<string, QueryPathProof>();
+	const include = (name: string, alias: string | undefined, proof: QueryPathProof) => {
+		for (const key of new Set([name.toLowerCase(), (alias || name).toLowerCase()])) {
+			names.set(key, names.has(key) ? possible : proof);
+		}
+	};
+	for (const field of schema.fields) {
+		include(field.name, field.nameEn, { state: 'confirmed', field, type: field.type, schema, name: field.name, nameEn: field.nameEn });
+	}
+	for (const nested of schema.nestedTables ?? []) {
+		const name = nested.name.split('.').at(-1)!;
+		include(name, nested.nameEn?.split('.').at(-1), { state: 'confirmed', nested, schema, name });
+	}
+	return names;
+});
+
 export function schemaField(schema: QueryTableSchema | undefined, name: string): QueryPathProof {
 	if (!schema) { return possible; }
-	let indexed = schemaFields.get(schema);
-	if (!indexed) {
-		const names = new Map<string, QueryPathProof>();
-		const include = (name: string, alias: string | undefined, proof: QueryPathProof) => {
-			for (const key of new Set([name.toLowerCase(), (alias || name).toLowerCase()])) {
-				names.set(key, names.has(key) ? possible : proof);
-			}
-		};
-		for (const field of schema.fields) {
-			include(field.name, field.nameEn, { state: 'confirmed', field, type: field.type, schema, name: field.name, nameEn: field.nameEn });
-		}
-		for (const nested of schema.nestedTables ?? []) {
-			const name = nested.name.split('.').at(-1)!;
-			include(name, nested.nameEn?.split('.').at(-1), { state: 'confirmed', nested, schema, name });
-		}
-		indexed = names;
-		schemaFields.set(schema, names);
-	}
+	const indexed = schemaFields.getOrCompute(schema);
 	return indexed.get(name) ?? (schema.complete && (schema.kind !== 'main' || schema.nestedTablesComplete === true) ? impossible : possible);
 }
 

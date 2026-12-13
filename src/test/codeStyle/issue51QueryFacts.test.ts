@@ -3,6 +3,8 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
+import { queryConditionParts } from '../../features/codeStyle/analysis/sdbl/resolution/queryConditionFacts';
+import type { QueryDirectBindings } from '../../features/codeStyle/analysis/sdbl/resolution/resolveQueryFields';
 import type { ReadQueryFieldType } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
 import type { QueryTableField, QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
 import { SourceDataError } from '../../features/codeStyle/core/sourceError';
@@ -42,6 +44,94 @@ function recordTypes() {
 }
 
 suite('Code Style #51: выборочные факты запросов', () => {
+	const nestedWhere = `ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н ГДЕ Н.Код = &Код И ` +
+		'((Н.Ссылка = &С И Н.Код = &К) ИЛИ (Н.Ссылка = &С И Н.Код = &Д))';
+
+	test('З60: разбиение корня общее только внутри одного дерева, факты зависят от привязок', async () => {
+		const parse = async () => (await syntax(nestedWhere)).parsed;
+		type Mode = 'base' | 'conditions' | 'full';
+		const run = async (parsed: Awaited<ReturnType<typeof parse>>, mode: Mode, bindings: QueryDirectBindings) => {
+			const result = mode === 'base' ? await analyzeQuerySemantics(parsed, token) :
+				mode === 'conditions' ? await analyzeQuerySemantics(parsed, token, readSchema, undefined, ['conditions'], bindings) :
+					await analyzeQuerySemantics(parsed, token, readSchema, undefined, undefined, bindings);
+			assert.equal(result.status, 'ready');
+			const { where } = result.packages[0].scopes[0];
+			assert.ok(where);
+			return { result, where };
+		};
+		const expected = {
+			base: await run(await parse(), 'base', new WeakMap()),
+			conditions: await run(await parse(), 'conditions', new WeakMap()),
+			full: await run(await parse(), 'full', new WeakMap()),
+		};
+		const roots = Object.values(expected).map(({ where }) => where);
+		assert.equal(new Set(roots.map(where => where.expression)).size, 3);
+		for (const shared of [true, false]) {
+			for (const order of [['conditions', 'full'], ['full', 'conditions']] as const) {
+				const parsed = await parse();
+				const bindings: QueryDirectBindings = new WeakMap();
+				const base = await run(parsed, 'base', bindings);
+				assert.deepEqual(base.result, expected.base.result);
+				assert.equal(base.where.mandatoryKeys, undefined);
+				for (const root of roots) {
+					assert.notStrictEqual(base.where.expression, root.expression);
+					assert.notStrictEqual(base.where.required, root.required);
+					assert.notStrictEqual(base.where.alternatives, root.alternatives);
+				}
+				roots.push(base.where);
+				let keys: readonly string[] | undefined;
+				for (const mode of order) {
+					const { result, where } = await run(parsed, mode, shared ? bindings : new WeakMap());
+					assert.deepEqual(result, expected[mode].result);
+					assert.strictEqual(where.expression, base.where.expression);
+					assert.strictEqual(where.required, base.where.required);
+					assert.strictEqual(where.alternatives, base.where.alternatives);
+					assert.ok(where.mandatoryKeys?.length);
+					if (keys) { assert.equal(keys === where.mandatoryKeys, shared); }
+					keys = where.mandatoryKeys;
+				}
+			}
+		}
+	});
+
+	test('З60: та же структура не подменяет привязки и факты подзапроса', async () => {
+		const bindings: QueryDirectBindings = new WeakMap();
+		for (const query of [nestedWhere, `ВЫБРАТЬ Н.Код ИЗ ${items} Н ГДЕ Н.Код В (ВЫБРАТЬ К.Код ИЗ ${partners} К)`]) {
+			const { parsed } = await syntax(query);
+			const where = async (read: typeof readSchema) => {
+				const result = await analyzeQuerySemantics(parsed, token, read, undefined, ['conditions'], bindings);
+				assert.equal(result.status, 'ready');
+				const condition = result.packages[0].scopes.find(scope => scope.where)?.where;
+				assert.ok(condition);
+				return condition;
+			};
+			const first = await where(readSchema);
+			const second = await where(first.subqueryCount ? readSchema : async () => undefined);
+			assert.strictEqual(first.required, second.required);
+			assert.notStrictEqual(first.mandatoryKeys, second.mandatoryKeys);
+			if (query === nestedWhere) {
+				assert.notDeepEqual(first.fields, second.fields);
+			} else {
+				assert.equal(first.subqueryCount, 1);
+				assert.deepEqual(first, second);
+			}
+		}
+	});
+
+	test('З60: отмена обхода корня допускает повтор и проверяется при попадании', async () => {
+		const { parsed } = await syntax(nestedWhere);
+		const [select] = parsed.model.packages[0].instructions;
+		assert.ok(select.kind === 'select' && select.first.where);
+		const root = select.first.where;
+		let checks = 0;
+		const cancel = () => { throw new Error('cancelled'); };
+		assert.throws(() => queryConditionParts(root, () => { if (++checks === 3) { cancel(); } }), /cancelled/);
+		const parts = queryConditionParts(root, () => {});
+		assert.deepEqual(parts.alternatives.map(terms => terms.length), [1, 2]);
+		assert.throws(() => queryConditionParts(root, cancel), /cancelled/);
+		assert.strictEqual(queryConditionParts(root, () => {}), parts);
+	});
+
 	test('Прямые имена и звёздочка на 200 полях обходятся без типов', async () => {
 		const schema = await readSchema(items.split('.'));
 		assert.ok(schema);
@@ -111,9 +201,9 @@ suite('Code Style #51: выборочные факты запросов', () => 
 		assert.ok(schema);
 		for (const query of [`ВЫБРАТЬ ${items}.Код ПОМЕСТИТЬ ВТ`,
 			`ВЫБРАТЬ Н.* ПОМЕСТИТЬ ВТ ИЗ ${items} КАК Н`]) {
-			const { parsed } = await syntax(query);
-			const expected = await analyzeQuerySemantics(parsed, token);
+			const expected = await analyzeQuerySemantics((await syntax(query)).parsed, token);
 			for (const wideFirst of [false, true]) {
+				const { parsed } = await syntax(query);
 				const calls: SourceRequest[] = [];
 				const semantics = targetQuerySemantics(token, async (_id, request) => {
 					assert.equal(request.kind, 'readQueryTable');
@@ -132,10 +222,12 @@ suite('Code Style #51: выборочные факты запросов', () => 
 					const actual = await semantics('names', async () => parsed, dependencies, { facts: ['nameProblems'] });
 					assert.equal(actual.status, 'ready');
 					assert.equal(actual.metadataMode, 'query-tables');
-					assert.equal(dependencies.size, 1);
+					assert.deepEqual(dependencies, new Set([queryReadKey({ kind: 'readQueryTable', name: items.split('.') })]));
 					return actual;
 				};
-				const [first] = wideFirst ? [await runNames(), await runBase()] : [await runBase(), await runNames()];
+				const first = wideFirst ? await runNames() : await runBase();
+				assert.equal(calls.length, wideFirst ? 1 : 0);
+				await (wideFirst ? runBase() : runNames());
 				assert.equal(calls.length, 1);
 				assert.strictEqual(first, await (wideFirst ? runNames() : runBase()));
 				assert.equal(calls.length, 1);

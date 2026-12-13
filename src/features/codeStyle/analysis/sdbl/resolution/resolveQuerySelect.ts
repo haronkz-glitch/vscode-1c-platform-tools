@@ -1,4 +1,5 @@
-import { isQueryPredicate, queryConditionAlternatives, queryConditionFacts, queryDatePart, requiredQueryConditions } from './queryConditionFacts';
+import { createWeakCache } from '../../../cache/cache';
+import { isQueryPredicate, queryConditionFacts, queryConditionParts, queryDatePart } from './queryConditionFacts';
 import { queryExpressionChildren, unwrapGroups } from '../syntax/queryExpressions';
 import { queryLiteralColumnType, queryPathType, unknownQueryType, type QueryPathProof } from '../values/queryFieldPath';
 import { mergeQueryColumnTypes } from '../values/queryColumnValues';
@@ -81,6 +82,7 @@ class SelectResolver {
 	readonly nameProblems = new Map<string, QueryNameProblem>();
 	readonly uncertainFields = new Set<QueryName>();
 	memberAccessesIncomplete = false;
+	private readonly tableFields = createWeakCache(tableFields);
 	private readonly analyzedSubqueries = new Set<QuerySelect>();
 	private readonly fieldProofs = new WeakMap<QueryExpression, QueryPathProof>();
 	private readonly projectionDependencies = new WeakMap<QueryExpression, PossibleSourceIds>();
@@ -216,7 +218,7 @@ class SelectResolver {
 		let columns = state?.columns;
 		let metadataFields: ReadonlyMap<string, QueryTableField | null> | undefined;
 		if (schema) {
-			metadataFields = tableFields(schema.fields);
+			metadataFields = this.tableFields.getOrCompute(schema.fields);
 			columns = { complete: schema.complete, names: schema.fields.map(field => ({
 				text: field.name, range: source.range,
 			})) };
@@ -406,7 +408,7 @@ class SelectResolver {
 		const operands: QueryConditionOperand[] = [];
 		const { resolved, possibleSourceIds } = await this.resolvedExpression(expression, visible, bindings, operands);
 		dependencies.push(possibleSourceIds);
-		const required = requiredQueryConditions(expression, this.checkCancellation);
+		const parts = queryConditionParts(expression, this.checkCancellation);
 		const byName = new Map(resolved.fields.map(field => [field.field, field]));
 		const withFields = await Promise.all(operands.map(async operand => {
 			if ('items' in operand.expression || operand.expression.kind === 'subquery') { return operand; }
@@ -416,10 +418,11 @@ class SelectResolver {
 			const binding = original && await this.values?.conditionOperand(original, expression);
 			return { ...operand, ...(field && { field }), ...(binding && { binding }) };
 		}));
-		const condition = { ...resolved, required, alternatives: required.map(term => queryConditionAlternatives(term, this.checkCancellation)),
+		this.checkCancellation();
+		const condition = { ...resolved, ...parts,
 			memberships: bindings.memberships.slice(start), operands: withFields };
 		return this.scopeByBranch
-			? { ...condition, ...queryConditionFacts(condition, this.scopeByBranch, this.checkCancellation, parameterContext,
+			? { ...condition, ...queryConditionFacts(condition, byName, this.scopeByBranch, this.checkCancellation, parameterContext,
 				this.metadata?.directBindings) } : condition;
 	}
 
@@ -499,7 +502,7 @@ class SelectResolver {
 			let local: Visibility = { ...noSources, branch: visible.branch, section: visible.section, nested: true, uncertainSources: true };
 			if (source && proof?.nested) {
 				if (!problem) { this.fieldProofs.set(expression, proof); }
-				const fields = tableFields(proof.nested.fields);
+				const fields = this.tableFields.getOrCompute(proof.nested.fields);
 				const pathPrefix = this.values?.bindings.get(expression.table)?.path ?? [proof.nested.name.split('.').at(-1)!];
 				const nested: Source = { ...source, qualifier: [], nestedSchema: proof.nested, pathPrefix, metadataFields: fields,
 					columnNames: fields, columns: { names: [], complete: proof.nested.complete } };

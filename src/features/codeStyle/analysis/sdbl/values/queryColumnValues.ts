@@ -1,3 +1,4 @@
+import { createWeakCache } from '../../../cache/cache';
 import { incompleteType, unionTypes } from '../../metadata/resolveTypes';
 import { commonColumnType, queryNullType, unknownQueryType } from './queryFieldPath';
 import { columnAt } from './queryColumnIndex';
@@ -9,7 +10,8 @@ type ReadColumn = () => Promise<QueryColumnFact | undefined>;
 /** Values of projected columns remain lazy across subqueries and temporary table states. */
 export class QueryColumnValues {
 	private readonly readers = new WeakMap<QueryColumnDetail, ReadColumn>();
-	private readonly pending = new WeakMap<QueryColumnDetail, ReturnType<ReadColumn>>();
+	private readonly pending = createWeakCache((column: QueryColumnDetail) =>
+		this.readers.get(column)?.() ?? Promise.resolve(undefined));
 
 	defer(column: QueryColumnDetail, read: ReadColumn): void {
 		this.readers.set(column, read);
@@ -17,12 +19,7 @@ export class QueryColumnValues {
 
 	read(column: QueryColumnDetail): ReturnType<ReadColumn> {
 		if (column.valueType) { return Promise.resolve(column); }
-		let pending = this.pending.get(column);
-		if (!pending) {
-			pending = this.readers.get(column)?.() ?? Promise.resolve(undefined);
-			this.pending.set(column, pending);
-		}
-		return pending;
+		return this.pending.getOrCompute(column);
 	}
 }
 

@@ -4,7 +4,7 @@ import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
-import * as branchTracker from '../../features/codeStyle/analysis/bsl/branchTracker';
+import type * as branchTracker from '../../features/codeStyle/analysis/bsl/branchTracker';
 import * as moduleInfo from '../../features/codeStyle/analysis/bsl/moduleInfo';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import * as queryExpressions from '../../features/codeStyle/analysis/sdbl/syntax/queryExpressions';
@@ -47,6 +47,16 @@ suite('Code Style: общий контекст BSL', () => {
 	let e: Environment;
 	let engine: CodeStyleEngine;
 	let targetRunner: typeof runner;
+	let trackers: typeof branchTracker;
+	let lexed: number;
+	suiteSetup(async () => {
+		trackers = await loadSubject('analysis/bsl/branchTracker.ts', {
+			'../../cache/cache': {
+				createWeakCache: <K extends object, V>(compute: (key: K) => V) =>
+					cache.createWeakCache((key: K) => { lexed++; return compute(key); }),
+			},
+		});
+	});
 	let analyses: number;
 	let relatedReads: string[];
 	let relatedRequests: string[];
@@ -67,6 +77,7 @@ suite('Code Style: общий контекст BSL', () => {
 	setup(async () => {
 		e = await environment();
 		analyses = 0;
+		lexed = 0;
 		queryAnalyses = 0;
 		semanticAnalyses = 0;
 		failAnalysis = false;
@@ -90,7 +101,7 @@ suite('Code Style: общий контекст BSL', () => {
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
 			'../cache/cache': cache,
-			'../analysis/bsl/branchTracker': branchTracker, '../analysis/bsl/moduleInfo': moduleInfo,
+			'../analysis/bsl/branchTracker': trackers, '../analysis/bsl/moduleInfo': moduleInfo,
 			'../analysis/sdbl/syntax/queryExpressions': queryExpressions,
 			'../analysis/bsl/analyzeBsl': { analyzeBsl: (...args: Parameters<typeof analyzeBsl>) => {
 				analyses++;
@@ -245,28 +256,64 @@ suite('Code Style: общий контекст BSL', () => {
 		].join('\n');
 		const result = analyzeBsl({ text, uri: e.target.uri, version: '1' }, token);
 		assert.equal(result.status, 'ready');
-		const { pairs } = await run([rule('branches', { requires: ['createBranchTracker'], check: ({ createBranchTracker }) => {
-			const full = createBranchTracker(15, name => {
+		assert.equal(lexed, 0);
+		const flags = ['externalconnection', 'mobileappserver', 'клиент', 'externalconnection', 'клиент', 'client',
+			'client', 'server', 'client', 'клиент', 'неизвестно', 'client'];
+		const calls = { full: [] as string[], simple: [] as string[] };
+		const make = {
+			full: (create: typeof trackers.createBranchTracker) => create(15, name => {
+				calls.full.push(name);
 				switch (name) {
 					case 'client': case 'клиент': return [3, 12];
 					case 'server': case 'mobileappserver': return [4, 11];
 					case 'externalconnection': return [8, 7];
 				}
-			});
-			const simple = createBranchTracker(3, name => {
+			}),
+			simple: (create: typeof trackers.createBranchTracker) => create(3, name => {
+				calls.simple.push(name);
 				switch (name) {
 					case 'client': case 'клиент': return [1, 2];
 					case 'server': case 'mobileappserver': return [2, 1];
 				}
-			});
-			const branches = result.model.codeTokens.map(token => [full(token), simple(token)]);
-			assert.deepEqual(branches, [
-				[12, 3], [4, 2], [4, 2], [4, 2], [0, 1], [8, 2], [12, 3], [3, 1], [0, 0], [15, 3],
-				[7, 3], [15, 3], [3, 1], [15, 3], [15, 3], [15, 3], [15, 3], [15, 3],
-			]);
+			}),
+		};
+		const expected = [
+			[12, 3], [4, 2], [4, 2], [4, 2], [0, 1], [8, 2], [12, 3], [3, 1], [0, 0], [15, 3],
+			[7, 3], [15, 3], [3, 1], [15, 3], [15, 3], [15, 3], [15, 3], [15, 3],
+		];
+		const { pairs } = await run([rule('branches', { requires: ['createBranchTracker'], check: ({ createBranchTracker }) => {
+			const full = make.full(createBranchTracker), simple = make.simple(createBranchTracker);
+			assert.deepEqual(result.model.codeTokens.map(token => [full(token), simple(token)]), expected);
 			return [];
 		} })]);
 		assert.equal(pairs[0].status, 'completed', pairs[0].error?.message ?? 'Ветви препроцессора');
+		assert.deepEqual(calls, { full: flags, simple: flags });
+		assert.equal(lexed, 18);
+
+		await e.write('CommonModules/Test/Ext/Module.bsl', text);
+		e.target = { ...e.target, sourceVersion: await versions.persistedVersion(e.target.uri) };
+		const models: BslAnalysisResult[] = [];
+		const separate = await run((['full', 'simple'] as const).map((id, i) => rule(id, {
+			requires: ['createBranchTracker'], check: async ctx => {
+				const analysis = await ctx.analyzeBsl();
+				assert.equal(analysis.status, 'ready');
+				models.push(analysis);
+				assert.deepEqual(analysis.model.codeTokens.map(make[id](ctx.createBranchTracker)), expected.map(pair => pair[i]));
+				return [];
+			},
+		})));
+		assert.deepEqual(separate.pairs.map(pair => pair.status), ['completed', 'completed']);
+		assert.strictEqual(models[0], models[1]);
+		assert.notStrictEqual(models[0], result);
+		assert.deepEqual(calls, { full: flags.concat(flags), simple: flags.concat(flags) });
+		assert.equal(lexed, 36);
+
+		const mutable = { ...result.model.codeTokens[0], text: '#If Client Then' };
+		const track = make.simple(trackers.createBranchTracker);
+		assert.equal(track(mutable), 1);
+		mutable.text = '#Else';
+		assert.equal(track(mutable), 2);
+		assert.equal(lexed, 36);
 	});
 
 	for (const format of ['designer', 'edt'] as const) {

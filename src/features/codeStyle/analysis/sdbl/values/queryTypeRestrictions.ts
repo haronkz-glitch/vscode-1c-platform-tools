@@ -1,4 +1,5 @@
 import { queryTableObjectKind } from '../../../../metadata/queryObjectKinds';
+import { createCache } from '../../../cache/cache';
 import { objectType, resolveValueType, unknownType, valueType } from '../../metadata/resolveTypes';
 import type { MetadataTypeAlternative, MetadataTypeDescription, MetadataValueType } from '../../metadata/valueTypes';
 import { queryNullType, unknownQueryType } from './queryFieldPath';
@@ -18,7 +19,7 @@ type Constraint = {
 const unrestricted: Constraint = { excluded: new Set(), evidence: [] };
 
 export class QueryTypeRestrictions {
-	private readonly references = new Map<string, Promise<MetadataValueType>>();
+	private readonly references = createCache<string, Promise<MetadataValueType>>();
 
 	constructor(private readonly metadata: QueryMetadata,
 		private readonly bindingKey: (node: QueryExpression) => string | undefined,
@@ -39,19 +40,14 @@ export class QueryTypeRestrictions {
 	reference(name: QueryName): Promise<MetadataValueType> {
 		const parts = name.segments.map(segment => segment.text);
 		const key = parts.join('.').toLowerCase();
-		let pending = this.references.get(key);
-		if (!pending) {
-			pending = (async () => {
-				const kind = queryTableObjectKind(parts[0]);
-				if (!kind?.ref || parts.length !== 2) { return unknownQueryType; }
-				const schema = await this.metadata.loadSchema(parts);
-				if (!schema || schema.kind !== 'main') { return unknownQueryType; }
-				const type = await resolveValueType({ types: [`cfg:${kind.ref}.${parts[1]}`] });
-				return schema.owner ? valueType(type.declaration, [objectType('reference', schema.owner)]) : type;
-			})();
-			this.references.set(key, pending);
-		}
-		return pending;
+		return this.references.getOrCompute(key, async () => {
+			const kind = queryTableObjectKind(parts[0]);
+			if (!kind?.ref || parts.length !== 2) { return unknownQueryType; }
+			const schema = await this.metadata.loadSchema(parts);
+			if (!schema || schema.kind !== 'main') { return unknownQueryType; }
+			const type = await resolveValueType({ types: [`cfg:${kind.ref}.${parts[1]}`] });
+			return schema.owner ? valueType(type.declaration, [objectType('reference', schema.owner)]) : type;
+		});
 	}
 
 	async narrow(type: MetadataValueType, key: string | undefined, guards: readonly QueryGuard[]):

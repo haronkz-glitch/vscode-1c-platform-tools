@@ -3,7 +3,9 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import { incompleteType, resolveValueType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
-import type { ReadQueryFieldType } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
+import { createQueryMetadata, type ReadQueryFieldType } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
+import { queryPathStep, unknownQueryType } from '../../features/codeStyle/analysis/sdbl/values/queryFieldPath';
+import { deferred } from './helpers';
 import { combineQueryFacts } from '../../features/codeStyle/analysis/sdbl/combineQueryFacts';
 import type { QueryDirectBindings } from '../../features/codeStyle/analysis/sdbl/resolution/resolveQueryFields';
 import { QUERY_SEMANTIC_FACTS, type QueryMetadataAnalysisResult, type QuerySemanticAnalysisResult,
@@ -37,6 +39,91 @@ function operand(condition: QueryCondition, expression: QueryCondition['operands
 }
 
 suite('Code Style: семантика запросов', () => {
+	test('З60: загрузки разделяют ожидание, отсутствие и отказ только в текущем анализе', async () => {
+		const parts = items.split('.');
+		const schema = await readSchema(parts);
+		assert.ok(schema);
+		const gate = deferred<typeof schema>();
+		let reads = 0;
+		let cancelled = false;
+		const metadata = createQueryMetadata(() => { reads++; return gate.promise; }, () => {
+			if (cancelled) { throw new Error('cancelled'); }
+		});
+		const first = metadata.loadSchema(parts);
+		const second = metadata.loadSchema(items.toUpperCase().split('.'));
+		assert.equal(reads, 1);
+		gate.resolve(schema);
+		assert.strictEqual(await first, schema);
+		assert.strictEqual(await second, schema);
+		cancelled = true;
+		await assert.rejects(metadata.loadSchema(parts), /cancelled/);
+		assert.equal(reads, 1);
+
+		let attempts = 0;
+		const read = async () => {
+			if (++attempts === 1) { throw new Error('failed'); }
+			return undefined;
+		};
+		const failed = createQueryMetadata(read, () => {});
+		await assert.rejects(failed.loadSchema(parts), /failed/);
+		await assert.rejects(failed.loadSchema(parts), /failed/);
+		assert.equal(attempts, 1);
+		const retry = createQueryMetadata(read, () => {});
+		assert.equal(await retry.loadSchema(parts), undefined);
+		assert.equal(await retry.loadSchema(parts), undefined);
+		assert.equal(attempts, 2);
+	});
+
+	test('З60: типы полей и переходы различают режим, имя и альтернативу', async () => {
+		const metadata = createQueryMetadata(readSchema, () => {});
+		const item = await resolveValueType({ types: [itemRef] });
+		const partner = await resolveValueType({ types: [partnerRef] });
+		const step = (types: boolean) => queryPathStep(item, 'код', metadata, undefined, types);
+		const [narrow, full, repeated] = await Promise.all([step(false), step(true), step(true)]);
+		assert.strictEqual(narrow.resolution.present[0].member?.type, unknownQueryType);
+		assert.strictEqual(full.resolution, repeated.resolution);
+		assert.notStrictEqual(full.resolution.present[0].member?.type, unknownQueryType);
+		assert.equal((await queryPathStep(item, 'толькоуконтрагента', metadata)).resolution.absent.length, 1);
+		assert.equal((await queryPathStep(partner, 'толькоуконтрагента', metadata)).resolution.present.length, 1);
+		const field = full.proofs[0].field!;
+		const pending = metadata.fieldType(full.proofs[0].schema, field);
+		assert.strictEqual(metadata.fieldType(full.proofs[0].schema, field), pending);
+		assert.strictEqual(await pending, full.resolution.present[0].member?.type);
+		const column = { name: 'Код' };
+		const missing = metadata.columns.read(column);
+		assert.equal(await missing, undefined);
+		metadata.columns.defer(column, async () => column);
+		assert.strictEqual(metadata.columns.read(column), missing);
+	});
+
+	test('З60: индекс полей принадлежит массиву и инструкции, диапазоны принадлежат источникам', async () => {
+		const schema = await readSchema(['Документ', 'Поставка']);
+		assert.ok(schema?.nestedTables);
+		let builds = 0;
+		const counted = (input: typeof schema.fields) => {
+			const fields = input.slice();
+			fields[Symbol.iterator] = () => { builds++; return fields.values(); };
+			return fields;
+		};
+		const fields = counted(schema.fields);
+		const query = 'SELECT 1 FROM Документ.Поставка КАК A, Документ.Поставка КАК B';
+		const { pkg, text } = await analyzeNames(query, async () => ({ ...schema, fields }));
+		assert.equal(builds, 1);
+		const [a, b] = pkg.scopes[0].sources;
+		assert.notEqual(a.id, b.id);
+		assert.deepEqual([a, b].map(s => rangeText(text, s.source.range)), ['Документ.Поставка КАК A', 'Документ.Поставка КАК B']);
+		await analyzeNames(query + '; ' + query, async () => ({ ...schema, fields }));
+		assert.equal(builds, 3);
+		await analyzeNames('SELECT 1 FROM Документ.Поставка A, Документ.Другая B', async parts =>
+			({ ...schema, name: parts.join('.'), nameEn: undefined, fields: counted(schema.fields) }));
+		assert.equal(builds, 5);
+		const nested = schema.nestedTables[0];
+		const nestedTables = [{ ...nested, fields: counted(nested.fields) }];
+		await analyzeNames('SELECT A.Товары.(Количество), B.Товары.(Количество) FROM Документ.Поставка A, Документ.Поставка B',
+			async () => ({ ...schema, nestedTables }));
+		assert.equal(builds, 6);
+	});
+
 	test('ID-042-08-0004: прямые поля, приведение типа и разыменование сохраняют порядок чтения схем', async () => {
 		const loaded: string[] = [];
 		const { pkg } = await analyzeNames(

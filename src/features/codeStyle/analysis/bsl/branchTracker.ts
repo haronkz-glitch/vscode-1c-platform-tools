@@ -1,10 +1,17 @@
+import { createWeakCache } from '../../cache/cache';
 import type { BslToken } from './types';
 
 type Masks = readonly [yes: number, no: number];
 type ResolveFlag = (lowerName: string) => Masks | undefined;
 
-function condition(tokens: string[], unknown: Masks, resolveFlag: ResolveFlag): Masks {
-	const end = tokens.pop();
+function lexDirective(directive: BslToken): readonly string[] {
+	return directive.text.split('//', 1)[0].toLowerCase().match(/[\p{L}\p{M}\p{N}_]+|\S/gu) ?? [];
+}
+
+const directives = createWeakCache(lexDirective);
+
+function condition(tokens: readonly string[], unknown: Masks, resolveFlag: ResolveFlag): Masks {
+	const end = tokens.at(-1);
 	if (end !== 'тогда' && end !== 'then') { return unknown; }
 	const values: Masks[] = [];
 	const operators: ('(' | 'not' | 'and' | 'or')[] = [];
@@ -17,7 +24,7 @@ function condition(tokens: string[], unknown: Masks, resolveFlag: ResolveFlag): 
 	}
 
 	let expectTerm = true;
-	for (let i = 2; i < tokens.length; i++) {
+	for (let i = 2; i < tokens.length - 1; i++) {
 		const token = tokens[i];
 		if (expectTerm) {
 			if (token === '(') { operators.push('('); continue; }
@@ -50,7 +57,8 @@ export function createBranchTracker(all: number, resolveFlag: ResolveFlag): (dir
 	const unknown: Masks = [all, all];
 	let active = all;
 	return directive => {
-		const tokens = directive.text.split('//', 1)[0].toLowerCase().match(/[\p{L}\p{M}\p{N}_]+|\S/gu) ?? [];
+		const tokens = directive.kind === 'preprocessor' && Object.isFrozen(directive)
+			? directives.getOrCompute(directive) : lexDirective(directive);
 		switch (tokens[1]) {
 			case 'если': case 'if':
 				stack.push({ outer: active, remaining: active });

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createWeakCache } from '../../../cache/cache';
 import { queryExpressionChildren, unwrapGroups } from '../syntax/queryExpressions';
 import { querySyntaxNodes } from '../syntax/querySyntaxNodes';
 import { queryNameKey } from '../queryTableSchema';
@@ -33,7 +34,17 @@ function functionName(expression: Extract<QueryExpression, { kind: 'call' }>): s
 	return functions.get(name) ?? name;
 }
 
-export function requiredQueryConditions(expression: QueryExpression, checkCancellation: () => void): QueryExpression[] {
+const conditionParts = createWeakCache<QueryExpression, Pick<QueryCondition, 'required' | 'alternatives'>>();
+
+export function queryConditionParts(expression: QueryExpression, checkCancellation: () => void) {
+	checkCancellation();
+	return conditionParts.getOrCompute(expression, () => {
+		const required = requiredQueryConditions(expression, checkCancellation);
+		return { required, alternatives: required.map(term => queryConditionAlternatives(term, checkCancellation)) };
+	});
+}
+
+function requiredQueryConditions(expression: QueryExpression, checkCancellation: () => void): QueryExpression[] {
 	const required: QueryExpression[] = [];
 	const collect = (node: QueryExpression) => {
 		checkCancellation();
@@ -45,7 +56,7 @@ export function requiredQueryConditions(expression: QueryExpression, checkCancel
 	return required;
 }
 
-export function queryConditionAlternatives(expression: QueryExpression, checkCancellation: () => void): QueryExpression[] {
+function queryConditionAlternatives(expression: QueryExpression, checkCancellation: () => void): QueryExpression[] {
 	const alternatives: QueryExpression[] = [];
 	const pending = [expression];
 	while (pending.length) {
@@ -78,9 +89,10 @@ function hasPredicateStructure(expression: QueryExpression, checkCancellation: (
 	return expression.kind === 'literal' && expression.literalKind === 'boolean';
 }
 
-export function queryConditionFacts(condition: QueryCondition, scopes: ReadonlyMap<QueryScope['branch'], QueryScope>,
-	checkCancellation: () => void, parameterContext: boolean, shared?: QueryDirectBindings): ConditionFacts {
-	if (!shared) { return computeConditionFacts(condition, scopes, checkCancellation, parameterContext); }
+export function queryConditionFacts(condition: QueryCondition, bindings: ReadonlyMap<QueryName, QueryFieldBinding>,
+	scopes: ReadonlyMap<QueryScope['branch'], QueryScope>, checkCancellation: () => void, parameterContext: boolean,
+	shared?: QueryDirectBindings): ConditionFacts {
+	if (!shared) { return computeConditionFacts(condition, bindings, scopes, checkCancellation, parameterContext); }
 	let target = conditionsByTarget.get(shared);
 	if (!target) { target = new WeakMap(); conditionsByTarget.set(shared, target); }
 	let known = target.get(condition.expression);
@@ -89,30 +101,28 @@ export function queryConditionFacts(condition: QueryCondition, scopes: ReadonlyM
 		[field.kind, field.sourceId, field.name.text.toLowerCase(), field.column?.name.toLowerCase()])]);
 	const cached = known.get(key);
 	if (cached) {
-		const byField = new Map(condition.fields.map(field => [field.field, field]));
-		const rebind = (fields: readonly QueryFieldBinding[]) => fields.map(field => byField.get(field.field) ?? field);
+		const rebind = (fields: readonly QueryFieldBinding[]) => fields.map(field => bindings.get(field.field) ?? field);
 		return { ...cached, facts: cached.facts?.map(fact => ({ ...fact, fields: rebind(fact.fields), fixedFields: rebind(fact.fixedFields) })) };
 	}
-	const facts = computeConditionFacts(condition, scopes, checkCancellation, parameterContext);
+	const facts = computeConditionFacts(condition, bindings, scopes, checkCancellation, parameterContext);
 	if (facts.subqueryCount === 0) { known.set(key, facts); }
 	return facts;
 }
 
-function computeConditionFacts(condition: QueryCondition, scopes: ReadonlyMap<QueryScope['branch'], QueryScope>,
-	checkCancellation: () => void, parameterContext: boolean): ConditionFacts {
-	const bindings = new Map(condition.fields.map(binding => [binding.field, binding]));
+function computeConditionFacts(condition: QueryCondition, bindings: ReadonlyMap<QueryName, QueryFieldBinding>,
+	scopes: ReadonlyMap<QueryScope['branch'], QueryScope>, checkCancellation: () => void, parameterContext: boolean): ConditionFacts {
 	const comparable = parameterContext ? new Map([...bindings].filter(([, field]) =>
 		field.kind !== 'unknown' && field.column !== undefined)) : bindings;
-	const normalized = new WeakMap<QueryExpression, string | undefined>();
+	const normalized = createWeakCache((node: QueryExpression): string | undefined => expressionKey(node, comparable, normalize, scopes));
 	const normalize = (node: QueryExpression): string | undefined => {
 		checkCancellation();
-		if (!normalized.has(node)) { normalized.set(node, expressionKey(node, comparable, normalize, scopes)); }
-		return normalized.get(node);
+		return normalized.getOrCompute(node);
 	};
 	const mandatory = (node: QueryExpression): Set<string> => {
 		checkCancellation();
 		const keys = new Set<string>();
-		for (const term of requiredQueryConditions(node, checkCancellation)) {
+		const required = node === condition.expression ? condition.required : requiredQueryConditions(node, checkCancellation);
+		for (const term of required) {
 			const key = normalize(term);
 			if (key !== undefined) { keys.add(key); }
 			if (term.kind === 'binary' && term.operator === 'or') {
