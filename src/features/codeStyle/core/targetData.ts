@@ -13,7 +13,8 @@ export type { WorkerBslReadPlan } from './types';
 export function validMetadataRef(value: unknown): value is MetadataObjectRef {
 	return typeof value === 'string' ? /^[A-Za-z]+\.[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(value) : !!value && typeof value === 'object' && !Array.isArray(value) &&
 		'sourceKey' in value && typeof value.sourceKey === 'string' && !!value.sourceKey &&
-		'targetKey' in value && typeof value.targetKey === 'string' && !!value.targetKey;
+		'targetKey' in value && typeof value.targetKey === 'string' && !!value.targetKey &&
+		(!('view' in value) || value.view === 'local');
 }
 
 export const metadataIdentifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
@@ -69,7 +70,7 @@ export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
 export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration' } |
 	{ kind: 'readCommonModuleFlags' } |
-	{ kind: 'listMetadata'; objectType: string } |
+	{ kind: 'listMetadata'; objectType: string; view?: 'composed' } |
 	{ kind: 'readRoleRights'; object?: MetadataObjectRef; selection?: import('./roleRights').RoleRightsSelection } |
 	{ kind: 'readMetadataProperties'; object: MetadataObjectRef; selection?: MetadataPropertiesSelection } |
 	{ kind: 'readMetadataRelations'; object: MetadataObjectRef; relationKind: 'documentPostingRegisters'; direction: MetadataDirection } |
@@ -86,11 +87,11 @@ export type MetadataRequest = Extract<SourceRequest, { kind: 'listMetadata' | 'r
 	'readMetadataOwner' | 'readMetadataMembers' | 'resolveMetadataType' }>;
 
 export function metadataRequestKey(request: SourceRequest): string | undefined {
-	const ref = (value: MetadataObjectRef) => typeof value === 'string' ? value.toLowerCase() : [value.sourceKey, value.targetKey];
+	const ref = (value: MetadataObjectRef) => typeof value === 'string' ? value.toLowerCase() : [value.sourceKey, value.targetKey, value.view];
 	const unique = (values: readonly string[]) => [...new Set(values)].sort();
 	const { kind } = request;
 	switch (kind) {
-		case 'listMetadata': return stableHash(kind, request.objectType);
+		case 'listMetadata': return stableHash(kind, request.objectType, request.view ?? 'local');
 		case 'readMetadataOwner': return stableHash(kind);
 		case 'readMetadataProperties': return stableHash(kind, JSON.stringify([ref(request.object), request.selection && unique(request.selection.select)]));
 		case 'readMetadataRelations': return stableHash(kind, JSON.stringify(ref(request.object)), request.relationKind, request.direction);

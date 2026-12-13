@@ -147,7 +147,7 @@ suite('Code Style #50: штатные метаданные', () => {
 				assert.equal(restored.status, 'ready');
 				assert.equal(restored.complete, true);
 				assert.deepEqual(restored.type.origins, [{ kind: 'relation', name: 'documentPostingRegisters' }]);
-				const composition = await metadata.objects['composition'](e.project, target, fileVersion, token, consumer);
+				const composition = await metadata.composition.snapshot(e.project, target, fileVersion, token, consumer);
 				const relationIndex = await composition?.relations.get('documentPostingRegisters')?.value;
 				assert.ok(relationIndex);
 				if (relationIndex !== previousIndex) { builds++; }
@@ -365,14 +365,15 @@ suite('Code Style #50: штатные метаданные', () => {
 		}
 	});
 
-	test('М3 #25: локальный реквизит CFE проверяется при неизвестной связи с CF', async function () {
+	test('М3 #25: при заимствовании видна дата CF, при конфликте остаётся локальный реквизит CFE', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); }
 		this.timeout(60_000);
 		const e = await environment();
 		const configuration = metadataRuntime(e.root, jar);
 		const context = createMockExtensionContext(e.root, e.root);
-		const source = new BslSourceProvider(new MetadataSourceProvider(context));
+		const provider = new MetadataSourceProvider(context);
+		const source = new BslSourceProvider(provider);
 		try {
 			await fs.cp(fixture, e.dir, { recursive: true });
 			const extension = path.join(e.root, 'extension');
@@ -406,12 +407,22 @@ suite('Code Style #50: штатные метаданные', () => {
 			const { pairs: [pair] } = await new CodeStyleEngine().checkTarget(project, target, source, [definition],
 				{ [definition.id]: effective }, token, () => 0);
 			assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
-			assert.deepEqual(pair.issues.map(issue => issue.location.range.start.line), [1]);
-			assert.ok(pair.unchecked?.some(reason => reason.code === 'metadata-composition'));
-			await fs.writeFile(added, layer('f05a98ed-7869-40e9-a4fa-84a378be0004'));
+			assert.deepEqual(pair.issues.map(issue => issue.location.range.start.line), [0, 1]);
+			assert.deepEqual(pair.unchecked ?? [], []);
+			const foreign = 'f05a98ed-7869-40e9-a4fa-84a378be0004';
+			await fs.writeFile(added, layer(foreign));
+			// md-sparrow 0.8.0 не гарантирует UUID в ответе описания документа.
+			const read = provider.read.bind(provider);
+			provider.read = async (...args) => {
+				const result = await read(...args);
+				if (args[1].objectType !== 'Document' || result.kind !== 'metadata' || !result.dto) { return result; }
+				const ids = args[1].sourceRoot === extension ? { extendedConfigurationObject: foreign } : { uuid };
+				return { ...result, dto: { ...result.dto, ...ids } };
+			};
 			const probe = rule('foreign-cfe-owner', { requires: ['metadata.owner'], async check({ metadata }) {
 				const owner = await metadata.owner();
-				assert.ok(owner.status === 'skipped' || !owner.complete, JSON.stringify(owner));
+				assert.ok(owner.status === 'ready' && !owner.complete);
+				assert.ok(owner.object.provenance?.issues.some(reason => reason.startsWith('uuid-mismatch')));
 				return [];
 			} });
 			const { pairs } = await new CodeStyleEngine().checkTarget({ ...project }, target, source, [definition, probe],

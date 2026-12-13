@@ -271,7 +271,15 @@ export type MetadataProperties = Readonly<Record<string, unknown>> & {
 	{ readonly kind: string; readonly internalName: string; readonly commonModule?: Readonly<Record<string, unknown>> }
 );
 
+export interface MetadataProvenance {
+	readonly matchedByName?: readonly string[];
+	readonly scope: 'sources' | 'local';
+	readonly sources: readonly MetadataObjectIdentity[];
+	readonly issues: readonly string[];
+}
 export interface MetadataObjectIdentity {
+	readonly view?: 'local';
+	readonly provenance?: MetadataProvenance;
 	readonly sourceKey: string;
 	readonly targetKey: string;
 	readonly kind: string;
@@ -280,7 +288,7 @@ export interface MetadataObjectIdentity {
 	readonly displayName: string;
 	readonly uri: string;
 }
-export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey'>;
+export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey' | 'view'>;
 export type MetadataRepresentation = 'reference' | 'object';
 export interface MetadataTypeAddress {
 	readonly object: MetadataObjectRef | { readonly kind: string; readonly name: string };
@@ -303,7 +311,7 @@ export type MetadataObjectListResult = MetadataSkipped |
 		readonly incomplete: { readonly key: string; readonly reason: string } };
 
 export interface MetadataApi {
-	list(kind: string): Promise<MetadataObjectListResult>;
+	list(kind: string, options?: { readonly view: 'composed' }): Promise<MetadataObjectListResult>;
 	owner(): Promise<MetadataResult<{ readonly object: MetadataObjectIdentity; readonly moduleKind?: string }>>;
 	members(objectOrType: MetadataObjectRef | MetadataValueType): Promise<MetadataMembersResult>;
 	members(objectOrType: MetadataObjectRef | MetadataValueType, selection: { readonly select: 'names' }): Promise<MetadataNamesResult>;
@@ -315,8 +323,10 @@ export interface MetadataApi {
 	resolveType(type: MetadataValueType, selection: MetadataAlternativeSelection): Promise<MetadataResolvedTypeResult>;
 	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResult<{ readonly member: MetadataMemberResolution }>>;
 	properties(object: MetadataObjectRef, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
+	/** По умолчанию связи всех подтверждённых слоёв. При view: 'local' обе стороны принадлежат одному источнику. */
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
+	/** Записи выбранной роли. Адресаты явных прав расширения могут принадлежать основной конфигурации. */
 	roleRights(): Promise<RoleRightsReadResult>;
 	roleRights(selection: RoleRightsSelection): Promise<RoleRightsReadResult>;
 	roleRights(role: MetadataObjectRef): Promise<RoleRightsReadResult>;
@@ -324,13 +334,15 @@ export interface MetadataApi {
 }
 
 type MetadataReady = {
+	readonly provenance?: MetadataProvenance;
 	readonly status: 'ready';
 	readonly object: MetadataObjectIdentity;
 	readonly complete: boolean;
 	readonly incomplete?: { readonly key: string; readonly reason: string };
 };
 export type MetadataRelationsReadResult = MetadataSkipped | (MetadataReady & { readonly objects: readonly MetadataObjectIdentity[] });
-export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties });
+export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties;
+	readonly propertyOrigins?: Readonly<Record<string, MetadataObjectIdentity>> });
 export type MetadataMembersResult = MetadataResult<{ readonly members: readonly MetadataMember[];
 	readonly coverage?: readonly MetadataMemberResolution[];
 	readonly unresolvedNames?: readonly { readonly name: string; readonly incomplete: MetadataIncomplete }[];
@@ -884,7 +896,7 @@ export interface QueryTableSchema {
 	readonly complete: boolean;
 	readonly fields: readonly QueryTableField[];
 	readonly parameters: readonly QueryTableParameter[];
-	/** Табличные части владельца из того же ответа md-sparrow. */
+	/** Табличные части из схем подтверждённых источников владельца. */
 	readonly nestedTables?: readonly QueryTableSchema[];
 	/** Полнота списка частей учитывается независимо от обычных полей. */
 	readonly nestedTablesComplete?: boolean;

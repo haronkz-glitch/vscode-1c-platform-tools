@@ -123,25 +123,32 @@ export function isDecodedBslTarget(value: unknown): value is DecodedBslTarget {
 		'text' in value && typeof value.text === 'string' && Object.keys(value).length === 2;
 }
 
+function compactRef(value: unknown): boolean {
+	return validMetadataRef(value) && (typeof value === 'string' ||
+		Object.keys(value).every(key => key === 'sourceKey' || key === 'targetKey' || key === 'view'));
+}
+
 export function validRequest(request: SourceRequest): boolean {
 	switch (request?.kind) {
 		case 'readCommonModuleFlags': return Object.keys(request).length === 1;
-		case 'listMetadata': return typeof request.objectType === 'string' && !!request.objectType && Object.keys(request).length === 2;
-		case 'readRoleRights': return (!('object' in request) || validMetadataRef(request.object!)) &&
+		case 'listMetadata': return typeof request.objectType === 'string' && metadataIdentifier.test(request.objectType) &&
+			(!('view' in request) || request.view === 'composed') &&
+			Object.keys(request).every(key => key === 'kind' || key === 'objectType' || key === 'view');
+		case 'readRoleRights': return (!('object' in request) || compactRef(request.object)) &&
 			(!('selection' in request) || validRoleRightsSelection(request.selection)) &&
 			Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection');
 		case 'readMetadataProperties':
-			return validMetadataRef(request.object) && (request.selection === undefined || validPropertiesSelection(request.selection)) &&
+			return compactRef(request.object) && (request.selection === undefined || validPropertiesSelection(request.selection)) &&
 				Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection');
 		case 'readMetadataRelations': {
 			const { object } = request;
-			return validMetadataRef(object) && request.relationKind === 'documentPostingRegisters' &&
+			return compactRef(object) && request.relationKind === 'documentPostingRegisters' &&
 				(request.direction === 'incoming' || request.direction === 'outgoing');
 		}
 		case 'readTarget':
 		case 'readConfiguration': return true;
 		case 'readMetadataOwner': return Object.keys(request).length === 1;
-		case 'readMetadataMembers': return validMetadataRef(request.object) &&
+		case 'readMetadataMembers': return compactRef(request.object) &&
 			(request.section === undefined || typeof request.section === 'string' && metadataIdentifier.test(request.section)) &&
 			(request.selection === undefined || validMembersSelection(request.selection)) &&
 			(request.knownNames === undefined || (request.selection?.select === 'names' ? request.knownNames === true :
@@ -151,7 +158,8 @@ export function validRequest(request: SourceRequest): boolean {
 				[...request.knownMembers].every(key => typeof key === 'string' && /^[a-f0-9]{24}$/u.test(key))) &&
 			Object.keys(request).every(key => ['kind', 'object', 'section', 'selection', 'knownNames', 'knownMembers'].includes(key));
 		case 'resolveMetadataType': return Object.keys(request).length === 2 &&
-			(validTypeDescription(request.description) || validMetadataTypeAddress(request.description));
+			(validTypeDescription(request.description) || validMetadataTypeAddress(request.description) &&
+				(!validMetadataRef(request.description.object) || compactRef(request.description.object)));
 		case 'readQueryTable': return Array.isArray(request.name) && request.name.length >= 2 &&
 			request.name.every(part => typeof part === 'string' && metadataIdentifier.test(part)) &&
 			(request.full === undefined || request.full === true) && (request.typesOnly === undefined || request.typesOnly === true && request.full === true) &&

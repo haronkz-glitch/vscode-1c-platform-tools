@@ -10,7 +10,7 @@ const ambiguousMember: MetadataIncomplete = { key: 'metadata-member-ambiguous', 
 const standardMember: MetadataIncomplete = { key: 'metadata-standard-member', reason: 'Не подтверждена применимость стандартного реквизита.' };
 
 export async function projectMembers(fields: readonly DeclaredMember[], complete: boolean, selection: MetadataMembersSelection | undefined,
-	resolve: (field: DeclaredMember) => Promise<MetadataMember>): Promise<MetadataMembersReadResult> {
+	resolve: (field: DeclaredMember) => Promise<MetadataMember>, conflicts: readonly string[] = []): Promise<MetadataMembersReadResult> {
 	const byName = new Map<string, Set<DeclaredMember>>();
 	for (const field of fields) {
 		for (const name of [field.name, ...field.aliases]) {
@@ -20,10 +20,11 @@ export async function projectMembers(fields: readonly DeclaredMember[], complete
 			matches.add(field);
 		}
 	}
+	for (const name of conflicts) { byName.set(name, new Set()); }
 	const match = (name: string): { presence: MetadataPresenceAlternative; field?: DeclaredMember } => {
 		const matches = byName.get(name.toLowerCase());
-		if (!matches?.size) { return { presence: complete ? { state: 'absent' } : { state: 'unknown', incomplete: metadataCompositionIncomplete } }; }
-		if (matches.size > 1) { return { presence: { state: 'unknown', incomplete: ambiguousMember } }; }
+		if (!matches) { return { presence: complete ? { state: 'absent' } : { state: 'unknown', incomplete: metadataCompositionIncomplete } }; }
+		if (matches.size !== 1) { return { presence: { state: 'unknown', incomplete: ambiguousMember } }; }
 		const [field] = matches;
 		if (field.availability === 'unknown') {
 			return { presence: { state: 'unknown', incomplete: field.kind === 'standardAttribute' ? standardMember : metadataCompositionIncomplete } };

@@ -10,11 +10,12 @@ import { objectType, unknownType, valueType } from '../analysis/metadata/resolve
 import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import { SourceDataError, sourceError } from '../core/sourceError';
 import { persistedVersion } from '../core/sourceVersion';
-import type { MetadataResolvedTypeResult, ProjectRef, TargetDescriptor } from '../core/types';
+import type { MetadataObjectIdentity, MetadataProperties, MetadataResolvedTypeResult, ProjectRef, TargetDescriptor } from '../core/types';
 import { bslSource } from './metadataOwnership';
-import { metadataSource } from './metadataInventory';
+import { metadataSource, type Item } from './metadataInventory';
 import type { MetadataSourceProvider } from './metadataSource';
 import { fileUri, sameFile } from './projectSource';
+import { composeQueryTables } from './queryMetadataComposition';
 import { queryTableMatches, queryTables, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
 
 type FileVersion = (uri: string) => Promise<string>;
@@ -35,8 +36,8 @@ export class QueryMetadataSource {
 		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {}
 
 	async read(project: ProjectRef, target: TargetDescriptor, name: readonly string[], fileVersion: FileVersion,
-		token: Token, consumer?: object, forMember = false): Promise<QueryTableSchema | undefined> {
-		try { return await this.readOwned(project, target, name, fileVersion, token, consumer, forMember); }
+		token: Token, consumer?: object, forMember = false, local?: MetadataObjectIdentity): Promise<QueryTableSchema | undefined> {
+		try { return await this.readOwned(project, target, name, fileVersion, token, consumer, forMember, local); }
 		catch (error) {
 			checkCancellation(token);
 			throw sourceError(error);
@@ -44,7 +45,7 @@ export class QueryMetadataSource {
 	}
 
 	private async readOwned(project: ProjectRef, target: TargetDescriptor, name: readonly string[], fileVersion: FileVersion,
-		token: Token, consumer: object | undefined, forMember: boolean): Promise<QueryTableSchema | undefined> {
+		token: Token, consumer: object | undefined, forMember: boolean, local?: MetadataObjectIdentity): Promise<QueryTableSchema | undefined> {
 		checkCancellation(token);
 		if (target.projectKey !== project.key || name.length < 2 || name.length > 3 ||
 			!name.every(part => identifier.test(part))) { return undefined; }
@@ -56,36 +57,53 @@ export class QueryMetadataSource {
 		const kind = names?.objects.get(name[0].toLowerCase());
 		if (!names || !kind) { return undefined; }
 		const revision = this.inventoryRevision(project.key);
-		const snapshot = await this.metadata.objects.queryObjects(project, target, `${kind.en}.${name[1]}`, fileVersion, token, consumer);
+		const snapshot = await this.metadata.consumers.queryObjects(project, target, `${kind.en}.${name[1]}`, fileVersion, token, consumer, local);
 		if (!snapshot) { return undefined; }
-		const { item, roots } = snapshot;
+		const { item, group, common } = snapshot;
+		const rootVersions = await captureVersions(snapshot.roots.map(root => root.entry), fileVersion);
+		const readLayer = (item: Item, properties?: MetadataProperties) => this.readLayer(item, properties, {
+			project, snapshot, rootVersions, runtime, runtimeVersion, names, kind, revision, fileVersion, token, forMember,
+		});
+		const schemas = group || common ? await composeQueryTables(item, readLayer, group, common) : await readLayer(item);
+		const matching = schemas?.filter(schema => queryTableMatches(schema, name));
+		if (matching?.length !== 1) { return undefined; }
+		if (local) { return { ...matching[0], owner: local }; }
+		return snapshot.complete ? matching[0] : { ...matching[0], complete: false, nestedTablesComplete: false };
+	}
+
+	private async readLayer(item: Item, properties: MetadataProperties | undefined, context: {
+		project: ProjectRef; snapshot: NonNullable<Awaited<ReturnType<MetadataSourceProvider['consumers']['queryObjects']>>>;
+		rootVersions: ReadonlyMap<string, string>;
+		runtime: MdSparrowRuntime; runtimeVersion: string; names: QueryMetadataNames; kind: { en: string; ru: string };
+		revision: number; fileVersion: FileVersion; token: Token; forMember: boolean;
+	}) {
+		const { project, snapshot, rootVersions, runtime, runtimeVersion, names, kind, revision, fileVersion, token, forMember } = context;
+		const { roots } = snapshot;
 		const owner = item.target;
 		const root = roots.find(root => root.key === owner.sourceKey);
 		const object = owner.metadata;
 		if (!root || !object || object.schemaSupported === false || !owner.name) { return undefined; }
-		const files = new Set(roots.map(root => root.entry));
-		const rootVersions = await captureVersions([...files], fileVersion);
+		const files = new Set(rootVersions.keys());
 		const relative = objectFile(root.format, kind.ru, owner.name);
 		if (!relative || !sameFile(path.join(root.root, relative), object.objectFile)) { return undefined; }
 		files.add(object.objectFile);
-		const objectVersion = await fileVersion(fileUri(object.objectFile));
+		const objectVersion = snapshot.group?.layers.find(layer => layer.item === item)?.version ?? await fileVersion(fileUri(object.objectFile));
 		let accountChart: string | undefined;
-		if (kind.en === 'AccountingRegister' || root.kind === 'extension' && object.targetVersion !== objectVersion) {
-			const { dto } = await this.metadata.read(project, { ...owner,
-				metadata: { ...object, targetVersion: objectVersion, configurationVersion: rootVersions.get(root.entry) } }, token);
-			if (!dto || hasAdoptedProperties(dto, dto.scalars, dto[`${kind.en[0].toLowerCase()}${kind.en.slice(1)}`])) { return undefined; }
+		if (kind.en === 'AccountingRegister' || root.kind === 'extension' && !properties && object.targetVersion !== objectVersion) {
+			const dto = properties ?? (await this.metadata.read(project, { ...owner,
+				metadata: { ...object, targetVersion: objectVersion, configurationVersion: rootVersions.get(root.entry) } }, token)).dto;
+			if (!dto || !properties && hasAdoptedProperties(dto, dto.scalars, dto[`${kind.en[0].toLowerCase()}${kind.en.slice(1)}`])) { return undefined; }
 			const scalars = dto.scalars as Readonly<Record<string, unknown>> | undefined;
 			const chart = scalars?.ChartOfAccounts ?? scalars?.chartOfAccounts;
 			if (typeof chart === 'string' && /^ChartOfAccounts\./iu.test(chart)) { accountChart = chart.slice(chart.indexOf('.') + 1); }
 		}
-		const dependencyRoots = new Set([root.key]);
 		for (const { target: item } of snapshot.dependencies) {
+			if (item.sourceKey !== root.key) { continue; }
 			const common = item.objectType === 'CommonAttribute';
-			const chart = kind.en === 'AccountingRegister' && item.sourceKey === root.key && item.objectType === 'ChartOfAccounts' &&
+			const chart = kind.en === 'AccountingRegister' && item.objectType === 'ChartOfAccounts' &&
 				(!accountChart || accountChart.toLowerCase() === item.name?.toLowerCase());
 			if ((common || chart) && item.metadata) {
 				files.add(item.metadata.objectFile);
-				if (common) { dependencyRoots.add(item.sourceKey); }
 			}
 		}
 		const dependencies = await captureVersions([...files].filter(file => !rootVersions.has(file) && file !== object.objectFile), fileVersion);
@@ -109,10 +127,9 @@ export class QueryMetadataSource {
 				directories.push(path.join(root.root, typeDirectory('ПланСчетов')!));
 			}
 		}
-		const complete = snapshot.complete && dependencyRoots.size === 1;
 		const cacheKey = JSON.stringify(['code-style-query-tables', project.key, owner.sourceKey, object.objectFile,
 			roots.map(root => root.key)]);
-		const salt = [runtime.jarPath, runtimeVersion, schemaVersion ?? root.format, 'ru', String(complete), JSON.stringify([...dependencies])];
+		const salt = [runtime.jarPath, runtimeVersion, schemaVersion ?? root.format, 'ru', JSON.stringify([...dependencies])];
 		const inputFiles = [...files];
 		const currentFingerprint = () => fileFingerprint(inputFiles, salt, directories);
 		const fingerprint = await currentFingerprint();
@@ -130,7 +147,7 @@ export class QueryMetadataSource {
 			if (result.exitCode !== 0) {
 				throw new SourceDataError('sourceReadFailed', `cf-md-query-tables: ${result.stderr.trim() || result.stdout.trim()}`);
 			}
-			return queryTables(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, complete, item.object);
+			return queryTables(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, true, item.object);
 		};
 		const readCached = () => cachedByFiles(cacheKey, inputFiles, salt, read,
 			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
@@ -138,8 +155,7 @@ export class QueryMetadataSource {
 		const tables = forMember ? await read() : await this.readTables(`${cacheKey}:${revision}:${fingerprint}`, readCached, token);
 		if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
 		await assertSnapshot();
-		const matching = tables?.filter(schema => queryTableMatches(schema, name));
-		return matching?.length === 1 ? matching[0] : undefined;
+		return tables;
 	}
 
 	private names(runtime: MdSparrowRuntime, version: string): Promise<QueryMetadataNames | undefined> {
@@ -162,7 +178,7 @@ export class QueryMetadataSource {
 			!['InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister'].includes(table.owner.kind)) {
 			return direct;
 		}
-		const relations = await this.metadata.objects.relations(project, target, table.owner, 'documentPostingRegisters',
+		const relations = await this.metadata.consumers.relations(project, target, table.owner, 'documentPostingRegisters',
 			'incoming', fileVersion, token, consumer);
 		if (relations.status !== 'ready' || !relations.objects.length) { return direct; }
 		const alternatives = relations.objects.map(object => objectType('reference', object));

@@ -46,6 +46,11 @@ export function order(a: MetadataObjectIdentity, b: MetadataObjectIdentity): num
 	return compareText(a.fullName, b.fullName) || compareText(a.targetKey, b.targetKey);
 }
 
+export function topLevel(source: SourceRef, target: TargetDescriptor): boolean {
+	const segments = path.relative(source.root, target.metadata!.objectFile).split(path.sep);
+	return segments.length === (source.format === 'edt' ? 3 : 2);
+}
+
 export function addItem(index: Index, item: Item): void {
 	const { targetKey, fullName } = item.object;
 	if (index.byKey.has(targetKey)) { return; }
@@ -71,9 +76,7 @@ export class MetadataInventory {
 		const objects: MetadataObjectIdentity[] = [];
 		for (const { object, target } of local.byKey.values()) {
 			checkCancellation(token);
-			if (object.kind !== kind) { continue; }
-			const segments = path.relative(source.root, target.metadata!.objectFile).split(path.sep);
-			if (segments.length === (source.format === 'edt' ? 3 : 2)) { objects.push(object); }
+			if (object.kind === kind && topLevel(source, target)) { objects.push(object); }
 		}
 		if (!objects.length && !isMetadataObjectType(kind)) {
 			return { status: 'skipped', reason: 'Неизвестный вид метаданных.' };

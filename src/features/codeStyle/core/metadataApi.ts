@@ -11,7 +11,7 @@ import type { MetadataAlternativeSelection, MetadataApi, MetadataMembersReadResu
 const skipped = { status: 'skipped', reason: 'Цель, объект или описание типа метаданных недоступны.' } as const;
 
 export function metadataReference(ref: MetadataObjectRef): MetadataObjectRef {
-	return typeof ref === 'string' ? ref : { sourceKey: ref.sourceKey, targetKey: ref.targetKey };
+	return typeof ref === 'string' ? ref : { sourceKey: ref.sourceKey, targetKey: ref.targetKey, ...(ref.view && { view: ref.view }) };
 }
 
 export function rememberMetadataTypes(value: unknown, types: WeakSet<object>): void {
@@ -53,10 +53,15 @@ export function metadataMethods(target: TargetDescriptor, ruleId: string, source
 			return validMetadataRef(ref) ? read(scoped.readOwner(ref, undefined, selection)) : skipped;
 		})())) as MetadataApi['members'];
 	return {
-		list: kind => track((async () => {
+		list: (kind, options) => track((async () => {
 			assertActive();
+			if (options !== undefined && (!options || options.view !== 'composed' ||
+				!Object.hasOwn(options, 'view') || Object.keys(options).length !== 1)) {
+				return skipped;
+			}
 			return supported && typeof kind === 'string' && metadataIdentifier.test(kind)
-				? await read(source(ruleId, { kind: 'listMetadata', objectType: kind }) as Promise<MetadataObjectListResult>) : skipped;
+				? await read(source(ruleId, { kind: 'listMetadata', objectType: kind,
+					...(options && { view: 'composed' }) }) as Promise<MetadataObjectListResult>) : skipped;
 		})()),
 		properties: (ref, selection) => track((async () => {
 			assertActive();

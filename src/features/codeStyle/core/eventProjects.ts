@@ -354,6 +354,14 @@ export class EventProjects implements vscode.Disposable {
 		if (old) {
 			const previousOwner = ownerOf(previous);
 			const currentOwner = ownerOf([...sources, ...unconfirmed]);
+			// Новый источник ещё не мог попасть в зависимости прежнего снимка.
+			const added = sources.filter(source => (source.kind === 'extension' || source.kind === 'configuration') &&
+				!old.paths.roots.some(root => root.key === source.key));
+			for (const root of old.paths.roots) {
+				if ((root.kind === 'configuration' || root.kind === 'extension') && added.some(source => source.format === root.format)) {
+					this.store.invalidateInventory(vscode.Uri.file(root.entry).toString());
+				}
+			}
 			const owns = (file: string, key: string | undefined): boolean => key !== undefined &&
 				!project.excludedRoots.some(root => sameOrUnder(file, root)) && currentOwner(file) === key;
 			this.store.invalidateLayout(project.key, (target, dependencies) => {

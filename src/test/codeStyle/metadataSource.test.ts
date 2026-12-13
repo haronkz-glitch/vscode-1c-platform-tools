@@ -19,6 +19,9 @@ import type { MdSparrowParams } from '../../features/metadata/mdSparrowParams';
 import { logger } from '../../shared/logger';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
 import * as metadataInventory from '../../features/codeStyle/sources/metadataInventory';
+import * as metadataConsumers from '../../features/codeStyle/sources/metadataConsumers';
+import * as metadataComposition from '../../features/codeStyle/sources/metadataComposition';
+import * as metadataLayers from '../../features/codeStyle/sources/metadataLayers';
 import * as metadataObjectSource from '../../features/codeStyle/sources/metadataObjectSource';
 import * as metadataOwnership from '../../features/codeStyle/sources/metadataOwnership';
 import { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
@@ -46,6 +49,9 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 	let read = async (op: unknown) => ({ exitCode: 0, stdout: op === 'cf-md-object-get' ? dto : '{"name":"Test","version":"1.0"}', stderr: '' });
 	const dependencies: Record<string, unknown> = {
 		'./metadataObjectSource': metadataObjectSource,
+		'./metadataComposition': metadataComposition,
+		'./metadataLayers': metadataLayers,
+		'./metadataConsumers': metadataConsumers,
 		'./metadataOwnership': metadataOwnership,
 		'./metadataInventory': metadataInventory,
 		'./queryMetadataSource': { QueryMetadataSource },

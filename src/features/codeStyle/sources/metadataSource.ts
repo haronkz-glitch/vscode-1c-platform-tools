@@ -2,7 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { COMMON_MODULES_DIRECTORY, objectFileInDirectory } from '../../../shared/objectPaths';
 import { externalEntry, sameOrUnder, sourceEntry } from '../../../shared/projectLayout';
-import { isAdopted } from '../../metadata/isAdopted';
+import { matchesOriginal, ownership } from './metadataLayers';
 import { loadProjectMetadataTree, MetadataTreeChangedError, type MetadataItemDto, type MetadataSourceDto } from '../../metadata/metadataTreeService';
 import { ensureMdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../metadata/mdSparrowParams';
@@ -17,6 +17,8 @@ import {
 import { RoleRightsSource } from './roleRightsSource';
 import { baseConfiguration, bslSource } from './metadataOwnership';
 import { MetadataInventory } from './metadataInventory';
+import { MetadataComposition } from './metadataComposition';
+import { MetadataConsumers } from './metadataConsumers';
 import { MetadataObjectSource } from './metadataObjectSource';
 import { QueryMetadataSource } from './queryMetadataSource';
 import { metadataIdentifier } from '../core/targetData';
@@ -74,7 +76,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		readonly inventory: Promise<SourceInventory>;
 	}>();
 	readonly inventory: MetadataInventory;
-	readonly listMetadata: MetadataInventory['list'];
+	readonly listMetadata: MetadataComposition['list'];
 	readonly resolveRole: MetadataInventory['resolveRole'];
 	readonly readRoleRights: NonNullable<SourceProvider['readRoleRights']>;
 	readonly readMetadataProperties: NonNullable<SourceProvider['readMetadataProperties']>;
@@ -82,20 +84,24 @@ export class MetadataSourceProvider implements SourceProvider {
 	readonly readMetadataOwner: NonNullable<SourceProvider['readMetadataOwner']>;
 	readonly readMetadataMembers: NonNullable<SourceProvider['readMetadataMembers']>;
 	readonly resolveMetadataType: NonNullable<SourceProvider['resolveMetadataType']>;
+	readonly composition: MetadataComposition;
+	readonly consumers: MetadataConsumers;
 	readonly objects: MetadataObjectSource;
 	readonly queryMetadata: QueryMetadataSource;
 	constructor(private readonly extensionContext: vscode.ExtensionContext,
 		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {
 		this.inventory = new MetadataInventory(this, inventoryRevision);
 		this.queryMetadata = new QueryMetadataSource(extensionContext, this, inventoryRevision);
-		this.listMetadata = this.inventory.list.bind(this.inventory);
 		this.resolveRole = this.inventory.resolveRole.bind(this.inventory);
 		const rights = new RoleRightsSource(extensionContext, this, inventoryRevision);
 		this.readRoleRights = rights.read.bind(rights);
-		const objects = this.objects = new MetadataObjectSource(extensionContext, this, inventoryRevision);
+		const composition = this.composition = new MetadataComposition(extensionContext, this, inventoryRevision);
+		const consumers = this.consumers = new MetadataConsumers(this, inventoryRevision);
+		const objects = this.objects = new MetadataObjectSource(this, inventoryRevision);
+		this.listMetadata = composition.list.bind(composition);
 		this.readMetadataProperties = objects.properties.bind(objects);
-		this.readMetadataRelations = objects.relations.bind(objects);
-		this.readMetadataOwner = objects.owner.bind(objects);
+		this.readMetadataRelations = consumers.relations.bind(consumers);
+		this.readMetadataOwner = composition.owner.bind(composition);
 		this.readMetadataMembers = objects.members.bind(objects);
 		this.resolveMetadataType = objects.type.bind(objects);
 	}
@@ -329,9 +335,7 @@ export class MetadataSourceProvider implements SourceProvider {
 			if (paths.sourceForFile(baseFile)?.key !== base.key) { return undefined; }
 			const original = await this.readCommonModule(project, base, name, baseFile, fileVersion, token);
 			if (!original) { return undefined; }
-			const reference = flags.extendedConfigurationObject;
-			if (typeof reference === 'string' && typeof original.uuid === 'string' &&
-				reference.toLowerCase() !== original.uuid.toLowerCase()) { return undefined; }
+			if (!matchesOriginal(original.uuid, local.references)) { return undefined; }
 			flags = original.flags;
 		}
 		const boolean = (key: string) => typeof flags[key] === 'boolean' ? flags[key] : undefined;
@@ -357,13 +361,9 @@ export class MetadataSourceProvider implements SourceProvider {
 		if (!dto || typeof dto.kind !== 'string' || dto.kind.toLowerCase() !== 'commonmodule' || dto.internalName !== name) { return undefined; }
 		const flags = dto.commonModule;
 		if (!isRecord(flags)) { return undefined; }
-		const scalars = isRecord(dto.scalars) ? dto.scalars : {};
-		const belonging = [flags.objectBelonging, dto.objectBelonging, scalars.objectBelonging, scalars.ObjectBelonging]
-			.filter(value => value !== undefined && value !== null);
-		if (source.kind === 'extension' && !belonging.length) { return undefined; }
-		const adopted = source.kind === 'extension' && belonging.every(isAdopted);
-		if (!adopted && !belonging.every(value => typeof value === 'string' && /^(own|native)$/iu.test(value))) { return undefined; }
-		return { flags, adopted, uuid: dto.uuid };
+		const { explicit, adopted, own, references } = ownership(dto, 'CommonModule');
+		if (source.kind === 'extension' ? !explicit || !adopted && !own : !own) { return undefined; }
+		return { flags, adopted, references, uuid: dto.uuid };
 	}
 
 	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot> {

@@ -48,7 +48,7 @@ export function scopedMembers(read: Read) {
 	const selected = new Map<string, Map<string, Promise<MetadataMembersReadResult>>>();
 	const fullSchemas = new Map<string, Extract<MetadataMembersResult, { status: 'ready' }>>();
 	const readOwner: Read = async (ref, section, selection) => {
-		const owner = JSON.stringify([typeof ref === 'string' ? ref.toLowerCase() : [ref.sourceKey, ref.targetKey], section?.toLowerCase()]);
+		const owner = JSON.stringify([typeof ref === 'string' ? ref.toLowerCase() : [ref.sourceKey, ref.targetKey, ref.view], section?.toLowerCase()]);
 		const scope = owner + (selection?.select ?? '');
 		const full = fullSchemas.get(owner);
 		if (full && selection?.select === 'names') {

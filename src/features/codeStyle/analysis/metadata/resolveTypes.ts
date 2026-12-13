@@ -144,7 +144,7 @@ export function unionTypes(types: readonly MetadataValueType[], extra: readonly 
 export function objectType(kind: 'reference' | 'object' | 'table' | 'row', object: MetadataObjectIdentity, section?: string): MetadataTypeAlternative {
 	const name = kind === 'reference' ? `cfg:${object.kind}Ref.${object.name}` : kind === 'object' ?
 		`cfg:${object.kind}Object.${object.name}` : `${object.fullName}.${section}`;
-	return { key: `${kind}:${object.targetKey}${section ? ':' + section.toLowerCase() : ''}`, kind, name, object,
+	return { key: `${kind}:${object.targetKey}${object.view ? ':' + object.view : ''}${section ? ':' + section.toLowerCase() : ''}`, kind, name, object,
 		metadataKind: object.kind, ...(kind === 'reference' && { queryName: object.displayName }), ...(section && { section }) };
 }
 
@@ -156,7 +156,7 @@ export interface MetadataTypeLookup {
 	identity?(kind: string, name: string): Promise<MetadataObjectIdentity | undefined>;
 	enumerate?(kind?: string): Promise<{ readonly objects: readonly MetadataObjectIdentity[]; readonly complete: boolean }>;
 	definition?(name: string): Promise<(MetadataTypeDescription & { compositions?: readonly MetadataTypeComposition[] }) | undefined>;
-	definitionVersion?(name: string, nested: boolean): Promise<void>;
+	embeddedDefinition?(name: string, nested: boolean): Promise<MetadataTypeDescription | undefined>;
 	checkCancellation?(): void;
 }
 
@@ -198,8 +198,11 @@ export async function resolveValueType(
 			const ref = referenceKinds.get(lower), object = objectKinds.get(lower);
 			const objectName = parts.join('.');
 			if (entry.kind === 'opaque') {
-				const definitions = entry.definition || id && uuid.test(key) ? local.get(key) ?? nested?.get(key) ?? [] : [];
-				if (definitions.length && entry.definition) { await lookup.definitionVersion?.(name, !!nested && !local.has(key)); }
+				let definitions: readonly MetadataTypeDescription[] = entry.definition || id && uuid.test(key) ? local.get(key) ?? nested?.get(key) ?? [] : [];
+				if (definitions.length && entry.definition) {
+					const effective = await lookup.embeddedDefinition?.(name, !!nested && !local.has(key));
+					if (effective) { definitions = [effective]; }
+				}
 				const exported = definitions.length || id || !entry.definition ? undefined : await lookup.definition?.(name);
 				const available = exported ? [exported] : definitions;
 				if (available.length) {

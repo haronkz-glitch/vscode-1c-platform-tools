@@ -30,7 +30,7 @@ export interface QueryTableSchema {
 	readonly complete: boolean;
 	readonly fields: readonly QueryTableField[];
 	readonly parameters: readonly QueryTableParameter[];
-	/** Табличные части владельца из того же ответа md-sparrow. */
+	/** Табличные части из схем подтверждённых источников владельца. */
 	readonly nestedTables?: readonly QueryTableSchema[];
 	/** Полнота списка частей учитывается независимо от обычных полей. */
 	readonly nestedTablesComplete?: boolean;

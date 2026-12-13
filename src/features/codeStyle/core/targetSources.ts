@@ -225,7 +225,7 @@ export class TargetSources {
 			const unavailable = { status: 'skipped' as const, reason: 'Источник метаданных недоступен.' };
 			const result = (async (): Promise<SourceValue> => {
 				switch (req.kind) {
-					case 'listMetadata': return await provider.listMetadata?.(project, target, req.objectType, fileVersion, runToken) ?? unavailable;
+					case 'listMetadata': return await provider.listMetadata?.(project, target, req.objectType, fileVersion, runToken, req.view) ?? unavailable;
 					case 'readMetadataProperties':
 						return await provider.readMetadataProperties?.(project, target, req.object, fileVersion, runToken, dependencies, req.selection) ?? unavailable;
 					case 'readMetadataRelations':

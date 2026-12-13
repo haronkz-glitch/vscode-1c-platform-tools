@@ -25,3 +25,16 @@ export function baseConfiguration(project: ProjectRef, source: SourceRef, paths:
 	});
 	return base ? candidates.find(root => sameFile(path.dirname(root.root), base)) : undefined;
 }
+
+export function compositionSources(project: ProjectRef, source: SourceRef, paths: PreparedProjectSources, local?: string) {
+	const base = source.kind === 'configuration' ? source : baseConfiguration(project, source, paths);
+	const roots = base ? [base] : source.kind === 'extension' ? [source] : [];
+	const unconfirmedSources = new Set<string>();
+	for (const root of paths.roots) {
+		if (!base || root.kind !== 'extension' || root.format !== base.format || local && root.key !== local) { continue; }
+		const owner = baseConfiguration(project, root, paths);
+		if (!owner) { unconfirmedSources.add(root.key); }
+		else if (owner.key === base.key) { roots.push(root); }
+	}
+	return { roots: local ? roots.filter(root => root.key === local) : roots, unconfirmedSources };
+}

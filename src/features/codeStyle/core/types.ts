@@ -96,7 +96,15 @@ export type MetadataProperties = Readonly<Record<string, unknown>> & {
 	{ readonly kind: string; readonly internalName: string; readonly commonModule?: Readonly<Record<string, unknown>> }
 );
 
+export interface MetadataProvenance {
+	readonly matchedByName?: readonly string[];
+	readonly scope: 'sources' | 'local';
+	readonly sources: readonly MetadataObjectIdentity[];
+	readonly issues: readonly string[];
+}
 export interface MetadataObjectIdentity {
+	readonly view?: 'local';
+	readonly provenance?: MetadataProvenance;
 	readonly sourceKey: string;
 	readonly targetKey: string;
 	readonly kind: string;
@@ -105,7 +113,7 @@ export interface MetadataObjectIdentity {
 	readonly displayName: string;
 	readonly uri: string;
 }
-export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey'>;
+export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey' | 'view'>;
 export type MetadataRepresentation = 'reference' | 'object';
 export interface MetadataTypeAddress {
 	readonly object: MetadataObjectRef | { readonly kind: string; readonly name: string };
@@ -127,7 +135,7 @@ export type MetadataObjectListResult = MetadataSkipped |
 		readonly incomplete: { readonly key: string; readonly reason: string } };
 
 export interface MetadataApi {
-	list(kind: string): Promise<MetadataObjectListResult>;
+	list(kind: string, options?: { readonly view: 'composed' }): Promise<MetadataObjectListResult>;
 	owner(): Promise<MetadataResult<{ readonly object: MetadataObjectIdentity; readonly moduleKind?: string }>>;
 	members(objectOrType: MetadataObjectRef | MetadataValueType): Promise<MetadataMembersResult>;
 	members(objectOrType: MetadataObjectRef | MetadataValueType, selection: { readonly select: 'names' }): Promise<MetadataNamesResult>;
@@ -148,13 +156,15 @@ export interface MetadataApi {
 }
 
 type MetadataReady = {
+	readonly provenance?: MetadataProvenance;
 	readonly status: 'ready';
 	readonly object: MetadataObjectIdentity;
 	readonly complete: boolean;
 	readonly incomplete?: { readonly key: string; readonly reason: string };
 };
 export type MetadataRelationsReadResult = MetadataSkipped | (MetadataReady & { readonly objects: readonly MetadataObjectIdentity[] });
-export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties });
+export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties;
+	readonly propertyOrigins?: Readonly<Record<string, MetadataObjectIdentity>> });
 export type MetadataMembersResult = MetadataResult<{ readonly members: readonly MetadataMember[];
 	readonly coverage?: readonly MetadataMemberResolution[];
 	readonly unresolvedNames?: readonly { readonly name: string; readonly incomplete: MetadataIncomplete }[];
@@ -208,7 +218,7 @@ export interface SourceProvider {
 	resolveMetadataType?(project: ProjectRef, target: TargetDescriptor, description: MetadataTypeDescription | MetadataTypeAddress, fileVersion: (uri: string) => Promise<string>,
 		token: vscode.CancellationToken, consumer?: object): Promise<MetadataResolvedTypeResult>;
 	listMetadata?(project: ProjectRef, target: TargetDescriptor, kind: string,
-		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<MetadataObjectListResult>;
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, view?: 'composed'): Promise<MetadataObjectListResult>;
 	resolveRole?(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<TargetDescriptor | undefined>;
 	readRoleRights?(project: ProjectRef, target: TargetDescriptor,

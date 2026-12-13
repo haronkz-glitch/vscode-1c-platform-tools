@@ -54,6 +54,7 @@ export function metadataWriter(write: Environment['write'], format: 'designer' |
 		const group = kind === 'Configuration' ? '' : kind + 's/';
 		return format === 'designer' ? write(group + name + '.xml',
 			'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" ' +
+			'xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" ' +
 			`xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.21"><${kind} uuid="${uuid}"><Properties>` +
 			`<Name>${kind === 'Configuration' ? 'Test' : name}</Name>${properties}</Properties><ChildObjects>${children}</ChildObjects></${kind}></MetaDataObject>`)
 			: write(`src/${group}${name}/${name}.mdo`,
@@ -158,6 +159,10 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 	const explicit = await run('Native', true);
 	assert.equal(explicit.issues.length, 1);
 	assert.equal(canonicalFileUri(explicit.issues[0].location.uri), rightsUri);
+	await write(native, rightsXml(false, { 'Catalog.Extra': { InteractiveDelete: true } }));
+	const baseOnly = await run('Native', true);
+	assert.equal(baseOnly.issues.length, 1);
+	assert.match(baseOnly.issues[0].message, /Справочник\.Extra.*\(явно\)/u);
 }
 
 export function roleGit({ root, project, store }: Environment) {

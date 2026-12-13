@@ -52,6 +52,16 @@ const check = async (context) => {
 	// @ts-expect-error старый вход удалён
 	context.readBslMetadata('Catalog', 'Example');
 	const owner = await context.metadata.owner();
+	const composed = await context.metadata.list('Catalog', { view: 'composed' });
+	if (composed.status === 'ready') {
+		for (const catalog of composed.objects) {
+			catalog.provenance?.sources.map(source => source.sourceKey);
+			await context.metadata.properties({ ...catalog, view: 'local' });
+			await context.metadata.members({ ...catalog, view: 'local' }, { select: 'names' });
+		}
+	}
+	// @ts-expect-error состав исходников не гарантирует активность расширений в базе
+	await context.metadata.list('Catalog', { view: 'active' });
 	if (owner.status === 'ready') {
 		const presence = await context.metadata.members(owner.object, { select: 'presence', names: ['ИНН'] });
 		if (presence.status === 'ready' && presence.fields.length) {

@@ -14,6 +14,7 @@ import { metadataSource } from '../../features/codeStyle/sources/metadataInvento
 import * as ownership from '../../features/codeStyle/sources/metadataOwnership';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import * as dto from '../../features/codeStyle/sources/queryMetadataDto';
+import * as composition from '../../features/codeStyle/sources/queryMetadataComposition';
 import type { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, environment, type Environment, token } from './helpers';
@@ -32,7 +33,7 @@ async function querySource(e: Environment, dictionary?: {
 	const object = name.join('.');
 	const target = { ...e.target, sourceKind: 'metadata' as const, objectType: kind.en, name: name[1],
 		uri: projects.fileUri(objectFile), metadata: { objectFile, configurationFile, schemaVersion: 'V2_17' } };
-	metadata.objects.queryObjects = async () => ({
+	metadata.consumers.queryObjects = async () => ({
 		complete: true, roots: projects.sourceRoots(e.project), dependencies: [],
 		item: { target, object: { ...target, kind: kind.en, fullName: `${kind.en}.${name[1]}`, displayName: object } },
 	});
@@ -46,6 +47,7 @@ async function querySource(e: Environment, dictionary?: {
 		'../core/sourceError': errors, '../core/sourceVersion': versions, './projectSource': projects,
 		'./metadataOwnership': ownership, '../analysis/metadata/resolveTypes': metadataTypes,
 		'./metadataInventory': { metadataSource },
+		'./queryMetadataComposition': composition,
 		'../../metadata/isAdopted': adoption, '../../metadata/mdSparrowSchemaVersion': {},
 		'../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
 		'./queryMetadataDto': { ...dto, readQueryMetadataNames: async () => {

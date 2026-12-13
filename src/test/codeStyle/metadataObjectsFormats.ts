@@ -37,18 +37,28 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 	await fs.writeFile(path.join(dir, 'Configuration.xml'), adopted('Configuration', 'Ext', '<Document>Sale</Document>'));
 	await fs.writeFile(path.join(dir, 'Documents/Sale.xml'), adopted('Document', 'Sale'));
 	const links = await provider.readMetadataRelations(project, role, info, relation, 'incoming', persistedVersion, token);
-	assert.ok(links.status === 'ready' && !links.complete && links.incomplete?.key);
+	assert.ok(links.status === 'ready' && links.complete);
+	assert.deepEqual(links.objects.map(object => object.name), ['Sale']);
 	const sale = await provider.readMetadataProperties(project, role, 'Document.Sale', persistedVersion, token);
-	assert.ok(sale.status === 'skipped' || (!sale.complete && !sale.properties));
+	assert.ok(sale.status === 'ready' && sale.complete && sale.properties?.document?.postInPrivilegedMode);
 	const local = await provider.listMetadata(project, role, 'Document', persistedVersion, token);
 	assert.ok(local.status === 'ready' && local.complete);
 	assert.ok(local.objects.some(object => object.name === 'Sale'));
 	assert.ok(local.objects.every(object => object.sourceKey === role.sourceKey));
+	const register = await provider.readMetadataProperties(project, role, info, persistedVersion, token);
+	assert.ok(register.status === 'ready');
+	const localLinks = await provider.readMetadataRelations(project, role, { ...register.object, view: 'local' },
+		relation, 'incoming', persistedVersion, token);
+	assert.ok(localLinks.status === 'ready' && localLinks.complete);
+	assert.deepEqual(localLinks.objects.map(object => [object.name, object.view]), [['Sale', 'local']]);
+	const localSale = await provider.readMetadataProperties(project, role, localLinks.objects[0], persistedVersion, token);
+	assert.ok(localSale.status === 'ready' && localSale.provenance?.scope === 'local');
+	assert.deepEqual(localSale.provenance.sources.map(source => source.sourceKey), [role.sourceKey]);
 	const effective = await provider.resolveMetadataType(project, role, { types: ['cfg:DocumentRef.Sale', 'xs:string'] },
 		persistedVersion, token);
-	assert.ok(effective.status === 'ready' && !effective.complete);
+	assert.ok(effective.status === 'ready' && effective.complete);
 	assert.ok(effective.type.alternatives.some(type => type.name === 'xs:string'));
-	assert.ok(effective.type.alternatives.every(type => type.name !== 'cfg:DocumentRef.Sale' || !type.object));
+	assert.ok(effective.type.alternatives.some(type => type.name === 'cfg:DocumentRef.Sale' && type.object?.sourceKey === role.sourceKey));
 }
 
 export async function metadataFixture(e: Environment, format: 'designer' | 'edt') {

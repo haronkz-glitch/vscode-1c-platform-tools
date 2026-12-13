@@ -24,7 +24,7 @@ import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner'
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { effective, environment, token } from './helpers';
-import { metadataRuntime } from './roleRightsFormats';
+import { metadataRuntime, metadataWriter } from './roleRightsFormats';
 
 const requireFile = createRequire(__filename);
 const rulePath = fixturePath('codeStyle', 'issue51-members.cjs');
@@ -52,6 +52,51 @@ async function addDefinitions(e: Awaited<ReturnType<typeof environment>>, count:
 }
 
 suite('Code Style #51: выборка реквизитов', () => {
+	test('#52: переопределение в CFE заменяет встроенный состав определяемого типа', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(60_000);
+		const e = await environment();
+		const config = metadataRuntime(e.root, jar);
+		try {
+			await fs.cp(fixture, e.dir, { recursive: true });
+			await addDefinitions(e, 1);
+			const dir = e.dir + '.Extension';
+			e.project.layout.extensions.push({ dir, name: 'Extension', format: 'designer', isExtension: true });
+			const write = metadataWriter((file, text) => e.write(path.relative(e.dir, path.join(dir, file)), text), 'designer');
+			const adopted = '<ObjectBelonging>Adopted</ObjectBelonging>';
+			await write('Configuration', 'Configuration', 1, '<DefinedType>Отдельный1</DefinedType>', adopted);
+			const file = await write('DefinedType', 'Отдельный1', 2, '', adopted);
+			const source = 'cfg:DefinedType.Отдельный1';
+			const provider = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root));
+			const read = provider.read.bind(provider);
+			let type = 'xs:string';
+			// У Designer 0.8.0 нет свойства типа в cf-md-object-get. Проверяем контракт при его наличии.
+			provider.read = async (...args) => {
+				const result = await read(...args);
+				if (args[1].sourceRoot !== dir) { return result; }
+				return { ...result, dto: { kind: 'definedType', internalName: 'Отдельный1', objectBelonging: 'Adopted',
+					definedType: { propertyStates: { type: 'Extended' }, type: { types: [type] } } } };
+			};
+			const check = async () => {
+				const dependencies = new Set<string>();
+				const result = await provider.objects.type(e.project, e.target, { typeSets: [source] },
+					uri => { dependencies.add(uri); return persistedVersion(uri); }, token, {}, [{ source, types: ['xs:decimal'] }]);
+				assert.ok(result.status === 'ready' && result.complete);
+				assert.deepEqual(result.type.alternatives.map(value => value.name), [type]);
+				assert.ok(dependencies.has(fileUri(file)));
+			};
+			await check();
+			type = 'xs:boolean';
+			await fs.appendFile(file, '\n');
+			await check();
+		} finally {
+			config.mock.restore();
+			await stopMdSparrowResidents();
+			await e.cleanup();
+		}
+	});
+
 	test('Состав определяемого типа из схемы владельца доступен metadata.members и #25', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); }
@@ -273,7 +318,18 @@ suite('Code Style #51: выборка реквизитов', () => {
 					});
 					const projections = ['empty', 'presence', 'types', 'names', 'full'];
 					if (width === 1) { projections.push('compound'); }
-					for (const select of projections) {
+					for (const mode of [...projections, 'layered-presence', 'layered-types']) {
+						if (mode === 'layered-presence') {
+							for (let index = 1; index <= 3; index++) {
+								const dir = path.join(e.root, 'Ext' + index, 'configuration');
+								e.project.layout.extensions.push({ dir, name: 'Ext' + index, format: 'designer', isExtension: true });
+								const write = metadataWriter((file, text) => e.write(path.relative(e.dir, path.join(dir, file)), text), 'designer');
+								const adopted = '<ObjectBelonging>Adopted</ObjectBelonging>';
+								await write('Configuration', 'Configuration', index, '<Catalog>Номенклатура</Catalog>', adopted);
+								await write('Catalog', 'Номенклатура', 10 + index, '', adopted);
+							}
+						}
+						const select = mode.replace('layered-', '');
 						const settings = { [rule.id]: { ...effective, options: { select, width } } };
 						inbound.mock.resetCalls();
 						outbound.mock.resetCalls();
@@ -312,12 +368,13 @@ suite('Code Style #51: выборка реквизитов', () => {
 						if (select === 'presence' || select === 'types') {
 							assert.ok(!JSON.stringify(replies).includes('Сосед'));
 							const measured = { bytes, dependencies, responses: replies.length };
-							if (width === 1) { samples.set(select, measured); }
-							else { assert.deepEqual(measured, samples.get(select)); }
+							assert.equal(dependencies.length, (e.project.layout.extensions.length + 1) * 2);
+							if (width === 1) { samples.set(mode, measured); }
+							else { assert.deepEqual(measured, samples.get(mode)); }
 						}
 						const host = await engine.checkTarget(e.project, e.target, bsl, [rule], settings, token, () => 0);
 						assert.deepEqual(host.pairs, result.pairs);
-						console.log('Issue51 members ' + JSON.stringify({ select, width, bytes, requests: requests.length,
+						console.log('Issue51 members ' + JSON.stringify({ select: mode, width, bytes, requests: requests.length,
 							neighborReads, dependencies: dependencies.length, absentDependencies: dependencies.filter(([, missing]) => missing).length, elapsedMs }));
 					}
 				} finally {

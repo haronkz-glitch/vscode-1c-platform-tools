@@ -25,7 +25,7 @@ export function metadataMemberTransport(source: RequestSource): RequestSource {
 	return async (id, request) => {
 		if (request.kind !== 'readMetadataMembers') { return source(id, request); }
 		const { object, selection, section } = request;
-		const key = JSON.stringify([typeof object === 'string' ? object.toLowerCase() : [object.sourceKey, object.targetKey], section?.toLowerCase()]);
+		const key = JSON.stringify([typeof object === 'string' ? object.toLowerCase() : [object.sourceKey, object.targetKey, object.view], section?.toLowerCase()]);
 		let scope = scopes.get(key);
 		if (!scope) { scopes.set(key, scope = { types: new Map(), presence: new Map() }); }
 		if (selection?.select === 'names') {
