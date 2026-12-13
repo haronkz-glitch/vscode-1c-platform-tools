@@ -3,10 +3,12 @@ import * as vscode from 'vscode';
 import { roleRightsFileOf } from '../../../shared/objectPaths';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
 import { ensureOwnedUri, fileUri, prepareProjectSources, sourceForFile } from '../sources/project/projectSource';
+import { getOrCreate } from '../core/cache';
 import { canonicalFileUri } from '../core/identity';
+import { getOrCreateSource } from '../core/requests/sourceCache';
 import { omittedKnownMembers } from '../core/requests/metadataMemberTransport';
 import { assertSavedCanonical, freezeSnapshot, readPersisted } from '../core/sourceVersion';
-import { isStaleSource, SourceDataError, sourceError } from '../core/sourceError';
+import { SourceDataError, sourceError } from '../core/sourceError';
 import { compareText } from '../core/stableIdentity';
 import { selectRoleRights, validRoleRightsSelection } from '../core/metadata/roleRights';
 import { queryNamesSchema, queryReadKey, querySchemaTypes, type QuerySourceRequest } from '../core/requests/querySourceProjection';
@@ -77,15 +79,12 @@ export class TargetSources {
 	}
 
 	private file(uri: string): RelatedFile {
-		let file = this.related.get(uri);
-		if (!file) {
+		return getOrCreate(this.related, uri, () => {
 			assertSavedCanonical(uri);
 			const generation = uri === this.configuration ? this.configurationGeneration : this.generationOf(uri);
 			const schemaVersion = uri === this.configuration ? this.target.metadata?.configurationVersion : undefined;
-			file = { generation, version: schemaVersion ? Promise.resolve(schemaVersion) : ensureOwnedUri(this.project, uri) };
-			this.related.set(uri, file);
-		}
-		return file;
+			return { generation, version: schemaVersion ? Promise.resolve(schemaVersion) : ensureOwnedUri(this.project, uri) };
+		});
 	}
 
 	private read(token: vscode.CancellationToken, version: string): Promise<TargetSnapshot> {
@@ -99,19 +98,17 @@ export class TargetSources {
 	}
 
 	private readConfiguration(runToken: vscode.CancellationToken): Promise<ConfigurationProperties> {
-		if (!this.configuration || !this.provider.readConfiguration || !this.target.metadata?.configurationVersion) {
+		const { readConfiguration } = this.provider;
+		if (!this.configuration || !readConfiguration || !this.target.metadata?.configurationVersion) {
 			throw new SourceDataError('unsupportedSource', 'Свойства конфигурационного корня недоступны.');
 		}
 		const version = this.target.metadata.configurationVersion;
 		const key = JSON.stringify([this.target.sourceKey, this.configuration, version]);
-		let entry = this.configurations.get(key);
-		if (!entry) {
-			entry = { generation: this.configurationGeneration, version,
-				data: this.provider.readConfiguration(this.project, this.target, runToken).then(freezeSnapshot) };
-			this.configurations.set(key, entry);
-		}
-		this.configurationRead = entry;
-		return entry.data;
+		this.configurationRead = getOrCreate(this.configurations, key, () => ({
+			generation: this.configurationGeneration, version,
+			data: readConfiguration.call(this.provider, this.project, this.target, runToken).then(freezeSnapshot),
+		}));
+		return this.configurationRead.data;
 	}
 
 	private dependencyReader(uris: Set<string>): (raw: string) => Promise<string> {
@@ -137,8 +134,7 @@ export class TargetSources {
 	}
 
 	private documentVersions(snapshot: object, groups: ReadonlySet<string>[]) {
-		let reader = this.documentReaders.get(snapshot);
-		if (!reader) { this.documentReaders.set(snapshot, reader = this.metadataConsumer()); }
+		const reader = getOrCreate(this.documentReaders, snapshot, () => this.metadataConsumer());
 		// Разворачиваем общий набор документов один раз на правило при сборе зависимостей.
 		groups.push(reader.uris);
 		return reader.fileVersion;
@@ -152,16 +148,14 @@ export class TargetSources {
 			role.projectKey !== this.project.key || role.sourceKey !== this.target.sourceKey) {
 			return { snapshot: { status: 'skipped', reason: 'Роль недоступна или неоднозначна.' }, uris: [...resolved] };
 		}
-		let pending = this.rights.get(role.targetKey);
-		if (!pending) {
-			const expected = canonicalFileUri(fileUri(roleRightsFileOf(role.metadata.objectFile)));
+		const { objectFile } = role.metadata;
+		const result = await getOrCreate(this.rights, role.targetKey, () => {
+			const expected = canonicalFileUri(fileUri(roleRightsFileOf(objectFile)));
 			if (sourceForFile(this.project, vscode.Uri.parse(expected).fsPath)?.key !== role.sourceKey) {
 				throw new SourceDataError('unsupportedSource', 'Файл прав вне источника роли.');
 			}
-			pending = this.readRights(role, expected, token);
-			this.rights.set(role.targetKey, pending);
-		}
-		const result = await pending;
+			return this.readRights(role, expected, token);
+		});
 		if (!resolved.size) { return result; }
 		for (const uri of result.uris) { resolved.add(uri); }
 		return { snapshot: result.snapshot, uris: [...resolved] };
@@ -200,8 +194,7 @@ export class TargetSources {
 
 	private async readQuery(req: QuerySourceRequest, token: vscode.CancellationToken): Promise<SourceValue> {
 		const key = queryReadKey(req);
-		let pending = this.queryReads.get(key);
-		if (!pending) {
+		const pending = getOrCreateSource(this.queryReads, key, () => {
 			const consumer = this.metadataConsumer();
 			const { project, target, provider } = this;
 			const result = (async (): Promise<SourceValue> => {
@@ -219,10 +212,8 @@ export class TargetSources {
 				return await provider.readQueryFieldType?.(project, target, schema, field, consumer.fileVersion, token, consumer) ??
 					{ status: 'skipped', reason: 'Источник типов полей недоступен.' };
 			})();
-			pending = { uris: consumer.uris, result };
-			this.queryReads.set(key, pending);
-			result.catch(error => { if (!isStaleSource(error)) { this.queryReads.delete(key); } });
-		}
+			return { uris: consumer.uris, result };
+		});
 		const value = await pending.result;
 		if (req.kind !== 'readQueryTable' || !('schema' in value) || !value.schema) { return value; }
 		if (req.typesOnly) { return { types: querySchemaTypes(value.schema) }; }
@@ -234,8 +225,7 @@ export class TargetSources {
 		ruleId?: string): Promise<SourceValue> {
 		if (!ruleId) { throw new SourceDataError('workerFailed', 'Не указан потребитель метаданных.'); }
 		const key = metadataRequestKey(req)!;
-		let pending = this.metadataReads.get(key);
-		if (!pending) {
+		const pending = getOrCreateSource(this.metadataReads, key, () => {
 			const dependencies = this.metadataConsumer();
 			const groups: ReadonlySet<string>[] = [dependencies.uris];
 			const { fileVersion } = dependencies;
@@ -256,13 +246,9 @@ export class TargetSources {
 					case 'resolveMetadataType':
 						return await provider.resolveMetadataType?.(project, target, req.description, fileVersion, runToken, dependencies) ?? unavailable;
 				}
-			})().catch(error => {
-				if (!isStaleSource(error)) { this.metadataReads.delete(key); }
-				throw error;
-			});
-			pending = { groups, result };
-			this.metadataReads.set(key, pending);
-		}
+			})();
+			return { groups, result };
+		});
 		const result = await pending.result;
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		let dependencies = this.metadataDependencies.get(ruleId);

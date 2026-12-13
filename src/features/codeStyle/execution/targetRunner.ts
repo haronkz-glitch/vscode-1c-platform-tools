@@ -8,6 +8,7 @@ import { targetQuerySemantics } from '../ruleApi/targetQuerySemantics';
 import { unwrapGroups } from '../analysis/sdbl/syntax/queryExpressions';
 import type { QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact, QuerySemanticOptions } from '../analysis/sdbl/semanticTypes';
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/syntax/types';
+import { getOrCreate } from '../core/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { TargetMetadata } from '../ruleApi/metadataApi';
 import type { ConfigurationProperties, DependencySnapshot, TargetSnapshot } from '../contracts/targets';
@@ -142,12 +143,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				const uri = canonical(requested);
 				if (target.sourceKind === 'bsl' && uri === targetUri) { return readBsl(); }
 				usedRelatedUris.add(uri);
-				let snapshot = related.get(uri);
-				if (!snapshot) {
-					snapshot = (source(ruleId, { kind: 'readRelated', uri }) as Promise<DependencySnapshot>).then(freezeSnapshot);
-					related.set(uri, snapshot);
-				}
-				return snapshot;
+				return getOrCreate(related, uri, () =>
+					(source(ruleId, { kind: 'readRelated', uri }) as Promise<DependencySnapshot>).then(freezeSnapshot));
 			})());
 		}
 		const base = { ruleId, definitionRevision, settingsRevision: settings.revision, sourceVersion };

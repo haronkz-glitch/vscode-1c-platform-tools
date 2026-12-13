@@ -11,6 +11,8 @@ import * as queryExpressions from '../../features/codeStyle/analysis/sdbl/syntax
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import type { BslAnalysisResult, BslModuleInfo, CommonModuleFlags } from '../../features/codeStyle/analysis/bsl/types';
 import * as normalization from '../../features/codeStyle/execution/normalizeIssues';
+import * as cache from '../../features/codeStyle/core/cache';
+import * as sourceCache from '../../features/codeStyle/core/requests/sourceCache';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as trust from '../../shared/workspaceTrust';
 import * as objectPaths from '../../shared/objectPaths';
@@ -48,6 +50,7 @@ suite('Code Style: общий контекст BSL', () => {
 	let targetRunner: typeof runner;
 	let analyses: number;
 	let relatedReads: string[];
+	let relatedRequests: string[];
 	let ownershipChecks: string[];
 	let failAnalysis: boolean;
 	let failRelatedRead: boolean;
@@ -70,10 +73,12 @@ suite('Code Style: общий контекст BSL', () => {
 		failAnalysis = false;
 		failRelatedRead = false;
 		relatedReads = [];
+		relatedRequests = [];
 		ownershipChecks = [];
 		flagsDto = undefined;
 		flagsReads = [];
 		const queryRunner = await loadSubject<typeof import('../../features/codeStyle/ruleApi/targetQuerySemantics')>('ruleApi/targetQuerySemantics.ts', {
+			'../core/requests/sourceCache': sourceCache,
 			'../analysis/sdbl/analyzeQuerySemantics': { analyzeQuerySemantics: async (
 				syntax: Parameters<typeof analyzeQuerySemantics>[0], cancellation: Parameters<typeof analyzeQuerySemantics>[1],
 				read?: import('../../features/codeStyle/analysis/sdbl/queryTableSchema').ReadQuerySchema,
@@ -82,9 +87,10 @@ suite('Code Style: общий контекст BSL', () => {
 				return analyzeQuerySemantics(syntax, cancellation, read);
 			} },
 			'../analysis/sdbl/semanticTypes': semanticTypes, '../analysis/sdbl/combineQueryFacts': combineQueryFacts,
-			'../core/requests/querySourceProjection': querySourceProjection, '../core/freezeSnapshot': versions, '../core/sourceError': errors,
+			'../core/requests/querySourceProjection': querySourceProjection, '../core/freezeSnapshot': versions,
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
+			'../core/cache': cache,
 			'../analysis/bsl/branchTracker': branchTracker, '../analysis/bsl/moduleInfo': moduleInfo,
 			'../analysis/sdbl/syntax/queryExpressions': queryExpressions,
 			'../analysis/bsl/analyzeBsl': { analyzeBsl: (...args: Parameters<typeof analyzeBsl>) => {
@@ -104,6 +110,8 @@ suite('Code Style: общий контекст BSL', () => {
 			return projects.ensureOwnedUri(...args);
 		} };
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
+			'../core/cache': cache,
+			'../core/requests/sourceCache': sourceCache,
 			'../../../shared/objectPaths': objectPaths, '../core/requests/metadataRequest': metadataRequest, '../core/metadata/roleRights': roleRights,
 			'../core/requests/metadataMemberTransport': metadataMemberTransport,
 			'../core/requests/querySourceProjection': querySourceProjection,
@@ -115,7 +123,13 @@ suite('Code Style: общий контекст BSL', () => {
 				return versions.readPersisted(...args);
 			} },
 		});
+		const request = targetSources.TargetSources.prototype.request;
+		targetSources.TargetSources.prototype.request = function (req, ...args) {
+			if (req.kind === 'readRelated') { relatedRequests.push(req.uri); }
+			return request.call(this, req, ...args);
+		};
 		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('execution/engine.ts', {
+			'../core/cache': cache,
 			vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,
 			'../core/sourceVersion': versions, '../core/sourceError': errors, './targetRunner': targetRunner,
 			'./targetSources': targetSources, '../core/stableIdentity': identity, '../sources/project/projectSource': projectSource,
@@ -143,6 +157,84 @@ suite('Code Style: общий контекст BSL', () => {
 			{ uri: identity.canonicalFileUri(projects.fileUri(configurationFile)), generation: 7, version: 'cfg' },
 		]);
 	});
+
+	test('Движок разделяет снимок проекта по ссылке и различает объекты с одним ключом', async () => {
+		const snapshots: Environment['project'][] = [];
+		const reader = rule('reader', { check: ({ project }) => { snapshots.push(project); return []; } });
+		const original = e.project;
+		await run([reader]);
+		await run([reader]);
+		e.project = structuredClone(original);
+		await run([reader]);
+		assert.equal(snapshots.length, 3);
+		assert.strictEqual(snapshots[0], snapshots[1]);
+		assert.notStrictEqual(snapshots[0], snapshots[2]);
+		for (const [snapshot, input] of [[snapshots[0], original], [snapshots[2], e.project]]) {
+			assert.notStrictEqual(snapshot, input);
+			assert.deepEqual(snapshot, input);
+			assert.ok(Object.isFrozen(snapshot.layout));
+		}
+	});
+
+	for (const kind of ['readQueryTable', 'readMetadataProperties'] as const) {
+		test('Host: перекрывающиеся ' + kind + ' разделяют отказ, повтор и точные зависимости', async () => {
+			const x = identity.canonicalFileUri(projects.fileUri(await e.write('Catalogs/X.xml', 'X')));
+			const y = identity.canonicalFileUri(projects.fileUri(await e.write('Catalogs/Y.xml', 'Y-updated')));
+			const req = kind === 'readQueryTable' ? { kind, name: items.split('.'), full: true } as const :
+				{ kind, object: 'Catalog.Y' } as const;
+			const reads = req.kind === 'readQueryTable' ? { usedQueryReads: [querySourceProjection.queryReadKey(req)] } :
+				{ usedMetadataReads: [metadataRequest.metadataRequestKey(req)!] };
+			const pair = { ruleId: 'a', definitionRevision: 1, settingsRevision: 'r1', status: 'completed',
+				issues: [], sourceVersion: 'v', usedInputs: [], usedRelatedUris: [], ...reads } as const;
+			const properties = { status: 'ready', complete: true, object: { sourceKey: e.target.sourceKey,
+				targetKey: 'y', name: 'Y', displayName: 'Y', kind: 'Catalog', fullName: 'Catalog.Y', uri: y } } as const;
+			for (const code of ['sourceReadFailed', 'dirtySource', 'staleSource']) {
+				const gate = deferred<void>();
+				const error = new errors.SourceDataError(code, code);
+				let calls = 0;
+				const read = async (fileVersion: (uri: string) => Promise<string>) => {
+					const first = ++calls === 1;
+					await gate.promise;
+					await fileVersion(first ? x : y);
+					if (first) { throw error; }
+				};
+				const controlled = Object.assign(new BslSourceProvider(), {
+					async readQueryTable(_project, _target, parts, fileVersion) {
+						await read(fileVersion);
+						return readSchema(parts);
+					},
+					async readMetadataProperties(_project, _target, _object, fileVersion) {
+						await read(fileVersion);
+						return properties;
+					},
+				} satisfies Partial<SourceProvider>);
+				const source = new sources.TargetSources(e.project, e.target, controlled, uri => uri === y ? 9 : 4, new Map());
+				const request = (id: string) => source.request(req, token, token, 'v', id);
+				await assert.rejects(source.dependencies(pair), { code: 'workerFailed' });
+				assert.equal(calls, 0);
+				const pending = ['a', 'b'].map(id => assert.rejects(request(id), reason => reason === error));
+				assert.equal(calls, 1);
+				gate.resolve();
+				await Promise.all(pending);
+				assert.equal(calls, 1);
+				if (code === 'staleSource') {
+					await assert.rejects(request('c'), reason => reason === error);
+					assert.equal(calls, 1);
+					continue;
+				}
+				const expected = req.kind === 'readQueryTable' ? { schema: await readSchema(req.name) } : properties;
+				const dependencies = [{ uri: y, version: await versions.persistedVersion(y), generation: 9 }];
+				for (const ruleId of ['c', 'd']) {
+					assert.deepEqual(await request(ruleId), expected);
+					assert.deepEqual(await source.dependencies({ ...pair, ruleId }), dependencies);
+					if (kind === 'readMetadataProperties') {
+						assert.deepEqual(await source.dependencies({ ...pair, ruleId, usedMetadataReads: [] }), dependencies);
+					}
+				}
+				assert.equal(calls, 2);
+			}
+		});
+	}
 
 	test('API 2: вложенные ветви RU/EN независимо ведут две системы масок', async () => {
 		const text = [
@@ -302,9 +394,11 @@ suite('Code Style: общий контекст BSL', () => {
 			const absent = await run([read, rule('optional', { requires: ['readRelated'], check: async ctx => {
 				assert.equal(await ctx.readRelated(uri, { optional: true }), undefined);
 				return [];
-			} })]);
-			assert.deepEqual(absent.pairs.map(pair => pair.status), ['completed', 'completed']);
-			assert.deepEqual(absent.pairs.map(pair => pair.dependencies), [[{ uri, version: null, generation: 0 }], []]);
+			} }), rule('required', { check: async ctx => { await ctx.readRelated(uri); return []; } })]);
+			assert.deepEqual(absent.pairs.map(pair => pair.status), ['completed', 'completed', 'error']);
+			assert.equal(absent.pairs[2].error?.code, 'sourceReadFailed');
+			assert.deepEqual(absent.pairs.map(pair => pair.dependencies), [[{ uri, version: null, generation: 0 }], [], []]);
+			assert.deepEqual(relatedRequests, []);
 			await e.write(descriptor, '<Other><Server>true</Server></Other>');
 			const missing = await run([read, { ...read, id: 'second' }]);
 			assert.deepEqual(missing.pairs.map(pair => [pair.status, pair.dependencies[0]?.uri]),
@@ -830,20 +924,44 @@ suite('Code Style: общий контекст BSL', () => {
 		const uri = identity.canonicalFileUri(projects.fileUri(await e.write('Related.bsl')));
 		const location = { ...e.issue().location, uri };
 		const located = rule('a', { check: () => [{ message: 'Связанный файл', location, relatedLocations: [location] }] });
+		let snapshot: unknown;
 		const read = rule('b', { check: async ctx => {
-			assert.strictEqual(await ctx.readRelated(uri), await ctx.readRelated(uri));
+			const [first, second] = await Promise.all([ctx.readRelated(uri), ctx.readRelated(uri)]);
+			assert.strictEqual(first, second);
+			assert.strictEqual(first, await ctx.readRelated(uri));
+			assert.ok(Object.isFrozen(first));
+			snapshot = first;
 			return [{ message: 'Связанный файл', location }];
 		} });
 		await run([located, { ...located, id: 'b' }]);
 		assert.deepEqual(relatedReads, []);
 		assert.deepEqual(ownershipChecks, [uri]);
 		ownershipChecks.length = 0;
-		const skipped = rule('c', { check: async ctx => { await ctx.readRelated(uri); return { status: 'skipped' }; } });
+		const skipped = rule('c', { check: async ctx => {
+			assert.strictEqual(await ctx.readRelated(uri), snapshot);
+			return { status: 'skipped' };
+		} });
 		const result = await run([located, read, skipped, rule('d')]);
 		assert.deepEqual(result.pairs.map(pair => pair.status), ['completed', 'completed', 'skipped', 'completed']);
 		assert.deepEqual(ownershipChecks, [uri]);
+		assert.deepEqual(relatedRequests, [uri]);
 		assert.deepEqual(relatedReads, [uri]);
 		const expected = [{ uri, version: await versions.persistedVersion(uri), generation: 0 }];
 		assert.deepEqual(result.pairs.map(pair => pair.dependencies), [expected, expected, expected, []]);
+	});
+
+	test('Отказ readRelated сохраняется для следующего правила и виден исполнителю без await', async () => {
+		const uri = identity.canonicalFileUri(projects.fileUri(await e.write('Related.bsl')));
+		failRelatedRead = true;
+		const { pairs } = await run([
+			rule('a', { check: ctx => { void ctx.readRelated(uri).catch(() => {}); return []; } }),
+			rule('b', { check: async ctx => { await ctx.readRelated(uri); return []; } }),
+			rule('c'),
+		]);
+		assert.deepEqual(pairs.map(pair => [pair.status, pair.error?.code]),
+			[['error', 'sourceReadFailed'], ['error', 'sourceReadFailed'], ['completed', undefined]]);
+		assert.deepEqual(ownershipChecks, [uri]);
+		assert.deepEqual(relatedRequests, [uri]);
+		assert.deepEqual(relatedReads, [uri]);
 	});
 });

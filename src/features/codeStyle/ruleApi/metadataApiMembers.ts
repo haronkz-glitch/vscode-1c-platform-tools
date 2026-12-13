@@ -1,6 +1,7 @@
 import { memberResolution, unknownMember } from '../analysis/metadata/resolveTypes';
 import type { MetadataMemberAlternative, MetadataSelectedMember, MetadataTypedAlternative,
 	MetadataTypeAlternative, MetadataValueType } from '../analysis/metadata/valueTypes';
+import { getOrCreate } from '../core/cache';
 import { knownMemberNames, ownerFact } from '../core/metadata/memberFacts';
 import { SourceDataError } from '../core/sourceError';
 import { compareText } from '../core/stableIdentity';
@@ -38,15 +39,10 @@ export function scopedMembers(read: Read) {
 			return { status: 'ready', select: 'names', names: knownMemberNames(full), complete, ...(incomplete && { incomplete }) };
 		}
 		if (!selection || selection.select === 'names') {
-			let pending = requests.get(scope);
-			if (!pending) {
-				pending = read(ref, section, selection).then(result => {
-					if (result.status === 'ready' && 'members' in result) { fullSchemas.set(owner, result); }
-					return result;
-				});
-				requests.set(scope, pending);
-			}
-			return await pending;
+			return await getOrCreate(requests, scope, () => read(ref, section, selection).then(result => {
+				if (result.status === 'ready' && 'members' in result) { fullSchemas.set(owner, result); }
+				return result;
+			}));
 		}
 		const names = [...new Set(selection.names.map(name => name.toLowerCase()))].sort(compareText);
 		if (full) {
@@ -57,8 +53,7 @@ export function scopedMembers(read: Read) {
 			});
 			return selectedFieldsResult(selection, fields);
 		}
-		let cache = selected.get(scope);
-		if (!cache) { selected.set(scope, cache = new Map()); }
+		const cache = getOrCreate(selected, scope, () => new Map());
 		const missing = names.filter(name => !cache.has(name));
 		if (missing.length) {
 			const pending = read(ref, section, { ...selection, names: missing });

@@ -3,6 +3,7 @@ import { logger } from '../../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
 import { ensureOwnedUri, fileUri } from '../sources/project/projectSource';
 import type { WorkerPool } from '../workers/workerPool';
+import { getOrCreate } from '../core/cache';
 import { compareText } from '../core/stableIdentity';
 import { bslSourceVersion, freezeSnapshot, verifyDescriptorVersion } from '../core/sourceVersion';
 import { SourceDataError, sourceError } from '../core/sourceError';
@@ -144,11 +145,7 @@ export class CodeStyleEngine {
 			if (plan) { inputs.delete('target'); }
 			const prefetched = plan && !inputs.size ? {} : await sources.prefetch(inputs, targetToken, token, sourceVersion);
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
-			let ruleProject = this.ruleProjects.get(project);
-			if (!ruleProject) {
-				ruleProject = freezeSnapshot(structuredClone(project));
-				this.ruleProjects.set(project, ruleProject);
-			}
+			const ruleProject = getOrCreate(this.ruleProjects, project, key => freezeSnapshot(structuredClone(key)));
 			const data: TargetData = { project: ruleProject, target: descriptor, targetUri: sources.targetUri, sourceVersion, prefetched };
 			const source: RequestSource = (id, request) => sources.request(request, targetToken, token, sourceVersion, id);
 			const ready = refs.filter(ref => keepActive(ref.id));

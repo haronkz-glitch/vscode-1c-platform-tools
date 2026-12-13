@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import type { CancellationToken } from 'vscode';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
+import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import type { ExecuteTarget, SourceValue, WorkerResult } from '../../features/codeStyle/core/requests/targetData';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
@@ -502,7 +503,9 @@ for (const metadataFirst of [false, true]) {
 		const legacy = await rule('query-semantics', { plainOnly: true });
 		const selected = await Promise.all([rule('query-semantics', { metadata: true, metadataFirst }),
 			rule('query-semantics', { metadata: true, metadataFirst })]);
-		completed(await pool.execute(directTask(file, [legacy]), never, () => never, unexpectedSource), [['target']]);
+		const plain = await pool.execute(directTask(file, [legacy]), never, () => never, unexpectedSource);
+		completed(plain, [['target']]);
+		assert.deepEqual(plain.pairs[0].usedQueryReads ?? [], []);
 		const requests: string[][] = [];
 		const result = await pool.execute(directTask(file, selected), never, () => never, async (_, request) => {
 			assert.equal(request.kind, 'readQueryTable');
@@ -510,12 +513,14 @@ for (const metadataFirst of [false, true]) {
 			return { schema: queryTableFixture(request.name), uris: [] };
 		});
 		completed(result, [['target'], ['target']]);
+		assert.deepEqual(requests, [['РегистрНакопления', 'Товары', 'Остатки']]);
+		const key = queryReadKey({ kind: 'readQueryTable', name: requests[0] });
 		for (const pair of result.pairs) {
+			assert.deepEqual(pair.usedQueryReads, [key]);
 			assert.equal(pair.issues.length, 1);
 			assert.deepEqual(pair.issues[0].location.range, semanticsConsumer.expectedRange);
 			assert.match(pair.issues[0].message, /Неоднозначное поле «Склад».*«А».*«Б»/u);
 		}
-		assert.deepEqual(requests, [['РегистрНакопления', 'Товары', 'Остатки']]);
 		assert.ok(measurements.at(-1)!.threadId > 0);
 	});
 }

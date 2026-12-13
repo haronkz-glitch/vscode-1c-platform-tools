@@ -6,8 +6,10 @@ import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/an
 import type { ReadQueryFieldType } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
 import type { QueryTableField, QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
 import { SourceDataError } from '../../features/codeStyle/core/sourceError';
+import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import type { RequestSource, SourceRequest } from '../../features/codeStyle/core/requests/targetData';
 import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
+import { deferred } from './helpers';
 import { balance, items, partnerRef, partners, queryModule, rangeText, readSchema, token, uri } from './queryNameFixture';
 
 const unrelated: readonly QueryTableField[] = Array.from({ length: 199 }, (_, i) => ({
@@ -21,6 +23,13 @@ async function syntax(query: string) {
 	assert.equal(parsed.model.packages.length, 1);
 	assert.deepEqual(parsed.model.skippedPackages, []);
 	return { text, parsed };
+}
+
+async function ownedSchema(): Promise<QueryTableSchema> {
+	const sample = await readSchema(items.split('.'));
+	assert.ok(sample);
+	return { ...sample, owner: { kind: 'Catalog', name: 'Номенклатура',
+		fullName: 'Catalog.Номенклатура', displayName: items, sourceKey: 'cf', targetKey: 'item', uri: 'file:///item.xml' } };
 }
 
 function recordTypes() {
@@ -136,10 +145,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 
 	test('Параллельный запрос имён сохраняет независимость от сбоя типа', async () => {
 		const { parsed } = await syntax(`ВЫБРАТЬ Н.Поставщик ИЗ ${items} КАК Н`);
-		const sample = await readSchema(items.split('.'));
-		assert.ok(sample);
-		const schema: QueryTableSchema = { ...sample, owner: { kind: 'Catalog', name: 'Номенклатура',
-			fullName: 'Catalog.Номенклатура', displayName: items, sourceKey: 'cf', targetKey: 'item', uri: 'file:///item.xml' } };
+		const schema = await ownedSchema();
 		const calls: SourceRequest[] = [];
 		const serve: RequestSource = async (_id, request) => {
 			calls.push(request);
@@ -166,10 +172,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 
 	test('Расширение набора переиспользует выданные проблемы имён и запрашивает только недостающий тип', async () => {
 		const { parsed } = await syntax(`ВЫБРАТЬ Н.Поставщик ИЗ ${items} КАК Н`);
-		const sample = await readSchema(items.split('.'));
-		assert.ok(sample);
-		const schema: QueryTableSchema = { ...sample, owner: { kind: 'Catalog', name: 'Номенклатура',
-			fullName: 'Catalog.Номенклатура', displayName: items, sourceKey: 'cf', targetKey: 'item', uri: 'file:///item.xml' } };
+		const schema = await ownedSchema();
 		const calls: SourceRequest[] = [];
 		const semantics = targetQuerySemantics(token, async (_id, request) => {
 			calls.push(request);
@@ -189,4 +192,93 @@ suite('Code Style #51: выборочные факты запросов', () => 
 		assert.strictEqual(await semantics('both-reversed', load, new Set(), { facts: ['selects', 'nameProblems', 'selects'] }), both);
 		assert.deepEqual(calls.map(request => request.kind), ['readQueryTable', 'readQueryType']);
 	});
+
+	for (const composed of [false, true]) {
+		test(`Совпадающие наборы фактов до завершения анализа, составной=${composed}`, async () => {
+			const { parsed } = await syntax(`ВЫБРАТЬ Н.Поставщик, Н.СамТовар ИЗ ${items} КАК Н`);
+			const schema = await ownedSchema();
+			const serve: RequestSource = async (_, req) => {
+				if (req.kind === 'readQueryTable') { return { schema }; }
+				assert.equal(req.kind, 'readQueryType');
+				const field = schema.fields.find(f => f.name === req.field);
+				assert.ok(field?.type);
+				return { status: 'ready', complete: true, type: await resolveValueType(field.type) };
+			};
+			const calls: string[] = [];
+			const analyze = targetQuerySemantics(token, async (id, req) => {
+				assert.ok(req.kind === 'readQueryTable' || req.kind === 'readQueryType');
+				calls.push(queryReadKey(req));
+				return serve(id, req);
+			});
+			let passes = 0;
+			const gate = deferred<void>();
+			const load = async () => { passes++; return parsed; };
+			const names = new Set<string>();
+			const pending = composed && analyze('names', async () => {
+				await gate.promise;
+				return load();
+			}, names, { facts: ['nameProblems'] });
+			const facts = ['nameProblems', 'selects'] as const;
+			const first = new Set<string>(), second = new Set<string>(), repeated = new Set<string>();
+			const a = analyze('first', load, first, { facts });
+			const b = analyze('second', load, second, { facts: ['selects', 'nameProblems'] });
+			const table = queryReadKey({ kind: 'readQueryTable', name: items.split('.') });
+			const keys = [table, ...['Поставщик', 'СамТовар'].map(field => queryReadKey({ kind: 'readQueryType', table: items, field }))];
+			if (pending) {
+				const selects = new Set<string>();
+				await analyze('selects', load, selects, { facts: ['selects'] });
+				assert.deepEqual(selects, new Set(keys));
+				assert.equal(first.size, 0);
+				assert.equal(second.size, 0);
+				gate.resolve();
+				await pending;
+				assert.deepEqual(names, new Set([table]));
+			}
+			const actual = await a;
+			assert.strictEqual(await b, actual);
+			assert.strictEqual(await analyze('repeat', load, repeated, { facts }), actual);
+			assert.deepEqual(actual, await targetQuerySemantics(token, serve)('cold', async () => parsed, new Set(), { facts }));
+			for (const reads of [first, second, repeated]) { assert.deepEqual(reads, new Set(keys)); }
+			assert.equal(passes, composed ? 2 : 1);
+			assert.deepEqual(calls.sort(), keys.sort());
+		});
+	}
+
+	for (const [code, settled] of [['sourceReadFailed', false], ['staleSource', false], ['staleSource', true]] as const) {
+		test(`Отказ подмножества ${settled ? 'до' : 'после'} объединения, ${code}`, async () => {
+			const { parsed } = await syntax(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н`);
+			const analyze = targetQuerySemantics(token, async (_, req) => {
+				assert.equal(req.kind, 'readQueryTable');
+				return { schema: await readSchema(req.name) };
+			});
+			const gate = deferred<void>();
+			const error = new SourceDataError(code, code);
+			const failed = analyze('A', async () => { await gate.promise; throw error; }, new Set(), { facts: ['selects'] });
+			const rejected = assert.rejects(failed, e => e === error);
+			if (settled) {
+				gate.resolve();
+				await rejected;
+			}
+			let passes = 0;
+			const load = async () => { passes++; return parsed; };
+			const both = () => analyze('AB', load, new Set(), { facts: ['selects', 'nameProblems'] });
+			const combined = assert.rejects(both(), e => e === error);
+			const names = () => analyze('B', load, new Set(), { facts: ['nameProblems'] });
+			const ready = await names();
+			assert.equal(ready.status, 'ready');
+			assert.equal(passes, 1);
+			gate.resolve();
+			await Promise.all([rejected, combined]);
+			if (code === 'sourceReadFailed') {
+				const retry = await both();
+				assert.equal(retry.status, 'ready');
+				assert.strictEqual(retry.packages[0].nameProblems, ready.packages[0].nameProblems);
+				assert.equal(passes, 2);
+			} else {
+				await assert.rejects(both(), e => e === error);
+				assert.equal(passes, 1);
+			}
+			assert.strictEqual(await names(), ready);
+		});
+	}
 });

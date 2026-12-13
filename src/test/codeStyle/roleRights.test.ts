@@ -8,6 +8,8 @@ import type { HostMessage, WorkerMessage } from '../../features/codeStyle/worker
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { TargetSources } from '../../features/codeStyle/execution/targetSources';
+import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
 import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { roleRightsResult } from '../../features/codeStyle/ruleApi/roleRightsResult';
 import { selectRoleRights, type RoleRightsData } from '../../features/codeStyle/core/metadata/roleRights';
@@ -19,7 +21,7 @@ import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { shared, type Entry } from '../../features/codeStyle/sources/metadata/sharedMetadataRead';
-import { deferred, effective, environment, rule, token } from './helpers';
+import { deferred, effective, environment, rule, token, type Environment } from './helpers';
 
 const root = fixturePath('..', '..', '..');
 const fullName = 'Catalog.Goods';
@@ -34,7 +36,51 @@ const data: RoleRightsData = {
 	records: [{ fullName: 'catalog.GOODS', name: 'interactiveDelete', value: true, restricted: true }],
 };
 
+async function prepareRole(e: Environment) {
+	const objectFile = await e.write('Roles/Test.xml');
+	const configurationFile = path.join(e.dir, 'Configuration.xml');
+	const rightsUri = fileUri(await e.write('Roles/Test/Ext/Rights.xml'));
+	const target = { ...e.target, uri: fileUri(objectFile), sourceKind: 'metadata' as const, objectType: 'Role', name: 'Test',
+		targetKey: targetKeyOf(sourceRoots(e.project)[0], 'metadata', objectFile), metadata: { objectFile, configurationFile,
+			targetVersion: await persistedVersion(fileUri(objectFile)), configurationVersion: await persistedVersion(fileUri(configurationFile)) } };
+	return { rightsUri, target };
+}
+
 suite('Code Style: metadata.roleRights', () => {
+	test('До готовности полных прав выборка обращается к Host, но разделяет чтение роли', async () => {
+		const e = await environment();
+		try {
+			const { rightsUri, target } = await prepareRole(e);
+			const requests: (readonly string[] | undefined)[] = [];
+			const used = new Set<string>();
+			let reads = 0;
+			const sources = new TargetSources(e.project, target, {
+				kind: 'metadata', enumerate: async () => assert.fail(), read: async () => assert.fail(),
+				resolveRole: async () => target,
+				readRoleRights: async () => { reads++; return { ...data, rightsUri }; },
+			}, () => 0, new Map());
+			const metadata = new TargetMetadata(target, (id, request) => {
+				assert.equal(request.kind, 'readRoleRights');
+				requests.push(request.selection?.names);
+				return sources.request(request, token, token, target.metadata.targetVersion, id);
+			}).forRule('test', new Set(), used, () => {}, promise => promise, true);
+			const full = metadata.roleRights('Role.Test');
+			const narrow = metadata.roleRights('Role.Test', { names: ['Delete'] });
+			assert.deepEqual(requests, [undefined, ['delete']]);
+			const [all, selected] = await Promise.all([full, narrow]);
+			assert.ok(all.status === 'ready' && selected.status === 'ready');
+			assert.deepEqual(all.records, data.records);
+			assert.deepEqual(selected.records, []);
+			const projection = await metadata.roleRights('Role.Test', { names: ['InteractiveDelete'] });
+			assert.equal(projection.status, 'ready');
+			assert.deepEqual(projection.selectedRights, ['interactivedelete']);
+			assert.deepEqual(projection.records, data.records);
+			assert.equal(requests.length, 2);
+			assert.equal(reads, 1);
+			assert.deepEqual(used, new Set([canonicalFileUri(target.uri), canonicalFileUri(rightsUri)]));
+		} finally { await e.cleanup(); }
+	});
+
 	test('#53: полный и выборочный снимки прав в обоих порядках, Host и Worker', async function () {
 		this.timeout(30_000);
 		const e = await environment();
@@ -63,12 +109,7 @@ suite('Code Style: metadata.roleRights', () => {
 					binding: { id, kind: 'module' as const, definitionRevision: 1, path: file, fingerprint: fingerprint(file) } };
 			}));
 			const bindings = new Map(scripts.map(({ binding }) => [binding.id, binding]));
-			const objectFile = await e.write('Roles/Test.xml');
-			const configurationFile = path.join(e.dir, 'Configuration.xml');
-			const rightsUri = fileUri(await e.write('Roles/Test/Ext/Rights.xml'));
-			const target = { ...e.target, uri: fileUri(objectFile), sourceKind: 'metadata' as const, objectType: 'Role', name: 'Test',
-				targetKey: targetKeyOf(sourceRoots(e.project)[0], 'metadata', objectFile), metadata: { objectFile, configurationFile,
-					targetVersion: await persistedVersion(fileUri(objectFile)), configurationVersion: await persistedVersion(fileUri(configurationFile)) } };
+			const { rightsUri, target } = await prepareRole(e);
 			const counts = [];
 			for (const complete of [true, false]) {
 				const provider: SourceProvider = {

@@ -1,11 +1,13 @@
 import { objectType, supportsObjectRepresentation, unknownType, valueType } from '../analysis/metadata/resolveTypes';
 import type { MetadataValueType } from '../analysis/metadata/valueTypes';
+import { getOrCreate } from '../core/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { scopedMembers } from './metadataApiMembers';
 import { roleRightsResult } from './roleRightsResult';
 import { selectRoleRights, validRoleRightsSelection, type RoleRightsSelection } from '../core/metadata/roleRights';
 import { metadataMemberTransport } from '../core/requests/metadataMemberTransport';
-import { isStaleSource, SourceDataError } from '../core/sourceError';
+import { getOrCreateSource } from '../core/requests/sourceCache';
+import { SourceDataError } from '../core/sourceError';
 import {
 	isMetadataRepresentation, metadataRequestKey, validMembersSelection, validMetadataRef, validMetadataTypeAddress, propertiesSelection,
 	validTypeDescription,
@@ -54,15 +56,7 @@ export class TargetMetadata {
 			const key = metadataRequestKey(request);
 			if (!key) { return source(id, request); }
 			usedMetadataReads.add(key);
-			let result = metadataReads.get(key);
-			if (!result) {
-				result = metadataTransport(id, request).then(freezeSnapshot).catch(error => {
-					if (!isStaleSource(error)) { metadataReads.delete(key); }
-					throw error;
-				});
-				metadataReads.set(key, result);
-			}
-			return result;
+			return getOrCreateSource(metadataReads, key, () => metadataTransport(id, request).then(freezeSnapshot));
 		};
 		const supported = target.sourceKind === 'bsl' || target.sourceKind === 'metadata';
 		const read = <T>(promise: Promise<T>): Promise<T> => promise.then(result => {
@@ -139,13 +133,9 @@ export class TargetMetadata {
 					const { object, representation } = description;
 					description = { object: validMetadataRef(object) ? metadataReference(object) : object, representation };
 				} else if (!validTypeDescription(description)) { return skipped; }
-				const key = JSON.stringify(description);
-				let pending = typeReads.get(key);
-				if (!pending) {
-					pending = read(metadataSource(ruleId, { kind: 'resolveMetadataType', description }) as Promise<MetadataResolvedTypeResult>);
-					typeReads.set(key, pending);
-				}
-				return await pending;
+				const normalized = description;
+				return await getOrCreate(typeReads, JSON.stringify(normalized), () =>
+					read(metadataSource(ruleId, { kind: 'resolveMetadataType', description: normalized }) as Promise<MetadataResolvedTypeResult>));
 			})()),
 			members,
 			resolveMember: (type, name) => track((async (): ReturnType<MetadataApi['resolveMember']> => {
@@ -172,15 +162,12 @@ export class TargetMetadata {
 				const normalized = selection && { names: [...new Set(selection.names.map(name => name.toLowerCase()))].sort() };
 				const role = JSON.stringify(typeof ref === 'string' ? ref.toLowerCase() : ref ?? null);
 				const key = JSON.stringify([role, normalized]);
-				let read = rights.get(key);
-				if (!read) {
+				const result = await getOrCreate(rights, key, () => {
 					const full = normalized && fullRights.get(role);
-					read = full ? Promise.resolve({ uris: full.uris, snapshot: freezeSnapshot(selectRoleRights(full.snapshot, normalized.names)) }) :
+					return full ? Promise.resolve({ uris: full.uris, snapshot: freezeSnapshot(selectRoleRights(full.snapshot, normalized.names)) }) :
 						(source(ruleId, { kind: 'readRoleRights', ...(ref && { object: ref }),
 							...(normalized && { selection: normalized }) }) as Promise<RoleRightsRead>).then(freezeSnapshot);
-					rights.set(key, read);
-				}
-				const result = await read;
+				});
 				const { snapshot, uris } = result;
 				if (!normalized && snapshot.status === 'ready') { fullRights.set(role, result); }
 				assertActive();

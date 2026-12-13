@@ -4,7 +4,8 @@ import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQu
 import { columnAt, findColumnDetail } from '../../features/codeStyle/analysis/sdbl/values/queryColumnIndex';
 import type { QuerySemanticFact } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { QueryColumnDetail } from '../../features/codeStyle/analysis/sdbl/resolution/sourceResolutionTypes';
-import { queryNamesSchema, querySchemaTypes } from '../../features/codeStyle/core/requests/querySourceProjection';
+import { queryNamesSchema, queryReadKey, querySchemaTypes } from '../../features/codeStyle/core/requests/querySourceProjection';
+import { SourceDataError } from '../../features/codeStyle/core/sourceError';
 import type { RequestSource } from '../../features/codeStyle/core/requests/targetData';
 import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
 import { deferred } from './helpers';
@@ -86,6 +87,60 @@ suite('Code Style #53: поиск колонок и повторные набо�
 					assert.equal(passes, 2);
 				}
 			}
+		}
+	});
+
+	for (const code of ['sourceReadFailed', 'staleSource']) {
+		test(`names → full: отказ typesOnly, ${code}`, async () => {
+			const parsed = await syntax(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н`);
+			const schema = await readSchema(items.split('.'));
+			assert.ok(schema);
+			const error = new SourceDataError(code, code);
+			const calls: string[] = [];
+			const analyze = targetQuerySemantics(token, async (_, req) => {
+				assert.equal(req.kind, 'readQueryTable');
+				if (!req.full) {
+					calls.push('names');
+					return { schema: queryNamesSchema(schema) };
+				}
+				assert.ok(req.typesOnly);
+				calls.push('typesOnly');
+				if (calls.length === 2) { throw error; }
+				return { types: querySchemaTypes(schema) };
+			});
+			const reads = new Set<string>();
+			const full = () => analyze('full', async () => parsed, reads, { metadata: true });
+			await analyze('names', async () => parsed, new Set(), { facts: ['nameProblems'] });
+			await assert.rejects(full(), e => e === error);
+			assert.deepEqual(calls, ['names', 'typesOnly']);
+			if (code === 'staleSource') {
+				await assert.rejects(full(), e => e === error);
+				assert.deepEqual(calls, ['names', 'typesOnly']);
+			} else {
+				assert.equal((await full()).status, 'ready');
+				assert.deepEqual(calls, ['names', 'typesOnly', 'typesOnly']);
+				assert.deepEqual(reads, new Set([queryReadKey({ kind: 'readQueryTable', name: items.split('.') })]));
+			}
+		});
+	}
+
+	test('Успешный full даёт имена локально, отсутствие схемы не требует typesOnly', async () => {
+		const parsed = await syntax(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н`);
+		for (const fullFirst of [true, false]) {
+			let calls = 0;
+			const analyze = targetQuerySemantics(token, async (_, req) => {
+				assert.equal(req.kind, 'readQueryTable');
+				assert.equal(!!req.full, fullFirst);
+				calls++;
+				return { schema: fullFirst ? await readSchema(req.name) : undefined };
+			});
+			for (const full of [fullFirst, !fullFirst]) {
+				const reads = new Set<string>();
+				const result = await analyze('test', async () => parsed, reads, full ? { metadata: true } : { facts: ['nameProblems'] });
+				assert.equal(result.status, 'ready');
+				assert.deepEqual(reads, new Set([queryReadKey({ kind: 'readQueryTable', name: items.split('.') })]));
+			}
+			assert.equal(calls, 1);
 		}
 	});
 
