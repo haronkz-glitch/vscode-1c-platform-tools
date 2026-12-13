@@ -10,6 +10,7 @@ import { loadSubject } from './loadSubject';
 import { checkRelatedRoles } from './relatedRolesFormats';
 import { checkRoleRightsFormat } from './roleRightsFormats';
 import { checkMetadataObjects } from './metadataObjectsFormats';
+import { checkAdoptedFlags } from './adoptedFlagsFormats';
 import { environment, type Environment, rule, token, deferred } from './helpers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
@@ -389,20 +390,41 @@ suite('Code Style: Planner', () => {
 		return { scan, pool, dispose: () => { subject.dispose(); return pool.dispose(); } };
 	}
 
+	function addScript(script: string, worker: boolean) {
+		const { rule } = exportedRule(createRequire(__filename)(script));
+		rules.addUserRules([rule], worker ? new Map([[rule.id, {
+			kind: 'module', path: script, fingerprint: fingerprint(script),
+		}]]) : undefined);
+	}
+
 	for (const format of ['designer', 'edt'] as const) {
 		for (const worker of [false, true]) {
+			const ids = ['bsp-user-messages', 'bsp-predefined-values'];
+			const addBsp = () => ids.forEach(id => addScript(fixturePath('../../../user-rules', id + '.js'), worker));
+			test('ID-051: флаги заимствованного модуля, ' + format + (worker ? ', Worker' : ', Host'), async function () {
+				const jar = process.env.MD_SPARROW_JAR;
+				if (!jar) { this.skip(); }
+				this.timeout(60_000);
+				addBsp();
+				const probe = rule('probe', { minPlatformToolsVersion: '0.9.40-rev9', requires: ['readCommonModuleFlags'] });
+				addScript(await e.write('probe.cjs', `module.exports = { ...${JSON.stringify(probe)},
+					async check(ctx) {
+						const flags = await ctx.readCommonModuleFlags();
+						return [{ message: JSON.stringify(flags ?? null), location: { uri: ctx.target.uri, range: ${JSON.stringify(e.issue().location.range)} } }];
+					}
+				};`), worker);
+				const subject = workerPlanner();
+				try {
+					const all = [...ids, probe.id];
+					await checkAdoptedFlags(e, format, jar, sources, all, () => subject.scan(all));
+				} finally { await subject.dispose(); }
+			});
+
 			test('ID-041-01-0001: появление описания общего модуля, ' + format + (worker ? ', Worker' : ', Host'), async () => {
 				const edt = format === 'edt';
 				const configuration = { ...e.project.layout.configuration!, format };
 				e.project = { ...e.project, layout: { ...e.project.layout, configuration } };
-				const ids = ['bsp-user-messages', 'bsp-predefined-values'];
-				for (const id of ids) {
-					const script = fixturePath('../../../user-rules', id + '.js');
-					const { rule } = exportedRule(createRequire(__filename)(script));
-					rules.addUserRules([rule], worker ? new Map([[id, {
-						kind: 'module', path: script, fingerprint: fingerprint(script),
-					}]]) : undefined);
-				}
+				addBsp();
 				const provider = sources.get('bsl')!;
 				provider.readCommonModuleFlags = async () => ({ clientManagedApplication: true, clientOrdinaryApplication: false,
 					server: false, externalConnection: false });

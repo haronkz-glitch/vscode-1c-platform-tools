@@ -34,20 +34,24 @@ export function rights(flag: boolean, value?: boolean) {
 </Rights>`;
 }
 
-export async function roleFixture(e: Environment, format: 'designer' | 'edt', additional: string[][] = []) {
-	const designer = format === 'designer';
-	e.project.layout.configuration = { dir: e.dir, name: 'Test', format, isExtension: false };
-	const object = async (kind: string, name: string, n: number, children = '', properties = '') => {
+export function metadataWriter(write: Environment['write'], format: 'designer' | 'edt') {
+	return async (kind: string, name: string, n: number, children = '', properties = '') => {
 		const uuid = '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
 		const group = kind === 'Configuration' ? '' : kind + 's/';
-		return designer ? e.write(group + name + '.xml',
+		return format === 'designer' ? write(group + name + '.xml',
 			'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" ' +
 			`xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.21"><${kind} uuid="${uuid}"><Properties>` +
 			`<Name>${kind === 'Configuration' ? 'Test' : name}</Name>${properties}</Properties><ChildObjects>${children}</ChildObjects></${kind}></MetaDataObject>`)
-			: e.write(`src/${group}${name}/${name}.mdo`,
+			: write(`src/${group}${name}/${name}.mdo`,
 				`<mdclass:${kind} xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="${uuid}">` +
 				`<name>${kind === 'Configuration' ? 'Test' : name}</name>${properties}${children}</mdclass:${kind}>`);
 	};
+}
+
+export async function roleFixture(e: Environment, format: 'designer' | 'edt', additional: string[][] = []) {
+	const designer = format === 'designer';
+	e.project.layout.configuration = { dir: e.dir, name: 'Test', format, isExtension: false };
+	const object = metadataWriter(e.write, format);
 	if (!designer) { await fs.unlink(path.join(e.dir, 'Configuration.xml')); }
 	const configure = (extra = false, role = true) => object('Configuration', 'Configuration', 1,
 		[['Catalog', 'Goods'], ['Role', 'Other'], ...(role ? [['Role', 'Test']] : []), ...(extra ? [['Catalog', 'Extra']] : []), ...additional]

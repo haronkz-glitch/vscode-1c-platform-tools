@@ -1,6 +1,8 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { COMMON_MODULES_DIRECTORY, objectFileInDirectory } from '../../../shared/objectPaths';
 import { externalEntry, sameOrUnder, sourceEntry } from '../../../shared/projectLayout';
+import { isAdopted } from '../../metadata/isAdopted';
 import { loadProjectMetadataTree, MetadataTreeChangedError, type MetadataItemDto, type MetadataSourceDto } from '../../metadata/metadataTreeService';
 import { ensureMdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../metadata/mdSparrowParams';
@@ -13,7 +15,7 @@ import {
 	type PreparedProjectSources, type TrustedRoots,
 } from './projectSource';
 import { RoleRightsSource } from './roleRightsSource';
-import { bslSource } from './metadataOwnership';
+import { baseConfiguration, bslSource } from './metadataOwnership';
 import { MetadataInventory } from './metadataInventory';
 import { MetadataObjectSource } from './metadataObjectSource';
 import { metadataIdentifier } from '../core/targetData';
@@ -310,22 +312,55 @@ export class MetadataSourceProvider implements SourceProvider {
 
 	async readCommonModuleFlags(project: ProjectRef, module: TargetDescriptor, name: string, uri: string,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken) {
-		const source = bslSource(project, module);
+		const paths = prepareProjectSources(project);
+		const source = bslSource(project, module, paths);
 		const file = filePath(uri);
 		if (!source || !file || source.kind !== 'configuration' && source.kind !== 'extension') { return undefined; }
+		const local = await this.readCommonModule(project, source, name, file, fileVersion, token);
+		if (!local) { return undefined; }
+		let flags = local.flags;
+		if (local.adopted) {
+			const base = baseConfiguration(project, source, paths);
+			if (!base) { return undefined; }
+			const baseFile = path.join(base.root, objectFileInDirectory(base.format, COMMON_MODULES_DIRECTORY, name));
+			if (paths.sourceForFile(baseFile)?.key !== base.key) { return undefined; }
+			const original = await this.readCommonModule(project, base, name, baseFile, fileVersion, token);
+			if (!original) { return undefined; }
+			const reference = flags.extendedConfigurationObject;
+			if (typeof reference === 'string' && typeof original.uuid === 'string' &&
+				reference.toLowerCase() !== original.uuid.toLowerCase()) { return undefined; }
+			flags = original.flags;
+		}
+		const boolean = (key: string) => typeof flags[key] === 'boolean' ? flags[key] : undefined;
+		return { clientManagedApplication: boolean('clientManagedApplication'),
+			clientOrdinaryApplication: boolean('clientOrdinaryApplication'), server: boolean('server'), externalConnection: boolean('externalConnection') };
+	}
+
+	private async readCommonModule(project: ProjectRef, source: SourceRef, name: string, file: string,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken) {
+		const uri = fileUri(file);
+		let configurationVersion: string, targetVersion: string;
+		try {
+			configurationVersion = await fileVersion(fileUri(source.entry));
+			targetVersion = await fileVersion(uri);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+			throw error;
+		}
 		const target: TargetDescriptor = { projectKey: project.key, sourceKey: source.key, sourceRoot: source.root,
 			targetKey: targetKeyOf(source, 'metadata', file), uri, format: source.format, sourceKind: 'metadata', name,
-			metadata: { configurationFile: source.entry, objectFile: file,
-				configurationVersion: await fileVersion(fileUri(source.entry)), targetVersion: await fileVersion(uri) } };
+			metadata: { configurationFile: source.entry, objectFile: file, configurationVersion, targetVersion } };
 		const { dto } = await this.read(project, target, token);
 		if (!dto || typeof dto.kind !== 'string' || dto.kind.toLowerCase() !== 'commonmodule' || dto.internalName !== name) { return undefined; }
 		const flags = dto.commonModule;
 		if (!isRecord(flags)) { return undefined; }
-		const belonging = flags.objectBelonging ?? dto.objectBelonging ?? (isRecord(dto.scalars) ? dto.scalars.objectBelonging : undefined);
-		if (source.kind === 'extension' && (typeof belonging !== 'string' || !/^(own|native)$/iu.test(belonging))) { return undefined; }
-		const boolean = (key: string) => typeof flags[key] === 'boolean' ? flags[key] : undefined;
-		return { clientManagedApplication: boolean('clientManagedApplication'),
-			clientOrdinaryApplication: boolean('clientOrdinaryApplication'), server: boolean('server'), externalConnection: boolean('externalConnection') };
+		const scalars = isRecord(dto.scalars) ? dto.scalars : {};
+		const belonging = [flags.objectBelonging, dto.objectBelonging, scalars.objectBelonging, scalars.ObjectBelonging]
+			.filter(value => value !== undefined && value !== null);
+		if (source.kind === 'extension' && !belonging.length) { return undefined; }
+		const adopted = source.kind === 'extension' && belonging.every(isAdopted);
+		if (!adopted && !belonging.every(value => typeof value === 'string' && /^(own|native)$/iu.test(value))) { return undefined; }
+		return { flags, adopted, uuid: dto.uuid };
 	}
 
 	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot> {

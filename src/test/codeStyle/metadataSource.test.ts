@@ -4,6 +4,8 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
+import * as objectPaths from '../../shared/objectPaths';
+import { isAdopted } from '../../features/metadata/isAdopted';
 import * as identity from '../../features/codeStyle/core/identity';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
@@ -24,7 +26,7 @@ import { CodeStyleEngine, type ConfigurationCache } from '../../features/codeSty
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { environment, type Environment, rule, effective, token, deferred } from './helpers';
-import type { ConfigurationProperties } from '../../features/codeStyle/core/types';
+import type { ConfigurationProperties, MetadataProperties } from '../../features/codeStyle/core/types';
 import type { MetadataSourceDto, ProjectMetadataTreeDto } from '../../features/metadata/metadataTreeService';
 // Load the unchanged provider with doubles only at the external tree/runtime boundary.
 async function isolatedProvider(e: Environment, loader?: typeof treeService.loadProjectMetadataTree) {
@@ -48,6 +50,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 		'./roleRightsSource': roleRightsSource,
 		'../core/targetData': targetData,
 		'node:path': path, vscode, '../../../shared/projectLayout': layout,
+		'../../../shared/objectPaths': objectPaths, '../../metadata/isAdopted': { isAdopted },
 		'../../metadata/metadataTreeService': { MetadataTreeChangedError: treeService.MetadataTreeChangedError, loadProjectMetadataTree: loader ?? (async (_ctx: unknown, root: string,
 			cancellation: vscode.CancellationToken, captured: Map<string, string>, scope?: treeService.MetadataTreeScope) => {
 			for (const source of tree.sources) {
@@ -295,6 +298,39 @@ suite('Code Style: метаданные', () => {
 		}
 		assert.ok(h.calls.some(c => typeof c.params.objectXml === 'string' && identity.keyOfPath(c.params.objectXml) === identity.keyOfPath(path.join(e.dir, 'CommonModules/Test.xml'))));
 		assert.ok(h.calls.some(c => typeof c.params.configurationXml === 'string' && identity.keyOfPath(c.params.configurationXml) === identity.keyOfPath(path.join(e.dir, 'Configuration.xml'))));
+	});
+	test('ID-051: флаги собственного модуля, неполная база и противоречивые DTO', async () => {
+		const dir = path.join(e.root, 'extension');
+		e.project.layout.extensions.push({ dir, format: 'designer', name: 'Extension', isExtension: true });
+		const file = path.join(dir, 'CommonModules/Test/Ext/Module.bsl');
+		const source = projects.sourceForFile(e.project, file)!;
+		const target = { ...e.target, uri: projects.fileUri(file), sourceKey: source.key, sourceRoot: source.root };
+		const uri = projects.fileUri(path.join(dir, 'CommonModules/Test.xml'));
+		const read = () => h.provider.readCommonModuleFlags(e.project, target, 'Test', uri, async () => '1', token);
+		const common = { kind: 'commonModule', internalName: 'Test' };
+		const uuid = '00000000-0000-4000-8000-000000000001';
+		const local = { ...common, commonModule: { objectBelonging: 'ADOPTED', extendedConfigurationObject: uuid, server: true } };
+		const base = { ...common, uuid, commonModule: { clientOrdinaryApplication: true } };
+		const dto = (extension: MetadataProperties, configuration: MetadataProperties) => {
+			h.provider.read = async (_project, descriptor) => ({ kind: 'metadata', uri: descriptor.uri, version: '1',
+				dto: descriptor.uri === uri ? extension : configuration });
+		};
+		dto({ ...common, commonModule: { objectBelonging: 'NATIVE', server: true } }, base);
+		assert.equal((await read())?.server, true);
+		dto(local, base);
+		const inherited = await read();
+		assert.equal(inherited?.clientOrdinaryApplication, true);
+		assert.equal(inherited?.server, undefined);
+		dto({ ...local, objectBelonging: 'NATIVE' }, base);
+		assert.equal(await read(), undefined);
+		for (const conflict of [{ uuid: '00000000-0000-4000-8000-000000000002' }, { internalName: 'Other' },
+			{ kind: 'catalog' }, { objectBelonging: 'ADOPTED' }]) {
+			dto(local, { ...base, ...conflict });
+			assert.equal(await read(), undefined);
+		}
+		dto(local, base);
+		e.project.layout.others.push({ ...e.project.layout.configuration!, dir: path.join(e.root, 'other') });
+		assert.equal(await read(), undefined);
 	});
 	test('0029: DTO commonModule не переносится в scalars', async () => {
 		const target = (await h.provider.enumerate(e.project, {}, token)).targets.find((item) => item.objectType === 'CommonModule')!;
