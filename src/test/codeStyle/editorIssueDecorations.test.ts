@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
+import * as cache from '../../features/codeStyle/core/cache';
 import { loadSubject } from './loadSubject';
 import { environment, rule, type Environment } from './helpers';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -59,7 +60,7 @@ suite('Code Style: декорации редактора', () => {
 		Object.defineProperty(workspace, 'onDidChangeTextDocument', { value: textChanged.event });
 		const subject = await loadSubject<typeof import('../../features/codeStyle/presentation/editorIssueDecorations')>(
 			'presentation/editorIssueDecorations.ts', { vscode: { ...vscode, window, workspace },
-				'../core/identity': identity, '../contracts/diagnostics': diagnostics, './rulePresentation': presentation });
+				'../core/cache': cache, '../core/identity': identity, '../contracts/diagnostics': diagnostics, './rulePresentation': presentation });
 		instance = new subject.CodeStyleEditorIssueDecorations(e.store, id => id === 'missing' ? undefined : rule(id, {
 			title: 'Название', description: 'Полное описание', references: [
 				{ title: 'Стандарт', url: 'https://example.com/rule', points: ['1.2'] },
@@ -168,18 +169,40 @@ suite('Code Style: декорации редактора', () => {
 	});
 	test('T33-03: split получает данные одним запросом; закрытый файл не читается', async () => {
 		const otherCalls = new Map<vscode.TextEditorDecorationType, readonly vscode.DecorationOptions[]>();
-		visible = [editor(document), editor(document, otherCalls)];
+		const shortCalls: typeof calls = new Map();
+		const short = Object.create(document) as vscode.TextDocument;
+		Object.defineProperty(short, 'lineAt', { value: () => ({ text: 'x' }) });
+		visible = [editor(document), editor(document, otherCalls), editor(short, shortCalls)];
+		const builds: vscode.TextDocument[] = [];
+		const build = instance['buildDecorations'].bind(instance);
+		instance['buildDecorations'] = (doc, issues) => { builds.push(doc); return build(doc, issues); };
 		let queries: string[] = [];
 		const getIssues = e.store.getIssues.bind(e.store);
-		e.store.getIssues = filter => { queries.push(filter?.uri ?? ''); return getIssues(filter); };
+		e.store.getIssues = filter => {
+			assert.equal(filter?.status, 'current');
+			queries.push(filter.uri!);
+			return getIssues(filter);
+		};
+		const checkRefresh = () => {
+			assert.deepEqual(queries, [identity.canonicalFileUri(e.target.uri)]);
+			assert.equal(builds.length, 2);
+			assert.equal(builds[0], document);
+			assert.equal(builds[1], short);
+			queries = [];
+			builds.length = 0;
+		};
 		visibleChanged.fire(visible);
-		assert.deepEqual(queries, [identity.canonicalFileUri(e.target.uri)]);
-		queries = [];
+		checkRefresh();
+		assert.equal(options().length, 0);
 		assert.ok(await e.store.commit(await e.ticket(), [issue('one', range(0, 0, 0, 2))]));
-		assert.deepEqual(queries, [identity.canonicalFileUri(e.target.uri)]);
+		checkRefresh();
 		assert.equal(options().length, 1);
 		assert.equal([...otherCalls.values()].flat().length, 1);
-		queries = [];
+		assert.equal([...otherCalls.values()].flat()[0], options()[0]);
+		assert.ok(shortCalls.size);
+		assert.equal([...shortCalls.values()].flat().length, 0);
+		visibleChanged.fire(visible);
+		checkRefresh();
 		const otherUri = vscode.Uri.file(await e.write('Other.bsl')).toString();
 		const base = await e.ticket(2);
 		const target = { ...base.target, uri: otherUri, targetKey: base.target.targetKey + '-other' };

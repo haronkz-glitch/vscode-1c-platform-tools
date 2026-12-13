@@ -68,6 +68,7 @@ suite('Code Style: дерево замечаний', () => {
 			tree.rules[1] = descriptor('test-b', { title: 'А' });
 			tree.rulesChanged.fire({ kind: 'updated', ruleIds: ['test-b'] });
 			const { provider, calls } = tree;
+			let previousIcon: vscode.TreeItem['iconPath'];
 			for (const mode of Object.keys(GROUPS) as Grouping[]) {
 				provider.setGrouping(mode);
 				const roots = childrenOfKind(provider, 'group');
@@ -86,7 +87,18 @@ suite('Code Style: дерево замечаний', () => {
 				assert.equal(files.length, 2);
 				assert.deepEqual(files.map(f => f.projectKey), [env.project.key, second.project.key].sort());
 				assert.ok(files.every(f => f.count === 2 && /ОбщийМодуль\.Test \(2\)$/.test(String(provider.getTreeItem(f).label))));
-				assert.notEqual(provider.getTreeItem(files[0]).description, provider.getTreeItem(files[1]).description);
+				const [left, right] = files.map(file => provider.getTreeItem(file));
+				assert.notEqual(left.description, right.description);
+				assert.notEqual(left, right);
+				assert.equal(provider.getTreeItem(files[0]), left);
+				const icon = left.iconPath;
+				assert.ok(icon && typeof icon === 'object' && 'light' in icon && icon.light && icon.dark);
+				assert.equal(icon, right.iconPath);
+				if (previousIcon) {
+					assert.notEqual(icon, previousIcon);
+					assert.deepEqual(icon, previousIcon);
+				}
+				previousIcon = icon;
 				assert.notEqual(files[0].id, files[1].id);
 				for (const file of files) {
 					const leaves = childrenOfKind(provider, 'issue', file);
@@ -97,8 +109,47 @@ suite('Code Style: дерево замечаний', () => {
 				}
 				assert.equal(calls.leaves - before.leaves, 2);
 				assert.equal(calls.global, 0);
+				const warm = { ...calls };
+				for (const node of [group, rules[1], ...files]) {
+					assert.equal(provider.getChildren(node), provider.getChildren(node));
+				}
+				assert.deepEqual(calls, warm);
+				const [changed, sibling] = rules.map(rule => provider.getTreeItem(rule));
+				tree.rules[1] = descriptor('test-b', { title: 'А-' + mode });
+				tree.rulesChanged.fire({ kind: 'updated', ruleIds: ['test-b'] });
+				assert.notEqual(provider.getTreeItem(rules[0]), changed);
+				assert.equal(provider.getTreeItem(rules[0]).label, 'А-' + mode + ' (1)');
+				assert.equal(provider.getTreeItem(rules[1]), sibling);
 			}
 		} finally { tree.dispose(); await second.cleanup(); }
+	});
+
+	test('скрытие и dispose освобождают заполненные кэши, показ учитывает смену группировки', async () => {
+		const { provider, dispose } = treeHarness(env.store, env.root);
+		try {
+			assert.ok(await env.store.commit(await env.ticket(), [env.issue()]));
+			for (const mode of ['severity', 'category'] as const) {
+				const group = childrenOfKind(provider, 'group').find(g => g.count)!;
+				const [rule] = childrenOfKind(provider, 'rule', group);
+				assert.equal(rule.grouping, mode);
+				const [file] = childrenOfKind(provider, 'file', rule);
+				const [leaf] = childrenOfKind(provider, 'issue', file);
+				const item = provider.getTreeItem(leaf);
+				provider.getTreeItem(file);
+				const caches = ['rules', 'files', 'leaves', 'metadataIcons'] as const;
+				for (const key of caches) { assert.ok(provider[key].size, key); }
+				assert.ok(provider['descriptors'].size);
+				if (mode === 'severity') { provider.setVisible(false); }
+				else { provider.dispose(); }
+				for (const key of caches) { assert.equal(provider[key].size, 0, key); }
+				assert.notEqual(provider.getTreeItem(leaf), item);
+				if (mode === 'severity') {
+					assert.ok(provider['descriptors'].has(rule.ruleId));
+					provider.setGrouping('category');
+					provider.setVisible(true);
+				} else { assert.equal(provider['descriptors'].size, 0); }
+			}
+		} finally { dispose(); }
 	});
 
 	test('ранние чтения, объединение событий, кеш открытых соседей, скрытие и сворачивание', async () => {
@@ -158,8 +209,16 @@ suite('Code Style: дерево замечаний', () => {
 			await rename;
 			assert.equal(provider.getTreeItem(r).label, 'Обновлено (3)');
 			const collapsed = childrenOfKind(provider, 'issue', neighbor)[0];
+			const collapsedItem = provider.getTreeItem(collapsed);
+			const reads = calls.leaves;
 			provider.collapse(group);
+			assert.equal(provider['leaves'].size, 0);
+			assert.notEqual(provider.getTreeItem(collapsed), collapsedItem);
+			await commit(['same', 'count', 'added']);
+			provider.getChildren(r);
+			assert.equal(calls.leaves, reads);
 			assert.notEqual(provider.getChildren(neighbor)[0], collapsed);
+			assert.equal(calls.leaves, reads + 1);
 			const removal = nextTreeEvent(provider);
 			await commit([]);
 			assert.deepEqual(provider.getChildren(file), []);

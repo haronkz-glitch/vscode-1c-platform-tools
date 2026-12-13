@@ -16,11 +16,25 @@ suite('Code Style: классификация файлов метаданных'
 				name: 'Интеграция', isExtension: true };
 			const external = { dir: path.join(env.root, 'external'), format: 'designer' as const,
 				kind: 'processor' as const, name: 'ИмяОбработки', file: 'ДругойФайл' };
-			const project = { ...env.project, layout: { ...env.project.layout, extensions: [extension], processors: [external] } };
+			const layout = { ...env.project.layout, extensions: [extension], processors: [external] };
+			let reads = 0;
+			const project = { ...env.project, get layout() { reads++; return layout; } };
 			const classify = createIssueFileClassifier();
 			const relative = 'Documents/Заказ/Ext/ObjectModule.bsl';
 			const main = classify(vscode.Uri.file(path.join(env.dir, relative)).toString(), { project });
-			const ext = classify(vscode.Uri.file(path.join(extension.dir, relative)).toString(), { project });
+			const prepared = reads;
+			assert.ok(prepared > 0);
+			const uri = vscode.Uri.file(path.join(extension.dir, relative)).toString();
+			const ext = classify(uri, { project });
+			assert.equal(reads, prepared);
+			assert.equal(createIssueFileClassifier()(uri, { project })?.ownerKey, ext?.ownerKey);
+			assert.ok(reads > prepared);
+			const updated = { ...env.project, layout: { ...layout, extensions: [{ ...extension, name: 'Новое' }] } };
+			assert.equal(classify(uri, { project: updated })?.sourceDescription, 'Расширение: Новое');
+			assert.ok(classify(env.target.uri, { project, target: env.target }));
+			for (const target of [{ ...env.target, sourceRoot: extension.dir }, { ...env.target, format: 'edt' as const }]) {
+				assert.equal(classify(env.target.uri, { project, target }), undefined);
+			}
 			assert.equal(main?.objectLabel, ext?.objectLabel);
 			assert.notEqual(main?.ownerKey, ext?.ownerKey);
 			assert.equal(main?.sourceDescription, 'Основная конфигурация');

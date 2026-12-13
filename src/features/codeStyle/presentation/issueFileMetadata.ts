@@ -10,6 +10,7 @@ import {
 } from '../../metadata/metadataObjectPaths';
 import { METADATA_OBJECT_SECTION_SOURCES_BY_TYPE, normalizeMetadataObjectType } from '../../metadata/metadataObjectSectionProfiles';
 import { metadataNodeIconName, metadataObjectIconName } from '../../metadata/metadataTreeIcons';
+import { getOrCreate } from '../core/cache';
 import { keyOfPath } from '../core/identity';
 import type { IssueTreeFileContext, SourceSettingsEntry } from '../core/types';
 import type { ProjectRef } from '../contracts/targets';
@@ -199,12 +200,11 @@ export function createIssueFileClassifier(): (uri: string, context?: IssueTreeFi
 		const file = context && filePath(context.target?.uri ?? context.uri ?? uri);
 		if (!context || !file) { return undefined; }
 		const { project, target } = context;
-		let prepared = projects.get(project);
-		if (!prepared) {
+		const prepared = getOrCreate(projects, project, () => {
 			const paths = prepareProjectSources(project);
-			prepared = { paths, sources: new Map(describeSources(project, [], paths.roots).sources.map(source => [source.sourceKey, source])) };
-			projects.set(project, prepared);
-		}
+			const { sources } = describeSources(project, [], paths.roots);
+			return { paths, sources: new Map(sources.map(source => [source.sourceKey, source])) };
+		});
 		const fileKey = keyOfPath(file);
 		const sourceKey = target?.sourceKey ?? prepared.paths.sourceForPathKey(fileKey)?.key;
 		const source = sourceKey && prepared.sources.get(sourceKey);

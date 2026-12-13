@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { viewBox, type IconTheme, type ThemedIcon } from '../../metadata/objectBelonging';
+import { getOrCreate } from '../core/cache';
 import { stableHash } from '../core/identity';
 import type { Severity } from '../contracts/diagnostics';
 
@@ -45,21 +46,19 @@ export class MetadataBadgeCache {
 	decorate(base: ThemedIcon, state: BadgeState): ThemedIcon {
 		const variant = (theme: IconTheme): vscode.Uri | undefined => {
 			const source = base[theme].fsPath;
-			const key = stableHash(source, theme, state);
-			if (!this.icons.has(key)) {
+			return getOrCreate(this.icons, stableHash(source, theme, state), key => {
 				try {
 					const svg = composeMetadataBadge(fs.readFileSync(source, 'utf8'), state, theme);
 					const directory = path.join(this.storage.fsPath, 'metadata-tree-icons', 'code-style');
 					const output = path.join(directory, key + '.svg');
 					fs.mkdirSync(directory, { recursive: true });
 					fs.writeFileSync(output, svg);
-					this.icons.set(key, vscode.Uri.file(output));
+					return vscode.Uri.file(output);
 				} catch (error) {
-					this.icons.set(key, undefined);
 					logger.warn(`Не удалось добавить значок Code Style: ${String(error)}`);
+					return undefined;
 				}
-			}
-			return this.icons.get(key);
+			});
 		};
 		const light = variant('light');
 		const dark = variant('dark');

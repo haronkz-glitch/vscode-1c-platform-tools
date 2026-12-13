@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import * as vscode from 'vscode';
+import { createWeakCache, getOrCreate } from '../core/cache';
 import type { IssueTreeFileKey, IssueTreeSummary, RuleDescriptor } from '../core/types';
 import type { CodeStyleService } from '../service';
 import { metadataSvgIcon } from '../../metadata/metadataTreeIcons';
@@ -26,9 +27,11 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 	private rules = new Map<GroupNode, RuleNode[]>();
 	private files = new Map<RuleNode, IssueTreeRuleFiles>();
 	private leaves = new Map<FileNode, IssueNode[]>();
-	private items = new WeakMap<IssuesTreeNode, vscode.TreeItem>();
 	private classifyFile!: ReturnType<typeof createIssueFileClassifier>;
 	private readonly metadataIcons = new Map<string, ReturnType<typeof metadataSvgIcon>>();
+	private readonly items = createWeakCache((node: IssuesTreeNode) =>
+		issuesTreeItem(node, this.extensionUri, name =>
+			getOrCreate(this.metadataIcons, name, () => metadataSvgIcon(this.extensionUri, name))));
 	private dirty = new Map<string, IssueTreeFileKey>();
 	private notifications = new Set<ChangedNode>();
 
@@ -93,7 +96,7 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		this.rules.clear();
 		this.files.clear();
 		this.leaves.clear();
-		this.items = new WeakMap();
+		this.items.clear();
 		this.classifyFile = createIssueFileClassifier();
 		this.metadataIcons.clear();
 	}
@@ -232,13 +235,8 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 	}
 
 	private getLeaves(file: FileNode): IssueNode[] {
-		let leaves = this.leaves.get(file);
-		if (!leaves) {
-			leaves = this.service!.getIssueTreeIssues(file).map(issue =>
-				({ kind: 'issue', id: 'issue:' + issue.id, issue, rule: file.rule.rule }));
-			this.leaves.set(file, leaves);
-		}
-		return leaves;
+		return getOrCreate(this.leaves, file, () => this.service!.getIssueTreeIssues(file).map(issue =>
+			({ kind: 'issue', id: 'issue:' + issue.id, issue, rule: file.rule.rule })));
 	}
 
 	getChildren(node?: IssuesTreeNode): IssuesTreeNode[] {
@@ -249,23 +247,14 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 			(node.kind === 'file' ? node.rule : node.parent).parent;
 		if (!this.groups.includes(group) || !node.count) { return []; }
 		switch (node.kind) {
-			case 'group': {
-				let rules = this.rules.get(node);
-				if (!rules) {
+			case 'group':
+				return getOrCreate(this.rules, node, () => {
 					const entry = this.summary.groups.find(g => g.key === node.key)!;
-					rules = entry.rules.map(rule => this.makeRule(node, rule.ruleId, rule.count)).sort(ruleOrder);
-					this.rules.set(node, rules);
-				}
-				return rules;
-			}
-			case 'rule': {
-				let files = this.files.get(node);
-				if (!files) {
-					files = new IssueTreeRuleFiles(node, this.service!.getIssueTreeFiles(node, true), this.classifyFile);
-					this.files.set(node, files);
-				}
-				return files.children;
-			}
+					return entry.rules.map(rule => this.makeRule(node, rule.ruleId, rule.count)).sort(ruleOrder);
+				});
+			case 'rule':
+				return getOrCreate(this.files, node, () =>
+					new IssueTreeRuleFiles(node, this.service!.getIssueTreeFiles(node, true), this.classifyFile)).children;
 			case 'object':
 				if (!node.parent.count || objectDisplayNode(node) !== node) { return []; }
 				return node.descriptionFile ? [...node.modules, ...this.getLeaves(node.descriptionFile)] : node.modules;
@@ -275,19 +264,7 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 	}
 
 	getTreeItem(node: IssuesTreeNode): vscode.TreeItem {
-		let item = this.items.get(node);
-		if (!item) {
-			item = issuesTreeItem(node, this.extensionUri, name => {
-				let icon = this.metadataIcons.get(name);
-				if (!icon) {
-					icon = metadataSvgIcon(this.extensionUri, name);
-					this.metadataIcons.set(name, icon);
-				}
-				return icon;
-			});
-			this.items.set(node, item);
-		}
-		return item;
+		return this.items.getOrCreate(node);
 	}
 
 	dispose(): void {

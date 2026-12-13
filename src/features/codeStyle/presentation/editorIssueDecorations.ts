@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { getOrCreate } from '../core/cache';
 import { canonicalFileUri } from '../core/identity';
 import type { IssueStore } from '../core/issueStore';
 import { SEVERITIES, type Issue, type PositionDto, type RangeDto, type Severity } from '../contracts/diagnostics';
@@ -91,16 +92,10 @@ export class CodeStyleEditorIssueDecorations implements vscode.Disposable {
 				this.apply(editor);
 				continue;
 			}
-			let decorations = decorationsByDocument.get(document);
-			if (!decorations) {
-				let issues = issuesByUri.get(uri);
-				if (!issues) {
-					issues = this.store.getIssues({ uri, status: 'current' });
-					issuesByUri.set(uri, issues);
-				}
-				decorations = this.buildDecorations(document, issues);
-				decorationsByDocument.set(document, decorations);
-			}
+			const decorations = getOrCreate(decorationsByDocument, document, () => {
+				const issues = getOrCreate(issuesByUri, uri, () => this.store.getIssues({ uri, status: 'current' }));
+				return this.buildDecorations(document, issues);
+			});
 			this.apply(editor, decorations);
 		}
 	}

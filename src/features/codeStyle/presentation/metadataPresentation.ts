@@ -4,6 +4,7 @@ import { isAdopted } from '../../metadata/objectBelonging';
 import type { MetadataLeafTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSectionTreeItem } from '../../metadata/metadataTreeView';
 import { formatOfFile } from '../../../shared/objectPaths';
 import { deepestProject, onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
+import { createWeakCache } from '../core/cache';
 import { canonicalFileUri, projectKeyOf, sourceKeyOf, targetKeyOf } from '../core/identity';
 import { isStoredFieldCollection, storedFieldCollection, storedFieldTypeKey, tabularSectionPath } from '../core/metadata/metadataPropertyKeys';
 import type { SourceRef } from '../contracts/targets';
@@ -102,7 +103,7 @@ type TreeItem = MetadataLeafTreeItem | MetadataObjectNodeTreeItem | MetadataObje
 export class MetadataTreePresentation {
 	private readonly icons: MetadataBadgeCache;
 	private readonly rendered = new Map<string, Set<TreeItem>>();
-	private cache = new WeakMap<PresentationTarget, MetadataPresentation>();
+	private readonly cache = createWeakCache(metadataPresentation);
 
 	constructor(context: vscode.ExtensionContext, refresh: (item: TreeItem) => void) {
 		this.icons = new MetadataBadgeCache(context.globalStorageUri);
@@ -121,7 +122,7 @@ export class MetadataTreePresentation {
 
 	clearRenderedItems(): void {
 		this.rendered.clear();
-		this.cache = new WeakMap();
+		this.cache.clear();
 	}
 
 	decorate(item: TreeItem): vscode.TreeItem {
@@ -137,11 +138,7 @@ export class MetadataTreePresentation {
 			this.rendered.set(target.uri, items);
 		}
 		items.add(item);
-		let status = this.cache.get(target);
-		if (!status) {
-			status = metadataPresentation(target);
-			this.cache.set(target, status);
-		}
+		const status = this.cache.getOrCreate(target);
 		let diagnostic: Pick<MetadataPresentation, 'state' | 'tooltip'> = status;
 		if ('sectionKind' in item) {
 			diagnostic = subtreeStatus(status, item.sectionKind);

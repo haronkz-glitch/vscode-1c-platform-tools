@@ -1,6 +1,9 @@
 import * as assert from 'node:assert/strict';
+import syncFs from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { mock } from 'node:test';
+import { logger } from '../../shared/logger';
 import * as vscode from 'vscode';
 import { SEVERITIES } from '../../features/codeStyle/contracts/diagnostics';
 import type { PairState } from '../../features/codeStyle/core/types';
@@ -71,14 +74,34 @@ suite('Code Style: сводное состояние метаданных', () =
 						assert.match(svg.slice(baseContents.length), /translate\(2 3\) scale\(2\)/);
 						const ids = [...svg.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
 						assert.equal(new Set(ids).size, ids.length);
-						assert.equal(cache.decorate(icon, level)[theme].fsPath, dest);
+						assert.equal(cache.decorate(icon, level)[theme], composed[theme]);
 					}
 				}
 				assert.equal(await fs.readFile(file.fsPath, 'utf8'), base);
 			}
 			const broken = vscode.Uri.file(await env.write('broken.svg', '<svg/>'));
-			const icon = { light: broken, dark: broken };
-			assert.equal(cache.decorate(icon, 'error'), icon);
+			const light = vscode.Uri.file(await env.write('light.svg', base));
+			const icon = { light, dark: broken };
+			const warn = mock.method(logger, 'warn', () => undefined);
+			try {
+				assert.equal(cache.decorate(icon, 'error'), icon);
+				assert.equal(warn.mock.callCount(), 1);
+				assert.equal(await fs.readFile(broken.fsPath, 'utf8'), '<svg/>');
+				await fs.writeFile(broken.fsPath, base);
+				const read = mock.method(syncFs, 'readFileSync');
+				const write = mock.method(syncFs, 'writeFileSync');
+				try {
+					assert.equal(cache.decorate(icon, 'error'), icon);
+					assert.equal(read.mock.callCount(), 0);
+					assert.equal(write.mock.callCount(), 0);
+				} finally { read.mock.restore(); write.mock.restore(); }
+				assert.equal(warn.mock.callCount(), 1);
+				assert.notEqual(cache.decorate(icon, 'warning'), icon);
+				const other = new MetadataBadgeCache(vscode.Uri.file(path.join(env.root, 'other')));
+				assert.notEqual(other.decorate(icon, 'error'), icon);
+				assert.equal(await fs.readFile(light.fsPath, 'utf8'), base);
+				assert.equal(await fs.readFile(broken.fsPath, 'utf8'), base);
+			} finally { warn.mock.restore(); }
 		} finally { await env.cleanup(); }
 	});
 });

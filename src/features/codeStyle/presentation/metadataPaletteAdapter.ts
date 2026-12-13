@@ -2,6 +2,7 @@ import type { Disposable } from 'vscode';
 import { logger } from '../../../shared/logger';
 import { watchMetadataFile, type MetadataFileWatch } from '../../metadata/metadataFileChanges';
 import type { PropertyPaletteState, PropertyPaletteViewProvider } from '../../properties/propertyPaletteView';
+import { getOrCreate } from '../core/cache';
 import { storedFieldCollection, storedFieldTypeKey } from '../core/metadata/metadataPropertyKeys';
 import {
 	affectsPropertyDiagnostics, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
@@ -25,16 +26,10 @@ export function metadataChildPaletteTarget(owner: PresentationTarget | undefined
 	if (!owner || !collection || (child.nodeKind === 'tabularAttribute' && !child.tabularSectionName)) {
 		return undefined;
 	}
-	const existing = childTargets.get(child);
-	if (existing) {
-		return existing;
-	}
-	const target = withMetadataSource(owner, {
+	return getOrCreate(childTargets, child, () => withMetadataSource(owner, {
 		...owner,
 		propertyKey: storedFieldTypeKey(collection, child.name, child.tabularSectionName),
-	});
-	childTargets.set(child, target);
-	return target;
+	}));
 }
 
 export function metadataPaletteDiagnostics(target: PalettePresentationTarget, version?: string): NonNullable<PropertyPaletteState['diagnostics']> {

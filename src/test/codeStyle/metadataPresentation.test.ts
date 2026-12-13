@@ -8,7 +8,8 @@ import { MetadataLeafTreeItem, MetadataMdGroupTreeItem, MetadataObjectNodeTreeIt
 	MetadataTreeDataProvider } from '../../features/metadata/metadataTreeView';
 import { type ThemedIcon } from '../../features/metadata/objectBelonging';
 import { composeMetadataBadge } from '../../features/codeStyle/presentation/metadataBadge';
-import { metadataPresentation, onMetadataPresentationChange, savedPropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
+import { metadataPresentation, MetadataTreePresentation, onMetadataPresentationChange, savedPropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
+import { metadataChildPaletteTarget, metadataPaletteDiagnostics } from '../../features/codeStyle/presentation/metadataPaletteAdapter';
 import { prepareMetadataPropertiesAdapter } from '../../features/codeStyle/presentation/metadataPropertiesAdapter';
 import { getCodeStyleService, registerCodeStyleFeature } from '../../features/codeStyle/registerCodeStyleFeature';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
@@ -97,6 +98,26 @@ suite('Code Style: отображение результатов', () => {
 			const version = await persistedVersion(target.uri);
 			store.setRuleRevisions(env.project.key, Object.fromEntries(ruleIds.map(id => [id, settings.rules[id].revision])));
 			assert.equal(tree.getTreeItem(object), object);
+			const field = new MetadataObjectNodeTreeItem('b', 'tabularAttribute', 'Склад', 'Склад', false, context.extensionUri, object, 'Товары');
+			const pair = [object, field];
+			const pending: Parameters<MetadataTreePresentation['decorate']>[0][] = [];
+			const deferred = new MetadataTreePresentation(context, item => pending.push(item));
+			const immediate: vscode.TreeItem[] = [];
+			const sync = new MetadataTreePresentation(context, item => immediate.push(sync.decorate(item)));
+			const reads = mock.method(service, 'getIssues');
+			try {
+				for (const item of pair) { assert.equal(deferred.decorate(item), item); }
+				assert.equal(reads.mock.callCount(), 1);
+				store['emitter'].fire({ reason: 'settings', uris: [target.uri], projectKeys: ['other'], ruleIds: [], issueBuckets: [] });
+				assert.equal(pending.length, 0);
+				reads.mock.resetCalls();
+				for (const item of pair) { deferred.decorate(item); }
+				assert.equal(reads.mock.callCount(), 0);
+				deferred.clearRenderedItems();
+				for (const item of pair) { deferred.decorate(item); }
+				assert.equal(reads.mock.callCount(), 1);
+				for (const item of pair) { sync.decorate(item); }
+			} finally { reads.mock.restore(); }
 			for (const ruleId of ruleIds) {
 				const issue = { ...env.issue(ruleId, ruleId), ...target, area: 'metadata' as const, category: 'performance' as const,
 					location: { ...env.issue().location, uri: target.uri }, propertyFindings: [{ propertyKey: key, message: ruleId }] };
@@ -105,7 +126,18 @@ suite('Code Style: отображение результатов', () => {
 					target, settingsRevision: settings.rules[ruleId].revision, sourceVersion: version, area: issue.area,
 					category: issue.category, severity: issue.severity, cancellation: token });
 				assert.ok(await store.commit(ticket, [issue], [key]));
+				assert.deepEqual(pending, pair);
+				assert.equal(immediate.length, 2);
+				const refreshed = mock.method(service, 'getIssues');
+				try {
+					const rendered = pending.map(item => deferred.decorate(item));
+					assert.equal(refreshed.mock.callCount(), 1);
+					for (const item of [...rendered, ...immediate]) { assert.ok(String(item.tooltip).includes(ruleId)); }
+				} finally { refreshed.mock.restore(); }
+				pending.length = immediate.length = 0;
 			}
+			deferred.clearRenderedItems();
+			sync.clearRenderedItems();
 			const badged = (item: vscode.TreeItem) => {
 				const decorated = tree.getTreeItem(item);
 				assert.notEqual(decorated.iconPath, item.iconPath);
@@ -123,8 +155,22 @@ suite('Code Style: отображение результатов', () => {
 			assert.deepEqual(problems().map(d => d.code).sort(), ruleIds);
 			const section = new MetadataObjectSectionTreeItem('ts', 'tabularSections', 'Табличные части', true, context.extensionUri, object);
 			const table = new MetadataObjectNodeTreeItem('a', 'tabularSection', 'Товары', 'Товары', true, context.extensionUri, object);
-			const field = new MetadataObjectNodeTreeItem('b', 'tabularAttribute', 'Склад', 'Склад', false, context.extensionUri, object, 'Товары');
 			for (const item of [section, table, field]) { badged(item); }
+			const row = { nodeKind: 'tabularAttribute', name: field.name, tabularSectionName: field.tabularSectionName };
+			const child = metadataChildPaletteTarget(object.presentationTarget, row)!;
+			assert.equal(metadataChildPaletteTarget(object.presentationTarget, row), child);
+			assert.equal(child.propertyKey, key);
+			assert.equal(child.targetKey, object.presentationTarget!.targetKey);
+			const second = metadataChildPaletteTarget(reassigned.presentationTarget, { ...row })!;
+			assert.equal(second.targetKey, reassigned.presentationTarget!.targetKey);
+			assert.equal(metadataChildPaletteTarget(undefined, row), undefined);
+			row.nodeKind = 'unknown';
+			assert.equal(metadataChildPaletteTarget(object.presentationTarget, row), undefined);
+			row.nodeKind = 'tabularAttribute';
+			row.tabularSectionName = undefined;
+			assert.equal(metadataChildPaletteTarget(object.presentationTarget, row), undefined);
+			assert.equal(metadataPaletteDiagnostics(child, version).fields.typeSingle.state, 'warning');
+			assert.deepEqual(metadataPaletteDiagnostics(child, 'stale').fields, {});
 			const other = new MetadataObjectNodeTreeItem('c', 'tabularAttribute', 'Склад', 'Склад', false, context.extensionUri, object, 'Услуги');
 			assert.equal(tree.getTreeItem(other), other);
 			const group = new MetadataMdGroupTreeItem('main', 'documents', 'Документы', '', true, false, undefined, env.dir);
