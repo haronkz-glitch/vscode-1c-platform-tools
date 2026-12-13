@@ -1,5 +1,5 @@
 import { openPromise } from 'yauzl';
-import { typeCompositions, typeDescription } from '../analysis/metadata/resolveTypes';
+import { declareType, typeCompositions, typeDescription } from '../analysis/metadata/resolveTypes';
 import type { QueryTableField, QueryTableParameter, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import type { MetadataObjectIdentity } from '../core/types';
 
@@ -110,6 +110,19 @@ export function queryTables(value: unknown, names: QueryMetadataNames, expectedO
 	const nestedTables = sections.filter((_, index) => [...suffixes[index]].every(name => counts.get(name) === 1)).map(withCompositions);
 	const nestedTablesComplete = complete && !hasNotes && result.length === value.tables.length && nestedTables.length === sections.length;
 	return result.map(table => withCompositions(table.kind === 'main' ? { ...table, nestedTables, nestedTablesComplete } : table));
+}
+
+export function fieldDefinition(table: QueryTableSchema | undefined, owner: MetadataObjectIdentity, field: string, name: string) {
+	if (!table?.complete || table.owner?.targetKey !== owner.targetKey || table.owner.sourceKey !== owner.sourceKey) { return; }
+	const fields = table.fields.filter(item => item.name.toLowerCase() === field.toLowerCase());
+	const key = name.toLowerCase();
+	if (fields.length !== 1 || !fields[0].type ||
+		!declareType(fields[0].type).entries.some(entry => entry.definition?.kind === 'definedType' && entry.canonicalName.toLowerCase() === key)) {
+		return;
+	}
+	const matches = table.typeCompositions?.filter(item => item.source.toLowerCase() === key);
+	if (matches?.length !== 1 || !declareType(matches[0]).entries.length) { return; }
+	return { ...matches[0], compositions: table.typeCompositions };
 }
 
 export function queryTableMatches(schema: QueryTableSchema, name: readonly string[]): boolean {

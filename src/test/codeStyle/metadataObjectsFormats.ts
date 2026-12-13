@@ -19,7 +19,7 @@ import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner'
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { effective, token, type Environment } from './helpers';
-import { metadataRuntime, rights, roleFixture } from './roleRightsFormats';
+import { metadataRuntime, rightsXml, roleFixture } from './roleRightsFormats';
 
 const info = 'InformationRegister.Stock';
 const stock = 'AccumulationRegister.Stock';
@@ -72,10 +72,10 @@ export async function metadataFixture(e: Environment, format: 'designer' | 'edt'
 	};
 	const sale = await document('Sale', [info, stock]);
 	const other = await document('Other', [], false);
-	const grants = registers.map(name => '\t<object><name>' + name + '</name>' +
-		['Read', 'View', 'Update', 'Edit'].map(right => '<right><name>' + right + '</name><value>true</value></right>').join('') +
-		'</object>\n').join('');
-	const xml = rights(false).replace('</Rights>', grants + '</Rights>');
+	const xml = rightsXml(false, {
+		'Catalog.Goods': { Delete: true },
+		...Object.fromEntries(registers.map(name => [name, { Read: true, View: true, Update: true, Edit: true }])),
+	});
 	await fs.writeFile(file, xml);
 	await e.write(designer ? 'Roles/Other/Ext/Rights.xml' : 'src/Roles/Other/Rights.rights', xml);
 	return { sale, other, document, writeMode, configure, entries, object, file };
@@ -97,11 +97,11 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 	const pool = new WorkerPool(path.join(base, 'out/codeStyle/worker.js'), 1);
 	const config = metadataRuntime(root, jar);
 	let sequence = 0;
-	const scan = async (pairs?: readonly ScanPair[]) => {
+	const scan = async (pairs?: readonly ScanPair[], cause?: string) => {
 		const result = await planner.scan({ projectRoot: root, ruleIds: scripts.map(rule => rule.id),
 			...pairs ? { mode: 'partial', pairs } : { mode: 'full' } }, 'registers-' + ++sequence, sequence, token);
-		assert.ok(!result.complete && !result.errors.length, JSON.stringify(result));
-		assert.ok(result.pairs.some(pair => pair.unchecked?.some(reason => reason.code === 'role-rights-source-unverified')));
+		assert.ok(result.complete === !cause && !result.errors.length, JSON.stringify(result));
+		assert.deepEqual(result.pairs.flatMap(pair => pair.unchecked?.map(item => item.code) ?? []), cause ? [cause, cause] : []);
 		return store.getIssues({ ruleId: script.id }).map(issue => [issue.targetKey, issue.anchor, issue.id]).sort();
 	};
 	try {
@@ -154,16 +154,16 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 		}
 		assert.equal(documentReads().length, 2);
 		const roles = inventory.targets.filter(target => target.objectType === 'Role').map(target => target.targetKey).sort();
-		const changed = async (file: string, count: number) => {
+		const changed = async (file: string, count: number, cause?: string) => {
 			const pairs = store.invalidateUri(fileUri(file));
 			assert.deepEqual(pairs.filter(pair => pair.ruleId === script.id && roles.includes(pair.targetKey))
 				.map(pair => pair.targetKey).sort(), roles);
 			if (file === sale || file === other) {
 				assert.ok(pairs.some(pair => pair.ruleId === consumer.id && pair.targetKey === catalog.targetKey));
 			}
-			const partial = await scan(pairs);
+			const partial = await scan(pairs, cause);
 			assert.equal(partial.length, count, JSON.stringify(partial));
-			assert.deepEqual(await scan(), partial);
+			assert.deepEqual(await scan(undefined, cause), partial);
 		};
 		await changed(await document('Other', [info], false), 4);
 		const incoming = await provider.readMetadataRelations(project, role, info, relation, 'incoming', persistedVersion, token);
@@ -175,8 +175,8 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 		await changed(await document('Sale', [info, stock], false), 0);
 		assert.deepEqual(documentReads().slice(before), ['Sale']);
 		await changed(await document('Sale', [info, stock], true, false), 0);
-		await changed(await document('Sale', [info, stock], true, true, 'Deny'), 0);
-		await changed(await document('Sale', [stock]), 4);
+		await changed(await document('Sale', [info, stock], true, true, 'Deny'), 0, 'recorder-posting');
+		await changed(await document('Sale', [stock]), 4, 'register-recorders');
 		await changed(await document('Sale', [stock, info]), 8);
 		await changed(await writeMode('Independent'), 4);
 		await changed(await writeMode('RecorderSubordinate'), 8);

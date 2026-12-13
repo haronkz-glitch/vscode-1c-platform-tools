@@ -48,7 +48,11 @@ module.exports = {
 			const check = async (name, ...args) => {
 				const result = await metadata.roleRights(...args);
 				assert.equal(result.status, 'ready');
+				assert.ok(result.complete && !result.incomplete);
+				assert.deepEqual([result.setForNewObjects, result.setForAttributesByDefault, result.independentRightsOfChildObjects], [false, true, true]);
 				assert.equal(result.roleName, name);
+				const implicit = [...result.effectiveRights('InteractiveDelete')].find(item => item.fullName === 'Catalog.Goods');
+				assert.deepEqual([implicit.value, implicit.origin], [false, 'default']);
 				const row = [...result.effectiveRights('Delete')].find(item => item.fullName === 'Catalog.Goods');
 				assert.equal(row.value, true);
 				assert.equal(row.location.uri, result.rightsUri);

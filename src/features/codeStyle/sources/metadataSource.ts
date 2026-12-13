@@ -18,6 +18,7 @@ import { RoleRightsSource } from './roleRightsSource';
 import { baseConfiguration, bslSource } from './metadataOwnership';
 import { MetadataInventory } from './metadataInventory';
 import { MetadataObjectSource } from './metadataObjectSource';
+import { QueryMetadataSource } from './queryMetadataSource';
 import { metadataIdentifier } from '../core/targetData';
 import { treeRoutes, treeScope } from './metadataTreeScope';
 
@@ -82,9 +83,11 @@ export class MetadataSourceProvider implements SourceProvider {
 	readonly readMetadataMembers: NonNullable<SourceProvider['readMetadataMembers']>;
 	readonly resolveMetadataType: NonNullable<SourceProvider['resolveMetadataType']>;
 	readonly objects: MetadataObjectSource;
+	readonly queryMetadata: QueryMetadataSource;
 	constructor(private readonly extensionContext: vscode.ExtensionContext,
 		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {
 		this.inventory = new MetadataInventory(this, inventoryRevision);
+		this.queryMetadata = new QueryMetadataSource(extensionContext, this, inventoryRevision);
 		this.listMetadata = this.inventory.list.bind(this.inventory);
 		this.resolveRole = this.inventory.resolveRole.bind(this.inventory);
 		const rights = new RoleRightsSource(extensionContext, this, inventoryRevision);

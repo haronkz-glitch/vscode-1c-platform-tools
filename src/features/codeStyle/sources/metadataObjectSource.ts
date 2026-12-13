@@ -4,6 +4,7 @@ import { METADATA_TYPES, moduleFile, objectFile, typeDirectory, type ModuleKind 
 import { declaredMembers, memberNodes, type DeclaredMember } from '../analysis/metadata/metadataMembers';
 import { declareType, objectType, resolveValueType, supportsObjectRepresentation, typeCompositions, typeDescription, typeRecord, valueType, type MetadataTypeLookup } from '../analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription } from '../analysis/metadata/valueTypes';
+import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import { hasAdoptedProperties, isAdopted } from '../../metadata/isAdopted';
 import { ensureMdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { runtimeSalt } from '../../metadata/mdSparrowCache';
@@ -20,10 +21,12 @@ import { metadataCompositionIncomplete as incomplete, projectMembers } from './m
 import type { MetadataSourceProvider } from './metadataSource';
 import { filePath, fileUri, prepareProjectSources, sameFile } from './projectSource';
 import { addItem, metadataSource, order, resolve, stale, type Index, type Item } from './metadataInventory';
+import { fieldDefinition } from './queryMetadataDto';
 import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
 
 type Token = vscode.CancellationToken;
 type FileVersion = (uri: string) => Promise<string>;
+type MemberCache<T> = WeakMap<object, Map<string, { result: Promise<T>; uris: Set<string> }>>;
 type Relations = { incomingComplete: boolean; uncertain: Set<string>; links: Map<string, MetadataObjectIdentity[]> };
 type Composition = Index & {
 	revision: number;
@@ -68,7 +71,8 @@ function confirmed(composition: Composition, item: Item): boolean {
 export class MetadataObjectSource {
 	private readonly inventories = new WeakMap<ProjectRef, Map<string, Entry<Composition>>>();
 	private readonly sessions = new WeakMap<object, Promise<Composition | undefined>>();
-	private readonly memberTypes = new WeakMap<object, Map<string, { result: Promise<MetadataMember>; uris: Set<string> }>>();
+	private readonly memberTypes: MemberCache<MetadataMember> = new WeakMap();
+	private readonly memberTables: MemberCache<QueryTableSchema | undefined> = new WeakMap();
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
 		private readonly revision: (projectKey: string) => number) {}
@@ -154,11 +158,23 @@ export class MetadataObjectSource {
 				declared.unshift(...standards.fields, ...common);
 			}
 		}
-		const result = await projectMembers(declared, complete, selection, field => this.memberType(consumer,
+		const scope = consumer && 'metadataTarget' in consumer && consumer.metadataTarget;
+		const cacheTarget = scope && typeof scope === 'object' ? scope : {};
+		const result = await projectMembers(declared, complete, selection, field => this.memberFact(this.memberTypes, cacheTarget,
 			JSON.stringify([owner.sourceKey, owner.targetKey, section, version, field.originObject?.targetKey, field.kind, field.name, field.aliases]),
 			fileVersion, async recordVersion => {
 			checkCancellation(token);
-			const lookup = this.typeLookup(project, async () => composition, recordVersion, token);
+			const lookup = this.typeLookup(project, async () => composition, recordVersion, token, async (name, definition, definitionVersion) => {
+				if (adopted || field.originObject || definition.object.sourceKey !== owner.sourceKey || !queryTableObjectKind(owner.kind)) { return; }
+				const address = section ? [owner.kind, owner.name, section] : [owner.kind, owner.name];
+				// Определение могло измениться после чтения схемы для соседнего поля.
+				const changed = definition.target.metadata?.targetVersion !== definitionVersion;
+				const table = await this.memberFact(this.memberTables, cacheTarget,
+					JSON.stringify([owner.targetKey, version, section, changed && [definition.object.targetKey, definitionVersion]]), recordVersion,
+					capture => this.metadata.queryMetadata.read(project, target, address, capture, token, consumer, true));
+				if (table?.kind !== (section ? 'tabularSection' : 'main')) { return; }
+				return fieldDefinition(table, owner, field.name, name);
+			});
 			const description = field.description();
 			const type = field.kind === 'table' ? valueType(undefined, [objectType('table', owner, field.name)]) :
 				field.kind === 'standardAttribute' && field.aliases.includes('Ref') ?
@@ -182,12 +198,10 @@ export class MetadataObjectSource {
 		return typeRecord(properties?.documentNumerator);
 	}
 
-	private async memberType(consumer: object | undefined, key: string, fileVersion: FileVersion,
-		read: (fileVersion: FileVersion) => Promise<MetadataMember>): Promise<MetadataMember> {
-		const target = consumer && 'metadataTarget' in consumer && consumer.metadataTarget;
-		if (!target || typeof target !== 'object') { return read(fileVersion); }
-		let cache = this.memberTypes.get(target);
-		if (!cache) { this.memberTypes.set(target, cache = new Map()); }
+	private async memberFact<T>(entries: MemberCache<T>, target: object, key: string, fileVersion: FileVersion,
+		read: (fileVersion: FileVersion) => Promise<T>): Promise<T> {
+		let cache = entries.get(target);
+		if (!cache) { entries.set(target, cache = new Map()); }
 		const pending = cache.get(key);
 		if (!pending) {
 			const uris = new Set<string>();
@@ -224,7 +238,8 @@ export class MetadataObjectSource {
 		}
 	}
 
-	private typeLookup(project: ProjectRef, snapshot: () => Promise<Composition | undefined>, fileVersion: FileVersion, token: Token): MetadataTypeLookup {
+	private typeLookup(project: ProjectRef, snapshot: () => Promise<Composition | undefined>, fileVersion: FileVersion, token: Token,
+		fieldType?: (name: string, definition: Item, version: string) => Promise<ReturnType<typeof fieldDefinition>>): MetadataTypeLookup {
 		const definition = async (type: string) => {
 			const [family, name] = type.replace(/^cfg:/iu, '').split('.');
 			if (!name || !identifier.test(name)) { return undefined; }
@@ -260,7 +275,10 @@ export class MetadataObjectSource {
 					complete: composition.complete && !composition.unconfirmedSources.size && ![...composition.byName.values()].includes(undefined),
 				};
 			},
-			definitionVersion: async name => { await definition(name); },
+			definitionVersion: async (name, nested) => {
+				const found = await definition(name);
+				if (nested && found && found.item.target.metadata?.targetVersion !== found.version) { stale(); }
+			},
 			definition: async name => {
 				const found = await definition(name);
 				if (!found) { return undefined; }
@@ -270,7 +288,11 @@ export class MetadataObjectSource {
 				if (!dto) { return undefined; }
 				const properties = typeRecord(dto[kind[0].toLowerCase() + kind.slice(1)]);
 				const description = typeDescription(properties.type ?? properties.valueType ?? dto.type ?? dto.valueType);
-				return declareType(description).entries.length ? description : undefined;
+				if (declareType(description).entries.length) { return description; }
+				if (kind !== 'DefinedType' || !fieldType) { return undefined; }
+				const fallback = await fieldType(name, item, version);
+				if (await persistedVersion(item.object.uri) !== version) { stale(); }
+				return fallback;
 			},
 		};
 	}

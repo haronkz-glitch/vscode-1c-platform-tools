@@ -155,9 +155,19 @@ export function supportsObjectRepresentation(kind: 'reference' | 'object', objec
 export interface MetadataTypeLookup {
 	identity?(kind: string, name: string): Promise<MetadataObjectIdentity | undefined>;
 	enumerate?(kind?: string): Promise<{ readonly objects: readonly MetadataObjectIdentity[]; readonly complete: boolean }>;
-	definition?(name: string): Promise<MetadataTypeDescription | undefined>;
-	definitionVersion?(name: string): Promise<void>;
+	definition?(name: string): Promise<(MetadataTypeDescription & { compositions?: readonly MetadataTypeComposition[] }) | undefined>;
+	definitionVersion?(name: string, nested: boolean): Promise<void>;
 	checkCancellation?(): void;
+}
+
+function compositionIndex(compositions: readonly MetadataTypeComposition[]) {
+	const local = new Map<string, readonly MetadataTypeComposition[]>();
+	for (const value of compositions) {
+		const key = typeName(value.source).canonicalName.toLowerCase();
+		const definitions = local.get(key) ?? [];
+		if (!definitions.some(definition => describesSameType(definition, value))) { local.set(key, [...definitions, value]); }
+	}
+	return local;
 }
 
 export async function resolveValueType(
@@ -167,14 +177,9 @@ export async function resolveValueType(
 	const alternatives: MetadataTypeAlternative[] = [];
 	const incomplete: MetadataIncomplete[] = [];
 	const origins: NonNullable<MetadataValueType['origins']>[number][] = [];
-	const local = new Map<string, readonly MetadataTypeComposition[]>();
-	for (const value of compositions) {
-		const key = typeName(value.source).canonicalName.toLowerCase();
-		const definitions = local.get(key) ?? [];
-		if (!definitions.some(definition => describesSameType(definition, value))) { local.set(key, [...definitions, value]); }
-	}
+	const local = compositionIndex(compositions);
 	const active = new Set<string>(), expanded = new Set<string>();
-	const visit = async (declaration: MetadataTypeDeclaration): Promise<void> => {
+	const visit = async (declaration: MetadataTypeDeclaration, nested?: ReturnType<typeof compositionIndex>): Promise<void> => {
 		const { entries, stringQualifiers, numberQualifiers, dateQualifiers } = declaration;
 		if (!entries.length) { incomplete.push(unknownType); }
 		for (const entry of entries) {
@@ -193,13 +198,14 @@ export async function resolveValueType(
 			const ref = referenceKinds.get(lower), object = objectKinds.get(lower);
 			const objectName = parts.join('.');
 			if (entry.kind === 'opaque') {
-				const definitions = entry.definition || id && uuid.test(key) ? local.get(key) ?? [] : [];
-				if (definitions.length && entry.definition) { await lookup.definitionVersion?.(name); }
+				const definitions = entry.definition || id && uuid.test(key) ? local.get(key) ?? nested?.get(key) ?? [] : [];
+				if (definitions.length && entry.definition) { await lookup.definitionVersion?.(name, !!nested && !local.has(key)); }
 				const exported = definitions.length || id || !entry.definition ? undefined : await lookup.definition?.(name);
 				const available = exported ? [exported] : definitions;
 				if (available.length) {
 					origins.push({ kind: 'definition', name });
-					for (const definition of available) { await visit(declareType(definition)); }
+					const children = exported?.compositions ? compositionIndex(exported.compositions) : nested;
+					for (const definition of available) { await visit(declareType(definition), children); }
 					if (available.length > 1) {
 						incomplete.push(incompleteType(`type-conflict:${key}`, 'Определения типа противоречат друг другу.'));
 					}

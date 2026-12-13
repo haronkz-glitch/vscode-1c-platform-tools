@@ -34,7 +34,7 @@ export async function checkRelatedRoles(e: Environment, format: 'designer' | 'ed
 	const paths = await Promise.all(names.map((name, i) => object('Role', name, i + 5)));
 	const source = sourceRoots(project)[0];
 	const keys = paths.map(file => targetKeyOf(source, 'metadata', file));
-	const xml = [rights(false, true), rights(false, false), rights(false, false).replace('<name>Delete</name><value>true', '<name>Delete</name><value>false')];
+	const xml = [rights(false, true), rights(false), rights(false, false, { Delete: false })];
 	const files = await Promise.all(names.map((name, i) => e.write(format === 'designer'
 		? 'Roles/' + name + '/Ext/Rights.xml' : 'src/Roles/' + name + '/Rights.rights', xml[i])));
 	const ids = ['right-interactive-delete', 'right-delete', 'right-predefined-data-deletion',
@@ -105,6 +105,7 @@ export async function checkRelatedRoles(e: Environment, format: 'designer' | 'ed
 					dispatch: <T>(_token: vscode.CancellationToken, start: () => Promise<T>) => start() } : undefined);
 			const host = await run(false);
 			assert.equal(host.pairs[0].issues.length, 1);
+			assert.deepEqual(host.pairs[0].unchecked ?? [], []);
 			assert.deepEqual(await run(true), host);
 		}
 		await fs.writeFile(files[0], xml[1]);

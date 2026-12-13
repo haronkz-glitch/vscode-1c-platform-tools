@@ -22,16 +22,30 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { effective, token, type Environment } from './helpers';
 
-export function rights(flag: boolean, value?: boolean) {
-	const grant = value === undefined ? '' :
-		`<right><name>InteractiveDelete</name><value>${value}</value><restrictionByCondition><condition>Test</condition></restrictionByCondition></right>`;
-	return `<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.21">
+export function rightsXml(flag: boolean, objects: Record<string, Record<string, boolean>> = {}) {
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<Rights xmlns="http://v8.1c.ru/8.2/roles" version="2.21">
 	<setForNewObjects>${flag}</setForNewObjects>
 	<setForAttributesByDefault>true</setForAttributesByDefault>
 	<independentRightsOfChildObjects>true</independentRightsOfChildObjects>
-	<object><name>Catalog.Goods</name>${grant}<right><name>Delete</name><value>true</value></right></object>
-	<object><name>Catalog.Goods.Attribute.Code</name><right><name>View</name><value>true</value></right></object>
-</Rights>`;
+${Object.entries(objects).map(([object, grants]) => `	<object>
+		<name>${object}</name>
+${Object.entries(grants).map(([right, value]) => `		<right>
+			<name>${right}</name>
+			<value>${value}</value>${right === 'InteractiveDelete' ? `
+			<restrictionByCondition>
+				<condition>Test</condition>
+			</restrictionByCondition>` : ''}
+		</right>
+`).join('')}	</object>
+`).join('')}</Rights>`;
+}
+
+export function rights(flag: boolean, value?: boolean, grants: Record<string, boolean> = {}) {
+	return rightsXml(flag, {
+		'Catalog.Goods': { ...(value === undefined ? {} : { InteractiveDelete: value }), Delete: true, ...grants },
+		'Catalog.Goods.Attribute.Code': { View: true },
+	});
 }
 
 export function metadataWriter(write: Environment['write'], format: 'designer' | 'edt') {
@@ -62,6 +76,7 @@ export async function roleFixture(e: Environment, format: 'designer' | 'edt', ad
 	await configure();
 	await object('Catalog', 'Goods', 2);
 	await object('Role', 'Other', 3);
+	await e.write(designer ? 'Roles/Other/Ext/Rights.xml' : 'src/Roles/Other/Rights.rights', rightsXml(false));
 	const role = await object('Role', 'Test', 4);
 	const file = await e.write(designer ? 'Roles/Test/Ext/Rights.xml' : 'src/Roles/Test/Rights.rights', rights(false, true));
 	return { role, file, configure, object };
@@ -83,7 +98,7 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 		`${properties}</Properties><ChildObjects>${children}</ChildObjects></${kind}></MetaDataObject>`;
 	await write('Configuration.xml', object('Configuration', 'Ext', 6, true,
 		'<DefaultRoles><xr:Item>Role.Native</xr:Item></DefaultRoles>', '<Role>Native</Role><Role>Test</Role><Catalog>Goods</Catalog>'));
-	await write('Catalogs/Goods.xml', object('Catalog', 'Goods', 7, true));
+	const goods = await write('Catalogs/Goods.xml', object('Catalog', 'Goods', 7, true));
 	await write('Roles/Test.xml', object('Role', 'Test', 8, true));
 	await write('Roles/Native.xml', object('Role', 'Native', 9, false));
 	await write('Roles/Test/Ext/Rights.xml', rights(true, false));
@@ -109,7 +124,7 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 					assert.ok(result.status === 'ready');
 					assert.equal(result.rightsUri.includes('/extension/'), extension);
 					const rows = [...result.effectiveRights('InteractiveDelete')];
-					assert.equal(rows.find(row => row.fullName === 'Catalog.Goods')?.value, extension ? false : 'unknown');
+					assert.equal(rows.find(row => row.fullName === 'Catalog.Goods')?.value, !extension);
 					if (extension) {
 						const implicit = [...result.effectiveRights('Read')].find(row => row.fullName === 'Catalog.Goods');
 						assert.equal(implicit?.value, 'unknown');
@@ -128,14 +143,17 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 		assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
 		return pair;
 	};
-	assert.equal((await run('Test', false)).issues.length, 0);
-	assert.equal((await run('Test', true)).issues.length, 0);
+	assert.equal((await run('Test', false)).issues.length, 2);
+	const adopted = await run('Test', true);
+	assert.equal(adopted.issues.length, 0);
+	assert.deepEqual(adopted.unchecked?.map(reason => reason.code), ['role-rights-source-unverified']);
 	const own = await run('Native', true);
 	assert.equal(own.issues.length, 0);
 	assert.deepEqual(own.unverifiedPropertyKeys ?? [], []);
-	assert.deepEqual(own.unchecked?.map(reason => reason.code), ['role-rights-source-unverified']);
+	assert.deepEqual(own.unchecked ?? [], []);
+	const base = canonicalFileUri(fileUri(path.join(e.dir, 'Configuration.xml')));
 	const configuration = canonicalFileUri(fileUri(path.join(dir, 'Configuration.xml')));
-	for (const uri of [configuration, rightsUri]) { assert.ok(own.dependencies.some(dep => dep.uri === uri), uri); }
+	for (const uri of [base, goods, configuration, rightsUri]) { assert.ok(own.dependencies.some(dep => dep.uri === uri), uri); }
 	await write(native, rights(true, true));
 	const explicit = await run('Native', true);
 	assert.equal(explicit.issues.length, 1);
@@ -174,12 +192,12 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 	let sequence = 0;
 	const scan = async (partial = true, ruleIds = [script.id]) => planner.scan({ projectRoot: root, ruleIds,
 		...partial ? { mode: 'partial', files: [uri] } : { mode: 'full' } }, 'rights-' + ++sequence, sequence, token);
-	const check = async (count: number, partial = true) => {
+	const check = async (count: number, partial = true, missing = false) => {
 		const result = await scan(partial);
 		assert.deepEqual(result.errors, [], JSON.stringify(result));
-		assert.ok(!result.errors.length, JSON.stringify(result));
-		assert.ok(result.pairs.some(pair => pair.unchecked?.some(reason => /^role-rights-/u.test(reason.code))) ||
-			result.pairs.every(pair => pair.status === 'skipped'), JSON.stringify(result));
+		assert.equal(result.complete, !missing, JSON.stringify(result));
+		assert.deepEqual(result.pairs.flatMap(pair => pair.unchecked?.map(reason => reason.code) ?? []),
+			missing ? ['role-rights-unavailable'] : []);
 		if (partial) { assert.deepEqual(result.actualTargets, [targetKey]); }
 		const issues = store.getIssues({ ruleId: script.id });
 		assert.equal(issues.length, count, JSON.stringify(result));
@@ -207,7 +225,8 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 		assert.equal(reads.mock.callCount(), 1);
 		const dto = await reads.mock.calls[0].result;
 		assert.ok(dto?.status === 'ready');
-		assert.deepEqual([dto.setForAttributesByDefault, dto.independentRightsOfChildObjects, dto.setForNewObjects], [undefined, undefined, undefined]);
+		assert.ok(dto.complete && !dto.incomplete);
+		assert.deepEqual([dto.setForAttributesByDefault, dto.independentRightsOfChildObjects, dto.setForNewObjects], [true, true, false]);
 		assert.ok(dto.records.some(record => record.name === 'InteractiveDelete' && record.restricted));
 		assert.ok(dto.records.some(record => record.fullName === 'Catalog.Goods.Attribute.Code'));
 		assert.ok(dto.rightsByKind.Catalog.includes('InteractiveDelete'));
@@ -215,26 +234,23 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 		const together = async (partial: boolean) => {
 			const before = reads.mock.callCount();
 			const result = await scan(partial, scripts.map(rule => rule.id));
-			assert.ok(!result.errors.length, JSON.stringify(result));
-		assert.ok(result.pairs.some(pair => pair.unchecked?.some(reason => /^role-rights-/u.test(reason.code))) ||
-			result.pairs.every(pair => pair.status === 'skipped'), JSON.stringify(result));
+			assert.ok(result.complete && !result.errors.length, JSON.stringify(result));
 			if (partial) {
 				assert.deepEqual(result.actualTargets, [targetKey]);
 				assert.equal(reads.mock.callCount() - before, 1);
 			}
 			return store.getIssues().filter(issue => issue.targetKey === targetKey);
 		};
-		const grants = ['Read', 'View', 'Update', 'Edit', 'InteractiveSetDeletionMark', 'InteractiveClearDeletionMark',
+		const grants = Object.fromEntries(['Read', 'View', 'Update', 'Edit', 'InteractiveSetDeletionMark', 'InteractiveClearDeletionMark',
 			'InteractiveDeleteMarked', 'InteractiveDeleteMarkedPredefinedData', 'InteractiveSetDeletionMarkPredefinedData',
 			'InteractiveClearDeletionMarkPredefinedData', 'InteractiveDeletePredefinedData']
-			.map(name => '<right><name>' + name + '</name><value>true</value></right>').join('');
-		const all = rights(false, true).replace('</object>', grants + '</object>');
-		await fs.writeFile(file, all);
+			.map(name => [name, true]));
+		await fs.writeFile(file, rights(false, true, grants));
 		const granted = await together(true);
 		assert.deepEqual(granted.map(issue => issue.ruleId).sort(), [deletion.id, script.id, ...Array(4).fill(predefined.id)]);
 		const removed = granted.find(issue => issue.ruleId === predefined.id && issue.message.includes('Интерактивное удаление предопределённых'));
 		assert.ok(removed);
-		await fs.writeFile(file, all.replace('InteractiveDeletePredefinedData</name><value>true', 'InteractiveDeletePredefinedData</name><value>false'));
+		await fs.writeFile(file, rights(false, true, { ...grants, InteractiveDeletePredefinedData: false }));
 		const updated = await together(true);
 		assert.deepEqual(updated, granted.filter(issue => issue !== removed));
 		assert.deepEqual(await together(false), updated);
@@ -250,34 +266,37 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 		await commit();
 		await fs.writeFile(file, rights(true));
 		await changes();
-		await check(0, false);
+		const [second] = await check(1, false);
+		assert.deepEqual([second.anchor, second.id], [first.anchor, first.id]);
+		assert.match(second.message, /по умолчанию/u);
 		await commit();
 		await changes();
 		assert.deepEqual(store.getIssues(), []);
 		await check(0, false);
 		store.applyCheckScope(project.key, { mode: 'all' });
-		await fs.writeFile(file, rights(true, false).replaceAll('\t', ' '));
+		await fs.writeFile(file, rights(true, false));
 		await check(0);
-		await fs.writeFile(file, rights(false));
+		await fs.writeFile(file, rightsXml(false));
 		await check(0);
-		// A штатный DTO may normalize malformed or omitted entries. Check structural errors in the DTO boundary separately.
+		await fs.writeFile(file, rightsXml(true));
+		assert.match((await check(1))[0].message, /по умолчанию/u);
 		await fs.writeFile(file, rights(false, true).replace('<name>Delete</name>', '<name>InteractiveDelete</name>'));
 		const broken = await scan();
 		assert.ok(!broken.complete && broken.errors.length, JSON.stringify(broken));
 		await fs.unlink(file);
-		await check(0);
+		await check(0, true, true);
 		await fs.writeFile(file, rights(true));
 		assert.ok(store.invalidateUri(uri).some(pair => pair.targetKey === targetKey));
-		await check(0);
+		await check(1);
 		await object('Catalog', 'Extra', 5);
 		await configure(true);
 		store.bumpInventory(project.key);
-		await check(0);
+		await check(2);
 		await fs.unlink(file);
-		await check(0);
-		assert.ok(reads.mock.calls.every(call => call.arguments[1].targetKey === targetKey));
+		await check(0, true, true);
+		assert.ok(reads.mock.calls.every(call => call.arguments[1].targetKey === targetKey || call.arguments[1].name === 'Other'));
 		await fs.writeFile(file, rights(true));
-		await check(0);
+		await check(2);
 		if (format === 'designer') { await checkExtension(e, provider, script); }
 		await fs.unlink(role);
 		await configure(true, false);

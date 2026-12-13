@@ -12,6 +12,7 @@ import { SourceDataError, sourceError } from '../core/sourceError';
 import { persistedVersion } from '../core/sourceVersion';
 import type { MetadataResolvedTypeResult, ProjectRef, TargetDescriptor } from '../core/types';
 import { bslSource } from './metadataOwnership';
+import { metadataSource } from './metadataInventory';
 import type { MetadataSourceProvider } from './metadataSource';
 import { fileUri, sameFile } from './projectSource';
 import { queryTableMatches, queryTables, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
@@ -34,8 +35,8 @@ export class QueryMetadataSource {
 		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {}
 
 	async read(project: ProjectRef, target: TargetDescriptor, name: readonly string[], fileVersion: FileVersion,
-		token: Token, consumer?: object): Promise<QueryTableSchema | undefined> {
-		try { return await this.readOwned(project, target, name, fileVersion, token, consumer); }
+		token: Token, consumer?: object, forMember = false): Promise<QueryTableSchema | undefined> {
+		try { return await this.readOwned(project, target, name, fileVersion, token, consumer, forMember); }
 		catch (error) {
 			checkCancellation(token);
 			throw sourceError(error);
@@ -43,11 +44,11 @@ export class QueryMetadataSource {
 	}
 
 	private async readOwned(project: ProjectRef, target: TargetDescriptor, name: readonly string[], fileVersion: FileVersion,
-		token: Token, consumer?: object): Promise<QueryTableSchema | undefined> {
+		token: Token, consumer: object | undefined, forMember: boolean): Promise<QueryTableSchema | undefined> {
 		checkCancellation(token);
-		if (target.sourceKind !== 'bsl' || target.projectKey !== project.key || name.length < 2 || name.length > 3 ||
+		if (target.projectKey !== project.key || name.length < 2 || name.length > 3 ||
 			!name.every(part => identifier.test(part))) { return undefined; }
-		const source = bslSource(project, target);
+		const source = bslSource(project, target) ?? metadataSource(project, target);
 		if (!source) { return undefined; }
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
 		const runtimeVersion = await runtimeSalt(runtime);
@@ -133,7 +134,8 @@ export class QueryMetadataSource {
 		};
 		const readCached = () => cachedByFiles(cacheKey, inputFiles, salt, read,
 			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
-		const tables = await this.readTables(`${cacheKey}:${revision}:${fingerprint}`, readCached, token);
+		// Внешние определения типов не входят в отпечаток схемы. Для членов схема живёт только в снимке цели.
+		const tables = forMember ? await read() : await this.readTables(`${cacheKey}:${revision}:${fingerprint}`, readCached, token);
 		if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
 		await assertSnapshot();
 		const matching = tables?.filter(schema => queryTableMatches(schema, name));

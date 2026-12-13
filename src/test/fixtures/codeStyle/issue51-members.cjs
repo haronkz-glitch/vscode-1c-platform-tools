@@ -10,7 +10,15 @@ module.exports = {
 		const { select, width } = settings.options;
 		const owner = 'Catalog.Номенклатура';
 		let result;
-		if (select === 'compound') {
+		if (select === 'definition') {
+			const selected = await metadata.members(owner, { select: 'types', names: ['Сосед1'] });
+			assert.equal(selected.status, 'ready');
+			const type = selected.fields[0].alternatives[0].member.type;
+			assert.equal(type.complete, settings.options.complete, JSON.stringify(type));
+			assert.deepEqual(type.alternatives.map(item => item.name), type.complete ? ['cfg:CatalogRef.Контрагенты'] : []);
+			assert.deepEqual(type.declaration.typeSets, ['cfg:DefinedType.Отдельный1']);
+			return [];
+		} else if (select === 'compound') {
 			const types = ['cfg:CatalogRef.Номенклатура', 'cfg:CatalogRef.Контрагенты',
 				'cfg:DocumentRef.Поставка', 'cfg:CatalogRef.НетСправочника'];
 			const values = [];

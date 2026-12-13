@@ -9,12 +9,14 @@ import type { DeclaredMember } from '../../features/codeStyle/analysis/metadata/
 import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { metadataMemberTransport, omittedKnownMembers } from '../../features/codeStyle/core/metadataMemberTransport';
+import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { SourceRequest } from '../../features/codeStyle/core/targetData';
 import type { RuleDefinition } from '../../features/codeStyle/core/types';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { bslStandardAttributes } from '../../features/codeStyle/sources/bslStandardAttributes';
 import { projectMembers } from '../../features/codeStyle/sources/metadataMemberProjection';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import { fileUri } from '../../features/codeStyle/sources/projectSource';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
@@ -37,7 +39,7 @@ function attribute(i: number) {
 	return `<Attribute uuid="b3133ee1-ec62-46bc-aa51-${suffix}"><Properties><Name>${name}</Name><Type>${type}</Type></Properties></Attribute>`;
 }
 
-async function addDefinitions(e: Awaited<ReturnType<typeof environment>>, count: number) {
+async function addDefinitions(e: Awaited<ReturnType<typeof environment>>, count: number, type = 'xs:decimal') {
 	const entry = path.join(e.dir, 'Configuration.xml');
 	const configuration = await fs.readFile(entry, 'utf8');
 	const names = Array.from({ length: count }, (_, i) => 'Отдельный' + (i + 1));
@@ -46,10 +48,113 @@ async function addDefinitions(e: Awaited<ReturnType<typeof environment>>, count:
 	await Promise.all(names.map((name, i) => e.write(`DefinedTypes/${name}.xml`,
 		'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.21">' +
 		`<DefinedType uuid="b3133ee3-ec62-46bc-aa51-${i.toString(16).padStart(12, '0')}">` +
-		`<Properties><Name>${name}</Name><Type><v8:Type>xs:decimal</v8:Type></Type></Properties></DefinedType></MetaDataObject>`)));
+		`<Properties><Name>${name}</Name><Type><v8:Type>${type}</v8:Type></Type></Properties></DefinedType></MetaDataObject>`)));
 }
 
 suite('Code Style #51: выборка реквизитов', () => {
+	test('Состав определяемого типа из схемы владельца доступен metadata.members и #25', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(60_000);
+		const e = await environment();
+		const config = metadataRuntime(e.root, jar);
+		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), 1);
+		try {
+			await fs.cp(fixture, e.dir, { recursive: true });
+			await addDefinitions(e, 3, 'cfg:CatalogRef.Контрагенты');
+			const catalog = path.join(e.dir, 'Catalogs/Номенклатура.xml');
+			const xml = await fs.readFile(catalog, 'utf8');
+			await fs.writeFile(catalog, xml.replace('</ChildObjects>', attribute(1) + attribute(2) + attribute(3) + '</ChildObjects>'));
+			const file = await e.write('Catalogs/Номенклатура/Ext/ObjectModule.bsl', 'Результат = ЭтотОбъект.Сосед1.Код;');
+			const provider = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root));
+			const bsl = new BslSourceProvider(provider);
+			const { targets: [target] } = await bsl.enumerate(e.project, { files: [fileUri(file)] }, token);
+			assert.ok(target);
+			const engine = new CodeStyleEngine();
+			const path25 = fixturePath('..', '..', '..', 'user-rules', 'read-attributes-by-reference.js');
+			const script = requireFile(path25) as RuleDefinition;
+			const scripts = [rule, script];
+			const bindings = new Map(scripts.map(({ id }, index) => {
+				const file = index ? path25 : rulePath;
+				return [id, { id, kind: 'module' as const, definitionRevision: 1, path: file, fingerprint: fingerprint(file) }];
+			}));
+			await pool.start();
+			const run = (worker: boolean, complete = true) => engine.checkTarget(e.project, target, bsl, scripts,
+				{ [rule.id]: { ...effective, options: { select: 'definition', complete } }, [script.id]: effective }, token, () => 0,
+				undefined, undefined, worker ? { runId: 'definition', bindings, pool, dispatch: (_token, start) => start() } : undefined);
+			const writes = mock.method(requireFile('node:fs/promises') as typeof fs, 'writeFile');
+			const commands = () => writes.mock.calls.filter(({ arguments: [file, text] }) =>
+				String(file).includes('md-sparrow-read-json-') && typeof text === 'string' && text.includes('"cf-md-query-tables"')).length;
+			const members = (select: 'types' | 'presence', names = ['Сосед1', 'Сосед2'], metadataTarget = {}) =>
+				provider.readMetadataMembers(e.project, target, 'Catalog.Номенклатура', undefined,
+					persistedVersion, token, { metadataTarget }, { select, names });
+			try {
+				await members('presence');
+				assert.equal(commands(), 0);
+				const both = await members('types');
+				assert.ok(both.status === 'ready' && 'select' in both && both.select === 'types' && both.fields.length === 2);
+				assert.ok(both.fields.every(field => field.alternatives[0].member?.type.complete));
+				assert.equal(commands(), 1);
+			} finally { writes.mock.restore(); }
+			const host = await run(false);
+			for (const pair of host.pairs) {
+				assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+				assert.deepEqual(pair.unchecked ?? [], []);
+				const uris = pair.dependencies.map(dep => decodeURI(dep.uri).toLowerCase());
+				assert.ok(uris.some(uri => uri.endsWith('/definedtypes/отдельный1.xml')));
+				assert.ok(!uris.some(uri => uri.endsWith('/definedtypes/отдельный2.xml')));
+			}
+			assert.equal(host.pairs.find(pair => pair.ruleId === script.id)?.issues.length, 1);
+			assert.deepEqual(await run(true), host);
+			const read = provider.queryMetadata.read.bind(provider.queryMetadata);
+			const first = 'cfg:DefinedType.Отдельный1';
+			const second = 'cfg:DefinedType.Отдельный2';
+			const schema = mock.method(provider.queryMetadata, 'read', async (...args: Parameters<typeof read>) => {
+				const table = await read(...args);
+				assert.ok(table?.typeCompositions?.length);
+				return { ...table, typeCompositions: table.typeCompositions.map(item => item.source === first
+					? { source: first, typeSets: [second] } : item) };
+			});
+			const nested = await run(false);
+			for (const pair of nested.pairs) {
+				assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+				assert.ok(pair.dependencies.some(dep => decodeURI(dep.uri).toLowerCase().endsWith('/definedtypes/отдельный2.xml')));
+			}
+			assert.deepEqual(await run(true), nested);
+			const nestedTarget = {};
+			await members('types', ['Сосед3'], nestedTarget);
+			schema.mock.mockImplementation(async (...args: Parameters<typeof read>) => {
+				const table = await read(...args);
+				assert.ok(table?.typeCompositions?.length);
+				return { ...table, typeCompositions: [...table.typeCompositions, { source: first, types: ['xs:string'] }] };
+			});
+			for (const mode of ['conflict', 'absent']) {
+				if (mode === 'absent') { schema.mock.mockImplementation(async () => undefined); }
+				const partial = await run(false, false);
+				for (const pair of partial.pairs) {
+					assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+					assert.deepEqual(pair.issues, []);
+				}
+				assert.deepEqual(partial.pairs.find(pair => pair.ruleId === script.id)?.unchecked?.map(item => item.code), ['type-definition']);
+				assert.deepEqual(await run(true, false), partial);
+			}
+			schema.mock.restore();
+			const sameTarget = {};
+			await members('types', ['Сосед1'], sameTarget);
+			const definition = path.join(e.dir, 'DefinedTypes/Отдельный2.xml');
+			await fs.writeFile(definition, (await fs.readFile(definition, 'utf8')).replace('cfg:CatalogRef.Контрагенты', 'xs:string'));
+			const updated = await members('types', ['Сосед2'], sameTarget);
+			assert.ok(updated.status === 'ready' && 'select' in updated && updated.select === 'types');
+			assert.deepEqual(updated.fields[0].alternatives[0].member?.type.alternatives.map(item => item.name), ['xs:string']);
+			await assert.rejects(members('types', ['Сосед1'], nestedTarget), { code: 'staleSource' });
+		} finally {
+			config.mock.restore();
+			await pool.dispose();
+			await stopMdSparrowResidents();
+			await e.cleanup();
+		}
+	});
+
 	test('Проекции не вычисляют соседние типы и различают отсутствие, конфликт и неизвестность', async () => {
 		const declared: DeclaredMember[] = Array.from({ length: 200 }, (_, i) => ({
 			name: i ? 'Сосед' + i : 'ИНН', aliases: i === 1 || i === 2 ? ['Conflict'] : i ? [] : ['TaxId'],

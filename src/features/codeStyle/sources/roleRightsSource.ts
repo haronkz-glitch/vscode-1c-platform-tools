@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { objectFile, roleRightsFileOf } from '../../../shared/objectPaths';
+import { isAdopted } from '../../metadata/isAdopted';
 import { ensureMdSparrowRuntime, type MdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { cachedByFiles, runtimeSalt } from '../../metadata/mdSparrowCache';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../metadata/mdSparrowParams';
@@ -12,6 +13,7 @@ import type { ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
 import type { MetadataSourceProvider } from './metadataSource';
 import { fileUri, prepareProjectSources, sameFile } from './projectSource';
 import { metadataSource, stale, type Item } from './metadataInventory';
+import { baseConfiguration } from './metadataOwnership';
 import { roleRightsCatalog, roleRightsData } from './roleRightsDto';
 import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
 
@@ -20,6 +22,9 @@ type Catalog = ReturnType<typeof roleRightsCatalog>;
 type Composition = {
 	objects: RoleRightsObject[];
 	complete: boolean;
+	defaultRoles: Set<string>;
+	adopted: string[];
+	dependencies: Map<string, string>;
 };
 async function readJson(runtime: MdSparrowRuntime, params: MdSparrowParams, cwd: string, token: Token): Promise<unknown> {
 	checkCancellation(token);
@@ -65,8 +70,26 @@ export class RoleRightsSource {
 			async token => roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token)), value => value.valid);
 		let cache = this.compositions.get(project);
 		if (!cache) { this.compositions.set(project, cache = new Map()); }
-		const { objects } = await shared(cache, source.key, JSON.stringify([revision, configurationVersion, stamp]), token,
+		const composition = await shared(cache, source.key, JSON.stringify([revision, configurationVersion, stamp]), token,
 			token => this.compose(project, source, revision, configurationVersion, catalog, token), value => value.complete && catalog.valid);
+		check();
+		const { objects, complete: inventoryComplete, defaultRoles, adopted, dependencies } = composition;
+		const isDefault = defaultRoles.has(name.toLowerCase());
+		let nativeDefaultRole = isDefault && /^(own|native)$/i.test(target.objectBelonging ?? '');
+		if (isDefault && !target.objectBelonging) {
+			const base = baseConfiguration(project, source, paths);
+			if (base) {
+				const version = await fileVersion(fileUri(base.entry));
+				const inventory = await this.metadata.inventory.get(project, base, version, revision, token);
+				nativeDefaultRole = inventory.complete && !inventory.byName.has('role.' + name.toLowerCase());
+			}
+		}
+		if (nativeDefaultRole) {
+			for (const [uri, version] of dependencies) {
+				check();
+				if (await fileVersion(uri) !== version) { stale(); }
+			}
+		}
 		check();
 		const schemaVersion = metadata.schemaVersion ?? await mdSparrowSchemaFlagFromConfigurationXml(source.entry);
 		const key = 'code-style-role-rights-dto|' + target.targetKey;
@@ -94,9 +117,13 @@ export class RoleRightsSource {
 			const key = fullName.toLowerCase();
 			return owners.has(key) || owners.has(key.split('.').slice(0, 2).join('.'));
 		});
+		const reason = !inventoryComplete ? 'Не подтверждён состав объектов метаданных.' :
+			!catalog.valid ? 'Не подтверждён каталог применимости прав.' :
+			source.kind === 'extension' && !nativeDefaultRole ? 'Не подтверждено наследование прав в расширении.' : undefined;
 		return {
-			status: 'ready', roleName: name, rightsUri, records, objects, rightsByKind: catalog.rightsByKind, complete: false,
-			incomplete: { key: 'role-rights-source-unverified', reason: 'Штатный источник прав не подтверждает полноту записей и флагов по умолчанию.' },
+			status: 'ready', roleName: name, rightsUri, ...data, records, objects, rightsByKind: catalog.rightsByKind,
+			complete: !reason, incomplete: reason && { key: 'role-rights-source-unverified', reason },
+			extension: source.kind === 'extension' ? { nativeDefaultRole, adopted: nativeDefaultRole ? adopted : [] } : undefined,
 		};
 	}
 
@@ -104,17 +131,37 @@ export class RoleRightsSource {
 		catalog: Catalog, token: Token): Promise<Composition> {
 		const local = await this.metadata.inventory.get(project, source, version, revision, token);
 		const objects = new Map<string, RoleRightsObject>();
-		const addObject = ({ object }: Item) => {
+		const defaultRoles = new Set<string>();
+		const adopted: string[] = [];
+		const dependencies = new Map<string, string>();
+		if (source.kind === 'extension' && local.root) {
+			const { dto } = await this.metadata.read(project, local.root.target, token);
+			checkCancellation(token);
+			if (Array.isArray(dto?.defaultRoles)) {
+				for (const role of dto.defaultRoles) {
+					if (typeof role === 'string') { defaultRoles.add(role.replace(/^Role\./i, '').toLowerCase()); }
+				}
+			}
+		}
+		const addObject = ({ object, target }: Item) => {
 			checkCancellation(token);
 			const { kind, name, fullName, uri } = object;
 			const displayName = (catalog.labels[kind] || kind) + '.' + name;
 			objects.set(fullName.toLowerCase(), { name, kind, displayName, fullName, objectUri: uri });
+			if (defaultRoles.size && target.metadata?.targetVersion && catalog.rightsByKind[kind]?.length) {
+				dependencies.set(uri, target.metadata.targetVersion);
+				if (isAdopted(target.objectBelonging)) { adopted.push(fullName); }
+			}
 		};
 		if (source.kind === 'configuration' && local.root) { addObject(local.root); }
 		for (const item of local.byKey.values()) {
 			if (local.byName.get(item.object.fullName.toLowerCase()) === item) { addObject(item); }
 		}
 		if (revision !== this.inventoryRevision(project.key)) { stale(); }
-		return { objects: [...objects.values()].sort((a, b) => compareText(a.fullName, b.fullName)), complete: local.complete };
+		return {
+			objects: [...objects.values()].sort((a, b) => compareText(a.fullName, b.fullName)),
+			complete: local.complete && local.byName.size === local.byKey.size,
+			defaultRoles, adopted, dependencies,
+		};
 	}
 }

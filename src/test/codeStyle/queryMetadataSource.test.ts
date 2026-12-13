@@ -10,6 +10,7 @@ import * as metadataTypes from '../../features/codeStyle/analysis/metadata/resol
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import { metadataSource } from '../../features/codeStyle/sources/metadataInventory';
 import * as ownership from '../../features/codeStyle/sources/metadataOwnership';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import * as dto from '../../features/codeStyle/sources/queryMetadataDto';
@@ -44,6 +45,7 @@ async function querySource(e: Environment, dictionary?: {
 		'node:path': path, '../../../shared/logger': { logger }, '../../../shared/objectPaths': paths,
 		'../core/sourceError': errors, '../core/sourceVersion': versions, './projectSource': projects,
 		'./metadataOwnership': ownership, '../analysis/metadata/resolveTypes': metadataTypes,
+		'./metadataInventory': { metadataSource },
 		'../../metadata/isAdopted': adoption, '../../metadata/mdSparrowSchemaVersion': {},
 		'../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
 		'./queryMetadataDto': { ...dto, readQueryMetadataNames: async () => {

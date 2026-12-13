@@ -19,7 +19,6 @@ import { CodeStyleEvents, type SettingsChangedEvent } from './core/events';
 import { SourceRegistry } from './sources/sourceRegistry';
 import { BslSourceProvider } from './sources/bslSource';
 import { MetadataSourceProvider } from './sources/metadataSource';
-import { QueryMetadataSource } from './sources/queryMetadataSource';
 import { knownSettingsProject, resolveSettingsProjectRoot } from './sources/projectSource';
 import { describeSources, resolveSettingsProject } from './sources/sourceSettings';
 import { CodeStyleEditorIssueDecorations } from './presentation/editorIssueDecorations';
@@ -95,8 +94,7 @@ export class CodeStyleService implements vscode.Disposable {
 			root => this.settings.revisionsFor(root));
 		const inventoryRevision = (key: string) => this.store.inventoryRevision(key);
 		const metadata = new MetadataSourceProvider(context, inventoryRevision);
-		const queryMetadata = new QueryMetadataSource(context, metadata, inventoryRevision);
-		this.sources.register(new BslSourceProvider(metadata, queryMetadata));
+		this.sources.register(new BslSourceProvider(metadata, metadata.queryMetadata));
 		this.sources.register(metadata);
 		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool,
 			(key, state) => this.events.applySourceSettings(key, state));

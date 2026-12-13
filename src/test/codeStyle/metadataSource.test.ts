@@ -21,6 +21,7 @@ import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadat
 import * as metadataInventory from '../../features/codeStyle/sources/metadataInventory';
 import * as metadataObjectSource from '../../features/codeStyle/sources/metadataObjectSource';
 import * as metadataOwnership from '../../features/codeStyle/sources/metadataOwnership';
+import { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
 import * as roleRightsSource from '../../features/codeStyle/sources/roleRightsSource';
 import { CodeStyleEngine, type ConfigurationCache } from '../../features/codeStyle/core/engine';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
@@ -47,6 +48,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 		'./metadataObjectSource': metadataObjectSource,
 		'./metadataOwnership': metadataOwnership,
 		'./metadataInventory': metadataInventory,
+		'./queryMetadataSource': { QueryMetadataSource },
 		'./roleRightsSource': roleRightsSource,
 		'../core/targetData': targetData,
 		'node:path': path, vscode, '../../../shared/projectLayout': layout,
