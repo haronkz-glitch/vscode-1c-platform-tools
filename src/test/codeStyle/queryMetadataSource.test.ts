@@ -10,6 +10,7 @@ import * as effectiveProperties from '../../features/codeStyle/sources/metadata/
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import * as shared from '../../features/codeStyle/sources/metadata/sharedMetadataRead';
 import { metadataSource } from '../../features/codeStyle/sources/metadata/metadataInventory';
 import * as ownership from '../../features/codeStyle/sources/project/sourceOwnership';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
@@ -17,7 +18,7 @@ import * as dto from '../../features/codeStyle/sources/metadata/queries/queryMet
 import * as composition from '../../features/codeStyle/sources/metadata/queries/queryMetadataComposition';
 import type { QueryMetadataSource } from '../../features/codeStyle/sources/metadata/queries/queryMetadataSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { deferred, environment, type Environment, token } from './helpers';
+import { deferred, environment, type Environment, token, within } from './helpers';
 import { loadSubject } from './loadSubject';
 
 async function querySource(e: Environment, dictionary?: {
@@ -40,13 +41,22 @@ async function querySource(e: Environment, dictionary?: {
 	metadata.read = async () => ({ kind: 'metadata', uri: projects.fileUri(objectFile), version: 'r1',
 		dto: { kind: kind.en, internalName: name[1], scalars: { ChartOfAccounts: 'ChartOfAccounts.Test' } } });
 	const started = deferred<void>(), release = deferred<void>();
-	let reads = 0, cacheCalls = 0;
+	const nextRead = deferred<void>(), joined = deferred<void>(), third = deferred<void>();
+	const tokens: vscode.CancellationToken[] = [];
+	const state = { revision: 0, fingerprint: 'A', cancelProvider: false };
+	let reads = 0, cacheCalls = 0, requests = 0;
 	let addChart = false;
 	const subject = await loadSubject<{ QueryMetadataSource: typeof QueryMetadataSource }>('sources/metadata/queries/queryMetadataSource.ts', {
 		'node:path': path, '../../../../../shared/logger': { logger }, '../../../../../shared/objectPaths': paths,
 		'../../../core/sourceError': errors, '../../../core/sourceVersion': versions, '../../project/projectSource': projects,
 		'../../project/sourceOwnership': ownership, '../composition/metadataEffectiveProperties': effectiveProperties,
 		'../metadataInventory': { metadataSource },
+		'../sharedMetadataRead': { ...shared, shared: (...args: Parameters<typeof shared.shared>) => {
+			const result = shared.shared(...args);
+			if (++requests === 2) { joined.resolve(); }
+			if (requests === 3) { third.resolve(); }
+			return result;
+		} },
 		'./queryMetadataComposition': composition,
 		'../../../../metadata/isAdopted': adoption, '../../../../metadata/mdSparrowSchemaVersion': {},
 		'../../../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
@@ -55,7 +65,9 @@ async function querySource(e: Environment, dictionary?: {
 			return { objects: new Map([[kind.ru.toLowerCase(), kind]]) };
 		} },
 		'../../../../metadata/mdSparrowCache': {
-			fileFingerprint: cache.fileFingerprint, runtimeSalt: async () => dictionary?.version() ?? 'test',
+			fileFingerprint: async (...args: Parameters<typeof cache.fileFingerprint>) =>
+				state.fingerprint + await cache.fileFingerprint(...args),
+			runtimeSalt: async () => dictionary?.version() ?? 'test',
 			cachedByFiles: async (...args: Parameters<typeof cache.cachedByFiles>) => {
 				cacheCalls++;
 				const tables = await cache.cachedByFiles(...args);
@@ -63,24 +75,20 @@ async function querySource(e: Environment, dictionary?: {
 				return tables;
 			},
 		},
-		'../../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async () => {
-			reads++;
-			started.resolve();
+		'../../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, _params: unknown, options: { token: vscode.CancellationToken }) => {
+			tokens.push(options.token);
+			(++reads === 1 ? started : nextRead).resolve();
 			await release.promise;
+			if (state.cancelProvider) { throw new errors.SourceDataError('cancelled', 'provider'); }
 			return { exitCode: 0, stdout: JSON.stringify({ object, kind: kind.en,
 				tables: [{ kind: 'main', name: object, fields: [], params: [] }] }) };
 		} },
 	});
-	const joined = deferred<void>();
-	let checks = 0;
-	const source = new subject.QueryMetadataSource(context, metadata, () => {
-		// Второй запрос сверяет ревизию до инвентаризации и после проверки снимка перед совместным ожиданием.
-		if (reads === 1 && ++checks === 2) { setImmediate(() => joined.resolve()); }
-		return 0;
-	});
-	const read = (cancellation = token) => source.read(e.project, e.target, name,
-		uri => projects.ensureOwnedUri(e.project, uri), cancellation);
-	return { read, started, joined, release, counts: () => [cacheCalls, reads], addChartOnHit: () => { addChart = true; } };
+	const source = new subject.QueryMetadataSource(context, metadata, () => state.revision);
+	const read = (cancellation = token, uris: string[] = [], forMember = false) => source.read(e.project, e.target, name,
+		uri => { uris.push(uri); return projects.ensureOwnedUri(e.project, uri); }, cancellation, undefined, forMember);
+	return { read, started, joined, nextRead, third, release, tokens, state,
+		counts: () => [cacheCalls, reads], addChartOnHit: () => { addChart = true; } };
 }
 
 suite('Code Style: совместное чтение схем запросов', () => {
@@ -140,24 +148,107 @@ suite('Code Style: совместное чтение схем запросов',
 	}
 
 	for (const cancelFirst of [false, true]) {
-		test('Отмена ' + (cancelFirst ? 'инициатора повторяет чтение' : 'ожидающего сохраняет общее чтение'), async () => {
+		test('Отмена ' + (cancelFirst ? 'инициатора' : 'ожидающего') + ' сохраняет общее чтение', async () => {
 			const h = await querySource(e);
 			const cancelled = new vscode.CancellationTokenSource();
+			const a: string[] = [], b: string[] = [];
 			try {
-				const first = h.read(cancelFirst ? cancelled.token : token);
-				await h.started.promise;
-				const second = h.read(cancelFirst ? token : cancelled.token);
-				await h.joined.promise;
+				const first = h.read(cancelFirst ? cancelled.token : token, a);
+				await within(h.started.promise);
+				const second = h.read(cancelFirst ? token : cancelled.token, b);
+				await within(h.joined.promise);
 				assert.deepStrictEqual(h.counts(), [1, 1]);
+				const rejected = assert.rejects(cancelFirst ? first : second, { code: 'cancelled' });
 				cancelled.cancel();
+				await within(rejected);
+				assert.strictEqual(h.tokens[0].isCancellationRequested, false);
+				assert.deepStrictEqual(a, ['Configuration.xml', 'AccountingRegisters/Test.xml', 'ChartsOfAccounts/Test.xml']
+					.map(file => projects.fileUri(path.join(e.dir, file))));
+				assert.deepStrictEqual(b, a);
 				h.release.resolve();
-				await assert.rejects(cancelFirst ? first : second, { code: 'cancelled' });
 				assert.strictEqual((await (cancelFirst ? second : first))?.complete, true);
-				const expected = cancelFirst ? 2 : 1;
-				assert.deepStrictEqual(h.counts(), [expected, expected]);
+				assert.deepStrictEqual(h.counts(), [1, 1]);
+				assert.strictEqual((await h.read())?.complete, true);
+				assert.deepStrictEqual(h.counts(), [2, 1]);
 			} finally { h.release.resolve(); cancelled.dispose(); }
 		});
 	}
+
+	test('После отмены обоих новая работа стартует до завершения старой', async () => {
+		const h = await querySource(e);
+		const a = new vscode.CancellationTokenSource(), b = new vscode.CancellationTokenSource();
+		try {
+			const first = assert.rejects(h.read(a.token), { code: 'cancelled' });
+			await within(h.started.promise);
+			const second = assert.rejects(h.read(b.token), { code: 'cancelled' });
+			await within(h.joined.promise);
+			a.cancel();
+			b.cancel();
+			await within(Promise.all([first, second]));
+			assert.strictEqual(h.tokens[0].isCancellationRequested, true);
+			assert.deepStrictEqual(h.counts(), [1, 1]);
+			const current = h.read();
+			await within(h.nextRead.promise);
+			h.release.resolve();
+			assert.strictEqual((await current)?.complete, true);
+			assert.deepStrictEqual(h.counts(), [2, 2]);
+		} finally { h.release.resolve(); a.dispose(); b.dispose(); }
+	});
+
+	for (const change of ['revision', 'fingerprint'] as const) {
+		test('Параллельные A → B → A, меняется только ' + change, async () => {
+			const h = await querySource(e);
+			try {
+				const first = h.read();
+				await within(h.started.promise);
+				if (change === 'revision') { h.state.revision++; }
+				else { h.state.fingerprint = 'B'; }
+				const stale = assert.rejects(h.read(), { code: 'staleSource' });
+				await within(h.nextRead.promise);
+				h.state.revision = 0;
+				h.state.fingerprint = 'A';
+				const third = h.read();
+				await within(h.third.promise);
+				h.release.resolve();
+				await stale;
+				assert.strictEqual((await first)?.complete, true);
+				assert.deepStrictEqual(await third, await first);
+				assert.deepStrictEqual(h.counts(), [2, 2]);
+			} finally { h.release.resolve(); }
+		});
+	}
+
+	test('Отмена поставщиком передаётся обоим без автоматического повтора', async () => {
+		const h = await querySource(e);
+		h.state.cancelProvider = true;
+		try {
+			const first = assert.rejects(h.read(), { code: 'cancelled', message: 'provider' });
+			await within(h.started.promise);
+			const second = assert.rejects(h.read(), { code: 'cancelled', message: 'provider' });
+			await within(h.joined.promise);
+			h.release.resolve();
+			await Promise.all([first, second]);
+			assert.deepStrictEqual(h.counts(), [1, 1]);
+			h.state.cancelProvider = false;
+			assert.strictEqual((await h.read())?.complete, true);
+			assert.deepStrictEqual(h.counts(), [2, 2]);
+		} finally { h.release.resolve(); }
+	});
+
+	test('forMember читает с личным токеном в обход кэша и общей работы', async () => {
+		const h = await querySource(e);
+		try {
+			const common = h.read();
+			await within(h.started.promise);
+			const member = h.read(token, [], true);
+			await within(h.nextRead.promise);
+			assert.strictEqual(h.tokens[1], token);
+			h.release.resolve();
+			assert.strictEqual((await common)?.complete, true);
+			assert.deepStrictEqual(await member, await common);
+			assert.deepStrictEqual(h.counts(), [1, 2]);
+		} finally { h.release.resolve(); }
+	});
 
 	test('Появление плана счетов при попадании в кэш делает схему устаревшей', async () => {
 		const h = await querySource(e);

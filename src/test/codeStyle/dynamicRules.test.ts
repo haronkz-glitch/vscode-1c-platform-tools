@@ -49,6 +49,7 @@ import * as layout from '../../shared/projectLayout';
 import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, environment, rule, type Environment } from './helpers';
+import * as cache from '../../features/codeStyle/core/cache';
 import { loadSubject } from './loadSubject';
 
 const options = { mode: { type: 'enum', default: 'a', choices: ['a', 'b'] },
@@ -126,7 +127,7 @@ suite('Code Style: динамическое управление правила�
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-			...deps, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
+			...deps, './cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settingsModule = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
 			vscode, '../../../shared/logger': { logger }, '../contracts/diagnostics': diagnostics, './identity': identity, './ruleCatalog/validateRule': validateRule,

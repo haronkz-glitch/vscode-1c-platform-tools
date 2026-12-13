@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
+import { getOrCreate } from './cache';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
 import { filePath, fileUri, projectByExplicitRoot } from '../sources/project/projectSource';
 import { prepareRuleSelection, resolveScanSelection, scanFileKind } from './scanSelection';
@@ -368,14 +369,8 @@ export class ScanPlanner {
 		};
 		const sourceTokens = new Map<string, ReturnType<typeof sourceScope.watch>>();
 		let metadataTargets: vscode.Disposable | undefined;
-		const targetToken = (sourceKey: string): vscode.CancellationToken => {
-			let linked = sourceTokens.get(sourceKey);
-			if (!linked) {
-				linked = sourceScope.watch(key, [sourceKey], snapshot, token);
-				sourceTokens.set(sourceKey, linked);
-			}
-			return linked.token;
-		};
+		const targetToken = (sourceKey: string) =>
+			getOrCreate(sourceTokens, sourceKey, () => sourceScope.watch(key, [sourceKey], snapshot, token)).token;
 		const routes = await Promise.allSettled(kinds.map(async (kind) => {
 			sourceCompleteness[kind] = false;
 			if (token.isCancellationRequested) { return; }

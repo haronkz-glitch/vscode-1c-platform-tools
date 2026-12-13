@@ -12,6 +12,7 @@ import { persistedVersion } from '../../../core/sourceVersion';
 import type { MetadataObjectIdentity, MetadataProperties, ProjectRef, TargetDescriptor } from '../../../contracts/targets';
 import type { MetadataResolvedTypeResult } from '../../../contracts/metadata';
 import { bslSource } from '../../project/sourceOwnership';
+import { checkCancellation, shared, type Entry } from '../sharedMetadataRead';
 import { metadataSource, type Item } from '../metadataInventory';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { fileUri, sameFile } from '../../project/projectSource';
@@ -24,13 +25,9 @@ type Token = vscode.CancellationToken;
 
 const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
-function checkCancellation(token: Token): void {
-	if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-}
-
 /** Query-table metadata is read in Host, using the Code Style inventory and md-sparrow runtime. */
 export class QueryMetadataSource {
-	private readonly pending = new Map<string, Promise<readonly QueryTableSchema[] | undefined>>();
+	private readonly pending = new Map<string, Entry<readonly QueryTableSchema[] | undefined>>();
 	private dictionary?: { readonly stamp: string; readonly names: Promise<QueryMetadataNames | undefined> };
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
@@ -134,28 +131,29 @@ export class QueryMetadataSource {
 		const inputFiles = [...files];
 		const currentFingerprint = () => fileFingerprint(inputFiles, salt, directories);
 		const fingerprint = await currentFingerprint();
-		const assertSnapshot = async () => {
-			await assertCurrent(dependencies, token);
+		const assertSnapshot = async (active: Token) => {
+			await assertCurrent(dependencies, active);
 			if (revision !== this.inventoryRevision(project.key)) { throw staleMetadata(); }
 		};
-		await assertSnapshot();
-		const read = async () => {
+		await assertSnapshot(token);
+		const read = async (active: Token) => {
 			const result = await runMdSparrowParamsRead(runtime, {
 				op: 'cf-md-query-tables', objectXml: object.objectFile, schemaVersion, lang: 'ru',
-			}, { cwd: project.root, token }).catch(error => { checkCancellation(token); throw error; });
-			await assertSnapshot();
+			}, { cwd: project.root, token: active }).catch(error => { checkCancellation(active); throw error; });
+			await assertSnapshot(active);
 			if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
 			if (result.exitCode !== 0) {
 				throw new SourceDataError('sourceReadFailed', `cf-md-query-tables: ${result.stderr.trim() || result.stdout.trim()}`);
 			}
 			return queryTables(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, true, item.object);
 		};
-		const readCached = () => cachedByFiles(cacheKey, inputFiles, salt, read,
+		const readCached = (active: Token) => cachedByFiles(cacheKey, inputFiles, salt, () => read(active),
 			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
 		// Внешние определения типов не входят в отпечаток схемы. Для членов схема живёт только в снимке цели.
-		const tables = forMember ? await read() : await this.readTables(`${cacheKey}:${revision}:${fingerprint}`, readCached, token);
+		const key = `${cacheKey}:${revision}:${fingerprint}`;
+		const tables = forMember ? await read(token) : await shared(this.pending, key, fingerprint, token, readCached, () => false);
 		if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
-		await assertSnapshot();
+		await assertSnapshot(token);
 		return tables;
 	}
 
@@ -186,24 +184,6 @@ export class QueryMetadataSource {
 		}
 		else { return direct; }
 		return { status: 'ready', type, complete: type.complete, incomplete: type.incomplete[0] };
-	}
-
-	private async readTables(key: string, read: () => Promise<readonly QueryTableSchema[] | undefined>,
-		token: Token): Promise<readonly QueryTableSchema[] | undefined> {
-		const shared = this.pending.get(key);
-		const result = shared ?? read();
-		this.pending.set(key, result);
-		try { return await result; }
-		catch (error) {
-			checkCancellation(token);
-			if (shared && error instanceof SourceDataError && error.code === 'cancelled') {
-				if (this.pending.get(key) === result) { this.pending.delete(key); }
-				return this.readTables(key, read, token);
-			}
-			throw error;
-		} finally {
-			if (this.pending.get(key) === result) { this.pending.delete(key); }
-		}
 	}
 }
 

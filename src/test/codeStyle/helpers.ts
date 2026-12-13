@@ -39,6 +39,14 @@ export function deferred<T>() {
 	const promise = new Promise<T>((done) => { resolve = done; });
 	return { promise, resolve };
 }
+export async function within<T>(promise: Promise<T>): Promise<T> {
+	let timer: NodeJS.Timeout | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error('Не достигнут контрольный барьер')), 1500);
+	});
+	try { return await Promise.race([promise, timeout]); }
+	finally { clearTimeout(timer); }
+}
 export async function environment() {
 	const root = await createTestWorkspace({ template: 'empty-project' });
 	const dir = path.join(root, 'configuration');

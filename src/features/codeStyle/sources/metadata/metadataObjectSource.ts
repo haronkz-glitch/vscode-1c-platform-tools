@@ -6,7 +6,8 @@ import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription }
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
 import { hasAdoptedProperties, isAdopted } from '../../../metadata/isAdopted';
 import { persistedVersion } from '../../core/sourceVersion';
-import { isStaleSource } from '../../core/sourceError';
+import { getOrCreate } from '../../core/cache';
+import { getOrCreateSource } from '../../core/requests/sourceCache';
 import { validMetadataRef } from '../../core/requests/metadataRequest';
 import { memberPath, tabularSectionPath } from '../../core/metadata/metadataPropertyKeys';
 import type { MetadataMemberConsumer } from '../../contracts/sourceProvider';
@@ -177,18 +178,15 @@ export class MetadataObjectSource {
 
 	private async memberFact<T>(entries: MemberCache<T>, target: object, key: string, fileVersion: FileVersion,
 		read: (fileVersion: FileVersion) => Promise<T>): Promise<T> {
-		let cache = entries.get(target);
-		if (!cache) { entries.set(target, cache = new Map()); }
-		const pending = cache.get(key);
-		if (!pending) {
+		const cache = getOrCreate(entries, target, () => new Map());
+		let created = false;
+		const pending = getOrCreateSource(cache, key, () => {
+			created = true;
 			const uris = new Set<string>();
-			const result = read(uri => { uris.add(uri); return fileVersion(uri); }).catch(error => {
-				if (!isStaleSource(error)) { cache.delete(key); }
-				throw error;
-			});
-			cache.set(key, { uris, result });
-			return result;
-		}
+			const result = read(uri => { uris.add(uri); return fileVersion(uri); });
+			return { uris, result };
+		});
+		if (created) { return pending.result; }
 		const result = await pending.result;
 		for (const uri of pending.uris) {
 			try { await fileVersion(uri); }

@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
+import { getOrCreate } from './cache';
 import { projectKeyOf } from './identity';
 import type { CodeStyleError, SourceKind } from '../contracts/targets';
 import type { ScanPair, ScanResult, ScanScope } from './types';
@@ -198,9 +199,7 @@ export class ScanScheduler implements vscode.Disposable {
 		return terminal;
 	}
 	private ruleSource(job: Job, id: string): vscode.CancellationTokenSource {
-		let source = job.ruleSources.get(id);
-		if (!source) { source = new vscode.CancellationTokenSource(); job.ruleSources.set(id, source); }
-		return source;
+		return getOrCreate(job.ruleSources, id, () => new vscode.CancellationTokenSource());
 	}
 	private flushAt(key: string, pending: Pending, due: number): void {
 		if (pending.due === due) { return; }

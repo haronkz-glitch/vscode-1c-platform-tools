@@ -13,6 +13,7 @@ import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
 import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { roleRightsResult } from '../../features/codeStyle/ruleApi/roleRightsResult';
 import { selectRoleRights, type RoleRightsData } from '../../features/codeStyle/core/metadata/roleRights';
+import { SourceDataError } from '../../features/codeStyle/core/sourceError';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
@@ -21,7 +22,7 @@ import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { shared, type Entry } from '../../features/codeStyle/sources/metadata/sharedMetadataRead';
-import { deferred, effective, environment, rule, token, type Environment } from './helpers';
+import { deferred, within, effective, environment, rule, token, type Environment } from './helpers';
 
 const root = fixturePath('..', '..', '..');
 const fullName = 'Catalog.Goods';
@@ -160,7 +161,15 @@ suite('Code Style: metadata.roleRights', () => {
 			const cache = new Map<string, Entry<number>>();
 			const cancel = new vscode.CancellationTokenSource();
 			const gate = deferred<number>();
-			let reads = 0;
+			let reads = 0, listeners = 0;
+			const observe = (source: vscode.CancellationToken): vscode.CancellationToken => ({
+				get isCancellationRequested() { return source.isCancellationRequested; },
+				onCancellationRequested(listener) {
+					const subscription = source.onCancellationRequested(listener);
+					listeners++;
+					return { dispose() { listeners--; subscription.dispose(); } };
+				},
+			});
 			const start = (consumer: vscode.CancellationToken) => shared(cache, 'role', 'v1', consumer, async active => {
 				reads++;
 				const value = await gate.promise;
@@ -168,16 +177,79 @@ suite('Code Style: metadata.roleRights', () => {
 				return value;
 			}, () => true);
 			try {
-				const a = start(first ? cancel.token : token);
-				const b = start(first ? token : cancel.token);
+				const a = start(observe(first ? cancel.token : token));
+				const b = start(observe(first ? token : cancel.token));
+				const cancelled = assert.rejects(first ? a : b, { code: 'cancelled' });
+				assert.equal(listeners, 2);
 				cancel.cancel();
-				await assert.rejects(first ? a : b, { code: 'cancelled' });
+				await within(cancelled);
+				assert.equal(listeners, 1);
 				gate.resolve(7);
 				assert.equal(await (first ? b : a), 7);
 				assert.equal(await start(token), 7);
 				assert.equal(reads, 1);
-			} finally { cancel.dispose(); }
+				assert.equal(listeners, 0);
+			} finally { gate.resolve(7); cancel.dispose(); }
 		}
+	});
+
+	test('#57: только последний потребитель отменяет чтение, позднее завершение не снимает новую запись', async () => {
+		for (const outcome of ['success', 'failure', 'incomplete']) {
+			const cache = new Map<string, Entry<number>>();
+			const cancel = new vscode.CancellationTokenSource();
+			const started = deferred<vscode.CancellationToken>(), release = deferred<void>();
+			let reads = 0;
+			const start = (consumer: vscode.CancellationToken) => shared(cache, 'role', 'v1', consumer, async active => {
+				if (++reads === 1) {
+					started.resolve(active);
+					await release.promise;
+					if (outcome === 'failure') { throw new Error('old'); }
+					return 1;
+				}
+				return 2;
+			}, value => value === 2 || outcome !== 'incomplete');
+			try {
+				const cancelled = assert.rejects(start(cancel.token), { code: 'cancelled' });
+				const active = await within(started.promise);
+				const old = cache.get('role')!;
+				const dispose = mock.method(old.pending!.source, 'dispose');
+				cancel.cancel();
+				await within(cancelled);
+				assert.ok(active.isCancellationRequested);
+				await assert.rejects(start(cancel.token), { code: 'cancelled' });
+				assert.equal(reads, 1);
+				assert.equal(await within(start(token)), 2);
+				release.resolve();
+				if (outcome === 'failure') { await assert.rejects(old.value, /old/u); }
+				else { assert.equal(await old.value, 1); }
+				assert.equal(dispose.mock.callCount(), 1);
+				assert.equal(await start(token), 2);
+				assert.equal(reads, 2);
+			} finally { release.resolve(); cancel.dispose(); }
+		}
+	});
+
+	test('#57: A → B → A в одном слоте, staleSource и непригодный результат допускают повтор', async () => {
+		const cache = new Map<string, Entry<number>>();
+		const release = deferred<void>();
+		let reads = 0;
+		const start = (stamp: string) => shared(cache, 'role', stamp, token, async () => {
+			const id = ++reads;
+			if (id === 1) { await release.promise; }
+			if (id === 1 || id === 4) { throw new SourceDataError('staleSource', 'old'); }
+			return id;
+		}, value => value !== 5);
+		const old = assert.rejects(start('A'), { code: 'staleSource' });
+		try {
+			assert.equal(await start('B'), 2);
+			assert.equal(await start('A'), 3);
+			release.resolve();
+			await old;
+			assert.equal(await start('A'), 3);
+			await assert.rejects(start('B'), { code: 'staleSource' });
+			assert.deepEqual(await Promise.all([start('B'), start('B')]), [5, 5]);
+			assert.equal(await start('B'), 6);
+		} finally { release.resolve(); await old; }
 	});
 
 	test('Различает неприменимость, отсутствие каталога и правила заимствования', () => {

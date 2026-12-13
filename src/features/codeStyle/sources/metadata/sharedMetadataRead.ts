@@ -8,6 +8,11 @@ export type Entry<T> = {
 	pending?: { source: vscode.CancellationTokenSource; consumers: number };
 };
 
+// In a live shared map only successful, reusable entries remain after pending is cleared.
+export function readyEntry<T>(entry: Entry<T> | undefined): Entry<T> | undefined {
+	return entry?.pending ? undefined : entry;
+}
+
 export function checkCancellation(token: Token): void {
 	if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 }

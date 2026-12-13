@@ -4,6 +4,7 @@ import { METADATA_TYPES, moduleFile, typeDirectory, type ModuleKind } from '../.
 import { isAdopted } from '../../../../metadata/isAdopted';
 import { ensureMdSparrowRuntime } from '../../../../metadata/mdSparrowBootstrap';
 import { runtimeSalt } from '../../../../metadata/mdSparrowCache';
+import { getOrCreate } from '../../../core/cache';
 import { persistedVersion, SourceDataError } from '../../../core/sourceVersion';
 import { compositionSources, bslSource } from '../../project/sourceOwnership';
 import { normalizeMetadataObjectType } from '../../../../metadata/metadataObjectSectionProfiles';
@@ -11,7 +12,7 @@ import { queryTableObjectKind } from '../../../../metadata/queryObjectKinds';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { filePath, fileUri, prepareProjectSources, sameFile } from '../../project/projectSource';
 import { completeForKind, metadataSource, order, resolve, stale, topLevel, type Index, type Item } from '../metadataInventory';
-import { checkCancellation, shared, type Entry } from '../sharedMetadataRead';
+import { checkCancellation, readyEntry, shared, type Entry } from '../sharedMetadataRead';
 import type { MetadataApi, MetadataObjectListResult } from '../../../contracts/metadata';
 import type {
 	MetadataObjectIdentity, MetadataObjectRef, MetadataProperties, MetadataProvenance, ProjectRef, SourceRef,
@@ -164,17 +165,16 @@ export class MetadataComposition {
 		const versions = await Promise.all(roots.map(root => fileVersion(fileUri(root.entry))));
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
 		const stamp = JSON.stringify([roots.map(root => root.key), [...unconfirmedSources], versions, runtime.jarPath, await runtimeSalt(runtime)]);
-		let cache = this.inventories.get(project);
-		if (!cache) { this.inventories.set(project, cache = new Map()); }
+		const cache = getOrCreate(this.inventories, project, () => new Map());
 		const key = local ? 'local:' + local : roots[0].key;
-		const previous = cache.get(key)?.value;
+		const previous = readyEntry(cache.get(key))?.value;
 		return shared(cache, key, revision + stamp, token, async token => {
 			const current = await this.inventory(project, roots, versions, revision, token, stamp, unconfirmedSources, !!local);
-			const prior = await previous?.catch(() => undefined);
+			const prior = await previous;
 			if (prior?.stamp === stamp) {
 				for (const [key, entry] of prior.properties) {
 					checkCancellation(token);
-					if (current.byKey.has(key)) { current.properties.set(key, entry); }
+					if (current.byKey.has(key) && readyEntry(entry)) { current.properties.set(key, entry); }
 				}
 			}
 			return current;

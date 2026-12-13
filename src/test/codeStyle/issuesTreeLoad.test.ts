@@ -18,6 +18,7 @@ import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry'
 import { logger } from '../../shared/logger';
 import { environment, rule, token } from './helpers';
 import { childrenOfKind, nextTreeEvent, treeHarness } from './issuesTreeHarness';
+import * as cache from '../../features/codeStyle/core/cache';
 import { loadSubject } from './loadSubject';
 
 suite('Code Style: нагрузка дерева и смешанного прохода', () => {
@@ -91,7 +92,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		const effective = settings.read(e.root);
 		settings.safeRead = () => ({ settings: { ...effective, maxConcurrency: 8 } });
 		const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-			vscode, '../../../shared/logger': { logger }, './identity': identity, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
+			vscode, '../../../shared/logger': { logger }, './identity': identity, './cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 			'./gitCoverage': gitCoverage,
 			'./issueStore': { IssueStore },
 			'../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => e.project },

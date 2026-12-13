@@ -7,6 +7,7 @@ import { cachedByFiles, runtimeSalt } from '../../../../metadata/mdSparrowCache'
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../../../metadata/mdSparrowParams';
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../../../../metadata/mdSparrowSchemaVersion';
 import type { RoleRightsObject, RoleRightsSnapshot } from '../../../core/metadata/roleRights';
+import { getOrCreate } from '../../../core/cache';
 import { persistedVersion, SourceDataError, verifyDescriptorVersion } from '../../../core/sourceVersion';
 import { compareText } from '../../../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../../contracts/targets';
@@ -68,8 +69,7 @@ export class RoleRightsSource {
 		const stamp = JSON.stringify([runtime.jarPath, await runtimeSalt(runtime)]);
 		const catalog = await shared(this.catalog, 'labels', stamp, token,
 			async token => roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token)), value => value.valid);
-		let cache = this.compositions.get(project);
-		if (!cache) { this.compositions.set(project, cache = new Map()); }
+		const cache = getOrCreate(this.compositions, project, () => new Map());
 		const composition = await shared(cache, source.key, JSON.stringify([revision, configurationVersion, stamp]), token,
 			token => this.compose(project, source, revision, configurationVersion, catalog, token), value => value.complete && catalog.valid);
 		check();
@@ -103,7 +103,7 @@ export class RoleRightsSource {
 			checkCancellation(token);
 		};
 		await verify(token);
-		const data = await shared(this.pending, key, JSON.stringify(salt), token, token =>
+		const data = await shared(this.pending, key, JSON.stringify([revision, configurationVersion, salt]), token, token =>
 			cachedByFiles(key, [metadata.objectFile, rightsFile], salt, async () => {
 				const dto = await readJson(runtime, { op: 'cf-role-rights-get', objectXml: metadata.objectFile, schemaVersion },
 					project.root, token);

@@ -6,6 +6,7 @@ import fs, { unlink, writeFile } from 'node:fs/promises';
 import { mock } from 'node:test';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import * as cache from '../../features/codeStyle/core/cache';
 import { loadSubject } from './loadSubject';
 import { checkRelatedRoles } from './relatedRolesFormats';
 import { checkRoleRightsFormat, metadataRuntime, metadataWriter, rightsXml, roleFixture } from './roleRightsFormats';
@@ -63,7 +64,7 @@ suite('Code Style: Planner', () => {
 			} },
 			'../sources/sourceRegistry': { SourceRegistry }, './ruleCatalog/ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
 			'../execution/engine': { CodeStyleEngine }, './issueStore': { IssueStore },
-			'./scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
+			'./cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);
 		settings.safeRead = root => ({ ...safeRead(root), disabledSources, checkMode: e.store.checkScope(e.project.key).mode });
@@ -369,10 +370,36 @@ suite('Code Style: Planner', () => {
 		select([]);
 		assert.equal(e.store.query(filter).complete, false);
 	});
+	function trackWatches() {
+		const scope = e.store.sourceScope, watch = scope.watch.bind(scope);
+		const subscriptions: { keys: readonly string[]; token: vscode.CancellationToken; disposed: number }[] = [];
+		scope.watch = (...args) => {
+			const linked = watch(...args);
+			const entry = { keys: args[1], token: linked.token, disposed: 0 };
+			subscriptions.push(entry);
+			return { token: linked.token, dispose() { entry.disposed++; linked.dispose(); } };
+		};
+		return subscriptions;
+	}
+	test('#57: два перечисления и одна подписка целей на источник в каждом запуске', async () => {
+		const nested = await nestedModule();
+		const targets = [await metadataTarget(), await metadataTarget('Second.xml')];
+		registerMetadata(async () => inventory(targets));
+		const subscriptions = trackWatches();
+		const keys = [e.target.sourceKey, nested.sourceKey, e.target.sourceKey];
+		for (const [index, key] of keys.entries()) {
+			const scan = await planner.scan({ projectRoot: e.root, mode: 'full', sourceKeys: [key] }, 'watch-' + index, index + 1, token);
+			assert.equal(scan.actualTargets.length, key === nested.sourceKey ? 1 : 3);
+			const current = subscriptions.slice(index * 3);
+			assert.deepStrictEqual(current.map(item => [item.keys, item.disposed]), [[[key], 1], [[key], 1], [[key], 1]]);
+		}
+		assert.equal(new Set(subscriptions.map(item => item.token)).size, 9);
+	});
 	test('016: отмена общего enumerate повторяет оставшийся источник, старый reconcile сохраняет новые пары', async () => {
 		const nested = await nestedModule();
 		const provider = sources.get('bsl')!, enumerate = provider.enumerate.bind(provider);
 		const entered = deferred<vscode.CancellationToken>(), release = deferred<void>();
+		const subscriptions = trackWatches();
 		const inputs: (readonly string[] | undefined)[] = [];
 		provider.enumerate = async (project, selection, cancel) => {
 			inputs.push(selection.sourceKeys);
@@ -394,6 +421,9 @@ suite('Code Style: Planner', () => {
 			assert.deepEqual(result.inventorySources, [e.target.sourceKey]);
 			assert.deepEqual(result.actualTargets, [e.target.targetKey]);
 			assert.deepEqual(inputs.slice(1), [[nested.sourceKey], [e.target.sourceKey]]);
+			assert.strictEqual(subscriptions[0].token, first);
+			assert.deepStrictEqual(subscriptions.map(item => item.disposed), [1, 1, 1, 1, 1]);
+			assert.equal(new Set(subscriptions.map(item => item.token)).size, 5);
 			assert.equal(e.store.getPairStates({ sourceKey: nested.sourceKey }).length, 2);
 		} finally { release.resolve(); await old; }
 	});
@@ -404,6 +434,7 @@ suite('Code Style: Planner', () => {
 			return [{ message: 'remark', location: { ...e.issue().location, uri: context.target.uri } }];
 		} }));
 		const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['hold'] } as const;
+		const subscriptions = trackWatches();
 		const run = planner.scan(scope, 'hold', 1, token);
 		try {
 			const cancellation = await entered.promise;
@@ -415,6 +446,7 @@ suite('Code Style: Planner', () => {
 			assert.deepEqual(result.actualTargets, [e.target.targetKey]);
 			assert.equal(result.complete, false);
 			assert.equal(result.issues, 1);
+			assert.deepStrictEqual(subscriptions.map(item => item.disposed), [1, 1, 1]);
 			assert.equal(e.store.getPairStates({ sourceKey: nested.sourceKey }).length, 0);
 		} finally { release.resolve(); await run; }
 	});
@@ -953,7 +985,9 @@ suite('Code Style: Planner', () => {
 			return [];
 		} }));
 		registerMetadata(async () => { throw new Error('enumeration failed'); });
+		const subscriptions = trackWatches();
 		const scan = await planner.scan({ projectRoot: e.root, mode: 'full' }, 'failed-enumerate', 1, token);
+		assert.deepStrictEqual(subscriptions.map(item => item.disposed), [1, 1, 1]);
 		assert.equal(scan.status, 'partial');
 		assert.deepEqual(scan.sourceCompleteness, { bsl: true, metadata: false });
 		assert.deepEqual(scan.errors.map(error => [error.code, error.sourceKind]), [['sourceEnumerateFailed', 'metadata']]);

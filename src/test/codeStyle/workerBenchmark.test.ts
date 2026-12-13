@@ -26,6 +26,7 @@ import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/wor
 import { logger } from '../../shared/logger';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { environment, token } from './helpers';
+import * as cache from '../../features/codeStyle/core/cache';
 import { loadSubject } from './loadSubject';
 import { taskDto } from './storedFieldTypesHelpers';
 import { runTask14Benchmark } from './task14Benchmark';
@@ -44,7 +45,7 @@ suite('Task14 benchmark', () => {
 
 async function plannerFor(project: ProjectRef) {
 	const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-		vscode, '../../../shared/logger': { logger }, './identity': identity, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
+		vscode, '../../../shared/logger': { logger }, './identity': identity, './cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 		'./gitCoverage': gitCoverage,
 		'./issueStore': { IssueStore }, '../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => project },
 	});

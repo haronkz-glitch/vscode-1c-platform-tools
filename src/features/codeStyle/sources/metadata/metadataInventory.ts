@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { isMetadataObjectType } from '../../../metadata/metadataObjectPaths';
 import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
+import { getOrCreate } from '../../core/cache';
 import { persistedVersion, SourceDataError } from '../../core/sourceVersion';
 import { compareText } from '../../core/stableIdentity';
 import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
@@ -109,8 +110,7 @@ export class MetadataInventory {
 	}
 
 	async get(project: ProjectRef, source: SourceRef, version: string, revision: number, token: Token): Promise<Inventory> {
-		let cache = this.sources.get(project);
-		if (!cache) { this.sources.set(project, cache = new Map()); }
+		const cache = getOrCreate(this.sources, project, () => new Map());
 		const verify = async () => {
 			checkCancellation(token);
 			if (await persistedVersion(fileUri(source.entry)) !== version || revision !== this.revision(project.key)) { stale(); }

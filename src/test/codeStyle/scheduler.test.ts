@@ -9,6 +9,7 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import type { ScanResult, ScanScope } from '../../features/codeStyle/core/types';
 import { environment, type Environment, rule, deferred } from './helpers';
+import * as cache from '../../features/codeStyle/core/cache';
 import { loadSubject } from './loadSubject';
 import * as identity from '../../features/codeStyle/core/identity';
 import { logger } from '../../shared/logger';
@@ -16,10 +17,14 @@ suite('Code Style: очередь', () => {
 	let e: Environment;
 	let scheduler: ScanScheduler;
 	let Scheduler: typeof ScanScheduler;
+	const disposed: vscode.CancellationToken[] = [];
+	class TrackedSource extends vscode.CancellationTokenSource {
+		override dispose() { disposed.push(this.token); super.dispose(); }
+	}
 	const timers = { setTimeout, clearTimeout, now: Date.now };
 	suiteSetup(async () => {
 		({ ScanScheduler: Scheduler } = await loadSubject<{ ScanScheduler: typeof ScanScheduler }>('core/scheduler.ts',
-			{ vscode, '../../../shared/logger': { logger }, './identity': identity }, {
+			{ vscode: { ...vscode, CancellationTokenSource: TrackedSource }, '../../../shared/logger': { logger }, './cache': cache, './identity': identity }, {
 				setTimeout: (run: () => void, delay: number) => timers.setTimeout(run, delay),
 				clearTimeout: (id?: NodeJS.Timeout) => timers.clearTimeout(id), Date: { now: () => timers.now() },
 			}));
@@ -39,6 +44,7 @@ suite('Code Style: очередь', () => {
 		rules = new RuleRegistry();
 		rules.register(rule());
 		calls = [];
+		disposed.length = 0;
 		class ControlledPlanner extends ScanPlanner {
 			override scan(scope: ScanScope, runId: string, _sequence: number, cancellation: vscode.CancellationToken,
 				ruleToken: (id: string) => vscode.CancellationToken, start: () => void): Promise<ScanResult> {
@@ -387,6 +393,28 @@ suite('Code Style: очередь', () => {
 		assert.strictEqual(calls[0].token.isCancellationRequested, false);
 		calls[0].finish(result(calls[0].scope));
 		await scan;
+	});
+	test('#57: ранняя отмена правила, отмена задания и новый запуск', async () => {
+		rules.register(rule('test-b'));
+		const scope = { projectRoot: e.root, mode: 'full' } as const;
+		const run = scheduler.run(scope);
+		scheduler.cancelRules(e.project.key, ['test-a']);
+		const a = calls[0].ruleToken('test-a'), b = calls[0].ruleToken('test-b');
+		assert.strictEqual(calls[0].ruleToken('test-a'), a);
+		assert.strictEqual(calls[0].ruleToken('test-b'), b);
+		assert.ok(a.isCancellationRequested && !b.isCancellationRequested);
+		scheduler.cancelProject(e.project.key);
+		assert.ok(b.isCancellationRequested);
+		calls[0].finish(result(scope));
+		await run;
+		assert.deepStrictEqual(disposed, [a, b, calls[0].token]);
+		const next = scheduler.run(scope);
+		const fresh = calls[1].ruleToken('test-a');
+		assert.notStrictEqual(fresh, a);
+		assert.ok(!fresh.isCancellationRequested);
+		calls[1].finish(result(scope));
+		await next;
+		assert.deepStrictEqual(disposed.slice(3), [fresh, calls[1].token]);
 	});
 	test('0051: Отмена, dispose и поздний результат', async () => {
 		let publications = 0;
