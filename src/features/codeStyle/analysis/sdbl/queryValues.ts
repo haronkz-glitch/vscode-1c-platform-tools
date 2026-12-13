@@ -13,11 +13,40 @@ const [nullAlternative] = queryNullType.alternatives;
 export class QueryValues {
 	readonly bindings = new Map<QueryExpression, QueryExpressionBinding>();
 	readonly accesses = new Map<string, QueryMemberAccess>();
+	private readonly readers = new Map<QueryExpression, () => Promise<QueryExpressionBinding>>();
+	private readonly pending = new Map<QueryExpression, Promise<QueryExpressionBinding>>();
+	private readonly keys = new Map<QueryExpression, string>();
 	private readonly where = new Map<QueryBranch, QueryCondition>();
 	private readonly restrictions: QueryTypeRestrictions;
 
-	constructor(private readonly metadata: QueryMetadata, private readonly checkCancellation: () => void) {
-		this.restrictions = new QueryTypeRestrictions(metadata, node => this.bindings.get(node), checkCancellation);
+	constructor(private readonly metadata: QueryMetadata, private readonly checkCancellation: () => void,
+		private readonly memberAccesses: boolean, private readonly originsEnabled: boolean) {
+		this.restrictions = new QueryTypeRestrictions(metadata, node => this.bindings.get(node)?.key ?? this.keys.get(node), checkCancellation);
+	}
+
+	get(expression: QueryExpression): Promise<QueryExpressionBinding | undefined> {
+		const ready = this.bindings.get(expression);
+		if (ready) { return Promise.resolve(ready); }
+		let pending = this.pending.get(expression);
+		if (!pending) {
+			pending = this.readers.get(expression)?.();
+			if (pending) { this.pending.set(expression, pending); }
+		}
+		return pending ?? Promise.resolve(undefined);
+	}
+
+	deferField(expression: QueryName, visible: Visibility, resolution: FieldResolution, typedPath: boolean): void {
+		const { basis } = resolution;
+		if (basis) {
+			const { source, width, root, path } = basis;
+			this.keys.set(expression, this.pathKey(source, [...source.pathPrefix ?? [], root.name ?? expression.segments[width].text,
+				...path?.steps.map(step => step.name) ?? []]));
+		}
+		this.readers.set(expression, () => this.field(expression, visible, resolution, typedPath));
+	}
+
+	deferDerived(expression: QueryExpression, visible: Visibility): void {
+		this.readers.set(expression, () => this.derive(expression, visible));
 	}
 
 	setWhere(branch: QueryBranch, condition: QueryCondition | undefined): void {
@@ -35,7 +64,7 @@ export class QueryValues {
 		return binding;
 	}
 
-	async field(expression: QueryName, visible: Visibility, resolution: FieldResolution): Promise<QueryExpressionBinding> {
+	private async field(expression: QueryName, visible: Visibility, resolution: FieldResolution, typedPath: boolean): Promise<QueryExpressionBinding> {
 		const basis = resolution.basis;
 		if (!basis) {
 			return this.record(expression, visible, this.basis(expression, expression.segments.map(part => part.text)),
@@ -44,15 +73,18 @@ export class QueryValues {
 		const { source, width, root } = basis;
 		const identifier = expression.segments[width];
 		const path = [...source.pathPrefix ?? [], root.name ?? identifier.text];
-		const origins = this.origins(source, path, await queryPathType(root, this.metadata), root.origins);
+		const raw = await queryPathType(root, this.metadata);
+		const origins = this.originsEnabled ? this.origins(source, path, raw,
+			root.origins ?? (root.column && (await this.metadata.columns.read(root.column))?.origins)) : [];
 		const head = this.basis(expression, path, source, origins, identifier);
-		const initial = this.nullable(await queryPathType(root, this.metadata), source, visible);
+		const initial = this.nullable(raw, source, visible);
 		const names = expression.segments.slice(width + 1);
-		return names.length && basis.path ? this.path(expression, visible, head, initial, names, basis.path) :
+		return names.length && basis.path ? this.path(expression, visible, head, initial, names, typedPath ? basis.path :
+			await followQueryPath(root, names.map(field => field.text.toLowerCase()), this.metadata)) :
 			this.record(expression, visible, head, initial);
 	}
 
-	async derive(expression: QueryExpression, visible: Visibility): Promise<QueryExpressionBinding> {
+	private async derive(expression: QueryExpression, visible: Visibility): Promise<QueryExpressionBinding> {
 		const existing = this.bindings.get(expression);
 		if (existing) { return existing; }
 		let type = unknownQueryType;
@@ -61,11 +93,11 @@ export class QueryValues {
 		const literal = queryLiteralColumnType(expression);
 		if (literal) { type = await resolveValueType(literal); }
 		else if (expression.kind === 'group') {
-			const inner = this.bindings.get(expression.expression);
+			const inner = await this.get(expression.expression);
 			if (inner) { type = inner.type; base = { ...inner, expression, range: expression.range }; cast = inner.explicitCast; }
 		} else if (expression.kind === 'cast') {
 			const goal = await this.restrictions.target(expression.targetType);
-			const inner = this.bindings.get(expression.value);
+			const inner = this.memberAccesses || this.originsEnabled ? await this.get(expression.value) : undefined;
 			const nullable = expression.targetType.typeKind === 'reference' && (!inner?.allowedType.complete ||
 				inner.allowedType.alternatives.some(value => !goal.alternatives.some(target => target.key === value.key)));
 			type = nullable ? { ...valueType(goal.declaration, [...goal.alternatives, nullAlternative], goal.incomplete), origins: goal.origins } : goal;
@@ -73,14 +105,14 @@ export class QueryValues {
 				origins: inner?.origins ?? [], sourceId: inner?.sourceId };
 			cast = { expression, type: goal };
 		} else if (expression.kind === 'case') {
-			const results = [...expression.branches.map(branch => this.bindings.get(branch.result)),
-				...(expression.otherwise ? [this.bindings.get(expression.otherwise)] : [])];
+			const results = await Promise.all([...expression.branches.map(branch => this.get(branch.result)),
+				...(expression.otherwise ? [this.get(expression.otherwise)] : [])]);
 			const alternatives = results.flatMap(result => result?.allowedType ?? unknownQueryType);
 			if (!expression.otherwise) { alternatives.push(queryNullType); }
 			type = unionTypes(alternatives);
 			base = { ...base, displayName: 'ВЫБОР … КОНЕЦ', origins: results.flatMap(result => result?.origins ?? []) };
 		} else if (expression.kind === 'call' && ['естьnull', 'isnull'].includes(expression.name.text.toLowerCase()) && expression.arguments.length === 2) {
-			const [first, second] = expression.arguments.map(argument => this.bindings.get(argument));
+			const [first, second] = await Promise.all(expression.arguments.map(argument => this.get(argument)));
 			if (first?.allowedType.complete && first.allowedType.alternatives.every(value => value.kind !== 'null')) { type = first.allowedType; }
 			else if (first?.allowedType.complete && first.allowedType.alternatives.every(value => value.kind === 'null') && second) { type = second.allowedType; }
 			else if (first && second) {
@@ -96,14 +128,18 @@ export class QueryValues {
 		return this.record(expression, visible, base, type, cast);
 	}
 
-	async dereference(expression: Extract<QueryExpression, { kind: 'dereference' }>, visible: Visibility): Promise<QueryPath | undefined> {
-		const inner = this.bindings.get(expression.value);
+	async dereference(expression: Extract<QueryExpression, { kind: 'dereference' }>, visible: Visibility, typed: boolean): Promise<QueryPath | undefined> {
+		const inner = await this.get(expression.value);
 		if (!inner || !inner.type.alternatives.length && !inner.type.complete) {
 			await this.record(expression, visible, this.basis(expression, expression.fields.map(field => field.text)), unknownQueryType);
 			return undefined;
 		}
-		const path = await followQueryPath({ state: 'confirmed', valueType: inner.type }, expression.fields.map(field => field.text.toLowerCase()), this.metadata);
-		await this.path(expression, visible, inner, inner.type, expression.fields, path, inner.explicitCast);
+		const start = { state: 'confirmed', valueType: inner.type } as const;
+		const names = expression.fields.map(field => field.text.toLowerCase());
+		const path = await followQueryPath(start, names, this.metadata, typed);
+		const read = async () => this.path(expression, visible, inner, inner.type, expression.fields,
+			typed ? path : await followQueryPath(start, names, this.metadata), inner.explicitCast);
+		if (typed) { await read(); } else { this.readers.set(expression, read); }
 		return path;
 	}
 
@@ -114,14 +150,15 @@ export class QueryValues {
 	async expanded(source: Source, field: QueryIdentifier, visible: Visibility): Promise<QueryColumnOrigin> {
 		const key = field.text.toLowerCase();
 		const column = source.metadataFields?.get(key);
-		const detail = source.columns?.details?.find(column => column.name.toLowerCase() === key);
+		const declaration = source.columns?.details?.find(column => column.name.toLowerCase() === key);
+		const detail = declaration && await this.metadata.columns.read(declaration);
 		const nested = !column && source.access.schema?.nestedTables?.find(table => table.name.split('.').at(-1)?.toLowerCase() === key);
 		const raw = column ? await this.metadata.fieldType(source.access.schema, column) : detail?.valueType ?? (nested ?
 			await queryPathType({ state: 'confirmed', nested }, this.metadata) : unknownQueryType);
 		const type = this.nullable(raw, source, visible);
 		const path = [...source.pathPrefix ?? [], column?.name ?? detail?.name ?? field.text];
 		const binding = await this.restrictions.narrow(type, this.pathKey(source, path), this.guards(visible, source.access.id));
-		return { ...this.origins(source, path, binding.type, detail?.origins)[0], branch: visible.branch, type: binding.type };
+		return { ...(this.originsEnabled && this.origins(source, path, binding.type, detail?.origins)[0]), branch: visible.branch, type: binding.type };
 	}
 
 	private async path(expression: QueryExpression, visible: Visibility, initial: QueryValueBasis, input: MetadataValueType,
@@ -139,9 +176,9 @@ export class QueryValues {
 			const coverage = sameAlternatives(allowed, type) ? potentialCoverage :
 				(await queryPathStep(allowed, name.text.toLowerCase(), this.metadata)).resolution;
 			const id = `${name.range.start.line}:${name.range.start.character}`;
-			this.accesses.set(id, { expression, scope: visible.branch, section: visible.section ?? 'select', range: name.range, name, basis,
+			if (this.memberAccesses) { this.accesses.set(id, { expression, scope: visible.branch, section: visible.section ?? 'select', range: name.range, name, basis,
 				potentialType: type, allowedType: allowed, potentialCoverage, coverage, type: coverage.type,
-				narrowing: inherited, ...(cast && index === 0 && { explicitCast: cast }) });
+				narrowing: inherited, ...(cast && index === 0 && { explicitCast: cast }) }); }
 			const path = [...basis.path, step.name];
 			basis = { ...basis, range: { start: basis.range.start, end: name.range.end }, path, displayName: `${basis.displayName}.${name.text}`,
 				key: basis.key ? JSON.stringify([basis.sourceId, ...path.map(part => part.toLowerCase())]) : undefined };
@@ -218,5 +255,6 @@ export class QueryValues {
 
 function sameAlternatives(left: MetadataValueType, right: MetadataValueType): boolean {
 	return left === right || left.complete === right.complete && left.alternatives.length === right.alternatives.length &&
-		left.alternatives.every((value, i) => value.key === right.alternatives[i].key);
+		left.alternatives.every((value, i) => value.key === right.alternatives[i].key) &&
+		left.incomplete.length === right.incomplete.length && left.incomplete.every((value, i) => value.key === right.incomplete[i].key);
 }

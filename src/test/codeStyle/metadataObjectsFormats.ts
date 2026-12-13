@@ -72,9 +72,9 @@ export async function metadataFixture(e: Environment, format: 'designer' | 'edt'
 	};
 	const sale = await document('Sale', [info, stock]);
 	const other = await document('Other', [], false);
-	const grants = registers.map(name => '<object><name>' + name + '</name>' +
+	const grants = registers.map(name => '\t<object><name>' + name + '</name>' +
 		['Read', 'View', 'Update', 'Edit'].map(right => '<right><name>' + right + '</name><value>true</value></right>').join('') +
-		'</object>').join('');
+		'</object>\n').join('');
 	const xml = rights(false).replace('</Rights>', grants + '</Rights>');
 	await fs.writeFile(file, xml);
 	await e.write(designer ? 'Roles/Other/Ext/Rights.xml' : 'src/Roles/Other/Rights.rights', xml);
@@ -100,7 +100,8 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 	const scan = async (pairs?: readonly ScanPair[]) => {
 		const result = await planner.scan({ projectRoot: root, ruleIds: scripts.map(rule => rule.id),
 			...pairs ? { mode: 'partial', pairs } : { mode: 'full' } }, 'registers-' + ++sequence, sequence, token);
-		assert.ok(result.complete && !result.errors.length, JSON.stringify(result));
+		assert.ok(!result.complete && !result.errors.length, JSON.stringify(result));
+		assert.ok(result.pairs.some(pair => pair.unchecked?.some(reason => reason.code === 'role-rights-source-unverified')));
 		return store.getIssues({ ruleId: script.id }).map(issue => [issue.targetKey, issue.anchor, issue.id]).sort();
 	};
 	try {

@@ -17,6 +17,11 @@ import * as objectPaths from '../../shared/objectPaths';
 import * as roleRights from '../../features/codeStyle/core/roleRights';
 import * as metadataApi from '../../features/codeStyle/core/metadataApi';
 import * as targetData from '../../features/codeStyle/core/targetData';
+import * as metadataMemberTransport from '../../features/codeStyle/core/metadataMemberTransport';
+import * as ruleVersions from '../../features/codeStyle/core/ruleVersions';
+import * as querySourceProjection from '../../features/codeStyle/core/querySourceProjection';
+import * as semanticTypes from '../../features/codeStyle/analysis/sdbl/semanticTypes';
+import * as combineQueryFacts from '../../features/codeStyle/analysis/sdbl/combineQueryFacts';
 import type * as runner from '../../features/codeStyle/core/targetRunner';
 import * as sources from '../../features/codeStyle/core/targetSources';
 import type { CodeStyleEngine } from '../../features/codeStyle/core/engine';
@@ -46,7 +51,15 @@ suite('Code Style: общий контекст BSL', () => {
 	let failRelatedRead: boolean;
 	let queryAnalyses: number;
 	let semanticAnalyses: number;
-	const provider = new BslSourceProvider();
+	let flagsDto: CommonModuleFlags | undefined;
+	let flagsReads: string[];
+	const provider = Object.assign(new BslSourceProvider(), {
+		readCommonModuleFlags: async (_project: unknown, _target: unknown, _name: string, uri: string) => {
+			flagsReads.push(uri);
+			if (failRelatedRead) { throw new Error('Файл недоступен'); }
+			return flagsDto;
+		},
+	});
 	setup(async () => {
 		e = await environment();
 		analyses = 0;
@@ -56,8 +69,22 @@ suite('Code Style: общий контекст BSL', () => {
 		failRelatedRead = false;
 		relatedReads = [];
 		ownershipChecks = [];
+		flagsDto = undefined;
+		flagsReads = [];
+		const queryRunner = await loadSubject<typeof import('../../features/codeStyle/core/targetQuerySemantics')>('core/targetQuerySemantics.ts', {
+			'../analysis/sdbl/analyzeQuerySemantics': { analyzeQuerySemantics: async (
+				syntax: Parameters<typeof analyzeQuerySemantics>[0], cancellation: Parameters<typeof analyzeQuerySemantics>[1],
+				read?: import('../../features/codeStyle/analysis/sdbl/queryTableSchema').ReadQuerySchema,
+			) => {
+				semanticAnalyses++;
+				return analyzeQuerySemantics(syntax, cancellation, read);
+			} },
+			'../analysis/sdbl/semanticTypes': semanticTypes, '../analysis/sdbl/combineQueryFacts': combineQueryFacts,
+			'./querySourceProjection': querySourceProjection, './freezeSnapshot': versions,
+		});
 		targetRunner = await loadSubject<typeof runner>('core/targetRunner.ts', {
 			'./targetData': targetData,
+			'./metadataMemberTransport': metadataMemberTransport,
 			'./roleRights': roleRights,
 			'../analysis/bsl/branchTracker': branchTracker, '../analysis/bsl/moduleInfo': moduleInfo,
 			'../analysis/sdbl/rowBounds': rowBounds,
@@ -70,10 +97,7 @@ suite('Code Style: общий контекст BSL', () => {
 				queryAnalyses++;
 				return analyzeQueries(...args);
 			} },
-			'../analysis/sdbl/analyzeQuerySemantics': { analyzeQuerySemantics: async (...args: Parameters<typeof analyzeQuerySemantics>) => {
-				semanticAnalyses++;
-				return analyzeQuerySemantics(...args);
-			} },
+			'./ruleVersions': ruleVersions, './targetQuerySemantics': queryRunner,
 			'./freezeSnapshot': versions, './metadataApi': metadataApi, './normalizeIssues': normalization, './sourceError': errors,
 		});
 		const projectSource = { ...projects, ensureOwnedUri: (...args: Parameters<typeof projects.ensureOwnedUri>) => {
@@ -81,7 +105,9 @@ suite('Code Style: общий контекст BSL', () => {
 			return projects.ensureOwnedUri(...args);
 		} };
 		const targetSources = await loadSubject<typeof sources>('core/targetSources.ts', {
-			'../../../shared/objectPaths': objectPaths,
+			'../../../shared/objectPaths': objectPaths, './targetData': targetData, './roleRights': roleRights,
+			'./metadataMemberTransport': metadataMemberTransport,
+			'./querySourceProjection': querySourceProjection,
 			vscode, '../analysis/bsl/moduleInfo': moduleInfo,
 			'../sources/projectSource': projectSource, './identity': identity, './stableIdentity': identity,
 			'./sourceError': errors, './sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
@@ -194,7 +220,7 @@ suite('Code Style: общий контекст BSL', () => {
 					assert.strictEqual(context.moduleInfo(), info);
 					assert.deepEqual(info, expected, relative);
 					if (info.kind !== 'common') {
-						assert.equal(await context.readCommonModuleFlags(() => assert.fail('Лишнее чтение')), undefined);
+						assert.equal(context.commonModuleUri(), undefined);
 					}
 				};
 				await checkKind(`CommonModules/Модуль/${ext}Module.bsl`, { kind: 'common', name: 'Модуль', isBase: 'others' in layout });
@@ -206,17 +232,14 @@ suite('Code Style: общий контекст BSL', () => {
 
 		test('API 2: свойства общего модуля читаются только для потребителей, ' + format, async () => {
 			await selectCommon();
-			const props = '<x:ClientManagedApplication>true</x:ClientManagedApplication><ServerCall>true</ServerCall>' +
-				'<!-- <Server>true</Server> --><![CDATA[<ClientOrdinaryApplication>1</ClientOrdinaryApplication>]]>' +
-				'<x:ExternalConnection>1</x:ExternalConnection>';
-			const xml = (body: string) => `<x:CommonModule xmlns:x="test">${edt ? body : `<x:Properties>${body}</x:Properties>`}</x:CommonModule>`;
-			const uri = identity.canonicalFileUri(projects.fileUri(await e.write(descriptor, xml(props))));
+			flagsDto = { clientManagedApplication: true, clientOrdinaryApplication: false, server: false, externalConnection: true };
+			const uri = identity.canonicalFileUri(projects.fileUri(await e.write(descriptor, 'metadata fixture')));
 			for (const count of [0, 1, 2]) {
 				const flags: CommonModuleFlags[] = [];
 				const infos: BslModuleInfo[] = [];
-				relatedReads.length = 0;
+				flagsReads.length = 0;
 				const { pairs } = await run(['test-a', 'test-b'].map((id, index) => rule(id, {
-					requires: ['moduleInfo', 'readCommonModuleFlags'], check: async ctx => {
+					minPlatformToolsVersion: '0.9.40-rev9', requires: ['moduleInfo', 'readCommonModuleFlags'], check: async ctx => {
 						infos.push(ctx.moduleInfo());
 						if (index < count) {
 							const value = await ctx.readCommonModuleFlags();
@@ -229,7 +252,8 @@ suite('Code Style: общий контекст BSL', () => {
 				assert.deepEqual(pairs.map(pair => pair.status), ['completed', 'completed']);
 				assert.deepEqual(infos[0], { kind: 'common', name: 'Test', isBase: true });
 				assert.strictEqual(infos[1], infos[0]);
-				assert.deepEqual(relatedReads, count ? [uri] : []);
+				assert.deepEqual(flagsReads.map(uri => identity.canonicalFileUri(uri)), count ? [uri] : []);
+				assert.deepEqual(relatedReads, []);
 				const dependency = { uri, version: await versions.persistedVersion(uri), generation: 0 };
 				for (const [index, pair] of pairs.entries()) {
 					assert.deepEqual(pair.dependencies, index < count ? [dependency] : []);
@@ -245,10 +269,11 @@ suite('Code Style: общий контекст BSL', () => {
 				}
 				if (count === 2) { assert.strictEqual(flags[1], flags[0]); }
 			}
-			await e.write(descriptor, xml(''));
+			await e.write(descriptor, 'updated metadata fixture');
+			flagsDto = { clientManagedApplication: false, clientOrdinaryApplication: false, server: false, externalConnection: false };
 			assert.equal(e.store.invalidateUri(uri).length, 1);
 			assert.deepEqual(e.store.getIssues().map(issue => issue.ruleId), ['test-b']);
-			const disabled = await run([rule('flags', { requires: ['readCommonModuleFlags'], check: async ctx => {
+			const disabled = await run([rule('flags', { minPlatformToolsVersion: '0.9.40-rev9', requires: ['readCommonModuleFlags'], check: async ctx => {
 				assert.deepEqual(await ctx.readCommonModuleFlags(), { clientManagedApplication: false,
 					clientOrdinaryApplication: false, server: false, externalConnection: false });
 				return [];
@@ -256,26 +281,21 @@ suite('Code Style: общий контекст BSL', () => {
 			assert.equal(disabled.pairs[0].status, 'completed', disabled.pairs[0].error?.message ?? descriptor);
 		});
 
-		test('API 2: флаги общего модуля учитывают обычный текст рядом с CDATA, ' + format, async () => {
+		test('API 2: сохраняет неизвестные флаги и сообщает о несовместимой старой копии, ' + format, async () => {
 			await selectCommon();
-			for (const [props, expected] of [
-				['<Server>true<![CDATA[]]></Server>', true],
-				['<Server><![CDATA[ ]]>1</Server>', true],
-				['<Server>t<![CDATA[]]>rue</Server>', true],
-				['<Server><![CDATA[true]]></Server><ServerCall>true</ServerCall>', false],
-				['<Server>true<![CDATA[]]><Other/></Server>', false],
-				['<Server>true</Server><Server>1</Server>', false],
-			] as const) {
-				const text = `<CommonModule>${edt ? props : `<Properties>${props}</Properties>`}</CommonModule>`;
-				const context = moduleInfo.createModuleInfo(e.project, e.target);
-				const flags = await context.readCommonModuleFlags(async uri => ({ uri, text, version: '1' }));
-				assert.equal(flags?.server, expected, props);
-			}
+			await e.write(descriptor, 'metadata fixture');
+			flagsDto = { server: true };
+			const def = rule('flags', { minPlatformToolsVersion: '0.9.40-rev9', requires: ['readCommonModuleFlags'], check: async ctx => {
+				assert.deepEqual(await ctx.readCommonModuleFlags(), { server: true });
+				return [];
+			} });
+			assert.equal((await run([def])).pairs[0].status, 'completed');
+			assert.equal((await run([{ ...def, minPlatformToolsVersion: '0.9.40-rev8' }])).pairs[0].error?.code, 'ruleApiMigrationRequired');
 		});
 
 		test('API 2: отсутствие файла или блока отличается от ошибки чтения, ' + format, async () => {
 			await selectCommon();
-			const read = rule('flags', { requires: ['readCommonModuleFlags'], check: async ctx => {
+			const read = rule('flags', { minPlatformToolsVersion: '0.9.40-rev9', requires: ['readCommonModuleFlags'], check: async ctx => {
 				assert.equal(await ctx.readCommonModuleFlags(), undefined);
 				return [];
 			} });
@@ -290,7 +310,8 @@ suite('Code Style: общий контекст BSL', () => {
 			const missing = await run([read, { ...read, id: 'second' }]);
 			assert.deepEqual(missing.pairs.map(pair => [pair.status, pair.dependencies[0]?.uri]),
 				[['completed', uri], ['completed', uri]]);
-			assert.deepEqual(relatedReads, [uri]);
+			assert.deepEqual(relatedReads, []);
+			assert.deepEqual(flagsReads.map(uri => identity.canonicalFileUri(uri)), [uri]);
 			failRelatedRead = true;
 			const { pairs } = await run([read, rule('neighbor')]);
 			assert.deepEqual(pairs.map(pair => [pair.ruleId, pair.error?.code]), [['flags', 'sourceReadFailed'], ['neighbor', undefined]]);
@@ -738,7 +759,7 @@ suite('Code Style: общий контекст BSL', () => {
 				assert.deepEqual(pair.issues[0].location.range, semanticsConsumer.expectedRange);
 				assert.match(pair.issues[0].message, /Неоднозначное поле «Склад».*«А».*«Б»/u);
 			}
-			assert.equal(semanticAnalyses, 3);
+			assert.equal(semanticAnalyses, 4);
 			assert.deepEqual(requests, [['РегистрНакопления', 'Товары', 'Остатки']]);
 		});
 	}

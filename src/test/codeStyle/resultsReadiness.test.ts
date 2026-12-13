@@ -47,6 +47,7 @@ suite('Code Style MCP: ожидание готовности', () => {
 					return targetKey === 'ok';
 				} } }),
 				coverageErrors: () => [], getTarget: (row: typeof rows[number]) => row.targetKey === 'missing' ? undefined : row,
+				getPairStates: () => [],
 				getIssues: () => [...rows, { ...rows[2], sourceKey: 'other' }, { ...rows[2], ruleId: 'off' }],
 			},
 		} as unknown as Parameters<typeof inspectIssueResults>[1];

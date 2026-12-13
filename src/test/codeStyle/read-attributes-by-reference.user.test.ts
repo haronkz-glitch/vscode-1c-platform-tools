@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import { objectType, resolveValueType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
+import { matchMember, objectType, resolveValueType, unknownType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeDescription } from '../../features/codeStyle/analysis/metadata/valueTypes';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
@@ -79,6 +79,7 @@ suite('Code Style: пользовательское правило read-attribut
 			return section === undefined ? [...fields, ...data.tabularSections.map((table): MetadataMember => ({
 				name: table.name, aliases: [], kind: 'table', owner: object, origin: 'fixture',
 				type: valueType(undefined, [objectType('table', object, table.name)]),
+				rowType: valueType(undefined, [objectType('row', object, table.name)]),
 			}))] : fields;
 		};
 		const cancellation = ruleCancellation(token);
@@ -87,10 +88,25 @@ suite('Code Style: пользовательское правило read-attribut
 				case 'readMetadataOwner': return ownerObject ? { status: 'ready', complete: true, object: ownerObject } : skipped;
 				case 'readMetadataMembers': {
 					const members = await membersOf(request.object, request.section);
-					return members ? { status: 'ready', complete: true, members } : skipped;
+					if (!members) { return skipped; }
+					assert.equal(request.selection?.select, 'types');
+					const names = request.selection.names;
+					const fields = names.map(name => {
+						const member = matchMember(members, name);
+						return { name, alternatives: [{ state: member ? 'present' as const : 'absent' as const, ...(member && { member }) }],
+							complete: member?.type.complete ?? true };
+					});
+					return { status: 'ready', select: 'types', complete: fields.every(field => field.complete), fields };
 				}
 				case 'resolveMetadataType': {
-					const type = await resolve(request.description);
+					const input = request.description;
+					let type;
+					if ('representation' in input) {
+						const ref = input.object;
+						const address = typeof ref !== 'string' && 'kind' in ref ? ref.kind + '.' + ref.name : ref;
+						const fixture = fixtureFor(address);
+						type = valueType(undefined, fixture ? [objectType(input.representation, fixture.object)] : [], fixture ? [] : [unknownType]);
+					} else { type = await resolve(input); }
 					return { status: 'ready', complete: type.complete, type, incomplete: type.incomplete[0] };
 				}
 				default: return assert.fail('Неожиданный запрос метаданных ' + request.kind);
@@ -111,8 +127,9 @@ suite('Code Style: пользовательское правило read-attribut
 	}
 
 	async function assertIssues(lines: readonly string[], expected: readonly Expected[], context: RuleContext): Promise<readonly RuleIssue[]> {
-		const issues = await script.check(context);
-		assert.ok(Array.isArray(issues), JSON.stringify(issues));
+		const result = await script.check(context);
+		assert.ok(!('status' in result), JSON.stringify(result));
+		const issues = 'issues' in result ? result.issues : result;
 		assert.equal(issues.length, expected.length, JSON.stringify({ lines, issues }));
 		for (const [index, [line, selection, name = selection]] of expected.entries()) {
 			const character = lines[line].lastIndexOf(selection);
@@ -130,7 +147,7 @@ suite('Code Style: пользовательское правило read-attribut
 
 	test('Объявляет пользовательское правило BSL, ошибку производительности и стандарт №496', () => {
 		const { rule, execution } = exportedRule(script);
-		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.1.0', '0.9.40-rev8']);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.2.0', '0.9.40-rev9']);
 		assert.deepEqual(rule.requires, ['analyzeBsl', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation']);
 		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultSeverity, execution],
@@ -348,13 +365,17 @@ suite('Code Style: пользовательское правило read-attribut
 		if (!jar) { this.skip(); }
 		this.timeout(60_000);
 		const header = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" ' +
-			'xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" version="2.21">';
+			'xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema" ' +
+			'xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.21">';
 		await e.write('Configuration.xml', header + '<Configuration uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60001">' +
 			'<Properties><Name>Test</Name></Properties><ChildObjects><Catalog>Контрагенты</Catalog>' +
 			'<CommonAttribute>Регион</CommonAttribute></ChildObjects></Configuration></MetaDataObject>');
 		await e.write('Catalogs/Контрагенты.xml', header + '<Catalog uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60002">' +
 			'<Properties><Name>Контрагенты</Name><CodeLength>9</CodeLength>' +
-			'<StandardAttributes><xr:StandardAttribute name="Code"/></StandardAttributes></Properties></Catalog></MetaDataObject>');
+			'<StandardAttributes><xr:StandardAttribute name="Code"/></StandardAttributes></Properties><ChildObjects>' +
+			'<Attribute uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60004"><Properties><Name>НеизвестноеПоле</Name>' +
+			'<Type><v8:TypeSet>cfg:DefinedType.Неизвестный</v8:TypeSet></Type></Properties></Attribute>' +
+			'</ChildObjects></Catalog></MetaDataObject>');
 		const commonAttribute = (use: 'Use' | 'DontUse') => e.write('CommonAttributes/Регион.xml', header +
 			'<CommonAttribute uuid="7c5f77d0-2b6b-449d-b2a0-ba387db60003"><Properties><Name>Регион</Name>' +
 			'<Type><v8:Type>xs:string</v8:Type></Type><AutoUse>DontUse</AutoUse><Content><xr:Item>' +
@@ -366,6 +387,7 @@ suite('Code Style: пользовательское правило read-attribut
 			'ПолученныйРегион = Ссылка.Регион;',
 			'Результат = X' + '.a'.repeat(1024) + '[Ссылка.Код].b;',
 			'Результат = X.a.f(Ссылка.Код);',
+			'Результат = ЭтотОбъект.НеизвестноеПоле.Код;',
 		].join('\n'))).toString();
 		const definition = { ...script, check: () => assert.fail('Ожидалось выполнение проверки в Worker') };
 		const settings = { ...effective, category: definition.category, severity: 'error' } as const;
@@ -399,6 +421,7 @@ suite('Code Style: пользовательское правило read-attribut
 				{ [definition.id]: settings }, token, uri => store.fileGeneration(uri), () => token, new Map(),
 				{ runId, pool, bindings, dispatch: (_token, start) => start() });
 			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+			assert.ok(pair.unchecked?.some(reason => reason.code === 'type-definition'), JSON.stringify(pair.unchecked));
 			assert.ok(pair.dependencies.some(({ uri }) => uri === commonUri), JSON.stringify(pair.dependencies));
 			assert.ok(await store.commit(store.ticket({
 				runId, sequence, project, projectKey: project.key, ruleId: definition.id, ruleDefinitionRevision: 1,

@@ -141,34 +141,9 @@ if (documents.status === 'ready') {
 
 ### Права роли
 
-`await context.metadata.roleRights('Role.Auditor')` читает права роли текущего источника. Та же операция принимает идентичность из `await context.metadata.list('Role')`. Роль другого источника недоступна, совпадение имён в соседних источниках не влияет на выбор. Вызов без аргумента читает текущую роль. Для примера выберите `sourceKinds: ['metadata']`, цель `Role` и `requires: ['metadata.roleRights', 'checkCancellation']`. Метод `effectiveRights` принадлежит результату чтения и выполняется синхронно.
+`await context.metadata.roleRights({ names: ['Delete'] })` запрашивает право у текущей роли. В вызове `roleRights('Role.Auditor', { names: ['Delete'] })` роль разрешается в текущем источнике. Можно передать идентичность из `metadata.list('Role')`. Для полного каталога опустите параметр отбора. Сравнение имён прав регистронезависимое. `effectiveRights` принимает имя запрошенного права. Пустой список имён возвращает выборку без прав.
 
-```js
-async function check(context) {
-    context.checkCancellation();
-    const rights = await context.metadata.roleRights();
-    context.checkCancellation();
-    if (rights.status === 'skipped') { return { status: 'skipped' }; }
-    const issues = [];
-    const unverifiedPropertyKeys = rights.incomplete ? [rights.incomplete.key] : [];
-    for (const row of rights.effectiveRights('Delete')) {
-        context.checkCancellation();
-        if (row.value === 'unknown') {
-            unverifiedPropertyKeys.push(row.key);
-        } else if (row.value) {
-            issues.push({ anchor: row.key, location: row.location,
-                message: `Роль «${rights.roleName}» разрешает удаление объекта «${row.displayName}».` });
-        }
-    }
-    return { issues, unverifiedPropertyKeys };
-}
-```
-
-При отсутствии файла прав метод возвращает `skipped` с причиной. Ошибка чтения прерывает проверку. В результате `ready` доступны имя роли, URI файла прав, флаги роли, записи `records` (включая подчинённые объекты), состав `objects` и каталог `rightsByKind`. При неполном составе `complete` равно `false`, а `incomplete` содержит ключ и причину. Повторные запросы одной роли используют общий снимок. Появление отсутствующего файла учитывается как изменение зависимости.
-
-В `effectiveRights` передайте внутреннее имя права. Обход пропускает неподдерживаемые виды и возвращает по строке на объект верхнего уровня. Явная запись (`explicit`) приоритетна. Для основной конфигурации умолчание (`default`) определяется флагом `setForNewObjects`. В расширении права конфигурации пропускаются, собственная роль по умолчанию автоматически не получает прав на заимствованные объекты. При неподтверждённом наследовании или применимости права результат равен `'unknown'` с причиной `reason`. Поле `restricted` показывает наличие ограничения в записи. Текст ограничения и суммарные права пользователя не вычисляются.
-
-Поле `key` идентифицирует объект и право, сопоставимо между ролями одного источника и стабильно при смене происхождения права. В текущем выпуске `location` указывает на начало файла прав (0:0), поскольку md-sparrow не возвращает диапазоны записей.
+При отсутствии файла метод возвращает `skipped` с причиной. Ошибку чтения и отмену платформа сообщает отдельно. Появление отсутствующего файла учитывается как изменение зависимости. При неполном источнике `complete` равно `false`, `incomplete` содержит стабильный код в `key` и причину. У md-sparrow 0.8.0 полнота записей и флагов не подтверждена. Явные записи сохраняются. Для отсутствующих записей `effectiveRights` возвращает `value: 'unknown'` с той же системной причиной в `code`. Состав, точечные ключи и координаты подтверждённых записей доступны отдельно. При отсутствии точного диапазона `location` указывает на начало файла прав.
 
 ### Свойства и связи объектов метаданных
 
@@ -197,7 +172,7 @@ const links = await context.metadata.relations('AccumulationRegister.Stock', 'do
 context.checkCancellation();
 if (links.status === 'ready' && links.complete) {
     for (const object of links.objects) {
-        const result = await context.metadata.properties(object);
+        const result = await context.metadata.properties(object, { select: ['document.posting'] });
         context.checkCancellation();
         if (result.status === 'ready' && result.complete) {
             const posting = result.properties?.document?.posting;
@@ -206,6 +181,8 @@ if (links.status === 'ready' && links.complete) {
     }
 }
 ```
+
+Выбор свойств доступен с `0.9.40-rev9`. `select` принимает `document.posting`, `document.postInPrivilegedMode`, `document.unpostInPrivilegedMode` и `register.writeMode`. При неполном ответе `properties` содержит подтверждённые выбранные значения, а `incomplete` объясняет ограничение. Вызов без `select` читает полное описание.
 
 В Designer и EDT индекс строится по `document.registerRecords` всех документов, независимо от прав роли и фильтра Git. Методы используют одни и те же снимки свойств. Для регистров сведений md-sparrow 0.8.0 возвращает `register.writeMode` со значениями `RECORDER_SUBORDINATE` и `INDEPENDENT`. Значения `document.postInPrivilegedMode` и `document.unpostInPrivilegedMode` могут быть `false`, в том числе если поставщик применил умолчание.
 
@@ -241,18 +218,25 @@ async function check(context) {
 | Вызов | Результат при `ready` |
 | --- | --- |
 | `metadata.owner()` | `object` владельца модуля, когда принадлежность установлена. |
-| `metadata.members(objectOrType)` | `members` с именем, системными псевдонимами, видом, владельцем, происхождением и типом. Для составного входа `coverage` содержит переходы каждого члена по альтернативам. У табличной части `type` описывает набор строк, а `rowType` позволяет работать с типом отдельной строки. |
-| `metadata.resolveType(description)` | `type` с исходным объявлением, квалификаторами и раскрытыми альтернативами. Можно передать уже полученный тип из текущего снимка. |
+| `metadata.members(objectOrType, { select: 'presence', names })` | `fields` с наличием каждого имени и состояниями `present`, `absent`, `unknown`, `not-applicable` по владельцам. Для наличия члена не раскрываются типы его значений. |
+| `metadata.members(objectOrType, { select: 'names' })` | `names` — известные имена членов. Параметр не раскрывает типы значений. |
+| `metadata.members(objectOrType, { select: 'types', names })` | `fields` с теми же состояниями и описанием `member` для подтверждённых членов. Каждый `member` содержит тип, вид и происхождение. |
+| `metadata.members(objectOrType)` | Полный состав. При передаче типа `coverage` содержит переходы по всем известным альтернативам, `members` содержит члены с единственным подтверждённым владельцем. `unresolvedNames` перечисляет имена с неизвестным состоянием в локальной схеме. `absenceComplete` означает, что неопределённость локальной схемы ограничена перечисленными именами. У табличной части `type` описывает набор строк, а `rowType` — отдельную строку. |
+| `metadata.resolveType(description)` | `type` с исходным объявлением, квалификаторами и раскрытыми альтернативами. Можно передать тип из текущего снимка или `{ object, representation: 'reference' \| 'object' }`. Передайте идентичность либо `{ kind, name }`, если известен только менеджер метаданных. |
+| `metadata.resolveType(type, { alternative, representation })` | Известная альтернатива `type.alternatives` по её `key`. Необязательное `representation` позволяет получить тип объекта из подтверждённой ссылки с той же идентичностью. |
 | `metadata.resolveMember(type, name)` | `member` с группами `present`, `absent`, `unknown`, `notApplicable` и результирующим `type` для следующего звена. |
 
-`type.declaration` сохраняет исходные имена `types`, `typeSets`, `typeIds` и квалификаторы. `declaration.entries` группирует системные синонимы и сохраняет объявленные ссылки и определения. `type.alternatives` содержит различимые типы значений, в том числе объекты, ссылки, табличные части, строки таблиц, примитивы, NULL и Неопределено. Проверяйте `complete` и `incomplete`, прежде чем считать известные альтернативы полным составом. Для TypeId требуется подтверждённое соответствие порождённому типу в доступном описании. UUID объекта и значение `v8:UUID` самостоятельны. Когда описание типа неизвестно, `presenceComplete` всё равно может подтвердить наличие члена. Для продолжения цепочки смотрите `typeComplete`.
+`type.declaration` сохраняет исходные имена `types`, `typeSets`, `typeIds` и квалификаторы. `declaration.entries` группирует системные синонимы и сохраняет объявленные ссылки и определения. `type.alternatives` содержит различимые типы значений, в том числе объекты, ссылки, табличные части, строки таблиц, примитивы, NULL и Неопределено. Проверяйте `complete` и `incomplete`, прежде чем считать известные альтернативы полным составом. Для TypeId используется состав `typeCompositions`, когда штатная схема связывает его с этим идентификатором. UUID объекта и значение `v8:UUID` самостоятельны. Когда описание типа неизвестно, `presenceComplete` всё равно может подтвердить наличие члена. Для продолжения цепочки смотрите `typeComplete`.
+
+Выборочные вызовы и адресация типа доступны с `0.9.40-rev9`. Имена и системные псевдонимы сопоставляются без учёта регистра. Запрошенные имена нормализуются к нижнему регистру, дубли исключаются, ответ отсортирован. Пустой массив `names` возвращает пустой результат. Для одного объекта состояние имеет одну запись без `alternative`, для типа запись привязана к каждой известной альтернативе. Неизвестный остаток состава отражён в `complete` и `incomplete`. Если имя или псевдоним подходит нескольким членам одного владельца, состояние будет `unknown`. Правила со старым минимумом получают `skipped` с инструкцией обновить API, если в полном ответе несколько владельцев одноимённого члена.
 
 ```js
 const owner = await context.metadata.owner();
 if (owner.status === 'ready') {
-    const members = await context.metadata.members(owner.object);
+    const members = await context.metadata.members(owner.object, { select: 'types', names: ['ИНН', 'КПП'] });
     if (members.status === 'ready') {
-        for (const field of members.members) {
+        for (const { alternatives: [{ member: field }] } of members.fields) {
+            if (!field) { continue; }
             const length = field.type.declaration.stringQualifiers?.length;
             const isString = field.type.alternatives.some(({ name }) => name === 'xs:string');
             if (field.kind === 'attribute' && isString && length !== undefined) {
@@ -334,7 +318,17 @@ function rightOperandDependency(condition, comparison, sourceId) {
 
 ### Семантика со схемами таблиц запросов
 
-Вызов `await context.analyzeQuerySemantics({ metadata: true })` запрашивает расширенную модель. Результат `ready` содержит `metadataMode: 'query-tables'` и переиспользует узлы `model` синтаксического снимка. Маркер присутствует и при отсутствии всех схем. При `skipped` обрабатывайте причину пропуска как в обычном режиме.
+С `0.9.40-rev9` в API 2 передавайте список нужных фактов, например `await context.analyzeQuerySemantics({ facts: ['nameProblems'] })`. Укажите `analyzeQuerySemantics` в `requires` и `0.9.40-rev9` в `minPlatformToolsVersion`. Можно сочетать факты в одном вызове. Пустой список даёт базовую семантику. Вызов `await context.analyzeQuerySemantics({ metadata: true })` по-прежнему запрашивает полную модель API 2.
+
+Результат `ready` содержит `model` и успешно разобранные семантические `packages`, каждый со `scopes` и `tempTables`. При запросе схем появляется `metadataMode: 'query-tables'`, даже если ни одной схемы получить не удалось. Выборочный ответ использует компактные схемы, русские и английские имена и сведения, необходимые для выбранных фактов. Состояние `skipped` сохраняет причину пропуска синтаксического анализа.
+
+| Факт | Что добавляет |
+| --- | --- |
+| `nameProblems` | Проблемы имён и кандидаты с координатами. При простой звёздочке и прямых привязках типы полей не раскрываются. Для разыменования читаются только типы, необходимые для поиска следующего звена. |
+| `conditions` | Условия, операнды, привязки, соединения и параметры виртуальных таблиц. Дополняет типами поля виртуальных таблиц, используемые в условиях. |
+| `memberAccesses` | Факты написанных звеньев разыменования и ограничения их типов. `memberAccessesIncomplete` отмечает звенья с неподтверждённой привязкой. |
+| `expressionBindings` | Привязки и типы выражений, включая операнды предикатов. |
+| `selects` | Типы и происхождение колонок выборок, временных таблиц и объединений. |
 
 | Поле расширенной модели | Данные |
 | --- | --- |
@@ -350,11 +344,11 @@ function rightOperandDependency(condition, comparison, sourceId) {
 
 При неполной схеме отсутствие поля в `fields` не подтверждает его отсутствие в таблице. Используйте `binding.column` для подтверждения известного поля. Схема описывает поля и параметры таблицы. Соответствие полей допустимым отборочным параметрам определяет само правило.
 
-Host и Worker вычисляют семантику лениво, по одному глубоко замороженному результату каждого запрошенного режима для цели. Вызовы `analyzeQueries()` и `analyzeQuerySemantics()` без `{ metadata: true }` не читают схемы таблиц. Каждый режим переиспользует исходный синтаксический снимок. Идентификаторы обращений `sourceId` действуют в пределах семантического пакета своего снимка.
+Host и Worker вычисляют семантику лениво и переиспользуют исходный синтаксический снимок. Вызовы `analyzeQueries()` и `analyzeQuerySemantics()` без параметров обходятся без метаданных. Идентификаторы обращений `sourceId` действуют в пределах семантического пакета своего снимка.
 
 ### Разрешение имён полей
 
-Расширенный режим в ветке `ready` с `nameResolutionVersion: 1` возвращает неизменяемый массив `nameProblems` для каждого успешно разобранного пакета, в том числе при недоступности всех схем. Маркер `metadataMode: 'query-tables'` подтверждает режим со схемами. Для обоих режимов достаточно указать `analyzeQuerySemantics` в `requires`. Ветка `skipped` означает пропуск анализа модуля. Ошибки чтения и отмена прерывают проверку.
+Запрос `nameProblems` и полный вызов в ветке `ready` с `nameResolutionVersion: 1` возвращают неизменяемый массив `nameProblems` для каждого успешно разобранного пакета, в том числе при недоступности всех схем. Ошибки чтения и отмена прерывают проверку.
 
 | Данные пакета с `metadata: true` | Назначение |
 | --- | --- |
@@ -378,7 +372,7 @@ Host и Worker вычисляют семантику лениво, по одно
 
 ```js
 async function check(context) {
-    const result = await context.analyzeQuerySemantics({ metadata: true });
+    const result = await context.analyzeQuerySemantics({ facts: ['nameProblems'] });
     context.checkCancellation();
     if (result.status === 'skipped') { return { status: 'skipped' }; }
     return result.packages.flatMap(({ nameProblems }) => nameProblems
@@ -399,3 +393,10 @@ async function check(context) {
 - Объект `{ status: 'skipped' }` для пропущенной проверки.
 
 Каждому замечанию нужны `message` и `location: { uri, range: { start, end } }`. Позиции `start` и `end` содержат `line` и `character` с отсчётом от нуля. Смещения измеряются в кодовых единицах UTF-16, правая граница исключается. Движок сам добавляет ID правила, эффективную важность и контекст проекта. Исключение из `check()` регистрируется как техническая ошибка проверки.
+
+
+### Непроверенность
+
+При недоступных данных возвращайте `issues` с подтверждёнными замечаниями и `unchecked` с причинами. `code` стабилен и состоит из строчных латинских букв, цифр и дефисов, начиная с буквы. `reason` объясняет причину. Для локального случая укажите `propertyKeys`. Одну общую причину источника возвращайте один раз без перечня ключей. Она появится в сводке для пары правило–цель и в `codeStyle_getIssues` рядом с подтверждёнными замечаниями. `skipped` обозначает неприменимость.
+
+В `0.9.40-rev9` неизвестные флаги `readCommonModuleFlags()` остаются `undefined`. При анализе клиента учитывайте возможные серверный и внешний контексты. Проверки, зависящие от этих флагов или полноты прав, требуют `minPlatformToolsVersion: '0.9.40-rev9'`. Если старая копия запрашивает изменившийся контракт, она получает инструкцию обновить скрипт. Повторный импорт с прежним ID сохраняет настройки проекта.

@@ -5,8 +5,8 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev8',
+	version: '1.2.0',
+	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['analyzeBsl', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation'],
 	id: 'read-attributes-by-reference',
 	title: 'Чтение реквизитов по ссылке',
@@ -34,7 +34,8 @@ const documentation = `Правило проверяет каждый шаг ц�
 Поддерживаются справочники, документы, планы обмена, счетов, видов характеристик и видов расчёта,
 бизнес-процессы и задачи. Тип определяется по метаданным, известным вызовам менеджеров и присваиваниям.
 После слияния ветвей и при составном типе реквизит должен подтверждаться у всех вариантов ссылки.
-Неизвестные типы и имена пропускаются. Если анализатор BSL пропустил модуль, его метаданные не запрашиваются.
+Недостающие подтверждения от метаданных отмечаются в сводке проверки. Если анализатор BSL пропустил модуль,
+его метаданные не запрашиваются.
 
 Правило не отмечает запись в конечное поле, вызов метода, табличную часть, поля объекта, структуры
 или строки таблицы, комментарии и текст запроса. Если поле содержит ссылку, следующий шаг проверяется.
@@ -44,8 +45,8 @@ const documentation = `Правило проверяет каждый шаг ц�
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.1.0. Владелец, составы типов и реквизиты определяются через общий API метаданных.
-Для неподтверждённого состава обращение пропускается.`;
+const changes = `Версия 1.2.0. Правило запрашивает нужный член и переносит идентичность объекта между звеньями.
+При нехватке метаданных сохраняются подтверждённые замечания и причина непроверенности.`;
 //#endregion
 
 //#region Типы значений и менеджеры
@@ -55,9 +56,12 @@ const changes = `Версия 1.1.0. Владелец, составы типов
  * @typedef {import('../docs/code-style-authoring/code-style').RangeDto} RangeDto
  * @typedef {{ kind: string, ref: Set<string>, object: Set<string> }} Manager
  * @typedef {{ kind: string, name: string }} ObjectName
- * @typedef {ObjectName & { mode: 'ref' | 'object' | 'section' | 'row', section?: string, type?: ValueType, rowType?: ValueType }} ObjectValue
+ * @typedef {import('../docs/code-style-authoring/code-style').MetadataObjectIdentity} ObjectIdentity
+ * @typedef {import('../docs/code-style-authoring/code-style').MetadataIncomplete} Incomplete
+ * @typedef {ObjectName & { mode: 'ref' | 'object' | 'section' | 'row', section?: string, object?: ObjectIdentity, type?: ValueType, rowType?: ValueType }} ObjectValue
  * @typedef {ObjectValue | (ObjectName & { mode: 'manager', methods: Manager }) |
- *   { mode: 'literal', literal: string } | { mode: 'structure', fields: Environment }} Variant
+ *   { mode: 'literal', literal: string } | { mode: 'structure', fields: Environment } |
+ *   { mode: 'unknown', reasons?: readonly Incomplete[] }} Variant
  * @typedef {Variant[] | undefined} Values
  * @typedef {Map<string, Values>} Environment
  * @typedef {{ kind: import('../docs/code-style-authoring/code-style').BslBodyKind, start: number, content: number, end: number }} Clause
@@ -100,27 +104,18 @@ const earlyLoopExit = new Set(['прервать', 'break', 'продолжит�
 const literal = (token) => token?.kind === 'string' && /^"(?:[^"]|"")*"$/u.test(token.text)
 	? token.text.slice(1, -1).replaceAll('""', '"') : undefined;
 
-/** @param {ValueType} type @param {ValueType} [rowType] @returns {Values} */
-function fieldValues(type, rowType) {
-	if (!type.complete || !type.alternatives.length) { return undefined; }
-	/** @type {ObjectValue[]} */
-	const values = [];
-	for (const alternative of type.alternatives) {
-		const { object, kind, section } = alternative;
-		if (!object) { return undefined; }
-		const mode = kind === 'reference' ? 'ref' : kind === 'table' ? 'section' : kind === 'object' || kind === 'row' ? kind : undefined;
-		if (!mode) { return undefined; }
-		values.push({ kind: object.kind, name: object.name, mode, section, ...(type.single && { type, rowType }) });
-	}
-	return values;
-}
-
 /** @param {Variant} value @param {Variant} other */
 function sameVariant(value, other) {
 	if (value.mode === 'literal') { return other.mode === 'literal' && value.literal === other.literal; }
 	if (value.mode === 'structure') { return other.mode === 'structure' && value.fields === other.fields; }
-	return other.mode === value.mode && other.kind === value.kind && other.name === value.name
-		&& (other.mode === 'manager' || value.mode === 'manager' || other.section === value.section);
+	if (value.mode === 'unknown') {
+		return other.mode === 'unknown' && (value.reasons === other.reasons || !!value.reasons && !!other.reasons &&
+			value.reasons.length === other.reasons.length && value.reasons.every(reason => other.reasons?.some(otherReason => reason.key === otherReason.key)));
+	}
+	if (value.mode !== other.mode || value.kind !== other.kind || value.name !== other.name) { return false; }
+	if (value.mode === 'manager' || other.mode === 'manager') { return true; }
+	return value.section === other.section && value.object?.sourceKey === other.object?.sourceKey &&
+		value.object?.targetKey === other.object?.targetKey;
 }
 
 /** @param {Values[]} values @returns {Values} */
@@ -129,12 +124,11 @@ function merge(values) {
 	/** @type {Variant[]} */
 	const merged = [];
 	for (const variants of values) {
-		if (!variants) { return undefined; }
-		for (const value of variants) {
+		for (const value of variants ?? [{ mode: 'unknown' }]) {
 			if (!merged.some(other => sameVariant(value, other))) { merged.push(value); }
 		}
 	}
-	return merged;
+	return merged.some(value => value.mode !== 'unknown' || value.reasons?.length) ? merged : undefined;
 }
 
 /** @param {Environment} target @param {Environment[]} branches */
@@ -259,31 +253,70 @@ async function check(context) {
 	const { groups, close } = indexTokens(model, checkCancellation);
 	/** @type {import('../docs/code-style-authoring/code-style').RuleIssue[]} */
 	const issues = [];
+	/** @type {Map<string, {code: string, reason: string}>} */
+	const unchecked = new Map();
+	/** @param {Incomplete | undefined} reason @param {string} fallback */
+	function unavailable(reason, fallback) {
+		const code = reason?.key.split(':', 1)[0] ?? 'metadata-member-unknown';
+		unchecked.set(code, { code, reason: reason?.reason ?? fallback });
+	}
 	const owner = await context.metadata.owner();
 	checkCancellation();
+	const objectModule = owner.status === 'ready' && (!owner.moduleKind || owner.moduleKind === 'object');
+	if (objectModule && !owner.complete) { unavailable(owner.incomplete, 'Действующий владелец модуля не подтверждён.'); }
 	/** @type {ObjectValue | undefined} */
-	const thisObject = owner.status === 'ready' && owner.complete && (!owner.moduleKind || owner.moduleKind === 'object') ?
-		{ kind: owner.object.kind, name: owner.object.name, mode: 'object' } : undefined;
+	const thisObject = objectModule ?
+		{ kind: owner.object.kind, name: owner.object.name, object: owner.object, mode: 'object' } : undefined;
 
 	//#region Метаданные и обращения
+	/** @param {ValueType} type @param {ValueType} [rowType] @returns {Promise<Values>} */
+	async function fieldValues(type, rowType) {
+		/** @type {Variant[]} */
+		const values = [];
+		for (const alternative of type.alternatives) {
+			const { object, kind, section } = alternative;
+			const mode = kind === 'reference' ? 'ref' : kind === 'table' ? 'section' : kind === 'object' || kind === 'row' ? kind : undefined;
+			if (!object || !mode) {
+				if (!values.some(value => value.mode === 'unknown')) { values.push({ mode: 'unknown' }); }
+				continue;
+			}
+			const result = type.single ? undefined : await context.metadata.resolveType(type, { alternative: alternative.key });
+			const narrowed = type.single ? type : result?.status === 'ready' ? result.type : undefined;
+			values.push({ kind: object.kind, name: object.name, object, mode, section, type: narrowed, rowType });
+		}
+		if (!type.complete) {
+			values.push({ mode: 'unknown', reasons: type.incomplete });
+		}
+		return values.length ? values : undefined;
+	}
+
 	/** @param {ObjectValue} value */
 	async function resolvedType(value) {
 		if (value.type) { return value.type; }
-		if (value.mode === 'ref' || value.mode === 'object') {
-			const kind = value.mode === 'ref' ? 'Ref' : 'Object';
-			const result = await context.metadata.resolveType({ types: ['cfg:' + value.kind + kind + '.' + value.name] });
-			if (result.status === 'ready' && result.complete) { return result.type; }
-		}
+		if (value.mode !== 'ref' && value.mode !== 'object') { return undefined; }
+		const result = await context.metadata.resolveType({
+			object: value.object ?? { kind: value.kind, name: value.name },
+			representation: value.mode === 'ref' ? 'reference' : 'object',
+		});
+		if (result.status === 'ready' && result.complete) { return result.type; }
+		unavailable(result.status === 'ready' ? result.incomplete : undefined,
+			result.status === 'skipped' ? result.reason : 'Объект, обозначенный типом, не подтверждён.');
 		return undefined;
 	}
 
 	/** @param {ObjectValue} value @param {string} name */
 	async function metadataMember(value, name) {
+		if (!/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name)) { return undefined; }
 		const type = await resolvedType(value);
 		if (!type) { return undefined; }
 		const result = await context.metadata.resolveMember(type, name);
 		checkCancellation();
-		return result.status === 'ready' && result.member.presenceComplete ? result.member.present[0]?.member : undefined;
+		if (result.status !== 'ready' || !result.member.presenceComplete) {
+			unavailable(result.status === 'ready' ? result.incomplete : undefined,
+				result.status === 'skipped' ? result.reason : 'Доступность реквизита не подтверждена.');
+			return undefined;
+		}
+		return result.member.present[0]?.member;
 	}
 
 	/** @param {number} start @param {number} end @param {RangeDto} range @param {string} name */
@@ -321,10 +354,14 @@ async function check(context) {
 		/** @param {Variant} value @returns {Promise<{ referenceAttribute?: boolean, next?: Values }>} */
 		async function resolveVariant(value) {
 			if (value.mode === 'structure') { return { next: value.fields.get(name) }; }
+			if (value.mode === 'unknown') {
+				for (const reason of value.reasons ?? []) { unavailable(reason, 'Состав типа не подтверждён.'); }
+				return {};
+			}
 			if (value.mode !== 'ref' && value.mode !== 'object' && value.mode !== 'row') { return {}; }
 			const member = await metadataMember(value, name);
 			return member ? { referenceAttribute: value.mode === 'ref' && member.kind !== 'table',
-				next: fieldValues(member.type, member.rowType) } : {};
+				next: await fieldValues(member.type, member.rowType) } : {};
 		}
 		const results = await Promise.all(values.map(resolveVariant));
 		return { confirmed: results.length > 0 && results.every(entry => entry.referenceAttribute),
@@ -334,13 +371,10 @@ async function check(context) {
 	/** @param {Values} values @returns {Values} */
 	function rows(values) {
 		if (!values) { return undefined; }
-		/** @type {ObjectValue[]} */
-		const result = [];
-		for (const value of values) {
-			if (value.mode !== 'section') { return undefined; }
-			result.push({ ...value, mode: 'row', type: value.rowType ?? value.type });
-		}
-		return result;
+		/** @type {Values} */
+		const result = values.map(value => value.mode === 'section' ?
+			{ ...value, mode: 'row', type: value.rowType } : value.mode === 'unknown' ? value : { mode: 'unknown' });
+		return result.some(value => value.mode === 'row' || value.mode === 'unknown' && value.reasons?.length) ? result : undefined;
 	}
 
 	//#endregion
@@ -391,14 +425,20 @@ async function check(context) {
 		return names && [{ mode: 'structure', fields: new Map(names.map((name, index) => [name, args[index + 1]])) }];
 	}
 
-	/** @param {Variant} value @param {string} method @returns {Values} */
-	function callResult(value, method) {
+	/** @param {Variant} value @param {string} method @returns {Promise<Values>} */
+	async function callResult(value, method) {
 		if (value.mode === 'manager') {
 			const mode = value.methods.ref.has(method) ? 'ref' : value.methods.object.has(method) ? 'object' : undefined;
 			return mode && [{ mode, kind: value.kind, name: value.name }];
 		}
-		if (value.mode === 'ref' && (method === 'получитьобъект' || method === 'getobject')) {
-			return [{ ...value, mode: 'object', type: undefined }];
+		if (method === 'получитьобъект' || method === 'getobject') {
+			if (value.mode === 'unknown') { return [value]; }
+			if (value.mode !== 'ref') { return undefined; }
+			const type = await resolvedType(value);
+			const alternative = type?.alternatives[0];
+			if (!alternative || !type) { return undefined; }
+			const result = await context.metadata.resolveType(type, { alternative: alternative.key, representation: 'object' });
+			return result.status === 'ready' ? fieldValues(result.type) : undefined;
 		}
 		return undefined;
 	}
@@ -460,7 +500,7 @@ async function check(context) {
 				const methodEnd = tokens[index]?.text === '(' ? close.get(index) : undefined;
 				if (methodEnd !== undefined && methodEnd < end) {
 					const method = memberName.toLowerCase();
-					const returned = merge((values ?? []).map(value => callResult(value, method)));
+					const returned = merge(await Promise.all((values ?? []).map(value => callResult(value, method))));
 					await argumentsOf(index, methodEnd, environment, !returned);
 					if (values?.some(value => value.mode === 'structure')) { clearStructures(environment); }
 					values = returned;
@@ -700,7 +740,7 @@ async function check(context) {
 
 	await scan(0, tokens.length, new Map(moduleEnvironment));
 	checkCancellation();
-	return issues;
+	return unchecked.size ? { issues, unchecked: [...unchecked.values()] } : issues;
 }
 
 //#endregion

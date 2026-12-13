@@ -16,7 +16,7 @@ const rows = [
 
 suite('Code Style: right-interactive-delete', () => {
 	test('Манифест загружается для Worker и только для ролей', () => {
-		assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.0.1', '0.9.40-rev7']);
+		assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.1.0', '0.9.40-rev9']);
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual(script.requires, ['metadata.roleRights', 'checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
@@ -40,7 +40,7 @@ suite('Code Style: right-interactive-delete', () => {
 				roleRights: async () => {
 					reads++;
 					return new Proxy({
-						status: 'ready', roleName: 'ПолныеПрава', incomplete: incomplete ? { key: 'inventory' } : undefined,
+						status: 'ready', roleName: 'ПолныеПрава', incomplete: incomplete ? { key: 'inventory', reason: 'Состав неполный' } : undefined,
 						effectiveRights(name: string) {
 							assert.equal(name, 'InteractiveDelete');
 							return selected;
@@ -57,7 +57,7 @@ suite('Code Style: right-interactive-delete', () => {
 		assert.ok('issues' in result);
 		const unknown = selected.filter(row => row.value === 'unknown').map(row => row.key);
 		if (incomplete) { unknown.push('inventory'); }
-		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), unknown.sort());
+		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), unknown.filter(key => key !== 'inventory').sort());
 		assert.equal(result.checkedPropertyKeys, undefined);
 		return result.issues;
 	}

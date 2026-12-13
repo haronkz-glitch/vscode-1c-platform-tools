@@ -32,7 +32,7 @@ function scanOutcome(pairs: readonly PairResult[], errors: readonly CodeStyleErr
 	gitStatus?: 'partial' | 'error'; unsupported: boolean; inventoryCount: number; checkedTargets: number;
 }): Pick<ScanResult, 'status' | 'complete'> {
 	const { cancelled, enumerateComplete, inventoryCurrent, missing, gitStatus, unsupported, inventoryCount, checkedTargets } = facts;
-	const pairSuccessful = pairs.every((pair) => pair.status === 'completed' || pair.status === 'skipped');
+	const pairSuccessful = pairs.every((pair) => (pair.status === 'completed' || pair.status === 'skipped') && !pair.unchecked?.length);
 	const allSkipped = pairs.every((pair) => pair.status === 'skipped');
 	const finished = !cancelled && enumerateComplete && inventoryCurrent && missing === 0 &&
 		errors.length === 0 && pairSuccessful;
@@ -84,15 +84,15 @@ export class ScanPlanner {
 				? { ...entry, ticket: { ...entry.ticket, sourceVersion: target.sourceVersion } } : entry));
 		}
 		const results: CommitResult[] = [];
-		for (const { ticket, issues, status, error, checkedPropertyKeys, unverifiedPropertyKeys } of entries) {
+		for (const { ticket, issues, status, error, checkedPropertyKeys, unverifiedPropertyKeys, unchecked } of entries) {
 			let applied: boolean;
-			if (status === 'completed') { applied = await this.store.commit(ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys); }
+			if (status === 'completed') { applied = await this.store.commit(ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys, unchecked); }
 			else if (status === 'skipped') { applied = await this.store.deactivatePair(ticket); }
 			else { applied = this.store.fail(ticket, status, error); }
 			results.push({ ruleId: ticket.ruleId, targetKey: target.targetKey, applied,
 				status: !applied && ticket.cancellation.isCancellationRequested ? 'cancelled' :
 					!applied && (status === 'skipped' || status === 'completed') ? 'stale' : status,
-				issues: applied && status === 'completed' ? issues.length : 0, error });
+				issues: applied && status === 'completed' ? issues.length : 0, error, ...(applied && unchecked && { unchecked }) });
 		}
 		return results;
 	}

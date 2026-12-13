@@ -19,7 +19,7 @@ suite('Code Style: right-delete', () => {
 	test('Манифест и настройки по умолчанию', () => {
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion],
-			['right-delete', 'Удаление', '1.0.1', '0.9.40-rev7']);
+			['right-delete', 'Удаление', '1.1.0', '0.9.40-rev9']);
 		assert.deepEqual(script.requires, ['metadata.roleRights', 'checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
 		assert.deepEqual(script.sourceKinds, ['metadata']);
@@ -45,9 +45,9 @@ suite('Code Style: right-delete', () => {
 					roleRights: async () => {
 						reads++;
 						if (error) { throw new Error('Ошибка чтения'); }
-						if (skip) { return { status: 'skipped' }; }
+						if (skip) { return { status: 'skipped', reason: 'Нет файла' }; }
 						return new Proxy({
-							status: 'ready', roleName: role, incomplete: incomplete ? { key: 'inventory' } : undefined,
+							status: 'ready', roleName: role, incomplete: incomplete ? { key: 'inventory', reason: 'Состав неполный' } : undefined,
 							effectiveRights(name: string) {
 								assert.equal(name, 'Delete');
 								return selected.values();
@@ -68,10 +68,10 @@ suite('Code Style: right-delete', () => {
 		assert.deepEqual(result.issues.map(issue => [issue.anchor, issue.location]), [['a', location], ['b', location]]);
 		assert.match(result.issues[0].message, /Кладовщик.*Справочник\.AB.*Удаление.*\(явно\).*Снимите право/u);
 		assert.match(result.issues[1].message, /Кладовщик.*Справочник\.Склады.*\(по умолчанию\)/u);
-		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), ['d', 'inventory']);
-		assert.deepEqual(await check({ selected: [], incomplete: true }), { issues: [], unverifiedPropertyKeys: ['inventory'] });
+		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), ['d']);
+		assert.deepEqual(await check({ selected: [], incomplete: true }), { issues: [], unverifiedPropertyKeys: [], unchecked: [{ code: 'inventory', reason: 'Состав неполный' }] });
 		for (const selected of [[], [rows[2]]]) {
-			assert.deepEqual(await check({ selected }), { issues: [], unverifiedPropertyKeys: [] });
+			assert.deepEqual(await check({ selected }), { issues: [], unverifiedPropertyKeys: [], unchecked: [] });
 		}
 	});
 
@@ -94,7 +94,7 @@ suite('Code Style: right-delete', () => {
 	});
 
 	test('Не маскирует пропуск, ошибки шаблонов, чтения и отмену', async () => {
-		assert.deepEqual(await check({ skip: true }), { status: 'skipped' });
+		assert.deepEqual(await check({ skip: true }), { issues: [], unchecked: [{ code: 'role-rights-unavailable', reason: 'Нет файла' }] });
 		await assert.rejects(check({ excludeRoleNamePattern: 'A)|(?:B', expectedReads: 0 }), /excludeRoleNamePattern/u);
 		await assert.rejects(check({ role: 'FullAccess', excludeObjectNamePattern: '[', expectedReads: 0 }), /excludeObjectNamePattern/u);
 		await assert.rejects(check({ error: true }), /Ошибка чтения/u);

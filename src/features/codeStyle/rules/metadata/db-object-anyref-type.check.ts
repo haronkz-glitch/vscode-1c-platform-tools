@@ -5,7 +5,7 @@ import { readStoredFields, supportsStoredFields, supportsStoredObjectType } from
 export const dbObjectAnyRefTypeRule: RuleDefinition = {
 	apiVersion: 2,
 	id: 'db-object-anyref-type',
-	version: '1.1.0',
+	version: '1.2.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
 	requires: ['read', 'checkCancellation'],
 	documentation: `Правило проверяет **хранимые поля** объектов и табличных частей, реквизиты адресации задач,
@@ -14,7 +14,7 @@ export const dbObjectAnyRefTypeRule: RuleDefinition = {
 Одно замечание на поле перечисляет обобщённые ссылки, например \`AnyRef\` или \`CatalogRef\` без имени справочника.
 Правило не раскрывает определяемые типы и характеристики. Если есть нераскрытые типы и обобщённая ссылка
 не найдена, поле остаётся непроверенным. Исключения для универсальных механизмов оценивает разработчик.`,
-	changes: 'Типы определяются по общему представлению объявлений Code Style. Сохранён учёт непроверенных полей.',
+	changes: 'Причина непроверенности объявленных типов доступна в сводке и MCP.',
 	title: 'Обобщённый ссылочный тип реквизита',
 	description: 'Выявляет обобщённые ссылочные типы хранимых реквизитов. Они расширяют набор возможных таблиц, ' +
 		'из-за чего в запросах могут возникать лишние соединения и снижаться производительность. ' +
@@ -56,6 +56,8 @@ export const dbObjectAnyRefTypeRule: RuleDefinition = {
 			}
 			(opaque && broad.length === 0 ? unverifiedPropertyKeys : checkedPropertyKeys).push(propertyKey);
 		}
-		return { issues, checkedPropertyKeys, unverifiedPropertyKeys };
+		return { issues, checkedPropertyKeys, unverifiedPropertyKeys, ...(unverifiedPropertyKeys.length && {
+			unchecked: [{ code: 'metadata-declared-type', reason: 'Объявленный тип содержит нераскрытый состав.', propertyKeys: unverifiedPropertyKeys }],
+		}) };
 	},
 };

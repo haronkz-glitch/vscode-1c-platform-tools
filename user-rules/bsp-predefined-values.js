@@ -5,8 +5,8 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.0.1',
-	minPlatformToolsVersion: '0.9.40-rev2',
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker'],
 	id: 'bsp-predefined-values',
 	title: 'Предопределённые значения через БСП',
@@ -39,7 +39,7 @@ const documentation = `В подтверждённо клиентском код
 //#endregion
 
 //#region Изменения
-const changes = '1.0.1 — проверка имени вызываемой функции выполняется только перед открывающей скобкой.';
+const changes = '1.1.0 — контексты общего модуля получаются из штатных свойств, неизвестные флаги видны в сводке.';
 //#endregion
 
 //#region Контекст выполнения
@@ -79,10 +79,14 @@ const moduleContexts = new Map([
 
 /** @param {import('../docs/code-style-authoring/code-style').CommonModuleFlags | undefined} flags */
 function commonModuleContext(flags) {
-	return (flags?.clientManagedApplication ? MANAGED_CLIENT : 0) |
-		(flags?.clientOrdinaryApplication ? ORDINARY_CLIENT : 0) |
-		(flags?.server ? SERVER : 0) |
-		(flags?.externalConnection ? EXTERNAL : 0);
+	const contexts = [[flags?.clientManagedApplication, MANAGED_CLIENT], [flags?.clientOrdinaryApplication, ORDINARY_CLIENT],
+		[flags?.server, SERVER], [flags?.externalConnection, EXTERNAL]];
+	let known = 0, unknown = 0;
+	for (const [enabled, side] of /** @type {[boolean | undefined, number][]} */ (contexts)) {
+		if (enabled === undefined) { unknown |= side; }
+		else if (enabled) { known |= side; }
+	}
+	return { known, unknown };
 }
 //#endregion
 
@@ -125,6 +129,7 @@ async function check(context) {
 	let annotation;
 	let routineContext;
 	const issues = [];
+	let contextUnchecked = false, unknownContexts = 0;
 	for (let index = 0; index < tokens.length; index++) {
 		checkCancellation();
 		const token = tokens[index];
@@ -157,19 +162,25 @@ async function check(context) {
 		// Managed forms can initialize variables on both the client and the server.
 		const initialization = module.kind === 'form' && !routine ? MANAGED_CLIENT | SERVER : undefined;
 		let sides = routineContext ?? initialization ?? defaultContext;
+		let unknown = 0;
 		if (sides === undefined) {
-			const flags = await context.readCommonModuleFlags();
+			const { known, unknown } = commonModuleContext(await context.readCommonModuleFlags());
 			checkCancellation();
-			sides = defaultContext = commonModuleContext(flags);
+			sides = defaultContext = known;
+			unknownContexts = unknown;
 		}
+		if (routineContext === undefined && initialization === undefined) { unknown = unknownContexts & branch; }
 		const possible = sides & branch;
+		if (!(possible & ~CLIENT) && ((possible | unknown) & CLIENT) && unknown &&
+			(!possible || (unknown & ~CLIENT))) { contextUnchecked = true; continue; }
 		if (!possible || (possible & CLIENT) !== possible) { continue; }
 		issues.push({
 			message: `Используйте ${bspModule}.${bspFunction} вместо глобального вызова ${token.text}.`,
 			location: { uri, range: token.range },
 		});
 	}
-	return issues;
+	return contextUnchecked ? { issues, unchecked: [{ code: 'common-module-flags',
+		reason: 'Не подтверждены контексты выполнения общего модуля.' }] } : issues;
 }
 //#endregion
 

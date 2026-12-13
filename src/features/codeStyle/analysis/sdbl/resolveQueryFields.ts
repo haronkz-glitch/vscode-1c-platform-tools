@@ -42,8 +42,11 @@ export interface FieldResolution {
 	readonly uncertainOuter: boolean;
 	readonly problem?: NameProblem;
 	readonly proof?: QueryPathProof;
+	readonly unresolvedPath?: boolean;
 	readonly basis?: { readonly source: Source; readonly width: number; readonly root: QueryPathProof; readonly path?: QueryPath };
 }
+
+export type QueryDirectBindings = WeakMap<QueryName, Map<string, Promise<FieldResolution>>>;
 
 export function normalize(identifier: QueryIdentifier): string {
 	return identifier.text.toLowerCase();
@@ -58,8 +61,55 @@ export function sourceQualifier(source: QuerySourceAccess['source']): readonly Q
 	}
 }
 
-export async function bindField(field: QueryName, visible: Visibility, metadata?: QueryMetadata): Promise<FieldResolution> {
+export async function bindField(field: QueryName, visible: Visibility, metadata?: QueryMetadata, terminalType = true): Promise<FieldResolution> {
 	const path = field.segments.map(normalize);
+	const shared = metadata?.directBindings;
+	if (shared && (path.length === 1 || visible.sources.some(source => source.qualifier.length === path.length - 1 &&
+		source.qualifier.every((name, i) => name === path[i])))) {
+		const signature = directScopeSignature(visible);
+		if (signature) {
+			let bindings = shared.get(field);
+			if (!bindings) { bindings = new Map(); shared.set(field, bindings); }
+			const cached = bindings.get(signature);
+			if (cached) { return rebaseDirectField(await cached, visible, path); }
+			const pending = resolveField(field, path, visible, metadata, terminalType);
+			bindings.set(signature, pending);
+			return pending;
+		}
+	}
+	return resolveField(field, path, visible, metadata, terminalType);
+}
+
+function directScopeSignature(visible: Visibility): string | undefined {
+	const scopes: number[][] = [];
+	for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
+		// Computed columns can carry deferred values from this projection.
+		if (scope.sources.some(source => source.columns?.details?.length)) { return undefined; }
+		scopes.push(scope.sources.map(source => source.access.id));
+	}
+	return JSON.stringify([visible.section, scopes, visible.branchSources?.map(source => source.access.id),
+		visible.inherited?.sources.map(source => source.access.id), visible.nested, visible.uncertainSources]);
+}
+
+function rebaseDirectField(resolved: FieldResolution, visible: Visibility, path: readonly string[]): FieldResolution {
+	if (resolved.binding.kind === 'unknown') { return resolved; }
+	const { sourceId } = resolved.binding;
+	for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
+		const source = scope.sources.find(value => value.access.id === sourceId);
+		if (!source) { continue; }
+		const name = path[path.length - 1];
+		const column = source.metadataFields?.get(name);
+		const proof = sourceField(source, name);
+		const { column: previous, ...binding } = resolved.binding;
+		if (!previous && !column && !resolved.basis && !resolved.proof) { return resolved; }
+		return { ...resolved, binding: { ...binding, ...(column && { column }) },
+			...(resolved.proof && { proof }), ...(resolved.basis && { basis: { ...resolved.basis, source, root: proof } }) };
+	}
+	return resolved;
+}
+
+async function resolveField(field: QueryName, path: readonly string[], visible: Visibility, metadata?: QueryMetadata,
+	terminalType = true): Promise<FieldResolution> {
 	let source: Source | undefined;
 	let candidates: readonly Source[] = [];
 	let width = 0;
@@ -84,7 +134,7 @@ export async function bindField(field: QueryName, visible: Visibility, metadata?
 				const competitors = source ? scope.sources.filter(entry => canProvide(entry, path[0])) : [];
 				if (source && metadata) {
 					root = proof = sourceField(source, path[width]);
-					if (path.length > width + 1) { proof = dereferenced = await followQueryPath(proof, path.slice(width + 1), metadata); }
+					if (path.length > width + 1) { proof = dereferenced = await followQueryPath(proof, path.slice(width + 1), metadata, terminalType); }
 					if (proof.state === 'impossible') { return { ...unknown(field, [], false, 'not-found'),
 						...(root.state === 'confirmed' && !competitors.length && { basis: { source, width, root, path: dereferenced } }) }; }
 				}
@@ -127,7 +177,7 @@ export async function bindField(field: QueryName, visible: Visibility, metadata?
 				if (!roots.length) { continue; }
 				candidates = roots;
 				root = proof = sourceField(roots[0], path[0]);
-				if (path.length > 1) { proof = dereferenced = await followQueryPath(proof, path.slice(1), metadata); }
+				if (path.length > 1) { proof = dereferenced = await followQueryPath(proof, path.slice(1), metadata, terminalType); }
 				if (proof.state === 'impossible') { return { ...unknown(field, [], uncertainOuter, 'not-found'),
 					...(roots.length === 1 && !uncertainOuter && root.state === 'confirmed' &&
 						{ basis: { source: roots[0], width, root, path: dereferenced } }) }; }
@@ -168,30 +218,31 @@ export async function bindField(field: QueryName, visible: Visibility, metadata?
 		const column = source.metadataFields?.get(path[width]);
 		const uncertain = proof ? proof.state === 'possible' || qualifiedAlternatives.length > 0 : !hasColumn(source, path[width]);
 		// Старые потребители используют консервативную квалификацию при недоступной схеме соседнего источника.
+		const confirmedBasis = root?.state === 'confirmed' && qualifiedAlternatives.length === 0 && !uncertainOuter;
 		return { binding: { field, kind, sourceId, name: field.segments[width], ...(column && { column }) }, proof,
-			...(root?.state === 'confirmed' && qualifiedAlternatives.length === 0 && !uncertainOuter &&
+			...(kind === 'dereference' && !confirmedBasis && uncertain && { unresolvedPath: true }),
+			...(confirmedBasis && root &&
 				{ basis: { source, width, root, path: dereferenced } }),
 			possibleSourceIds: [...new Set([sourceId, ...qualifiedAlternatives.map(entry => entry.access.id)])], uncertainOuter,
 			...(uncertain && { problem: { kind: 'indeterminate' as const } }) };
 	}
-	return unknown(field, candidates, uncertainOuter, candidates.length || uncertainOuter || visible.uncertainSources ? 'indeterminate' : 'not-found');
+	const result = unknown(field, candidates, uncertainOuter, candidates.length || uncertainOuter || visible.uncertainSources ? 'indeterminate' : 'not-found');
+	return result.problem?.kind === 'indeterminate' && path.length > width + 1 ? { ...result, unresolvedPath: true } : result;
 }
 
 function sourceField(source: Source, name: string): QueryPathProof {
 	const schema = source.nestedSchema ?? source.access.schema;
 	if (schema && !source.nestedSchema) {
 		const column = source.metadataFields?.get(name);
+		if (schema.nestedTables?.length) { return schemaField(schema, name); }
 		if (column) { return { state: 'confirmed', type: column.type, field: column, schema, name: column.name, nameEn: column.nameEn }; }
 		if (column === null) { return { state: 'possible' }; }
-		if (schema.nestedTables?.length) {
-			const proof = schemaField(schema, name);
-			if (proof.nested) { return proof; }
-		}
 	}
 	const detail = findColumnDetail(source.columns, name);
 	const field = source.metadataFields?.get(name) ?? undefined;
 	if (detail || hasColumn(source, name)) { return { state: 'confirmed', field, schema, type: detail?.type ?? field?.type,
-		valueType: detail?.valueType, origins: detail?.origins, name: detail?.name ?? field?.name, nameEn: detail?.nameEn ?? field?.nameEn }; }
+		column: detail, valueType: detail?.valueType, origins: detail?.origins,
+		name: detail?.name ?? field?.name, nameEn: detail?.nameEn ?? field?.nameEn }; }
 	return { state: canProvide(source, name) ? 'possible' : 'impossible' };
 }
 

@@ -1,9 +1,9 @@
 import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
-import { objectType, resolveValueType, valueType } from '../metadata/resolveTypes';
+import { objectType, resolveValueType, unknownType, valueType } from '../metadata/resolveTypes';
 import type { MetadataTypeAlternative, MetadataTypeDescription, MetadataValueType } from '../metadata/valueTypes';
 import { queryNullType, unknownQueryType } from './queryFieldPath';
 import type { QueryMetadata } from './queryMetadata';
-import type { QueryExpressionBinding, QueryNarrowing } from './queryValueFacts';
+import type { QueryNarrowing } from './queryValueFacts';
 import { unwrapGroups } from './rowBounds';
 import type { QueryExpression, QueryName } from './types';
 
@@ -21,7 +21,7 @@ export class QueryTypeRestrictions {
 	private readonly references = new Map<string, Promise<MetadataValueType>>();
 
 	constructor(private readonly metadata: QueryMetadata,
-		private readonly binding: (node: QueryExpression) => QueryExpressionBinding | undefined,
+		private readonly bindingKey: (node: QueryExpression) => string | undefined,
 		private readonly checkCancellation: () => void) {}
 
 	async target(type: QueryType): Promise<MetadataValueType> {
@@ -69,12 +69,16 @@ export class QueryTypeRestrictions {
 			(!allowed || allowed.some(candidate => candidate.key === value.key));
 		const removed = type.alternatives.filter(value => !accepts(value));
 		const remaining = type.alternatives.filter(accepts);
-		if (!type.complete && allowed) {
+		// A finite domain can account for an unknown value type. Conflicts and missing member evidence still matter.
+		const incomplete = allowed ? type.incomplete.filter(({ key }) => key !== unknownType.key &&
+			!key.startsWith('type-id:') && !key.startsWith('type-definition:')) : type.incomplete;
+		if (incomplete.length < type.incomplete.length && allowed) {
 			remaining.push(...allowed.filter(accepts));
 		}
 		const scoped = removed.length || !type.complete && allowed ?
-			{ ...valueType(type.declaration, remaining, allowed ? [] : type.incomplete), origins: type.origins } : type;
-		return { type: scoped, narrowing: { evidence, excluded: removed, contradictory: scoped.complete && scoped.alternatives.length === 0 } };
+			{ ...valueType(type.declaration, remaining, incomplete), origins: type.origins } : type;
+		const contradictory = allowed?.some(accepts) === false || scoped.complete && scoped.alternatives.length === 0;
+		return { type: scoped, narrowing: { evidence, excluded: removed, contradictory } };
 	}
 
 	private async constraint(input: QueryExpression, key: string | undefined, negated: boolean): Promise<Constraint> {
@@ -115,7 +119,7 @@ export class QueryTypeRestrictions {
 	}
 
 	private hasKey(node: QueryExpression, key: string | undefined): boolean {
-		return key !== undefined && this.binding(unwrapGroups(node, this.checkCancellation))?.key === key;
+		return key !== undefined && this.bindingKey(unwrapGroups(node, this.checkCancellation)) === key;
 	}
 }
 

@@ -69,7 +69,8 @@ suite('Code Style: db-object-ref-non-ref-type', () => {
 			...input, ...ruleCancellation(cancellation),
 			read: async () => { cancellation.isCancellationRequested = true; return input.read(); },
 		}), { code: 'cancelled' });
-		assert.deepEqual(await checked(rule, input), { issues: [], checkedPropertyKeys: [], unverifiedPropertyKeys: [propertyKey] });
+		assert.deepEqual(await checked(rule, input), { issues: [], checkedPropertyKeys: [], unverifiedPropertyKeys: [propertyKey],
+			unchecked: [{ code: 'metadata-declared-type', reason: 'Объявленный тип содержит нераскрытый состав.', propertyKeys: [propertyKey] }] });
 	});
 
 	test('Учитывает все семейства R и точные типы N', async () => {

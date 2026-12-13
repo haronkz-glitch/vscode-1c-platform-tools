@@ -1,6 +1,6 @@
 import { performance } from 'node:perf_hooks';
 import type {
-	CheckMode, CodeStyleError, Issue, ProjectRef, ProjectSettings, RuleDescriptor, TargetDescriptor,
+	CheckMode, CodeStyleError, Issue, PairState, ProjectRef, ProjectSettings, RuleDescriptor, TargetDescriptor,
 } from './types';
 
 export interface IssueReadSnapshot {
@@ -9,6 +9,7 @@ export interface IssueReadSnapshot {
 	readonly checkMode: CheckMode;
 	readonly settings: ProjectSettings;
 	readonly issues: readonly Issue[];
+	readonly unchecked?: readonly Pick<PairState, 'ruleId' | 'targetKey' | 'sourceKey' | 'unchecked'>[];
 	readonly rules: readonly RuleDescriptor[];
 	readonly sourceKeys: readonly string[];
 	readonly targets: ReadonlyMap<string, TargetDescriptor>;

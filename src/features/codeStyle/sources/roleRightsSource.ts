@@ -1,16 +1,14 @@
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { objectFile, roleRightsFileOf } from '../../../shared/objectPaths';
-import { isAdopted } from '../../metadata/isAdopted';
 import { ensureMdSparrowRuntime, type MdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { cachedByFiles, runtimeSalt } from '../../metadata/mdSparrowCache';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../metadata/mdSparrowParams';
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../../metadata/mdSparrowSchemaVersion';
 import type { RoleRightsObject, RoleRightsSnapshot } from '../core/roleRights';
-import { persistedVersion, readPersisted, SourceDataError, verifyDescriptorVersion } from '../core/sourceVersion';
+import { persistedVersion, SourceDataError, verifyDescriptorVersion } from '../core/sourceVersion';
 import { compareText } from '../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
-import { baseConfiguration } from './metadataOwnership';
 import type { MetadataSourceProvider } from './metadataSource';
 import { fileUri, prepareProjectSources, sameFile } from './projectSource';
 import { metadataSource, stale, type Item } from './metadataInventory';
@@ -22,10 +20,6 @@ type Catalog = ReturnType<typeof roleRightsCatalog>;
 type Composition = {
 	objects: RoleRightsObject[];
 	complete: boolean;
-	defaultRoles: Set<string>;
-	adopted: string[];
-	baseRoles: Set<string>;
-	dependencies: Map<string, string>;
 };
 async function readJson(runtime: MdSparrowRuntime, params: MdSparrowParams, cwd: string, token: Token): Promise<unknown> {
 	checkCancellation(token);
@@ -60,9 +54,7 @@ export class RoleRightsSource {
 		const rightsUri = fileUri(rightsFile);
 		const rightsVersion = await fileVersion(rightsUri);
 		check();
-		const base = source.kind === 'extension' ? baseConfiguration(project, source, paths) : undefined;
-		const roots = base ? [source, base] : [source];
-		const versions = await Promise.all(roots.map(root => fileVersion(fileUri(root.entry))));
+		const configurationVersion = await fileVersion(fileUri(source.entry));
 		check();
 		const targetVersion = await verifyDescriptorVersion(target);
 		check();
@@ -73,21 +65,11 @@ export class RoleRightsSource {
 			async token => roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token)), value => value.valid);
 		let cache = this.compositions.get(project);
 		if (!cache) { this.compositions.set(project, cache = new Map()); }
-		const composition = await shared(cache, source.key, JSON.stringify([revision, versions, stamp]), token,
-			token => this.compose(project, roots, revision, versions, catalog, token), value => value.complete && catalog.valid);
-		const { objects, complete, dependencies, defaultRoles, adopted, baseRoles } = composition;
-		const own = /^(own|native)$/i.test(target.objectBelonging ?? '') ||
-			!target.objectBelonging && base && complete && !baseRoles.has(name.toLowerCase());
-		const nativeDefaultRole = !!own && defaultRoles.has(name.toLowerCase());
-		if (nativeDefaultRole) {
-			for (const [uri, version] of dependencies) {
-				check();
-				if (await fileVersion(uri) !== version) { stale(); }
-			}
-		}
+		const { objects } = await shared(cache, source.key, JSON.stringify([revision, configurationVersion, stamp]), token,
+			token => this.compose(project, source, revision, configurationVersion, catalog, token), value => value.complete && catalog.valid);
 		check();
 		const schemaVersion = metadata.schemaVersion ?? await mdSparrowSchemaFlagFromConfigurationXml(source.entry);
-		const key = 'code-style-role-rights|' + target.targetKey;
+		const key = 'code-style-role-rights-dto|' + target.targetKey;
 		const salt = [stamp, schemaVersion, rightsVersion, targetVersion];
 		const verify = async (token: Token) => {
 			checkCancellation(token);
@@ -101,60 +83,38 @@ export class RoleRightsSource {
 			cachedByFiles(key, [metadata.objectFile, rightsFile], salt, async () => {
 				const dto = await readJson(runtime, { op: 'cf-role-rights-get', objectXml: metadata.objectFile, schemaVersion },
 					project.root, token);
-				const { text } = await readPersisted(rightsUri, rightsVersion);
-				checkCancellation(token);
-				const result = roleRightsData(dto, text, () => checkCancellation(token));
+				const result = roleRightsData(dto, () => checkCancellation(token));
 				await verify(token);
 				return result;
 			}, () => true), () => false);
 		await verify(token);
+		const owners = new Set(objects.map(object => object.fullName.toLowerCase()));
+		const records = data.records.filter(({ fullName }) => {
+			check();
+			const key = fullName.toLowerCase();
+			return owners.has(key) || owners.has(key.split('.').slice(0, 2).join('.'));
+		});
 		return {
-			status: 'ready', roleName: name, rightsUri, ...data, objects, rightsByKind: catalog.rightsByKind, complete,
-			incomplete: complete ? undefined : { key: 'role-rights-inventory', reason: 'Неполный состав метаданных.' },
-			extension: source.kind === 'extension' ? {
-				adopted: nativeDefaultRole ? adopted : [], nativeDefaultRole,
-			} : undefined,
+			status: 'ready', roleName: name, rightsUri, records, objects, rightsByKind: catalog.rightsByKind, complete: false,
+			incomplete: { key: 'role-rights-source-unverified', reason: 'Штатный источник прав не подтверждает полноту записей и флагов по умолчанию.' },
 		};
 	}
 
-	private async compose(project: ProjectRef, roots: SourceRef[], revision: number, versions: string[],
+	private async compose(project: ProjectRef, source: SourceRef, revision: number, version: string,
 		catalog: Catalog, token: Token): Promise<Composition> {
-		const [source, base] = roots;
-		const local = await this.metadata.inventory.get(project, source, versions[0], revision, token);
-		const inherited = base && await this.metadata.inventory.get(project, base, versions[1], revision, token);
-		const extension = source.kind === 'extension';
+		const local = await this.metadata.inventory.get(project, source, version, revision, token);
 		const objects = new Map<string, RoleRightsObject>();
-		const defaultRoles = new Set<string>(), baseRoles = new Set<string>();
-		const dependencies = new Map<string, string>();
-		const adopted: string[] = [];
-		const complete = local.complete && (!base || !!inherited?.complete);
-		for (const { object } of inherited?.byKey.values() ?? []) {
-			checkCancellation(token);
-			if (object.kind === 'Role') { baseRoles.add(object.name.toLowerCase()); }
-		}
-		if (extension && local.root) {
-			const { dto } = await this.metadata.read(project, local.root.target, token);
-			checkCancellation(token);
-			if (Array.isArray(dto?.defaultRoles)) {
-				for (const role of dto.defaultRoles) {
-					if (typeof role === 'string') { defaultRoles.add(role.replace(/^Role\./i, '').toLowerCase()); }
-				}
-			}
-		}
-		const addObject = ({ target, object }: Item) => {
+		const addObject = ({ object }: Item) => {
 			checkCancellation(token);
 			const { kind, name, fullName, uri } = object;
 			const displayName = (catalog.labels[kind] || kind) + '.' + name;
 			objects.set(fullName.toLowerCase(), { name, kind, displayName, fullName, objectUri: uri });
-			if (extension && target.metadata?.targetVersion && catalog.rightsByKind[kind]?.length) {
-				dependencies.set(uri, target.metadata.targetVersion);
-				if (isAdopted(target.objectBelonging)) { adopted.push(fullName); }
-			}
 		};
-		if (!extension && local.root) { addObject(local.root); }
-		for (const item of local.byKey.values()) { addObject(item); }
+		if (source.kind === 'configuration' && local.root) { addObject(local.root); }
+		for (const item of local.byKey.values()) {
+			if (local.byName.get(item.object.fullName.toLowerCase()) === item) { addObject(item); }
+		}
 		if (revision !== this.inventoryRevision(project.key)) { stale(); }
-		return { objects: [...objects.values()].sort((a, b) => compareText(a.fullName, b.fullName)),
-			complete, dependencies, defaultRoles, adopted, baseRoles };
+		return { objects: [...objects.values()].sort((a, b) => compareText(a.fullName, b.fullName)), complete: local.complete };
 	}
 }

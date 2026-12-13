@@ -8,6 +8,7 @@ interface ScanContext {
 	registryCurrent(scan: ScanResult): boolean;
 	ruleCurrent(scan: ScanResult, ruleId: string): boolean;
 	sourceKind(pair: PairState): SourceKind | undefined;
+	currentSkip(projectKey: string, ruleId: string, targetKey: string): boolean;
 	gitErrorMatches?(error: CodeStyleError, scan: ScanResult): boolean;
 	coversGitSource?(scan: ScanResult, sourceKey: string): boolean;
 }
@@ -113,16 +114,24 @@ function completeFor(scan: ScanResult, selection: Selection, states: States, rev
 	// Incomplete neighboring rule/kind scopes do not invalidate successful selected rules.
 	if (!rules.length || !scan.inventoryCurrent) { return false; }
 	const directKind = selection.directKinds.get(scan.projectKey);
+	const incompleteFacts = scan.status === 'partial' && !scan.errors.length && scan.pairs.some(pair => pair.unchecked?.length) &&
+		scan.pairs.every(pair => pair.status === 'completed' || pair.status === 'skipped');
 	if (directKind) {
 		if (!scan.sourceCompleteness?.[directKind]) { return false; }
-	} else if ((!selection.byRule && !narrowedGitScope) ||
+	} else if ((!selection.byRule && !narrowedGitScope && !incompleteFacts) ||
 		!rules.every((rule) => rule.sourceKinds.every((kind) => scan.sourceCompleteness?.[kind]))) {
 		return false;
 	}
-	const relevant = scan.pairs.filter((pair) => rules.some((rule) => rule.id === pair.ruleId) &&
+	const ruleIds = new Set(rules.map(rule => rule.id));
+	const relevant = scan.pairs.filter((pair) => ruleIds.has(pair.ruleId) &&
 		(!selection.filter.sourceKey || pair.sourceKey === selection.filter.sourceKey) &&
 		(!selection.byTarget || selection.targetKeys.has(pair.targetKey)));
-	return (!directKind || relevant.length > 0) && relevant.every((pair) => pair.status === 'completed' || pair.status === 'skipped');
+	const pairKey = (pair: { ruleId: string; targetKey: string }) => JSON.stringify([pair.ruleId, pair.targetKey]);
+	const confirmed = incompleteFacts ? new Set(states.filter(state => state.projectKey === scan.projectKey &&
+		state.status === 'completed' && !state.stale && !state.unchecked?.length).map(pairKey)) : undefined;
+	return (!directKind || relevant.length > 0) && relevant.every((pair) =>
+		(pair.status === 'completed' || pair.status === 'skipped') && (!pair.unchecked?.length || incompleteFacts &&
+			(confirmed?.has(pairKey(pair)) || revisions.currentSkip(scan.projectKey, pair.ruleId, pair.targetKey))));
 }
 const order = (scan: ScanResult) => Number(scan.runId.split('-').at(-1)) || 0;
 const live = (scan: ScanResult) => scan.status === 'queued' || scan.status === 'running';
@@ -182,7 +191,7 @@ export function summarizeScans(history: Iterable<ScanResult>, states: States, fi
 		});
 	const projects = new Set([...latest.keys(), ...states.map((state) => state.projectKey)]);
 	const complete = projects.size > 0 && !errors.length && !scans.some(live) &&
-		!states.some((state) => state.status !== 'skipped' && (state.stale || state.status !== 'completed')) &&
+		!states.some((state) => state.status !== 'skipped' && (state.stale || state.status !== 'completed' || state.unchecked?.length)) &&
 		[...projects].every((key) => {
 			const scan = covering.get(key);
 			return scan !== undefined && completeFor(scan, selection, states, revisions);

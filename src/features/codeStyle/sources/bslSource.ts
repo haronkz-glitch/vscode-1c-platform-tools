@@ -20,6 +20,7 @@ export async function fileFingerprint(file: string): Promise<string> {
 }
 export class BslSourceProvider implements SourceProvider {
 	readonly kind = 'bsl' as const;
+	readonly readCommonModuleFlags?: SourceProvider['readCommonModuleFlags'];
 	readonly listMetadata?: SourceProvider['listMetadata'];
 	readonly readMetadataOwner?: SourceProvider['readMetadataOwner'];
 	readonly readMetadataMembers?: SourceProvider['readMetadataMembers'];
@@ -31,6 +32,7 @@ export class BslSourceProvider implements SourceProvider {
 
 	constructor(metadata?: MetadataSourceProvider, queryMetadata?: QueryMetadataSource) {
 		if (metadata) {
+			this.readCommonModuleFlags = metadata.readCommonModuleFlags.bind(metadata);
 			this.listMetadata = metadata.listMetadata;
 			this.readMetadataOwner = metadata.readMetadataOwner;
 			this.readMetadataMembers = metadata.readMetadataMembers;

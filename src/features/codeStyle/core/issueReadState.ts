@@ -118,7 +118,13 @@ export function inspectIssueResults(key: string, context: IssueReadContext, with
 				issues.push(issue);
 			}
 		}
-		return { revision, project: structuredClone(project), checkMode, settings: applied, issues, targets,
+		const unchecked = empty ? [] : store.getPairStates({ projectKey: key, status: 'current' }).filter(pair => {
+			if (!pair.unchecked?.length || !applied.rules[pair.ruleId]?.enabled || !source.enabled(pair.sourceKey)) { return false; }
+			if (checkMode !== 'changes') { return true; }
+			const target = store.getTarget(pair);
+			return !!target && !!check.changed?.allows(target);
+		});
+		return { revision, project: structuredClone(project), checkMode, settings: applied, issues, targets, unchecked,
 			sourceKeys: known.paths.roots.map(root => root.key), rules: context.listRules() };
 	} };
 }

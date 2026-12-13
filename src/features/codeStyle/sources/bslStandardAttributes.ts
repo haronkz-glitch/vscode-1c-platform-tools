@@ -1,4 +1,6 @@
 import { normalizeMetadataObjectType } from '../../metadata/metadataObjectSectionProfiles';
+import type { DeclaredMember } from '../analysis/metadata/metadataMembers';
+import type { MetadataTypeDescription } from '../analysis/metadata/valueTypes';
 
 // Platform property names from the Syntax Assistant for the concrete reference families.
 const ref = 'Ref:Ссылка DeletionMark:ПометкаУдаления DataVersion:ВерсияДанных';
@@ -17,6 +19,7 @@ const profiles = new Map([
 	['Task', `${numbered} Description:Наименование BusinessProcess:БизнесПроцесс Executed:Выполнена RoutePoint:ТочкаМаршрута`],
 ]);
 const records = 'Recorder:Регистратор LineNumber:НомерСтроки Active:Активность';
+const periodic = new Set(['RECORDER_POSITION', 'SECOND', 'DAY', 'MONTH', 'QUARTER', 'YEAR']);
 const registers = new Map([
 	['InformationRegister', `Period:Период ${records}`],
 	['AccumulationRegister', `Period:Период ${records}`],
@@ -25,7 +28,7 @@ const registers = new Map([
 ]);
 
 const primitives = new Map([
-	['Code', 'xs:string'], ['Description', 'xs:string'], ['Date', 'xs:dateTime'], ['DeletionMark', 'xs:boolean'],
+	['Description', 'xs:string'], ['Date', 'xs:dateTime'], ['DeletionMark', 'xs:boolean'],
 	['IsFolder', 'xs:boolean'], ['Predefined', 'xs:boolean'], ['Posted', 'xs:boolean'], ['Completed', 'xs:boolean'],
 	['Started', 'xs:boolean'], ['Executed', 'xs:boolean'], ['DataVersion', 'xs:base64Binary'],
 	['PredefinedDataName', 'xs:string'], ['Order', 'xs:decimal'], ['OffBalance', 'xs:boolean'],
@@ -34,12 +37,10 @@ const primitives = new Map([
 ]);
 
 export function bslStandardAttributes(kind: string, name: string, properties: Readonly<Record<string, unknown>>):
-	{ readonly fields: readonly { readonly name: string; readonly aliases: readonly string[]; readonly types: readonly string[] }[];
-		readonly complete: boolean } {
+	{ readonly fields: readonly DeclaredMember[]; readonly complete: boolean } {
 	const object = profiles.get(kind), register = registers.get(kind);
 	const profile = object ? `${ref} ${object}` : register;
 	if (!profile) { return { fields: [], complete: ['DataProcessor', 'Report', 'CommonModule'].includes(kind) }; }
-	let complete = register === undefined;
 	const self = `cfg:${kind}Ref.${name}`;
 	const owners = Array.isArray(properties.owners) ? properties.owners.flatMap(value => {
 		if (typeof value !== 'string') { return []; }
@@ -49,28 +50,42 @@ export function bslStandardAttributes(kind: string, name: string, properties: Re
 	}) : [];
 	const fields = profile.split(' ').flatMap(entry => {
 		const [alias, name] = entry.split(':');
-		const length = alias === 'Code' ? 'codeLength' : alias === 'Description' ? 'descriptionLength' : alias === 'Number' ? 'numberLength' : undefined;
+		const lengthKey = alias === 'Code' ? 'codeLength' : alias === 'Description' ? 'descriptionLength' : alias === 'Number' ? 'numberLength' : undefined;
+		const rawLength = lengthKey && properties[lengthKey];
+		const length = (typeof rawLength === 'string' && /^\d+$/u.test(rawLength) || typeof rawLength === 'number') &&
+			Number.isSafeInteger(Number(rawLength)) && Number(rawLength) >= 0 ? Number(rawLength) : undefined;
 		let available: boolean | undefined = true;
-		if (length && (kind !== 'Task' || alias !== 'Description')) {
-			const value = properties[length];
-			available = typeof value === 'string' && /^\d+$/u.test(value) || typeof value === 'number' ? Number(value) > 0 : undefined;
+		if (lengthKey && (kind !== 'Task' || alias !== 'Description')) {
+			available = length === undefined ? undefined : length > 0;
 		} else if (alias === 'Parent' && kind !== 'ChartOfAccounts' || alias === 'IsFolder') {
 			available = typeof properties.hierarchical === 'boolean' ? properties.hierarchical : undefined;
 		} else if (alias === 'Owner') {
-			available = Array.isArray(properties.owners) ? owners.length > 0 : undefined;
+			available = Array.isArray(properties.owners) && properties.owners.length === owners.length ? owners.length > 0 : undefined;
 		} else if (kind === 'InformationRegister') {
-			available = alias === 'Period' ? typeof properties.periodicity === 'string' ? properties.periodicity !== 'NONPERIODICAL' : undefined :
-				typeof properties.writeMode === 'string' ? properties.writeMode === 'RECORDER_SUBORDINATE' : undefined;
+			const { informationRegisterPeriodicity, writeMode } = properties;
+			available = alias === 'Period' ? informationRegisterPeriodicity === 'NONPERIODICAL' ? false :
+				typeof informationRegisterPeriodicity === 'string' && periodic.has(informationRegisterPeriodicity) ? true : undefined :
+				writeMode === 'RECORDER_SUBORDINATE' ? true : writeMode === 'INDEPENDENT' ? false : undefined;
 		}
-		if (available === undefined) { complete = false; }
-		if (!available) { return []; }
-		const types = alias === 'Ref' || alias === 'Parent' ? [self] : alias === 'Owner' ? owners : [];
-		if (alias === 'HeadTask' && typeof properties.task === 'string' && properties.task.startsWith('Task.')) {
-			types.push(`cfg:TaskRef.${properties.task.slice('Task.'.length)}`);
-		}
-		const primitive = primitives.get(alias);
-		if (primitive) { types.push(primitive); }
-		return [{ name, aliases: [alias], types }];
+		if (available === false) { return []; }
+		const description = (): MetadataTypeDescription => {
+			if (alias === 'Code' || alias === 'Number') {
+				const type = properties[alias === 'Code' ? 'codeType' : 'numberType'];
+				if (type === 'STRING') { return { types: ['xs:string'], stringQualifiers: { length } }; }
+				if (type === 'NUMBER') { return { types: ['xs:decimal'], numberQualifiers: { digits: length, fractionDigits: 0 } }; }
+				return {};
+			}
+			if (alias === 'Description') { return { types: ['xs:string'], ...(length !== undefined && { stringQualifiers: { length } }) }; }
+			const types = alias === 'Ref' || alias === 'Parent' ? [self] : alias === 'Owner' ? owners : [];
+			if (alias === 'HeadTask' && typeof properties.task === 'string' && properties.task.startsWith('Task.')) {
+				types.push(`cfg:TaskRef.${properties.task.slice('Task.'.length)}`);
+			}
+			const primitive = primitives.get(alias);
+			if (primitive) { types.push(primitive); }
+			return { types };
+		};
+		return [{ name, aliases: [alias], kind: 'standardAttribute' as const, description,
+			...(available === undefined && { availability: 'unknown' as const }) }];
 	});
-	return { fields, complete };
+	return { fields, complete: register === undefined };
 }

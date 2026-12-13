@@ -15,6 +15,58 @@ suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('Непроверенная пара видна отдельно от замечания, полное чтение снимает причину', async () => {
+		const { project, store, target } = e;
+		const issue = e.issue();
+		const previous = { ...e.issue('previous'), anchor: 'unverified' };
+		const reason = { code: 'partial-source', reason: 'Источник не подтвердил остаток.', propertyKeys: ['unverified'] };
+		const filter = { projectKey: project.key, targetKey: target.targetKey, ruleId: 'test-a' };
+		assert.ok(await store.commit(await e.ticket(), [issue, previous]));
+		assert.ok(await store.commit(await e.ticket(2), [issue], undefined, undefined, [reason]));
+		const state = store.query({ ...filter, status: 'current' });
+		assert.equal(state.complete, false);
+		assert.deepEqual(state.issues.map(item => item.id), [issue.id]);
+		assert.deepEqual(store.query({ ...filter, status: 'stale' }).issues.map(item => item.id), [previous.id]);
+		assert.deepEqual(state.errors, []);
+		assert.deepEqual(state.pairStates.map(pair => [pair.ruleId, pair.targetKey, pair.unchecked]), [['test-a', target.targetKey, [reason]]]);
+		reason.propertyKeys.pop();
+		assert.deepEqual(store.query(filter).pairStates[0].unchecked?.[0].propertyKeys, ['unverified']);
+		assert.ok(await store.commit(await e.ticket(3), [issue]));
+		assert.equal(store.query(filter).pairStates[0].unchecked, undefined);
+		assert.deepEqual(store.getIssues().map(item => item.id), [issue.id]);
+		assert.deepEqual(store.query({ ...filter, status: 'stale' }).issues, []);
+	});
+	test('Адресная перепроверка восстанавливает текущую сводку всех непроверенных пар', async () => {
+		const { project, store, target } = e;
+		const unchecked = [{ code: 'partial-source', reason: 'Источник не подтвердил остаток.' }];
+		const ruleIds = ['test-a', 'test-b'];
+		const targetKey = target.targetKey;
+		for (const id of ruleIds) { assert.ok(await store.commit(await e.ticket(1, id), [], undefined, undefined, unchecked)); }
+		const scan: ScanResult = {
+			runId: 'scan-1', projectKey: project.key, requested: { mode: 'full', projectRoot: project.root },
+			actualTargets: [targetKey], inventoryCurrent: true, sourceCompleteness: { bsl: true },
+			ruleEpochs: Object.fromEntries(ruleIds.map(id => [id, 0])),
+			selectedRules: ruleIds.map(id => ({ id, sourceKinds: ['bsl'], area: 'bsl', category: 'style', severity: 'warning' })),
+			pairs: ruleIds.map(ruleId => ({ ruleId, targetKey, sourceKey: target.sourceKey, status: 'completed', issues: 0, unchecked })),
+			status: 'partial', complete: false, errors: [], issues: 0,
+		};
+		assert.ok(store.recordScan(scan));
+		for (const [index, ruleId] of ruleIds.entries()) {
+			assert.equal(store.query({ projectKey: project.key }).complete, false);
+			assert.ok(await store.commit(await e.ticket(index + 2, ruleId), []));
+			const scanPair = { ruleId, targetKey, sourceKey: target.sourceKey, status: 'completed', issues: 0 } as const;
+			assert.ok(store.recordScan({ ...scan, runId: 'scan-' + (index + 2), status: 'completed', complete: true,
+				requested: { mode: 'partial', projectRoot: project.root, pairs: [scanPair] }, pairs: [scanPair] }));
+			assert.equal(store.query({ projectKey: project.key, ruleId }).complete, true);
+		}
+		const recovered = store.query({ projectKey: project.key });
+		assert.equal(recovered.complete, true);
+		assert.equal(recovered.scans.find(item => item.runId === scan.runId)?.complete, false);
+		assert.ok(await store.deactivatePair(await e.ticket(4, ruleIds[1])));
+		assert.equal(store.query({ projectKey: project.key }).complete, true);
+		store.invalidateUri(target.uri);
+		assert.equal(store.query({ projectKey: project.key }).complete, false);
+	});
 	test('П6 #50: появление второго определения перепроверяет обе BSL-пары до первой публикации', async () => {
 		const { project, store, target } = e;
 		store.setRuleRevisions(project.key, { 'test-a': 'r1', 'test-b': 'r1' });

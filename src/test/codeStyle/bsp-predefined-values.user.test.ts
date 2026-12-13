@@ -10,11 +10,12 @@ import { ruleCancellation } from './ruleCancellation';
 const { rule, execution } = exportedRule(createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'bsp-predefined-values.js')));
 const call = 'ПредопределенноеЗначение';
 const lookup = `${call}(Имя);`;
-const clientDescription = '<ClientManagedApplication>true</ClientManagedApplication>';
+const clientFlags = { clientManagedApplication: true, clientOrdinaryApplication: false, server: false, externalConnection: false };
 const formModule = 'CommonForms/Проверка/Ext/Form/Module.bsl';
 
 async function assertIssues(lines: readonly string[], expected: readonly number[], context: RuleContext, spelling = call): Promise<void> {
-	const result = await rule.check(context);
+	const raw = await rule.check(context);
+	const result = 'issues' in raw ? raw.issues : raw;
 	assert.ok(Array.isArray(result), JSON.stringify(result));
 	const issues: readonly RuleIssue[] = result;
 	assert.deepEqual(issues.map(({ location }) => location), expected.map(line => {
@@ -33,7 +34,7 @@ suite('Code Style: пользовательское правило bsp-predefine
 		assert.deepEqual(
 			[rule.apiVersion, rule.version, rule.minPlatformToolsVersion, rule.id, rule.area, rule.category, rule.sourceKinds,
 				rule.defaultEnabled, rule.defaultSeverity, execution, rule.options],
-			[2, '1.0.1', '0.9.40-rev2', 'bsp-predefined-values', 'bsl', 'style', ['bsl'], true, 'warning', 'worker', undefined],
+			[2, '1.1.0', '0.9.40-rev9', 'bsp-predefined-values', 'bsl', 'style', ['bsl'], true, 'warning', 'worker', undefined],
 		);
 		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker']);
 	});
@@ -68,9 +69,9 @@ suite('Code Style: пользовательское правило bsp-predefine
 
 		const contexts = [
 			[{ relative: 'Ext/ManagedApplicationModule.bsl' }, [1]],
-			[{ name: 'СвойСервер', format: 'edt', properties: '<clientManagedApplication>true</clientManagedApplication>' }, [1]],
-			[{ name: 'СвойКлиент', properties: '<Server>true</Server><ServerCall>true</ServerCall>' }, []],
-			[{ name: 'Клиент', properties: undefined }, []],
+			[{ name: 'СвойСервер', format: 'edt', flags: clientFlags }, [1]],
+			[{ name: 'СвойКлиент', flags: { server: true } }, []],
+			[{ name: 'Клиент', flags: undefined }, []],
 		] as const;
 		const lines = ['Процедура Выполнить()', lookup, 'КонецПроцедуры'];
 		for (const [fixture, expected] of contexts) {
@@ -84,10 +85,10 @@ suite('Code Style: пользовательское правило bsp-predefine
 			'#If ThinClient And And Then', lookup, '#EndIf', 'КонецПроцедуры',
 		];
 		await assertIssues(branches, [14], contextFor(branches, {
-			name: 'Общий', properties: `${clientDescription}<Server>true</Server>`,
+			name: 'Общий', flags: { ...clientFlags, server: true },
 		}));
 		await assertIssues(branches, [], contextFor(branches, {
-			name: 'ОбщийОбычногоПриложения', properties: '<ClientOrdinaryApplication>true</ClientOrdinaryApplication><Server>true</Server>',
+			name: 'ОбщийОбычногоПриложения', flags: { ...clientFlags, clientManagedApplication: false, clientOrdinaryApplication: true, server: true },
 		}));
 
 		const thinClientBranch = ['#If ThinClient Then', lookup, '#EndIf'];
@@ -98,12 +99,12 @@ suite('Code Style: пользовательское правило bsp-predefine
 			'#Если ВнешнееСоединение Тогда', lookup, '#Иначе', lookup, '#КонецЕсли', 'КонецПроцедуры',
 		];
 		await assertIssues(external, [5], contextFor(external, {
-			name: 'Общий', properties: `${clientDescription}<ExternalConnection>true</ExternalConnection>`,
+			name: 'Общий', flags: { ...clientFlags, externalConnection: true },
 		}));
 	});
 
 	test('Пропускает чтение в неклиентской ветви, повторно использует свойства и передаёт ошибку и отмену', async () => {
-		const fixture = { name: 'Общий', format: 'edt', properties: clientDescription } as const;
+		const fixture = { name: 'Общий', format: 'edt', flags: clientFlags } as const;
 		const lines = ['#If ExternalConnection Or MobileAppServer Then', lookup, '#EndIf'];
 		await assertIssues(lines, [], {
 			...contextFor(lines, fixture), readCommonModuleFlags: async () => assert.fail('Ветвь исключает клиент'),
@@ -138,8 +139,7 @@ suite('Code Style: пользовательское правило bsp-predefine
 				'Функция прЕДОпределенныйЭлемент(Имя)', lookup, 'КонецФункции',
 				'&AtClient', 'Функция ПредопределенныйЭлементОбертка(Имя)', lookup, 'КонецФункции',
 			];
-			const properties = format === 'edt' ? '<clientManagedApplication>true</clientManagedApplication>' : clientDescription;
-			await assertIssues(lines, excluded ? [7] : [3, 7], contextFor(lines, { name, format, extension, properties }));
+			await assertIssues(lines, excluded ? [7] : [3, 7], contextFor(lines, { name, format, extension, flags: clientFlags }));
 		}
 	});
 

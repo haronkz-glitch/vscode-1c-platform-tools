@@ -1,5 +1,7 @@
 import { resolveValueType, typeDescription } from '../metadata/resolveTypes';
 import type { MetadataValueType } from '../metadata/valueTypes';
+import { QueryColumnValues } from './queryColumnValues';
+import type { QueryDirectBindings } from './resolveQueryFields';
 import { queryTableNameKey, type QueryTableField, type QueryTableSchema, type ReadQuerySchema } from './queryTableSchema';
 
 export type ReadQueryFieldType = (schema: QueryTableSchema, field: QueryTableField) => Promise<MetadataValueType | undefined>;
@@ -7,27 +9,44 @@ export type ReadQueryFieldType = (schema: QueryTableSchema, field: QueryTableFie
 export interface QueryMetadata {
 	readonly schemas: ReadonlyMap<string, QueryTableSchema | undefined>;
 	readonly loadSchema: ReadQuerySchema;
+	readonly columns: QueryColumnValues;
+	readonly directBindings: QueryDirectBindings;
 	readonly fieldType: (schema: QueryTableSchema | undefined, field: QueryTableField) => Promise<MetadataValueType>;
 }
 
-export function createQueryMetadata(readSchema: ReadQuerySchema, checkCancellation: () => void, readType?: ReadQueryFieldType): QueryMetadata {
+export function createQueryMetadata(readSchema: ReadQuerySchema, checkCancellation: () => void, readType?: ReadQueryFieldType,
+	directBindings: QueryDirectBindings = new WeakMap()): QueryMetadata {
 	const schemas = new Map<string, QueryTableSchema | undefined>();
+	const loading = new Map<string, Promise<QueryTableSchema | undefined>>();
+	const columns = new QueryColumnValues();
 	const types = new WeakMap<QueryTableField, Promise<MetadataValueType>>();
+	const remember = (schema: QueryTableSchema) => {
+		const canonical = schema.name.toLowerCase().split('.');
+		const translated = schema.nameEn?.toLowerCase().split('.');
+		let keys = [''];
+		for (const [i, name] of canonical.entries()) {
+			const nameEn = translated?.[i];
+			keys = keys.flatMap(prefix => {
+				const stem = prefix && prefix + '.';
+				return nameEn && nameEn !== name ? [stem + name, stem + nameEn] : [stem + name];
+			});
+		}
+		for (const key of keys) { schemas.set(key, schema); }
+	};
 	const loadSchema: ReadQuerySchema = async parts => {
 		checkCancellation();
 		const key = queryTableNameKey(parts);
 		if (!schemas.has(key)) {
-			const schema = await readSchema(parts);
+			let pending = loading.get(key);
+			if (!pending) { pending = readSchema(parts); loading.set(key, pending); }
+			const schema = await pending;
 			checkCancellation();
 			schemas.set(key, schema);
 			if (schema) {
-				schemas.set(schema.name.toLowerCase(), schema);
-				if (schema.nameEn) { schemas.set(schema.nameEn.toLowerCase(), schema); }
-				for (const nested of schema.nestedTables ?? []) {
-					schemas.set(nested.name.toLowerCase(), nested);
-					if (nested.nameEn) { schemas.set(nested.nameEn.toLowerCase(), nested); }
-				}
+				remember(schema);
+				for (const nested of schema.nestedTables ?? []) { remember(nested); }
 			}
+			loading.delete(key);
 		}
 		return schemas.get(key);
 	};
@@ -41,5 +60,5 @@ export function createQueryMetadata(readSchema: ReadQuerySchema, checkCancellati
 		}
 		return pending;
 	};
-	return { schemas, loadSchema, fieldType };
+	return { schemas, loadSchema, fieldType, columns, directBindings };
 }

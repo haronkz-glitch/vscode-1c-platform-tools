@@ -5,7 +5,7 @@ import { readStoredFields, supportsStoredFields, supportsStoredObjectType } from
 export const dbObjectRefNonRefTypeRule: RuleDefinition = {
 	apiVersion: 2,
 	id: 'db-object-ref-non-ref-type',
-	version: '1.1.0',
+	version: '1.2.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
 	requires: ['read', 'checkCancellation'],
 	documentation: `Правило проверяет **хранимые поля** объектов и табличных частей, реквизиты адресации задач,
@@ -14,7 +14,7 @@ export const dbObjectRefNonRefTypeRule: RuleDefinition = {
 Замечание возникает, когда поле допускает одновременно конкретную или обобщённую ссылку и нессылочный тип,
 например строку или число. Если сочетание не обнаружено, но остались нераскрытые типы, например характеристики,
 поле остаётся непроверенным. Правило не оценивает объём таблицы и использование поля в запросах.`,
-	changes: 'Типы определяются по общему представлению объявлений Code Style. Сохранён учёт непроверенных полей.',
+	changes: 'Причина непроверенности объявленных типов доступна в сводке и MCP.',
 	title: 'Смешение ссылочных и нессылочных типов реквизита',
 	description: 'Выявляет смешение ссылочных и нессылочных типов хранимых реквизитов, которое может замедлять запросы. ' +
 		'Пункт 1.1 стандарта 728 относится к реквизитам, используемым в соединениях, отборах и сортировке. ' +
@@ -59,6 +59,8 @@ export const dbObjectRefNonRefTypeRule: RuleDefinition = {
 			}
 			(opaque && !violation ? unverifiedPropertyKeys : checkedPropertyKeys).push(propertyKey);
 		}
-		return { issues, checkedPropertyKeys, unverifiedPropertyKeys };
+		return { issues, checkedPropertyKeys, unverifiedPropertyKeys, ...(unverifiedPropertyKeys.length && {
+			unchecked: [{ code: 'metadata-declared-type', reason: 'Объявленный тип содержит нераскрытый состав.', propertyKeys: unverifiedPropertyKeys }],
+		}) };
 	},
 };

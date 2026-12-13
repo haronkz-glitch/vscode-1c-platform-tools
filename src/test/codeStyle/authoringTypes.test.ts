@@ -53,6 +53,26 @@ const check = async (context) => {
 	context.readBslMetadata('Catalog', 'Example');
 	const owner = await context.metadata.owner();
 	if (owner.status === 'ready') {
+		const presence = await context.metadata.members(owner.object, { select: 'presence', names: ['ИНН'] });
+		if (presence.status === 'ready' && presence.fields.length) {
+			presence.fields[0].alternatives[0].state.toLowerCase();
+			// @ts-expect-error тип значения не запрошен
+			presence.fields[0].alternatives[0].member;
+		}
+		const names = await context.metadata.members(owner.object, { select: 'names' });
+		if (names.status === 'ready') {
+			names.names.map(name => name.toLowerCase());
+			// @ts-expect-error проекция имён не содержит состояний выбранных полей
+			names.fields;
+		}
+		const types = await context.metadata.members(owner.object, { select: 'types', names: ['ИНН'] });
+		if (types.status === 'ready') {
+			for (const alternative of types.fields.flatMap(field => field.alternatives)) {
+				if (alternative.member) { await context.metadata.resolveType(alternative.member.type); }
+			}
+		}
+		// @ts-expect-error неизвестная проекция
+		await context.metadata.members(owner.object, { select: 'all-names' });
 		const members = await context.metadata.members(owner.object);
 		if (members.status === 'ready' && members.members.length) {
 			const first = await context.metadata.resolveType(members.members[0].type);
@@ -66,6 +86,12 @@ const check = async (context) => {
 			}
 		}
 	}
+	await context.metadata.resolveType({ object: { kind: 'Catalog', name: 'Example' }, representation: 'object' });
+	await context.metadata.roleRights({ names: ['Read'] });
+	const namesOnly = await context.analyzeQuerySemantics({ facts: ['nameProblems'] });
+	if (namesOnly.status === 'ready') { namesOnly.packages[0].nameProblems.map(problem => problem.kind); }
+	// @ts-expect-error неизвестный набор фактов
+	await context.analyzeQuerySemantics({ facts: ['all'] });
 	const roles = await context.metadata.list('Role');
 	if (roles.status === 'ready') {
 		await context.metadata.roleRights(roles.objects[0]);

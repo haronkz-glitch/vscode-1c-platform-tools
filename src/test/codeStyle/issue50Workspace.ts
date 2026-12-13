@@ -148,7 +148,7 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 		await assertPublished(1, vscode.DiagnosticSeverity.Hint);
 		const ruleFile = vscode.Uri.file(fixturePath('..', '..', '..', 'user-rules', id + '.js'));
 		const reloaded = await loader.importScript(ruleFile, async ({ ruleId, previousVersion, version }) => {
-			assert.deepEqual([ruleId, previousVersion, version], [id, '1.0.0', '1.0.0']);
+			assert.deepEqual([ruleId, previousVersion, version], [id, '1.1.0', '1.1.0']);
 			return true;
 		});
 		assert.equal(reloaded.status, 'updated');

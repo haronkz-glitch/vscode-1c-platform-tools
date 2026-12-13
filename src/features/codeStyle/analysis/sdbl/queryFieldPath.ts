@@ -4,6 +4,7 @@ import type { MetadataMember, MetadataMemberAlternative, MetadataMemberResolutio
 import type { QueryMetadata } from './queryMetadata';
 import type { QueryColumnOrigin } from './queryValueFacts';
 import type { QueryTableField, QueryTableSchema } from './queryTableSchema';
+import type { QueryColumnDetail } from './sourceResolutionTypes';
 import type { QueryExpression } from './types';
 
 type ColumnType = MetadataTypeDescription | null;
@@ -13,6 +14,7 @@ export interface QueryPathProof {
 	readonly type?: ColumnType;
 	readonly valueType?: MetadataValueType;
 	readonly field?: QueryTableField;
+	readonly column?: QueryColumnDetail;
 	readonly schema?: QueryTableSchema;
 	readonly nested?: QueryTableSchema;
 	readonly name?: string;
@@ -32,6 +34,7 @@ export interface QueryPath extends QueryPathProof {
 
 const possible: QueryPathProof = { state: 'possible' };
 const impossible: QueryPathProof = { state: 'impossible' };
+const schemaFields = new WeakMap<QueryTableSchema, ReadonlyMap<string, QueryPathProof>>();
 const literalTypes = {
 	string: 'xs:string',
 	number: 'xs:decimal',
@@ -53,6 +56,10 @@ export function queryLiteralColumnType(expression: QueryExpression): ColumnType 
 
 export async function queryPathType(proof: QueryPathProof, metadata: QueryMetadata): Promise<MetadataValueType> {
 	if (proof.valueType) { return proof.valueType; }
+	if (proof.column) {
+		const value = (await metadata.columns.read(proof.column))?.valueType;
+		if (value) { return value; }
+	}
 	if (proof.field) { return metadata.fieldType(proof.schema, proof.field); }
 	if (proof.nested?.owner) {
 		return valueType(undefined, [objectType('table', proof.nested.owner, proof.nested.name.split('.').at(-1))]);
@@ -61,9 +68,24 @@ export async function queryPathType(proof: QueryPathProof, metadata: QueryMetada
 }
 
 type Transition = { readonly value: MetadataMemberAlternative; readonly proof?: QueryPathProof };
+type TransitionProof = { readonly state: 'present' | 'absent' | 'unknown'; readonly proof: QueryPathProof; readonly schema: QueryTableSchema };
 const transitions = new WeakMap<QueryMetadata, Map<string, Promise<Transition>>>();
+type TransitionProofs = Map<string | QueryTableSchema, Map<string, Promise<TransitionProof>>>;
+const transitionProofs = new WeakMap<QueryMetadata['directBindings'], TransitionProofs>();
+interface CoverageCache {
+	readonly types: WeakMap<MetadataValueType, number>;
+	readonly byDomain: WeakMap<MetadataValueType, Map<string, MetadataMemberResolution>>;
+	nextType: number;
+}
+const coverageByTarget = new WeakMap<QueryMetadata['directBindings'], CoverageCache>();
 
-async function transition(alternative: MetadataTypeAlternative, name: string, metadata: QueryMetadata): Promise<Transition> {
+async function transition(schema: QueryTableSchema, name: string): Promise<TransitionProof> {
+	const proof = schemaField(schema, name);
+	const state = proof.state === 'confirmed' ? 'present' : proof.state === 'impossible' ? 'absent' : 'unknown';
+	return { proof, state, schema };
+}
+
+async function readTransition(alternative: MetadataTypeAlternative, name: string, metadata: QueryMetadata, types: boolean): Promise<Transition> {
 	const reference = referenceTable(alternative);
 	const table = alternative.kind === 'row' || alternative.kind === 'table'
 		? alternative.object && [alternative.object.kind, alternative.object.name, alternative.section!] : reference;
@@ -71,50 +93,80 @@ async function transition(alternative: MetadataTypeAlternative, name: string, me
 		return { value: { alternative, state: alternative.kind === 'reference' ? 'unknown' : 'not-applicable' } };
 	}
 	const schema = await metadata.loadSchema(table);
-	const field = schemaField(schema, name);
-	if (field.state !== 'confirmed') {
-		return { value: { alternative, state: field.state === 'impossible' ? 'absent' : 'unknown' }, proof: field };
+	if (!schema || alternative.object && schema.owner?.targetKey !== alternative.object.targetKey) {
+		return { value: { alternative, state: 'unknown' } };
 	}
-	return { value: { alternative, state: 'present', member: await queryMember(field, name, metadata) }, proof: field };
+	// The scope of the shared binding cache is one target snapshot.
+	let target = transitionProofs.get(metadata.directBindings);
+	if (!target) { target = new Map(); transitionProofs.set(metadata.directBindings, target); }
+	const key = schema.owner ? JSON.stringify([schema.owner.targetKey, schema.name.toLowerCase()]) : schema;
+	let known = target.get(key);
+	if (!known) { known = new Map(); target.set(key, known); }
+	let pending = known.get(name);
+	if (!pending) { pending = transition(schema, name); known.set(name, pending); }
+	const fact = await pending;
+	const { state } = fact;
+	const proof = fact.schema === schema ? fact.proof : schemaField(schema, name);
+	return { value: { alternative, state, ...(state === 'present' && { member: await queryMember(proof, name, metadata, types) }) }, proof };
 }
 
-async function queryMember(proof: QueryPathProof, name: string, metadata: QueryMetadata): Promise<MetadataMember> {
+async function queryMember(proof: QueryPathProof, name: string, metadata: QueryMetadata, types: boolean): Promise<MetadataMember> {
 	return { name: proof.name ?? name, aliases: proof.nameEn ? [proof.nameEn] : [], kind: proof.nested ? 'table' : 'queryField',
-		owner: proof.schema?.owner, origin: proof.field?.source ?? proof.schema?.name ?? name, type: await queryPathType(proof, metadata) };
+		owner: proof.schema?.owner, origin: proof.field?.source ?? proof.schema?.name ?? name,
+		type: types ? await queryPathType(proof, metadata) : unknownQueryType };
 }
 
 export async function queryPathStep(input: MetadataValueType, name: string, metadata: QueryMetadata,
-	nested?: QueryTableSchema): Promise<{ readonly resolution: MetadataMemberResolution; readonly proofs: readonly QueryPathProof[] }> {
+	nested?: QueryTableSchema, types = true): Promise<{ readonly resolution: MetadataMemberResolution; readonly proofs: readonly QueryPathProof[] }> {
 	const matches: Transition[] = [];
 	let cache = transitions.get(metadata);
 	if (!cache) { transitions.set(metadata, cache = new Map()); }
 	for (const alternative of input.alternatives) {
-		const key = JSON.stringify([alternative.key, name]);
+		const key = JSON.stringify([alternative.key, name, types]);
 		let pending = cache.get(key);
-		if (!pending) { pending = transition(alternative, name, metadata); cache.set(key, pending); }
+		if (!pending) { pending = readTransition(alternative, name, metadata, types); cache.set(key, pending); }
 		matches.push(await pending);
 	}
 	if (nested && !input.alternatives.length) {
 		const field = schemaField(nested, name);
 		const alternative: MetadataTypeAlternative = { key: nested.name, kind: 'table', name: nested.name };
 		const state = field.state === 'confirmed' ? 'present' : field.state === 'impossible' ? 'absent' : 'unknown';
-		matches.push({ value: { alternative, state, ...(state === 'present' && { member: await queryMember(field, name, metadata) }) }, proof: field });
+		matches.push({ value: { alternative, state, ...(state === 'present' && { member: await queryMember(field, name, metadata, types) }) }, proof: field });
 		input = valueType(undefined, [alternative]);
 	}
-	let resolution = memberResolution(name, input, matches.map(match => match.value));
-	if (input.alternatives.some(value => value.kind === 'null')) {
-		resolution = { ...resolution, type: unionTypes([resolution.type, queryNullType]) };
-	}
+	const resolution = coverage(name, input, matches.map(match => match.value), metadata);
 	return { resolution, proofs: matches.flatMap(match => match.proof?.state === 'confirmed' ? [match.proof] : []) };
 }
 
-export async function followQueryPath(start: QueryPathProof, path: readonly string[], metadata: QueryMetadata): Promise<QueryPath> {
+function coverage(name: string, input: MetadataValueType, members: readonly MetadataMemberAlternative[], metadata: QueryMetadata): MetadataMemberResolution {
+	let cache = coverageByTarget.get(metadata.directBindings);
+	if (!cache) { cache = { types: new WeakMap(), byDomain: new WeakMap(), nextType: 0 }; coverageByTarget.set(metadata.directBindings, cache); }
+	let fields = cache.byDomain.get(input);
+	if (!fields) { fields = new Map(); cache.byDomain.set(input, fields); }
+	const key = JSON.stringify([name, members.map(({ alternative, state, member }) => {
+		if (!member) { return [alternative.key, state]; }
+		let type = cache.types.get(member.type);
+		if (type === undefined) { type = cache.nextType++; cache.types.set(member.type, type); }
+		return [alternative.key, state, member.name, member.aliases, member.kind, member.owner?.targetKey, member.origin, type];
+	})]);
+	let result = fields.get(key);
+	if (!result) {
+		result = memberResolution(name, input, members);
+		if (input.alternatives.some(value => value.kind === 'null')) {
+			result = { ...result, type: unionTypes([result.type, queryNullType]) };
+		}
+		fields.set(key, result);
+	}
+	return result;
+}
+
+export async function followQueryPath(start: QueryPathProof, path: readonly string[], metadata: QueryMetadata, terminalType = true): Promise<QueryPath> {
 	const steps: QueryPathStep[] = [];
 	if (start.state !== 'confirmed' || !path.length) { return { ...start, steps }; }
 	let proof = start;
 	let input = await queryPathType(start, metadata);
-	for (const name of path) {
-		const { resolution, proofs } = await queryPathStep(input, name, metadata, proof.nested);
+	for (const [index, name] of path.entries()) {
+		const { resolution, proofs } = await queryPathStep(input, name, metadata, proof.nested, terminalType || index < path.length - 1);
 		const canonical = proofs[0]?.name;
 		const sharedName = canonical && proofs.every(field => field.name === canonical);
 		const translated = proofs[0]?.nameEn ?? canonical;
@@ -137,13 +189,25 @@ export async function followQueryPath(start: QueryPathProof, path: readonly stri
 
 export function schemaField(schema: QueryTableSchema | undefined, name: string): QueryPathProof {
 	if (!schema) { return possible; }
-	const fields = schema.fields.filter(field => field.name.toLowerCase() === name || field.nameEn?.toLowerCase() === name);
-	const nested = schema.nestedTables?.filter(table => table.name.split('.').at(-1)?.toLowerCase() === name ||
-		table.nameEn?.split('.').at(-1)?.toLowerCase() === name) ?? [];
-	if (fields.length + nested.length > 1) { return possible; }
-	if (fields[0]) { return { state: 'confirmed', field: fields[0], type: fields[0].type, schema, name: fields[0].name, nameEn: fields[0].nameEn }; }
-	if (nested[0]) { return { state: 'confirmed', nested: nested[0], schema, name: nested[0].name.split('.').at(-1) }; }
-	return schema.complete && (schema.kind !== 'main' || schema.nestedTablesComplete === true) ? impossible : possible;
+	let indexed = schemaFields.get(schema);
+	if (!indexed) {
+		const names = new Map<string, QueryPathProof>();
+		const include = (name: string, alias: string | undefined, proof: QueryPathProof) => {
+			for (const key of new Set([name.toLowerCase(), (alias || name).toLowerCase()])) {
+				names.set(key, names.has(key) ? possible : proof);
+			}
+		};
+		for (const field of schema.fields) {
+			include(field.name, field.nameEn, { state: 'confirmed', field, type: field.type, schema, name: field.name, nameEn: field.nameEn });
+		}
+		for (const nested of schema.nestedTables ?? []) {
+			const name = nested.name.split('.').at(-1)!;
+			include(name, nested.nameEn?.split('.').at(-1), { state: 'confirmed', nested, schema, name });
+		}
+		indexed = names;
+		schemaFields.set(schema, names);
+	}
+	return indexed.get(name) ?? (schema.complete && (schema.kind !== 'main' || schema.nestedTablesComplete === true) ? impossible : possible);
 }
 
 export function commonColumnType(types: readonly (ColumnType | undefined)[]): ColumnType | undefined {

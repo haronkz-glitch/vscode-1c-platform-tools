@@ -1,9 +1,12 @@
-import { matchMember, memberResolution, unknownMember } from '../analysis/metadata/resolveTypes';
-import type { MetadataMemberAlternative, MetadataValueType } from '../analysis/metadata/valueTypes';
+import { objectType, supportsObjectRepresentation, unknownType, valueType } from '../analysis/metadata/resolveTypes';
+import type { MetadataValueType } from '../analysis/metadata/valueTypes';
 import { freezeSnapshot } from './freezeSnapshot';
-import { metadataIdentifier, validMetadataRef, validTypeDescription, type RequestSource } from './targetData';
-import type { MetadataApi, MetadataMembersResult, MetadataObjectListResult, MetadataObjectRef, MetadataPropertiesReadResult,
-	MetadataRelationsReadResult, MetadataResolvedTypeResult, TargetDescriptor } from './types';
+import { scopedMembers } from './metadataApiMembers';
+import { comparePlatformToolsVersions } from './ruleVersions';
+import { isMetadataRepresentation, metadataIdentifier, validMembersSelection, validMetadataRef, validMetadataTypeAddress,
+	validPropertiesSelection, validTypeDescription, type RequestSource } from './targetData';
+import type { MetadataAlternativeSelection, MetadataApi, MetadataMembersReadResult, MetadataMembersSelection, MetadataObjectListResult, MetadataObjectRef,
+	MetadataPropertiesReadResult, MetadataRelationsReadResult, MetadataResolvedTypeResult, TargetDescriptor } from './types';
 
 const skipped = { status: 'skipped', reason: 'Цель, объект или описание типа метаданных недоступны.' } as const;
 
@@ -26,53 +29,40 @@ export function rememberMetadataTypes(value: unknown, types: WeakSet<object>): v
 type MetadataMethods = Omit<MetadataApi, 'roleRights'>;
 
 export function metadataMethods(target: TargetDescriptor, ruleId: string, source: RequestSource, known: WeakSet<object>,
-	assertActive: () => void, track: <T>(promise: Promise<T>) => Promise<T>): MetadataMethods {
+	assertActive: () => void, track: <T>(promise: Promise<T>) => Promise<T>, minimumVersion = '0.9.40-rev8'): MetadataMethods {
 	const supported = target.sourceKind === 'bsl' || target.sourceKind === 'metadata';
+	const legacy = (comparePlatformToolsVersions(minimumVersion, '0.9.40-rev9') ?? -1) < 0;
 	const read = <T>(promise: Promise<T>): Promise<T> => promise.then(result => {
 		assertActive();
 		const snapshot = freezeSnapshot(result);
 		rememberMetadataTypes(snapshot, known);
 		return snapshot;
 	});
-	const readMembers = (ref: MetadataObjectRef, section?: string) => read(source(ruleId, {
-		kind: 'readMetadataMembers', object: metadataReference(ref), ...(section && { section }),
-	}) as Promise<MetadataMembersResult>);
-	const memberReads = new Map<string, Promise<MetadataMembersResult>>();
+	const scoped = scopedMembers((ref, section, selection) => read(source(ruleId, {
+		kind: 'readMetadataMembers', object: metadataReference(ref), ...(section && { section }), ...(selection && { selection }),
+	}) as Promise<MetadataMembersReadResult>));
 	const typeReads = new Map<string, Promise<MetadataResolvedTypeResult>>();
-	const isKnown = (type: unknown): boolean => !!type && typeof type === 'object' && known.has(type);
-	const typeSchemas = async (type: MetadataValueType) => Promise.all(type.alternatives.map(async alternative => {
-		const { kind, object, section } = alternative;
-		const applicable = kind === 'reference' || kind === 'object' || kind === 'row' || kind === 'table';
-		let schema: MetadataMembersResult | undefined;
-		if (applicable && object) {
-			const cacheKey = JSON.stringify([object.targetKey, section]);
-			let pending = memberReads.get(cacheKey);
-			if (!pending) {
-				pending = readMembers(object, section);
-				memberReads.set(cacheKey, pending);
-			}
-			schema = await pending;
-		}
-		return { alternative, applicable, schema };
-	}));
-	const coverage = (type: MetadataValueType, name: string, schemas: Awaited<ReturnType<typeof typeSchemas>>) =>
-		memberResolution(name, type, schemas.map(({ alternative, applicable, schema }): MetadataMemberAlternative => {
-			if (!applicable) { return { alternative, state: 'not-applicable' }; }
-			if (schema?.status !== 'ready') { return { alternative, state: 'unknown' }; }
-			const member = matchMember(schema.members, name);
-			return member ? { alternative, member, state: 'present' } :
-				{ alternative, state: schema.complete && member === undefined ? 'absent' : 'unknown' };
-		}));
+	const isKnown = (type: unknown): type is MetadataValueType => !!type && typeof type === 'object' && known.has(type);
+	const ready = (type: MetadataValueType): Promise<MetadataResolvedTypeResult> =>
+		read(Promise.resolve({ status: 'ready', type, complete: type.complete, incomplete: type.incomplete[0] }));
+	const members = ((ref: MetadataObjectRef | MetadataValueType, selection?: MetadataMembersSelection) =>
+		track((async (): Promise<MetadataMembersReadResult> => {
+			assertActive();
+			if (!supported || selection !== undefined && !validMembersSelection(selection)) { return skipped; }
+			if (isKnown(ref)) { return read(scoped.readType(ref, selection, legacy)); }
+			return validMetadataRef(ref) ? read(scoped.readOwner(ref, undefined, selection)) : skipped;
+		})())) as MetadataApi['members'];
 	return {
 		list: kind => track((async () => {
 			assertActive();
 			return supported && typeof kind === 'string' && metadataIdentifier.test(kind)
 				? await read(source(ruleId, { kind: 'listMetadata', objectType: kind }) as Promise<MetadataObjectListResult>) : skipped;
 		})()),
-		properties: ref => track((async () => {
+		properties: (ref, selection) => track((async () => {
 			assertActive();
-			return supported && validMetadataRef(ref)
-				? await read(source(ruleId, { kind: 'readMetadataProperties', object: metadataReference(ref) }) as Promise<MetadataPropertiesReadResult>) : skipped;
+			if (!supported || !validMetadataRef(ref) || selection !== undefined && !validPropertiesSelection(selection)) { return skipped; }
+			return await read(source(ruleId, { kind: 'readMetadataProperties', object: metadataReference(ref), ...(selection && { selection }) }) as
+				Promise<MetadataPropertiesReadResult>);
 		})()),
 		relations: (ref, relationKind, direction) => track((async () => {
 			assertActive();
@@ -85,13 +75,30 @@ export function metadataMethods(target: TargetDescriptor, ruleId: string, source
 			return target.sourceKind === 'bsl'
 				? await read(source(ruleId, { kind: 'readMetadataOwner' }) as ReturnType<MetadataApi['owner']>) : skipped;
 		})()),
-		resolveType: description => track((async (): Promise<MetadataResolvedTypeResult> => {
+		resolveType: (description, selection?: MetadataAlternativeSelection) => track((async (): Promise<MetadataResolvedTypeResult> => {
 			assertActive();
 			if (!supported) { return skipped; }
-			if (isKnown(description) && 'alternatives' in description) {
-				return freezeSnapshot({ status: 'ready', type: description, complete: description.complete, incomplete: description.incomplete[0] });
+			if (isKnown(description)) {
+				if (selection === undefined) { return ready(description); }
+				if (!selection || typeof selection !== 'object' || typeof selection.alternative !== 'string' ||
+					Object.keys(selection).some(key => key !== 'alternative' && key !== 'representation')) { return skipped; }
+				const alternative = description.alternatives.find(entry => entry.key === selection.alternative);
+				if (!alternative) { return skipped; }
+				const { representation } = selection;
+				if (representation === undefined) {
+					const unidentified = !alternative.object && (alternative.kind === 'reference' || alternative.kind === 'object');
+					const reason = description.incomplete.find(value => value.key === 'type-object:' + alternative.key);
+					return ready(valueType(description.declaration, [alternative], unidentified ? [reason ?? unknownType] : []));
+				}
+				return isMetadataRepresentation(representation) && alternative.object &&
+					(alternative.kind === 'reference' || alternative.kind === 'object') && supportsObjectRepresentation(representation, alternative.object) ?
+					ready(valueType(undefined, [objectType(representation, alternative.object)])) : skipped;
 			}
-			if (!validTypeDescription(description)) { return skipped; }
+			if (selection !== undefined) { return skipped; }
+			if (validMetadataTypeAddress(description)) {
+				const { object, representation } = description;
+				description = { object: validMetadataRef(object) ? metadataReference(object) : object, representation };
+			} else if (!validTypeDescription(description)) { return skipped; }
 			const key = JSON.stringify(description);
 			let pending = typeReads.get(key);
 			if (!pending) {
@@ -100,24 +107,11 @@ export function metadataMethods(target: TargetDescriptor, ruleId: string, source
 			}
 			return await pending;
 		})()),
-		members: ref => track((async (): Promise<MetadataMembersResult> => {
-			assertActive();
-			if (!supported) { return skipped; }
-			if (validMetadataRef(ref as MetadataObjectRef)) { return await readMembers(ref as MetadataObjectRef); }
-			if (!isKnown(ref) || typeof ref !== 'object' || !('alternatives' in ref)) { return skipped; }
-			const schemas = await typeSchemas(ref);
-			const names = new Map(schemas.flatMap(({ schema }) => schema?.status === 'ready'
-				? schema.members.map(member => [member.name.toLowerCase(), member] as const) : []));
-			const facts = [...names.values()].map(({ name }) => coverage(ref, name, schemas));
-			const complete = ref.complete && schemas.every(({ applicable, schema }) => !applicable || schema?.status === 'ready' && schema.complete);
-			assertActive();
-			return await read(Promise.resolve({ status: 'ready', members: [...names.values()], coverage: facts, complete,
-				incomplete: complete ? undefined : ref.incomplete[0] ?? unknownMember }));
-		})()),
+		members,
 		resolveMember: (type, name) => track((async (): ReturnType<MetadataApi['resolveMember']> => {
 			assertActive();
 			if (!supported || !isKnown(type) || typeof name !== 'string' || !metadataIdentifier.test(name)) { return skipped; }
-			const member = coverage(type, name, await typeSchemas(type));
+			const member = await scoped.readOne(type, name);
 			assertActive();
 			return await read(Promise.resolve({ status: 'ready', member, complete: member.presenceComplete && member.typeComplete,
 				incomplete: member.type.incomplete[0] }));

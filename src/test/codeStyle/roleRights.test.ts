@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
-import { roleRightsResult, type RoleRightsData } from '../../features/codeStyle/core/roleRights';
+import { roleRightsResult, selectRoleRights, type RoleRightsData } from '../../features/codeStyle/core/roleRights';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { RuleDefinition, SourceProvider } from '../../features/codeStyle/core/types';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
@@ -68,6 +68,34 @@ suite('Code Style: metadata.roleRights', () => {
 		assert.deepEqual(read({ ...defaults, extension: { ...extension, nativeDefaultRole: false } }).map(row => row.value), ['unknown']);
 		assert.deepEqual(read(defaults).map(row => [row.value, row.key]), [[true, explicit.key]]);
 		assert.deepEqual(read({ ...data, rightsByKind: {} }).map(row => row.value), ['unknown', 'unknown']);
+	});
+
+	test('Неподтверждённые пустые и частичные DTO сохраняют только явные записи', () => {
+		const incomplete = { key: 'role-rights-source-unverified', reason: 'Нет доказательства полноты ответа.' };
+		const other = { kind: 'Catalog', name: 'Other', fullName: 'Catalog.Other', displayName: 'Справочник.Other' };
+		const records = [...data.records, { fullName, name: 'Delete', value: false, restricted: false }];
+		for (const explicit of [[], records]) {
+			const snapshot = selectRoleRights({ ...data, records: explicit, complete: false, incomplete,
+				objects: [...data.objects, other], setForNewObjects: true,
+				extension: { nativeDefaultRole: true, adopted: [other.fullName] },
+			}, ['InteractiveDelete', 'interactivedelete']);
+			const result = roleRightsResult(snapshot, () => {});
+			assert.equal(result.status, 'ready');
+			assert.deepEqual(result.selectedRights, ['interactivedelete']);
+			assert.deepEqual(result.rightsByKind.Catalog, ['InteractiveDelete']);
+			assert.deepEqual(result.records, explicit.slice(0, 1));
+			assert.throws(() => [...result.effectiveRights('Delete')], /не было запрошено/u);
+			const rows = [...result.effectiveRights('InteractiveDelete')];
+			assert.deepEqual(rows.map(row => [row.fullName, row.value, row.origin]), [
+				[fullName, explicit.length ? true : 'unknown', explicit.length ? 'explicit' : 'unknown'],
+				[other.fullName, 'unknown', 'unknown'],
+			]);
+			assert.deepEqual(rows.filter(row => row.value === 'unknown').map(row => 'code' in row ? row.code : undefined),
+				explicit.length ? [incomplete.key] : [incomplete.key, incomplete.key]);
+		}
+		const verified = roleRightsResult({ ...data, records: [], complete: true }, () => {});
+		assert.equal(verified.status, 'ready');
+		assert.deepEqual([...verified.effectiveRights('InteractiveDelete')].map(row => [row.value, row.origin]), [[false, 'default']]);
 	});
 
 	test('Host и Worker делят снимок, зависимости, отмену и ошибки двух потребителей', async function () {
@@ -158,7 +186,9 @@ suite('Code Style: metadata.roleRights', () => {
 				if (mode === 'missing') {
 					assert.equal(pairs.length, 2);
 					for (const pair of pairs) {
-						assert.equal(pair.status, 'skipped');
+						const reportsUnchecked = pair.ruleId === interactiveRule.id;
+						assert.equal(pair.status, reportsUnchecked ? 'completed' : 'skipped');
+						assert.deepEqual(pair.unchecked?.map(reason => reason.code), reportsUnchecked ? ['role-rights-unavailable'] : undefined);
 						assert.deepEqual(pair.dependencies.find(dep => dep.uri === rightsUri), { uri: rightsUri, version: null, generation: 7 });
 					}
 					continue;

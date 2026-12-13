@@ -11,7 +11,7 @@ import { ruleCancellation } from './ruleCancellation';
 
 const id = 'query-composite-reference-field-coverage';
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { metadata: true }): Promise<QueryMetadataAnalysisResult>;
+	analyzeQuerySemantics(options: { facts: ['memberAccesses'] }): Promise<QueryMetadataAnalysisResult>;
 };
 type Rule = Omit<coreTypes.RuleDefinition, 'check'> & { check(context: Context): ReturnType<coreTypes.RuleDefinition['check']> };
 const ruleFile = path.resolve(__dirname, '../../..', 'user-rules', id + '.js');
@@ -19,7 +19,7 @@ const subject = () => createRequire(__filename)(ruleFile) as Rule;
 
 function contextFor(result: QueryMetadataAnalysisResult, cancellation = token): Context {
 	return { ...ruleCancellation(cancellation), analyzeQuerySemantics: async options => {
-		assert.deepEqual(options, { metadata: true });
+		assert.deepEqual(options, { facts: ['memberAccesses'] });
 		return result;
 	} };
 }
@@ -33,18 +33,18 @@ const select = (field: string, where = '') => `ВЫБРАТЬ ${value}.${field} 
 const none = /^$/u;
 
 suite('Code Style #50: разыменование полей составного типа', () => {
-	test('ID-050-04-0001: единый файл требует выпуска с П5 и принимается на rev8', async () => {
+	test('ID-050-04-0001: узкий вызов требует rev9 и отклоняется на rev8', async () => {
 		const script = subject();
 		assert.deepEqual([script.id, script.apiVersion, script.version, script.minPlatformToolsVersion, script.area, script.category,
 			script.defaultEnabled, script.defaultSeverity, script.sourceKinds, script.options],
-		[id, 2, '1.0.0', '0.9.40-rev8', 'queries', 'reliability', true, 'warning', ['bsl'], undefined]);
+		[id, 2, '1.1.0', '0.9.40-rev9', 'queries', 'reliability', true, 'warning', ['bsl'], undefined]);
 		assert.ok(script.requires.includes('analyzeQuerySemantics') && script.requires.includes('checkCancellation'));
 		assert.equal(script.fix, undefined);
 		assert.doesNotThrow(() => ruleValidation.validateRule(script));
 		const old = await loadSubject<typeof ruleValidation>('core/validateRule.ts', {
-			'./types': coreTypes, './ruleVersions': { ...versions, PLATFORM_TOOLS_VERSION: '0.9.40-rev7' },
+			'./types': coreTypes, './ruleVersions': { ...versions, PLATFORM_TOOLS_VERSION: '0.9.40-rev8' },
 		});
-		assert.throws(() => old.validateRule(script), /minPlatformToolsVersion.*rev8/u);
+		assert.throws(() => old.validateRule(script), /minPlatformToolsVersion.*rev9/u);
 	});
 
 	const cases = [
@@ -83,8 +83,9 @@ suite('Code Style #50: разыменование полей составног�
 			const result = await analyzeModule(text);
 			assert.equal(result.status, 'ready');
 			assert.deepEqual(result.model.skippedPackages, []);
-			const issues = await subject().check(contextFor(result));
-			assert.ok(Array.isArray(issues));
+			const checked = await subject().check(contextFor(result));
+			assert.ok(Array.isArray(checked) || 'issues' in checked);
+			const issues = 'issues' in checked ? checked.issues : checked;
 			assert.deepEqual(issues.map(({ location }) => rangeText(text, location.range)), expected ? [expected] : []);
 			if (expected) {
 				assert.match(issues[0].message, message);
@@ -104,8 +105,13 @@ suite('Code Style #50: разыменование полей составног�
 				return table?.name === items ? { ...table, fields: table.fields.map(field => field.name === 'СмешаннаяСсылка'
 					? { ...field, type: { types, typeIds } } : field) } : table;
 			});
-			const issues = await subject().check(contextFor(result));
-			assert.ok(Array.isArray(issues));
+			const checked = await subject().check(contextFor(result));
+			assert.ok(Array.isArray(checked) || 'issues' in checked);
+			if (typeIds.length) {
+				assert.ok('issues' in checked);
+				assert.deepEqual(checked.unchecked?.map(reason => reason.code), ['query-member-access-incomplete']);
+			}
+			const issues = 'issues' in checked ? checked.issues : checked;
 			assert.equal(issues.length, expected);
 			if (expected) {
 				assert.match(issues[0].message, /нессылоч/iu);
@@ -135,7 +141,9 @@ suite('Code Style #50: разыменование полей составног�
 		assert.match(optimized[0].message, /Номенклатура/u);
 		assert.match(optimized[0].message, /Контрагенты/u);
 		const incomplete = await subject().check(contextFor(await analyzeModule(queryModule(select(onlyPartner)), read(false))));
-		assert.deepEqual(incomplete, []);
+		assert.ok('issues' in incomplete);
+		assert.deepEqual(incomplete.issues, []);
+		assert.deepEqual(incomplete.unchecked?.map(reason => reason.code), ['query-member-access-incomplete']);
 		const known = await subject().check(contextFor(await analyzeModule(queryModule(select(onlyPartner, narrowed)), read(false))));
 		assert.ok(Array.isArray(known));
 		assert.equal(known.length, 1);

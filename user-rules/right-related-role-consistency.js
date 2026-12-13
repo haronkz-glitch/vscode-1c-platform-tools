@@ -6,8 +6,8 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'right-related-role-consistency',
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev7',
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['metadata.list', 'metadata.roleRights', 'checkCancellation'],
 	title: 'Согласованность прав связанных ролей',
 	description: 'Проверяет, что старшая роль включает все права ближайшей младшей роли на объекты верхнего уровня.',
@@ -38,7 +38,7 @@ const documentation = `Правило сравнивает роли одного
 //#endregion
 
 //#region Изменения
-const changes = 'Первый выпуск';
+const changes = 'Версия 1.1.0. Сравниваются подтверждённые права, неполнота источника видна в сводке.';
 //#endregion
 
 //#region Сопоставление ролей
@@ -81,33 +81,39 @@ async function check(context) {
 	if (!names) { return { status: 'skipped' }; }
 	const roles = await context.metadata.list('Role');
 	context.checkCancellation();
-	if (roles.status === 'skipped') { return { status: 'skipped' }; }
+	if (roles.status === 'skipped') {
+		return { issues: [], unchecked: [{ code: 'role-inventory-unavailable', reason: roles.reason }] };
+	}
 
 	let younger;
 	for (const name of names) {
 		for (const role of roles.objects) {
 			context.checkCancellation();
 			if (role.sourceKey !== context.target.sourceKey || role.name !== name) { continue; }
-			if (younger) { return { status: 'skipped' }; }
+			if (younger) { return { issues: [], unchecked: [{ code: 'related-role-ambiguous', reason: 'Не подтверждена однозначная связанная роль.' }] }; }
 			younger = role;
 		}
 		if (younger) { break; }
-		if (!roles.complete) { return { status: 'skipped' }; }
+		if (!roles.complete) {
+			return { issues: [], unchecked: [{ code: roles.incomplete.key, reason: roles.incomplete.reason }] };
+		}
 	}
 	if (!younger) { return { issues: [], unverifiedPropertyKeys: [] }; }
 
 	const senior = await context.metadata.roleRights();
 	context.checkCancellation();
-	if (senior.status === 'skipped') { return { status: 'skipped' }; }
+	if (senior.status === 'skipped') {
+		return { issues: [], unchecked: [{ code: 'role-rights-unavailable', reason: senior.reason }] };
+	}
 	const junior = await context.metadata.roleRights(younger);
 	context.checkCancellation();
-	if (junior.status === 'skipped') { return { status: 'skipped' }; }
+	if (junior.status === 'skipped') {
+		return { issues: [], unchecked: [{ code: 'role-rights-unavailable', reason: junior.reason }] };
+	}
 
 	const issues = [];
-	const unverified = new Set(roles.complete ? [] : [roles.incomplete.key]);
-	for (const snapshot of [junior, senior]) {
-		if (!snapshot.complete) { unverified.add(snapshot.incomplete?.key ?? 'role-rights-inventory'); }
-	}
+	const unverified = new Set();
+	const causes = [roles.complete ? undefined : roles.incomplete, junior.incomplete, senior.incomplete];
 	/** @type {Set<string>} */
 	const kinds = new Set();
 	for (const object of junior.objects) {
@@ -139,7 +145,8 @@ async function check(context) {
 			const other = byKey.get(row.key);
 			if (row.value === false || other?.value === true) { continue; }
 			if (row.value === 'unknown' || other?.value !== false) {
-				unverified.add(row.key);
+				if (!(row.value === 'unknown' && row.code && row.code === junior.incomplete?.key) &&
+					!(other?.value === 'unknown' && other.code && other.code === senior.incomplete?.key)) { unverified.add(row.key); }
 				continue;
 			}
 			issues.push({
@@ -150,7 +157,11 @@ async function check(context) {
 			});
 		}
 	}
-	return { issues, unverifiedPropertyKeys: [...unverified] };
+	return { issues, unverifiedPropertyKeys: [...unverified], unchecked: [
+		...causes.flatMap(cause => cause ? [{ code: cause.key, reason: cause.reason }] : []),
+		...(unverified.size ? [{ code: 'related-role-right-unknown', reason: 'Не подтверждено право в связанной роли.',
+			propertyKeys: [...unverified] }] : []),
+	] };
 }
 //#endregion
 

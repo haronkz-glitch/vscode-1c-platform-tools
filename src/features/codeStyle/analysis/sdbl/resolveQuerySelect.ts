@@ -1,8 +1,7 @@
 import { isQueryPredicate, queryConditionAlternatives, queryConditionFacts, queryDatePart, requiredQueryConditions } from './queryConditionFacts';
 import { queryExpressionChildren } from './queryExpressionChildren';
-import { commonColumnType, queryLiteralColumnType, queryNullType, queryPathType, unknownQueryType, type QueryPathProof } from './queryFieldPath';
-import { incompleteType, unionTypes } from '../metadata/resolveTypes';
-import type { MetadataValueType } from '../metadata/valueTypes';
+import { queryLiteralColumnType, queryPathType, unknownQueryType, type QueryPathProof } from './queryFieldPath';
+import { mergeQueryColumnTypes } from './queryColumnValues';
 import type { QueryColumnOrigin, QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from './queryValueFacts';
 import { QueryValues } from './queryValues';
 import { queryImplicitSources } from './queryImplicitSources';
@@ -10,7 +9,7 @@ import type { QueryMetadata } from './queryMetadata';
 import { queryNameKey, type QueryTableField } from './queryTableSchema';
 import { bindField, findColumnDetail, normalize, sourceQualifier, wildcardDependencies, wildcardSources } from './resolveQueryFields';
 import type { NameProblem, PossibleSourceIds, Source, Visibility } from './resolveQueryFields';
-import type { QueryTempTableState } from './semanticTypes';
+import type { QuerySemanticFact, QueryTempTableState } from './semanticTypes';
 import { fieldKey, unwrapGroups } from './rowBounds';
 import type {
 	QueryColumnDetail, QueryColumns, QueryCondition, QueryConditionOperand, QueryFieldBinding, QueryJoinStep, QueryMembership, QueryNameProblem,
@@ -28,6 +27,7 @@ interface ResolvedSelect {
 	readonly nameProblems: readonly QueryNameProblem[];
 	readonly uncertainFields: ReadonlySet<QueryName>;
 	readonly memberAccesses?: readonly QueryMemberAccess[];
+	readonly memberAccessesIncomplete?: true;
 	readonly expressionBindings?: readonly QueryExpressionBinding[];
 	readonly selects?: readonly QuerySelectFact[];
 }
@@ -61,12 +61,16 @@ export async function resolveQuerySelect(
 	checkCancellation: () => void,
 	nextSourceId: () => number,
 	metadata?: QueryMetadata,
+	facts: ReadonlySet<QuerySemanticFact> = new Set(),
 ): Promise<ResolvedSelect> {
-	const resolver = new SelectResolver(activeTables, checkCancellation, nextSourceId, metadata);
+	const resolver = new SelectResolver(activeTables, checkCancellation, nextSourceId, facts, metadata);
 	const { branches, columns } = await resolver.select(query);
 	const { scopes, nameProblems, uncertainFields, values, selects } = resolver;
-	return { scopes, branches, columns, nameProblems: [...nameProblems.values()], uncertainFields,
-		...(values && { memberAccesses: [...values.accesses.values()], expressionBindings: [...values.bindings.values()], selects }) };
+	return { scopes, branches, columns, nameProblems: facts.has('nameProblems') ? [...nameProblems.values()] : [], uncertainFields,
+		...(facts.has('memberAccesses') && { memberAccesses: [...values?.accesses.values() ?? []],
+			...(resolver.memberAccessesIncomplete && { memberAccessesIncomplete: true }) }),
+		...(facts.has('expressionBindings') && { expressionBindings: [...values?.bindings.values() ?? []] }),
+		...(facts.has('selects') && { selects }) };
 }
 
 class SelectResolver {
@@ -75,6 +79,7 @@ class SelectResolver {
 	readonly values?: QueryValues;
 	readonly nameProblems = new Map<string, QueryNameProblem>();
 	readonly uncertainFields = new Set<QueryName>();
+	memberAccessesIncomplete = false;
 	private readonly analyzedSubqueries = new Set<QuerySelect>();
 	private readonly fieldProofs = new WeakMap<QueryExpression, QueryPathProof>();
 	private readonly projectionDependencies = new WeakMap<QueryExpression, PossibleSourceIds>();
@@ -84,9 +89,12 @@ class SelectResolver {
 		private readonly activeTables: ReadonlyMap<string, QueryTempTableState | undefined>,
 		private readonly checkCancellation: () => void,
 		private readonly nextSourceId: () => number,
+		private readonly facts: ReadonlySet<QuerySemanticFact>,
 		private readonly metadata?: QueryMetadata,
 	) {
-		if (metadata) { this.scopeByBranch = new Map(); this.values = new QueryValues(metadata, checkCancellation); }
+		if (facts.has('conditions')) { this.scopeByBranch = new Map(); }
+		if (metadata) { this.values = new QueryValues(metadata, checkCancellation,
+			facts.has('memberAccesses'), facts.has('memberAccesses') || facts.has('expressionBindings') || facts.has('selects')); }
 	}
 
 	async select(query: QuerySelect, outer?: Visibility, inherited?: Visibility): Promise<{
@@ -100,8 +108,8 @@ class SelectResolver {
 		const dependencies = selections.map(selection => selection.possibleSourceIds);
 		const first = selections[0];
 		const branches = selections.map(selection => selection.scope);
-		const columns = selectColumns(branches);
-		if (this.values) { this.selects.push({ select: query, columns }); }
+		const columns = selectColumns(branches, this.metadata);
+		if (this.facts.has('selects')) { this.selects.push({ select: query, columns }); }
 		const projection = query.unions.length ? { ...first.scope.projection, columns } : first.scope.projection;
 		const visible = query.unions.length ? { ...noSources, branch: query.first } : first.visible;
 		const resultBindings: Bindings = { fields: [], memberships: [] };
@@ -165,7 +173,7 @@ class SelectResolver {
 		if (branch.having) { dependencies.push(await this.bindExpression(branch.having, { ...visible, section: 'having' }, bindings)); }
 		dependencies.push(...await this.additionalClauses(branch.additionalClauses, visible, projection, bindings));
 		const { fields, memberships, uncertainOuter } = bindings;
-		const otherFieldUses = this.metadata && fields.slice(otherFieldStart).filter(field => field.kind !== 'unknown');
+		const otherFieldUses = this.facts.has('conditions') ? fields.slice(otherFieldStart).filter(field => field.kind !== 'unknown') : undefined;
 		const scope = { branch, sources: sources.map(source => source.access), joins, where, projection, fields, memberships,
 			...(otherFieldUses && { otherFieldUses }) };
 		this.scopes.splice(scopeIndex, 0, scope);
@@ -274,6 +282,7 @@ class SelectResolver {
 	}
 
 	private async projection(branch: QueryBranch, visible: Visibility, bindings: Bindings, dependencies: PossibleSourceIds[]): Promise<QueryProjection> {
+		const { values, metadata } = this;
 		const items: QueryProjectedColumn[] = [];
 		const names: QueryIdentifier[] = [];
 		const details: QueryColumnDetail[] = [];
@@ -334,8 +343,13 @@ class SelectResolver {
 						this.checkCancellation();
 						const column = source.metadataFields?.get(normalize(name));
 						const detail = findColumnDetail(source.columns, normalize(name));
-						const origin = await this.values?.expanded(source, name, visible);
+						const read = values && (() => values.expanded(source, name, visible));
+						const origin = this.facts.has('selects') && read ? await read() : undefined;
 						const named = unknownNames ? undefined : addName(name, false, true, column?.type ?? detail?.type, column?.nameEn ?? detail?.nameEn, origin);
+						if (named && read && !origin) { metadata?.columns.defer(details[details.length - 1], async () => {
+							const value = await read();
+							return { name: named.text, valueType: value.type, origins: [value] };
+						}); }
 						if (source.columns?.complete) {
 							items.push({ ...resolved, name: named, expandedField: { sourceId: source.access.id, name, ...(column && { column }) } });
 						}
@@ -355,11 +369,22 @@ class SelectResolver {
 				name = { text: `Поле${++computed}`, range: expression.range };
 			}
 			if (name) {
+				const binding = this.facts.has('selects') ? await values?.get(expression) : undefined;
 				const type = proof ? proof.type : queryLiteralColumnType(expression);
-				const binding = this.values?.bindings.get(expression);
+				const count = details.length;
+				const origin = (binding: QueryExpressionBinding, name: string): QueryColumnOrigin => ({
+					expression, branch, sourceId: binding.sourceId, path: binding.path, type: binding.allowedType,
+					projection: { name, origins: binding.origins },
+				});
 				name = addName(name, alias !== undefined, false, proof?.nested ? undefined : type, alias ? undefined : proof?.nameEn,
-					binding && { expression, branch, sourceId: binding.sourceId, path: binding.path, type: binding.allowedType,
-						projection: { name: name.text, origins: binding.origins } });
+					binding && origin(binding, name.text));
+				if (values && !binding && details.length > count) {
+					const column = details[count];
+					metadata?.columns.defer(column, async () => {
+						const value = await values.get(expression);
+						return value && { name: column.name, valueType: value.allowedType, origins: [origin(value, column.name)] };
+					});
+				}
 			} else {
 				complete = false;
 				unknownNames = true;
@@ -386,14 +411,15 @@ class SelectResolver {
 			if ('items' in operand.expression || operand.expression.kind === 'subquery') { return operand; }
 			const node = unwrapGroups(operand.expression, this.checkCancellation);
 			const field = node.kind === 'name' && byName.get(node);
-			const original = this.values?.bindings.get(operand.expression);
+			const original = this.facts.has('expressionBindings') ? this.values?.bindings.get(operand.expression) : undefined;
 			const binding = original && await this.values?.conditionOperand(original, expression);
 			return { ...operand, ...(field && { field }), ...(binding && { binding }) };
 		}));
 		const condition = { ...resolved, required, alternatives: required.map(term => queryConditionAlternatives(term, this.checkCancellation)),
 			memberships: bindings.memberships.slice(start), operands: withFields };
 		return this.scopeByBranch
-			? { ...condition, ...queryConditionFacts(condition, this.scopeByBranch, this.checkCancellation, parameterContext) } : condition;
+			? { ...condition, ...queryConditionFacts(condition, this.scopeByBranch, this.checkCancellation, parameterContext,
+				this.metadata?.directBindings) } : condition;
 	}
 
 	private async resolvedExpression(
@@ -414,8 +440,11 @@ class SelectResolver {
 		operands?: QueryConditionOperand[],
 	): Promise<PossibleSourceIds> {
 		this.checkCancellation();
+		const expressions = this.facts.has('expressionBindings');
 		if (expression.kind === 'name') {
-			const resolution = await bindField(expression, visible, this.metadata);
+			const typedPath = expressions || this.facts.has('memberAccesses');
+			const resolution = await bindField(expression, visible, this.metadata, typedPath);
+			if (resolution.unresolvedPath) { this.memberAccessesIncomplete = true; }
 			const { binding, possibleSourceIds, uncertainOuter, problem, proof } = resolution;
 			if (problem && this.metadata) {
 				this.uncertainFields.add(expression);
@@ -423,8 +452,10 @@ class SelectResolver {
 			} else if (proof) {
 				this.fieldProofs.set(expression, proof);
 			}
-			await this.values?.field(expression, visible, resolution);
-			const valueType = binding.kind !== 'unknown' && binding.column && this.metadata && resolution.basis &&
+			this.values?.deferField(expression, visible, resolution, typedPath);
+			if (expressions || this.facts.has('memberAccesses') && resolution.basis?.path) { await this.values?.get(expression); }
+			const typedOperand = operands !== undefined && this.facts.has('conditions') && resolution.basis?.source.access.schema?.kind === 'virtual';
+			const valueType = (typedOperand || expressions) && binding.kind !== 'unknown' && binding.column && this.metadata && resolution.basis &&
 				await queryPathType(resolution.basis.root, this.metadata);
 			bindings.fields.push(valueType && binding.column ?
 				{ ...binding, column: { ...binding.column, valueType } } : binding);
@@ -437,11 +468,11 @@ class SelectResolver {
 				const first = source && wildcardColumns(source)[0];
 				if (first) {
 					const qualified = { ...expression.qualifier, segments: [...expression.qualifier.segments, first] };
-					const resolved = await bindField(qualified, visible, this.metadata);
+					const resolved = await bindField(qualified, visible, this.metadata, false);
 					if (resolved.problem) { this.addNameProblem(expression.qualifier, visible.section ?? 'select', resolved.problem); }
 					if (resolved.problem?.kind === 'ambiguous') { return resolved.possibleSourceIds; }
 				} else if (!source) {
-					const resolved = await bindField(expression.qualifier, visible, this.metadata);
+					const resolved = await bindField(expression.qualifier, visible, this.metadata, false);
 					if (resolved.proof?.nested) {
 						if (resolved.problem) {
 							this.addNameProblem(expression.qualifier, visible.section ?? 'select', resolved.problem);
@@ -456,11 +487,12 @@ class SelectResolver {
 			return wildcardDependencies(expression.qualifier, visible);
 		}
 		if (expression.kind === 'nested-fields' && this.metadata) {
-			const resolved = await bindField(expression.table, visible, this.metadata);
+			const resolved = await bindField(expression.table, visible, this.metadata, false);
 			const { binding, problem, proof } = resolved;
 			if (problem) { this.addNameProblem(expression.table, visible.section ?? 'select', problem); }
 			bindings.fields.push(binding);
-			await this.values?.field(expression.table, visible, resolved);
+			this.values?.deferField(expression.table, visible, resolved, false);
+			if (expressions) { await this.values?.get(expression.table); }
 			if (problem?.kind === 'ambiguous') { return resolved.possibleSourceIds; }
 			const source = binding.kind === 'unknown' ? undefined : lookupSource(visible, binding.sourceId);
 			let local: Visibility = { ...noSources, branch: visible.branch, section: visible.section, nested: true, uncertainSources: true };
@@ -484,9 +516,10 @@ class SelectResolver {
 			const { fields } = expression;
 			const suffix: QueryName = { kind: 'name', segments: fields,
 				range: { start: fields[0].range.start, end: fields[fields.length - 1].range.end } };
-			const path = await this.values.dereference(expression, visible);
+			const path = await this.values.dereference(expression, visible, expressions || this.facts.has('memberAccesses'));
 			if (path?.state === 'confirmed') { this.fieldProofs.set(expression, { state: 'confirmed', type: path.type }); }
 			else if (this.values.bindings.get(expression.value)?.incomplete?.key !== 'ambiguous') {
+				if (!path) { this.memberAccessesIncomplete = true; }
 				this.addNameProblem(suffix, visible.section ?? 'select', { kind: path?.state === 'impossible' ? 'not-found' : 'indeterminate' });
 			}
 			return dependencies;
@@ -504,12 +537,14 @@ class SelectResolver {
 			if (expression.otherwise) {
 				dependencies.push(await this.bindExpression(expression.otherwise, { ...visible, guards }, bindings, operands));
 			}
-			await this.values.derive(expression, visible);
+			this.values.deferDerived(expression, visible);
+			if (expressions) { await this.values.get(expression); }
 			return mergeDependencies(dependencies);
 		}
 		if (expression.kind === 'membership') {
 			const result = await this.bindMembership(expression, visible, bindings, operands);
-			await this.values?.derive(expression, visible);
+			this.values?.deferDerived(expression, visible);
+			if (expressions) { await this.values?.get(expression); }
 			return result;
 		}
 		const children = queryExpressionChildren(expression);
@@ -522,12 +557,14 @@ class SelectResolver {
 		if (operands && isQueryPredicate(expression)) {
 			children.forEach((child, index) => operands.push(this.conditionOperand(child, dependencies[index])));
 		}
-		await this.values?.derive(expression, visible);
+		this.values?.deferDerived(expression, visible);
+		if (expressions) { await this.values?.get(expression); }
 		return mergeDependencies(dependencies);
 	}
 
 	private conditionOperand(expression: QueryConditionOperand['expression'], possibleSourceIds: PossibleSourceIds): QueryConditionOperand {
-		const binding = 'items' in expression || expression.kind === 'subquery' ? undefined : this.values?.bindings.get(expression);
+		const binding = !this.facts.has('expressionBindings') || 'items' in expression || expression.kind === 'subquery'
+			? undefined : this.values?.bindings.get(expression);
 		return { expression, possibleSourceIds, ...(binding && { binding }) };
 	}
 
@@ -611,7 +648,10 @@ class SelectResolver {
 		if (name.kind === 'name' && name.segments.length === 1) {
 			const detail = findColumnDetail(projection.columns, normalize(name.segments[0]));
 			if (detail) {
-				await this.values?.projectionAlias(name, visible, detail.valueType ?? unknownQueryType, detail.origins ?? []);
+				if (this.facts.has('expressionBindings')) {
+					const value = await this.metadata?.columns.read(detail);
+					await this.values?.projectionAlias(name, visible, value?.valueType ?? unknownQueryType, value?.origins ?? []);
+				}
 				const item = projection.items.find(item => item.name?.text === detail.name);
 				if (item?.expandedField) {
 					bindings.fields.push({ kind: 'direct', field: name, ...item.expandedField, name: name.segments[0] });
@@ -631,8 +671,10 @@ class SelectResolver {
 			}
 		}
 		if (visible.section === 'index-by' && name.kind === 'name' && this.metadata) {
-			const resolved = await bindField(name, visible, this.metadata);
-			await this.values?.field(name, visible, resolved);
+			const typed = this.facts.has('expressionBindings') || this.facts.has('memberAccesses');
+			const resolved = await bindField(name, visible, this.metadata, typed);
+			this.values?.deferField(name, visible, resolved, typed);
+			if (this.facts.has('expressionBindings') || this.facts.has('memberAccesses') && resolved.basis?.path) { await this.values?.get(name); }
 			if (resolved.problem) { this.addNameProblem(name, visible.section, resolved.problem); }
 			const key = fieldKey(name, new Map([[name, resolved.binding]]));
 			if (key !== undefined && projection.items.some(item => projectedFieldKey(item) === key)) {
@@ -697,37 +739,9 @@ function wildcardColumns(source: Source): readonly QueryIdentifier[] {
 	}))];
 }
 
-function selectColumns(branches: readonly QueryScope[]): QueryColumns {
+function selectColumns(branches: readonly QueryScope[], metadata?: QueryMetadata): QueryColumns {
 	const [first, ...rest] = branches.map(branch => branch.projection.columns);
-	return mergeQueryColumnTypes(first, rest);
-}
-
-export function mergeQueryColumnTypes(columns: QueryColumns, others: readonly QueryColumns[], append = false): QueryColumns {
-	if (!others.length || !columns.details) { return columns; }
-	return {
-		...columns,
-		details: columns.details.map(({ type, valueType, origins, ...detail }) => {
-			const { position } = detail;
-			if (position === undefined) { return { ...detail, type, valueType, origins }; }
-			const branches = others.map(other => other.details?.find(column => column.position === position));
-			const common = commonColumnType([type, ...branches.map(branch => branch?.type)]);
-			const values = valueType && [valueType, ...branches.map(branch => branch?.valueType ?? unknownQueryType)];
-			return { ...detail, ...(common !== undefined && { type: common }),
-				...(values && { valueType: mergeValueTypes(values, append),
-					origins: [...origins ?? [], ...branches.flatMap(branch => branch?.origins ?? [])] }) };
-		}),
-	};
-}
-
-function mergeValueTypes(types: readonly MetadataValueType[], append: boolean): MetadataValueType {
-	const first = types[0];
-	const compatible = append ? types.every(type => type.alternatives.every(value => first.alternatives.some(other => other.key === value.key))) :
-		new Set(types.flatMap(type => type.alternatives.filter(value => value.kind === 'primitive').map(value => value.key))).size <= 1 &&
-		types.every(type => type.alternatives.every(value => ['reference', 'primitive', 'null', 'undefined'].includes(value.kind)));
-	const different = types.some(type => type.alternatives.length !== first.alternatives.length ||
-		type.alternatives.some(value => !first.alternatives.some(other => other.key === value.key)));
-	return unionTypes(compatible && different && !append ? [...types, queryNullType] : types,
-		compatible ? [] : [incompleteType('query-column-conversion', 'Тип результата объединения или добавления не подтверждён.')]);
+	return mergeQueryColumnTypes(first, rest, false, metadata?.columns);
 }
 
 function tableFields(fields: readonly QueryTableField[]): ReadonlyMap<string, QueryTableField | null> {

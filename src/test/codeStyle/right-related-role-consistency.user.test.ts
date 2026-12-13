@@ -63,7 +63,7 @@ suite('Code Style: right-related-role-consistency', () => {
 	test('Манифест и применимость к старшим ролям', () => {
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion, script.apiVersion],
-			['right-related-role-consistency', 'Согласованность прав связанных ролей', '1.0.0', '0.9.40-rev7', 2]);
+			['right-related-role-consistency', 'Согласованность прав связанных ролей', '1.1.0', '0.9.40-rev9', 2]);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
 		assert.deepEqual(script.requires, ['metadata.list', 'metadata.roleRights', 'checkCancellation']);
 		assert.deepEqual(script.sourceKinds, ['metadata']);
@@ -83,15 +83,21 @@ suite('Code Style: right-related-role-consistency', () => {
 			[edit, read, [read, edit, add]], [add, edit, [add, read, edit]], [add, read, [read, add]],
 			[edit, read, [edit, read]], [add, edit, [edit, add]], [ruEdit, ru, [ru, ruEdit]], [ruAdd, ruEdit, [ru, ruEdit, ruAdd]],
 		] as const) {
-			assert.deepEqual(await run(target, [...objects], younger), { issues: [], unverifiedPropertyKeys: [] });
+			const result = await run(target, [...objects], younger);
+			assert.ok('issues' in result);
+			assert.deepEqual(result.issues, []);
+			assert.deepEqual(result.unverifiedPropertyKeys, []);
+			assert.ok(!result.unchecked?.length);
 		}
 		for (const objects of [[edit], [edit, role('ЧтениеGoods'), role('readGoods'), role('Readgoods'), role('ReadGoodsX'),
 			role('ReadGoods', 'cfe'), role('Read')]]) {
 			const result = await run(edit, objects);
 			assert.deepEqual('issues' in result ? result.issues : result, []);
 		}
-		assert.deepEqual(await run(add, [read, add], undefined, 'partial'), { status: 'skipped' });
-		assert.deepEqual(await run(edit, [read, edit, role(read.name, 'cf', 'duplicate')]), { status: 'skipped' });
+		assert.deepEqual(await run(add, [read, add], undefined, 'partial'), { issues: [], unchecked: [{ code: 'partial', reason: 'Неполный состав' }] });
+		assert.deepEqual(await run(edit, [read, edit, role(read.name, 'cf', 'duplicate')]), {
+			issues: [], unchecked: [{ code: 'related-role-ambiguous', reason: 'Не подтверждена однозначная связанная роль.' }],
+		});
 	});
 
 	test('Сравнивает выдачу по ключу и сохраняет только подтверждённые замечания', async () => {
@@ -100,21 +106,21 @@ suite('Code Style: right-related-role-consistency', () => {
 		]);
 		assert.ok('issues' in result);
 		assert.deepEqual(result.issues.map(issue => issue.anchor).sort(), ['Goods/Delete', 'Sale/Post']);
-		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), ['Goods/Read', 'Sale/Read', 'partial']);
+		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), ['Goods/Read', 'Sale/Read']);
 		for (const issue of result.issues) {
 			assert.deepEqual(issue.location, location(edit.name));
 			for (const text of [edit.name, read.name, ...issue.anchor!.split('/')]) { assert.ok(issue.message.includes(text), issue.message); }
 		}
 		assert.deepEqual(await run(edit, [read, edit], read, '', [
 			[goods, 'Delete', true, true], [sale, 'Post', false, false], [goods, 'Read', 'unknown', true], [sale, 'Read', false, undefined],
-		]), { issues: [], unverifiedPropertyKeys: [] });
+		]), { issues: [], unverifiedPropertyKeys: [], unchecked: [] });
 		const unknown = await run(edit, [read, edit], read, 'noCatalog');
 		assert.ok('issues' in unknown && unknown.unverifiedPropertyKeys?.length && !unknown.issues.length);
 	});
 
 	test('Пропуски, ошибка и отмена до и после ожиданий', async () => {
-		assert.deepEqual(await run(edit, [read, edit], undefined, 'skipList'), { status: 'skipped' });
-		assert.deepEqual(await run(edit, [read, edit], read, 'skipRights'), { status: 'skipped' });
+		assert.deepEqual(await run(edit, [read, edit], undefined, 'skipList'), { issues: [], unchecked: [{ code: 'role-inventory-unavailable', reason: 'Нет данных' }] });
+		assert.deepEqual(await run(edit, [read, edit], read, 'skipRights'), { issues: [], unchecked: [{ code: 'role-rights-unavailable', reason: 'Нет данных' }] });
 		await assert.rejects(run(edit, [read, edit], read, 'error'), /Ошибка чтения/);
 		for (const mode of ['cancel0', 'cancel1', 'cancel2', 'cancel3']) {
 			await assert.rejects(run(edit, [read, edit], read, mode), new RegExp(mode));

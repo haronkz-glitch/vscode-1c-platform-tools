@@ -6,8 +6,8 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'virtual-table-filters',
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev8',
+	version: '1.2.0',
+	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation'],
 	title: 'Перенос условий отбора в параметры виртуальных таблиц',
 	description: 'Находит условия ГДЕ и ПО, которые можно передать в параметры виртуальных таблиц регистров с сохранением результата запроса.',
@@ -55,7 +55,7 @@ const documentation = `В статических запросах сохранё
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.1.0. Ссылочные и строковые альтернативы, а также объявления характеристик берутся из общего типа поля.';
+const changes = 'Версия 1.2.0. Запрашивает сведения об условиях, соединениях и виртуальных таблицах.';
 //#endregion
 
 //#region Модель запроса
@@ -78,7 +78,7 @@ const changes = 'Версия 1.1.0. Ссылочные и строковые а
  * @typedef {Omit<Fact, 'fields'> & { fields: readonly DirectField[] }} DirectFact
  * @typedef {{ condition: Condition, fact: DirectFact, operands: Map<Operand['expression'], Operand['possibleSourceIds']>,
  *   memberships: Map<Expression, Membership> }} Entry
- * @typedef {{ scopes: Map<Scope['branch'], Scope>, tempTables: Set<number>, unwrap: Unwrap }} ScopeIndex
+ * @typedef {{ scopes: Map<Scope['branch'], Scope>, tempTables: Set<number>, unwrap: Unwrap, incomplete: () => void }} ScopeIndex
  * @typedef {NonNullable<ReturnType<typeof candidateFor>>} Candidate
  */
 
@@ -132,9 +132,9 @@ function independentValue(expression, unwrap) {
  * @param {string} objectKind
  * @param {string} table
  * @param {Parameters} parameters
- * @param {Unwrap} unwrap
+ * @param {ScopeIndex} index
  */
-function parameterForField(column, objectKind, table, parameters, unwrap) {
+function parameterForField(column, objectKind, table, parameters, index) {
 	const name = column.name.toLowerCase();
 	if (column.kind === 'dimension' && (!column.source || column.source.toLowerCase() === name)) {
 		return table !== 'оборотыдткт' || column.balance === true ? 'condition' : undefined;
@@ -145,7 +145,7 @@ function parameterForField(column, objectKind, table, parameters, unwrap) {
 	}
 	if (objectKind !== 'accountingRegister' || !aggregateTables.has(table)) { return undefined; }
 	if (accounts.has(name)) { return accounts.get(name); }
-	if (name === 'субконто1' && knownSubaccountKind(parameters.get('extDimensions')?.argument, column, unwrap)) {
+	if (name === 'субконто1' && knownSubaccountKind(parameters.get('extDimensions')?.argument, column, index)) {
 		return 'condition';
 	}
 	return undefined;
@@ -154,16 +154,16 @@ function parameterForField(column, objectKind, table, parameters, unwrap) {
 /**
  * @param {Parameter['argument'] | undefined} argument
  * @param {Column} column
- * @param {Unwrap} unwrap
+ * @param {ScopeIndex} index
  */
-function knownSubaccountKind(argument, column, unwrap) {
+function knownSubaccountKind(argument, column, { unwrap, incomplete }) {
 	const value = unwrap(argument);
 	if (value?.kind !== 'literal' || value.literalKind !== 'predefined-value' || value.name.segments.length !== 3) { return false; }
 	const [kind, chart, name] = value.name.segments.map(segment => segment.text.toLowerCase());
-	return (kind === 'планвидовхарактеристик' || kind === 'chartofcharacteristictypes') &&
-		name !== 'пустаяссылка' && name !== 'emptyref' &&
-		column.valueType?.declaration.entries.some(({ definition }) =>
-			definition?.kind === 'characteristic' && definition.name.toLowerCase() === chart) === true;
+	if (kind !== 'планвидовхарактеристик' && kind !== 'chartofcharacteristictypes' || name === 'пустаяссылка' || name === 'emptyref') { return false; }
+	const entries = column.valueType?.declaration.entries;
+	if (!entries?.length && !column.valueType?.complete) { incomplete(); }
+	return entries?.some(({ definition }) => definition?.kind === 'characteristic' && definition.name.toLowerCase() === chart) === true;
 }
 //#endregion
 
@@ -194,9 +194,13 @@ function simpleMembership(membership, { scopes, tempTables }) {
 
 /**
  * @param {Column | undefined} column
+ * @param {(type: import('../docs/code-style-authoring/code-style').MetadataTypeAlternative) => boolean} matches
+ * @param {ScopeIndex['incomplete']} incomplete
  */
-function reference(column) {
-	return column?.valueType?.alternatives.some(type => type.kind === 'reference') === true;
+function matchesType(column, matches, incomplete) {
+	if (column?.valueType?.alternatives.some(matches)) { return true; }
+	if (column && !column.valueType?.complete) { incomplete(); }
+	return false;
 }
 
 /**
@@ -205,7 +209,7 @@ function reference(column) {
  * @param {boolean} specialAccount
  */
 function candidatePredicate({ fact, operands, memberships }, scopeIndex, specialAccount) {
-	const { unwrap } = scopeIndex;
+	const { unwrap, incomplete } = scopeIndex;
 	/** @type {Map<Expression, Column>} */
 	const fields = new Map(fact.fields.map(binding => [binding.field, binding.column]));
 	let subqueries = 0;
@@ -213,6 +217,8 @@ function candidatePredicate({ fact, operands, memberships }, scopeIndex, special
 	const field = operand => fields.get(unwrap(operand));
 	/** @param {Expression} operand */
 	const independent = operand => operands.get(operand)?.length === 0 && independentValue(operand, unwrap);
+	/** @param {Column | undefined} column */
+	const reference = column => matchesType(column, type => type.kind === 'reference', incomplete);
 
 	/**
 	 * @param {Expression} expression
@@ -245,8 +251,8 @@ function candidatePredicate({ fact, operands, memberships }, scopeIndex, special
 			case 'between': return !specialAccount && !!field(node.left) && independent(node.lower) && independent(node.upper);
 			case 'like': {
 				const column = field(node.left);
-				return !specialAccount && !!column && column.valueType?.alternatives.some(type => type.name === 'xs:string') === true &&
-					independent(node.pattern) && (!node.escape || independent(node.escape));
+				return !specialAccount && independent(node.pattern) && (!node.escape || independent(node.escape)) &&
+					matchesType(column, type => type.name === 'xs:string', incomplete);
 			}
 			case 'reference-check': return !specialAccount && reference(field(node.left));
 			case 'null-check': return !specialAccount && Boolean(field(node.left));
@@ -292,7 +298,7 @@ function candidateFor(access, table, parameters, entry, scopeIndex) {
 	if (!access.schema || !access.parameters) { return undefined; }
 	const { objectKind } = access.schema;
 	/** @param {DirectField} binding */
-	const fieldParameter = ({ column }) => parameterForField(column, objectKind, table, parameters, scopeIndex.unwrap);
+	const fieldParameter = ({ column }) => parameterForField(column, objectKind, table, parameters, scopeIndex);
 	const kind = fieldParameter(fact.fields[0]);
 	if (!kind) { return undefined; }
 	const parameter = parameters.get(kind);
@@ -491,11 +497,12 @@ function filterEntries(conditions, checkCancellation) {
  * @param {import('../docs/code-style-authoring/code-style').QuerySemanticPackage} queryPackage
  * @param {string} uri
  * @param {Context} context
+ * @param {ScopeIndex['incomplete']} incomplete
  */
-function checkPackage(queryPackage, uri, { checkCancellation, unwrapQueryGroups }) {
+function checkPackage(queryPackage, uri, { checkCancellation, unwrapQueryGroups }, incomplete) {
 	const scopes = new Map(queryPackage.scopes.map(scope => [scope.branch, scope]));
 	const tempTables = new Set(queryPackage.tempTables.filter(state => state.columns.complete).map(state => state.id));
-	const scopeIndex = { scopes, tempTables, unwrap: unwrapQueryGroups };
+	const scopeIndex = { scopes, tempTables, unwrap: unwrapQueryGroups, incomplete };
 	const issues = [];
 	for (const scope of queryPackage.scopes) {
 		checkCancellation();
@@ -505,6 +512,7 @@ function checkPackage(queryPackage, uri, { checkCancellation, unwrapQueryGroups 
 		for (const access of scope.sources) {
 			checkCancellation();
 			const schema = access.schema;
+			if ((access.source.kind === 'virtual-table' || schema?.kind === 'virtual') && (!schema?.complete || !access.parameters)) { incomplete(); }
 			if (schema?.kind !== 'virtual' || !access.parameters) { continue; }
 			entries ??= filterEntries(conditions, checkCancellation);
 			const sourceEntries = entries.get(access.id);
@@ -536,11 +544,13 @@ function checkPackage(queryPackage, uri, { checkCancellation, unwrapQueryGroups 
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeQuerySemantics({ metadata: true });
+	const result = await context.analyzeQuerySemantics({ facts: ['conditions'] });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
-	const issues = result.packages.flatMap(queryPackage => checkPackage(queryPackage, result.model.uri, context));
-	return issues.sort((a, b) => compareRanges(a.location.range, b.location.range));
+	let incomplete = false;
+	const issues = result.packages.flatMap(queryPackage => checkPackage(queryPackage, result.model.uri, context, () => { incomplete = true; }));
+	issues.sort((a, b) => compareRanges(a.location.range, b.location.range));
+	return incomplete ? { issues, unchecked: [{ code: 'query-conditions-incomplete', reason: 'Схема виртуальной таблицы или тип поля условия не подтверждены.' }] } : issues;
 }
 //#endregion
 

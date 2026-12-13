@@ -1,4 +1,4 @@
-import type { EffectiveRuleSettings, Issue, IssueLocation, PropertyCoverage, RuleCheckResult, RuleDefinition, RuleIssue, TargetDescriptor } from './types';
+import type { EffectiveRuleSettings, Issue, IssueLocation, PropertyCoverage, RuleCheckResult, RuleDefinition, RuleIssue, TargetDescriptor, UncheckedReason } from './types';
 import type { CompactIssue } from './targetData';
 import { completeIssue, validIssueLocation } from './completeIssue';
 import { compareText, stableIssueId } from './stableIdentity';
@@ -20,16 +20,40 @@ export function unpackRuleResult(raw: RuleCheckResult): PropertyCoverage & {
 	const skipped = 'status' in raw && raw.status === 'skipped';
 	const checkedPropertyKeys = 'checkedPropertyKeys' in raw ? raw.checkedPropertyKeys : undefined;
 	const unverifiedPropertyKeys = 'unverifiedPropertyKeys' in raw ? raw.unverifiedPropertyKeys : undefined;
+	const unchecked = 'unchecked' in raw ? raw.unchecked : undefined;
 	const entries = skipped ? [] : 'issues' in raw ? raw.issues : raw;
-	if (!Array.isArray(entries) || [checkedPropertyKeys, unverifiedPropertyKeys].some(keys =>
-		keys !== undefined && (!Array.isArray(keys) || !keys.every(key => typeof key === 'string' && key.trim())))) {
+	if (!Array.isArray(entries) || !validKeys(checkedPropertyKeys) || !validKeys(unverifiedPropertyKeys) ||
+		!validUnchecked(unchecked) || skipped && unchecked !== undefined) {
 		throw new Error('Некорректный результат проверки правила.');
 	}
 	const checked = new Set(checkedPropertyKeys);
 	if (unverifiedPropertyKeys?.some(key => checked.has(key))) {
 		throw new Error('Проверенное свойство помечено как непроверенное.');
 	}
-	return { entries, skipped, checked, checkedPropertyKeys, unverifiedPropertyKeys };
+	return { entries, skipped, checked, checkedPropertyKeys, unverifiedPropertyKeys, unchecked: normalizeUnchecked(unchecked) };
+}
+
+function validKeys(keys: unknown): boolean {
+	return keys === undefined || Array.isArray(keys) && keys.every(key => typeof key === 'string' && !!key.trim());
+}
+
+export function validUnchecked(value: unknown): value is readonly UncheckedReason[] | undefined {
+	return value === undefined || Array.isArray(value) && value.every(item => item &&
+		typeof item.code === 'string' && /^[a-z][a-z0-9-]*$/u.test(item.code) &&
+		typeof item.reason === 'string' && !!item.reason.trim() && validKeys(item.propertyKeys));
+}
+
+function normalizeUnchecked(value: readonly UncheckedReason[] | undefined): readonly UncheckedReason[] | undefined {
+	if (!value?.length) { return undefined; }
+	const groups = new Map<string, UncheckedReason>();
+	for (const { code, reason, propertyKeys } of value) {
+		const key = JSON.stringify([code, reason]);
+		const previous = groups.get(key);
+		const keys = propertyKeys && (!previous || previous.propertyKeys)
+			? [...new Set([...(previous?.propertyKeys ?? []), ...propertyKeys])] : undefined;
+		groups.set(key, { code, reason, ...(keys && { propertyKeys: keys }) });
+	}
+	return [...groups.values()];
 }
 
 export function normalizeIssues(raw: readonly RuleIssue[], rule: RuleDefinition, target: TargetDescriptor,

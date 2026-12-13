@@ -403,6 +403,9 @@ suite('Code Style: Planner', () => {
 						kind: 'module', path: script, fingerprint: fingerprint(script),
 					}]]) : undefined);
 				}
+				const provider = sources.get('bsl')!;
+				provider.readCommonModuleFlags = async () => ({ clientManagedApplication: true, clientOrdinaryApplication: false,
+					server: false, externalConnection: false });
 				const subject = workerPlanner();
 				try {
 					const calls = ['Message("hello");', 'PredefinedValue("Catalog.X.Default");'];
@@ -418,6 +421,7 @@ suite('Code Style: Planner', () => {
 						const before = await subject.scan(ids);
 						assert.deepStrictEqual(before.pairs.map(pair => pair.status), ['completed', 'completed'], JSON.stringify(before.errors));
 						assert.strictEqual(e.store.getIssues().length, count ? 1 : 0);
+						assert.equal(before.pairs.filter(pair => pair.unchecked?.some(reason => reason.code === 'common-module-flags')).length, count);
 						assert.strictEqual(e.store.tracksUri(uri), count > 0);
 						assert.strictEqual(e.store.knownSourceVersion(uri), undefined);
 						await e.write(descriptor, xml);

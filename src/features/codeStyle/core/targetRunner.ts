@@ -4,18 +4,20 @@ import { createBranchTracker } from '../analysis/bsl/branchTracker';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
 import type { BslAnalysisResult } from '../analysis/bsl/types';
 import { analyzeQueries } from '../analysis/sdbl/analyzeQueries';
-import { analyzeQuerySemantics } from '../analysis/sdbl/analyzeQuerySemantics';
+import { targetQuerySemantics } from './targetQuerySemantics';
 import { unwrapGroups } from '../analysis/sdbl/rowBounds';
-import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
+import type { QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact, QuerySemanticOptions } from '../analysis/sdbl/semanticTypes';
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/types';
 import { freezeSnapshot } from './freezeSnapshot';
 import { metadataMethods, metadataReference, rememberMetadataTypes } from './metadataApi';
-import { roleRightsResult } from './roleRights';
-import { validMetadataRef } from './targetData';
-import type { MetadataApi, MetadataObjectRef, MetadataResolvedTypeResult } from './types';
+import { metadataMemberTransport } from './metadataMemberTransport';
+import { roleRightsResult, validRoleRightsSelection, type RoleRightsSelection } from './roleRights';
+import { metadataRequestKey, validMetadataRef } from './targetData';
+import type { MetadataApi, MetadataObjectRef } from './types';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
-import type { CompactIssue, QueryTableRead, RequestSource, Resource, RoleRightsRead, RuleBinding, TargetData, WorkerPair } from './targetData';
+import { comparePlatformToolsVersions } from './ruleVersions';
+import type { CommonModuleFlagsRead, CompactIssue, RequestSource, Resource, RoleRightsRead, RuleBinding, SourceValue, TargetData, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, PairStatus, RuleContext,
 	RuleDefinition, RuleInput, TargetSnapshot } from './types';
 
@@ -75,9 +77,11 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let configuration: Promise<ConfigurationProperties> | undefined;
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
-	let querySemantics: Promise<QuerySemanticAnalysisResult> | undefined;
-	let queryMetadataSemantics: Promise<QueryMetadataAnalysisResult> | undefined;
-	const { moduleInfo, readCommonModuleFlags } = createModuleInfo(project, target);
+	const querySemantics = targetQuerySemantics(token, source);
+	const metadataReads = new Map<string, Promise<SourceValue>>();
+	const metadataTransport = metadataMemberTransport(source);
+	const { moduleInfo } = createModuleInfo(project, target);
+	let commonModuleFlags: Promise<CommonModuleFlagsRead> | undefined;
 	const knownMetadataTypes = new WeakSet<object>();
 	const related = new Map<string, Promise<DependencySnapshot>>();
 	for (const ref of rules) {
@@ -86,8 +90,9 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		const usedInputs = new Set<RuleInput>();
 		const usedRelatedUris = new Set<string>();
 		const usedRoleUris = new Set<string>();
-		let missingCommonModule: true | undefined;
-		let usedQueryMetadata: true | undefined;
+		let usedCommonModuleFlags: true | undefined;
+		const usedQueryReads = new Set<string>();
+		const usedMetadataReads = new Set<string>();
 		const pending = new Set<Promise<unknown>>();
 		const track = <T>(promise: Promise<T>): Promise<T> => {
 			pending.add(promise);
@@ -126,25 +131,28 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		}
 		function semantics(): Promise<QuerySemanticAnalysisResult>;
 		function semantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
-		function semantics(options?: { readonly metadata: true }): Promise<QuerySemanticAnalysisResult> {
-			return trackAnalysis(unsupportedQuery, () => {
-				if (options?.metadata !== true) {
-					return querySemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token));
-				}
-				usedQueryMetadata = true;
-				return queryMetadataSemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token,
-					async name => (await source(ruleId, { kind: 'readQueryTable', name }) as QueryTableRead).schema,
-					async (schema, field) => {
-						if (!schema.owner) { return undefined; }
-						const result = await source(ruleId, { kind: 'readQueryType', table: schema.name, field: field.name }) as MetadataResolvedTypeResult;
-						return result.status === 'ready' ? result.type : undefined;
-					},
-				)).then(result => {
-					rememberMetadataTypes(result, knownMetadataTypes);
-					return result;
-				});
+		function semantics<F extends QuerySemanticFact>(options: { readonly facts: readonly F[] }): Promise<QueryFactsAnalysisResult<F>>;
+		function semantics(options?: QuerySemanticOptions): Promise<QuerySemanticAnalysisResult> {
+			return trackAnalysis(unsupportedQuery, async () => {
+				const result = await querySemantics(ruleId, getQueryAnalysis, usedQueryReads, options);
+				rememberMetadataTypes(result, knownMetadataTypes);
+				return result;
 			});
 		}
+		const metadataSource: RequestSource = (id, request) => {
+			const key = metadataRequestKey(request);
+			if (!key) { return source(id, request); }
+			usedMetadataReads.add(key);
+			let result = metadataReads.get(key);
+			if (!result) {
+				result = metadataTransport(id, request).then(freezeSnapshot).catch(error => {
+					if (sourceError(error).code === 'cancelled') { metadataReads.delete(key); }
+					throw error;
+				});
+				metadataReads.set(key, result);
+			}
+			return result;
+		};
 		function readRelated(requested: string): Promise<DependencySnapshot>;
 		function readRelated(requested: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
 		function readRelated(requested: string, options?: { readonly optional: true }): Promise<DependencySnapshot | undefined> {
@@ -166,32 +174,54 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		try {
 			assertActive();
 			const rule = load(ref);
+			const revision9 = (comparePlatformToolsVersions(rule.minPlatformToolsVersion, '0.9.40-rev9') ?? -1) >= 0;
 			const context: RuleContext = {
 				project, target, sourceVersion, settings: freezeSnapshot(settings), cancellation,
 				checkCancellation, moduleInfo, createBranchTracker, unwrapQueryGroups,
-				readCommonModuleFlags: () => track(readCommonModuleFlags(readRelated, () => { missingCommonModule = true; })),
+				readCommonModuleFlags: () => track((async () => {
+					assertActive();
+					if (moduleInfo().kind !== 'common') { return undefined; }
+					usedCommonModuleFlags = true;
+					commonModuleFlags ??= (source(ruleId, { kind: 'readCommonModuleFlags' }) as Promise<CommonModuleFlagsRead>).then(freezeSnapshot);
+					const { flags } = await commonModuleFlags;
+					if (!revision9 && (!flags || [flags.clientManagedApplication, flags.clientOrdinaryApplication, flags.server,
+						flags.externalConnection].includes(undefined))) {
+						throw new SourceDataError('ruleApiMigrationRequired', 'Обновите скрипт правила для работы с неполными флагами общего модуля в 0.9.40-rev9.');
+					}
+					return flags;
+				})()),
 				read: () => track(read()),
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
 				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
 				analyzeQuerySemantics: semantics,
 				metadata: Object.freeze<MetadataApi>({
-					...metadataMethods(target, ruleId, source, knownMetadataTypes, assertActive, track),
-					roleRights: (...args: [] | [MetadataObjectRef]) => track((async () => {
+					...metadataMethods(target, ruleId, metadataSource, knownMetadataTypes, assertActive, track, rule.minPlatformToolsVersion),
+					roleRights: (...args: [] | [MetadataObjectRef | RoleRightsSelection] | [MetadataObjectRef, RoleRightsSelection]) => track((async () => {
 						assertActive();
-						const object = args[0];
-						if (target.sourceKind !== 'metadata' || (args.length ? args.length !== 1 || !validMetadataRef(object!) :
+						const currentRoleSelection = args.length === 1 && validRoleRightsSelection(args[0]);
+						const object = currentRoleSelection ? undefined : args[0] as MetadataObjectRef | undefined;
+						const selection = currentRoleSelection ? args[0] as RoleRightsSelection : args[1];
+						if (args.length > 2 || selection !== undefined && !validRoleRightsSelection(selection)) {
+							throw new Error('Некорректный отбор прав роли.');
+						}
+						if (target.sourceKind !== 'metadata' || (args.length && !currentRoleSelection ? !validMetadataRef(object!) :
 							target.isSourceRoot || target.objectType !== 'Role')) {
 							return freezeSnapshot({ status: 'skipped' as const, reason: 'Роль недоступна.' });
 						}
 						const ref = object && metadataReference(object);
-						const key = JSON.stringify(typeof ref === 'string' ? ref.toLowerCase() : ref ?? null);
+						const normalized = selection && { names: [...new Set(selection.names.map(name => name.toLowerCase()))].sort() };
+						const key = JSON.stringify([typeof ref === 'string' ? ref.toLowerCase() : ref ?? null, normalized]);
 						let read = rights.get(key);
 						if (!read) {
-							read = (source(ruleId, { kind: 'readRoleRights', ...(ref && { object: ref }) }) as Promise<RoleRightsRead>).then(freezeSnapshot);
+							read = (source(ruleId, { kind: 'readRoleRights', ...(ref && { object: ref }),
+								...(normalized && { selection: normalized }) }) as Promise<RoleRightsRead>).then(freezeSnapshot);
 							rights.set(key, read);
 						}
 						const { snapshot, uris } = await read;
 						assertActive();
+						if (!revision9 && snapshot.status === 'ready' && snapshot.incomplete?.key === 'role-rights-source-unverified') {
+							throw new SourceDataError('ruleApiMigrationRequired', 'Обновите скрипт правила для работы с неполными правами роли в 0.9.40-rev9.');
+						}
 						for (const uri of uris) { usedRoleUris.add(uri); }
 						return roleRightsResult(snapshot, assertActive);
 					})()),
@@ -207,7 +237,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			const raw = await rule.check(Object.freeze(context));
 			await Promise.all(pending);
 			assertActive();
-			const { entries, skipped, checked, checkedPropertyKeys, unverifiedPropertyKeys } = unpackRuleResult(raw);
+			const { entries, skipped, checked, checkedPropertyKeys, unverifiedPropertyKeys, unchecked } = unpackRuleResult(raw);
 			const uris = new Set<string>();
 			for (const entry of entries) {
 				uris.add(entry.location.uri);
@@ -223,8 +253,11 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			results.push({ ...base, status: skipped ? 'skipped' : 'completed', issues,
 				checkedPropertyKeys: checkedPropertyKeys && [...checked],
 				unverifiedPropertyKeys: unverifiedPropertyKeys && [...new Set(unverifiedPropertyKeys)],
+				...(unchecked && { unchecked }),
 				usedInputs: [...usedInputs], usedRelatedUris: [...usedRelatedUris],
-				...(usedQueryMetadata && { usedQueryMetadata }), ...(usedRoleUris.size && { usedRoleUris: [...usedRoleUris] }), ...(missingCommonModule && { missingCommonModule }) });
+				...(usedQueryReads.size && { usedQueryReads: [...usedQueryReads] }),
+				...(usedMetadataReads.size && { usedMetadataReads: [...usedMetadataReads] }), ...(usedRoleUris.size && { usedRoleUris: [...usedRoleUris] }),
+				...(usedCommonModuleFlags && { usedCommonModuleFlags }) });
 		} catch (error) {
 			await Promise.allSettled(pending);
 			const resolved = token.isCancellationRequested || cancellation.isCancellationRequested

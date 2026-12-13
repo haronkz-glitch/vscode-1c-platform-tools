@@ -5,8 +5,8 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.0.1',
-	minPlatformToolsVersion: '0.9.40-rev2',
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker'],
 	id: 'bsp-user-messages',
 	title: 'Сообщения пользователю через БСП',
@@ -56,7 +56,7 @@ const documentation = `В коде BSL отмечается имя вызова 
 //#endregion
 
 //#region Изменения
-const changes = '1.0.1 — сокращён разбор соседних токенов при поиске вызовов и конструкторов сообщений.';
+const changes = '1.1.0 — контексты общего модуля получаются из штатных свойств, неизвестные флаги видны в сводке.';
 //#endregion
 
 //#region Параметры
@@ -106,6 +106,8 @@ const moduleContexts = new Map([
 /** @param {import('../docs/code-style-authoring/code-style').CommonModuleFlags | undefined} flags */
 function commonModuleContext(flags) {
 	const client = flags?.clientManagedApplication || flags?.clientOrdinaryApplication;
+	if (flags?.server === undefined || !client &&
+		(flags?.clientManagedApplication === undefined || flags?.clientOrdinaryApplication === undefined)) { return undefined; }
 	return (client ? CLIENT : 0) | (flags?.server ? SERVER : 0);
 }
 //#endregion
@@ -192,6 +194,7 @@ async function check(context) {
 	let annotation;
 	let routineContext;
 	const issues = [];
+	let contextUnchecked = false, flagsRead = false;
 	for (let index = 0; index < tokens.length; index++) {
 		checkCancellation();
 		const token = tokens[index];
@@ -220,9 +223,13 @@ async function check(context) {
 		if (!replacement) { continue; }
 		let sides = routineContext ?? defaultContext;
 		if (sides === undefined) {
-			const flags = await context.readCommonModuleFlags();
-			checkCancellation();
-			sides = defaultContext = commonModuleContext(flags);
+			if (!flagsRead) {
+				flagsRead = true;
+				defaultContext = commonModuleContext(await context.readCommonModuleFlags());
+				checkCancellation();
+			}
+			contextUnchecked ||= defaultContext === undefined;
+			sides = defaultContext ?? 0;
 		}
 		const effectiveSides = branch === BOTH ? sides : ((sides || BOTH) & branch) || sides;
 		issues.push({
@@ -230,7 +237,8 @@ async function check(context) {
 			location: { uri, range: token.range },
 		});
 	}
-	return issues;
+	return contextUnchecked ? { issues, unchecked: [{ code: 'common-module-flags',
+		reason: 'Не подтверждены клиентский и серверный контексты общего модуля.' }] } : issues;
 }
 //#endregion
 

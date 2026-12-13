@@ -2,19 +2,21 @@ import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { METADATA_TYPES, moduleFile, objectFile, typeDirectory, type ModuleKind } from '../../../shared/objectPaths';
 import { declaredMembers, memberNodes, type DeclaredMember } from '../analysis/metadata/metadataMembers';
-import { declareType, objectType, resolveValueType, typeDescription, typeRecord, valueType, type MetadataTypeLookup } from '../analysis/metadata/resolveTypes';
-import type { MetadataMember, MetadataTypeAlternative, MetadataTypeComposition, MetadataTypeDescription } from '../analysis/metadata/valueTypes';
+import { declareType, objectType, resolveValueType, supportsObjectRepresentation, typeCompositions, typeDescription, typeRecord, valueType, type MetadataTypeLookup } from '../analysis/metadata/resolveTypes';
+import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription } from '../analysis/metadata/valueTypes';
 import { hasAdoptedProperties, isAdopted } from '../../metadata/isAdopted';
 import { ensureMdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { runtimeSalt } from '../../metadata/mdSparrowCache';
 import { persistedVersion, SourceDataError } from '../core/sourceVersion';
-import type { MetadataApi, MetadataDirection, MetadataMembersResult, MetadataObjectIdentity, MetadataObjectRef, MetadataProperties, MetadataPropertiesReadResult,
-	MetadataRelationsReadResult, MetadataResolvedTypeResult, ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
+import { validMetadataRef } from '../core/targetData';
+import type { MetadataApi, MetadataDirection, MetadataMembersReadResult, MetadataMembersSelection, MetadataObjectIdentity, MetadataObjectRef,
+	MetadataProperties, MetadataPropertiesReadResult, MetadataPropertiesSelection, MetadataRelationsReadResult, MetadataResolvedTypeResult,
+	MetadataTypeAddress, ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
 import { baseConfiguration, bslSource } from './metadataOwnership';
 import { normalizeMetadataObjectType } from '../../metadata/metadataObjectSectionProfiles';
 import { bslStandardAttributes } from './bslStandardAttributes';
 import { queryTableObjectKind } from '../../metadata/queryObjectKinds';
-import { readGeneratedTypes, readMetadataInheritance, readTypeDefinition } from './metadataGeneratedTypes';
+import { metadataCompositionIncomplete as incomplete, projectMembers } from './metadataMemberProjection';
 import type { MetadataSourceProvider } from './metadataSource';
 import { filePath, fileUri, prepareProjectSources, sameFile } from './projectSource';
 import { addItem, metadataSource, order, resolve, stale, type Index, type Item } from './metadataInventory';
@@ -35,12 +37,8 @@ type Composition = Index & {
 	consumers: WeakMap<object, Promise<Relations>>;
 	roots: readonly SourceRef[];
 	layers: ReadonlyMap<string, readonly Item[]>;
-	generated: Map<string, Entry<readonly [string, MetadataTypeAlternative][]>>;
-	definitions: Map<string, Entry<MetadataTypeDescription | undefined>>;
-	inheritance: Map<string, Entry<Awaited<ReturnType<typeof readMetadataInheritance>>>>;
 };
 const registers = new Set(['InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister']);
-const incomplete = { key: 'metadata-composition', reason: 'Не подтверждён состав источников или действующие свойства метаданных.' };
 const unavailable = { status: 'skipped' as const, reason: 'Объект метаданных отсутствует или неоднозначен.' };
 const moduleKinds: readonly ModuleKind[] = ['object', 'manager', 'recordSet', 'valueManager', 'command', 'module'];
 const kindsByDirectory = new Map(METADATA_TYPES.map(kind => {
@@ -70,6 +68,7 @@ function confirmed(composition: Composition, item: Item): boolean {
 export class MetadataObjectSource {
 	private readonly inventories = new WeakMap<ProjectRef, Map<string, Entry<Composition>>>();
 	private readonly sessions = new WeakMap<object, Promise<Composition | undefined>>();
+	private readonly memberTypes = new WeakMap<object, Map<string, { result: Promise<MetadataMember>; uris: Set<string> }>>();
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
 		private readonly revision: (projectKey: string) => number) {}
@@ -85,23 +84,31 @@ export class MetadataObjectSource {
 		if (!composition) { return unavailable; }
 		const local = composition.layers.get(module.fullName.toLowerCase())?.find(item => item.object.sourceKey === source.key);
 		if (!local) { return unavailable; }
-		const layers = isAdopted(local.target.objectBelonging) &&
-			await this.memberLayers(composition, local.object, source.key, fileVersion, token);
-		if (layers === undefined) { return unavailable; }
-		return { status: 'ready', object: layers ? layers.owner.object : local.object, moduleKind: module.moduleKind, complete: true };
+		const complete = !isAdopted(local.target.objectBelonging);
+		return { status: 'ready', object: local.object, moduleKind: module.moduleKind, complete, ...(!complete && { incomplete }) };
 	}
 
-	async type(project: ProjectRef, target: TargetDescriptor, description: MetadataTypeDescription, fileVersion: FileVersion,
+	async type(project: ProjectRef, target: TargetDescriptor, description: MetadataTypeDescription | MetadataTypeAddress, fileVersion: FileVersion,
 		token: Token, consumer?: object, compositions?: readonly MetadataTypeComposition[], owner?: MetadataObjectIdentity): Promise<MetadataResolvedTypeResult> {
-		const composition = await this.composition(project, target, fileVersion, token, consumer);
-		if (!composition) { return unavailable; }
-		const source = bslSource(project, target);
-		const file = source && filePath(target.uri);
-		const base = owner ?? (source && file ? moduleOwner(source, file)?.fullName : `${target.objectType}.${target.name}`);
-		const item = base && (await this.memberLayers(composition, base, source && source.key, fileVersion, token))?.owner;
-		const type = await resolveValueType(description, this.typeLookup(project, composition, fileVersion, token, source && source.key,
-			item || undefined, description, compositions), compositions);
-		if (composition.revision !== this.revision(project.key)) { stale(); }
+		let pending: Promise<Composition | undefined> | undefined;
+		const composition = () => pending ??= this.composition(project, target, fileVersion, token, consumer);
+		if ('representation' in description) {
+			const { object, representation } = description;
+			const snapshot = await composition();
+			const ref = validMetadataRef(object) ? object : object.kind + '.' + object.name;
+			const item = snapshot && resolve(snapshot, ref);
+			const resolved = item?.object;
+			const known = resolved && supportsObjectRepresentation(representation, resolved) &&
+				(typeof ref !== 'string' || !isAdopted(item.target.objectBelonging));
+			const complete = !!known && (typeof ref !== 'string' || !!snapshot && confirmed(snapshot, item));
+			const type = valueType(undefined, known ? [objectType(representation, resolved)] : [], complete ? [] : [incomplete]);
+			return { status: 'ready', type, complete, ...(!complete && { incomplete }) };
+		}
+		const ownerVersion = compositions?.length && owner ? await fileVersion(owner.uri) : undefined;
+		const type = await resolveValueType(description, this.typeLookup(project, composition, fileVersion, token), compositions);
+		if (ownerVersion && await persistedVersion(owner!.uri) !== ownerVersion) { stale(); }
+		const snapshot = await pending;
+		if (snapshot && snapshot.revision !== this.revision(project.key)) { stale(); }
 		return { status: 'ready', type, complete: type.complete, incomplete: type.incomplete[0] };
 	}
 
@@ -116,186 +123,160 @@ export class MetadataObjectSource {
 	}
 
 	async members(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef, section: string | undefined,
-		fileVersion: FileVersion, token: Token, consumer?: object): Promise<MetadataMembersResult> {
+		fileVersion: FileVersion, token: Token, consumer?: object, selection?: MetadataMembersSelection): Promise<MetadataMembersReadResult> {
 		const composition = await this.composition(project, target, fileVersion, token, consumer);
 		if (!composition) { return unavailable; }
-		const sourceKey = target.sourceKind === 'bsl' ? target.sourceKey : undefined;
-		const layer = await this.memberLayers(composition, ref, sourceKey, fileVersion, token);
-		if (!layer) {
-			return typeof ref !== 'string' && resolve(composition, ref) ?
-				{ status: 'ready', members: [], complete: false, incomplete } : unavailable;
-		}
-		const { owner: item } = layer;
+		const item = resolve(composition, ref);
+		if (!item) { return unavailable; }
 		const owner = item.object;
+		let complete = confirmed(composition, item) && composition.unconfirmedSources.size === 0;
 		const version = await fileVersion(owner.uri);
-		const properties = await this.read(project, composition, item, version, token, !confirmed(composition, item));
-		if (!properties) { return { status: 'ready', members: [], complete: false, incomplete }; }
-		const declared = declaredMembers(properties, section);
-		let complete = layer.complete;
-		if (section === undefined) {
+		const properties = await this.read(project, composition, item, version, token, !complete);
+		const adopted = isAdopted(item.target.objectBelonging) ||
+			hasAdoptedProperties(properties, properties?.scalars, properties?.[owner.kind[0].toLowerCase() + owner.kind.slice(1)]);
+		const local = declaredMembers(properties, section, adopted);
+		const declared: DeclaredMember[] = local.fields.map(field => ({ ...field, compositions: properties?.typeCompositions }));
+		complete &&= !!properties && !adopted && local.complete;
+		if (properties && section === undefined) {
 			const group = owner.kind[0].toLowerCase() + owner.kind.slice(1);
+			let standardProperties: Readonly<Record<string, unknown>> = { ...typeRecord(properties[group]), ...properties.register };
+			if (!adopted && owner.kind === 'Document' && standardProperties.numerator &&
+				(!selection || selection.select === 'names' || selection.names.some(name => /^(?:номер|number)$/iu.test(name)))) {
+				const { numberLength, numberType } = await this.numberingProperties(project, composition, standardProperties.numerator, fileVersion, token);
+				standardProperties = { ...standardProperties, numberLength, numberType };
+			}
+			const standards = bslStandardAttributes(owner.kind, owner.name, standardProperties);
 			const common: DeclaredMember[] = [];
-			complete = await this.commonMembers(project, composition, owner, common, fileVersion, token) && complete;
-			const standards = bslStandardAttributes(owner.kind, owner.name, { ...typeRecord(properties[group]), ...properties.register });
-			complete &&= standards.complete;
-			declared.unshift(...standards.fields.map(field =>
-				({ name: field.name, aliases: field.aliases, kind: 'standardAttribute' as const, description: { types: field.types } })), ...common);
+			if (adopted) { declared.unshift(...standards.fields.filter(field => field.aliases.includes('Ref'))); }
+			else {
+				await this.commonMembers(project, composition, owner, common, fileVersion, token, selection);
+				complete &&= standards.complete;
+				declared.unshift(...standards.fields, ...common);
+			}
 		}
-		for (const addition of layer.additions) {
-			const extraVersion = await fileVersion(addition.object.uri);
-			const properties = await this.read(project, composition, addition, extraVersion, token, true);
-			if (!properties) { complete = false; continue; }
-			declared.push(...declaredMembers(properties, section, true).map(member => ({ ...member, originObject: addition.object })));
-			if (await persistedVersion(addition.object.uri) !== extraVersion) { stale(); }
-		}
-		const members = new Map<string, MetadataMember>();
-		for (const field of declared) {
+		const result = await projectMembers(declared, complete, selection, field => this.memberType(consumer,
+			JSON.stringify([owner.sourceKey, owner.targetKey, section, version, field.originObject?.targetKey, field.kind, field.name, field.aliases]),
+			fileVersion, async recordVersion => {
 			checkCancellation(token);
+			const lookup = this.typeLookup(project, async () => composition, recordVersion, token);
+			const description = field.description();
 			const type = field.kind === 'table' ? valueType(undefined, [objectType('table', owner, field.name)]) :
-				await resolveValueType(field.description, this.typeLookup(project, composition, fileVersion, token, sourceKey, item, field.description));
-			members.set(field.name.toLowerCase(), { name: field.name, kind: field.kind, aliases: field.aliases, owner,
+				field.kind === 'standardAttribute' && field.aliases.includes('Ref') ?
+					valueType(declareType(description), [objectType('reference', owner)]) :
+					await resolveValueType(description, lookup, typeCompositions(field.compositions));
+			return { name: field.name, kind: field.kind, aliases: field.aliases, owner,
 				origin: field.originObject?.fullName ?? owner.fullName, originObject: field.originObject ?? owner, type,
-				...(field.kind === 'table' && { rowType: valueType(undefined, [objectType('row', owner, field.name)]) }) });
-		}
+				...(field.kind === 'table' && { rowType: valueType(undefined, [objectType('row', owner, field.name)]) }) };
+		}));
 		if (await persistedVersion(owner.uri) !== version || composition.revision !== this.revision(project.key)) { stale(); }
-		return { status: 'ready', members: [...members.values()], complete, ...(!complete && { incomplete }) };
+		checkCancellation(token);
+		return result;
 	}
 
-	private async commonMembers(project: ProjectRef, composition: Composition, owner: MetadataObjectIdentity,
-		fields: DeclaredMember[], fileVersion: FileVersion, token: Token): Promise<boolean> {
-		let complete = true;
-		for (const item of composition.byKey.values()) {
-			if (item.object.kind !== 'CommonAttribute') { continue; }
-			const dto = await this.read(project, composition, item, await fileVersion(item.object.uri), token);
-			if (!dto) { complete = false; continue; }
-			const props = typeRecord(dto.commonAttribute);
-			const mode = memberNodes(dto.contentMembers).find(member =>
-				typeof member.ref === 'string' && member.ref.toLowerCase() === owner.fullName.toLowerCase())?.mode;
-			if (mode === 'USE' || (mode === undefined || mode === 'AUTO') && props.autoUse === 'USE') {
-				fields.push({ name: item.object.name, aliases: [], kind: 'commonAttribute', description: typeDescription(props.type), originObject: item.object });
-			}
-		}
-		return complete;
-	}
-
-	private async memberLayers(composition: Composition, ref: MetadataObjectRef, sourceKey: string | undefined,
-		fileVersion: FileVersion, token: Token): Promise<{ readonly owner: Item; readonly additions: readonly Item[]; readonly complete: boolean } | undefined> {
-		const exact = resolve(composition, ref);
-		if (exact && confirmed(composition, exact)) { return { owner: exact, additions: [], complete: true }; }
-		if (!sourceKey || !composition.complete || typeof ref !== 'string' && !exact) { return undefined; }
-		const candidates = composition.layers.get((typeof ref === 'string' ? ref : exact!.object.fullName).toLowerCase()) ?? [];
-		const owners = candidates.filter(item => !isAdopted(item.target.objectBelonging));
-		const [owner] = owners;
-		if (owners.length !== 1 || owner.object.sourceKey !== composition.roots[0].key ||
-			typeof ref !== 'string' && exact !== owner && exact!.object.sourceKey !== sourceKey ||
-			candidates.some(item => composition.unconfirmedSources.has(item.object.sourceKey))) { return undefined; }
-		const additions = candidates.filter(item => item !== owner && item.object.sourceKey === sourceKey);
-		if (additions.length) {
-			const inheritance = (item: Item) => this.inheritance(composition, item, fileVersion, token);
-			const base = await inheritance(owner);
-			if (!base.uuid || !(await Promise.all(additions.map(async item => (await inheritance(item)).base === base.uuid))).every(Boolean)) {
-				return undefined;
-			}
-		}
-		return { owner, additions, complete: additions.length + 1 === candidates.length };
-	}
-
-	private async inheritance(composition: Composition, item: Item, fileVersion: FileVersion, token: Token) {
+	private async numberingProperties(project: ProjectRef, composition: Composition, name: unknown, fileVersion: FileVersion, token: Token) {
+		const item = typeof name === 'string' ? resolve(composition, name) : undefined;
+		if (!item || item.object.kind !== 'DocumentNumerator' || !confirmed(composition, item)) { return {}; }
 		const version = await fileVersion(item.object.uri);
-		return shared(composition.inheritance, item.object.targetKey, version, token, async token => {
-			const identity = await readMetadataInheritance(item.target.metadata!.objectFile, item.object);
-			if (await persistedVersion(item.object.uri) !== version) { stale(); }
-			checkCancellation(token);
-			return identity;
-		}, () => true);
+		const properties = await this.read(project, composition, item, version, token);
+		if (await persistedVersion(item.object.uri) !== version) { stale(); }
+		return typeRecord(properties?.documentNumerator);
 	}
 
-	private typeLookup(project: ProjectRef, composition: Composition, fileVersion: FileVersion, token: Token, sourceKey?: string,
-		owner?: Item, description?: MetadataTypeDescription, compositions: readonly MetadataTypeComposition[] = []): MetadataTypeLookup {
-		let generated: Promise<Map<string, MetadataTypeAlternative | undefined>> | undefined;
-		return {
-			checkCancellation: () => checkCancellation(token),
-			identity: async (kind, name) => (await this.memberLayers(composition, `${kind}.${name}`, sourceKey, fileVersion, token))?.owner.object,
-			enumerate: async kind => ({
-				objects: [...composition.byKey.values()].filter(item => (!kind || item.object.kind === kind) && confirmed(composition, item))
-					.map(item => item.object).sort(order),
-				complete: composition.complete && !composition.unconfirmedSources.size && ![...composition.byName.values()].includes(undefined),
-			}),
-			typeId: async id => {
-				generated ??= this.generatedTypes(project, composition, fileVersion, token, sourceKey, owner, description, compositions);
-				return (await generated).get(id);
-			},
-			definition: async type => {
-				const [family, name] = type.replace(/^cfg:/iu, '').split('.');
-				if (!name || !identifier.test(name)) { return undefined; }
-				const kind = family === 'DefinedType' ? 'DefinedType' : 'ChartOfCharacteristicTypes';
-				const item = resolve(composition, `${kind}.${name}`);
-				if (!item) {
-					const type = kind === 'DefinedType' ? 'ОпределяемыйТип' : 'ПланВидовХарактеристик';
-					for (const root of composition.roots) {
-						const relative = objectFile(root.format, type, name);
-						if (!relative) { continue; }
-						try { await fileVersion(fileUri(path.join(root.root, relative))); }
-						catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
-					}
-					return undefined;
-				}
-				if (!confirmed(composition, item)) { return undefined; }
-				const version = await fileVersion(item.object.uri);
-				return shared(composition.definitions, item.object.targetKey, version, token, async token => {
-					const dto = await this.read(project, composition, item, version, token);
-					if (!dto) { return undefined; }
-					const properties = typeRecord(dto?.[kind[0].toLowerCase() + kind.slice(1)]);
-					const description = typeDescription(properties.type ?? properties.valueType ?? dto.type ?? dto.valueType);
-					const value = declareType(description).entries.length ? description :
-						await readTypeDefinition(item.target.metadata!.objectFile, item.object);
-					if (await persistedVersion(item.object.uri) !== version) { stale(); }
-					checkCancellation(token);
-					return value;
-				}, () => true);
-			},
-		};
-	}
-
-	private async generatedTypes(project: ProjectRef, composition: Composition, fileVersion: FileVersion, token: Token,
-		sourceKey?: string, owner?: Item, description?: MetadataTypeDescription, compositions: readonly MetadataTypeComposition[] = []):
-		Promise<Map<string, MetadataTypeAlternative | undefined>> {
-		const objects = new Set<Item>();
-		const declarations = [description ?? {}, ...compositions];
-		if (owner) {
-			objects.add(owner);
-			const properties = await this.read(project, composition, owner, await fileVersion(owner.object.uri), token, !confirmed(composition, owner));
-			for (const field of declaredMembers(properties)) {
-				if (field.kind === 'table') {
-					declarations.push(...declaredMembers(properties, field.name).map(member => member.description));
-				} else { declarations.push(field.description); }
-			}
+	private async memberType(consumer: object | undefined, key: string, fileVersion: FileVersion,
+		read: (fileVersion: FileVersion) => Promise<MetadataMember>): Promise<MetadataMember> {
+		const target = consumer && 'metadataTarget' in consumer && consumer.metadataTarget;
+		if (!target || typeof target !== 'object') { return read(fileVersion); }
+		let cache = this.memberTypes.get(target);
+		if (!cache) { this.memberTypes.set(target, cache = new Map()); }
+		const pending = cache.get(key);
+		if (!pending) {
+			const uris = new Set<string>();
+			const result = read(uri => { uris.add(uri); return fileVersion(uri); });
+			cache.set(key, { uris, result });
+			return result;
 		}
-		for (const { canonicalName } of declarations.flatMap(declaration => declareType(declaration).entries)) {
-			const found = /^cfg:([a-z]+?)(?:ref|object)\.(.+)$/iu.exec(canonicalName);
-			const item = found && (await this.memberLayers(composition, `${found[1]}.${found[2]}`, sourceKey, fileVersion, token))?.owner;
-			if (item) { objects.add(item); }
-		}
-		const result = new Map<string, MetadataTypeAlternative | undefined>();
-		for (const item of objects) {
-			checkCancellation(token);
-			if ((await this.memberLayers(composition, item.object, sourceKey, fileVersion, token))?.owner !== item) { continue; }
-			const { object, target } = item;
-			const version = await fileVersion(object.uri);
-			const entries = await shared(composition.generated, object.targetKey, version, token,
-				async token => {
-					const value = await readGeneratedTypes(target.metadata!.objectFile, object);
-					checkCancellation(token);
-					if (await persistedVersion(object.uri) !== version) { stale(); }
-					return value;
-				}, () => true);
-			for (const [id, value] of entries) { result.set(id, result.has(id) ? undefined : value); }
+		const result = await pending.result;
+		for (const uri of pending.uris) {
+			try { await fileVersion(uri); }
+			catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
 		}
 		return result;
 	}
 
+	private async commonMembers(project: ProjectRef, composition: Composition, owner: MetadataObjectIdentity,
+		fields: DeclaredMember[], fileVersion: FileVersion, token: Token, selection?: MetadataMembersSelection): Promise<void> {
+		const names = selection && 'names' in selection && new Set(selection.names.map(name => name.toLowerCase()));
+		for (const item of composition.byKey.values()) {
+			if (item.object.kind !== 'CommonAttribute' || names && !names.has(item.object.name.toLowerCase())) { continue; }
+			const version = await fileVersion(item.object.uri);
+			const dto = await this.read(project, composition, item, version, token);
+			const props = typeRecord(dto?.commonAttribute);
+			const modes = memberNodes(dto?.contentMembers).filter(member =>
+				typeof member.ref === 'string' && member.ref.toLowerCase() === owner.fullName.toLowerCase()).map(member => member.mode);
+			const [mode] = modes;
+			const available = modes.length > 1 ? undefined : mode === 'USE' ? true : mode === 'DONT_USE' ? false :
+				mode === undefined || mode === 'AUTO' ? props.autoUse === 'USE' ? true : props.autoUse === 'DONT_USE' ? false : undefined : undefined;
+			if (available !== false) {
+				fields.push({ name: item.object.name, aliases: [], kind: 'commonAttribute', description: () => typeDescription(props.type),
+					originObject: item.object, compositions: dto?.typeCompositions, ...(available === undefined && { availability: 'unknown' }) });
+			}
+			if (await persistedVersion(item.object.uri) !== version) { stale(); }
+		}
+	}
+
+	private typeLookup(project: ProjectRef, snapshot: () => Promise<Composition | undefined>, fileVersion: FileVersion, token: Token): MetadataTypeLookup {
+		const definition = async (type: string) => {
+			const [family, name] = type.replace(/^cfg:/iu, '').split('.');
+			if (!name || !identifier.test(name)) { return undefined; }
+			const composition = await snapshot();
+			if (!composition) { return undefined; }
+			const kind = family === 'DefinedType' ? 'DefinedType' : 'ChartOfCharacteristicTypes';
+			const item = resolve(composition, kind + '.' + name);
+			if (item && confirmed(composition, item)) {
+				return { composition, item, kind, version: await fileVersion(item.object.uri) };
+			}
+			const platformKind = kind === 'DefinedType' ? 'ОпределяемыйТип' : 'ПланВидовХарактеристик';
+			for (const root of composition.roots) {
+				const relative = objectFile(root.format, platformKind, name);
+				if (!relative) { continue; }
+				try { await fileVersion(fileUri(path.join(root.root, relative))); }
+				catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
+			}
+			return undefined;
+		};
+		return {
+			checkCancellation: () => checkCancellation(token),
+			identity: async (kind, name) => {
+				const composition = await snapshot();
+				const item = composition && resolve(composition, kind + '.' + name);
+				return item && composition && confirmed(composition, item) ? item.object : undefined;
+			},
+			enumerate: async kind => {
+				const composition = await snapshot();
+				if (!composition) { return { objects: [], complete: false }; }
+				return {
+					objects: [...composition.byKey.values()].filter(item => (!kind || item.object.kind === kind) && confirmed(composition, item))
+						.map(item => item.object).sort(order),
+					complete: composition.complete && !composition.unconfirmedSources.size && ![...composition.byName.values()].includes(undefined),
+				};
+			},
+			definitionVersion: async name => { await definition(name); },
+			definition: async name => {
+				const found = await definition(name);
+				if (!found) { return undefined; }
+				const { composition, item, kind, version } = found;
+				const dto = await this.read(project, composition, item, version, token);
+				if (await persistedVersion(item.object.uri) !== version) { stale(); }
+				if (!dto) { return undefined; }
+				const properties = typeRecord(dto[kind[0].toLowerCase() + kind.slice(1)]);
+				const description = typeDescription(properties.type ?? properties.valueType ?? dto.type ?? dto.valueType);
+				return declareType(description).entries.length ? description : undefined;
+			},
+		};
+	}
+
 	async properties(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef, fileVersion: FileVersion,
-		token: Token, consumer?: object): Promise<MetadataPropertiesReadResult> {
+		token: Token, consumer?: object, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult> {
 		const composition = await this.composition(project, target, fileVersion, token, consumer);
 		if (!composition) { return unavailable; }
 		const item = resolve(composition, ref);
@@ -304,8 +285,20 @@ export class MetadataObjectSource {
 		const properties = await this.read(project, composition, item, version, token);
 		if (await persistedVersion(item.object.uri) !== version || composition.revision !== this.revision(project.key)) { stale(); }
 		checkCancellation(token);
-		return properties ? { status: 'ready', object: item.object, properties, complete: true } :
-			{ status: 'ready', object: item.object, complete: false, incomplete };
+		if (!properties) { return { status: 'ready', object: item.object, complete: false, incomplete }; }
+		let complete = composition.unconfirmedSources.size === 0;
+		if (!selection) { return { status: 'ready', object: item.object, properties, complete, ...(!complete && { incomplete }) }; }
+		const selected: Record<string, Record<string, unknown>> = {};
+		for (const key of selection.select) {
+			const [group, field] = key.split('.');
+			const value = typeRecord(properties[group])[field];
+			const known = field === 'posting' ? value === 'ALLOW' || value === 'DENY' :
+				field === 'writeMode' ? value === 'INDEPENDENT' || value === 'RECORDER_SUBORDINATE' : typeof value === 'boolean';
+			if (known) { (selected[group] ??= {})[field] = value; }
+			else { complete = false; }
+		}
+		return { status: 'ready', object: item.object,
+			properties: { ...selected, kind: item.object.kind, internalName: item.object.name }, complete, ...(!complete && { incomplete }) };
 	}
 
 	async relations(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef, relationKind: 'documentPostingRegisters',
@@ -332,7 +325,8 @@ export class MetadataObjectSource {
 		}
 		checkCancellation(token);
 		if (await persistedVersion(object.uri) !== version || composition.revision !== this.revision(project.key)) { stale(); }
-		const complete = (direction === 'outgoing' || index.incomingComplete) && !index.uncertain.has(object.targetKey) && confirmed(composition, item);
+		const complete = composition.unconfirmedSources.size === 0 && (direction === 'outgoing' || index.incomingComplete) &&
+			!index.uncertain.has(object.targetKey) && confirmed(composition, item);
 		return { status: 'ready', object, objects, complete, incomplete: complete ? undefined : incomplete };
 	}
 
@@ -409,7 +403,7 @@ export class MetadataObjectSource {
 		}
 		documents.sort((a, b) => order(a.object, b.object));
 		return { revision, stamp, complete, inventoryComplete, ...index, layers, documents, unconfirmedSources,
-			properties: new Map(), relations: new Map(), consumers: new WeakMap(), roots, generated: new Map(), definitions: new Map(), inheritance: new Map() };
+			properties: new Map(), relations: new Map(), consumers: new WeakMap(), roots };
 	}
 
 	private async read(project: ProjectRef, composition: Composition, item: Item, version: string, token: Token,

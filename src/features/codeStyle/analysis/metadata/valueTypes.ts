@@ -80,6 +80,7 @@ export interface MetadataMemberAlternative {
 	readonly alternative: MetadataTypeAlternative;
 	readonly state: MetadataMemberState;
 	readonly member?: MetadataMember;
+	readonly incomplete?: MetadataIncomplete;
 }
 
 export interface MetadataMemberResolution {
@@ -93,6 +94,20 @@ export interface MetadataMemberResolution {
 	readonly typeComplete: boolean;
 	readonly type: MetadataValueType;
 }
+
+export interface MetadataPresenceAlternative {
+	readonly alternative?: MetadataTypeAlternative;
+	readonly state: MetadataMemberState;
+	readonly incomplete?: MetadataIncomplete;
+}
+
+export interface MetadataSelectedMember<T extends MetadataPresenceAlternative = MetadataPresenceAlternative> {
+	readonly name: string;
+	readonly alternatives: readonly T[];
+	readonly complete: boolean;
+}
+
+export type MetadataTypedAlternative = MetadataPresenceAlternative & { readonly member?: MetadataMember };
 
 export type MetadataResult<T> =
 	| { readonly status: 'skipped'; readonly reason: string }

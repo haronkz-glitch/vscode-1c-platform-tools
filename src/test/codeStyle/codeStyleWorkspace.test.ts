@@ -23,6 +23,7 @@ import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
+import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
 import { listCandidates, refreshProjects } from '../../shared/workspaceProjects';
 import { notifyProjectLayoutChanged } from '../../shared/projectLayoutWatch';
@@ -41,12 +42,25 @@ function folderUri(name: string): vscode.Uri {
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
 	let workspace: { readonly file: string; readonly bytes: Buffer } | undefined;
+	let storage: string | undefined;
+	const contextFor = (root: string) => {
+		assert.ok(storage);
+		const uri = vscode.Uri.file(path.join(storage, 'globalStorage'));
+		return { ...createMockExtensionContext(root), globalStorageUri: uri, globalStoragePath: uri.fsPath,
+			storageUri: uri, storagePath: uri.fsPath };
+	};
 	suiteSetup(async () => {
+		storage = await createTestWorkspace({ template: 'empty-project' });
 		const uri = vscode.workspace.workspaceFile;
 		if (uri?.scheme === 'file') { workspace = { file: uri.fsPath, bytes: await fs.readFile(uri.fsPath) }; }
 	});
 	suiteTeardown(async () => {
-		if (workspace) { await fs.writeFile(workspace.file, workspace.bytes); }
+		try {
+			if (workspace) { await fs.writeFile(workspace.file, workspace.bytes); }
+		} finally {
+			await stopMdSparrowResidents();
+			if (storage) { await cleanupTestWorkspace(storage); }
+		}
 	});
 
 	test('ID-050-05-0002: BSL, метаданные, установленное правило, дерево, MCP и Problems', async function () {
@@ -77,7 +91,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		let failure = false, skipApplicable = false;
 		let service: CodeStyleService | undefined;
 		let scans: vscode.Disposable | undefined;
-		const context = createMockExtensionContext(root);
+		const context = contextFor(root);
 		const definition = rule(id, { check: async ({ target, readRelated }) => {
 			const targetPath = vscode.Uri.parse(target.uri).fsPath;
 			if (projectKeyOf(targetPath) === projectKeyOf(skip.fsPath)) {
@@ -261,7 +275,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const rules = 'codeStyle.projectRules', auto = 'codeStyle.scanOnSave';
 			const previous = cfg.inspect(rules)?.globalValue, previousAuto = cfg.inspect(auto)?.globalValue;
 			const storage = await createTestWorkspace({ template: 'empty-project' });
-			const context = createMockExtensionContext(root);
+			const context = contextFor(root);
 			let service: CodeStyleService | undefined, loader: UserRuleLoader | undefined, tree: IssuesTreeProvider | undefined;
 			try {
 				await cfg.update(auto, scanOnSave, vscode.ConfigurationTarget.Global);
@@ -271,6 +285,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 				} }, vscode.ConfigurationTarget.Global);
 				await listCandidates();
 				service = new CodeStyleService(context);
+				service['sources'].get('bsl')!.readCommonModuleFlags = async () => ({
+					clientManagedApplication: true, clientOrdinaryApplication: false, server: false, externalConnection: false,
+				});
 				loader = new UserRuleLoader(new UserRuleStorage(vscode.Uri.file(storage)), service);
 				for (const id of ids) {
 					const script = vscode.Uri.file(fixturePath('../../../user-rules', id + '.js'));
@@ -283,7 +300,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 				await fs.writeFile(file.fsPath, 'Message("😀"); Message("hello");\nPredefinedValue("Catalog.X.Default");');
 				await fs.writeFile(neighbor.fsPath, 'Message("neighbor");');
 				const full = await service.scanProject(root);
-				assert.equal(full.status, 'completed', JSON.stringify(full.errors));
+				assert.equal(full.status, 'partial', JSON.stringify(full.errors));
+				assert.equal(full.pairs.filter(pair => pair.unchecked?.length).length, 2);
 				const initial = service.getIssues({ projectKey: key }).issues;
 				assert.equal(initial.length, 3);
 				const other = initial.find(issue => canonicalFileUri(issue.location.uri) === canonicalFileUri(neighbor.toString()));
@@ -303,7 +321,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 				const runs = new Map<string, ScanResult>();
 				service.onDidChangeScanState(scan => { if (scan.projectKey === key) { runs.set(scan.runId, scan); } });
 				await saveAndObserveBsl(service, xml,
-					'<CommonModule><Properties><ClientManagedApplication>true</ClientManagedApplication></Properties></CommonModule>', true);
+					'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonModule uuid="' + randomUUID() + '">' +
+						'<Properties><Name>' + name + '</Name><ClientManagedApplication>true</ClientManagedApplication>' +
+						'<Server>false</Server><ExternalConnection>false</ExternalConnection><ClientOrdinaryApplication>false</ClientOrdinaryApplication>' +
+						'</Properties></CommonModule></MetaDataObject>', true);
 				assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
 				if (!scanOnSave) {
 					assert.deepEqual(panel(), [other]);
@@ -386,7 +407,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update(auto, false, vscode.ConfigurationTarget.Global);
 			await cfg.update(modes, {}, vscode.ConfigurationTarget.Global);
 			await listCandidates();
-			service = new CodeStyleService(createMockExtensionContext(root), undefined, undefined, git);
+			service = new CodeStyleService(contextFor(root), undefined, undefined, git);
 			assert.equal((await service.getCheckModeState(root)).mode, 'all');
 			await service.updateCheckMode(root, 'changes');
 			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
@@ -431,7 +452,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await service.getCheckModeState(other)).mode, 'all');
 			await service.dispose();
 			await assert.rejects(service.updateCheckMode(root, 'all'), /завершил/);
-			service = new CodeStyleService(createMockExtensionContext(root), undefined, undefined, git);
+			service = new CodeStyleService(contextFor(root), undefined, undefined, git);
 			available = false;
 			await service.getCheckModeState(root);
 			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
@@ -458,7 +479,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const key = 'codeStyle.projectDisabledSources', previous = cfg.inspect(key)?.globalValue;
 		const auto = cfg.inspect('codeStyle.scanOnSave')?.globalValue;
 		const master = cfg.inspect('codeStyle.enabled')?.globalValue;
-		const context = createMockExtensionContext(root);
+		const context = contextFor(root);
 		let service: CodeStyleService | undefined;
 		const subscriptions: vscode.Disposable[] = [];
 		let timer: NodeJS.Timeout | undefined;
@@ -675,7 +696,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const temp = await createTestWorkspace({ template: 'empty-project' });
 		const root = vscode.Uri.file(temp);
 		const globalStorageUri = vscode.Uri.joinPath(root, 'globalStorage');
-		const context = { ...createMockExtensionContext(folder.fsPath), globalStorageUri, globalStoragePath: globalStorageUri.fsPath };
+		const context = { ...contextFor(folder.fsPath), globalStorageUri, globalStoragePath: globalStorageUri.fsPath };
 		let service: CodeStyleService | undefined;
 		let loader: UserRuleLoader | undefined;
 		try {
@@ -820,7 +841,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const importDir = vscode.Uri.file(await createTestWorkspace({ template: 'empty-project' }));
 		const source = vscode.Uri.joinPath(importDir, 'block-blank-lines.js');
 		const globalStorageUri = vscode.Uri.joinPath(importDir, 'globalStorage');
-		const context = { ...createMockExtensionContext(projectRoot), globalStorageUri, globalStoragePath: globalStorageUri.fsPath };
+		const context = { ...contextFor(projectRoot), globalStorageUri, globalStoragePath: globalStorageUri.fsPath };
 		const storage = new UserRuleStorage(context.globalStorageUri);
 		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
 		const key = 'codeStyle.projectRules';
@@ -978,7 +999,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
 			await cfg.update(key, { [dotted]: preserved, [projectKeyOf(folder.fsPath)]: { tojson: { enabled: false } } }, vscode.ConfigurationTarget.Global);
 			await listCandidates();
-			const context = createMockExtensionContext(folder.fsPath);
+			const context = contextFor(folder.fsPath);
 			service = new CodeStyleService(context, undefined, true);
 			service.addUserRules([definition(id), definition(neighbor), definition('tojson')]);
 			assert.equal(service.getSettings(folder.fsPath)!.rules.tojson?.enabled, false);
@@ -1031,7 +1052,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const root = folderUri('standalone').fsPath;
 		const file = vscode.Uri.joinPath(folderUri('standalone'), 'CommonModules', 'Пример', 'Ext', 'Module.bsl');
 		const bytes = await fs.readFile(file.fsPath);
-		const context = createMockExtensionContext(root);
+		const context = contextFor(root);
 		const service = publishToProblems ? new CodeStyleService(context, undefined, true) : new CodeStyleService(context);
 		const tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
 		const id = 'workspace-dynamic';

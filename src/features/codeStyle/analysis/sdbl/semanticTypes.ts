@@ -5,6 +5,16 @@ import type { QueryAnalysisResult, QueryIdentifier, QueryIndexSet, QueryModel, Q
 export type { QueryColumnDetail, QueryColumns, QueryNameCandidate, QueryNameProblem, QueryNameSection } from './sourceResolutionTypes';
 export type { QueryTableField, QueryTableParameter, QueryTableSchema } from './queryTableSchema';
 
+export const QUERY_SEMANTIC_FACTS = ['nameProblems', 'conditions', 'memberAccesses', 'expressionBindings', 'selects'] as const;
+export type QuerySemanticFact = typeof QUERY_SEMANTIC_FACTS[number];
+export type QuerySemanticOptions = { readonly facts: readonly QuerySemanticFact[] } | { readonly metadata: true };
+
+export type QueryFactsAnalysisResult<F extends QuerySemanticFact> =
+	| { readonly status: 'ready'; readonly model: QueryModel; readonly metadataMode?: 'query-tables';
+		readonly nameResolutionVersion?: 1; readonly packages: readonly (QuerySemanticPackage &
+			Required<Pick<QuerySemanticPackage, Exclude<F, 'conditions'>>>)[] }
+	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
+
 export type QuerySemanticAnalysisResult =
 	| { readonly status: 'ready'; readonly model: QueryModel; readonly packages: readonly QuerySemanticPackage[];
 		readonly metadataMode?: 'query-tables'; readonly nameResolutionVersion?: 1 }
@@ -24,6 +34,7 @@ export interface QuerySemanticPackage {
 	readonly tempTables: readonly QueryTempTableState[];
 	readonly nameProblems?: readonly QueryNameProblem[];
 	readonly memberAccesses?: readonly QueryMemberAccess[];
+	readonly memberAccessesIncomplete?: true;
 	readonly expressionBindings?: readonly QueryExpressionBinding[];
 	readonly selects?: readonly QuerySelectFact[];
 }

@@ -82,6 +82,7 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	analyzeQueries(): Promise<QueryAnalysisResult>;
 	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
 	analyzeQuerySemantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
+	analyzeQuerySemantics<F extends QuerySemanticFact>(options: { readonly facts: readonly F[] }): Promise<QueryFactsAnalysisResult<F>>;
 	unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
 	readonly metadata: Readonly<MetadataApi>;
 	readConfiguration(): Promise<ConfigurationProperties>;
@@ -112,19 +113,22 @@ export type EffectiveRoleRight = RoleRightsObject & {
 	readonly restricted?: boolean;
 } & (
 	| { readonly value: boolean; readonly origin: 'explicit' | 'default' }
-	| { readonly value: 'unknown'; readonly origin: 'unknown'; readonly reason: string }
+	| { readonly value: 'unknown'; readonly origin: 'unknown'; readonly reason: string; readonly code?: string }
 );
+
+export interface RoleRightsSelection { readonly names: readonly string[] }
 
 export interface RoleRightsData {
 	readonly status: 'ready';
 	readonly roleName: string;
 	readonly rightsUri: string;
-	readonly setForNewObjects: boolean;
-	readonly setForAttributesByDefault: boolean;
-	readonly independentRightsOfChildObjects: boolean;
+	readonly setForNewObjects?: boolean;
+	readonly setForAttributesByDefault?: boolean;
+	readonly independentRightsOfChildObjects?: boolean;
 	readonly records: readonly RoleRightRecord[];
 	readonly objects: readonly RoleRightsObject[];
 	readonly rightsByKind: Readonly<Record<string, readonly string[]>>;
+	readonly selectedRights?: readonly string[];
 	readonly complete: boolean;
 	readonly incomplete?: { readonly key: string; readonly reason: string };
 }
@@ -182,7 +186,14 @@ export interface PropertyDifference extends PropertyFinding {
 	readonly expected: boolean | string;
 }
 
+export interface UncheckedReason {
+	readonly code: string;
+	readonly reason: string;
+	readonly propertyKeys?: readonly string[];
+}
+
 export interface PropertyCoverage {
+	readonly unchecked?: readonly UncheckedReason[];
 	readonly checkedPropertyKeys?: readonly string[];
 	readonly unverifiedPropertyKeys?: readonly string[];
 }
@@ -270,6 +281,20 @@ export interface MetadataObjectIdentity {
 	readonly uri: string;
 }
 export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey'>;
+export type MetadataRepresentation = 'reference' | 'object';
+export interface MetadataTypeAddress {
+	readonly object: MetadataObjectRef | { readonly kind: string; readonly name: string };
+	readonly representation: MetadataRepresentation;
+}
+export interface MetadataAlternativeSelection {
+	readonly alternative: string;
+	readonly representation?: MetadataRepresentation;
+}
+export type MetadataMembersSelection = { readonly select: 'names' } |
+	{ readonly select: 'presence' | 'types'; readonly names: readonly string[] };
+export interface MetadataPropertiesSelection {
+	readonly select: readonly ('register.writeMode' | 'document.posting' | 'document.postInPrivilegedMode' | 'document.unpostInPrivilegedMode')[];
+}
 export type MetadataDirection = 'incoming' | 'outgoing';
 type MetadataSkipped = { readonly status: 'skipped'; readonly reason: string };
 export type MetadataObjectListResult = MetadataSkipped |
@@ -281,13 +306,21 @@ export interface MetadataApi {
 	list(kind: string): Promise<MetadataObjectListResult>;
 	owner(): Promise<MetadataResult<{ readonly object: MetadataObjectIdentity; readonly moduleKind?: string }>>;
 	members(objectOrType: MetadataObjectRef | MetadataValueType): Promise<MetadataMembersResult>;
-	resolveType(description: MetadataTypeDescription | MetadataValueType): Promise<MetadataResolvedTypeResult>;
+	members(objectOrType: MetadataObjectRef | MetadataValueType, selection: { readonly select: 'names' }): Promise<MetadataNamesResult>;
+	members(objectOrType: MetadataObjectRef | MetadataValueType,
+		selection: { readonly select: 'presence'; readonly names: readonly string[] }): Promise<MetadataPresenceResult>;
+	members(objectOrType: MetadataObjectRef | MetadataValueType,
+		selection: { readonly select: 'types'; readonly names: readonly string[] }): Promise<MetadataSelectedTypesResult>;
+	resolveType(description: MetadataTypeDescription | MetadataTypeAddress | MetadataValueType): Promise<MetadataResolvedTypeResult>;
+	resolveType(type: MetadataValueType, selection: MetadataAlternativeSelection): Promise<MetadataResolvedTypeResult>;
 	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResult<{ readonly member: MetadataMemberResolution }>>;
-	properties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
+	properties(object: MetadataObjectRef, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
 	roleRights(): Promise<RoleRightsReadResult>;
+	roleRights(selection: RoleRightsSelection): Promise<RoleRightsReadResult>;
 	roleRights(role: MetadataObjectRef): Promise<RoleRightsReadResult>;
+	roleRights(role: MetadataObjectRef, selection: RoleRightsSelection): Promise<RoleRightsReadResult>;
 }
 
 type MetadataReady = {
@@ -299,7 +332,12 @@ type MetadataReady = {
 export type MetadataRelationsReadResult = MetadataSkipped | (MetadataReady & { readonly objects: readonly MetadataObjectIdentity[] });
 export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties });
 export type MetadataMembersResult = MetadataResult<{ readonly members: readonly MetadataMember[];
-	readonly coverage?: readonly MetadataMemberResolution[] }>;
+	readonly coverage?: readonly MetadataMemberResolution[];
+	readonly unresolvedNames?: readonly { readonly name: string; readonly incomplete: MetadataIncomplete }[];
+	readonly absenceComplete?: true }>;
+export type MetadataNamesResult = MetadataResult<{ readonly select: 'names'; readonly names: readonly string[] }>;
+export type MetadataPresenceResult = MetadataResult<{ readonly select: 'presence'; readonly fields: readonly MetadataSelectedMember[] }>;
+export type MetadataSelectedTypesResult = MetadataResult<{ readonly select: 'types'; readonly fields: readonly MetadataSelectedMember<MetadataTypedAlternative>[] }>;
 export type MetadataResolvedTypeResult = MetadataResult<{ readonly type: MetadataValueType }>;
 
 export interface DependencySnapshot {
@@ -398,10 +436,10 @@ export type BslModuleInfo =
 	| { readonly kind: 'managedApplication' | 'ordinaryApplication' | 'session' | 'form' | 'command' | 'service' | 'other' };
 
 export interface CommonModuleFlags {
-	readonly clientManagedApplication: boolean;
-	readonly clientOrdinaryApplication: boolean;
-	readonly server: boolean;
-	readonly externalConnection: boolean;
+	readonly clientManagedApplication?: boolean;
+	readonly clientOrdinaryApplication?: boolean;
+	readonly server?: boolean;
+	readonly externalConnection?: boolean;
 }
 
 // SDBL
@@ -638,6 +676,15 @@ export type QuerySemanticAnalysisResult =
 		readonly metadataMode?: 'query-tables'; readonly nameResolutionVersion?: 1 }
 	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
 
+export type QuerySemanticFact = 'nameProblems' | 'conditions' | 'memberAccesses' | 'expressionBindings' | 'selects';
+export type QuerySemanticOptions = { readonly facts: readonly QuerySemanticFact[] } | { readonly metadata: true };
+
+export type QueryFactsAnalysisResult<F extends QuerySemanticFact> =
+	| { readonly status: 'ready'; readonly model: QueryModel; readonly metadataMode?: 'query-tables';
+		readonly nameResolutionVersion?: 1; readonly packages: readonly (QuerySemanticPackage &
+			Required<Pick<QuerySemanticPackage, Exclude<F, 'conditions'>>>)[] }
+	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
+
 export type QueryMetadataAnalysisResult =
 	| { readonly status: 'ready'; readonly model: QueryModel; readonly metadataMode: 'query-tables';
 		readonly nameResolutionVersion: 1;
@@ -652,6 +699,7 @@ export interface QuerySemanticPackage {
 	readonly tempTables: readonly QueryTempTableState[];
 	readonly nameProblems?: readonly QueryNameProblem[];
 	readonly memberAccesses?: readonly QueryMemberAccess[];
+	readonly memberAccessesIncomplete?: true;
 	readonly expressionBindings?: readonly QueryExpressionBinding[];
 	readonly selects?: readonly QuerySelectFact[];
 }
@@ -922,7 +970,22 @@ export interface MetadataMemberAlternative {
 	readonly alternative: MetadataTypeAlternative;
 	readonly state: MetadataMemberState;
 	readonly member?: MetadataMember;
+	readonly incomplete?: MetadataIncomplete;
 }
+
+export interface MetadataPresenceAlternative {
+	readonly alternative?: MetadataTypeAlternative;
+	readonly state: MetadataMemberState;
+	readonly incomplete?: MetadataIncomplete;
+}
+
+export interface MetadataSelectedMember<T extends MetadataPresenceAlternative = MetadataPresenceAlternative> {
+	readonly name: string;
+	readonly alternatives: readonly T[];
+	readonly complete: boolean;
+}
+
+export type MetadataTypedAlternative = MetadataPresenceAlternative & { readonly member?: MetadataMember };
 
 export interface MetadataMemberResolution {
 	readonly name: string;

@@ -51,6 +51,7 @@ type RuleRevisionReader = (ruleId: string) => string | undefined;
 interface StoredPair extends PropertyCoverage {
 	readonly ticket: CommitTicket;
 	readonly issues: readonly Issue[];
+	readonly uncheckedIssues?: readonly Issue[];
 	readonly uris: PairUris;
 	status: PairStatus;
 	lastSequence: number;
@@ -102,7 +103,11 @@ function pairChanged(entry: CommitEntry, previous: StoredPair | undefined, previ
 		previous.ticket.settingsRevision !== ticket.settingsRevision ||
 		!isDeepStrictEqual(previous.ticket.dependencies, ticket.dependencies) || !isDeepStrictEqual(previous.issues, entry.issues) ||
 		!isDeepStrictEqual(previous.checkedPropertyKeys, entry.checkedPropertyKeys) ||
-		!isDeepStrictEqual(previous.unverifiedPropertyKeys, entry.unverifiedPropertyKeys);
+		!isDeepStrictEqual(previous.unverifiedPropertyKeys, entry.unverifiedPropertyKeys) || !isDeepStrictEqual(previous.unchecked, entry.unchecked);
+}
+
+function copyUnchecked(value: PropertyCoverage['unchecked']): PropertyCoverage['unchecked'] {
+	return value?.map(({ code, reason, propertyKeys }) => ({ code, reason, ...(propertyKeys && { propertyKeys: [...propertyKeys] }) }));
 }
 
 function preparePairUris(ticket: CommitTicket, issues: readonly Issue[], keyFor: (uri: string) => string): PairUris {
@@ -652,7 +657,8 @@ export class IssueStore implements vscode.Disposable {
 				}
 			}
 			return { ruleId: ticket.ruleId, targetKey: ticket.target.targetKey, applied, status,
-				issues: applied && status === 'completed' ? entry.issues.length : 0, error: applied || status === 'cancelled' ? error : undefined };
+				issues: applied && status === 'completed' ? entry.issues.length : 0, error: applied || status === 'cancelled' ? error : undefined,
+				...(applied && status === 'completed' && entry.unchecked && { unchecked: copyUnchecked(entry.unchecked) }) };
 		});
 		if (changedRules.size) {
 			this.fire('commit', buckets, changedUris, [first.projectKey], changedRules);
@@ -662,7 +668,7 @@ export class IssueStore implements vscode.Disposable {
 	}
 	/** Update one pair and its indexes without notifying observers. */
 	private applyEntry(entry: CommitEntry, buckets: BucketChanges, keyFor = canonicalFileUri): string[] {
-		const { ticket, status, checkedPropertyKeys, unverifiedPropertyKeys } = entry;
+		const { ticket, status, checkedPropertyKeys, unverifiedPropertyKeys, unchecked } = entry;
 		const key = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
 		const previous = this.pairs.get(key);
 		const previousSkip = this.skipped.get(key);
@@ -705,16 +711,28 @@ export class IssueStore implements vscode.Disposable {
 		const target = { ...ticket.target, metadata: ticket.target.metadata && { ...ticket.target.metadata } };
 		const storedTicket = { ...ticket, target, dependencies: ticket.dependencies.map(dep => ({ ...dep })) };
 		const issues = copyIssues(entry.issues);
-		const next: StoredPair = { ticket: storedTicket, issues, uris: preparePairUris(storedTicket, issues, keyFor),
+		let uncheckedIssues: readonly Issue[] | undefined;
+		if (previous && unchecked?.length) {
+			const confirmed = new Set(issues.map(issue => issue.id));
+			const all = unchecked.some(reason => reason.propertyKeys === undefined);
+			const keys = new Set(unchecked.flatMap(reason => reason.propertyKeys ?? []));
+			uncheckedIssues = [...previous.issues, ...(previous.uncheckedIssues ?? [])].filter(issue => !confirmed.has(issue.id) &&
+				(all || (issue.anchor !== undefined && keys.has(issue.anchor)) ||
+					issue.propertyFindings?.some(finding => keys.has(finding.propertyKey)) ||
+					issue.propertyDifferences?.some(finding => keys.has(finding.propertyKey))));
+		}
+		const next: StoredPair = { ticket: storedTicket, issues, uris: preparePairUris(storedTicket, [...issues, ...(uncheckedIssues ?? [])], keyFor),
+			...(uncheckedIssues?.length && { uncheckedIssues }),
 			checkedPropertyKeys: checkedPropertyKeys && [...checkedPropertyKeys],
 			unverifiedPropertyKeys: unverifiedPropertyKeys && [...unverifiedPropertyKeys], status, error: entry.error,
+			...(unchecked && { unchecked: copyUnchecked(unchecked) }),
 			lastSequence: ticket.sequence, stale: false };
 		this.replacePair(key, buckets, previous, next);
 		this.removedAt.delete(key);
 		return presentationUris(next, previous);
 	}
 	async commit(ticket: CommitTicket, issues: readonly Issue[], checkedPropertyKeys?: readonly string[],
-		unverifiedPropertyKeys?: readonly string[]): Promise<boolean> {
+		unverifiedPropertyKeys?: readonly string[], unchecked?: PropertyCoverage['unchecked']): Promise<boolean> {
 		const keyFor = bslBatchUriResolver();
 		if (!this.isTicketCurrent(ticket, false, keyFor)) { return this.retryChangedInput(ticket, keyFor); }
 		const verified = await this.verifyCurrentVersions(ticket, keyFor);
@@ -722,7 +740,7 @@ export class IssueStore implements vscode.Disposable {
 			return this.retryChangedInput(ticket, keyFor, verified === 'appeared');
 		}
 		const buckets: BucketChanges = new Map();
-		const uris = this.applyEntry({ ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys, status: 'completed' }, buckets, keyFor);
+		const uris = this.applyEntry({ ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys, unchecked, status: 'completed' }, buckets, keyFor);
 		this.fire('commit', buckets, uris, [ticket.projectKey], [ticket.ruleId]);
 		return true;
 	}
@@ -1074,9 +1092,10 @@ export class IssueStore implements vscode.Disposable {
 		for (const pair of this.pairsForUriKey(uri)) {
 			if (filter.status === 'current' && pair.status !== 'completed') { continue; }
 			if (filter.status !== 'all' && filter.status !== 'stale' && pair.stale) { continue; }
-			if (filter.status === 'stale' && !pair.stale) { continue; }
 			if (!matchesTicket(pair.ticket, filter)) { continue; }
-			for (const issue of pair.issues) {
+			const current = filter.status !== 'stale' || pair.stale ? pair.issues : [];
+			const retained = filter.status === 'all' || filter.status === 'stale' ? pair.uncheckedIssues : undefined;
+			for (const issue of retained?.length ? [...current, ...retained] : current) {
 				if ((uri && pair.uris.keys.get(issue.location.uri) !== uri) ||
 					(filter.area && issue.area !== filter.area) ||
 					(filter.category && issue.category !== filter.category) ||
@@ -1110,6 +1129,7 @@ export class IssueStore implements vscode.Disposable {
 			sourceVersion: pair.ticket.sourceVersion,
 			checkedPropertyKeys: pair.status === 'completed' && !pair.stale && pair.checkedPropertyKeys ? [...pair.checkedPropertyKeys] : undefined,
 			unverifiedPropertyKeys: pair.status === 'completed' && !pair.stale && pair.unverifiedPropertyKeys ? [...pair.unverifiedPropertyKeys] : undefined,
+			...(pair.status === 'completed' && !pair.stale && pair.unchecked && { unchecked: copyUnchecked(pair.unchecked) }),
 			error: pair.error ? { ...pair.error } : undefined,
 		})).sort((a, b) => compareText(a.projectKey, b.projectKey) ||
 			compareText(a.targetKey, b.targetKey) || compareText(a.ruleId, b.ruleId));
@@ -1145,6 +1165,7 @@ export class IssueStore implements vscode.Disposable {
 		const summary = summarizeScans(history, scopedStates, filter, uri, {
 			inventory: (key) => this.inventoryRevision(key),
 			sourceKind: pair => this.pairs.get(pairKey(pair.projectKey, pair.ruleId, pair.targetKey))?.ticket.target.sourceKind,
+			currentSkip: (projectKey, ruleId, targetKey) => this.skipped.get(pairKey(projectKey, ruleId, targetKey))?.stale === false,
 			registryCurrent: scan => !this.registryRevision || scan.registryRevision === this.registryRevision(),
 			gitErrorMatches: (error, scan) => gitErrors.get(scan.projectKey)?.keys.has(gitErrorKey(error)) ?? false,
 			coversGitSource: (scan, sourceKey) => scan.checkMode === 'changes' &&

@@ -4,10 +4,14 @@ import { roleRightsFileOf } from '../../../shared/objectPaths';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
 import { ensureOwnedUri, fileUri, prepareProjectSources, sourceForFile } from '../sources/projectSource';
 import { canonicalFileUri } from './identity';
+import { omittedKnownMembers } from './metadataMemberTransport';
 import { assertSavedCanonical, freezeSnapshot, readPersisted } from './sourceVersion';
 import { SourceDataError, sourceError } from './sourceError';
 import { compareText } from './stableIdentity';
-import type { ExecuteTarget, Resource, RoleRightsRead, SourceRequest, SourceValue, TargetData, WorkerBslReadReceipt, WorkerPair } from './targetData';
+import { selectRoleRights, validRoleRightsSelection } from './roleRights';
+import { queryNamesSchema, queryReadKey, querySchemaTypes, type QuerySourceRequest } from './querySourceProjection';
+import { metadataRequestKey, type CommonModuleFlagsRead, type ExecuteTarget, type MetadataRequest, type Resource, type RoleRightsRead,
+	type SourceRequest, type SourceValue, type TargetData, type WorkerBslReadReceipt, type WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, MetadataObjectRef, ProjectRef, RuleInput, SourceProvider, TargetDescriptor,
 	TargetSnapshot, WorkerBslReadPlan } from './types';
 
@@ -35,11 +39,12 @@ export class TargetSources {
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
 	private inventoryRoots?: Set<string>;
 	private readonly rights = new Map<string, Promise<RoleRightsRead>>();
+	private commonModuleFlags?: Promise<CommonModuleFlagsRead>;
 	private readonly related = new Map<string, RelatedFile>();
-	private readonly metadataDependencies = new Map<string, { uris: Set<string>; fileVersion: (uri: string) => Promise<string> }>();
-	private readonly queryMetadataDependencies = this.metadataConsumer();
+	private readonly metadataDependencies = new Map<string, Set<string>>();
+	private readonly queryReads = new Map<string, { uris: ReadonlySet<string>; result: Promise<SourceValue> }>();
 	private readonly queryTables = new Map<string, QueryTableSchema>();
-	private readonly memberReads = new Map<string, { uris: ReadonlySet<string>; result: Promise<SourceValue> }>();
+	private readonly metadataReads = new Map<string, { uris: ReadonlySet<string>; result: Promise<SourceValue> }>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
 		private readonly provider: SourceProvider, private readonly generationOf: (uri: string) => number,
@@ -162,12 +167,95 @@ export class TargetSources {
 		return { snapshot, uris: [...uris] };
 	}
 
+	private async readCommonModuleFlags(token: vscode.CancellationToken): Promise<CommonModuleFlagsRead> {
+		const { project, target, provider } = this;
+		const { moduleInfo, commonModuleUri } = createModuleInfo(project, target);
+		const info = moduleInfo(), uri = commonModuleUri();
+		if (info.kind !== 'common' || !uri) { return { uris: [] }; }
+		const consumer = this.metadataConsumer();
+		try { await consumer.fileVersion(uri); }
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+			return { uris: [...consumer.uris] };
+		}
+		const flags = await provider.readCommonModuleFlags?.(project, target, info.name, uri, consumer.fileVersion, token);
+		return { flags, uris: [...consumer.uris] };
+	}
+
+	private async readQuery(req: QuerySourceRequest, token: vscode.CancellationToken): Promise<SourceValue> {
+		const key = queryReadKey(req);
+		let pending = this.queryReads.get(key);
+		if (!pending) {
+			const consumer = this.metadataConsumer();
+			const { project, target, provider } = this;
+			const result = (async (): Promise<SourceValue> => {
+				if (req.kind === 'readQueryTable') {
+					const schema = await provider.readQueryTable?.(project, target, req.name, consumer.fileVersion, token, consumer);
+					if (schema) {
+						this.queryTables.set(schema.name.toLowerCase(), schema);
+						for (const nested of schema.nestedTables ?? []) { this.queryTables.set(nested.name.toLowerCase(), nested); }
+					}
+					return { schema };
+				}
+				const schema = this.queryTables.get(req.table.toLowerCase());
+				const field = schema?.fields.find(field => field.name.toLowerCase() === req.field.toLowerCase());
+				if (!schema || !field) { throw new SourceDataError('workerFailed', 'Поле запроса не принадлежит прочитанной схеме.'); }
+				return await provider.readQueryFieldType?.(project, target, schema, field, consumer.fileVersion, token, consumer) ??
+					{ status: 'skipped', reason: 'Источник типов полей недоступен.' };
+			})();
+			pending = { uris: consumer.uris, result };
+			this.queryReads.set(key, pending);
+		}
+		const value = await pending.result;
+		if (req.kind !== 'readQueryTable' || !('schema' in value) || !value.schema) { return value; }
+		if (req.typesOnly) { return { types: querySchemaTypes(value.schema) }; }
+		if (req.full) { return value; }
+		return { schema: queryNamesSchema(value.schema) };
+	}
+
+	private async requestMetadata(req: MetadataRequest, token: vscode.CancellationToken, runToken: vscode.CancellationToken,
+		ruleId?: string): Promise<SourceValue> {
+		if (!ruleId) { throw new SourceDataError('workerFailed', 'Не указан потребитель метаданных.'); }
+		const key = metadataRequestKey(req)!;
+		let pending = this.metadataReads.get(key);
+		if (!pending) {
+			const dependencies = { ...this.metadataConsumer(), metadataTarget: this };
+			const { fileVersion } = dependencies;
+			const { project, target, provider } = this;
+			const unavailable = { status: 'skipped' as const, reason: 'Источник метаданных недоступен.' };
+			const result = (async (): Promise<SourceValue> => {
+				switch (req.kind) {
+					case 'listMetadata': return await provider.listMetadata?.(project, target, req.objectType, fileVersion, runToken) ?? unavailable;
+					case 'readMetadataProperties':
+						return await provider.readMetadataProperties?.(project, target, req.object, fileVersion, runToken, dependencies, req.selection) ?? unavailable;
+					case 'readMetadataRelations':
+						return await provider.readMetadataRelations?.(project, target, req.object, req.relationKind, req.direction,
+							fileVersion, runToken, dependencies) ?? unavailable;
+					case 'readMetadataOwner': return await provider.readMetadataOwner?.(project, target, fileVersion, runToken, dependencies) ?? unavailable;
+					case 'readMetadataMembers':
+						return await provider.readMetadataMembers?.(project, target, req.object, req.section, fileVersion, runToken, dependencies, req.selection) ?? unavailable;
+					case 'resolveMetadataType':
+						return await provider.resolveMetadataType?.(project, target, req.description, fileVersion, runToken, dependencies) ?? unavailable;
+				}
+			})();
+			pending = { uris: dependencies.uris, result };
+			this.metadataReads.set(key, pending);
+		}
+		const result = await pending.result;
+		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+		let dependencies = this.metadataDependencies.get(ruleId);
+		if (!dependencies) { this.metadataDependencies.set(ruleId, dependencies = new Set()); }
+		for (const uri of pending.uris) { dependencies.add(uri); }
+		return req.kind === 'readMetadataMembers' ? omittedKnownMembers(req, result) : result;
+	}
+
 	async request(req: SourceRequest, token: vscode.CancellationToken, runToken: vscode.CancellationToken,
 		version: string, ruleId?: string): Promise<SourceValue> {
 		try {
 			if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 			switch (req.kind) {
 				case 'readTarget': return await this.read(token, version);
+				case 'readCommonModuleFlags': return await (this.commonModuleFlags ??= this.readCommonModuleFlags(token));
 				case 'decodeBslTarget': {
 					if (!this.workerBsl || this.workerBsl.receipt || this.workerBsl.decodeRequested || !(req.bytes instanceof Uint8Array)) {
 						throw new SourceDataError('workerFailed', 'Worker отправил неожиданный запрос декодирования BSL.');
@@ -185,65 +273,17 @@ export class TargetSources {
 				case 'readMetadataRelations':
 				case 'readMetadataOwner':
 				case 'readMetadataMembers':
-				case 'resolveMetadataType': {
-					if (!ruleId) { throw new SourceDataError('workerFailed', 'Не указан потребитель метаданных.'); }
-					// Keep the shared document list in Host instead of sending it for every register.
-					let dependencies = this.metadataDependencies.get(ruleId);
-					if (!dependencies) {
-						dependencies = this.metadataConsumer();
-						this.metadataDependencies.set(ruleId, dependencies);
+				case 'resolveMetadataType':
+					return await this.requestMetadata(req, token, runToken, ruleId);
+				case 'readRoleRights': {
+					if (req.selection !== undefined && !validRoleRightsSelection(req.selection)) {
+						throw new SourceDataError('workerFailed', 'Некорректный отбор прав роли.');
 					}
-					const { fileVersion } = dependencies;
-					const { project, target, provider } = this;
-					const unavailable = { status: 'skipped' as const, reason: 'Источник метаданных недоступен.' };
-					switch (req.kind) {
-						case 'listMetadata': return await provider.listMetadata?.(project, target, req.objectType, fileVersion, token) ?? unavailable;
-						case 'readMetadataProperties':
-							return await provider.readMetadataProperties?.(project, target, req.object, fileVersion, token, dependencies) ?? unavailable;
-						case 'readMetadataRelations':
-							return await provider.readMetadataRelations?.(project, target, req.object, req.relationKind, req.direction,
-								fileVersion, token, dependencies) ?? unavailable;
-						case 'readMetadataOwner':
-						case 'readMetadataMembers': {
-							const key = req.kind === 'readMetadataOwner' ? 'owner' : JSON.stringify([
-								typeof req.object === 'string' ? req.object.toLowerCase() : [req.object.sourceKey, req.object.targetKey],
-								req.section?.toLowerCase(),
-							]);
-							let pending = this.memberReads.get(key);
-							if (!pending) {
-								const read = this.metadataConsumer();
-								const result = req.kind === 'readMetadataOwner'
-									? provider.readMetadataOwner?.(project, target, read.fileVersion, token, read)
-									: provider.readMetadataMembers?.(project, target, req.object, req.section, read.fileVersion, token, read);
-								pending = { uris: read.uris, result: result ?? Promise.resolve(unavailable) };
-								this.memberReads.set(key, pending);
-							}
-							const result = await pending.result;
-							for (const uri of pending.uris) { dependencies.uris.add(uri); }
-							return result;
-						}
-						case 'resolveMetadataType':
-							return await provider.resolveMetadataType?.(project, target, req.description, fileVersion, token, dependencies) ?? unavailable;
-					}
+					const result = await this.roleRights(req.object, token);
+					return req.selection ? { ...result, snapshot: selectRoleRights(result.snapshot, req.selection.names) } : result;
 				}
-				case 'readRoleRights': return await this.roleRights(req.object, token);
-				case 'readQueryTable': {
-					const consumer = this.queryMetadataDependencies;
-					const schema = await this.provider.readQueryTable?.(this.project, this.target, req.name, consumer.fileVersion, token, consumer);
-					if (schema) {
-						this.queryTables.set(schema.name, schema);
-						for (const nested of schema.nestedTables ?? []) { this.queryTables.set(nested.name, nested); }
-					}
-					return { schema };
-				}
-				case 'readQueryType': {
-					const { queryMetadataDependencies: consumer, project, target, provider } = this;
-					const schema = this.queryTables.get(req.table);
-					const field = schema?.fields.find(field => field.name === req.field);
-					if (!schema || !field) { return { status: 'skipped', reason: 'Запрошенное поле отсутствует в снимке схемы.' }; }
-					return await provider.readQueryFieldType?.(project, target, schema, field, consumer.fileVersion, token, consumer) ??
-						{ status: 'skipped', reason: 'Источник типов полей недоступен.' };
-				}
+				case 'readQueryTable':
+				case 'readQueryType': return await this.readQuery(req, token);
 				case 'resolveLocations': {
 					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string] | undefined> => {
 						const uri = canonicalFileUri(raw);
@@ -292,23 +332,24 @@ export class TargetSources {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
 		}
 		const used = new Set(pair.usedRelatedUris);
-		const metadataUris = new Set(this.metadataDependencies.get(pair.ruleId)?.uris);
-		if (pair.usedQueryMetadata) {
-			for (const uri of this.queryMetadataDependencies.uris) { metadataUris.add(uri); }
+		const metadataUris = new Set(this.metadataDependencies.get(pair.ruleId));
+		if (pair.usedCommonModuleFlags) {
+			if (!this.commonModuleFlags) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос флагов модуля.'); }
+			for (const uri of (await this.commonModuleFlags).uris) { metadataUris.add(uri); }
+		}
+		for (const key of pair.usedQueryReads ?? []) {
+			const read = this.queryReads.get(key);
+			if (!read) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос семантики.'); }
+			for (const uri of read.uris) { metadataUris.add(uri); }
+		}
+		for (const key of pair.usedMetadataReads ?? []) {
+			const read = this.metadataReads.get(key);
+			if (!read) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос метаданных.'); }
+			for (const uri of read.uris) { metadataUris.add(uri); }
 		}
 		for (const uri of metadataUris ?? []) { used.add(uri); }
 		for (const uri of pair.usedRoleUris ?? []) { used.add(uri); }
-		if (!this.configuration && !pair.missingCommonModule && !used.size) { return []; }
-		let missing: string | undefined;
-		if (pair.missingCommonModule) {
-			const expected = createModuleInfo(this.project, this.target).commonModuleUri();
-			missing = expected && canonicalFileUri(expected);
-			if (!missing || !this.related.get(missing)?.missing ||
-				sourceForFile(this.project, vscode.Uri.parse(missing).fsPath)?.key !== this.target.sourceKey) {
-				throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённое отсутствие описания общего модуля.');
-			}
-			used.add(missing);
-		}
+		if (!this.configuration && !used.size) { return []; }
 		const root = this.configuration;
 		if (metadataUris.size || pair.usedRoleUris) {
 			this.inventoryRoots ??= new Set(prepareProjectSources(this.project).roots.map(source => canonicalFileUri(fileUri(source.entry))));
@@ -325,7 +366,7 @@ export class TargetSources {
 			}
 			const file = this.related.get(uri);
 			if (!file) { throw new SourceDataError('workerFailed', 'Worker вернул неизвестную зависимость.'); }
-			return { uri, ...inventory, generation: file.generation, version: uri === missing || file.missing ? null : await file.version };
+			return { uri, ...inventory, generation: file.generation, version: file.missing ? null : await file.version };
 		}));
 	}
 }

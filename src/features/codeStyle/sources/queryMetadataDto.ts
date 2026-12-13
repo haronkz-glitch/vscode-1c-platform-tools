@@ -1,6 +1,7 @@
 import { openPromise } from 'yauzl';
 import { typeCompositions, typeDescription } from '../analysis/metadata/resolveTypes';
 import type { QueryTableField, QueryTableParameter, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
+import type { MetadataObjectIdentity } from '../core/types';
 
 const dictionaryEntry = 'io/github/yellowhammer/designerxml/cf/query-names.json';
 type Names = ReadonlyMap<string, { readonly ru: string; readonly en: string }>;
@@ -50,14 +51,16 @@ export async function readQueryMetadataNames(jarPath: string): Promise<QueryMeta
 }
 
 export function queryTables(value: unknown, names: QueryMetadataNames, expectedObject: string,
-	complete: boolean): QueryTableSchema[] | undefined {
+	complete: boolean, owner?: MetadataObjectIdentity): QueryTableSchema[] | undefined {
 	if (!record(value) || typeof value.object !== 'string' || value.object.toLowerCase() !== expectedObject.toLowerCase() ||
 		typeof value.kind !== 'string' || !Array.isArray(value.tables)) { return undefined; }
 	const [prefix, objectName] = value.object.split('.');
 	const englishObject = names.objects.get(prefix.toLowerCase())?.en;
+	if (!englishObject || value.kind.toLowerCase() !== englishObject.toLowerCase()) { return undefined; }
 	const hasNotes = value.notes !== undefined && (!Array.isArray(value.notes) || value.notes.length > 0);
 	const result: QueryTableSchema[] = [];
-	const compositions = typeCompositions(value.typeCompositions);
+	const rawCompositions = value.typeCompositions;
+	let compositions: ReturnType<typeof typeCompositions> | undefined;
 	for (const table of value.tables) {
 		if (!record(table) || typeof table.name !== 'string' || !Array.isArray(table.fields) || !Array.isArray(table.params) ||
 			(table.kind !== 'main' && table.kind !== 'virtual' && table.kind !== 'tabularSection' && table.kind !== 'standardTabularSection')) {
@@ -67,8 +70,10 @@ export function queryTables(value: unknown, names: QueryMetadataNames, expectedO
 		const parameters: QueryTableParameter[] = [];
 		for (const field of table.fields) {
 			if (record(field) && typeof field.name === 'string' && typeof field.kind === 'string') {
+				const rawType = field.type;
+				let description: ReturnType<typeof typeDescription> | undefined;
 				fields.push({ name: field.name, kind: field.kind, nameEn: typeof field.nameEn === 'string' ? field.nameEn : undefined,
-					type: record(field.type) ? typeDescription(field.type) : field.type === null ? null : undefined,
+					get type() { return record(rawType) ? description ??= typeDescription(rawType) : rawType === null ? null : undefined; },
 					source: typeof field.source === 'string' ? field.source : undefined,
 					balance: typeof field.balance === 'boolean' ? field.balance : undefined });
 			}
@@ -88,13 +93,23 @@ export function queryTables(value: unknown, names: QueryMetadataNames, expectedO
 		const nameEn = englishObject && (!suffix || translatedSuffix)
 			? [englishObject, objectName, translatedSuffix].filter(Boolean).join('.') : undefined;
 		result.push({ name: table.name, nameEn, kind: table.kind, object: value.object, objectKind: value.kind,
-			fields, parameters, complete: complete && !hasNotes && fields.length === table.fields.length,
-			...(compositions.length && { typeCompositions: compositions }) });
+			...(owner && { owner }), fields, parameters, complete: complete && !hasNotes && fields.length === table.fields.length });
 	}
 	if (!result.length) { return undefined; }
-	const nestedTables = result.filter(table => table.kind === 'tabularSection' || table.kind === 'standardTabularSection');
-	const nestedTablesComplete = complete && !hasNotes && result.length === value.tables.length;
-	return result.map(table => table.kind === 'main' ? { ...table, nestedTables, nestedTablesComplete } : table);
+	const sections = result.filter(table => table.kind === 'tabularSection' || table.kind === 'standardTabularSection');
+	const suffixes = sections.map(table => new Set([table.name, table.nameEn ?? table.name]
+		.map(name => name.split('.').at(-1)!.toLowerCase())));
+	const counts = new Map<string, number>();
+	for (const names of suffixes) {
+		for (const name of names) { counts.set(name, (counts.get(name) ?? 0) + 1); }
+	}
+	const withCompositions = (table: QueryTableSchema): QueryTableSchema => ({ ...table, get typeCompositions() {
+		compositions ??= typeCompositions(rawCompositions);
+		return compositions.length ? compositions : undefined;
+	} });
+	const nestedTables = sections.filter((_, index) => [...suffixes[index]].every(name => counts.get(name) === 1)).map(withCompositions);
+	const nestedTablesComplete = complete && !hasNotes && result.length === value.tables.length && nestedTables.length === sections.length;
+	return result.map(table => withCompositions(table.kind === 'main' ? { ...table, nestedTables, nestedTablesComplete } : table));
 }
 
 export function queryTableMatches(schema: QueryTableSchema, name: readonly string[]): boolean {

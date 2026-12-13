@@ -1,8 +1,9 @@
-import type { MetadataMember, MetadataMemberResolution, MetadataResult, MetadataTypeDescription, MetadataValueType } from '../analysis/metadata/valueTypes';
+import type { MetadataIncomplete, MetadataMember, MetadataMemberResolution, MetadataResult, MetadataSelectedMember, MetadataTypedAlternative,
+	MetadataTypeDescription, MetadataValueType } from '../analysis/metadata/valueTypes';
 import type { RoleRightsReadResult, RoleRightsSnapshot } from './roleRights';
 import type * as vscode from 'vscode';
 import type { BslAnalysisResult, BslModuleInfo, BslToken, CommonModuleFlags } from '../analysis/bsl/types';
-import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
+import type { QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact } from '../analysis/sdbl/semanticTypes';
 import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/types';
 import type { SourceFormat, ProjectLayout, ProjectLayoutFailure } from '../../../shared/projectLayout';
@@ -105,6 +106,19 @@ export interface MetadataObjectIdentity {
 	readonly uri: string;
 }
 export type MetadataObjectRef = string | Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey'>;
+export type MetadataRepresentation = 'reference' | 'object';
+export interface MetadataTypeAddress {
+	readonly object: MetadataObjectRef | { readonly kind: string; readonly name: string };
+	readonly representation: MetadataRepresentation;
+}
+export interface MetadataAlternativeSelection {
+	readonly alternative: string;
+	readonly representation?: MetadataRepresentation;
+}
+export type MetadataMembersSelection = { readonly select: 'names' } |
+	{ readonly select: 'presence' | 'types'; readonly names: readonly string[] };
+export const metadataPropertyPaths = ['register.writeMode', 'document.posting', 'document.postInPrivilegedMode', 'document.unpostInPrivilegedMode'] as const;
+export interface MetadataPropertiesSelection { readonly select: readonly typeof metadataPropertyPaths[number][] }
 export type MetadataDirection = 'incoming' | 'outgoing';
 type MetadataSkipped = { readonly status: 'skipped'; readonly reason: string };
 export type MetadataObjectListResult = MetadataSkipped |
@@ -116,13 +130,21 @@ export interface MetadataApi {
 	list(kind: string): Promise<MetadataObjectListResult>;
 	owner(): Promise<MetadataResult<{ readonly object: MetadataObjectIdentity; readonly moduleKind?: string }>>;
 	members(objectOrType: MetadataObjectRef | MetadataValueType): Promise<MetadataMembersResult>;
-	resolveType(description: MetadataTypeDescription | MetadataValueType): Promise<MetadataResolvedTypeResult>;
+	members(objectOrType: MetadataObjectRef | MetadataValueType, selection: { readonly select: 'names' }): Promise<MetadataNamesResult>;
+	members(objectOrType: MetadataObjectRef | MetadataValueType,
+		selection: { readonly select: 'presence'; readonly names: readonly string[] }): Promise<MetadataPresenceResult>;
+	members(objectOrType: MetadataObjectRef | MetadataValueType,
+		selection: { readonly select: 'types'; readonly names: readonly string[] }): Promise<MetadataSelectedTypesResult>;
+	resolveType(description: MetadataTypeDescription | MetadataTypeAddress | MetadataValueType): Promise<MetadataResolvedTypeResult>;
+	resolveType(type: MetadataValueType, selection: MetadataAlternativeSelection): Promise<MetadataResolvedTypeResult>;
 	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResult<{ readonly member: MetadataMemberResolution }>>;
-	properties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
+	properties(object: MetadataObjectRef, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
 	roleRights(): Promise<RoleRightsReadResult>;
+	roleRights(selection: import('./roleRights').RoleRightsSelection): Promise<RoleRightsReadResult>;
 	roleRights(role: MetadataObjectRef): Promise<RoleRightsReadResult>;
+	roleRights(role: MetadataObjectRef, selection: import('./roleRights').RoleRightsSelection): Promise<RoleRightsReadResult>;
 }
 
 type MetadataReady = {
@@ -134,7 +156,13 @@ type MetadataReady = {
 export type MetadataRelationsReadResult = MetadataSkipped | (MetadataReady & { readonly objects: readonly MetadataObjectIdentity[] });
 export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties });
 export type MetadataMembersResult = MetadataResult<{ readonly members: readonly MetadataMember[];
-	readonly coverage?: readonly MetadataMemberResolution[] }>;
+	readonly coverage?: readonly MetadataMemberResolution[];
+	readonly unresolvedNames?: readonly { readonly name: string; readonly incomplete: MetadataIncomplete }[];
+	readonly absenceComplete?: true }>;
+export type MetadataNamesResult = MetadataResult<{ readonly select: 'names'; readonly names: readonly string[] }>;
+export type MetadataPresenceResult = MetadataResult<{ readonly select: 'presence'; readonly fields: readonly MetadataSelectedMember[] }>;
+export type MetadataSelectedTypesResult = MetadataResult<{ readonly select: 'types'; readonly fields: readonly MetadataSelectedMember<MetadataTypedAlternative>[] }>;
+export type MetadataMembersReadResult = MetadataMembersResult | MetadataNamesResult | MetadataPresenceResult | MetadataSelectedTypesResult;
 export type MetadataResolvedTypeResult = MetadataResult<{ readonly type: MetadataValueType }>;
 export interface DependencySnapshot {
 	readonly uri: string;
@@ -166,6 +194,8 @@ export interface WorkerBslReadPlan {
 
 export interface SourceProvider {
 	readonly kind: SourceKind;
+	readCommonModuleFlags?(project: ProjectRef, target: TargetDescriptor, name: string, uri: string,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<CommonModuleFlags | undefined>;
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory>;
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
 	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
@@ -173,8 +203,9 @@ export interface SourceProvider {
 	readMetadataOwner?(project: ProjectRef, target: TargetDescriptor, fileVersion: (uri: string) => Promise<string>,
 		token: vscode.CancellationToken, consumer?: object): ReturnType<MetadataApi['owner']>;
 	readMetadataMembers?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef, section: string | undefined,
-		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object): Promise<MetadataMembersResult>;
-	resolveMetadataType?(project: ProjectRef, target: TargetDescriptor, description: MetadataTypeDescription, fileVersion: (uri: string) => Promise<string>,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object,
+		selection?: MetadataMembersSelection): Promise<MetadataMembersReadResult>;
+	resolveMetadataType?(project: ProjectRef, target: TargetDescriptor, description: MetadataTypeDescription | MetadataTypeAddress, fileVersion: (uri: string) => Promise<string>,
 		token: vscode.CancellationToken, consumer?: object): Promise<MetadataResolvedTypeResult>;
 	listMetadata?(project: ProjectRef, target: TargetDescriptor, kind: string,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<MetadataObjectListResult>;
@@ -183,7 +214,8 @@ export interface SourceProvider {
 	readRoleRights?(project: ProjectRef, target: TargetDescriptor,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<RoleRightsSnapshot>;
 	readMetadataProperties?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef,
-		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object): Promise<MetadataPropertiesReadResult>;
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object,
+		selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
 	readMetadataRelations?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection, fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken,
 		consumer?: object): Promise<MetadataRelationsReadResult>;
@@ -219,9 +251,15 @@ export interface PropertyDifference extends PropertyFinding {
 	readonly actual: boolean | string;
 	readonly expected: boolean | string;
 }
+export interface UncheckedReason {
+	readonly code: string;
+	readonly reason: string;
+	readonly propertyKeys?: readonly string[];
+}
 export interface PropertyCoverage {
 	readonly checkedPropertyKeys?: readonly string[];
 	readonly unverifiedPropertyKeys?: readonly string[];
+	readonly unchecked?: readonly UncheckedReason[];
 }
 export type RuleCheckResult = readonly RuleIssue[] | (PropertyCoverage & { readonly issues: readonly RuleIssue[] })
 	| { readonly status: 'skipped' };
@@ -347,6 +385,7 @@ export interface RuleContext {
 	analyzeQueries(): Promise<QueryAnalysisResult>;
 	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
 	analyzeQuerySemantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
+	analyzeQuerySemantics<F extends QuerySemanticFact>(options: { readonly facts: readonly F[] }): Promise<QueryFactsAnalysisResult<F>>;
 	unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
 	readonly metadata: Readonly<MetadataApi>;
 	readConfiguration(): Promise<ConfigurationProperties>;
@@ -421,6 +460,7 @@ export interface PairResult {
 	readonly sourceKey?: string;
 	readonly status: PairStatus;
 	readonly issues: number;
+	readonly unchecked?: readonly UncheckedReason[];
 	readonly error?: CodeStyleError;
 }
 export interface ScanResult {

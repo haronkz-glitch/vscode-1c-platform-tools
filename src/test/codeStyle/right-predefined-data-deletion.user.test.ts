@@ -22,7 +22,7 @@ suite('Code Style: right-predefined-data-deletion', () => {
 	test('Манифест, предикаты и шесть настроек', () => {
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion],
-			['right-predefined-data-deletion', 'Удаление предопределённых данных', '1.0.1', '0.9.40-rev7']);
+			['right-predefined-data-deletion', 'Удаление предопределённых данных', '1.1.0', '0.9.40-rev9']);
 		assert.deepEqual(script.requires, ['metadata.roleRights', 'checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
 		assert.deepEqual(script.sourceKinds, ['metadata']);
@@ -51,9 +51,9 @@ suite('Code Style: right-predefined-data-deletion', () => {
 					assert.ok(mode !== 'invalid');
 					reads++;
 					if (mode === 'error') { throw new Error('Ошибка чтения'); }
-					if (mode === 'skip') { return { status: 'skipped' }; }
+					if (mode === 'skip') { return { status: 'skipped', reason: 'Нет файла' }; }
 					return {
-						status: 'ready', roleName: role, incomplete: mode === 'partial' ? { key: 'inventory' } : undefined,
+						status: 'ready', roleName: role, incomplete: mode === 'partial' ? { key: 'inventory', reason: 'Состав неполный' } : undefined,
 						*effectiveRights(right: string) {
 							calls.push(right);
 							const item = active.find(check => check.right === right);
@@ -71,14 +71,14 @@ suite('Code Style: right-predefined-data-deletion', () => {
 		} as unknown as RuleContext);
 		assert.equal(reads, !active.length || (excluded && !unnamed) ? 0 : 1);
 		if (excluded || !active.length || mode === 'skip') {
-			assert.deepEqual(result, { status: 'skipped' });
+			assert.deepEqual(result, mode === 'skip' ? { issues: [], unchecked: [{ code: 'role-rights-unavailable', reason: 'Нет файла' }] } : { status: 'skipped' });
 			assert.deepEqual(calls, []);
 			return [];
 		}
 		assert.deepEqual(calls.sort(), active.map(item => item.right).sort());
 		assert.ok('issues' in result);
 		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), mode === 'partial'
-			? ['inventory', ...active.map(item => item.right + '.Цены')].sort() : []);
+			? [...active.map(item => item.right + '.Цены')].sort() : []);
 		return result.issues;
 	}
 

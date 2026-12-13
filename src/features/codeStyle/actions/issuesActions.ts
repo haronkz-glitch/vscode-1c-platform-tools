@@ -56,9 +56,10 @@ const issueIdsExample = ['<issueId из listIssues>', '<другой issueId>'];
 const fullDescription = 'Полная запись дополнительно содержит доступные targetKey, sourceKind, anchor, relatedLocations, ' +
 	'profileId, profileLabel, propertyDifferences, propertyFindings, fix и metadata. В rules добавляются description и references при наличии.';
 const outputDescription = [
-	'Данные выдаются в data. При status=ready поле incomplete=false.',
+	'Данные выдаются в data. При status=ready поле incomplete=true означает, что в области есть непроверенные пары.',
 	'result содержит projectKey, checkMode, total (все найденные после отбора), плоские items и словарь rules по ruleId для items этой порции. В каждой записи rules есть title, area, category и severity.',
 	'Запись items содержит стабильный issueId, ruleId, sourceKey, message, относительный file и range. Строка и колонка в start и end нумеруются с 1, конец диапазона исключающий.',
+	'При нехватке данных result.unchecked содержит ruleId, targetKey, sourceKey, code, reason и доступные propertyKeys. uncheckedTotal учитывает все причины в области, каждая занимает одну позицию порции.',
 	'При hasMore=true повторите все исходные параметры, передав nextCursor как cursor. limit задаёт верхнюю границу порции, ограниченной также размером JSON.',
 	'При status=pending (incomplete=true) повторите исходный запрос. Поле message описывает причину ожидания. Инструмент ждёт до 60 секунд штатные проверки проекта.',
 	'При status=error причина указана в data.error. При invalidCursor, cursorMismatch или staleCursor начните новую выдачу без cursor.',

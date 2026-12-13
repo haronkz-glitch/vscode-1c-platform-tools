@@ -148,11 +148,15 @@ export function objectType(kind: 'reference' | 'object' | 'table' | 'row', objec
 		metadataKind: object.kind, ...(kind === 'reference' && { queryName: object.displayName }), ...(section && { section }) };
 }
 
+export function supportsObjectRepresentation(kind: 'reference' | 'object', object: MetadataObjectIdentity): boolean {
+	return kind === 'reference' ? referenceKinds.has(object.kind.toLowerCase() + 'ref') : objectKinds.has(object.kind.toLowerCase() + 'object');
+}
+
 export interface MetadataTypeLookup {
 	identity?(kind: string, name: string): Promise<MetadataObjectIdentity | undefined>;
 	enumerate?(kind?: string): Promise<{ readonly objects: readonly MetadataObjectIdentity[]; readonly complete: boolean }>;
 	definition?(name: string): Promise<MetadataTypeDescription | undefined>;
-	typeId?(id: string): Promise<MetadataTypeAlternative | undefined>;
+	definitionVersion?(name: string): Promise<void>;
 	checkCancellation?(): void;
 }
 
@@ -189,22 +193,20 @@ export async function resolveValueType(
 			const ref = referenceKinds.get(lower), object = objectKinds.get(lower);
 			const objectName = parts.join('.');
 			if (entry.kind === 'opaque') {
-				const localDefinitions = !id && entry.definition ? local.get(key) ?? [] : [];
-				const exported = id || !entry.definition ? undefined : await lookup.definition?.(name);
-				const definitions = exported && !localDefinitions.some(local => describesSameType(local, exported))
-					? [...localDefinitions, exported] : localDefinitions;
-				const target = id && uuid.test(key) ? await lookup.typeId?.(key) : undefined;
-				if (target) { alternatives.push(target); }
-				if (definitions.length) {
+				const definitions = entry.definition || id && uuid.test(key) ? local.get(key) ?? [] : [];
+				if (definitions.length && entry.definition) { await lookup.definitionVersion?.(name); }
+				const exported = definitions.length || id || !entry.definition ? undefined : await lookup.definition?.(name);
+				const available = exported ? [exported] : definitions;
+				if (available.length) {
 					origins.push({ kind: 'definition', name });
-					for (const definition of definitions) { await visit(declareType(definition)); }
-					if (definitions.length > 1) {
+					for (const definition of available) { await visit(declareType(definition)); }
+					if (available.length > 1) {
 						incomplete.push(incompleteType(`type-conflict:${key}`, 'Определения типа противоречат друг другу.'));
 					}
 				}
-				if (!definitions.length && !target) {
+				if (!available.length) {
 					incomplete.push(incompleteType(`${id ? 'type-id' : entry.definition ? 'type-definition' : 'type-object-uuid'}:${key}`,
-						id ? 'Не подтверждено соответствие идентификатора порождённому типу.' : entry.definition ?
+						id ? 'Схема не подтверждает состав для идентификатора типа.' : entry.definition ?
 							'Состав определения типа недоступен.' : 'UUID объекта не определяет вид порождённого типа.'));
 				}
 			} else if (entry.kind === 'broadReference' || ref && !objectName) {
@@ -259,8 +261,9 @@ export function memberResolution(name: string, input: MetadataValueType, alterna
 	const unknown = alternatives.filter(value => value.state === 'unknown');
 	const notApplicable = alternatives.filter(value => value.state === 'not-applicable');
 	const presenceComplete = input.complete && unknown.length === 0;
+	const reasons = unknown.flatMap(({ incomplete }) => incomplete ? [incomplete] : []);
 	const result = unionTypes(present.map(value => value.member!.type), [
-		...input.incomplete, ...(!presenceComplete && !input.incomplete.length ? [unknownMember] : []),
+		...input.incomplete, ...reasons, ...(!presenceComplete && !input.incomplete.length && !reasons.length ? [unknownMember] : []),
 	]);
 	return { name, alternatives, present, absent, unknown, notApplicable, presenceComplete, typeComplete: result.complete, type: result };
 }

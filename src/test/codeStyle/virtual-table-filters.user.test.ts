@@ -13,7 +13,7 @@ import { ruleCancellation } from './ruleCancellation';
 import { readVirtualTableFixture } from './virtualTableFiltersFixture';
 
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { metadata: true }): Promise<QueryMetadataAnalysisResult>;
+	analyzeQuerySemantics(options: { facts: ['conditions'] }): Promise<QueryMetadataAnalysisResult>;
 	unwrapQueryGroups(expression: QueryExpression | null | undefined): QueryExpression | null | undefined;
 };
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
@@ -56,7 +56,7 @@ suite('Code Style: пользовательское правило virtual-table
 			...methods,
 			unwrapQueryGroups: expression => expression && unwrapGroups(expression, methods.checkCancellation),
 			async analyzeQuerySemantics(options) {
-				assert.deepEqual(options, { metadata: true });
+				assert.deepEqual(options, { facts: ['conditions'] });
 				return result;
 			},
 		};
@@ -76,8 +76,8 @@ suite('Code Style: пользовательское правило virtual-table
 			binding.kind === 'unknown' || !binding.column ? [] : [binding.column.name])));
 		for (const field of fields) { assert.ok(names.has(field), `Поле ${field} должно разрешаться по метаданным: ${text}`); }
 		const result = await rule.check(contextFor(semantic));
-		assert.ok(Array.isArray(result));
-		const issues = result as readonly RuleIssue[];
+		assert.ok(Array.isArray(result) || 'issues' in result);
+		const issues = ('issues' in result ? result.issues : result) as readonly RuleIssue[];
 		assert.equal(issues.length, expected.length, JSON.stringify(issues));
 		let previous = -1;
 		for (const [index, [expression, action = 'move', parameter = 'Условие', table = 'Ост']] of expected.entries()) {
@@ -103,7 +103,7 @@ suite('Code Style: пользовательское правило virtual-table
 	test('R32-02: контракт поставки, штатные настройки и совместимость при загрузке', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.1.0', '0.9.40-rev8', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+			['1.2.0', '0.9.40-rev9', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
 		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity, rule.defaultEnabled, rule.sourceKinds],
 			[2, 'virtual-table-filters', 'Перенос условий отбора в параметры виртуальных таблиц', 'queries', 'performance', 'warning', true, ['bsl']]);
 		assert.equal(rule.options, undefined);

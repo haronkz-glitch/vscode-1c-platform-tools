@@ -104,6 +104,7 @@ suite('Code Style: совместное чтение схем запросов',
 			});
 			h.release.resolve();
 			const first = h.read();
+			const firstRejected = assert.rejects(first, { code: 'sourceReadFailed', message: 'A₁' });
 			await nextTurn();
 			version = 'B';
 			assert.strictEqual(await h.read(), undefined);
@@ -111,19 +112,23 @@ suite('Code Style: совместное чтение схем запросов',
 			const second = h.read();
 			await nextTurn();
 			old.resolve();
-			assert.strictEqual(await first, undefined);
+			await firstRejected;
 			const third = h.read();
 			const cancellation = new vscode.CancellationTokenSource();
 			try {
 				const cancelled = outcome === 'error' && h.read(cancellation.token);
+				const requests = outcome === 'error' ? Promise.all([
+					assert.rejects(second, { code: 'sourceReadFailed', message: 'A₂' }),
+					assert.rejects(third, { code: 'sourceReadFailed', message: 'A₂' }),
+				]) : Promise.all([second, third]);
 				await nextTurn();
 				assert.strictEqual(reads, 3);
 				cancellation.cancel();
 				current.resolve();
 				if (cancelled) { await assert.rejects(cancelled, { code: 'cancelled' }); }
-				const [a, b] = await Promise.all([second, third]);
+				const [a, b] = await requests;
 				assert.deepStrictEqual(a, b);
-				assert.strictEqual(a?.complete, outcome === 'success' ? true : undefined);
+				assert.strictEqual(a && a.complete, outcome === 'success' ? true : undefined);
 				assert.strictEqual((await h.read())?.complete, outcome === 'undefined' ? undefined : true);
 				assert.strictEqual(reads, outcome === 'error' ? 4 : 3);
 			} finally { current.resolve(); cancellation.dispose(); }

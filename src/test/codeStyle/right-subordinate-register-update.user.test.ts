@@ -16,7 +16,7 @@ const incomplete = { key: 'inventory', reason: 'Нет данных' };
 
 suite('Code Style: right-subordinate-register-update', () => {
 	test('Манифест и настройки', () => {
-		assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.0.1', '0.9.40-rev7']);
+		assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.1.0', '0.9.40-rev9']);
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual(script.requires, ['metadata.roleRights', 'metadata.relations', 'metadata.properties', 'checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'warning', true]);
@@ -42,7 +42,7 @@ suite('Code Style: right-subordinate-register-update', () => {
 							const origin = right === 'Update' ? 'explicit' : 'default';
 							yield { kind, fullName, name: 'AB', displayName: 'Регистр.AB', key: right,
 								value: mode !== 'false', restricted: true, location, origin };
-							if (mode === 'partial') { yield { kind, name: 'Цены', key: right + '.Цены', value: 'unknown' }; }
+							if (mode === 'partial') { yield { kind, name: 'Цены', key: right + '.Цены', value: 'unknown', reason: 'Право не подтверждено' }; }
 						},
 					};
 				},
@@ -65,6 +65,10 @@ suite('Code Style: right-subordinate-register-update', () => {
 					assert.ok(documents.some(doc => doc.sourceKey === object.sourceKey && doc.targetKey === object.targetKey));
 					properties.push(object.targetKey);
 					const document = { ...privileged };
+					if (mode === 'partialFalse') {
+						return { status: 'ready', complete: false, incomplete, properties: { document: object.targetKey === documents[0].targetKey
+							? { posting: 'ALLOW' } : { posting: 'ALLOW', postInPrivilegedMode: false } } };
+					}
 					if (object.targetKey === documents[1].targetKey) {
 						if (mode === 'skipDocument') { return { status: 'skipped', reason: 'Нет документа' }; }
 						if (mode === 'missing') { return { status: 'ready', complete: true, properties: { document: { posting: 'ALLOW' } } }; }
@@ -90,7 +94,7 @@ suite('Code Style: right-subordinate-register-update', () => {
 		const result = await check({ mode: 'partial' });
 		assert.ok(result);
 		assert.deepEqual(result.calls.sort(), ['Edit', 'Update']);
-		assert.deepEqual(result.keys, ['Edit.Цены', 'Update.Цены', 'inventory']);
+		assert.deepEqual(result.keys, ['Edit.Цены', 'Update.Цены']);
 		assert.equal(result.relations, 1);
 		assert.deepEqual(result.properties.sort(), ['InformationRegister.AB', 'Корректировка', 'Поступление']);
 		assert.equal(result.issues.length, 2);
@@ -110,11 +114,11 @@ suite('Code Style: right-subordinate-register-update', () => {
 	});
 
 	test('Различает отсутствие нарушения и непроверенные права', async () => {
-		for (const mode of ['post', 'unpost', 'independent', 'unknown', 'skip', 'empty', 'incomplete', 'missing', 'denied', 'skipDocument']) {
+		for (const mode of ['post', 'unpost', 'partialFalse', 'independent', 'unknown', 'skip', 'empty', 'incomplete', 'missing', 'denied', 'skipDocument']) {
 			const result = await check({ mode });
 			assert.deepEqual(result?.issues, [], mode);
-			assert.deepEqual(result?.keys, ['post', 'unpost', 'independent'].includes(mode) ? []
-				: mode === 'incomplete' ? ['Edit', 'Update', 'inventory'] : ['Edit', 'Update'], mode);
+			assert.deepEqual(result?.keys, ['post', 'unpost', 'partialFalse', 'independent'].includes(mode) ? []
+				: ['Edit', 'Update'], mode);
 			if (mode === 'independent' || mode === 'unknown') { assert.equal(result?.relations, 0); }
 		}
 	});

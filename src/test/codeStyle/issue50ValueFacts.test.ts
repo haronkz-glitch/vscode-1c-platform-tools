@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { memberResolution, objectType, resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
+import { memberResolution, resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import { followQueryPath } from '../../features/codeStyle/analysis/sdbl/queryFieldPath';
 import { createQueryMetadata } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
 import type { QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
@@ -18,12 +18,11 @@ const objectId = '8d46405c-95ef-4a35-9c90-a713bb7ec002';
 const foreignId = '8d46405c-95ef-4a35-9c90-a713bb7ec003';
 
 suite('Code Style #50: состав типов и переходы', () => {
-	test('П3: ID ссылки и объекта, UUID-значение и неизвестный остаток в одном составе', async () => {
+	test('UUID-составы ссылки и объекта, UUID-значение и неизвестный остаток', async () => {
 		const type = await resolveValueType({ types: [refB, 'v8:UUID', 'УникальныйИдентификатор', 'NULL', 'Неопределено'],
 			typeIds: [referenceId, objectId, foreignId] }, {
-			identity: async (_kind, name) => name === b.name ? b : undefined,
-			typeId: async id => id === referenceId ? objectType('reference', a) : id === objectId ? objectType('object', a) : undefined,
-		});
+			identity: async (_kind, name) => name === b.name ? b : name === a.name ? a : undefined,
+		}, [{ source: referenceId, types: [refA] }, { source: objectId, types: ['cfg:CatalogObject.A'] }]);
 		assert.deepEqual(type.alternatives.map(({ kind, name, object }) => [kind, name, object?.targetKey]), [
 			['reference', refB, b.targetKey], ['primitive', 'v8:UUID', undefined], ['null', 'v8:Null', undefined],
 			['undefined', 'v8:Undefined', undefined], ['reference', refA, a.targetKey], ['object', 'cfg:CatalogObject.A', a.targetKey],
@@ -35,11 +34,11 @@ suite('Code Style #50: состав типов и переходы', () => {
 
 	test('П3: одинаковый текст значения UUID и TypeId сохраняет их разные пространства', async () => {
 		const type = await resolveValueType({ types: [referenceId, 'v8:UUID'], typeIds: [referenceId] }, {
-			typeId: async id => id === referenceId ? objectType('reference', a) : undefined,
-		});
+			identity: async () => a,
+		}, [{ source: referenceId, types: [refA] }]);
 		assert.deepEqual(type.alternatives.map(({ name }) => name), ['v8:UUID', refA]);
 		assert.equal(type.complete, false);
-		assert.ok(type.incomplete.length);
+		assert.deepEqual(type.incomplete.map(reason => reason.key), [`type-object-uuid:${referenceId}`]);
 		assert.deepEqual(type.declaration.entries.filter(entry => entry.name === referenceId).map(entry => entry.part), ['types', 'typeIds']);
 	});
 
@@ -57,13 +56,25 @@ suite('Code Style #50: состав типов и переходы', () => {
 		assert.match(type.incomplete[0]?.key, /^type-cycle:/u);
 	});
 
-	test('П3: расхождение прямого определения и состава схемы сохраняет известные варианты и неполноту', async () => {
+	test('Противоречивые составы схемы сохраняют известные варианты и неполноту', async () => {
 		const definition = 'cfg:DefinedType.Внешний';
-		const type = await resolveValueType({ typeSets: [definition] }, { definition: async () => ({ types: [refA] }) },
-			[{ source: definition, types: [refB] }]);
+		const type = await resolveValueType({ typeSets: [definition] }, {
+			definition: async () => assert.fail('Схема уже содержит состав определения'),
+		}, [{ source: definition, types: [refA] }, { source: definition, types: [refB] }]);
 		assert.deepEqual(type.alternatives.map(alternative => alternative.name).sort(), [refA, refB]);
 		assert.equal(type.complete, false);
 		assert.deepEqual(type.incomplete.map(reason => reason.key), ['type-conflict:cfg:definedtype.внешний']);
+	});
+
+	test('Вложенные UUID-составы сохраняют квалификатор и не скрывают цикл рядом с ним', async () => {
+		const type = await resolveValueType({ typeIds: [referenceId] }, {}, [
+			{ source: referenceId, typeIds: [objectId] },
+			{ source: objectId, typeIds: [referenceId], types: ['xs:string'], stringQualifiers: { length: 17 } },
+		]);
+		assert.deepEqual(type.declaration.typeIds, [referenceId]);
+		assert.deepEqual(type.alternatives.map(alternative => [alternative.name, alternative.qualifiers?.[0].stringQualifiers?.length]),
+			[['xs:string', 17]]);
+		assert.deepEqual(type.incomplete.map(reason => reason.key), [`type-cycle:${referenceId}`]);
 	});
 
 	test('П3: наличие члена независимо от известности типа его значения', async () => {

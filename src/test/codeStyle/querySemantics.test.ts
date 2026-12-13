@@ -2,6 +2,12 @@ import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
+import { incompleteType, resolveValueType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
+import type { ReadQueryFieldType } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
+import { combineQueryFacts } from '../../features/codeStyle/analysis/sdbl/combineQueryFacts';
+import type { QueryDirectBindings } from '../../features/codeStyle/analysis/sdbl/resolveQueryFields';
+import { QUERY_SEMANTIC_FACTS, type QueryMetadataAnalysisResult, type QuerySemanticAnalysisResult,
+	type QuerySemanticFact } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { QueryCondition, QueryFieldBinding } from '../../features/codeStyle/analysis/sdbl/sourceResolutionTypes';
 import { analyzeNames, balance, conflicts, goods, itemRef, items, pairedSources, partnerRef,
 	partners, queryLiteral, queryModule, rangeText, readSchema, turnovers, uri } from './queryNameFixture';
@@ -53,6 +59,139 @@ suite('Code Style: семантика запросов', () => {
 			assert.equal(result.nameResolutionVersion, 1);
 			assert.deepEqual(result.packages.map(pkg => pkg.nameProblems), [[]]);
 			assert.deepEqual(result.packages[0].scopes[0].sources[0].schema, table);
+		}
+	});
+
+	test('М51.1: ограничение закрывает неизвестный тип, сохраняя конфликт и неподтверждённую схему', async () => {
+		const text = queryModule(`ВЫБРАТЬ Н.СмешаннаяСсылка.ТолькоУКонтрагента ИЗ ${items} КАК Н
+ГДЕ Н.СмешаннаяСсылка ССЫЛКА ${partners}`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		const { declaration, alternatives } = await resolveValueType({ types: [itemRef, partnerRef] });
+		for (const [key, ownerComplete, expectedComplete] of [
+			['type-id:unknown', true, true], ['type-conflict', true, false], ['type-object:partners', true, false],
+			['type-id:unknown', false, false],
+		] as const) {
+			const result = await analyzeQuerySemantics(syntax, token, async name => {
+				const schema = await readSchema(name);
+				if (schema?.name === items) {
+					return { ...schema, fields: schema.fields.map(field => field.name === 'СмешаннаяСсылка'
+						? { ...field, valueType: valueType(declaration, alternatives, [incompleteType(key, key)]) } : field) };
+				}
+				return schema && !ownerComplete ? { ...schema, complete: false, fields: [] } : schema;
+			}, undefined, ['memberAccesses']);
+			assert.equal(result.status, 'ready');
+			const [access] = result.packages[0].memberAccesses;
+			assert.equal(access.allowedType.complete, key === 'type-id:unknown');
+			assert.deepEqual(access.allowedType.alternatives.map(value => value.name), [partnerRef]);
+			assert.equal(access.coverage.presenceComplete, expectedComplete);
+		}
+	});
+
+	test('З51: совместный ответ сохраняет факты условий, операндов, колонок и имён', async () => {
+		const text = queryModule(`ВЫБРАТЬ О.Номенклатура КАК Товар ИЗ ${balance}() КАК О ГДЕ О.Номенклатура = &Товар`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		const results = new Map(await Promise.all((['nameProblems', 'conditions', 'expressionBindings', 'selects'] as const).map(async fact =>
+			[fact, await analyzeQuerySemantics(syntax, token, readSchema, undefined, [fact])] as const)));
+		const result = combineQueryFacts(results);
+		assert.equal(result.status, 'ready');
+		const [pkg] = result.packages;
+		const [scope] = pkg.scopes;
+		assert.deepEqual(pkg.nameProblems, []);
+		assert.ok(scope.where?.facts?.length);
+		assert.ok(scope.where.operands.some(({ binding }) => binding?.type.alternatives.some(type => type.name === itemRef)));
+		assert.deepEqual(scope.projection.columns, pkg.selects?.[0].columns);
+		assert.equal(scope.projection.columns.details?.[0].valueType?.alternatives[0].name, itemRef);
+		assert.ok(!('memberAccesses' in pkg));
+		results.delete('conditions');
+		const withoutConditions = combineQueryFacts(results);
+		assert.equal(withoutConditions.status, 'ready');
+		const condition = withoutConditions.packages[0].scopes[0].where;
+		assert.ok(condition);
+		assert.ok(condition.operands.some(({ binding }) => binding?.type.alternatives.some(type => type.name === itemRef)));
+		assert.equal(condition.facts, undefined);
+	});
+
+	test('З51: совмещённые факты совпадают после прогрева каждого подмножества', async () => {
+		const text = queryModule(`ВЫБРАТЬ Н.Код, О.Номенклатура.Код КАК КодТовара ПОМЕСТИТЬ ВТ ИЗ ${items} КАК Н
+ЛЕВОЕ СОЕДИНЕНИЕ ${balance}(, Номенклатура = &Товар) КАК О ПО Н.Ссылка = О.Номенклатура
+ГДЕ Н.Код = &Код;
+ВЫБРАТЬ ВТ.КодТовара ИЗ ВТ`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		const select = (mask: number) => QUERY_SEMANTIC_FACTS.filter((_, i) => mask & (1 << i));
+		const all = (1 << QUERY_SEMANTIC_FACTS.length) - 1;
+		const runs = new Map<number, QuerySemanticAnalysisResult>();
+		for (let mask = 1; mask <= all; mask++) {
+			runs.set(mask, await analyzeQuerySemantics(syntax, token, readSchema, undefined, select(mask)));
+		}
+		const combined = runs.get(all);
+		assert.ok(combined);
+		assert.equal(combined.status, 'ready');
+		const [scope] = combined.packages[0].scopes;
+		assert.ok(scope.where?.facts?.length);
+		assert.ok(scope.sources[1].parameters?.[1].condition?.facts?.length);
+		for (let mask = 1; mask <= all; mask++) {
+			for (let warm = (mask - 1) & mask; warm > 0; warm = (warm - 1) & mask) {
+				const projections = new Map<QuerySemanticFact, QuerySemanticAnalysisResult>();
+				for (const fact of select(warm)) { projections.set(fact, runs.get(warm)!); }
+				for (const fact of select(mask ^ warm)) { projections.set(fact, runs.get(mask ^ warm)!); }
+				assert.deepEqual(combineQueryFacts(projections), runs.get(mask),
+					`Запрошено ${select(mask).join(', ')}, ранее ${select(warm).join(', ')}`);
+			}
+		}
+	});
+
+	test('З51: общая прямая привязка сохраняет собственные сведения узкой и полной проекций', async () => {
+		const text = queryModule(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		const raw = await readSchema(items.split('.'));
+		assert.ok(raw);
+		const compact = { ...raw, fields: raw.fields.map(({ name, nameEn, kind }) => ({ name, nameEn, kind })) };
+		for (const fullFirst of [true, false]) {
+			const reused: QueryDirectBindings = new WeakMap();
+			const names = () => analyzeQuerySemantics(syntax, token, async () => compact, undefined, ['nameProblems'], reused);
+			const full = (): Promise<QueryMetadataAnalysisResult> =>
+				analyzeQuerySemantics(syntax, token, async () => raw, undefined, undefined, reused);
+			let complete = fullFirst ? await full() : undefined;
+			const byNames = await names();
+			complete ??= await full();
+			assert.equal(byNames.status, 'ready');
+			assert.equal(complete.status, 'ready');
+			const [narrowField] = byNames.packages[0].scopes[0].fields;
+			const [fullField] = complete.packages[0].scopes[0].fields;
+			assert.equal(reused.get(narrowField.field)?.size, 1);
+			assert.deepEqual(complete.packages[0].nameProblems, byNames.packages[0].nameProblems);
+			assert.equal(resolved(narrowField).column?.type, undefined);
+			assert.deepEqual(resolved(fullField).column?.type?.types, ['xs:string']);
+		}
+	});
+
+	test('З51: полный и узкий режимы повторно используют вычисленные условия и покрытие перехода', async () => {
+		const text = queryModule(`ВЫБРАТЬ О.Номенклатура.Код ИЗ ${balance}() КАК О ГДЕ О.Номенклатура = &Товар`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		const typeCache = new Map<string, ReturnType<typeof resolveValueType>>();
+		const readType: ReadQueryFieldType = (schema, field) => {
+			const key = `${schema.name}:${field.name}`;
+			let type = typeCache.get(key);
+			if (!type) { type = resolveValueType(field.type ?? {}); typeCache.set(key, type); }
+			return type;
+		};
+		for (const fullFirst of [true, false]) {
+			const reused: QueryDirectBindings = new WeakMap();
+			const full = (): Promise<QueryMetadataAnalysisResult> =>
+				analyzeQuerySemantics(syntax, token, readSchema, readType, undefined, reused);
+			let complete = fullFirst ? await full() : undefined;
+			const narrow = await analyzeQuerySemantics(syntax, token, readSchema, readType, ['conditions', 'memberAccesses'], reused);
+			complete ??= await full();
+			assert.equal(narrow.status, 'ready');
+			assert.equal(complete.status, 'ready');
+			const [selected] = narrow.packages;
+			const [legacy] = complete.packages;
+			const [narrowAccess] = selected.memberAccesses;
+			const [fullAccess] = legacy.memberAccesses;
+			assert.strictEqual(narrowAccess.coverage, fullAccess.coverage);
+			assert.strictEqual(narrowAccess.potentialCoverage, fullAccess.potentialCoverage);
+			assert.ok(selected.scopes[0].where?.mandatoryKeys?.length);
+			assert.strictEqual(selected.scopes[0].where.mandatoryKeys, legacy.scopes[0].where?.mandatoryKeys);
 		}
 	});
 

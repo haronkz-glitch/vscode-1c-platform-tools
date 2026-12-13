@@ -18,6 +18,7 @@ import { logger } from '../../shared/logger';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
 import * as metadataInventory from '../../features/codeStyle/sources/metadataInventory';
 import * as metadataObjectSource from '../../features/codeStyle/sources/metadataObjectSource';
+import * as metadataOwnership from '../../features/codeStyle/sources/metadataOwnership';
 import * as roleRightsSource from '../../features/codeStyle/sources/roleRightsSource';
 import { CodeStyleEngine, type ConfigurationCache } from '../../features/codeStyle/core/engine';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
@@ -42,6 +43,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 	let read = async (op: unknown) => ({ exitCode: 0, stdout: op === 'cf-md-object-get' ? dto : '{"name":"Test","version":"1.0"}', stderr: '' });
 	const dependencies: Record<string, unknown> = {
 		'./metadataObjectSource': metadataObjectSource,
+		'./metadataOwnership': metadataOwnership,
 		'./metadataInventory': metadataInventory,
 		'./roleRightsSource': roleRightsSource,
 		'../core/targetData': targetData,

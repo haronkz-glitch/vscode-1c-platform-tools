@@ -1,6 +1,8 @@
 import { isAbsolute } from 'node:path';
 import { completeIssue, validIssueLocation } from '../core/completeIssue';
-import { metadataIdentifier, validMetadataRef, validTypeDescription } from '../core/targetData';
+import { validUnchecked } from '../core/normalizeIssues';
+import { validRoleRightsSelection } from '../core/roleRights';
+import { metadataIdentifier, validMembersSelection, validMetadataRef, validMetadataTypeAddress, validPropertiesSelection, validTypeDescription } from '../core/targetData';
 import type { CompactIssue, DecodedBslTarget, ExecuteTarget, RequestSource, SourceRequest, SourceValue,
 	WorkerBslReadReceipt, WorkerPair, WorkerResult } from '../core/targetData';
 import type { CancellationToken } from 'vscode';
@@ -81,11 +83,13 @@ export function validResultPairs(task: ExecuteTarget, msg: Extract<WorkerMessage
 		new Set(msg.pairs.map(pair => pair.ruleId)).size === ids.size && msg.pairs.every(pair => {
 			const rule = ids.get(pair.ruleId);
 			return rule && rule.definitionRevision === pair.definitionRevision && rule.settings.revision === pair.settingsRevision &&
-				pair.sourceVersion === task.sourceVersion && Array.isArray(pair.issues) &&
+				pair.sourceVersion === task.sourceVersion && Array.isArray(pair.issues) && validUnchecked(pair.unchecked) &&
+				(pair.unchecked === undefined || pair.status === 'completed') &&
 				Array.isArray(pair.usedInputs) && Array.isArray(pair.usedRelatedUris) &&
 				(pair.usedRoleUris === undefined || Array.isArray(pair.usedRoleUris) && pair.usedRoleUris.every((uri: unknown) => typeof uri === 'string')) &&
-				(pair.missingCommonModule === undefined || pair.missingCommonModule === true) &&
-				(pair.usedQueryMetadata === undefined || pair.usedQueryMetadata === true) &&
+				(pair.usedCommonModuleFlags === undefined || pair.usedCommonModuleFlags === true) &&
+				[pair.usedQueryReads, pair.usedMetadataReads].every(keys => keys === undefined || Array.isArray(keys) &&
+					keys.every(key => typeof key === 'string' && !!key)) &&
 				['completed', 'error', 'stale', 'unsupported', 'skipped', 'cancelled'].includes(pair.status);
 		});
 }
@@ -121,24 +125,37 @@ export function isDecodedBslTarget(value: unknown): value is DecodedBslTarget {
 
 export function validRequest(request: SourceRequest): boolean {
 	switch (request?.kind) {
+		case 'readCommonModuleFlags': return Object.keys(request).length === 1;
 		case 'listMetadata': return typeof request.objectType === 'string' && !!request.objectType && Object.keys(request).length === 2;
-		case 'readRoleRights': return 'object' in request ? validMetadataRef(request.object!) && Object.keys(request).length === 2 :
-			Object.keys(request).length === 1;
+		case 'readRoleRights': return (!('object' in request) || validMetadataRef(request.object!)) &&
+			(!('selection' in request) || validRoleRightsSelection(request.selection)) &&
+			Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection');
 		case 'readMetadataProperties':
+			return validMetadataRef(request.object) && (request.selection === undefined || validPropertiesSelection(request.selection)) &&
+				Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection');
 		case 'readMetadataRelations': {
 			const { object } = request;
-			return validMetadataRef(object) &&
-				(request.kind === 'readMetadataProperties' || request.relationKind === 'documentPostingRegisters' &&
-					(request.direction === 'incoming' || request.direction === 'outgoing'));
+			return validMetadataRef(object) && request.relationKind === 'documentPostingRegisters' &&
+				(request.direction === 'incoming' || request.direction === 'outgoing');
 		}
 		case 'readTarget':
 		case 'readConfiguration': return true;
 		case 'readMetadataOwner': return Object.keys(request).length === 1;
 		case 'readMetadataMembers': return validMetadataRef(request.object) &&
-			(request.section === undefined || typeof request.section === 'string' && metadataIdentifier.test(request.section));
-		case 'resolveMetadataType': return validTypeDescription(request.description);
+			(request.section === undefined || typeof request.section === 'string' && metadataIdentifier.test(request.section)) &&
+			(request.selection === undefined || validMembersSelection(request.selection)) &&
+			(request.knownNames === undefined || (request.selection?.select === 'names' ? request.knownNames === true :
+				!!request.selection && Array.isArray(request.knownNames) && [...request.knownNames].every(name =>
+					typeof name === 'string' && metadataIdentifier.test(name) && request.selection && 'names' in request.selection && request.selection.names.includes(name)))) &&
+			(request.knownMembers === undefined || request.selection === undefined && Array.isArray(request.knownMembers) &&
+				[...request.knownMembers].every(key => typeof key === 'string' && /^[a-f0-9]{24}$/u.test(key))) &&
+			Object.keys(request).every(key => ['kind', 'object', 'section', 'selection', 'knownNames', 'knownMembers'].includes(key));
+		case 'resolveMetadataType': return Object.keys(request).length === 2 &&
+			(validTypeDescription(request.description) || validMetadataTypeAddress(request.description));
 		case 'readQueryTable': return Array.isArray(request.name) && request.name.length >= 2 &&
-			request.name.every(part => typeof part === 'string');
+			request.name.every(part => typeof part === 'string' && metadataIdentifier.test(part)) &&
+			(request.full === undefined || request.full === true) && (request.typesOnly === undefined || request.typesOnly === true && request.full === true) &&
+			Object.keys(request).every(key => key === 'kind' || key === 'name' || key === 'full' || key === 'typesOnly');
 		case 'readQueryType': return typeof request.table === 'string' && typeof request.field === 'string' &&
 			request.table.split('.').every(part => metadataIdentifier.test(part)) && metadataIdentifier.test(request.field);
 		case 'readRelated': return typeof request.uri === 'string';

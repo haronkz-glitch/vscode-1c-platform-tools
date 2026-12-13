@@ -55,7 +55,7 @@ export async function checkRelatedRoles(e: Environment, format: 'designer' | 'ed
 		const result = await planner.scan({ projectRoot: root, ruleIds, ...scope === undefined ? { mode: 'full' } :
 			typeof scope === 'string' ? { mode: 'partial', files: [fileUri(scope)] } : { mode: 'partial', pairs: scope } },
 		'roles-' + ++sequence, sequence, token);
-		assert.ok(result.complete, JSON.stringify(result));
+		if (result.pairs.some(pair => pair.unchecked?.length)) { assert.ok(!result.complete, JSON.stringify(result)); }
 		assert.deepEqual(result.errors, []);
 		return store.getIssues({ ruleId: script.id });
 	};
@@ -154,7 +154,7 @@ export async function checkRelatedRoles(e: Environment, format: 'designer' | 'ed
 		try {
 			assert.deepEqual(await scan(files[2]), []);
 			const [state] = store.getPairStates({ ruleId: script.id, targetKey: keys[2] });
-			assert.ok(state.unverifiedPropertyKeys?.includes('catalog'));
+			assert.ok(state.unchecked?.some(reason => reason.code === 'catalog'));
 			for (const issue of fallback) { assert.ok(state.unverifiedPropertyKeys?.includes(issue.anchor!)); }
 		} finally { partialRights.mock.restore(); }
 		assert.deepEqual(await scan(files[2]), fallback);

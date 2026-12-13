@@ -6,8 +6,8 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'right-subordinate-register-update',
-	version: '1.0.1',
-	minPlatformToolsVersion: '0.9.40-rev7',
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['metadata.roleRights', 'metadata.relations', 'metadata.properties', 'checkCancellation'],
 	title: 'Избыточные права изменения подчинённых регистров',
 	description: 'Проверяет прямые права изменения регистров с привилегированным проведением и отменой проведения всех регистраторов.',
@@ -40,11 +40,11 @@ const documentation = `Когда все документы-регистрато
 Совпадение хотя бы одного документа исключает весь связанный регистр.
 Пустой или пробельный шаблон снимает исключение, в том числе для административных ролей.
 
-При обновлении до 1С Platform Tools 0.9.40-rev7 или новее повторно загрузите скрипт с тем же ID.`;
+При обновлении до 1С Platform Tools 0.9.40-rev9 или новее повторно загрузите скрипт с тем же ID.`;
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.0.1. Правило получает данные через context.metadata. Настройки сохранены.';
+const changes = 'Версия 1.1.0. Правило запрашивает нужные права и сообщает о непроверенных умолчаниях.';
 //#endregion
 
 //#region Настройки
@@ -97,44 +97,58 @@ function supportsTarget(target) {
 
 const registers = new Set(['InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister']);
 
+/** @typedef {import('../docs/code-style-authoring/code-style').UncheckedReason} UncheckedReason */
+
 /**
  * @param {import('../docs/code-style-authoring/code-style').RuleContext<typeof options>} context
  * @param {import('../docs/code-style-authoring/code-style').EffectiveRoleRight} row
  * @param {RegExp | undefined} recorderPattern
- * @param {Set<string>} unverified
- * @returns {Promise<boolean | undefined>}
+ * @returns {Promise<boolean | UncheckedReason[]>}
  */
-async function privileged(context, row, recorderPattern, unverified) {
+async function privileged(context, row, recorderPattern) {
 	if (row.kind === 'InformationRegister') {
-		const result = await context.metadata.properties(row.fullName);
+		const result = await context.metadata.properties(row.fullName, { select: ['register.writeMode'] });
 		context.checkCancellation();
-		if (result.status === 'skipped') { return undefined; }
-		if (result.incomplete) { unverified.add(result.incomplete.key); }
-		const mode = result.complete && result.properties?.register?.writeMode;
+		if (result.status === 'skipped') { return [{ code: 'register-properties-unavailable', reason: result.reason }]; }
+		const mode = result.properties?.register?.writeMode;
 		if (mode === 'INDEPENDENT') { return false; }
-		if (mode !== 'RECORDER_SUBORDINATE') { return undefined; }
+		if (mode !== 'RECORDER_SUBORDINATE') {
+			return [{ code: result.incomplete?.key ?? 'register-write-mode',
+				reason: result.incomplete?.reason ?? 'Не подтверждён режим записи регистра.' }];
+		}
 	}
 	const links = await context.metadata.relations(row.fullName, 'documentPostingRegisters', 'incoming');
 	context.checkCancellation();
-	if (links.status === 'skipped') { return undefined; }
+	if (links.status === 'skipped') { return [{ code: 'register-recorders-unavailable', reason: links.reason }]; }
+	/** @type {UncheckedReason[]} */
+	const causes = [];
+	if (links.incomplete) { causes.push({ code: links.incomplete.key, reason: links.incomplete.reason }); }
+	else if (!links.complete || !links.objects.length) {
+		causes.push({ code: 'register-recorders', reason: 'Не подтверждён состав документов-регистраторов.' });
+	}
 	for (const doc of links.objects) {
 		context.checkCancellation();
 		if (recorderPattern?.test(doc.name)) { return false; }
 	}
-	if (links.incomplete) { unverified.add(links.incomplete.key); }
-	if (!links.complete || !links.objects.length) { return undefined; }
 	for (const doc of links.objects) {
 		context.checkCancellation();
-		const result = await context.metadata.properties(doc);
+		const result = await context.metadata.properties(doc, { select: [
+			'document.posting', 'document.postInPrivilegedMode', 'document.unpostInPrivilegedMode',
+		] });
 		context.checkCancellation();
-		if (result.status === 'skipped') { return undefined; }
-		if (result.incomplete) { unverified.add(result.incomplete.key); }
-		const document = result.complete && result.properties?.document;
-		if (!document || document.posting !== 'ALLOW') { return undefined; }
-		if (document.postInPrivilegedMode === false || document.unpostInPrivilegedMode === false) { return false; }
-		if (document.postInPrivilegedMode !== true || document.unpostInPrivilegedMode !== true) { return undefined; }
+		if (result.status === 'skipped') {
+			causes.push({ code: 'recorder-properties-unavailable', reason: result.reason });
+			continue;
+		}
+		const document = result.properties?.document;
+		if (document?.posting === 'ALLOW' &&
+			(document.postInPrivilegedMode === false || document.unpostInPrivilegedMode === false)) { return false; }
+		if (document?.posting !== 'ALLOW' || document.postInPrivilegedMode !== true || document.unpostInPrivilegedMode !== true) {
+			causes.push({ code: result.incomplete?.key ?? 'recorder-posting',
+				reason: result.incomplete?.reason ?? 'Не подтверждён режим проведения документа-регистратора.' });
+		}
 	}
-	return true;
+	return causes.length ? causes : true;
 }
 
 /**
@@ -150,14 +164,19 @@ async function check(context) {
 	const recorderPattern = exclusion(excludeRecorderNamePattern, 'excludeRecorderNamePattern');
 	if (context.target.name && rolePattern?.test(context.target.name)) { return { status: 'skipped' }; }
 
-	const rights = await context.metadata.roleRights();
+	const rights = await context.metadata.roleRights({ names: [
+		...(checkUpdate ? ['Update'] : []), ...(checkEdit ? ['Edit'] : []),
+	] });
 	context.checkCancellation();
-	if (rights.status === 'skipped') { return { status: 'skipped' }; }
+	if (rights.status === 'skipped') {
+		return { issues: [], unchecked: [{ code: 'role-rights-unavailable', reason: rights.reason }] };
+	}
 	if (!context.target.name && rolePattern?.test(rights.roleName)) { return { status: 'skipped' }; }
 
 	const issues = [];
-	const unverified = new Set(rights.incomplete ? [rights.incomplete.key] : []);
-	/** @type {Map<string, boolean | undefined>} */
+	/** @type {UncheckedReason[]} */
+	const unchecked = rights.incomplete ? [{ code: rights.incomplete.key, reason: rights.incomplete.reason }] : [];
+	/** @type {Map<string, boolean | UncheckedReason[]>} */
 	const results = new Map();
 	const checks = [
 		{ enabled: checkUpdate, right: 'Update', name: 'Изменение' },
@@ -169,14 +188,21 @@ async function check(context) {
 		for (const row of rights.effectiveRights(right)) {
 			context.checkCancellation();
 			if (row.value === false || !registers.has(row.kind) || objectPattern?.test(row.name)) { continue; }
-			if (row.value === 'unknown') { unverified.add(row.key); continue; }
+			if (row.value === 'unknown') {
+				if (!row.code || row.code !== rights.incomplete?.key) {
+					unchecked.push({ code: row.code ?? 'register-right-unknown', reason: row.reason, propertyKeys: [row.key] });
+				}
+				continue;
+			}
 			if (!results.has(row.fullName)) {
-				results.set(row.fullName, await privileged(context, row, recorderPattern, unverified));
+				results.set(row.fullName, await privileged(context, row, recorderPattern));
 				context.checkCancellation();
 			}
 			const result = results.get(row.fullName);
-			if (result === undefined) { unverified.add(row.key); continue; }
-			if (!result) { continue; }
+			if (Array.isArray(result)) {
+				for (const cause of result) { unchecked.push({ ...cause, propertyKeys: [row.key] }); }
+			}
+			if (result !== true) { continue; }
 			const origin = row.origin === 'explicit' ? 'явно' : 'по умолчанию';
 			issues.push({
 				anchor: row.key,
@@ -187,7 +213,7 @@ async function check(context) {
 			});
 		}
 	}
-	return { issues, unverifiedPropertyKeys: [...unverified] };
+	return { issues, unverifiedPropertyKeys: [...new Set(unchecked.flatMap(cause => cause.propertyKeys ?? []))], unchecked };
 }
 //#endregion
 

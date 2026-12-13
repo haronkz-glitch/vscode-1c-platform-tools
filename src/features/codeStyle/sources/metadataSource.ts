@@ -13,6 +13,7 @@ import {
 	type PreparedProjectSources, type TrustedRoots,
 } from './projectSource';
 import { RoleRightsSource } from './roleRightsSource';
+import { bslSource } from './metadataOwnership';
 import { MetadataInventory } from './metadataInventory';
 import { MetadataObjectSource } from './metadataObjectSource';
 import { metadataIdentifier } from '../core/targetData';
@@ -305,6 +306,26 @@ export class MetadataSourceProvider implements SourceProvider {
 		const sorted = [...byKey.values()].sort(targetCompare);
 		const complete = errors.length === 0 && !interrupted;
 		return { targets: sorted, complete, errors, unsupportedSourceKeys, revision: stableHashParts(sorted.map((target) => target.targetKey)) };
+	}
+
+	async readCommonModuleFlags(project: ProjectRef, module: TargetDescriptor, name: string, uri: string,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken) {
+		const source = bslSource(project, module);
+		const file = filePath(uri);
+		if (!source || !file || source.kind !== 'configuration' && source.kind !== 'extension') { return undefined; }
+		const target: TargetDescriptor = { projectKey: project.key, sourceKey: source.key, sourceRoot: source.root,
+			targetKey: targetKeyOf(source, 'metadata', file), uri, format: source.format, sourceKind: 'metadata', name,
+			metadata: { configurationFile: source.entry, objectFile: file,
+				configurationVersion: await fileVersion(fileUri(source.entry)), targetVersion: await fileVersion(uri) } };
+		const { dto } = await this.read(project, target, token);
+		if (!dto || typeof dto.kind !== 'string' || dto.kind.toLowerCase() !== 'commonmodule' || dto.internalName !== name) { return undefined; }
+		const flags = dto.commonModule;
+		if (!isRecord(flags)) { return undefined; }
+		const belonging = flags.objectBelonging ?? dto.objectBelonging ?? (isRecord(dto.scalars) ? dto.scalars.objectBelonging : undefined);
+		if (source.kind === 'extension' && (typeof belonging !== 'string' || !/^(own|native)$/iu.test(belonging))) { return undefined; }
+		const boolean = (key: string) => typeof flags[key] === 'boolean' ? flags[key] : undefined;
+		return { clientManagedApplication: boolean('clientManagedApplication'),
+			clientOrdinaryApplication: boolean('clientOrdinaryApplication'), server: boolean('server'), externalConnection: boolean('externalConnection') };
 	}
 
 	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot> {

@@ -8,7 +8,7 @@ import { analyzeModule, balance, items, pairedSources, partners, queryLiteral, q
 import { ruleCancellation } from './ruleCancellation';
 
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { metadata: true }): Promise<QueryMetadataAnalysisResult>;
+	analyzeQuerySemantics(options: { facts: ['nameProblems'] }): Promise<QueryMetadataAnalysisResult>;
 };
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): ReturnType<RuleDefinition['check']> };
 
@@ -16,7 +16,7 @@ const rule = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user
 
 function contextFor(result: QueryMetadataAnalysisResult): Context {
 	return { ...ruleCancellation(token), analyzeQuerySemantics: async options => {
-		assert.deepEqual(options, { metadata: true });
+		assert.deepEqual(options, { facts: ['nameProblems'] });
 		return result;
 	} };
 }
@@ -77,7 +77,10 @@ suite('Code Style: пользовательское правило query-ambiguo
 		assert.equal(result.status, 'ready');
 		assert.deepEqual(result.model.skippedPackages, []);
 		assert.deepEqual(result.packages[0].nameProblems?.map(problem => problem.kind), ['not-found', 'indeterminate']);
-		assert.deepEqual(await rule.check(contextFor(result)), []);
+		const checked = await rule.check(contextFor(result));
+		assert.ok('issues' in checked);
+		assert.deepEqual(checked.issues, []);
+		assert.deepEqual(checked.unchecked?.map(reason => reason.code), ['query-names-incomplete']);
 	});
 
 	test('R35 S13: ошибки деклараций источников не классифицируются как неоднозначные поля', async () => {
@@ -87,7 +90,10 @@ suite('Code Style: пользовательское правило query-ambiguo
 		assert.deepEqual(result.model.skippedPackages, []);
 		assert.deepEqual(result.packages[0].scopes.filter(scope => scope.sources.length === 2).map(scope => scope.fields[0].kind),
 			['unknown', 'unknown']);
-		assert.deepEqual(await rule.check(contextFor(result)), []);
+		const checked = await rule.check(contextFor(result));
+		assert.ok('issues' in checked);
+		assert.deepEqual(checked.issues, []);
+		assert.deepEqual(checked.unchecked?.map(reason => reason.code), ['query-names-incomplete']);
 	});
 
 	test('R35 S12: составное обращение выделяет неоднозначное основание один раз', async () => {
@@ -103,7 +109,7 @@ suite('Code Style: пользовательское правило query-ambiguo
 	test('R35 S14: метаданные правила, совместимость публичного API и отмена', async () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.0.0', '0.9.40-rev2', ['analyzeQuerySemantics', 'checkCancellation']]);
+			['1.2.0', '0.9.40-rev9', ['analyzeQuerySemantics', 'checkCancellation']]);
 		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity,
 			rule.defaultEnabled, rule.sourceKinds, rule.options],
 		[2, 'query-ambiguous-field', 'Неоднозначное поле в запросе', 'queries', 'reliability', 'error', true, ['bsl'], undefined]);

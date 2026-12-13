@@ -226,6 +226,41 @@ suite('Code Style MCP: команды и канал', () => {
 		assert.equal(reads, 0);
 	});
 
+	test('#51: MCP возвращает замечание и непроверенную пару, включая вторую страницу', async () => {
+		const e = await environment();
+		try {
+			const projectKey = selected = e.project.key;
+			const reason = { code: 'role-rights-source-unverified', reason: 'Не подтверждена полнота.', propertyKeys: ['catalog.goods:read'] };
+			assert.ok(await e.store.commit(await e.ticket(), [e.issue()], undefined, undefined, [reason]));
+			const state = e.store.query({ projectKey });
+			read = { status: 'ready', snapshot: {
+				project: e.project, revision: 'unchecked-v1', checkMode: 'all', targets: new Map(), sourceKeys: [e.target.sourceKey],
+				rules: [{ ...rule('test-a'), origin: 'builtin' }], issues: state.issues, unchecked: state.pairStates,
+				settings: { projectKey, enabled: true, scanOnSave: true, maxConcurrency: 1, rules: { 'test-a': effective },
+					categories: { style: true, metadata: true, performance: true, security: true, reliability: true, compatibility: true } },
+			} };
+			const page = async (cursor?: string) => {
+				const response = await invoke('getIssues', { params: { action: 'listIssues', limit: 1, ...(cursor && { cursor }) } });
+				assert.equal(response.success, true);
+				const { incomplete, result } = response.data as { incomplete: boolean;
+					result: { items: unknown[]; unchecked: unknown[]; uncheckedTotal: number; nextCursor?: string } };
+				assert.equal(incomplete, true);
+				assert.equal(result.uncheckedTotal, 1);
+				return result;
+			};
+			const first = await page();
+			assert.equal(first.items.length, 1);
+			assert.deepEqual(first.unchecked, []);
+			assert.ok(first.nextCursor);
+			const second = await page(first.nextCursor);
+			assert.deepEqual(second.items, []);
+			assert.deepEqual(second.unchecked, [{
+				ruleId: 'test-a', sourceKey: e.target.sourceKey, targetKey: e.target.targetKey, ...reason,
+			}]);
+			assert.equal(second.nextCursor, undefined);
+		} finally { await e.cleanup(); }
+	});
+
 	test('038-12-0001: команда принимает ready ровно в 95000 символов JSON и отклоняет лишний символ', async () => {
 		const e = await environment();
 		try {

@@ -1,6 +1,5 @@
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
-import { logger } from '../../../shared/logger';
 import { objectFile, typeDirectory } from '../../../shared/objectPaths';
 import { ensureMdSparrowRuntime, type MdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { cachedByFiles, fileFingerprint, runtimeSalt } from '../../metadata/mdSparrowCache';
@@ -9,7 +8,7 @@ import { runMdSparrowParamsRead } from '../../metadata/mdSparrowParams';
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../../metadata/mdSparrowSchemaVersion';
 import { objectType, unknownType, valueType } from '../analysis/metadata/resolveTypes';
 import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
-import { SourceDataError } from '../core/sourceError';
+import { SourceDataError, sourceError } from '../core/sourceError';
 import { persistedVersion } from '../core/sourceVersion';
 import type { MetadataResolvedTypeResult, ProjectRef, TargetDescriptor } from '../core/types';
 import { bslSource } from './metadataOwnership';
@@ -21,7 +20,6 @@ type FileVersion = (uri: string) => Promise<string>;
 type Token = vscode.CancellationToken;
 
 const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
-const log = logger.scope('code-style');
 
 function checkCancellation(token: Token): void {
 	if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
@@ -40,9 +38,7 @@ export class QueryMetadataSource {
 		try { return await this.readOwned(project, target, name, fileVersion, token, consumer); }
 		catch (error) {
 			checkCancellation(token);
-			if (error instanceof SourceDataError && ['dirtySource', 'staleSource', 'cancelled'].includes(error.code)) { throw error; }
-			log.debug(`Не удалось получить схему ${name.join('.')}: ${String(error)}`);
-			return undefined;
+			throw sourceError(error);
 		}
 	}
 
@@ -131,19 +127,17 @@ export class QueryMetadataSource {
 			await assertSnapshot();
 			if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
 			if (result.exitCode !== 0) {
-				log.debug(`cf-md-query-tables: ${result.stderr.trim() || result.stdout.trim()}`);
-				return undefined;
+				throw new SourceDataError('sourceReadFailed', `cf-md-query-tables: ${result.stderr.trim() || result.stdout.trim()}`);
 			}
-			const tables = queryTables(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, complete);
-			return tables?.map(table => ({ ...table, owner: item.object,
-				nestedTables: table.nestedTables?.map(nested => ({ ...nested, owner: item.object })) }));
+			return queryTables(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, complete, item.object);
 		};
 		const readCached = () => cachedByFiles(cacheKey, inputFiles, salt, read,
 			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
 		const tables = await this.readTables(`${cacheKey}:${revision}:${fingerprint}`, readCached, token);
 		if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
 		await assertSnapshot();
-		return tables?.find(schema => queryTableMatches(schema, name));
+		const matching = tables?.filter(schema => queryTableMatches(schema, name));
+		return matching?.length === 1 ? matching[0] : undefined;
 	}
 
 	private names(runtime: MdSparrowRuntime, version: string): Promise<QueryMetadataNames | undefined> {
@@ -171,10 +165,12 @@ export class QueryMetadataSource {
 		if (relations.status !== 'ready' || !relations.objects.length) { return direct; }
 		const alternatives = relations.objects.map(object => objectType('reference', object));
 		const matching = direct.type.alternatives.every(value => alternatives.some(alternative => alternative.key === value.key));
-		const complete = relations.complete && matching;
+		const remaining = relations.complete && matching && direct.type.declaration.entries.length === 0
+			? direct.type.incomplete.filter(reason => reason.key !== unknownType.key) : direct.type.incomplete;
+		const complete = relations.complete && matching && remaining.length === 0;
 		const type = { ...valueType(direct.type.declaration, [...direct.type.alternatives, ...alternatives],
-			complete ? [] : [...direct.type.incomplete, relations.incomplete ?? unknownType]),
-			origins: [{ kind: 'relation' as const, name: 'documentPostingRegisters' }] };
+			[...remaining, ...(!relations.complete || !matching ? [relations.incomplete ?? unknownType] : [])]),
+			origins: [...direct.type.origins ?? [], { kind: 'relation' as const, name: 'documentPostingRegisters' }] };
 		return { status: 'ready', type, complete, incomplete: type.incomplete[0] };
 	}
 

@@ -6,8 +6,8 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'right-interactive-delete',
-	version: '1.0.1',
-	minPlatformToolsVersion: '0.9.40-rev7',
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['metadata.roleRights', 'checkCancellation'],
 	title: 'Интерактивное удаление',
 	description: 'Выявляет право интерактивного удаления, выданное ролью явно или по умолчанию.',
@@ -37,11 +37,11 @@ const documentation = `Правило проверяет право «Интер
 Если точные координаты неизвестны, переход открывает начало файла прав (0:0).
 Правило не изменяет права автоматически.
 
-При обновлении до 1С Platform Tools 0.9.40-rev7 или новее повторно загрузите скрипт с тем же ID.`;
+При обновлении до 1С Platform Tools 0.9.40-rev9 или новее повторно загрузите скрипт с тем же ID.`;
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.0.1. Правило получает данные через context.metadata. Настройки сохранены.';
+const changes = 'Версия 1.1.0. Правило запрашивает нужные права и сообщает о непроверенных умолчаниях.';
 //#endregion
 
 //#region Настройки
@@ -95,17 +95,19 @@ async function check(context) {
 	const objectPattern = exclusion(excludeObjectNamePattern, 'excludeObjectNamePattern');
 	if (context.target.name && rolePattern?.test(context.target.name)) { return { status: 'skipped' }; }
 
-	const rights = await context.metadata.roleRights();
+	const rights = await context.metadata.roleRights({ names: ['InteractiveDelete'] });
 	context.checkCancellation();
-	if (rights.status === 'skipped') { return { status: 'skipped' }; }
+	if (rights.status === 'skipped') {
+		return { issues: [], unchecked: [{ code: 'role-rights-unavailable', reason: rights.reason }] };
+	}
 
 	const issues = [];
-	const unverifiedPropertyKeys = rights.incomplete ? [rights.incomplete.key] : [];
+	const unverifiedPropertyKeys = [];
 	for (const row of rights.effectiveRights('InteractiveDelete')) {
 		context.checkCancellation();
 		if (objectPattern?.test(row.name)) { continue; }
 		if (row.value === 'unknown') {
-			unverifiedPropertyKeys.push(row.key);
+			if (!row.code || row.code !== rights.incomplete?.key) { unverifiedPropertyKeys.push(row.key); }
 		} else if (row.value === true) {
 			const origin = row.origin === 'explicit' ? 'явно' : 'по умолчанию';
 			issues.push({
@@ -116,7 +118,11 @@ async function check(context) {
 			});
 		}
 	}
-	return { issues, unverifiedPropertyKeys };
+	return { issues, unverifiedPropertyKeys, unchecked: [
+		...(rights.incomplete ? [{ code: rights.incomplete.key, reason: rights.incomplete.reason }] : []),
+		...(unverifiedPropertyKeys.length ? [{ code: 'role-right-unknown', reason: 'Не подтверждено действующее право.',
+			propertyKeys: unverifiedPropertyKeys }] : []),
+	] };
 }
 //#endregion
 

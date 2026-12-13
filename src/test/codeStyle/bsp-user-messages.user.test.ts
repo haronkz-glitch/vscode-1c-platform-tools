@@ -26,7 +26,8 @@ type Context = 'client' | 'server' | 'shared' | 'unknown';
 type ExpectedIssue = readonly [line: number, spelling: string, context?: Context];
 
 async function assertIssues(lines: readonly string[], expected: readonly ExpectedIssue[], context = contextFor(lines)): Promise<void> {
-	const issues = await rule.check(context);
+	const result = await rule.check(context);
+	const issues = 'issues' in result ? result.issues : result;
 	assert.ok(Array.isArray(issues), JSON.stringify(issues));
 	assert.equal(issues.length, expected.length, JSON.stringify({ lines, issues }));
 	for (const [index, [line, spelling, side]] of expected.entries()) {
@@ -58,8 +59,8 @@ const mixedIssues = [[0, 'Сообщить'], [1, 'СообщениеПольз�
 suite('Code Style: пользовательское правило bsp-user-messages', () => {
 	test('CommonJS-модуль, предупреждение, Worker и три включённые опции', () => {
 		assert.equal(rule.apiVersion, 2);
-		assert.equal(rule.version, '1.0.1');
-		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev2');
+		assert.equal(rule.version, '1.1.0');
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev9');
 		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker']);
 		for (const key of Object.keys(optionTitles)) { assert.ok(rule.documentation.includes(key), key); }
 		assert.deepEqual(
@@ -143,12 +144,12 @@ suite('Code Style: пользовательское правило bsp-user-mess
 
 	test('Контекст общего модуля читается из описания и не следует из имени или флага вызова сервера', async () => {
 		for (const [format, side, content] of [
-			['designer', 'server', '<ClientManagedApplication>false</ClientManagedApplication><Server>true</Server><ServerCall>true</Server>'],
-			['edt', 'client', '<clientManagedApplication>true</clientManagedApplication>'],
+			['designer', 'server', { clientManagedApplication: false, clientOrdinaryApplication: false, server: true }],
+			['edt', 'client', { clientManagedApplication: true, server: false }],
 			['designer', 'unknown', undefined],
 		] as const) {
 			const lines = ['Процедура ВывестиНаКлиенте()', mixed[0], 'КонецПроцедуры'];
-			await assertIssues(lines, [[1, 'Сообщить', side]], contextFor(lines, { name: 'СвойМодульСервер', format, properties: content }));
+			await assertIssues(lines, [[1, 'Сообщить', side]], contextFor(lines, { name: 'СвойМодульСервер', format, flags: content }));
 		}
 	});
 
@@ -198,7 +199,7 @@ suite('Code Style: пользовательское правило bsp-user-mess
 			...conditions.flatMap(([condition]) => [condition, mixed[0], '#КонецЕсли']), 'КонецПроцедуры'];
 		const fixture = {
 			name: 'Общий',
-			properties: '<ClientManagedApplication>true</ClientManagedApplication><Server>true</Server>',
+			flags: { clientManagedApplication: true, server: true },
 		};
 		await assertIssues(lines, conditions.map(([, side], index) => [2 + 3 * index, 'Сообщить', side]), contextFor(lines, fixture));
 	});

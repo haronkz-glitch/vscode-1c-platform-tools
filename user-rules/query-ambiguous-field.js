@@ -6,8 +6,8 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'query-ambiguous-field',
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev2',
+	version: '1.2.0',
+	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['analyzeQuerySemantics', 'checkCancellation'],
 	title: 'Неоднозначное поле в запросе',
 	description: 'Выявляет доказанную неоднозначность обращения к полю статического запроса 1С, указывает причину и возможное устранение.',
@@ -33,9 +33,7 @@ const documentation = `В статических запросах сохранё
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.0.0. Переход на API 2. Совместимость проверяется при загрузке,
-отмена передаётся через checkCancellation. Убран предварительный обход пакетов
-для проверки формата данных. Условия диагностики и рекомендации сохранены.`;
+const changes = 'Версия 1.2.0. Запрашивает проблемы имён и отражает обращения с недостаточными данными в сводке проверки.';
 //#endregion
 
 //#region Сообщения
@@ -115,17 +113,19 @@ function messageFor(problem) {
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeQuerySemantics({ metadata: true });
+	const result = await context.analyzeQuerySemantics({ facts: ['nameProblems'] });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
 	const { uri } = result.model;
 	const seen = new Set();
 	const issues = [];
+	let incomplete = false;
 	for (const { nameProblems } of result.packages) {
 		checkCancellation();
 		for (const problem of nameProblems) {
 			checkCancellation();
+			if (problem.kind === 'indeterminate') { incomplete = true; }
 			if (problem.kind !== 'ambiguous') { continue; }
 			const { range } = problem;
 			const { start, end } = range;
@@ -135,12 +135,13 @@ async function check(context) {
 			issues.push({ message: messageFor(problem), location: { uri, range } });
 		}
 	}
-	return issues.sort((a, b) => {
+	issues.sort((a, b) => {
 		const left = a.location.range;
 		const right = b.location.range;
 		return left.start.line - right.start.line || left.start.character - right.start.character ||
 			left.end.line - right.end.line || left.end.character - right.end.character;
 	});
+	return incomplete ? { issues, unchecked: [{ code: 'query-names-incomplete', reason: 'Часть имён запроса не удалось привязать.' }] } : issues;
 }
 
 //#endregion

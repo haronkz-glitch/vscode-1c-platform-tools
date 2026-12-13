@@ -3,13 +3,19 @@ import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { mock } from 'node:test';
+import type { DeclaredMember } from '../../features/codeStyle/analysis/metadata/metadataMembers';
+import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { EngineTargetResult } from '../../features/codeStyle/core/engine';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { scopedMembers } from '../../features/codeStyle/core/metadataApiMembers';
+import { metadataMemberTransport, omittedKnownMembers } from '../../features/codeStyle/core/metadataMemberTransport';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { RuleBinding } from '../../features/codeStyle/core/targetData';
 import type { RuleDefinition } from '../../features/codeStyle/core/types';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { bslStandardAttributes } from '../../features/codeStyle/sources/bslStandardAttributes';
+import { projectMembers } from '../../features/codeStyle/sources/metadataMemberProjection';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
 import { fileUri } from '../../features/codeStyle/sources/projectSource';
 import { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
@@ -27,6 +33,88 @@ import { metadataRuntime } from './roleRightsFormats';
 const requireFile = createRequire(__filename);
 
 suite('Code Style #50: штатные метаданные', () => {
+	test('Настройки Кода и Номера различают тип, нулевую длину и недоказанное наличие', async () => {
+		const member = async (kind: string, name: string, properties: Record<string, unknown>) => {
+			const profile = bslStandardAttributes(kind, 'Example', properties);
+			const result = await projectMembers(profile.fields, profile.complete, { select: 'types', names: [name] },
+				async ({ description, ...field }) => ({ ...field, origin: kind + '.Example', type: await resolveValueType(description()) }));
+			assert.ok(result.status === 'ready' && 'select' in result && result.select === 'types');
+			return result.fields[0].alternatives[0];
+		};
+		const string = await member('Catalog', 'Код', { codeLength: 12, codeType: 'STRING' });
+		assert.equal(string.member?.type.declaration.stringQualifiers?.length, 12);
+		assert.equal(string.member?.type.alternatives[0].name, 'xs:string');
+		const number = await member('Document', 'Number', { numberLength: 9, numberType: 'NUMBER' });
+		assert.deepEqual(number.member?.type.declaration.numberQualifiers, { digits: 9, fractionDigits: 0, allowedSign: undefined });
+		assert.equal(number.member?.type.alternatives[0].name, 'xs:decimal');
+		assert.equal((await member('Catalog', 'Code', { codeLength: 0, codeType: 'STRING' })).state, 'absent');
+		assert.equal((await member('Document', 'Номер', {})).state, 'unknown');
+		const untyped = await member('Catalog', 'Code', { codeLength: 5 });
+		assert.equal(untyped.state, 'present');
+		assert.equal(untyped.member?.type.complete, false);
+	});
+
+	test('Повторные факты между потребителями убираются из ответа при сохранении точного запроса', async () => {
+		const fields: DeclaredMember[] = ['First', 'Second', 'Third'].map(name => ({
+			name, aliases: [], kind: 'attribute', description: () => ({ types: ['xs:string'] }),
+		}));
+		fields.push(...['AliasOne', 'AliasTwo'].map(alias => ({
+			name: 'Shared', aliases: [alias], kind: 'attribute' as const, description: () => ({ types: ['xs:decimal'] }),
+		})));
+		const sent: { names?: readonly string[]; known?: true | readonly string[]; reused?: number; count: number }[] = [];
+		const transport = metadataMemberTransport(async (_, request) => {
+			assert.equal(request.kind, 'readMetadataMembers');
+			const result = await projectMembers(fields, true, request.selection, async field => ({ ...field,
+				origin: 'Catalog.Example', type: await resolveValueType(field.description()) }));
+			const wire = omittedKnownMembers(request, result);
+			assert.ok('status' in wire && wire.status === 'ready');
+			const count = 'members' in wire ? wire.members.length : 'fields' in wire ? wire.fields.length : 'names' in wire ? wire.names.length : 0;
+			sent.push({ names: request.selection && 'names' in request.selection ? request.selection.names : undefined,
+				known: request.knownNames, reused: request.knownMembers?.length, count });
+			return wire;
+		});
+		const request = { kind: 'readMetadataMembers', object: 'Catalog.Example' } as const;
+		await transport('typed', { ...request, selection: { select: 'types', names: ['aliasone', 'first', 'second'] } });
+		const overlap = await transport('overlap', { ...request, selection: { select: 'types', names: ['second', 'third'] } });
+		assert.ok('fields' in overlap && overlap.fields.length === 2);
+		const lightweight = await transport('presence', { ...request, selection: { select: 'presence', names: ['first'] } });
+		assert.ok('fields' in lightweight && lightweight.fields[0]?.alternatives[0].state === 'present');
+		assert.ok(!('member' in lightweight.fields[0].alternatives[0]));
+		const full = await transport('all', request);
+		assert.ok('members' in full && full.members.length === 5);
+		assert.deepEqual(full.members.filter(member => member.name === 'Shared').map(member => member.aliases), [['AliasOne'], ['AliasTwo']]);
+		const names = await transport('names', { ...request, selection: { select: 'names' } });
+		assert.ok('names' in names);
+		assert.deepEqual(names.names, ['First', 'Second', 'Third']);
+		assert.deepEqual(sent, [
+			{ names: ['aliasone', 'first', 'second'], known: undefined, reused: undefined, count: 3 },
+			{ names: ['second', 'third'], known: ['second'], reused: undefined, count: 1 },
+			{ names: ['first'], known: ['first'], reused: undefined, count: 0 },
+			{ names: undefined, known: undefined, reused: 4, count: 1 },
+			{ names: undefined, known: true, reused: undefined, count: 0 },
+		]);
+	});
+
+	test('Совпадение псевдонимов сохраняет неизвестное имя и подтверждённый уникальный псевдоним после полной выборки', async () => {
+		const fields: DeclaredMember[] = [
+			{ name: 'First', aliases: ['Second'], kind: 'attribute', description: () => ({ types: ['xs:string'] }) },
+			{ name: 'Second', aliases: ['Unique'], kind: 'attribute', description: () => ({ types: ['xs:decimal'] }) },
+		];
+		const reads = scopedMembers((_, _section, selection) => projectMembers(fields, true, selection, async field => ({
+			name: field.name, aliases: field.aliases, kind: field.kind, origin: 'Catalog.Example', type: await resolveValueType(field.description()),
+		})));
+		const select = { select: 'types', names: ['Second', 'Unique', 'Missing'] } as const;
+		const ref = 'Catalog.Example';
+		const first = await reads.readOwner(ref, undefined, select);
+		assert.ok(first.status === 'ready' && 'select' in first && first.select === 'types');
+		assert.deepEqual(first.fields.map(field => [field.name, field.alternatives[0].state, field.alternatives[0].member?.name]),
+			[['missing', 'absent', undefined], ['second', 'unknown', undefined], ['unique', 'present', 'Second']]);
+		const names = await reads.readOwner(ref, undefined, { select: 'names' });
+		await reads.readOwner(ref);
+		assert.deepEqual(await reads.readOwner(ref, undefined, select), first);
+		assert.deepEqual(await reads.readOwner(ref, undefined, { select: 'names' }), names);
+	});
+
 	test('П4: исходный Recorder без типа и изменение единственной связи у другого документа', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); }
@@ -170,9 +258,9 @@ suite('Code Style #50: штатные метаданные', () => {
 					assert.equal(resolved.status, 'ready');
 					assert.deepEqual(resolved.type.alternatives.map(({ kind, name }) => [kind, name]), [
 						['reference', 'cfg:CatalogRef.Контрагенты'], ['primitive', 'v8:UUID'],
-						['reference', 'cfg:CatalogRef.Номенклатура'], ['object', 'cfg:CatalogObject.Номенклатура'],
 					]);
-					assert.deepEqual(resolved.type.incomplete.map(({ key }) => key), [`type-id:${objectUuid}`, `type-id:${valueId}`]);
+					assert.deepEqual(resolved.type.incomplete.map(({ key }) => key),
+						[referenceId, objectId, objectUuid, valueId].map(id => `type-id:${id}`));
 					assert.equal((await metadata.members({ ...owner.object, sourceKey: 'unrelated' })).status, 'skipped');
 					assert.equal((await metadata.members('file:///C:\\not-a-ref')).status, 'skipped');
 					return [];
@@ -277,7 +365,7 @@ suite('Code Style #50: штатные метаданные', () => {
 		}
 	});
 
-	test('М3 #25: собственный и базовый реквизиты заимствованного документа CFE', async function () {
+	test('М3 #25: локальный реквизит CFE проверяется при неизвестной связи с CF', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); }
 		this.timeout(60_000);
@@ -318,7 +406,8 @@ suite('Code Style #50: штатные метаданные', () => {
 			const { pairs: [pair] } = await new CodeStyleEngine().checkTarget(project, target, source, [definition],
 				{ [definition.id]: effective }, token, () => 0);
 			assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
-			assert.deepEqual(pair.issues.map(issue => issue.location.range.start.line), [0, 1]);
+			assert.deepEqual(pair.issues.map(issue => issue.location.range.start.line), [1]);
+			assert.ok(pair.unchecked?.some(reason => reason.code === 'metadata-composition'));
 			await fs.writeFile(added, layer('f05a98ed-7869-40e9-a4fa-84a378be0004'));
 			const probe = rule('foreign-cfe-owner', { requires: ['metadata.owner'], async check({ metadata }) {
 				const owner = await metadata.owner();
@@ -329,7 +418,7 @@ suite('Code Style #50: штатные метаданные', () => {
 				{ [definition.id]: effective, [probe.id]: effective }, token, () => 0);
 			for (const result of pairs) {
 				assert.equal(result.status, 'completed', result.error?.message ?? result.ruleId);
-				assert.deepEqual(result.issues, []);
+				assert.deepEqual(result.issues.map(issue => issue.location.range.start.line), result.ruleId === definition.id ? [1] : []);
 			}
 		} finally {
 			configuration.mock.restore();
@@ -405,7 +494,6 @@ suite('Code Style #50: штатные метаданные', () => {
 			const secondUri = canonicalFileUri(fileUri(path.join(e.dir, 'DefinedTypes', 'Второй.xml')));
 			const runMissing = async (worker: boolean, wasCreated: boolean) => {
 				const known = ['cfg:CatalogRef.Контрагенты', 'cfg:CatalogRef.Номенклатура'];
-				if (wasCreated) { known.push('cfg:DocumentRef.Поставка'); }
 				const expected = JSON.stringify([['Код', known, false]]);
 				const settings = Object.fromEntries(rules.map(({ id }) => [id, { ...effective, options: { probe: 'missing', expected } }]));
 				const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(projections)] }, token);

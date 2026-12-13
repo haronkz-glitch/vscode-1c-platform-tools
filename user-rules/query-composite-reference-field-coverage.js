@@ -6,8 +6,8 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'query-composite-reference-field-coverage',
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev8',
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['analyzeQuerySemantics', 'checkCancellation'],
 	title: 'Разыменование полей составного типа в запросах',
 	description: 'Проверяет доступность реквизита для допустимых типов составного значения и предлагает явное приведение при подтверждённом сужении.',
@@ -34,7 +34,7 @@ const documentation = `Правило проверяет каждое обращ
 с приведением нескольких типов. Рекомендация появляется, когда исключён хотя бы один тип с доступным реквизитом.
 Сохраните исходный отбор и обработку допустимых значений. Фактический эффект зависит от запроса и плана СУБД.`;
 
-const changes = 'Первый выпуск. Проверяет покрытие члена по допустимым типам и учитывает подтверждённые ограничения из семантики запроса.';
+const changes = 'Версия 1.1.0. Запрашивает факты о разыменовании и отражает недостаток данных в сводке проверки.';
 //#endregion
 
 /**
@@ -100,19 +100,22 @@ function message(access) {
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeQuerySemantics({ metadata: true });
+	const result = await context.analyzeQuerySemantics({ facts: ['memberAccesses'] });
 	checkCancellation();
 	if (result.status === 'skipped' || !result.packages.length && result.model.skippedPackages.length) { return { status: 'skipped' }; }
 	const issues = [];
-	for (const { memberAccesses } of result.packages) {
+	let incomplete = false;
+	for (const { memberAccesses, memberAccessesIncomplete } of result.packages) {
 		checkCancellation();
+		if (memberAccessesIncomplete) { incomplete = true; }
 		for (const access of memberAccesses) {
 			checkCancellation();
+			if (!access.narrowing.contradictory && (!access.allowedType.complete || !access.coverage.presenceComplete)) { incomplete = true; }
 			const text = message(access);
 			if (text) { issues.push({ message: text, location: { uri: result.model.uri, range: access.range } }); }
 		}
 	}
-	return issues;
+	return incomplete ? { issues, unchecked: [{ code: 'query-member-access-incomplete', reason: 'Состав допустимых типов или доступность поля не подтверждены.' }] } : issues;
 }
 
 module.exports = /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */ (

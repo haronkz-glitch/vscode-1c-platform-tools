@@ -3,6 +3,7 @@ import { queryExpressionChildren } from './queryExpressionChildren';
 import { querySyntaxNodes } from './querySyntaxNodes';
 import { queryNameKey } from './queryTableSchema';
 import { collectFixedFields, fieldKey, unwrapGroups } from './rowBounds';
+import type { QueryDirectBindings } from './resolveQueryFields';
 import type { QueryCondition, QueryConditionFact, QueryFieldBinding, QueryScope } from './sourceResolutionTypes';
 import type { QueryBinaryOperator, QueryExpression, QueryName, QuerySubquery } from './types';
 
@@ -17,6 +18,8 @@ const functions = new Map([
 const reverseComparison: Partial<Record<QueryBinaryOperator, QueryBinaryOperator>> = {
 	'=': '=', '<>': '<>', '<': '>', '>': '<', '<=': '>=', '>=': '<=',
 };
+type ConditionFacts = Pick<QueryCondition, 'predicate' | 'key' | 'mandatoryKeys' | 'facts' | 'subqueryCount'>;
+const conditionsByTarget = new WeakMap<QueryDirectBindings, WeakMap<QueryExpression, Map<string, ConditionFacts>>>();
 
 export function queryDatePart(expression: QueryExpression, index: number, parent: QueryExpression): string | undefined {
 	if (index !== 1 || parent.kind !== 'call' || functionName(parent) !== 'dateadd' ||
@@ -76,7 +79,27 @@ function hasPredicateStructure(expression: QueryExpression, checkCancellation: (
 }
 
 export function queryConditionFacts(condition: QueryCondition, scopes: ReadonlyMap<QueryScope['branch'], QueryScope>,
-	checkCancellation: () => void, parameterContext: boolean): Pick<QueryCondition, 'predicate' | 'key' | 'mandatoryKeys' | 'facts' | 'subqueryCount'> {
+	checkCancellation: () => void, parameterContext: boolean, shared?: QueryDirectBindings): ConditionFacts {
+	if (!shared) { return computeConditionFacts(condition, scopes, checkCancellation, parameterContext); }
+	let target = conditionsByTarget.get(shared);
+	if (!target) { target = new WeakMap(); conditionsByTarget.set(shared, target); }
+	let known = target.get(condition.expression);
+	if (!known) { known = new Map(); target.set(condition.expression, known); }
+	const key = JSON.stringify([parameterContext, condition.fields.map(field => field.kind === 'unknown' ? ['unknown'] :
+		[field.kind, field.sourceId, field.name.text.toLowerCase(), field.column?.name.toLowerCase()])]);
+	const cached = known.get(key);
+	if (cached) {
+		const byField = new Map(condition.fields.map(field => [field.field, field]));
+		const rebind = (fields: readonly QueryFieldBinding[]) => fields.map(field => byField.get(field.field) ?? field);
+		return { ...cached, facts: cached.facts?.map(fact => ({ ...fact, fields: rebind(fact.fields), fixedFields: rebind(fact.fixedFields) })) };
+	}
+	const facts = computeConditionFacts(condition, scopes, checkCancellation, parameterContext);
+	if (facts.subqueryCount === 0) { known.set(key, facts); }
+	return facts;
+}
+
+function computeConditionFacts(condition: QueryCondition, scopes: ReadonlyMap<QueryScope['branch'], QueryScope>,
+	checkCancellation: () => void, parameterContext: boolean): ConditionFacts {
 	const bindings = new Map(condition.fields.map(binding => [binding.field, binding]));
 	const comparable = parameterContext ? new Map([...bindings].filter(([, field]) =>
 		field.kind !== 'unknown' && field.column !== undefined)) : bindings;

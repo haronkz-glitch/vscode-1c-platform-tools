@@ -177,7 +177,8 @@ export class CodeStyleEngine {
 					if (targetToken.isCancellationRequested || cancellationForRule(pair.ruleId).isCancellationRequested) { throw cancelled(); }
 					if (pair.error) { log.error(pair.ruleId + ': ' + (pair.errorStack ?? pair.error.message)); }
 					pairs.push({ ruleId: pair.ruleId, target, status: pair.status, issues: pair.issues, sourceVersion, dependencies,
-						checkedPropertyKeys: pair.checkedPropertyKeys, unverifiedPropertyKeys: pair.unverifiedPropertyKeys, error: pair.error });
+						checkedPropertyKeys: pair.checkedPropertyKeys, unverifiedPropertyKeys: pair.unverifiedPropertyKeys,
+						unchecked: pair.unchecked, error: pair.error });
 				} catch (error) { pairs.push(failure(pair.ruleId, sourceError(error))); }
 			}
 		} catch (error) {

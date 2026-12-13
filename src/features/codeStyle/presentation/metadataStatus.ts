@@ -42,7 +42,8 @@ export function aggregateMetadataStatus(active: readonly string[], pairs: readon
 	const [sourceVersion] = versions;
 	const complete = completed.length === active.length;
 	const checked = new Set(completed.flatMap(p => p.checkedPropertyKeys ?? []));
-	const unverified = new Set(completed.flatMap(p => p.unverifiedPropertyKeys ?? []));
+	const unchecked = completed.flatMap(pair => pair.unchecked ?? []);
+	const unverified = new Set(completed.flatMap(p => p.unverifiedPropertyKeys ?? []).concat(unchecked.flatMap(reason => reason.propertyKeys ?? [])));
 	const byKey = new Map<string, PropertyDiagnostic[]>();
 	const ownerFindings: PropertyDiagnostic[] = [];
 	for (const issue of issues) {
@@ -64,7 +65,7 @@ export function aggregateMetadataStatus(active: readonly string[], pairs: readon
 	}
 	for (const [key, findings] of byKey) { fields[key] = findingsStatus(findings); }
 	const owner = ownerFindings.length ? findingsStatus(ownerFindings) :
-		complete && !unverified.size && checked.size ? valid : neutral;
+		complete && !unchecked.length && !unverified.size && checked.size ? valid : neutral;
 	return { state: owner.state, tooltip: owner.tooltip, fields, unverified, sourceVersion };
 }
 

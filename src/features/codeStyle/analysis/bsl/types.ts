@@ -44,8 +44,8 @@ export type BslModuleInfo =
 	| { readonly kind: 'managedApplication' | 'ordinaryApplication' | 'session' | 'form' | 'command' | 'service' | 'other' };
 
 export interface CommonModuleFlags {
-	readonly clientManagedApplication: boolean;
-	readonly clientOrdinaryApplication: boolean;
-	readonly server: boolean;
-	readonly externalConnection: boolean;
+	readonly clientManagedApplication?: boolean;
+	readonly clientOrdinaryApplication?: boolean;
+	readonly server?: boolean;
+	readonly externalConnection?: boolean;
 }

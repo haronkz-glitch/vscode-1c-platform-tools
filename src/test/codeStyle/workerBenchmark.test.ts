@@ -272,7 +272,12 @@ suite('Task13 metadata', () => {
 				const planner = new Planner(rules, sources, new SettingsProvider(rules), new CodeStyleEngine(), store, pool);
 				try {
 					const result = await planner.scan({ projectRoot: e.root, mode: 'full' }, 'metadata', 1, token);
-					assert.equal(result.status, 'completed', JSON.stringify(result.errors));
+					assert.equal(result.status, 'partial', JSON.stringify(result.errors));
+					assert.deepEqual(result.errors, []);
+					const unchecked = result.pairs.flatMap(pair => pair.unchecked ?? []);
+					assert.equal(unchecked.length, 4);
+					assert.ok(unchecked.every(reason => reason.code === 'metadata-declared-type' &&
+						reason.propertyKeys?.some(key => key.startsWith('addressingAttributes['))));
 					assert.equal(samples.length, workers ? targets.length : 0);
 					const issues = store.getIssues();
 					assert.deepEqual(new Set(issues.map(issue => issue.ruleId)), new Set(rules.list().map(rule => rule.id)));

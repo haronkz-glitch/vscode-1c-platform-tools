@@ -116,16 +116,18 @@ function pageSize(action: IssueRequest['action'], result: JsonObject): number {
 }
 
 function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: readonly LocatedIssue[],
-	descriptors: ReadonlyMap<string, RuleDescriptor>, missing: readonly string[], offset: number,
+	descriptors: ReadonlyMap<string, RuleDescriptor>, missing: readonly string[], unchecked: readonly JsonObject[], offset: number,
 	cursorAt: (position: number) => string): ActionResult {
 	const { action, detail, limit } = request;
 	const { checkMode, project: { key: projectKey } } = snapshot;
 	const total = issues.length;
-	const positionCount = total + missing.length;
+	const issuePositionCount = total + missing.length;
+	const positionCount = issuePositionCount + unchecked.length;
 	const details = action === 'getIssueDetails';
 	const full = detail === 'full';
 	const base = {
 		status: 'ready', projectKey, checkMode, total, items: [], rules: {}, hasMore: false, ...(details && { notFoundIds: [] }),
+		...(unchecked.length && { unchecked: [], uncheckedTotal: unchecked.length }),
 	};
 	const sizes = [pageSize(action, base)];
 	const items: JsonObject[] = [];
@@ -146,11 +148,14 @@ function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: r
 			}
 			if (size > ISSUE_DATA_LIMIT) { break; }
 			items.push(dto);
-		} else {
+		} else if (position < issuePositionCount) {
 			const id = missing[position - total];
 			size += JSON.stringify(id).length + (notFoundIds.length ? 1 : 0);
 			if (size > ISSUE_DATA_LIMIT) { break; }
 			notFoundIds.push(id);
+		} else {
+			size += JSON.stringify(unchecked[position - issuePositionCount]).length + (position > issuePositionCount ? 1 : 0);
+			if (size > ISSUE_DATA_LIMIT) { break; }
 		}
 		sizes.push(size);
 	}
@@ -165,6 +170,9 @@ function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: r
 		count--;
 	}
 	if (count === 0 && offset < positionCount) {
+		if (offset >= issuePositionCount) {
+			return failure(projectKey, checkMode, 'uncheckedTooLarge', 'Описание непроверенности не помещается в ответ.');
+		}
 		const issueId = issues[offset]?.issue.id;
 		return issueId === undefined
 			? failure(projectKey, checkMode, 'issueTooLarge',
@@ -179,11 +187,12 @@ function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: r
 		hasMore: nextCursor !== undefined,
 		...(nextCursor !== undefined && { nextCursor }),
 		...(details && { notFoundIds: notFoundIds.slice(0, count - itemCount) }),
+		...(unchecked.length && { unchecked: unchecked.slice(Math.max(0, offset - issuePositionCount), Math.max(0, offset + count - issuePositionCount)) }),
 	};
 	if (pageSize(action, result) > ISSUE_DATA_LIMIT) {
 		throw new Error('Порция результатов не помещается в допустимый размер ответа.');
 	}
-	return { success: true, incomplete: false, data: result };
+	return { success: true, incomplete: unchecked.length > 0, data: result };
 }
 
 function readyPage(snapshot: IssueReadSnapshot, request: IssueRequest, offset: number,
@@ -222,10 +231,17 @@ function readyPage(snapshot: IssueReadSnapshot, request: IssueRequest, offset: n
 			selected.push({ issue, file, fileKey: keyOfPath(file) });
 		}
 	}
-	if (offset > 0 && offset >= selected.length + (missing?.size ?? 0)) {
+	const requestedPairs = missing && new Set(selected.map(({ issue }) => JSON.stringify([issue.ruleId, issue.targetKey])));
+	const unchecked = (snapshot.unchecked ?? []).filter(pair =>
+		(!requestedPairs || requestedPairs.has(JSON.stringify([pair.ruleId, pair.targetKey]))) && conditions.every(([key, ids]) => {
+		const value = key === 'ruleId' || key === 'sourceKey' ? pair[key] : settings.rules[pair.ruleId]?.[key];
+		return value !== undefined && ids.has(value);
+	})).flatMap(({ ruleId, sourceKey, targetKey, unchecked }) => unchecked?.map(({ code, reason, propertyKeys }): JsonObject =>
+		({ ruleId, sourceKey, targetKey, code, reason, ...(propertyKeys && { propertyKeys: [...propertyKeys] }) })) ?? []);
+	if (offset > 0 && offset >= selected.length + (missing?.size ?? 0) + unchecked.length) {
 		return failure(project.key, checkMode, 'invalidCursor', 'Позиция курсора недопустима. Начните новую выдачу без cursor.');
 	}
-	return buildPage(snapshot, request, selected.sort(compareIssue), descriptors, [...(missing ?? [])], offset, cursorAt);
+	return buildPage(snapshot, request, selected.sort(compareIssue), descriptors, [...(missing ?? [])], unchecked, offset, cursorAt);
 }
 
 export function createIssueReader() {
