@@ -42,6 +42,18 @@ export function requiredQueryConditions(expression: QueryExpression, checkCancel
 	return required;
 }
 
+export function queryConditionAlternatives(expression: QueryExpression, checkCancellation: () => void): QueryExpression[] {
+	const alternatives: QueryExpression[] = [];
+	const pending = [expression];
+	while (pending.length) {
+		checkCancellation();
+		const node = unwrapGroups(pending.pop()!, checkCancellation);
+		if (node.kind === 'binary' && node.operator === 'or') { pending.push(node.right, node.left); }
+		else { alternatives.push(node); }
+	}
+	return alternatives;
+}
+
 export function isQueryPredicate(expression: QueryExpression): boolean {
 	switch (expression.kind) {
 		case 'membership': case 'between': case 'like': case 'null-check': case 'reference-check': return true;

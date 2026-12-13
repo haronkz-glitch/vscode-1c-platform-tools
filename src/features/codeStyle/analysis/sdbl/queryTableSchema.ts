@@ -1,11 +1,14 @@
-import { queryReferenceObject, queryTableObjectKind } from '../../../metadata/queryObjectKinds';
+import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
+import type { MetadataObjectIdentity } from '../../core/types';
+import type { MetadataTypeComposition, MetadataTypeDescription, MetadataValueType } from '../metadata/valueTypes';
 import type { QueryName } from './types';
 
 export interface QueryTableField {
 	readonly name: string;
 	readonly nameEn?: string;
 	readonly kind: string;
-	readonly type?: Readonly<Record<string, unknown>> | null;
+	readonly type?: MetadataTypeDescription | null;
+	readonly valueType?: MetadataValueType;
 	readonly source?: string;
 	readonly balance?: boolean;
 }
@@ -21,6 +24,8 @@ export interface QueryTableSchema {
 	readonly nameEn?: string;
 	readonly object: string;
 	readonly objectKind: string;
+	readonly owner?: MetadataObjectIdentity;
+	readonly typeCompositions?: readonly MetadataTypeComposition[];
 	readonly kind: 'main' | 'tabularSection' | 'standardTabularSection' | 'virtual';
 	readonly complete: boolean;
 	readonly fields: readonly QueryTableField[];
@@ -43,9 +48,4 @@ export function queryTableNameKey(name: readonly string[]): string {
 
 export function isQueryTableObjectKind(name: string): boolean {
 	return queryTableObjectKind(name) !== undefined;
-}
-
-export function referenceQueryTable(typeName: string): readonly string[] | undefined {
-	const object = queryReferenceObject(typeName);
-	return object && [object.kind.ru, object.name];
 }

@@ -4,25 +4,24 @@ import { logger } from '../../../shared/logger';
 import { objectFile, typeDirectory } from '../../../shared/objectPaths';
 import { ensureMdSparrowRuntime, type MdSparrowRuntime } from '../../metadata/mdSparrowBootstrap';
 import { cachedByFiles, fileFingerprint, runtimeSalt } from '../../metadata/mdSparrowCache';
-import { hasAdoptedProperties, isAdopted } from '../../metadata/isAdopted';
+import { hasAdoptedProperties } from '../../metadata/isAdopted';
 import { runMdSparrowParamsRead } from '../../metadata/mdSparrowParams';
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../../metadata/mdSparrowSchemaVersion';
-import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
+import { objectType, unknownType, valueType } from '../analysis/metadata/resolveTypes';
+import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import { SourceDataError } from '../core/sourceError';
 import { persistedVersion } from '../core/sourceVersion';
-import type { ProjectRef, SourceInventory, SourceRef, TargetDescriptor } from '../core/types';
-import { baseConfiguration } from './bslMetadataSource';
+import type { MetadataResolvedTypeResult, ProjectRef, TargetDescriptor } from '../core/types';
+import { bslSource } from './metadataOwnership';
 import type { MetadataSourceProvider } from './metadataSource';
-import { filePath, fileUri, prepareProjectSources, sameFile } from './projectSource';
+import { fileUri, sameFile } from './projectSource';
 import { queryTableMatches, queryTables, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
 
 type FileVersion = (uri: string) => Promise<string>;
 type Token = vscode.CancellationToken;
-type StampedInventory = { readonly stamp: string; readonly inventory: Promise<SourceInventory> };
 
 const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 const log = logger.scope('code-style');
-const inventoryLimit = 16;
 
 function checkCancellation(token: Token): void {
 	if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
@@ -30,7 +29,6 @@ function checkCancellation(token: Token): void {
 
 /** Query-table metadata is read in Host, using the Code Style inventory and md-sparrow runtime. */
 export class QueryMetadataSource {
-	private readonly inventories = new Map<string, StampedInventory>();
 	private readonly pending = new Map<string, Promise<readonly QueryTableSchema[] | undefined>>();
 	private dictionary?: { readonly stamp: string; readonly names: Promise<QueryMetadataNames | undefined> };
 
@@ -38,8 +36,8 @@ export class QueryMetadataSource {
 		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {}
 
 	async read(project: ProjectRef, target: TargetDescriptor, name: readonly string[], fileVersion: FileVersion,
-		token: Token): Promise<QueryTableSchema | undefined> {
-		try { return await this.readOwned(project, target, name, fileVersion, token); }
+		token: Token, consumer?: object): Promise<QueryTableSchema | undefined> {
+		try { return await this.readOwned(project, target, name, fileVersion, token, consumer); }
 		catch (error) {
 			checkCancellation(token);
 			if (error instanceof SourceDataError && ['dirtySource', 'staleSource', 'cancelled'].includes(error.code)) { throw error; }
@@ -49,37 +47,27 @@ export class QueryMetadataSource {
 	}
 
 	private async readOwned(project: ProjectRef, target: TargetDescriptor, name: readonly string[], fileVersion: FileVersion,
-		token: Token): Promise<QueryTableSchema | undefined> {
+		token: Token, consumer?: object): Promise<QueryTableSchema | undefined> {
 		checkCancellation(token);
 		if (target.sourceKind !== 'bsl' || target.projectKey !== project.key || name.length < 2 || name.length > 3 ||
 			!name.every(part => identifier.test(part))) { return undefined; }
-		const paths = prepareProjectSources(project);
-		const file = filePath(target.uri);
-		const source = file && paths.sourceForFile(file);
-		if (!source || source.key !== target.sourceKey) { return undefined; }
-		const base = source.kind === 'configuration' ? source : baseConfiguration(project, source, paths);
-		const roots = [source.kind === 'extension' ? source : undefined, base].filter((root): root is SourceRef => !!root);
-		if (!roots.length) { return undefined; }
+		const source = bslSource(project, target);
+		if (!source) { return undefined; }
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
 		const runtimeVersion = await runtimeSalt(runtime);
 		const names = await this.names(runtime, runtimeVersion);
 		const kind = names?.objects.get(name[0].toLowerCase());
 		if (!names || !kind) { return undefined; }
-		const files = new Set(roots.map(root => root.entry));
-		const rootVersions = await captureVersions([...files], fileVersion);
 		const revision = this.inventoryRevision(project.key);
-		const inventory = await this.inventory(project, roots, revision, JSON.stringify([revision, project.excludedRoots,
-			paths.roots.map(root => root.key), runtime.jarPath, runtimeVersion, [...rootVersions]]), rootVersions, token);
-		if (!inventory.complete && roots.length > 1) { return undefined; }
-		const owners = inventory.targets.filter(item => item.objectType?.toLowerCase() === kind.en.toLowerCase() &&
-			item.name?.toLowerCase() === name[1].toLowerCase());
-		if (owners.length !== 1) { return undefined; }
-		const owner = owners[0];
+		const snapshot = await this.metadata.objects.queryObjects(project, target, `${kind.en}.${name[1]}`, fileVersion, token, consumer);
+		if (!snapshot) { return undefined; }
+		const { item, roots } = snapshot;
+		const owner = item.target;
 		const root = roots.find(root => root.key === owner.sourceKey);
 		const object = owner.metadata;
-		if (!root || !object || object.schemaSupported === false || !owner.name || isAdopted(owner.objectBelonging)) {
-			return undefined;
-		}
+		if (!root || !object || object.schemaSupported === false || !owner.name) { return undefined; }
+		const files = new Set(roots.map(root => root.entry));
+		const rootVersions = await captureVersions([...files], fileVersion);
 		const relative = objectFile(root.format, kind.ru, owner.name);
 		if (!relative || !sameFile(path.join(root.root, relative), object.objectFile)) { return undefined; }
 		files.add(object.objectFile);
@@ -94,7 +82,7 @@ export class QueryMetadataSource {
 			if (typeof chart === 'string' && /^ChartOfAccounts\./iu.test(chart)) { accountChart = chart.slice(chart.indexOf('.') + 1); }
 		}
 		const dependencyRoots = new Set([root.key]);
-		for (const item of inventory.targets) {
+		for (const { target: item } of snapshot.dependencies) {
 			const common = item.objectType === 'CommonAttribute';
 			const chart = kind.en === 'AccountingRegister' && item.sourceKey === root.key && item.objectType === 'ChartOfAccounts' &&
 				(!accountChart || accountChart.toLowerCase() === item.name?.toLowerCase());
@@ -124,7 +112,7 @@ export class QueryMetadataSource {
 				directories.push(path.join(root.root, typeDirectory('ПланСчетов')!));
 			}
 		}
-		const complete = inventory.complete && dependencyRoots.size === 1 && (source.kind !== 'extension' || base !== undefined);
+		const complete = snapshot.complete && dependencyRoots.size === 1;
 		const cacheKey = JSON.stringify(['code-style-query-tables', project.key, owner.sourceKey, object.objectFile,
 			roots.map(root => root.key)]);
 		const salt = [runtime.jarPath, runtimeVersion, schemaVersion ?? root.format, 'ru', String(complete), JSON.stringify([...dependencies])];
@@ -146,7 +134,9 @@ export class QueryMetadataSource {
 				log.debug(`cf-md-query-tables: ${result.stderr.trim() || result.stdout.trim()}`);
 				return undefined;
 			}
-			return queryTables(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, complete);
+			const tables = queryTables(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, complete);
+			return tables?.map(table => ({ ...table, owner: item.object,
+				nestedTables: table.nestedTables?.map(nested => ({ ...nested, owner: item.object })) }));
 		};
 		const readCached = () => cachedByFiles(cacheKey, inputFiles, salt, read,
 			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
@@ -167,42 +157,25 @@ export class QueryMetadataSource {
 		return names;
 	}
 
-	private async inventory(project: ProjectRef, roots: readonly SourceRef[], revision: number, stamp: string,
-		rootVersions: ReadonlyMap<string, string>, token: Token): Promise<SourceInventory> {
-		const sourceKeys = roots.map(root => root.key);
-		const key = JSON.stringify([project.key, sourceKeys]);
-		const cache = this.inventories;
-		const previous = cache.get(key);
-		const shared = previous?.stamp === stamp;
-		const read = async () => {
-			const existing = await this.metadata.fullInventoryCovering(project, sourceKeys, revision);
-			checkCancellation(token);
-			if (existing && roots.every(root => existing.targets.some(target => target.isSourceRoot &&
-				target.sourceKey === root.key && target.metadata?.configurationVersion === rootVersions.get(root.entry)))) { return existing; }
-			try {
-				const inventory = await this.metadata.enumerate(project, { sourceKeys }, token);
-				checkCancellation(token);
-				return inventory;
-			} catch (error) { checkCancellation(token); throw error; }
-		};
-		const entry = shared ? previous : { stamp, inventory: read() };
-		cache.delete(key);
-		cache.set(key, entry);
-		if (cache.size > inventoryLimit) { cache.delete(cache.keys().next().value!); }
-		let inventory: SourceInventory;
-		try { inventory = await entry.inventory; }
-		catch (error) {
-			if (cache.get(key) === entry) { cache.delete(key); }
-			checkCancellation(token);
-			if (shared && error instanceof SourceDataError && error.code === 'cancelled') {
-				return this.inventory(project, roots, revision, stamp, rootVersions, token);
-			}
-			throw error;
+	async fieldType(project: ProjectRef, target: TargetDescriptor, table: QueryTableSchema, field: QueryTableField,
+		fileVersion: FileVersion, token: Token, consumer?: object): Promise<MetadataResolvedTypeResult> {
+		const direct = await this.metadata.objects.type(project, target, field.type ?? {}, fileVersion, token, consumer,
+			table.typeCompositions, table.owner);
+		if (direct.status !== 'ready' || direct.complete || field.kind !== 'standard' ||
+			field.nameEn?.toLowerCase() !== 'recorder' || !table.owner ||
+			!['InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister'].includes(table.owner.kind)) {
+			return direct;
 		}
-		if (!inventory.complete && cache.get(key) === entry) { cache.delete(key); }
-		checkCancellation(token);
-		if (inventory.errors.some(error => error.code === 'sourceInventoryChanged')) { throw staleMetadata(); }
-		return inventory;
+		const relations = await this.metadata.objects.relations(project, target, table.owner, 'documentPostingRegisters',
+			'incoming', fileVersion, token, consumer);
+		if (relations.status !== 'ready' || !relations.objects.length) { return direct; }
+		const alternatives = relations.objects.map(object => objectType('reference', object));
+		const matching = direct.type.alternatives.every(value => alternatives.some(alternative => alternative.key === value.key));
+		const complete = relations.complete && matching;
+		const type = { ...valueType(direct.type.declaration, [...direct.type.alternatives, ...alternatives],
+			complete ? [] : [...direct.type.incomplete, relations.incomplete ?? unknownType]),
+			origins: [{ kind: 'relation' as const, name: 'documentPostingRegisters' }] };
+		return { status: 'ready', type, complete, incomplete: type.incomplete[0] };
 	}
 
 	private async readTables(key: string, read: () => Promise<readonly QueryTableSchema[] | undefined>,

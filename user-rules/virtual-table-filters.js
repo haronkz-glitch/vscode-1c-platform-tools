@@ -6,8 +6,8 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'virtual-table-filters',
-	version: '1.0.1',
-	minPlatformToolsVersion: '0.9.40-rev2',
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev8',
 	requires: ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation'],
 	title: 'Перенос условий отбора в параметры виртуальных таблиц',
 	description: 'Находит условия ГДЕ и ПО, которые можно передать в параметры виртуальных таблиц регистров с сохранением результата запроса.',
@@ -55,7 +55,7 @@ const documentation = `В статических запросах сохранё
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.0.1. Условия отбора разбираются только в областях с виртуальными таблицами и известными параметрами.';
+const changes = 'Версия 1.1.0. Ссылочные и строковые альтернативы, а также объявления характеристик берутся из общего типа поля.';
 //#endregion
 
 //#region Модель запроса
@@ -129,16 +129,6 @@ function independentValue(expression, unwrap) {
 
 /**
  * @param {Column} column
- * @param {'types' | 'typeSets'} key
- * @returns {readonly unknown[]}
- */
-function columnTypes(column, key) {
-	const types = column.type?.[key];
-	return Array.isArray(types) ? types : [];
-}
-
-/**
- * @param {Column} column
  * @param {string} objectKind
  * @param {string} table
  * @param {Parameters} parameters
@@ -172,7 +162,8 @@ function knownSubaccountKind(argument, column, unwrap) {
 	const [kind, chart, name] = value.name.segments.map(segment => segment.text.toLowerCase());
 	return (kind === 'планвидовхарактеристик' || kind === 'chartofcharacteristictypes') &&
 		name !== 'пустаяссылка' && name !== 'emptyref' &&
-		columnTypes(column, 'typeSets').some(type => typeof type === 'string' && type.toLowerCase() === `cfg:characteristic.${chart}`);
+		column.valueType?.declaration.entries.some(({ definition }) =>
+			definition?.kind === 'characteristic' && definition.name.toLowerCase() === chart) === true;
 }
 //#endregion
 
@@ -205,9 +196,7 @@ function simpleMembership(membership, { scopes, tempTables }) {
  * @param {Column | undefined} column
  */
 function reference(column) {
-	return !!column && (column.name.toLowerCase() === 'регистратор' ||
-		columnTypes(column, 'types').some(type => typeof type === 'string' && /^cfg:\w+Ref\./.test(type)) ||
-		columnTypes(column, 'typeSets').some(type => typeof type === 'string' && /^cfg:(\w+Ref|Characteristic\.|DefinedType\.)/.test(type)));
+	return column?.valueType?.alternatives.some(type => type.kind === 'reference') === true;
 }
 
 /**
@@ -256,7 +245,7 @@ function candidatePredicate({ fact, operands, memberships }, scopeIndex, special
 			case 'between': return !specialAccount && !!field(node.left) && independent(node.lower) && independent(node.upper);
 			case 'like': {
 				const column = field(node.left);
-				return !specialAccount && !!column && columnTypes(column, 'types').includes('xs:string') &&
+				return !specialAccount && !!column && column.valueType?.alternatives.some(type => type.name === 'xs:string') === true &&
 					independent(node.pattern) && (!node.escape || independent(node.escape));
 			}
 			case 'reference-check': return !specialAccount && reference(field(node.left));

@@ -18,6 +18,7 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
 import { childrenOfKind } from './issuesTreeHarness';
+import { verifyCompositeRuleWorkspace } from './issue50Workspace';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
@@ -39,6 +40,22 @@ function folderUri(name: string): vscode.Uri {
 }
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
+	let workspace: { readonly file: string; readonly bytes: Buffer } | undefined;
+	suiteSetup(async () => {
+		const uri = vscode.workspace.workspaceFile;
+		if (uri?.scheme === 'file') { workspace = { file: uri.fsPath, bytes: await fs.readFile(uri.fsPath) }; }
+	});
+	suiteTeardown(async () => {
+		if (workspace) { await fs.writeFile(workspace.file, workspace.bytes); }
+	});
+
+	test('ID-050-05-0002: BSL, метаданные, установленное правило, дерево, MCP и Problems', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(120_000);
+		await verifyCompositeRuleWorkspace(jar);
+	});
+
 	test('ID-023-04-0006/0007/0009/0010/0011/0012: жизненный цикл актуальной выдачи', async function () {
 		this.timeout(45_000);
 		const folder = folderUri('standalone'), otherFolder = folderUri('minimal-1c-project');

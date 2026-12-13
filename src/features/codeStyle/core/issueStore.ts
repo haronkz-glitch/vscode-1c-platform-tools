@@ -642,9 +642,10 @@ export class IssueStore implements vscode.Disposable {
 			} else {
 				status = ticket.cancellation.isCancellationRequested || status === 'cancelled' ? 'cancelled' : 'stale';
 				// A create event may have run before the first result could be indexed.
-				const missing = ticket.dependencies.find(dep => dep.version === null);
-				if (missing && (versions.get(keyFor(missing.uri)) || this.fileGenerationForKey(keyFor(missing.uri)) !== missing.generation) &&
-					this.isTicketCurrent({ ...ticket, dependencies: ticket.dependencies.filter(dep => dep.version !== null) }, false, keyFor)) {
+				const appeared = ticket.dependencies.some(dep => dep.version === null &&
+					(versions.get(keyFor(dep.uri)) || this.fileGenerationForKey(keyFor(dep.uri)) !== dep.generation));
+				if ((appeared || ticket.dependencies.some(dep => dep.inventory) && this.dependenciesChanged(ticket, keyFor)) &&
+					this.isTicketCurrent({ ...ticket, dependencies: [] }, false, keyFor)) {
 					const { projectKey, ruleId, target } = ticket;
 					retry.push({ projectKey, ruleId, sourceKey: target.sourceKey, sourceKind: target.sourceKind,
 						targetKey: target.targetKey, targetUri: uri });

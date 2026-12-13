@@ -1,13 +1,32 @@
 import type { RoleRightsSnapshot } from './roleRights';
 import type { MetadataDirection, MetadataObjectListResult, MetadataObjectRef, MetadataPropertiesReadResult, MetadataRelationsReadResult } from './types';
-import type { BslMetadataObject, BslMetadataName, CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
+import type { MetadataApi, MetadataMembersResult, MetadataResolvedTypeResult, CodeStyleError, ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, Issue,
 	PairStatus, ProjectRef, PropertyCoverage, RuleInput, RuleIssue, TargetDescriptor, TargetSnapshot, WorkerBslReadPlan } from './types';
+import type { MetadataTypeDescription } from '../analysis/metadata/valueTypes';
 
 export type { WorkerBslReadPlan } from './types';
 
 export function validMetadataRef(value: MetadataObjectRef): boolean {
 	return typeof value === 'string' ? /^[A-Za-z]+\.[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(value) : !!value && typeof value === 'object' && !Array.isArray(value) &&
 		typeof value.sourceKey === 'string' && !!value.sourceKey && typeof value.targetKey === 'string' && !!value.targetKey;
+}
+
+export const metadataIdentifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
+const typeNamePattern = /^[\p{L}\p{N}_-]+(?::[\p{L}\p{N}_-]+)?(?:\.[\p{L}\p{M}\p{N}_-]+)*$/u;
+export function validTypeDescription(description: unknown): description is MetadataTypeDescription {
+	if (!description || typeof description !== 'object' || Array.isArray(description)) { return false; }
+	return Object.entries(description).every(([key, value]) => {
+		if (value === undefined) { return true; }
+		switch (key) {
+			case 'types': case 'typeSets': case 'typeIds':
+				return Array.isArray(value) && value.every(name => typeof name === 'string' && typeNamePattern.test(name));
+			case 'stringQualifiers': case 'numberQualifiers': case 'dateQualifiers':
+				return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+					Object.values(value).every(entry => entry === undefined || typeof entry === 'string' ||
+						typeof entry === 'number' && Number.isFinite(entry));
+			default: return false;
+		}
+	});
 }
 
 export interface ModuleBinding {
@@ -24,16 +43,19 @@ export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration'
 	{ kind: 'readRoleRights'; object?: MetadataObjectRef } |
 	{ kind: 'readMetadataProperties'; object: MetadataObjectRef } |
 	{ kind: 'readMetadataRelations'; object: MetadataObjectRef; relationKind: 'documentPostingRegisters'; direction: MetadataDirection } |
-	{ kind: 'readBslMetadata'; object?: BslMetadataName } |
+	{ kind: 'readMetadataOwner' } |
+	{ kind: 'readMetadataMembers'; object: MetadataObjectRef; section?: string } |
+	{ kind: 'resolveMetadataType'; description: MetadataTypeDescription } |
 	{ kind: 'readQueryTable'; name: readonly string[] } |
+	{ kind: 'readQueryType'; table: string; field: string } |
 	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[]; optional?: true } |
 	{ kind: 'decodeBslTarget'; bytes: Uint8Array };
 export type DecodedBslTarget = { readonly kind: 'decodedBslTarget'; readonly text: string };
-export type BslMetadataRead = { readonly object?: BslMetadataObject; readonly uris: readonly string[] };
-export type QueryTableRead = { readonly schema?: QueryTableSchema; readonly uris: readonly string[] };
+export type QueryTableRead = { readonly schema?: QueryTableSchema };
 export type RoleRightsRead = { readonly snapshot: RoleRightsSnapshot; readonly uris: readonly string[] };
 export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
-	DecodedBslTarget | RoleRightsRead | BslMetadataRead | QueryTableRead | MetadataObjectListResult | MetadataPropertiesReadResult | MetadataRelationsReadResult;
+	DecodedBslTarget | RoleRightsRead | QueryTableRead | MetadataObjectListResult | MetadataPropertiesReadResult | MetadataRelationsReadResult |
+	MetadataMembersResult | MetadataResolvedTypeResult | Awaited<ReturnType<MetadataApi['owner']>>;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Resource<T> = { ok: true; value: T } | { ok: false; code: string; message: string };
 
@@ -72,6 +94,7 @@ export interface WorkerPair<T extends CompactIssue = Issue> extends PropertyCove
 	readonly usedInputs: readonly RuleInput[];
 	readonly usedRoleUris?: readonly string[];
 	readonly usedRelatedUris: readonly string[];
+	readonly usedQueryMetadata?: true;
 	readonly missingCommonModule?: true;
 	readonly error?: CodeStyleError;
 	readonly errorStack?: string;

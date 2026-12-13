@@ -5,9 +5,9 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.0.1',
-	minPlatformToolsVersion: '0.9.40-rev2',
-	requires: ['analyzeBsl', 'readBslMetadata', 'checkCancellation'],
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev8',
+	requires: ['analyzeBsl', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation'],
 	id: 'read-attributes-by-reference',
 	title: 'Чтение реквизитов по ссылке',
 	description: 'Чтение одного реквизита по ссылке может загрузить объект с табличными частями. '
@@ -44,18 +44,18 @@ const documentation = `Правило проверяет каждый шаг ц�
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.0.1. Индексируются только границы блоков.
-Для неизвестного получателя пропускается ожидание поля.`;
+const changes = `Версия 1.1.0. Владелец, составы типов и реквизиты определяются через общий API метаданных.
+Для неподтверждённого состава обращение пропускается.`;
 //#endregion
 
 //#region Типы значений и менеджеры
 /**
  * @typedef {import('../docs/code-style-authoring/code-style').BslToken} Token
- * @typedef {import('../docs/code-style-authoring/code-style').BslMetadataObject} Metadata
+ * @typedef {import('../docs/code-style-authoring/code-style').MetadataValueType} ValueType
  * @typedef {import('../docs/code-style-authoring/code-style').RangeDto} RangeDto
  * @typedef {{ kind: string, ref: Set<string>, object: Set<string> }} Manager
  * @typedef {{ kind: string, name: string }} ObjectName
- * @typedef {ObjectName & { mode: 'ref' | 'object' | 'section' | 'row', section?: string }} ObjectValue
+ * @typedef {ObjectName & { mode: 'ref' | 'object' | 'section' | 'row', section?: string, type?: ValueType, rowType?: ValueType }} ObjectValue
  * @typedef {ObjectValue | (ObjectName & { mode: 'manager', methods: Manager }) |
  *   { mode: 'literal', literal: string } | { mode: 'structure', fields: Environment }} Variant
  * @typedef {Variant[] | undefined} Values
@@ -82,15 +82,12 @@ const searchMethods = {
 };
 /** @type {Map<string, Manager>} */
 const managers = new Map();
-/** @type {Map<string, string>} */
-const referenceKinds = new Map();
 for (const [kind, en, ru, searches, create] of managerKinds) {
 	const ref = new Set(['FindByAttribute НайтиПоРеквизиту GetRef ПолучитьСсылку EmptyRef ПустаяСсылка',
 		...searches.split(' ').map(key => searchMethods[key])].join(' ').toLowerCase().split(' '));
 	const manager = { kind, ref, object: new Set(create.toLowerCase().split(' ')) };
 	managers.set(en.toLowerCase(), manager);
 	managers.set(ru.toLowerCase(), manager);
-	referenceKinds.set(kind.toLowerCase(), kind);
 }
 /** @param {Token} token */
 const word = (token) => token?.kind === 'word' && /^[\p{L}_]/u.test(token.text);
@@ -103,16 +100,17 @@ const earlyLoopExit = new Set(['прервать', 'break', 'продолжит�
 const literal = (token) => token?.kind === 'string' && /^"(?:[^"]|"")*"$/u.test(token.text)
 	? token.text.slice(1, -1).replaceAll('""', '"') : undefined;
 
-/** @param {readonly string[]} types @returns {Values} */
-function fieldTypes(types) {
-	if (!types.length) { return undefined; }
+/** @param {ValueType} type @param {ValueType} [rowType] @returns {Values} */
+function fieldValues(type, rowType) {
+	if (!type.complete || !type.alternatives.length) { return undefined; }
 	/** @type {ObjectValue[]} */
 	const values = [];
-	for (const type of types) {
-		const match = /^(?:cfg:)?(\w+?)(Ref|Object)\.([\p{L}\p{M}\p{N}_]+)$/iu.exec(type);
-		const kind = match && referenceKinds.get(match[1].toLowerCase());
-		if (!kind) { return undefined; }
-		values.push({ kind, name: match[3], mode: match[2].toLowerCase() === 'ref' ? 'ref' : 'object' });
+	for (const alternative of type.alternatives) {
+		const { object, kind, section } = alternative;
+		if (!object) { return undefined; }
+		const mode = kind === 'reference' ? 'ref' : kind === 'table' ? 'section' : kind === 'object' || kind === 'row' ? kind : undefined;
+		if (!mode) { return undefined; }
+		values.push({ kind: object.kind, name: object.name, mode, section, ...(type.single && { type, rowType }) });
 	}
 	return values;
 }
@@ -261,27 +259,31 @@ async function check(context) {
 	const { groups, close } = indexTokens(model, checkCancellation);
 	/** @type {import('../docs/code-style-authoring/code-style').RuleIssue[]} */
 	const issues = [];
-	const owner = await context.readBslMetadata();
+	const owner = await context.metadata.owner();
 	checkCancellation();
-	/** @type {Map<string, Metadata | Promise<Metadata | undefined>>} */
-	const metadata = new Map();
-	if (owner) { metadata.set(metadataKey(owner), owner); }
+	/** @type {ObjectValue | undefined} */
+	const thisObject = owner.status === 'ready' && owner.complete && (!owner.moduleKind || owner.moduleKind === 'object') ?
+		{ kind: owner.object.kind, name: owner.object.name, mode: 'object' } : undefined;
 
 	//#region Метаданные и обращения
-	/** @param {ObjectName} value */
-	function metadataKey(value) {
-		return value.kind.toLowerCase() + '.' + value.name.toLowerCase();
+	/** @param {ObjectValue} value */
+	async function resolvedType(value) {
+		if (value.type) { return value.type; }
+		if (value.mode === 'ref' || value.mode === 'object') {
+			const kind = value.mode === 'ref' ? 'Ref' : 'Object';
+			const result = await context.metadata.resolveType({ types: ['cfg:' + value.kind + kind + '.' + value.name] });
+			if (result.status === 'ready' && result.complete) { return result.type; }
+		}
+		return undefined;
 	}
 
-	/** @param {ObjectName} variant */
-	function object(variant) {
-		const key = metadataKey(variant);
-		let read = metadata.get(key);
-		if (!read) {
-			read = context.readBslMetadata(variant.kind, variant.name);
-			metadata.set(key, read);
-		}
-		return read;
+	/** @param {ObjectValue} value @param {string} name */
+	async function metadataMember(value, name) {
+		const type = await resolvedType(value);
+		if (!type) { return undefined; }
+		const result = await context.metadata.resolveMember(type, name);
+		checkCancellation();
+		return result.status === 'ready' && result.member.presenceComplete ? result.member.present[0]?.member : undefined;
 	}
 
 	/** @param {number} start @param {number} end @param {RangeDto} range @param {string} name */
@@ -300,21 +302,14 @@ async function check(context) {
 		});
 	}
 
-	/** @param {Token} token @param {Environment} environment @returns {Values} */
-	function initial(token, environment) {
+	/** @param {Token} token @param {Environment} environment @returns {Promise<Values>} */
+	async function initial(token, environment) {
 		const name = keyOf(token);
 		if (environment.has(name)) { return environment.get(name); }
-		if (!owner) { return undefined; }
-		if (name === 'этотобъект' || name === 'thisobject') { return [{ kind: owner.kind, name: owner.name, mode: 'object' }]; }
-		const attr = findAttribute(owner.attributes, name);
-		if (attr) { return fieldTypes(attr.types); }
-		const section = owner.tabularSections.find(section => section.name.toLowerCase() === name);
-		return section && [{ kind: owner.kind, name: owner.name, mode: 'section', section: section.name }];
-	}
-
-	/** @param {Metadata['attributes']} fields @param {string} name */
-	function findAttribute(fields, name) {
-		return fields.find(field => field.name.toLowerCase() === name || field.aliases?.some(alias => alias.toLowerCase() === name));
+		if (!thisObject) { return undefined; }
+		if (name === 'этотобъект' || name === 'thisobject') { return [thisObject]; }
+		const member = await metadataMember(thisObject, name);
+		return member && fieldValues(member.type, member.rowType);
 	}
 
 	/**
@@ -327,19 +322,9 @@ async function check(context) {
 		async function resolveVariant(value) {
 			if (value.mode === 'structure') { return { next: value.fields.get(name) }; }
 			if (value.mode !== 'ref' && value.mode !== 'object' && value.mode !== 'row') { return {}; }
-			const dto = await object(value);
-			checkCancellation();
-			if (!dto) { return {}; }
-			const fields = value.mode === 'row'
-				? dto.tabularSections.find(entry => entry.name === value.section)?.attributes ?? []
-				: dto.attributes;
-			const attr = findAttribute(fields, name);
-			if (attr) { return { referenceAttribute: value.mode === 'ref', next: fieldTypes(attr.types) }; }
-			if (value.mode !== 'row') {
-				const section = dto.tabularSections.find(entry => entry.name.toLowerCase() === name);
-				if (section) { return { next: [{ ...value, mode: 'section', section: section.name }] }; }
-			}
-			return {};
+			const member = await metadataMember(value, name);
+			return member ? { referenceAttribute: value.mode === 'ref' && member.kind !== 'table',
+				next: fieldValues(member.type, member.rowType) } : {};
 		}
 		const results = await Promise.all(values.map(resolveVariant));
 		return { confirmed: results.length > 0 && results.every(entry => entry.referenceAttribute),
@@ -353,7 +338,7 @@ async function check(context) {
 		const result = [];
 		for (const value of values) {
 			if (value.mode !== 'section') { return undefined; }
-			result.push({ ...value, mode: 'row' });
+			result.push({ ...value, mode: 'row', type: value.rowType ?? value.type });
 		}
 		return result;
 	}
@@ -413,7 +398,7 @@ async function check(context) {
 			return mode && [{ mode, kind: value.kind, name: value.name }];
 		}
 		if (value.mode === 'ref' && (method === 'получитьобъект' || method === 'getobject')) {
-			return [{ ...value, mode: 'object' }];
+			return [{ ...value, mode: 'object', type: undefined }];
 		}
 		return undefined;
 	}
@@ -437,7 +422,7 @@ async function check(context) {
 		const groupEnd = token.text === '(' ? close.get(start) : undefined;
 		const callEnd = next?.text === '(' ? close.get(index) : undefined;
 		if (manager && next?.text === '.' && word(tokens[start + 2]) &&
-			!environment.has(name) && !findAttribute(owner?.attributes ?? [], name)) {
+			!environment.has(name) && !(thisObject && await metadataMember(thisObject, name))) {
 			values = [{ mode: 'manager', kind: manager.kind, name: tokens[start + 2].text, methods: manager }];
 			index = start + 3;
 		} else if (label !== undefined) {
@@ -459,7 +444,7 @@ async function check(context) {
 			index = callEnd + 1;
 			if (token.text === '?' && args.length === 3) { values = merge(args.slice(1)); }
 		} else if (word(token)) {
-			values = initial(token, environment);
+			values = await initial(token, environment);
 		}
 		while (index < end) {
 			checkCancellation();

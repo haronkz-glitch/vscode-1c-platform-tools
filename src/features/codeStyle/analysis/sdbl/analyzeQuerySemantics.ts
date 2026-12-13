@@ -1,23 +1,24 @@
 import { setImmediate } from 'node:timers/promises';
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import { SourceDataError } from '../../core/sourceError';
-import { createQueryMetadata, type QueryMetadata } from './queryMetadata';
+import { createQueryMetadata, type QueryMetadata, type ReadQueryFieldType } from './queryMetadata';
 import { querySyntaxNodes } from './querySyntaxNodes';
 import type { ReadQuerySchema } from './queryTableSchema';
 import { mergeQueryColumnTypes, resolveQuerySelect } from './resolveQuerySelect';
 import { computeQueryRowUpperBound, sumRowUpperBounds } from './rowBounds';
 import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticPackage, QueryTempTableState } from './semanticTypes';
 import type { QueryNameProblem, QueryScope } from './sourceResolutionTypes';
+import type { QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from './queryValueFacts';
 import type { QueryAnalysisResult, QueryName, QueryPackage } from './types';
 
 type Cancellation = { readonly isCancellationRequested: boolean };
 
 export function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: Cancellation,
-	readSchema: ReadQuerySchema): Promise<QueryMetadataAnalysisResult>;
+	readSchema: ReadQuerySchema, readType?: ReadQueryFieldType): Promise<QueryMetadataAnalysisResult>;
 export function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: Cancellation,
 	readSchema?: ReadQuerySchema): Promise<QuerySemanticAnalysisResult>;
 export async function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: Cancellation,
-	readSchema?: ReadQuerySchema): Promise<QuerySemanticAnalysisResult> {
+	readSchema?: ReadQuerySchema, readType?: ReadQueryFieldType): Promise<QuerySemanticAnalysisResult> {
 	const checkCancellation = () => {
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 	};
@@ -25,7 +26,7 @@ export async function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: 
 	if (syntax.status === 'skipped') { return freezeSnapshot(syntax); }
 
 	const packages: QuerySemanticPackage[] = [];
-	const metadata = readSchema && createQueryMetadata(readSchema, checkCancellation);
+	const metadata = readSchema && createQueryMetadata(readSchema, checkCancellation, readType);
 	for (const queryPackage of syntax.model.packages) {
 		if (metadata) {
 			for (const node of querySyntaxNodes(queryPackage)) {
@@ -50,6 +51,9 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 	const scopes: QueryScope[] = [];
 	const tempTables: QueryTempTableState[] = [];
 	const nameProblems: QueryNameProblem[] = [];
+	const memberAccesses: QueryMemberAccess[] = [];
+	const expressionBindings: QueryExpressionBinding[] = [];
+	const selects: QuerySelectFact[] = [];
 	// Имя с неопределённым состоянием остаётся занятым до УНИЧТОЖИТЬ.
 	const active = new Map<string, QueryTempTableState | undefined>();
 	const getTempTableUpperBound = (id: number) => tempTables[id]?.rowUpperBound ?? null;
@@ -66,6 +70,11 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 		const resolved = await resolveQuerySelect(instruction, active, checkCancellation, nextSourceId, metadata);
 		for (const scope of resolved.scopes) { scopes.push(scope); }
 		for (const problem of resolved.nameProblems) { nameProblems.push(problem); }
+		if (metadata) {
+			memberAccesses.push(...resolved.memberAccesses ?? []);
+			expressionBindings.push(...resolved.expressionBindings ?? []);
+			selects.push(...resolved.selects ?? []);
+		}
 		const { target } = instruction;
 		if (!target) { continue; }
 
@@ -83,7 +92,7 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 		const next: QueryTempTableState = current ? {
 			...current,
 			id,
-			columns: mergeQueryColumnTypes(current.columns, [resolved.columns]),
+			columns: mergeQueryColumnTypes(current.columns, [resolved.columns], true),
 			rowUpperBound: sumRowUpperBounds([current.rowUpperBound, bound]),
 		} : {
 			id,
@@ -98,5 +107,10 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 	}
 	nameProblems.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character ||
 		a.range.end.line - b.range.end.line || a.range.end.character - b.range.end.character);
-	return { package: queryPackage, scopes, tempTables, ...(metadata && { nameProblems }) };
+	const byRange = (a: { range: QueryName['range'] }, b: { range: QueryName['range'] }) =>
+		a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character ||
+		a.range.end.line - b.range.end.line || a.range.end.character - b.range.end.character;
+	memberAccesses.sort(byRange);
+	expressionBindings.sort(byRange);
+	return { package: queryPackage, scopes, tempTables, ...(metadata && { nameProblems, memberAccesses, expressionBindings, selects }) };
 }

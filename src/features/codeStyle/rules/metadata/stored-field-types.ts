@@ -1,3 +1,6 @@
+import { declareType, typeDescription } from '../../analysis/metadata/resolveTypes';
+import { memberCollection, memberNodes } from '../../analysis/metadata/metadataMembers';
+import type { MetadataDeclaredType, MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import { normalizeMetadataObjectType } from '../../../metadata/metadataObjectSectionProfiles';
 import { isAdopted } from '../../../metadata/isAdopted';
 import { storedFieldTypeKey, tabularSectionPath, type StoredFieldCollection } from '../../core/metadataPropertyKeys';
@@ -29,64 +32,11 @@ const fieldLabels: Readonly<Record<StoredFieldCollection, string>> = {
 	addressingAttributes: 'реквизит адресации',
 };
 
-const referenceFamilies = new Set([
-	'CatalogRef',
-	'DocumentRef',
-	'ExchangePlanRef',
-	'BusinessProcessRef',
-	'BusinessProcessRoutePointRef',
-	'ChartOfCalculationTypesRef',
-	'TaskRef',
-	'ChartOfCharacteristicTypesRef',
-	'ChartOfAccountsRef',
-]);
-
-const nonReferences = new Set([
-	'xs:string', 'xs:decimal', 'xs:boolean', 'xs:dateTime', 'v8:ValueStorage', 'v8:UUID', 'Null',
-]);
-
-const otherTypes = new Set(['xs:base64Binary', 'Undefined', 'v8:Undefined', 'cfg:Undefined']);
-const otherFamilies = new Set([
-	'EnumRef', 'DocumentJournalRef',
-	...[...objectLabels.keys()].flatMap((owner) => [`${owner}Object`, `${owner}Manager`]),
-	...[...registerLabels.keys()].map((owner) => `${owner}RecordSet`),
-]);
-
-const equivalentNames = new Map([
-	['AnyRef', 'cfg:AnyIBRef'], ['cfg:AnyRef', 'cfg:AnyIBRef'],
-	['String', 'xs:string'], ['Number', 'xs:decimal'], ['Boolean', 'xs:boolean'], ['Date', 'xs:dateTime'],
-	['v8:Null', 'Null'], ['cfg:Null', 'Null'],
-]);
-
-type TypeClass = 'broadReference' | 'reference' | 'nonReference' | 'other' | 'opaque' | 'unrecognized';
 interface StoredField {
 	readonly propertyKey: string;
 	readonly label: string;
-	readonly types: readonly { readonly name: string; readonly kind: TypeClass }[];
+	readonly types: readonly MetadataDeclaredType[];
 	readonly opaque: boolean;
-}
-
-function canonicalType(name: string): string {
-	const alias = equivalentNames.get(name);
-	if (alias !== undefined) { return alias; }
-	const family = name.split('.', 1)[0];
-	return referenceFamilies.has(family) || otherFamilies.has(family) || family === 'DefinedType' || family === 'Characteristic'
-		? `cfg:${name}` : name;
-}
-
-function classify(name: string): TypeClass {
-	if (nonReferences.has(name)) { return 'nonReference'; }
-	if (otherTypes.has(name)) { return 'other'; }
-	if (name === 'cfg:AnyIBRef') { return 'broadReference'; }
-	if (name.startsWith('cfg:')) {
-		const local = name.slice(4);
-		if (referenceFamilies.has(local)) { return 'broadReference'; }
-		const qualified = /^([^.]+)\.([^\s.]+(?:\.[^\s.]+)*)$/.exec(local);
-		if (qualified && referenceFamilies.has(qualified[1])) { return 'reference'; }
-		if (qualified && (qualified[1] === 'DefinedType' || qualified[1] === 'Characteristic')) { return 'opaque'; }
-		if (otherFamilies.has(qualified?.[1] ?? local)) { return 'other'; }
-	}
-	return 'unrecognized';
 }
 
 function invalid(detail: string): never {
@@ -119,28 +69,16 @@ function text(value: unknown, label: string): string {
 	return value;
 }
 
-function readTypes(value: unknown, context: RuleContext, label: string): Pick<StoredField, 'types' | 'opaque'> {
+function readDescription(value: unknown, context: RuleContext, label: string): MetadataTypeDescription {
 	const type = record(value, `Ожидалось описание типа (${label}).`);
-	const typeIds = type.typeIds === undefined ? [] : collection(type.typeIds, `${label}: typeIds`);
-	const types = new Map<string, StoredField['types'][number]>();
-	let opaque = typeIds.length > 0;
-	for (const typeId of typeIds) {
-		context.checkCancellation();
-		text(typeId, `${label}: typeIds`);
-	}
-	for (const part of ['types', 'typeSets'] as const) {
+	for (const part of ['types', 'typeSets', 'typeIds'] as const) {
+		if (part === 'typeIds' && type[part] === undefined) { continue; }
 		for (const item of collection(type[part], `${label}: ${part}`)) {
 			context.checkCancellation();
-			const name = text(item, `${label}: ${part}`);
-			const canonical = canonicalType(name);
-			const existing = types.get(canonical);
-			const kind = existing?.kind ?? classify(canonical);
-			if (!existing) { types.set(canonical, { name, kind }); }
-			if (kind === 'opaque' || (part === 'typeSets' && kind === 'unrecognized')) { opaque = true; }
+			text(item, `${label}: ${part}`);
 		}
 	}
-	if (types.size === 0 && !opaque) { return invalid(`Тип поля не заполнен (${label}).`); }
-	return { types: [...types.values()], opaque };
+	return typeDescription(type);
 }
 
 export function supportsStoredObjectType(objectType: string): boolean {
@@ -170,16 +108,27 @@ export async function readStoredFields(context: RuleContext): Promise<readonly S
 	}
 	const ownerLabel = `${objectLabels.get(objectType) ?? registerLabels.get(objectType)} ${text(dto.internalName, 'имени объекта')}`;
 	const fields = new Map<string, StoredField>();
+	const readMember = (item: unknown, description: string) => {
+		context.checkCancellation();
+		const row = record(item, description);
+		validateBelonging(row.objectBelonging);
+		return row;
+	};
 	const collectFields = (rows: unknown, part: StoredFieldCollection, section?: string): void => {
-		for (const item of collection(rows, part)) {
-			context.checkCancellation();
-			const row = record(item, `Ожидалось описание поля (${part}).`);
-			if (isAdoptedNode(row)) { continue; }
-			const name = text(row.name, `имени поля (${part})`);
+		const labelOf = (name: string) => `${ownerLabel}, ${section === undefined ? '' : `табличная часть ${section}, `}${fieldLabels[part]} ${name}`;
+		const declared = memberCollection(collection(rows, part), part, {
+			record: value => readMember(value, `Ожидалось описание поля (${part}).`),
+			name: value => text(value, `имени поля (${part})`),
+			description: (value, name) => readDescription(value, context, labelOf(name)),
+		});
+		for (const { name, description } of declared) {
 			const key = storedFieldTypeKey(part, name, section);
 			if (fields.has(key)) { invalid(`Повторяющееся поле ${key}.`); }
-			const label = `${ownerLabel}, ${section === undefined ? '' : `табличная часть ${section}, `}${fieldLabels[part]} ${name}`;
-			fields.set(key, { propertyKey: key, label, ...readTypes(row.type, context, label) });
+			const label = labelOf(name);
+			const { entries: types } = declareType(description);
+			if (!types.length) { invalid(`Тип поля не заполнен (${label}).`); }
+			const opaque = types.some(type => type.kind === 'opaque' || type.part === 'typeSets' && type.kind === 'unrecognized');
+			fields.set(key, { propertyKey: key, label, types, opaque });
 		}
 	};
 	collectFields(dto.attributes, 'attributes');
@@ -188,10 +137,8 @@ export async function readStoredFields(context: RuleContext): Promise<readonly S
 		collectFields(dto.resources, 'resources');
 	} else {
 		const sections = new Set<string>();
-		for (const item of collection(dto.tabularSections, 'tabularSections')) {
-			context.checkCancellation();
-			const section = record(item, 'Ожидалось описание табличной части.');
-			if (isAdoptedNode(section)) { continue; }
+		for (const section of memberNodes(collection(dto.tabularSections, 'tabularSections'),
+			value => readMember(value, 'Ожидалось описание табличной части.'))) {
 			const name = text(section.name, 'имени табличной части');
 			const path = tabularSectionPath(name);
 			if (sections.has(path)) { invalid(`Повторяющаяся табличная часть ${path}.`); }

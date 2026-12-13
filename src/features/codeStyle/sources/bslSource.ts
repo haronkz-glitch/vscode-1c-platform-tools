@@ -3,7 +3,6 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { stableHash, stableHashParts, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../core/identity';
 import { bslSourceVersion, persistedVersion, readSnapshotText, SourceDataError } from '../core/sourceVersion';
-import { BslMetadataSource } from './bslMetadataSource';
 import type { MetadataSourceProvider } from './metadataSource';
 import type { QueryMetadataSource } from './queryMetadataSource';
 import type {
@@ -21,15 +20,28 @@ export async function fileFingerprint(file: string): Promise<string> {
 }
 export class BslSourceProvider implements SourceProvider {
 	readonly kind = 'bsl' as const;
-	readonly readBslMetadata?: SourceProvider['readBslMetadata'];
+	readonly listMetadata?: SourceProvider['listMetadata'];
+	readonly readMetadataOwner?: SourceProvider['readMetadataOwner'];
+	readonly readMetadataMembers?: SourceProvider['readMetadataMembers'];
+	readonly resolveMetadataType?: SourceProvider['resolveMetadataType'];
+	readonly readMetadataProperties?: SourceProvider['readMetadataProperties'];
+	readonly readMetadataRelations?: SourceProvider['readMetadataRelations'];
 	readonly readQueryTable?: SourceProvider['readQueryTable'];
+	readonly readQueryFieldType?: SourceProvider['readQueryFieldType'];
 
 	constructor(metadata?: MetadataSourceProvider, queryMetadata?: QueryMetadataSource) {
 		if (metadata) {
-			const source = new BslMetadataSource(metadata);
-			this.readBslMetadata = source.read.bind(source);
+			this.listMetadata = metadata.listMetadata;
+			this.readMetadataOwner = metadata.readMetadataOwner;
+			this.readMetadataMembers = metadata.readMetadataMembers;
+			this.resolveMetadataType = metadata.resolveMetadataType;
+			this.readMetadataProperties = metadata.readMetadataProperties;
+			this.readMetadataRelations = metadata.readMetadataRelations;
 		}
-		if (queryMetadata) { this.readQueryTable = queryMetadata.read.bind(queryMetadata); }
+		if (queryMetadata) {
+			this.readQueryTable = queryMetadata.read.bind(queryMetadata);
+			this.readQueryFieldType = queryMetadata.fieldType.bind(queryMetadata);
+		}
 	}
 
 	async enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {

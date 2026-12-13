@@ -9,12 +9,13 @@ import { unwrapGroups } from '../analysis/sdbl/rowBounds';
 import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/types';
 import { freezeSnapshot } from './freezeSnapshot';
+import { metadataMethods, metadataReference, rememberMetadataTypes } from './metadataApi';
 import { roleRightsResult } from './roleRights';
 import { validMetadataRef } from './targetData';
-import type { MetadataApi, MetadataObjectListResult, MetadataObjectRef, MetadataPropertiesReadResult, MetadataRelationsReadResult } from './types';
+import type { MetadataApi, MetadataObjectRef, MetadataResolvedTypeResult } from './types';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
 import { SourceDataError, sourceError } from './sourceError';
-import type { BslMetadataRead, CompactIssue, QueryTableRead, RequestSource, Resource, RoleRightsRead, RuleBinding, TargetData, WorkerPair } from './targetData';
+import type { CompactIssue, QueryTableRead, RequestSource, Resource, RoleRightsRead, RuleBinding, TargetData, WorkerPair } from './targetData';
 import type { ConfigurationProperties, DependencySnapshot, EffectiveRuleSettings, PairStatus, RuleContext,
 	RuleDefinition, RuleInput, TargetSnapshot } from './types';
 
@@ -30,10 +31,6 @@ function input<T>(prefetched: Resource<T> | undefined, read: () => Promise<T>): 
 	if (!prefetched) { return read().then(freezeSnapshot); }
 	return prefetched.ok ? Promise.resolve(prefetched.value) :
 		Promise.reject(new SourceDataError(prefetched.code, prefetched.message));
-}
-
-function reference(ref: MetadataObjectRef): MetadataObjectRef {
-	return typeof ref === 'string' ? ref : { sourceKey: ref.sourceKey, targetKey: ref.targetKey };
 }
 
 type SelectedRule = RuleBinding & { settings: EffectiveRuleSettings };
@@ -81,9 +78,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let querySemantics: Promise<QuerySemanticAnalysisResult> | undefined;
 	let queryMetadataSemantics: Promise<QueryMetadataAnalysisResult> | undefined;
 	const { moduleInfo, readCommonModuleFlags } = createModuleInfo(project, target);
-	const queryMetadataUris = new Set<string>();
+	const knownMetadataTypes = new WeakSet<object>();
 	const related = new Map<string, Promise<DependencySnapshot>>();
-	const bslMetadata = new Map<string, Promise<BslMetadataRead>>();
 	for (const ref of rules) {
 		const { id: ruleId, definitionRevision, settings } = ref;
 		const cancellation = ruleToken(ruleId);
@@ -91,6 +87,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		const usedRelatedUris = new Set<string>();
 		const usedRoleUris = new Set<string>();
 		let missingCommonModule: true | undefined;
+		let usedQueryMetadata: true | undefined;
 		const pending = new Set<Promise<unknown>>();
 		const track = <T>(promise: Promise<T>): Promise<T> => {
 			pending.add(promise);
@@ -134,13 +131,16 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				if (options?.metadata !== true) {
 					return querySemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token));
 				}
-				queryMetadataSemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token, async name => {
-					const result = await source(ruleId, { kind: 'readQueryTable', name }) as QueryTableRead;
-					for (const uri of result.uris) { queryMetadataUris.add(uri); }
-					return result.schema;
-				}));
-				return queryMetadataSemantics.then(result => {
-					for (const uri of queryMetadataUris) { usedRelatedUris.add(uri); }
+				usedQueryMetadata = true;
+				return queryMetadataSemantics ??= getQueryAnalysis().then(syntax => analyzeQuerySemantics(syntax, token,
+					async name => (await source(ruleId, { kind: 'readQueryTable', name }) as QueryTableRead).schema,
+					async (schema, field) => {
+						if (!schema.owner) { return undefined; }
+						const result = await source(ruleId, { kind: 'readQueryType', table: schema.name, field: field.name }) as MetadataResolvedTypeResult;
+						return result.status === 'ready' ? result.type : undefined;
+					},
+				)).then(result => {
+					rememberMetadataTypes(result, knownMetadataTypes);
 					return result;
 				});
 			});
@@ -175,34 +175,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
 				analyzeQuerySemantics: semantics,
 				metadata: Object.freeze<MetadataApi>({
-					list: objectType => track((async () => {
-						assertActive();
-						if (target.sourceKind !== 'metadata' || typeof objectType !== 'string' || !objectType) {
-							return freezeSnapshot({ status: 'skipped' as const, reason: 'Вид метаданных недоступен.' });
-						}
-						const result = await source(ruleId, { kind: 'listMetadata', objectType }) as MetadataObjectListResult;
-						assertActive();
-						return freezeSnapshot(result);
-					})()),
-					properties: object => track((async () => {
-						assertActive();
-						if (target.sourceKind !== 'metadata' || !validMetadataRef(object)) {
-							return freezeSnapshot({ status: 'skipped' as const, reason: 'Цель или объект метаданных недоступны.' });
-						}
-						const snapshot = await source(ruleId, { kind: 'readMetadataProperties', object: reference(object) }) as MetadataPropertiesReadResult;
-						assertActive();
-						return freezeSnapshot(snapshot);
-					})()),
-					relations: (object, relationKind, direction) => track((async () => {
-						assertActive();
-						if (target.sourceKind !== 'metadata' || !validMetadataRef(object) || relationKind !== 'documentPostingRegisters' ||
-							(direction !== 'incoming' && direction !== 'outgoing')) {
-							return freezeSnapshot({ status: 'skipped' as const, reason: 'Запрошенная связь недоступна для этой цели.' });
-						}
-						const snapshot = await source(ruleId, { kind: 'readMetadataRelations', object: reference(object), relationKind, direction }) as MetadataRelationsReadResult;
-						assertActive();
-						return freezeSnapshot(snapshot);
-					})()),
+					...metadataMethods(target, ruleId, source, knownMetadataTypes, assertActive, track),
 					roleRights: (...args: [] | [MetadataObjectRef]) => track((async () => {
 						assertActive();
 						const object = args[0];
@@ -210,7 +183,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 							target.isSourceRoot || target.objectType !== 'Role')) {
 							return freezeSnapshot({ status: 'skipped' as const, reason: 'Роль недоступна.' });
 						}
-						const ref = object && reference(object);
+						const ref = object && metadataReference(object);
 						const key = JSON.stringify(typeof ref === 'string' ? ref.toLowerCase() : ref ?? null);
 						let read = rights.get(key);
 						if (!read) {
@@ -223,22 +196,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 						return roleRightsResult(snapshot, assertActive);
 					})()),
 				}),
-				readBslMetadata: (...[kind, name]: [] | [string, string]) => track((async () => {
-					if (target.sourceKind !== 'bsl') { return undefined; }
-					if ((kind !== undefined || name !== undefined) && (typeof kind !== 'string' || typeof name !== 'string')) {
-						throw new TypeError('Ожидались вид и имя объекта метаданных.');
-					}
-					const object = kind !== undefined && name !== undefined ? { kind, name } : undefined;
-					const key = JSON.stringify([kind?.toLowerCase(), name?.toLowerCase()]);
-					let read = bslMetadata.get(key);
-					if (!read) {
-						read = (source(ruleId, { kind: 'readBslMetadata', object }) as Promise<BslMetadataRead>).then(freezeSnapshot);
-						bslMetadata.set(key, read);
-					}
-					const result = await read;
-					for (const uri of result.uris) { usedRelatedUris.add(uri); }
-					return result.object;
-				})()),
+
 				readRelated,
 				readConfiguration: () => {
 					usedInputs.add('configuration');
@@ -266,7 +224,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				checkedPropertyKeys: checkedPropertyKeys && [...checked],
 				unverifiedPropertyKeys: unverifiedPropertyKeys && [...new Set(unverifiedPropertyKeys)],
 				usedInputs: [...usedInputs], usedRelatedUris: [...usedRelatedUris],
-				...(usedRoleUris.size && { usedRoleUris: [...usedRoleUris] }), ...(missingCommonModule && { missingCommonModule }) });
+				...(usedQueryMetadata && { usedQueryMetadata }), ...(usedRoleUris.size && { usedRoleUris: [...usedRoleUris] }), ...(missingCommonModule && { missingCommonModule }) });
 		} catch (error) {
 			await Promise.allSettled(pending);
 			const resolved = token.isCancellationRequested || cancellation.isCancellationRequested

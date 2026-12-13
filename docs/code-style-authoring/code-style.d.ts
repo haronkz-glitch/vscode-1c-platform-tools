@@ -5,8 +5,9 @@ export type RuleCategory = 'style' | 'metadata' | 'performance' | 'security' | '
 export type SourceKind = 'bsl' | 'metadata' | 'form' | 'query' | 'rights';
 export type Severity = 'error' | 'warning' | 'information' | 'hint';
 export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
-	| 'metadata.list' | 'metadata.properties' | 'metadata.relations'
-	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'readBslMetadata' | 'metadata.roleRights' | 'checkCancellation'
+	| 'metadata.list' | 'metadata.properties' | 'metadata.relations' | 'metadata.owner'
+	| 'metadata.members' | 'metadata.resolveType' | 'metadata.resolveMember'
+	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'metadata.roleRights' | 'checkCancellation'
 	| 'moduleInfo' | 'readCommonModuleFlags' | 'createBranchTracker' | 'unwrapQueryGroups';
 
 export interface RuleReference {
@@ -82,9 +83,6 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
 	analyzeQuerySemantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
 	unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
-	/** Resolve a concrete object, or the implicit owner of an object module. */
-	readBslMetadata(): Promise<BslMetadataObject | undefined>;
-	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
 	readonly metadata: Readonly<MetadataApi>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
@@ -281,6 +279,10 @@ export type MetadataObjectListResult = MetadataSkipped |
 
 export interface MetadataApi {
 	list(kind: string): Promise<MetadataObjectListResult>;
+	owner(): Promise<MetadataResult<{ readonly object: MetadataObjectIdentity; readonly moduleKind?: string }>>;
+	members(objectOrType: MetadataObjectRef | MetadataValueType): Promise<MetadataMembersResult>;
+	resolveType(description: MetadataTypeDescription | MetadataValueType): Promise<MetadataResolvedTypeResult>;
+	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResult<{ readonly member: MetadataMemberResolution }>>;
 	properties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
@@ -296,6 +298,9 @@ type MetadataReady = {
 };
 export type MetadataRelationsReadResult = MetadataSkipped | (MetadataReady & { readonly objects: readonly MetadataObjectIdentity[] });
 export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties });
+export type MetadataMembersResult = MetadataResult<{ readonly members: readonly MetadataMember[];
+	readonly coverage?: readonly MetadataMemberResolution[] }>;
+export type MetadataResolvedTypeResult = MetadataResult<{ readonly type: MetadataValueType }>;
 
 export interface DependencySnapshot {
 	readonly uri: string;
@@ -308,18 +313,6 @@ export interface ConfigurationProperties {
 	readonly scriptVariant?: string;
 }
 
-export interface BslMetadataAttribute {
-	readonly name: string;
-	readonly aliases?: readonly string[];
-	readonly types: readonly string[];
-}
-
-export interface BslMetadataObject {
-	readonly kind: string;
-	readonly name: string;
-	readonly attributes: readonly BslMetadataAttribute[];
-	readonly tabularSections: readonly { readonly name: string; readonly attributes: readonly BslMetadataAttribute[] }[];
-}
 
 export type SourceFormat = 'designer' | 'edt';
 
@@ -648,7 +641,9 @@ export type QuerySemanticAnalysisResult =
 export type QueryMetadataAnalysisResult =
 	| { readonly status: 'ready'; readonly model: QueryModel; readonly metadataMode: 'query-tables';
 		readonly nameResolutionVersion: 1;
-		readonly packages: readonly (QuerySemanticPackage & { readonly nameProblems: readonly QueryNameProblem[] })[] }
+		readonly packages: readonly (QuerySemanticPackage & { readonly nameProblems: readonly QueryNameProblem[];
+			readonly memberAccesses: readonly QueryMemberAccess[]; readonly expressionBindings: readonly QueryExpressionBinding[];
+			readonly selects: readonly QuerySelectFact[] })[] }
 	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
 
 export interface QuerySemanticPackage {
@@ -656,6 +651,9 @@ export interface QuerySemanticPackage {
 	readonly scopes: readonly QueryScope[];
 	readonly tempTables: readonly QueryTempTableState[];
 	readonly nameProblems?: readonly QueryNameProblem[];
+	readonly memberAccesses?: readonly QueryMemberAccess[];
+	readonly expressionBindings?: readonly QueryExpressionBinding[];
+	readonly selects?: readonly QuerySelectFact[];
 }
 
 export interface QueryTempTableState {
@@ -674,12 +672,10 @@ export interface QueryColumns {
 	readonly details?: readonly QueryColumnDetail[];
 }
 
-export interface QueryColumnDetail {
-	readonly name: string;
+export interface QueryColumnDetail extends QueryColumnFact {
 	readonly nameEn?: string;
 	readonly declarationRange?: RangeDto;
-	readonly type?: Readonly<Record<string, unknown>> | null;
-	readonly position?: number;
+	readonly type?: MetadataTypeDescription | null;
 }
 
 export interface QueryNameCandidate {
@@ -777,6 +773,8 @@ type MembershipExpression = Extract<QueryExpression, { kind: 'membership' }>;
 export interface QueryConditionOperand {
 	readonly expression: QueryExpression | MembershipExpression['left'] | MembershipExpression['right'];
 	readonly possibleSourceIds: readonly number[] | null;
+	readonly binding?: QueryExpressionBinding;
+	readonly field?: QueryFieldBinding;
 }
 
 export interface QueryCondition extends QueryResolvedExpression {
@@ -788,6 +786,7 @@ export interface QueryCondition extends QueryResolvedExpression {
 	readonly facts?: readonly QueryConditionFact[];
 	readonly mandatoryKeys?: readonly string[];
 	readonly subqueryCount?: number;
+	readonly alternatives: readonly (readonly QueryExpression[])[];
 }
 
 export interface QueryConditionFact {
@@ -814,7 +813,8 @@ export interface QueryTableField {
 	readonly name: string;
 	readonly nameEn?: string;
 	readonly kind: string;
-	readonly type?: Readonly<Record<string, unknown>> | null;
+	readonly type?: MetadataTypeDescription | null;
+	readonly valueType?: MetadataValueType;
 	readonly source?: string;
 	readonly balance?: boolean;
 }
@@ -830,6 +830,8 @@ export interface QueryTableSchema {
 	readonly nameEn?: string;
 	readonly object: string;
 	readonly objectKind: string;
+	readonly owner?: MetadataObjectIdentity;
+	readonly typeCompositions?: readonly MetadataTypeComposition[];
 	readonly kind: 'main' | 'tabularSection' | 'standardTabularSection' | 'virtual';
 	readonly complete: boolean;
 	readonly fields: readonly QueryTableField[];
@@ -838,4 +840,173 @@ export interface QueryTableSchema {
 	readonly nestedTables?: readonly QueryTableSchema[];
 	/** Полнота списка частей учитывается независимо от обычных полей. */
 	readonly nestedTablesComplete?: boolean;
+}
+
+export interface MetadataIncomplete {
+	readonly key: string;
+	readonly reason: string;
+}
+
+export interface MetadataTypeQualifiers {
+	readonly stringQualifiers?: { readonly length?: number; readonly allowedLength?: string };
+	readonly numberQualifiers?: { readonly digits?: number; readonly fractionDigits?: number; readonly allowedSign?: string };
+	readonly dateQualifiers?: { readonly dateFractions?: string };
+}
+
+export interface MetadataTypeDescription extends MetadataTypeQualifiers {
+	readonly types?: readonly string[];
+	readonly typeSets?: readonly string[];
+	readonly typeIds?: readonly string[];
+}
+
+export interface MetadataTypeComposition extends MetadataTypeDescription {
+	readonly source: string;
+}
+
+export type MetadataDeclarationKind =
+	'broadReference' | 'reference' | 'nonReference' | 'other' | 'opaque' | 'unrecognized';
+
+export interface MetadataDeclaredType {
+	readonly name: string;
+	readonly canonicalName: string;
+	readonly kind: MetadataDeclarationKind;
+	readonly part: 'types' | 'typeSets' | 'typeIds';
+	readonly definition?: { readonly kind: 'definedType' | 'characteristic'; readonly name: string };
+}
+
+export interface MetadataTypeDeclaration extends MetadataTypeDescription {
+	readonly entries: readonly MetadataDeclaredType[];
+}
+
+export type MetadataAlternativeKind = 'reference' | 'object' | 'table' | 'row' | 'primitive' | 'null' | 'undefined' | 'other';
+
+export interface MetadataTypeAlternative {
+	readonly key: string;
+	readonly kind: MetadataAlternativeKind;
+	readonly name: string;
+	readonly queryName?: string;
+	readonly qualifiers?: readonly MetadataTypeQualifiers[];
+	readonly object?: MetadataObjectIdentity;
+	readonly metadataKind?: string;
+	readonly section?: string;
+}
+
+export interface MetadataValueType {
+	readonly declaration: MetadataTypeDeclaration;
+	readonly alternatives: readonly MetadataTypeAlternative[];
+	readonly complete: boolean;
+	readonly incomplete: readonly MetadataIncomplete[];
+	readonly single: boolean;
+	readonly composite: boolean;
+	readonly mixed: boolean;
+	readonly origins?: readonly { readonly kind: 'declaration' | 'definition' | 'relation' | 'expression'; readonly name: string }[];
+}
+
+export type MetadataMemberKind =
+	'attribute' | 'commonAttribute' | 'standardAttribute' | 'dimension' | 'resource' | 'addressingAttribute' |
+	'accountingFlag' | 'table' | 'tableField' | 'queryField';
+
+export interface MetadataMember {
+	readonly name: string;
+	readonly aliases: readonly string[];
+	readonly kind: MetadataMemberKind;
+	readonly owner?: MetadataObjectIdentity;
+	readonly origin: string;
+	readonly originObject?: MetadataObjectIdentity;
+	readonly type: MetadataValueType;
+	readonly rowType?: MetadataValueType;
+}
+
+export type MetadataMemberState = 'present' | 'absent' | 'unknown' | 'not-applicable';
+export interface MetadataMemberAlternative {
+	readonly alternative: MetadataTypeAlternative;
+	readonly state: MetadataMemberState;
+	readonly member?: MetadataMember;
+}
+
+export interface MetadataMemberResolution {
+	readonly name: string;
+	readonly alternatives: readonly MetadataMemberAlternative[];
+	readonly present: readonly MetadataMemberAlternative[];
+	readonly absent: readonly MetadataMemberAlternative[];
+	readonly unknown: readonly MetadataMemberAlternative[];
+	readonly notApplicable: readonly MetadataMemberAlternative[];
+	readonly presenceComplete: boolean;
+	readonly typeComplete: boolean;
+	readonly type: MetadataValueType;
+}
+
+export type MetadataResult<T> =
+	| { readonly status: 'skipped'; readonly reason: string }
+	| (T & { readonly status: 'ready'; readonly complete: boolean; readonly incomplete?: MetadataIncomplete });
+
+export interface QueryColumnOrigin {
+	readonly expression?: QueryExpression;
+	readonly name?: string;
+	readonly branch?: QueryBranch;
+	readonly sourceId?: number;
+	readonly path?: readonly string[];
+	readonly tempTableStateId?: number;
+	readonly position?: number;
+	readonly type: MetadataValueType;
+	readonly projection?: QueryColumnFact;
+}
+
+export interface QueryColumnFact {
+	readonly name: string;
+	readonly position?: number;
+	readonly valueType?: MetadataValueType;
+	readonly origins?: readonly QueryColumnOrigin[];
+}
+
+export interface QueryValueBasis {
+	readonly expression: QueryExpression;
+	readonly range: RangeDto;
+	readonly path: readonly string[];
+	readonly displayName: string;
+	readonly sourceId?: number;
+	readonly key?: string;
+	readonly origins: readonly QueryColumnOrigin[];
+}
+
+export interface QueryNarrowing {
+	readonly evidence: readonly QueryExpression[];
+	readonly excluded: readonly MetadataTypeAlternative[];
+	readonly contradictory: boolean;
+}
+
+export interface QueryExplicitCast {
+	readonly expression: Extract<QueryExpression, { kind: 'cast' }>;
+	readonly type: MetadataValueType;
+}
+
+export interface QueryExpressionBinding extends QueryValueBasis {
+	readonly scope?: QueryBranch;
+	readonly section: QueryNameSection;
+	readonly type: MetadataValueType;
+	readonly allowedType: MetadataValueType;
+	readonly narrowing: QueryNarrowing;
+	readonly incomplete?: MetadataIncomplete;
+	readonly explicitCast?: QueryExplicitCast;
+}
+
+export interface QueryMemberAccess {
+	readonly expression: QueryExpression;
+	readonly range: RangeDto;
+	readonly name: QueryIdentifier;
+	readonly scope?: QueryBranch;
+	readonly section: QueryNameSection;
+	readonly basis: QueryValueBasis;
+	readonly potentialType: MetadataValueType;
+	readonly allowedType: MetadataValueType;
+	readonly potentialCoverage: MetadataMemberResolution;
+	readonly coverage: MetadataMemberResolution;
+	readonly type: MetadataValueType;
+	readonly narrowing: QueryNarrowing;
+	readonly explicitCast?: QueryExplicitCast;
+}
+
+export interface QuerySelectFact {
+	readonly select: QuerySelect;
+	readonly columns: QueryColumns;
 }

@@ -1,3 +1,4 @@
+import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import * as vscode from 'vscode';
 import { roleRightsFileOf } from '../../../shared/objectPaths';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
@@ -36,6 +37,9 @@ export class TargetSources {
 	private readonly rights = new Map<string, Promise<RoleRightsRead>>();
 	private readonly related = new Map<string, RelatedFile>();
 	private readonly metadataDependencies = new Map<string, { uris: Set<string>; fileVersion: (uri: string) => Promise<string> }>();
+	private readonly queryMetadataDependencies = this.metadataConsumer();
+	private readonly queryTables = new Map<string, QueryTableSchema>();
+	private readonly memberReads = new Map<string, { uris: ReadonlySet<string>; result: Promise<SourceValue> }>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
 		private readonly provider: SourceProvider, private readonly generationOf: (uri: string) => number,
@@ -105,6 +109,20 @@ export class TargetSources {
 		};
 	}
 
+	private metadataConsumer(): { uris: Set<string>; fileVersion: (uri: string) => Promise<string> } {
+		const uris = new Set<string>();
+		return { uris, fileVersion: async raw => {
+			const uri = canonicalFileUri(raw);
+			uris.add(uri);
+			const file = this.file(uri);
+			try { return await file.version; }
+			catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'ENOENT') { file.missing = true; }
+				throw error;
+			}
+		} };
+	}
+
 	private async roleRights(ref: MetadataObjectRef | undefined, token: vscode.CancellationToken): Promise<RoleRightsRead> {
 		const resolved = new Set<string>();
 		const role = ref === undefined ? this.target :
@@ -164,42 +182,67 @@ export class TargetSources {
 				case 'readConfiguration': return await this.readConfiguration(runToken);
 				case 'listMetadata':
 				case 'readMetadataProperties':
-				case 'readMetadataRelations': {
+				case 'readMetadataRelations':
+				case 'readMetadataOwner':
+				case 'readMetadataMembers':
+				case 'resolveMetadataType': {
 					if (!ruleId) { throw new SourceDataError('workerFailed', 'Не указан потребитель метаданных.'); }
 					// Keep the shared document list in Host instead of sending it for every register.
 					let dependencies = this.metadataDependencies.get(ruleId);
 					if (!dependencies) {
-						const uris = new Set<string>();
-						dependencies = { uris, fileVersion: this.dependencyReader(uris) };
+						dependencies = this.metadataConsumer();
 						this.metadataDependencies.set(ruleId, dependencies);
 					}
 					const { fileVersion } = dependencies;
-					if (req.kind === 'listMetadata') {
-						return await this.provider.listMetadata?.(this.project, this.target, req.objectType, fileVersion, token) ??
-							{ status: 'skipped', reason: 'Источник метаданных недоступен.' };
+					const { project, target, provider } = this;
+					const unavailable = { status: 'skipped' as const, reason: 'Источник метаданных недоступен.' };
+					switch (req.kind) {
+						case 'listMetadata': return await provider.listMetadata?.(project, target, req.objectType, fileVersion, token) ?? unavailable;
+						case 'readMetadataProperties':
+							return await provider.readMetadataProperties?.(project, target, req.object, fileVersion, token, dependencies) ?? unavailable;
+						case 'readMetadataRelations':
+							return await provider.readMetadataRelations?.(project, target, req.object, req.relationKind, req.direction,
+								fileVersion, token, dependencies) ?? unavailable;
+						case 'readMetadataOwner':
+						case 'readMetadataMembers': {
+							const key = req.kind === 'readMetadataOwner' ? 'owner' : JSON.stringify([
+								typeof req.object === 'string' ? req.object.toLowerCase() : [req.object.sourceKey, req.object.targetKey],
+								req.section?.toLowerCase(),
+							]);
+							let pending = this.memberReads.get(key);
+							if (!pending) {
+								const read = this.metadataConsumer();
+								const result = req.kind === 'readMetadataOwner'
+									? provider.readMetadataOwner?.(project, target, read.fileVersion, token, read)
+									: provider.readMetadataMembers?.(project, target, req.object, req.section, read.fileVersion, token, read);
+								pending = { uris: read.uris, result: result ?? Promise.resolve(unavailable) };
+								this.memberReads.set(key, pending);
+							}
+							const result = await pending.result;
+							for (const uri of pending.uris) { dependencies.uris.add(uri); }
+							return result;
+						}
+						case 'resolveMetadataType':
+							return await provider.resolveMetadataType?.(project, target, req.description, fileVersion, token, dependencies) ?? unavailable;
 					}
-					const result = req.kind === 'readMetadataProperties'
-						? this.provider.readMetadataProperties?.(this.project, this.target, req.object, fileVersion, token, dependencies)
-						: this.provider.readMetadataRelations?.(this.project, this.target, req.object, req.relationKind, req.direction,
-							fileVersion, token, dependencies);
-					return result ? await result : { status: 'skipped', reason: 'Источник метаданных недоступен.' };
 				}
 				case 'readRoleRights': return await this.roleRights(req.object, token);
-				case 'readBslMetadata':
 				case 'readQueryTable': {
-					const uris = new Set<string>();
-					const fileVersion = async (raw: string) => {
-						const uri = canonicalFileUri(raw);
-						const version = await this.file(uri).version;
-						uris.add(uri);
-						return version;
-					};
-					if (req.kind === 'readQueryTable') {
-						const schema = await this.provider.readQueryTable?.(this.project, this.target, req.name, fileVersion, token);
-						return { schema, uris: [...uris] };
+					const consumer = this.queryMetadataDependencies;
+					const schema = await this.provider.readQueryTable?.(this.project, this.target, req.name, consumer.fileVersion, token, consumer);
+					if (schema) {
+						this.queryTables.set(schema.name, schema);
+						for (const nested of schema.nestedTables ?? []) { this.queryTables.set(nested.name, nested); }
 					}
-					const object = await this.provider.readBslMetadata?.(this.project, this.target, req.object, fileVersion, token);
-					return { object, uris: [...uris] };
+					return { schema };
+				}
+				case 'readQueryType': {
+					const { queryMetadataDependencies: consumer, project, target, provider } = this;
+					const schema = this.queryTables.get(req.table);
+					const field = schema?.fields.find(field => field.name === req.field);
+					if (!schema || !field) { return { status: 'skipped', reason: 'Запрошенное поле отсутствует в снимке схемы.' }; }
+					return await provider.readQueryFieldType?.(project, target, schema, field, consumer.fileVersion, token, consumer) ??
+						{ status: 'skipped', reason: 'Источник типов полей недоступен.' };
 				}
 				case 'resolveLocations': {
 					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string] | undefined> => {
@@ -249,7 +292,10 @@ export class TargetSources {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
 		}
 		const used = new Set(pair.usedRelatedUris);
-		const metadataUris = this.metadataDependencies.get(pair.ruleId)?.uris;
+		const metadataUris = new Set(this.metadataDependencies.get(pair.ruleId)?.uris);
+		if (pair.usedQueryMetadata) {
+			for (const uri of this.queryMetadataDependencies.uris) { metadataUris.add(uri); }
+		}
 		for (const uri of metadataUris ?? []) { used.add(uri); }
 		for (const uri of pair.usedRoleUris ?? []) { used.add(uri); }
 		if (!this.configuration && !pair.missingCommonModule && !used.size) { return []; }
@@ -264,7 +310,7 @@ export class TargetSources {
 			used.add(missing);
 		}
 		const root = this.configuration;
-		if (metadataUris || pair.usedRoleUris) {
+		if (metadataUris.size || pair.usedRoleUris) {
 			this.inventoryRoots ??= new Set(prepareProjectSources(this.project).roots.map(source => canonicalFileUri(fileUri(source.entry))));
 		}
 		const cached = pair.usedInputs.includes('configuration') ? this.configurationRead : undefined;

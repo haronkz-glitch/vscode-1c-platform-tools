@@ -103,7 +103,7 @@ suite('Code Style: пользовательское правило virtual-table
 	test('R32-02: контракт поставки, штатные настройки и совместимость при загрузке', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.0.1', '0.9.40-rev2', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+			['1.1.0', '0.9.40-rev8', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
 		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity, rule.defaultEnabled, rule.sourceKinds],
 			[2, 'virtual-table-filters', 'Перенос условий отбора в параметры виртуальных таблиц', 'queries', 'performance', 'warning', true, ['bsl']]);
 		assert.equal(rule.options, undefined);

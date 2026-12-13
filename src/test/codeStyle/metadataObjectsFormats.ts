@@ -40,6 +40,15 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 	assert.ok(links.status === 'ready' && !links.complete && links.incomplete?.key);
 	const sale = await provider.readMetadataProperties(project, role, 'Document.Sale', persistedVersion, token);
 	assert.ok(sale.status === 'skipped' || (!sale.complete && !sale.properties));
+	const local = await provider.listMetadata(project, role, 'Document', persistedVersion, token);
+	assert.ok(local.status === 'ready' && local.complete);
+	assert.ok(local.objects.some(object => object.name === 'Sale'));
+	assert.ok(local.objects.every(object => object.sourceKey === role.sourceKey));
+	const effective = await provider.resolveMetadataType(project, role, { types: ['cfg:DocumentRef.Sale', 'xs:string'] },
+		persistedVersion, token);
+	assert.ok(effective.status === 'ready' && !effective.complete);
+	assert.ok(effective.type.alternatives.some(type => type.name === 'xs:string'));
+	assert.ok(effective.type.alternatives.every(type => type.name !== 'cfg:DocumentRef.Sale' || !type.object));
 }
 
 export async function metadataFixture(e: Environment, format: 'designer' | 'edt') {

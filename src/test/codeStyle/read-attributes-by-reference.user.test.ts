@@ -3,9 +3,12 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { objectType, resolveValueType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
+import type { MetadataMember, MetadataTypeDescription } from '../../features/codeStyle/analysis/metadata/valueTypes';
 import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
-import type { RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
+import { metadataMethods } from '../../features/codeStyle/core/metadataApi';
+import type { MetadataObjectIdentity, MetadataObjectRef, RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
 import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
@@ -13,7 +16,7 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { sameProjectRoot } from '../../shared/workspaceProjects';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { unusedContextMethods, deferred, effective, environment, token, type Environment } from './helpers';
+import { unusedContextMethods, effective, environment, token, type Environment } from './helpers';
 import { ruleCancellation } from './ruleCancellation';
 
 const root = path.resolve(__dirname, '../../..');
@@ -23,8 +26,10 @@ const reference = {
 	title: 'Чтение отдельных реквизитов объекта из базы данных',
 	url: 'https://its.1c.ru/db/content/v8std/src/300/300/i8100496.htm',
 };
-type MetadataReader = NonNullable<RuleContext['readBslMetadata']>;
-type ObjectMetadata = NonNullable<Awaited<ReturnType<MetadataReader>>>;
+type Attribute = { readonly name: string; readonly types: readonly string[]; readonly aliases?: readonly string[];
+	readonly typeIds?: readonly string[] };
+type ObjectMetadata = { readonly kind: string; readonly name: string; readonly attributes: readonly Attribute[];
+	readonly tabularSections: readonly { readonly name: string; readonly attributes: readonly Attribute[] }[] };
 type Kind = ObjectMetadata['kind'];
 const attribute = (name: string, types = ['xs:string'], aliases?: string[]) => ({ name, types, aliases });
 const catalog = {
@@ -48,18 +53,60 @@ suite('Code Style: пользовательское правило read-attribut
 	function contextFor(lines: readonly string[], objects: readonly ObjectMetadata[] = [], owner?: ObjectMetadata): RuleContext {
 		const target = e.target;
 		const snapshot = { kind: 'bsl', uri: target.uri, text: lines.join('\n'), version: '1' } as const;
+		const fixtures = [...new Set(owner ? [...objects, owner] : objects)].map(data => {
+			const fullName = `${data.kind}.${data.name}`;
+			const object: MetadataObjectIdentity = { sourceKey: target.sourceKey, targetKey: fullName, kind: data.kind,
+				name: data.name, fullName, displayName: fullName, uri: target.uri };
+			return { object, data };
+		});
+		const fixtureFor = (ref: MetadataObjectRef) => fixtures.find(({ object }) => typeof ref === 'string'
+			? object.fullName.toLowerCase() === ref.toLowerCase() : object.targetKey === ref.targetKey && object.sourceKey === ref.sourceKey);
+		const resolve = (input: MetadataTypeDescription) => resolveValueType(input, {
+			identity: async (kind, name) => fixtureFor(`${kind}.${name}`)?.object,
+		});
+		const ownerObject = owner && fixtureFor(`${owner.kind}.${owner.name}`)?.object;
+		const skipped = { status: 'skipped', reason: 'В фикстуре нет объекта' } as const;
+		const membersOf = async (ref: MetadataObjectRef, section?: string): Promise<readonly MetadataMember[] | undefined> => {
+			const fixture = fixtureFor(ref);
+			if (!fixture) { return undefined; }
+			const { object, data } = fixture;
+			const attributes = section === undefined ? data.attributes : data.tabularSections.find(table => table.name === section)?.attributes;
+			if (!attributes) { return undefined; }
+			const fields = await Promise.all(attributes.map(async (field): Promise<MetadataMember> => ({
+				name: field.name, aliases: field.aliases ?? [], kind: section ? 'tableField' : 'attribute', owner: object,
+				origin: 'fixture', type: await resolve(field),
+			})));
+			return section === undefined ? [...fields, ...data.tabularSections.map((table): MetadataMember => ({
+				name: table.name, aliases: [], kind: 'table', owner: object, origin: 'fixture',
+				type: valueType(undefined, [objectType('table', object, table.name)]),
+			}))] : fields;
+		};
+		const cancellation = ruleCancellation(token);
+		const metadata = metadataMethods(target, script.id, async (_ruleId, request) => {
+			switch (request.kind) {
+				case 'readMetadataOwner': return ownerObject ? { status: 'ready', complete: true, object: ownerObject } : skipped;
+				case 'readMetadataMembers': {
+					const members = await membersOf(request.object, request.section);
+					return members ? { status: 'ready', complete: true, members } : skipped;
+				}
+				case 'resolveMetadataType': {
+					const type = await resolve(request.description);
+					return { status: 'ready', complete: type.complete, type, incomplete: type.incomplete[0] };
+				}
+				default: return assert.fail('Неожиданный запрос метаданных ' + request.kind);
+			}
+		}, new WeakSet(), cancellation.checkCancellation, promise => promise);
 		return {
 			...unusedContextMethods,
-			project: e.project, target, sourceVersion: snapshot.version, ...ruleCancellation(token),
+			project: e.project, target, sourceVersion: snapshot.version, ...cancellation,
 			settings: { ...effective, category: 'performance', severity: 'error' },
 			read: async () => snapshot,
 			analyzeBsl: async () => analyzeBsl(snapshot, token),
 			analyzeQueries: async () => assert.fail('Правило запросило анализ запросов'),
 			analyzeQuerySemantics: async () => assert.fail('Правило запросило семантический анализ запросов'),
-			readConfiguration: async () => assert.fail('Тест предоставляет сведения о метаданных через readBslMetadata'),
-			readRelated: async () => assert.fail('Тест предоставляет сведения о метаданных через readBslMetadata'),
-			readBslMetadata: async (kind?: string, name?: string) => kind === undefined ? owner :
-				[...objects, owner].find(object => object?.kind === kind && object?.name.toLowerCase() === name?.toLowerCase()),
+			readConfiguration: async () => assert.fail('Тест предоставляет сведения через metadata'),
+			readRelated: async () => assert.fail('Тест предоставляет сведения через metadata'),
+			metadata: { ...unusedContextMethods.metadata, ...metadata },
 		};
 	}
 
@@ -83,8 +130,8 @@ suite('Code Style: пользовательское правило read-attribut
 
 	test('Объявляет пользовательское правило BSL, ошибку производительности и стандарт №496', () => {
 		const { rule, execution } = exportedRule(script);
-		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.0.1', '0.9.40-rev2']);
-		assert.deepEqual(rule.requires, ['analyzeBsl', 'readBslMetadata', 'checkCancellation']);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.1.0', '0.9.40-rev8']);
+		assert.deepEqual(rule.requires, ['analyzeBsl', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation']);
 		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultSeverity, execution],
 			['read-attributes-by-reference', 'bsl', 'performance', ['bsl'], 'error', 'worker']);
@@ -168,16 +215,7 @@ suite('Code Style: пользовательское правило read-attribut
 			'    Значение = Ссылка.Код;',
 			'КонецПроцедуры',
 		];
-		const context = contextFor(lines, [catalog, other], owner);
-		const reads: string[] = [];
-		await assertIssues(lines, [[1, 'Код'], [8, 'Код']], {
-			...context,
-			readBslMetadata: async (...args: [] | [string, string]) => {
-				reads.push(args.join('.'));
-				return args.length ? context.readBslMetadata(...args) : context.readBslMetadata();
-			},
-		});
-		assert.deepEqual(reads, ['', 'Catalog.Контрагенты', 'Catalog.Организации']);
+		await assertIssues(lines, [[1, 'Код'], [8, 'Код']], contextFor(lines, [catalog, other], owner));
 	});
 
 	test('После ветвей препроцессора повторно использует владельца и сохраняет текст цепочки без комментария', async () => {
@@ -190,43 +228,20 @@ suite('Code Style: пользовательское правило read-attribut
 			'Значение = Ссылка. // комментарий',
 			'    Родитель["Код"];',
 		];
-		let reads = 0;
-		const issues = await assertIssues(lines, [[6, 'Родитель'], [6, 'Код']], {
-			...contextFor(lines),
-			readBslMetadata: async (...args: [] | [string, string]) => {
-				assert.deepEqual(args, []);
-				reads++;
-				return catalog;
-			},
-		});
-		assert.equal(reads, 1);
+		const issues = await assertIssues(lines, [[6, 'Родитель'], [6, 'Код']], contextFor(lines, [], catalog));
 		assert.equal(issues[1].message, 'Чтение реквизита "Код" по ссылке. В серверном коде используйте '
 			+ 'ОбщегоНазначения.ЗначениеРеквизитаОбъекта(Ссылка. Родитель, "Код").');
 	});
 
-	test('При ошибках разных вариантов ссылки передаёт первую полученную ошибку', async () => {
+	test('При ошибке разрешения вариантов ссылки передаёт её движку', async () => {
 		const context = contextFor([
 			'Ссылка = ?(Условие, Справочники.Контрагенты.ПустаяСсылка(), Справочники.Организации.ПустаяСсылка());',
 			'Значение = Ссылка.Код;',
-		]);
-		const delayed = deferred<void>();
+		], [catalog, { ...catalog, name: 'Организации' }]);
 		const failure = new Error('Недоступны метаданные организаций');
-		const reads: string[] = [];
-		try {
-			await assert.rejects(async () => script.check({
-				...context,
-				readBslMetadata: async (_kind?: string, name?: string) => {
-					if (!name) { return undefined; }
-					reads.push(name);
-					if (name === 'Контрагенты') {
-						await delayed.promise;
-						throw new Error('Недоступны метаданные контрагентов');
-					}
-					throw failure;
-				},
-			}), failure);
-			assert.deepEqual(reads, ['Контрагенты', 'Организации']);
-		} finally { delayed.resolve(); }
+		await assert.rejects(async () => script.check({
+			...context, metadata: { ...context.metadata, resolveMember: async () => { throw failure; } },
+		}), failure);
 	});
 
 	test('Учитывает ранний выход, вложенный цикл и неявное изменение переменной модуля', async () => {
@@ -310,14 +325,17 @@ suite('Code Style: пользовательское правило read-attribut
 	test('Сохраняет штатный пропуск анализа и отмену проверки', async () => {
 		assert.deepEqual(await script.check({
 			...contextFor(['Текст = "Незакрытая строка']),
-			readBslMetadata: async () => assert.fail('Метаданные пропущенного модуля не запрашиваются'),
+			metadata: unusedContextMethods.metadata,
 		}), { status: 'skipped' });
 		const context = contextFor(['Текст = "Строка";']);
 		const cancellation = new vscode.CancellationTokenSource();
 		try {
 			const check = { ...context, ...ruleCancellation(cancellation.token) };
 			await assert.rejects(async () => script.check({
-				...check, readBslMetadata: async () => { cancellation.cancel(); return undefined; },
+				...check, metadata: { ...check.metadata, owner: async () => {
+					cancellation.cancel();
+					return { status: 'skipped', reason: 'Отмена' };
+				} },
 			}), /отменена/iu);
 			await assert.rejects(async () => script.check({
 				...check, analyzeBsl: async () => assert.fail('Анализ после отмены не запускается'),

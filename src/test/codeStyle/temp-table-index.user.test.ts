@@ -111,7 +111,7 @@ suite('Пользовательское правило «Корректное и
 	test('Поставка: ID, классификация, единственный параметр и ссылки на стандарты', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.0.0', '0.9.40-rev2', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+			['1.1.0', '0.9.40-rev8', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
 		assert.match(rule.documentation, /minRowsForIndex/u);
 		assert.deepEqual({ apiVersion: rule.apiVersion, id: rule.id, title: rule.title, area: rule.area, sourceKinds: rule.sourceKinds,
 			category: rule.category, defaultSeverity: rule.defaultSeverity, defaultEnabled: rule.defaultEnabled }, {

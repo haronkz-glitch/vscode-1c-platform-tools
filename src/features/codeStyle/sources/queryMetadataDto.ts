@@ -1,4 +1,5 @@
 import { openPromise } from 'yauzl';
+import { typeCompositions, typeDescription } from '../analysis/metadata/resolveTypes';
 import type { QueryTableField, QueryTableParameter, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 
 const dictionaryEntry = 'io/github/yellowhammer/designerxml/cf/query-names.json';
@@ -56,6 +57,7 @@ export function queryTables(value: unknown, names: QueryMetadataNames, expectedO
 	const englishObject = names.objects.get(prefix.toLowerCase())?.en;
 	const hasNotes = value.notes !== undefined && (!Array.isArray(value.notes) || value.notes.length > 0);
 	const result: QueryTableSchema[] = [];
+	const compositions = typeCompositions(value.typeCompositions);
 	for (const table of value.tables) {
 		if (!record(table) || typeof table.name !== 'string' || !Array.isArray(table.fields) || !Array.isArray(table.params) ||
 			(table.kind !== 'main' && table.kind !== 'virtual' && table.kind !== 'tabularSection' && table.kind !== 'standardTabularSection')) {
@@ -66,7 +68,7 @@ export function queryTables(value: unknown, names: QueryMetadataNames, expectedO
 		for (const field of table.fields) {
 			if (record(field) && typeof field.name === 'string' && typeof field.kind === 'string') {
 				fields.push({ name: field.name, kind: field.kind, nameEn: typeof field.nameEn === 'string' ? field.nameEn : undefined,
-					type: record(field.type) || field.type === null ? field.type : undefined,
+					type: record(field.type) ? typeDescription(field.type) : field.type === null ? null : undefined,
 					source: typeof field.source === 'string' ? field.source : undefined,
 					balance: typeof field.balance === 'boolean' ? field.balance : undefined });
 			}
@@ -86,7 +88,8 @@ export function queryTables(value: unknown, names: QueryMetadataNames, expectedO
 		const nameEn = englishObject && (!suffix || translatedSuffix)
 			? [englishObject, objectName, translatedSuffix].filter(Boolean).join('.') : undefined;
 		result.push({ name: table.name, nameEn, kind: table.kind, object: value.object, objectKind: value.kind,
-			fields, parameters, complete: complete && !hasNotes && fields.length === table.fields.length });
+			fields, parameters, complete: complete && !hasNotes && fields.length === table.fields.length,
+			...(compositions.length && { typeCompositions: compositions }) });
 	}
 	if (!result.length) { return undefined; }
 	const nestedTables = result.filter(table => table.kind === 'tabularSection' || table.kind === 'standardTabularSection');

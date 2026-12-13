@@ -1,9 +1,11 @@
-import { followQueryPath, schemaField, type QueryPathProof } from './queryFieldPath';
-import type { QueryTableField, QueryTableSchema, ReadQuerySchema } from './queryTableSchema';
+import { followQueryPath, schemaField, type QueryPath, type QueryPathProof } from './queryFieldPath';
+import type { QueryMetadata } from './queryMetadata';
+import type { QueryGuard } from './queryTypeRestrictions';
+import type { QueryTableField, QueryTableSchema } from './queryTableSchema';
 import type {
 	QueryColumnDetail, QueryColumns, QueryFieldBinding, QueryNameCandidate, QueryNameProblem, QueryNameSection, QuerySourceAccess,
 } from './sourceResolutionTypes';
-import type { QueryIdentifier, QueryName } from './types';
+import type { QueryBranch, QueryIdentifier, QueryName, QuerySource } from './types';
 
 export type PossibleSourceIds = readonly number[] | null;
 
@@ -14,6 +16,7 @@ export interface Source {
 	readonly columnNames?: Pick<ReadonlySet<string>, 'has'>;
 	readonly metadataFields?: ReadonlyMap<string, QueryTableField | null>;
 	readonly nestedSchema?: QueryTableSchema;
+	readonly pathPrefix?: readonly string[];
 }
 
 export interface Visibility {
@@ -23,6 +26,9 @@ export interface Visibility {
 	readonly inherited?: Visibility;
 	readonly branchSources?: readonly Source[];
 	readonly section?: QueryNameSection;
+	readonly branch?: QueryBranch;
+	readonly join?: Extract<QuerySource, { kind: 'join' }>;
+	readonly guards?: readonly QueryGuard[];
 	readonly nested?: boolean;
 	readonly uncertainSources?: boolean;
 }
@@ -30,12 +36,13 @@ export interface Visibility {
 export type NameProblem = Omit<Extract<QueryNameProblem, { kind: 'ambiguous' }>, 'range' | 'displayName' | 'section'> |
 	{ readonly kind: 'not-found' | 'indeterminate' };
 
-interface FieldResolution {
+export interface FieldResolution {
 	readonly binding: QueryFieldBinding;
 	readonly possibleSourceIds: PossibleSourceIds;
 	readonly uncertainOuter: boolean;
 	readonly problem?: NameProblem;
 	readonly proof?: QueryPathProof;
+	readonly basis?: { readonly source: Source; readonly width: number; readonly root: QueryPathProof; readonly path?: QueryPath };
 }
 
 export function normalize(identifier: QueryIdentifier): string {
@@ -51,7 +58,7 @@ export function sourceQualifier(source: QuerySourceAccess['source']): readonly Q
 	}
 }
 
-export async function bindField(field: QueryName, visible: Visibility, readSchema?: ReadQuerySchema): Promise<FieldResolution> {
+export async function bindField(field: QueryName, visible: Visibility, metadata?: QueryMetadata): Promise<FieldResolution> {
 	const path = field.segments.map(normalize);
 	let source: Source | undefined;
 	let candidates: readonly Source[] = [];
@@ -59,6 +66,8 @@ export async function bindField(field: QueryName, visible: Visibility, readSchem
 	let hiddenQualifier = false;
 	let inherited: Visibility | undefined;
 	let proof: QueryPathProof | undefined;
+	let root: QueryPathProof | undefined;
+	let dereferenced: QueryPath | undefined;
 	let lexicalScope: Visibility | undefined;
 	let qualifiedAlternatives: readonly Source[] = [];
 	if (path.length > 1) {
@@ -72,16 +81,17 @@ export async function bindField(field: QueryName, visible: Visibility, readSchem
 					return unknown(field, candidates, false, 'indeterminate');
 				}
 				source = candidates[0];
-				if (source && readSchema) {
-					proof = sourceField(source, path[width]);
-					if (path.length > width + 1) { proof = await followQueryPath(proof, path.slice(width + 1), readSchema); }
-					if (proof.state === 'impossible') { return unknown(field, [], false, 'not-found'); }
+				const competitors = source ? scope.sources.filter(entry => canProvide(entry, path[0])) : [];
+				if (source && metadata) {
+					root = proof = sourceField(source, path[width]);
+					if (path.length > width + 1) { proof = dereferenced = await followQueryPath(proof, path.slice(width + 1), metadata); }
+					if (proof.state === 'impossible') { return { ...unknown(field, [], false, 'not-found'),
+						...(root.state === 'confirmed' && !competitors.length && { basis: { source, width, root, path: dereferenced } }) }; }
 				}
 				if (source) {
-					const competitors = scope.sources.filter(entry => canProvide(entry, path[0]));
 					const confirmed = confirmedSources(competitors, scope.sources, path[0]);
 					const first = field.segments.slice(0, 1).map(part => part.text);
-					if ((proof?.state === 'confirmed' || (!readSchema && hasColumn(source, path[width]) && path.length === width + 1)) &&
+					if ((proof?.state === 'confirmed' || (!metadata && hasColumn(source, path[width]) && path.length === width + 1)) &&
 						confirmed.length) {
 						// Платформа проверяет хвост квалификатора, а для конкурирующего поля достаточно начала пути.
 						return {
@@ -92,13 +102,13 @@ export async function bindField(field: QueryName, visible: Visibility, readSchem
 							] },
 						};
 					}
-					if (readSchema) { qualifiedAlternatives = competitors; }
+					if (metadata) { qualifiedAlternatives = competitors; }
 				}
 				break;
 			}
 			if (scope.branchSources && findQualifier(path, scope.branchSources, false).width > 0) { hiddenQualifier = true; }
 			inherited = scope.inherited;
-			if (readSchema && !hiddenQualifier) {
+			if (metadata && !hiddenQualifier) {
 				const roots = scope.sources.filter(entry => canProvide(entry, path[0]));
 				if (roots.length) { lexicalScope = scope; break; }
 			}
@@ -110,15 +120,17 @@ export async function bindField(field: QueryName, visible: Visibility, readSchem
 	if (width === 0 && !hiddenQualifier) {
 		let local: readonly Source[] = [];
 		let confirmed: readonly Source[] = [];
-		if (readSchema) {
+		if (metadata) {
 			for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
 				const roots = scope.sources.filter(entry => canProvide(entry, path[0]));
 				if (scope === visible) { local = roots; }
 				if (!roots.length) { continue; }
 				candidates = roots;
-				proof = sourceField(roots[0], path[0]);
-				if (path.length > 1) { proof = await followQueryPath(proof, path.slice(1), readSchema); }
-				if (proof.state === 'impossible') { return unknown(field, [], uncertainOuter, 'not-found'); }
+				root = proof = sourceField(roots[0], path[0]);
+				if (path.length > 1) { proof = dereferenced = await followQueryPath(proof, path.slice(1), metadata); }
+				if (proof.state === 'impossible') { return { ...unknown(field, [], uncertainOuter, 'not-found'),
+					...(roots.length === 1 && !uncertainOuter && root.state === 'confirmed' &&
+						{ basis: { source: roots[0], width, root, path: dereferenced } }) }; }
 				if (path.length === 1 || proof.state === 'confirmed') {
 					confirmed = confirmedSources(roots, scope.sources, path[0]);
 				}
@@ -130,13 +142,13 @@ export async function bindField(field: QueryName, visible: Visibility, readSchem
 		}
 		if (confirmed.length > 1) {
 			return {
-				...unknown(field, readSchema ? candidates : unqualifiedCandidates(path[0], visible, local), uncertainOuter, 'indeterminate'),
+				...unknown(field, metadata ? candidates : unqualifiedCandidates(path[0], visible, local), uncertainOuter, 'indeterminate'),
 				problem: { kind: 'ambiguous', reason: 'multiple-field-sources', candidates: confirmed.map(entry =>
 					nameCandidate(entry, visible.nested ? 'nested-field' : 'unqualified',
 						field.segments.slice(0, entry === candidates[0] ? undefined : 1).map(part => part.text))) },
 			};
 		}
-		if (readSchema) {
+		if (metadata) {
 			if (!visible.uncertainSources && candidates.length === 1 && (confirmed.length === 1 ||
 				(local.length === 1 && visible.sources.length === 1 && !sourceField(local[0], path[0]).nested))) {
 				source = candidates[0];
@@ -157,6 +169,8 @@ export async function bindField(field: QueryName, visible: Visibility, readSchem
 		const uncertain = proof ? proof.state === 'possible' || qualifiedAlternatives.length > 0 : !hasColumn(source, path[width]);
 		// Старые потребители используют консервативную квалификацию при недоступной схеме соседнего источника.
 		return { binding: { field, kind, sourceId, name: field.segments[width], ...(column && { column }) }, proof,
+			...(root?.state === 'confirmed' && qualifiedAlternatives.length === 0 && !uncertainOuter &&
+				{ basis: { source, width, root, path: dereferenced } }),
 			possibleSourceIds: [...new Set([sourceId, ...qualifiedAlternatives.map(entry => entry.access.id)])], uncertainOuter,
 			...(uncertain && { problem: { kind: 'indeterminate' as const } }) };
 	}
@@ -167,7 +181,7 @@ function sourceField(source: Source, name: string): QueryPathProof {
 	const schema = source.nestedSchema ?? source.access.schema;
 	if (schema && !source.nestedSchema) {
 		const column = source.metadataFields?.get(name);
-		if (column) { return { state: 'confirmed', type: column.type, name: column.name, nameEn: column.nameEn }; }
+		if (column) { return { state: 'confirmed', type: column.type, field: column, schema, name: column.name, nameEn: column.nameEn }; }
 		if (column === null) { return { state: 'possible' }; }
 		if (schema.nestedTables?.length) {
 			const proof = schemaField(schema, name);
@@ -175,8 +189,9 @@ function sourceField(source: Source, name: string): QueryPathProof {
 		}
 	}
 	const detail = findColumnDetail(source.columns, name);
-	if (detail || hasColumn(source, name)) { return { state: 'confirmed', type: detail?.type ?? source.metadataFields?.get(name)?.type,
-		name: detail?.name, nameEn: detail?.nameEn }; }
+	const field = source.metadataFields?.get(name) ?? undefined;
+	if (detail || hasColumn(source, name)) { return { state: 'confirmed', field, schema, type: detail?.type ?? field?.type,
+		valueType: detail?.valueType, origins: detail?.origins, name: detail?.name ?? field?.name, nameEn: detail?.nameEn ?? field?.nameEn }; }
 	return { state: canProvide(source, name) ? 'possible' : 'impossible' };
 }
 

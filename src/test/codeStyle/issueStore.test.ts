@@ -15,6 +15,33 @@ suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('П6 #50: появление второго определения перепроверяет обе BSL-пары до первой публикации', async () => {
+		const { project, store, target } = e;
+		store.setRuleRevisions(project.key, { 'test-a': 'r1', 'test-b': 'r1' });
+		const root = fileUri(sourceRoots(project)[0].entry);
+		const first = fileUri(path.join(e.dir, 'DefinedTypes', 'Первый.xml'));
+		const second = fileUri(path.join(e.dir, 'DefinedTypes', 'Второй.xml'));
+		const dependencies = [
+			{ uri: root, version: await persistedVersion(root), generation: store.fileGeneration(root), inventory: true as const },
+			{ uri: first, version: null, generation: store.fileGeneration(first) },
+			{ uri: second, version: null, generation: store.fileGeneration(second) },
+		];
+		const entries = await Promise.all(['test-a', 'test-b'].map(async ruleId => ({
+			ticket: store.ticket({ ...await e.ticket(1, ruleId), dependencies }),
+			status: 'completed' as const, issues: [e.issue(ruleId, ruleId)],
+		})));
+		const retries: string[][] = [];
+		const subscription = store.onDidChangeBeforeCommit(pairs => retries.push(...pairs.map(pair => [pair.ruleId, pair.targetKey])));
+		try {
+			await e.write('DefinedTypes/Второй.xml');
+			store.bumpInventory(project.key);
+			assert.deepEqual(store.invalidateUri(second), []);
+			assert.deepEqual((await store.commitTarget(entries)).map(({ applied, status }) => [applied, status]),
+				[[false, 'stale'], [false, 'stale']]);
+			assert.deepEqual(retries, [['test-a', target.targetKey], ['test-b', target.targetKey]]);
+			assert.deepEqual(store.getIssues(), []);
+		} finally { subscription.dispose(); }
+	});
 	test('ID-047: смена состава до первой публикации назначает повторную проверку', async () => {
 		const { project, store } = e;
 		const source = sourceRoots(project)[0];

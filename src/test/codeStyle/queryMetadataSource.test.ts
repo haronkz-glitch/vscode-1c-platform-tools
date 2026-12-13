@@ -6,9 +6,11 @@ import { logger } from '../../shared/logger';
 import * as paths from '../../shared/objectPaths';
 import * as adoption from '../../features/metadata/isAdopted';
 import * as cache from '../../features/metadata/mdSparrowCache';
+import * as metadataTypes from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import * as ownership from '../../features/codeStyle/sources/metadataOwnership';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import * as dto from '../../features/codeStyle/sources/queryMetadataDto';
 import type { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
@@ -27,10 +29,11 @@ async function querySource(e: Environment, dictionary?: {
 	const kind = { ru: 'РегистрБухгалтерии', en: 'AccountingRegister' };
 	const name = [kind.ru, 'Test'];
 	const object = name.join('.');
-	metadata.enumerate = async () => ({
-		complete: true, revision: 'r1', errors: [],
-		targets: [{ ...e.target, sourceKind: 'metadata', objectType: kind.en, name: name[1],
-			uri: projects.fileUri(objectFile), metadata: { objectFile, configurationFile, schemaVersion: 'V2_17' } }],
+	const target = { ...e.target, sourceKind: 'metadata' as const, objectType: kind.en, name: name[1],
+		uri: projects.fileUri(objectFile), metadata: { objectFile, configurationFile, schemaVersion: 'V2_17' } };
+	metadata.objects.queryObjects = async () => ({
+		complete: true, roots: projects.sourceRoots(e.project), dependencies: [],
+		item: { target, object: { ...target, kind: kind.en, fullName: `${kind.en}.${name[1]}`, displayName: object } },
 	});
 	metadata.read = async () => ({ kind: 'metadata', uri: projects.fileUri(objectFile), version: 'r1',
 		dto: { kind: kind.en, internalName: name[1], scalars: { ChartOfAccounts: 'ChartOfAccounts.Test' } } });
@@ -40,7 +43,8 @@ async function querySource(e: Environment, dictionary?: {
 	const subject = await loadSubject<{ QueryMetadataSource: typeof QueryMetadataSource }>('sources/queryMetadataSource.ts', {
 		'node:path': path, '../../../shared/logger': { logger }, '../../../shared/objectPaths': paths,
 		'../core/sourceError': errors, '../core/sourceVersion': versions, './projectSource': projects,
-		'./bslMetadataSource': {}, '../../metadata/isAdopted': adoption, '../../metadata/mdSparrowSchemaVersion': {},
+		'./metadataOwnership': ownership, '../analysis/metadata/resolveTypes': metadataTypes,
+		'../../metadata/isAdopted': adoption, '../../metadata/mdSparrowSchemaVersion': {},
 		'../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
 		'./queryMetadataDto': { ...dto, readQueryMetadataNames: async () => {
 			if (dictionary && !await dictionary.read()) { return undefined; }

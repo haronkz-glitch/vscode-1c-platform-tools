@@ -6,6 +6,7 @@ import { persistedVersion, SourceDataError } from '../core/sourceVersion';
 import { compareText } from '../core/stableIdentity';
 import type { MetadataObjectIdentity, MetadataObjectListResult, MetadataObjectRef, ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
 import type { MetadataSourceProvider } from './metadataSource';
+import { bslSource } from './metadataOwnership';
 import { filePath, fileUri, prepareProjectSources, sameFile } from './projectSource';
 import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
 
@@ -16,6 +17,7 @@ export type Index = { byKey: Map<string, Item>; byName: Map<string, Item | undef
 type Inventory = Index & {
 	root?: Item;
 	complete: boolean;
+	objectsComplete: boolean;
 	lists: Map<string, MetadataObjectListResult>;
 };
 
@@ -58,8 +60,11 @@ export class MetadataInventory {
 	constructor(private readonly provider: MetadataSourceProvider, private readonly revision: (projectKey: string) => number) {}
 
 	async list(project: ProjectRef, target: TargetDescriptor, kind: string, fileVersion: FileVersion, token: Token): Promise<MetadataObjectListResult> {
-		const source = metadataSource(project, target);
+		const source = metadataSource(project, target) ?? bslSource(project, target);
 		if (!source) { return { status: 'skipped', reason: 'Источник метаданных недоступен.' }; }
+		if (source.kind !== 'configuration' && source.kind !== 'extension') {
+			return { status: 'skipped', reason: 'У источника нет локального состава метаданных.' };
+		}
 		const local = await this.local(project, source, fileVersion, token);
 		const cached = local.lists.get(kind);
 		if (cached) { return cached; }
@@ -113,15 +118,21 @@ export class MetadataInventory {
 			}
 			checkCancellation(token);
 			if (inventory.errors.some(error => error.code === 'sourceInventoryChanged')) { stale(); }
-			const failure = inventory.errors.find(error => error.code !== 'metadataSchemaUnsupported' && error.code !== 'metadataRootNotEnumerated');
+			const failure = inventory.errors.find(error => error.code !== 'metadataSchemaUnsupported' &&
+				error.code !== 'metadataRootNotEnumerated' && error.code !== 'metadataTypeDefinitionMissing');
 			if (failure) { throw new SourceDataError('sourceReadFailed', failure.message); }
-			const index: Inventory = { byKey: new Map(), byName: new Map(), complete: inventory.complete, lists: new Map() };
+			const index: Inventory = { byKey: new Map(), byName: new Map(), complete: inventory.complete, lists: new Map(),
+				objectsComplete: inventory.complete || inventory.errors.length > 0 &&
+					inventory.errors.every(error => error.code === 'metadataTypeDefinitionMissing') };
 			const paths = prepareProjectSources(project);
 			for (const target of inventory.targets) {
 				checkCancellation(token);
 				const { sourceKey, targetKey, objectType: kind, name, uri } = target;
 				if (sourceKey !== source.key) { continue; }
-				if (!kind || !name || metadataSource(project, target, paths)?.key !== source.key) { index.complete = false; continue; }
+				if (!kind || !name || metadataSource(project, target, paths)?.key !== source.key) {
+					index.complete = index.objectsComplete = false;
+					continue;
+				}
 				if (target.metadata?.configurationVersion !== version) { stale(); }
 				const fullName = kind + '.' + name;
 				const displayName = (queryTableObjectKind(kind)?.ru ?? kind) + '.' + name;
@@ -129,7 +140,7 @@ export class MetadataInventory {
 				if (target.isSourceRoot) { index.root = item; }
 				else { addItem(index, item); }
 			}
-			if (!index.root) { index.complete = false; }
+			if (!index.root) { index.complete = index.objectsComplete = false; }
 			return index;
 		}, value => value.complete);
 		await verify();

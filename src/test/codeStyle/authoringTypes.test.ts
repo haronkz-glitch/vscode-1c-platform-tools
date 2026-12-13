@@ -49,8 +49,23 @@ const check = async (context) => {
 	values.missing;
 	// @ts-expect-error опечатка в методе
 	context.analyzeBLS();
-	// @ts-expect-error нужны оба аргумента или ни одного
-	context.readBslMetadata('Catalog');
+	// @ts-expect-error старый вход удалён
+	context.readBslMetadata('Catalog', 'Example');
+	const owner = await context.metadata.owner();
+	if (owner.status === 'ready') {
+		const members = await context.metadata.members(owner.object);
+		if (members.status === 'ready' && members.members.length) {
+			const first = await context.metadata.resolveType(members.members[0].type);
+			if (first.status === 'ready') {
+				const second = await context.metadata.resolveMember(first.type, 'Код');
+				if (second.status === 'ready') {
+					await context.metadata.members(second.member.type);
+					// @ts-expect-error результат разрешения неизменяем
+					second.member.present.push(second.member.present[0]);
+				}
+			}
+		}
+	}
 	const roles = await context.metadata.list('Role');
 	if (roles.status === 'ready') {
 		await context.metadata.roleRights(roles.objects[0]);
@@ -86,6 +101,13 @@ const check = async (context) => {
 	const queries = await context.analyzeQuerySemantics({ metadata: true });
 	if (queries.status === 'ready') {
 		queries.packages[0].nameProblems.length;
+		for (const access of queries.packages[0].memberAccesses) {
+			access.name.text.toLowerCase();
+			access.coverage.present.map(value => value.member?.type.alternatives.map(type => type.name));
+			await context.metadata.resolveType(access.allowedType);
+			// @ts-expect-error факты неизменяемы
+			access.allowedType.alternatives.length = 0;
+		}
 	}
 };
 /** @type {import('./code-style').RuleDefinition['check']} */

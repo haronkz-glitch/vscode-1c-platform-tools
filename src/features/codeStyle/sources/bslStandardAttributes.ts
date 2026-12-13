@@ -1,4 +1,3 @@
-import type { BslMetadataAttribute } from '../core/types';
 import { normalizeMetadataObjectType } from '../../metadata/metadataObjectSectionProfiles';
 
 // Platform property names from the Syntax Assistant for the concrete reference families.
@@ -17,10 +16,30 @@ const profiles = new Map([
 	['BusinessProcess', `${numbered} HeadTask:ВедущаяЗадача Completed:Завершен Started:Стартован`],
 	['Task', `${numbered} Description:Наименование BusinessProcess:БизнесПроцесс Executed:Выполнена RoutePoint:ТочкаМаршрута`],
 ]);
+const records = 'Recorder:Регистратор LineNumber:НомерСтроки Active:Активность';
+const registers = new Map([
+	['InformationRegister', `Period:Период ${records}`],
+	['AccumulationRegister', `Period:Период ${records}`],
+	['AccountingRegister', `Period:Период ${records}`],
+	['CalculationRegister', `RegistrationPeriod:ПериодРегистрации ${records}`],
+]);
 
-export function bslStandardAttributes(kind: string, name: string, properties: Record<string, unknown>): BslMetadataAttribute[] {
-	const profile = profiles.get(kind);
-	if (!profile) { return []; }
+const primitives = new Map([
+	['Code', 'xs:string'], ['Description', 'xs:string'], ['Date', 'xs:dateTime'], ['DeletionMark', 'xs:boolean'],
+	['IsFolder', 'xs:boolean'], ['Predefined', 'xs:boolean'], ['Posted', 'xs:boolean'], ['Completed', 'xs:boolean'],
+	['Started', 'xs:boolean'], ['Executed', 'xs:boolean'], ['DataVersion', 'xs:base64Binary'],
+	['PredefinedDataName', 'xs:string'], ['Order', 'xs:decimal'], ['OffBalance', 'xs:boolean'],
+	['ReceivedNo', 'xs:decimal'], ['SentNo', 'xs:decimal'], ['ExchangeDate', 'xs:dateTime'],
+	['Period', 'xs:dateTime'], ['RegistrationPeriod', 'xs:dateTime'], ['Active', 'xs:boolean'], ['LineNumber', 'xs:decimal'],
+]);
+
+export function bslStandardAttributes(kind: string, name: string, properties: Readonly<Record<string, unknown>>):
+	{ readonly fields: readonly { readonly name: string; readonly aliases: readonly string[]; readonly types: readonly string[] }[];
+		readonly complete: boolean } {
+	const object = profiles.get(kind), register = registers.get(kind);
+	const profile = object ? `${ref} ${object}` : register;
+	if (!profile) { return { fields: [], complete: ['DataProcessor', 'Report', 'CommonModule'].includes(kind) }; }
+	let complete = register === undefined;
 	const self = `cfg:${kind}Ref.${name}`;
 	const owners = Array.isArray(properties.owners) ? properties.owners.flatMap(value => {
 		if (typeof value !== 'string') { return []; }
@@ -28,17 +47,30 @@ export function bslStandardAttributes(kind: string, name: string, properties: Re
 		const family = normalizeMetadataObjectType(type);
 		return name && profiles.has(family) ? [`cfg:${family}Ref.${name}`] : [];
 	}) : [];
-	return `${ref} ${profile}`.split(' ').flatMap(entry => {
+	const fields = profile.split(' ').flatMap(entry => {
 		const [alias, name] = entry.split(':');
-		if ((alias === 'Parent' && kind !== 'ChartOfAccounts' || alias === 'IsFolder') && properties.hierarchical === false ||
-			alias === 'Owner' && owners.length === 0 ||
-			alias === 'Code' && String(properties.codeLength) === '0' ||
-			alias === 'Description' && String(properties.descriptionLength) === '0' ||
-			alias === 'Number' && String(properties.numberLength) === '0') { return []; }
+		const length = alias === 'Code' ? 'codeLength' : alias === 'Description' ? 'descriptionLength' : alias === 'Number' ? 'numberLength' : undefined;
+		let available: boolean | undefined = true;
+		if (length && (kind !== 'Task' || alias !== 'Description')) {
+			const value = properties[length];
+			available = typeof value === 'string' && /^\d+$/u.test(value) || typeof value === 'number' ? Number(value) > 0 : undefined;
+		} else if (alias === 'Parent' && kind !== 'ChartOfAccounts' || alias === 'IsFolder') {
+			available = typeof properties.hierarchical === 'boolean' ? properties.hierarchical : undefined;
+		} else if (alias === 'Owner') {
+			available = Array.isArray(properties.owners) ? owners.length > 0 : undefined;
+		} else if (kind === 'InformationRegister') {
+			available = alias === 'Period' ? typeof properties.periodicity === 'string' ? properties.periodicity !== 'NONPERIODICAL' : undefined :
+				typeof properties.writeMode === 'string' ? properties.writeMode === 'RECORDER_SUBORDINATE' : undefined;
+		}
+		if (available === undefined) { complete = false; }
+		if (!available) { return []; }
 		const types = alias === 'Ref' || alias === 'Parent' ? [self] : alias === 'Owner' ? owners : [];
 		if (alias === 'HeadTask' && typeof properties.task === 'string' && properties.task.startsWith('Task.')) {
 			types.push(`cfg:TaskRef.${properties.task.slice('Task.'.length)}`);
 		}
+		const primitive = primitives.get(alias);
+		if (primitive) { types.push(primitive); }
 		return [{ name, aliases: [alias], types }];
 	});
+	return { fields, complete };
 }

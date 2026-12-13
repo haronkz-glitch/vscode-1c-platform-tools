@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import * as branchTracker from '../../features/codeStyle/analysis/bsl/branchTracker';
 import * as moduleInfo from '../../features/codeStyle/analysis/bsl/moduleInfo';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
@@ -14,6 +15,7 @@ import * as errors from '../../features/codeStyle/core/sourceError';
 import * as trust from '../../shared/workspaceTrust';
 import * as objectPaths from '../../shared/objectPaths';
 import * as roleRights from '../../features/codeStyle/core/roleRights';
+import * as metadataApi from '../../features/codeStyle/core/metadataApi';
 import * as targetData from '../../features/codeStyle/core/targetData';
 import type * as runner from '../../features/codeStyle/core/targetRunner';
 import * as sources from '../../features/codeStyle/core/targetSources';
@@ -72,7 +74,7 @@ suite('Code Style: общий контекст BSL', () => {
 				semanticAnalyses++;
 				return analyzeQuerySemantics(...args);
 			} },
-			'./freezeSnapshot': versions, './normalizeIssues': normalization, './sourceError': errors,
+			'./freezeSnapshot': versions, './metadataApi': metadataApi, './normalizeIssues': normalization, './sourceError': errors,
 		});
 		const projectSource = { ...projects, ensureOwnedUri: (...args: Parameters<typeof projects.ensureOwnedUri>) => {
 			ownershipChecks.push(args[1]);
@@ -546,8 +548,8 @@ suite('Code Style: общий контекст BSL', () => {
 				await ctx.readCommonModuleFlags();
 				return [];
 			} }),
-			rule('c', { sourceKinds: ['metadata'], requires: ['readBslMetadata'], check: async ctx => {
-				assert.equal(await ctx.readBslMetadata(), undefined);
+			rule('c', { sourceKinds: ['metadata'], requires: ['metadata.owner'], check: async ctx => {
+				assert.equal((await ctx.metadata.owner()).status, 'skipped');
 				return [];
 			} }),
 		];
@@ -561,21 +563,28 @@ suite('Code Style: общий контекст BSL', () => {
 	test('API 2: метаданные BSL разделяются без учёта регистра и учитываются у каждого потребителя', async () => {
 		const related = identity.canonicalFileUri(projects.fileUri(await e.write('Catalogs/Goods.xml')));
 		const requests: string[] = [];
-		const readBslMetadata: NonNullable<SourceProvider['readBslMetadata']> = async (_project, _target, object, fileVersion) => {
-			requests.push(object?.name ?? 'owner');
-			if (!object) { return undefined; }
-			await fileVersion(related);
-			return { ...object, attributes: [{ name: 'Code', types: [] }], tabularSections: [] };
+		const readMetadataOwner: NonNullable<SourceProvider['readMetadataOwner']> = async () => {
+			requests.push('owner');
+			return { status: 'skipped', reason: 'Нет владельца' };
 		};
-		const definitions = ['a', 'b'].map(id => rule(id, { requires: ['readBslMetadata'], check: async ctx => {
-			assert.equal(await ctx.readBslMetadata(), undefined);
-			const value = await (id === 'a' ? ctx.readBslMetadata('Catalog', 'Goods') : ctx.readBslMetadata('CATALOG', 'goods'));
-			assert.deepEqual(value?.attributes, [{ name: 'Code', types: [] }]);
+		const readMetadataMembers: NonNullable<SourceProvider['readMetadataMembers']> = async (_project, _target, object, _section, fileVersion) => {
+			assert.ok(typeof object === 'string');
+			requests.push(object);
+			await fileVersion(related);
+			const type = await resolveValueType({ types: ['xs:string'] });
+			return { status: 'ready', complete: true, members: [{ name: 'Код', aliases: ['Code'], kind: 'standardAttribute', origin: 'test', type }] };
+		};
+		const definitions = ['a', 'b'].map(id => rule(id, { requires: ['metadata.owner', 'metadata.members'], check: async ctx => {
+			assert.equal((await ctx.metadata.owner()).status, 'skipped');
+			const value = await ctx.metadata.members(id === 'a' ? 'Catalog.Goods' : 'CATALOG.goods');
+			assert.equal(value.status, 'ready');
+			assert.deepEqual(value.members.map(member => [member.name, member.aliases]), [['Код', ['Code']]]);
 			return [];
 		} }));
-		const { pairs } = await engine.checkTarget(e.project, e.target, Object.assign(new BslSourceProvider(), { readBslMetadata }),
+		const { pairs } = await engine.checkTarget(e.project, e.target,
+			Object.assign(new BslSourceProvider(), { readMetadataOwner, readMetadataMembers }),
 			definitions, { a: effective, b: effective }, token, () => 0);
-		assert.deepEqual(requests, ['owner', 'Goods']);
+		assert.deepEqual(requests, ['owner', 'Catalog.Goods']);
 		for (const pair of pairs) {
 			assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
 			assert.deepEqual(pair.dependencies, [{ uri: related, version: await versions.persistedVersion(related), generation: 0 }]);
@@ -583,13 +592,13 @@ suite('Code Style: общий контекст BSL', () => {
 	});
 
 	test('API 2: отсутствие поставщика метаданных BSL отличается от ошибки его чтения', async () => {
-		const definition = rule('owner', { requires: ['readBslMetadata'], check: async ctx => {
-			assert.equal(await ctx.readBslMetadata(), undefined);
-			assert.equal(await ctx.readBslMetadata('Catalog', 'Goods'), undefined);
+		const definition = rule('owner', { requires: ['metadata.owner', 'metadata.members'], check: async ctx => {
+			assert.equal((await ctx.metadata.owner()).status, 'skipped');
+			assert.equal((await ctx.metadata.members('Catalog.Goods')).status, 'skipped');
 			return [];
 		} });
 		assert.equal((await run([definition])).pairs[0].status, 'completed');
-		const broken = Object.assign(new BslSourceProvider(), { async readBslMetadata() { throw new Error('Нет доступа'); } });
+		const broken = Object.assign(new BslSourceProvider(), { async readMetadataOwner() { throw new Error('Нет доступа'); } });
 		const { pairs } = await engine.checkTarget(e.project, e.target, broken, [definition], { owner: effective }, token, () => 0);
 		assert.equal(pairs[0].error?.code, 'sourceReadFailed');
 	});

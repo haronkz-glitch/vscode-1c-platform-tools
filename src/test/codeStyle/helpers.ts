@@ -19,10 +19,12 @@ function unexpectedContextCall(): never {
 	throw new Error('Неожиданный вызов метода контекста');
 }
 export const unusedContextMethods = {
-	checkCancellation: unexpectedContextCall, readBslMetadata: unexpectedContextCall,
+	checkCancellation: unexpectedContextCall,
 	metadata: {
 		list: unexpectedContextCall, roleRights: unexpectedContextCall,
 		properties: unexpectedContextCall, relations: unexpectedContextCall,
+		owner: unexpectedContextCall, members: unexpectedContextCall,
+		resolveType: unexpectedContextCall, resolveMember: unexpectedContextCall,
 	},
 	moduleInfo: unexpectedContextCall, readCommonModuleFlags: unexpectedContextCall,
 	createBranchTracker: unexpectedContextCall, unwrapQueryGroups: unexpectedContextCall,

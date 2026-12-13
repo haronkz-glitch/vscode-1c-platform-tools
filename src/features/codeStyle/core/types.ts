@@ -1,8 +1,9 @@
+import type { MetadataMember, MetadataMemberResolution, MetadataResult, MetadataTypeDescription, MetadataValueType } from '../analysis/metadata/valueTypes';
 import type { RoleRightsReadResult, RoleRightsSnapshot } from './roleRights';
 import type * as vscode from 'vscode';
 import type { BslAnalysisResult, BslModuleInfo, BslToken, CommonModuleFlags } from '../analysis/bsl/types';
 import type { QueryMetadataAnalysisResult, QuerySemanticAnalysisResult } from '../analysis/sdbl/semanticTypes';
-import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
+import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/types';
 import type { SourceFormat, ProjectLayout, ProjectLayoutFailure } from '../../../shared/projectLayout';
 
@@ -113,6 +114,10 @@ export type MetadataObjectListResult = MetadataSkipped |
 
 export interface MetadataApi {
 	list(kind: string): Promise<MetadataObjectListResult>;
+	owner(): Promise<MetadataResult<{ readonly object: MetadataObjectIdentity; readonly moduleKind?: string }>>;
+	members(objectOrType: MetadataObjectRef | MetadataValueType): Promise<MetadataMembersResult>;
+	resolveType(description: MetadataTypeDescription | MetadataValueType): Promise<MetadataResolvedTypeResult>;
+	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResult<{ readonly member: MetadataMemberResolution }>>;
 	properties(object: MetadataObjectRef): Promise<MetadataPropertiesReadResult>;
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
@@ -128,6 +133,9 @@ type MetadataReady = {
 };
 export type MetadataRelationsReadResult = MetadataSkipped | (MetadataReady & { readonly objects: readonly MetadataObjectIdentity[] });
 export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties });
+export type MetadataMembersResult = MetadataResult<{ readonly members: readonly MetadataMember[];
+	readonly coverage?: readonly MetadataMemberResolution[] }>;
+export type MetadataResolvedTypeResult = MetadataResult<{ readonly type: MetadataValueType }>;
 export interface DependencySnapshot {
 	readonly uri: string;
 	readonly version: string;
@@ -137,18 +145,6 @@ export interface ConfigurationProperties {
 	readonly usePurposes: readonly string[];
 	readonly scriptVariant?: string;
 }
-export interface BslMetadataAttribute {
-	readonly name: string;
-	readonly aliases?: readonly string[];
-	readonly types: readonly string[];
-}
-export interface BslMetadataObject {
-	readonly kind: string;
-	readonly name: string;
-	readonly attributes: readonly BslMetadataAttribute[];
-	readonly tabularSections: readonly { readonly name: string; readonly attributes: readonly BslMetadataAttribute[] }[];
-}
-export interface BslMetadataName { readonly kind: string; readonly name: string }
 export interface SourceInventory {
 	readonly targets: readonly TargetDescriptor[];
 	/** Confirmed unsupported roots, as distinct from temporary enumeration failures. */
@@ -174,8 +170,12 @@ export interface SourceProvider {
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
 	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
-	readBslMetadata?(project: ProjectRef, target: TargetDescriptor, object: BslMetadataName | undefined,
-		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<BslMetadataObject | undefined>;
+	readMetadataOwner?(project: ProjectRef, target: TargetDescriptor, fileVersion: (uri: string) => Promise<string>,
+		token: vscode.CancellationToken, consumer?: object): ReturnType<MetadataApi['owner']>;
+	readMetadataMembers?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef, section: string | undefined,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object): Promise<MetadataMembersResult>;
+	resolveMetadataType?(project: ProjectRef, target: TargetDescriptor, description: MetadataTypeDescription, fileVersion: (uri: string) => Promise<string>,
+		token: vscode.CancellationToken, consumer?: object): Promise<MetadataResolvedTypeResult>;
 	listMetadata?(project: ProjectRef, target: TargetDescriptor, kind: string,
 		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<MetadataObjectListResult>;
 	resolveRole?(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef,
@@ -188,7 +188,9 @@ export interface SourceProvider {
 		direction: MetadataDirection, fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken,
 		consumer?: object): Promise<MetadataRelationsReadResult>;
 	readQueryTable?(project: ProjectRef, target: TargetDescriptor, name: readonly string[],
-		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<QueryTableSchema | undefined>;
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object): Promise<QueryTableSchema | undefined>;
+	readQueryFieldType?(project: ProjectRef, target: TargetDescriptor, table: QueryTableSchema, field: QueryTableField,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object): Promise<MetadataResolvedTypeResult>;
 }
 
 export interface PositionDto { readonly line: number; readonly character: number }
@@ -346,9 +348,6 @@ export interface RuleContext {
 	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
 	analyzeQuerySemantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
 	unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
-	/** Resolve a concrete object, or the implicit owner of an object module. */
-	readBslMetadata(): Promise<BslMetadataObject | undefined>;
-	readBslMetadata(kind: string, name: string): Promise<BslMetadataObject | undefined>;
 	readonly metadata: Readonly<MetadataApi>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
@@ -364,8 +363,8 @@ export interface RuleReference {
 export type RuleInput = 'target' | 'configuration';
 export const RULE_CONTEXT_METHODS = [
 	'read', 'readConfiguration', 'readRelated', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics',
-	'metadata.list', 'metadata.properties', 'metadata.relations',
-	'readBslMetadata', 'metadata.roleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
+	'metadata.list', 'metadata.properties', 'metadata.relations', 'metadata.owner', 'metadata.members', 'metadata.resolveType', 'metadata.resolveMember',
+	'metadata.roleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
 ] as const satisfies readonly (Exclude<keyof RuleContext, 'metadata'> | `metadata.${keyof MetadataApi}`)[];
 export type RuleContextMethod = typeof RULE_CONTEXT_METHODS[number];
 export interface RuleDefinition {

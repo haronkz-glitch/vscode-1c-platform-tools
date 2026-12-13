@@ -7,6 +7,7 @@ import * as layout from '../../shared/projectLayout';
 import * as identity from '../../features/codeStyle/core/identity';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
+import * as targetData from '../../features/codeStyle/core/targetData';
 import * as projects from '../../features/codeStyle/sources/projectSource';
 import * as scopes from '../../features/codeStyle/sources/metadataTreeScope';
 import * as schema from '../../features/metadata/mdSparrowSchemaVersion';
@@ -43,6 +44,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 		'./metadataObjectSource': metadataObjectSource,
 		'./metadataInventory': metadataInventory,
 		'./roleRightsSource': roleRightsSource,
+		'../core/targetData': targetData,
 		'node:path': path, vscode, '../../../shared/projectLayout': layout,
 		'../../metadata/metadataTreeService': { MetadataTreeChangedError: treeService.MetadataTreeChangedError, loadProjectMetadataTree: loader ?? (async (_ctx: unknown, root: string,
 			cancellation: vscode.CancellationToken, captured: Map<string, string>, scope?: treeService.MetadataTreeScope) => {

@@ -6,8 +6,8 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'temp-table-index',
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev2',
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev8',
 	requires: ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation'],
 	title: 'Корректное индексирование временных таблиц',
 	description: 'Проверяет наличие, состав и порядок полей индекса временной таблицы по условиям её использования в пакетном запросе.',
@@ -61,9 +61,8 @@ const documentation = `Проверяются обращения к времен
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.0.0. Переход на API 2. Проверка совместимости перенесена на загрузку.
-Скобки снимаются через unwrapQueryGroups, отмена передаётся через checkCancellation.
-Сохранены порог, критерии пригодности индекса и место замечания.`;
+const changes = `Версия 1.1.0. Для предикатов используются готовые привязки операндов
+и ветви ИЛИ из базового анализа запроса. Правило сохраняет порог и критерии пригодности индекса.`;
 //#endregion
 
 //#region Параметры
@@ -154,19 +153,8 @@ function collectProjection(membership, uses, { checkCancellation, unwrapQueryGro
  */
 function collectCondition(condition, scope, uses, context) {
 	const { checkCancellation, unwrapQueryGroups } = context;
-	/** @type {Map<Expression, import('../docs/code-style-authoring/code-style').QueryFieldBinding>} */
-	const bindings = new Map();
-	for (const field of condition.fields) {
-		checkCancellation();
-		bindings.set(field.field, field);
-	}
 	/** @typedef {import('../docs/code-style-authoring/code-style').QueryConditionOperand} Operand */
-	/** @type {Map<Operand['expression'], Operand['possibleSourceIds']>} */
-	const possibleSources = new Map();
-	for (const { expression, possibleSourceIds } of condition.operands) {
-		checkCancellation();
-		possibleSources.set(expression, possibleSourceIds);
-	}
+	const operands = new Map(condition.operands.map(operand => [operand.expression, operand]));
 	/** @type {Map<Expression, import('../docs/code-style-authoring/code-style').QueryMembership>} */
 	const memberships = new Map(condition.memberships.map(item => [item.expression, item]));
 
@@ -175,10 +163,10 @@ function collectCondition(condition, scope, uses, context) {
 	 * @param {Operand['expression']} opposite
 	 */
 	function eligibleField(expression, opposite) {
-		const field = bindings.get(unwrapQueryGroups(expression));
+		const field = operands.get(expression)?.field;
 		if (field?.kind !== 'direct') { return undefined; }
 		const use = uses.get(field.sourceId);
-		if (use?.scope !== scope || possibleSources.get(opposite)?.includes(field.sourceId) !== false) { return undefined; }
+		if (use?.scope !== scope || operands.get(opposite)?.possibleSourceIds?.includes(field.sourceId) !== false) { return undefined; }
 		return { use, name: field.name };
 	}
 
@@ -190,19 +178,13 @@ function collectCondition(condition, scope, uses, context) {
 		return [eligibleField(left, right), eligibleField(right, left)].filter(field => field !== undefined);
 	}
 
-	/** @param {Expression} expression */
-	function disjunctionFields(expression) {
-		const pending = [expression];
+	/** @param {readonly Expression[]} alternatives */
+	function disjunctionFields(alternatives) {
 		/** @type {ReturnType<typeof comparisonFields> | undefined} */
 		let common;
-		while (pending.length) {
+		for (const node of alternatives) {
 			checkCancellation();
-			const node = unwrapQueryGroups(pending.pop());
-			if (node?.kind !== 'binary') { return []; }
-			if (node.operator === 'or') {
-				pending.push(node.right, node.left);
-				continue;
-			}
+			if (node.kind !== 'binary') { return []; }
 			if (node.operator !== '=') { return []; }
 			const fields = comparisonFields(node.left, node.right);
 			common = common ? common.filter(field => fields.some(other =>
@@ -212,7 +194,7 @@ function collectCondition(condition, scope, uses, context) {
 		return common ?? [];
 	}
 
-	for (const expression of condition.required) {
+	for (const [index, expression] of condition.required.entries()) {
 		checkCancellation();
 		let fields;
 		/** @type {'equality' | 'range'} */
@@ -222,7 +204,7 @@ function collectCondition(condition, scope, uses, context) {
 				switch (expression.operator) {
 					case '=': fields = comparisonFields(expression.left, expression.right); break;
 					case 'or':
-						fields = disjunctionFields(expression);
+						fields = disjunctionFields(condition.alternatives[index]);
 						break;
 					case '>': case '>=': case '<': case '<=':
 						group = 'range';

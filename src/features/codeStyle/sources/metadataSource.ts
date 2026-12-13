@@ -15,6 +15,7 @@ import {
 import { RoleRightsSource } from './roleRightsSource';
 import { MetadataInventory } from './metadataInventory';
 import { MetadataObjectSource } from './metadataObjectSource';
+import { metadataIdentifier } from '../core/targetData';
 import { treeRoutes, treeScope } from './metadataTreeScope';
 
 type Candidate = ReturnType<PreparedProjectSources['resolve']>;
@@ -74,6 +75,10 @@ export class MetadataSourceProvider implements SourceProvider {
 	readonly readRoleRights: NonNullable<SourceProvider['readRoleRights']>;
 	readonly readMetadataProperties: NonNullable<SourceProvider['readMetadataProperties']>;
 	readonly readMetadataRelations: NonNullable<SourceProvider['readMetadataRelations']>;
+	readonly readMetadataOwner: NonNullable<SourceProvider['readMetadataOwner']>;
+	readonly readMetadataMembers: NonNullable<SourceProvider['readMetadataMembers']>;
+	readonly resolveMetadataType: NonNullable<SourceProvider['resolveMetadataType']>;
+	readonly objects: MetadataObjectSource;
 	constructor(private readonly extensionContext: vscode.ExtensionContext,
 		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {
 		this.inventory = new MetadataInventory(this, inventoryRevision);
@@ -81,9 +86,12 @@ export class MetadataSourceProvider implements SourceProvider {
 		this.resolveRole = this.inventory.resolveRole.bind(this.inventory);
 		const rights = new RoleRightsSource(extensionContext, this, inventoryRevision);
 		this.readRoleRights = rights.read.bind(rights);
-		const objects = new MetadataObjectSource(extensionContext, this, inventoryRevision);
+		const objects = this.objects = new MetadataObjectSource(extensionContext, this, inventoryRevision);
 		this.readMetadataProperties = objects.properties.bind(objects);
 		this.readMetadataRelations = objects.relations.bind(objects);
+		this.readMetadataOwner = objects.owner.bind(objects);
+		this.readMetadataMembers = objects.members.bind(objects);
+		this.resolveMetadataType = objects.type.bind(objects);
 	}
 
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
@@ -246,6 +254,11 @@ export class MetadataSourceProvider implements SourceProvider {
 			const metadataRootKey = metadataRoot && keyOfPath(metadataRoot);
 			for (const item of itemsOf(treeSource)) {
 				if (token.isCancellationRequested) { interrupted = true; break; }
+				if (rootSource && item.objectType === 'DefinedType' && item.relativePath === '' && metadataIdentifier.test(item.name)) {
+					errors.push({ code: 'metadataTypeDefinitionMissing', message: `Не найдено описание определяемого типа ${item.name}.`,
+						projectKey: project.key, sourceKey: rootSource.key });
+					continue;
+				}
 				let source = rootSource;
 				try {
 					const file = path.resolve(base, item.relativePath);

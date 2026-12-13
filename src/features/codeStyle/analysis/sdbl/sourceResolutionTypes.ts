@@ -1,4 +1,6 @@
 import type { RangeDto } from '../../core/types';
+import type { MetadataTypeDescription } from '../metadata/valueTypes';
+import type { QueryColumnFact, QueryExpressionBinding } from './queryValueFacts';
 import type { QueryTableField, QueryTableParameter, QueryTableSchema } from './queryTableSchema';
 import type {
 	QueryBranch, QueryExpression, QueryIdentifier, QueryName, QuerySource, QuerySubquery,
@@ -10,12 +12,10 @@ export interface QueryColumns {
 	readonly details?: readonly QueryColumnDetail[];
 }
 
-export interface QueryColumnDetail {
-	readonly name: string;
+export interface QueryColumnDetail extends QueryColumnFact {
 	readonly nameEn?: string;
 	readonly declarationRange?: RangeDto;
-	readonly type?: Readonly<Record<string, unknown>> | null;
-	readonly position?: number;
+	readonly type?: MetadataTypeDescription | null;
 }
 
 export interface QueryNameCandidate {
@@ -113,6 +113,8 @@ type MembershipExpression = Extract<QueryExpression, { kind: 'membership' }>;
 export interface QueryConditionOperand {
 	readonly expression: QueryExpression | MembershipExpression['left'] | MembershipExpression['right'];
 	readonly possibleSourceIds: readonly number[] | null;
+	readonly binding?: QueryExpressionBinding;
+	readonly field?: QueryFieldBinding;
 }
 
 export interface QueryCondition extends QueryResolvedExpression {
@@ -124,6 +126,7 @@ export interface QueryCondition extends QueryResolvedExpression {
 	readonly facts?: readonly QueryConditionFact[];
 	readonly mandatoryKeys?: readonly string[];
 	readonly subqueryCount?: number;
+	readonly alternatives: readonly (readonly QueryExpression[])[];
 }
 
 export interface QueryConditionFact {

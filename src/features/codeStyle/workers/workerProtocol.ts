@@ -1,6 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { completeIssue, validIssueLocation } from '../core/completeIssue';
-import { validMetadataRef } from '../core/targetData';
+import { metadataIdentifier, validMetadataRef, validTypeDescription } from '../core/targetData';
 import type { CompactIssue, DecodedBslTarget, ExecuteTarget, RequestSource, SourceRequest, SourceValue,
 	WorkerBslReadReceipt, WorkerPair, WorkerResult } from '../core/targetData';
 import type { CancellationToken } from 'vscode';
@@ -85,6 +85,7 @@ export function validResultPairs(task: ExecuteTarget, msg: Extract<WorkerMessage
 				Array.isArray(pair.usedInputs) && Array.isArray(pair.usedRelatedUris) &&
 				(pair.usedRoleUris === undefined || Array.isArray(pair.usedRoleUris) && pair.usedRoleUris.every((uri: unknown) => typeof uri === 'string')) &&
 				(pair.missingCommonModule === undefined || pair.missingCommonModule === true) &&
+				(pair.usedQueryMetadata === undefined || pair.usedQueryMetadata === true) &&
 				['completed', 'error', 'stale', 'unsupported', 'skipped', 'cancelled'].includes(pair.status);
 		});
 }
@@ -132,10 +133,14 @@ export function validRequest(request: SourceRequest): boolean {
 		}
 		case 'readTarget':
 		case 'readConfiguration': return true;
-		case 'readBslMetadata': return request.object === undefined ||
-			(!!request.object && typeof request.object.kind === 'string' && typeof request.object.name === 'string');
+		case 'readMetadataOwner': return Object.keys(request).length === 1;
+		case 'readMetadataMembers': return validMetadataRef(request.object) &&
+			(request.section === undefined || typeof request.section === 'string' && metadataIdentifier.test(request.section));
+		case 'resolveMetadataType': return validTypeDescription(request.description);
 		case 'readQueryTable': return Array.isArray(request.name) && request.name.length >= 2 &&
 			request.name.every(part => typeof part === 'string');
+		case 'readQueryType': return typeof request.table === 'string' && typeof request.field === 'string' &&
+			request.table.split('.').every(part => metadataIdentifier.test(part)) && metadataIdentifier.test(request.field);
 		case 'readRelated': return typeof request.uri === 'string';
 		case 'resolveLocations': return (request.optional === undefined || request.optional === true) &&
 			Array.isArray(request.uris) && request.uris.every(uri => typeof uri === 'string');

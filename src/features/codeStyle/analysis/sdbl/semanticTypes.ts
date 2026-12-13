@@ -1,4 +1,5 @@
 import type { QueryColumns, QueryNameProblem, QueryScope } from './sourceResolutionTypes';
+import type { QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from './queryValueFacts';
 import type { QueryAnalysisResult, QueryIdentifier, QueryIndexSet, QueryModel, QueryPackage } from './types';
 
 export type { QueryColumnDetail, QueryColumns, QueryNameCandidate, QueryNameProblem, QueryNameSection } from './sourceResolutionTypes';
@@ -12,7 +13,9 @@ export type QuerySemanticAnalysisResult =
 export type QueryMetadataAnalysisResult =
 	| { readonly status: 'ready'; readonly model: QueryModel; readonly metadataMode: 'query-tables';
 		readonly nameResolutionVersion: 1;
-		readonly packages: readonly (QuerySemanticPackage & { readonly nameProblems: readonly QueryNameProblem[] })[] }
+		readonly packages: readonly (QuerySemanticPackage & { readonly nameProblems: readonly QueryNameProblem[];
+			readonly memberAccesses: readonly QueryMemberAccess[]; readonly expressionBindings: readonly QueryExpressionBinding[];
+			readonly selects: readonly QuerySelectFact[] })[] }
 	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
 
 export interface QuerySemanticPackage {
@@ -20,6 +23,9 @@ export interface QuerySemanticPackage {
 	readonly scopes: readonly QueryScope[];
 	readonly tempTables: readonly QueryTempTableState[];
 	readonly nameProblems?: readonly QueryNameProblem[];
+	readonly memberAccesses?: readonly QueryMemberAccess[];
+	readonly expressionBindings?: readonly QueryExpressionBinding[];
+	readonly selects?: readonly QuerySelectFact[];
 }
 
 export interface QueryTempTableState {

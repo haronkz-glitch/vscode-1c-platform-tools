@@ -10,7 +10,7 @@ import type { RoleRightsObject, RoleRightsSnapshot } from '../core/roleRights';
 import { persistedVersion, readPersisted, SourceDataError, verifyDescriptorVersion } from '../core/sourceVersion';
 import { compareText } from '../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../core/types';
-import { baseConfiguration } from './bslMetadataSource';
+import { baseConfiguration } from './metadataOwnership';
 import type { MetadataSourceProvider } from './metadataSource';
 import { fileUri, prepareProjectSources, sameFile } from './projectSource';
 import { metadataSource, stale, type Item } from './metadataInventory';
