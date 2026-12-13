@@ -119,7 +119,7 @@ this.apply(editor, decorations);
 
 Сохранить проверку допустимости узла и регистрацию каждого отрисованного элемента в rendered, включая повторные обращения к общей цели. Заменить поле на `private readonly cache = createWeakCache(metadataPresentation)`. Вместо ручного блока get, вычисления и set использовать `const status = this.cache.getOrCreate(target)`. Включать в кэш и neutral. Ключом служит сам объект PresentationTarget. Выбор диагностики раздела или поля, подсказки и значка выполняется для конкретного элемента. Не кэшировать готовый декорированный узел по цели.
 
-На событии изменения удалить соответствующую цель **до** refresh(item). Сохранить отбор по URI и текущему проекту, а также существующую реакцию на смену правил и проектов. clearRenderedItems очищает и индекс rendered, и кэш статусов вызовом this.cache.clear(). Значки и файлы при этом сохраняются. Не затрагивать слабую связь targetSources или отдельную проверку версии в savedPropertyDiagnostics.
+На событии изменения для каждого подходящего элемента удалить соответствующую цель **до** refresh(item). Сохранить этот порядок и при синхронной отрисовке. Не объединять удаления по цели. Сохранить отбор по URI и текущему проекту, а также существующую реакцию на смену правил и проектов. clearRenderedItems очищает и индекс rendered, и кэш статусов вызовом this.cache.clear(). Значки и файлы при этом сохраняются. Не затрагивать слабую связь targetSources или отдельную проверку версии в savedPropertyDiagnostics.
 
 ### Палитра свойств · [metadataPaletteAdapter.ts](https://github.com/haronkz-glitch/vscode-1c-platform-tools/blob/52b0645d234e1697c733394e5cc14cb88f7d9786/src/features/codeStyle/presentation/metadataPaletteAdapter.ts#L17-L37)
 
