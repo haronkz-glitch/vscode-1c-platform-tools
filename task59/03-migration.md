@@ -54,12 +54,14 @@
 | S4 | `metadataComposition.read` | Ключ `targetKey` и версия. Проверка имени и вида DTO. Переносить только готовые свойства оставшихся ключей |
 | S5 | `metadataConsumers` | Индекс `documentPostingRegisters` и упорядоченные версии документов |
 | S6 | `RoleRightsSource.read` · каталог `labels` | Только `valid`, метка учитывает `jarPath` и `runtimeSalt` |
-| S7 | Там же · состав | По `source.key`, только `complete && catalog.valid` текущего чтения. Перед входом F1 |
+| S7 | Там же · состав | Внутри проекта выбрать отдельный Host по ссылке на каталог S6 через `createWeakCache`. Далее `source.key` и исходная метка. Удерживать только при `complete && catalog.valid`. Перед входом F1. Дополнительный уровень изоляции не меняет число исходных мест |
 | S8 | Там же · DTO прав | Сохранить `revision` и `configurationVersion` в метке, оставить `cachedByFiles` на своём уровне |
 | S9 | `queryMetadataSource.readLayer` | Сохранить полный ключ `cacheKey:revision:fingerprint`, независимость A→B→A и обход `forMember` |
 
 Оба прежних обращения к `readyEntry` в `metadataComposition.ts` заменить вместе. Чтение предыдущего результата покрывает `peekReady`. При совпадении меток композиции перенос готовых свойств выполняет `copyReadyFrom` с фильтром `current.byKey.has(key)` и токеном. Владелец больше не проверяет поля служебной записи и не мутирует её.
 
 ## Завершение перехода
+
+До вывода `sharedMetadataRead.ts` перенести единственную проверку `checkCancellation` в `core/sourceError.ts` рядом с `SourceDataError`. Достаточен параметр `{ readonly isCancellationRequested: boolean }` без загрузки `vscode`. Сохранить класс, код `cancelled` и исходный текст ошибки. Использовать эту проверку в Host и обновить импорты шести клиентов — `metadataInventory`, `metadataObjectSource`, `metadataComposition`, `metadataConsumers`, `roleRightsSource` и `queryMetadataSource`. Предметные проверки отмены не зависят от внутренностей библиотеки.
 
 Вывести из проекта прежние точки входа `core/cache.ts`, `core/requests/sourceCache.ts` и `sources/metadata/sharedMetadataRead.ts`. Не оставлять старые импорты, совместимые реэкспорты или вторую реализацию. Перевести тесты и подмены в тех же изменениях. Предметные индексы, очереди, наборы зависимостей и одноразовые вычисления сохраняют назначение. Списки из аудита остаются историческими материалами.
