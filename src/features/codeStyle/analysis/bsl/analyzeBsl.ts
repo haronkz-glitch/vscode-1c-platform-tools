@@ -1,5 +1,5 @@
 import { freezeSnapshot } from '../../core/freezeSnapshot';
-import type { DependencySnapshot } from '../../core/types';
+import type { DependencySnapshot } from '../../contracts/targets';
 import { tokenize } from './tokenize';
 import type { BslAnalysisResult, BslBody, BslBodyKind, BslKeyword, BslToken } from './types';
 

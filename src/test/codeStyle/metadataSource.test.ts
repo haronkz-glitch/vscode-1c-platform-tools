@@ -9,28 +9,28 @@ import { isAdopted } from '../../features/metadata/isAdopted';
 import * as identity from '../../features/codeStyle/core/identity';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
-import * as targetData from '../../features/codeStyle/core/targetData';
-import * as projects from '../../features/codeStyle/sources/projectSource';
-import * as scopes from '../../features/codeStyle/sources/metadataTreeScope';
+import * as metadataPropertySelection from '../../features/codeStyle/core/metadata/metadataPropertySelection';
+import * as projects from '../../features/codeStyle/sources/project/projectSource';
+import * as scopes from '../../features/codeStyle/sources/metadata/metadataTreeScope';
 import * as schema from '../../features/metadata/mdSparrowSchemaVersion';
 import * as treeService from '../../features/metadata/metadataTreeService';
 import * as cache from '../../features/metadata/mdSparrowCache';
 import type { MdSparrowParams } from '../../features/metadata/mdSparrowParams';
 import { logger } from '../../shared/logger';
-import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
-import * as metadataInventory from '../../features/codeStyle/sources/metadataInventory';
-import * as metadataConsumers from '../../features/codeStyle/sources/metadataConsumers';
-import * as metadataComposition from '../../features/codeStyle/sources/metadataComposition';
-import * as metadataLayers from '../../features/codeStyle/sources/metadataLayers';
-import * as metadataObjectSource from '../../features/codeStyle/sources/metadataObjectSource';
-import * as metadataOwnership from '../../features/codeStyle/sources/metadataOwnership';
-import { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
-import * as roleRightsSource from '../../features/codeStyle/sources/roleRightsSource';
-import { CodeStyleEngine, type ConfigurationCache } from '../../features/codeStyle/core/engine';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import * as metadataInventory from '../../features/codeStyle/sources/metadata/metadataInventory';
+import * as metadataConsumers from '../../features/codeStyle/sources/metadata/composition/metadataConsumers';
+import * as metadataComposition from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
+import * as metadataLayers from '../../features/codeStyle/sources/metadata/composition/metadataLayers';
+import * as metadataObjectSource from '../../features/codeStyle/sources/metadata/metadataObjectSource';
+import * as sourceOwnership from '../../features/codeStyle/sources/project/sourceOwnership';
+import { QueryMetadataSource } from '../../features/codeStyle/sources/metadata/queries/queryMetadataSource';
+import * as roleRightsSource from '../../features/codeStyle/sources/metadata/rights/roleRightsSource';
+import { CodeStyleEngine, type ConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { environment, type Environment, rule, effective, token, deferred } from './helpers';
-import type { ConfigurationProperties, MetadataProperties } from '../../features/codeStyle/core/types';
+import type { ConfigurationProperties, MetadataProperties } from '../../features/codeStyle/contracts/targets';
 import type { MetadataSourceDto, ProjectMetadataTreeDto } from '../../features/metadata/metadataTreeService';
 // Load the unchanged provider with doubles only at the external tree/runtime boundary.
 async function isolatedProvider(e: Environment, loader?: typeof treeService.loadProjectMetadataTree) {
@@ -49,17 +49,17 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 	let read = async (op: unknown) => ({ exitCode: 0, stdout: op === 'cf-md-object-get' ? dto : '{"name":"Test","version":"1.0"}', stderr: '' });
 	const dependencies: Record<string, unknown> = {
 		'./metadataObjectSource': metadataObjectSource,
-		'./metadataComposition': metadataComposition,
-		'./metadataLayers': metadataLayers,
-		'./metadataConsumers': metadataConsumers,
-		'./metadataOwnership': metadataOwnership,
+		'./composition/metadataComposition': metadataComposition,
+		'./composition/metadataLayers': metadataLayers,
+		'./composition/metadataConsumers': metadataConsumers,
+		'../project/sourceOwnership': sourceOwnership,
 		'./metadataInventory': metadataInventory,
-		'./queryMetadataSource': { QueryMetadataSource },
-		'./roleRightsSource': roleRightsSource,
-		'../core/targetData': targetData,
-		'node:path': path, vscode, '../../../shared/projectLayout': layout,
-		'../../../shared/objectPaths': objectPaths, '../../metadata/isAdopted': { isAdopted },
-		'../../metadata/metadataTreeService': { MetadataTreeChangedError: treeService.MetadataTreeChangedError, loadProjectMetadataTree: loader ?? (async (_ctx: unknown, root: string,
+		'./queries/queryMetadataSource': { QueryMetadataSource },
+		'./rights/roleRightsSource': roleRightsSource,
+		'../../core/metadata/metadataPropertySelection': metadataPropertySelection,
+		'node:path': path, vscode, '../../../../shared/projectLayout': layout,
+		'../../../../shared/objectPaths': objectPaths, '../../../metadata/isAdopted': { isAdopted },
+		'../../../metadata/metadataTreeService': { MetadataTreeChangedError: treeService.MetadataTreeChangedError, loadProjectMetadataTree: loader ?? (async (_ctx: unknown, root: string,
 			cancellation: vscode.CancellationToken, captured: Map<string, string>, scope?: treeService.MetadataTreeScope) => {
 			for (const source of tree.sources) {
 				const entries = [source.configurationXmlRelativePath, ...source.groups.flatMap((group) => group.items.map((item) => item.relativePath))];
@@ -71,20 +71,20 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 			}
 			return load(cancellation, scope);
 		}) },
-		'../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => { runtimeCalls++; return {}; } },
-		'../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, params: Record<string, unknown>, options: {
+		'../../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => { runtimeCalls++; return {}; } },
+		'../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, params: Record<string, unknown>, options: {
 				cwd: string;
 				token: vscode.CancellationToken;
 			}) => { calls.push({ params, options }); return read(params.op); } },
-		'../core/sourceVersion': versions, '../../metadata/mdSparrowSchemaVersion': schema,
-		'../core/identity': identity, './projectSource': { ...projects, filePath: (uri: string) => {
+		'../../core/sourceVersion': versions, '../../../metadata/mdSparrowSchemaVersion': schema,
+		'../../core/identity': identity, '../project/projectSource': { ...projects, filePath: (uri: string) => {
 			parsed.push(uri);
 			return projects.filePath(uri);
 		} }, './metadataTreeScope': scopes,
 	};
 	const exports = await loadSubject<{
 		MetadataSourceProvider: typeof MetadataSourceProvider;
-	}>('sources/metadataSource.ts', dependencies);
+	}>('sources/metadata/metadataSource.ts', dependencies);
 	const provider = new exports.MetadataSourceProvider!(createMockExtensionContext(e.root));
 	return { provider, tree, calls, parsed, runtimeCalls: () => runtimeCalls, setLoad: (fn: typeof load) => { load = fn; }, setRead: (fn: typeof read) => { read = fn; } };
 }

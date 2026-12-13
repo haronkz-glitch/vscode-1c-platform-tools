@@ -1,6 +1,6 @@
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import type { QuerySemanticAnalysisResult, QuerySemanticFact, QuerySemanticPackage } from './semanticTypes';
-import type { QueryCondition, QueryScope } from './sourceResolutionTypes';
+import type { QueryCondition, QueryScope } from './resolution/sourceResolutionTypes';
 
 type Ready = Extract<QuerySemanticAnalysisResult, { status: 'ready' }>;
 

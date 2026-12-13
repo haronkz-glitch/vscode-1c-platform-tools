@@ -1,7 +1,8 @@
 import type {
-	CheckMode, CheckModeState, CodeStyleError, ProjectSettingsState, RuleDescriptor, RuleSettingsChange,
-	SourceSettingsChange, SourceSettingsState,
+	CheckMode, CheckModeState, ProjectSettingsState, RuleDescriptor, RuleSettingsChange, SourceSettingsChange,
+	SourceSettingsState,
 } from '../core/types';
+import type { CodeStyleError } from '../contracts/targets';
 import type { IssueReadResult } from '../core/resultsReadiness';
 
 export type JsonValue = null | string | number | boolean | readonly JsonValue[] | JsonObject;

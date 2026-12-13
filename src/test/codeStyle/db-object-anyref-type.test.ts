@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
-import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { freezeSnapshot, SourceDataError } from '../../features/codeStyle/core/sourceVersion';
 import { dbObjectAnyRefTypeRule as rule } from '../../features/codeStyle/rules/metadata/db-object-anyref-type.check';
 import { registerRules } from '../../features/codeStyle/rules/registerRules';

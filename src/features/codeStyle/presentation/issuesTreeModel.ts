@@ -1,7 +1,5 @@
-import {
-	RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type Issue, type IssueGrouping, type IssueGroupKey,
-	type IssueTreeBranch, type IssueTreeFileContext, type IssueTreeFileKey, type RuleDescriptor,
-} from '../core/types';
+import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type Issue } from '../contracts/diagnostics';
+import type { IssueGrouping, IssueGroupKey, IssueTreeBranch, IssueTreeFileContext, IssueTreeFileKey, RuleDescriptor } from '../core/types';
 import type { IssueFileMetadata } from './issueFileMetadata';
 
 export const GROUPS = { category: RULE_CATEGORIES, area: RULE_AREAS, severity: SEVERITIES };

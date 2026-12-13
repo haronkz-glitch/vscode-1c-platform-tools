@@ -1,14 +1,14 @@
 import * as assert from 'node:assert';
-import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
-import { comparePlatformToolsVersions, PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleVersions';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
+import { comparePlatformToolsVersions, PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { builtinRules, registerRules } from '../../features/codeStyle/rules/registerRules';
 import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { rule } from './helpers';
-import type { RuleDefinition } from '../../features/codeStyle/core/types';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 suite('Code Style: реестры', () => {
 	test('ID-039-01-0001: один плоский экспорт, Markdown и независимая рекомендация о платформе', () => {
 		const registry = new RuleRegistry();

@@ -3,8 +3,9 @@ import * as vscode from 'vscode';
 import { canonicalFileUri, compareText, targetKeyOf } from '../../features/codeStyle/core/identity';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import type { Issue, IssueTreeBranch, StoreChange } from '../../features/codeStyle/core/types';
-import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
+import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
+import type { IssueTreeBranch, StoreChange } from '../../features/codeStyle/core/types';
+import { fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { environment, type Environment } from './helpers';
 
 /** Full reads are the independent oracle for the small mutation fixtures only. */

@@ -6,10 +6,12 @@ import { gitCoverage } from './gitCoverage';
 import { stableHash } from './identity';
 import type { IssueStore } from './issueStore';
 import type { IssueReadState } from './resultsReadiness';
-import type { RuleRegistry } from './ruleRegistry';
+import type { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import type { ScanScheduler } from './scheduler';
 import type { SettingsProvider } from './settings';
-import type { CodeStyleError, Issue, RuleDescriptor, TargetDescriptor } from './types';
+import type { CodeStyleError, TargetDescriptor } from '../contracts/targets';
+import type { Issue } from '../contracts/diagnostics';
+import type { RuleDescriptor } from './types';
 
 interface IssueReadContext {
 	readonly instance: string;

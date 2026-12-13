@@ -5,7 +5,7 @@ import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { CodeStyleService } from '../../features/codeStyle/service';
-import { fileFingerprint } from '../../features/codeStyle/sources/bslSource';
+import { fileFingerprint } from '../../features/codeStyle/sources/bsl/bslSource';
 import { deferred, rule } from './helpers';
 
 /** Deliver this write to the same deduplicating handler used by the native watcher. */

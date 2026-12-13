@@ -6,16 +6,16 @@ import { logger } from '../../shared/logger';
 import * as paths from '../../shared/objectPaths';
 import * as adoption from '../../features/metadata/isAdopted';
 import * as cache from '../../features/metadata/mdSparrowCache';
-import * as effectiveProperties from '../../features/codeStyle/sources/metadataEffectiveProperties';
+import * as effectiveProperties from '../../features/codeStyle/sources/metadata/composition/metadataEffectiveProperties';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
-import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
-import { metadataSource } from '../../features/codeStyle/sources/metadataInventory';
-import * as ownership from '../../features/codeStyle/sources/metadataOwnership';
-import * as projects from '../../features/codeStyle/sources/projectSource';
-import * as dto from '../../features/codeStyle/sources/queryMetadataDto';
-import * as composition from '../../features/codeStyle/sources/queryMetadataComposition';
-import type { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import { metadataSource } from '../../features/codeStyle/sources/metadata/metadataInventory';
+import * as ownership from '../../features/codeStyle/sources/project/sourceOwnership';
+import * as projects from '../../features/codeStyle/sources/project/projectSource';
+import * as dto from '../../features/codeStyle/sources/metadata/queries/queryMetadataDto';
+import * as composition from '../../features/codeStyle/sources/metadata/queries/queryMetadataComposition';
+import type { QueryMetadataSource } from '../../features/codeStyle/sources/metadata/queries/queryMetadataSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, environment, type Environment, token } from './helpers';
 import { loadSubject } from './loadSubject';
@@ -42,19 +42,19 @@ async function querySource(e: Environment, dictionary?: {
 	const started = deferred<void>(), release = deferred<void>();
 	let reads = 0, cacheCalls = 0;
 	let addChart = false;
-	const subject = await loadSubject<{ QueryMetadataSource: typeof QueryMetadataSource }>('sources/queryMetadataSource.ts', {
-		'node:path': path, '../../../shared/logger': { logger }, '../../../shared/objectPaths': paths,
-		'../core/sourceError': errors, '../core/sourceVersion': versions, './projectSource': projects,
-		'./metadataOwnership': ownership, './metadataEffectiveProperties': effectiveProperties,
-		'./metadataInventory': { metadataSource },
+	const subject = await loadSubject<{ QueryMetadataSource: typeof QueryMetadataSource }>('sources/metadata/queries/queryMetadataSource.ts', {
+		'node:path': path, '../../../../../shared/logger': { logger }, '../../../../../shared/objectPaths': paths,
+		'../../../core/sourceError': errors, '../../../core/sourceVersion': versions, '../../project/projectSource': projects,
+		'../../project/sourceOwnership': ownership, '../composition/metadataEffectiveProperties': effectiveProperties,
+		'../metadataInventory': { metadataSource },
 		'./queryMetadataComposition': composition,
-		'../../metadata/isAdopted': adoption, '../../metadata/mdSparrowSchemaVersion': {},
-		'../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
+		'../../../../metadata/isAdopted': adoption, '../../../../metadata/mdSparrowSchemaVersion': {},
+		'../../../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
 		'./queryMetadataDto': { ...dto, readQueryMetadataNames: async () => {
 			if (dictionary && !await dictionary.read()) { return undefined; }
 			return { objects: new Map([[kind.ru.toLowerCase(), kind]]) };
 		} },
-		'../../metadata/mdSparrowCache': {
+		'../../../../metadata/mdSparrowCache': {
 			fileFingerprint: cache.fileFingerprint, runtimeSalt: async () => dictionary?.version() ?? 'test',
 			cachedByFiles: async (...args: Parameters<typeof cache.cachedByFiles>) => {
 				cacheCalls++;
@@ -63,7 +63,7 @@ async function querySource(e: Environment, dictionary?: {
 				return tables;
 			},
 		},
-		'../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async () => {
+		'../../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async () => {
 			reads++;
 			started.resolve();
 			await release.promise;

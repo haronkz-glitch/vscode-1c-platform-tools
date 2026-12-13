@@ -1,11 +1,11 @@
-import { isMetadataFile, roleRightsOwner } from '../sources/roleRightsPath';
+import { isMetadataFile, roleRightsOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
-import { filePath, fileUri, prepareProjectSources } from '../sources/projectSource';
+import { filePath, fileUri, prepareProjectSources } from '../sources/project/projectSource';
 import { canonicalFileUri, keyOfPath } from './identity';
 import type { ChangedTargets } from './checkScope';
-import {
-	SOURCE_KINDS, type CodeStyleError, type ProjectRef, type RuleDefinition, type ScanScope, type SourceKind, type TargetDescriptor,
-} from './types';
+import { SOURCE_KINDS, type CodeStyleError, type ProjectRef, type SourceKind, type TargetDescriptor } from '../contracts/targets';
+import type { RuleDefinition } from '../contracts/rule';
+import type { ScanScope } from './types';
 
 export function scanFileKind(file: string) {
 	if (/\.bsl$/i.test(file)) { return 'bsl'; }

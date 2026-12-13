@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { TargetDescriptor } from './types';
+import type { TargetDescriptor } from '../contracts/targets';
 
 export function stableHash(...parts: readonly string[]): string {
 	return stableHashParts(parts);

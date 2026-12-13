@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { existsSync } = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -36,7 +37,10 @@ async function launch() {
 		alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' } };
 	await build({ ...options, entryPoints: ['src/features/codeStyle/workers/workerEntry.ts'], outfile: worker });
 	// The same measurement runs against the isolated baseline and the new code.
-	const contents = await fs.readFile(path.join(__dirname, 'task16Measurement.cjs'), 'utf8');
+	let contents = await fs.readFile(path.join(__dirname, 'task16Measurement.cjs'), 'utf8');
+	if (!existsSync(path.join(source, 'src/features/codeStyle/sources/project/projectSource.ts'))) {
+		contents = contents.replace('sources/project/projectSource', 'sources/projectSource');
+	}
 	await build({ ...options, stdin: { contents, resolveDir: source }, external: ['vscode'], outfile: entry });
 	await runTests({ vscodeExecutablePath: path.resolve(executable), extensionDevelopmentPath: harness, extensionTestsPath: entry,
 		launchArgs: [path.resolve(fixture), '--disable-workspace-trust', '--disable-updates', '--skip-welcome',

@@ -6,8 +6,8 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { keyOfPath, stableHash, stableHashParts, targetCompare, targetKeyOf } from '../../features/codeStyle/core/identity';
-import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bslSource';
-import { ensureOwnedUri, fileUri, PreparedProjectSources, sourceRoots } from '../../features/codeStyle/sources/projectSource';
+import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bsl/bslSource';
+import { ensureOwnedUri, fileUri, PreparedProjectSources, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { environment, type Environment, token } from './helpers';
 suite('Code Style: BSL-источники', () => {
 	let e: Environment;

@@ -5,8 +5,8 @@ import { exportedRule, fingerprint, forgetRuleModule } from './ruleModule';
 import type * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
-import type { ModuleBinding } from '../core/ruleRegistry';
-import type { RuleDefinition } from '../core/types';
+import type { ModuleBinding } from '../core/requests/targetData';
+import type { RuleDefinition } from '../contracts/rule';
 import type { CodeStyleService } from '../service';
 import type { UserRuleStorage } from './userRuleStorage';
 

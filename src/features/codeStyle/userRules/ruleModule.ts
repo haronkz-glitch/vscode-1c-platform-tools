@@ -1,8 +1,8 @@
 import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { validateRule } from '../core/validateRule';
-import type { RuleDefinition } from '../core/types';
+import { validateRule } from '../core/ruleCatalog/validateRule';
+import type { RuleDefinition } from '../contracts/rule';
 
 export function forgetRuleModule(moduleId: string): void {
 	delete require.cache[moduleId];

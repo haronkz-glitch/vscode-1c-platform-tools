@@ -1,15 +1,17 @@
+import type { ProjectRef } from '../../features/codeStyle/contracts/targets';
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
 import * as util from 'node:util';
 import * as ruleOptionUpdate from '../../features/codeStyle/core/ruleOptionUpdate';
 import * as ruleSettingsLayers from '../../features/codeStyle/core/ruleSettingsLayers';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
-import { validOptionValue } from '../../features/codeStyle/core/validateRule';
-import * as types from '../../features/codeStyle/core/types';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
+import { validOptionValue } from '../../features/codeStyle/core/ruleCatalog/validateRule';
+import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
+import type * as types from '../../features/codeStyle/core/types';
 import * as identity from '../../features/codeStyle/core/identity';
-import { knownSettingsProject, sourceRoots } from '../../features/codeStyle/sources/projectSource';
-import { describeSources } from '../../features/codeStyle/sources/sourceSettings';
+import { knownSettingsProject, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
+import { describeSources } from '../../features/codeStyle/sources/project/sourceSettings';
 import { logger } from '../../shared/logger';
 import { deferred, environment, type Environment, rule } from './helpers';
 import { loadSubject } from './loadSubject';
@@ -24,13 +26,13 @@ suite('Code Style: настройки', () => {
 	let rules: RuleRegistry;
 	suiteSetup(async () => {
 		({ SettingsProvider: Provider } = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
-			vscode, '../../../shared/logger': { logger }, './types': types, './identity': identity, './validateRule': { validOptionValue },
+			vscode, '../../../shared/logger': { logger }, '../contracts/diagnostics': diagnostics, './identity': identity, './ruleCatalog/validateRule': { validOptionValue },
 			'node:util': util, './ruleOptionUpdate': ruleOptionUpdate, './ruleSettingsLayers': ruleSettingsLayers,
-			'../sources/sourceSettings': { resolveSettingsProject: async (root: string) => {
+			'../sources/project/sourceSettings': { resolveSettingsProject: async (root: string) => {
 				if (root !== e.root) { throw new Error('Проект отсутствует'); }
 				return e.project;
 			} },
-			'../sources/projectSource': { sourceRoots, knownSettingsProject: (root: string) => knownSettingsProject(root, {
+			'../sources/project/projectSource': { sourceRoots, knownSettingsProject: (root: string) => knownSettingsProject(root, {
 				complete: true, projects: [{ root: e.root, folder: e.root, name: 'Проект', subProject: false }],
 				candidates: [{ root: e.dir, folder: e.dir, name: 'Кандидат', kind: 'folder',
 					configuration: e.project.layout.configuration! }],
@@ -143,7 +145,7 @@ suite('Code Style: настройки', () => {
 		const missing = sourceKey + '.old', other = 'C:/a.b';
 		values[key] = { [other]: null, [project]: [missing] };
 		const applied: (readonly string[] | undefined)[] = [];
-		const apply = (_: types.ProjectRef, state: types.ProjectSettingsState) => { applied.push(state.disabledSources); };
+		const apply = (_: ProjectRef, state: types.ProjectSettingsState) => { applied.push(state.disabledSources); };
 		await Promise.all([
 			settings.updateSourceSettings(e.root, [{ sourceKey, enabled: false }], apply),
 			settings.updateRuleSettings(e.root, [{ ruleId: 'test-a', patch: { severity: 'hint' } }]),

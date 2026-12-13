@@ -10,7 +10,7 @@ import { loadSubject } from './loadSubject';
 import { checkRelatedRoles } from './relatedRolesFormats';
 import { checkRoleRightsFormat, metadataRuntime, metadataWriter, rightsXml, roleFixture } from './roleRightsFormats';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { checkMetadataObjects } from './metadataObjectsFormats';
 import { checkAdoptedFlags } from './adoptedFlagsFormats';
@@ -18,23 +18,25 @@ import { environment, type Environment, rule, token, deferred, effective } from 
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
-import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
-import * as projects from '../../features/codeStyle/sources/projectSource';
+import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { logger } from '../../shared/logger';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import type { ScanResult, ScanScope, SourceInventory, SourceKind, SourceProvider, TargetDescriptor } from '../../features/codeStyle/core/types';
+import type { ScanResult, ScanScope } from '../../features/codeStyle/core/types';
+import type { SourceInventory, SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
+import type { SourceKind, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
 suite('Code Style: Planner', () => {
 	let e: Environment;
 	let rules: RuleRegistry;
@@ -55,12 +57,12 @@ suite('Code Style: Planner', () => {
 			ScanPlanner: typeof ScanPlanner;
 		}>('core/scanPlanner.ts', {
 			vscode, '../../../shared/logger': { logger }, './identity': identity,
-			'../sources/projectSource': { ...projects, projectByExplicitRoot: async (root: string) => {
+			'../sources/project/projectSource': { ...projects, projectByExplicitRoot: async (root: string) => {
 				await resolving?.();
 				return root === e.root ? e.project : undefined;
 			} },
-			'../sources/sourceRegistry': { SourceRegistry }, './ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
-			'./engine': { CodeStyleEngine }, './issueStore': { IssueStore },
+			'../sources/sourceRegistry': { SourceRegistry }, './ruleCatalog/ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
+			'../execution/engine': { CodeStyleEngine }, './issueStore': { IssueStore },
 			'./scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);

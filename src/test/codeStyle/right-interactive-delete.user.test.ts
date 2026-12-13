@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import type { RuleContext, RuleDefinition } from '../../features/codeStyle/core/types';
+import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 

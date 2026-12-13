@@ -1,5 +1,6 @@
-import { PLATFORM_TOOLS_VERSION } from '../../core/ruleVersions';
-import type { RuleDefinition, RuleIssue } from '../../core/types';
+import { PLATFORM_TOOLS_VERSION } from '../../core/ruleCatalog/ruleVersions';
+import type { RuleDefinition } from '../../contracts/rule';
+import type { RuleIssue } from '../../contracts/diagnostics';
 import { readStoredFields, supportsStoredFields, supportsStoredObjectType } from './stored-field-types';
 
 export const dbObjectAnyRefTypeRule: RuleDefinition = {

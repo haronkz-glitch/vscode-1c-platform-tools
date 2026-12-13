@@ -1,4 +1,5 @@
-import type { CodeStyleError, RuleDefinition, SourceKind } from './types';
+import type { CodeStyleError, SourceKind } from '../contracts/targets';
+import type { RuleDefinition } from '../contracts/rule';
 
 interface FileGap {
 	readonly changedAt: number;

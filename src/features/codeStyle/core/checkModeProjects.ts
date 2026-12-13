@@ -5,18 +5,16 @@ import {
 	repositoryOwner, repositorySources, type GitDiscoveryResult,
 } from '../git/gitRepositories';
 import type { GitRepository, GitStatusProvider, GitStatusResult } from '../git/gitStatus';
-import { prepareProjectSources, sameOrUnderPathKey } from '../sources/projectSource';
-import { resolveSettingsProject } from '../sources/sourceSettings';
+import { prepareProjectSources, sameOrUnderPathKey } from '../sources/project/projectSource';
+import { resolveSettingsProject } from '../sources/project/sourceSettings';
 import { ChangedTargets, gitBranch, type CheckScope } from './checkScope';
 import { gitCoverage } from './gitCoverage';
 import { compareText, keyOfPath, projectKeyOf } from './identity';
 import type { IssueStore } from './issueStore';
 import type { ScanScheduler } from './scheduler';
 import type { SettingsProvider } from './settings';
-import type {
-	CheckMode, CheckModeState, CodeStyleError, ProjectGitSnapshot, ProjectRef, ProjectSettingsState,
-	RepositoryGitState, ScanResult, ScanScope,
-} from './types';
+import type { CheckMode, CheckModeState, ProjectGitSnapshot, ProjectSettingsState, RepositoryGitState, ScanResult, ScanScope } from './types';
+import type { CodeStyleError, ProjectRef } from '../contracts/targets';
 
 export type CheckModeGit = Pick<GitStatusProvider, 'discover' | 'status' | 'watch' | 'invalidate' | 'pending' | 'dispose'>;
 type DiscoveryFailure = GitDiscoveryResult['failures'][number];

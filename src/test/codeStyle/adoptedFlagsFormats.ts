@@ -1,8 +1,8 @@
 import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import type { ScanResult } from '../../features/codeStyle/core/types';
-import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
-import { fileUri } from '../../features/codeStyle/sources/projectSource';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import type { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';

@@ -1,5 +1,6 @@
 import * as path from 'node:path';
-import type { CheckMode, CodeStyleError, RepositoryGitState, SourceGitState, SourceSettingsEntry, SourceSettingsState } from '../core/types';
+import type { CheckMode, RepositoryGitState, SourceGitState, SourceSettingsEntry, SourceSettingsState } from '../core/types';
+import type { CodeStyleError } from '../contracts/targets';
 
 export interface SettingsMessage {
 	readonly kind: 'message';

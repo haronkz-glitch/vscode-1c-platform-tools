@@ -1,4 +1,4 @@
-import type { MetadataObjectIdentity } from '../../core/types';
+import type { MetadataObjectIdentity } from '../../contracts/targets';
 
 export interface MetadataIncomplete {
 	readonly key: string;

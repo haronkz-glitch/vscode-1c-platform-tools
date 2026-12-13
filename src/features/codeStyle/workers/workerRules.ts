@@ -1,8 +1,8 @@
 import { createRequire } from 'node:module';
-import { RuleRegistry } from '../core/ruleRegistry';
+import { RuleRegistry } from '../core/ruleCatalog/ruleRegistry';
 import { SourceDataError } from '../core/sourceError';
-import type { RuleRef } from '../core/targetData';
-import type { RuleDefinition } from '../core/types';
+import type { RuleRef } from '../core/requests/targetData';
+import type { RuleDefinition } from '../contracts/rule';
 import { registerRules } from '../rules/registerRules';
 import { exportedRule, fingerprint, forgetRuleModule } from '../userRules/ruleModule';
 

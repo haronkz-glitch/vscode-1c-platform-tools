@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { tryDecodeUtf8Bom } from '../../features/codeStyle/sources/bslDecoding';
+import { tryDecodeUtf8Bom } from '../../features/codeStyle/sources/bsl/bslDecoding';
 
 const bom = Buffer.from([0xef, 0xbb, 0xbf]);
 const utf8Bom = (text: string): Buffer => Buffer.concat([bom, Buffer.from(text)]);

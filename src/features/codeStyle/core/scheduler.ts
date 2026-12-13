@@ -1,9 +1,10 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { projectKeyOf } from './identity';
-import type { CodeStyleError, ScanPair, ScanResult, ScanScope, SourceKind } from './types';
+import type { CodeStyleError, SourceKind } from '../contracts/targets';
+import type { ScanPair, ScanResult, ScanScope } from './types';
 import { ScanPlanner } from './scanPlanner';
-import { RuleRegistry } from './ruleRegistry';
+import { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import { IssueStore } from './issueStore';
 
 const log = logger.scope('code-style');

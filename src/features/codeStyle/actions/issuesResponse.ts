@@ -1,5 +1,5 @@
 import type { StructuredCommandResult } from '../../../shared/commandExecutionTypes';
-import type { CodeStyleError } from '../core/types';
+import type { CodeStyleError } from '../contracts/targets';
 import type { JsonObject, JsonValue } from './types';
 
 export const ISSUE_DATA_LIMIT = 95_000;

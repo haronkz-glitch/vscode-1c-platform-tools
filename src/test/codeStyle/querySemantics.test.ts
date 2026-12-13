@@ -5,10 +5,10 @@ import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/an
 import { incompleteType, resolveValueType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { ReadQueryFieldType } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
 import { combineQueryFacts } from '../../features/codeStyle/analysis/sdbl/combineQueryFacts';
-import type { QueryDirectBindings } from '../../features/codeStyle/analysis/sdbl/resolveQueryFields';
+import type { QueryDirectBindings } from '../../features/codeStyle/analysis/sdbl/resolution/resolveQueryFields';
 import { QUERY_SEMANTIC_FACTS, type QueryMetadataAnalysisResult, type QuerySemanticAnalysisResult,
 	type QuerySemanticFact } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
-import type { QueryCondition, QueryFieldBinding } from '../../features/codeStyle/analysis/sdbl/sourceResolutionTypes';
+import type { QueryCondition, QueryFieldBinding } from '../../features/codeStyle/analysis/sdbl/resolution/sourceResolutionTypes';
 import { analyzeNames, balance, conflicts, goods, itemRef, items, pairedSources, partnerRef,
 	partners, queryLiteral, queryModule, rangeText, readSchema, turnovers, uri } from './queryNameFixture';
 import { readVirtualTableFixture } from './virtualTableFiltersFixture';

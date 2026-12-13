@@ -1,0 +1,157 @@
+import * as path from 'node:path';
+import type * as vscode from 'vscode';
+import { isMetadataObjectType } from '../../../metadata/metadataObjectPaths';
+import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
+import { persistedVersion, SourceDataError } from '../../core/sourceVersion';
+import { compareText } from '../../core/stableIdentity';
+import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
+import type { MetadataObjectListResult } from '../../contracts/metadata';
+import type { MetadataSourceProvider } from './metadataSource';
+import { bslSource } from '../project/sourceOwnership';
+import { filePath, fileUri, prepareProjectSources, sameFile } from '../project/projectSource';
+import { checkCancellation, shared, type Entry } from './sharedMetadataRead';
+
+type Token = vscode.CancellationToken;
+type FileVersion = (uri: string) => Promise<string>;
+export type Item = { target: TargetDescriptor; object: MetadataObjectIdentity };
+export type Index = { byKey: Map<string, Item>; byName: Map<string, Item | undefined> };
+type Inventory = Index & {
+	root?: Item;
+	complete: boolean;
+	objectsComplete: boolean;
+	lists: Map<string, MetadataObjectListResult>;
+};
+
+export function stale(): never {
+	throw new SourceDataError('staleSource', 'Состав метаданных или исходные данные изменились во время чтения.');
+}
+
+export function completeForKind(kind: string, objectsComplete: boolean, inventoryComplete: boolean): boolean {
+	return objectsComplete && (kind !== 'DefinedType' || inventoryComplete);
+}
+
+export function metadataSource(project: ProjectRef, target: TargetDescriptor, paths = prepareProjectSources(project)): SourceRef | undefined {
+	const file = filePath(target.uri);
+	const source = file && paths.sourceForFile(file);
+	if (!source || !target.metadata || target.metadata.schemaSupported === false || !sameFile(file, target.metadata.objectFile) ||
+		target.sourceKind !== 'metadata' || target.projectKey !== project.key || source.key !== target.sourceKey ||
+		!sameFile(source.entry, target.metadata.configurationFile) || (source.kind !== 'configuration' && source.kind !== 'extension')) {
+		return undefined;
+	}
+	return source;
+}
+
+export function resolve(index: Index, ref: MetadataObjectRef): Item | undefined {
+	if (typeof ref === 'string') { return index.byName.get(ref.toLowerCase()); }
+	const item = ref && index.byKey.get(ref.targetKey);
+	return item && item.object.sourceKey === ref.sourceKey ? item : undefined;
+}
+
+export function order(a: MetadataObjectIdentity, b: MetadataObjectIdentity): number {
+	return compareText(a.fullName, b.fullName) || compareText(a.targetKey, b.targetKey);
+}
+
+export function topLevel(source: SourceRef, target: TargetDescriptor): boolean {
+	const segments = path.relative(source.root, target.metadata!.objectFile).split(path.sep);
+	return segments.length === (source.format === 'edt' ? 3 : 2);
+}
+
+export function addItem(index: Index, item: Item): void {
+	const { targetKey, fullName } = item.object;
+	if (index.byKey.has(targetKey)) { return; }
+	index.byKey.set(targetKey, item);
+	const name = fullName.toLowerCase();
+	index.byName.set(name, index.byName.has(name) ? undefined : item);
+}
+
+export class MetadataInventory {
+	private readonly sources = new WeakMap<ProjectRef, Map<string, Entry<Inventory>>>();
+
+	constructor(private readonly provider: MetadataSourceProvider, private readonly revision: (projectKey: string) => number) {}
+
+	async list(project: ProjectRef, target: TargetDescriptor, kind: string, fileVersion: FileVersion, token: Token): Promise<MetadataObjectListResult> {
+		const source = metadataSource(project, target) ?? bslSource(project, target);
+		if (!source) { return { status: 'skipped', reason: 'Источник метаданных недоступен.' }; }
+		if (source.kind !== 'configuration' && source.kind !== 'extension') {
+			return { status: 'skipped', reason: 'У источника нет локального состава метаданных.' };
+		}
+		const local = await this.local(project, source, fileVersion, token);
+		const cached = local.lists.get(kind);
+		if (cached) { return cached; }
+		const objects: MetadataObjectIdentity[] = [];
+		for (const { object, target } of local.byKey.values()) {
+			checkCancellation(token);
+			if (object.kind === kind && topLevel(source, target)) { objects.push(object); }
+		}
+		if (!objects.length && !isMetadataObjectType(kind)) {
+			return { status: 'skipped', reason: 'Неизвестный вид метаданных.' };
+		}
+		objects.sort(order);
+		const result: MetadataObjectListResult = completeForKind(kind, local.objectsComplete, local.complete) ? { status: 'ready', objects, complete: true } :
+			{ status: 'ready', objects, complete: false, incomplete: { key: 'metadata-inventory', reason: 'Не подтверждён состав источника.' } };
+		local.lists.set(kind, result);
+		return result;
+	}
+
+	async resolveRole(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef, fileVersion: FileVersion,
+		token: Token): Promise<TargetDescriptor | undefined> {
+		const source = metadataSource(project, target);
+		if (!source) { return undefined; }
+		const item = resolve(await this.local(project, source, fileVersion, token), ref);
+		return item?.object.kind === 'Role' ? item.target : undefined;
+	}
+
+	private async local(project: ProjectRef, source: SourceRef, fileVersion: FileVersion, token: Token): Promise<Inventory> {
+		checkCancellation(token);
+		const revision = this.revision(project.key);
+		const version = await fileVersion(fileUri(source.entry));
+		return this.get(project, source, version, revision, token);
+	}
+
+	async get(project: ProjectRef, source: SourceRef, version: string, revision: number, token: Token): Promise<Inventory> {
+		let cache = this.sources.get(project);
+		if (!cache) { this.sources.set(project, cache = new Map()); }
+		const verify = async () => {
+			checkCancellation(token);
+			if (await persistedVersion(fileUri(source.entry)) !== version || revision !== this.revision(project.key)) { stale(); }
+			checkCancellation(token);
+		};
+		await verify();
+		const result = await shared(cache, source.key, revision + ':' + version, token, async token => {
+			const sourceKeys = [source.key];
+			let inventory = await this.provider.fullInventoryCovering(project, sourceKeys, revision);
+			checkCancellation(token);
+			if (!inventory?.targets.some(item => item.isSourceRoot && item.sourceKey === source.key && item.metadata?.configurationVersion === version)) {
+				inventory = await this.provider.enumerate(project, { sourceKeys }, token);
+			}
+			checkCancellation(token);
+			if (inventory.errors.some(error => error.code === 'sourceInventoryChanged')) { stale(); }
+			const failure = inventory.errors.find(error => error.code !== 'metadataSchemaUnsupported' &&
+				error.code !== 'metadataRootNotEnumerated' && error.code !== 'metadataTypeDefinitionMissing');
+			if (failure) { throw new SourceDataError('sourceReadFailed', failure.message); }
+			const index: Inventory = { byKey: new Map(), byName: new Map(), complete: inventory.complete, lists: new Map(),
+				objectsComplete: inventory.complete || inventory.errors.length > 0 &&
+					inventory.errors.every(error => error.code === 'metadataTypeDefinitionMissing') };
+			const paths = prepareProjectSources(project);
+			for (const target of inventory.targets) {
+				checkCancellation(token);
+				const { sourceKey, targetKey, objectType: kind, name, uri } = target;
+				if (sourceKey !== source.key) { continue; }
+				if (!kind || !name || metadataSource(project, target, paths)?.key !== source.key) {
+					index.complete = index.objectsComplete = false;
+					continue;
+				}
+				if (target.metadata?.configurationVersion !== version) { stale(); }
+				const fullName = kind + '.' + name;
+				const displayName = (queryTableObjectKind(kind)?.ru ?? kind) + '.' + name;
+				const item = { target, object: { sourceKey, targetKey, kind, name, fullName, displayName, uri } };
+				if (target.isSourceRoot) { index.root = item; }
+				else { addItem(index, item); }
+			}
+			if (!index.root) { index.complete = index.objectsComplete = false; }
+			return index;
+		}, value => value.complete);
+		await verify();
+		return result;
+	}
+}

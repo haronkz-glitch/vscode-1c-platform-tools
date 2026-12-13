@@ -1,8 +1,9 @@
 import { parentPort, threadId, workerData } from 'node:worker_threads';
 import type { CancellationToken, Disposable } from 'vscode';
 import { SourceDataError } from '../core/sourceError';
-import { isDecodedBslTarget, validBslInput, type Assignment, type Execute, type HostMessage, type ReadSource,
-	type SourceValue, type WorkerBslTiming, type WorkerIdentity, type WorkerMessage } from './workerProtocol';
+import type { RequestSource, SourceValue } from '../core/requests/targetData';
+import { isDecodedBslTarget, validBslInput, type Assignment, type Execute, type HostMessage,
+	type WorkerBslTiming, type WorkerIdentity, type WorkerMessage } from './workerProtocol';
 
 class FlagToken implements CancellationToken {
 	private readonly listeners = new Set<() => void>();
@@ -70,7 +71,7 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			if (response.ok) { read.resolve(response.value); }
 			else { read.reject(new SourceDataError(response.error.code, response.error.message)); }
 		} };
-		const source: ReadSource = (ruleId, request) => {
+		const source: RequestSource = (ruleId, request) => {
 			const at = msg.measure ? performance.now() : 0;
 			const read = new Promise<SourceValue>((resolve, reject) => {
 				if (current?.id !== taskId || targetToken.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }

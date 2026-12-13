@@ -11,8 +11,8 @@ import type { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import type { SettingsProvider } from '../../features/codeStyle/core/settings';
 import type { CheckMode, ProjectSettingsState } from '../../features/codeStyle/core/types';
 import type { GitRepository, GitStatusResult } from '../../features/codeStyle/git/gitStatus';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
-import { filePath, fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { filePath, fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { deferred, effective, environment, token, type Environment } from './helpers';
 
 const repositoryOf = (root: string) => ({ key: keyOfPath(root), root });

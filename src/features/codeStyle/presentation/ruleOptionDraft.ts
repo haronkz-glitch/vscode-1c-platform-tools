@@ -1,5 +1,5 @@
-import type { EffectiveRuleSettings, RuleOptionDefinition } from '../core/types';
-import { validOptionValue } from '../core/validateRule';
+import type { EffectiveRuleSettings, RuleOptionDefinition } from '../contracts/rule';
+import { validOptionValue } from '../core/ruleCatalog/validateRule';
 import type { SettingsRuleNode } from './settingsTreeModel';
 
 type Value = EffectiveRuleSettings['options'][string];

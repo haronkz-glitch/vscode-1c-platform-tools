@@ -1,8 +1,8 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { compareText, keyOfPath } from '../core/identity';
-import type { ProjectRef, SourceRef } from '../core/types';
-import { prepareProjectSources, sameOrUnderPathKey } from '../sources/projectSource';
+import type { ProjectRef, SourceRef } from '../contracts/targets';
+import { prepareProjectSources, sameOrUnderPathKey } from '../sources/project/projectSource';
 import { gitLine, runGit } from './gitCommands';
 import type { GitRepository } from './gitStatus';
 

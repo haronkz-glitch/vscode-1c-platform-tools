@@ -3,10 +3,10 @@ import type { Parser } from 'web-tree-sitter';
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import { SourceDataError } from '../../core/sourceError';
 import type { BslAnalysisResult } from '../bsl/types';
-import { adaptQuery } from './adaptQuery';
-import { extractQueryLiterals } from './extractQueryLiterals';
-import { createSdblParser } from './parser';
-import type { QueryAnalysisResult, QueryModel } from './types';
+import { adaptQuery } from './syntax/adaptQuery';
+import { extractQueryLiterals } from './syntax/extractQueryLiterals';
+import { createSdblParser } from './syntax/parser';
+import type { QueryAnalysisResult, QueryModel } from './syntax/types';
 
 /**
  * @param bsl Результат анализа сохранённого модуля.

@@ -1,8 +1,9 @@
-import { isMetadataFile, roleRightsOwner } from '../sources/roleRightsPath';
+import { isMetadataFile, roleRightsOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
-import { filePath, fileUri, prepareProjectSources, sameOrUnderPathKey } from '../sources/projectSource';
+import { filePath, fileUri, prepareProjectSources, sameOrUnderPathKey } from '../sources/project/projectSource';
 import { keyOfPath } from './identity';
-import type { CheckMode, CodeStyleError, ProjectGitSnapshot, ProjectRef, RepositoryGitState, SourceKind, SourceRef, TargetDescriptor } from './types';
+import type { CheckMode, ProjectGitSnapshot, RepositoryGitState } from './types';
+import type { CodeStyleError, ProjectRef, SourceKind, SourceRef, TargetDescriptor } from '../contracts/targets';
 
 export interface CheckScope {
 	readonly mode?: CheckMode;

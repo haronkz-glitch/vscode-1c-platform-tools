@@ -2,7 +2,8 @@ import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import type { RuleCheckResult, RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
+import type { RuleCheckResult, RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
+import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { ruleCancellation } from './ruleCancellation';
 

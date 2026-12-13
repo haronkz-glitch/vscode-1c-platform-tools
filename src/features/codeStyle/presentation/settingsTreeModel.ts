@@ -1,4 +1,5 @@
-import type { CheckModeState, EffectiveRuleSettings, ProjectSettings, RuleDescriptor } from '../core/types';
+import type { CheckModeState, ProjectSettings, RuleDescriptor } from '../core/types';
+import type { EffectiveRuleSettings } from '../contracts/rule';
 import { GROUPS, type GroupKey, type Grouping } from './issuesTreeModel';
 import { gitErrorMessages, type ScopeSection, type SettingsMessage, type SourceGroup, type SourceLeaf } from './sourceSettingsTree';
 

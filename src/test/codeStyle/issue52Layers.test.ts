@@ -1,9 +1,9 @@
 import * as assert from 'node:assert/strict';
 import { declaredMembers } from '../../features/codeStyle/analysis/metadata/metadataMembers';
 import type { QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
-import type { MetadataGroup } from '../../features/codeStyle/sources/metadataComposition';
-import { effectiveProperties, publicProperties } from '../../features/codeStyle/sources/metadataEffectiveProperties';
-import { composeQueryTables } from '../../features/codeStyle/sources/queryMetadataComposition';
+import type { MetadataGroup } from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
+import { effectiveProperties, publicProperties } from '../../features/codeStyle/sources/metadata/composition/metadataEffectiveProperties';
+import { composeQueryTables } from '../../features/codeStyle/sources/metadata/queries/queryMetadataComposition';
 
 const text = { types: ['xs:string'] };
 const number = { types: ['xs:decimal'] };

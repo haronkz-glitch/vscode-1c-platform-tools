@@ -1,11 +1,13 @@
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import type { ConfigurationProperties, MetadataProperties, RuleContext, SourceProvider, TargetDescriptor } from '../../features/codeStyle/core/types';
+import type { ConfigurationProperties, MetadataProperties, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
+import type { RuleContext } from '../../features/codeStyle/contracts/rule';
+import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
 import { commonModuleTypeRule } from '../../features/codeStyle/rules/metadata/common-module-type.check';
-import { fileUri, sourceRoots } from '../../features/codeStyle/sources/projectSource';
+import { fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { unusedContextMethods, effective, environment, token, type Environment } from './helpers';
 import { ruleCancellation } from './ruleCancellation';
 

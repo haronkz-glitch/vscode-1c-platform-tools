@@ -1,8 +1,10 @@
 import { COMMON_MODULES_DIRECTORY } from '../../../../shared/objectPaths';
 import { isAdopted } from '../../../metadata/isAdopted';
-import { PLATFORM_TOOLS_VERSION } from '../../core/ruleVersions';
+import { PLATFORM_TOOLS_VERSION } from '../../core/ruleCatalog/ruleVersions';
 import { SourceDataError } from '../../core/sourceError';
-import type { PropertyDifference, RuleDefinition, TargetDescriptor } from '../../core/types';
+import type { PropertyDifference } from '../../contracts/diagnostics';
+import type { RuleDefinition } from '../../contracts/rule';
+import type { TargetDescriptor } from '../../contracts/targets';
 
 const PROPERTIES = [
 	{ key: 'clientManagedApplication', label: 'Клиент (управляемое приложение)' },

@@ -1,8 +1,8 @@
 import { AsyncResource } from 'node:async_hooks';
 import { Worker } from 'node:worker_threads';
 import type { CancellationToken, Disposable } from 'vscode';
-import type { Assignment, ExecuteTarget, HostMessage, ReadSource, WorkerIdentity, WorkerMessage,
-	WorkerResult, WorkerTiming } from './workerProtocol';
+import type { ExecuteTarget, RequestSource, WorkerResult } from '../core/requests/targetData';
+import type { Assignment, HostMessage, WorkerIdentity, WorkerMessage, WorkerTiming } from './workerProtocol';
 import { restoreResult, validBslInput, validBslRead, validRequest, validResultPairs } from './workerProtocol';
 
 export const WORKER_COUNT = 4;
@@ -140,7 +140,7 @@ export class WorkerPool {
 	}
 
 	execute(task: ExecuteTarget, token: CancellationToken, ruleToken: (id: string) => CancellationToken,
-		source: ReadSource): Promise<WorkerResult> {
+		source: RequestSource): Promise<WorkerResult> {
 		if (this.unavailable) { return Promise.reject(this.unavailable); }
 		if (!validBslInput(task)) { return Promise.reject(failed('Некорректный план чтения BSL.')); }
 		const slot = this.slots.find(({ instance }) => instance?.ready && !instance.active);

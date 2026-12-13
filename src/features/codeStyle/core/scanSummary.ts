@@ -1,6 +1,7 @@
 import { canonicalFileUri } from './identity';
 import { gitErrorKey, isGitError } from './gitCoverage';
-import type { CodeStyleError, IssueFilter, IssueQueryResult, PairState, RuleSummary, ScanResult, SourceKind } from './types';
+import type { CodeStyleError, SourceKind } from '../contracts/targets';
+import type { IssueFilter, IssueQueryResult, PairState, RuleSummary, ScanResult } from './types';
 
 type States = IssueQueryResult['pairStates'];
 interface ScanContext {

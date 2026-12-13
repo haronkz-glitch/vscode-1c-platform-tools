@@ -1,5 +1,5 @@
 import { compareText } from '../core/stableIdentity';
-import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from '../core/types';
+import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from '../contracts/diagnostics';
 import { createIssueReader, issueFilterFields, type IssueFilterKey, type IssueRequest } from './issuesOperations';
 import { objectFields } from './json';
 import type { ActionDefinition, JsonObject, JsonValue } from './types';

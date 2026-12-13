@@ -1,7 +1,8 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import type { RuleContext, RuleIssue } from '../../features/codeStyle/core/types';
+import type { RuleContext } from '../../features/codeStyle/contracts/rule';
+import type { RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { bspContext, type ModuleFixture } from './bspRuleHelpers';
 import { token } from './helpers';

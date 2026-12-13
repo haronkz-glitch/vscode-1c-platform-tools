@@ -7,7 +7,7 @@ const { CodeStyleService } = require('./src/features/codeStyle/service');
 const { WorkerPool, WORKER_COUNT } = require('./src/features/codeStyle/workers/workerPool');
 const { UserRuleLoader } = require('./src/features/codeStyle/userRules/userRuleLoader');
 const { UserRuleStorage } = require('./src/features/codeStyle/userRules/userRuleStorage');
-const { projectByExplicitRoot, sourceRoots } = require('./src/features/codeStyle/sources/projectSource');
+const { projectByExplicitRoot, sourceRoots } = require('./src/features/codeStyle/sources/project/projectSource');
 const { stopMdSparrowResidents } = require('./src/features/metadata/mdSparrowRunner');
 const { createMockExtensionContext } = require('./src/test/fixtures/mocks/vscodeMocks');
 

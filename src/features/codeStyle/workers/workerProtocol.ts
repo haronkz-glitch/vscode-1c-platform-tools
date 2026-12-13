@@ -1,13 +1,14 @@
 import { isAbsolute } from 'node:path';
-import { completeIssue, validIssueLocation } from '../core/completeIssue';
-import { validUnchecked } from '../core/normalizeIssues';
-import { validRoleRightsSelection } from '../core/roleRights';
-import { metadataIdentifier, validMembersSelection, validMetadataRef, validMetadataTypeAddress, validPropertiesSelection, validTypeDescription } from '../core/targetData';
+import { completeIssue, validIssueLocation } from '../execution/completeIssue';
+import { validUnchecked } from '../execution/normalizeIssues';
+import { validRoleRightsSelection } from '../core/metadata/roleRights';
+import { metadataIdentifier } from '../core/metadata/metadataPropertySelection';
+import {
+	validMembersSelection, validMetadataRef, validMetadataTypeAddress, validPropertiesSelection, validTypeDescription,
+} from '../core/requests/metadataRequest';
 import type { CompactIssue, DecodedBslTarget, ExecuteTarget, RequestSource, SourceRequest, SourceValue,
-	WorkerBslReadReceipt, WorkerPair, WorkerResult } from '../core/targetData';
+	WorkerBslReadReceipt, WorkerPair, WorkerResult } from '../core/requests/targetData';
 import type { CancellationToken } from 'vscode';
-
-export type { ExecuteTarget, RequestSource as ReadSource, SourceRequest, SourceValue, WorkerPair, WorkerResult } from '../core/targetData';
 
 export interface WorkerIdentity {
 	readonly generation: number;

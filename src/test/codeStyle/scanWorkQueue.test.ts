@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import * as asyncHooks from 'node:async_hooks';
 import * as vscode from 'vscode';
-import * as types from '../../features/codeStyle/core/types';
+import * as targets from '../../features/codeStyle/contracts/targets';
 import { ScanWorkQueue, workCancelled } from '../../features/codeStyle/core/scanWorkQueue';
 import { deferred, token } from './helpers';
 import { loadSubject } from './loadSubject';
@@ -20,7 +20,7 @@ suite('Code Style: общий диспетчер', () => {
 				prepare: deferred<void>(), started: deferred<void>(), compute: deferred<void>(), commit: deferred<void>(),
 			}));
 			const order: number[] = [], allSlots = deferred<void>(), ninth = deferred<void>();
-			const submit = (id: number, kind: types.SourceKind) => queue.run('project-' + id % 2, kind, 8, token, async () => {
+			const submit = (id: number, kind: targets.SourceKind) => queue.run('project-' + id % 2, kind, 8, token, async () => {
 				admitted++;
 				if (admitted === 8) { allSlots.resolve(); }
 				if (id === 8) { ninth.resolve(); }
@@ -174,7 +174,7 @@ suite('Code Style: общий диспетчер', () => {
 		const queue = new ScanWorkQueue();
 		const gates = [deferred<void>(), deferred<void>(), deferred<void>()];
 		const active: string[] = [];
-		const add = (id: string, kind: types.SourceKind, limit: number, gate?: Promise<void>) =>
+		const add = (id: string, kind: targets.SourceKind, limit: number, gate?: Promise<void>) =>
 			queue.run(id, kind, limit, token, async () => {
 				active.push(id);
 				await gate;
@@ -223,7 +223,7 @@ suite('Code Style: общий диспетчер', () => {
 	test('ID-012-06-0018: порции общего pump уступают event loop, один pump запланирован', async () => {
 		const scheduled = new Set<NodeJS.Immediate>();
 		const subject = await loadSubject<typeof import('../../features/codeStyle/core/scanWorkQueue')>('core/scanWorkQueue.ts', {
-			'node:async_hooks': asyncHooks, './types': types,
+			'node:async_hooks': asyncHooks, '../contracts/targets': targets,
 		}, {
 			setImmediate: (callback: () => void) => {
 				assert.equal(scheduled.size, 0);

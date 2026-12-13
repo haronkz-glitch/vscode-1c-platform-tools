@@ -1,4 +1,5 @@
-import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type CheckMode } from '../core/types';
+import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from '../contracts/diagnostics';
+import type { CheckMode } from '../core/types';
 import { objectFields } from './json';
 import {
 	readSettings, setCheckMode, setRules, setSources, SOURCE_GROUPS,

@@ -8,8 +8,10 @@ import { registerActions } from '../../features/codeStyle/actions/registerAction
 import type { ActionContext, ActionResult } from '../../features/codeStyle/actions/types';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
-import type { Issue, RuleDescriptor, TargetDescriptor } from '../../features/codeStyle/core/types';
-import { fileUri } from '../../features/codeStyle/sources/projectSource';
+import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
+import type { RuleDescriptor } from '../../features/codeStyle/core/types';
+import type { TargetDescriptor } from '../../features/codeStyle/contracts/targets';
+import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { effective, rule } from './helpers';
 
 const references = [{ title: '№ 469 — Стандарт', url: 'https://example.invalid/rule', points: ['1.2', '3.2'] }];

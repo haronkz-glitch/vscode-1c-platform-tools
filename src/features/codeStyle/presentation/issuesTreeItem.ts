@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { metadataSvgIcon } from '../../metadata/metadataTreeIcons';
-import type { Issue, IssueLocation } from '../core/types';
+import type { Issue, IssueLocation } from '../contracts/diagnostics';
 import { objectDisplayNode, type IssuesTreeNode } from './issuesTreeModel';
 import { groupIcon, groups, ruleTooltip } from './rulePresentation';
 

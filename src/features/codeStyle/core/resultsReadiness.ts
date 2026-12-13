@@ -1,7 +1,7 @@
 import { performance } from 'node:perf_hooks';
-import type {
-	CheckMode, CodeStyleError, Issue, PairState, ProjectRef, ProjectSettings, RuleDescriptor, TargetDescriptor,
-} from './types';
+import type { CheckMode, PairState, ProjectSettings, RuleDescriptor } from './types';
+import type { CodeStyleError, ProjectRef, TargetDescriptor } from '../contracts/targets';
+import type { Issue } from '../contracts/diagnostics';
 
 export interface IssueReadSnapshot {
 	readonly revision: string;

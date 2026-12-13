@@ -1,8 +1,8 @@
 import * as assert from 'node:assert/strict';
 import { declareType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
-import { validPropertiesSelection } from '../../features/codeStyle/core/targetData';
-import type { MetadataPropertiesSelection } from '../../features/codeStyle/core/types';
-import { composeQueryTables } from '../../features/codeStyle/sources/queryMetadataComposition';
+import { validPropertiesSelection } from '../../features/codeStyle/core/requests/metadataRequest';
+import type { MetadataPropertiesSelection } from '../../features/codeStyle/contracts/metadata';
+import { composeQueryTables } from '../../features/codeStyle/sources/metadata/queries/queryMetadataComposition';
 import { fixture } from './composition53Fixture';
 import { environment, token, type Environment } from './helpers';
 

@@ -1,8 +1,8 @@
-import type { QueryColumns, QueryNameProblem, QueryScope } from './sourceResolutionTypes';
-import type { QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from './queryValueFacts';
-import type { QueryAnalysisResult, QueryIdentifier, QueryIndexSet, QueryModel, QueryPackage } from './types';
+import type { QueryColumns, QueryNameProblem, QueryScope } from './resolution/sourceResolutionTypes';
+import type { QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from './values/queryValueFacts';
+import type { QueryAnalysisResult, QueryIdentifier, QueryIndexSet, QueryModel, QueryPackage } from './syntax/types';
 
-export type { QueryColumnDetail, QueryColumns, QueryNameCandidate, QueryNameProblem, QueryNameSection } from './sourceResolutionTypes';
+export type { QueryColumnDetail, QueryColumns, QueryNameCandidate, QueryNameProblem, QueryNameSection } from './resolution/sourceResolutionTypes';
 export type { QueryTableField, QueryTableParameter, QueryTableSchema } from './queryTableSchema';
 
 export const QUERY_SEMANTIC_FACTS = ['nameProblems', 'conditions', 'memberAccesses', 'expressionBindings', 'selects'] as const;

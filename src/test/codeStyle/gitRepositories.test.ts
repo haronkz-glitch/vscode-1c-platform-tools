@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { keyOfPath } from '../../features/codeStyle/core/identity';
 import * as repositories from '../../features/codeStyle/git/gitRepositories';
 import * as commands from '../../features/codeStyle/git/gitCommands';
-import * as sources from '../../features/codeStyle/sources/projectSource';
+import * as sources from '../../features/codeStyle/sources/project/projectSource';
 import type { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { resolveProjectLayout, invalidateProjectLayout } from '../../shared/projectLayout';
 import { fixtureGitProvider, git, initGit, loadGitDiscovery, task20Project } from './task20Fixtures';

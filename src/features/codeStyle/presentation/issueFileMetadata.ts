@@ -11,9 +11,10 @@ import {
 import { METADATA_OBJECT_SECTION_SOURCES_BY_TYPE, normalizeMetadataObjectType } from '../../metadata/metadataObjectSectionProfiles';
 import { metadataNodeIconName, metadataObjectIconName } from '../../metadata/metadataTreeIcons';
 import { keyOfPath } from '../core/identity';
-import type { IssueTreeFileContext, ProjectRef, SourceSettingsEntry } from '../core/types';
-import { filePath, prepareProjectSources, type PreparedProjectSources } from '../sources/projectSource';
-import { describeSources } from '../sources/sourceSettings';
+import type { IssueTreeFileContext, SourceSettingsEntry } from '../core/types';
+import type { ProjectRef } from '../contracts/targets';
+import { filePath, prepareProjectSources, type PreparedProjectSources } from '../sources/project/projectSource';
+import { describeSources } from '../sources/project/sourceSettings';
 
 export interface IssueFileMetadata {
 	readonly ownerKey: string;

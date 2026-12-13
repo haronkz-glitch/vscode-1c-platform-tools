@@ -6,16 +6,17 @@ import { sameOrUnder } from '../../../shared/projectLayout';
 import { logger } from '../../../shared/logger';
 import { affectsProjectLayout, onDidChangeProjectLayout, type ProjectLayoutChange } from '../../../shared/projectLayoutWatch';
 import { onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
-import { changedBindings, edtBindings } from '../sources/edtBindings';
+import { changedBindings, edtBindings } from '../sources/project/edtBindings';
 import { codeStyleProjectRoots, prepareProjectSources, projectsForWorkspace, sourceRoots, workspaceProjectResolutions,
-	type PreparedProjectSources } from '../sources/projectSource';
+	type PreparedProjectSources } from '../sources/project/projectSource';
 import { projectKeyOf } from './identity';
-import type { RuleRegistry } from './ruleRegistry';
+import type { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import type { SettingsProvider } from './settings';
 import type { IssueStore } from './issueStore';
 import type { ScanScheduler } from './scheduler';
 import type { CheckModeProjects } from './checkModeProjects';
-import type { CodeStyleError, ProjectRef, ProjectSettings, ProjectSettingsState, SourceKind, SourceRef } from './types';
+import type { CodeStyleError, ProjectRef, SourceKind, SourceRef } from '../contracts/targets';
+import type { ProjectSettings, ProjectSettingsState } from './types';
 
 const log = logger.scope('code-style');
 export interface KnownProject {

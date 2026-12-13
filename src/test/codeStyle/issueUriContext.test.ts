@@ -6,8 +6,9 @@ import * as vscode from 'vscode';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { fileUri } from '../../features/codeStyle/sources/projectSource';
-import type { Issue, StoreChange } from '../../features/codeStyle/core/types';
+import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
+import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
+import type { StoreChange } from '../../features/codeStyle/core/types';
 import { environment, type Environment } from './helpers';
 
 suite('Code Style: URI-контекст хранилища', () => {

@@ -5,22 +5,22 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
-import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as workQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import type { MetadataProperties, ProjectRef, TargetDescriptor } from '../../features/codeStyle/core/types';
+import type { MetadataProperties, ProjectRef, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { registerRules } from '../../features/codeStyle/rules/registerRules';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
-import * as projects from '../../features/codeStyle/sources/projectSource';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
 import { logger } from '../../shared/logger';
@@ -46,7 +46,7 @@ async function plannerFor(project: ProjectRef) {
 	const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
 		vscode, '../../../shared/logger': { logger }, './identity': identity, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 		'./gitCoverage': gitCoverage,
-		'./issueStore': { IssueStore }, '../sources/projectSource': { ...projects, projectByExplicitRoot: async () => project },
+		'./issueStore': { IssueStore }, '../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => project },
 	});
 	return Planner;
 }

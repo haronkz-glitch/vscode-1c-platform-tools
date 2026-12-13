@@ -1,11 +1,13 @@
 import { canonicalFileUri, stableIssueId } from '../../features/codeStyle/core/identity';
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
-import { CodeStyleEngine, type WorkerExecution } from '../../features/codeStyle/core/engine';
-import type { ExecuteTarget, WorkerBslReadReceipt, WorkerPair } from '../../features/codeStyle/core/targetData';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
-import { fileUri } from '../../features/codeStyle/sources/projectSource';
-import { RULE_CONTEXT_METHODS, type RuleDefinition, type RuleIssue, type SourceProvider } from '../../features/codeStyle/core/types';
+import { CodeStyleEngine, type WorkerExecution } from '../../features/codeStyle/execution/engine';
+import type { ExecuteTarget, WorkerBslReadReceipt, WorkerPair } from '../../features/codeStyle/core/requests/targetData';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
+import { RULE_CONTEXT_METHODS, type RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import type { RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
+import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
 import { environment, type Environment, rule, effective, token, deferred } from './helpers';
 suite('Code Style: движок', () => {
 	let e: Environment;

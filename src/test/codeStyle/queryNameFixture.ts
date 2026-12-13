@@ -4,7 +4,7 @@ import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQu
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import type { QueryTableField, QueryTableSchema, ReadQuerySchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
 import type { QuerySemanticPackage } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
-import type { RangeDto } from '../../features/codeStyle/core/types';
+import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
 
 export const uri = 'file:///query.bsl';
 export const token = { isCancellationRequested: false };

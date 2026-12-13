@@ -5,12 +5,14 @@ import * as vscode from 'vscode';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { matchMember, objectType, resolveValueType, unknownType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeDescription } from '../../features/codeStyle/analysis/metadata/valueTypes';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
-import { metadataMethods, MetadataTypes } from '../../features/codeStyle/core/metadataApi';
-import type { MetadataObjectIdentity, MetadataObjectRef, RuleContext, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
-import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
+import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
+import type { MetadataObjectIdentity, MetadataObjectRef } from '../../features/codeStyle/contracts/targets';
+import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import type { RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
@@ -83,7 +85,7 @@ suite('Code Style: пользовательское правило read-attribut
 			}))] : fields;
 		};
 		const cancellation = ruleCancellation(token);
-		const metadata = metadataMethods(target, script.id, async (_ruleId, request) => {
+		const metadata = new TargetMetadata(target, async (_ruleId, request) => {
 			switch (request.kind) {
 				case 'readMetadataOwner': return ownerObject ? { status: 'ready', complete: true, object: ownerObject } : skipped;
 				case 'readMetadataMembers': {
@@ -111,7 +113,7 @@ suite('Code Style: пользовательское правило read-attribut
 				}
 				default: return assert.fail('Неожиданный запрос метаданных ' + request.kind);
 			}
-		}, new MetadataTypes(), cancellation.checkCancellation, promise => promise);
+		}).forRule(script.id, new Set(), new Set(), cancellation.checkCancellation, promise => promise, false);
 		return {
 			...unusedContextMethods,
 			project: e.project, target, sourceVersion: snapshot.version, ...cancellation,
@@ -122,7 +124,7 @@ suite('Code Style: пользовательское правило read-attribut
 			analyzeQuerySemantics: async () => assert.fail('Правило запросило семантический анализ запросов'),
 			readConfiguration: async () => assert.fail('Тест предоставляет сведения через metadata'),
 			readRelated: async () => assert.fail('Тест предоставляет сведения через metadata'),
-			metadata: { ...unusedContextMethods.metadata, ...metadata },
+			metadata,
 		};
 	}
 

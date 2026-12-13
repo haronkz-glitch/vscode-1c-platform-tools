@@ -1,5 +1,6 @@
-import type { RuleDefinition, RuleSettingsPatch } from './types';
-import { validOptionValue } from './validateRule';
+import type { RuleDefinition } from '../contracts/rule';
+import type { RuleSettingsPatch } from './types';
+import { validOptionValue } from './ruleCatalog/validateRule';
 
 export function reconcileRuleOptions(previous: RuleDefinition, next: RuleDefinition, saved: Record<string, unknown>):
 	NonNullable<RuleSettingsPatch['options']> {

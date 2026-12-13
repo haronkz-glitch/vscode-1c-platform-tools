@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { canonicalFileUri } from './identity';
 import { fileStatVersion } from '../../../shared/fileVersion';
-import type { TargetDescriptor } from './types';
+import type { TargetDescriptor } from '../contracts/targets';
 export { freezeSnapshot } from './freezeSnapshot';
 
 import { SourceDataError, sourceError } from './sourceError';

@@ -1,11 +1,11 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { CancellationTokenSource } from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
-import type { RuleDefinition } from '../../features/codeStyle/core/types';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
-import { composeQueryTables } from '../../features/codeStyle/sources/queryMetadataComposition';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { composeQueryTables } from '../../features/codeStyle/sources/metadata/queries/queryMetadataComposition';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fixturePath } from '../fixtures/helpers/fixturePath';

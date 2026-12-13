@@ -1,7 +1,7 @@
 import { AsyncResource } from 'node:async_hooks';
 import type * as vscode from 'vscode';
 import type { WorkerPool } from '../workers/workerPool';
-import { SOURCE_KINDS, type SourceKind } from './types';
+import { SOURCE_KINDS, type SourceKind } from '../contracts/targets';
 
 export const workCancelled = Symbol('scan work cancelled');
 

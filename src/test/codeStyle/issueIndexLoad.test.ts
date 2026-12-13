@@ -5,12 +5,12 @@ import * as layout from '../../shared/projectLayout';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as bslBatch from '../../features/codeStyle/core/bslBatch';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
-import * as projects from '../../features/codeStyle/sources/projectSource';
+import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import * as scanSummary from '../../features/codeStyle/core/scanSummary';
 import * as sourceScope from '../../features/codeStyle/core/sourceScope';
 import * as checkScope from '../../features/codeStyle/core/checkScope';
 import * as resultCoverage from '../../features/codeStyle/core/resultCoverage';
-import * as types from '../../features/codeStyle/core/types';
+import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
 import type { BucketChanges, IssueIndex } from '../../features/codeStyle/core/issueIndex';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { loadSubject } from './loadSubject';
@@ -22,7 +22,7 @@ suite('Code Style: нагрузка индекса', () => {
 		this.timeout(120_000);
 		const e = await environment();
 		let measured = false, pairVisits = 0, mapVisits = 0, issueReads = 0;
-		const touched = new Set<types.Issue>();
+		const touched = new Set<diagnostics.Issue>();
 		let pairMap: object;
 		// Count actual lookups and yielded entries in Store AND index, including iterations in queries.
 		class MeasuredMap<K, V> extends Map<K, V> {
@@ -51,17 +51,17 @@ suite('Code Style: нагрузка индекса', () => {
 			}
 		}
 		const globals = { Map: MeasuredMap };
-		const handler: ProxyHandler<types.Issue> = { get(target, key, receiver) {
+		const handler: ProxyHandler<diagnostics.Issue> = { get(target, key, receiver) {
 			if (measured) { issueReads++; touched.add(target); }
 			return Reflect.get(target, key, receiver);
 		} };
 		let store: IssueStore | undefined;
 		try {
 			const index = await loadSubject<{ IssueIndex: typeof IssueIndex }>('core/issueIndex.ts', {
-				'./types': types, './identity': identity,
+				'../contracts/diagnostics': diagnostics, './identity': identity,
 			}, globals);
 			class MeasuredIndex extends index.IssueIndex {
-				override add(id: string, ownedIssues: types.Issue[], changes: BucketChanges, uris: ReadonlyMap<string, string>) {
+				override add(id: string, ownedIssues: diagnostics.Issue[], changes: BucketChanges, uris: ReadonlyMap<string, string>) {
 					// Store has defensively copied these objects. Observe the same references in both indexes.
 					for (let i = 0; i < ownedIssues.length; i++) { ownedIssues[i] = new Proxy(ownedIssues[i], handler); }
 					super.add(id, ownedIssues, changes, uris);
@@ -70,7 +70,7 @@ suite('Code Style: нагрузка индекса', () => {
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
 				'./sourceScope': sourceScope, './checkScope': checkScope, './gitCoverage': gitCoverage,
 				'node:util': util, './resultCoverage': resultCoverage,
-				vscode, '../../../shared/projectLayout': layout, '../sources/projectSource': projects,
+				vscode, '../../../shared/projectLayout': layout, '../sources/project/projectSource': projects,
 				'./identity': identity, './sourceVersion': sourceVersion, './scanSummary': scanSummary, './issueIndex': { IssueIndex: MeasuredIndex },
 				'./bslBatch': { ...bslBatch, finalBslVersions: async (uri: string) => new Map([[uri, 'fixture']]) },
 			}, globals);

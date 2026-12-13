@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { metadataFileVersion } from '../../metadata/metadataFileChanges';
-import { isStoredFieldCollection, storedFieldTypeKey } from '../core/metadataPropertyKeys';
+import { isStoredFieldCollection, storedFieldTypeKey } from '../core/metadata/metadataPropertyKeys';
 import { canonicalFileUri, targetKeyOf } from '../core/identity';
 import {
 	affectsPropertyDiagnostics, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,

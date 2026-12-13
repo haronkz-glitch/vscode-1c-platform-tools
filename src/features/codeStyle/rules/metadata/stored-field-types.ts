@@ -3,9 +3,10 @@ import { memberCollection, memberNodes } from '../../analysis/metadata/metadataM
 import type { MetadataDeclaredType, MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import { normalizeMetadataObjectType } from '../../../metadata/metadataObjectSectionProfiles';
 import { isAdopted } from '../../../metadata/isAdopted';
-import { storedFieldTypeKey, tabularSectionPath, type StoredFieldCollection } from '../../core/metadataPropertyKeys';
+import { storedFieldTypeKey, tabularSectionPath, type StoredFieldCollection } from '../../core/metadata/metadataPropertyKeys';
 import { SourceDataError } from '../../core/sourceError';
-import type { RuleContext, TargetDescriptor } from '../../core/types';
+import type { RuleContext } from '../../contracts/rule';
+import type { TargetDescriptor } from '../../contracts/targets';
 
 const objectLabels = new Map([
 	['Catalog', 'Справочник'],

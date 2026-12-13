@@ -7,14 +7,14 @@ import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/t
 import * as identity from '../../features/codeStyle/core/identity';
 import * as commands from '../../features/codeStyle/git/gitCommands';
 import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
-import * as sources from '../../features/codeStyle/sources/projectSource';
+import * as sources from '../../features/codeStyle/sources/project/projectSource';
 import { loadSubject } from './loadSubject';
 
 export async function loadGitDiscovery(directory: string, overrides: Record<string, unknown> = {}) {
 	// TEMP может находиться в репозитории разработчика. Для теста корень файловой системы — каталог фикстуры.
 	const subject = await loadSubject<typeof import('../../features/codeStyle/git/gitRepositories')>('git/gitRepositories.ts', {
 		'node:path': { ...path, dirname: (file: string) => sources.sameFile(file, directory) ? file : path.dirname(file) },
-		'node:fs/promises': fs, '../core/identity': identity, '../sources/projectSource': sources,
+		'node:fs/promises': fs, '../core/identity': identity, '../sources/project/projectSource': sources,
 		'./gitCommands': commands, ...overrides,
 	});
 	return subject.discoverGitRepositories;

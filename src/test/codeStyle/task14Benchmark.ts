@@ -7,8 +7,9 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
-import type { ProjectRef, SourceInventory } from '../../features/codeStyle/core/types';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import type { ProjectRef } from '../../features/codeStyle/contracts/targets';
+import type { SourceInventory } from '../../features/codeStyle/contracts/sourceProvider';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import * as fileVersion from '../../shared/fileVersion';
 import * as objectPaths from '../../shared/objectPaths';
 import * as projectLayout from '../../shared/projectLayout';
@@ -63,19 +64,19 @@ async function countEnumerableOperations(project: ProjectRef, roots: readonly st
 	}
 	const common = { 'node:fs/promises': {
 		...fs, realpath: count('realpath', fs.realpath), readdir: count('readdir', fs.readdir), stat: count('stat', fs.stat),
-	}, 'node:path': path, vscode, '../core/identity': identity };
+	}, 'node:path': path, vscode, '../../core/identity': identity };
 	const session = new Session();
 	session.connect();
 	try {
 		await session.post('Profiler.enable');
 		await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
-		const projectFile = 'sources/projectSource.ts';
+		const projectFile = 'sources/project/projectSource.ts';
 		const projectSource = await loadSubject(projectFile, { ...common,
-			'../../../shared/fileVersion': fileVersion, '../../../shared/objectPaths': objectPaths,
-			'../../../shared/projectLayout': projectLayout, '../../../shared/workspaceProjects': workspaceProjects,
+			'../../../../shared/fileVersion': fileVersion, '../../../../shared/objectPaths': objectPaths,
+			'../../../../shared/projectLayout': projectLayout, '../../../../shared/workspaceProjects': workspaceProjects,
 		});
-		const { BslSourceProvider: Provider } = await loadSubject<{ BslSourceProvider: typeof BslSourceProvider }>('sources/bslSource.ts', {
-			...common, '../core/sourceVersion': sourceVersion, './projectSource': projectSource,
+		const { BslSourceProvider: Provider } = await loadSubject<{ BslSourceProvider: typeof BslSourceProvider }>('sources/bsl/bslSource.ts', {
+			...common, '../../core/sourceVersion': sourceVersion, '../project/projectSource': projectSource,
 		});
 		const result = await new Provider().enumerate(project, {}, token);
 		const coverage = await session.post('Profiler.takePreciseCoverage');

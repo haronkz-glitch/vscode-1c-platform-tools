@@ -2,17 +2,17 @@ import { readFileSync } from 'node:fs';
 import type { CancellationToken } from 'vscode';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { SourceDataError, sourceError } from '../core/sourceError';
-import type { DecodedBslTarget, ExecuteTarget, WorkerBslReadReceipt } from '../core/targetData';
-import type { TargetSnapshot } from '../core/types';
-import { isUtf8BomCandidate, tryDecodeUtf8Bom } from '../sources/bslDecoding';
-import type { ReadSource, WorkerBslTiming } from './workerProtocol';
+import type { DecodedBslTarget, ExecuteTarget, RequestSource, WorkerBslReadReceipt } from '../core/requests/targetData';
+import type { TargetSnapshot } from '../contracts/targets';
+import { isUtf8BomCandidate, tryDecodeUtf8Bom } from '../sources/bsl/bslDecoding';
+import type { WorkerBslTiming } from './workerProtocol';
 
 const cancelled = () => new SourceDataError('cancelled', 'Операция отменена.');
 
 export function createWorkerBslInput(task: ExecuteTarget, input: NonNullable<ExecuteTarget['bslInput']>,
-	token: CancellationToken, source: ReadSource, timing?: WorkerBslTiming) {
+	token: CancellationToken, source: RequestSource, timing?: WorkerBslTiming) {
 	const { target: { uri }, sourceVersion: version } = task;
-	let active: { token: CancellationToken; source: ReadSource } | undefined = { token, source };
+	let active: { token: CancellationToken; source: RequestSource } | undefined = { token, source };
 	let snapshot: Promise<TargetSnapshot> | undefined;
 	let receipt: WorkerBslReadReceipt | undefined;
 	let textReadyAt: number | undefined;

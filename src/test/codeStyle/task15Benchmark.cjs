@@ -64,26 +64,41 @@ async function main() {
 }
 
 function overlays(variant, mode) {
+	const direct = 'CDG'.includes(variant);
+	const projectSource = direct ? 'sources/project/projectSource' : 'sources/projectSource';
 	return {
 		name: 'task15-benchmark-overlays',
 		setup(builder) {
+			// Resolve moved modules before onLoad selects a revision for each file.
+			builder.onResolve({ filter: /^\./ }, ({ resolveDir, path: id }) => {
+				if (id.endsWith('.ts')) { return; }
+				const file = path.resolve(resolveDir, id.replace(/sources\/(?:project\/)?projectSource$/, projectSource) + '.ts');
+				if (file.startsWith(path.resolve(repo, feature) + path.sep)) { return { path: file }; }
+			});
+
 			builder.onLoad({ filter: /[\\/]codeStyle[\\/].*\.ts$/ }, async ({ path: file }) => {
 				const relative = path.relative(repo, file).split(path.sep).join('/');
 				if (!relative.startsWith(feature)) { return; }
 				const name = relative.slice(feature.length);
-				const direct = 'CDG'.includes(variant);
 				const useCurrent = direct
 					? variant === 'G' || (!uriFiles.has(name) && name !== dirtyFile)
 					: (variant === 'E' && uriFiles.has(name)) || (variant === 'F' && name === dirtyFile);
-				const fromBase = !useCurrent && name !== 'sources/bslDecoding.ts';
+				const fromBase = !useCurrent && name !== 'sources/bsl/bslDecoding.ts';
 				let contents = fromBase ? git('show', base + ':' + relative) : await fs.readFile(file, 'utf8');
+				if (name === 'core/issueIndex.ts' && 'CD'.includes(variant)) {
+					contents = replaceOnce(contents, 'RULE_AREAS, RULE_CATEGORIES, SEVERITIES, ',
+						"RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from '../contracts/diagnostics';\nimport { ");
+				}
+				if (name === 'core/issueIndex.ts' && variant === 'E') {
+					contents = replaceOnce(contents, "'../contracts/diagnostics'", "'./types'");
+				}
 				if (name === 'core/issueStore.ts' && variant === 'E') {
 					contents = replaceOnce(contents, /\bassertSavedCanonical\b/g, 'assertSaved');
 				}
 				if (name === 'core/issueStore.ts' && variant === 'F') {
 					contents = replaceOnce(contents, /\bassertSaved\b/g, 'assertSavedCanonical');
 				}
-				if (name === 'core/targetSources.ts' && 'CD'.includes(variant)) {
+				if (name === 'execution/targetSources.ts' && 'CD'.includes(variant)) {
 					contents = contents.replace(/\bassertSavedCanonical\b/g, 'assertSaved');
 				}
 				if (name === 'core/targetSources.ts' && variant === 'F') {
@@ -94,7 +109,7 @@ function overlays(variant, mode) {
 				if (variant === 'B' && name === dirtyFile) {
 					contents = replaceOnce(contents, 'return vscode.workspace.decode(bytes, { uri: resource });',
 						'return tryDecodeUtf8Bom(bytes) ?? vscode.workspace.decode(bytes, { uri: resource });');
-					contents = "import { tryDecodeUtf8Bom } from '../sources/bslDecoding';\n" + contents;
+					contents = "import { tryDecodeUtf8Bom } from '../sources/bsl/bslDecoding';\n" + contents;
 				}
 				if ('CD'.includes(variant) && name === 'workers/workerBslInput.ts') {
 					const readImport = /import \{ (?:readFileSync|readFile) \} from 'node:fs(?:\/promises)?';/;
@@ -105,7 +120,7 @@ function overlays(variant, mode) {
 					contents = replaceOnce(contents, readCall, variant === 'C'
 						? 'await readFile(input.fsPath)' : 'readFileSync(input.fsPath)');
 				}
-				if (mode === 'profile' && name === 'sources/projectSource.ts') {
+				if (mode === 'profile' && name === projectSource + '.ts') {
 					contents = replaceOnce(contents, /function collectSourceRoots\([^\n]+\{/, match =>
 						match + '\n\tconst task15Start = performance.now();\n\ttry {');
 					contents = replaceOnce(contents, /\n}\r?\nexport function sourceRoots/,

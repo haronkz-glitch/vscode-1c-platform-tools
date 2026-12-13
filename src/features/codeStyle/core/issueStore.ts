@@ -1,10 +1,10 @@
 import * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
 import { sameOrUnder } from '../../../shared/projectLayout';
-import { ensureOwnedUri, filePath } from '../sources/projectSource';
+import { ensureOwnedUri, filePath } from '../sources/project/projectSource';
 import { canonicalFileUri, compareText, targetKeyOfPathKey, keyOfPath } from './identity';
 import { assertSavedCanonical, persistedVersion } from './sourceVersion';
-import type { Dependency } from './targetSources';
+import type { Dependency } from '../execution/targetSources';
 import { bslBatchUriResolver, finalBslVersions, requiresBslVersion, validateBslBatch, type CommitEntry, type CommitResult } from './bslBatch';
 import { IssueIndex, type BucketChanges } from './issueIndex';
 import { copyScan, summarizeScans } from './scanSummary';
@@ -12,11 +12,13 @@ import { gitCoverage, gitErrorKey, isGitError } from './gitCoverage';
 import { SourceScope } from './sourceScope';
 import { ChangedTargets, gitBranch, type CheckScope } from './checkScope';
 import { ResultCoverage, type CoverageRoute } from './resultCoverage';
+import type { CodeStyleError, SourceKind, ProjectRef, TargetDescriptor, SourceRef } from '../contracts/targets';
+import type { Issue, RuleArea, RuleCategory, Severity, PropertyCoverage } from '../contracts/diagnostics';
 import type {
-	CodeStyleError, Issue, IssueFilter, IssueQueryResult, PairStatus, RuleArea, RuleCategory, Severity, ScanResult, SourceKind, StoreChange,
-	PairState, ProjectRef, TargetDescriptor, PropertyCoverage, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, RuleDefinition, SourceRef,
-	IssueTreeFileContext, IssueTreeFileSummary,
+	IssueFilter, IssueQueryResult, PairStatus, ScanResult, StoreChange, PairState, IssueGrouping, IssueTreeBranch,
+	IssueTreeFileKey, IssueTreeFileContext, IssueTreeFileSummary,
 } from './types';
+import type { RuleDefinition } from '../contracts/rule';
 
 export interface CommitTicket {
 	readonly runId: string;

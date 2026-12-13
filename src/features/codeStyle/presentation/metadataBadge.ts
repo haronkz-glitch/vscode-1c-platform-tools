@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { viewBox, type IconTheme, type ThemedIcon } from '../../metadata/objectBelonging';
 import { stableHash } from '../core/identity';
-import type { Severity } from '../core/types';
+import type { Severity } from '../contracts/diagnostics';
 
 type BadgeState = Severity | 'valid';
 const colors: Record<BadgeState, [string, string]> = {

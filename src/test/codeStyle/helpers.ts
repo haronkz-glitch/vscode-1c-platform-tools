@@ -3,11 +3,13 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { createTestWorkspace, cleanupTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
-import { fileUri } from '../../features/codeStyle/sources/projectSource';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
-import type { ProjectRef, RuleDefinition, Issue } from '../../features/codeStyle/core/types';
+import type { ProjectRef } from '../../features/codeStyle/contracts/targets';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
 export const token = new vscode.CancellationTokenSource().token;
 export const rule = (id = 'test-a', patch: Partial<RuleDefinition> = {}): RuleDefinition => ({
 	apiVersion: 2, version: '1.0.0', minPlatformToolsVersion: '0.0.0', requires: [],

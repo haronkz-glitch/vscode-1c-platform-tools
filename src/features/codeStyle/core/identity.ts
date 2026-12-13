@@ -2,7 +2,7 @@ import { compareText } from './stableIdentity';
 export { compareText, stableHash, stableHashParts, stableIssueId } from './stableIdentity';
 import * as vscode from 'vscode';
 import { directoryKey } from '../../../shared/projectLayout';
-import type { ProjectRef, SourceRef, TargetDescriptor } from './types';
+import type { ProjectRef, SourceRef, TargetDescriptor } from '../contracts/targets';
 
 export const keyOfPath = (file: string): string => directoryKey(file);
 /** Normalize file URI spelling and Windows path case for indexing and dependency tracking. */

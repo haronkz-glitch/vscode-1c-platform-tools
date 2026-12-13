@@ -1,4 +1,5 @@
-import type { SourceKind, SourceProvider } from '../core/types';
+import type { SourceKind } from '../contracts/targets';
+import type { SourceProvider } from '../contracts/sourceProvider';
 export class SourceRegistry {
 	private readonly providers = new Map<SourceKind, SourceProvider>();
 	register(provider: SourceProvider): void {

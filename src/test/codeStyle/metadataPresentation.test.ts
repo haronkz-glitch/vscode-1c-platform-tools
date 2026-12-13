@@ -12,11 +12,11 @@ import { metadataPresentation, onMetadataPresentationChange, savedPropertyDiagno
 import { prepareMetadataPropertiesAdapter } from '../../features/codeStyle/presentation/metadataPropertiesAdapter';
 import { getCodeStyleService, registerCodeStyleFeature } from '../../features/codeStyle/registerCodeStyleFeature';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
-import type { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
-import { storedFieldTypeKey } from '../../features/codeStyle/core/metadataPropertyKeys';
-import { sourceRoots } from '../../features/codeStyle/sources/projectSource';
+import { storedFieldTypeKey } from '../../features/codeStyle/core/metadata/metadataPropertyKeys';
+import { sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { environment, rule, token } from './helpers';

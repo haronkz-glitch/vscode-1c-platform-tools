@@ -1,7 +1,7 @@
 import { resolveValueType, typeDescription } from '../metadata/resolveTypes';
 import type { MetadataValueType } from '../metadata/valueTypes';
-import { QueryColumnValues } from './queryColumnValues';
-import type { QueryDirectBindings } from './resolveQueryFields';
+import { QueryColumnValues } from './values/queryColumnValues';
+import type { QueryDirectBindings } from './resolution/resolveQueryFields';
 import { queryTableNameKey, type QueryTableField, type QueryTableSchema, type ReadQuerySchema } from './queryTableSchema';
 
 export type ReadQueryFieldType = (schema: QueryTableSchema, field: QueryTableField) => Promise<MetadataValueType | undefined>;

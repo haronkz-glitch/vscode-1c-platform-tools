@@ -2,7 +2,7 @@ import type { Disposable } from 'vscode';
 import { logger } from '../../../shared/logger';
 import { watchMetadataFile, type MetadataFileWatch } from '../../metadata/metadataFileChanges';
 import type { PropertyPaletteState, PropertyPaletteViewProvider } from '../../properties/propertyPaletteView';
-import { storedFieldCollection, storedFieldTypeKey } from '../core/metadataPropertyKeys';
+import { storedFieldCollection, storedFieldTypeKey } from '../core/metadata/metadataPropertyKeys';
 import {
 	affectsPropertyDiagnostics, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
 	type PresentationTarget,

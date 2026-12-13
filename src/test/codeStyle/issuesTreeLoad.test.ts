@@ -2,18 +2,18 @@ import * as assert from 'node:assert/strict';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as workQueue from '../../features/codeStyle/core/scanWorkQueue';
-import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
-import * as projects from '../../features/codeStyle/sources/projectSource';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { logger } from '../../shared/logger';
 import { environment, rule, token } from './helpers';
@@ -94,7 +94,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 			vscode, '../../../shared/logger': { logger }, './identity': identity, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 			'./gitCoverage': gitCoverage,
 			'./issueStore': { IssueStore },
-			'../sources/projectSource': { ...projects, projectByExplicitRoot: async () => e.project },
+			'../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => e.project },
 		});
 		const planner = new Planner(rules, sources, settings, engine, e.store);
 		let started = 0, bslCommits = 0, bslWhenMetadata = -1, storeEvents = 0, treeEvents = 0;

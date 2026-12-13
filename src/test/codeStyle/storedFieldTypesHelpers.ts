@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
-import type { MetadataProperties, RuleContext, RuleDefinition, TargetDescriptor } from '../../features/codeStyle/core/types';
+import type { MetadataProperties, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
+import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { unusedContextMethods, effective, token } from './helpers';
 import { ruleCancellation } from './ruleCancellation';

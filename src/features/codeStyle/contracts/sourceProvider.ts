@@ -1,0 +1,74 @@
+import type * as vscode from 'vscode';
+import type { MetadataTypeDescription } from '../analysis/metadata/valueTypes';
+import type { RoleRightsSnapshot } from '../core/metadata/roleRights';
+import type { CommonModuleFlags } from '../analysis/bsl/types';
+import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
+import type {
+	CodeStyleError, ConfigurationProperties, MetadataObjectRef, ProjectRef, SourceKind, TargetDescriptor,
+	TargetSnapshot,
+} from './targets';
+import type {
+	MetadataApi, MetadataDirection, MetadataMembersReadResult, MetadataMembersSelection, MetadataObjectListResult,
+	MetadataPropertiesReadResult, MetadataPropertiesSelection, MetadataRelationsReadResult, MetadataResolvedTypeResult,
+	MetadataTypeAddress,
+} from './metadata';
+
+export interface SourceInventory {
+	readonly targets: readonly TargetDescriptor[];
+	/** Confirmed unsupported roots, as distinct from temporary enumeration failures. */
+	readonly unsupportedSourceKeys?: readonly string[];
+	readonly complete: boolean;
+	readonly revision: string;
+	readonly errors: readonly CodeStyleError[];
+}
+export interface SourceSelection {
+	readonly files?: readonly string[];
+	readonly targetKeys?: readonly string[];
+	readonly sourceKeys?: readonly string[];
+	readonly allowsTarget?: (target: TargetDescriptor) => boolean;
+}
+export interface WorkerBslReadPlan {
+	readonly kind: 'bsl-file';
+	readonly fsPath: string;
+}
+
+export interface MetadataMemberConsumer {
+	readonly metadataTarget: object;
+}
+
+export interface MetadataRelationsConsumer {
+	documentVersions?(snapshot: object): (uri: string) => Promise<string>;
+}
+
+export interface SourceProvider {
+	readonly kind: SourceKind;
+	readCommonModuleFlags?(project: ProjectRef, target: TargetDescriptor, name: string, uri: string,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<CommonModuleFlags | undefined>;
+	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory>;
+	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
+	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
+	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
+	readMetadataOwner?(project: ProjectRef, target: TargetDescriptor, fileVersion: (uri: string) => Promise<string>,
+		token: vscode.CancellationToken, consumer?: object): ReturnType<MetadataApi['owner']>;
+	readMetadataMembers?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef, section: string | undefined,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: MetadataMemberConsumer,
+		selection?: MetadataMembersSelection): Promise<MetadataMembersReadResult>;
+	resolveMetadataType?(project: ProjectRef, target: TargetDescriptor, description: MetadataTypeDescription | MetadataTypeAddress, fileVersion: (uri: string) => Promise<string>,
+		token: vscode.CancellationToken, consumer?: object): Promise<MetadataResolvedTypeResult>;
+	listMetadata?(project: ProjectRef, target: TargetDescriptor, kind: string,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, view?: 'composed'): Promise<MetadataObjectListResult>;
+	resolveRole?(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<TargetDescriptor | undefined>;
+	readRoleRights?(project: ProjectRef, target: TargetDescriptor,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken): Promise<RoleRightsSnapshot>;
+	readMetadataProperties?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object,
+		selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
+	readMetadataRelations?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
+		direction: MetadataDirection, fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken,
+		consumer?: MetadataRelationsConsumer): Promise<MetadataRelationsReadResult>;
+	readQueryTable?(project: ProjectRef, target: TargetDescriptor, name: readonly string[],
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object): Promise<QueryTableSchema | undefined>;
+	readQueryFieldType?(project: ProjectRef, target: TargetDescriptor, table: QueryTableSchema, field: QueryTableField,
+		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken, consumer?: object): Promise<MetadataResolvedTypeResult>;
+}

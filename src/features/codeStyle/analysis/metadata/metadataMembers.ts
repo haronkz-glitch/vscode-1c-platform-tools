@@ -1,6 +1,6 @@
 import { hasAdoptedProperties } from '../../../metadata/isAdopted';
 import { compareText } from '../../core/stableIdentity';
-import type { MetadataObjectIdentity } from '../../core/types';
+import type { MetadataObjectIdentity } from '../../contracts/targets';
 import { typeDescription, typeRecord } from './resolveTypes';
 import type { MetadataMember, MetadataMemberKind, MetadataTypeDescription } from './valueTypes';
 

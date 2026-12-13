@@ -1,21 +1,21 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
-import { filePath, fileUri, projectByExplicitRoot } from '../sources/projectSource';
+import { filePath, fileUri, projectByExplicitRoot } from '../sources/project/projectSource';
 import { prepareRuleSelection, resolveScanSelection, scanFileKind } from './scanSelection';
 import { gitCoverage } from './gitCoverage';
 import { SourceRegistry } from '../sources/sourceRegistry';
-import { RuleRegistry } from './ruleRegistry';
+import { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import { SettingsProvider } from './settings';
-import { CodeStyleEngine, type ConfigurationCache, type EnginePair, type WorkerExecution } from './engine';
+import { CodeStyleEngine, type ConfigurationCache, type EnginePair, type WorkerExecution } from '../execution/engine';
 import type { WorkerPool } from '../workers/workerPool';
 import { IssueStore, type CommitTicket } from './issueStore';
 import { ScanWorkQueue, workCancelled } from './scanWorkQueue';
 import type { CommitEntry, CommitResult } from './bslBatch';
-import type {
-	CodeStyleError, PairResult, ProjectSettingsState, RuleDefinition, ScanResult, ScanScope,
-	SourceInventory, SourceKind, SourceProvider, TargetDescriptor,
-} from './types';
+import type { CodeStyleError, SourceKind, TargetDescriptor } from '../contracts/targets';
+import type { PairResult, ProjectSettingsState, ScanResult, ScanScope } from './types';
+import type { RuleDefinition } from '../contracts/rule';
+import type { SourceInventory, SourceProvider } from '../contracts/sourceProvider';
 
 const log = logger.scope('code-style');
 function matchesSelectors(scope: ScanScope, kind: SourceKind): boolean {

@@ -6,8 +6,10 @@ import * as vscode from 'vscode';
 import * as workspaceProjects from '../../shared/workspaceProjects';
 import * as webviewTemplate from '../../shared/webviewTemplate';
 import * as identity from '../../features/codeStyle/core/identity';
-import type { ProjectSettingsState, RuleDescriptor, RuleSettingsChange, SourceSettingsChange, SourceSettingsEntry,
-	SourceSettingsState } from '../../features/codeStyle/core/types';
+import type {
+	ProjectSettingsState, RuleDescriptor, RuleSettingsChange, SourceSettingsChange, SourceSettingsEntry,
+	SourceSettingsState,
+} from '../../features/codeStyle/core/types';
 import * as issuesTreeModel from '../../features/codeStyle/presentation/issuesTreeModel';
 import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
 import type { registerCodeStyleViews } from '../../features/codeStyle/presentation/registerCodeStyleViews';
@@ -19,7 +21,7 @@ import * as sourceTree from '../../features/codeStyle/presentation/sourceSetting
 import type { SettingsService, SettingsTreeEntry, SettingsTreeProvider } from '../../features/codeStyle/presentation/settingsTreeProvider';
 import type { registerCodeStyleSettingsView } from '../../features/codeStyle/presentation/registerCodeStyleSettingsView';
 import { CodeStyleService } from '../../features/codeStyle/service';
-import { settingsProjectForSelection } from '../../features/codeStyle/sources/projectSource';
+import { settingsProjectForSelection } from '../../features/codeStyle/sources/project/projectSource';
 import * as sourceGitDecorations from '../../features/codeStyle/presentation/sourceGitDecorations';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
@@ -197,7 +199,7 @@ suite('Code Style: представление настроек', () => {
 				onDidChangeProjects: (listener: () => void) => projectsChanged.event(listener),
 				onDidChangeCurrentProject: (listener: () => void) => currentChanged.event(listener),
 			},
-			'../core/identity': identity, '../sources/projectSource': { settingsProjectForSelection },
+			'../core/identity': identity, '../sources/project/projectSource': { settingsProjectForSelection },
 			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: (listener: () => void) => layoutChanged.event(listener) },
 			'./settingsTreeItem': settingsTreeItem, './settingsTreeModel': settingsTreeModel, './sourceSettingsTree': sourceTree,
 		});

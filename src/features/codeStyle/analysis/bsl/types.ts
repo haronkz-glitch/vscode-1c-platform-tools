@@ -1,4 +1,4 @@
-import type { RangeDto } from '../../core/types';
+import type { RangeDto } from '../../contracts/diagnostics';
 
 export type BslAnalysisResult =
 	| { readonly status: 'ready'; readonly model: BslModel }

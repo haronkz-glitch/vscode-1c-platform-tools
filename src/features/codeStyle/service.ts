@@ -2,11 +2,12 @@ import * as vscode from 'vscode';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../shared/workspaceTrust';
-import { RuleRegistry, type ModuleBinding, type RuleBinding } from './core/ruleRegistry';
-import { validateRule } from './core/validateRule';
+import type { ModuleBinding, RuleBinding } from './core/requests/targetData';
+import { RuleRegistry } from './core/ruleCatalog/ruleRegistry';
+import { validateRule } from './core/ruleCatalog/validateRule';
 import { WorkerPool } from './workers/workerPool';
 import { SettingsProvider, type SettingsWriter } from './core/settings';
-import { CodeStyleEngine } from './core/engine';
+import { CodeStyleEngine } from './execution/engine';
 import { IssueStore } from './core/issueStore';
 import { inspectIssueResults } from './core/issueReadState';
 import { ResultsReadiness, type IssueReadResult } from './core/resultsReadiness';
@@ -17,10 +18,10 @@ import { CheckModeProjects, type CheckModeGit } from './core/checkModeProjects';
 import { GitStatusProvider } from './git/gitStatus';
 import { CodeStyleEvents, type SettingsChangedEvent } from './core/events';
 import { SourceRegistry } from './sources/sourceRegistry';
-import { BslSourceProvider } from './sources/bslSource';
-import { MetadataSourceProvider } from './sources/metadataSource';
-import { knownSettingsProject, resolveSettingsProjectRoot } from './sources/projectSource';
-import { describeSources, resolveSettingsProject } from './sources/sourceSettings';
+import { BslSourceProvider } from './sources/bsl/bslSource';
+import { MetadataSourceProvider } from './sources/metadata/metadataSource';
+import { knownSettingsProject, resolveSettingsProjectRoot } from './sources/project/projectSource';
+import { describeSources, resolveSettingsProject } from './sources/project/sourceSettings';
 import { CodeStyleEditorIssueDecorations } from './presentation/editorIssueDecorations';
 import { CodeStyleProblemsPublisher } from './presentation/problemsPublisher';
 import { registerRules } from './rules/registerRules';
@@ -29,9 +30,11 @@ import { ActionDispatcher } from './actions/dispatcher';
 import { registerActions } from './actions/registerActions';
 import type { ActionContext, ActionDefinition, ActionEffect, ActionResult, ActionTool } from './actions/types';
 import type {
-	CheckMode, CheckModeState, IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult, PairState, ProjectSettings, ProjectSettingsState, RuleDefinition,
-	RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope, SourceSettingsChange, SourceSettingsState,
+	CheckMode, CheckModeState, IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult,
+	PairState, ProjectSettings, ProjectSettingsState, RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope,
+	SourceSettingsChange, SourceSettingsState,
 } from './core/types';
+import type { RuleDefinition } from './contracts/rule';
 
 interface RulesChangedEvent { readonly kind: 'added' | 'updated' | 'removed'; readonly ruleIds: readonly string[] }
 interface RuleUpdateWork {

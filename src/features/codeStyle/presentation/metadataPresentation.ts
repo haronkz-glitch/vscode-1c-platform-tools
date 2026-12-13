@@ -5,10 +5,10 @@ import type { MetadataLeafTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSe
 import { formatOfFile } from '../../../shared/objectPaths';
 import { deepestProject, onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
 import { canonicalFileUri, projectKeyOf, sourceKeyOf, targetKeyOf } from '../core/identity';
-import { isStoredFieldCollection, storedFieldCollection, storedFieldTypeKey, tabularSectionPath } from '../core/metadataPropertyKeys';
-import type { SourceRef } from '../core/types';
+import { isStoredFieldCollection, storedFieldCollection, storedFieldTypeKey, tabularSectionPath } from '../core/metadata/metadataPropertyKeys';
+import type { SourceRef } from '../contracts/targets';
 import { getCodeStyleService } from '../registerCodeStyleFeature';
-import { codeStyleProjectRoots } from '../sources/projectSource';
+import { codeStyleProjectRoots } from '../sources/project/projectSource';
 import { MetadataBadgeCache } from './metadataBadge';
 import { aggregateMetadataStatus, neutral, subtreeStatus, type MetadataPresentation, type PropertyDiagnostics } from './metadataStatus';
 

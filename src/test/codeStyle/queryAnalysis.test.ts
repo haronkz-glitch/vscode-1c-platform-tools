@@ -1,8 +1,8 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
-import { extractQueryLiterals } from '../../features/codeStyle/analysis/sdbl/extractQueryLiterals';
-import type { QueryPackage } from '../../features/codeStyle/analysis/sdbl/types';
+import { extractQueryLiterals } from '../../features/codeStyle/analysis/sdbl/syntax/extractQueryLiterals';
+import type { QueryPackage } from '../../features/codeStyle/analysis/sdbl/syntax/types';
 import { queryModule, rangeText } from './queryNameFixture';
 
 const token = { isCancellationRequested: false };

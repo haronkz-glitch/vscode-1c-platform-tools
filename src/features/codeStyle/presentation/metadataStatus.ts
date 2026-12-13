@@ -1,4 +1,5 @@
-import { SEVERITIES, type Issue, type PairState, type PropertyDifference, type Severity } from '../core/types';
+import { SEVERITIES, type Issue, type PropertyDifference, type Severity } from '../contracts/diagnostics';
+import type { PairState } from '../core/types';
 
 export interface PropertyDiagnostic {
 	readonly state: Severity | 'valid';

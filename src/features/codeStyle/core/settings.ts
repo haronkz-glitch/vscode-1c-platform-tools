@@ -1,16 +1,15 @@
 import * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
 import { logger } from '../../../shared/logger';
-import { knownSettingsProject, sourceRoots } from '../sources/projectSource';
-import { resolveSettingsProject } from '../sources/sourceSettings';
-import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from './types';
-import type {
-	RuleCategory, ProjectSettings, ProjectSettingsState, EffectiveRuleSettings,
-	CheckMode, ProjectRef, RuleDefinition, RuleSettingsChange, RuleSettingsPatch, SourceSettingsChange,
-} from './types';
+import { knownSettingsProject, sourceRoots } from '../sources/project/projectSource';
+import { resolveSettingsProject } from '../sources/project/sourceSettings';
+import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type RuleCategory } from '../contracts/diagnostics';
+import type { ProjectSettings, ProjectSettingsState, CheckMode, RuleSettingsChange, RuleSettingsPatch, SourceSettingsChange } from './types';
+import type { EffectiveRuleSettings, RuleDefinition } from '../contracts/rule';
+import type { ProjectRef } from '../contracts/targets';
 import { projectKeyOf, stableHash } from './identity';
-import { RuleRegistry } from './ruleRegistry';
-import { validOptionValue } from './validateRule';
+import { RuleRegistry } from './ruleCatalog/ruleRegistry';
+import { validOptionValue } from './ruleCatalog/validateRule';
 import { reconcileRuleOptions } from './ruleOptionUpdate';
 import { entry, inheritedRulesKey, isRecord, members, projectRulesKey, RuleSettingsLayer, type RulePatchChange } from './ruleSettingsLayers';
 

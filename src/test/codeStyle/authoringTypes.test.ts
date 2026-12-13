@@ -4,7 +4,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as ts from 'typescript';
 import type * as author from '../../../docs/code-style-authoring/code-style';
-import type * as core from '../../features/codeStyle/core/types';
+import type { RuleDefinition, RuleContext, RuleContextMethod } from '../../features/codeStyle/contracts/rule';
+import type { MetadataPropertiesSelection } from '../../features/codeStyle/contracts/metadata';
+import type { MetadataProperties } from '../../features/codeStyle/contracts/targets';
+import type { RuleCheckResult } from '../../features/codeStyle/contracts/diagnostics';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 
 type Assert<T extends true> = T;
@@ -13,19 +16,19 @@ type Context = author.RuleContext<author.RuleOptions>;
 
 // npm run typecheck проверяет обе стороны перегрузок и модели всех методов.
 export type AuthoringContract = [
-	Assert<Same<keyof author.RuleDefinition, keyof core.RuleDefinition>>,
-	Assert<Same<keyof Context, keyof core.RuleContext>>,
-	Assert<Same<author.RuleContextMethod, core.RuleContextMethod>>,
+	Assert<Same<keyof author.RuleDefinition, keyof RuleDefinition>>,
+	Assert<Same<keyof Context, keyof RuleContext>>,
+	Assert<Same<author.RuleContextMethod, RuleContextMethod>>,
 	Assert<Same<Pick<Context, author.RuleContextMethod & keyof Context>,
-		Pick<core.RuleContext, core.RuleContextMethod & keyof core.RuleContext>>>,
-	Assert<Same<keyof Context['metadata'], keyof core.RuleContext['metadata']>>,
-	Assert<Same<author.MetadataPropertiesSelection, core.MetadataPropertiesSelection>>,
-	Assert<Same<author.MetadataProperties, core.MetadataProperties>>,
-	Assert<Same<Context['metadata'], core.RuleContext['metadata']>>,
-	Assert<core.RuleContext extends Context ? true : false>,
-	Assert<Same<Omit<author.RuleDefinition<author.RuleOptions>, 'check'>, Omit<core.RuleDefinition, 'check'>>>,
-	Assert<Same<author.RuleCheckResult, core.RuleCheckResult>>,
-	Assert<Same<ReturnType<author.RuleDefinition['check']>, ReturnType<core.RuleDefinition['check']>>>,
+		Pick<RuleContext, RuleContextMethod & keyof RuleContext>>>,
+	Assert<Same<keyof Context['metadata'], keyof RuleContext['metadata']>>,
+	Assert<Same<author.MetadataPropertiesSelection, MetadataPropertiesSelection>>,
+	Assert<Same<author.MetadataProperties, MetadataProperties>>,
+	Assert<Same<Context['metadata'], RuleContext['metadata']>>,
+	Assert<RuleContext extends Context ? true : false>,
+	Assert<Same<Omit<author.RuleDefinition<author.RuleOptions>, 'check'>, Omit<RuleDefinition, 'check'>>>,
+	Assert<Same<author.RuleCheckResult, RuleCheckResult>>,
+	Assert<Same<ReturnType<author.RuleDefinition['check']>, ReturnType<RuleDefinition['check']>>>,
 ];
 
 const probe = `// @ts-check

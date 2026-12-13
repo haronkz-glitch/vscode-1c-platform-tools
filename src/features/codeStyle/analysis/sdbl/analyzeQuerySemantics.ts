@@ -2,17 +2,17 @@ import { setImmediate } from 'node:timers/promises';
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import { SourceDataError } from '../../core/sourceError';
 import { createQueryMetadata, type QueryMetadata, type ReadQueryFieldType } from './queryMetadata';
-import { querySyntaxNodes } from './querySyntaxNodes';
+import { querySyntaxNodes } from './syntax/querySyntaxNodes';
 import type { ReadQuerySchema } from './queryTableSchema';
-import { mergeQueryColumnTypes } from './queryColumnValues';
-import { resolveQuerySelect } from './resolveQuerySelect';
-import type { QueryDirectBindings } from './resolveQueryFields';
-import { computeQueryRowUpperBound, sumRowUpperBounds } from './rowBounds';
+import { mergeQueryColumnTypes } from './values/queryColumnValues';
+import { resolveQuerySelect } from './resolution/resolveQuerySelect';
+import type { QueryDirectBindings } from './resolution/resolveQueryFields';
+import { computeQueryRowUpperBound, sumRowUpperBounds } from './resolution/rowBounds';
 import { QUERY_SEMANTIC_FACTS, type QueryFactsAnalysisResult, type QueryMetadataAnalysisResult, type QuerySemanticAnalysisResult,
 	type QuerySemanticFact, type QuerySemanticPackage, type QueryTempTableState } from './semanticTypes';
-import type { QueryNameProblem, QueryScope } from './sourceResolutionTypes';
-import type { QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from './queryValueFacts';
-import type { QueryAnalysisResult, QueryName, QueryPackage } from './types';
+import type { QueryNameProblem, QueryScope } from './resolution/sourceResolutionTypes';
+import type { QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from './values/queryValueFacts';
+import type { QueryAnalysisResult, QueryName, QueryPackage } from './syntax/types';
 
 type Cancellation = { readonly isCancellationRequested: boolean };
 const explicitTables = new WeakMap<QueryPackage, readonly (readonly string[])[]>();

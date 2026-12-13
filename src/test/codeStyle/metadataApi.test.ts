@@ -4,15 +4,17 @@ import { createRequire } from 'node:module';
 import { mock } from 'node:test';
 import { serialize } from 'node:v8';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
-import { MetadataTypes } from '../../features/codeStyle/core/metadataApi';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
 import { valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
-import type { RuleDefinition, SourceProvider, TargetDescriptor } from '../../features/codeStyle/core/types';
-import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
-import { fileUri } from '../../features/codeStyle/sources/projectSource';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
+import type { TargetDescriptor } from '../../features/codeStyle/contracts/targets';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
@@ -30,7 +32,7 @@ const bindings = new Map([[script.id, { id: script.id, kind: 'module' as const, 
 suite('Code Style: metadata API', () => {
 	test('#53: уже известный результат и его дети обходятся один раз за цель', () => {
 		let visits = 0;
-		const types = new MetadataTypes();
+		const types = new TargetMetadata({ sourceKind: 'bsl' }, () => assert.fail('Неожиданное чтение источника'));
 		const { known } = types;
 		const type = Object.freeze({ declaration: {}, alternatives: [], incomplete: [], composite: false });
 		const first = Object.freeze({ get type() { visits++; return type; } });

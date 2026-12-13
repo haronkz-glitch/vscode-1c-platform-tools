@@ -5,9 +5,9 @@ import { ActionRegistry } from '../../features/codeStyle/actions/registry';
 import { settingsActions } from '../../features/codeStyle/actions/settingsActions';
 import type { ActionContext } from '../../features/codeStyle/actions/types';
 import type {
-	CheckMode, EffectiveRuleSettings, ProjectSettingsState, RuleDescriptor, RuleSettingsChange,
-	SourceSettingsChange, SourceSettingsEntry,
+	CheckMode, ProjectSettingsState, RuleDescriptor, RuleSettingsChange, SourceSettingsChange, SourceSettingsEntry,
 } from '../../features/codeStyle/core/types';
+import type { EffectiveRuleSettings } from '../../features/codeStyle/contracts/rule';
 import { effective, rule } from './helpers';
 
 const root = path.resolve('project');

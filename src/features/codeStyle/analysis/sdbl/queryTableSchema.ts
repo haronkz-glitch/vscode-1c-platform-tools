@@ -1,7 +1,7 @@
 import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
-import type { MetadataObjectIdentity } from '../../core/types';
+import type { MetadataObjectIdentity } from '../../contracts/targets';
 import type { MetadataTypeComposition, MetadataTypeDescription, MetadataValueType } from '../metadata/valueTypes';
-import type { QueryName } from './types';
+import type { QueryName } from './syntax/types';
 
 export interface QueryTableField {
 	readonly name: string;

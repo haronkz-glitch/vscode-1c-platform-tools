@@ -1,8 +1,10 @@
 import type { CommitTicket } from './issueStore';
-import type { CodeStyleError, Issue, PairResult, PairStatus, PropertyCoverage } from './types';
+import type { CodeStyleError } from '../contracts/targets';
+import type { Issue, PropertyCoverage } from '../contracts/diagnostics';
+import type { PairResult, PairStatus } from './types';
 import { canonicalFileUri } from './identity';
 import { persistedVersion } from './sourceVersion';
-import { ensureOwnedUri } from '../sources/projectSource';
+import { ensureOwnedUri } from '../sources/project/projectSource';
 
 export interface CommitEntry extends PropertyCoverage {
 	readonly ticket: CommitTicket;

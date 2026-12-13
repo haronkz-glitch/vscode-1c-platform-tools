@@ -2,8 +2,8 @@ import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import type { QueryMetadataAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
-import type { RuleDefinition } from '../../features/codeStyle/core/types';
-import { validateRule } from '../../features/codeStyle/core/validateRule';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import { validateRule } from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import { analyzeModule, balance, items, pairedSources, partners, queryLiteral, queryModule, rangeText, token, uri } from './queryNameFixture';
 import { ruleCancellation } from './ruleCancellation';
 

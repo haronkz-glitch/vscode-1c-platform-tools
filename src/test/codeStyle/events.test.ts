@@ -8,20 +8,20 @@ import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import * as sourceError from '../../features/codeStyle/core/sourceError';
 import { deferred, environment, type Environment, rule } from './helpers';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
-import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import { CheckModeProjects, type CheckModeGit } from '../../features/codeStyle/core/checkModeProjects';
 import type { GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as identity from '../../features/codeStyle/core/identity';
-import * as projects from '../../features/codeStyle/sources/projectSource';
-import * as edtBindings from '../../features/codeStyle/sources/edtBindings';
-import * as roleRightsPath from '../../features/codeStyle/sources/roleRightsPath';
+import * as projects from '../../features/codeStyle/sources/project/projectSource';
+import * as edtBindings from '../../features/codeStyle/sources/project/edtBindings';
+import * as metadataFilePaths from '../../features/codeStyle/sources/project/metadataFilePaths';
 import * as layout from '../../shared/projectLayout';
 import { logger } from '../../shared/logger';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import type { ProjectRef } from '../../features/codeStyle/core/types';
+import type { ProjectRef } from '../../features/codeStyle/contracts/targets';
 suite('Code Style: события', () => {
 	let e: Environment;
 	let events: CodeStyleEvents;
@@ -115,8 +115,8 @@ suite('Code Style: события', () => {
 		}).map(([key, value]) => [key, { value, configurable: true }])));
 		const api = { ...vscode, workspace };
 		const dependencies = {
-			'../sources/edtBindings': edtBindings,
-			'../sources/roleRightsPath': roleRightsPath,
+			'../sources/project/edtBindings': edtBindings,
+			'../sources/project/metadataFilePaths': metadataFilePaths,
 			'node:path': path,
 			'node:fs/promises': { constants: { R_OK: 4 }, access: async () => {}, stat: async () => {
 				if (markerError) { throw Object.assign(new Error(markerError), { code: markerError }); }
@@ -129,15 +129,15 @@ suite('Code Style: события', () => {
 			'./sourceError': sourceError,
 			'../../../shared/workspaceProjects': { onDidChangeProjects: noEvent,
 				projectsSnapshot: () => ({ projects: projectsNow, candidates: [], complete }) },
-			'./ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider }, './issueStore': { IssueStore }, './scheduler': { ScanScheduler },
-			'../sources/projectSource': { ...projects,
+			'./ruleCatalog/ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider }, './issueStore': { IssueStore }, './scheduler': { ScanScheduler },
+			'../sources/project/projectSource': { ...projects,
 				projectsForWorkspace: async () => { resolutions++; return projectsNow; },
 				workspaceProjectResolutions: async () => {
 					resolutions++;
 					return projectsNow.map(project => ({ key: project.key, resolve: async () => project }));
 				},
 			},
-			'../sources/bslSource': { fileFingerprint: async () => {
+			'../sources/bsl/bslSource': { fileFingerprint: async () => {
 				fingerprints++;
 				if (fingerprintGate) { await fingerprintGate; }
 				if (unreadable) { throw new Error('Временный отказ доступа'); }

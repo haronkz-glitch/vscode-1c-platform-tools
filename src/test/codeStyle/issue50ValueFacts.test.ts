@@ -1,9 +1,9 @@
 import * as assert from 'node:assert/strict';
 import { memberResolution, resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
-import { followQueryPath } from '../../features/codeStyle/analysis/sdbl/queryFieldPath';
+import { followQueryPath } from '../../features/codeStyle/analysis/sdbl/values/queryFieldPath';
 import { createQueryMetadata } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
 import type { QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
-import type { MetadataObjectIdentity } from '../../features/codeStyle/core/types';
+import type { MetadataObjectIdentity } from '../../features/codeStyle/contracts/targets';
 import { analyzeNames, goods, itemRef, items, partnerRef, partners, readSchema } from './queryNameFixture';
 
 function catalog(name: string, sourceKey = 'base'): MetadataObjectIdentity {

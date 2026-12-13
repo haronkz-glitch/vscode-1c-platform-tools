@@ -6,8 +6,8 @@ import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/an
 import type { ReadQueryFieldType } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
 import type { QueryTableField, QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
 import { SourceDataError } from '../../features/codeStyle/core/sourceError';
-import type { RequestSource, SourceRequest } from '../../features/codeStyle/core/targetData';
-import { targetQuerySemantics } from '../../features/codeStyle/core/targetQuerySemantics';
+import type { RequestSource, SourceRequest } from '../../features/codeStyle/core/requests/targetData';
+import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
 import { balance, items, partnerRef, partners, queryModule, rangeText, readSchema, token, uri } from './queryNameFixture';
 
 const unrelated: readonly QueryTableField[] = Array.from({ length: 199 }, (_, i) => ({

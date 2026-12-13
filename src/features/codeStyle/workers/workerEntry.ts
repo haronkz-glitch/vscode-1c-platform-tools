@@ -1,7 +1,7 @@
-import { runTarget } from '../core/targetRunner';
+import { runTarget } from '../execution/targetRunner';
 import { sourceError } from '../core/sourceError';
-import type { CompactIssue, Resource, RuleRef, WorkerBslReadReceipt, WorkerPair } from '../core/targetData';
-import type { TargetSnapshot } from '../core/types';
+import type { CompactIssue, Resource, RuleRef, WorkerBslReadReceipt, WorkerPair } from '../core/requests/targetData';
+import type { TargetSnapshot } from '../contracts/targets';
 import { createWorkerBslInput } from './workerBslInput';
 import type { Execute } from './workerProtocol';
 import { WorkerRules } from './workerRules';

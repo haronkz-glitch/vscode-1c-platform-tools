@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { canonicalFileUri } from '../core/identity';
 import type { IssueStore } from '../core/issueStore';
-import { SEVERITIES, type Issue, type PositionDto, type RangeDto, type RuleDefinition, type Severity } from '../core/types';
+import { SEVERITIES, type Issue, type PositionDto, type RangeDto, type Severity } from '../contracts/diagnostics';
+import type { RuleDefinition } from '../contracts/rule';
 import { classificationLabel, ruleTooltip } from './rulePresentation';
 
 type Decorations = Record<Severity, vscode.DecorationOptions[]>;

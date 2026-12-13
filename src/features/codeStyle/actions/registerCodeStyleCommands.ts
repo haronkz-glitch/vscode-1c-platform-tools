@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import type { CommandExecutionOptions, StructuredCommandResult } from '../../../shared/commandExecutionTypes';
 import { currentRoot } from '../../../shared/workspaceProjects';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
-import type { CodeStyleError } from '../core/types';
+import type { CodeStyleError } from '../contracts/targets';
 import type { CodeStyleService } from '../service';
 import { actionData, ISSUE_DATA_LIMIT, issueFailure } from './issuesResponse';
 import { copyJson, isJsonObject } from './json';

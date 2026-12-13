@@ -1,4 +1,4 @@
-import { isInventoryDescriptor, isMetadataFile as isMetadata, roleRightsOwner } from '../sources/roleRightsPath';
+import { isInventoryDescriptor, isMetadataFile as isMetadata, roleRightsOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { sameOrUnder } from '../../../shared/projectLayout';
@@ -6,15 +6,16 @@ import { canonicalFileUri } from './identity';
 import { logger } from '../../../shared/logger';
 import { onDidChangeMetadataFiles } from '../../metadata/metadataFileChanges';
 import { EventProjects, type KnownProject, type SettingsChangedEvent } from './eventProjects';
-import { RuleRegistry } from './ruleRegistry';
+import { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import { SettingsProvider } from './settings';
 import { IssueStore, type AffectedPair } from './issueStore';
 import { ScanScheduler } from './scheduler';
 import type { CheckModeProjects } from './checkModeProjects';
-import { sameFile } from '../sources/projectSource';
-import { fileFingerprint } from '../sources/bslSource';
+import { sameFile } from '../sources/project/projectSource';
+import { fileFingerprint } from '../sources/bsl/bslSource';
 import { SourceDataError } from './sourceError';
-import type { CodeStyleError, ProjectRef, ProjectSettingsState, SourceKind, SourceRef } from './types';
+import type { CodeStyleError, ProjectRef, SourceKind, SourceRef } from '../contracts/targets';
+import type { ProjectSettingsState } from './types';
 export type { SettingsChangedEvent } from './eventProjects';
 
 const log = logger.scope('code-style');

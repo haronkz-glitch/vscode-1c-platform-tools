@@ -1,9 +1,10 @@
-import { filePath, sameOrUnderPathKey } from '../sources/projectSource';
+import { filePath, sameOrUnderPathKey } from '../sources/project/projectSource';
 import { repositoryOwner } from '../git/gitRepositories';
 import type { CheckScope } from './checkScope';
 import { keyOfPath } from './identity';
 import { scanFileKind, scanTargetPath } from './scanSelection';
-import type { CodeStyleError, IssueFilter, ScanScope, SourceKind } from './types';
+import type { CodeStyleError, SourceKind } from '../contracts/targets';
+import type { IssueFilter, ScanScope } from './types';
 
 export function isGitError(error: CodeStyleError): boolean {
 	return error.code === 'gitStatusFailed' || error.code === 'gitDiscoveryFailed';

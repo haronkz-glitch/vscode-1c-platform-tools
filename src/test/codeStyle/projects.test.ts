@@ -3,17 +3,17 @@ import * as layout from '../../shared/projectLayout';
 import { sourceDirectory } from '../../shared/objectPaths';
 import { fileStatVersion } from '../../shared/fileVersion';
 import * as identity from '../../features/codeStyle/core/identity';
-import * as projectSource from '../../features/codeStyle/sources/projectSource';
+import * as projectSource from '../../features/codeStyle/sources/project/projectSource';
 import { deepestProject, detectWorkspaceProjects, type WorkspaceProjectsSnapshot } from '../../shared/workspaceProjects';
-import { describeSources } from '../../features/codeStyle/sources/sourceSettings';
+import { describeSources } from '../../features/codeStyle/sources/project/sourceSettings';
 import { loadSubject } from './loadSubject';
 import * as assert from 'node:assert';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { ensureOwnedUri, sourceRoots, sourceForFile, fileUri, filePath } from '../../features/codeStyle/sources/projectSource';
+import { ensureOwnedUri, sourceRoots, sourceForFile, fileUri, filePath } from '../../features/codeStyle/sources/project/projectSource';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import { environment, token, type Environment } from './helpers';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { task20Project } from './task20Fixtures';
 suite('Code Style: проекты', () => {
 	let e: Environment;
@@ -22,16 +22,16 @@ suite('Code Style: проекты', () => {
 	test('0018: незавершённый snapshot дополняется известными проектами и кандидатами', async () => {
 		let requests = 0;
 		const known = { root: e.root, configuration: e.project.layout.configuration };
-		const subject = await loadSubject<typeof projectSource>('sources/projectSource.ts', {
+		const subject = await loadSubject<typeof projectSource>('sources/project/projectSource.ts', {
 			'node:fs/promises': fs, 'node:path': path, vscode,
-			'../../../shared/projectLayout': { ...layout, resolveProjectLayout: async () => e.project.layout },
-			'../../../shared/objectPaths': { sourceDirectory },
-			'../../../shared/fileVersion': { fileStatVersion },
-			'../../../shared/workspaceProjects': {
+			'../../../../shared/projectLayout': { ...layout, resolveProjectLayout: async () => e.project.layout },
+			'../../../../shared/objectPaths': { sourceDirectory },
+			'../../../../shared/fileVersion': { fileStatVersion },
+			'../../../../shared/workspaceProjects': {
 				projectsSnapshot: () => ({ complete: false, projects: [], candidates: [] }),
 				listProjects: async () => { requests++; return []; }, listCandidates: async () => { requests++; return [known]; },
 				projectRootKey: identity.projectKeyOf, deepestProject,
-			}, '../core/identity': identity,
+			}, '../../core/identity': identity,
 		});
 		const project = await subject.projectByExplicitRoot(e.root);
 		assert.ok(project?.candidate);
@@ -102,11 +102,11 @@ suite('Code Style: проекты', () => {
 			layout.invalidateProjectLayout();
 			snapshot = await detectWorkspaceProjects(folders);
 		};
-		const subject = await loadSubject<typeof projectSource>('sources/projectSource.ts', {
+		const subject = await loadSubject<typeof projectSource>('sources/project/projectSource.ts', {
 			'node:fs/promises': fs, 'node:path': path, vscode,
-			'../../../shared/projectLayout': layout, '../../../shared/objectPaths': { sourceDirectory },
-			'../../../shared/fileVersion': { fileStatVersion }, '../core/identity': identity,
-			'../../../shared/workspaceProjects': {
+			'../../../../shared/projectLayout': layout, '../../../../shared/objectPaths': { sourceDirectory },
+			'../../../../shared/fileVersion': { fileStatVersion }, '../../core/identity': identity,
+			'../../../../shared/workspaceProjects': {
 				projectsSnapshot: () => snapshot, projectRootKey: identity.projectKeyOf, deepestProject,
 			},
 		});

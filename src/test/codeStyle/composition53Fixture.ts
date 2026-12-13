@@ -1,8 +1,8 @@
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import type { MetadataProperties } from '../../features/codeStyle/core/types';
-import type { Composition } from '../../features/codeStyle/sources/metadataComposition';
-import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
-import { fileUri } from '../../features/codeStyle/sources/projectSource';
+import type { MetadataProperties } from '../../features/codeStyle/contracts/targets';
+import type { Composition } from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import type { Environment } from './helpers';
 

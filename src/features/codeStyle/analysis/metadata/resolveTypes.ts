@@ -1,5 +1,5 @@
 import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
-import type { MetadataObjectIdentity } from '../../core/types';
+import type { MetadataObjectIdentity } from '../../contracts/targets';
 import type {
 	MetadataAlternativeKind, MetadataDeclarationKind, MetadataDeclaredType, MetadataIncomplete, MetadataMember,
 	MetadataMemberAlternative, MetadataMemberResolution, MetadataTypeAlternative, MetadataTypeComposition,

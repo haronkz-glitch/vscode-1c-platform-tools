@@ -1,12 +1,12 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
-import { columnAt, findColumnDetail } from '../../features/codeStyle/analysis/sdbl/queryColumnIndex';
+import { columnAt, findColumnDetail } from '../../features/codeStyle/analysis/sdbl/values/queryColumnIndex';
 import type { QuerySemanticFact } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
-import type { QueryColumnDetail } from '../../features/codeStyle/analysis/sdbl/sourceResolutionTypes';
-import { queryNamesSchema, querySchemaTypes } from '../../features/codeStyle/core/querySourceProjection';
-import type { RequestSource } from '../../features/codeStyle/core/targetData';
-import { targetQuerySemantics } from '../../features/codeStyle/core/targetQuerySemantics';
+import type { QueryColumnDetail } from '../../features/codeStyle/analysis/sdbl/resolution/sourceResolutionTypes';
+import { queryNamesSchema, querySchemaTypes } from '../../features/codeStyle/core/requests/querySourceProjection';
+import type { RequestSource } from '../../features/codeStyle/core/requests/targetData';
+import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
 import { deferred } from './helpers';
 import { balance, items, queryModule, readSchema, token, uri } from './queryNameFixture';
 

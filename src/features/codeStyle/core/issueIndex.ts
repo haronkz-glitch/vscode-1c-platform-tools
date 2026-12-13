@@ -1,6 +1,9 @@
 import { compareText } from './identity';
-import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type Issue, type IssueBucketKey, type IssueGrouping,
-	type IssueGroupKey, type IssueTreeBranch, type IssueTreeFileKey, type IssueTreeFileSummary, type IssueTreeSummary } from './types';
+import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type Issue } from '../contracts/diagnostics';
+import type {
+	IssueBucketKey, IssueGrouping, IssueGroupKey, IssueTreeBranch, IssueTreeFileKey, IssueTreeFileSummary,
+	IssueTreeSummary,
+} from './types';
 
 const groupKeys = { severity: SEVERITIES, area: RULE_AREAS, category: RULE_CATEGORIES };
 const groupings = ['severity', 'area', 'category'] as const;

@@ -1,4 +1,5 @@
-import type { CheckMode, CheckModeState, ProjectSettings, RuleArea, RuleCategory, Severity } from '../core/types';
+import type { CheckMode, CheckModeState, ProjectSettings } from '../core/types';
+import type { RuleArea, RuleCategory, Severity } from '../contracts/diagnostics';
 import { groups } from '../presentation/rulePresentation';
 import { buildSettingsTree, groupChecked } from '../presentation/settingsTreeModel';
 import { buildSourceSection, scopeLabel, sourceGroups, type ScopeSection } from '../presentation/sourceSettingsTree';

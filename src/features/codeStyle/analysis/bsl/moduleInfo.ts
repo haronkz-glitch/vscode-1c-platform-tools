@@ -2,7 +2,7 @@ import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { COMMON_MODULES_DIRECTORY, objectFileInDirectory, sourceDirectory } from '../../../../shared/objectPaths';
 import { SourceDataError } from '../../core/sourceError';
-import type { ProjectRef, TargetDescriptor } from '../../core/types';
+import type { ProjectRef, TargetDescriptor } from '../../contracts/targets';
 import type { BslModuleInfo } from './types';
 
 function describeModule(project: ProjectRef, target: TargetDescriptor): BslModuleInfo {

@@ -4,11 +4,12 @@ import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
-import { unwrapGroups } from '../../features/codeStyle/analysis/sdbl/rowBounds';
-import type { QueryExpression } from '../../features/codeStyle/analysis/sdbl/types';
+import { unwrapGroups } from '../../features/codeStyle/analysis/sdbl/syntax/queryExpressions';
+import type { QueryExpression } from '../../features/codeStyle/analysis/sdbl/syntax/types';
 import type { QueryFactsAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
-import type { RangeDto, RuleCheckResult, RuleDefinition, RuleIssue } from '../../features/codeStyle/core/types';
-import { validateRule } from '../../features/codeStyle/core/validateRule';
+import type { RangeDto, RuleCheckResult, RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import { validateRule } from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import { ruleCancellation } from './ruleCancellation';
 import { readVirtualTableFixture } from './virtualTableFiltersFixture';
 

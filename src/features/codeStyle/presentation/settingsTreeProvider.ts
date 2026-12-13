@@ -6,7 +6,7 @@ import {
 import { projectKeyOf } from '../core/identity';
 import type { ProjectSettingsState, RuleSettingsChange, SourceSettingsChange } from '../core/types';
 import type { CodeStyleService } from '../service';
-import { settingsProjectForSelection } from '../sources/projectSource';
+import { settingsProjectForSelection } from '../sources/project/projectSource';
 import type { Grouping } from './issuesTreeModel';
 import { settingsTreeItem } from './settingsTreeItem';
 import { buildSettingsTree, checkModeGitDetails, type CheckModeNode, type RulesSection, type SettingsTreeNode } from './settingsTreeModel';

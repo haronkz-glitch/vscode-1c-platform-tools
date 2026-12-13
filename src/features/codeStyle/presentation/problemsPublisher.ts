@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { IssueStore } from '../core/issueStore';
-import type { Issue, StoreChange } from '../core/types';
+import type { Issue } from '../contracts/diagnostics';
+import type { StoreChange } from '../core/types';
 
 /** A separate Problems collection; syntax-check diagnostics are not touched. */
 export class CodeStyleProblemsPublisher implements vscode.Disposable {

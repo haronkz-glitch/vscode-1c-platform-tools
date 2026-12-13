@@ -5,12 +5,12 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as util from 'node:util';
 import * as vscode from 'vscode';
-import * as roleRightsPath from '../../features/codeStyle/sources/roleRightsPath';
+import * as metadataFilePaths from '../../features/codeStyle/sources/project/metadataFilePaths';
 import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { CheckModeProjects } from '../../features/codeStyle/core/checkModeProjects';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
-import { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { EventProjects } from '../../features/codeStyle/core/eventProjects';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
@@ -20,30 +20,31 @@ import * as issueReadState from '../../features/codeStyle/core/issueReadState';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as resultsReadiness from '../../features/codeStyle/core/resultsReadiness';
 import * as sourceError from '../../features/codeStyle/core/sourceError';
-import { RuleRegistry } from '../../features/codeStyle/core/ruleRegistry';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import * as ruleOptionUpdate from '../../features/codeStyle/core/ruleOptionUpdate';
 import * as ruleSettingsLayers from '../../features/codeStyle/core/ruleSettingsLayers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import * as types from '../../features/codeStyle/core/types';
-import type { RuleDefinition, RuleOptionDefinition, RuleCheckResult } from '../../features/codeStyle/core/types';
+import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
+import type { RuleDefinition, RuleOptionDefinition } from '../../features/codeStyle/contracts/rule';
+import type { RuleCheckResult } from '../../features/codeStyle/contracts/diagnostics';
 import { ActionRegistry } from '../../features/codeStyle/actions/registry';
 import { ActionDispatcher } from '../../features/codeStyle/actions/dispatcher';
 import { registerActions } from '../../features/codeStyle/actions/registerActions';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
-import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bslSource';
-import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadataSource';
-import { QueryMetadataSource } from '../../features/codeStyle/sources/queryMetadataSource';
-import * as projectSource from '../../features/codeStyle/sources/projectSource';
-import * as edtBindings from '../../features/codeStyle/sources/edtBindings';
-import * as sourceSettings from '../../features/codeStyle/sources/sourceSettings';
+import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bsl/bslSource';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import { QueryMetadataSource } from '../../features/codeStyle/sources/metadata/queries/queryMetadataSource';
+import * as projectSource from '../../features/codeStyle/sources/project/projectSource';
+import * as edtBindings from '../../features/codeStyle/sources/project/edtBindings';
+import * as sourceSettings from '../../features/codeStyle/sources/project/sourceSettings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { CodeStyleEditorIssueDecorations } from '../../features/codeStyle/presentation/editorIssueDecorations';
 import { logger } from '../../shared/logger';
 import * as trust from '../../shared/workspaceTrust';
-import * as validateRule from '../../features/codeStyle/core/validateRule';
+import * as validateRule from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import * as layout from '../../shared/projectLayout';
 import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
@@ -105,10 +106,10 @@ suite('Code Style: динамическое управление правила�
 			return knownB ? [a.project, b.project] : [a.project];
 		};
 		const deps = { vscode: { ...vscode, workspace }, '../../../shared/logger': { logger }, './identity': identity,
-			'../sources/edtBindings': edtBindings,
-			'../sources/roleRightsPath': roleRightsPath,
+			'../sources/project/edtBindings': edtBindings,
+			'../sources/project/metadataFilePaths': metadataFilePaths,
 			'../../../shared/gitHeadWatch': { watchWindowsDirectory: () => undefined },
-			'../sources/projectSource': { ...projectSource, projectsForWorkspace: resolveProjects,
+			'../sources/project/projectSource': { ...projectSource, projectsForWorkspace: resolveProjects,
 				workspaceProjectResolutions: async () => (await resolveProjects()).map(project => ({
 					key: project.key, resolve: async () => project,
 				})),
@@ -120,7 +121,7 @@ suite('Code Style: динамическое управление правила�
 			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent, affectsProjectLayout }, '../../../shared/projectLayout': layout,
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: noEvent },
 			'./sourceError': sourceError,
-			'../sources/bslSource': { fileFingerprint },
+			'../sources/bsl/bslSource': { fileFingerprint },
 			'node:path': path, 'node:fs/promises': fs, './issueStore': { IssueStore } };
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
@@ -128,10 +129,10 @@ suite('Code Style: динамическое управление правила�
 			...deps, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settingsModule = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
-			vscode, '../../../shared/logger': { logger }, './types': types, './identity': identity, './validateRule': validateRule,
+			vscode, '../../../shared/logger': { logger }, '../contracts/diagnostics': diagnostics, './identity': identity, './ruleCatalog/validateRule': validateRule,
 			'node:util': util, './ruleOptionUpdate': ruleOptionUpdate, './ruleSettingsLayers': ruleSettingsLayers,
-			'../sources/sourceSettings': sourceSettings,
-			'../sources/projectSource': { ...projectSource, knownSettingsProject: (root: string) =>
+			'../sources/project/sourceSettings': sourceSettings,
+			'../sources/project/projectSource': { ...projectSource, knownSettingsProject: (root: string) =>
 				projectSource.knownSettingsProject(root, {
 					complete: true, candidates: [],
 					projects: [a, b].map(item => ({ root: item.root, folder: item.root, name: item.root, subProject: false })),
@@ -142,22 +143,22 @@ suite('Code Style: динамическое управление правила�
 			'./core/issueReadState': issueReadState, './core/resultsReadiness': resultsReadiness,
 			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
-			'./sources/sourceSettings': { ...sourceSettings, resolveSettingsProject: (root: string) => {
+			'./sources/project/sourceSettings': { ...sourceSettings, resolveSettingsProject: (root: string) => {
 				if (rejectSourceLayout) { throw new Error('Ошибка чтения раскладки'); }
 				return sourceSettings.resolveSettingsProject(root);
 			} },
-			'./sources/projectSource': { resolveSettingsProjectRoot: async (root: string) => {
+			'./sources/project/projectSource': { resolveSettingsProjectRoot: async (root: string) => {
 				const match = [a, b].find(item => item.root === root);
 				assert.ok(match);
 				onResolveRoot?.();
 				return match.project;
 			} },
-			'../../shared/logger': { logger }, '../../shared/workspaceTrust': trust, './core/validateRule': validateRule,
-			vscode, './core/events': events, './core/ruleRegistry': { RuleRegistry }, './core/settings': settingsModule,
-			'./core/scanPlanner': planner, './core/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },
+			'../../shared/logger': { logger }, '../../shared/workspaceTrust': trust, './core/ruleCatalog/validateRule': validateRule,
+			vscode, './core/events': events, './core/ruleCatalog/ruleRegistry': { RuleRegistry }, './core/settings': settingsModule,
+			'./core/scanPlanner': planner, './execution/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },
 			'./core/issueStore': { IssueStore }, './sources/sourceRegistry': { SourceRegistry },
-			'./sources/bslSource': { BslSourceProvider }, './sources/metadataSource': { MetadataSourceProvider },
-			'./sources/queryMetadataSource': { QueryMetadataSource },
+			'./sources/bsl/bslSource': { BslSourceProvider }, './sources/metadata/metadataSource': { MetadataSourceProvider },
+			'./sources/metadata/queries/queryMetadataSource': { QueryMetadataSource },
 			'./presentation/problemsPublisher': { CodeStyleProblemsPublisher }, './actions/registry': { ActionRegistry },
 			'./presentation/editorIssueDecorations': { CodeStyleEditorIssueDecorations },
 			'./actions/dispatcher': { ActionDispatcher }, './actions/registerActions': { registerActions },

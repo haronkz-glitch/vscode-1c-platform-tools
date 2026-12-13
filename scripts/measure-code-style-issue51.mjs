@@ -7,15 +7,15 @@ const probes = [
 	['analysis/bsl/analyzeBsl.ts', 'bslParses', /export function analyzeBsl\([^\n]+\{\n/u],
 	['analysis/sdbl/analyzeQueries.ts', 'sdblParses', /(?=const tree = parser\.parse\()/u],
 	['analysis/metadata/resolveTypes.ts', 'typeResolutions', /export async function resolveValueType\([\s\S]*?\)\s*:\s*Promise<[^>]+>\s*\{\n/u],
-	['analysis/sdbl/queryFieldPath.ts', 'transitions', /async function transition\([^\n]+\{\n/u],
+	['analysis/sdbl/values/queryFieldPath.ts', 'transitions', /async function transition\([^\n]+\{\n/u],
 	['analysis/sdbl/analyzeQuerySemantics.ts', 'semantics', /: Promise<QuerySemanticAnalysisResult> \{\n/u],
-	['analysis/sdbl/resolveQuerySelect.ts', 'selects', /: Promise<ResolvedSelect> \{\n/u],
-	['core/metadataApi.ts', 'visited', /(?=for \(const child of Object\.values\(item\)\))/u],
+	['analysis/sdbl/resolution/resolveQuerySelect.ts', 'selects', /: Promise<ResolvedSelect> \{\n/u],
+	['ruleApi/metadataApi.ts', 'visited', /(?=for \(const child of Object\.values\(item\)\))/u],
 	['core/sourceVersion.ts', 'versions', /export async function persistedVersion\([^\n]+\{\n/u],
-	['core/targetSources.ts', 'requests', /async request\(req: SourceRequest,[^\n]*\n[^\n]*\{\n/u],
-	['sources/metadataConsumers.ts', 'indexes', /shared\(composition\.relations,[^\n]+\{\n/u],
-	['sources/sharedMetadataRead.ts', 'cacheReads', /let entry = cache\.get\(key\);/u],
-	['sources/sharedMetadataRead.ts', 'cacheMisses', /if \(entry\?\.stamp !== stamp\) \{\n/u],
+	['execution/targetSources.ts', 'requests', /async request\(req: SourceRequest,[^\n]*\n[^\n]*\{\n/u],
+	['sources/metadata/composition/metadataConsumers.ts', 'indexes', /shared\(composition\.relations,[^\n]+\{\n/u],
+	['sources/metadata/sharedMetadataRead.ts', 'cacheReads', /let entry = cache\.get\(key\);/u],
+	['sources/metadata/sharedMetadataRead.ts', 'cacheMisses', /if \(entry\?\.stamp !== stamp\) \{\n/u],
 ];
 const count = `import { getEnvironmentData, isMainThread } from 'node:worker_threads';
 import { channel } from 'node:diagnostics_channel';

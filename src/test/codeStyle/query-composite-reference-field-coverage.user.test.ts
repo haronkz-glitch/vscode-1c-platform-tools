@@ -1,9 +1,11 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import * as coreTypes from '../../features/codeStyle/core/types';
-import * as versions from '../../features/codeStyle/core/ruleVersions';
-import * as ruleValidation from '../../features/codeStyle/core/validateRule';
+import * as ruleContract from '../../features/codeStyle/contracts/rule';
+import * as targetsContract from '../../features/codeStyle/contracts/targets';
+import * as diagnosticsContract from '../../features/codeStyle/contracts/diagnostics';
+import * as versions from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
+import * as ruleValidation from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import type { QueryMetadataAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import { loadSubject } from './loadSubject';
 import { analyzeModule, itemRef, items, partners, queryLiteral, queryModule, rangeText, readSchema, token } from './queryNameFixture';
@@ -13,7 +15,7 @@ const id = 'query-composite-reference-field-coverage';
 type Context = ReturnType<typeof ruleCancellation> & {
 	analyzeQuerySemantics(options: { facts: ['memberAccesses'] }): Promise<QueryMetadataAnalysisResult>;
 };
-type Rule = Omit<coreTypes.RuleDefinition, 'check'> & { check(context: Context): ReturnType<coreTypes.RuleDefinition['check']> };
+type Rule = Omit<ruleContract.RuleDefinition, 'check'> & { check(context: Context): ReturnType<ruleContract.RuleDefinition['check']> };
 const ruleFile = path.resolve(__dirname, '../../..', 'user-rules', id + '.js');
 const subject = () => createRequire(__filename)(ruleFile) as Rule;
 
@@ -41,8 +43,9 @@ suite('Code Style #50: разыменование полей составног�
 		assert.ok(script.requires.includes('analyzeQuerySemantics') && script.requires.includes('checkCancellation'));
 		assert.equal(script.fix, undefined);
 		assert.doesNotThrow(() => ruleValidation.validateRule(script));
-		const old = await loadSubject<typeof ruleValidation>('core/validateRule.ts', {
-			'./types': coreTypes, './ruleVersions': { ...versions, PLATFORM_TOOLS_VERSION: '0.9.40-rev8' },
+		const old = await loadSubject<typeof ruleValidation>('core/ruleCatalog/validateRule.ts', {
+			'../../contracts/rule': ruleContract, '../../contracts/targets': targetsContract, '../../contracts/diagnostics': diagnosticsContract,
+			'./ruleVersions': { ...versions, PLATFORM_TOOLS_VERSION: '0.9.40-rev8' },
 		});
 		assert.throws(() => old.validateRule(script), /minPlatformToolsVersion.*rev9/u);
 	});

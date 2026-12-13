@@ -7,29 +7,31 @@ import { resolveValueType } from '../../features/codeStyle/analysis/metadata/res
 import * as branchTracker from '../../features/codeStyle/analysis/bsl/branchTracker';
 import * as moduleInfo from '../../features/codeStyle/analysis/bsl/moduleInfo';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
-import * as rowBounds from '../../features/codeStyle/analysis/sdbl/rowBounds';
+import * as queryExpressions from '../../features/codeStyle/analysis/sdbl/syntax/queryExpressions';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import type { BslAnalysisResult, BslModuleInfo, CommonModuleFlags } from '../../features/codeStyle/analysis/bsl/types';
-import * as normalization from '../../features/codeStyle/core/normalizeIssues';
+import * as normalization from '../../features/codeStyle/execution/normalizeIssues';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as trust from '../../shared/workspaceTrust';
 import * as objectPaths from '../../shared/objectPaths';
-import * as roleRights from '../../features/codeStyle/core/roleRights';
-import * as metadataApi from '../../features/codeStyle/core/metadataApi';
-import * as targetData from '../../features/codeStyle/core/targetData';
-import * as metadataMemberTransport from '../../features/codeStyle/core/metadataMemberTransport';
-import * as ruleVersions from '../../features/codeStyle/core/ruleVersions';
-import * as querySourceProjection from '../../features/codeStyle/core/querySourceProjection';
+import * as roleRights from '../../features/codeStyle/core/metadata/roleRights';
+import * as metadataApi from '../../features/codeStyle/ruleApi/metadataApi';
+import * as metadataRequest from '../../features/codeStyle/core/requests/metadataRequest';
+import * as metadataMemberTransport from '../../features/codeStyle/core/requests/metadataMemberTransport';
+import * as ruleVersions from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
+import * as querySourceProjection from '../../features/codeStyle/core/requests/querySourceProjection';
 import * as semanticTypes from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import * as combineQueryFacts from '../../features/codeStyle/analysis/sdbl/combineQueryFacts';
-import type * as runner from '../../features/codeStyle/core/targetRunner';
-import * as sources from '../../features/codeStyle/core/targetSources';
-import type { CodeStyleEngine } from '../../features/codeStyle/core/engine';
+import type * as runner from '../../features/codeStyle/execution/targetRunner';
+import * as sources from '../../features/codeStyle/execution/targetSources';
+import type { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
-import type { RangeDto, RuleDefinition, SourceProvider } from '../../features/codeStyle/core/types';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bslSource';
-import * as projects from '../../features/codeStyle/sources/projectSource';
+import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { logger } from '../../shared/logger';
 import { deferred, effective, environment, rule, token, type Environment } from './helpers';
 import { loadSubject } from './loadSubject';
@@ -71,7 +73,7 @@ suite('Code Style: общий контекст BSL', () => {
 		ownershipChecks = [];
 		flagsDto = undefined;
 		flagsReads = [];
-		const queryRunner = await loadSubject<typeof import('../../features/codeStyle/core/targetQuerySemantics')>('core/targetQuerySemantics.ts', {
+		const queryRunner = await loadSubject<typeof import('../../features/codeStyle/ruleApi/targetQuerySemantics')>('ruleApi/targetQuerySemantics.ts', {
 			'../analysis/sdbl/analyzeQuerySemantics': { analyzeQuerySemantics: async (
 				syntax: Parameters<typeof analyzeQuerySemantics>[0], cancellation: Parameters<typeof analyzeQuerySemantics>[1],
 				read?: import('../../features/codeStyle/analysis/sdbl/queryTableSchema').ReadQuerySchema,
@@ -80,14 +82,11 @@ suite('Code Style: общий контекст BSL', () => {
 				return analyzeQuerySemantics(syntax, cancellation, read);
 			} },
 			'../analysis/sdbl/semanticTypes': semanticTypes, '../analysis/sdbl/combineQueryFacts': combineQueryFacts,
-			'./querySourceProjection': querySourceProjection, './freezeSnapshot': versions, './sourceError': errors,
+			'../core/requests/querySourceProjection': querySourceProjection, '../core/freezeSnapshot': versions, '../core/sourceError': errors,
 		});
-		targetRunner = await loadSubject<typeof runner>('core/targetRunner.ts', {
-			'./targetData': targetData,
-			'./metadataMemberTransport': metadataMemberTransport,
-			'./roleRights': roleRights,
+		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
 			'../analysis/bsl/branchTracker': branchTracker, '../analysis/bsl/moduleInfo': moduleInfo,
-			'../analysis/sdbl/rowBounds': rowBounds,
+			'../analysis/sdbl/syntax/queryExpressions': queryExpressions,
 			'../analysis/bsl/analyzeBsl': { analyzeBsl: (...args: Parameters<typeof analyzeBsl>) => {
 				analyses++;
 				if (failAnalysis) { throw new Error('Ошибка анализатора'); }
@@ -97,29 +96,29 @@ suite('Code Style: общий контекст BSL', () => {
 				queryAnalyses++;
 				return analyzeQueries(...args);
 			} },
-			'./ruleVersions': ruleVersions, './targetQuerySemantics': queryRunner,
-			'./freezeSnapshot': versions, './metadataApi': metadataApi, './normalizeIssues': normalization, './sourceError': errors,
+			'../core/ruleCatalog/ruleVersions': ruleVersions, '../ruleApi/targetQuerySemantics': queryRunner,
+			'../core/freezeSnapshot': versions, '../ruleApi/metadataApi': metadataApi, './normalizeIssues': normalization, '../core/sourceError': errors,
 		});
 		const projectSource = { ...projects, ensureOwnedUri: (...args: Parameters<typeof projects.ensureOwnedUri>) => {
 			ownershipChecks.push(args[1]);
 			return projects.ensureOwnedUri(...args);
 		} };
-		const targetSources = await loadSubject<typeof sources>('core/targetSources.ts', {
-			'../../../shared/objectPaths': objectPaths, './targetData': targetData, './roleRights': roleRights,
-			'./metadataMemberTransport': metadataMemberTransport,
-			'./querySourceProjection': querySourceProjection,
+		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
+			'../../../shared/objectPaths': objectPaths, '../core/requests/metadataRequest': metadataRequest, '../core/metadata/roleRights': roleRights,
+			'../core/requests/metadataMemberTransport': metadataMemberTransport,
+			'../core/requests/querySourceProjection': querySourceProjection,
 			vscode, '../analysis/bsl/moduleInfo': moduleInfo,
-			'../sources/projectSource': projectSource, './identity': identity, './stableIdentity': identity,
-			'./sourceError': errors, './sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
+			'../sources/project/projectSource': projectSource, '../core/identity': identity, '../core/stableIdentity': identity,
+			'../core/sourceError': errors, '../core/sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
 				relatedReads.push(args[0]);
 				if (failRelatedRead) { throw new Error('Файл недоступен'); }
 				return versions.readPersisted(...args);
 			} },
 		});
-		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('core/engine.ts', {
+		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('execution/engine.ts', {
 			vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,
-			'./sourceVersion': versions, './sourceError': errors, './targetRunner': targetRunner,
-			'./targetSources': targetSources, './stableIdentity': identity, '../sources/projectSource': projectSource,
+			'../core/sourceVersion': versions, '../core/sourceError': errors, './targetRunner': targetRunner,
+			'./targetSources': targetSources, '../core/stableIdentity': identity, '../sources/project/projectSource': projectSource,
 		});
 		engine = new subject.CodeStyleEngine();
 	});
