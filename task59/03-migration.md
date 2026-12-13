@@ -53,9 +53,9 @@
 | S3 | `metadataComposition.readGroup` | Учитывать `view`, `targetKey` и версии всех кандидатов по порядку |
 | S4 | `metadataComposition.read` | Ключ `targetKey` и версия. Проверка имени и вида DTO. Переносить только готовые свойства оставшихся ключей |
 | S5 | `metadataConsumers` | Индекс `documentPostingRegisters` и упорядоченные версии документов |
-| S6 | `RoleRightsSource.read` · каталог `labels` | Только `valid`, метка учитывает `jarPath` и `runtimeSalt` |
+| S6 | `RoleRightsSource.read` · каталог `labels` | Только `valid`, сохранить существующую метку среды Code Style |
 | S7 | Там же · состав | Внутри проекта выбрать отдельный Host по ссылке на каталог S6 через `createWeakCache`. Далее `source.key` и исходная метка. Удерживать только при `complete && catalog.valid`. Перед входом F1. Дополнительный уровень изоляции не меняет число исходных мест |
-| S8 | Там же · DTO прав | Сохранить `revision` и `configurationVersion` в метке, оставить `cachedByFiles` на своём уровне |
+| S8 | Там же · DTO прав | Сохранить `revision` и `configurationVersion` в метке. Граница вызова поставщика остаётся прежней |
 | S9 | `queryMetadataSource.readLayer` | Сохранить полный ключ `cacheKey:revision:fingerprint`, независимость A→B→A и обход `forMember` |
 
 Оба прежних обращения к `readyEntry` в `metadataComposition.ts` заменить вместе. Чтение предыдущего результата покрывает `peekReady`. При совпадении меток композиции перенос готовых свойств выполняет `copyReadyFrom` с фильтром `current.byKey.has(key)` и токеном. Владелец больше не проверяет поля служебной записи и не мутирует её.
