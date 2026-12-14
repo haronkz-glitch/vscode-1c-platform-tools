@@ -10,7 +10,14 @@ import type { Environment } from './helpers';
 export async function fixture(e: Environment) {
 	const { project, target } = e;
 	const provider = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root));
-	let groups = 0;
+	let groups = 0, passes = 0, visits = 0;
+	const byKey = new class extends Map<string, Composition['documents'][number]> {
+		override *values() {
+			passes++;
+			for (const item of super.values()) { visits++; yield item; }
+			return undefined;
+		}
+	}();
 	const layers = new class extends Map<string, Composition['documents']> {
 		override *values() {
 			for (const items of super.values()) { groups++; yield items; }
@@ -20,7 +27,7 @@ export async function fixture(e: Environment) {
 	const snapshot: Composition = {
 		revision: 0, complete: true, inventoryComplete: true, documents: [], unconfirmedSources: new Set(), stamp: '',
 		properties: createHostCache(), groups: createHostCache(), relations: createHostCache(), consumers: new WeakMap(), layers,
-		byKey: new Map(), byName: new Map(), roots: ['cf', 'x', 'y'].map(key => ({ key, projectKey: project.key,
+		byKey, byName: new Map(), roots: ['cf', 'x', 'y'].map(key => ({ key, projectKey: project.key,
 			root: e.dir, entry: e.dir + '/Configuration.xml', kind: key === 'cf' ? 'configuration' : 'extension', format: 'designer' })),
 	};
 	const descriptions = new Map<string, MetadataProperties>();
@@ -45,5 +52,5 @@ export async function fixture(e: Environment) {
 		descriptions.set(targetKey, { kind, internalName: name, objectBelonging: sourceKey === 'cf' ? 'Own' : 'Adopted', ...props });
 		return object;
 	};
-	return { provider, add, snapshot, version, checks, reads, groups: () => groups };
+	return { provider, add, snapshot, version, checks, reads, groups: () => groups, selection: () => [passes, visits] };
 }

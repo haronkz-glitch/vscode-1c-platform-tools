@@ -1,3 +1,4 @@
+import { Session } from 'node:inspector';
 import type { Relations } from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
 import { createHostCache } from '../../features/codeStyle/cache/hostCache';
 import * as assert from 'node:assert/strict';
@@ -22,6 +23,93 @@ suite('Code Style #53: состав и связи', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => e.cleanup());
+
+	test('#65 M1: отбор на 20 000 объектах и новый состав с теми же ключами', async function () {
+		this.timeout(10_000);
+		const provider = (await fixture(e)).provider;
+		for (const count of [339, 1]) {
+			const { snapshot, add, selection, version } = await fixture(e);
+			const register = 'AccountingRegister.Main';
+			const owner = await add(sale, {});
+			await add(register, {});
+			const item = snapshot.byKey.get(owner.targetKey)!;
+			for (let i = 0; i < 19_998; i++) {
+				const kind = i % 250 === 0 ? 'ChartOfAccounts' : i % 100 === 1 ? 'CommonAttribute' : 'Catalog';
+				const name = 'T' + i;
+				snapshot.byKey.set(name, { target: item.target, object: { ...owner, kind, name, fullName: kind + '.' + name, targetKey: name } });
+			}
+			provider.composition.snapshot = async () => snapshot;
+			const all = Array.from(snapshot.byKey, ([, value]) => value);
+			const ordinary = all.filter(({ object }) => object.kind === 'CommonAttribute');
+			const accounts = all.filter(({ object }) => object.kind === 'CommonAttribute' || object.kind === 'ChartOfAccounts');
+			assert.deepEqual([ordinary.length, accounts.length], [200, 280]);
+			for (let i = 1; i <= count; i++) {
+				const accounting = i % 10 === 0;
+				const result = await provider.consumers.queryObjects(e.project, e.target, accounting ? register : sale, version, token, {});
+				const expected = accounting ? accounts : ordinary;
+				assert.ok(result);
+				assert.equal(result.dependencies.length, expected.length);
+				result.dependencies.forEach((value, j) => assert.equal(value, expected[j]));
+			}
+			assert.deepEqual(selection(), [1, 20_000]);
+		}
+	});
+
+	test('#65 M1: пропуск до отбора, пустой набор, слои, отмена и смена версии XML', async () => {
+		const { provider, add, selection, version } = await fixture(e);
+		await add(sale, {});
+		await add(a, {});
+		await add(a, { objectBelonging: 'Own' }, 'x');
+		const query = (name: string) => provider.consumers.queryObjects(e.project, e.target, name, version, token, {});
+		assert.equal(await query(a), undefined);
+		assert.deepEqual(selection(), [0, 0]);
+		assert.deepEqual((await query(sale))?.dependencies, []);
+		assert.deepEqual(selection(), [1, 3]);
+
+		const layered = await fixture(e);
+		await layered.add(sale, {});
+		const first = await layered.add('CommonAttribute.First', {});
+		const adopted = await layered.add('CommonAttribute.First', {}, 'x');
+		const second = await layered.add('CommonAttribute.Second', { objectBelonging: 'Own' }, 'y');
+		const read = (cancellation = token) => layered.provider.consumers.queryObjects(e.project, e.target, sale, layered.version, cancellation, {});
+		const cancelled = new CancellationTokenSource();
+		try {
+			cancelled.cancel();
+			await assert.rejects(read(cancelled.token));
+		} finally { cancelled.dispose(); }
+		const expected = [first, adopted, second].map(object => object.uri);
+		for (const changed of [false, true]) {
+			if (changed) { await e.write(adopted.targetKey + '.xml', '<changed/>'); }
+			layered.checks.length = layered.reads.length = 0;
+			const result = await read();
+			assert.deepEqual(result?.dependencies.map(item => item.object.uri), expected);
+			assert.deepEqual(layered.checks, expected);
+			if (changed) { assert.deepEqual(layered.reads, [adopted.targetKey]); }
+		}
+		assert.deepEqual(layered.selection(), [1, 4]);
+	});
+
+	test('#65 M1: старый состав освобождается при живом потребителе', async () => {
+		const { provider } = await fixture(e);
+		async function release() {
+			const { snapshot, add, version } = await fixture(e);
+			await add(sale, {});
+			await add('CommonAttribute.Field', {});
+			provider.composition.snapshot = async () => snapshot;
+			assert.ok(await provider.consumers.queryObjects(e.project, e.target, sale, version, token));
+			return new WeakRef(snapshot);
+		}
+		const previous = await release();
+		provider.composition.snapshot = async () => undefined;
+		const session = new Session();
+		session.connect();
+		try {
+			await new Promise<void>(resolve => setImmediate(resolve));
+			await new Promise<void>((resolve, reject) => session.post('HeapProfiler.collectGarbage', error => error ? reject(error) : resolve()));
+			assert.equal(previous.deref(), undefined);
+			assert.equal(await provider.consumers.queryObjects(e.project, e.target, sale, async () => '', token), undefined);
+		} finally { session.disconnect(); }
+	});
 
 	test('Независимый потребитель в Host и Worker, оба порядка слоёв и выборок', async function () {
 		this.timeout(30_000);

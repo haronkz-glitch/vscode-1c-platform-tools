@@ -1,6 +1,7 @@
 import type * as vscode from 'vscode';
 import { objectType, unknownType, valueType } from '../../../analysis/metadata/resolveTypes';
 import type { MetadataValueType } from '../../../analysis/metadata/valueTypes';
+import { createWeakCache } from '../../../cache/cache';
 import { documentMovements } from './documentMovements';
 import { persistedVersion } from '../../../core/sourceVersion';
 import { order, resolve, stale, type Item } from '../metadataInventory';
@@ -18,7 +19,22 @@ type FileVersion = (uri: string) => Promise<string>;
 const registers = new Set(['InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister']);
 const unavailable = { status: 'skipped' as const, reason: 'Объект метаданных отсутствует или неоднозначен.' };
 
+function queryDependencies(composition: Composition): { common: readonly Item[]; accounting: readonly Item[] } {
+	const common: Item[] = [], accounting: Item[] = [];
+	for (const item of composition.byKey.values()) {
+		if (item.object.kind === 'CommonAttribute') {
+			common.push(item);
+			accounting.push(item);
+		} else if (item.object.kind === 'ChartOfAccounts') {
+			accounting.push(item);
+		}
+	}
+	return { common, accounting };
+}
+
 export class MetadataConsumers {
+	private readonly queryDependencies = createWeakCache(queryDependencies);
+
 	constructor(private readonly metadata: MetadataSourceProvider, private readonly revision: (projectKey: string) => number) {}
 
 	async queryObjects(project: ProjectRef, target: TargetDescriptor, fullName: string, fileVersion: FileVersion,
@@ -30,8 +46,8 @@ export class MetadataConsumers {
 		const layered = !local && requiresGroup(composition, item);
 		const group = layered ? await this.metadata.composition.readGroup(project, composition, item, fileVersion, token) : undefined;
 		if (group && group.ownerStatus !== 'known') { return undefined; }
-		const dependencies = [...composition.byKey.values()].filter(({ object }) => object.kind === 'CommonAttribute' ||
-			object.kind === 'ChartOfAccounts' && item.object.kind === 'AccountingRegister');
+		const candidates = this.queryDependencies.getOrCompute(composition);
+		const dependencies = item.object.kind === 'AccountingRegister' ? candidates.accounting : candidates.common;
 		const common = new Map<string, MetadataGroup | undefined>();
 		for (const { object } of dependencies) {
 			if (object.kind !== 'CommonAttribute' || object.sourceKey === item.object.sourceKey) { continue; }
