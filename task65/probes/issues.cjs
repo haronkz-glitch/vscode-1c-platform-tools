@@ -37,9 +37,16 @@ function build(code) {
         'node:crypto': require('node:crypto') }).normalizeIssues;
 }
 const a = build(original);
-const b = process.argv[2] === 'checkout'
-    ? require(path.resolve('out/features/codeStyle/execution/normalizeIssues.js')).normalizeIssues
-    : build(modified);
+function checkout() {
+    const read = file => require('node:fs').readFileSync(root + file + '.ts', 'utf8');
+    const current = compile(read('core/stableIdentity'), { 'node:crypto': require('node:crypto') });
+    return compile(read('execution/normalizeIssues'), {
+        '../core/stableIdentity': current,
+        './completeIssue': compile(read('execution/completeIssue')),
+        'node:crypto': require('node:crypto'),
+    }).normalizeIssues;
+}
+const b = process.argv[2] === 'checkout' ? checkout() : build(modified);
 const target = { projectKey: 'п'.repeat(37), sourceKey: 'с'.repeat(115), targetKey: 'т'.repeat(219), sourceKind: 'bsl' };
 const uri = 'file:///' + 'x'.repeat(392);
 const median = numbers => [...numbers].sort((x,y) => x-y)[7];
