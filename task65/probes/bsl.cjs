@@ -79,19 +79,18 @@ for (const [size, count, line] of [[30, 10, 'Сумма = 1; // строка'], 
     const control = a(input, token);
     assert.equal(control.status, 'ready');
     assert.deepStrictEqual(b(input, token), control);
-    if (size === 30) {
-        for (let i = 0; i < 100; i++) {
+    const iterations = size === 30 ? 50 : 4;
+    for (let i = 0; i < 10 * iterations; i++) {
             a(input, token);
             b(input, token);
-        }
     }
     const rows = [];
     function run(fn) {
-        global.gc();
         const start = performance.now();
-        const result = fn(input, token);
-        const elapsed = performance.now() - start;
-        assert.equal(result.model.tokens.length, control.model.tokens.length);
+        for (let i = 0; i < iterations; i++) {
+            assert.equal(fn(input, token).model.tokens.length, control.model.tokens.length);
+        }
+        const elapsed = (performance.now() - start) / iterations;
         return elapsed;
     }
     for (let i = -12; i < 20; i++) {
