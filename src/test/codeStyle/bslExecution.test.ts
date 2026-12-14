@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { completeIssue } from '../../features/codeStyle/execution/completeIssue';
 import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { mock } from 'node:test';
@@ -603,6 +605,38 @@ suite('Code Style: общий контекст BSL', () => {
 			({ id }) => rule(id, { check: () => [{ ...good, relatedLocations: [external, bad] }] }),
 			token, () => token, async () => assert.fail('Источник не должен вызываться'));
 		assert.equal(pair.error?.message, 'Правило вернуло некорректный файловый URI.');
+	});
+
+	test('#65 W1: ID полной и компактной выдачи совпадают с SHA-256 шести значений', function () {
+		this.timeout(15_000);
+		const special = 'Ключ"\\/\n😀\ud800';
+		for (const size of [0, 1, 2, 10, 100, 10_000]) {
+			const { location } = e.issue();
+			const raw = Array.from({ length: size }, (_, i) => ({
+				message: special, location, anchor: i % 5 === 0 ? undefined : special, relatedLocations: [location],
+			})).reverse();
+			const before = structuredClone(raw);
+			for (const key of ['x', special.repeat(20), 'x']) {
+				const target = { ...e.target, projectKey: key, sourceKey: 's' + key, targetKey: 't' + key };
+				const definition = rule('rule-' + key);
+				const normalize = (format?: 'compact') => normalization.normalizeIssues(raw, definition, target, effective,
+					'version', uri => uri, new Set(), format);
+				const full = normalize();
+				const restored = structuredClone(normalize('compact'));
+				assert.equal(full.length, size);
+				const counts = new Map<string, number>();
+				for (const issue of restored) {
+					const anchor = issue.anchor ?? JSON.stringify([location.uri, location.range, special]);
+					const occurrence = counts.get(anchor) ?? 0;
+					counts.set(anchor, occurrence + 1);
+					const bytes = JSON.stringify([key, 's' + key, 't' + key, definition.id, anchor, String(occurrence)]);
+					assert.equal(issue.id, createHash('sha256').update(bytes).digest('hex').slice(0, 24));
+					completeIssue(issue, target, effective, 'version');
+				}
+				assert.deepEqual(restored, full);
+				assert.deepEqual(raw, before);
+			}
+		}
 	});
 
 	test('ID-042-07-0001: одинаковые замечания сохраняют порядок, копии, ключи и два чтения id после check', async () => {

@@ -3,7 +3,7 @@ import type { Issue, IssueLocation, PropertyCoverage, RuleCheckResult, RuleIssue
 import type { TargetDescriptor } from '../contracts/targets';
 import type { CompactIssue } from '../core/requests/targetData';
 import { completeIssue, validIssueLocation } from './completeIssue';
-import { compareText, stableIssueId } from '../core/stableIdentity';
+import { compareText, createIssueIdFactory, stableIssueId } from '../core/stableIdentity';
 
 function normalizeLocation({ uri, range }: IssueLocation, canonical: (uri: string) => string): IssueLocation {
 	const { start, end } = range;
@@ -107,12 +107,13 @@ export function normalizeIssues(raw: readonly RuleIssue[], rule: RuleDefinition,
 		a.location.range.start.line - b.location.range.start.line ||
 		a.location.range.start.character - b.location.range.start.character ||
 		compareText(a.anchor ?? '', b.anchor ?? '') || compareText(a.message, b.message));
+	const batchId = validated.length > 1 ? createIssueIdFactory(target) : undefined;
 	const duplicates = new Map<string, number>();
 	for (const issue of validated) {
 		const anchor = issue.anchor ?? JSON.stringify([issue.location.uri, issue.location.range, issue.message]);
 		const occurrence = duplicates.get(anchor) ?? 0;
 		duplicates.set(anchor, occurrence + 1);
-		issue.id = stableIssueId(rule.id, target, anchor, occurrence);
+		issue.id = batchId ? batchId(rule.id, anchor, occurrence) : stableIssueId(rule.id, target, anchor, occurrence);
 		issue.ruleId = rule.id;
 		if (!format) { completeIssue(issue, target, settings, sourceVersion); }
 	}
