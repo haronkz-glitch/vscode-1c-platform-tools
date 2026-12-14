@@ -1,3 +1,8 @@
+import { createHash } from 'node:crypto';
+import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
+import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
+import { freezeSnapshot } from '../../features/codeStyle/core/freezeSnapshot';
+import type { QueryTableField } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
@@ -94,6 +99,81 @@ suite('Code Style: семантика запросов', () => {
 		assert.equal(await missing, undefined);
 		metadata.columns.defer(column, async () => column);
 		assert.strictEqual(metadata.columns.read(column), missing);
+	});
+
+	test('#65 Q1: имена 200 полей строятся один раз на используемое вхождение в каждом анализе', async function () {
+		this.timeout(15_000);
+		const baseline = createHash('sha256');
+		const single = items + ' AS A', both = single + ', ' + items + ' AS B';
+		const cases = [
+			['SELECT A.Code, A.Код FROM ' + single, 0],
+			['SELECT A.Missing FROM ' + single, 0],
+			['SELECT COUNT(*) FROM ' + single, 0],
+			['SELECT A.Номенклатура FROM ' + balance + '(, Номенклатура = &Item) AS A', 0],
+			['SELECT A.*, B.Code FROM ' + both, 3],
+			['SELECT A.*, B.* FROM ' + both, 6],
+			['SELECT * FROM ' + single, 3],
+			['SELECT A.* FROM ' + single, 3],
+			['SELECT A.*, A.* FROM ' + single, 3],
+			['SELECT A.* INTO T FROM ' + single + '; SELECT T.Code FROM T', 3],
+			['SELECT S.Code FROM (SELECT A.* FROM ' + single + ') AS S', 3],
+		] as const;
+		for (const [query, expected] of cases) {
+			const text = queryModule(query);
+			const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+			const table = query.includes(balance) ? balance : items;
+			const schema = await readSchema(table.split('.'));
+			assert.ok(schema);
+			const fields = [...schema.fields];
+			while (fields.length < 200) { fields.push({ name: 'Field' + fields.length, kind: 'attribute' }); }
+			let builds = 0;
+			Object.defineProperty(fields, 'map', { value(callback: (field: QueryTableField) => unknown) {
+				const result = Array.prototype.map.call(fields, callback);
+				const first = result[0];
+				if (first && typeof first === 'object' && 'text' in first && 'range' in first) { builds++; }
+				return result;
+			} });
+			const calls: string[] = [];
+			const analyze = targetQuerySemantics(token, async (id, req) => {
+				assert.equal(req.kind, 'readQueryTable');
+				calls.push(id + ':' + req.name.join('.'));
+				return { schema: { ...schema, fields } };
+			});
+			const facts = ['nameProblems', 'memberAccesses', 'conditions'] as const;
+			const reads = new Set([queryReadKey({ kind: 'readQueryTable', name: table.split('.') })]);
+			for (const fact of facts) {
+				const dependencies = new Set<string>();
+				const result = await analyze(fact, async () => syntax, dependencies, { facts: [fact] });
+				assert.equal(result.status, 'ready');
+				assert.equal(result.packages.length, 1, query);
+				assert.deepEqual(dependencies, reads, query);
+				const control: QuerySemanticAnalysisResult = await analyzeQuerySemantics(syntax, token,
+					async () => ({ ...schema, fields: [...fields] }), undefined, [fact]);
+				assert.deepEqual(result, control, query);
+				baseline.update(JSON.stringify(result));
+				const before = builds;
+				const clone = freezeSnapshot(structuredClone(result));
+				assert.deepEqual(clone, result);
+				assert.equal(JSON.stringify(clone), JSON.stringify(control));
+				assert.equal(builds, before, query);
+			}
+			assert.deepEqual(calls, ['nameProblems:' + table], query);
+			assert.equal(builds, expected, query);
+			const dependencies = new Set<string>();
+			const combined = await analyze('combined', async () => syntax, dependencies, { facts });
+			assert.deepEqual(dependencies, reads);
+			assert.equal(builds, expected);
+			assert.equal(combined.status, 'ready');
+			if (expected === 6) {
+				const scope = combined.packages[0].scopes[0];
+				const names = scope.projection.items.flatMap(item => item.expandedField ? [item.expandedField.name] : []);
+				assert.deepEqual(names.filter(name => name.text === 'Код').map(name => rangeText(text, name.range)),
+					[single, items + ' AS B']);
+				assert.ok(!names.some(name => name.text === 'Представление'));
+			}
+		}
+		// JSON трёх отдельных результатов каждой проекции на 00d049a5.
+		assert.equal(baseline.digest('hex'), '1cbbc0d841523e35f91be45fe9b5d0a5aa1970fd42dc7a50d6896c0c8917d311');
 	});
 
 	test('З60: индекс полей принадлежит массиву и инструкции, диапазоны принадлежат источникам', async () => {

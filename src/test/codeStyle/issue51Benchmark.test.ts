@@ -1,3 +1,15 @@
+import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import * as vscode from 'vscode';
+import { logger } from '../../shared/logger';
+import * as trust from '../../shared/workspaceTrust';
+import * as cache from '../../features/codeStyle/cache/cache';
+import * as versions from '../../features/codeStyle/core/sourceVersion';
+import * as errors from '../../features/codeStyle/core/sourceError';
+import { compareText } from '../../features/codeStyle/core/stableIdentity';
+import * as runner from '../../features/codeStyle/execution/targetRunner';
+import * as sources from '../../features/codeStyle/execution/targetSources';
+import * as projects from '../../features/codeStyle/sources/project/projectSource';
+import { loadSubject } from './loadSubject';
 import * as assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { channel } from 'node:diagnostics_channel';
@@ -7,7 +19,7 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import { serialize } from 'node:v8';
 import { setEnvironmentData, type Worker } from 'node:worker_threads';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine, type EnginePair } from '../../features/codeStyle/execution/engine';
 import type { RuleBinding } from '../../features/codeStyle/core/requests/targetData';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { validateRule } from '../../features/codeStyle/core/ruleCatalog/validateRule';
@@ -167,6 +179,112 @@ function measureMessages() {
 }
 
 suite('Code Style #51: измерения', () => {
+	test('#65: одиночные и совместные проверки #25/#28/#32/#35/#50 в Host и Worker', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar || process.env.CODE_STYLE_ISSUE51_BENCHMARK === '1') { this.skip(); }
+		this.timeout(120_000);
+		const e = await environment();
+		const config = metadataRuntime(e.root, jar);
+		const measured = process.env.CODE_STYLE_ISSUE65_PROBES === '1';
+		const shared = new Int32Array(new SharedArrayBuffer(counters.length * 2 * Int32Array.BYTES_PER_ELEMENT));
+		if (measured) { setEnvironmentData('issue51-benchmark', { buffer: shared.buffer, indices }); }
+		const pool = new WorkerPool(fixturePath('../../..', 'out/codeStyle', measured ? 'issue51-worker.js' : 'worker.js'), 1);
+		try {
+			await pool.start();
+			// Чтения схем и типов на 00d049a5.
+			const reads = new Map([[names, [4, 1]], [coverage, [4, 2]], [dereference, [0, 0]], [index, [0, 0]], [filters, [4, 2]]]);
+			const ids = [...reads.keys()].sort();
+			const bindings = new Map<string, RuleBinding>();
+			const rules = ids.map(id => {
+				const file = fixturePath('../../../user-rules', id + '.js');
+				bindings.set(id, { id, kind: 'module', definitionRevision: 1, path: file, fingerprint: fingerprint(file) });
+				return requireFile(file) as RuleDefinition;
+			});
+			const file = await bslTarget(e);
+			const metadata = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root));
+			const execute = mock.method(pool, 'execute');
+			const read = metadata.queryMetadata.read.bind(metadata.queryMetadata);
+			const tables = mock.method(metadata.queryMetadata, 'read');
+			const types = mock.method(metadata.queryMetadata, 'fieldType');
+			const source = new BslSourceProvider(metadata, metadata.queryMetadata);
+			const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(file)] }, token);
+			let reverse = false, sequence = 0;
+			// Меняем порядок назначения в одном месте для обоих исполнителей.
+			const subject = await loadSubject<typeof import('../../features/codeStyle/execution/engine')>('execution/engine.ts', {
+				vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,
+				'../cache/cache': cache, '../core/sourceVersion': versions, '../core/sourceError': errors,
+				'./targetRunner': runner, './targetSources': sources, '../sources/project/projectSource': projects,
+				'../core/stableIdentity': { compareText: (a: string, b: string) => reverse ? compareText(b, a) : compareText(a, b) },
+			});
+			const engine = new subject.CodeStyleEngine();
+			async function run(worker: boolean, selected: RuleDefinition[], cancel = false) {
+				execute.mock.resetCalls();
+				tables.mock.resetCalls();
+				types.mock.resetCalls();
+				shared.fill(0);
+				const one = new vscode.CancellationTokenSource();
+				try {
+					if (cancel) {
+						tables.mock.mockImplementationOnce((...args) => {
+							one.cancel();
+							return read(...args);
+						});
+					}
+					const { pairs } = await engine.checkTarget(e.project, target, source, selected, settingsFor(selected), token,
+						() => 0, id => id === names ? one.token : token, undefined,
+						worker ? { runId: 'issue65-' + ++sequence, pool, bindings, dispatch: (_token, start) => start() } : undefined);
+					assert.equal(execute.mock.callCount(), Number(worker));
+					if (!cancel) {
+						assert.deepEqual([tables.mock.callCount(), types.mock.callCount()], selected.length === 1 ? reads.get(selected[0].id) : [4, 3]);
+					}
+					if (measured) {
+						assert.equal(shared[indices.bslParses * 2 + Number(worker)], 1);
+						assert.equal(shared[indices.sdblParses * 2 + Number(worker)], selected.length === 1 && selected[0].id === dereference ? 0 : 4);
+					}
+					return { pairs, tables: tables.mock.calls.map(call => call.arguments[2].join('.')),
+						types: types.mock.calls.map(call => [call.arguments[2].name, call.arguments[3].name]) };
+				} finally { one.dispose(); }
+			}
+			const catalog = path.join(e.dir, 'Catalogs', 'Номенклатура.xml');
+			let previous: EnginePair[] | undefined;
+			for (const changed of [false, true]) {
+				if (changed) { await fs.appendFile(catalog, '\n'); }
+				const single: EnginePair[] = [];
+				for (const rule of rules) {
+					const host = await run(false, [rule]);
+					assert.equal(host.pairs[0].status, 'completed', JSON.stringify(host.pairs[0].error));
+					assert.deepEqual(await run(true, [rule]), host);
+					single.push(host.pairs[0]);
+				}
+				const version = (pairs: EnginePair[]) => pairs.flatMap(pair => pair.dependencies)
+					.find(dep => dep.uri === canonicalFileUri(fileUri(catalog)))?.version;
+				assert.ok(version(single));
+				if (previous) {
+					assert.notEqual(version(single), version(previous));
+					assert.deepEqual(single.map(pair => pair.issues), previous.map(pair => pair.issues));
+				}
+				previous = single;
+				for (reverse of [false, true]) {
+					const expected: EnginePair[] = reverse ? [...single].reverse() : single;
+					const reference = await run(false, rules);
+					assert.deepEqual(reference.pairs, expected);
+					assert.deepEqual(await run(false, rules), reference);
+					for (let i = 0; i < 2; i++) { assert.deepEqual(await run(true, rules), reference); }
+					const cancelled = await run(false, rules, true);
+					assert.equal(cancelled.pairs.find(pair => pair.ruleId === names)?.status, 'cancelled');
+					assert.deepEqual(cancelled.pairs.filter(pair => pair.ruleId !== names), expected.filter(pair => pair.ruleId !== names));
+					assert.deepEqual(await run(true, rules, true), cancelled);
+				}
+			}
+		} finally {
+			if (measured) { setEnvironmentData('issue51-benchmark', undefined); }
+			config.mock.restore();
+			await pool.dispose();
+			await stopMdSparrowResidents();
+			await e.cleanup();
+		}
+	});
+
 	test('сопоставимые сценарии на одной выгрузке', async function () {
 		if (process.env.CODE_STYLE_ISSUE51_BENCHMARK !== '1') { this.skip(); }
 		assert.ok(process.env.MD_SPARROW_JAR, 'Нужен путь MD_SPARROW_JAR');

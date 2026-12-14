@@ -7,7 +7,7 @@ import type { QueryColumnOrigin, QueryExpressionBinding, QueryMemberAccess, Quer
 import { QueryValues } from '../values/queryValues';
 import { queryImplicitSources } from './queryImplicitSources';
 import type { QueryMetadata } from '../queryMetadata';
-import { queryNameKey, type QueryTableField } from '../queryTableSchema';
+import { queryNameKey, type QueryTableField, type QueryTableSchema } from '../queryTableSchema';
 import { bindField, normalize, sourceQualifier, wildcardDependencies, wildcardSources } from './resolveQueryFields';
 import { findColumnDetail } from '../values/queryColumnIndex';
 import type { NameProblem, PossibleSourceIds, Source, Visibility } from './resolveQueryFields';
@@ -219,9 +219,7 @@ class SelectResolver {
 		let metadataFields: ReadonlyMap<string, QueryTableField | null> | undefined;
 		if (schema) {
 			metadataFields = this.tableFields.getOrCompute(schema.fields);
-			columns = { complete: schema.complete, names: schema.fields.map(field => ({
-				text: field.name, range: source.range,
-			})) };
+			columns = new TableColumns(schema, source.range);
 		}
 		if (source.kind === 'subquery') {
 			const selection = await this.select(source.query, undefined, inherited);
@@ -342,7 +340,7 @@ class SelectResolver {
 				for (const source of selected) {
 					this.checkCancellation();
 					if (!source.columns?.complete) { ordered = false; }
-					for (const name of wildcardColumns(source)) {
+					for (const name of wildcardCache.getOrCompute(source)) {
 						this.checkCancellation();
 						const column = source.metadataFields?.get(normalize(name));
 						const detail = findColumnDetail(source.columns, normalize(name));
@@ -469,7 +467,7 @@ class SelectResolver {
 		if (expression.kind === 'wildcard') {
 			if (expression.qualifier && this.metadata) {
 				const [source] = wildcardSources(expression.qualifier, visible.sources);
-				const first = source && wildcardColumns(source)[0];
+				const first = source && wildcardCache.getOrCompute(source)[0];
 				if (first) {
 					const qualified = { ...expression.qualifier, segments: [...expression.qualifier.segments, first] };
 					const resolved = await bindField(qualified, visible, this.metadata, false);
@@ -721,10 +719,24 @@ function projectedFieldKey(item: QueryProjectedColumn): string | undefined {
 	return fieldKey(item.expression, new Map(item.fields.map(field => [field.field, field])));
 }
 
+class TableColumns implements QueryColumns {
+	readonly complete: boolean;
+
+	constructor(private readonly schema: QueryTableSchema, private readonly range: QuerySource['range']) {
+		this.complete = schema.complete;
+	}
+
+	get names(): readonly QueryIdentifier[] {
+		return this.schema.fields.map(field => ({ text: field.name, range: this.range }));
+	}
+}
+
 function columnNames(columns: QueryColumns | undefined): ReadonlySet<string> | undefined {
 	if (!columns) { return undefined; }
 	return new Set([...columns.names.map(normalize), ...columns.details?.flatMap(detail => detail.nameEn?.toLowerCase() ?? []) ?? []]);
 }
+
+const wildcardCache = createWeakCache(wildcardColumns);
 
 function wildcardColumns(source: Source): readonly QueryIdentifier[] {
 	const schema = source.access.schema;
