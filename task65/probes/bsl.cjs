@@ -63,7 +63,9 @@ function build(mode) {
 }
 const candidate = process.argv[2] || 'checkout';
 assert.ok(['lists', 'match', 'emit', 'after', 'checkout'].includes(candidate));
-const a = build('base'), b = build(candidate);
+const order = process.argv.includes('--reverse') ? [candidate, 'base'] : ['base', candidate];
+const functions = order.map(build);
+const [a, b] = order[0] === 'base' ? functions : functions.reverse();
 const token = { isCancellationRequested: false };
 const median = values => {
     const sorted = [...values].sort((x, y) => x - y);
@@ -77,6 +79,12 @@ for (const [size, count, line] of [[30, 10, 'Сумма = 1; // строка'], 
     const control = a(input, token);
     assert.equal(control.status, 'ready');
     assert.deepStrictEqual(b(input, token), control);
+    if (size === 30) {
+        for (let i = 0; i < 100; i++) {
+            a(input, token);
+            b(input, token);
+        }
+    }
     const rows = [];
     function run(fn) {
         global.gc();
@@ -86,8 +94,9 @@ for (const [size, count, line] of [[30, 10, 'Сумма = 1; // строка'], 
         assert.equal(result.model.tokens.length, control.model.tokens.length);
         return elapsed;
     }
-    for (let i = -6; i < 20; i++) {
-        const pair = i % 2 ? [run(b), run(a)].reverse() : [run(a), run(b)];
+    for (let i = -12; i < 20; i++) {
+        const backwards = Boolean(i % 2) !== process.argv.includes('--reverse');
+        const pair = backwards ? [run(b), run(a)].reverse() : [run(a), run(b)];
         if (i >= 0) { rows.push(pair); }
     }
     console.log(JSON.stringify({ candidate, node: process.version, tokens: control.model.tokens.length,
