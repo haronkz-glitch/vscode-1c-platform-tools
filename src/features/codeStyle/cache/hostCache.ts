@@ -53,8 +53,8 @@ async function shared<K extends string, T>(cache: Map<K, Entry<T>>, key: K, stam
 class HostCache<K extends string, T> {
 	readonly #entries = new Map<K, Entry<T>>();
 
-	readonly getOrCompute = (...args: [...Args<K, T>, reusable: (value: T) => boolean]) =>
-		shared(this.#entries, ...args);
+	readonly getOrCompute: (...args: [...Args<K, T>, reusable: (value: T) => boolean]) => Promise<T> =
+		(key, stamp, token, read, reusable) => shared(this.#entries, key, stamp, token, read, reusable);
 
 	peekReady(key: K): Promise<T> | undefined {
 		const entry = this.#entries.get(key);
@@ -77,5 +77,5 @@ export function createPendingHostCache<K extends string, T>(): {
 	readonly getOrCompute: (...args: Args<K, T>) => Promise<T>;
 } {
 	const cache = new Map<K, Entry<T>>();
-	return { getOrCompute: (...args) => shared(cache, ...args) };
+	return { getOrCompute: (key, stamp, token, read) => shared(cache, key, stamp, token, read) };
 }

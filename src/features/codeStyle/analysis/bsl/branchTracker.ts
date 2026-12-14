@@ -5,7 +5,9 @@ type Masks = readonly [yes: number, no: number];
 type ResolveFlag = (lowerName: string) => Masks | undefined;
 
 function lexDirective(directive: BslToken): readonly string[] {
-	return directive.text.split('//', 1)[0].toLowerCase().match(/[\p{L}\p{M}\p{N}_]+|\S/gu) ?? [];
+	const text = directive.text;
+	const comment = text.indexOf('//');
+	return (comment < 0 ? text : text.slice(0, comment)).toLowerCase().match(/[\p{L}\p{M}\p{N}_]+|\S/gu) ?? [];
 }
 
 const directives = createWeakCache(lexDirective);

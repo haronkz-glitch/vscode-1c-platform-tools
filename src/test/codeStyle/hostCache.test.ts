@@ -139,9 +139,14 @@ suite('Code Style: кэши Host', () => {
 			const gate = deferred<number>();
 			const unexpected = () => assert.fail('Вызов функции другого читателя');
 			const cache = pending ? createPendingHostCache<string, number>() : createHostCache<string, number>();
-			const read = (compute: () => Promise<number>, reusable: () => boolean) => 'peekReady' in cache
-				? cache.getOrCompute('key', 'v1', token, compute, reusable)
-				: cache.getOrCompute('key', 'v1', token, compute);
+			const read = (compute: () => Promise<number>, reusable: () => boolean) => {
+				if ('peekReady' in cache) {
+					const { getOrCompute } = cache;
+					return getOrCompute('key', 'v1', token, compute, reusable);
+				}
+				const { getOrCompute } = cache;
+				return getOrCompute('key', 'v1', token, compute);
+			};
 			await assert.rejects(read(async () => { throw new Error('bad'); }, unexpected), /bad/u);
 			const first = read(() => gate.promise, () => true);
 			const second = read(unexpected, unexpected);

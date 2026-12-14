@@ -308,7 +308,7 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.deepEqual(calls, { full: flags.concat(flags), simple: flags.concat(flags) });
 		assert.equal(lexed, 36);
 
-		const mutable = { ...result.model.codeTokens[0], text: '#If Client Then' };
+		const mutable = { ...result.model.codeTokens[0], text: '#If Client Then//первый // второй' };
 		const track = make.simple(trackers.createBranchTracker);
 		assert.equal(track(mutable), 1);
 		mutable.text = '#Else';

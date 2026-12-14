@@ -7,6 +7,7 @@ import { queryConditionParts } from '../../features/codeStyle/analysis/sdbl/reso
 import type { QueryDirectBindings } from '../../features/codeStyle/analysis/sdbl/resolution/resolveQueryFields';
 import type { ReadQueryFieldType } from '../../features/codeStyle/analysis/sdbl/queryMetadata';
 import type { QueryTableField, QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
+import { QUERY_SEMANTIC_FACTS, type QuerySemanticFact, type QuerySemanticPackage } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import { SourceDataError } from '../../features/codeStyle/core/sourceError';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import type { RequestSource, SourceRequest } from '../../features/codeStyle/core/requests/targetData';
@@ -336,7 +337,59 @@ suite('Code Style #51: выборочные факты запросов', () => 
 		});
 	}
 
-	for (const [code, settled] of [['sourceReadFailed', false], ['staleSource', false], ['staleSource', true]] as const) {
+	const all = QUERY_SEMANTIC_FACTS;
+	for (const groups of [[all.slice(0, 4), all.slice(4)], all.map(fact => [fact]), [all.slice(0, 3), all.slice(2)]]) {
+		const grouping = groups.map(group => group.length).join('+');
+		test(`З63: обход зависимостей готовых частей ${grouping} и повторная выдача правилу`, async () => {
+			const { parsed } = await syntax(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н; ВЫБРАТЬ К.Код ИЗ ${partners} КАК К`);
+			const keys = [partners, items].map(name => queryReadKey({ kind: 'readQueryTable', name: name.split('.') }));
+			const calls: string[] = [];
+			const analyze = targetQuerySemantics(token, async (_, request) => {
+				assert.equal(request.kind, 'readQueryTable');
+				calls.push(queryReadKey(request));
+				return { schema: await readSchema(request.name) };
+			});
+			let passes = 0;
+			const load = async () => { passes++; return parsed; };
+			const parts = new Map<QuerySemanticFact, QuerySemanticPackage>();
+			const expected = await analyzeQuerySemantics(parsed, token, readSchema, undefined, all);
+			assert.equal(expected.status, 'ready');
+			for (const facts of groups) {
+				const reads = new Set<string>();
+				const part = await analyze('part', load, reads, { facts });
+				assert.equal(part.status, 'ready');
+				assert.deepEqual([...reads], keys);
+				for (const fact of facts) { if (!parts.has(fact)) { parts.set(fact, part.packages[0]); } }
+			}
+			assert.deepEqual(calls, keys);
+			assert.equal(passes, groups.length);
+
+			const first = new Set<string>(), repeated = new Set<string>();
+			const scans = new Map<Set<string>, number>();
+			const iterate = Set.prototype[Symbol.iterator];
+			Set.prototype[Symbol.iterator] = function () {
+				if (this.has(keys[0])) { scans.set(this, (scans.get(this) ?? 0) + 1); }
+				return iterate.call(this);
+			};
+			try {
+				const actual = await analyze('first', load, first, { facts: all });
+				assert.deepEqual([...scans.values()], [...groups.map(() => 1), 1]);
+				assert.strictEqual(await analyze('repeat', load, repeated, { facts: [...all].reverse() }), actual);
+				assert.deepEqual([...scans.values()], [...groups.map(() => 1), 2]);
+				assert.equal(actual.status, 'ready');
+				assert.deepEqual(actual, expected);
+				for (const fact of all) {
+					if (fact !== 'conditions') { assert.strictEqual(actual.packages[0][fact], parts.get(fact)?.[fact]); }
+				}
+			} finally { Set.prototype[Symbol.iterator] = iterate; }
+			assert.deepEqual([...first], keys);
+			assert.deepEqual([...repeated], keys);
+			assert.deepEqual(calls, keys);
+			assert.equal(passes, groups.length);
+		});
+	}
+
+	for (const [code, settled] of [['sourceReadFailed', false], ['cancelled', false], ['staleSource', false], ['staleSource', true]] as const) {
 		test(`Отказ подмножества ${settled ? 'до' : 'после'} объединения, ${code}`, async () => {
 			const { parsed } = await syntax(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н`);
 			const analyze = targetQuerySemantics(token, async (_, req) => {
@@ -361,7 +414,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 			assert.equal(passes, 1);
 			gate.resolve();
 			await Promise.all([rejected, combined]);
-			if (code === 'sourceReadFailed') {
+			if (code !== 'staleSource') {
 				const retry = await both();
 				assert.equal(retry.status, 'ready');
 				assert.strictEqual(retry.packages[0].nameProblems, ready.packages[0].nameProblems);

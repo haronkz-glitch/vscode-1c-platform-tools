@@ -5,7 +5,7 @@ import type { QueryDirectBindings } from '../analysis/sdbl/resolution/resolveQue
 import type { QueryAnalysisResult } from '../analysis/sdbl/syntax/types';
 import { queryNamesSchema, queryReadKey, restoreQuerySchemaTypes, type QuerySourceRequest } from '../core/requests/querySourceProjection';
 import { freezeSnapshot } from '../core/freezeSnapshot';
-import { createSourceCache } from '../cache/cache';
+import { createCache, createSourceCache } from '../cache/cache';
 import type { QueryTableRead, RequestSource, SourceValue } from '../core/requests/targetData';
 import type { MetadataResolvedTypeResult } from '../contracts/metadata';
 
@@ -92,8 +92,9 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 				for (const fact of missing) { chosen.set(fact, additional); }
 			}
 			const reads = new Set<string>();
-			const result = Promise.all([...chosen].map(async ([fact, entry]) => [fact, await collect(entry, reads)] as const))
-				.then(results => combineQueryFacts(new Map(results)));
+			const collected = createCache((entry: Analysis) => collect(entry, reads));
+			const result = Promise.all([...chosen.values()].map(collected.getOrCompute))
+				.then(results => combineQueryFacts(new Map([...chosen.keys()].map((fact, i) => [fact, results[i]]))));
 			return { facts: request, reads, result };
 		});
 	}
