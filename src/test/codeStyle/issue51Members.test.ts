@@ -52,7 +52,7 @@ async function addDefinitions(e: Awaited<ReturnType<typeof environment>>, count:
 }
 
 suite('Code Style #51: выборка реквизитов', () => {
-	test('S9: отсутствующий внешний тип, вложенная строка и смена только вложенного типа на число', async function () {
+	test('S9: создание, повтор, изменение и удаление прямого определения', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); }
 		this.timeout(60_000);
@@ -60,24 +60,28 @@ suite('Code Style #51: выборка реквизитов', () => {
 		const config = metadataRuntime(e.root, jar);
 		try {
 			await fs.cp(fixture, e.dir, { recursive: true });
-			await addDefinitions(e, 2, 'xs:string');
+			await addDefinitions(e, 1, 'xs:string');
 			const catalog = path.join(e.dir, 'Catalogs/Номенклатура.xml');
 			const xml = await fs.readFile(catalog, 'utf8');
 			await fs.writeFile(catalog, xml.replace('</ChildObjects>', attribute(1) + '</ChildObjects>'));
-			const outer = path.join(e.dir, 'DefinedTypes/Отдельный1.xml');
-			const inner = path.join(e.dir, 'DefinedTypes/Отдельный2.xml');
-			const template = await fs.readFile(outer, 'utf8');
-			await fs.unlink(outer);
-			const metadata = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root));
+			const file = path.join(e.dir, 'DefinedTypes/Отдельный1.xml');
+			const template = await fs.readFile(file, 'utf8');
+			await fs.unlink(file);
+			let revision = 0;
+			const metadata = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root), () => revision);
 			const bsl = new BslSourceProvider(metadata, metadata.queryMetadata);
 			const engine = new CodeStyleEngine();
-			const check = async (expected?: string) => {
+			const check = async (expected?: string, deleted = false) => {
 				const target = { ...e.target };
 				const read = (member: boolean) => metadata.queryMetadata.read(e.project, target, ['Catalog', 'Номенклатура'],
-					persistedVersion, token, {}, member);
+					uri => ensureOwnedUri(e.project, uri), token, {}, member);
 				const table = await read(false);
 				assert.ok(table);
 				assert.deepEqual(table, await read(true));
+				const composition = table.typeCompositions?.find(item => item.source === 'cfg:DefinedType.Отдельный1');
+				assert.deepEqual(composition?.types, expected ? [expected] : undefined);
+				// Схема уже прочитана до события. Для раскрытия удалённого объекта обновляем S1.
+				if (deleted) { revision++; }
 				const field = table.fields.find(item => item.name === 'Сосед1')!;
 				assert.ok(field);
 				const type = await metadata.queryMetadata.fieldType(e.project, target, table, field, uri => ensureOwnedUri(e.project, uri), token, {});
@@ -94,14 +98,15 @@ suite('Code Style #51: выборка реквизитов', () => {
 				} };
 				const { pairs: [pair] } = await engine.checkTarget(e.project, target, bsl, [probe], { 'test-a': effective }, token, () => 0);
 				assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
-				return pair;
 			};
 			await check();
-			await fs.writeFile(outer, template.replace('<v8:Type>xs:string</v8:Type>', '<v8:TypeSet>cfg:DefinedType.Отдельный2</v8:TypeSet>'));
-			const pair = await check('xs:string');
-			assert.ok(pair.dependencies.some(dep => dep.usages?.some(u => u.reason === 'content' && u.kind === 'DefinedType')));
-			await fs.writeFile(inner, (await fs.readFile(inner, 'utf8')).replace('xs:string', 'xs:decimal'));
+			await fs.writeFile(file, template);
+			await check('xs:string');
+			await check('xs:string');
+			await fs.writeFile(file, template.replace('xs:string', 'xs:decimal'));
 			await check('xs:decimal');
+			await fs.unlink(file);
+			await check(undefined, true);
 		} finally {
 			config.mock.restore();
 			await stopMdSparrowResidents();

@@ -19,15 +19,21 @@ import { metadataSource, type Item } from '../metadataInventory';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { fileUri, sameFile } from '../../project/projectSource';
 import { composeQueryTables, queryFieldConflicts } from './queryMetadataComposition';
+import { currentInputs, definitionInputs, registerInputs, sameInputs, type DefinitionInputs } from './queryDefinitionInputs';
 import { withTypeConflict } from '../composition/metadataEffectiveProperties';
 import { completeTables, queryIdentifier as identifier, queryTableMatches, queryLayer, type QueryLayer, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
 
 type Token = vscode.CancellationToken;
+type LayerRead = { readonly inputs: DefinitionInputs; readonly layer: QueryLayer };
+type LayerEntry = { current: { readonly inputs: DefinitionInputs; readonly layer?: QueryLayer } };
 
+function retainedLayer({ inputs, layer }: LayerRead): LayerEntry['current'] {
+	return layer.retain ? { inputs, layer } : { inputs };
+}
 
 /** Query-table metadata is read in Host, using the Code Style inventory and md-sparrow runtime. */
 export class QueryMetadataSource {
-	private readonly pending = createPendingHostCache<string, QueryLayer>();
+	private readonly pending = createPendingHostCache<string, LayerRead>();
 	private dictionary?: { readonly stamp: string; readonly names: Promise<QueryMetadataNames | undefined> };
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
@@ -152,7 +158,7 @@ export class QueryMetadataSource {
 				directories.push(path.join(root.root, typeDirectory('ПланСчетов')!));
 			}
 		}
-		const cacheKey = JSON.stringify(['code-style-query-tables-v67', project.key, owner.sourceKey, object.objectFile,
+		const cacheKey = JSON.stringify(['code-style-query-tables-v68', project.key, owner.sourceKey, object.objectFile,
 			roots.map(root => root.key)]);
 		const salt = [runtime.jarPath, runtimeVersion, schemaVersion ?? root.format, 'ru', JSON.stringify([...dependencies])];
 		const inputFiles = [...files];
@@ -174,19 +180,45 @@ export class QueryMetadataSource {
 			}
 			return queryLayer(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, item.object);
 		};
-		const readCached = (active: Token) => cachedByFiles(cacheKey, inputFiles, [...salt, fingerprint], () => read(active),
-			value => value.retain, directories);
-		// Внешние определения типов не входят в отпечаток схемы. Для членов схема живёт только в снимке цели.
+		const readCached = async (active: Token): Promise<LayerRead> => {
+			// Прямые входы известны только после чтения, поэтому их снимок живёт внутри записи S9.
+			const load = async (known?: DefinitionInputs) => {
+				checkCancellation(active);
+				const result = await definitionInputs(project, snapshot, await read(active), known);
+				checkCancellation(active);
+				return result;
+			};
+			let cold: Awaited<ReturnType<typeof load>> | undefined;
+			const entry = await cachedByFiles<LayerEntry>(cacheKey, inputFiles, [...salt, fingerprint], async () => {
+				cold = await load();
+				return { current: retainedLayer(cold) };
+			}, value => !!value.current.layer || !!cold?.missing, directories);
+			if (cold) { return cold; }
+			const previous = entry.current;
+			const { layer, inputs } = previous;
+			if (layer && !inputs.size) { return { layer, inputs }; }
+			const before = await currentInputs(inputs);
+			if (layer && sameInputs(inputs, before)) { return { layer, inputs }; }
+			const result = await load(before);
+			if (entry.current !== previous) { throw staleMetadata(); }
+			entry.current = retainedLayer(result);
+			return result;
+		};
 		const key = `${cacheKey}:${revision}:${fingerprint}`;
 		let layer: QueryLayer;
 		try {
-			layer = forMember ? await read(token) : await this.pending.getOrCompute(key, fingerprint, token, readCached);
+			if (forMember) { layer = await read(token); }
+			else {
+				const result = await this.pending.getOrCompute(key, fingerprint, token, readCached);
+				layer = result.layer;
+				if (result.inputs.size) { await registerInputs(result.inputs, fileVersion); }
+			}
 		} finally {
 			checkCancellation(token);
 			if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
 			await assertSnapshot(token);
 		}
-		if (layer.hidden) {
+		if (layer.hidden || forMember && layer.definitions.length) {
 			for (const root of roots) {
 				for (const kind of ['DefinedType', 'ChartOfCharacteristicTypes']) {
 					fileVersion.observe?.(fileUri(root.entry), { reason: 'content', kind });

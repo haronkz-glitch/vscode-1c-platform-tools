@@ -58,7 +58,7 @@ export class MetadataConsumers {
 			common.set(key, attribute && await this.metadata.composition.readGroup(project, composition, attribute, fileVersion, token));
 		}
 		return { item, roots: composition.roots, complete: group?.complete ?? (composition.complete && composition.unconfirmedSources.size === 0),
-			dependencies, ...(group && { group }), ...(common.size && { common }) };
+			layers: composition.layers, dependencies, ...(group && { group }), ...(common.size && { common }) };
 	}
 
 	async relations(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef, relationKind: 'documentPostingRegisters',

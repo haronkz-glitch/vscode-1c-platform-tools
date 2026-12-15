@@ -1,6 +1,7 @@
 import { validTypeDescription } from '../../../core/requests/metadataRequest';
 import { openPromise } from 'yauzl';
 import { declareType, typeCompositions, typeDescription, typeName } from '../../../analysis/metadata/resolveTypes';
+import type { MetadataDeclaredType } from '../../../analysis/metadata/valueTypes';
 import type { QueryTableField, QueryTableParameter, QueryTableSchema } from '../../../analysis/sdbl/queryTableSchema';
 import type { MetadataObjectIdentity } from '../../../contracts/targets';
 
@@ -52,23 +53,53 @@ export async function readQueryMetadataNames(jarPath: string): Promise<QueryMeta
 	} finally { jar.close(); }
 }
 
+type Definition = NonNullable<MetadataDeclaredType['definition']>;
+
 export interface QueryLayer {
+	readonly definitions: readonly Definition[];
 	readonly tables?: QueryTableSchema[];
 	readonly complete: boolean;
 	readonly hidden: boolean;
 	readonly retain: boolean;
 }
 
-function hiddenType(type: unknown): boolean {
-	if (type === undefined || type === null) { return false; }
-	if (!validTypeDescription(type) || type.typeIds?.length) { return true; }
+function hiddenType(type: unknown, definitions?: Map<string, Definition>): boolean {
+	if (!validTypeDescription(type)) { return true; }
+	if (!definitions && !type.types?.length && !type.typeSets?.length) { return true; }
+	let hidden = !!type.typeIds?.length;
 	for (const names of [type.types, type.typeSets]) {
 		for (const name of names ?? []) {
-			const { kind } = typeName(name);
-			if (kind === 'unrecognized' || kind === 'opaque') { return true; }
+			const { kind, definition, canonicalName } = typeName(name);
+			if (definition && queryIdentifier.test(definition.name)) {
+				definitions?.set(canonicalName.toLowerCase(), definition);
+			} else if (kind === 'unrecognized' || kind === 'opaque') { hidden = true; }
 		}
 	}
-	return false;
+	return hidden;
+}
+
+function confirmedCompositions(raw: unknown, definitions: ReadonlyMap<string, Definition>): boolean {
+	if (raw === undefined) { return !definitions.size; }
+	if (!Array.isArray(raw) || raw.length !== definitions.size) { return false; }
+	const expected = new Set(definitions.keys());
+	for (const item of raw) {
+		if (!record(item)) { return false; }
+		const { source, ...description } = item;
+		if (typeof source !== 'string' || !expected.delete(typeName(source).canonicalName.toLowerCase()) ||
+			hiddenType(description)) { return false; }
+	}
+	return true;
+}
+
+export function withoutMissingDefinitions(layer: QueryLayer, missing: ReadonlySet<string>): QueryLayer {
+	// Отсутствие типа не меняет полноту списка колонок, по которому разрешаются пути полей.
+	const available = layer.tables?.[0]?.typeCompositions?.filter(item =>
+		!missing.has(typeName(item.source).canonicalName.toLowerCase()));
+	const filter = (table: QueryTableSchema): QueryTableSchema => ({
+		...table, typeCompositions: available?.length ? available : undefined,
+		...(table.nestedTables && { nestedTables: table.nestedTables.map(filter) }),
+	});
+	return { ...layer, tables: layer.tables?.map(filter), complete: false, retain: false };
 }
 
 export function completeTables(tables: readonly QueryTableSchema[]): boolean {
@@ -88,8 +119,9 @@ export function completeTables(tables: readonly QueryTableSchema[]): boolean {
 
 export function queryLayer(value: unknown, names: QueryMetadataNames, expectedObject: string, owner: MetadataObjectIdentity): QueryLayer {
 	const tables = queryTables(value, names, expectedObject, true, owner);
-	if (!record(value) || !Array.isArray(value.tables)) { return { complete: false, hidden: false, retain: false }; }
-	let hidden = value.typeCompositions !== undefined && (!Array.isArray(value.typeCompositions) || value.typeCompositions.length > 0);
+	if (!record(value) || !Array.isArray(value.tables)) { return { definitions: [], complete: false, hidden: false, retain: false }; }
+	const definitions = new Map<string, Definition>();
+	let hidden = false;
 	let complete = !!tables && tables.length === value.tables.length && completeTables(tables);
 	for (const table of value.tables) {
 		if (!record(table)) { continue; }
@@ -99,11 +131,12 @@ export function queryLayer(value: unknown, names: QueryMetadataNames, expectedOb
 				if (!record(entry)) { continue; }
 				if (!entry.name || !entry.kind || typeof entry.name === 'string' && !entry.name.trim() ||
 					entry.nameEn != null && (typeof entry.nameEn !== 'string' || !entry.nameEn.trim())) { complete = false; }
-				hidden ||= hiddenType(entry.type);
+				if (entry.type != null && hiddenType(entry.type, definitions)) { hidden = true; }
 			}
 		}
 	}
-	return { tables, complete, hidden, retain: complete && !hidden };
+	hidden ||= !confirmedCompositions(value.typeCompositions, definitions);
+	return { tables, definitions: [...definitions.values()], complete, hidden, retain: complete && !hidden };
 }
 
 export function queryTables(value: unknown, names: QueryMetadataNames, expectedObject: string,

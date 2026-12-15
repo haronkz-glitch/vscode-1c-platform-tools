@@ -335,7 +335,7 @@ suite('Code Style: события', () => {
 		});
 	}
 
-	test('Скрытый Inner в отключённом CFE отзывает только читателя Outer при откате и записи', async function () {
+	test('Прямой тип в отключённом CFE отзывает только своего читателя при откате и записи', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); }
 		this.timeout(60_000);
@@ -347,12 +347,11 @@ suite('Code Style: события', () => {
 				'<MetaDataObject xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" ')), 'designer');
 			const own = '<ObjectBelonging>Own</ObjectBelonging>';
 			await write('Configuration', 'Configuration', 2,
-				'<Catalog>Goods</Catalog><DefinedType>Outer</DefinedType><DefinedType>Inner</DefinedType>',
+				'<Catalog>Goods</Catalog><DefinedType>Inner</DefinedType>',
 				'<ObjectBelonging>Adopted</ObjectBelonging>');
 			await write('Catalog', 'Goods', 3,
 				'<Attribute uuid="00000000-0000-4000-8000-000000000006"><Properties><Name>Value</Name>' + own +
-				'<Type><v8:TypeSet>cfg:DefinedType.Outer</v8:TypeSet></Type></Properties></Attribute>', own);
-			await write('DefinedType', 'Outer', 4, '', own + '<Type><v8:TypeSet>cfg:DefinedType.Inner</v8:TypeSet></Type>');
+				'<Type><v8:TypeSet>cfg:DefinedType.Inner</v8:TypeSet></Type></Properties></Attribute>', own);
 			const inner = (type: string) => write('DefinedType', 'Inner', 5, '', own + '<Type><v8:Type>' + type + '</v8:Type></Type>');
 			await inner('xs:string');
 			const { store } = e;
@@ -376,9 +375,8 @@ suite('Code Style: события', () => {
 				const { pairs: [pair] } = await engine.checkTarget(project, e.target, bsl, [probe], { 'test-a': effective },
 					token, uri => store.fileGeneration(uri));
 				assert.strictEqual(pair.status, 'completed', JSON.stringify(pair.error));
-				assert.ok(pair.dependencies.some(dep => dep.uri === identity.canonicalFileUri(projects.fileUri(source.entry)) &&
-					dep.usages?.some(u => u.reason === 'content' && u.kind === 'DefinedType')));
-				assert.ok(!pair.dependencies.some(dep => dep.uri === identity.canonicalFileUri(uri.toString())));
+				const direct = pair.dependencies.find(dep => dep.uri === identity.canonicalFileUri(uri.toString()));
+				assert.strictEqual(direct?.version, await persistedVersion(uri.toString()));
 				const ticket = { ...await e.ticket(sequence), project, dependencies: pair.dependencies };
 				assert.ok((await store.commitTarget([{ ticket, status: 'completed', issues: [e.issue(expected)] }]))[0].applied);
 			};
