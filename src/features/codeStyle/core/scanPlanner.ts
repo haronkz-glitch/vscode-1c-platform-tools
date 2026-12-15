@@ -10,9 +10,8 @@ import { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import { SettingsProvider } from './settings';
 import { CodeStyleEngine, createConfigurationCache, type EnginePair, type WorkerExecution } from '../execution/engine';
 import type { WorkerPool } from '../workers/workerPool';
-import { IssueStore, type CommitTicket } from './issueStore';
+import { IssueStore, type CommitTicket, type CommitEntry, type CommitResult } from './issueStore';
 import { ScanWorkQueue, workCancelled } from './scanWorkQueue';
-import type { CommitEntry, CommitResult } from './bslBatch';
 import type { CodeStyleError, SourceKind, TargetDescriptor } from '../contracts/targets';
 import type { PairResult, ProjectSettingsState, ScanResult, ScanScope } from './types';
 import type { RuleDefinition } from '../contracts/rule';
@@ -70,10 +69,13 @@ export class ScanPlanner {
 		private readonly sources: SourceRegistry,
 		private readonly settings: SettingsProvider,
 		private readonly engine: CodeStyleEngine,
-		private readonly store: IssueStore,
+		private readonly store: Pick<IssueStore, 'applySourceScope' | 'commitTarget' | 'commitMetadata' | 'checkScope' | 'currentScan' | 'sourceScope' |
+			'setRuleRevisions' | 'ruleGeneration' | 'inventoryRevision' | 'projectGeneration' | 'resultRevision' |
+			'confirmCoverageResolution' | 'fileGeneration' | 'ticket' | 'reconcileFull' | 'applyCoverageInventory' |
+			'watchMetadataTargets'>,
 		private readonly pool?: WorkerPool,
 		private readonly syncSources = (key: string, state: ProjectSettingsState): void => {
-			this.store.sourceScope.apply(key, state.sourceError ? undefined : new Set(state.disabledSources));
+			this.store.applySourceScope(key, state.sourceError ? undefined : new Set(state.disabledSources));
 		}
 	) { this.work = new ScanWorkQueue(pool); }
 
@@ -84,18 +86,7 @@ export class ScanPlanner {
 			return this.store.commitTarget(entries.map(entry => entry.status === 'skipped' && !entry.ticket.sourceVersion && target.sourceVersion
 				? { ...entry, ticket: { ...entry.ticket, sourceVersion: target.sourceVersion } } : entry));
 		}
-		const results: CommitResult[] = [];
-		for (const { ticket, issues, status, error, checkedPropertyKeys, unverifiedPropertyKeys, unchecked } of entries) {
-			let applied: boolean;
-			if (status === 'completed') { applied = await this.store.commit(ticket, issues, checkedPropertyKeys, unverifiedPropertyKeys, unchecked); }
-			else if (status === 'skipped') { applied = await this.store.deactivatePair(ticket); }
-			else { applied = this.store.fail(ticket, status, error); }
-			results.push({ ruleId: ticket.ruleId, targetKey: target.targetKey, applied,
-				status: !applied && ticket.cancellation.isCancellationRequested ? 'cancelled' :
-					!applied && (status === 'skipped' || status === 'completed') ? 'stale' : status,
-				issues: applied && status === 'completed' ? issues.length : 0, error, ...(applied && unchecked && { unchecked }) });
-		}
-		return results;
+		return this.store.commitMetadata(entries);
 	}
 
 	async scan(requested: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken,
@@ -158,7 +149,7 @@ export class ScanPlanner {
 		const errors: CodeStyleError[] = [...coverage.errors, ...relevant.flatMap((rule) => configured.ruleErrors?.[rule.id] ?
 			[{ code: 'invalidSettings', projectKey: key, ruleId: rule.id, message: configured.ruleErrors[rule.id] }] : [])];
 		const ruleEpochs = Object.fromEntries(relevant.map((rule) => [rule.id, this.store.ruleGeneration(key, rule.id)]));
-		if (!selected.length && scope.sourceKeys === undefined && (scope.mode === 'full' || !snapshot.disabled?.size)) {
+		if (!selected.length && scope.sourceKeys === undefined && (scope.mode === 'full' || !snapshot.hasDisabled)) {
 			return { ...result(gitStatus ?? (errors.length ? 'error' : 'noApplicableRules'), errors), ruleEpochs };
 		}
 		const inventoryEpoch = this.store.inventoryRevision(key);
@@ -262,7 +253,7 @@ export class ScanPlanner {
 			}
 		};
 		// Сохранённые результаты не должны удерживать ключ временных кэшей сканирования.
-		const ticketProject = { ...project };
+		const ticketProject = IssueStore.projectSnapshot(project);
 		const checkTarget = async (provider: SourceProvider, target: TargetDescriptor, applicable: Set<string>,
 			rejected: Map<string, Set<string>>,
 			targetToken: vscode.CancellationToken): Promise<void> => {

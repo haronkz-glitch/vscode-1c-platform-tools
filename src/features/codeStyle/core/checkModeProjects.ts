@@ -128,7 +128,8 @@ export class CheckModeProjects {
 	private disposed = false;
 
 	constructor(private readonly git: CheckModeGit, private readonly settings: SettingsProvider,
-		private readonly store: IssueStore, private readonly scheduler: ScanScheduler,
+		private readonly store: Pick<IssueStore, 'sourceScope' | 'invalidateLayout' | 'applyCheckScope' | 'checkScope' | 'changedVersionUris' |
+			'invalidateUri' | 'bumpInventory' | 'inventoryRevision' | 'removeProject'>, private readonly scheduler: ScanScheduler,
 		private readonly notify: (projectKey: string) => void) {}
 
 	private current(entry: Entry): boolean { return this.entries.get(entry.project.key) === entry; }

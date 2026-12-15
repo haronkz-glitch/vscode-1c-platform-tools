@@ -72,7 +72,8 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 	const decode = mock.method(vscode.workspace, 'decode');
 	const execute = mock.method(service['pool'], 'execute');
 	try {
-		for (const direct of [true, false]) {
+		for (const [index, direct] of [true, false, false].entries()) {
+			models.clear();
 			calls.realpath = calls.stat = calls.readFile = events.length = 0;
 			decode.mock.resetCalls();
 			set.mock.resetCalls();
@@ -83,8 +84,9 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 			const hostReads = direct ? 0 : 1;
 			assert.deepEqual(calls, { realpath: 1, stat: 2, readFile: hostReads });
 			assert.equal(decode.mock.calls.filter(call => call.arguments[1]?.uri?.fsPath && isTarget(call.arguments[1].uri.fsPath)).length, hostReads);
-			assert.deepEqual(events, [200]);
-			assert.equal(set.mock.callCount(), 1);
+			assert.deepEqual(events, index === 2 ? [] : [200]);
+			assert.equal(set.mock.callCount(), direct ? 1 : 0);
+			assert.equal(models.size, hostReads);
 			assert.equal(vscode.languages.getDiagnostics(file).filter(diagnostic => diagnostic.code === scriptId).length, 200);
 		}
 		assert.equal(execute.mock.callCount(), 1);
@@ -93,7 +95,6 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 		assert.deepEqual(task.bslInput, { kind: 'bsl-file', fsPath: file.fsPath, prefetchTarget: true });
 		assert.equal(task.prefetched.target, undefined);
 		assert.deepEqual((await call.result)?.bslRead, { state: 'read', uri: task.target.uri, version: task.sourceVersion });
-		assert.equal(models.size, 1);
 	} finally {
 		for (const spy of [set, ...fsSpies, decode, execute]) { spy.mock.restore(); }
 		subscription.dispose();

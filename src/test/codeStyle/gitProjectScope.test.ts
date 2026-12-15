@@ -177,7 +177,7 @@ suite('Code Style: Git в области проекта', () => {
 		assert.equal(notifications, 3);
 		assert.equal(cancellations, 2);
 
-		e.store.sourceScope.apply(e.project.key, new Set([e.target.sourceKey]));
+		e.store.applySourceScope(e.project.key, new Set([e.target.sourceKey]));
 		const disabled = scope();
 		signal(repo, statusOf(repo, files, 'other', 'c'));
 		await ready();

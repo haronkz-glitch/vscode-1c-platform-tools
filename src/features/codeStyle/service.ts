@@ -109,6 +109,7 @@ export class CodeStyleService implements vscode.Disposable {
 				this.modes.scanResult(result);
 				this.issueReadiness.notify(result.projectKey);
 			}),
+			this.store.onDidChangeCoverage(key => this.issueReadiness.notify(key)),
 			this.store.onDidChange(({ projectKeys }) => projectKeys.forEach(key => this.issueReadiness.notify(key))),
 			this.settingsEmitter.event(({ projectKey }) => this.issueReadiness.notify(projectKey)),
 			this.rulesEmitter.event(() => this.issueReadiness.notify()),

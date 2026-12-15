@@ -1,23 +1,184 @@
 import * as assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { mock } from 'node:test';
 import * as util from 'node:util';
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
 import * as identity from '../../features/codeStyle/core/identity';
-import * as bslBatch from '../../features/codeStyle/core/bslBatch';
+import * as bslBatch from '../../features/codeStyle/core/store/bslBatch';
+import * as metadataVerification from '../../features/codeStyle/core/store/metadataVerification';
+import * as contracts from '../../features/codeStyle/core/store/contracts';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
-import * as scanSummary from '../../features/codeStyle/core/scanSummary';
+import * as scanSummary from '../../features/codeStyle/core/store/scanSummary';
 import * as sourceScope from '../../features/codeStyle/core/sourceScope';
 import * as checkScope from '../../features/codeStyle/core/checkScope';
-import * as resultCoverage from '../../features/codeStyle/core/resultCoverage';
+import * as resultCoverage from '../../features/codeStyle/core/store/resultCoverage';
 import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
-import type { BucketChanges, IssueIndex } from '../../features/codeStyle/core/issueIndex';
-import type { IssueStore } from '../../features/codeStyle/core/issueStore';
+import type { BucketChanges, IssueIndex } from '../../features/codeStyle/core/store/issueIndex';
+import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { loadSubject } from './loadSubject';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import { environment } from './helpers';
 
 suite('Code Style: нагрузка индекса', () => {
+	for (const missing of [true, false]) {
+		test('066 K1/A1: обходятся только отличающиеся версии общего входа, отсутствие=' + missing, async () => {
+			const e = await environment();
+			try {
+				const { store, project } = e;
+				const { inputs } = store['freshness'], bases = store['freshness']['bases'];
+				const base = await e.ticket(), path = vscode.Uri.joinPath(vscode.Uri.file(e.dir), 'Shared.xml');
+				const uri = identity.canonicalFileUri(path.toString());
+				const write = async (i: number, sequence: number, version: string | null, kind: 'metadata' | 'bsl') => {
+					const targetKey = kind + i;
+					const name = targetKey + (kind === 'metadata' ? '.xml' : '.bsl');
+					if (sequence < 3) { await e.write(name); }
+					const target = { ...e.target, targetKey, sourceKind: kind,
+						uri: vscode.Uri.joinPath(vscode.Uri.file(e.dir), name).toString() };
+					const source = await sourceVersion.persistedVersion(target.uri);
+					const ticket = { ...base, sequence, target, sourceVersion: source, dependencies: [{ uri, version, generation: 0 }] };
+					const entry = { ticket, status: 'completed' as const, issues: [] };
+					const [result] = kind === 'bsl' ? await store.commitTarget([entry]) : await store.commitMetadata([entry]);
+					assert.ok(result.applied);
+				};
+				const file = async () => { await e.write('Shared.xml'); return sourceVersion.persistedVersion(uri); };
+				const old = missing ? await file() : null;
+				for (let i = 0; i < 2; i++) { await write(i, 1, old, 'metadata'); }
+				if (missing) { await fs.unlink(path.fsPath); }
+				const current = missing ? null : await file();
+				for (let i = 2; i < 34; i++) { await write(i, 1, current, 'metadata'); }
+				const versions = inputs['versions'].get(project.key)!.get(uri)!;
+				const matching = versions.groups.get(current)!;
+				assert.equal(matching.size, 32);
+				assert.equal(versions.groups.get(old)!.size, 2);
+				const visits = mock.method(bases, 'get');
+				const skipped = mock.method(matching, Symbol.iterator);
+				const reverse = mock.method(inputs['byUri'].get(uri)!, Symbol.iterator);
+				const countForeign = (self: string) => new Set(visits.mock.calls.map(call => call.arguments[0]).filter(id => id !== self));
+				const mismatched = new Set(versions.groups.get(old));
+				const set = mock.method(matching, 'add'), remove = mock.method(matching, 'delete');
+				for (const sequence of [2, 3]) {
+					for (let i = 0; i < 32; i++) {
+						visits.mock.resetCalls();
+						await write(i, sequence, current, 'bsl');
+						const own = IssueStore.pairId(project.key, base.ruleId, 'bsl' + i);
+						assert.deepEqual(countForeign(own), i === 0 && sequence === 2 ? mismatched : new Set());
+					}
+					assert.equal(skipped.mock.callCount(), 0);
+					assert.equal(reverse.mock.callCount(), 0);
+					assert.equal(matching.size, 64);
+					assert.equal(set.mock.callCount(), 32);
+					assert.equal(remove.mock.callCount(), 0);
+				}
+				assert.equal(versions.groups.has(old), false);
+				assert.deepEqual(store.getPairStates({ status: 'stale' }).map(row => row.targetKey), ['metadata0', 'metadata1']);
+				assert.deepEqual(await store.changedVersionUris(project.key, () => true), []);
+				assert.equal(store.knownSourceVersion(uri), undefined);
+				store.removeProject(project.key);
+				assert.ok(!inputs['versions'].has(project.key));
+				assert.ok(!inputs['known'].has(uri));
+				assert.ok(!inputs['byUri'].has(uri));
+			} finally { await e.cleanup(); }
+		});
+	}
+
+	test('066 K2: повтор продвигает порядок без замены выдачи, разделов и связей', async () => {
+		const e = await environment();
+		try {
+			const { store, project } = e, base = await e.ticket();
+			const pairs = store['results']['pairs'], issueIndex = store['results']['issueIndex'];
+			const { inputs } = store['freshness'];
+			let copies = 0;
+			const propertyFindings = new Proxy([{ propertyKey: 'title', message: 'Title' }], {
+				get(rows, key, receiver) {
+					if (key === 'map') { copies++; }
+					return Reflect.get(rows, key, receiver);
+				},
+			});
+			const first = { ...e.issue('A'), propertyFindings }, second = { ...e.issue('B'), severity: 'hint' as const };
+			const ticket = (sequence: number) => ({ ...base, sequence, runId: 'run-' + sequence });
+			const id = IssueStore.pairId(project.key, base.ruleId, base.target.targetKey);
+			const changes: string[] = [];
+			store.onDidChange(change => changes.push(change.reason));
+			const add = mock.method(issueIndex, 'add');
+			const write = async (sequence: number, issues: diagnostics.Issue[]) => {
+				assert.ok(await store.commit(ticket(sequence), issues));
+			};
+			await write(1, [first, second]);
+			assert.equal(add.mock.callCount(), 1);
+			assert.equal(copies, 1);
+			const sections = issueIndex['byPair'].get(id)!;
+			const original = [...sections.values()].map(part => part.issues);
+			const byUri = inputs['byUri'].get(identity.canonicalFileUri(e.target.uri))!;
+			const attached = mock.method(byUri, 'add'), detached = mock.method(byUri, 'delete');
+			const repeat = async (sequence: number, issues: diagnostics.Issue[]) => {
+				const saved = pairs.get(id)!.issues;
+				add.mock.resetCalls();
+				changes.length = 0;
+				await write(sequence, issues);
+				assert.equal(pairs.get(id)!.issues, saved);
+				assert.equal(add.mock.callCount(), 0);
+				assert.deepEqual(changes, []);
+				assert.ok(!await store.commit(ticket(sequence - 1), [e.issue('late')]));
+			};
+			copies = 0;
+			await repeat(2, [first, second]);
+			assert.equal(copies, 0);
+			assert.equal(issueIndex['byPair'].get(id), sections);
+			await write(3, [{ ...first, message: 'changed' }, second]);
+			const updated = [...issueIndex['byPair'].get(id)!.values()];
+			assert.equal(updated.filter(part => original.includes(part.issues)).length, 1);
+			await write(4, []);
+			await repeat(5, []);
+			assert.equal(attached.mock.callCount(), 0);
+			assert.equal(detached.mock.callCount(), 0);
+			assert.ok(await store.deactivatePair(ticket(6)));
+			changes.length = 0;
+			assert.ok(await store.deactivatePair(ticket(7)));
+			assert.deepEqual(changes, []);
+			assert.ok(!await store.commit(ticket(6), [first]));
+			store.removeRule(base.ruleId, true);
+			assert.equal(issueIndex['byPair'].size, 0);
+			assert.equal(inputs['byUri'].size, 0);
+			assert.equal(inputs['skippedByUri'].size, 0);
+		} finally { await e.cleanup(); }
+	});
+
+	test('066 K4: подтверждение отдельных маршрутов обходит только собственные пропуски', async () => {
+		const e = await environment();
+		try {
+			const { store, project, target } = e;
+			const base = await e.ticket();
+			const rules = Array.from({ length: 12 }, (_, i) => 'rule-' + i);
+			store.setRuleRevisions(project.key, Object.fromEntries(rules.map(rule => [rule, 'r1'])));
+			for (const ruleId of rules) {
+				assert.ok(await store.deactivatePair({ ...base, ruleId }));
+			}
+			const { inputs } = store['freshness'], skipped = store['freshness']['skipped'];
+			assert.equal(skipped.size, rules.length);
+			const visits: string[] = [];
+			for (const [id, value] of skipped) {
+				skipped.set(id, new Proxy(value, { get(row, property, receiver) {
+					if (property === 'ticket' || property === 'uris') { visits.push(id); }
+					return Reflect.get(row, property, receiver);
+				} }));
+			}
+			for (const ruleId of rules) {
+				visits.length = 0;
+				store.applyCoverageInventory({ projectKey: project.key, projectGeneration: base.projectGeneration,
+					inventoryGeneration: store.inventoryRevision(project.key), sourceKey: target.sourceKey, kind: target.sourceKind,
+					ruleId, sequence: 2, observedAt: store.resultRevision(project.key), sourceGeneration: base.sourceScopeGeneration,
+					ruleEpoch: base.settingsGeneration, ruleDefinitionRevision: 1, ruleRevision: 'r1' }, true, new Set());
+				assert.deepEqual([...new Set(visits)], [IssueStore.pairId(project.key, ruleId, target.targetKey)]);
+			}
+			assert.equal(skipped.size, 0);
+			assert.equal(inputs['skippedByUri'].size, 0);
+			assert.equal(inputs['known'].size, 0);
+			assert.equal(inputs['versions'].size, 0);
+		} finally { await e.cleanup(); }
+	});
+
 	test('012-06-0016: посещения при замене 100 замечаний на фоне 100 000 и 300 000', async function () {
 		this.timeout(120_000);
 		const e = await environment();
@@ -57,8 +218,8 @@ suite('Code Style: нагрузка индекса', () => {
 		} };
 		let store: IssueStore | undefined;
 		try {
-			const index = await loadSubject<{ IssueIndex: typeof IssueIndex }>('core/issueIndex.ts', {
-				'../contracts/diagnostics': diagnostics, './identity': identity,
+			const index = await loadSubject<{ IssueIndex: typeof IssueIndex }>('core/store/issueIndex.ts', {
+				'../../contracts/diagnostics': diagnostics, '../identity': identity,
 			}, globals);
 			class MeasuredIndex extends index.IssueIndex {
 				override add(id: string, ownedIssues: diagnostics.Issue[], changes: BucketChanges, uris: ReadonlyMap<string, string>) {
@@ -67,15 +228,21 @@ suite('Code Style: нагрузка индекса', () => {
 					super.add(id, ownedIssues, changes, uris);
 				}
 			}
+			const shared = { vscode, 'node:util': util, '../../../../shared/projectLayout': layout, '../identity': identity,
+				'../checkScope': checkScope, '../sourceScope': sourceScope, './contracts': contracts };
+			const inputIndex = await loadSubject('core/store/inputIndex.ts', { '../sourceVersion': sourceVersion }, globals);
+			const freshness = await loadSubject('core/store/freshness.ts', { ...shared, './inputIndex': inputIndex }, globals);
+			const owner = await loadSubject('core/store/results.ts', { ...shared, './issueIndex': { IssueIndex: MeasuredIndex },
+				'./scanSummary': scanSummary, '../gitCoverage': gitCoverage, './resultCoverage': resultCoverage }, globals);
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
-				'./sourceScope': sourceScope, './checkScope': checkScope, './gitCoverage': gitCoverage,
-				'node:util': util, './resultCoverage': resultCoverage,
-				vscode, '../../../shared/projectLayout': layout, '../sources/project/projectSource': projects,
-				'./identity': identity, './sourceVersion': sourceVersion, './scanSummary': scanSummary, './issueIndex': { IssueIndex: MeasuredIndex },
-				'./bslBatch': { ...bslBatch, finalBslVersions: async (uri: string) => new Map([[uri, 'fixture']]) },
+				vscode, 'node:util': util, '../sources/project/projectSource': projects,
+				'./identity': identity, './sourceVersion': sourceVersion, './gitCoverage': gitCoverage, './checkScope': checkScope,
+				'./store/freshness': freshness, './store/results': owner, './store/contracts': contracts,
+				'./store/metadataVerification': metadataVerification,
+				'./store/bslBatch': { ...bslBatch, finalBslVersions: async (uri: string) => new Map([[uri, 'fixture']]) },
 			}, globals);
 			const active = store = new subject.IssueStore();
-			pairMap = active['pairs'];
+			pairMap = active['results']['pairs'];
 			const base = await e.ticket();
 			active.setRuleRevisions(e.project.key, { [base.ruleId]: base.settingsRevision });
 			const sample = e.issue();
@@ -108,8 +275,8 @@ suite('Code Style: нагрузка индекса', () => {
 				measured = false;
 				results.push({ pairVisits, mapVisits, issueReads, uniqueIssues: touched.size });
 			}
-			// Проверка ревизии сравнивает первое изменившееся замечание с прежним.
-			assert.equal(results[0].uniqueIssues, 101);
+			// Сравнение вкладов Problems читает 100 прежних замечаний, чтение индекса — 100 новых.
+			assert.equal(results[0].uniqueIssues, 200);
 			assert.ok(results[0].pairVisits > 0 && results[0].pairVisits < 10);
 			assert.ok(results[0].mapVisits < 1000);
 			assert.deepEqual(results[0], results[1]);

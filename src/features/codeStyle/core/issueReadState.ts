@@ -20,7 +20,8 @@ interface IssueReadContext {
 	readonly rules: RuleRegistry;
 	readonly scheduler: ScanScheduler;
 	readonly settings: SettingsProvider;
-	readonly store: IssueStore;
+	readonly store: Pick<IssueStore, 'sourceScope' | 'checkScope' | 'projectGeneration' | 'resultRevision' | 'coverageErrors' | 'getIssues' |
+			'getTarget' | 'getPairStates'>;
 	listRules(): readonly RuleDescriptor[];
 	isUpdatingRule(id: string): boolean;
 }
@@ -78,7 +79,7 @@ export function inspectIssueResults(key: string, context: IssueReadContext, with
 			projectKey: key, sourceKey: root.key, path: root.entry })));
 	}
 	const applied = current.settings;
-	if (!isDeepStrictEqual(known.settings, applied) || !source.disabled || mode.mode !== checkMode || check.mode !== checkMode ||
+	if (!isDeepStrictEqual(known.settings, applied) || !source.valid || mode.mode !== checkMode || check.mode !== checkMode ||
 		known.paths.roots.some(root => source.enabled(root.key) === disabled.has(root.key))) { return unavailable(); }
 	const selected = rules.select(applied);
 	const sources = known.paths.roots.filter(root => source.enabled(root.key));

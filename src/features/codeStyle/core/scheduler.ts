@@ -63,7 +63,7 @@ export class ScanScheduler implements vscode.Disposable {
 	constructor(
 		private readonly planner: ScanPlanner,
 		private readonly registry: RuleRegistry,
-		private readonly store: IssueStore,
+		private readonly store: Pick<IssueStore, 'checkScope' | 'recordScan' | 'inventoryRevision' | 'ruleGeneration' | 'projectGeneration' | 'currentScan'>,
 		private readonly waitForBackground?: (scope: ScanScope) => Promise<boolean> | undefined,
 	) {}
 	hasWork(key: string): boolean {

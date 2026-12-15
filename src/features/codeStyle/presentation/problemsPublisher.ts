@@ -1,7 +1,13 @@
 import * as vscode from 'vscode';
-import { IssueStore } from '../core/issueStore';
+import type { IssueStore } from '../core/issueStore';
 import type { Issue } from '../contracts/diagnostics';
-import type { StoreChange } from '../core/types';
+
+function sameDiagnostic(a: vscode.Diagnostic, b: vscode.Diagnostic): boolean {
+	const left = a.relatedInformation ?? [], right = b.relatedInformation ?? [];
+	return a.code === b.code && a.severity === b.severity && a.message === b.message && a.range.isEqual(b.range) &&
+		left.length === right.length && left.every(({ location, message }, i) => message === right[i].message &&
+			location.uri.toString() === right[i].location.uri.toString() && location.range.isEqual(right[i].location.range));
+}
 
 /** A separate Problems collection; syntax-check diagnostics are not touched. */
 export class CodeStyleProblemsPublisher implements vscode.Disposable {
@@ -9,16 +15,20 @@ export class CodeStyleProblemsPublisher implements vscode.Disposable {
 	private readonly subscription: vscode.Disposable;
 	private disposed = false;
 
-	constructor(private readonly store: IssueStore) {
-		this.subscription = store.onDidChange((event) => this.publish(event));
+	constructor(private readonly store: Pick<IssueStore, 'onDidChangeProblems' | 'getIssues'>) {
+		this.subscription = store.onDidChangeProblems(uris => this.publish(uris));
 	}
 
-	private publish(change: StoreChange): void {
+	private publish(uris: readonly string[]): void {
 		if (this.disposed) { return; }
-		for (const uri of new Set(change.uris)) {
+		for (const uri of uris) {
 			const issues = this.store.getIssues({ uri, status: 'current' });
 			const diagnostics = issues.map((issue) => this.diagnostic(issue));
-			this.collection.set(vscode.Uri.parse(uri), diagnostics);
+			const file = vscode.Uri.parse(uri);
+			const previous = this.collection.get(file) ?? [];
+			if (previous.length !== diagnostics.length || diagnostics.some((item, i) => !sameDiagnostic(item, previous[i]))) {
+				this.collection.set(file, diagnostics);
+			}
 		}
 	}
 	private diagnostic(issue: Issue): vscode.Diagnostic {

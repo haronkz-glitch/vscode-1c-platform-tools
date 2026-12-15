@@ -5,7 +5,7 @@ import { sameOrUnder } from '../../../shared/projectLayout';
 import { canonicalFileUri } from './identity';
 import { logger } from '../../../shared/logger';
 import { onDidChangeMetadataFiles } from '../../metadata/metadataFileChanges';
-import { EventProjects, type KnownProject, type SettingsChangedEvent } from './eventProjects';
+import { EventProjects, type KnownProject, type SettingsChangedEvent, type EventProjectStore } from './eventProjects';
 import { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import { SettingsProvider } from './settings';
 import { IssueStore, type AffectedPair } from './issueStore';
@@ -34,7 +34,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 	constructor(
 		private readonly rules: RuleRegistry,
 		settings: SettingsProvider,
-		private readonly store: IssueStore,
+		private readonly store: EventProjectStore & Pick<IssueStore, 'onDidChangeBeforeCommit' | 'tracksUri' | 'sourceScope' | 'invalidateUri' | 'invalidateFileCoverage' |
+			'trackedProjects' | 'invalidateInventory' | 'knownSourceVersion' | 'bumpInventory' | 'invalidateSourceCoverage' |
+			'invalidateMetadataFile' | 'checkScope' | 'removeUri' | 'removeDirectory'>,
 		private readonly scheduler: ScanScheduler,
 		onSettingsChanged: (event: SettingsChangedEvent) => void,
 		private readonly modes?: CheckModeProjects

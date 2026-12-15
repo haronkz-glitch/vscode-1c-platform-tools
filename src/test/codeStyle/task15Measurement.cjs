@@ -203,14 +203,12 @@ exports.run = async () => {
 			if (rows.some(row => row.issues > 0)) { run.first.bslIssue ??= round(performance.now() - run.start); }
 			return rows;
 		};
-		const commit = service.store.commit.bind(service.store);
-		service.store.commit = async (...args) => {
-			const accepted = await phase('metadata.commit', () => commit(...args));
-			if (accepted && args[0].target.sourceKind === 'metadata') {
-				run.first.metadataPacket ??= round(performance.now() - run.start);
-				if (args[1].length) { run.first.metadataIssue ??= round(performance.now() - run.start); }
-			}
-			return accepted;
+		const commitMetadata = service.store.commitMetadata.bind(service.store);
+		service.store.commitMetadata = async (...args) => {
+			const rows = await phase('metadata.commit', () => commitMetadata(...args));
+			if (rows.some(row => row.applied && row.status === 'completed')) { run.first.metadataPacket ??= round(performance.now() - run.start); }
+			if (rows.some(row => row.issues > 0)) { run.first.metadataIssue ??= round(performance.now() - run.start); }
+			return rows;
 		};
 		setFlagsFromString('--expose_gc');
 		const collect = runInNewContext('gc');

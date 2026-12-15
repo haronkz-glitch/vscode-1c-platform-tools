@@ -64,7 +64,7 @@ suite('Code Style: индекс текущих замечаний', () => {
 		checkIndex(store);
 	});
 
-	for (const removal of ['XML', 'Git', 'URI', 'project', 'sources', 'rule', 'full']) {
+	for (const removal of ['XML', 'Git', 'URI', 'directory', 'project', 'sources', 'rule', 'full']) {
 		test('038-09-0001: подписчик видит согласованные индексы при удалении — ' + removal, async () => {
 			const { store, project, target: dependency } = e;
 			const file = await e.write('CommonModules/Test.xml');
@@ -97,6 +97,7 @@ suite('Code Style: индекс текущих замечаний', () => {
 					break;
 				case 'Git': store.applyCheckScope(projectKey, { mode: 'changes' }); break;
 				case 'URI': store.removeUri(uri); break;
+				case 'directory': store.removeDirectory(fileUri(e.dir)); break;
 				case 'project': store.removeProject(projectKey); break;
 				case 'sources': store.removeSources(projectKey, [sourceKey]); break;
 				case 'rule': store.removeRule(ruleId, true); break;
@@ -104,8 +105,8 @@ suite('Code Style: индекс текущих замечаний', () => {
 					sequence: 2, ruleIds: [ruleId], kinds: ['metadata'], applicablePairs: new Set() }); break;
 			}
 			const reason = removal === 'Git' || removal === 'sources' ? 'settings' : 'remove';
-			const invalidated = removal === 'URI' || removal === 'project';
-			assert.deepEqual(events, [['commit', true, true, 1], ...(invalidated ? [['invalidate', true, true, 1]] : []),
+			const invalidated = ['URI', 'directory', 'project'].includes(removal);
+			assert.deepEqual(events, [['commit', true, true, 1], ...(invalidated ? [['invalidate', false, false, 0]] : []),
 				[reason, false, false, 0]]);
 			assert.deepEqual(store.getPairStates(), []);
 		});
@@ -226,12 +227,52 @@ suite('Code Style: индекс текущих замечаний', () => {
 			await add([]);
 			assert.equal(store.getIssueTreeFile(hintKey), undefined);
 			assert.equal(events.at(-1)!.issueBuckets[0].severity, 'hint');
-			await add([]);
-			assert.deepEqual(events.at(-1)!.issueBuckets, []);
 			assert.ok(events.at(-1)!.uris.includes(canonicalFileUri(e.target.uri)));
+			const count = events.length;
+			await add([]);
+			assert.equal(events.length, count);
 		} finally { subscription.dispose(); await other.cleanup(); }
 	});
 
+	test('066 R2: равная выдача обновляет основание, подпись файла и порядок выборочного отзыва', async () => {
+		const { store, project } = e;
+		const old = fileUri(await e.write('old.xml')), next = fileUri(await e.write('new.xml'));
+		const ticket = async (sequence: number, uri: string) => ({
+			...await e.ticket(sequence), dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }],
+		});
+		const issue = e.issue();
+		assert.ok(await store.commit(await ticket(1, old), [issue]));
+		assert.ok(await store.commit(await e.ticket(1, 'test-b'), [e.issue('second', 'test-b')]));
+		const order = () => store.getIssueTreeSummary('area').groups.find(group => group.key === 'bsl')!.rules.map(item => item.ruleId);
+		assert.deepEqual(order(), ['test-a', 'test-b']);
+		assert.ok(await store.commit(await ticket(2, old), [issue]));
+		assert.deepEqual(order(), ['test-b', 'test-a']);
+		assert.ok(await store.commit(await ticket(3, next), [issue]));
+		assert.deepEqual(store.invalidateUri(old), []);
+		assert.deepEqual(store.getPairStates({ uri: next }).map(row => row.ruleId), ['test-a']);
+		const changed = { ...project, layout: { ...project.layout, configuration: { ...project.layout.configuration!, name: 'Новое имя' } } };
+		const events: StoreChange[] = [];
+		store.onDidChange(change => events.push(change));
+		assert.ok(await store.commit({ ...await ticket(4, next), project: changed }, [issue]));
+		assert.equal(events.length, 1);
+		assert.equal(events[0].issueBuckets.length, 1);
+		const [file] = store.getIssueTreeFiles({ grouping: 'area', groupKey: 'bsl', ruleId: 'test-a' }, true);
+		assert.deepEqual(file.context?.project, changed);
+		checkIndex(store);
+		assert.deepEqual(store.invalidateUri(e.target.uri).map(pair => pair.ruleId), ['test-b', 'test-a']);
+		checkIndex(store);
+	});
+	test('066 R1/R2: поверхностная заморозка проекта не открывает вложенный контекст', async () => {
+		const { store } = e, excludedRoots: string[] = [];
+		const project = Object.freeze({ ...e.project, excludedRoots });
+		assert.ok(await store.commit({ ...await e.ticket(), project }, [e.issue()]));
+		const [file] = store.getIssueTreeFiles({ grouping: 'area', groupKey: 'bsl', ruleId: 'test-a' });
+		excludedRoots.push(e.dir);
+		const read = () => store.getIssueTreeFile(file, true)!.context!.project.excludedRoots;
+		assert.deepEqual(read(), []);
+		(read() as string[]).push(e.dir);
+		assert.deepEqual(read(), []);
+	});
 	test('034: контекст точной цели доступен по запросу и скрывается при конфликте раскладок', async () => {
 		const { store, project, target } = e;
 		const branch = { grouping: 'severity', groupKey: 'warning', ruleId: 'test-a' } as const;

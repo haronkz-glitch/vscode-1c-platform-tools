@@ -1,0 +1,394 @@
+import * as vscode from 'vscode';
+import { isDeepStrictEqual } from 'node:util';
+import { sameOrUnder } from '../../../../shared/projectLayout';
+import type { TargetDescriptor, ProjectRef } from '../../contracts/targets';
+import { canonicalFileUri } from '../identity';
+import { ChangedTargets, type CheckScope } from '../checkScope';
+import { SourceScope } from '../sourceScope';
+import { pairKey, type Basis, type BasisTicket, type CommitTicket, type CommitEntry, type CoverageRoute,
+	type RuleRevisionReader, type PairUris } from './contracts';
+import { InputIndex, link } from './inputIndex';
+
+const configKey = (projectKey: string, ruleId: string): string => JSON.stringify([projectKey, ruleId]);
+const routeKey = ({ projectKey, ruleId, target }: BasisTicket) =>
+	JSON.stringify([projectKey, target.sourceKey, target.sourceKind, ruleId]);
+
+// Only the facade's deep-frozen scan snapshot can be shared across tickets.
+const protectedProjects = new WeakSet<ProjectRef>();
+
+export function registerProjectSnapshot(project: ProjectRef): ProjectRef {
+	protectedProjects.add(project);
+	return project;
+}
+
+export function readProjectSnapshot(project: ProjectRef): ProjectRef {
+	return protectedProjects.has(project) ? project : structuredClone(project);
+}
+
+function snapshot(facts: BasisTicket, previous?: BasisTicket): BasisTicket {
+	const { project, target, dependencies } = facts;
+	return { ...facts,
+		project: previous && isDeepStrictEqual(project, previous.project) ? previous.project : readProjectSnapshot(project),
+		target: previous && isDeepStrictEqual(target, previous.target) ? previous.target :
+			{ ...target, ...(target.metadata && { metadata: { ...target.metadata } }) },
+		dependencies: previous && isDeepStrictEqual(previous.dependencies, dependencies) ?
+			previous.dependencies : dependencies.map(dep => ({ ...dep })),
+	};
+}
+
+function basis(ticket: CommitTicket, locations: ReadonlyMap<string, boolean>, keyFor: (uri: string) => string,
+	confirmed: boolean, previous?: Basis): Basis {
+	const { sequence, projectKey, project, ruleId, ruleDefinitionRevision, area, category, severity, target,
+		settingsRevision, settingsGeneration, sourceVersion, sourceGeneration, sourceScopeGeneration,
+		projectGeneration, inventoryGeneration, dependencies } = ticket;
+	const facts = { projectKey, project, ruleId, ruleDefinitionRevision, area, category, severity, target,
+		settingsRevision, settingsGeneration, sourceVersion, sourceGeneration, sourceScopeGeneration,
+		projectGeneration, inventoryGeneration, dependencies };
+	const equal = previous && isDeepStrictEqual(previous.ticket, facts);
+	const stored = equal ? previous.ticket : snapshot(facts, previous?.ticket);
+	const uris = equal && previous.uris.locations === locations ? previous.uris : prepareUris(stored, locations, keyFor);
+	if (equal && previous.uris === uris && !previous.stale && previous.observed && previous.confirmed === confirmed) { return previous; }
+	return { ticket: stored, uris, lastSequence: sequence, stale: false, observed: true, confirmed, order: 0 };
+}
+
+function prepareUris(ticket: BasisTicket, locations: ReadonlyMap<string, boolean>, keyFor: (uri: string) => string): PairUris {
+	const keys = new Map<string, string>();
+	const target = keyFor(ticket.target.uri);
+	keys.set(ticket.target.uri, target);
+	for (const dep of ticket.dependencies) { keys.set(dep.uri, keyFor(dep.uri)); }
+	const presentation = new Set([target]);
+	for (const [raw, primary] of locations) {
+		const key = keyFor(raw);
+		keys.set(raw, key);
+		if (primary) { presentation.add(key); }
+	}
+	return { target, keys, indexed: new Set(keys.values()), presentation, locations };
+}
+
+const empty = new Map<string, boolean>();
+
+export class Freshness {
+	readonly sources = new SourceScope();
+	readonly inputs = new InputIndex();
+	private readonly bases = new Map<string, Basis>();
+	private readonly removedAt = new Map<string, number>();
+	private readonly skipped = new Map<string, Basis>();
+	private readonly routes = new Map<string, Set<string>>();
+	private order = 0;
+	private readonly generation = new Map<string, number>();
+	private readonly preservedTargetGeneration = new Map<string, number>();
+	private readonly projectEpoch = new Map<string, number>();
+	private readonly checkScopes = new Map<string, CheckScope>();
+	private readonly metadataInventories = new Set<readonly TargetDescriptor[]>();
+	private readonly inventoryEpoch = new Map<string, number>();
+	private readonly settings = new Map<string, string | undefined>();
+	private readonly settingsEpoch = new Map<string, number>();
+	private disposed = false;
+	private revisionResolver?: (projectKey: string, ruleId: string) => string | undefined;
+	revisionsFor?: (projectKey: string) => RuleRevisionReader;
+
+
+	constructor(private readonly definitionRevision?: (id: string) => number | undefined) {}
+
+	setRevisionResolver(resolve: (projectKey: string, ruleId: string) => string | undefined,
+		revisionsFor?: (projectKey: string) => RuleRevisionReader): void {
+		this.revisionResolver = resolve;
+		this.revisionsFor = revisionsFor;
+	}
+	revisionCurrent(projectKey: string, ruleId: string, revision?: string): boolean {
+		return revision === undefined || !this.revisionResolver || this.currentRevision(projectKey, ruleId) === revision;
+	}
+	currentRevision(projectKey: string, ruleId: string, read?: RuleRevisionReader): string | undefined {
+		try { return read ? read(ruleId) : this.revisionResolver?.(projectKey, ruleId); }
+		catch { return undefined; }
+	}
+	fileGeneration(uri: string): number { return this.fileGenerationForKey(canonicalFileUri(uri)); }
+	fileGenerationForKey(key: string): number { return this.generation.get(key) ?? 0; }
+	targetGenerationForKey(key: string): number {
+		return this.preservedTargetGeneration.get(key) ?? this.fileGenerationForKey(key);
+	}
+	projectGeneration(key: string): number { return this.projectEpoch.get(key) ?? 0; }
+	checkScope(key: string): CheckScope { return this.checkScopes.get(key) ?? { mode: 'all', revision: 0 }; }
+	watchMetadataTargets(targets: readonly TargetDescriptor[]): vscode.Disposable {
+		this.metadataInventories.add(targets);
+		return { dispose: () => this.metadataInventories.delete(targets) };
+	}
+
+	inventoryRevision(key: string): number { return this.inventoryEpoch.get(key) ?? 0; }
+	ruleGeneration(projectKey: string, ruleId: string): number {
+		return this.settingsEpoch.get(configKey(projectKey, ruleId)) ?? 0;
+	}
+	bumpInventory(key: string): void {
+		if (!this.disposed) { this.inventoryEpoch.set(key, this.inventoryRevision(key) + 1); }
+	}
+	ticket(input: Omit<CommitTicket, 'sourceGeneration' | 'sourceScopeGeneration' | 'projectGeneration' | 'settingsGeneration' | 'dependencies'>
+		& Partial<Pick<CommitTicket, 'sourceScopeGeneration' | 'projectGeneration' | 'settingsGeneration' | 'dependencies'>>): CommitTicket {
+		return {
+			...input, sourceGeneration: this.targetGenerationForKey(canonicalFileUri(input.target.uri)),
+			inventoryGeneration: input.inventoryGeneration ?? this.inventoryRevision(input.projectKey),
+			sourceScopeGeneration: input.sourceScopeGeneration ?? this.sources.snapshot(input.projectKey).generation(input.target.sourceKey),
+			projectGeneration: input.projectGeneration ?? this.projectGeneration(input.projectKey),
+			settingsGeneration: input.settingsGeneration ?? this.ruleGeneration(input.projectKey, input.ruleId),
+			dependencies: input.dependencies ?? [],
+		};
+	}
+
+	isTicketCurrent(ticket: CommitTicket, coverageSequence: number, allowCancelled = false, keyFor = canonicalFileUri, read?: RuleRevisionReader): boolean {
+		const scope = this.checkScopes.get(ticket.projectKey);
+		const targetUri = keyFor(ticket.target.uri);
+		if (ticket.projectKey !== ticket.project.key || ticket.target.projectKey !== ticket.projectKey ||
+			this.disposed || (!allowCancelled && ticket.cancellation.isCancellationRequested) ||
+			(scope && (scope.error || (scope.mode !== 'all' && !scope.changed?.allows(ticket.target)))) ||
+			!this.sources.snapshot(ticket.projectKey).current(ticket.target.sourceKey, ticket.sourceScopeGeneration) ||
+			!this.definitionCurrent(ticket.ruleId, ticket.ruleDefinitionRevision) ||
+			this.settings.get(configKey(ticket.projectKey, ticket.ruleId)) !== ticket.settingsRevision ||
+			this.ruleGeneration(ticket.projectKey, ticket.ruleId) !== ticket.settingsGeneration ||
+			(this.revisionResolver !== undefined &&
+				this.currentRevision(ticket.projectKey, ticket.ruleId, read) !== ticket.settingsRevision) ||
+			this.projectGeneration(ticket.projectKey) !== ticket.projectGeneration ||
+			this.targetGenerationForKey(targetUri) !== ticket.sourceGeneration ||
+			this.dependenciesChanged(ticket, keyFor)) {
+			return false;
+		}
+		const id = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
+		return Math.max(this.sequence(id), coverageSequence) <= ticket.sequence;
+	}
+	definitionCurrent(id: string, revision: number | undefined): boolean {
+		return !this.definitionRevision || (revision !== undefined && this.definitionRevision(id) === revision);
+	}
+	dependenciesChanged(ticket: CommitTicket, keyFor: (uri: string) => string): boolean {
+		return ticket.dependencies.some(dep => this.fileGenerationForKey(keyFor(dep.uri)) !== dep.generation ||
+			(dep.inventory && ticket.inventoryGeneration !== this.inventoryRevision(ticket.projectKey)));
+	}
+
+	prepare(id: string, entry: CommitEntry, locations: ReadonlyMap<string, boolean>, keyFor: (uri: string) => string,
+		revoke: boolean) {
+		const { ticket, status } = entry;
+		const previous = this.bases.get(id), previousSkip = this.skipped.get(id);
+		const skipVersion = status === 'skipped' && (ticket.sourceVersion || ticket.target.sourceVersion || ticket.target.metadata?.targetVersion);
+		let skip = previousSkip;
+		if (skipVersion) {
+			skip = basis({ ...ticket, sourceVersion: skipVersion }, empty, keyFor, true, previousSkip);
+		} else if (status === 'skipped' || status === 'completed') { skip = undefined; }
+		else if (skip && status !== 'cancelled' && !skip.stale) { skip = { ...skip, stale: true, confirmed: false }; }
+
+		let next = previous;
+		if (status === 'completed' || (!previous && status !== 'skipped')) {
+			next = basis(ticket, locations, keyFor, status === 'completed', previous);
+		} else if (previous) {
+			const observed = status !== 'skipped' || !skip;
+			const stale = revoke || status === 'skipped' || previous.stale;
+			if (previous.confirmed || previous.observed !== observed || previous.stale !== stale) {
+				next = { ...previous, stale, observed, confirmed: false };
+			}
+		}
+		return { id, previous, previousSkip, next, skip, sequence: ticket.sequence,
+			project: status === 'completed' && protectedProjects.has(ticket.project) ? ticket.project : undefined,
+			skipChanged: previousSkip?.stale === true || previousSkip?.ticket.sourceVersion !== (skipVersion || undefined) ||
+				(previousSkip !== undefined && !isDeepStrictEqual(previousSkip.ticket.dependencies, ticket.dependencies)) };
+	}
+
+	apply({ id, previous, previousSkip, next, skip, sequence, project }: ReturnType<Freshness['prepare']>): void {
+		if (previousSkip !== skip) {
+			this.inputs.update(id, true, previousSkip, skip);
+			if (previousSkip && (!skip || routeKey(previousSkip.ticket) !== routeKey(skip.ticket))) {
+				link(this.routes, routeKey(previousSkip.ticket), id, false);
+			}
+			if (skip) {
+				if (!previousSkip || routeKey(previousSkip.ticket) !== routeKey(skip.ticket)) { link(this.routes, routeKey(skip.ticket), id, true); }
+				this.skipped.set(id, skip);
+			} else { this.skipped.delete(id); }
+		}
+		if (skip) { skip.lastSequence = sequence; skip.order = ++this.order; }
+		if (next) {
+			// Equal results still belong to the newly accepted scan's immutable project snapshot.
+			if (project && next.ticket.project !== project) { next.ticket.project = project; }
+			if (next !== previous) {
+				this.inputs.update(id, false, previous, next);
+				this.bases.set(id, next);
+			}
+			if (!previous || next.confirmed) { next.order = ++this.order; }
+			next.lastSequence = sequence;
+			this.removedAt.delete(id);
+		} else { this.removedAt.set(id, sequence); }
+	}
+
+	stale(id: string, input: Basis, skip = false): void {
+		if (input.stale) { return; }
+		this.inputs.update(id, skip, input, { ...input, stale: true, confirmed: false });
+		input.stale = true;
+		input.confirmed = false;
+	}
+
+	remove(id: string, sequence?: number): void {
+		const input = this.bases.get(id);
+		if (input) {
+			this.inputs.update(id, false, input);
+			this.bases.delete(id);
+		}
+		if (sequence !== undefined) { this.removedAt.set(id, sequence); }
+	}
+
+	forgetSkip(id: string): void {
+		const previous = this.skipped.get(id);
+		if (!previous) { return; }
+		this.inputs.update(id, true, previous);
+		link(this.routes, routeKey(previous.ticket), id, false);
+		this.skipped.delete(id);
+		const input = this.bases.get(id);
+		if (input && !input.observed) {
+			this.inputs.update(id, false, input, { ...input, observed: true });
+			input.observed = true;
+		}
+	}
+
+	removeSkipped(test: (skip: Basis) => boolean): void {
+		for (const [id, input] of this.skipped) {
+			if (test(input)) { this.forgetSkip(id); }
+		}
+	}
+
+	reconcileSkipped({ projectKey, sourceKey, kind, ruleId, sequence }: CoverageRoute, targets: ReadonlySet<string>): boolean {
+		let removed = false;
+		for (const id of this.routes.get(JSON.stringify([projectKey, sourceKey, kind, ruleId])) ?? []) {
+			const input = this.skipped.get(id)!;
+			if (input.lastSequence <= sequence && !targets.has(input.uris.target)) {
+				this.forgetSkip(id);
+				removed = true;
+			}
+		}
+		return removed;
+	}
+
+	get(id: string) { return this.bases.get(id); }
+	hasSkip(id: string) { return this.skipped.has(id); }
+	currentSkip(id: string) { return this.skipped.get(id)?.stale === false; }
+	entries() { return this.bases.entries(); }
+	skips() { return this.skipped.entries(); }
+	scopes() { return this.checkScopes.entries(); }
+	setScope(key: string, scope: CheckScope) { this.checkScopes.set(key, scope); }
+	bumpProject(key: string): void { this.projectEpoch.set(key, this.projectGeneration(key) + 1); }
+	sequence(id: string): number { return Math.max(this.bases.get(id)?.lastSequence ?? 0, this.removedAt.get(id) ?? 0); }
+
+	private ordered(ids: Iterable<string>, skip = false): [string, Basis][] {
+		const map = skip ? this.skipped : this.bases;
+		return Array.from(ids, (id): [string, Basis] => [id, map.get(id)!]).sort((a, b) => a[1].order - b[1].order);
+	}
+
+	forUri(uri: string, skip = false) {
+		return this.ordered((skip ? this.inputs.skippedByUri : this.inputs.byUri).get(uri) ?? [], skip);
+	}
+
+	affected(uri: string, skip: boolean, mode: 'file' | 'remove' | 'dependencies' | 'inventory') {
+		return this.forUri(uri, skip).filter(([, { ticket, uris }]) => {
+			if (mode === 'inventory') { return ticket.dependencies.some(dep => dep.inventory && uris.keys.get(dep.uri) === uri); }
+			if (mode === 'dependencies') {
+				return uris.target !== uri && ticket.dependencies.some(dep => uris.keys.get(dep.uri) === uri);
+			}
+			return true;
+		});
+	}
+
+	outdated(key: string, sequence: number, versions: ReadonlyMap<string, string | null | undefined>) {
+		const selected = new Map<string, Basis>();
+		for (const [uri, version] of versions) {
+			for (const [id, input] of this.ordered(this.inputs.mismatches(key, uri, version))) {
+				if (input.lastSequence <= sequence) { selected.set(id, input); }
+			}
+		}
+		return selected;
+	}
+
+	directory(directory: string): string[] {
+		const uris = new Set([...this.inputs.byUri.keys(), ...this.inputs.skippedByUri.keys()]);
+		return [...uris].filter(uri => sameOrUnder(vscode.Uri.parse(uri).fsPath, directory));
+	}
+
+	bumpFile(uri: string, dependenciesOnly = false): void {
+		if (dependenciesOnly) { this.preservedTargetGeneration.set(uri, this.targetGenerationForKey(uri)); }
+		else { this.preservedTargetGeneration.delete(uri); }
+		this.generation.set(uri, this.fileGenerationForKey(uri) + 1);
+	}
+
+	metadataFiles(project: ProjectRef, file: string): Set<string> {
+		const changed = new ChangedTargets(project, [{ path: file, exists: true }]);
+		const targets = new Set<string>();
+		for (const inventory of this.metadataInventories) {
+			for (const target of inventory) {
+				if (target.projectKey === project.key && changed.allows(target)) { targets.add(canonicalFileUri(target.uri)); }
+			}
+		}
+		for (const items of [this.bases, this.skipped]) {
+			for (const { ticket, uris } of items.values()) {
+				const { target } = ticket;
+				if (target.projectKey === project.key && target.sourceKind === 'metadata' && changed.allows(target)) {
+					targets.add(uris.target);
+				}
+			}
+		}
+		return targets;
+	}
+
+	tracksUri(uri: string): boolean {
+		const key = canonicalFileUri(uri);
+		return this.inputs.byUri.has(key) || this.inputs.skippedByUri.has(key);
+	}
+
+	trackedProjects(uri: string): readonly string[] {
+		const key = canonicalFileUri(uri);
+		return [...new Set([...this.forUri(key), ...this.forUri(key, true)].map(([, input]) => input.ticket.projectKey))];
+	}
+
+	knownSourceVersion(uri: string) { return this.inputs.knownSourceVersion(canonicalFileUri(uri)); }
+
+	prepareSettings(projectKey: string, revisions: Readonly<Record<string, string | undefined>>) {
+		const accepted = Object.entries(revisions).filter(([id, value]) => !this.revisionResolver ||
+			this.currentRevision(projectKey, id) === value);
+		const rules = new Set<string>();
+		for (const [id, value] of accepted) {
+			const key = configKey(projectKey, id);
+			if (this.settings.has(key) && this.settings.get(key) !== value) { rules.add(id); }
+		}
+		return { rules, apply: () => {
+			for (const [id, value] of accepted) {
+				const key = configKey(projectKey, id);
+				this.settings.set(key, value);
+				if (rules.has(id)) { this.settingsEpoch.set(key, this.ruleGeneration(projectKey, id) + 1); }
+			}
+		} };
+	}
+
+	removeProject(key: string): void {
+		this.bumpProject(key);
+		this.inventoryEpoch.delete(key);
+		this.checkScopes.delete(key);
+		this.sources.removeProject(key);
+		for (const item of new Set([...this.settings.keys(), ...this.settingsEpoch.keys()])) {
+			if (JSON.parse(item)[0] === key) { this.settings.delete(item); this.settingsEpoch.delete(item); }
+		}
+		for (const id of this.removedAt.keys()) {
+			if (JSON.parse(id)[0] === key) { this.removedAt.delete(id); }
+		}
+	}
+
+	removeRule(ruleId: string, removed: boolean): void {
+		for (const key of this.removedAt.keys()) {
+			if (JSON.parse(key)[1] === ruleId) { this.removedAt.delete(key); }
+		}
+		for (const key of this.settings.keys()) {
+			if (JSON.parse(key)[1] !== ruleId) { continue; }
+			this.settingsEpoch.set(key, (this.settingsEpoch.get(key) ?? 0) + 1);
+			if (removed) { this.settings.delete(key); }
+		}
+	}
+
+	dispose(): void {
+		this.disposed = true;
+		this.inputs.clear();
+		this.bases.clear(); this.skipped.clear(); this.routes.clear();
+		this.generation.clear(); this.preservedTargetGeneration.clear(); this.projectEpoch.clear();
+		this.inventoryEpoch.clear(); this.settings.clear(); this.settingsEpoch.clear(); this.removedAt.clear();
+		this.checkScopes.clear(); this.metadataInventories.clear();
+		this.sources.dispose();
+	}
+}

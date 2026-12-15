@@ -66,8 +66,8 @@ suite('Code Style: нагрузка дерева и смешанного про�
 			const start = performance.now();
 			try { return await check(...args); } finally { times.engineSlotMs = (times.engineSlotMs ?? 0) + performance.now() - start; }
 		};
-		const apply = e.store['applyEntry'].bind(e.store);
-		e.store['applyEntry'] = (...args) => measure('applyEntryMs', () => apply(...args));
+		const results = e.store['results'], apply = results.apply.bind(results);
+		results.apply = (...args) => measure('applyEntryMs', () => apply(...args));
 		const bsl = new BslSourceProvider();
 		const enumerate = bsl.enumerate.bind(bsl);
 		bsl.enumerate = async (...args) => {

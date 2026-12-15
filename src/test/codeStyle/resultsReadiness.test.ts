@@ -38,7 +38,7 @@ suite('Code Style MCP: ожидание готовности', () => {
 			listRules: () => [], isUpdatingRule: () => false, scheduler: { hasWork: () => false },
 			store: {
 				projectGeneration: () => 1, resultRevision: () => 2,
-				sourceScope: { snapshot: () => ({ disabled: [], enabled: () => true, generation: () => 0 }) },
+				sourceScope: { snapshot: () => ({ valid: true, enabled: () => true, generation: () => 0 }) },
 				checkScope: () => ({ mode: 'changes', git: {
 					sources: [{ sourceKey: 'source', repositoryKeys: ['repo'] }], errors: [],
 					repositories: [{ repositoryKey: 'repo', state: 'available' }],

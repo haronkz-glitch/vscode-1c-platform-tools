@@ -9,7 +9,7 @@ import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
 import type { StoreChange } from '../../features/codeStyle/core/types';
-import { environment, type Environment } from './helpers';
+import { deferred, environment, type Environment } from './helpers';
 
 suite('Code Style: URI-контекст хранилища', () => {
 	let e: Environment;
@@ -95,6 +95,163 @@ suite('Code Style: URI-контекст хранилища', () => {
 		} finally { parse.mock.restore(); }
 	});
 
+	for (const scenario of ['group', 'previous', 'completed', 'failed', 'cancelled', 'configuration']) {
+		test('066 A3: подтверждение пропусков по описанию — ' + scenario, async () => {
+			const { store, dir } = e, base = await e.ticket();
+			const configurationFile = path.join(dir, 'Configuration.xml'), objectFile = await e.write('CommonModules/Test.xml');
+			const uri = fileUri(objectFile), config = fileUri(configurationFile);
+			const targetVersion = await persistedVersion(uri), configurationVersion = await persistedVersion(config);
+			const target = { ...e.target, sourceKind: 'metadata' as const, uri,
+				metadata: { configurationFile, objectFile, targetVersion, configurationVersion } };
+			const cancel = new vscode.CancellationTokenSource();
+			const ids = ['test-a', 'test-b', 'test-c', 'test-d'];
+			store.setRuleRevisions(e.project.key, { 'test-c': 'r1', 'test-d': 'r1' });
+			const entries = ids.map((ruleId, i) => {
+				const completed = i === 1 && scenario === 'completed';
+				const ticket = store.ticket({ ...base, ruleId, target, sequence: 2,
+					cancellation: i === 1 ? cancel.token : base.cancellation, sourceVersion: completed ? targetVersion : '',
+					dependencies: completed ? [{ uri: config, version: configurationVersion, generation: 0 }] : [] });
+				return { ticket, status: completed ? 'completed' as const : 'skipped' as const, issues: [] };
+			});
+			if (scenario === 'previous') {
+				assert.ok(await store.commit({ ...entries[1].ticket, sequence: 1, sourceVersion: targetVersion,
+					dependencies: [{ uri: config, version: configurationVersion, generation: 0 }] }, []));
+			}
+			if (scenario === 'configuration') { await e.write('Configuration.xml', 'Другая версия'); }
+			const signals: number[] = [];
+			store.onDidChangeCoverage(() => signals.push(store['freshness']['skipped'].size));
+			// На каждое подтверждение приходятся stat в ensureOwnedUri и stat в persistedVersion.
+			let objects = 0, configs = 0;
+			const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { apply(method, receiver, args) {
+				if (args[1]?.bigint) {
+					const key = canonicalFileUri(fileUri(args[0]));
+					if (key === canonicalFileUri(uri)) {
+						objects++;
+						if (objects === 1 && scenario === 'failed') {
+							return Promise.reject(Object.assign(new Error('Чтение недоступно'), { code: 'EACCES' }));
+						}
+					}
+					if (key === canonicalFileUri(config)) {
+						configs++;
+						if (scenario === 'cancelled') { cancel.cancel(); }
+					}
+				}
+				return Reflect.apply(method, receiver, args);
+			} }));
+			try {
+				const results = await store.commitMetadata(entries);
+				assert.deepEqual(results.map(item => item.ruleId), ids);
+				assert.deepEqual(results.map(item => item.applied), ids.map((_, i) => scenario !== 'configuration' &&
+					!(scenario === 'failed' && !i) && !(scenario === 'cancelled' && i === 1)));
+				if (scenario === 'group') {
+					assert.deepEqual([objects, configs], [2, 2]);
+					assert.deepEqual(signals, [4]);
+					assert.deepEqual(store.getPairStates(), []);
+				}
+				if (scenario === 'cancelled') { assert.equal(signals[0], 1); }
+				if (scenario === 'completed' || scenario === 'previous') {
+					assert.deepEqual([objects, configs], [6, 6]);
+					assert.equal(store.getPairStates().length, 1);
+				}
+				assert.equal(store['freshness']['skipped'].size, results.filter(result => result.applied && result.status === 'skipped').length);
+			} finally { stat.mock.restore(); cancel.dispose(); }
+		});
+	}
+
+	test('066 A1: кратности ролей и версий в двух проектах после каждого перехода', async () => {
+		const other = await environment();
+		const { store, project } = e, { inputs } = store['freshness'];
+		const shared = fileUri(await e.write('Shared.xml')), alias = shared.replace('Shared', '%53hared');
+		const key = canonicalFileUri(shared), version = await persistedVersion(shared);
+		const rows = new Map<string, { project: string; refs: number; current: boolean; stale: boolean }>();
+		const check = () => {
+			assert.deepEqual(new Set(inputs['byUri'].get(key)), new Set(rows.keys()));
+			const current = [...rows.values()].filter(row => row.current).length;
+			assert.equal(store.knownSourceVersion(shared), current ? version : undefined);
+			const known = inputs['known'].get(key);
+			assert.equal(known?.current ?? 0, current);
+			assert.equal(known?.counts.get(version) ?? 0, rows.size);
+			for (const owner of [project, other.project]) {
+				const active = [...rows].filter(([, row]) => row.project === owner.key && !row.stale);
+				const index = inputs['versions'].get(owner.key)?.get(key);
+				assert.equal(index?.all.get(version) ?? 0, active.reduce((sum, [, row]) => sum + row.refs, 0));
+				assert.deepEqual(index?.groups.get(version) ?? new Set(), new Set(active.map(([id]) => id)));
+				if (!active.length) { assert.equal(index, undefined); }
+			}
+		};
+		try {
+			store.setRuleRevisions(other.project.key, { 'test-a': 'r1' });
+			const dependency = (uri: string) => ({ uri, version, generation: 0 });
+			for (const [owner, id] of [[e, 'test-a'], [e, 'test-b'], [other, 'test-a']] as const) {
+				const ticket = await owner.ticket(1, id);
+				const issue = owner.issue(id, id);
+				const dependencies = [dependency(shared), dependency(alias)];
+				const [result] = await store.commitTarget([{ ticket: { ...ticket, dependencies }, status: 'completed',
+					issues: [{ ...issue, relatedLocations: [{ ...issue.location, uri: alias }, issue.location] }] }]);
+				assert.ok(result.applied);
+				rows.set(IssueStore.pairId(owner.project.key, id, ticket.target.targetKey),
+					{ project: owner.project.key, refs: 2, current: true, stale: false });
+				check();
+			}
+			assert.ok(store.fail(await e.ticket(2), 'error'));
+			rows.get(IssueStore.pairId(project.key, 'test-a', e.target.targetKey))!.current = false;
+			check();
+			await e.write('Shared.xml', 'Версия после изменения');
+			assert.deepEqual(await store.changedVersionUris(project.key, () => true), [key]);
+			const ticket = await e.ticket(3);
+			const [result] = await store.commitTarget([{ ticket: { ...ticket, dependencies: [dependency(shared)] },
+				status: 'completed', issues: [] }]);
+			assert.equal(result.status, 'stale');
+			for (const row of rows.values()) {
+				if (row.project === project.key) { row.stale = true; row.current = false; }
+			}
+			check();
+			assert.deepEqual(await store.changedVersionUris(project.key, () => true), []);
+			assert.deepEqual(await store.changedVersionUris(other.project.key, () => true), [key]);
+			for (let i = 0; i < 2; i++) {
+				assert.equal(store.invalidateUri(alias).length, 3);
+				for (const row of rows.values()) { row.current = false; row.stale = true; }
+				check();
+			}
+			for (const ruleId of ['test-a', 'test-b']) {
+				store.removeRule(ruleId, true);
+				for (const id of rows.keys()) { if (id.includes(ruleId)) { rows.delete(id); } }
+				check();
+			}
+			assert.ok(!inputs['known'].has(key) && !inputs['byUri'].has(key));
+		} finally { await other.cleanup(); }
+	});
+
+	test('066 A5: замена основания во время сверки Git не порождает второе чтение или ложное изменение', async () => {
+		const { store, project, target } = e;
+		const first = await e.ticket(), uri = fileUri(await e.write('Other.bsl'));
+		const other = { ...target, targetKey: 'other', uri };
+		assert.ok(await store.commit(first, []));
+		assert.ok(await store.commit({ ...first, target: other, sourceVersion: await persistedVersion(uri) }, []));
+		const entered = deferred<void>(), release = deferred<void>();
+		const reads: string[] = [];
+		let writing = false;
+		const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { async apply(method, receiver, args) {
+			if (!writing && args[1]?.bigint) {
+				const input = canonicalFileUri(fileUri(args[0]));
+				reads.push(input);
+				if (input === canonicalFileUri(target.uri)) { entered.resolve(); await release.promise; }
+			}
+			return Reflect.apply(method, receiver, args);
+		} }));
+		try {
+			const check = store.changedVersionUris(project.key, () => true);
+			await entered.promise;
+			writing = true;
+			store.invalidateUri(target.uri);
+			assert.ok(await store.commit(await e.ticket(2), []));
+			writing = false;
+			release.resolve();
+			assert.deepEqual(await check, []);
+			assert.deepEqual(reads, [target.uri, uri].map(canonicalFileUri));
+		} finally { release.resolve(); stat.mock.restore(); }
+	});
+
 	test('015-05-0013: канонизации зависят от числа URI, а не числа замечаний', async () => {
 		const primary = fileUri(await e.write('Основное место.bsl'));
 		const related = fileUri(await e.write('Связанное место.bsl'));
@@ -113,7 +270,7 @@ suite('Code Style: URI-контекст хранилища', () => {
 				const [result] = await e.store.commitTarget([{ ticket, status: 'completed', issues }]);
 				assert.ok(result.applied);
 				assert.deepEqual(canonicalizations(), [primary, related]);
-				const context = e.store['pairs'].values().next().value!.uris;
+				const context = e.store['freshness']['bases'].values().next().value!.uris;
 				assert.deepEqual([context.keys.size, context.indexed.size, context.presentation.size], [3, 3, 2]);
 				parse.mock.resetCalls();
 				assert.equal(e.store.getIssues({ uri: primary }).length, count);
@@ -130,7 +287,7 @@ suite('Code Style: URI-контекст хранилища', () => {
 			assert.deepEqual(canonicalizations(), []);
 			assert.equal(e.store.tracksUri(primary), false);
 			assert.equal(e.store.tracksUri(related), false);
-			const context = e.store['pairs'].values().next().value!.uris;
+			const context = e.store['freshness']['bases'].values().next().value!.uris;
 			assert.deepEqual([context.keys.size, context.indexed.size, context.presentation.size], [1, 1, 1]);
 		} finally { parse.mock.restore(); }
 	});
@@ -178,9 +335,9 @@ suite('Code Style: URI-контекст хранилища', () => {
 		const first = await withDependency(1, oldDependency);
 		assert.ok(await e.store.commit(first, [located('first', oldUri)]));
 		assert.ok(await e.store.commit(await e.ticket(1, 'test-b'), [e.issue('neighbor', 'test-b')]));
-		const order = [...e.store['pairs'].keys()];
+		const order = [...e.store['results']['pairs'].keys()];
 		assert.ok(await e.store.commit(await withDependency(2, newDependency), [located('second', newUri)]));
-		assert.deepEqual([...e.store['pairs'].keys()], order);
+		assert.deepEqual([...e.store['results']['pairs'].keys()], order);
 		assert.deepEqual(changes.at(-1)?.uris, [e.target.uri, oldUri, newUri].map(canonicalFileUri));
 		assert.equal(e.store.tracksUri(oldUri), false);
 		assert.equal(e.store.tracksUri(oldDependency), false);

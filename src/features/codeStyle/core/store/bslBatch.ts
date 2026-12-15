@@ -1,20 +1,7 @@
-import type { CommitTicket } from './issueStore';
-import type { CodeStyleError } from '../contracts/targets';
-import type { Issue, PropertyCoverage } from '../contracts/diagnostics';
-import type { PairResult, PairStatus } from './types';
-import { canonicalFileUri } from './identity';
-import { persistedVersion } from './sourceVersion';
-import { ensureOwnedUri } from '../sources/project/projectSource';
-
-export interface CommitEntry extends PropertyCoverage {
-	readonly ticket: CommitTicket;
-	readonly status: PairStatus;
-	readonly issues: readonly Issue[];
-	readonly error?: CodeStyleError;
-}
-export interface CommitResult extends PairResult {
-	readonly applied: boolean;
-}
+import type { CommitEntry } from './contracts';
+import { canonicalFileUri } from '../identity';
+import { persistedVersion } from '../sourceVersion';
+import { ensureOwnedUri } from '../../sources/project/projectSource';
 
 export function bslBatchUriResolver(): (uri: string) => string {
 	const keys = new Map<string, string>();

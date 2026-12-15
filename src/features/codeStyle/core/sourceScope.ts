@@ -1,28 +1,29 @@
 import * as vscode from 'vscode';
 
 /** Snapshots are replaced atomically; an in-flight scan keeps its original generations. */
-export class SourceSnapshot {
-	constructor(readonly revision: number, readonly disabled: ReadonlySet<string> | undefined,
-		readonly generations: ReadonlyMap<string, number>, readonly validityGeneration: number) {}
-
-	enabled(key: string): boolean { return this.disabled !== undefined && !this.disabled.has(key); }
-	generation(key: string): number { return this.generations.get(key) ?? this.validityGeneration; }
-	current(key: string, generation: number): boolean {
-		return this.enabled(key) && this.generation(key) === generation;
-	}
+function selection(revision: number, disabled: ReadonlySet<string> | undefined, generations: ReadonlyMap<string, number>,
+	validityGeneration: number) {
+	const enabled = (key: string) => disabled !== undefined && !disabled.has(key);
+	const generation = (key: string) => generations.get(key) ?? validityGeneration;
+	const snapshot = Object.freeze({
+		revision, valid: disabled !== undefined, hasDisabled: !!disabled?.size, enabled, generation,
+		current: (key: string, value: number) => enabled(key) && generation(key) === value,
+	});
+	return { snapshot, disabled, generations, validityGeneration };
 }
 
-const initial = new SourceSnapshot(0, new Set(), new Map(), 0);
+export type SourceSnapshot = ReturnType<typeof selection>['snapshot'];
+const initial = selection(0, new Set(), new Map(), 0).snapshot;
 
 export class SourceScope implements vscode.Disposable {
-	private readonly projects = new Map<string, SourceSnapshot>();
-	private readonly changed = new vscode.EventEmitter<string>();
-	snapshot(projectKey: string): SourceSnapshot { return this.projects.get(projectKey) ?? initial; }
+	private readonly projects = new Map<string, ReturnType<typeof selection>>();
+	private readonly changed = new vscode.EventEmitter<string | undefined>();
+	snapshot(projectKey: string): SourceSnapshot { return this.projects.get(projectKey)?.snapshot ?? initial; }
 
 	apply(projectKey: string, disabled: ReadonlySet<string> | undefined, knownKeys: readonly string[] = []) {
 		const previous = this.projects.get(projectKey);
 		if (!previous) {
-			this.projects.set(projectKey, new SourceSnapshot(0, disabled && new Set(disabled), new Map(), 0));
+			this.projects.set(projectKey, selection(0, disabled && new Set(disabled), new Map(), 0));
 			return { changed: false, enabled: [], disabled: [] };
 		}
 		const validityChanged = (disabled === undefined) !== (previous.disabled === undefined);
@@ -30,19 +31,29 @@ export class SourceScope implements vscode.Disposable {
 		const enabledKeys: string[] = [], disabledKeys: string[] = [];
 		for (const key of candidates) {
 			const enabled = disabled !== undefined && !disabled.has(key);
-			if (enabled !== previous.enabled(key)) { (enabled ? enabledKeys : disabledKeys).push(key); }
+			if (enabled !== previous.snapshot.enabled(key)) { (enabled ? enabledKeys : disabledKeys).push(key); }
 		}
 		if (!validityChanged && !enabledKeys.length && !disabledKeys.length) {
 			return { changed: false, enabled: enabledKeys, disabled: disabledKeys };
 		}
-		const revision = previous.revision + 1;
+		const revision = previous.snapshot.revision + 1;
 		const generations = validityChanged ? new Map<string, number>() : new Map(previous.generations);
 		for (const key of [...enabledKeys, ...disabledKeys]) { generations.set(key, revision); }
-		this.projects.set(projectKey, new SourceSnapshot(revision, disabled && new Set(disabled), generations,
+		this.projects.set(projectKey, selection(revision, disabled && new Set(disabled), generations,
 			validityChanged ? revision : previous.validityGeneration));
-		this.changed.fire(projectKey);
 		return { changed: true, enabled: enabledKeys, disabled: disabledKeys };
 	}
+
+	invalidate(projectKey: string, keys?: readonly string[]): void {
+		const previous = this.projects.get(projectKey) ?? selection(0, new Set(), new Map(), 0);
+		const revision = previous.snapshot.revision + 1;
+		const generations = keys ? new Map(previous.generations) : new Map<string, number>();
+		for (const key of keys ?? []) { generations.set(key, revision); }
+		this.projects.set(projectKey, selection(revision, previous.disabled, generations,
+			keys ? previous.validityGeneration : revision));
+	}
+
+	notify(key: string): void { this.changed.fire(key); }
 
 	/** Inventory may cover several roots; targets listen only to their own source and run. */
 	watch(projectKey: string, keys: readonly string[], snapshot: SourceSnapshot, run: vscode.CancellationToken) {
@@ -53,12 +64,15 @@ export class SourceScope implements vscode.Disposable {
 				source.cancel();
 			}
 		};
-		const selection = this.changed.event(key => { if (key === projectKey) { refresh(); } });
+		const selection = this.changed.event(key => {
+			if (key === undefined || (key === projectKey && !this.projects.has(key))) { source.cancel(); }
+			else if (key === projectKey) { refresh(); }
+		});
 		const parent = run.onCancellationRequested(() => source.cancel());
 		refresh();
 		return { token: source.token, dispose() { selection.dispose(); parent.dispose(); source.dispose(); } };
 	}
 
 	removeProject(key: string): void { this.projects.delete(key); }
-	dispose(): void { this.changed.dispose(); this.projects.clear(); }
+	dispose(): void { this.projects.clear(); this.changed.fire(undefined); this.changed.dispose(); }
 }

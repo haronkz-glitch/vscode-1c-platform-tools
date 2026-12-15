@@ -1,0 +1,84 @@
+import type * as vscode from 'vscode';
+import type { Dependency } from '../../execution/targetSources';
+import type { CodeStyleError, SourceKind, ProjectRef, TargetDescriptor } from '../../contracts/targets';
+import type { Issue, RuleArea, RuleCategory, Severity, PropertyCoverage } from '../../contracts/diagnostics';
+import type { PairResult, PairStatus } from '../types';
+
+export interface CommitTicket {
+	readonly runId: string;
+	readonly sequence: number;
+	readonly projectKey: string;
+	readonly project: ProjectRef;
+	readonly ruleId: string;
+	readonly ruleDefinitionRevision: number;
+	readonly area: RuleArea;
+	readonly category: RuleCategory;
+	readonly severity: Severity;
+	readonly target: TargetDescriptor;
+	readonly settingsRevision: string;
+	readonly settingsGeneration: number;
+	readonly sourceVersion: string;
+	readonly sourceGeneration: number;
+	readonly sourceScopeGeneration: number;
+	readonly projectGeneration: number;
+	readonly inventoryGeneration?: number;
+	readonly dependencies: readonly Dependency[];
+	readonly cancellation: vscode.CancellationToken;
+}
+export interface AffectedPair {
+	readonly projectKey: string;
+	readonly sourceKey: string;
+	readonly ruleId: string;
+	readonly targetKey: string;
+	readonly targetUri: string;
+	readonly sourceKind: SourceKind;
+}
+export interface CommitEntry extends PropertyCoverage {
+	readonly ticket: CommitTicket;
+	readonly status: PairStatus;
+	readonly issues: readonly Issue[];
+	readonly error?: CodeStyleError;
+}
+export interface CommitResult extends PairResult {
+	readonly applied: boolean;
+}
+
+export interface CoverageRoute {
+	readonly projectKey: string;
+	readonly projectGeneration: number;
+	readonly inventoryGeneration: number;
+	readonly sourceGeneration: number;
+	readonly sourceKey: string;
+	readonly kind: SourceKind;
+	readonly ruleId: string;
+	readonly ruleEpoch: number;
+	readonly ruleDefinitionRevision: number;
+	readonly ruleRevision: string;
+	readonly sequence: number;
+	readonly observedAt: number;
+}
+
+export const pairKey = (projectKey: string, ruleId: string, targetKey: string): string =>
+	JSON.stringify([projectKey, ruleId, targetKey]);
+
+export type BasisTicket = Omit<CommitTicket, 'cancellation' | 'runId' | 'sequence' | 'project'> & { project: ProjectRef };
+
+export interface PairUris {
+	readonly target: string;
+	readonly keys: ReadonlyMap<string, string>;
+	readonly indexed: ReadonlySet<string>;
+	readonly locations: ReadonlyMap<string, boolean>;
+	readonly presentation: ReadonlySet<string>;
+}
+
+export interface Basis {
+	readonly ticket: BasisTicket;
+	readonly uris: PairUris;
+	stale: boolean;
+	observed: boolean;
+	confirmed: boolean;
+	lastSequence: number;
+	order: number;
+}
+
+export type RuleRevisionReader = (ruleId: string) => string | undefined;

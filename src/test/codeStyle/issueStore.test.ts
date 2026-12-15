@@ -1,5 +1,6 @@
 import * as assert from 'node:assert';
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
+import { mock } from 'node:test';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { environment, type Environment, deferred } from './helpers';
@@ -7,9 +8,8 @@ import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
-import { IssueStore } from '../../features/codeStyle/core/issueStore';
+import { IssueStore, type CommitEntry } from '../../features/codeStyle/core/issueStore';
 import { registerRules } from '../../features/codeStyle/rules/registerRules';
-import type { CommitEntry } from '../../features/codeStyle/core/bslBatch';
 import type { ScanResult } from '../../features/codeStyle/core/types';
 suite('Code Style: хранилище', () => {
 	let e: Environment;
@@ -35,6 +35,25 @@ suite('Code Style: хранилище', () => {
 		assert.equal(store.query(filter).pairStates[0].unchecked, undefined);
 		assert.deepEqual(store.getIssues().map(item => item.id), [issue.id]);
 		assert.deepEqual(store.query({ ...filter, status: 'stale' }).issues, []);
+	});
+	test('066 R1: снятие непроверенных свойств убирает только исторические связи', async () => {
+		const { store } = e;
+		const uri = fileUri(await e.write('Related.xml')), related = fileUri(await e.write('Historical.xml'));
+		const dependencies = [{ uri, version: await persistedVersion(uri), generation: 0 }];
+		const ticket = async (sequence: number) => ({ ...await e.ticket(sequence), dependencies });
+		const issue = e.issue();
+		const historical = { ...issue, anchor: 'old', relatedLocations: [uri, related].map(uri => ({ ...issue.location, uri })) };
+		assert.ok(await store.commit(await ticket(1), [historical]));
+		assert.ok(await store.commit(await ticket(2), [], [], [], [{ code: 'partial', reason: 'Все свойства' }]));
+		assert.deepStrictEqual(store.getIssues({ status: 'stale' }).map(row => row.id), [issue.id]);
+		assert.ok(store.tracksUri(related));
+		assert.strictEqual(store.knownSourceVersion(related), undefined);
+		assert.ok(await store.commit(await ticket(3), [], [], [], [{ code: 'partial', reason: 'Часть', propertyKeys: ['other'] }]));
+		assert.deepStrictEqual(store.getIssues({ status: 'all' }), []);
+		assert.ok(!store.tracksUri(related));
+		assert.ok(store.tracksUri(uri));
+		assert.strictEqual(store.knownSourceVersion(uri), dependencies[0].version);
+		assert.deepStrictEqual(store.invalidateUri(uri).map(row => row.ruleId), ['test-a']);
 	});
 	test('Адресная перепроверка восстанавливает текущую сводку всех непроверенных пар', async () => {
 		const { project, store, target } = e;
@@ -151,8 +170,8 @@ suite('Code Style: хранилище', () => {
 				status: i === 1 ? 'queued' : i === 2 ? 'running' : 'completed',
 				complete: i > 2, actualTargets: [], issues: 0, errors: [], pairs: [] });
 		}
-		assert.strictEqual(store['scans'].size, 100);
-		assert.ok(!store['scans'].has('scan-3'));
+		assert.strictEqual(store['results']['scans'].size, 100);
+		assert.ok(!store['results']['scans'].has('scan-3'));
 		assert.deepStrictEqual(store.query().scans.map(scan => scan.runId), ['scan-101', 'scan-2', 'scan-1']);
 		store.invalidateProject(project.key);
 		assert.strictEqual(store.query().scans[0].status, 'stale');
@@ -314,6 +333,57 @@ suite('Code Style: хранилище', () => {
 		assert.deepStrictEqual(e.store.getIssues(), []);
 		assert.strictEqual(e.store.getPairStates()[0].status, 'completed');
 	});
+	test('066 A5/R5: изоляция снимков, отмена после очистки и барьер старого билета', async () => {
+		const { store, project: { key }, target: { sourceKey } } = e;
+		const scope = store.sourceScope;
+		assert.deepStrictEqual(Object.keys(scope).sort(), ['snapshot', 'watch']);
+		const check = (project: string) => {
+			const snapshot = scope.snapshot(project);
+			for (const [field, value] of Object.entries({ enabled: (): boolean => false, generation: (): number => 8, current: (): boolean => false,
+				valid: false, hasDisabled: true, revision: 8, disabled: new Set([sourceKey]), generations: new Map([[sourceKey, 8]]) })) {
+				Reflect.set(snapshot, field, value);
+			}
+			assert.ok(!(Reflect.get(snapshot, 'disabled') instanceof Set));
+			assert.ok(!(Reflect.get(snapshot, 'generations') instanceof Map));
+			for (const view of [snapshot, scope.snapshot(project)]) {
+				assert.strictEqual(view.revision, 0);
+				assert.ok(view.valid && !view.hasDisabled && view.enabled(sourceKey));
+				assert.strictEqual(view.generation(sourceKey), 0);
+				assert.ok(view.current(sourceKey, 0));
+			}
+			return snapshot;
+		};
+		check(key);
+		check('other');
+		const disabled = new Set<string>();
+		store.applySourceScope(key, disabled);
+		const ticket = await e.ticket(), pending = await e.ticket(2);
+		assert.ok(await store.commit(ticket, [e.issue()]));
+		const changes: string[] = [];
+		store.onDidChange(event => changes.push(event.reason));
+		disabled.add(sourceKey);
+		const before = check(key);
+		check('other');
+		assert.deepStrictEqual(changes, []);
+		assert.ok(await store.commit(pending, [e.issue()]));
+		assert.strictEqual(store.getIssues().length, 1);
+		const watch = scope.watch(key, [sourceKey], before, ticket.cancellation);
+		const observed: unknown[] = [];
+		watch.token.onCancellationRequested(() => observed.push(store.getIssues({ status: 'all' }), store.knownSourceVersion(e.target.uri)));
+		try {
+			assert.ok(store.applySourceScope(key, disabled).changed);
+			assert.deepStrictEqual(observed, [[], undefined]);
+			const after = scope.snapshot(key);
+			assert.notStrictEqual(after.revision, before.revision);
+			assert.ok(!after.enabled(sourceKey) && after.generation(sourceKey) !== before.generation(sourceKey));
+			assert.ok(before.current(sourceKey, 0));
+			assert.ok(!store.applySourceScope(key, disabled).changed);
+			assert.ok(store.applySourceScope(key, new Set()).changed);
+			assert.ok(!await store.commit({ ...pending, sequence: 3 }, [e.issue()]));
+			assert.deepStrictEqual(store.getIssues({ status: 'all' }), []);
+			check('other');
+		} finally { watch.dispose(); }
+	});
 	test('016: отключение источника пакетно удаляет ошибки, пустые пары и покрытие с общего URI', async () => {
 		const file = await e.write('Nested/Object.xml');
 		e.project.layout.extensions.push({ dir: path.dirname(file), name: 'Nested', format: 'designer', isExtension: true });
@@ -322,8 +392,7 @@ suite('Code Style: хранилище', () => {
 		const target = { ...e.target, sourceKey: extension.key, sourceRoot: extension.root, uri: fileUri(file),
 			targetKey: targetKeyOf(extension, 'metadata', file), sourceKind: 'metadata' as const };
 		const old = e.store.ticket({ ...base, target, sourceVersion: await persistedVersion(target.uri) });
-		const state = e.store.sourceScope;
-		state.apply(e.project.key, new Set());
+		e.store.applySourceScope(e.project.key, new Set());
 		assert.ok(await e.store.commit(base, [e.issue('shared')]));
 		const issues = Array.from({ length: 2048 }, (_, i) => ({ ...e.issue('nested-' + i),
 			sourceKey: extension.key, targetKey: target.targetKey }));
@@ -333,8 +402,13 @@ suite('Code Style: хранилище', () => {
 		assert.ok(e.store.fail({ ...old, sourceGeneration: e.store.fileGeneration(target.uri), ruleId: 'test-b' }, 'error'));
 		const changes: string[][] = [];
 		e.store.onDidChange(event => changes.push([...event.uris].sort()));
-		state.apply(e.project.key, new Set([extension.key]));
-		e.store.removeSources(e.project.key, [extension.key]);
+		const watch = e.store.sourceScope.watch(e.project.key, [extension.key], e.store.sourceScope.snapshot(e.project.key), old.cancellation);
+		const observed: string[][] = [];
+		watch.token.onCancellationRequested(() => observed.push(e.store.getIssues({ status: 'all' }).map(issue => issue.id)));
+		try {
+			e.store.applySourceScope(e.project.key, new Set([extension.key]));
+			assert.deepStrictEqual(observed, [['shared']]);
+		} finally { watch.dispose(); }
 		assert.deepEqual(changes, [[target.uri, base.target.uri].map(canonicalFileUri).sort()]);
 		assert.deepEqual(e.store.getIssues({ uri: base.target.uri, status: 'all' }).map(issue => issue.id), ['shared']);
 		for (const status of ['all', 'stale', 'current'] as const) {
@@ -343,7 +417,7 @@ suite('Code Style: хранилище', () => {
 		}
 		assert.equal(e.store.getIssueTreeSummary('area').total, 1);
 		assert.equal(e.store.tracksUri(target.uri), false);
-		state.apply(e.project.key, new Set());
+		e.store.applySourceScope(e.project.key, new Set());
 		const late = { ...old, sourceGeneration: e.store.fileGeneration(target.uri) };
 		assert.equal(await e.store.commit(late, issues), false);
 		assert.equal(e.store.fail(late, 'error'), false);
@@ -362,6 +436,24 @@ suite('Code Style: хранилище', () => {
 		}
 		assert.strictEqual(changes, 0);
 		assert.deepStrictEqual(e.store.getPairStates(), []);
+	});
+	test('066 A4: ошибка подготовки второго результата не оставляет видимой части пакета', async () => {
+		const { store, project } = e;
+		const base = await e.ticket(), second = await e.ticket(2, 'test-b');
+		assert.ok(await store.commit(base, [e.issue('old')]));
+		const revision = store.resultRevision(project.key);
+		const events: string[] = [];
+		store.onDidChange(change => events.push(change.reason));
+		const invalid = { ...e.issue('broken', second.ruleId), get message(): string { throw new Error('broken issue'); } };
+		await assert.rejects(store.commitTarget([
+			{ ticket: { ...base, sequence: 2, runId: second.runId }, status: 'completed', issues: [e.issue('new')] },
+			{ ticket: second, status: 'completed', issues: [invalid] },
+		]), /broken issue/);
+		assert.deepStrictEqual(store.getIssues().map(item => item.id), ['old']);
+		assert.strictEqual(store.getIssueTreeSummary('area').total, 1);
+		assert.strictEqual(store.resultRevision(project.key), revision);
+		assert.deepStrictEqual(events, []);
+		assert.ok(await store.commit({ ...base, sequence: 2 }, [e.issue('new')]));
 	});
 	test('011-04-0003: успешной паре нужна собственная исходная версия', async () => {
 		const base = await e.ticket();
@@ -407,6 +499,79 @@ suite('Code Style: хранилище', () => {
 			} finally { await doc?.save(); }
 		});
 	}
+	for (const change of ['before', 'watcher', 'dirty XML', 'late', 'module', 'dirty module']) {
+		test('066 A2: финальная сверка XML и модуля — ' + change, async () => {
+			const { store, target } = e;
+			const base = await e.ticket(), xml = fileUri(await e.write('Dependency.xml'));
+			const version = await persistedVersion(xml);
+			const batch = (sequence: number): CommitEntry[] => ['test-a', 'test-b'].map((ruleId, i) => ({
+				ticket: { ...base, ruleId, sequence, dependencies: i ? [] : [{ uri: xml, version, generation: 0 }] },
+				status: 'completed', issues: [e.issue(ruleId + sequence, ruleId)],
+			}));
+			const current = () => store.getIssues({ status: 'current' }).map(issue => issue.id).sort();
+			await store.commitTarget(batch(1));
+			assert.deepStrictEqual(current(), ['test-a1', 'test-b1']);
+			const events: string[][] = [];
+			store.onDidChange(() => events.push(current()));
+			const module = canonicalFileUri(target.uri), dependency = canonicalFileUri(xml);
+			const reads: string[] = [];
+			const dirty = change.startsWith('dirty');
+			const affected = change.endsWith('module') ? module : dependency;
+			const uri = vscode.Uri.parse(affected);
+			const document = dirty ? await vscode.workspace.openTextDocument(uri) : undefined;
+			const stat = mock.method(fs, 'stat', new Proxy(fs.stat, {
+				async apply(method, receiver, args) {
+					if (!args[1]?.bigint) { return Reflect.apply(method, receiver, args); }
+					const input = canonicalFileUri(fileUri(args[0]));
+					if (input === module || input === dependency) {
+						reads.push(input);
+						if (input === (change === 'before' ? dependency : module)) {
+							if (dirty) {
+								const edit = new vscode.WorkspaceEdit();
+								edit.insert(uri, new vscode.Position(0, 0), 'Черновик');
+								assert.ok(await vscode.workspace.applyEdit(edit));
+							} else {
+								await fs.writeFile(uri.fsPath, 'Новая версия на диске');
+								if (change === 'watcher') { store.invalidateUri(xml); }
+							}
+						}
+					}
+					return Reflect.apply(method, receiver, args);
+				},
+			}));
+			try {
+				const results = await store.commitTarget(batch(2));
+				assert.deepStrictEqual(reads, [dependency, module]);
+				const expected = affected === module ? [] : ['test-b2'];
+				if (change === 'late') {
+					assert.deepStrictEqual(current(), ['test-a2', 'test-b2']);
+					assert.deepStrictEqual(store.invalidateUri(xml).map(pair => pair.ruleId), ['test-a']);
+				}
+				assert.deepStrictEqual(results.map(row => row.status),
+					[change === 'late' ? 'completed' : 'stale', affected === module ? 'stale' : 'completed']);
+				assert.deepStrictEqual(current(), expected);
+				assert.deepStrictEqual(events, change === 'watcher' ? [['test-b1'], expected] :
+					change === 'late' ? [['test-a2', 'test-b2'], expected] : [expected]);
+			} finally { stat.mock.restore(); await document?.save(); }
+		});
+	}
+	test('066 A2/R2: повторный приём отозванной пары сохраняет порядок события пакета', async () => {
+		const { store } = e, base = await e.ticket();
+		const uri = fileUri(await e.write('Shared.xml'));
+		const dependencies = [{ uri, version: await persistedVersion(uri), generation: 0 }];
+		const entries = ['test-a', 'test-b'].map(ruleId => ({
+			ticket: { ...base, ruleId, dependencies }, status: 'completed' as const, issues: [e.issue(ruleId, ruleId)],
+		}));
+		assert.ok((await store.commitTarget(entries)).every(row => row.applied));
+		await e.write('Shared.xml', 'Новая версия');
+		const events: string[][] = [];
+		store.onDidChange(event => events.push([...event.ruleIds]));
+		const ticket = { ...base, sequence: 2, dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] };
+		const [result] = await store.commitTarget([{ ...entries[0], ticket }]);
+		assert.ok(result.applied);
+		assert.deepStrictEqual(events, [['test-a', 'test-b']]);
+		assert.deepStrictEqual(store.getIssues({ status: 'current' }).map(row => row.id), ['test-a']);
+	});
 	test('011-06-0007: отклонённый пакет сохраняет более новый результат и не уведомляет повторно', async () => {
 		const old = await e.ticket(), cancellation = new vscode.CancellationTokenSource();
 		try {
@@ -562,6 +727,26 @@ suite('Code Style: хранилище', () => {
 			subscription.dispose();
 		}
 	});
+	for (const removal of ['rule', 'sources', 'project', 'dispose']) {
+		test('066 R5: первая запись после очистки не восстанавливает проект — ' + removal, async () => {
+			const { store, project, target } = e;
+			const ticket = await e.ticket();
+			const pending = store.commit(ticket, [e.issue('late')]);
+			switch (removal) {
+				case 'rule':
+					store.removeRule(ticket.ruleId, true);
+					store.setRuleRevisions(project.key, { [ticket.ruleId]: ticket.settingsRevision });
+					break;
+				case 'sources': store.removeSources(project.key, [target.sourceKey]); break;
+				case 'project': store.removeProject(project.key); break;
+				case 'dispose': store.dispose(); break;
+			}
+			assert.strictEqual(await pending, false);
+			assert.strictEqual(store.fail(ticket, 'error'), false);
+			assert.strictEqual(store.tracksUri(target.uri), false);
+			assert.deepStrictEqual(store.getPairStates(), []);
+		});
+	}
 	test('0042: Настройки A → B → A инвалидируют старый ticket только своего правила', async () => {
 		const original = await e.ticket(), independent = await e.ticket(1, 'test-b');
 		e.store.setRuleRevisions(e.project.key, { 'test-a': 'r2' });
@@ -687,7 +872,7 @@ suite('Code Style: хранилище', () => {
 			assert.deepStrictEqual(events[1].buckets, files.slice(2).map(canonicalFileUri));
 			assert.deepStrictEqual(events[2].uris, files.slice(2).map(canonicalFileUri));
 			assert.deepStrictEqual(store.getIssues().map(issue => issue.projectKey), [other.project.key]);
-			assert.deepStrictEqual([...store['settings'].keys()], [JSON.stringify([other.project.key, 'test-a'])]);
+			assert.deepStrictEqual([...store['freshness']['settings'].keys()], [JSON.stringify([other.project.key, 'test-a'])]);
 		} finally { await other.cleanup(); }
 	});
 	test('0044: Фильтры, копии, события и удаление', async () => {

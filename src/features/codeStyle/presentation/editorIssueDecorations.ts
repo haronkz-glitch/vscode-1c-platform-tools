@@ -57,9 +57,9 @@ export class CodeStyleEditorIssueDecorations implements vscode.Disposable {
 	};
 	private readonly subscriptions: vscode.Disposable;
 
-	constructor(private readonly store: IssueStore, private readonly getRule: (id: string) => RuleDefinition | undefined) {
+	constructor(private readonly store: Pick<IssueStore, 'onDidChangeEditor' | 'getIssues'>, private readonly getRule: (id: string) => RuleDefinition | undefined) {
 		this.subscriptions = vscode.Disposable.from(
-			store.onDidChange(({ uris }) => this.refresh(vscode.window.visibleTextEditors, new Set(uris))),
+			store.onDidChangeEditor(uris => this.refresh(vscode.window.visibleTextEditors, new Set(uris))),
 			vscode.window.onDidChangeVisibleTextEditors(editors => this.refresh(editors)),
 			vscode.workspace.onDidChangeTextDocument(({ document }) => {
 				if (!document.isDirty) { return; }

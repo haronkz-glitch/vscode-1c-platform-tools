@@ -209,8 +209,7 @@ suite('Code Style: Planner', () => {
 	}
 	function select(disabled: string[]) {
 		disabledSources = disabled;
-		const diff = e.store.sourceScope.apply(e.project.key, new Set(disabled));
-		e.store.removeSources(e.project.key, diff.disabled);
+		e.store.applySourceScope(e.project.key, new Set(disabled));
 	}
 	test('017: изменения ограничивают полное перечисление, частичные цели и пары до запуска поставщика', async () => {
 		const nested = await nestedModule();
@@ -811,14 +810,14 @@ suite('Code Style: Planner', () => {
 			return inventory([xml]);
 		});
 		rules.register(issueRule('bsl'));
-		const single = mock.method(e.store, 'commit'), batch = mock.method(e.store, 'commitTarget');
+		const metadata = mock.method(e.store, 'commitMetadata'), batch = mock.method(e.store, 'commitTarget');
 		let previous;
 		for (const sequence of [1, 2]) {
 			const scan = await planner.scan({ projectRoot: e.root, mode: 'full' }, 'scan-' + sequence, sequence, token);
 			assert.equal(scan.status, 'completed');
-			assert.equal(single.mock.callCount(), sequence);
+			assert.equal(metadata.mock.callCount(), sequence);
 			assert.equal(batch.mock.callCount(), sequence);
-			const { project } = single.mock.calls.at(-1)!.arguments[0];
+			const { project } = metadata.mock.calls.at(-1)!.arguments[0][0].ticket;
 			assert.notStrictEqual(project, e.project);
 			assert.notStrictEqual(project, previous);
 			assert.deepStrictEqual(project, e.project);
@@ -961,10 +960,11 @@ suite('Code Style: Planner', () => {
 		const xml = await metadataTarget(), cancelled = new vscode.CancellationTokenSource();
 		registerMetadata(async () => inventory([xml]));
 		rules.register(rule('second', { sourceKinds: ['metadata'] }));
-		const commit = e.store.commit.bind(e.store);
-		e.store.commit = (...args) => {
-			if (args[0].ruleId === 'issue-metadata') { cancelled.cancel(); }
-			return commit(...args);
+		const commit = e.store.commitMetadata.bind(e.store);
+		e.store.commitMetadata = entries => {
+			const pending = commit(entries);
+			if (entries.some(entry => entry.ticket.ruleId === 'issue-metadata')) { cancelled.cancel(); }
+			return pending;
 		};
 		try {
 			const scan = await planner.scan({ projectRoot: e.root, mode: 'full', sourceKinds: ['metadata'] },

@@ -393,7 +393,7 @@ suite('Code Style: события', () => {
 	});
 	test('Исправление ошибочной области после запуска восстанавливает наблюдение за файлами', async () => {
 		events.dispose();
-		e.store.sourceScope.removeProject(e.project.key);
+		e.store.removeProject(e.project.key);
 		const read = settings.safeRead;
 		settings.safeRead = () => ({ error: 'invalid', sourceError: 'invalid' });
 		events = createEvents(rules);

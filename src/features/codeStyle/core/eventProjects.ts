@@ -72,6 +72,9 @@ function affectedLayoutSources(old: KnownProject, next: KnownProject): readonly 
 }
 
 /** Keeps resolved workspace boundaries and owns the watchers for their source roots. */
+export type EventProjectStore = Pick<IssueStore, 'sourceScope' | 'applySourceScope' | 'invalidateInventory' | 'invalidateLayout' | 'setRuleRevisions' |
+			'removeProject'>;
+
 export class EventProjects implements vscode.Disposable {
 	readonly known = new Map<string, KnownProject>();
 	private readonly explicit = new Map<string, ProjectRef>();
@@ -88,7 +91,7 @@ export class EventProjects implements vscode.Disposable {
 	constructor(
 		private readonly rules: RuleRegistry,
 		private readonly settings: SettingsProvider,
-		private readonly store: IssueStore,
+		private readonly store: EventProjectStore,
 		private readonly scheduler: ScanScheduler,
 		private readonly onFileChanged: (uri: vscode.Uri, created?: boolean) => void,
 		private readonly onFileDeleted: (uri: vscode.Uri) => void,
@@ -153,8 +156,8 @@ export class EventProjects implements vscode.Disposable {
 		const resolved = this.explicit.get(key) ?? known?.project;
 		if (resolved) { this.modes?.configure(resolved, state); }
 		const sources = resolved && (resolved === known?.project ? known.paths.roots : sourceRoots(resolved));
-		const wasInvalid = this.store.sourceScope.snapshot(key).disabled === undefined;
-		const change = this.store.sourceScope.apply(key, state.sourceError ? undefined : new Set(state.disabledSources),
+		const wasInvalid = !this.store.sourceScope.snapshot(key).valid;
+		const change = this.store.applySourceScope(key, state.sourceError ? undefined : new Set(state.disabledSources),
 			sources?.map(source => source.key));
 		if (!change.changed) { return false; }
 		if (known && (state.sourceError || wasInvalid)) {
@@ -163,11 +166,9 @@ export class EventProjects implements vscode.Disposable {
 		}
 		if (state.sourceError) {
 			this.scheduler.cancelProject(key);
-			this.store.removeSources(key);
 		} else {
 			if (change.disabled.length) {
 				this.scheduler.cancelSources(key, change.disabled);
-				this.store.removeSources(key, change.disabled);
 				const selection = this.store.sourceScope.snapshot(key);
 				if (sources && !sources.some(source => selection.enabled(source.key))) { this.scheduler.cancelProject(key); }
 			}

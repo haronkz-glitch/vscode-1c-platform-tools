@@ -152,8 +152,8 @@ suite('Task13 benchmark', () => {
 						const t = performance.now(); reads++;
 						try { return await read(...args); } finally { readMs += performance.now() - t; }
 					};
-					const apply = store['applyEntry'].bind(store);
-					store['applyEntry'] = (...args) => {
+					const results = store['results'], apply = results.apply.bind(results);
+					results.apply = (...args) => {
 						const t = performance.now();
 						try { return apply(...args); } finally { storeMs += performance.now() - t; }
 					};

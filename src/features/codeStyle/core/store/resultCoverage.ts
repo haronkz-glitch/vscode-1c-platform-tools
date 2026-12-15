@@ -1,5 +1,6 @@
-import type { CodeStyleError, SourceKind } from '../contracts/targets';
-import type { RuleDefinition } from '../contracts/rule';
+import type { CoverageRoute } from './contracts';
+import type { CodeStyleError, SourceKind } from '../../contracts/targets';
+import type { RuleDefinition } from '../../contracts/rule';
 
 interface FileGap {
 	readonly changedAt: number;
@@ -21,21 +22,6 @@ interface ProjectCoverage {
 	revision: number;
 	readonly units: Map<string, CoverageUnit>;
 	resolution?: { readonly sequence: number; readonly error?: CodeStyleError };
-}
-
-export interface CoverageRoute {
-	readonly projectKey: string;
-	readonly projectGeneration: number;
-	readonly inventoryGeneration: number;
-	readonly sourceGeneration: number;
-	readonly sourceKey: string;
-	readonly kind: SourceKind;
-	readonly ruleId: string;
-	readonly ruleEpoch: number;
-	readonly ruleDefinitionRevision: number;
-	readonly ruleRevision: string;
-	readonly sequence: number;
-	readonly observedAt: number;
 }
 
 type CoverageProof = Pick<CoverageRoute, 'sourceGeneration' | 'ruleEpoch' | 'ruleDefinitionRevision' | 'sequence'>;
@@ -80,9 +66,11 @@ export class ResultCoverage {
 	removeUnits(key: string, test: (unit: CoverageUnit) => boolean): void {
 		const units = this.projects.get(key)?.units;
 		if (!units) { return; }
+		const size = units.size;
 		for (const [id, unit] of units) {
 			if (test(unit)) { units.delete(id); }
 		}
+		if (units.size !== size) { this.touch(key); }
 	}
 	removeRule(ruleId: string): void {
 		for (const key of this.projects.keys()) { this.removeUnits(key, unit => unit.ruleId === ruleId); }

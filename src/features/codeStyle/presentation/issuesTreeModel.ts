@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type Issue } from '../contracts/diagnostics';
 import type { IssueGrouping, IssueGroupKey, IssueTreeBranch, IssueTreeFileContext, IssueTreeFileKey, RuleDescriptor } from '../core/types';
 import type { IssueFileMetadata } from './issueFileMetadata';
@@ -78,7 +79,7 @@ export function sameFileContext(a?: IssueTreeFileContext, b?: IssueTreeFileConte
 	if (!a || !b || a.uri !== b.uri) { return false; }
 	const { project: previous } = a;
 	const { project: current } = b;
-	if (previous !== current && (previous.root !== current.root || previous.layout !== current.layout ||
+	if (previous !== current && (previous.root !== current.root || !isDeepStrictEqual(previous.layout, current.layout) ||
 		previous.excludedRoots.length !== current.excludedRoots.length ||
 		previous.excludedRoots.some((root, index) => root !== current.excludedRoots[index]))) { return false; }
 	const first = a.target;

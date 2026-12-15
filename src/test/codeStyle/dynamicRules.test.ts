@@ -210,6 +210,99 @@ suite('Code Style: динамическое управление правила�
 		await Promise.all([a.cleanup(), b.cleanup()]);
 	});
 
+	test('066 R4: обе операции MCP продолжают только актуальные страницы с контекстом цели', async () => {
+		await open(rule(id));
+		const scan = await service.scanProject(a.root);
+		assert.equal(scan.status, 'completed', JSON.stringify(scan.errors));
+		const key = a.project.key;
+		const base = { ...await a.ticket(1, id), ruleDefinitionRevision: scan.ruleDefinitionRevisions![id],
+			settingsRevision: scan.ruleRevisions![id] };
+		const ids = ['first', 'second'];
+		const issues = ids.map(value => a.issue(value, id));
+		const calls = [{ action: 'listIssues', detail: 'full' }, { action: 'getIssueDetails', issueIds: ids }];
+		let sequence = 10;
+		let metadata: { name?: string; objectType?: string; objectBelonging?: string } | undefined = { name: 'First' };
+		const commit = async () => {
+			const ticket = { ...base, sequence: ++sequence, target: { ...base.target, name: undefined, ...metadata } };
+			assert.ok(await store.commit(ticket, issues));
+		};
+		const page = async (request: typeof calls[number], index: number, cursor?: string, stale = false) => {
+			const response = await service.dispatch(request.action, { ...request, limit: 1, ...(cursor && { cursor }) }, a.root, 'codeStyle_getIssues');
+			if (stale) {
+				assert.equal(response.success, false);
+				assert.equal(response.error?.code, 'staleCursor');
+				return;
+			}
+			assert.equal(response.success, true, JSON.stringify(response.error));
+			const result = response.data as { items: { issueId: string; metadata?: object; message: string }[]; nextCursor?: string };
+			assert.equal(result.items.length, 1);
+			assert.equal(result.items[0].issueId, ids[index]);
+			assert.deepEqual(result.items[0].metadata, metadata);
+			assert.equal(result.items[0].message, issues[index].message);
+			assert.equal(Boolean(result.nextCursor), index === 0);
+			return result.nextCursor;
+		};
+		const revision = async () => {
+			const read = await service.readIssueSnapshot(key);
+			assert.equal(read.status, 'ready', JSON.stringify(read));
+			return read.snapshot.revision;
+		};
+		await commit();
+		const repeat = async (changesRevision: boolean, change?: () => void) => {
+			const value = store.resultRevision(key), snapshot = await revision();
+			const cursors = await Promise.all(calls.map(call => page(call, 0)));
+			change?.();
+			await commit();
+			assert.equal(store.resultRevision(key) !== value, changesRevision);
+			assert.equal(await revision() !== snapshot, changesRevision);
+			for (const [i, call] of calls.entries()) {
+				await page(call, 1, cursors[i], changesRevision);
+				if (changesRevision) { await page(call, 1, await page(call, 0)); }
+			}
+		};
+		await repeat(false);
+		await repeat(false, () => { issues.splice(0, 2, ...store.getIssues()); });
+		await repeat(false, () => {
+			const { location } = issues[0];
+			issues[0] = { ...issues[0], location: { ...location, range: { ...location.range, start: { character: 0, line: 0 } } } };
+		});
+		assert.deepEqual(Object.keys(store.getIssues()[0].location.range.start), ['character', 'line']);
+		const saved = store['results']['pairs'].values().next().value!.issues;
+		const set = mock.method(service['publisher']!['collection'], 'set');
+		try {
+			for (const next of [{ name: 'Second' }, { name: 'Second', objectType: 'Catalog' },
+				{ name: 'Second', objectType: 'Catalog', objectBelonging: 'Adopted' }, { name: 'Second' }, undefined]) {
+				await repeat(true, () => { metadata = next; });
+				assert.equal(store['results']['pairs'].values().next().value!.issues, saved);
+				assert.equal(set.mock.callCount(), 0);
+			}
+			await repeat(true, () => { issues[1] = { ...issues[1], message: 'Другой текст' }; });
+			assert.equal(set.mock.callCount(), 1);
+		} finally { set.mock.restore(); }
+	});
+
+	test('066 R3/R4: пропуск и изменение покрытия будят читателя без повторной публикации', async () => {
+		await open(rule(id));
+		const ticket = { ...await a.ticket(1, id), settingsRevision: service.getSettings(a.root)!.rules[id].revision,
+			ruleDefinitionRevision: registry.revisionOf(id)! };
+		store.setRuleRevisions(a.project.key, { [id]: ticket.settingsRevision });
+		const notify = mock.method(service['issueReadiness'], 'notify');
+		const set = mock.method(service['publisher']!['collection'], 'set');
+		try {
+			assert.ok(await store.deactivatePair(ticket));
+			assert.deepEqual(store.getPairStates(), []);
+			assert.ok(notify.mock.calls.some(call => call.arguments[0] === a.project.key));
+			assert.equal(set.mock.callCount(), 0);
+			const issue = a.issue('issue', id);
+			assert.ok(await store.commit({ ...ticket, sequence: 2 }, [issue], ['a']));
+			assert.equal(set.mock.callCount(), 1);
+			notify.mock.resetCalls();
+			assert.ok(await store.commit({ ...ticket, sequence: 3 }, [issue], ['b']));
+			assert.ok(notify.mock.calls.some(call => call.arguments[0] === a.project.key));
+			assert.equal(set.mock.callCount(), 1);
+		} finally { notify.mock.restore(); set.mock.restore(); }
+	});
+
 	test('MCP читает настройки после конкурирующей записи из панели', async () => {
 		await open(rule(id));
 		const writing = deferred<void>(), saved = deferred<void>(), reached = deferred<string>();
