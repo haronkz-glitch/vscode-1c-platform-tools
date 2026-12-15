@@ -1,0 +1,82 @@
+{
+ "units": "Exclusive wall seconds within each phase except anyOpen, java, all4Java, fullSlots, inWorker4, anyByKind (union by request kind), and all4ByKind (overlapping). Open stops at Host send.",
+ "prefix": {
+  "start": 0.0,
+  "stop": 4.617034,
+  "duration": 4.617034,
+  "empty": 4.617034,
+  "anyByKind": {},
+  "all4ByKind": {}
+ },
+ "metadata": {
+  "start": 4.617034,
+  "stop": 44.358077,
+  "duration": 39.741043,
+  "empty": 12.47419,
+  "noneOpen": 4.649587,
+  "fullSlots": 19.701972,
+  "someOpen": 17.022514,
+  "anyOpen": 22.617266,
+  "all1to3": 3.356339,
+  "inWorker4": 17.034248,
+  "all4": 2.238414,
+  "java": 0.027174,
+  "all4Java": 0.02053,
+  "anyByKind": {
+   "readConfiguration": 0.847152,
+   "readRoleRights": 17.917957,
+   "resolveLocations": 0.218296,
+   "readMetadataRelations": 3.349788,
+   "readMetadataProperties": 11.77016,
+   "listMetadata": 0.731887
+  },
+  "all4ByKind": {
+   "readConfiguration": 0.002701,
+   "readRoleRights": 2.153601,
+   "resolveLocations": 0.013426,
+   "readMetadataRelations": 0.62055,
+   "readMetadataProperties": 1.67403,
+   "listMetadata": 0.023754
+  }
+ },
+ "bsl": {
+  "start": 44.358077,
+  "stop": 143.66451,
+  "duration": 99.306433,
+  "empty": 0.0,
+  "noneOpen": 1.258003,
+  "fullSlots": 89.929265,
+  "inWorker4": 84.255737,
+  "someOpen": 58.109364,
+  "anyOpen": 98.04843,
+  "all4": 34.42287,
+  "all1to3": 5.516196,
+  "java": 2.479079,
+  "all4Java": 0.837469,
+  "anyByKind": {
+   "readMetadataOwner": 18.420139,
+   "readQueryTable": 84.827091,
+   "readQueryType": 35.151473,
+   "resolveMetadataType": 2.551255,
+   "readMetadataMembers": 48.465945,
+   "readCommonModuleFlags": 2.95508
+  },
+  "all4ByKind": {
+   "readQueryTable": 32.400245,
+   "readMetadataOwner": 8.08231,
+   "readQueryType": 15.745572,
+   "resolveMetadataType": 1.18674,
+   "readMetadataMembers": 20.68065,
+   "readCommonModuleFlags": 0.993504
+  }
+ },
+ "tail": {
+  "start": 143.66451,
+  "stop": 144.104867,
+  "duration": 0.440357,
+  "noneOpen": 0.0,
+  "empty": 0.440357,
+  "anyByKind": {},
+  "all4ByKind": {}
+ }
+}
