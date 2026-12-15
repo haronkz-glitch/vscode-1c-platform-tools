@@ -1,4 +1,4 @@
-﻿# Worker и Host. Где проходит время задания
+# Worker и Host. Где проходит время задания
 
 [К исследованию](00-index.md) · [Проверки файлов](03-files-and-dependencies.md) · [Очередь Java](05-md-sparrow.md) · [Измерения](data/measure.json)
 
