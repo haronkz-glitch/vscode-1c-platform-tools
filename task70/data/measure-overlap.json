@@ -1,0 +1,327 @@
+{
+ "units": "Count of requests / without any overlap. Summed seconds of Host handling overlapping any resident service and rest. Concurrency is not proof of dependency.",
+ "1500": [
+  {
+   "readMetadataOwner": {
+    "count": 8645,
+    "withoutOverlap": 4295,
+    "overlap": 7.583559,
+    "rest": 11.205731
+   },
+   "ALL": {
+    "count": 62388,
+    "withoutOverlap": 32741,
+    "overlap": 242.259333,
+    "rest": 211.52869
+   },
+   "readQueryTable": {
+    "count": 12120,
+    "withoutOverlap": 5459,
+    "overlap": 137.90713,
+    "rest": 109.211005
+   },
+   "readQueryType": {
+    "count": 16703,
+    "withoutOverlap": 10897,
+    "overlap": 30.791351,
+    "rest": 30.320848
+   },
+   "resolveMetadataType": {
+    "count": 1112,
+    "withoutOverlap": 587,
+    "overlap": 0.884556,
+    "rest": 1.470298
+   },
+   "readMetadataMembers": {
+    "count": 17045,
+    "withoutOverlap": 9240,
+    "overlap": 33.055822,
+    "rest": 37.694209
+   },
+   "readConfiguration": {
+    "count": 1627,
+    "withoutOverlap": 86,
+    "overlap": 0.12203,
+    "rest": 0.00132
+   },
+   "readCommonModuleFlags": {
+    "count": 358,
+    "withoutOverlap": 47,
+    "overlap": 5.233435,
+    "rest": 2.641601
+   },
+   "readRoleRights": {
+    "count": 3247,
+    "withoutOverlap": 1593,
+    "overlap": 16.857479,
+    "rest": 12.592465
+   },
+   "resolveLocations": {
+    "count": 69,
+    "withoutOverlap": 59,
+    "overlap": 0.000608,
+    "rest": 0.00272
+   },
+   "readMetadataRelations": {
+    "count": 116,
+    "withoutOverlap": 27,
+    "overlap": 0.244522,
+    "rest": 0.472352
+   },
+   "readMetadataProperties": {
+    "count": 1075,
+    "withoutOverlap": 252,
+    "overlap": 9.541359,
+    "rest": 5.742375
+   },
+   "listMetadata": {
+    "count": 271,
+    "withoutOverlap": 199,
+    "overlap": 0.037482,
+    "rest": 0.173765
+   }
+  },
+  {
+   "readConfiguration": {
+    "count": 1627,
+    "withoutOverlap": 63,
+    "overlap": 0.17365,
+    "rest": 0.003857
+   },
+   "ALL": {
+    "count": 62388,
+    "withoutOverlap": 31299,
+    "overlap": 221.388015,
+    "rest": 219.811082
+   },
+   "readMetadataOwner": {
+    "count": 8645,
+    "withoutOverlap": 4741,
+    "overlap": 6.527554,
+    "rest": 13.569316
+   },
+   "readQueryTable": {
+    "count": 12120,
+    "withoutOverlap": 4431,
+    "overlap": 128.476259,
+    "rest": 107.973483
+   },
+   "readQueryType": {
+    "count": 16703,
+    "withoutOverlap": 10019,
+    "overlap": 27.008807,
+    "rest": 29.948838
+   },
+   "resolveMetadataType": {
+    "count": 1112,
+    "withoutOverlap": 581,
+    "overlap": 0.790926,
+    "rest": 1.367473
+   },
+   "readMetadataMembers": {
+    "count": 17045,
+    "withoutOverlap": 8660,
+    "overlap": 37.749285,
+    "rest": 38.41255
+   },
+   "readCommonModuleFlags": {
+    "count": 358,
+    "withoutOverlap": 17,
+    "overlap": 4.908187,
+    "rest": 2.782605
+   },
+   "readRoleRights": {
+    "count": 3247,
+    "withoutOverlap": 1963,
+    "overlap": 12.820686,
+    "rest": 17.346568
+   },
+   "resolveLocations": {
+    "count": 69,
+    "withoutOverlap": 57,
+    "overlap": 0.000576,
+    "rest": 0.002756
+   },
+   "readMetadataRelations": {
+    "count": 116,
+    "withoutOverlap": 35,
+    "overlap": 0.224653,
+    "rest": 0.559865
+   },
+   "readMetadataProperties": {
+    "count": 1075,
+    "withoutOverlap": 504,
+    "overlap": 2.687072,
+    "rest": 7.628878
+   },
+   "listMetadata": {
+    "count": 271,
+    "withoutOverlap": 228,
+    "overlap": 0.020361,
+    "rest": 0.214894
+   }
+  }
+ ],
+ "6000": [
+  {
+   "readMetadataOwner": {
+    "count": 8645,
+    "withoutOverlap": 5200,
+    "overlap": 5.981615,
+    "rest": 13.608085
+   },
+   "ALL": {
+    "count": 62388,
+    "withoutOverlap": 42623,
+    "overlap": 140.926411,
+    "rest": 265.286226
+   },
+   "readQueryTable": {
+    "count": 12120,
+    "withoutOverlap": 7711,
+    "overlap": 74.867915,
+    "rest": 134.408315
+   },
+   "readQueryType": {
+    "count": 16703,
+    "withoutOverlap": 13597,
+    "overlap": 25.438336,
+    "rest": 37.3736
+   },
+   "resolveMetadataType": {
+    "count": 1112,
+    "withoutOverlap": 714,
+    "overlap": 0.649125,
+    "rest": 1.753042
+   },
+   "readMetadataMembers": {
+    "count": 17045,
+    "withoutOverlap": 11892,
+    "overlap": 22.884458,
+    "rest": 48.956076
+   },
+   "readConfiguration": {
+    "count": 1627,
+    "withoutOverlap": 101,
+    "overlap": 0.076586,
+    "rest": 0.005985
+   },
+   "readCommonModuleFlags": {
+    "count": 358,
+    "withoutOverlap": 228,
+    "overlap": 0.627481,
+    "rest": 2.755513
+   },
+   "readRoleRights": {
+    "count": 3247,
+    "withoutOverlap": 2197,
+    "overlap": 8.764541,
+    "rest": 18.898009
+   },
+   "resolveLocations": {
+    "count": 69,
+    "withoutOverlap": 61,
+    "overlap": 0.000438,
+    "rest": 0.003272
+   },
+   "readMetadataRelations": {
+    "count": 116,
+    "withoutOverlap": 69,
+    "overlap": 0.130161,
+    "rest": 0.613373
+   },
+   "readMetadataProperties": {
+    "count": 1075,
+    "withoutOverlap": 632,
+    "overlap": 1.485298,
+    "rest": 6.646157
+   },
+   "listMetadata": {
+    "count": 271,
+    "withoutOverlap": 221,
+    "overlap": 0.020457,
+    "rest": 0.264799
+   }
+  },
+  {
+   "readConfiguration": {
+    "count": 1627,
+    "withoutOverlap": 1627,
+    "overlap": 0.0,
+    "rest": 0.024379
+   },
+   "ALL": {
+    "count": 62388,
+    "withoutOverlap": 60997,
+    "overlap": 7.197191,
+    "rest": 313.116519
+   },
+   "readRoleRights": {
+    "count": 3247,
+    "withoutOverlap": 3246,
+    "overlap": 0.010883,
+    "rest": 24.055285
+   },
+   "resolveLocations": {
+    "count": 69,
+    "withoutOverlap": 69,
+    "overlap": 0.0,
+    "rest": 0.003358
+   },
+   "readMetadataProperties": {
+    "count": 1075,
+    "withoutOverlap": 1072,
+    "overlap": 0.063866,
+    "rest": 14.07257
+   },
+   "listMetadata": {
+    "count": 271,
+    "withoutOverlap": 271,
+    "overlap": 0.0,
+    "rest": 0.334617
+   },
+   "readMetadataRelations": {
+    "count": 116,
+    "withoutOverlap": 115,
+    "overlap": 0.027174,
+    "rest": 3.167186
+   },
+   "readMetadataOwner": {
+    "count": 8645,
+    "withoutOverlap": 8380,
+    "overlap": 0.383742,
+    "rest": 17.078872
+   },
+   "readQueryTable": {
+    "count": 12120,
+    "withoutOverlap": 11804,
+    "overlap": 2.370209,
+    "rest": 151.861692
+   },
+   "readQueryType": {
+    "count": 16703,
+    "withoutOverlap": 16442,
+    "overlap": 0.47567,
+    "rest": 38.121939
+   },
+   "resolveMetadataType": {
+    "count": 1112,
+    "withoutOverlap": 1086,
+    "overlap": 0.026457,
+    "rest": 2.204742
+   },
+   "readMetadataMembers": {
+    "count": 17045,
+    "withoutOverlap": 16533,
+    "overlap": 3.816473,
+    "rest": 59.206683
+   },
+   "readCommonModuleFlags": {
+    "count": 358,
+    "withoutOverlap": 352,
+    "overlap": 0.022717,
+    "rest": 2.985196
+   }
+  }
+ ]
+}

@@ -1,0 +1,1862 @@
+{
+ "units": "Seconds except where explicitly indicated. Instrumented cbb87ff0 TEMP limit 6000. Sum across calls unless described as wall union.",
+ "javaColumns": [
+  "commands",
+  "poolBeforeQueue",
+  "queueSum",
+  "writeToLine",
+  "lineToFinish",
+  "stdoutUtf16Units",
+  "maxAhead",
+  "hadPredecessor",
+  "p95WriteToLineMs",
+  "p95QueueMs"
+ ],
+ "requestsColumns": [
+  "count",
+  "toHost",
+  "hostUntilSend",
+  "postMessageWithinBack",
+  "back",
+  "workerRequest",
+  "targetSourcesRequest"
+ ],
+ "tasksColumns": [
+  "count",
+  "toWorker",
+  "inWorker",
+  "toHost",
+  "restore"
+ ],
+ "statsColumns": [
+  "count",
+  "seconds",
+  "auxiliary (worker: source ms, counts elsewhere except route: native decode ms)",
+  "maxMs"
+ ],
+ "intervals": "queue, resident, simultaneous, four, fourWait, fourWaitJava, slotsN and noTasks are wall unions. workers, waiting and waitingJava are sums over assignments. waiting ends at Host response send. four checks in-worker spans. slotsN counts assigned tasks including delivery.",
+ "passes": [
+  {
+   "wall": 168.69196,
+   "reported": 168.69284,
+   "slots": 4,
+   "intervals": {
+    "noTasks": 17.99115,
+    "workers": 556.06127,
+    "waiting": 429.40089,
+    "slots0": 17.99115,
+    "queue": 33.47659,
+    "resident": 60.1939,
+    "waitingJava": 145.05845,
+    "simultaneous": 32.87045,
+    "slots1": 3.37333,
+    "slots2": 5.37543,
+    "slots3": 15.61482,
+    "slots4": 126.33723,
+    "four": 118.45973,
+    "fourWait": 49.7371,
+    "fourWaitJava": 17.77622
+   },
+   "peak": 1,
+   "prefix": 10.73265,
+   "tail": 0.46903,
+   "java": {
+    "ALL": [
+     5428,
+     1.77014,
+     112.70617,
+     60.1939,
+     0.20644,
+     57723020,
+     12,
+     3516,
+     24.326,
+     82.377
+    ],
+    "read-json project-metadata-tree": [
+     3,
+     0.00075,
+     0.5228,
+     2.96209,
+     0.00631,
+     2612367,
+     5,
+     2,
+     2938.748,
+     440.772
+    ],
+    "read-json cf-md-object-get": [
+     3416,
+     1.13493,
+     95.55144,
+     30.41001,
+     0.13835,
+     41527251,
+     12,
+     2772,
+     18.951,
+     93.105
+    ],
+    "read-json cf-md-query-tables": [
+     1238,
+     0.37066,
+     16.10725,
+     21.68761,
+     0.04302,
+     9105203,
+     9,
+     614,
+     35.064,
+     58.208
+    ],
+    "read-json cf-configuration-properties-get": [
+     2,
+     0.00017,
+     0.01205,
+     0.02051,
+     3e-05,
+     2894,
+     1,
+     1,
+     15.224,
+     12.048
+    ],
+    "read-json cf-enum-labels": [
+     1,
+     0.00013,
+     1e-05,
+     0.01256,
+     6e-05,
+     18988,
+     0,
+     0,
+     12.56,
+     0.006
+    ],
+    "read-json cf-role-rights-get": [
+     768,
+     0.26349,
+     0.51262,
+     5.10112,
+     0.01866,
+     4456317,
+     2,
+     127,
+     13.175,
+     4.491
+    ]
+   },
+   "requests": {
+    "ALL": [
+     62388,
+     27.57208,
+     406.21264,
+     5.69297,
+     11.39933,
+     445.74604,
+     405.91055
+    ],
+    "readMetadataOwner": [
+     8645,
+     4.9214,
+     19.5897,
+     0.08712,
+     0.31624,
+     24.90805,
+     19.54377
+    ],
+    "readQueryTable": [
+     12120,
+     4.92139,
+     209.27623,
+     0.41376,
+     1.1184,
+     215.44713,
+     209.21478
+    ],
+    "readQueryType": [
+     16703,
+     6.03221,
+     62.81194,
+     0.2969,
+     0.89834,
+     69.87307,
+     62.73734
+    ],
+    "resolveMetadataType": [
+     1112,
+     0.45423,
+     2.40217,
+     0.0169,
+     0.08372,
+     2.95114,
+     2.39667
+    ],
+    "readMetadataMembers": [
+     17045,
+     5.81204,
+     71.84053,
+     0.26345,
+     0.80903,
+     78.60355,
+     71.76063
+    ],
+    "readConfiguration": [
+     1627,
+     0.75194,
+     0.08257,
+     0.01315,
+     0.043,
+     0.89004,
+     0.07413
+    ],
+    "readCommonModuleFlags": [
+     358,
+     0.2039,
+     3.38299,
+     0.00452,
+     0.02251,
+     3.61397,
+     3.38094
+    ],
+    "readRoleRights": [
+     3247,
+     3.4895,
+     27.66255,
+     4.37722,
+     7.66176,
+     38.8453,
+     27.64561
+    ],
+    "resolveLocations": [
+     69,
+     0.13332,
+     0.00371,
+     0.00071,
+     0.01149,
+     0.14948,
+     0.00332
+    ],
+    "readMetadataRelations": [
+     116,
+     0.09689,
+     0.74353,
+     0.00316,
+     0.00751,
+     0.8494,
+     0.74299
+    ],
+    "readMetadataProperties": [
+     1075,
+     0.56319,
+     8.13145,
+     0.01433,
+     0.05379,
+     8.761,
+     8.12649
+    ],
+    "listMetadata": [
+     271,
+     0.19207,
+     0.28526,
+     0.20175,
+     0.37354,
+     0.8539,
+     0.28388
+    ]
+   },
+   "tasks": {
+    "ALL": [
+     12276,
+     1.38462,
+     556.06127,
+     8.65631,
+     0.21537
+    ],
+    "metadata": [
+     3625,
+     0.53046,
+     82.14811,
+     2.57731,
+     0.03273
+    ],
+    "bsl": [
+     8651,
+     0.85416,
+     473.91315,
+     6.079,
+     0.18264
+    ]
+   },
+   "stats": {
+    "directoryKey": [
+     4952657,
+     7.29947,
+     0,
+     5.061
+    ],
+    "admission.bsl": [
+     8652,
+     344.66581,
+     0,
+     3764.119
+    ],
+    "scope.BslSourceProvider.0,2,4": [
+     1,
+     0.0,
+     0,
+     0
+    ],
+    "admission.metadata": [
+     10241,
+     844.60861,
+     0,
+     3996.023
+    ],
+    "scope.MetadataSourceProvider.0,2,4": [
+     1,
+     0.0,
+     0,
+     0
+    ],
+    "gc": [
+     1903,
+     2.5855,
+     0,
+     54.967
+    ],
+    "fileStatVersion": [
+     1451292,
+     1.22419,
+     0,
+     3.74
+    ],
+    "ensureJar.override": [
+     64056,
+     3.84811,
+     0,
+     0.629
+    ],
+    "jarVersion": [
+     64056,
+     23.03257,
+     0,
+     55.665
+    ],
+    "runtime": [
+     64056,
+     75.0508,
+     0,
+     58.053
+    ],
+    "params.write.project-metadata-tree": [
+     3,
+     0.00237,
+     0,
+     1.108
+    ],
+    "params.unlink.project-metadata-tree": [
+     3,
+     0.00057,
+     0,
+     0.214
+    ],
+    "enumerate.MetadataSourceProvider": [
+     1,
+     10.56463,
+     0,
+     10564.632
+    ],
+    "canonicalFileUri": [
+     2236985,
+     19.60484,
+     0,
+     6.882
+    ],
+    "assertSavedCanonical": [
+     1915296,
+     2.08449,
+     0,
+     2.304
+    ],
+    "params.write.cf-md-object-get": [
+     3416,
+     3.97698,
+     0,
+     29.839
+    ],
+    "params.unlink.cf-md-object-get": [
+     3416,
+     1.53036,
+     0,
+     24.178
+    ],
+    "ready.metadata": [
+     3625,
+     93.66473,
+     0,
+     3699.997
+    ],
+    "worker.md": [
+     3625,
+     82.07299,
+     50345.856,
+     6213.851
+    ],
+    "delivery.md": [
+     3625,
+     3.23981,
+     0,
+     24.363
+    ],
+    "rule.db-object-anyref-type": [
+     1227,
+     0.17939,
+     0,
+     2.592
+    ],
+    "normalize": [
+     93946,
+     2.3265,
+     574522,
+     28.285
+    ],
+    "rule.db-object-ref-non-ref-type": [
+     1227,
+     0.12145,
+     0,
+     2.369
+    ],
+    "pending.metadata": [
+     3625,
+     50.34372,
+     0,
+     6149.508
+    ],
+    "dependencies.db-object-anyref-type": [
+     1227,
+     0.0134,
+     0,
+     0.292
+    ],
+    "dependencies.db-object-ref-non-ref-type": [
+     1227,
+     0.00384,
+     0,
+     0.042
+    ],
+    "descriptorOnly.6": [
+     1227,
+     0.0,
+     7362,
+     0
+    ],
+    "verifyCurrentVersions": [
+     17676,
+     68.97983,
+     0,
+     1642.965
+    ],
+    "prepare": [
+     168430,
+     1.67279,
+     0,
+     5.213
+    ],
+    "applyEntry": [
+     168430,
+     1.97632,
+     0,
+     9.123
+    ],
+    "publish": [
+     16077,
+     0.0638,
+     0,
+     0.177
+    ],
+    "commitMetadata": [
+     10240,
+     73.54003,
+     0,
+     1690.609
+    ],
+    "commitResults.metadata": [
+     10240,
+     73.55355,
+     0,
+     1690.611
+    ],
+    "issueCopy": [
+     574522,
+     0.1614,
+     0,
+     0.125
+    ],
+    "enumerate.BslSourceProvider": [
+     1,
+     15.45561,
+     0,
+     15455.608
+    ],
+    "ready.bsl": [
+     8651,
+     328.64671,
+     0,
+     3587.77
+    ],
+    "batchFileVersion": [
+     116528,
+     0.8242,
+     0,
+     0.951
+    ],
+    "worker.bsl": [
+     8651,
+     473.6974,
+     395367.888,
+     6239.682
+    ],
+    "delivery.bsl": [
+     8651,
+     7.39716,
+     0,
+     31.568
+    ],
+    "route.fast": [
+     8651,
+     0.81814,
+     383.759,
+     1.729
+    ],
+    "BSL": [
+     8651,
+     9.46577,
+     0,
+     142.004
+    ],
+    "rule.alignment": [
+     8651,
+     11.82107,
+     0,
+     177.505
+    ],
+    "rule.block-blank-lines": [
+     8651,
+     0.23754,
+     0,
+     5.094
+    ],
+    "rule.bsp-predefined-values": [
+     8651,
+     4.7859,
+     0,
+     37.184
+    ],
+    "rule.bsp-user-messages": [
+     8651,
+     3.40548,
+     0,
+     33.147
+    ],
+    "rule.method-description": [
+     8651,
+     2.03625,
+     0,
+     21.855
+    ],
+    "syntax": [
+     8651,
+     14.51449,
+     0,
+     274.707
+    ],
+    "semantics": [
+     34604,
+     320.88217,
+     0,
+     5892.876
+    ],
+    "rule.query-ambiguous-field": [
+     8651,
+     255.8198,
+     0,
+     5412.105
+    ],
+    "rule.query-composite-reference-field-coverage": [
+     8651,
+     46.61489,
+     0,
+     5893.686
+    ],
+    "rule.read-attributes-by-reference": [
+     8651,
+     121.21223,
+     0,
+     958.846
+    ],
+    "rule.temp-table-index": [
+     8651,
+     3.72089,
+     0,
+     88.39
+    ],
+    "rule.virtual-table-filters": [
+     8651,
+     19.23813,
+     0,
+     3336.249
+    ],
+    "pending.bsl": [
+     8651,
+     390.93215,
+     0,
+     6203.609
+    ],
+    "dependencies.alignment": [
+     8651,
+     0.04651,
+     0,
+     0.069
+    ],
+    "dependencies.block-blank-lines": [
+     8651,
+     0.01368,
+     0,
+     0.053
+    ],
+    "dependencies.bsp-predefined-values": [
+     8651,
+     0.0116,
+     0,
+     0.03
+    ],
+    "dependencies.bsp-user-messages": [
+     8651,
+     0.00936,
+     0,
+     0.064
+    ],
+    "dependencies.method-description": [
+     8651,
+     0.00814,
+     0,
+     0.024
+    ],
+    "dependencies.query-ambiguous-field": [
+     8651,
+     0.28052,
+     0,
+     3.815
+    ],
+    "dependencies.query-composite-reference-field-coverage": [
+     8651,
+     0.29411,
+     0,
+     6.596
+    ],
+    "dependencies.read-attributes-by-reference": [
+     8651,
+     0.38062,
+     0,
+     3.408
+    ],
+    "dependencies.temp-table-index": [
+     8651,
+     0.01068,
+     0,
+     0.053
+    ],
+    "dependencies.virtual-table-filters": [
+     8651,
+     0.2803,
+     0,
+     5.588
+    ],
+    "finalBslVersions": [
+     8651,
+     15.58751,
+     117553,
+     56.498
+    ],
+    "reverse.input": [
+     235106,
+     0.11651,
+     0,
+     0.054
+    ],
+    "commitTarget": [
+     8651,
+     22.12364,
+     0,
+     81.317
+    ],
+    "commitResults.bsl": [
+     8651,
+     22.13898,
+     0,
+     81.319
+    ],
+    "snapshot": [
+     46233,
+     91.82606,
+     0,
+     426.104
+    ],
+    "queryObjects": [
+     11061,
+     29.16553,
+     0,
+     127.496
+    ],
+    "fingerprint": [
+     24454,
+     32.56255,
+     0,
+     39.634
+    ],
+    "assertCurrent": [
+     23298,
+     16.42684,
+     0,
+     22.421
+    ],
+    "params.write.cf-md-query-tables": [
+     1238,
+     1.37234,
+     0,
+     13.78
+    ],
+    "params.unlink.cf-md-query-tables": [
+     1238,
+     0.52609,
+     0,
+     7.288
+    ],
+    "readLayer": [
+     11030,
+     155.17725,
+     0,
+     511.078
+    ],
+    "readOwned": [
+     12218,
+     213.06447,
+     0,
+     753.949
+    ],
+    "readGroup": [
+     35935,
+     57.4045,
+     0,
+     450.831
+    ],
+    "descriptorOnly.8": [
+     6615,
+     0.0,
+     52920,
+     0
+    ],
+    "params.write.cf-configuration-properties-get": [
+     2,
+     0.00192,
+     0,
+     1.554
+    ],
+    "params.unlink.cf-configuration-properties-get": [
+     2,
+     0.00031,
+     0,
+     0.181
+    ],
+    "rule.common-module-type": [
+     1627,
+     0.93928,
+     0,
+     36.638
+    ],
+    "dependencies.common-module-type": [
+     1627,
+     0.01561,
+     0,
+     0.103
+    ],
+    "descriptorOnly.7": [
+     1627,
+     0.0,
+     11389,
+     0
+    ],
+    "params.write.cf-enum-labels": [
+     1,
+     0.00088,
+     0,
+     0.88
+    ],
+    "params.unlink.cf-enum-labels": [
+     1,
+     0.00064,
+     0,
+     0.644
+    ],
+    "params.write.cf-role-rights-get": [
+     768,
+     1.06511,
+     0,
+     15.244
+    ],
+    "params.unlink.cf-role-rights-get": [
+     768,
+     0.33155,
+     0,
+     9.929
+    ],
+    "rule.right-delete": [
+     771,
+     23.7405,
+     0,
+     138.063
+    ],
+    "rule.right-interactive-delete": [
+     771,
+     2.53545,
+     0,
+     65.296
+    ],
+    "rule.right-predefined-data-deletion": [
+     771,
+     2.84874,
+     0,
+     18.865
+    ],
+    "rule.right-subordinate-register-update": [
+     771,
+     15.63679,
+     0,
+     6089.627
+    ],
+    "dependencies.right-delete": [
+     771,
+     0.01698,
+     0,
+     0.059
+    ],
+    "dependencies.right-interactive-delete": [
+     771,
+     0.00499,
+     0,
+     0.081
+    ],
+    "dependencies.right-predefined-data-deletion": [
+     771,
+     0.00359,
+     0,
+     0.022
+    ],
+    "dependencies.right-subordinate-register-update": [
+     771,
+     0.02645,
+     0,
+     8.09
+    ],
+    "descriptorOnly.4": [
+     500,
+     0.0,
+     2000,
+     0
+    ],
+    "rule.right-related-role-consistency": [
+     271,
+     35.59773,
+     0,
+     259.14
+    ],
+    "dependencies.right-related-role-consistency": [
+     271,
+     0.00534,
+     0,
+     0.083
+    ],
+    "descriptorOnly.3": [
+     271,
+     0.0,
+     813,
+     0
+    ]
+   },
+   "residentStartsMs": [
+    315
+   ],
+   "residentCount": 1,
+   "memory": {
+    "samples": 331,
+    "firstOffsetMs": 231,
+    "endOffsetMs": 299,
+    "maxIntervalMs": 533,
+    "samplesWithUnreadableProcesses": 0,
+    "MiB": {
+     "hostRss": {
+      "max": 2473.535,
+      "maxAt": 1797343596926,
+      "atMax": {
+       "hostRss": 2473.535,
+       "javaRss": 709.934,
+       "hostJavaRss": 3183.469,
+       "treeRss": 4503.922,
+       "hostJavaPrivate": 3355.992,
+       "treePrivate": 4305.609
+      },
+      "end": 2351.379
+     },
+     "javaRss": {
+      "max": 712.105,
+      "maxAt": 1797343606596,
+      "atMax": {
+       "hostRss": 2336.629,
+       "javaRss": 712.105,
+       "hostJavaRss": 3048.734,
+       "treeRss": 4369.535,
+       "hostJavaPrivate": 3220.703,
+       "treePrivate": 4170.691
+      },
+      "end": 712.105
+     },
+     "hostJavaRss": {
+      "max": 3183.691,
+      "maxAt": 1797343597436,
+      "atMax": {
+       "hostRss": 2473.418,
+       "javaRss": 710.273,
+       "hostJavaRss": 3183.691,
+       "treeRss": 4503.836,
+       "hostJavaPrivate": 3355.996,
+       "treePrivate": 4305.32
+      },
+      "end": 3063.484
+     },
+     "treeRss": {
+      "max": 4503.922,
+      "maxAt": 1797343596926,
+      "atMax": {
+       "hostRss": 2473.535,
+       "javaRss": 709.934,
+       "hostJavaRss": 3183.469,
+       "treeRss": 4503.922,
+       "hostJavaPrivate": 3355.992,
+       "treePrivate": 4305.609
+      },
+      "end": 4384.316
+     },
+     "hostJavaPrivate": {
+      "max": 3355.996,
+      "maxAt": 1797343597436,
+      "atMax": {
+       "hostRss": 2473.418,
+       "javaRss": 710.273,
+       "hostJavaRss": 3183.691,
+       "treeRss": 4503.836,
+       "hostJavaPrivate": 3355.996,
+       "treePrivate": 4305.32
+      },
+      "end": 3235.121
+     },
+     "treePrivate": {
+      "max": 4305.609,
+      "maxAt": 1797343596926,
+      "atMax": {
+       "hostRss": 2473.535,
+       "javaRss": 709.934,
+       "hostJavaRss": 3183.469,
+       "treeRss": 4503.922,
+       "hostJavaPrivate": 3355.992,
+       "treePrivate": 4305.609
+      },
+      "end": 4185.148
+     }
+    }
+   },
+   "salt": {
+    "calls": 59291,
+    "ms": 21654.880699997964,
+    "unique": 1,
+    "max": 59291,
+    "dist": {
+     "1000+": 1
+    }
+   },
+   "layersOuter": 40.15783630000021,
+   "status": {
+    "targets": 18891,
+    "issues": 574522,
+    "errors": 0,
+    "unverified": 4489,
+    "keys": 18640,
+    "status": "partial",
+    "lag95": 25.264127,
+    "lagMax": 401.080319,
+    "heap": 1645222812,
+    "rss": 2473381888
+   },
+   "writeUnlink": [
+    6.4196,
+    2.38952
+   ]
+  },
+  {
+   "wall": 144.10487,
+   "reported": 144.10556,
+   "slots": 4,
+   "intervals": {
+    "noTasks": 17.53158,
+    "workers": 468.55682,
+    "waiting": 344.7327,
+    "slots0": 17.53158,
+    "slots1": 3.93743,
+    "slots2": 1.185,
+    "slots3": 11.81961,
+    "slots4": 109.63124,
+    "four": 101.28999,
+    "fourWait": 36.66128,
+    "queue": 0.27162,
+    "resident": 2.50625,
+    "waitingJava": 7.54527,
+    "fourWaitJava": 0.858,
+    "simultaneous": 0.27016
+   },
+   "peak": 1,
+   "prefix": 4.61703,
+   "tail": 0.44036,
+   "java": {
+    "ALL": [
+     100,
+     0.03281,
+     0.282,
+     2.50625,
+     0.00523,
+     1195284,
+     2,
+     7,
+     47.276,
+     6.188
+    ],
+    "read-json project-metadata-tree": [
+     2,
+     0.00027,
+     2e-05,
+     0.02717,
+     0.00011,
+     14926,
+     0,
+     0,
+     16.428,
+     0.013
+    ],
+    "read-json cf-md-query-tables": [
+     98,
+     0.03255,
+     0.28198,
+     2.47908,
+     0.00512,
+     1180358,
+     2,
+     7,
+     51.577,
+     13.823
+    ]
+   },
+   "requests": {
+    "ALL": [
+     62388,
+     28.00195,
+     320.31371,
+     5.88853,
+     11.45625,
+     360.2848,
+     320.02767
+    ],
+    "readConfiguration": [
+     1627,
+     0.99484,
+     0.02438,
+     0.01146,
+     0.03376,
+     1.06296,
+     0.01844
+    ],
+    "readRoleRights": [
+     3247,
+     3.98143,
+     24.06617,
+     4.61989,
+     7.82341,
+     35.90525,
+     24.04322
+    ],
+    "resolveLocations": [
+     69,
+     0.21494,
+     0.00336,
+     0.00073,
+     0.0074,
+     0.22726,
+     0.00283
+    ],
+    "readMetadataProperties": [
+     1075,
+     1.23521,
+     14.13644,
+     0.01628,
+     0.05974,
+     15.44187,
+     14.12965
+    ],
+    "listMetadata": [
+     271,
+     0.39727,
+     0.33462,
+     0.20962,
+     0.38306,
+     1.11775,
+     0.33269
+    ],
+    "readMetadataRelations": [
+     116,
+     0.22225,
+     3.19436,
+     0.00338,
+     0.00911,
+     3.42686,
+     3.1936
+    ],
+    "readMetadataOwner": [
+     8645,
+     5.03237,
+     17.46261,
+     0.08119,
+     0.34077,
+     22.90222,
+     17.42357
+    ],
+    "readQueryTable": [
+     12120,
+     4.49211,
+     154.2319,
+     0.38623,
+     1.05981,
+     159.90761,
+     154.17572
+    ],
+    "readQueryType": [
+     16703,
+     5.47652,
+     38.59761,
+     0.28889,
+     0.86878,
+     45.06425,
+     38.52651
+    ],
+    "resolveMetadataType": [
+     1112,
+     0.37365,
+     2.2312,
+     0.01555,
+     0.07198,
+     2.68724,
+     2.22621
+    ],
+    "readMetadataMembers": [
+     17045,
+     5.39033,
+     63.02316,
+     0.25128,
+     0.76748,
+     69.3075,
+     62.94926
+    ],
+    "readCommonModuleFlags": [
+     358,
+     0.19104,
+     3.00791,
+     0.00402,
+     0.03094,
+     3.23401,
+     3.00598
+    ]
+   },
+   "tasks": {
+    "ALL": [
+     12276,
+     1.17675,
+     468.55682,
+     10.34882,
+     0.20883
+    ],
+    "metadata": [
+     3625,
+     0.44039,
+     88.79608,
+     4.47291,
+     0.03469
+    ],
+    "bsl": [
+     8651,
+     0.73636,
+     379.76074,
+     5.87591,
+     0.17414
+    ]
+   },
+   "stats": {
+    "directoryKey": [
+     4828868,
+     6.89671,
+     0,
+     8.073
+    ],
+    "admission.bsl": [
+     8652,
+     2.033,
+     0,
+     15.307
+    ],
+    "scope.BslSourceProvider.0,2,4": [
+     1,
+     0.0,
+     0,
+     0
+    ],
+    "admission.metadata": [
+     10241,
+     41.16224,
+     0,
+     355.725
+    ],
+    "scope.MetadataSourceProvider.0,2,4": [
+     1,
+     0.0,
+     0,
+     0
+    ],
+    "gc": [
+     1952,
+     3.16528,
+     0,
+     60.269
+    ],
+    "fileStatVersion": [
+     1395270,
+     1.14504,
+     0,
+     5.017
+    ],
+    "ensureJar.override": [
+     64056,
+     3.72951,
+     0,
+     0.287
+    ],
+    "jarVersion": [
+     64056,
+     24.13564,
+     0,
+     222.075
+    ],
+    "runtime": [
+     64056,
+     77.15689,
+     0,
+     222.744
+    ],
+    "enumerate.MetadataSourceProvider": [
+     1,
+     4.6013,
+     0,
+     4601.304
+    ],
+    "canonicalFileUri": [
+     2219150,
+     18.90568,
+     0,
+     8.088
+    ],
+    "assertSavedCanonical": [
+     1887568,
+     1.95647,
+     0,
+     2.978
+    ],
+    "ready.metadata": [
+     3625,
+     26.17969,
+     0,
+     365.354
+    ],
+    "worker.md": [
+     3625,
+     88.7368,
+     57179.05,
+     10108.96
+    ],
+    "delivery.md": [
+     3625,
+     5.02904,
+     0,
+     75.326
+    ],
+    "rule.db-object-anyref-type": [
+     1227,
+     0.14819,
+     0,
+     2.332
+    ],
+    "normalize": [
+     93946,
+     2.28683,
+     574522,
+     18.117
+    ],
+    "rule.db-object-ref-non-ref-type": [
+     1227,
+     0.11753,
+     0,
+     2.134
+    ],
+    "pending.metadata": [
+     3625,
+     57.17739,
+     0,
+     10039.869
+    ],
+    "dependencies.db-object-anyref-type": [
+     1227,
+     0.01175,
+     0,
+     0.037
+    ],
+    "dependencies.db-object-ref-non-ref-type": [
+     1227,
+     0.00412,
+     0,
+     0.025
+    ],
+    "descriptorOnly.6": [
+     1227,
+     0.0,
+     7362,
+     0
+    ],
+    "verifyCurrentVersions": [
+     17676,
+     87.42731,
+     0,
+     857.388
+    ],
+    "prepare": [
+     168430,
+     2.84162,
+     0,
+     5.06
+    ],
+    "applyEntry": [
+     168430,
+     0.21402,
+     0,
+     0.183
+    ],
+    "commitMetadata": [
+     10240,
+     91.84597,
+     0,
+     899.039
+    ],
+    "commitResults.metadata": [
+     10240,
+     91.85609,
+     0,
+     899.041
+    ],
+    "descriptorOnly.8": [
+     6615,
+     0.0,
+     52920,
+     0
+    ],
+    "rule.common-module-type": [
+     1627,
+     1.0968,
+     0,
+     29.264
+    ],
+    "dependencies.common-module-type": [
+     1627,
+     0.01507,
+     0,
+     0.036
+    ],
+    "descriptorOnly.7": [
+     1627,
+     0.0,
+     11389,
+     0
+    ],
+    "batchFileVersion": [
+     116528,
+     0.81085,
+     0,
+     0.898
+    ],
+    "rule.right-delete": [
+     771,
+     20.8002,
+     0,
+     297.303
+    ],
+    "rule.right-interactive-delete": [
+     771,
+     2.81188,
+     0,
+     268.049
+    ],
+    "rule.right-predefined-data-deletion": [
+     771,
+     2.74471,
+     0,
+     21.191
+    ],
+    "rule.right-subordinate-register-update": [
+     771,
+     24.9334,
+     0,
+     10056.554
+    ],
+    "dependencies.right-delete": [
+     771,
+     0.01896,
+     0,
+     0.08
+    ],
+    "dependencies.right-interactive-delete": [
+     771,
+     0.00571,
+     0,
+     0.023
+    ],
+    "dependencies.right-predefined-data-deletion": [
+     771,
+     0.00421,
+     0,
+     0.034
+    ],
+    "dependencies.right-subordinate-register-update": [
+     771,
+     0.02757,
+     0,
+     8.42
+    ],
+    "descriptorOnly.4": [
+     500,
+     0.0,
+     2000,
+     0
+    ],
+    "params.write.project-metadata-tree": [
+     2,
+     0.00096,
+     0,
+     0.541
+    ],
+    "params.unlink.project-metadata-tree": [
+     2,
+     0.00076,
+     0,
+     0.551
+    ],
+    "snapshot": [
+     46233,
+     89.6596,
+     0,
+     193.284
+    ],
+    "readGroup": [
+     35935,
+     45.66612,
+     0,
+     46.526
+    ],
+    "rule.right-related-role-consistency": [
+     271,
+     35.54959,
+     0,
+     255.633
+    ],
+    "dependencies.right-related-role-consistency": [
+     271,
+     0.00564,
+     0,
+     0.091
+    ],
+    "descriptorOnly.3": [
+     271,
+     0.0,
+     813,
+     0
+    ],
+    "enumerate.BslSourceProvider": [
+     1,
+     44.35074,
+     0,
+     44350.742
+    ],
+    "ready.bsl": [
+     8651,
+     376.66526,
+     0,
+     1081.037
+    ],
+    "worker.bsl": [
+     8651,
+     379.5539,
+     303074.996,
+     4008.27
+    ],
+    "delivery.bsl": [
+     8651,
+     7.07019,
+     0,
+     43.989
+    ],
+    "route.fast": [
+     8651,
+     0.74717,
+     344.69,
+     2.202
+    ],
+    "BSL": [
+     8651,
+     9.09166,
+     0,
+     147.162
+    ],
+    "rule.alignment": [
+     8651,
+     11.43001,
+     0,
+     179.205
+    ],
+    "rule.block-blank-lines": [
+     8651,
+     0.23851,
+     0,
+     10.762
+    ],
+    "rule.bsp-predefined-values": [
+     8651,
+     4.45005,
+     0,
+     34.438
+    ],
+    "rule.bsp-user-messages": [
+     8651,
+     3.2091,
+     0,
+     36.99
+    ],
+    "rule.method-description": [
+     8651,
+     1.98759,
+     0,
+     22.908
+    ],
+    "syntax": [
+     8651,
+     14.19357,
+     0,
+     284.099
+    ],
+    "semantics": [
+     34604,
+     240.069,
+     0,
+     3140.825
+    ],
+    "rule.query-ambiguous-field": [
+     8651,
+     198.97448,
+     0,
+     3140.968
+    ],
+    "rule.query-composite-reference-field-coverage": [
+     8651,
+     27.35725,
+     0,
+     516.166
+    ],
+    "rule.read-attributes-by-reference": [
+     8651,
+     109.07,
+     0,
+     749.654
+    ],
+    "rule.temp-table-index": [
+     8651,
+     3.6762,
+     0,
+     70.703
+    ],
+    "rule.virtual-table-filters": [
+     8651,
+     14.51406,
+     0,
+     284.227
+    ],
+    "pending.bsl": [
+     8651,
+     299.44424,
+     0,
+     3531.768
+    ],
+    "dependencies.alignment": [
+     8651,
+     0.04153,
+     0,
+     0.061
+    ],
+    "dependencies.block-blank-lines": [
+     8651,
+     0.01293,
+     0,
+     0.082
+    ],
+    "dependencies.bsp-predefined-values": [
+     8651,
+     0.0108,
+     0,
+     0.053
+    ],
+    "dependencies.bsp-user-messages": [
+     8651,
+     0.00856,
+     0,
+     0.024
+    ],
+    "dependencies.method-description": [
+     8651,
+     0.00742,
+     0,
+     0.019
+    ],
+    "dependencies.query-ambiguous-field": [
+     8651,
+     0.28872,
+     0,
+     10.699
+    ],
+    "dependencies.query-composite-reference-field-coverage": [
+     8651,
+     0.3039,
+     0,
+     15.667
+    ],
+    "dependencies.read-attributes-by-reference": [
+     8651,
+     0.37275,
+     0,
+     4.942
+    ],
+    "dependencies.temp-table-index": [
+     8651,
+     0.00977,
+     0,
+     0.022
+    ],
+    "dependencies.virtual-table-filters": [
+     8651,
+     0.29595,
+     0,
+     15.518
+    ],
+    "finalBslVersions": [
+     8651,
+     15.21773,
+     117553,
+     98.113
+    ],
+    "reverse.input": [
+     235106,
+     0.12322,
+     0,
+     0.082
+    ],
+    "commitTarget": [
+     8651,
+     20.72905,
+     0,
+     135.58
+    ],
+    "commitResults.bsl": [
+     8651,
+     20.74199,
+     0,
+     135.584
+    ],
+    "queryObjects": [
+     11061,
+     26.77976,
+     0,
+     40.609
+    ],
+    "fingerprint": [
+     23314,
+     29.57586,
+     0,
+     47.012
+    ],
+    "assertCurrent": [
+     22158,
+     15.38431,
+     0,
+     202.011
+    ],
+    "readLayer": [
+     11030,
+     105.44795,
+     0,
+     366.661
+    ],
+    "readOwned": [
+     12218,
+     157.79908,
+     0,
+     368.741
+    ],
+    "params.write.cf-md-query-tables": [
+     98,
+     0.10984,
+     0,
+     6.024
+    ],
+    "params.unlink.cf-md-query-tables": [
+     98,
+     0.06324,
+     0,
+     5.716
+    ]
+   },
+   "residentStartsMs": [],
+   "residentCount": 1,
+   "memory": {
+    "samples": 283,
+    "firstOffsetMs": 488,
+    "endOffsetMs": 60,
+    "maxIntervalMs": 514,
+    "samplesWithUnreadableProcesses": 0,
+    "MiB": {
+     "hostRss": {
+      "max": 2995.676,
+      "maxAt": 1797343719101,
+      "atMax": {
+       "hostRss": 2995.676,
+       "javaRss": 712.484,
+       "hostJavaRss": 3708.16,
+       "treeRss": 5036.543,
+       "hostJavaPrivate": 3908.832,
+       "treePrivate": 4867.441
+      },
+      "end": 2751.367
+     },
+     "javaRss": {
+      "max": 714.066,
+      "maxAt": 1797343742013,
+      "atMax": {
+       "hostRss": 2729.148,
+       "javaRss": 714.066,
+       "hostJavaRss": 3443.215,
+       "treeRss": 4765.32,
+       "hostJavaPrivate": 3626.539,
+       "treePrivate": 4578.168
+      },
+      "end": 714.066
+     },
+     "hostJavaRss": {
+      "max": 3708.16,
+      "maxAt": 1797343719101,
+      "atMax": {
+       "hostRss": 2995.676,
+       "javaRss": 712.484,
+       "hostJavaRss": 3708.16,
+       "treeRss": 5036.543,
+       "hostJavaPrivate": 3908.832,
+       "treePrivate": 4867.441
+      },
+      "end": 3465.434
+     },
+     "treeRss": {
+      "max": 5036.543,
+      "maxAt": 1797343719101,
+      "atMax": {
+       "hostRss": 2995.676,
+       "javaRss": 712.484,
+       "hostJavaRss": 3708.16,
+       "treeRss": 5036.543,
+       "hostJavaPrivate": 3908.832,
+       "treePrivate": 4867.441
+      },
+      "end": 4787.555
+     },
+     "hostJavaPrivate": {
+      "max": 3908.832,
+      "maxAt": 1797343719101,
+      "atMax": {
+       "hostRss": 2995.676,
+       "javaRss": 712.484,
+       "hostJavaRss": 3708.16,
+       "treeRss": 5036.543,
+       "hostJavaPrivate": 3908.832,
+       "treePrivate": 4867.441
+      },
+      "end": 3650.727
+     },
+     "treePrivate": {
+      "max": 4867.441,
+      "maxAt": 1797343719101,
+      "atMax": {
+       "hostRss": 2995.676,
+       "javaRss": 712.484,
+       "hostJavaRss": 3708.16,
+       "treeRss": 5036.543,
+       "hostJavaPrivate": 3908.832,
+       "treePrivate": 4867.441
+      },
+      "end": 4602.621
+     }
+    }
+   },
+   "salt": {
+    "calls": 59291,
+    "ms": 20854.185999999172,
+    "unique": 1,
+    "max": 59291,
+    "dist": {
+     "1000+": 1
+    }
+   },
+   "layersOuter": 2.975675600000046,
+   "status": {
+    "targets": 18891,
+    "issues": 574522,
+    "errors": 0,
+    "unverified": 4489,
+    "keys": 18640,
+    "status": "partial",
+    "lag95": 23.904255,
+    "lagMax": 298.057727,
+    "heap": 1488727980,
+    "rss": 2885017600
+   },
+   "writeUnlink": [
+    0.1108,
+    0.064
+   ]
+  }
+ ]
+}

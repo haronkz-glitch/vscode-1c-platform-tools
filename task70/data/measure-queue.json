@@ -1,0 +1,114 @@
+{
+ "units": "Sum in seconds by waiting operation (row) and currently serviced operation (column). outside: startup, between commands, response parsing, etc.",
+ "1500": [
+  {
+   "project-metadata-tree": {
+    "outside": 0.386201,
+    "cf-md-object-get": 0.086194
+   },
+   "cf-md-object-get": {
+    "outside": 0.648837,
+    "cf-md-object-get": 86.293238,
+    "project-metadata-tree": 0.036254,
+    "cf-md-query-tables": 35.842354,
+    "cf-configuration-properties-get": 0.035049,
+    "cf-role-rights-get": 0.784724
+   },
+   "cf-md-query-tables": {
+    "outside": 0.167712,
+    "cf-md-query-tables": 19.321319,
+    "cf-md-object-get": 14.339618,
+    "cf-role-rights-get": 0.34864
+   },
+   "cf-configuration-properties-get": {
+    "cf-md-object-get": 0.019912,
+    "cf-md-query-tables": 0.02661,
+    "outside": 0.000181
+   },
+   "cf-enum-labels": {
+    "cf-md-query-tables": 0.008837,
+    "outside": 2.5e-05
+   },
+   "cf-role-rights-get": {
+    "cf-md-query-tables": 2.716267,
+    "outside": 0.023598,
+    "cf-role-rights-get": 0.540774,
+    "cf-md-object-get": 0.969699
+   }
+  },
+  {
+   "cf-md-object-get": {
+    "outside": 0.75705,
+    "cf-md-object-get": 80.47971,
+    "project-metadata-tree": 0.025073,
+    "cf-md-query-tables": 22.275439,
+    "cf-role-rights-get": 0.079675,
+    "cf-configuration-properties-get": 0.00482
+   },
+   "cf-configuration-properties-get": {
+    "cf-md-object-get": 0.03075,
+    "outside": 0.000201
+   },
+   "project-metadata-tree": {
+    "cf-md-object-get": 0.020033,
+    "outside": 0.000101
+   },
+   "cf-md-query-tables": {
+    "outside": 0.140816,
+    "cf-md-query-tables": 15.246252,
+    "cf-md-object-get": 8.426543,
+    "cf-role-rights-get": 0.143056
+   },
+   "cf-role-rights-get": {
+    "outside": 0.021102,
+    "cf-role-rights-get": 0.629069,
+    "cf-md-query-tables": 1.373241,
+    "cf-md-object-get": 0.006967
+   }
+  }
+ ],
+ "6000": [
+  {
+   "project-metadata-tree": {
+    "outside": 0.441512,
+    "cf-md-object-get": 0.081284
+   },
+   "cf-md-object-get": {
+    "outside": 0.525408,
+    "cf-md-object-get": 76.080552,
+    "project-metadata-tree": 0.028017,
+    "cf-md-query-tables": 18.628197,
+    "cf-configuration-properties-get": 0.016755,
+    "cf-role-rights-get": 0.272511
+   },
+   "cf-md-query-tables": {
+    "outside": 0.082894,
+    "cf-md-query-tables": 7.492004,
+    "cf-md-object-get": 8.528466,
+    "cf-role-rights-get": 0.003885
+   },
+   "cf-configuration-properties-get": {
+    "cf-md-query-tables": 0.012016,
+    "outside": 3.7e-05
+   },
+   "cf-enum-labels": {
+    "outside": 6e-06
+   },
+   "cf-role-rights-get": {
+    "outside": 0.006141,
+    "cf-md-object-get": 0.18375,
+    "cf-role-rights-get": 0.306963,
+    "cf-md-query-tables": 0.015769
+   }
+  },
+  {
+   "project-metadata-tree": {
+    "outside": 2e-05
+   },
+   "cf-md-query-tables": {
+    "outside": 0.001495,
+    "cf-md-query-tables": 0.280483
+   }
+  }
+ ]
+}

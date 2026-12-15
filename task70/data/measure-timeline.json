@@ -1,0 +1,46 @@
+{
+ "units": "Wall seconds by type of assigned worker tasks, plus first and last assignment bounds in seconds since scan start.",
+ "1500": [
+  {
+   "none": 17.8571,
+   "metadata": 7.5631,
+   "bsl": 127.3764,
+   "bsl+metadata": 28.6695,
+   "bslFirst": 15.3512,
+   "bslEnd": 177.7245,
+   "metadataFirst": 10.7736,
+   "metadataEnd": 180.9827
+  },
+  {
+   "none": 15.0235,
+   "metadata": 9.0186,
+   "bsl": 123.0425,
+   "bsl+metadata": 25.6498,
+   "bslFirst": 15.2358,
+   "bslEnd": 172.2504,
+   "metadataFirst": 5.0555,
+   "metadataEnd": 167.6041
+  }
+ ],
+ "6000": [
+  {
+   "none": 17.9911,
+   "metadata": 6.7083,
+   "bsl": 117.7412,
+   "bsl+metadata": 26.2513,
+   "bslFirst": 15.4678,
+   "bslEnd": 166.1493,
+   "metadataFirst": 10.7327,
+   "metadataEnd": 168.2229
+  },
+  {
+   "none": 17.5316,
+   "metadata": 27.2669,
+   "bsl": 99.3064,
+   "bslFirst": 44.3581,
+   "bslEnd": 143.6645,
+   "metadataFirst": 4.617,
+   "metadataEnd": 43.7211
+  }
+ ]
+}
