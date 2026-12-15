@@ -37,6 +37,26 @@
 
 Обновить маршрут чтения в `src/features/codeStyle/README.md` и импорты существующих тестов. Внутренний тест модуля может обращаться к нему напрямую. Не открывать приватные карты через API ради тестов.
 
+## API для потребителей
+
+Сохранить внутреннюю реализацию за границей каталога, как у `cache/internal.ts`. По примеру `TargetMetadata.forRule` давать потребителю только используемые операции. Интерфейс пользовательских правил не расширять. Для зависимостей внутри TypeScript достаточно локальных типов `Pick<IssueStore, …>` по примеру `IssuesTreeProvider`. Они ограничивают доступ при компиляции. Для изменяемого `SourceScope` ограничить также фактический объект, как указано ниже.
+
+| Потребитель | Доступ и граница ответственности |
+|---|---|
+| `CodeStyleService` | Единственное место создания полного фасада в продукте. Связывает ревизии правил, подписки и готовность, читает выдачу, дерево, состояния и области, предоставляет поставщикам `inventoryRevision`, вызывает `removeRule` и `dispose` |
+| `ScanScheduler` | `checkScope`, `projectGeneration`, `inventoryRevision`, `ruleGeneration`, `currentScan`, `recordScan`. Очередь, ожидание фоновых задач и событие `onDidChangeScanState` после успешной записи остаются здесь |
+| `ScanPlanner` | Снимок и наблюдение источников, резервный `applySourceScope`, область проверки, поколения и ревизии, `setRuleRevisions`, `ticket`, `watchMetadataTargets`, приём через `commitTarget` и `commitMetadata`, согласование состава и покрытия, `currentScan` |
+| `EventProjects` | Снимок источников, `applySourceScope`, `setRuleRevisions`, `invalidateInventory`, `invalidateLayout`, `removeProject`. Управляет наблюдением и обращается к очереди для отмены и планирования |
+| `CodeStyleEvents` | Снимки областей, `tracksUri`, `trackedProjects`, `knownSourceVersion`, `onDidChangeBeforeCommit`, адресный отзыв и удаление, изменение инвентаря и покрытия. При создании `EventProjects` передать ему его операции. События и планировщик сохраняют `IssueStore.pairId` |
+| `CheckModeProjects` | Снимок источников, `checkScope`, `applyCheckScope`, `inventoryRevision`, `bumpInventory`, `changedVersionUris`, `invalidateUri`, `invalidateLayout`, `removeProject`. Ожидание Git остаётся здесь |
+| `inspectIssueResults` | Снимок источников, `checkScope`, `projectGeneration`, `resultRevision`, `coverageErrors`, `getIssues`, `getPairStates`, `getTarget`. Готовность очереди и Git запрашивать у `scheduler.hasWork` и `modes.readiness` |
+| MCP | Существующий путь `ActionContext.readIssueSnapshot(revision)` → `CodeStyleService.readIssueSnapshot` → `ResultsReadiness.read` и `inspectIssueResults`. Сохранить `isCurrent`, `retry` и курсоры. Прямого доступа к хранилищу нет |
+| Представления | Дерево и значки получают данные через сервис. Problems и редактор получают `getIssues` и адресные сигналы [своего представления](04-results.md). Не передавать им операции записи |
+
+Оставить `core/sourceScope.ts` на месте. Скрыть экземпляр, через `store.sourceScope` выдавать стабильный объект только с привязанными `snapshot` и `watch`. Не возвращать исходный экземпляр, у которого в JavaScript остаются `apply`, `removeProject` и `dispose`. Сохранить возможность наблюдать вызовы `watch` в тестах. Выбор источников меняется через [операцию фасада](03-intake.md#смена-источников).
+
+Для последующей работы по точности зависимостей сохранить приём существующих `Dependency` от поставщиков. Отделить решение об актуальности от записи результата. Не вводить в №66 метод пропуска анализа перед запуском.
+
 ## Единица состояния
 
 Область изоляции — `projectKey`. Использовать существующий `IssueStore.pairId(projectKey, ruleId, targetKey)` и формирование `targetKey` из источника и цели. Не склеивать цели по пути нарушения, идентификатору замечания или URI общей зависимости. Идентичный путь в соседних проектах допускается. Логическое разделение не требует дублировать ключи и карты по проектам. Оставить общие для окна маршрутизацию файловых событий, порядок истории и агрегаты группировок.
