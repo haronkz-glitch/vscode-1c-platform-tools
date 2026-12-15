@@ -26,6 +26,7 @@ import * as querySourceProjection from '../../features/codeStyle/core/requests/q
 import * as semanticTypes from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import * as combineQueryFacts from '../../features/codeStyle/analysis/sdbl/combineQueryFacts';
 import type * as runner from '../../features/codeStyle/execution/targetRunner';
+import * as inputGroups from '../../features/codeStyle/execution/inputGroups';
 import * as sources from '../../features/codeStyle/execution/targetSources';
 import type { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -122,6 +123,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return projects.ensureOwnedUri(...args);
 		} };
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
+			'./inputGroups': inputGroups,
 			'../cache/cache': cache,
 			'../../../shared/objectPaths': objectPaths, '../core/requests/metadataRequest': metadataRequest, '../core/metadata/roleRights': roleRights,
 			'../core/requests/metadataMemberTransport': metadataMemberTransport,
@@ -438,13 +440,15 @@ suite('Code Style: общий контекст BSL', () => {
 				return [];
 			} });
 			const uri = identity.canonicalFileUri(projects.fileUri(path.join(e.dir, descriptor)));
-			const absent = await run([read, rule('optional', { requires: ['readRelated'], check: async ctx => {
+			const optional = rule('optional', { requires: ['readRelated'], check: async ctx => {
 				assert.equal(await ctx.readRelated(uri, { optional: true }), undefined);
 				return [];
-			} }), rule('required', { check: async ctx => { await ctx.readRelated(uri); return []; } })]);
-			assert.deepEqual(absent.pairs.map(pair => pair.status), ['completed', 'completed', 'error']);
-			assert.equal(absent.pairs[2].error?.code, 'sourceReadFailed');
-			assert.deepEqual(absent.pairs.map(pair => pair.dependencies), [[{ uri, version: null, generation: 0 }], [], []]);
+			} });
+			const absent = await run([read, optional, { ...optional, id: 'copy' }, rule('independent'), rule('required', { check: async ctx => { await ctx.readRelated(uri); return []; } })]);
+			assert.deepEqual(absent.pairs.map(pair => pair.status), ['completed', 'completed', 'completed', 'completed', 'error']);
+			assert.equal(absent.pairs[4].error?.code, 'sourceReadFailed');
+			const absentFile = [{ uri, version: null, generation: 0 }];
+			assert.deepEqual(absent.pairs.map(pair => pair.dependencies), [absentFile, absentFile, [], absentFile, []]);
 			assert.deepEqual(relatedRequests, []);
 			await e.write(descriptor, '<Other><Server>true</Server></Other>');
 			const missing = await run([read, { ...read, id: 'second' }]);
@@ -526,6 +530,19 @@ suite('Code Style: общий контекст BSL', () => {
 			}
 		});
 	}
+
+	test('Optional ENOENT не даёт права размещать замечание и не скрывает выход за источник', async () => {
+		const absent = projects.fileUri(path.join(e.dir, 'Missing.xml'));
+		const outside = projects.fileUri(path.join(e.root, 'Missing.xml'));
+		const { pairs } = await run([rule('outside', { requires: ['readRelated'], async check(ctx) {
+			await ctx.readRelated(outside, { optional: true });
+			return [];
+		} }), rule('location', { requires: ['readRelated'], async check(ctx) {
+			assert.equal(await ctx.readRelated(absent, { optional: true }), undefined);
+			return [{ message: 'absent', location: { uri: absent, range: e.issue().location.range } }];
+		} })]);
+		assert.deepEqual(pairs.map(pair => [pair.status, pair.issues.length, pair.dependencies]), [['error', 0, []], ['error', 0, []]]);
+	});
 
 	test('Свой readRelated разделяет снимок, анализ ленив и живёт один запуск', async () => {
 		const textRule = rule('text', { check: async ctx => {

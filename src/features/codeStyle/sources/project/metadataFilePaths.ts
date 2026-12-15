@@ -1,8 +1,11 @@
 import * as path from 'node:path';
 import { objectFile, objectFileInDirectory, roleRightsFileOf } from '../../../../shared/objectPaths';
 import { metadataTypeByDirectory } from '../../../metadata/metadataObjectPaths';
-import type { SourceRef } from '../../contracts/targets';
-import { sameFile } from './projectSource';
+import { compositionSources } from './sourceOwnership';
+import type { ProjectRef, SourceRef } from '../../contracts/targets';
+import { targetKeyOf, canonicalFileUri } from '../../core/identity';
+import type { InventoryChange } from '../../contracts/inputs';
+import { fileUri, sameFile, type PreparedProjectSources } from './projectSource';
 
 export function roleRightsOwner(source: SourceRef, file: string): string | undefined {
 	if (source.kind !== 'configuration' && source.kind !== 'extension') { return; }
@@ -14,6 +17,29 @@ export function roleRightsOwner(source: SourceRef, file: string): string | undef
 
 export function isMetadataFile(file: string): boolean {
 	return /\.(xml|mdo)$|(?:^|[\\/])Roles[\\/][^\\/]+[\\/]Rights\.rights$/i.test(file);
+}
+
+export function visibleInput(project: ProjectRef, paths: PreparedProjectSources, source: SourceRef, enabled: (key: string) => boolean) {
+	if (enabled(source.key)) { return true; }
+	return paths.roots.some(target => {
+		if (!enabled(target.key) || target.format !== source.format) { return false; }
+		const { roots, unconfirmedSources } = compositionSources(project, target, paths);
+		return roots.some(root => root.key === source.key) || unconfirmedSources.has(source.key) ||
+			!roots.some(root => root.kind === 'configuration') && source.kind === 'configuration';
+	});
+}
+
+export function inventoryChange(source: SourceRef, file: string): InventoryChange | undefined {
+	if (!isInventoryDescriptor(source, file) || sameFile(source.entry, file)) { return; }
+	const kind = metadataTypeByDirectory(path.relative(source.root, file).split(path.sep)[0])!;
+	const name = path.basename(file, path.extname(file));
+	return { projectKey: source.projectKey, root: canonicalFileUri(fileUri(source.entry)), kind,
+		name: (kind + '.' + name).toLowerCase(), key: targetKeyOf(source, 'metadata', file) };
+}
+
+export function isInventoryDirectory(source: SourceRef, file: string): boolean {
+	const parts = path.relative(source.root, file).split(path.sep);
+	return !!metadataTypeByDirectory(parts[0]) && (parts.length === 1 || source.format === 'edt' && parts.length === 2);
 }
 
 export function isInventoryDescriptor(source: SourceRef, file: string): boolean {

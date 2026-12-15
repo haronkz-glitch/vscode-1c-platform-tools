@@ -1,4 +1,5 @@
 import { persistedVersion } from '../sourceVersion';
+import type { InventoryChange } from '../../contracts/inputs';
 import type { Basis } from './contracts';
 
 type Version = string | null;
@@ -6,6 +7,7 @@ type Counts = Map<Version, number>;
 interface Expectations {
 	readonly all: Counts;
 	readonly groups: Map<Version, Set<string>>;
+	readonly skips: Map<Version, Set<string>>;
 }
 interface Observation {
 	readonly counts: Counts;
@@ -24,6 +26,29 @@ export function link<K>(map: Map<K, Set<string>>, key: K, id: string, add: boole
 		if (!ids) { map.set(key, ids = new Set()); }
 		ids.add(id);
 	} else if (ids?.delete(id) && !ids.size) { map.delete(key); }
+}
+
+function observationKeys(basis?: Basis): Set<string> {
+	const keys = new Set<string>();
+	if (!basis) { return keys; }
+	for (const dep of basis.ticket.dependencies) {
+		if (!dep.inventory) { continue; }
+		const root = basis.uris.keys.get(dep.uri);
+		const add = (key: string) => keys.add(JSON.stringify([basis.ticket.projectKey, root, key]));
+		add('inventory');
+		if (!dep.usages?.length) { add('*'); }
+		for (const usage of dep.usages ?? []) {
+			switch (usage.reason) {
+				case 'all': add('*'); break;
+				case 'kind': case 'content': add(usage.reason + ':' + usage.kind); break;
+				case 'lookup':
+					if (usage.name) { add('name:' + usage.name); }
+					if (usage.key) { add('key:' + usage.key); }
+					break;
+			}
+		}
+	}
+	return keys;
 }
 
 function references(basis?: Basis): Map<string, Version[]> {
@@ -45,6 +70,8 @@ export class InputIndex {
 	readonly byUri = new Map<string, Set<string>>();
 	readonly skippedByUri = new Map<string, Set<string>>();
 	private readonly versions = new Map<string, Map<string, Expectations>>();
+	private readonly observations = new Map<string, Set<string>>();
+	private readonly skippedObservations = new Map<string, Set<string>>();
 	private readonly known = new Map<string, Observation>();
 
 	update(id: string, skip: boolean, before?: Basis, after?: Basis): void {
@@ -55,12 +82,18 @@ export class InputIndex {
 		for (const uri of after?.uris.indexed ?? []) {
 			if (!before?.uris.indexed.has(uri)) { link(reverse, uri, id, true); }
 		}
+		const observations = skip ? this.skippedObservations : this.observations;
+		if (before?.ticket.dependencies !== after?.ticket.dependencies) {
+			const old = observationKeys(before), next = observationKeys(after);
+			for (const key of old) { if (!next.has(key)) { link(observations, key, id, false); } }
+			for (const key of next) { if (!old.has(key)) { link(observations, key, id, true); } }
+		}
 		const project = (after ?? before)!.ticket.projectKey;
 		const oldRefs = references(before), newRefs = references(after);
 		for (const uri of new Set([...oldRefs.keys(), ...newRefs.keys()])) {
 			const old = oldRefs.get(uri), next = newRefs.get(uri);
-			const was = before?.observed ? old?.[0] : undefined;
-			const now = after?.observed ? next?.[0] : undefined;
+			const was = before?.observed && !before.superseded?.has(uri) ? old?.[0] : undefined;
+			const now = after?.observed && !after.superseded?.has(uri) ? next?.[0] : undefined;
 			const confirmed = Number(!!after?.confirmed && now !== undefined && now !== '') -
 				Number(!!before?.confirmed && was !== undefined && was !== '');
 			if (was !== now || confirmed) {
@@ -80,10 +113,11 @@ export class InputIndex {
 			let files = this.versions.get(project);
 			if (!files) { this.versions.set(project, files = new Map()); }
 			let file = files.get(uri);
-			if (!file) { files.set(uri, file = { all: new Map(), groups: new Map() }); }
-			if (!skip && prior?.[0] !== live?.[0]) {
-				if (prior && prior[0] !== '') { link(file.groups, prior[0], id, false); }
-				if (live && live[0] !== '') { link(file.groups, live[0], id, true); }
+			if (!file) { files.set(uri, file = { all: new Map(), groups: new Map(), skips: new Map() }); }
+			if (prior?.[0] !== live?.[0]) {
+				const groups = skip ? file.skips : file.groups;
+				if (prior && prior[0] !== '') { link(groups, prior[0], id, false); }
+				if (live && live[0] !== '') { link(groups, live[0], id, true); }
 			}
 			for (const version of prior ?? []) { if (version !== '') { count(file.all, version, -1); } }
 			for (const version of live ?? []) { if (version !== '') { count(file.all, version, 1); } }
@@ -97,10 +131,28 @@ export class InputIndex {
 		return observation?.current && observation.counts.size === 1 ? observation.counts.keys().next().value ?? undefined : undefined;
 	}
 
-	*mismatches(key: string, uri: string, actual: Version | undefined): Iterable<string> {
+	hasInventory(change: InventoryChange): boolean {
+		const key = JSON.stringify([change.projectKey, change.root, 'inventory']);
+		return this.observations.has(key) || this.skippedObservations.has(key);
+	}
+
+	observed(change: InventoryChange, skip: boolean, includeContent = true): Set<string> {
+		const { projectKey, root, name, kind, key } = change;
+		const index = skip ? this.skippedObservations : this.observations;
+		const result = new Set<string>();
+		const keys = change.contentOnly ? [] : ['*', 'kind:' + kind, 'name:' + name, 'key:' + key];
+		if (includeContent) { keys.push('content:' + kind); }
+		for (const group of keys) {
+			for (const id of index.get(JSON.stringify([projectKey, root, group])) ?? []) { result.add(id); }
+		}
+		return result;
+	}
+
+	*mismatches(key: string, uri: string, actual: Version | undefined, skip = false): Iterable<string> {
 		const file = this.versions.get(key)?.get(uri);
-		if (!file || (file.groups.size === 1 && actual !== undefined && file.groups.has(actual))) { return; }
-		for (const [version, ids] of file.groups) {
+		const groups = skip ? file?.skips : file?.groups;
+		if (!groups || (groups.size === 1 && actual !== undefined && groups.has(actual))) { return; }
+		for (const [version, ids] of groups) {
 			if (actual !== version) { yield* ids; }
 		}
 	}
@@ -129,5 +181,6 @@ export class InputIndex {
 		this.skippedByUri.clear();
 		this.versions.clear();
 		this.known.clear();
+		this.observations.clear(); this.skippedObservations.clear();
 	}
 }

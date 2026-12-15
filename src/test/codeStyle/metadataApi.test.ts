@@ -120,7 +120,13 @@ suite('Code Style: metadata API', () => {
 				await run(target(''));
 				await run(target('Document', 'Sale'));
 				const [byName, byList] = await Promise.all([run(catalog, 'direct'), run(catalog)]);
-				assert.deepEqual(byName.dependencies, byList.dependencies);
+				const filesOf = (pair: typeof byName) => pair.dependencies.map(({ uri, version, generation }) => ({ uri, version, generation }));
+				assert.deepEqual(filesOf(byName), filesOf(byList));
+				const names = (pair: typeof byName) => pair.dependencies.flatMap(dep => dep.usages?.flatMap(u =>
+					u.reason === 'lookup' && u.name ? [u.name] : []) ?? []);
+				assert.ok(names(byName).includes('role.other'));
+				assert.ok(!names(byName).includes('role.absent'));
+				assert.ok(names(byList).includes('role.absent'));
 				assert.ok(byName.dependencies.some(dep => dep.uri === canonicalFileUri(other.uri)));
 				assert.ok(!byName.dependencies.some(dep => dep.uri === canonicalFileUri(role.uri)));
 				await run(role);
@@ -137,6 +143,32 @@ suite('Code Style: metadata API', () => {
 					assert.ok(list.status === 'ready' && !list.complete && list.incomplete.key && list.incomplete.reason);
 					assert.deepEqual(list.objects.map(item => item.name), ['Other', 'Test']);
 				} finally { partial.mock.restore(); }
+				const rightsBefore = rights.mock.callCount();
+				const readers: RuleDefinition[] = ['full', 'selection'].map(id => ({ ...script, id, requires: ['metadata.roleRights'],
+					check: async ({ metadata }) => {
+						const answer = id === 'full' ? await metadata.roleRights('Role.Other') :
+							await metadata.roleRights('Role.Other', { names: ['Read'] });
+						assert.equal(answer.status, 'ready');
+						return [];
+					} }));
+				const shared = await engine.checkTarget(e.project, catalog, provider, readers,
+					{ full: effective, selection: effective }, token, () => 0);
+				assert.deepEqual(shared.pairs.map(pair => pair.status), ['completed', 'completed']);
+				assert.deepEqual(shared.pairs[0].dependencies, shared.pairs[1].dependencies);
+				assert.equal(rights.mock.callCount() - rightsBefore, 1);
+				const misses: RuleDefinition[] = ['left', 'right'].map(id => ({ ...script, id, requires: ['metadata.roleRights'],
+					check: async ({ metadata }) => {
+						const result = await metadata.roleRights('Role.' + id);
+						assert.equal(result.status, 'skipped');
+						return { status: 'skipped' };
+					} }));
+				const missed = await engine.checkTarget(e.project, catalog, provider, misses, { left: effective, right: effective }, token, () => 0);
+				for (const pair of missed.pairs) {
+					assert.equal(pair.status, 'skipped');
+					const usages = pair.dependencies.flatMap(dep => dep.usages ?? []);
+					assert.deepEqual(usages.flatMap(u => u.reason === 'lookup' ? [u.name] : []), ['role.' + pair.ruleId]);
+					assert.ok(!usages.some(u => u.reason === 'all'));
+				}
 				const second = file.replace(/([\\/])Test([\\/])/, '$1Other$2');
 				const files = [file, second];
 				const contents = await Promise.all(files.map(f => fs.readFile(f)));

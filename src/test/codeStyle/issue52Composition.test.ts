@@ -77,6 +77,12 @@ suite('Code Style #52: состав исходников', () => {
 						assert.equal(descriptions.length, count, pair.ruleId);
 					}
 					const query = host.pairs.find(pair => pair.ruleId === scripts[1].id)!;
+					const roots = query.dependencies.filter(dep => dep.inventory);
+					assert.equal(roots.length, count);
+					for (const root of roots) {
+						assert.ok(root.usages?.some(u => u.reason === 'lookup' && u.name === 'catalog.контрагенты'));
+						assert.ok(root.usages?.some(u => u.reason === 'content' && u.kind === 'CommonAttribute'));
+					}
 					assert.deepEqual(query.issues.map(issue => rangeText(text, issue.location.range)),
 						fields.filter(field => field === 'Комментарий' || field === 'Добавлено'));
 					assert.deepEqual((await run(true)).pairs, host.pairs);

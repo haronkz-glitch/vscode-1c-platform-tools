@@ -1,5 +1,5 @@
 import type * as vscode from 'vscode';
-import type { Dependency } from '../../execution/targetSources';
+import type { Dependency, ListProjection } from '../../contracts/inputs';
 import type { CodeStyleError, SourceKind, ProjectRef, TargetDescriptor } from '../../contracts/targets';
 import type { Issue, RuleArea, RuleCategory, Severity, PropertyCoverage } from '../../contracts/diagnostics';
 import type { PairResult, PairStatus } from '../types';
@@ -23,6 +23,7 @@ export interface CommitTicket {
 	readonly projectGeneration: number;
 	readonly inventoryGeneration?: number;
 	readonly dependencies: readonly Dependency[];
+	readonly projections?: readonly ListProjection[];
 	readonly cancellation: vscode.CancellationToken;
 }
 export interface AffectedPair {
@@ -61,7 +62,7 @@ export interface CoverageRoute {
 export const pairKey = (projectKey: string, ruleId: string, targetKey: string): string =>
 	JSON.stringify([projectKey, ruleId, targetKey]);
 
-export type BasisTicket = Omit<CommitTicket, 'cancellation' | 'runId' | 'sequence' | 'project'> & { project: ProjectRef };
+export type BasisTicket = Omit<CommitTicket, 'projections' | 'cancellation' | 'runId' | 'sequence' | 'project'> & { project: ProjectRef };
 
 export interface PairUris {
 	readonly target: string;
@@ -73,9 +74,11 @@ export interface PairUris {
 
 export interface Basis {
 	readonly ticket: BasisTicket;
+	readonly projections?: readonly ListProjection[];
 	readonly uris: PairUris;
 	stale: boolean;
 	observed: boolean;
+	superseded?: ReadonlySet<string>;
 	confirmed: boolean;
 	lastSequence: number;
 	order: number;

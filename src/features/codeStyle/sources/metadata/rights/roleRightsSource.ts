@@ -1,3 +1,4 @@
+import type { FileVersion } from '../../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { objectFile, roleRightsFileOf } from '../../../../../shared/objectPaths';
@@ -14,7 +15,8 @@ import { compareText } from '../../../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../../contracts/targets';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { fileUri, prepareProjectSources, sameFile } from '../../project/projectSource';
-import { completeForKind, metadataSource, resolve, stale, type Item } from '../metadataInventory';
+import { lookup } from '../composition/metadataComposition';
+import { completeForKind, metadataSource, observeLookup, stale, type Item } from '../metadataInventory';
 import { baseConfiguration } from '../../project/sourceOwnership';
 import { roleRightsCatalog, roleRightsData } from './roleRightsDto';
 import { checkCancellation } from '../../../core/sourceError';
@@ -45,7 +47,7 @@ export class RoleRightsSource {
 	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
 		private readonly inventoryRevision: (key: string) => number = () => 0) {}
 
-	async read(project: ProjectRef, target: TargetDescriptor, fileVersion: (uri: string) => Promise<string>,
+	async read(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion,
 		token: Token): Promise<RoleRightsSnapshot> {
 		const check = () => checkCancellation(token);
 		check();
@@ -62,13 +64,15 @@ export class RoleRightsSource {
 		const rightsUri = fileUri(rightsFile);
 		const rightsVersion = await fileVersion(rightsUri);
 		check();
-		const configurationVersion = await fileVersion(fileUri(source.entry));
+		const configurationVersion = await fileVersion(fileUri(source.entry), { reason: 'all' });
 		check();
 		const targetVersion = await verifyDescriptorVersion(target);
 		check();
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
 		check();
-		const stamp = JSON.stringify([runtime.jarPath, await runtimeSalt(runtime)]);
+		const runtimeVersion = await runtimeSalt(runtime);
+		this.metadata.inventory.observeRuntime(runtime.jarPath, runtimeVersion);
+		const stamp = JSON.stringify([runtime.jarPath, runtimeVersion]);
 		const catalog = await this.catalog.getOrCompute('labels', stamp, token,
 			async token => roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token)), value => value.valid);
 		check();
@@ -83,8 +87,9 @@ export class RoleRightsSource {
 		if (isDefault && !target.objectBelonging) {
 			const base = baseConfiguration(project, source, paths);
 			if (base) {
-				const version = await fileVersion(fileUri(base.entry));
+				const version = await fileVersion(fileUri(base.entry), { reason: 'version' });
 				const inventory = await this.metadata.inventory.get(project, base, version, revision, token);
+				observeLookup(fileVersion, base, inventory, 'Role.' + name);
 				nativeDefaultRole = completeForKind('Role', inventory.objectsComplete, inventory.complete) &&
 					!inventory.byName.has('role.' + name.toLowerCase());
 			}
@@ -139,7 +144,7 @@ export class RoleRightsSource {
 	}
 
 	private async extensionObjects(project: ProjectRef, source: SourceRef, target: TargetDescriptor, local: Composition,
-		catalog: Catalog, records: readonly { fullName: string }[], nativeDefaultRole: boolean, fileVersion: (uri: string) => Promise<string>, token: Token) {
+		catalog: Catalog, records: readonly { fullName: string }[], nativeDefaultRole: boolean, fileVersion: FileVersion, token: Token) {
 		const objects = [...local.objects];
 		const adopted: string[] = [];
 		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token);
@@ -150,7 +155,7 @@ export class RoleRightsSource {
 		for (const key of external) {
 			checkCancellation(token);
 			if (owners.has(key)) { continue; }
-			const item = resolve(composition, key);
+			const item = lookup(composition, fileVersion, key);
 			if (!item || !composition.roots.some(root => root.key === item.object.sourceKey && root.kind === 'configuration')) {
 				unresolved = true;
 				continue;
@@ -163,6 +168,7 @@ export class RoleRightsSource {
 		if (nativeDefaultRole) {
 			for (const { fullName, objectUri } of local.objects) {
 				if (!objectUri || !local.dependencies.has(objectUri)) { continue; }
+				lookup(composition, fileVersion, fullName);
 				const candidates = composition.layers.get(fullName.toLowerCase());
 				const item = candidates?.find(layer => layer.object.sourceKey === source.key);
 				if (!item || !isAdopted(item.target.objectBelonging) && candidates?.length === 1 && item.target.objectBelonging) { continue; }

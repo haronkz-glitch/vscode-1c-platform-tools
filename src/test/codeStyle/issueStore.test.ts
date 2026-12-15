@@ -1,3 +1,5 @@
+import type { Usage, ListProjection } from '../../features/codeStyle/contracts/inputs';
+import { inventoryChange } from '../../features/codeStyle/sources/project/metadataFilePaths';
 import * as assert from 'node:assert';
 import fs from 'node:fs/promises';
 import { mock } from 'node:test';
@@ -15,6 +17,139 @@ suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	async function observed() {
+		const { store, project, target } = e;
+		const source = sourceRoots(project)[0];
+		const root = canonicalFileUri(fileUri(source.entry));
+		const version = await persistedVersion(root);
+		const projection = (kind: string): ListProjection => Object.freeze({ uri: root, sourceKey: target.sourceKey, kind, objects: Object.freeze([]) });
+		const ticket = async (id: string, usages: Usage[], sequence = 1, projections?: ListProjection[]) => ({
+			...await e.ticket(sequence, id), projections,
+			dependencies: [{ uri: root, version, generation: store.fileGeneration(root), inventory: true as const, usages }],
+		});
+		return { source, root, version, projection, ticket };
+	}
+
+	test('Точное изменение состава, появление файла и смена только причины при одном URI', async () => {
+		const { store } = e;
+		const { source, version, projection, ticket } = await observed();
+		const catalog = projection('Catalog');
+		const file = path.join(e.dir, 'Catalogs', 'Cars.xml');
+		const change = inventoryChange(source, file)!;
+		const lookup = { reason: 'lookup', complete: true, candidates: [], name: 'catalog.goods' } as const;
+		const list = { reason: 'kind', kind: 'Catalog', local: true } as const;
+		assert.ok(await store.commit(await ticket('test-a', [list], 1, [catalog]), [e.issue()]));
+		assert.ok(await store.commit(await ticket('test-b', [lookup]), []));
+		const current = { version, complete: true, list: () => catalog, lookup: () => assert.fail('Посторонний поиск') };
+		assert.deepStrictEqual(store.invalidateDescriptor(fileUri(file), { ...change, current }), []);
+		const cars = { sourceKey: source.key, targetKey: change.key, uri: fileUri(file), kind: 'Catalog',
+			name: 'Cars', fullName: 'Catalog.Cars', displayName: 'Справочник.Автомобили' };
+		const changed = { ...current, list: () => ({ ...catalog, objects: [cars] }) };
+		assert.deepStrictEqual(store.invalidateDescriptor(fileUri(file), { ...change, current: changed }).map(p => p.ruleId), ['test-a']);
+		assert.deepStrictEqual(store.getIssues(), []);
+		let publications = 0;
+		store.onDidChangeProblems(() => publications++);
+		assert.ok(await store.commit(await ticket('test-b', [{ ...lookup, name: change.name }], 2), []));
+		assert.strictEqual(publications, 0);
+		assert.deepStrictEqual(store.invalidateDescriptor(fileUri(file), { ...change, current: {
+			...changed, lookup: () => ['Cars'],
+		} }).map(p => p.ruleId).sort(), ['test-a', 'test-b']);
+		store.removeRule('test-b', true);
+		store.removeRule('test-a', true);
+		assert.strictEqual(store.needsInventory(change), false);
+	});
+
+	for (const kind of ['CommonAttribute', 'DefinedType', 'ChartOfCharacteristicTypes']) {
+		test('Описание вне S1, защита до первой записи и адресный отзыв ' + kind, async () => {
+			const { store } = e;
+			const { source, root, ticket } = await observed();
+			const relative = kind === 'ChartOfCharacteristicTypes' ? 'ChartsOfCharacteristicTypes' : kind + 's';
+			const file = path.join(e.dir, relative, 'Hidden.xml');
+			const uri = canonicalFileUri(fileUri(file));
+			const change = { ...inventoryChange(source, file)!, contentOnly: true };
+			assert.strictEqual(change.kind, kind);
+			const content = { reason: 'content', kind } as const;
+			const done = store.beginSourceRead(root);
+			try { assert.ok(!await store.commit(await ticket('test-a', [content]), [])); } finally { done(); }
+			const reading = await ticket('test-a', [content], 2);
+			store.setDirtyKind(uri, change, true);
+			assert.ok(!await store.commit(reading, []));
+			assert.ok(!await store.commit(await ticket('test-a', [content], 3), []));
+			assert.ok(await store.commit(await ticket('test-b', [{ reason: 'kind', kind }]), []));
+			store.setDirtyKind(uri, change, false);
+			assert.ok(await store.commit(await ticket('test-a', [content], 4), [e.issue()]));
+			assert.strictEqual(store.needsInventory(change), false);
+			assert.deepStrictEqual(store.invalidateDescriptor(uri, change).map(p => p.ruleId), ['test-a']);
+			assert.deepStrictEqual(store.getIssues(), []);
+			assert.ok(await store.deactivatePair(await ticket('test-a', [content], 5)));
+			assert.deepStrictEqual(store.invalidateDescriptor(uri, change).map(p => p.ruleId), ['test-a']);
+		});
+	}
+
+	test('Подтверждение двух читателей локального списка и живого пропуска при внешней записи', async () => {
+		const { store, project } = e;
+		const { source, root, ticket, projection } = await observed();
+		assert.strictEqual(store.rootConfirmation(root, project.key), undefined);
+		const document = projection('Document');
+		const local = { reason: 'kind', kind: 'Document', local: true } as const;
+		store.setRuleRevisions(project.key, { a: 'r1', b: 'r1', c: 'r1', d: 'r1' });
+		for (const id of ['a', 'b', 'c']) {
+			const input = await ticket(id, [local], 1, [document]);
+			if (id === 'c') { assert.ok(await store.deactivatePair(input)); }
+			else { assert.ok(await store.commit(input, [e.issue(id, id)])); }
+		}
+		assert.ok(await store.commit(await ticket('d', [local, { reason: 'direct' }], 1, [document]), []));
+		const confirm = store.rootConfirmation(root, project.key)!;
+		await fs.writeFile(source.entry, '<new/>');
+		const version = await persistedVersion(root);
+		let lists = 0, comparisons = 0;
+		const after = { ...document, get objects() { comparisons++; return []; } };
+		assert.deepStrictEqual(confirm({ version, complete: true, list: () => { lists++; return after; }, lookup: () => [] })
+			.map(p => p.ruleId), ['d']);
+		assert.deepStrictEqual([lists, comparisons], [1, 1]);
+		assert.deepStrictEqual(store.getIssues().map(i => i.id), ['a', 'b']);
+		assert.strictEqual(store.knownSourceVersion(root), version);
+		assert.deepStrictEqual(await store.changedVersionUris(project.key, () => true), []);
+		const next = await ticket('d', [local], 2, [document]);
+		assert.ok((await store.commitTarget([{ ticket: { ...next, dependencies: [{ ...next.dependencies[0], version }] },
+			status: 'completed', issues: [] }]))[0].applied);
+		assert.deepStrictEqual(store.getIssues().map(i => i.id), ['a', 'b']);
+	});
+
+	for (const change of [{ ownership: ['Adopted'] }, { runtimeRevision: 2 }]) {
+		test('Локальный список не подтверждается при смене ' + Object.keys(change)[0], async () => {
+			const { source, root, ticket, projection } = await observed();
+			const object = { kind: 'Catalog', name: 'Cars', fullName: 'Catalog.Cars', displayName: 'Справочник.Cars',
+				sourceKey: source.key, targetKey: 'cars', uri: fileUri(await e.write('Catalogs/Cars.xml')) };
+			const list = { ...projection('Catalog'), objects: [object], ownership: ['Own'], runtimeRevision: 1 };
+			const input = await ticket('test-a', [{ reason: 'kind', kind: 'Catalog', local: true }], 1, [list]);
+			assert.ok(await e.store.commit(input, [e.issue()]));
+			const confirm = e.store.rootConfirmation(root, e.project.key)!;
+			const affected = confirm({ version: 'new', complete: true, list: () => ({ ...list, ...change }), lookup: () => [] });
+			assert.deepStrictEqual(affected.map(pair => pair.ruleId), ['test-a']);
+			assert.deepStrictEqual(e.store.getIssues(), []);
+		});
+	}
+
+	test('Появление необязательного файла до приёма и рассогласование пропуска до watcher', async () => {
+		const { store } = e;
+		const uri = fileUri(path.join(e.dir, 'missing.xml'));
+		const dependencies = [{ uri, version: null, generation: 0 }];
+		assert.ok(await store.deactivatePair({ ...await e.ticket(), dependencies }));
+		const pending = { ...await e.ticket(2, 'test-b'), dependencies };
+		await e.write('missing.xml');
+		assert.ok(!await store.commit(pending, []));
+		const version = await persistedVersion(uri);
+		const ticket = { ...await e.ticket(3, 'test-b'), dependencies: [{ uri, version, generation: store.fileGeneration(uri) }] };
+		assert.ok((await store.commitTarget([{ ticket, status: 'completed', issues: [] }]))[0].applied);
+		assert.deepStrictEqual(await store.changedVersionUris(e.project.key, () => true), []);
+		for (const dependencies of [[], ticket.dependencies]) {
+			const late = { ...await e.ticket(2), dependencies };
+			const [result] = await store.commitTarget([{ ticket: late, status: 'completed', issues: [e.issue()] }]);
+			assert.deepStrictEqual([result.applied, result.status], [false, 'stale']);
+		}
+	});
+
 	test('Непроверенная пара видна отдельно от замечания, полное чтение снимает причину', async () => {
 		const { project, store, target } = e;
 		const issue = e.issue();

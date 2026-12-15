@@ -1,3 +1,4 @@
+import type { FileVersion, Usage } from '../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { declaredMembers, type DeclaredMember } from '../../analysis/metadata/metadataMembers';
@@ -27,15 +28,14 @@ import { checkCancellation } from '../../core/sourceError';
 import type { MetadataSourceProvider } from './metadataSource';
 import { commonAttributeUse, effectiveProperties, identityConflict, memberTypeConflict, publicProperties, withTypeConflict } from './composition/metadataEffectiveProperties';
 import { projectProperties } from './composition/metadataPropertyProjection';
-import { confirmed, requiresGroup, type Composition } from './composition/metadataComposition';
+import { confirmed, lookup, observeDefinitions, observeRoots, requiresGroup, type Composition } from './composition/metadataComposition';
 
 type Token = vscode.CancellationToken;
-type FileVersion = (uri: string) => Promise<string>;
 const unavailable = { status: 'skipped' as const, reason: 'Объект метаданных отсутствует или неоднозначен.' };
 const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
 function memberCache<T>() {
-	return createWeakCache((_: object) => createSourceCache<string, { result: Promise<T>; uris: Set<string> }>());
+	return createWeakCache((_: object) => createSourceCache<string, { result: Promise<T>; reads: [string, Usage?][] }>());
 }
 
 export class MetadataObjectSource {
@@ -53,7 +53,7 @@ export class MetadataObjectSource {
 			const { object, representation } = description;
 			const snapshot = await composition();
 			const ref = validMetadataRef(object) ? object : object.kind + '.' + object.name;
-			const item = snapshot && resolve(snapshot, ref);
+			const item = snapshot && lookup(snapshot, fileVersion, ref);
 			const view = typeof ref === 'string' ? undefined : ref.view;
 			const group = item && snapshot && !view && requiresGroup(snapshot, item)
 				? await this.metadata.composition.readGroup(project, snapshot, item, fileVersion, token) : undefined;
@@ -76,7 +76,7 @@ export class MetadataObjectSource {
 		fileVersion: FileVersion, token: Token, consumer?: MetadataMemberConsumer, selection?: MetadataMembersSelection): Promise<MetadataMembersReadResult> {
 		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token, consumer, ref);
 		if (!composition) { return unavailable; }
-		const item = resolve(composition, ref);
+		const item = lookup(composition, fileVersion, ref);
 		if (!item) { return unavailable; }
 		const view = typeof ref === 'string' ? undefined : ref.view;
 		const combined = await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view);
@@ -160,7 +160,7 @@ export class MetadataObjectSource {
 	async documentNumberType(project: ProjectRef, target: TargetDescriptor, owner: MetadataObjectIdentity, fileVersion: FileVersion,
 		token: Token, consumer?: object): Promise<MetadataTypeDescription | undefined> {
 		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token, consumer, owner);
-		const item = composition && resolve(composition, owner);
+		const item = composition && lookup(composition, fileVersion, owner);
 		if (!composition || !item) { return {}; }
 		const group = await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, owner.view);
 		const { properties, conflicts } = effectiveProperties(group);
@@ -172,7 +172,7 @@ export class MetadataObjectSource {
 
 	private async numberingProperties(project: ProjectRef, composition: Composition, name: unknown, fileVersion: FileVersion, token: Token,
 		view?: 'local') {
-		const item = typeof name === 'string' ? resolve(composition, name) : undefined;
+		const item = typeof name === 'string' ? lookup(composition, fileVersion, name) : undefined;
 		if (!item || item.object.kind !== 'DocumentNumerator' || !view && !confirmed(composition, item)) { return {}; }
 		const group = await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view);
 		return group.ownerStatus === 'known' ? typeRecord(effectiveProperties(group).properties.documentNumerator) : {};
@@ -184,14 +184,22 @@ export class MetadataObjectSource {
 		let created = false;
 		const pending = cache.getOrCompute(key, () => {
 			created = true;
-			const uris = new Set<string>();
-			const result = read(uri => { uris.add(uri); return fileVersion(uri); });
-			return { uris, result };
+			const reads: [string, Usage?][] = [];
+			const record: FileVersion = (uri, usage) => {
+				reads.push([uri, usage]);
+				return fileVersion(uri, usage);
+			};
+			record.observe = (uri, usage) => {
+				reads.push([uri, usage]);
+				fileVersion.observe?.(uri, usage);
+			};
+			return { reads, result: read(record) };
 		});
 		if (created) { return pending.result; }
 		const result = await pending.result;
-		for (const uri of pending.uris) {
-			try { await fileVersion(uri); }
+		for (const [uri, usage] of pending.reads) {
+			if (usage && fileVersion.observe) { fileVersion.observe(uri, usage); continue; }
+			try { await fileVersion(uri, usage); }
 			catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
 		}
 		return result;
@@ -199,6 +207,9 @@ export class MetadataObjectSource {
 
 	private async commonMembers(project: ProjectRef, composition: Composition, owner: MetadataObjectIdentity,
 		fields: DeclaredMember[], fileVersion: FileVersion, token: Token, selection?: MetadataMembersSelection): Promise<void> {
+		if (selection && 'names' in selection) {
+			for (const name of selection.names) { lookup(composition, fileVersion, 'CommonAttribute.' + name); }
+		} else { observeRoots(composition, fileVersion, { reason: 'kind', kind: 'CommonAttribute' }); }
 		const groups = selection && 'names' in selection
 			? [...new Set(selection.names.map(name => name.toLowerCase()))].map(name => composition.layers.get('commonattribute.' + name))
 			: composition.layers.values();
@@ -230,7 +241,7 @@ export class MetadataObjectSource {
 			const composition = await snapshot();
 			if (!composition) { return undefined; }
 			const kind = family === 'DefinedType' ? 'DefinedType' : 'ChartOfCharacteristicTypes';
-			const item = resolve(composition, kind + '.' + name);
+			const item = lookup(composition, fileVersion, kind + '.' + name);
 			if (item && (view || confirmed(composition, item))) {
 				return { composition, item, kind, version: await fileVersion(item.object.uri) };
 			}
@@ -263,12 +274,13 @@ export class MetadataObjectSource {
 			identity: async (kind, name) => {
 				const composition = await snapshot();
 				if (!composition) { return undefined; }
-				const item = resolve(composition, kind + '.' + name);
+				const item = lookup(composition, fileVersion, kind + '.' + name);
 				return item && identity(composition, item);
 			},
 			enumerate: async kind => {
 				const composition = await snapshot();
 				if (!composition) { return { objects: [], complete: false }; }
+				observeRoots(composition, fileVersion, kind ? { reason: 'kind', kind } : { reason: 'all' });
 				const objects: MetadataObjectIdentity[] = [];
 				let complete = composition.complete && !composition.unconfirmedSources.size;
 				for (const [key, layers] of composition.layers) {
@@ -284,6 +296,7 @@ export class MetadataObjectSource {
 			embeddedDefinition: async (name, nested) => {
 				const found = await definition(name);
 				if (!found) { return undefined; }
+				observeDefinitions(found.composition, fileVersion);
 				if (nested && found.item.target.metadata?.targetVersion !== found.version) { stale(); }
 				const layers = found.composition.layers.get(found.item.object.fullName.toLowerCase());
 				return layers && layers.length > 1 ? readDefinition(found) : undefined;
@@ -306,7 +319,7 @@ export class MetadataObjectSource {
 		token: Token, consumer?: object, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult> {
 		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token, consumer, ref);
 		if (!composition) { return unavailable; }
-		const item = resolve(composition, ref);
+		const item = lookup(composition, fileVersion, ref);
 		if (!item) { return unavailable; }
 		const group = await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, typeof ref === 'string' ? undefined : ref.view);
 		if (typeof ref === 'string' && group.ownerStatus === 'ambiguous') { return unavailable; }

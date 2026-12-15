@@ -33,7 +33,10 @@ export async function fixture(e: Environment) {
 	const descriptions = new Map<string, MetadataProperties>();
 	const checks: string[] = [], reads: string[] = [];
 	const version = (uri: string) => { checks.push(uri); return persistedVersion(uri); };
-	provider.composition.snapshot = async () => snapshot;
+	provider.composition.snapshot = async (_project, _target, reader) => {
+		if (reader.observe) { await reader(fileUri(snapshot.roots[0].entry), { reason: 'version' }); }
+		return snapshot;
+	};
 	provider.read = async (_, { targetKey, uri, metadata }) => {
 		reads.push(targetKey);
 		return { kind: 'metadata', uri, version: metadata!.targetVersion!, dto: descriptions.get(targetKey) };

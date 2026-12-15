@@ -1,3 +1,8 @@
+import { createRequire } from 'node:module';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
+import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { loadSubject } from './loadSubject';
 import * as assert from 'node:assert';
 import * as fs from 'node:fs/promises';
@@ -93,6 +98,144 @@ suite('Code Style: метаданные', () => {
 	let h: Awaited<ReturnType<typeof isolatedProvider>>;
 	setup(async () => { e = await environment(); h = await isolatedProvider(e); await e.write('CommonModules/Test.xml', '<object/>'); });
 	teardown(async () => { await e.cleanup(); });
+	test('API 2: Host и Worker подтверждают отсутствие и общий список только фактическим читателям', async function () {
+		this.timeout(15000);
+		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), 1);
+		const uri = identity.canonicalFileUri(projects.fileUri(path.join(e.dir, 'Catalogs', 'Cars.xml')));
+		const definitions = [
+			['alone', 'return [];'], ['before', 'await list(); return [];'],
+			['mixed', "await list(); await optional(); return { status: 'skipped' };"],
+			['after', 'await optional(); return [];'], ['second', 'await list(); return [];'],
+			['another', "await metadata.list('Document'); return [];"],
+		];
+		const scripts = await Promise.all(definitions.map(async ([id, body]) => {
+			const definition = rule(id, { requires: ['metadata.list', 'readRelated'], minPlatformToolsVersion: '0.9.40-rev9' });
+			const file = await e.write(id + '.cjs', `module.exports = { ...${JSON.stringify(definition)},
+				async check({ metadata, readRelated }) {
+					const list = async () => {
+						const answer = await metadata.list('Catalog');
+						if (!answer.complete || answer.objects.length) throw Error('unexpected list');
+					};
+					const optional = async () => {
+						if (await readRelated(${JSON.stringify(uri)}, { optional: true }) !== undefined) throw Error('unexpected file');
+					};
+					${body}
+				}
+			};`);
+			return { id, file, script: createRequire(__filename)(file) as RuleDefinition };
+		}));
+		const bindings = new Map(scripts.map(({ id, file }) => [id,
+			{ id, kind: 'module' as const, definitionRevision: 1, path: file, fingerprint: fingerprint(file) }]));
+		const settings = Object.fromEntries(scripts.map(({ id }) => [id, effective]));
+		e.store.setRuleRevisions(e.project.key, Object.fromEntries(scripts.map(({ id }) => [id, 'r1'])));
+		const engine = new CodeStyleEngine();
+		try {
+			await pool.start();
+			for (const worker of [false, true]) {
+				for (const selected of [[scripts[1]], scripts.slice().reverse()]) {
+					const provider = new BslSourceProvider(h.provider);
+					let lists = 0, reads = 0;
+					const list = provider.listMetadata!, read = h.provider['readInventory'].bind(h.provider);
+					Object.assign(provider, { listMetadata: (...args: Parameters<typeof list>) => { lists++; return list(...args); } });
+					h.provider['readInventory'] = (...args) => { reads++; return read(...args); };
+					h.next();
+					const { pairs } = await engine.checkTarget(e.project, e.target, provider, selected.map(s => s.script), settings,
+						token, () => 0, undefined, undefined, worker ? { runId: 'inputs-' + selected.length, pool, bindings,
+							dispatch: (_token, start) => start() } : undefined);
+					h.provider['readInventory'] = read;
+					assert.deepStrictEqual(pairs.map(p => p.error), selected.map(() => undefined));
+					assert.deepStrictEqual([reads, lists], [1, selected.length === 1 ? 1 : 2]);
+					const projection = pairs.find(p => p.ruleId === 'before')!.projections![0];
+					assert.ok(Object.isFrozen(projection.objects));
+					for (const pair of pairs) {
+						const { ruleId, dependencies, projections, status } = pair;
+						const optional = ruleId === 'after' || ruleId === 'mixed';
+						const listed = ['before', 'second', 'mixed', 'another'].includes(ruleId);
+						assert.strictEqual(status, ruleId === 'mixed' ? 'skipped' : 'completed');
+						assert.deepStrictEqual(dependencies.filter(dep => dep.uri === uri), optional ? [{ uri, version: null, generation: 0 }] : []);
+						assert.strictEqual(dependencies.length, Number(optional) + Number(listed));
+						assert.strictEqual(projections?.[0]?.kind, listed ? ruleId === 'another' ? 'Document' : 'Catalog' : undefined);
+						if (listed && ruleId !== 'another') { assert.strictEqual(projections?.[0], projection); }
+						if (worker && selected.length > 1) {
+							const ticket = { ...await e.ticket(1, ruleId), dependencies, projections };
+							assert.ok(status === 'skipped' ? await e.store.deactivatePair(ticket) : await e.store.commit(ticket, []));
+						}
+					}
+				}
+			}
+			await e.write('Catalogs/Cars.xml');
+			assert.deepStrictEqual(e.store.invalidateUri(uri).map(p => p.ruleId).sort(), ['after', 'mixed']);
+		} finally { await pool.dispose(); }
+	});
+
+	async function fiveSources() {
+		for (const name of ['e1', 'e2', 'e3', 'e4']) {
+			const dir = path.join(e.root, name);
+			await fs.mkdir(dir);
+			await fs.writeFile(path.join(dir, 'Configuration.xml'), '<configuration/>');
+			e.project.layout.extensions.push({ dir, name, format: 'designer', isExtension: true });
+			h.tree.sources.push({ ...h.tree.sources[0], id: name, label: name, kind: 'extension',
+				metadataRootRelativePath: name, configurationXmlRelativePath: name + '/Configuration.xml', groups: [] });
+		}
+		const roots = projects.sourceRoots(e.project);
+		const reads: (readonly string[] | undefined)[] = [];
+		const read = h.provider['readInventory'].bind(h.provider);
+		h.provider['readInventory'] = (...args) => { reads.push(args[1].sourceKeys); return read(...args); };
+		const get = async (index: number, revision = 0) => h.provider.inventory.get(e.project, roots[index],
+			await versions.persistedVersion(projects.fileUri(roots[index].entry)), revision, token);
+		return { roots, reads, get };
+	}
+
+	for (const selected of [[0, 2, 4], [0, 1, 2]]) {
+		test('S1 сохраняет общее перечисление при дозагрузке двух расширений, выбор ' + selected, async () => {
+			const { roots, reads, get } = await fiveSources();
+			const sourceKeys = selected.map(index => roots[index].key);
+			const initial = await h.provider.enumerate(e.project, { sourceKeys }, token);
+			assert.deepStrictEqual(initial.targets.filter(t => t.isSourceRoot).map(t => t.sourceKey), sourceKeys);
+			for (let i = 0; i < roots.length; i++) {
+				const local = await get(i);
+				assert.ok(local.complete && local.objectsComplete);
+				assert.strictEqual(local.root?.object.sourceKey, roots[i].key);
+				assert.strictEqual(await get(i), local);
+			}
+			assert.deepStrictEqual(reads, [sourceKeys, ...roots.filter(root => !sourceKeys.includes(root.key)).map(root => [root.key])]);
+			assert.deepStrictEqual((await h.provider.fullInventoryCovering(e.project, sourceKeys, 0))?.targets, initial.targets);
+		});
+	}
+
+	test('S1 сохраняет остальные корни при смене версии, ошибке и неполной дозагрузке', async () => {
+		const { roots, reads, get } = await fiveSources();
+		const sourceKeys = roots.slice(0, 3).map(root => root.key);
+		await h.provider.enumerate(e.project, { sourceKeys }, token);
+		await fs.writeFile(roots[1].entry, '<configuration changed="true"/>');
+		assert.ok((await get(1)).complete);
+		h.setLoad(async () => { throw new Error('failure'); });
+		await assert.rejects(get(3), { code: 'sourceReadFailed' });
+		h.setLoad(async () => ({ ...h.tree, sources: [] }));
+		assert.strictEqual((await get(4)).complete, false);
+		assert.ok((await get(0)).complete && (await get(2)).complete);
+		assert.deepStrictEqual(reads, [sourceKeys, [roots[1].key], [roots[3].key], [roots[4].key]]);
+		h.setLoad(async () => h.tree);
+		assert.ok((await get(0, h.next())).complete);
+		assert.strictEqual(reads.length, 5);
+		await assert.rejects(get(0), { code: 'staleSource' });
+	});
+
+	test('S1 не восстанавливает старое перечисление поверх нового во время дозагрузки', async () => {
+		const { roots, reads, get } = await fiveSources();
+		await h.provider.enumerate(e.project, { sourceKeys: [roots[0].key, roots[1].key] }, token);
+		const entered = deferred<void>(), release = deferred<void>();
+		h.setLoad(async () => { entered.resolve(); await release.promise; return h.tree; });
+		const pending = get(2);
+		await entered.promise;
+		h.setLoad(async () => h.tree);
+		const sourceKeys = [roots[3].key, roots[4].key];
+		try { await h.provider.enumerate(e.project, { sourceKeys }, token); } finally { release.resolve(); }
+		assert.ok((await pending).complete && (await get(3)).complete && (await get(4)).complete);
+		assert.strictEqual(reads.length, 3);
+		assert.ok(await h.provider.fullInventoryCovering(e.project, sourceKeys, 0));
+	});
+
 	for (const mode of ['повтор', 'другой проект', 'новая ревизия']) {
 		test('F2: перечисление после отмены последнего читателя, ' + mode, async () => {
 			const { provider, tree } = h;

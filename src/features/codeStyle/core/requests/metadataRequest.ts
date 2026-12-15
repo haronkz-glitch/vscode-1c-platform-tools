@@ -64,6 +64,10 @@ export function validTypeDescription(description: unknown): description is Metad
 export type MetadataRequest = Extract<SourceRequest, { kind: 'listMetadata' | 'readMetadataProperties' | 'readMetadataRelations' |
 	'readMetadataOwner' | 'readMetadataMembers' | 'resolveMetadataType' }>;
 
+export function roleRequestKey(ref?: MetadataObjectRef): string {
+	return 'role:' + JSON.stringify(typeof ref === 'string' ? ref.toLowerCase() : ref ? [ref.sourceKey, ref.targetKey, ref.view] : null);
+}
+
 export function metadataRequestKey(request: SourceRequest): string | undefined {
 	const ref = (value: MetadataObjectRef) => typeof value === 'string' ? value.toLowerCase() : [value.sourceKey, value.targetKey, value.view];
 	const unique = (values: readonly string[]) => [...new Set(values)].sort();

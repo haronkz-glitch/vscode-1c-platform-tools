@@ -6,7 +6,13 @@ import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import * as sourceError from '../../features/codeStyle/core/sourceError';
-import { deferred, environment, type Environment, rule } from './helpers';
+import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
+import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
+import { metadataRuntime, metadataWriter } from './roleRightsFormats';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { deferred, environment, type Environment, rule, token, effective } from './helpers';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -44,10 +50,13 @@ suite('Code Style: события', () => {
 	let fingerprintGate: Promise<void> | undefined;
 	let markerError: string | undefined;
 	let newDirectory: string | undefined;
+	let directoryStat: (() => Promise<void>) | undefined;
+	let textDocuments: vscode.TextDocument[];
 	let cancelledRules: string[][];
 	let settingsEvents: string[];
 	let rules: RuleRegistry;
-	let createEvents: (rules: RuleRegistry, modes?: CheckModeProjects) => CodeStyleEvents;
+	let createEvents: (rules: RuleRegistry, modes?: CheckModeProjects,
+		refine?: ConstructorParameters<typeof CodeStyleEvents>[6]) => CodeStyleEvents;
 	let queue: ScanScheduler;
 	let settings: SettingsProvider;
 	let auto: boolean;
@@ -83,6 +92,8 @@ suite('Code Style: события', () => {
 		fingerprintGate = undefined;
 		markerError = undefined;
 		newDirectory = undefined;
+		directoryStat = undefined;
+		textDocuments = [];
 		cancelledRules = [];
 		settingsEvents = [];
 		const noEvent = () => new vscode.Disposable(() => undefined);
@@ -105,10 +116,11 @@ suite('Code Style: события', () => {
 			cancelRules: (_root: string, ids: string[]) => cancelledRules.push(ids),
 			schedule: (...scope: unknown[]) => { scopes.push(scope); }, scheduleSource: (...scope: unknown[]) => { scopes.push(scope); }, schedulePairs: (...scope: unknown[]) => { scopes.push(scope); } } as unknown as ScanScheduler;
 		const workspace = Object.create(vscode.workspace);
-		Object.defineProperties(workspace, Object.fromEntries(Object.entries({ textDocuments: [], workspaceFolders: [],
-			fs: { stat: async (uri: vscode.Uri) => ({
-				type: uri.fsPath === newDirectory ? vscode.FileType.Directory : vscode.FileType.File, ctime: 10, mtime: 20,
-			}) },
+		Object.defineProperties(workspace, Object.fromEntries(Object.entries({ textDocuments, workspaceFolders: [],
+			fs: { stat: async (uri: vscode.Uri) => {
+				if (directoryStat) { await directoryStat(); }
+				return { type: uri.fsPath === newDirectory ? vscode.FileType.Directory : vscode.FileType.File, ctime: 10, mtime: 20 };
+			} },
 			onDidChangeTextDocument: dirty.event, onDidSaveTextDocument: saved.event,
 			onDidCloseTextDocument: noEvent, onDidDeleteFiles: noEvent, onDidRenameFiles: renamed.event, onDidChangeConfiguration: configuration.event,
 			createFileSystemWatcher: () => ({ onDidChange: watcher.event, onDidCreate: created.event, onDidDelete: deleted.event, dispose: () => undefined }),
@@ -147,7 +159,8 @@ suite('Code Style: события', () => {
 		const projectEvents = await loadSubject('core/eventProjects.ts', dependencies);
 		const subject = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>(
 			'core/events.ts', { ...dependencies, './eventProjects': projectEvents });
-		createEvents = (registry, modes) => new subject.CodeStyleEvents(registry, settings, e.store, queue, event => settingsEvents.push(event.projectKey), modes);
+		createEvents = (registry, modes, refine) => new subject.CodeStyleEvents(registry, settings, e.store, queue,
+			event => settingsEvents.push(event.projectKey), modes, refine);
 		events = createEvents(rules);
 		await settle();
 		assert.deepStrictEqual(scopes, [[e.root]]);
@@ -160,6 +173,364 @@ suite('Code Style: события', () => {
 		}
 		await e.cleanup();
 	});
+	async function hiddenInput(extension = false) {
+		const dir = extension ? path.join(e.dir, 'Extra') : e.dir;
+		const project = extension ? { ...e.project, layout: { ...e.project.layout, extensions: [
+			{ dir, name: 'Extra', format: 'designer' as const, isExtension: true },
+		] } } : e.project;
+		if (extension) {
+			await e.write('Extra/Configuration.xml');
+			projectsNow = [project];
+			layoutChanged.fire();
+			await settle();
+		}
+		const entry = path.join(dir, 'Configuration.xml');
+		const source = projects.sourceForFile(project, entry)!;
+		if (extension) { e.store.applySourceScope(project.key, new Set([source.key])); }
+		const root = projects.fileUri(entry);
+		const version = await persistedVersion(root);
+		const uri = vscode.Uri.file(path.join(dir, 'DefinedTypes', 'Inner.xml'));
+		const ticket = async (sequence: number, id = 'test-a') => ({ ...await e.ticket(sequence, id), project,
+			dependencies: [{ uri: root, version, generation: e.store.fileGeneration(root), inventory: true as const,
+				usages: [{ reason: 'content' as const, kind: 'DefinedType' }] }] });
+		scopes.length = 0;
+		return { project, uri, ticket, root, version, source };
+	}
+
+	for (const save of [true, false]) {
+		test('Первая пара с dirty при включении ждёт очистки без повторного назначения, сохранение ' + save, async () => {
+			const { project, uri, ticket } = await hiddenInput();
+			const activate = (active: boolean) => events.applySourceSettings(project.key,
+				{ ...settings.safeRead(e.root), disabledSources: active ? [] : [e.target.sourceKey] }, project);
+			const change = (isDirty: boolean) => {
+				const document = { uri, isDirty } as vscode.TextDocument;
+				textDocuments.splice(0, textDocuments.length, document);
+				if (save && !isDirty) { saved.fire(document); }
+				else { dirty.fire({ document } as vscode.TextDocumentChangeEvent); }
+			};
+			const commit = async (sequence: number) => (await e.store.commitTarget([{
+				ticket: await ticket(sequence), status: 'completed', issues: [e.issue()],
+			}]))[0].applied;
+			activate(false);
+			change(true);
+			activate(true);
+			await settle();
+			scopes.length = 0;
+			let retries = 0;
+			e.store.onDidChangeBeforeCommit(() => retries++);
+			assert.ok(!await commit(1));
+			assert.ok(!await commit(2));
+			await settle();
+			assert.deepStrictEqual([retries, scopes], [0, []]);
+			change(false);
+			await settle();
+			const pairs = () => scopes.filter(scope => Array.isArray(scope[1]));
+			assert.deepStrictEqual(pairs(), [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], e.target.sourceKey]]);
+			assert.ok(await commit(3));
+			change(true);
+			assert.deepStrictEqual(e.store.getIssues(), []);
+			activate(false);
+			change(false);
+			await settle();
+			activate(true);
+			await settle();
+			assert.ok(await commit(4));
+		});
+	}
+
+	for (const directory of [true, false]) {
+		test('Ошибка чтения отключённого CFE, барьер и атомарный отзыв, каталог ' + directory, async () => {
+			const { project, uri, ticket } = await hiddenInput(true);
+			const { store } = e;
+			const [active] = projects.sourceRoots(project);
+			const gate = deferred<void>();
+			if (directory) {
+				directoryStat = async () => { await gate.promise; throw Object.assign(new Error('denied'), { code: 'EACCES' }); };
+			} else { unreadable = true; fingerprintGate = gate.promise; }
+			assert.ok(await store.commit(await ticket(1), [e.issue()]));
+			const pending = await ticket(2, 'test-b');
+			const revision = store.inventoryRevision(project.key);
+			const states: [number, boolean][] = [];
+			store.onDidChange(event => {
+				if (event.reason !== 'invalidate') { return; }
+				const code = directory ? 'sourceInventoryUnavailable' : 'sourceReadFailed';
+				states.push([store.getIssues().length, store.coverageErrors(project, [active], [rule()]).some(error => error.code === code)]);
+			});
+			const work = events['changedFile'](directory ? vscode.Uri.file(path.dirname(uri.fsPath)) : uri, directory);
+			try {
+				assert.ok(events.isReadingFile(project.key));
+				assert.strictEqual(store.inventoryRevision(project.key), revision);
+				assert.ok(!await store.commit(pending, []));
+			} finally { gate.resolve(); await work; }
+			assert.ok(!events.isReadingFile(project.key));
+			assert.ok(store.inventoryRevision(project.key) > revision);
+			assert.deepStrictEqual(states, [[0, true]]);
+			assert.deepStrictEqual(scopes, []);
+		});
+	}
+
+	for (const operation of ['create', 'save', 'delete']) {
+		test('Дескриптор другого вида сохраняет читателя только при подтверждённой полноте, ' + operation, async () => {
+			const { project, ticket } = await hiddenInput();
+			const root = await ticket(1);
+			const dependencies = [{ ...root.dependencies[0], usages: [{ reason: 'kind' as const, kind: 'Catalog' }] }];
+			let complete = true, slices = 0;
+			events.dispose();
+			events = createEvents(rules, undefined, async () => {
+				slices++;
+				return { complete, version: dependencies[0].version, list: () => undefined, lookup: () => [] };
+			});
+			await settle();
+			assert.ok(await e.store.commit({ ...root, dependencies }, [e.issue()]));
+			assert.ok(await e.store.commit(await e.ticket(1, 'test-b'), [e.issue('text', 'test-b')]));
+			for (const name of ['One', 'Two']) {
+				const file = vscode.Uri.file(path.join(e.dir, 'Documents', name + '.xml'));
+				if (operation === 'delete') { await events['deleted'](file); }
+				else { await events['changedFile'](file, operation === 'create'); }
+				assert.deepStrictEqual(e.store.getIssues().map(i => i.id).sort(), complete ? ['one', 'text'] : ['text']);
+				complete = false;
+			}
+			assert.strictEqual(slices, 2);
+			assert.ok(!events.isReadingFile(project.key));
+		});
+	}
+
+	for (const enabled of [false, true]) {
+		test('Отключённое расширение поставляет общий реквизит, автопроверка ' + enabled, async () => {
+			auto = enabled;
+			const { project, root, source, version: rootVersion } = await hiddenInput(true);
+			const uri = vscode.Uri.file(path.join(source.root, 'CommonAttributes', 'Hidden.xml'));
+			const input = { uri: root, version: rootVersion, generation: 0, inventory: true } as const;
+			events.dispose();
+			events = createEvents(rules, undefined, async () => ({
+				version: rootVersion, complete: true, list: () => undefined, lookup: () => [],
+			}));
+			await settle();
+			e.store.applySourceScope(project.key, new Set([source.key]));
+			const dependent = async (sequence: number) => ({ ...await e.ticket(sequence), project, dependencies: [
+				{ ...input, usages: [{ reason: 'content' as const, kind: 'CommonAttribute' }] },
+			] });
+			scopes.length = 0;
+			const gate = deferred<void>();
+			fingerprintGate = gate.promise;
+			const pending = await dependent(1);
+			watcher.fire(uri);
+			try {
+				assert.ok(events.isReadingFile(project.key));
+				assert.ok(!await e.store.commit(pending, []));
+			} finally { gate.resolve(); }
+			await settle();
+			scopes.length = 0;
+			assert.ok(await e.store.commit(await dependent(2), [e.issue()]));
+			assert.ok(await e.store.commit({ ...await e.ticket(2, 'test-b'), project, dependencies: [
+				{ ...input, usages: [{ reason: 'kind', kind: 'Catalog' }] },
+			] }, [e.issue('independent', 'test-b')]));
+			version = 'saved';
+			watcher.fire(uri);
+			await settle();
+			watcher.fire(uri);
+			await settle();
+			assert.deepStrictEqual(e.store.getIssues().map(issue => issue.id), ['independent']);
+			assert.deepStrictEqual(scopes, enabled ? [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], e.target.sourceKey]] : []);
+		});
+	}
+
+	test('Скрытый Inner в отключённом CFE отзывает только читателя Outer при откате и записи', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(60_000);
+		const runtime = metadataRuntime(e.root, jar);
+		try {
+			const { project, source, uri } = await hiddenInput(true);
+			await metadataWriter(e.write, 'designer')('Configuration', 'Configuration', 1);
+			const write = metadataWriter((file, text) => e.write('Extra/' + file, text?.replace('<MetaDataObject ',
+				'<MetaDataObject xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" ')), 'designer');
+			const own = '<ObjectBelonging>Own</ObjectBelonging>';
+			await write('Configuration', 'Configuration', 2,
+				'<Catalog>Goods</Catalog><DefinedType>Outer</DefinedType><DefinedType>Inner</DefinedType>',
+				'<ObjectBelonging>Adopted</ObjectBelonging>');
+			await write('Catalog', 'Goods', 3,
+				'<Attribute uuid="00000000-0000-4000-8000-000000000006"><Properties><Name>Value</Name>' + own +
+				'<Type><v8:TypeSet>cfg:DefinedType.Outer</v8:TypeSet></Type></Properties></Attribute>', own);
+			await write('DefinedType', 'Outer', 4, '', own + '<Type><v8:TypeSet>cfg:DefinedType.Inner</v8:TypeSet></Type>');
+			const inner = (type: string) => write('DefinedType', 'Inner', 5, '', own + '<Type><v8:Type>' + type + '</v8:Type></Type>');
+			await inner('xs:string');
+			const { store } = e;
+			const provider = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root), key => store.inventoryRevision(key));
+			const bsl = new BslSourceProvider(provider, provider.queryMetadata);
+			const engine = new CodeStyleEngine();
+			events.dispose();
+			events = createEvents(rules, undefined, (project, source, revision) => provider.inventory.slice(project, source, revision, token));
+			await settle();
+			store.applySourceScope(project.key, new Set([source.key]));
+			assert.ok(await store.commit({ ...await e.ticket(1, 'test-b'), project }, [e.issue('text', 'test-b')]));
+			const run = async (sequence: number, expected: string) => {
+				const probe = rule('test-a', { requires: ['metadata.members'], minPlatformToolsVersion: '0.9.40-rev9',
+					async check({ metadata }) {
+						const answer = await metadata.members('Catalog.Goods', { select: 'types', names: ['Value'] });
+						assert.ok(answer.status === 'ready' && 'fields' in answer);
+						const type = answer.fields[0].alternatives[0].member?.type;
+						assert.deepStrictEqual(type?.alternatives.map(value => value.name), [expected]);
+						return [];
+					} });
+				const { pairs: [pair] } = await engine.checkTarget(project, e.target, bsl, [probe], { 'test-a': effective },
+					token, uri => store.fileGeneration(uri));
+				assert.strictEqual(pair.status, 'completed', JSON.stringify(pair.error));
+				assert.ok(pair.dependencies.some(dep => dep.uri === identity.canonicalFileUri(projects.fileUri(source.entry)) &&
+					dep.usages?.some(u => u.reason === 'content' && u.kind === 'DefinedType')));
+				assert.ok(!pair.dependencies.some(dep => dep.uri === identity.canonicalFileUri(uri.toString())));
+				const ticket = { ...await e.ticket(sequence), project, dependencies: pair.dependencies };
+				assert.ok((await store.commitTarget([{ ticket, status: 'completed', issues: [e.issue(expected)] }]))[0].applied);
+			};
+			await run(1, 'xs:string');
+			for (const save of [false, true]) {
+				scopes.length = 0;
+				dirty.fire({ document: { uri, isDirty: true } } as vscode.TextDocumentChangeEvent);
+				assert.deepStrictEqual(store.getIssues().map(issue => issue.id), ['text']);
+				if (save) { await inner('xs:decimal'); }
+				version = await persistedVersion(uri.toString());
+				await events['changedFile'](uri);
+				assert.deepStrictEqual(scopes, [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], e.target.sourceKey]]);
+				await run(save ? 3 : 2, save ? 'xs:decimal' : 'xs:string');
+			}
+			assert.deepStrictEqual(store.getIssues().map(issue => issue.id).sort(), ['text', 'xs:decimal']);
+		} finally {
+			runtime.mock.restore();
+			await stopMdSparrowResidents();
+		}
+	});
+
+	test('Внешняя запись корня подтверждает один список у нескольких модулей через S1', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(60_000);
+		const { project, store } = e;
+		const runtime = metadataRuntime(e.root, jar);
+		try {
+			const write = metadataWriter(e.write, 'designer');
+			const documents = '<Document>Sale</Document>';
+			const entry = await write('Configuration', 'Configuration', 1, documents);
+			await write('Document', 'Sale', 2);
+			const root = vscode.Uri.file(entry);
+			const metadata = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root), key => store.inventoryRevision(key));
+			const bsl = new BslSourceProvider(metadata);
+			const file = await e.write('CommonModules/Second/Ext/Module.bsl');
+			const { targets } = await bsl.enumerate(project, { files: [e.target.uri, projects.fileUri(file)] }, token);
+			assert.strictEqual(targets.length, 2);
+			const engine = new CodeStyleEngine();
+			const definitions = ['test-a', 'test-b'].map(id => rule(id, { requires: ['metadata.list'], async check({ metadata }) {
+				const result = await metadata.list('Document');
+				assert.ok(result.status === 'ready' && result.complete);
+				assert.deepStrictEqual(result.objects.map(item => item.name), ['Sale']);
+				return [];
+			} }));
+			let slices = 0, reads = 0;
+			const read = metadata['readInventory'].bind(metadata);
+			metadata['readInventory'] = (...args) => { reads++; return read(...args); };
+			events.dispose();
+			auto = false;
+			events = createEvents(rules, undefined, (project, source, revision) => {
+				slices++;
+				return metadata.inventory.slice(project, source, revision, token);
+			});
+			await settle();
+			scopes.length = 0;
+			const run = async (target: typeof e.target, sequence: number) => {
+				const result = await engine.checkTarget(project, target, bsl, definitions, { 'test-a': effective, 'test-b': effective },
+					token, uri => store.fileGeneration(uri));
+				const entries = await Promise.all(result.pairs.map(async pair => {
+					assert.strictEqual(pair.status, 'completed', JSON.stringify(pair.error));
+					assert.ok(pair.projections?.length);
+					const ticket = store.ticket({ ...await e.ticket(sequence, pair.ruleId), target, sourceVersion: pair.sourceVersion,
+						dependencies: pair.dependencies, projections: pair.projections });
+					const issue = e.issue(target.targetKey + pair.ruleId, pair.ruleId);
+					return { ticket, status: pair.status, issues: [{ ...issue, targetKey: target.targetKey,
+						location: { ...issue.location, uri: target.uri } }] };
+				}));
+				assert.ok((await store.commitTarget(entries)).every(result => result.applied));
+				return entries[0].ticket.projections![0];
+			};
+			const first = await run(targets[0], 1);
+			assert.strictEqual(await run(targets[1], 1), first);
+			const before = store.getIssues();
+			assert.strictEqual(before.length, 4);
+			let publications = 0;
+			store.onDidChangeProblems(() => publications++);
+			assert.deepStrictEqual([reads, slices], [1, 0]);
+			await write('Catalog', 'Cars', 3);
+			await write('Configuration', 'Configuration', 1, documents + '<Catalog>Cars</Catalog>');
+			version = await persistedVersion(root.toString());
+			await events['changedFile'](root);
+			assert.deepStrictEqual([reads, slices], [2, 1]);
+			assert.strictEqual(store.knownSourceVersion(root.toString()), version);
+			assert.deepStrictEqual(await store.changedVersionUris(project.key, () => true), []);
+			watcher.fire(root);
+			await settle();
+			assert.deepStrictEqual(store.getIssues(), before);
+			assert.deepStrictEqual([publications, scopes, reads, slices], [0, [], 2, 1]);
+			const fresh = await run(targets[0], 2);
+			assert.deepStrictEqual(fresh.objects, first.objects);
+			assert.deepStrictEqual(store.getIssues(), before);
+			assert.deepStrictEqual([publications, reads, slices], [0, 2, 1]);
+			const extra = vscode.Uri.file(await write('Document', 'Other', 4));
+			version = await persistedVersion(extra.toString());
+			const gate = deferred<void>();
+			fingerprintGate = gate.promise;
+			const pending = events['changedFile'](extra, true);
+			const [source] = projects.sourceRoots(project);
+			const generation = store.inventoryRevision(project.key);
+			const get = mock.method(metadata.inventory, 'get');
+			try {
+				await metadata.inventory.get(project, source, await persistedVersion(root.toString()), generation, token);
+				get.mock.resetCalls();
+				const beforeEvent = reads;
+				gate.resolve();
+				await pending;
+				assert.deepStrictEqual([get.mock.callCount(), reads - beforeEvent, slices], [0, 0, 2]);
+				assert.deepStrictEqual(store.getIssues(), before);
+			} finally { gate.resolve(); get.mock.restore(); }
+			store.removeRule('test-a', true);
+			store.removeRule('test-b', true);
+			const count = reads;
+			version = 'another';
+			await events['changedFile'](root);
+			assert.deepStrictEqual([reads, slices], [count, 2]);
+		} finally {
+			runtime.mock.restore();
+			await stopMdSparrowResidents();
+		}
+	});
+
+	test('Внешняя обработка получает данные отключённого CF, независимый проект EDT не наблюдается', async () => {
+		const processor = { dir: path.join(e.root, 'External'), format: 'designer' as const,
+			kind: 'processor' as const, name: 'Reader', file: 'Reader' };
+		const editor = { dir: path.join(e.root, 'Other'), format: 'edt' as const, name: 'Other', isExtension: false };
+		const project = { ...e.project, layout: { ...e.project.layout, processors: [processor], others: [editor] } };
+		projectsNow = [project];
+		layoutChanged.fire();
+		await settle();
+		const roots = projects.sourceRoots(project);
+		const enabled = roots.find(source => source.kind === 'processor')!;
+		e.store.applySourceScope(project.key, new Set(roots.filter(source => source !== enabled).map(source => source.key)));
+		const before = e.store.inventoryRevision(project.key);
+		const edt = roots.find(source => source.format === 'edt')!;
+		await events['changedFile'](vscode.Uri.file(path.join(edt.root, 'Catalogs', 'Goods', 'Goods.mdo')));
+		assert.deepStrictEqual([fingerprints, e.store.inventoryRevision(project.key)], [0, before]);
+		await events['changedFile'](vscode.Uri.file(path.join(e.dir, 'Catalogs', 'Goods.xml')));
+		assert.deepStrictEqual([fingerprints, e.store.inventoryRevision(project.key)], [1, before + 1]);
+	});
+
+	test('Полностью отключённые цели без читателей не требуют отпечатка или ревизии', async () => {
+		e.store.applySourceScope(e.project.key, new Set([e.target.sourceKey]));
+		const before = e.store.inventoryRevision(e.project.key);
+		const uri = vscode.Uri.file(path.join(e.dir, 'Catalogs', 'Cars.xml'));
+		created.fire(uri);
+		watcher.fire(uri);
+		deleted.fire(uri);
+		await settle();
+		assert.deepStrictEqual([fingerprints, e.store.inventoryRevision(e.project.key), scopes], [0, before, []]);
+	});
+
 	test('#53 EDT: изменение только Base-Project и имени базы обновляет поколение раскладки', async () => {
 		const edt = (name: string, isExtension = false) => ({ dir: path.join(e.dir, name), format: 'edt' as const, name, isExtension });
 		e.project.layout.others.push(edt('A'), edt('B'), edt('Other'));

@@ -73,7 +73,7 @@ export function typeCompositions(raw: unknown): MetadataTypeComposition[] {
 	});
 }
 
-function typeName(name: string): { canonicalName: string; kind: MetadataDeclarationKind; definition?: MetadataDeclaredType['definition'] } {
+export function typeName(name: string): { canonicalName: string; kind: MetadataDeclarationKind; definition?: MetadataDeclaredType['definition'] } {
 	const canonical = names.get(name.toLowerCase());
 	if (canonical) {
 		return { canonicalName: canonical, kind: canonical === 'cfg:AnyIBRef' ? 'broadReference' :

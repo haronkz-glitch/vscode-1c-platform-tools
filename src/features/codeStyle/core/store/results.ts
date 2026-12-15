@@ -287,6 +287,11 @@ export class Results {
 		if (after && context) { this.issueIndex.include(id, changes.buckets); }
 	}
 
+	replaceBasis(id: string, basis: Basis): void {
+		const pair = this.pairs.get(id);
+		if (pair) { this.pairs.set(id, { ...pair, basis }); }
+	}
+
 	reserve(id: string, basis: Basis, changes: Changes): void {
 		changes.include(basis);
 		this.issueIndex.include(id, changes.order ??= new Map());

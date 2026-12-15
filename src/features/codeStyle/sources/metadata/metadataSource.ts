@@ -1,3 +1,4 @@
+import type { FileVersion } from '../../contracts/inputs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { COMMON_MODULES_DIRECTORY, objectFileInDirectory } from '../../../../shared/objectPaths';
@@ -20,7 +21,7 @@ import {
 } from '../project/projectSource';
 import { RoleRightsSource } from './rights/roleRightsSource';
 import { baseConfiguration, bslSource } from '../project/sourceOwnership';
-import { MetadataInventory, resolve } from './metadataInventory';
+import { MetadataInventory, observeLookup, resolve, stale } from './metadataInventory';
 import { MetadataComposition } from './composition/metadataComposition';
 import { MetadataConsumers } from './composition/metadataConsumers';
 import { MetadataObjectSource } from './metadataObjectSource';
@@ -130,6 +131,34 @@ export class MetadataSourceProvider implements SourceProvider {
 		if (!inventory?.complete || revision !== this.inventoryRevision(project.key)) { return undefined; }
 		const selected = new Set(sourceKeys);
 		return { ...inventory, targets: inventory.targets.filter(target => selected.has(target.sourceKey)) };
+	}
+
+	async sourceInventory(project: ProjectRef, key: string, version: string, revision: number,
+		token: vscode.CancellationToken): Promise<SourceInventory> {
+		const verify = () => {
+			if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+			if (revision !== this.inventoryRevision(project.key)) { stale(); }
+		};
+		const sourceKeys = [key];
+		verify();
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const snapshot = this.fullInventories.get(project);
+			const inventory = await this.fullInventoryCovering(project, sourceKeys, revision);
+			verify();
+			if (snapshot !== this.fullInventories.get(project)) { continue; }
+			if (inventory?.targets.some(item => item.isSourceRoot && item.sourceKey === key &&
+				item.metadata?.configurationVersion === version)) { return inventory; }
+			if (!attempt && (!snapshot || snapshot.revision !== revision ||
+				snapshot.sourceKeys?.size === 1 && snapshot.sourceKeys.has(key))) {
+				const result = await this.enumerate(project, { sourceKeys }, token);
+				verify();
+				return result;
+			}
+			break;
+		}
+		const result = await this.readInventory(project, { sourceKeys }, token);
+		verify();
+		return result;
 	}
 
 	private async readInventory(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
@@ -327,7 +356,7 @@ export class MetadataSourceProvider implements SourceProvider {
 	}
 
 	async readCommonModuleFlags(project: ProjectRef, module: TargetDescriptor, name: string, uri: string,
-		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken) {
+		fileVersion: FileVersion, token: vscode.CancellationToken) {
 		const paths = prepareProjectSources(project);
 		const source = bslSource(project, module, paths);
 		const file = filePath(uri);
@@ -351,11 +380,11 @@ export class MetadataSourceProvider implements SourceProvider {
 	}
 
 	private async readCommonModule(project: ProjectRef, source: SourceRef, name: string, file: string,
-		fileVersion: (uri: string) => Promise<string>, token: vscode.CancellationToken) {
+		fileVersion: FileVersion, token: vscode.CancellationToken) {
 		const uri = fileUri(file);
 		let configurationVersion: string, targetVersion: string;
 		try {
-			configurationVersion = await fileVersion(fileUri(source.entry));
+			configurationVersion = await fileVersion(fileUri(source.entry), { reason: 'version' });
 			targetVersion = await fileVersion(uri);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
@@ -371,6 +400,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		let evidence = ownership(dto, 'CommonModule');
 		if (source.kind === 'extension' && !evidence.explicit) {
 			const inventory = await this.inventory.get(project, source, configurationVersion, this.inventoryRevision(project.key), token);
+			observeLookup(fileVersion, source, inventory, 'CommonModule.' + name);
 			const item = resolve(inventory, 'CommonModule.' + name);
 			if (!item || item.object.kind !== 'CommonModule' || item.object.name !== name ||
 				item.object.sourceKey !== source.key || item.object.targetKey !== target.targetKey ||

@@ -1,3 +1,5 @@
+import type { QueryGroups } from '../../../contracts/sourceProvider';
+import type { FileVersion } from '../../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { objectFile, typeDirectory } from '../../../../../shared/objectPaths';
@@ -18,16 +20,14 @@ import type { MetadataSourceProvider } from '../metadataSource';
 import { fileUri, sameFile } from '../../project/projectSource';
 import { composeQueryTables, queryFieldConflicts } from './queryMetadataComposition';
 import { withTypeConflict } from '../composition/metadataEffectiveProperties';
-import { queryTableMatches, queryTables, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
+import { completeTables, queryIdentifier as identifier, queryTableMatches, queryLayer, type QueryLayer, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
 
-type FileVersion = (uri: string) => Promise<string>;
 type Token = vscode.CancellationToken;
 
-const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
 /** Query-table metadata is read in Host, using the Code Style inventory and md-sparrow runtime. */
 export class QueryMetadataSource {
-	private readonly pending = createPendingHostCache<string, readonly QueryTableSchema[] | undefined>();
+	private readonly pending = createPendingHostCache<string, QueryLayer>();
 	private dictionary?: { readonly stamp: string; readonly names: Promise<QueryMetadataNames | undefined> };
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
@@ -51,18 +51,43 @@ export class QueryMetadataSource {
 		if (!source) { return undefined; }
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
 		const runtimeVersion = await runtimeSalt(runtime);
+		this.metadata.inventory.observeRuntime(runtime.jarPath, runtimeVersion);
 		const names = await this.names(runtime, runtimeVersion);
 		const kind = names?.objects.get(name[0].toLowerCase());
 		if (!names || !kind) { return undefined; }
 		const revision = this.inventoryRevision(project.key);
+		const groups = !local && !forMember ? (consumer as { queryGroups?: QueryGroups } | undefined)?.queryGroups : undefined;
+		const key = kind.en + '.' + name[1].toLowerCase();
+		checkCancellation(token);
+		const ready = await groups?.peek(key);
+		if (ready) {
+			if (ready.revision !== revision || ready.jarPath !== runtime.jarPath || ready.runtimeVersion !== runtimeVersion ||
+				!(await Promise.all(ready.verify.map(verify => verify()))).every(Boolean) ||
+				revision !== this.inventoryRevision(project.key)) { throw staleMetadata(); }
+			checkCancellation(token);
+			const matches = ready.tables.filter(table => queryTableMatches(table, name));
+			return matches.length === 1 ? matches[0] : undefined;
+		}
 		const snapshot = await this.metadata.consumers.queryObjects(project, target, `${kind.en}.${name[1]}`, fileVersion, token, consumer, local);
 		if (!snapshot) { return undefined; }
 		const { item, group, common } = snapshot;
-		const rootVersions = await captureVersions(snapshot.roots.map(root => root.entry), fileVersion);
-		const readLayer = (item: Item, properties?: MetadataProperties) => this.readLayer(item, properties, {
-			project, snapshot, rootVersions, runtime, runtimeVersion, names, kind, revision, fileVersion, token, forMember,
-		});
+		const rootVersions = await captureVersions(snapshot.roots.map(root => root.entry), fileVersion, true);
+		const checks: (() => Promise<boolean>)[] = [];
+		let eligible = snapshot.complete && !!groups;
+		const readLayer = async (item: Item, properties?: MetadataProperties) => {
+			const tables = await this.readLayer(item, properties, {
+				project, snapshot, rootVersions, runtime, runtimeVersion, names, kind, revision, fileVersion, token, forMember,
+				retain: check => { if (check) { checks.push(check); } else { eligible = false; } },
+			});
+			if (!tables) { eligible = false; }
+			return tables;
+		};
 		const schemas = group || common ? await composeQueryTables(item, readLayer, group, common) : await readLayer(item);
+		checkCancellation(token);
+		if (revision !== this.inventoryRevision(project.key)) { throw staleMetadata(); }
+		if (eligible && schemas && checks.length && completeTables(schemas)) {
+			groups!.seedIfAbsent(key, { jarPath: runtime.jarPath, runtimeVersion, revision, tables: schemas, verify: checks });
+		}
 		const matching = schemas?.filter(schema => queryTableMatches(schema, name));
 		if (matching?.length !== 1) { return undefined; }
 		if (local) { return { ...matching[0], owner: local }; }
@@ -74,6 +99,7 @@ export class QueryMetadataSource {
 		rootVersions: ReadonlyMap<string, string>;
 		runtime: MdSparrowRuntime; runtimeVersion: string; names: QueryMetadataNames; kind: { en: string; ru: string };
 		revision: number; fileVersion: FileVersion; token: Token; forMember: boolean;
+		retain(check?: () => Promise<boolean>): void;
 	}) {
 		const { project, snapshot, rootVersions, runtime, runtimeVersion, names, kind, revision, fileVersion, token, forMember } = context;
 		const { roots } = snapshot;
@@ -122,10 +148,11 @@ export class QueryMetadataSource {
 					}
 				}
 			} else {
+				fileVersion.observe?.(fileUri(root.entry), { reason: 'content', kind: 'ChartOfAccounts' });
 				directories.push(path.join(root.root, typeDirectory('ПланСчетов')!));
 			}
 		}
-		const cacheKey = JSON.stringify(['code-style-query-tables', project.key, owner.sourceKey, object.objectFile,
+		const cacheKey = JSON.stringify(['code-style-query-tables-v67', project.key, owner.sourceKey, object.objectFile,
 			roots.map(root => root.key)]);
 		const salt = [runtime.jarPath, runtimeVersion, schemaVersion ?? root.format, 'ru', JSON.stringify([...dependencies])];
 		const inputFiles = [...files];
@@ -145,16 +172,29 @@ export class QueryMetadataSource {
 			if (result.exitCode !== 0) {
 				throw new SourceDataError('sourceReadFailed', `cf-md-query-tables: ${result.stderr.trim() || result.stdout.trim()}`);
 			}
-			return queryTables(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, true, item.object);
+			return queryLayer(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, item.object);
 		};
-		const readCached = (active: Token) => cachedByFiles(cacheKey, inputFiles, salt, () => read(active),
-			value => value?.every(table => table.complete && table.nestedTablesComplete !== false) === true, directories);
+		const readCached = (active: Token) => cachedByFiles(cacheKey, inputFiles, [...salt, fingerprint], () => read(active),
+			value => value.retain, directories);
 		// Внешние определения типов не входят в отпечаток схемы. Для членов схема живёт только в снимке цели.
 		const key = `${cacheKey}:${revision}:${fingerprint}`;
-		const tables = forMember ? await read(token) : await this.pending.getOrCompute(key, fingerprint, token, readCached);
-		if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
-		await assertSnapshot(token);
-		return tables;
+		let layer: QueryLayer;
+		try {
+			layer = forMember ? await read(token) : await this.pending.getOrCompute(key, fingerprint, token, readCached);
+		} finally {
+			checkCancellation(token);
+			if (await currentFingerprint() !== fingerprint) { throw staleMetadata(); }
+			await assertSnapshot(token);
+		}
+		if (layer.hidden) {
+			for (const root of roots) {
+				for (const kind of ['DefinedType', 'ChartOfCharacteristicTypes']) {
+					fileVersion.observe?.(fileUri(root.entry), { reason: 'content', kind });
+				}
+			}
+		}
+		context.retain(layer.retain ? async () => await currentFingerprint() === fingerprint : undefined);
+		return layer.tables;
 	}
 
 	private names(runtime: MdSparrowRuntime, version: string): Promise<QueryMetadataNames | undefined> {
@@ -187,8 +227,8 @@ export class QueryMetadataSource {
 	}
 }
 
-async function captureVersions(files: readonly string[], fileVersion: FileVersion): Promise<Map<string, string>> {
-	return new Map(await Promise.all(files.map(async file => [file, await fileVersion(fileUri(file))] as const)));
+async function captureVersions(files: readonly string[], fileVersion: FileVersion, roots = false): Promise<Map<string, string>> {
+	return new Map(await Promise.all(files.map(async file => [file, await fileVersion(fileUri(file), roots ? { reason: 'version' } : undefined)] as const)));
 }
 
 async function assertCurrent(versions: ReadonlyMap<string, string>, token: Token): Promise<void> {

@@ -18,7 +18,7 @@ import * as errors from '../../features/codeStyle/core/sourceError';
 import * as projection from '../../features/codeStyle/sources/metadata/composition/metadataMemberProjection';
 import * as layers from '../../features/codeStyle/sources/metadata/composition/metadataLayers';
 import * as rights from '../../features/codeStyle/sources/metadata/rights/roleRightsDto';
-import type * as composition from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
+import * as composition from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
 import type * as roles from '../../features/codeStyle/sources/metadata/rights/roleRightsSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
@@ -99,7 +99,7 @@ async function rightsSource(e: Environment, observe: ReturnType<typeof observeHo
 	await e.write('Roles/Test/Ext/Rights.xml');
 	let revision = 1, salt = 'salt';
 	const { RoleRightsSource } = await loadSubject<typeof roles>('sources/metadata/rights/roleRightsSource.ts', {
-		...dependencies, './roleRightsDto': rights, '../../../core/stableIdentity': identity,
+		...dependencies, '../composition/metadataComposition': composition, './roleRightsDto': rights, '../../../core/stableIdentity': identity,
 		'../../../../metadata/mdSparrowSchemaVersion': {}, '../../../cache/hostCache': observe,
 		'../../../../metadata/mdSparrowCache': { runtimeSalt: async () => salt,
 			cachedByFiles: (_key: string, _files: string[], _salt: string[], read: () => Promise<unknown>) => read() },
@@ -333,7 +333,7 @@ suite('Code Style: #57 смена ревизии метаданных', () => {
 			const calls: unknown[] = [];
 			let revision = 1, reads = 0, requests = 0;
 			const { RoleRightsSource } = await loadSubject<typeof roles>('sources/metadata/rights/roleRightsSource.ts', {
-				...dependencies, './roleRightsDto': rights, '../../../core/stableIdentity': identity,
+				...dependencies, '../composition/metadataComposition': composition, './roleRightsDto': rights, '../../../core/stableIdentity': identity,
 				'../../../../metadata/mdSparrowSchemaVersion': {},
 				'../../../cache/hostCache': observeHost(key => {
 					if (key.startsWith('code-style-role-rights-dto|') && ++requests === (change === 'нет' ? 2 : 3)) {

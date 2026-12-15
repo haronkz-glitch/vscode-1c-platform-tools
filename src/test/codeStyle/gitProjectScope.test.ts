@@ -81,6 +81,35 @@ suite('Code Style: Git в области проекта', () => {
 		await e.cleanup();
 	});
 
+	for (const scanOnSave of [false, true]) {
+		test('HEAD без watcher отзывает читателя скрытого входа при прежней выборке, автопроверка ' + scanOnSave, async () => {
+			const repo = repositoryOf(e.dir), files = [filePath(e.target.uri)!];
+			active.push(repo);
+			revisions.set(repo.key, statusOf(repo, files));
+			state = { ...state, settings: { ...state.settings!, scanOnSave } };
+			const scheduled: unknown[][] = [];
+			modes['scheduler'].schedulePairs = (...args) => { scheduled.push(args); };
+			modes.configure(e.project, state);
+			await ready();
+			const { store, project, target } = e;
+			const revision = store.checkScope(project.key).revision;
+			const before = cancellations;
+			const uri = fileUri(sourceRoots(project)[0].entry);
+			const dependencies = [{ uri, version: await persistedVersion(uri), generation: 0, inventory: true,
+				usages: [{ reason: 'content', kind: 'DefinedType' }] }] as const;
+			assert.ok(await store.commit({ ...await e.ticket(), dependencies }, [e.issue('type')]));
+			assert.ok(await store.commit(await e.ticket(1, 'test-b'), [e.issue('text', 'test-b')]));
+			const pending = { ...await e.ticket(2), dependencies };
+			signal(repo, statusOf(repo, files, 'main', 'next'));
+			await ready();
+			assert.strictEqual(store.checkScope(project.key).revision, revision);
+			assert.strictEqual(cancellations, before);
+			assert.deepEqual(store.getIssues().map(issue => issue.id), ['text']);
+			assert.deepEqual(scheduled, scanOnSave ? [[e.root, [{ ruleId: 'test-a', targetKey: target.targetKey }], target.sourceKey]] : []);
+			assert.ok(!await store.commit(pending, []));
+		});
+	}
+
 	test('ID-020-08-0022: вспомогательное XML не допускает описание объекта вне доступного Git', async () => {
 		const source = sourceRoots(e.project)[0], object = path.join(e.dir, 'CommonModules', 'Thing.xml');
 		const auxiliary = path.join(e.dir, 'CommonModules', 'Thing', 'Ext', 'Help.xml');

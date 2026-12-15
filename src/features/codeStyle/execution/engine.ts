@@ -8,7 +8,8 @@ import { compareText } from '../core/stableIdentity';
 import { bslSourceVersion, freezeSnapshot, verifyDescriptorVersion } from '../core/sourceVersion';
 import { SourceDataError, sourceError } from '../core/sourceError';
 import { errorStatus, runTarget } from './targetRunner';
-import { createConfigurationCache, TargetSources, type Dependency } from './targetSources';
+import { createConfigurationCache, TargetSources } from './targetSources';
+import type { Dependency, ListProjection } from '../contracts/inputs';
 import type { ExecuteTarget, RequestSource, RuleBinding, RuleRef, TargetData, WorkerPair } from '../core/requests/targetData';
 import type { CodeStyleError, ProjectRef, TargetDescriptor } from '../contracts/targets';
 import type { EffectiveRuleSettings, RuleDefinition } from '../contracts/rule';
@@ -25,6 +26,7 @@ export interface EnginePair extends PropertyCoverage {
 	readonly issues: readonly Issue[];
 	readonly sourceVersion: string;
 	readonly dependencies: readonly Dependency[];
+	readonly projections?: readonly ListProjection[];
 	readonly error?: CodeStyleError;
 }
 export interface EngineTargetResult {
@@ -172,11 +174,12 @@ export class CodeStyleEngine {
 			for (const pair of executed) {
 				try {
 					if (targetToken.isCancellationRequested || cancellationForRule(pair.ruleId).isCancellationRequested) { throw cancelled(); }
+					const projections: ListProjection[] = [];
 					const dependencies = pair.status === 'completed' || pair.status === 'skipped'
-						? await sources.dependencies(pair) : [];
+						? await sources.dependencies(pair, projections) : [];
 					if (targetToken.isCancellationRequested || cancellationForRule(pair.ruleId).isCancellationRequested) { throw cancelled(); }
 					if (pair.error) { log.error(pair.ruleId + ': ' + (pair.errorStack ?? pair.error.message)); }
-					pairs.push({ ruleId: pair.ruleId, target, status: pair.status, issues: pair.issues, sourceVersion, dependencies,
+					pairs.push({ ruleId: pair.ruleId, target, status: pair.status, issues: pair.issues, sourceVersion, dependencies, ...(projections.length && { projections }),
 						checkedPropertyKeys: pair.checkedPropertyKeys, unverifiedPropertyKeys: pair.unverifiedPropertyKeys,
 						unchecked: pair.unchecked, error: pair.error });
 				} catch (error) { pairs.push(failure(pair.ruleId, sourceError(error))); }

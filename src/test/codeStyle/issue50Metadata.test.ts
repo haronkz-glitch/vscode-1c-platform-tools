@@ -449,6 +449,10 @@ suite('Code Style #50: штатные метаданные', () => {
 		const metadata = new MetadataSourceProvider(context, revision);
 		const query = new QueryMetadataSource(context, metadata, revision);
 		const reads = mock.method(query, 'read');
+		const objects = mock.method(metadata.consumers, 'queryObjects');
+		const layer = query['readLayer'].bind(query);
+		let layers = 0;
+		query['readLayer'] = (...args) => { layers++; return layer(...args); };
 		const source = new BslSourceProvider(metadata, query);
 		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out', 'codeStyle', 'worker.js'), 1);
 		const engine = new CodeStyleEngine();
@@ -479,9 +483,18 @@ suite('Code Style #50: штатные метаданные', () => {
 				assert.ok(target);
 				let prior: EngineTargetResult | undefined;
 				for (const worker of [false, true]) {
-					reads.mock.resetCalls();
-					const result = await engine.checkTarget(e.project, target, source, rules, settings, token, () => 0, undefined, undefined,
-						worker ? { runId: `issue50-probe-${++count}`, bindings, pool, dispatch: (_token, start) => start() } : undefined);
+					const execute = async (selected: RuleDefinition[]) => {
+						reads.mock.resetCalls();
+						objects.mock.resetCalls();
+						layers = 0;
+						return engine.checkTarget(e.project, target, source, selected, settings, token, () => 0, undefined, undefined,
+							worker ? { runId: `issue50-probe-${++count}`, bindings, pool, dispatch: (_token, start) => start() } : undefined);
+					};
+					const single = await execute([rules[0]]);
+					const expected = [objects.mock.callCount(), layers];
+					const result = await execute(rules);
+					assert.deepEqual([objects.mock.callCount(), layers], expected, probe);
+					assert.deepEqual(result.pairs[0], single.pairs[0]);
 					for (const pair of result.pairs) { assert.equal(pair.status, 'completed', `${probe}: ${pair.error?.message}`); }
 					assert.equal(result.pairs.length, 2);
 					assert.deepEqual(result.pairs[0].dependencies, result.pairs[1].dependencies);
@@ -505,6 +518,7 @@ suite('Code Style #50: штатные метаданные', () => {
 			const secondUri = canonicalFileUri(fileUri(path.join(e.dir, 'DefinedTypes', 'Второй.xml')));
 			const runMissing = async (worker: boolean, wasCreated: boolean) => {
 				const known = ['cfg:CatalogRef.Контрагенты', 'cfg:CatalogRef.Номенклатура'];
+				if (wasCreated) { known.push('cfg:DocumentRef.Поставка'); }
 				const expected = JSON.stringify([['Код', known, false]]);
 				const settings = Object.fromEntries(rules.map(({ id }) => [id, { ...effective, options: { probe: 'missing', expected } }]));
 				const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(projections)] }, token);
@@ -544,6 +558,7 @@ suite('Code Style #50: штатные метаданные', () => {
 			await runMissing(true, true);
 		} finally {
 			reads.mock.restore();
+			objects.mock.restore();
 			configuration.mock.restore();
 			await pool.dispose();
 			await stopMdSparrowResidents();

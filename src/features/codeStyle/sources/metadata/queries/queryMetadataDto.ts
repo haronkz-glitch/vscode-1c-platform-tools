@@ -1,8 +1,10 @@
+import { validTypeDescription } from '../../../core/requests/metadataRequest';
 import { openPromise } from 'yauzl';
-import { declareType, typeCompositions, typeDescription } from '../../../analysis/metadata/resolveTypes';
+import { declareType, typeCompositions, typeDescription, typeName } from '../../../analysis/metadata/resolveTypes';
 import type { QueryTableField, QueryTableParameter, QueryTableSchema } from '../../../analysis/sdbl/queryTableSchema';
 import type { MetadataObjectIdentity } from '../../../contracts/targets';
 
+export const queryIdentifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 const dictionaryEntry = 'io/github/yellowhammer/designerxml/cf/query-names.json';
 type Names = ReadonlyMap<string, { readonly ru: string; readonly en: string }>;
 
@@ -48,6 +50,60 @@ export async function readQueryMetadataNames(jarPath: string): Promise<QueryMeta
 		}
 		return undefined;
 	} finally { jar.close(); }
+}
+
+export interface QueryLayer {
+	readonly tables?: QueryTableSchema[];
+	readonly complete: boolean;
+	readonly hidden: boolean;
+	readonly retain: boolean;
+}
+
+function hiddenType(type: unknown): boolean {
+	if (type === undefined || type === null) { return false; }
+	if (!validTypeDescription(type) || type.typeIds?.length) { return true; }
+	for (const names of [type.types, type.typeSets]) {
+		for (const name of names ?? []) {
+			const { kind } = typeName(name);
+			if (kind === 'unrecognized' || kind === 'opaque') { return true; }
+		}
+	}
+	return false;
+}
+
+export function completeTables(tables: readonly QueryTableSchema[]): boolean {
+	const seen = new Set<string>();
+	for (const table of tables) {
+		if (!table.complete || table.nestedTablesComplete === false ||
+			!table.name.split('.').every(part => queryIdentifier.test(part)) ||
+			table.nameEn && !table.nameEn.split('.').every(part => queryIdentifier.test(part))) { return false; }
+		const aliases = new Set([table.name, table.nameEn ?? table.name].map(name => name.toLowerCase().split('.')[2] ?? ''));
+		for (const alias of aliases) {
+			if (seen.has(alias)) { return false; }
+			seen.add(alias);
+		}
+	}
+	return tables.length > 0;
+}
+
+export function queryLayer(value: unknown, names: QueryMetadataNames, expectedObject: string, owner: MetadataObjectIdentity): QueryLayer {
+	const tables = queryTables(value, names, expectedObject, true, owner);
+	if (!record(value) || !Array.isArray(value.tables)) { return { complete: false, hidden: false, retain: false }; }
+	let hidden = value.typeCompositions !== undefined && (!Array.isArray(value.typeCompositions) || value.typeCompositions.length > 0);
+	let complete = !!tables && tables.length === value.tables.length && completeTables(tables);
+	for (const table of value.tables) {
+		if (!record(table)) { continue; }
+		for (const entries of [table.fields, table.params]) {
+			if (!Array.isArray(entries)) { continue; }
+			for (const entry of entries) {
+				if (!record(entry)) { continue; }
+				if (!entry.name || !entry.kind || typeof entry.name === 'string' && !entry.name.trim() ||
+					entry.nameEn != null && (typeof entry.nameEn !== 'string' || !entry.nameEn.trim())) { complete = false; }
+				hidden ||= hiddenType(entry.type);
+			}
+		}
+	}
+	return { tables, complete, hidden, retain: complete && !hidden };
 }
 
 export function queryTables(value: unknown, names: QueryMetadataNames, expectedObject: string,

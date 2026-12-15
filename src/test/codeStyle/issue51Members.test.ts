@@ -16,7 +16,7 @@ import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSourc
 import { bslStandardAttributes } from '../../features/codeStyle/sources/metadata/bslStandardAttributes';
 import { projectMembers } from '../../features/codeStyle/sources/metadata/composition/metadataMemberProjection';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
-import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
+import { ensureOwnedUri, fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
@@ -52,6 +52,63 @@ async function addDefinitions(e: Awaited<ReturnType<typeof environment>>, count:
 }
 
 suite('Code Style #51: выборка реквизитов', () => {
+	test('S9: отсутствующий внешний тип, вложенная строка и смена только вложенного типа на число', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(60_000);
+		const e = await environment();
+		const config = metadataRuntime(e.root, jar);
+		try {
+			await fs.cp(fixture, e.dir, { recursive: true });
+			await addDefinitions(e, 2, 'xs:string');
+			const catalog = path.join(e.dir, 'Catalogs/Номенклатура.xml');
+			const xml = await fs.readFile(catalog, 'utf8');
+			await fs.writeFile(catalog, xml.replace('</ChildObjects>', attribute(1) + '</ChildObjects>'));
+			const outer = path.join(e.dir, 'DefinedTypes/Отдельный1.xml');
+			const inner = path.join(e.dir, 'DefinedTypes/Отдельный2.xml');
+			const template = await fs.readFile(outer, 'utf8');
+			await fs.unlink(outer);
+			const metadata = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root));
+			const bsl = new BslSourceProvider(metadata, metadata.queryMetadata);
+			const engine = new CodeStyleEngine();
+			const check = async (expected?: string) => {
+				const target = { ...e.target };
+				const read = (member: boolean) => metadata.queryMetadata.read(e.project, target, ['Catalog', 'Номенклатура'],
+					persistedVersion, token, {}, member);
+				const table = await read(false);
+				assert.ok(table);
+				assert.deepEqual(table, await read(true));
+				const field = table.fields.find(item => item.name === 'Сосед1')!;
+				assert.ok(field);
+				const type = await metadata.queryMetadata.fieldType(e.project, target, table, field, uri => ensureOwnedUri(e.project, uri), token, {});
+				assert.ok(type.status === 'ready');
+				assert.equal(type.complete, !!expected);
+				if (expected) { assert.deepEqual(type.type.alternatives.map(item => item.name), [expected]); }
+				const probe: RuleDefinition = { ...rule, id: 'test-a', requires: ['metadata.members'], async check({ metadata }) {
+					const members = await metadata.members('Catalog.Номенклатура', { select: 'types', names: ['Сосед1'] });
+					assert.ok(members.status === 'ready' && 'fields' in members);
+					const resolved = members.fields[0].alternatives[0].member?.type;
+					assert.equal(resolved?.complete, !!expected);
+					if (expected) { assert.deepEqual(resolved?.alternatives.map(item => item.name), [expected]); }
+					return [];
+				} };
+				const { pairs: [pair] } = await engine.checkTarget(e.project, target, bsl, [probe], { 'test-a': effective }, token, () => 0);
+				assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+				return pair;
+			};
+			await check();
+			await fs.writeFile(outer, template.replace('<v8:Type>xs:string</v8:Type>', '<v8:TypeSet>cfg:DefinedType.Отдельный2</v8:TypeSet>'));
+			const pair = await check('xs:string');
+			assert.ok(pair.dependencies.some(dep => dep.usages?.some(u => u.reason === 'content' && u.kind === 'DefinedType')));
+			await fs.writeFile(inner, (await fs.readFile(inner, 'utf8')).replace('xs:string', 'xs:decimal'));
+			await check('xs:decimal');
+		} finally {
+			config.mock.restore();
+			await stopMdSparrowResidents();
+			await e.cleanup();
+		}
+	});
+
 	test('#52: переопределение в CFE заменяет встроенный состав определяемого типа', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); }

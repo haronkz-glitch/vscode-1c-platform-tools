@@ -11,6 +11,7 @@ import { Freshness, readProjectSnapshot, registerProjectSnapshot } from './store
 import { Results, Changes, copyUnchecked } from './store/results';
 import { gitCoverage, isGitError } from './gitCoverage';
 import { gitBranch, type CheckScope } from './checkScope';
+import type { InventoryChange, InventorySlice } from '../contracts/inputs';
 import type { CodeStyleError, SourceKind, ProjectRef, TargetDescriptor, SourceRef } from '../contracts/targets';
 import type { Issue, PropertyCoverage } from '../contracts/diagnostics';
 import type { IssueFilter, PairStatus, ScanResult, StoreChange, PairState, IssueGrouping, IssueTreeBranch, IssueTreeFileKey } from './types';
@@ -39,6 +40,7 @@ export class IssueStore implements vscode.Disposable {
 	private readonly editor = new vscode.EventEmitter<readonly string[]>();
 	private readonly readiness = new vscode.EventEmitter<string>();
 	private disposed = false;
+	private notifications?: (() => void)[];
 
 	readonly onDidChange = this.emitter.event;
 	readonly onDidChangeBeforeCommit = this.dependencyChanged.event;
@@ -108,8 +110,20 @@ export class IssueStore implements vscode.Disposable {
 		this.notify(this.emitter, event);
 	}
 
+	applyFileChange<T>(apply: () => T): T {
+		if (this.notifications) { return apply(); }
+		const pending: (() => void)[] = [];
+		this.notifications = pending;
+		try { return apply(); }
+		finally {
+			this.notifications = undefined;
+			for (const notify of pending) { notify(); }
+		}
+	}
+
 	private notify<T>(emitter: vscode.EventEmitter<T>, event: T): void {
 		if (this.disposed) { return; }
+		if (this.notifications) { this.notifications.push(() => this.notify(emitter, event)); return; }
 		try { emitter.fire(event); } catch { /* Subscriber failures cannot roll back commits. */ }
 	}
 
@@ -321,6 +335,7 @@ export class IssueStore implements vscode.Disposable {
 			try { assertSavedCanonical(file); } catch { versions.set(file, undefined); }
 		}
 		const outdated = current.size ? this.freshness.outdated(first.projectKey, first.sequence, versions) : new Map<string, Basis>();
+		const outdatedSkips = current.size ? this.freshness.outdated(first.projectKey, first.sequence, versions, true) : [];
 		const checkedMain = candidates.find(requiresBslVersion)?.ticket.sourceVersion;
 		const retry: CommitTicket[] = [];
 		const plans = new Map<string, ReturnType<IssueStore['prepare']>>();
@@ -347,6 +362,12 @@ export class IssueStore implements vscode.Disposable {
 		});
 		const before = this.resultRevision(first.projectKey);
 		const changes = new Changes();
+		for (const [id, basis] of outdatedSkips) {
+			if (!plans.has(id)) {
+				this.markStale(id, basis, changes, true);
+				basis.lastSequence = first.sequence;
+			}
+		}
 		for (const [id, basis] of outdated) {
 			// Preserve revocation order even when this same batch immediately replaces the pair.
 			if (plans.size) { this.results.reserve(id, basis, changes); }
@@ -357,16 +378,21 @@ export class IssueStore implements vscode.Disposable {
 		for (const plan of plans.values()) { this.applyEntry(plan, changes); }
 		if (changes.rules.size) { this.publish('commit', changes); }
 		else { this.coverageChanged(first.projectKey, before); }
-		const affected = retry.filter(ticket => this.isTicketCurrent({ ...ticket, dependencies: [] }, false, keyFor))
-			.map(ticket => affectedPair(ticket, uri));
+		const affected = retry.flatMap(ticket => this.retryPair(ticket, keyFor));
 		if (affected.length) { this.notify(this.dependencyChanged, affected); }
 		return results;
 	}
 
+	private retryPair(ticket: CommitTicket, keyFor: (uri: string) => string): AffectedPair[] {
+		if (!this.isTicketCurrent({ ...ticket, dependencies: [] }, false, keyFor)) { return []; }
+		const pair = affectedPair(ticket, keyFor(ticket.target.uri));
+		return this.freshness.deferDirty(ticket, pair, keyFor) ? [] : [pair];
+	}
+
 	private retryChangedInput(ticket: CommitTicket, keyFor: (uri: string) => string, appeared = false): false {
-		if (ticket.target.sourceKind === 'metadata' && (appeared || this.freshness.dependenciesChanged(ticket, keyFor)) &&
-			this.isTicketCurrent({ ...ticket, dependencies: [] }, false, keyFor)) {
-			this.notify(this.dependencyChanged, [affectedPair(ticket, keyFor(ticket.target.uri))]);
+		if (ticket.target.sourceKind === 'metadata' && (appeared || this.freshness.dependenciesChanged(ticket, keyFor))) {
+			const affected = this.retryPair(ticket, keyFor);
+			if (affected.length) { this.notify(this.dependencyChanged, affected); }
 		}
 		return false;
 	}
@@ -528,6 +554,27 @@ export class IssueStore implements vscode.Disposable {
 		else { this.coverageChanged(project.key, before); }
 	}
 
+	beginSourceRead(root: string) { return this.freshness.beginSourceRead(root); }
+
+	setDirtyKind(uri: string, change: InventoryChange, dirty: boolean) {
+		return this.freshness.setDirtyKind(uri, change, dirty);
+	}
+
+	needsInventory(change: InventoryChange): boolean {
+		return !change.contentOnly && !change.current && this.freshness.inputs.hasInventory(change);
+	}
+
+	rootConfirmation(root: string, projectKey: string) {
+		const readers = this.freshness.listReaders(root, projectKey);
+		if (!readers.size) { return; }
+		return (slice: InventorySlice) => this.invalidateIndexed([root], 'file', undefined,
+			this.freshness.confirmLists(root, readers, slice));
+	}
+
+	invalidateDescriptor(uri: string, change: InventoryChange, mode: 'file' | 'remove' | 'dependencies' = 'file') {
+		return this.invalidateIndexed([canonicalFileUri(uri)], mode, change);
+	}
+
 	invalidateUri(uri: string, dependenciesOnly = false): readonly AffectedPair[] {
 		return this.invalidateIndexed([canonicalFileUri(uri)], dependenciesOnly ? 'dependencies' : 'file');
 	}
@@ -545,7 +592,8 @@ export class IssueStore implements vscode.Disposable {
 		return matches.length ? this.invalidateIndexed(matches, 'remove') : undefined;
 	}
 
-	private invalidateIndexed(files: string[], mode: 'file' | 'remove' | 'dependencies' | 'inventory'): readonly AffectedPair[] {
+	private invalidateIndexed(files: string[], mode: 'file' | 'remove' | 'dependencies' | 'inventory',
+		change?: InventoryChange, replacements?: ReadonlyMap<Basis, Basis>): readonly AffectedPair[] {
 		if (this.disposed) { return []; }
 		const deleted = mode === 'remove' ? new Set(files) : undefined;
 		const affected = new Map<string, AffectedPair>();
@@ -553,7 +601,17 @@ export class IssueStore implements vscode.Disposable {
 		for (const uri of files) {
 			if (mode !== 'inventory') { this.freshness.bumpFile(uri, mode === 'dependencies'); }
 			for (const skip of [false, true]) {
-				for (const [id, pair] of this.freshness.affected(uri, skip, mode)) {
+				const selected = this.freshness.affected(uri, skip, mode);
+				if (change) { selected.push(...this.freshness.inventoryAffected(change, skip)); }
+				for (const [id, pair] of selected) {
+					const replacement = replacements?.get(pair);
+					if (replacement) {
+						this.freshness.replace(id, skip, pair, replacement);
+						if (!skip) { this.results.replaceBasis(id, replacement); }
+						continue;
+					}
+					if (replacements?.size) { this.freshness.supersede(id, pair, skip, uri); }
+					if (!skip && pair.stale && this.freshness.currentSkip(id) && !deleted?.has(pair.uris.target)) { continue; }
 					const { projectKey, target } = pair.ticket;
 					if (deleted?.has(pair.uris.target)) {
 						if (uri !== pair.uris.target) { continue; }

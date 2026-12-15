@@ -35,9 +35,10 @@ export async function verifyDescriptorVersion(target: TargetDescriptor, allowDir
 	return targetVersion;
 }
 /** File metadata is a cheap source revision. No full BSL read for descriptor-only rules. */
-export function persistedVersion(uri: string, allowDirty?: boolean): Promise<string>;
+export function persistedVersion(uri: string, option?: boolean | import('../contracts/inputs').Usage): Promise<string>;
 export function persistedVersion(uri: string, allowDirty: boolean, optional: true): Promise<string | null>;
-export async function persistedVersion(uri: string, allowDirty = false, optional = false): Promise<string | null> {
+export async function persistedVersion(uri: string, option: boolean | import('../contracts/inputs').Usage = false, optional = false): Promise<string | null> {
+	const allowDirty = option === true;
 	const canonical = canonicalFileUri(uri);
 	if (!allowDirty) { assertSavedCanonical(canonical); }
 	const parsed = vscode.Uri.parse(canonical);

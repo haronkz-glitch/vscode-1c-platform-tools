@@ -120,7 +120,11 @@ export class CodeStyleService implements vscode.Disposable {
 		this.dispatcher = new ActionDispatcher(this.actions, this.runActionInContext.bind(this),
 			effect => effect === 'read' || effect === 'settingsWrite');
 		this.events = new CodeStyleEvents(this.rules, this.settings, this.store, this.scheduler,
-			(event) => this.settingsEmitter.fire(event), this.modes);
+			(event) => this.settingsEmitter.fire(event), this.modes, async (project, source, revision) => {
+				const cancellation = new vscode.CancellationTokenSource();
+				try { return await metadata.inventory.slice(project, source, revision, cancellation.token); }
+				finally { cancellation.dispose(); }
+			});
 		this.editorDecorations = new CodeStyleEditorIssueDecorations(this.store, id => this.rules.get(id));
 	}
 	readonly onDidChangeScanState = (listener: (state: ScanResult) => unknown, thisArgs?: unknown,

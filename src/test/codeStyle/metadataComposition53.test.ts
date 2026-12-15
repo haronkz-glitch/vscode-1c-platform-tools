@@ -5,6 +5,7 @@ import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { CancellationTokenSource } from 'vscode';
 import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
+import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -23,6 +24,52 @@ suite('Code Style #53: состав и связи', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => e.cleanup());
+
+	test('Раскрытие CatalogRef перечисляет вид, CatalogRef.X ищет только имя', async () => {
+		const { provider, add } = await fixture(e);
+		await add('Catalog.X', {});
+		await add('Catalog.Y', {});
+		const rules = ['broad', 'single'].map(id => rule(id, {
+			requires: ['metadata.resolveType'],
+			async check({ metadata }) {
+				const description = { types: [id === 'broad' ? 'cfg:CatalogRef' : 'cfg:CatalogRef.X'] };
+				const value = await metadata.resolveType(description);
+				assert.ok(value.status === 'ready' && value.complete);
+				assert.deepEqual(value.type.alternatives.map(t => t.object?.name), id === 'broad' ? ['X', 'Y'] : ['X']);
+				return [];
+			},
+		}));
+		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider),
+			rules, { broad: effective, single: effective }, token, () => 0);
+		for (const pair of pairs) {
+			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+			const usages = pair.dependencies.flatMap(dep => dep.usages ?? []);
+			assert.equal(usages.some(u => u.reason === 'kind' && u.kind === 'Catalog'), pair.ruleId === 'broad');
+			assert.equal(usages.some(u => u.reason === 'lookup' && u.name === 'catalog.x'), pair.ruleId === 'single');
+		}
+	});
+
+	test('Общая входящая связь сохраняет неразрешённый конец у обоих читателей', async () => {
+		const { provider, add } = await fixture(e);
+		await add(sale, { document: { posting: 'ALLOW', registerRecords: [a, b] } });
+		await add(a, {});
+		const rules = ['first', 'other'].map(id => rule(id, {
+			requires: ['metadata.relations'],
+			async check({ metadata }) {
+				const result = await metadata.relations(a, relation, 'incoming');
+				assert.equal(result.status, 'ready');
+				return [];
+			},
+		}));
+		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider),
+			rules, { first: effective, other: effective }, token, () => 0);
+		for (const pair of pairs) {
+			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+			const usages = pair.dependencies.flatMap(dep => dep.usages ?? []);
+			assert.ok(usages.some(u => u.reason === 'lookup' && u.name === b.toLowerCase() && !u.candidates.length));
+			assert.ok(usages.some(u => u.reason === 'kind' && u.kind === 'Document'));
+		}
+	});
 
 	test('#65 M1: отбор на 20 000 объектах и новый состав с теми же ключами', async function () {
 		this.timeout(10_000);
@@ -402,8 +449,12 @@ suite('Code Style #53: состав и связи', () => {
 		const first = await add(a, {}), second = await add(b, {});
 		const local = { ...snapshot, documents: snapshot.documents.filter(item => item.object.sourceKey === 'cf'),
 			relations: createHostCache<string, Relations>(), consumers: new WeakMap() };
-		provider.composition.snapshot = async (_project, _target, _version, _token, _consumer, ref) =>
-			typeof ref === 'object' && ref.view === 'local' ? local : snapshot;
+		const snapshotFor = provider.composition.snapshot;
+		provider.composition.snapshot = async (...args) => {
+			const composed = await snapshotFor(...args);
+			const ref = args[5];
+			return typeof ref === 'object' && ref.view === 'local' ? local : composed;
+		};
 		const scripts = ['composed', 'local', 'narrow'].map(id => rule(id, {
 			requires: ['metadata.relations', 'metadata.properties', 'metadata.members'],
 			async check({ metadata }) {
@@ -425,7 +476,7 @@ suite('Code Style #53: состав и связи', () => {
 		const expected = [[base, layer, other, second], [base, second], [base, layer, first, second]];
 		assert.deepEqual(pairs.map(pair => pair.status), ['completed', 'completed', 'completed']);
 		assert.deepEqual(pairs.map(pair => new Set(pair.dependencies.map(dep => dep.uri))),
-			expected.map(objects => new Set(objects.map(object => canonicalFileUri(object.uri)))));
+			expected.map(objects => new Set([canonicalFileUri(fileUri(snapshot.roots[0].entry)), ...objects.map(object => canonicalFileUri(object.uri))])));
 	});
 
 	test('Отмена потребителя и временный отказ не мешают следующему правилу получить связи', async () => {

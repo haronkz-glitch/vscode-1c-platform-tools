@@ -1,12 +1,14 @@
 import * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
 import { sameOrUnder } from '../../../../shared/projectLayout';
+import type { InventoryChange, InventorySlice, ListProjection } from '../../contracts/inputs';
 import type { TargetDescriptor, ProjectRef } from '../../contracts/targets';
 import { canonicalFileUri } from '../identity';
 import { ChangedTargets, type CheckScope } from '../checkScope';
 import { SourceScope } from '../sourceScope';
-import { pairKey, type Basis, type BasisTicket, type CommitTicket, type CommitEntry, type CoverageRoute,
+import { pairKey, type AffectedPair, type Basis, type BasisTicket, type CommitTicket, type CommitEntry, type CoverageRoute,
 	type RuleRevisionReader, type PairUris } from './contracts';
+import { affectedBy, compareLists, localLists } from './inventoryInputs';
 import { InputIndex, link } from './inputIndex';
 
 const configKey = (projectKey: string, ruleId: string): string => JSON.stringify([projectKey, ruleId]);
@@ -32,7 +34,7 @@ function snapshot(facts: BasisTicket, previous?: BasisTicket): BasisTicket {
 		target: previous && isDeepStrictEqual(target, previous.target) ? previous.target :
 			{ ...target, ...(target.metadata && { metadata: { ...target.metadata } }) },
 		dependencies: previous && isDeepStrictEqual(previous.dependencies, dependencies) ?
-			previous.dependencies : dependencies.map(dep => ({ ...dep })),
+			previous.dependencies : dependencies.map(dep => dep.usages ? { ...dep, usages: structuredClone(dep.usages) } : { ...dep }),
 	};
 }
 
@@ -47,8 +49,10 @@ function basis(ticket: CommitTicket, locations: ReadonlyMap<string, boolean>, ke
 	const equal = previous && isDeepStrictEqual(previous.ticket, facts);
 	const stored = equal ? previous.ticket : snapshot(facts, previous?.ticket);
 	const uris = equal && previous.uris.locations === locations ? previous.uris : prepareUris(stored, locations, keyFor);
-	if (equal && previous.uris === uris && !previous.stale && previous.observed && previous.confirmed === confirmed) { return previous; }
-	return { ticket: stored, uris, lastSequence: sequence, stale: false, observed: true, confirmed, order: 0 };
+	if (equal && previous.projections?.length === ticket.projections?.length &&
+		!ticket.projections?.some((projection, i) => previous.projections?.[i] !== projection) &&
+		previous.uris === uris && !previous.stale && previous.observed && previous.confirmed === confirmed) { return previous; }
+	return { ticket: stored, projections: ticket.projections?.slice(), uris, lastSequence: sequence, stale: false, observed: true, confirmed, order: 0 };
 }
 
 function prepareUris(ticket: BasisTicket, locations: ReadonlyMap<string, boolean>, keyFor: (uri: string) => string): PairUris {
@@ -80,6 +84,9 @@ export class Freshness {
 	private readonly projectEpoch = new Map<string, number>();
 	private readonly checkScopes = new Map<string, CheckScope>();
 	private readonly metadataInventories = new Set<readonly TargetDescriptor[]>();
+	private readonly deferred = new Map<string, Map<string, AffectedPair>>();
+	private readonly dirtyKinds = new Map<string, Set<string>>();
+	private readonly pendingSources = new Map<string, number>();
 	private readonly inventoryEpoch = new Map<string, number>();
 	private readonly settings = new Map<string, string | undefined>();
 	private readonly settingsEpoch = new Map<string, number>();
@@ -156,9 +163,48 @@ export class Freshness {
 	definitionCurrent(id: string, revision: number | undefined): boolean {
 		return !this.definitionRevision || (revision !== undefined && this.definitionRevision(id) === revision);
 	}
+	setDirtyKind(uri: string, change: InventoryChange, dirty: boolean): readonly AffectedPair[] {
+		const key = JSON.stringify([change.root, change.kind]);
+		link(this.dirtyKinds, key, uri, dirty);
+		if (this.dirtyKinds.has(key)) { return []; }
+		const waiting = this.deferred.get(key);
+		this.deferred.delete(key);
+		return [...waiting?.values() ?? []];
+	}
+
+	private dirtyInput(ticket: CommitTicket, keyFor: (uri: string) => string): string | undefined {
+		if (!this.dirtyKinds.size) { return; }
+		for (const dep of ticket.dependencies) {
+			for (const usage of dep.usages ?? []) {
+				if (usage.reason !== 'content') { continue; }
+				const key = JSON.stringify([keyFor(dep.uri), usage.kind]);
+				if (this.dirtyKinds.has(key)) { return key; }
+			}
+		}
+	}
+
+	deferDirty(ticket: CommitTicket, pair: AffectedPair, keyFor: (uri: string) => string): boolean {
+		const key = this.dirtyInput(ticket, keyFor);
+		if (!key) { return false; }
+		let waiting = this.deferred.get(key);
+		if (!waiting) { this.deferred.set(key, waiting = new Map()); }
+		waiting.set(pairKey(pair.projectKey, pair.ruleId, pair.targetKey), pair);
+		return true;
+	}
+
+	beginSourceRead(root: string): () => void {
+		this.pendingSources.set(root, (this.pendingSources.get(root) ?? 0) + 1);
+		return () => {
+			const count = this.pendingSources.get(root) ?? 0;
+			if (count > 1) { this.pendingSources.set(root, count - 1); }
+			else { this.pendingSources.delete(root); }
+		};
+	}
+
 	dependenciesChanged(ticket: CommitTicket, keyFor: (uri: string) => string): boolean {
 		return ticket.dependencies.some(dep => this.fileGenerationForKey(keyFor(dep.uri)) !== dep.generation ||
-			(dep.inventory && ticket.inventoryGeneration !== this.inventoryRevision(ticket.projectKey)));
+			(dep.inventory && (ticket.inventoryGeneration !== this.inventoryRevision(ticket.projectKey) ||
+				this.pendingSources.has(keyFor(dep.uri))))) || !!this.dirtyInput(ticket, keyFor);
 	}
 
 	prepare(id: string, entry: CommitEntry, locations: ReadonlyMap<string, boolean>, keyFor: (uri: string) => string,
@@ -220,6 +266,14 @@ export class Freshness {
 		input.confirmed = false;
 	}
 
+	// The watcher has already reconciled this root. Other inputs may still need their first event.
+	supersede(id: string, input: Basis, skip: boolean, uri: string): void {
+		if (input.superseded?.has(uri)) { return; }
+		const superseded = new Set(input.superseded).add(uri);
+		this.inputs.update(id, skip, input, { ...input, superseded });
+		input.superseded = superseded;
+	}
+
 	remove(id: string, sequence?: number): void {
 		const input = this.bases.get(id);
 		if (input) {
@@ -268,7 +322,9 @@ export class Freshness {
 	scopes() { return this.checkScopes.entries(); }
 	setScope(key: string, scope: CheckScope) { this.checkScopes.set(key, scope); }
 	bumpProject(key: string): void { this.projectEpoch.set(key, this.projectGeneration(key) + 1); }
-	sequence(id: string): number { return Math.max(this.bases.get(id)?.lastSequence ?? 0, this.removedAt.get(id) ?? 0); }
+	sequence(id: string): number {
+		return Math.max(this.bases.get(id)?.lastSequence ?? 0, this.skipped.get(id)?.lastSequence ?? 0, this.removedAt.get(id) ?? 0);
+	}
 
 	private ordered(ids: Iterable<string>, skip = false): [string, Basis][] {
 		const map = skip ? this.skipped : this.bases;
@@ -289,10 +345,49 @@ export class Freshness {
 		});
 	}
 
-	outdated(key: string, sequence: number, versions: ReadonlyMap<string, string | null | undefined>) {
+	inventoryAffected(change: InventoryChange, skip: boolean) {
+		if (change.uncertain) {
+			return this.affected(change.root, skip, 'inventory').filter(([, basis]) => basis.ticket.projectKey === change.projectKey);
+		}
+		const affected = affectedBy(change);
+		return this.ordered(this.inputs.observed(change, skip), skip).filter(([, basis]) => affected(basis));
+	}
+
+	listReaders(root: string, projectKey: string) {
+		const readers = new Map<Basis, { sequence: number; lists: readonly ListProjection[] }>();
+		for (const skip of [false, true]) {
+			for (const [, input] of this.forUri(root, skip)) {
+				if (input.ticket.projectKey !== projectKey) { continue; }
+				const lists = localLists(input, root);
+				if (lists) { readers.set(input, { sequence: input.lastSequence, lists }); }
+			}
+		}
+		return readers;
+	}
+
+	confirmLists(root: string, readers: ReturnType<Freshness['listReaders']>, slice: InventorySlice) {
+		const compare = compareLists(slice);
+		const replacements = new Map<Basis, Basis>();
+		for (const [before, { sequence, lists }] of readers) {
+			if (before.lastSequence !== sequence || before.stale || !lists.every(compare)) { continue; }
+			const dependencies = before.ticket.dependencies.map(dep => before.uris.keys.get(dep.uri) !== root ? dep :
+				{ ...dep, version: slice.version, generation: this.fileGenerationForKey(root) + 1 });
+			const projections = before.projections?.map(list => lists.includes(list) ? compare(list)! : list);
+			const ticket = { ...before.ticket, inventoryGeneration: this.inventoryRevision(before.ticket.projectKey), dependencies };
+			replacements.set(before, { ...before, ticket, projections });
+		}
+		return replacements;
+	}
+
+	replace(id: string, skip: boolean, before: Basis, after: Basis): void {
+		this.inputs.update(id, skip, before, after);
+		(skip ? this.skipped : this.bases).set(id, after);
+	}
+
+	outdated(key: string, sequence: number, versions: ReadonlyMap<string, string | null | undefined>, skip = false) {
 		const selected = new Map<string, Basis>();
 		for (const [uri, version] of versions) {
-			for (const [id, input] of this.ordered(this.inputs.mismatches(key, uri, version))) {
+			for (const [id, input] of this.ordered(this.inputs.mismatches(key, uri, version, skip), skip)) {
 				if (input.lastSequence <= sequence) { selected.set(id, input); }
 			}
 		}
@@ -360,6 +455,10 @@ export class Freshness {
 
 	removeProject(key: string): void {
 		this.bumpProject(key);
+		for (const [group, waiting] of this.deferred) {
+			for (const [id, pair] of waiting) { if (pair.projectKey === key) { waiting.delete(id); } }
+			if (!waiting.size) { this.deferred.delete(group); }
+		}
 		this.inventoryEpoch.delete(key);
 		this.checkScopes.delete(key);
 		this.sources.removeProject(key);
@@ -387,6 +486,7 @@ export class Freshness {
 		this.inputs.clear();
 		this.bases.clear(); this.skipped.clear(); this.routes.clear();
 		this.generation.clear(); this.preservedTargetGeneration.clear(); this.projectEpoch.clear();
+		this.pendingSources.clear(); this.dirtyKinds.clear(); this.deferred.clear();
 		this.inventoryEpoch.clear(); this.settings.clear(); this.settingsEpoch.clear(); this.removedAt.clear();
 		this.checkScopes.clear(); this.metadataInventories.clear();
 		this.sources.dispose();

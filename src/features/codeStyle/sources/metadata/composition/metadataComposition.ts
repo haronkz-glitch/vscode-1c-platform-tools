@@ -1,3 +1,4 @@
+import type { FileVersion, Usage } from '../../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { METADATA_TYPES, moduleFile, typeDirectory, type ModuleKind } from '../../../../../shared/objectPaths';
@@ -12,7 +13,7 @@ import { normalizeMetadataObjectType } from '../../../../metadata/metadataObject
 import { queryTableObjectKind } from '../../../../metadata/queryObjectKinds';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { filePath, fileUri, prepareProjectSources, sameFile } from '../../project/projectSource';
-import { completeForKind, metadataSource, order, resolve, stale, topLevel, type Index, type Item } from '../metadataInventory';
+import { candidateIdentity, completeForKind, metadataSource, order, resolve, stale, topLevel, type Index, type Inventory, type Item } from '../metadataInventory';
 import { checkCancellation } from '../../../core/sourceError';
 import type { MetadataApi, MetadataObjectListResult } from '../../../contracts/metadata';
 import type {
@@ -24,8 +25,7 @@ import { composeLayers } from './metadataLayers';
 import { isMetadataObjectType } from '../../../../metadata/metadataObjectPaths';
 
 type Token = vscode.CancellationToken;
-type FileVersion = (uri: string) => Promise<string>;
-export type Relations = { incomingComplete: boolean; links: Map<string, MetadataObjectIdentity[]> };
+export type Relations = { searches: readonly string[]; incomingComplete: boolean; links: Map<string, MetadataObjectIdentity[]> };
 export type MetadataGroup = {
 	ownerStatus: 'known' | 'ambiguous' | 'missing';
 	object: MetadataObjectIdentity;
@@ -34,6 +34,8 @@ export type MetadataGroup = {
 	provenance: MetadataProvenance;
 };
 export type Composition = Index & {
+	localOnly?: boolean;
+	inventories?: readonly Inventory[];
 	revision: number;
 	complete: boolean;
 	inventoryComplete: boolean;
@@ -68,6 +70,31 @@ function moduleOwner(source: SourceRef, file: string): { readonly fullName: stri
 	return moduleKind && { fullName: `${kind}.${name}`, moduleKind };
 }
 
+export function observeRoots(composition: Composition, reader: FileVersion, usage: Usage): void {
+	for (const root of composition.roots) { reader.observe?.(fileUri(root.entry), usage); }
+}
+
+export function observeDefinitions(composition: Composition, reader: FileVersion): void {
+	for (const kind of ['DefinedType', 'ChartOfCharacteristicTypes']) {
+		observeRoots(composition, reader, { reason: 'content', kind });
+	}
+}
+
+export function lookup(composition: Composition, reader: FileVersion, ref: MetadataObjectRef): Item | undefined {
+	const item = resolve(composition, ref);
+	if (reader.observe) {
+		const name = (typeof ref === 'string' ? ref : item?.object.fullName)?.toLowerCase();
+		const key = typeof ref === 'string' ? undefined : ref.targetKey;
+		for (const root of composition.roots) {
+			const layers = name && composition.layers.get(name);
+			const candidates = layers ? layers.filter(layer => layer.object.sourceKey === root.key).map(candidateIdentity) : [];
+			reader.observe(fileUri(root.entry), { reason: 'lookup', name, key, candidates,
+				...(composition.localOnly && { local: true }), complete: composition.complete && !composition.unconfirmedSources.has(root.key) });
+		}
+	}
+	return item;
+}
+
 export function requiresGroup(snapshot: Composition, item: Item): boolean {
 	return (snapshot.layers.get(item.object.fullName.toLowerCase())?.length ?? 0) > 1 ||
 		isAdopted(item.target.objectBelonging) || !item.target.objectBelonging &&
@@ -93,6 +120,11 @@ export class MetadataComposition {
 		if (!view) { return this.metadata.inventory.list(project, target, kind, fileVersion, token); }
 		const composition = await this.snapshot(project, target, fileVersion, token);
 		if (!composition) { return unavailable; }
+		for (const [i, source] of composition.roots.entries()) {
+			const local = composition.inventories?.[i];
+			if (local) { this.metadata.inventory.projectList(local, source, kind, token); }
+			fileVersion.observe?.(fileUri(source.entry), { reason: 'kind', kind }, local?.lists.get(kind)?.projection);
+		}
 		const objects: MetadataObjectIdentity[] = [];
 		let complete = completeForKind(kind, composition.complete, composition.inventoryComplete) && !composition.unconfirmedSources.size;
 		for (const candidates of composition.layers.values()) {
@@ -127,6 +159,7 @@ export class MetadataComposition {
 		if (!module) { return unavailable; }
 		const composition = await this.snapshot(project, target, fileVersion, token, consumer);
 		if (!composition) { return unavailable; }
+		lookup(composition, fileVersion, module.fullName);
 		const candidates = composition.layers.get(module.fullName.toLowerCase()) ?? [];
 		const matches = candidates.filter(item => item.object.sourceKey === source.key);
 		if (matches.length !== 1) { return unavailable; }
@@ -144,11 +177,13 @@ export class MetadataComposition {
 		const local = typeof ref === 'object' && ref.view === 'local' ? ref.sourceKey : undefined;
 		const session = consumer && this.sessions.get(consumer);
 		let pending = !local && session?.project === project && session.target === target && session.snapshot;
+		const reused = !!pending;
 		if (!pending) {
 			pending = this.prepare(project, target, fileVersion, token, local);
 			if (consumer && !local) { this.sessions.set(consumer, { project, target, snapshot: pending }); }
 		}
 		const result = await pending;
+		if (reused && result) { observeRoots(result, fileVersion, { reason: 'version' }); }
 		if (result && result.revision !== this.revision(project.key)) { stale(); }
 		checkCancellation(token);
 		return result;
@@ -163,9 +198,11 @@ export class MetadataComposition {
 		const { roots, unconfirmedSources } = compositionSources(project, source, paths, local);
 		if (!roots.length) { return undefined; }
 		const revision = this.revision(project.key);
-		const versions = await Promise.all(roots.map(root => fileVersion(fileUri(root.entry))));
+		const versions = await Promise.all(roots.map(root => fileVersion(fileUri(root.entry), { reason: 'version' })));
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
-		const stamp = JSON.stringify([roots.map(root => root.key), [...unconfirmedSources], versions, runtime.jarPath, await runtimeSalt(runtime)]);
+		const runtimeVersion = await runtimeSalt(runtime);
+		this.metadata.inventory.observeRuntime(runtime.jarPath, runtimeVersion);
+		const stamp = JSON.stringify([roots.map(root => root.key), [...unconfirmedSources], versions, runtime.jarPath, runtimeVersion]);
 		checkCancellation(token);
 		if (revision !== this.revision(project.key)) { stale(); }
 		const cache = this.inventories.getOrCompute(project);
@@ -184,12 +221,14 @@ export class MetadataComposition {
 	private async inventory(project: ProjectRef, roots: SourceRef[], versions: string[], revision: number, token: Token,
 		stamp: string, unconfirmedSources: Set<string>, localOnly: boolean): Promise<Composition> {
 		const index: Index = { byKey: new Map(), byName: new Map() };
+		const inventories: Inventory[] = [];
 		const documents: Item[] = [];
 		const layers = new Map<string, Item[]>();
 		let complete = localOnly || roots[0].kind === 'configuration';
 		let inventoryComplete = true;
 		for (const [i, root] of roots.entries()) {
 			const local = await this.metadata.inventory.get(project, root, versions[i], revision, token);
+			inventories.push(local);
 			complete &&= local.objectsComplete;
 			inventoryComplete &&= local.complete;
 			for (const item of local.byKey.values()) {
@@ -208,7 +247,7 @@ export class MetadataComposition {
 			index.byName.set(key, items.length === 1 ? items[0] : originals.length === 1 ? originals[0] : undefined);
 		}
 		documents.sort((a, b) => order(a.object, b.object));
-		return { revision, stamp, complete, inventoryComplete, ...index, layers, documents, unconfirmedSources,
+		return { inventories, localOnly, revision, stamp, complete, inventoryComplete, ...index, layers, documents, unconfirmedSources,
 			properties: createHostCache(), groups: createHostCache(), relations: createHostCache(), consumers: new WeakMap(), roots };
 	}
 

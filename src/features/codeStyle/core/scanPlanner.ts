@@ -274,7 +274,7 @@ export class ScanPlanner {
 			const executed = await executeTarget(provider, target, rules, targetToken);
 			if (!current(target.sourceKey)) { return; }
 			const results = await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
-				...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies,
+				...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
 			} })));
 			for (const { applied, ...pair } of results) {
 				pairs.push({ ...pair, sourceKey: target.sourceKey });

@@ -349,7 +349,7 @@ suite('Code Style: URI-контекст хранилища', () => {
 		assert.ok(e.store.fail(await e.ticket(3), 'error'));
 		assert.ok(await e.store.deactivatePair(await e.ticket(4)));
 		for (let i = 0; i < 2; i++) {
-			assert.equal(e.store.invalidateUri(newDependency).length, 1);
+			assert.equal(e.store.invalidateUri(newDependency).length, 0, 'Исторический вход не отменяет живой пропуск');
 			assert.equal(e.store.getIssueTreeSummary('severity').total, 1);
 		}
 		e.store.removeRule('test-a', true);

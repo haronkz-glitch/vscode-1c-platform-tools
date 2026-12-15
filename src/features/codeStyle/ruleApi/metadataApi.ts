@@ -8,7 +8,7 @@ import { selectRoleRights, validRoleRightsSelection, type RoleRightsSelection } 
 import { metadataMemberTransport } from '../core/requests/metadataMemberTransport';
 import { SourceDataError } from '../core/sourceError';
 import {
-	isMetadataRepresentation, metadataRequestKey, validMembersSelection, validMetadataRef, validMetadataTypeAddress, propertiesSelection,
+	isMetadataRepresentation, metadataRequestKey, roleRequestKey, validMembersSelection, validMetadataRef, validMetadataTypeAddress, propertiesSelection,
 	validTypeDescription,
 } from '../core/requests/metadataRequest';
 import { metadataIdentifier } from '../core/metadata/metadataPropertySelection';
@@ -159,7 +159,8 @@ export class TargetMetadata {
 				}
 				const ref = object && metadataReference(object);
 				const normalized = selection && { names: [...new Set(selection.names.map(name => name.toLowerCase()))].sort() };
-				const role = JSON.stringify(typeof ref === 'string' ? ref.toLowerCase() : ref ?? null);
+				const role = roleRequestKey(ref);
+				usedMetadataReads.add(role);
 				const key = JSON.stringify([role, normalized]);
 				const result = await rights.getOrCompute(key, () => {
 					const full = normalized && fullRights.get(role);

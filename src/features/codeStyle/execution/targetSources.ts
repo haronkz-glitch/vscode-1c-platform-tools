@@ -6,12 +6,12 @@ import { ensureOwnedUri, fileUri, prepareProjectSources, sourceForFile } from '.
 import { createCache, createSourceCache, createWeakCache } from '../cache/cache';
 import { canonicalFileUri } from '../core/identity';
 import { omittedKnownMembers } from '../core/requests/metadataMemberTransport';
-import { assertSavedCanonical, freezeSnapshot, readPersisted } from '../core/sourceVersion';
+import { assertSavedCanonical, freezeSnapshot, persistedVersion, readPersisted } from '../core/sourceVersion';
 import { SourceDataError, sourceError } from '../core/sourceError';
 import { compareText } from '../core/stableIdentity';
 import { selectRoleRights, validRoleRightsSelection } from '../core/metadata/roleRights';
 import { queryNamesSchema, queryReadKey, querySchemaTypes, type QuerySourceRequest } from '../core/requests/querySourceProjection';
-import { metadataRequestKey, type MetadataRequest } from '../core/requests/metadataRequest';
+import { metadataRequestKey, roleRequestKey, type MetadataRequest } from '../core/requests/metadataRequest';
 import type {
 	CommonModuleFlagsRead, ExecuteTarget, Resource, RoleRightsRead, SourceRequest,
 	SourceValue, TargetData, WorkerBslReadReceipt, WorkerPair,
@@ -20,14 +20,15 @@ import type {
 	ConfigurationProperties, DependencySnapshot, MetadataObjectRef, ProjectRef, TargetDescriptor, TargetSnapshot,
 } from '../contracts/targets';
 import type { RuleInput } from '../contracts/rule';
-import type { SourceProvider, WorkerBslReadPlan } from '../contracts/sourceProvider';
+import type { QueryGroup, QueryGroups, SourceProvider, WorkerBslReadPlan } from '../contracts/sourceProvider';
 
-/** null records a checked absence, not a file revision. */
-export type Dependency = { uri: string; version: string | null; generation: number; inventory?: true };
+import type { Dependency, FileVersion, ListProjection } from '../contracts/inputs';
+import { InputGroup } from './inputGroups';
+
 type ConfigurationRead = { generation: number; version: string; data: Promise<ConfigurationProperties> };
 export type ConfigurationCache = ReturnType<typeof createConfigurationCache>;
 type RelatedFile = { generation: number; version: Promise<string>; missing?: true; snapshot?: Promise<DependencySnapshot> };
-type MetadataReader = { uris: Set<string>; fileVersion: (uri: string) => Promise<string> };
+type MetadataReader = { group: InputGroup; fileVersion: FileVersion };
 
 export function createConfigurationCache() {
 	return createCache<string, ConfigurationRead>();
@@ -50,14 +51,18 @@ export class TargetSources {
 	private detail?: Promise<TargetSnapshot>;
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
 	private inventoryRoots?: Set<string>;
-	private readonly rights = createCache<string, Promise<RoleRightsRead>>();
+	private readonly rights = createCache<string, { group: InputGroup; result: Promise<RoleRightsRead> }>();
+	private readonly missingRelated = createCache<string, Set<string>>(() => new Set());
+	private readonly flagInputs = new InputGroup();
 	private commonModuleFlags?: Promise<CommonModuleFlagsRead>;
 	private readonly related = createCache<string, RelatedFile>();
 	private readonly documentReaders = createWeakCache<object, MetadataReader>(() => this.metadataConsumer());
-	private readonly metadataDependencies = new Map<string, Set<ReadonlySet<string>>>();
-	private readonly queryReads = createSourceCache<string, { uris: ReadonlySet<string>; result: Promise<SourceValue> }>();
+	private readonly metadataDependencies = new Map<string, Set<InputGroup>>();
+	private readonly queryReads = createSourceCache<string,
+		{ group: InputGroup; result: Promise<SourceValue>; internal?: false } |
+		{ group: InputGroup; result: Promise<QueryGroup>; internal: true }>();
 	private readonly queryTables = new Map<string, QueryTableSchema>();
-	private readonly metadataReads = createSourceCache<string, { groups: ReadonlySet<string>[]; result: Promise<SourceValue> }>();
+	private readonly metadataReads = createSourceCache<string, { groups: InputGroup[]; result: Promise<SourceValue> }>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
 		private readonly provider: SourceProvider, private readonly generationOf: (uri: string) => number,
@@ -114,59 +119,65 @@ export class TargetSources {
 		return this.configurationRead.data;
 	}
 
-	private dependencyReader(uris: Set<string>): (raw: string) => Promise<string> {
-		return raw => {
-			const uri = canonicalFileUri(raw);
-			uris.add(uri);
-			return this.file(uri).version;
-		};
-	}
-
-	private metadataConsumer(): MetadataReader {
-		const uris = new Set<string>();
-		return { uris, fileVersion: async raw => {
-			const uri = canonicalFileUri(raw);
-			uris.add(uri);
+	private metadataConsumer(group = new InputGroup()): MetadataReader {
+		const fileVersion = group.reader(async uri => {
 			const file = this.file(uri);
 			try { return await file.version; }
 			catch (error) {
 				if ((error as NodeJS.ErrnoException).code === 'ENOENT') { file.missing = true; }
 				throw error;
 			}
-		} };
+		}, uri => {
+			this.inventoryRoots ??= new Set(prepareProjectSources(this.project).roots.map(source => canonicalFileUri(fileUri(source.entry))));
+			return this.inventoryRoots.has(uri);
+		});
+		return { group, fileVersion };
 	}
 
-	private documentVersions(snapshot: object, groups: ReadonlySet<string>[]) {
+	private documentVersions(snapshot: object, groups: InputGroup[]) {
 		const reader = this.documentReaders.getOrCompute(snapshot);
 		// Разворачиваем общий набор документов один раз на правило при сборе зависимостей.
-		groups.push(reader.uris);
+		groups.push(reader.group);
 		return reader.fileVersion;
 	}
 
 	private async roleRights(ref: MetadataObjectRef | undefined, token: vscode.CancellationToken): Promise<RoleRightsRead> {
-		const resolved = new Set<string>();
+		const pending = this.metadataReads.getOrCompute(roleRequestKey(ref), () => {
+			const groups: InputGroup[] = [];
+			return { groups, result: this.resolveRights(ref, token, groups) };
+		});
+		return await pending.result as RoleRightsRead;
+	}
+
+	private async resolveRights(ref: MetadataObjectRef | undefined, token: vscode.CancellationToken, groups: InputGroup[]): Promise<RoleRightsRead> {
+		const reader = this.metadataConsumer();
+		groups.push(reader.group);
 		const role = ref === undefined ? this.target :
-			await this.provider.resolveRole?.(this.project, this.target, ref, this.dependencyReader(resolved), token);
+			await this.provider.resolveRole?.(this.project, this.target, ref, reader.fileVersion, token);
 		if (!role?.metadata || role.objectType !== 'Role' || role.isSourceRoot || !this.provider.readRoleRights ||
 			role.projectKey !== this.project.key || role.sourceKey !== this.target.sourceKey) {
-			return { snapshot: { status: 'skipped', reason: 'Роль недоступна или неоднозначна.' }, uris: [...resolved] };
+			return { snapshot: { status: 'skipped', reason: 'Роль недоступна или неоднозначна.' }, uris: [...reader.group.uris] };
 		}
 		const { objectFile } = role.metadata;
-		const result = await this.rights.getOrCompute(role.targetKey, () => {
+		const pending = this.rights.getOrCompute(role.targetKey, () => {
 			const expected = canonicalFileUri(fileUri(roleRightsFileOf(objectFile)));
 			if (sourceForFile(this.project, vscode.Uri.parse(expected).fsPath)?.key !== role.sourceKey) {
 				throw new SourceDataError('unsupportedSource', 'Файл прав вне источника роли.');
 			}
-			return this.readRights(role, expected, token);
+			const group = new InputGroup();
+			return { group, result: this.readRights(role, expected, token, group) };
 		});
-		if (!resolved.size) { return result; }
+		groups.push(pending.group);
+		const result = await pending.result;
+		if (!reader.group.uris.size) { return result; }
+		const resolved = new Set(reader.group.uris);
 		for (const uri of result.uris) { resolved.add(uri); }
 		return { snapshot: result.snapshot, uris: [...resolved] };
 	}
 
-	private async readRights(role: TargetDescriptor, expected: string, token: vscode.CancellationToken): Promise<RoleRightsRead> {
-		const uris = new Set<string>();
-		const fileVersion = this.dependencyReader(uris);
+	private async readRights(role: TargetDescriptor, expected: string, token: vscode.CancellationToken, group: InputGroup): Promise<RoleRightsRead> {
+		const { uris } = group;
+		const { fileVersion } = this.metadataConsumer(group);
 		if (await fileVersion(role.uri) !== role.metadata?.targetVersion) {
 			throw new SourceDataError('staleSource', 'Описание роли изменилось во время чтения.');
 		}
@@ -185,14 +196,39 @@ export class TargetSources {
 		const { moduleInfo, commonModuleUri } = createModuleInfo(project, target);
 		const info = moduleInfo(), uri = commonModuleUri();
 		if (info.kind !== 'common' || !uri) { return { uris: [] }; }
-		const consumer = this.metadataConsumer();
+		const consumer = this.metadataConsumer(this.flagInputs);
 		try { await consumer.fileVersion(uri); }
 		catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-			return { uris: [...consumer.uris] };
+			return { uris: [...consumer.group.uris] };
 		}
 		const flags = await provider.readCommonModuleFlags?.(project, target, info.name, uri, consumer.fileVersion, token);
-		return { flags, uris: [...consumer.uris] };
+		return { flags, uris: [...consumer.group.uris] };
+	}
+
+	private queryGroups(group: InputGroup): QueryGroups {
+		return {
+			peek: async key => {
+				const entry = this.queryReads.peek('group:' + key);
+				if (!entry?.internal) { return; }
+				await Promise.all([...entry.group.uris].map(async uri => {
+					const file = this.related.peek(uri)!;
+					const expected = file.missing ? null : await file.version;
+					try {
+						if (await persistedVersion(uri, false, true) === expected &&
+							await ensureOwnedUri(this.project, uri) === expected) { return; }
+					} catch (error) {
+						if (expected === null && (error as NodeJS.ErrnoException).code === 'ENOENT') { return; }
+						if (error instanceof SourceDataError && error.code === 'dirtySource') { throw error; }
+					}
+					throw new SourceDataError('staleSource', 'Изменился вход схемы запроса.');
+				}));
+				group.include(entry.group);
+				return entry.result;
+			},
+			seedIfAbsent: (key, value) => this.queryReads.seedIfAbsent('group:' + key,
+				() => ({ internal: true, group, result: Promise.resolve(value) })),
+		};
 	}
 
 	private async readQuery(req: QuerySourceRequest, token: vscode.CancellationToken): Promise<SourceValue> {
@@ -202,7 +238,8 @@ export class TargetSources {
 			const { project, target, provider } = this;
 			const result = (async (): Promise<SourceValue> => {
 				if (req.kind === 'readQueryTable') {
-					const schema = await provider.readQueryTable?.(project, target, req.name, consumer.fileVersion, token, consumer);
+					const schema = await provider.readQueryTable?.(project, target, req.name, consumer.fileVersion, token,
+						{ queryGroups: this.queryGroups(consumer.group) });
 					if (schema) {
 						this.queryTables.set(schema.name.toLowerCase(), schema);
 						for (const nested of schema.nestedTables ?? []) { this.queryTables.set(nested.name.toLowerCase(), nested); }
@@ -215,8 +252,9 @@ export class TargetSources {
 				return await provider.readQueryFieldType?.(project, target, schema, field, consumer.fileVersion, token, consumer) ??
 					{ status: 'skipped', reason: 'Источник типов полей недоступен.' };
 			})();
-			return { uris: consumer.uris, result };
+			return { group: consumer.group, result };
 		});
+		if (pending.internal) { throw new SourceDataError('workerFailed', 'Служебный ключ схемы запроса.'); }
 		const value = await pending.result;
 		if (req.kind !== 'readQueryTable' || !('schema' in value) || !value.schema) { return value; }
 		if (req.typesOnly) { return { types: querySchemaTypes(value.schema) }; }
@@ -230,7 +268,7 @@ export class TargetSources {
 		const key = metadataRequestKey(req)!;
 		const pending = this.metadataReads.getOrCompute(key, () => {
 			const dependencies = this.metadataConsumer();
-			const groups: ReadonlySet<string>[] = [dependencies.uris];
+			const groups: InputGroup[] = [dependencies.group];
 			const { fileVersion } = dependencies;
 			const { project, target, provider } = this;
 			const unavailable = { status: 'skipped' as const, reason: 'Источник метаданных недоступен.' };
@@ -304,6 +342,7 @@ export class TargetSources {
 							catch (error) {
 								if (req.optional && (error as NodeJS.ErrnoException).code === 'ENOENT') {
 									file.missing = true;
+									if (ruleId) { this.missingRelated.getOrCompute(ruleId).add(uri); }
 									return undefined;
 								}
 								throw error;
@@ -337,44 +376,41 @@ export class TargetSources {
 		return { target, configuration };
 	}
 
-	async dependencies(pair: WorkerPair): Promise<Dependency[]> {
+	async dependencies(pair: WorkerPair, projections: ListProjection[] = []): Promise<Dependency[]> {
 		const targetRead = this.workerBsl ? this.workerBsl.receipt?.state === 'read' : this.detail !== undefined;
 		if (pair.usedInputs.includes('target') && !targetRead || pair.usedInputs.includes('configuration') && !this.configurationRead) {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
 		}
-		const used = new Set(pair.usedRelatedUris);
+		const used = new InputGroup();
+		for (const uri of pair.usedRelatedUris) { used.add(uri, { reason: 'direct' }); }
+		for (const uri of this.missingRelated.peek(pair.ruleId) ?? []) { used.add(uri); }
 		const groups = new Set(this.metadataDependencies.get(pair.ruleId));
-		const metadataUris = new Set<string>();
 		if (pair.usedCommonModuleFlags) {
 			if (!this.commonModuleFlags) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос флагов модуля.'); }
-			for (const uri of (await this.commonModuleFlags).uris) { metadataUris.add(uri); }
+			await this.commonModuleFlags;
+			groups.add(this.flagInputs);
+			for (const uri of this.flagInputs.uris) { used.add(uri, { reason: 'direct' }); }
 		}
 		for (const key of pair.usedQueryReads ?? []) {
 			const read = this.queryReads.peek(key);
-			if (!read) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос семантики.'); }
-			for (const uri of read.uris) { metadataUris.add(uri); }
+			if (!read || read.internal) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос семантики.'); }
+			groups.add(read.group);
 		}
 		for (const key of pair.usedMetadataReads ?? []) {
 			const read = this.metadataReads.peek(key);
 			if (!read) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос метаданных.'); }
 			for (const group of read.groups) { groups.add(group); }
 		}
-		for (const group of groups) {
-			for (const uri of group) { metadataUris.add(uri); }
-		}
-		for (const uri of metadataUris ?? []) { used.add(uri); }
+		for (const group of groups) { used.include(group); }
 		for (const uri of pair.usedRoleUris ?? []) { used.add(uri); }
-		if (!this.configuration && !used.size) { return []; }
+		projections.push(...used.projections);
 		const root = this.configuration;
-		if (metadataUris.size || pair.usedRoleUris) {
-			this.inventoryRoots ??= new Set(prepareProjectSources(this.project).roots.map(source => canonicalFileUri(fileUri(source.entry))));
-		}
 		const cached = pair.usedInputs.includes('configuration') ? this.configurationRead : undefined;
 		if (root && (root !== this.targetUri || cached && cached.generation !== this.configurationGeneration)) {
-			used.add(root);
+			used.add(root, { reason: 'direct' });
 		}
-		return Promise.all([...used].sort(compareText).map(async uri => {
-			const inventory = this.inventoryRoots?.has(uri) && (metadataUris?.has(uri) || pair.usedRoleUris?.includes(uri)) && { inventory: true as const };
+		return Promise.all([...used.uris].sort(compareText).map(async uri => {
+			const inventory = used.facts(uri);
 			if (uri === root && this.target.metadata?.configurationVersion) {
 				return { uri, ...inventory, version: cached?.version ?? this.target.metadata.configurationVersion,
 					generation: cached?.generation ?? this.configurationGeneration };

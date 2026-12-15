@@ -10,7 +10,7 @@ import { resolveSettingsProject } from '../sources/project/sourceSettings';
 import { ChangedTargets, gitBranch, type CheckScope } from './checkScope';
 import { gitCoverage } from './gitCoverage';
 import { compareText, keyOfPath, projectKeyOf } from './identity';
-import type { IssueStore } from './issueStore';
+import type { AffectedPair, IssueStore } from './issueStore';
 import type { ScanScheduler } from './scheduler';
 import type { SettingsProvider } from './settings';
 import type { CheckMode, CheckModeState, ProjectGitSnapshot, ProjectSettingsState, RepositoryGitState, ScanResult, ScanScope } from './types';
@@ -41,7 +41,7 @@ interface Entry {
 	discovered: number;
 	cycle?: Promise<void>;
 	applied?: Promise<void>;
-	headChanged: boolean;
+	readonly headSources: Set<string>;
 	selectionChanged: boolean;
 	forceScan: boolean;
 	explicit: number;
@@ -129,7 +129,7 @@ export class CheckModeProjects {
 
 	constructor(private readonly git: CheckModeGit, private readonly settings: SettingsProvider,
 		private readonly store: Pick<IssueStore, 'sourceScope' | 'invalidateLayout' | 'applyCheckScope' | 'checkScope' | 'changedVersionUris' |
-			'invalidateUri' | 'bumpInventory' | 'inventoryRevision' | 'removeProject'>, private readonly scheduler: ScanScheduler,
+			'invalidateUri' | 'invalidateInventory' | 'bumpInventory' | 'inventoryRevision' | 'removeProject'>, private readonly scheduler: ScanScheduler,
 		private readonly notify: (projectKey: string) => void) {}
 
 	private current(entry: Entry): boolean { return this.entries.get(entry.project.key) === entry; }
@@ -138,7 +138,7 @@ export class CheckModeProjects {
 		const resolving = [...this.resolvingScans].some(scan => scan.key === key && !scan.cancelled);
 		const selection = this.store.sourceScope.snapshot(key);
 		const working = !!entry && entry.mode === 'changes' && ((!entry.error && entry.discovered !== entry.topology) || entry.applied ||
-			entry.explicit || entry.afterStatus.size || entry.forceScan || entry.selectionChanged || entry.headChanged ||
+			entry.explicit || entry.afterStatus.size || entry.forceScan || entry.selectionChanged || entry.headSources.size ||
 			[...entry.repositories.values()].some(item => item.sourceKeys.some(source => selection.enabled(source)) &&
 				(item.reading || !item.result || this.git.pending(item.repository))));
 		return { mode: entry?.mode, working: resolving || !!working, error: entry?.error };
@@ -164,7 +164,7 @@ export class CheckModeProjects {
 		const entry: Entry = {
 			project, paths: prepareProjectSources(project), mode: state.checkMode, modeError: state.checkModeError,
 			controller: new AbortController(), repositories: new Map(), topology: 0, discovered: -1,
-			forceScan: transition, selectionChanged: layout, headChanged: false, explicit: 0,
+			forceScan: transition, selectionChanged: layout, headSources: new Set(), explicit: 0,
 			afterStatus: layout && previous ? previous.afterStatus : new Map(),
 			previousRepositories: layout && previous?.mode === 'changes' ? previous.repositories : undefined,
 		};
@@ -261,8 +261,13 @@ export class CheckModeProjects {
 		if (result.state === 'available') {
 			item.discoveryFailure = undefined;
 			const selection = this.store.sourceScope.snapshot(entry.project.key);
-			entry.headChanged ||= previous?.state === 'available' && previous.snapshot.head !== result.snapshot.head &&
-				item.sourceKeys.some(source => selection.enabled(source));
+			if (previous?.state === 'available' && previous.snapshot.head !== result.snapshot.head &&
+				entry.paths.roots.some(source => selection.enabled(source.key))) {
+				for (const key of item.sourceKeys) { entry.headSources.add(key); }
+				if (this.store.checkScope(entry.project.key).changed?.hasCandidates(key => selection.enabled(key))) {
+					this.store.bumpInventory(entry.project.key);
+				}
+			}
 		}
 		item.result = result;
 		entry.error = undefined;
@@ -289,7 +294,7 @@ export class CheckModeProjects {
 		entry.applied = applying;
 		void applying.finally(() => {
 			entry.applied = undefined;
-			if (this.current(entry) && !entry.cycle && (entry.headChanged || entry.selectionChanged || entry.afterStatus.size)) {
+			if (this.current(entry) && !entry.cycle && (entry.headSources.size || entry.selectionChanged || entry.afterStatus.size)) {
 				this.finish(entry);
 			}
 		});
@@ -299,20 +304,44 @@ export class CheckModeProjects {
 		log.warn('Обновление области Git: ' + message);
 		if (!this.current(entry)) { return; }
 		entry.error = { code: 'gitStatusFailed', message, projectKey: entry.project.key };
-		entry.headChanged = entry.selectionChanged = entry.forceScan = false;
+		entry.headSources.clear();
+		entry.selectionChanged = entry.forceScan = false;
 		entry.afterStatus.clear();
 	}
 	private async settle(entry: Entry, key: string, root: string): Promise<void> {
-		const changedHead = entry.headChanged;
-		entry.headChanged = false;
-		if (changedHead) {
+		const changedHead = new Set(entry.headSources);
+		entry.headSources.clear();
+		if (changedHead.size) {
 			const revision = this.store.checkScope(key).revision;
 			const uris = await this.store.changedVersionUris(key, () =>
 				this.current(entry) && revision === this.store.checkScope(key).revision);
 			if (!this.current(entry)) { return; }
-			if (revision !== this.store.checkScope(key).revision) { entry.headChanged = true; return; }
-			for (const uri of uris) { this.store.invalidateUri(uri); this.scheduler.cancelForFile(uri); }
-			if (uris.length) { this.store.bumpInventory(key); entry.selectionChanged = true; }
+			if (revision !== this.store.checkScope(key).revision) {
+				for (const source of changedHead) { entry.headSources.add(source); }
+				return;
+			}
+			const affected: AffectedPair[] = [];
+			for (const uri of uris) {
+				affected.push(...this.store.invalidateUri(uri));
+				this.scheduler.cancelForFile(uri);
+			}
+			for (const source of entry.paths.roots) {
+				if (changedHead.has(source.key)) { affected.push(...this.store.invalidateInventory(vscode.Uri.file(source.entry).toString())); }
+			}
+			for (const pair of affected) {
+				if (pair.projectKey !== key) { continue; }
+				const { targetKey, ruleId, sourceKey, targetUri, sourceKind } = pair;
+				entry.afterStatus.set(JSON.stringify(['head', targetKey, ruleId]), () => {
+					const state = this.settings.safeRead(root);
+					const file = vscode.Uri.parse(targetUri).fsPath;
+					const source = entry.paths.sourceForFile(file);
+					if (!entry.explicit && this.runnable(state) && state.settings?.scanOnSave && state.settings.rules[ruleId]?.enabled &&
+						source?.key === sourceKey && this.store.sourceScope.snapshot(key).enabled(sourceKey) &&
+						this.store.checkScope(key).changed?.allowsFile(source, sourceKind, file)) {
+						this.scheduler.schedulePairs(root, [{ ruleId, targetKey }], sourceKey);
+					}
+				});
+			}
 		}
 		if (entry.cycle || this.store.checkScope(key).gitPending) { return; }
 		const state = this.settings.safeRead(root);

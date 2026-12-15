@@ -1,3 +1,4 @@
+import * as inventoryInputs from '../../features/codeStyle/core/store/inventoryInputs';
 import * as assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { mock } from 'node:test';
@@ -22,6 +23,33 @@ import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import { environment } from './helpers';
 
 suite('Code Style: нагрузка индекса', () => {
+	test('Точное имя не обходит посторонние поиски того же корня', async () => {
+		const e = await environment();
+		try {
+			const { store, project, target } = e;
+			const root = identity.canonicalFileUri(projects.fileUri(projects.sourceRoots(project)[0].entry));
+			const version = await sourceVersion.persistedVersion(root);
+			const ids = Array.from({ length: 32 }, (_, i) => 'rule-' + i);
+			store.setRuleRevisions(project.key, Object.fromEntries(ids.map(id => [id, 'r1'])));
+			const tickets = await Promise.all(ids.map(async (ruleId, i) => ({ ...await e.ticket(1, ruleId), dependencies: [{
+				uri: root, version, generation: 0, inventory: true,
+				usages: [{ reason: 'lookup', name: 'catalog.item' + i, candidates: [], complete: true }],
+			}] } as const)));
+			const result = await store.commitTarget(tickets.map(ticket => ({ ticket, status: 'completed', issues: [] })));
+			assert.ok(result.every(row => row.applied));
+			const reads = mock.method(store['freshness']['bases'], 'get');
+			try {
+				const affected = store.invalidateDescriptor(projects.fileUri(await e.write('Catalogs/Item5.xml')), {
+					root, projectKey: project.key, kind: 'Catalog', name: 'catalog.item5', key: 'Item5',
+					current: { version, complete: true, list: () => assert.fail(), lookup: () => ['Item5'] },
+				});
+				assert.deepEqual(affected.map(pair => pair.ruleId), [ids[5]]);
+				assert.deepEqual(new Set(reads.mock.calls.map(call => call.arguments[0])),
+					new Set([IssueStore.pairId(project.key, ids[5], target.targetKey)]));
+			} finally { reads.mock.restore(); }
+		} finally { await e.cleanup(); }
+	});
+
 	for (const missing of [true, false]) {
 		test('066 K1/A1: обходятся только отличающиеся версии общего входа, отсутствие=' + missing, async () => {
 			const e = await environment();
@@ -231,7 +259,7 @@ suite('Code Style: нагрузка индекса', () => {
 			const shared = { vscode, 'node:util': util, '../../../../shared/projectLayout': layout, '../identity': identity,
 				'../checkScope': checkScope, '../sourceScope': sourceScope, './contracts': contracts };
 			const inputIndex = await loadSubject('core/store/inputIndex.ts', { '../sourceVersion': sourceVersion }, globals);
-			const freshness = await loadSubject('core/store/freshness.ts', { ...shared, './inputIndex': inputIndex }, globals);
+			const freshness = await loadSubject('core/store/freshness.ts', { ...shared, './inventoryInputs': inventoryInputs, './inputIndex': inputIndex }, globals);
 			const owner = await loadSubject('core/store/results.ts', { ...shared, './issueIndex': { IssueIndex: MeasuredIndex },
 				'./scanSummary': scanSummary, '../gitCoverage': gitCoverage, './resultCoverage': resultCoverage }, globals);
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {

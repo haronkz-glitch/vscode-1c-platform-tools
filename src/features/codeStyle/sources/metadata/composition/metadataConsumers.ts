@@ -1,3 +1,4 @@
+import type { FileVersion } from '../../../contracts/inputs';
 import type * as vscode from 'vscode';
 import { objectType, unknownType, valueType } from '../../../analysis/metadata/resolveTypes';
 import type { MetadataValueType } from '../../../analysis/metadata/valueTypes';
@@ -12,10 +13,9 @@ import type { MetadataRelationsConsumer } from '../../../contracts/sourceProvide
 import { metadataCompositionIncomplete as incomplete } from './metadataMemberProjection';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { isAdopted } from '../../../../metadata/isAdopted';
-import { requiresGroup, type Composition, type MetadataGroup, type Relations } from './metadataComposition';
+import { lookup, observeRoots, requiresGroup, type Composition, type MetadataGroup, type Relations } from './metadataComposition';
 
 type Token = vscode.CancellationToken;
-type FileVersion = (uri: string) => Promise<string>;
 const registers = new Set(['InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister']);
 const unavailable = { status: 'skipped' as const, reason: 'Объект метаданных отсутствует или неоднозначен.' };
 
@@ -40,12 +40,13 @@ export class MetadataConsumers {
 	async queryObjects(project: ProjectRef, target: TargetDescriptor, fullName: string, fileVersion: FileVersion,
 		token: Token, consumer?: object, local?: MetadataObjectIdentity) {
 		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token, consumer, local);
-		const item = composition && resolve(composition, local ?? fullName);
+		const item = composition && lookup(composition, fileVersion, local ?? fullName);
 		if (!composition || !item || item.object.fullName.toLowerCase() !== fullName.toLowerCase() ||
 			!local && isAdopted(item.target.objectBelonging)) { return undefined; }
 		const layered = !local && requiresGroup(composition, item);
 		const group = layered ? await this.metadata.composition.readGroup(project, composition, item, fileVersion, token) : undefined;
 		if (group && group.ownerStatus !== 'known') { return undefined; }
+		observeRoots(composition, fileVersion, { reason: 'content', kind: 'CommonAttribute' });
 		const candidates = this.queryDependencies.getOrCompute(composition);
 		const dependencies = item.object.kind === 'AccountingRegister' ? candidates.accounting : candidates.common;
 		const common = new Map<string, MetadataGroup | undefined>();
@@ -64,7 +65,7 @@ export class MetadataConsumers {
 		direction: MetadataDirection, fileVersion: FileVersion, token: Token, consumer?: MetadataRelationsConsumer): Promise<MetadataRelationsReadResult> {
 		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token, consumer, ref);
 		if (!composition) { return unavailable; }
-		const item = resolve(composition, ref);
+		const item = lookup(composition, fileVersion, ref);
 		if (!item) { return unavailable; }
 		const { object } = item;
 		if (relationKind !== 'documentPostingRegisters' ||
@@ -85,7 +86,7 @@ export class MetadataConsumers {
 			complete &&= records.complete;
 			for (const name of records.names) {
 				checkCancellation(token);
-				const register = resolve(composition, name);
+				const register = lookup(composition, fileVersion, name);
 				if (!register || !registers.has(register.object.kind)) { complete = false; continue; }
 				const linked = await this.registerEndpoint(project, composition, register, fileVersion, token, view);
 				complete &&= linked.complete;
@@ -145,11 +146,13 @@ export class MetadataConsumers {
 
 	private async captureRelations(project: ProjectRef, composition: Composition, fileVersion: FileVersion, token: Token,
 		view?: 'local'): Promise<Relations> {
+		observeRoots(composition, fileVersion, { reason: 'kind', kind: 'Document' });
 		const { documents } = composition;
 		const versions = await Promise.all(documents.map(doc => fileVersion(doc.object.uri)));
 		const index = await composition.relations.getOrCompute('documentPostingRegisters', JSON.stringify(versions), token, async token => {
 			const captured = new Map(documents.map((doc, i) => [doc.object.uri, versions[i]]));
 			const capturedVersion = async (uri: string) => captured.get(uri) ?? fileVersion(uri);
+			const searches = new Set<string>();
 			const links = new Map<string, MetadataObjectIdentity[]>();
 			let incomingComplete = composition.complete;
 			for (const candidate of documents) {
@@ -163,6 +166,7 @@ export class MetadataConsumers {
 				incomingComplete &&= group.complete && records.complete;
 				for (const name of records.names) {
 					checkCancellation(token);
+					searches.add(name);
 					const register = resolve(composition, name);
 					if (!register || !registers.has(register.object.kind)) {
 						if (!name.includes('.')) { incomingComplete = false; }
@@ -173,8 +177,9 @@ export class MetadataConsumers {
 					incoming.push(group.object);
 				}
 			}
-			return { incomingComplete, links };
+			return { incomingComplete, links, searches: [...searches] };
 		}, () => true);
+		for (const name of index.searches) { lookup(composition, fileVersion, name); }
 		await Promise.all(documents.map(async (doc, i) => {
 			if (await persistedVersion(doc.object.uri) !== versions[i]) { stale(); }
 		}));

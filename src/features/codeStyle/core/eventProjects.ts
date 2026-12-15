@@ -97,6 +97,7 @@ export class EventProjects implements vscode.Disposable {
 		private readonly onFileDeleted: (uri: vscode.Uri) => void,
 		private readonly onSettingsChanged: (event: SettingsChangedEvent) => void,
 		private readonly modes?: CheckModeProjects,
+		private readonly watchDirty?: (known: KnownProject) => void,
 	) {
 		this.subscriptions = [
 			onDidChangeProjectLayout(change => this.refresh(change)),
@@ -160,6 +161,7 @@ export class EventProjects implements vscode.Disposable {
 		const change = this.store.applySourceScope(key, state.sourceError ? undefined : new Set(state.disabledSources),
 			sources?.map(source => source.key));
 		if (!change.changed) { return false; }
+		if (known && change.enabled.length) { this.watchDirty?.(known); }
 		if (known && (state.sourceError || wasInvalid)) {
 			known.settings = state.settings;
 			this.watch(known);
@@ -188,6 +190,7 @@ export class EventProjects implements vscode.Disposable {
 	}
 	private watch(known: KnownProject): void {
 		known.kinds = known.settings ? [...new Set(this.rules.select(known.settings).flatMap(rule => rule.sourceKinds))] : [];
+		this.watchDirty?.(known);
 		const changes = this.modes?.isChanges(known.project.key);
 		if (changes && this.modes && !known.gitMarkers) {
 			const watchers: vscode.Disposable[] = [];
@@ -393,10 +396,12 @@ export class EventProjects implements vscode.Disposable {
 			const previousOwner = ownerOf(previous);
 			const currentOwner = ownerOf([...sources, ...unconfirmed]);
 			// Новый источник ещё не мог попасть в зависимости прежнего снимка.
+			const reordered = sources.filter(source => old.paths.roots.some(root => root.key === source.key)).map(root => root.key);
+			const previousOrder = old.paths.roots.filter(root => reordered.includes(root.key)).map(root => root.key);
 			const added = sources.filter(source => (source.kind === 'extension' || source.kind === 'configuration') &&
 				!old.paths.roots.some(root => root.key === source.key));
 			for (const root of old.paths.roots) {
-				if (rebound.has(root.key) || (root.kind === 'configuration' || root.kind === 'extension') && added.some(source => source.format === root.format)) {
+				if (rebound.has(root.key) || reordered.indexOf(root.key) !== previousOrder.indexOf(root.key) || (root.kind === 'configuration' || root.kind === 'extension') && added.some(source => source.format === root.format)) {
 					this.store.invalidateInventory(vscode.Uri.file(root.entry).toString());
 				}
 			}
