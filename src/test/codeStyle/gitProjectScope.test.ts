@@ -12,7 +12,8 @@ import type { SettingsProvider } from '../../features/codeStyle/core/settings';
 import type { CheckMode, ProjectSettingsState } from '../../features/codeStyle/core/types';
 import type { GitRepository, GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
-import { filePath, fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
+import { resolveScanSelection } from '../../features/codeStyle/core/scanSelection';
+import { PreparedProjectSources, prepareProjectSources, filePath, fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { deferred, effective, environment, token, type Environment } from './helpers';
 
 const repositoryOf = (root: string) => ({ key: keyOfPath(root), root });
@@ -79,6 +80,34 @@ suite('Code Style: Git в области проекта', () => {
 		for (const gate of listeners.values()) { gate.release.resolve(); }
 		modes.dispose();
 		await e.cleanup();
+	});
+
+	test('#69: настройки используют переданные пути, новая раскладка при том же ключе заменяет их', () => {
+		const paths = prepareProjectSources(e.project);
+		const first = modes.configure(e.project, result('all'), false, false, paths);
+		assert.equal(first.paths, paths);
+		assert.equal(modes.configure(e.project, state), first);
+		const dir = path.join(e.root, 'other');
+		const changed = { ...e.project, layout: { ...e.project.layout, configuration: { ...e.project.layout.configuration!, dir } } };
+		const next = modes.configure(changed, state);
+		assert.notEqual(next, first);
+		assert.equal(next.paths.roots[0].root, dir);
+		assert.equal(next.paths.sourceForFile(filePath(e.target.uri)!), undefined);
+	});
+
+	test('#69: покрытие и неизвестные цели используют уже найденных владельцев без файловых проверок', () => {
+		const owner = mock.method(PreparedProjectSources.prototype, 'sourceForPathKey');
+		const roots = mock.method(PreparedProjectSources.prototype, 'trustedRoots');
+		try {
+			const selection = resolveScanSelection(e.project, { mode: 'partial', projectRoot: e.root,
+				files: [e.target.uri], targetKeys: [e.target.targetKey] });
+			const route = selection.select(() => true);
+			assert.equal(owner.mock.callCount(), 2);
+			assert.equal(selection.coverageSelectors('bsl', route)?.get(e.target.sourceKey)?.size, 1);
+			assert.deepEqual(selection.missing(route.scope, []).map(error => error.sourceKey), [e.target.sourceKey, e.target.sourceKey]);
+			assert.equal(owner.mock.callCount(), 2);
+			assert.equal(roots.mock.callCount(), 0);
+		} finally { roots.mock.restore(); owner.mock.restore(); }
 	});
 
 	for (const scanOnSave of [false, true]) {

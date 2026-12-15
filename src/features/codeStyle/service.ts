@@ -20,7 +20,7 @@ import { CodeStyleEvents, type SettingsChangedEvent } from './core/events';
 import { SourceRegistry } from './sources/sourceRegistry';
 import { BslSourceProvider } from './sources/bsl/bslSource';
 import { MetadataSourceProvider } from './sources/metadata/metadataSource';
-import { knownSettingsProject, resolveSettingsProjectRoot } from './sources/project/projectSource';
+import { knownSettingsProject, prepareProjectSources, resolveSettingsProjectRoot } from './sources/project/projectSource';
 import { describeSources, resolveSettingsProject } from './sources/project/sourceSettings';
 import { CodeStyleEditorIssueDecorations } from './presentation/editorIssueDecorations';
 import { CodeStyleProblemsPublisher } from './presentation/problemsPublisher';
@@ -273,11 +273,12 @@ export class CodeStyleService implements vscode.Disposable {
 		const project = await resolveSettingsProject(projectRoot);
 		this.ensureActive();
 		const state = this.settings.safeRead(project.root);
-		this.events.applySourceSettings(project.key, state, project);
+		const paths = prepareProjectSources(project);
+		this.events.applySourceSettings(project.key, state, project, paths);
 		if (state.sourceError) { throw new Error(state.sourceError); }
-		const described = describeSources(project, state.disabledSources!);
+		const described = describeSources(project, state.disabledSources!, paths.roots);
 		if (state.checkMode !== 'changes') { return described; }
-		const mode = this.modes.getState(project);
+		const mode = this.modes.getState(project, paths);
 		const git = new Map(mode.sources.map(source => [source.sourceKey, source]));
 		return { ...described, repositories: mode.repositories,
 			sources: described.sources.map(source => ({ ...source, git: git.get(source.sourceKey) ?? {

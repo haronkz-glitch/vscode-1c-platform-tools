@@ -7,7 +7,7 @@ import { logger } from '../../../shared/logger';
 import { affectsProjectLayout, onDidChangeProjectLayout, type ProjectLayoutChange } from '../../../shared/projectLayoutWatch';
 import { onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
 import { changedBindings, edtBindings } from '../sources/project/edtBindings';
-import { codeStyleProjectRoots, prepareProjectSources, projectsForWorkspace, sourceRoots, workspaceProjectResolutions,
+import { codeStyleProjectRoots, prepareProjectSources, projectsForWorkspace, workspaceProjectResolutions,
 	type PreparedProjectSources } from '../sources/project/projectSource';
 import { projectKeyOf } from './identity';
 import type { RuleRegistry } from './ruleCatalog/ruleRegistry';
@@ -151,12 +151,15 @@ export class EventProjects implements vscode.Disposable {
 	afterStatus(key: string, id: string, schedule: () => void): void {
 		if (!this.modes?.signal(key, id, schedule)) { schedule(); }
 	}
-	applySourceSettings(key: string, state: ProjectSettingsState, project?: ProjectRef): boolean {
+	applySourceSettings(key: string, state: ProjectSettingsState, project?: ProjectRef, paths?: PreparedProjectSources): boolean {
 		const known = this.known.get(key);
 		if (project) { this.explicit.set(key, project); }
 		const resolved = this.explicit.get(key) ?? known?.project;
-		if (resolved) { this.modes?.configure(resolved, state); }
-		const sources = resolved && (resolved === known?.project ? known.paths.roots : sourceRoots(resolved));
+		if (resolved) {
+			paths ??= resolved === known?.project ? known.paths : prepareProjectSources(resolved);
+			this.modes?.configure(resolved, state, false, false, paths);
+		}
+		const sources = paths?.roots;
 		const wasInvalid = !this.store.sourceScope.snapshot(key).valid;
 		const change = this.store.applySourceScope(key, state.sourceError ? undefined : new Set(state.disabledSources),
 			sources?.map(source => source.key));
@@ -268,7 +271,7 @@ export class EventProjects implements vscode.Disposable {
 		this.store.invalidateLayout(project.key, target => !affected.has(target.sourceKey) || !bindings.owners.has(target.sourceKey), true, [...affected]);
 		this.scheduler.cancelProject(project.key);
 		if (this.modes?.isChanges(project.key)) {
-			this.modes.configure(project, this.settings.safeRead(project.root), false, true);
+			this.modes.configure(project, this.settings.safeRead(project.root), false, true, paths);
 		} else if (this.auto(known)) {
 			const scope = this.store.sourceScope.snapshot(project.key);
 			this.scheduler.scheduleSources(project.root, [...recheck].filter(key => scope.enabled(key)));
@@ -388,7 +391,7 @@ export class EventProjects implements vscode.Disposable {
 		const affectedSources = old && affectedLayoutSources(old, known);
 		this.known.set(project.key, known);
 		this.explicit.delete(project.key);
-		this.modes?.configure(project, state, false, !!old);
+		this.modes?.configure(project, state, false, !!old, paths);
 		this.applySourceSettings(project.key, state);
 		this.watch(known);
 		if (old) {
@@ -479,7 +482,7 @@ export class EventProjects implements vscode.Disposable {
 				const sourcesChanged = event.affectsConfiguration(section + '.projectDisabledSources', scope);
 				if (event.affectsConfiguration(section + '.projectCheckModes', scope)) {
 					const project = known?.project ?? this.explicit.get(root);
-					if (project) { this.modes?.configure(project, state, true); if (known) { this.watch(known); } }
+					if (project) { this.modes?.configure(project, state, true, false, known?.paths); if (known) { this.watch(known); } }
 					if (!rulesChanged && !sourcesChanged) { this.configurationErrors.delete(root); continue; }
 				}
 				if (sourcesChanged && !rulesChanged) {

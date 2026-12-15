@@ -1,4 +1,4 @@
-import type { FileVersion, Usage } from '../../contracts/inputs';
+import type { FileVersion, ListProjection, Usage } from '../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { declaredMembers, type DeclaredMember } from '../../analysis/metadata/metadataMembers';
@@ -6,7 +6,7 @@ import { declareType, objectType, resolveValueType, supportsObjectRepresentation
 import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
 import { hasAdoptedProperties, isAdopted } from '../../../metadata/isAdopted';
-import { persistedVersion } from '../../core/sourceVersion';
+import { batchFileVersion, persistedVersion } from '../../core/sourceVersion';
 import { createSourceCache, createWeakCache } from '../../cache/cache';
 import { validMetadataRef } from '../../core/requests/metadataRequest';
 import { memberPath, tabularSectionPath } from '../../core/metadata/metadataPropertyKeys';
@@ -34,8 +34,10 @@ type Token = vscode.CancellationToken;
 const unavailable = { status: 'skipped' as const, reason: 'Объект метаданных отсутствует или неоднозначен.' };
 const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
+type MemberRead = [uri: string, usage?: Usage, projection?: ListProjection];
+
 function memberCache<T>() {
-	return createWeakCache((_: object) => createSourceCache<string, { result: Promise<T>; reads: [string, Usage?][] }>());
+	return createWeakCache((_: object) => createSourceCache<string, { result: Promise<T>; reads: MemberRead[] }>());
 }
 
 export class MetadataObjectSource {
@@ -184,22 +186,27 @@ export class MetadataObjectSource {
 		let created = false;
 		const pending = cache.getOrCompute(key, () => {
 			created = true;
-			const reads: [string, Usage?][] = [];
-			const record: FileVersion = (uri, usage) => {
-				reads.push([uri, usage]);
-				return fileVersion(uri, usage);
+			const reads: MemberRead[] = [];
+			const record = (reader: FileVersion): FileVersion => {
+				const logged: FileVersion = (uri, usage) => {
+					reads.push([uri, usage]);
+					return reader(uri, usage);
+				};
+				logged.observe = (uri, usage, projection) => {
+					reads.push([uri, usage, projection]);
+					reader.observe?.(uri, usage, projection);
+				};
+				if (reader.batch) { logged.batch = verify => record(batchFileVersion(reader, verify)); }
+				return logged;
 			};
-			record.observe = (uri, usage) => {
-				reads.push([uri, usage]);
-				fileVersion.observe?.(uri, usage);
-			};
-			return { reads, result: read(record) };
+			return { reads, result: read(record(fileVersion)) };
 		});
 		if (created) { return pending.result; }
 		const result = await pending.result;
-		for (const [uri, usage] of pending.reads) {
-			if (usage && fileVersion.observe) { fileVersion.observe(uri, usage); continue; }
-			try { await fileVersion(uri, usage); }
+		const replay = batchFileVersion(fileVersion);
+		for (const [uri, usage, projection] of pending.reads) {
+			if (usage && replay.observe) { replay.observe(uri, usage, projection); continue; }
+			try { await replay(uri, usage); }
 			catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
 		}
 		return result;
@@ -246,10 +253,11 @@ export class MetadataObjectSource {
 				return { composition, item, kind, version: await fileVersion(item.object.uri) };
 			}
 			const platformKind = kind === 'DefinedType' ? 'ОпределяемыйТип' : 'ПланВидовХарактеристик';
+			const read = batchFileVersion(fileVersion);
 			for (const root of composition.roots) {
 				const relative = objectFile(root.format, platformKind, name);
 				if (!relative) { continue; }
-				try { await fileVersion(fileUri(path.join(root.root, relative))); }
+				try { await read(fileUri(path.join(root.root, relative))); }
 				catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
 			}
 			return undefined;

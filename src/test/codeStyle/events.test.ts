@@ -1,5 +1,7 @@
 import * as assert from 'node:assert';
 import * as fs from 'node:fs/promises';
+import syncFs from 'node:fs';
+import { compositionSources } from '../../features/codeStyle/sources/project/sourceOwnership';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
@@ -539,6 +541,19 @@ suite('Code Style: события', () => {
 		layoutChanged.fire();
 		await settle();
 		const roots = new Map(projects.sourceRoots(e.project).map(source => [path.basename(path.dirname(source.root)), source]));
+		const paths = projects.prepareProjectSources(e.project);
+		const reads = mock.method(syncFs, 'readFileSync');
+		try {
+			for (const compute of [() => compositionSources(e.project, roots.get('Ext')!, paths), () => edtBindings.edtBindings(e.project, paths)]) {
+				reads.mock.resetCalls();
+				compute();
+				const files = reads.mock.calls.map(call => String(call.arguments[0]));
+				for (const name of ['A', 'B', 'Other', 'Ext', 'Dependent']) {
+					const file = path.join(e.dir, name, name === 'Ext' || name === 'Dependent' ? 'DT-INF/PROJECT.PMF' : '.project');
+					assert.equal(files.filter(item => item === file).length, 1);
+				}
+			}
+		} finally { reads.mock.restore(); }
 		const commit = async (name: string) => {
 			const root = roots.get(name)!;
 			const file = await e.write(name + '/src/Module.bsl');

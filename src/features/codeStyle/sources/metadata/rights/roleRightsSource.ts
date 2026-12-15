@@ -10,7 +10,7 @@ import { mdSparrowSchemaFlagFromConfigurationXml } from '../../../../metadata/md
 import type { RoleRightsObject, RoleRightsSnapshot } from '../../../core/metadata/roleRights';
 import { createWeakCache } from '../../../cache/cache';
 import { createHostCache, createPendingHostCache } from '../../../cache/hostCache';
-import { persistedVersion, SourceDataError, verifyDescriptorVersion } from '../../../core/sourceVersion';
+import { batchFileVersion, persistedVersion, SourceDataError, verifyDescriptorVersion } from '../../../core/sourceVersion';
 import { compareText } from '../../../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../../contracts/targets';
 import type { MetadataSourceProvider } from '../metadataSource';
@@ -62,9 +62,10 @@ export class RoleRightsSource {
 		const revision = this.inventoryRevision(project.key);
 		const rightsFile = roleRightsFileOf(metadata.objectFile);
 		const rightsUri = fileUri(rightsFile);
-		const rightsVersion = await fileVersion(rightsUri);
+		const read = batchFileVersion(fileVersion);
+		const rightsVersion = await read(rightsUri);
 		check();
-		const configurationVersion = await fileVersion(fileUri(source.entry), { reason: 'all' });
+		const configurationVersion = await read(fileUri(source.entry), { reason: 'all' });
 		check();
 		const targetVersion = await verifyDescriptorVersion(target);
 		check();
@@ -95,9 +96,10 @@ export class RoleRightsSource {
 			}
 		}
 		if (nativeDefaultRole) {
+			const dependency = batchFileVersion(fileVersion);
 			for (const [uri, version] of dependencies) {
 				check();
-				if (await fileVersion(uri) !== version) { stale(); }
+				if (await dependency(uri) !== version) { stale(); }
 			}
 		}
 		check();

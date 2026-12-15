@@ -283,6 +283,38 @@ suite('Code Style: BSL-источники', () => {
 			cancellation.dispose();
 		}
 	});
+	test('#69: после классификации ссылки обход читает только проверенный каталог', async function () {
+		const link = path.join(e.dir, 'A'), safe = path.join(e.dir, 'Z'), outside = path.join(e.root, 'outside');
+		await fs.mkdir(safe);
+		await fs.mkdir(outside);
+		await fs.writeFile(path.join(outside, 'Forbidden.bsl'), '');
+		const connect = (dir: string) => fs.symlink(dir, link, process.platform === 'win32' ? 'junction' : 'dir');
+		try { await connect(safe); }
+		catch (error) {
+			if (['EPERM', 'EACCES', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) { this.skip(); }
+			throw error;
+		}
+		const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { async apply(method, receiver, args) {
+			const result = await Reflect.apply(method, receiver, args);
+			if (keyOfPath(args[0]) === keyOfPath(safe)) {
+				await fs.unlink(link);
+				await connect(outside);
+			}
+			return result;
+		} }));
+		const read = mock.method(fs, 'readdir');
+		try {
+			const result = await provider.enumerate(e.project, {}, token);
+			assert.deepStrictEqual(result.targets, [e.target]);
+			const dirs = read.mock.calls.map(call => keyOfPath(String(call.arguments[0])));
+			assert.ok(dirs.includes(keyOfPath(safe)));
+			assert.ok(!dirs.includes(keyOfPath(link)) && !dirs.includes(keyOfPath(outside)));
+			assert.strictEqual(stat.mock.calls.filter(call => keyOfPath(String(call.arguments[0])) === keyOfPath(safe)).length, 1);
+		} finally { read.mock.restore(); stat.mock.restore(); }
+		await fs.rm(outside, { recursive: true });
+		await assert.rejects(ensureOwnedUri(e.project, fileUri(path.join(link, 'Unknown.bsl'))), /Не подтверждён/);
+	});
+
 	test('0023: junction не открывает вложенный проект, другой источник или каталог сборки', async function () {
 		const nested = path.join(e.dir, 'nested');
 		const extension = path.join(e.dir, 'extension');

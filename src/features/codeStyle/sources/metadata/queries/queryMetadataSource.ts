@@ -10,14 +10,14 @@ import { runMdSparrowParamsRead } from '../../../../metadata/mdSparrowParams';
 import { mdSparrowSchemaFlagFromConfigurationXml } from '../../../../metadata/mdSparrowSchemaVersion';
 import type { QueryTableField, QueryTableSchema } from '../../../analysis/sdbl/queryTableSchema';
 import { checkCancellation, SourceDataError, sourceError } from '../../../core/sourceError';
-import { persistedVersion } from '../../../core/sourceVersion';
+import { batchFileVersion, persistedVersion } from '../../../core/sourceVersion';
 import type { MetadataObjectIdentity, MetadataProperties, ProjectRef, TargetDescriptor } from '../../../contracts/targets';
 import type { MetadataResolvedTypeResult } from '../../../contracts/metadata';
 import { bslSource } from '../../project/sourceOwnership';
 import { createPendingHostCache } from '../../../cache/hostCache';
 import { metadataSource, type Item } from '../metadataInventory';
 import type { MetadataSourceProvider } from '../metadataSource';
-import { fileUri, sameFile } from '../../project/projectSource';
+import { fileUri, prepareProjectSources, sameFile, type PreparedProjectSources } from '../../project/projectSource';
 import { composeQueryTables, queryFieldConflicts } from './queryMetadataComposition';
 import { currentInputs, definitionInputs, registerInputs, sameInputs, type DefinitionInputs } from './queryDefinitionInputs';
 import { withTypeConflict } from '../composition/metadataEffectiveProperties';
@@ -53,7 +53,8 @@ export class QueryMetadataSource {
 		checkCancellation(token);
 		if (target.projectKey !== project.key || name.length < 2 || name.length > 3 ||
 			!name.every(part => identifier.test(part))) { return undefined; }
-		const source = bslSource(project, target) ?? metadataSource(project, target);
+		const paths = prepareProjectSources(project);
+		const source = target.sourceKind === 'bsl' ? bslSource(project, target, paths) : metadataSource(project, target, paths);
 		if (!source) { return undefined; }
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
 		const runtimeVersion = await runtimeSalt(runtime);
@@ -82,7 +83,7 @@ export class QueryMetadataSource {
 		let eligible = snapshot.complete && !!groups;
 		const readLayer = async (item: Item, properties?: MetadataProperties) => {
 			const tables = await this.readLayer(item, properties, {
-				project, snapshot, rootVersions, runtime, runtimeVersion, names, kind, revision, fileVersion, token, forMember,
+				project, paths, snapshot, rootVersions, runtime, runtimeVersion, names, kind, revision, fileVersion, token, forMember,
 				retain: check => { if (check) { checks.push(check); } else { eligible = false; } },
 			});
 			if (!tables) { eligible = false; }
@@ -101,7 +102,7 @@ export class QueryMetadataSource {
 	}
 
 	private async readLayer(item: Item, properties: MetadataProperties | undefined, context: {
-		project: ProjectRef; snapshot: NonNullable<Awaited<ReturnType<MetadataSourceProvider['consumers']['queryObjects']>>>;
+		project: ProjectRef; paths: PreparedProjectSources; snapshot: NonNullable<Awaited<ReturnType<MetadataSourceProvider['consumers']['queryObjects']>>>;
 		rootVersions: ReadonlyMap<string, string>;
 		runtime: MdSparrowRuntime; runtimeVersion: string; names: QueryMetadataNames; kind: { en: string; ru: string };
 		revision: number; fileVersion: FileVersion; token: Token; forMember: boolean;
@@ -184,7 +185,7 @@ export class QueryMetadataSource {
 			// Прямые входы известны только после чтения, поэтому их снимок живёт внутри записи S9.
 			const load = async (known?: DefinitionInputs) => {
 				checkCancellation(active);
-				const result = await definitionInputs(project, snapshot, await read(active), known);
+				const result = await definitionInputs(context.paths, snapshot, await read(active), known);
 				checkCancellation(active);
 				return result;
 			};
@@ -260,7 +261,8 @@ export class QueryMetadataSource {
 }
 
 async function captureVersions(files: readonly string[], fileVersion: FileVersion, roots = false): Promise<Map<string, string>> {
-	return new Map(await Promise.all(files.map(async file => [file, await fileVersion(fileUri(file), roots ? { reason: 'version' } : undefined)] as const)));
+	const read = batchFileVersion(fileVersion);
+	return new Map(await Promise.all(files.map(async file => [file, await read(fileUri(file), roots ? { reason: 'version' } : undefined)] as const)));
 }
 
 async function assertCurrent(versions: ReadonlyMap<string, string>, token: Token): Promise<void> {

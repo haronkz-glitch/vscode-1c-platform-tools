@@ -28,11 +28,10 @@ interface SourceChanges {
 export class ChangedTargets {
 	readonly pathCount: number;
 	private readonly sources = new Map<string, SourceChanges>();
-	private readonly paths;
 
 	constructor(project: ProjectRef, changes: Iterable<{ path: string; exists: boolean }>,
-		private readonly admission?: { readonly key: string; readonly sourceKeys?: ReadonlyMap<string, string>; allows(fileKey: string): boolean }) {
-		const paths = this.paths = prepareProjectSources(project);
+		private readonly admission?: { readonly key: string; readonly sourceKeys?: ReadonlyMap<string, string>; allows(fileKey: string): boolean },
+		private readonly paths = prepareProjectSources(project)) {
 		let count = 0;
 		const seen = new Set<string>();
 		for (const { path: file, exists } of changes) {
@@ -94,7 +93,7 @@ export class ChangedTargets {
 		const group = this.sources.get(source.key);
 		if (!group) { return false; }
 		const key = keyOfPath(file);
-		if (!this.available(key) || this.sourceForFile(file)?.key !== source.key) { return false; }
+		if (!this.available(key) || this.paths.excludedDirectory(path.dirname(file)) || this.paths.sourceForPathKey(key)?.key !== source.key) { return false; }
 		if (kind === 'bsl') { return group.bsl.has(key); }
 		if (kind !== 'metadata' || !/\.(xml|mdo)$/i.test(key)) { return false; }
 		const exact = group.metadata.get(key);

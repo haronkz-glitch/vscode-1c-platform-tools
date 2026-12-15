@@ -1,3 +1,4 @@
+import { sourceCalls } from './sourceCalls';
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
 import { sourceDirectory } from '../../shared/objectPaths';
@@ -9,7 +10,9 @@ import { describeSources } from '../../features/codeStyle/sources/project/source
 import { loadSubject } from './loadSubject';
 import * as assert from 'node:assert';
 import * as path from 'node:path';
-import * as fs from 'node:fs/promises';
+import { mock } from 'node:test';
+import * as versions from '../../features/codeStyle/core/sourceVersion';
+import fs from 'node:fs/promises';
 import { ensureOwnedUri, sourceRoots, sourceForFile, fileUri, filePath } from '../../features/codeStyle/sources/project/projectSource';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import { environment, token, type Environment } from './helpers';
@@ -19,11 +22,56 @@ suite('Code Style: проекты', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	test('#69: набор разделяет только подготовку корней и заново читает исключения', async () => {
+		const paths = projectSource.prepareProjectSources(e.project);
+		const files = await Promise.all(['A.xml', 'B.xml', 'New/C.xml'].map(name => e.write(name)));
+		const uris = files.map(fileUri);
+		const expected = await Promise.all(uris.map(uri => versions.persistedVersion(uri)));
+		const calls = sourceCalls();
+		try {
+			const batch = paths.ownedUris();
+			assert.deepStrictEqual([calls.roots(), calls.real(e.root), calls.stats(e.root).length], [0, 0, 0]);
+			const first = await Promise.all([batch.ensure(uris[0]), batch.saved(uris[1], e.target.sourceKey)]);
+			assert.deepStrictEqual([...first, await batch.saved(uris[2])], expected);
+			assert.deepStrictEqual([calls.roots(), calls.real(e.root), calls.real(e.dir)], [1, 1, 1]);
+			assert.deepStrictEqual(files.map(calls.real), [1, 1, 1]);
+			assert.deepStrictEqual(files.map(calls.stat), [1, 1, 1]);
+			await assert.rejects(batch.ensure(uris[0], 'other'));
+			await assert.rejects(batch.ensure(fileUri(e.dir)), /обычный файл/);
+			assert.strictEqual(await ensureOwnedUri(e.project, uris[0]), expected[0]);
+			assert.strictEqual(calls.roots(), 2);
+			assert.strictEqual(paths.excludedDirectory(path.dirname(files[2])), false);
+			const config = mock.method(vscode.workspace, 'getConfiguration', () => ({
+				get: (key: string, fallback: unknown) => key === 'artifacts.exclude' ? ['New'] : fallback,
+			} as vscode.WorkspaceConfiguration));
+			try {
+				await assert.rejects(paths.ownedUris().saved(uris[2]), /вне разрешённой области/);
+				assert.strictEqual(calls.roots(), 3);
+			} finally { config.mock.restore(); }
+		} finally { calls.restore(); }
+	});
+	test('#69: файл появляется во время проверки предка, исчезновение корня не подтверждает отсутствие', async () => {
+		const paths = projectSource.prepareProjectSources(e.project);
+		const dir = path.join(e.dir, 'New'), file = path.join(dir, 'A.xml'), uri = fileUri(file);
+		await fs.mkdir(dir);
+		const original = paths.ownedPath.bind(paths);
+		const parent = mock.method(paths, 'ownedPath', async (...args: Parameters<typeof original>) => {
+			const real = await original(...args);
+			await fs.writeFile(file, 'late');
+			return real;
+		});
+		assert.strictEqual(await paths.ownedUris().saved(uri), await versions.persistedVersion(uri));
+		assert.strictEqual(parent.mock.callCount(), 1);
+		const gone = { ...e.project, root: path.join(e.root, 'gone') };
+		const absent = projectSource.prepareProjectSources({ ...gone, layout: { ...gone.layout,
+			configuration: { ...gone.layout.configuration!, dir: path.join(gone.root, 'cf') } } });
+		await assert.rejects(absent.ownedUris().saved(fileUri(path.join(gone.root, 'cf', 'absent.xml'))), /Не подтверждён/);
+	});
 	test('0018: незавершённый snapshot дополняется известными проектами и кандидатами', async () => {
 		let requests = 0;
 		const known = { root: e.root, configuration: e.project.layout.configuration };
 		const subject = await loadSubject<typeof projectSource>('sources/project/projectSource.ts', {
-			'node:fs/promises': fs, 'node:path': path, vscode,
+			'../../core/sourceVersion': versions, 'node:fs/promises': fs, 'node:path': path, vscode,
 			'../../../../shared/projectLayout': { ...layout, resolveProjectLayout: async () => e.project.layout },
 			'../../../../shared/objectPaths': { sourceDirectory },
 			'../../../../shared/fileVersion': { fileStatVersion },
@@ -103,7 +151,7 @@ suite('Code Style: проекты', () => {
 			snapshot = await detectWorkspaceProjects(folders);
 		};
 		const subject = await loadSubject<typeof projectSource>('sources/project/projectSource.ts', {
-			'node:fs/promises': fs, 'node:path': path, vscode,
+			'../../core/sourceVersion': versions, 'node:fs/promises': fs, 'node:path': path, vscode,
 			'../../../../shared/projectLayout': layout, '../../../../shared/objectPaths': { sourceDirectory },
 			'../../../../shared/fileVersion': { fileStatVersion }, '../../core/identity': identity,
 			'../../../../shared/workspaceProjects': {

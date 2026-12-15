@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import { fileStatVersion } from '../../../../shared/fileVersion';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { stableHash, stableHashParts, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../../core/identity';
@@ -72,7 +73,7 @@ export class BslSourceProvider implements SourceProvider {
 			errors.push({ code, projectKey: project.key, sourceKey, ...(code === 'bslFileUnavailable' && { path: file }),
 				message: file + ': ' + String(problem) });
 		};
-		const add = async (candidate: Candidate, listedFile = false): Promise<void> => {
+		const add = async (candidate: Candidate, listedFile = false, version?: string): Promise<void> => {
 			const { file } = candidate;
 			const source = candidate.source;
 			if (!source || (sourceKeys && !sourceKeys.has(source.key)) || paths.excludedDirectory(path.dirname(file))) {
@@ -82,7 +83,7 @@ export class BslSourceProvider implements SourceProvider {
 			if (visited.has(targetKey) || (partial && !listedFile && !targetKeys?.has(targetKey))) { return; }
 			visited.add(targetKey);
 			try {
-				const sourceVersion = await candidate.ensureSafeFile(source, trusted);
+				const sourceVersion = version ?? await candidate.ensureSafeFile(source, trusted);
 				targets.push({
 					projectKey: project.key, sourceKey: source.key, targetKey, sourceKind: this.kind,
 					uri: fileUri(file), sourceRoot: source.root, format: source.format, sourceVersion,
@@ -121,42 +122,40 @@ export class BslSourceProvider implements SourceProvider {
 			for (const source of roots) {
 				if (token.isCancellationRequested) { complete = false; break; }
 				const seen = new Set<string>();
-				const walk = async (directory: string, isRoot = false): Promise<void> => {
+				const walk = async (candidate: Candidate, isRoot = false, checked?: string): Promise<void> => {
 					if (token.isCancellationRequested) { complete = false; return; }
-					const candidate = paths.resolve(directory);
+					const directory = candidate.file;
 					if (!isRoot && (candidate.excluded || candidate.source?.key !== source.key)) { return; }
 					let real: string;
 					try {
-						real = await candidate.ownedPath(source, trusted);
+						real = checked ?? await candidate.ownedPath(source, trusted);
 						if (seen.has(real)) { throw new Error('Повторный обход через символическую ссылку или цикл.'); }
 						seen.add(real);
 					} catch (problem) { error(source.key, 'bslDirectoryUnsafe', directory, problem); return; }
 					let entries: import('node:fs').Dirent[];
-					try { entries = await fs.readdir(directory, { withFileTypes: true }); }
+					try { entries = await fs.readdir(real, { withFileTypes: true }); }
 					catch (problem) { error(source.key, 'bslEnumerate', directory, problem); return; }
 					entries.sort((a, b) => a.name.localeCompare(b.name));
 					for (const entry of entries) {
 						if (token.isCancellationRequested) { complete = false; return; }
 						const file = path.join(directory, entry.name);
-						let isDir = entry.isDirectory(), isFile = entry.isFile();
 						if (entry.isSymbolicLink()) {
 							const link = paths.resolve(file);
 							if (link.excluded || link.source?.key !== source.key) { continue; }
 							try {
 								const real = await link.ownedPath(source, trusted);
-								const stat = await fs.stat(real);
-								isDir = stat.isDirectory();
-								isFile = stat.isFile();
+								const stat = await fs.stat(real, { bigint: true });
+								if (stat.isDirectory()) { await walk(link, false, real); }
+								else if (stat.isFile() && isBslFile(file)) { await add(link, false, fileStatVersion(stat)); }
 							} catch (problem) { error(source.key, 'bslSymlinkUnavailable', file, problem); continue; }
-						}
-						if (isDir) {
-							await walk(file);
-						} else if (isFile && isBslFile(file)) {
+						} else if (entry.isDirectory()) {
+							await walk(paths.resolve(file));
+						} else if (entry.isFile() && isBslFile(file)) {
 							await add(paths.resolve(file));
 						}
 					}
 				};
-				await walk(source.root, true);
+				await walk(paths.resolve(source.root), true);
 			}
 		}
 		targets.sort(targetCompare);

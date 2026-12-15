@@ -57,7 +57,7 @@ export interface QueryGroups {
 export interface SourceProvider {
 	readonly kind: SourceKind;
 	readCommonModuleFlags?(project: ProjectRef, target: TargetDescriptor, name: string, uri: string,
-		fileVersion: FileVersion, token: vscode.CancellationToken): Promise<CommonModuleFlags | undefined>;
+		fileVersion: FileVersion, token: vscode.CancellationToken, initial?: FileVersion): Promise<CommonModuleFlags | undefined>;
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory>;
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
 	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;

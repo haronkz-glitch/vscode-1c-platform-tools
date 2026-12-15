@@ -1,3 +1,4 @@
+import { sourceCalls } from './sourceCalls';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -46,7 +47,7 @@ async function prepareRole(e: Environment) {
 }
 
 suite('Code Style: metadata.roleRights', () => {
-	test('До готовности полных прав выборка обращается к Host, но разделяет чтение роли', async () => {
+	test('#69: до готовности полных прав выборка обращается к Host, но разделяет чтение роли', async () => {
 		const e = await environment();
 		try {
 			const { rightsUri, target } = await prepareRole(e);
@@ -63,10 +64,14 @@ suite('Code Style: metadata.roleRights', () => {
 				requests.push(request.selection?.names);
 				return sources.request(request, token, token, target.metadata.targetVersion, id);
 			}).forRule('test', new Set(), used, () => {}, promise => promise, true);
+			const calls = sourceCalls();
 			const full = metadata.roleRights('Role.Test');
 			const narrow = metadata.roleRights('Role.Test', { names: ['Delete'] });
 			assert.deepEqual(requests, [undefined, ['delete']]);
-			const [all, selected] = await Promise.all([full, narrow]);
+			const [all, selected] = await Promise.all([full, narrow]).finally(calls.restore);
+			assert.equal(calls.roots(), 1);
+			assert.equal(calls.stat(target.metadata.objectFile), 1);
+			assert.equal(calls.stat(vscode.Uri.parse(rightsUri).fsPath), 1);
 			assert.ok(all.status === 'ready' && selected.status === 'ready');
 			assert.deepEqual(all.records, data.records);
 			assert.deepEqual(selected.records, []);

@@ -7,7 +7,7 @@ import { ensureMdSparrowRuntime } from '../../../../metadata/mdSparrowBootstrap'
 import { runtimeSalt } from '../../../../metadata/mdSparrowCache';
 import { createWeakCache } from '../../../cache/cache';
 import { createHostCache } from '../../../cache/hostCache';
-import { persistedVersion, SourceDataError } from '../../../core/sourceVersion';
+import { batchFileVersion, persistedVersion, SourceDataError } from '../../../core/sourceVersion';
 import { compositionSources, bslSource } from '../../project/sourceOwnership';
 import { normalizeMetadataObjectType } from '../../../../metadata/metadataObjectSectionProfiles';
 import { queryTableObjectKind } from '../../../../metadata/queryObjectKinds';
@@ -193,12 +193,13 @@ export class MetadataComposition {
 		local?: string): Promise<Composition | undefined> {
 		checkCancellation(token);
 		const paths = prepareProjectSources(project);
-		const source = metadataSource(project, target, paths) ?? bslSource(project, target, paths);
+		const source = target.sourceKind === 'metadata' ? metadataSource(project, target, paths) : bslSource(project, target, paths);
 		if (!source) { return undefined; }
 		const { roots, unconfirmedSources } = compositionSources(project, source, paths, local);
 		if (!roots.length) { return undefined; }
 		const revision = this.revision(project.key);
-		const versions = await Promise.all(roots.map(root => fileVersion(fileUri(root.entry), { reason: 'version' })));
+		const read = batchFileVersion(fileVersion);
+		const versions = await Promise.all(roots.map(root => read(fileUri(root.entry), { reason: 'version' })));
 		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
 		const runtimeVersion = await runtimeSalt(runtime);
 		this.metadata.inventory.observeRuntime(runtime.jarPath, runtimeVersion);
@@ -255,7 +256,8 @@ export class MetadataComposition {
 		view?: 'local'): Promise<MetadataGroup> {
 		const name = item.object.fullName.toLowerCase();
 		const candidates = view ? [item] : composition.layers.get(name)!;
-		const versions = await Promise.all(candidates.map(candidate => fileVersion(candidate.object.uri)));
+		const read = batchFileVersion(fileVersion);
+		const versions = await Promise.all(candidates.map(candidate => read(candidate.object.uri)));
 		const key = JSON.stringify([view, item.object.targetKey]);
 		const group = await composition.groups.getOrCompute(key, JSON.stringify(versions), token, async token => {
 			const layers = await Promise.all(candidates.map(async (candidate, i) => {

@@ -17,11 +17,11 @@ export class InputGroup {
 		reasons.set(JSON.stringify(usage), usage);
 	}
 
-	reader(read: (uri: string) => Promise<string>, isRoot: (uri: string) => boolean): FileVersion {
+	reader(read: (uri: string, raw: string) => Promise<string>, isRoot: (uri: string) => boolean): FileVersion {
 		const version: FileVersion = (raw, usage) => {
 			const uri = canonicalFileUri(raw);
 			this.add(uri, usage ?? (isRoot(uri) ? { reason: 'all' } : undefined));
-			return read(uri);
+			return read(uri, raw);
 		};
 		version.observe = (raw, usage, projection) => this.add(canonicalFileUri(raw), usage, projection);
 		return version;

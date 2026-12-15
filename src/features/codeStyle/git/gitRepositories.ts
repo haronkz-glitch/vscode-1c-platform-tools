@@ -22,18 +22,17 @@ export function repositoryOwner<T extends GitRepository>(repositories: Iterable<
 }
 
 export function repositorySources(project: ProjectRef, sources: readonly SourceRef[], repositories: readonly GitRepository[],
-	blockedPaths: readonly string[] = []) {
-	const paths = prepareProjectSources(project);
+	blockedPaths: readonly string[] = [], paths = prepareProjectSources(project), sourceRoots = sources.map(source => keyOfPath(source.root))) {
 	const result = new Map<string, Set<string>>(repositories.map(repository => [repository.key, new Set<string>()]));
 	const attribute = (file: string, repository?: GitRepository) => {
-		const source = paths.sourceForFile(file);
+		const source = paths.sourceForPathKey(file);
 		if (repository && source && !paths.excludedDirectory(file) &&
-			!blockedPaths.some(blocked => sameOrUnderPathKey(keyOfPath(file), blocked))) {
+			!blockedPaths.some(blocked => sameOrUnderPathKey(file, blocked))) {
 			result.get(repository.key)!.add(source.key);
 		}
 	};
-	for (const { root } of sources) { attribute(root, repositoryOwner(repositories, keyOfPath(root))); }
-	for (const repository of repositories) { attribute(repository.root, repository); }
+	for (const root of sourceRoots) { attribute(root, repositoryOwner(repositories, root)); }
+	for (const repository of repositories) { attribute(repository.key, repository); }
 	return result;
 }
 
@@ -45,8 +44,7 @@ export async function confirmRepository(repository: GitRepository, signal: Abort
 }
 
 export async function discoverGitRepositories(project: ProjectRef, sources: readonly SourceRef[],
-	signal: AbortSignal): Promise<GitDiscoveryResult> {
-	const paths = prepareProjectSources(project);
+	signal: AbortSignal, paths = prepareProjectSources(project)): Promise<GitDiscoveryResult> {
 	const roots = new Map<string, GitRepository>();
 	const failures: { path: string; reason: string }[] = [];
 	const failure = (file: string, error: unknown) => {
@@ -88,7 +86,7 @@ export async function discoverGitRepositories(project: ProjectRef, sources: read
 	}
 	const candidates = [...roots.values()].sort((a, b) => compareText(a.key, b.key));
 	const blocked = failures.map(failure => keyOfPath(failure.path)).filter(root => sameOrUnderPathKey(root, project.key));
-	const relevant = repositorySources(project, sources, candidates, blocked);
+	const relevant = repositorySources(project, sources, candidates, blocked, paths, sourceRoots);
 	const repositories = candidates.filter(repository => relevant.get(repository.key)?.size);
 	await Promise.all(repositories.map(async repository => {
 		try { await confirmRepository(repository, signal); }

@@ -16,7 +16,10 @@ export interface ListProjection {
 	readonly objects: readonly MetadataObjectIdentity[];
 }
 
+export type VersionCheck = 'required' | { expected: ReadonlyMap<string, string | null> };
+
 export interface FileVersion {
+	batch?(verify?: VersionCheck): FileVersion;
 	(uri: string, usage?: Usage): Promise<string>;
 	observe?(uri: string, usage: Usage, projection?: ListProjection): void;
 }

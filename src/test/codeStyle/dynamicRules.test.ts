@@ -72,6 +72,7 @@ suite('Code Style: динамическое управление правила�
 	let beforeRuleSave: (() => Promise<void>) | undefined;
 	let onResolveRoot: (() => void) | undefined;
 	let rejectSourceLayout: boolean;
+	const sourceSettingsApi = { ...sourceSettings };
 	const configuration = vscode.workspace.getConfiguration;
 	const enumerate = BslSourceProvider.prototype.enumerate, read = BslSourceProvider.prototype.read;
 	const id = 'dynamic-a';
@@ -144,11 +145,8 @@ suite('Code Style: динамическое управление правила�
 			'./core/issueReadState': issueReadState, './core/resultsReadiness': resultsReadiness,
 			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
-			'./sources/project/sourceSettings': { ...sourceSettings, resolveSettingsProject: (root: string) => {
-				if (rejectSourceLayout) { throw new Error('Ошибка чтения раскладки'); }
-				return sourceSettings.resolveSettingsProject(root);
-			} },
-			'./sources/project/projectSource': { resolveSettingsProjectRoot: async (root: string) => {
+			'./sources/project/sourceSettings': sourceSettingsApi,
+			'./sources/project/projectSource': { ...projectSource, resolveSettingsProjectRoot: async (root: string) => {
 				const match = [a, b].find(item => item.root === root);
 				assert.ok(match);
 				onResolveRoot?.();
@@ -178,6 +176,10 @@ suite('Code Style: динамическое управление правила�
 		beforeRuleSave = undefined;
 		onResolveRoot = undefined;
 		rejectSourceLayout = false;
+		sourceSettingsApi.resolveSettingsProject = async root => {
+			if (rejectSourceLayout) { throw new Error('Ошибка чтения раскладки'); }
+			return [a, b].find(item => item.root === root)?.project ?? sourceSettings.resolveSettingsProject(root);
+		};
 		saved = new vscode.EventEmitter();
 		projectChanges = new vscode.EventEmitter();
 		discovery = undefined;
@@ -208,6 +210,38 @@ suite('Code Style: динамическое управление правила�
 		BslSourceProvider.prototype.enumerate = enumerate;
 		BslSourceProvider.prototype.read = read;
 		await Promise.all([a.cleanup(), b.cleanup()]);
+	});
+
+	test('#69: настройки передают один список корней при применении и описании источников', async () => {
+		await open(rule(id));
+		const safeRead = service['settings'].safeRead.bind(service['settings']);
+		mock.method(service['settings'], 'safeRead', (root: string) => ({ ...safeRead(root), checkMode: 'changes' as const }));
+		const configure = mock.method(service['modes'], 'configure');
+		const discover = mock.method(service['modes']['git'], 'discover');
+		const apply = mock.method(projects, 'applySourceSettings');
+		const describe = mock.method(sourceSettingsApi, 'describeSources');
+		const reads: number[] = [];
+		try {
+			for (const count of [1, 1, 2]) {
+				const layout = { ...a.project.layout, extensions: count === 1 ? [] :
+					[{ dir: path.join(a.root, 'extra'), format: 'designer' as const, name: 'Extra', isExtension: true }] };
+				let layouts = 0;
+				a.project = { ...a.project, get layout() { layouts++; return layout; } };
+				configure.mock.resetCalls();
+				const state = await service.getSourceSettingsState(a.root);
+				await service['modes'].waitForBackground({ projectRoot: a.root, mode: 'full' });
+				reads.push(layouts);
+				assert.equal(state.sources.length, count);
+				const paths = apply.mock.calls.at(-1)!.arguments[3];
+				assert.ok(paths);
+				assert.equal(describe.mock.calls.at(-1)!.arguments[2], paths.roots);
+				assert.equal(configure.mock.callCount(), 2);
+				for (const call of configure.mock.calls) { assert.equal(call.arguments[4], paths); }
+			}
+			assert.equal(discover.mock.callCount(), 2);
+			for (const call of discover.mock.calls) { assert.equal(call.arguments[3]?.roots, call.arguments[1]); }
+			assert.deepEqual(reads, [2, 2, 2]); // Подготовка корней и чтение имён для описания.
+		} finally { apply.mock.restore(); describe.mock.restore(); }
 	});
 
 	test('066 R4: обе операции MCP продолжают только актуальные страницы с контекстом цели', async () => {

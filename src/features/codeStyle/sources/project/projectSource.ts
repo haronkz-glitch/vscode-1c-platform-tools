@@ -12,6 +12,7 @@ import {
 	type ProjectCandidate, type WorkspaceProject, type WorkspaceProjectsSnapshot,
 } from '../../../../shared/workspaceProjects';
 import { keyOfPath, projectKeyOf, sourceKeyOfPathKey } from '../../core/identity';
+import { assertSavedCanonical } from '../../core/sourceVersion';
 import type { ProjectRef, SourceRef } from '../../contracts/targets';
 
 type KnownRoot = WorkspaceProject | ProjectCandidate;
@@ -132,9 +133,9 @@ export function sourceForFile(project: ProjectRef, file: string): SourceRef | un
 	return prepareProjectSources(project).sourceForFile(file);
 }
 export function fileUri(file: string): string { return vscode.Uri.file(file).toString(); }
-export function filePath(uri: string): string | undefined {
+export function filePath(uri: string, strict = false): string | undefined {
 	try {
-		const parsed = vscode.Uri.parse(uri);
+		const parsed = vscode.Uri.parse(uri, strict);
 		return parsed.scheme === 'file' ? parsed.fsPath : undefined;
 	} catch { return undefined; }
 }
@@ -152,7 +153,7 @@ function excludedDirectories(project: ProjectRef): ReadonlySet<string> {
 }
 export interface TrustedRoots {
 	readonly projectReal: string;
-	readonly sources: readonly { source: SourceRef; real: string; key: string }[];
+	readonly sources: readonly { source: SourceRef; real: string; key: string; unavailable: boolean }[];
 	readonly aliased: ReadonlySet<string>;
 	readonly excluded: readonly string[];
 	readonly directories: ReadonlySet<string>;
@@ -219,30 +220,61 @@ export class PreparedProjectSources {
 		return this.entries.get(keyOfPath(file));
 	}
 
-	excludedDirectory(file: string): boolean {
-		return excludedDirectory(this.project.root, file, this.directories ??= excludedDirectories(this.project));
+	excludedDirectory(file: string, names = this.directories ??= excludedDirectories(this.project)): boolean {
+		return excludedDirectory(this.project.root, file, names);
 	}
 
 	resolve(file: string): ResolvedSourcePath {
 		return new ResolvedSourcePath(file, this);
 	}
 
-	async trustedRoots(): Promise<TrustedRoots> {
+	ownedUris() {
+		let roots: Promise<TrustedRoots> | undefined;
+		const check = async (uri: string, expected: string | undefined, saved: boolean) => {
+			const file = filePath(uri, saved);
+			const candidate = file ? this.resolve(file) : undefined;
+			const source = candidate?.source;
+			if (!candidate || !source || (expected !== undefined && expected !== source.key)) {
+				throw new Error('URI не относится к ожидаемому источнику проекта.');
+			}
+			const key = saved && fileUri(candidate.key);
+			if (key) { assertSavedCanonical(key); }
+			try {
+				roots ??= this.trustedRoots().catch(unconfirmedPath);
+				return await candidate.verifyFile(source, await roots);
+			} finally {
+				if (key) { assertSavedCanonical(key); }
+			}
+		};
+		return {
+			ensure: (uri: string, expected?: string) => check(uri, expected, false),
+			saved: (uri: string, expected?: string) => check(uri, expected, true),
+		};
+	}
+
+	async trustedRoots(expected?: TrustedRoots): Promise<TrustedRoots> {
 		const project = this.project;
 		const projectReal = await fs.realpath(project.root);
-		const physical = async (root: string): Promise<string> => {
+		if (expected && !sameFile(expected.projectReal, projectReal)) {
+			throw new Error('Изменился физический корень проекта.');
+		}
+		const physical = async (root: string): Promise<string | undefined> => {
 			try { return await fs.realpath(root); }
 			catch (error) {
 				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-				return path.resolve(projectReal, path.relative(project.root, root));
+				return undefined;
 			}
 		};
+		const fallback = (root: string) => path.resolve(projectReal, path.relative(project.root, root));
 		const [sources, excluded] = await Promise.all([
-			Promise.all(this.roots.map(async source => {
-				const real = await physical(source.root);
-				return { source, real, key: keyOfPath(real) };
+			Promise.all(this.logicalRoots.map(async ({ source, rootKey }) => {
+				const actual = rootKey === project.key ? projectReal : await physical(source.root);
+				const real = actual ?? fallback(source.root);
+				const key = keyOfPath(real);
+				const initial = expected?.sources.find(entry => entry.source.key === source.key);
+				return { source, real, key, unavailable: !actual || !!initial && (initial.unavailable || initial.key !== key) };
 			})),
-			Promise.all(project.excludedRoots.map(async root => keyOfPath(await physical(root)))),
+			Promise.all(project.excludedRoots.map(async root => keyOfPath(await physical(root) ?? fallback(root)))),
 		]);
 		const keys = new Set<string>(), aliased = new Set<string>();
 		for (const { key } of sources) {
@@ -250,7 +282,7 @@ export class PreparedProjectSources {
 			keys.add(key);
 		}
 		return { projectReal, sources: sources.sort((a, b) => b.real.length - a.real.length), aliased,
-			excluded, directories: this.directories ??= excludedDirectories(project) };
+			excluded, directories: excludedDirectories(project) };
 	}
 
 	ownedPath(file: string, source: SourceRef, trusted: TrustedRoots): Promise<string> {
@@ -285,13 +317,27 @@ class ResolvedSourcePath {
 	}
 
 	async ownedPath(source: SourceRef, trusted: TrustedRoots): Promise<string> {
-		if (this.source?.key !== source.key || this.excluded) {
+		this.checkLogical(source, trusted);
+		return this.checkOwner(source, trusted, await fs.realpath(this.file));
+	}
+
+	checkRoot(source: SourceRef, trusted: TrustedRoots): void {
+		this.checkLogical(source, trusted);
+		const root = trusted.sources.find(entry => entry.source.key === source.key);
+		if (!root || root.unavailable) { throw new Error('Не подтверждён физический корень источника.'); }
+		this.checkOwner(source, trusted, root.real);
+	}
+
+	private checkLogical(source: SourceRef, trusted: TrustedRoots): void {
+		if (this.source?.key !== source.key || this.paths.excludedDirectory(this.file, trusted.directories)) {
 			throw new Error('Путь вне разрешённой области источника.');
 		}
-		const real = await fs.realpath(this.file);
+	}
+
+	private checkOwner(source: SourceRef, trusted: TrustedRoots, real: string): string {
 		const key = keyOfPath(real);
 		const owner = trusted.sources.find(entry => sameOrUnderPathKey(key, entry.key));
-		if (owner?.source.key !== source.key || trusted.aliased.has(owner.key) ||
+		if (owner?.source.key !== source.key || owner.unavailable || trusted.aliased.has(owner.key) ||
 			trusted.excluded.some(root => sameOrUnderPathKey(key, root)) ||
 			excludedDirectory(trusted.projectReal, real, trusted.directories)) {
 			throw new Error('Символическая ссылка выходит за разрешённую область источника.');
@@ -305,39 +351,34 @@ class ResolvedSourcePath {
 		if (!stat.isFile()) { throw new Error('Ожидался обычный файл.'); }
 		return fileStatVersion(stat);
 	}
-}
 
-export async function ensureOwnedUri(project: ProjectRef, uri: string, expectedSourceKey?: string): Promise<string> {
-	const file = filePath(uri);
-	if (!file) { throw new Error('URI не относится к ожидаемому источнику проекта.'); }
-	const prepared = prepareProjectSources(project);
-	const candidate = prepared.resolve(file);
-	const source = candidate.source;
-	if (!source || (expectedSourceKey !== undefined && expectedSourceKey !== source.key)) {
-		throw new Error('URI не относится к ожидаемому источнику проекта.');
-	}
-	const trusted = await prepared.trustedRoots();
-	try { return await candidate.ensureSafeFile(source, trusted); }
-	catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-		// ENOENT за ссылкой на чужой каталог не подтверждает отсутствие файла в источнике.
-		let parent = file;
+	async verifyFile(source: SourceRef, trusted: TrustedRoots): Promise<string> {
+		try { return await this.ensureSafeFile(source, trusted); }
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+		}
+		// Подтверждаем предка до последнего lstat, чтобы заметить появление файла за время проверки.
+		let parent = path.dirname(this.file);
 		while (!sameFile(parent, source.root)) {
+			if (!sameOrUnder(parent, source.root)) { throw new Error('Путь вне разрешённой области источника.'); }
 			try { await fs.lstat(parent); break; }
-			catch (failure) {
-				if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') { throw failure; }
+			catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
 				parent = path.dirname(parent);
 			}
 		}
-		try {
-			if (parent === file) { return await candidate.ensureSafeFile(source, trusted); }
-			await prepared.ownedPath(parent, source, trusted);
-		}
-		catch (failure) {
-			if ((failure as NodeJS.ErrnoException).code !== 'ENOENT') { throw failure; }
-			throw new Error('Не подтверждён физический путь зависимости.');
-		}
-		throw error;
+		await this.paths.ownedPath(parent, source, trusted).catch(unconfirmedPath);
+		await fs.lstat(this.file);
+		return this.ensureSafeFile(source, trusted).catch(unconfirmedPath);
 	}
+}
+
+function unconfirmedPath(error: unknown): never {
+	if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+	throw new Error('Не подтверждён физический путь зависимости.');
+}
+
+export function ensureOwnedUri(project: ProjectRef, uri: string, expectedSourceKey?: string): Promise<string> {
+	return prepareProjectSources(project).ownedUris().ensure(uri, expectedSourceKey);
 }
 export function sameFile(left: string, right: string): boolean { return keyOfPath(left) === keyOfPath(right); }

@@ -53,44 +53,44 @@ export function prepareRuleSelection(scope: ScanScope, selected: readonly RuleDe
 /** Resolve owners against every logical root once, including disabled, nested sources. */
 export function resolveScanSelection(project: ProjectRef, requested: ScanScope, changed?: ChangedTargets) {
 	const paths = prepareProjectSources(project);
-	if (requested.mode === 'partial' && requested.files?.length) {
-		// All selectors, coverage and missing-target checks operate on the same Role descriptor.
-		requested = { ...requested, files: requested.files.map(uri => {
-			const file = filePath(uri);
-			if (!file || !/[\\/]Rights\.(xml|rights)$/i.test(file)) { return uri; }
-			const source = paths.sourceForFile(file);
-			const owner = source && roleRightsOwner(source, file);
-			return owner && paths.sourceForFile(owner)?.key === source?.key ? fileUri(owner) : uri;
-		}) };
-	}
-	const scanTarget = (key: string) => scanTargetPath(key, file => paths.sourceForFile(file)?.key);
+	const files = new Map<string, { uri: string; owner?: string; kind?: SourceKind }>();
+	const targets = new Map<string, ReturnType<typeof scanTargetPath>>();
+	const scanTarget = (key: string) => {
+		if (!targets.has(key)) { targets.set(key, scanTargetPath(key, file => paths.sourceForPathKey(file)?.key)); }
+		return targets.get(key);
+	};
 	const known = new Map(paths.roots.map(root => [root.key, root]));
 	const explicit = requested.sourceKeys && new Set(requested.sourceKeys);
 	const unknown = requested.sourceKeys?.filter(key => !known.has(key)) ?? [];
-	const fileOwners = new Map<string, string | undefined>();
-	const targetOwners = new Map<string, string | undefined>();
 	const owners = new Set<string>();
 	const excludedFiles = new Set<string>(), excludedTargets = new Set<string>();
 	if (requested.mode === 'partial') {
-		for (const uri of requested.files ?? []) {
-			const file = filePath(uri);
-			const source = file ? paths.sourceForFile(file) : undefined;
-			const owner = source?.key;
-			fileOwners.set(uri, owner);
-			if (changed && source && file) {
-				const kind = scanFileKind(file);
-				if (kind && !changed.allowsFile(source, kind, file)) {
-					excludedFiles.add(uri);
-					continue;
+		const selected = requested.files?.map(uri => {
+			const file = filePath(uri, true);
+			if (!file) { return uri; }
+			let candidate = paths.resolve(file);
+			const source = candidate.source;
+			if (source && /[\\/]Rights\.(xml|rights)$/i.test(file)) {
+				const role = roleRightsOwner(source, file);
+				const owner = role && paths.resolve(role);
+				if (owner && owner.source?.key === source.key) {
+					candidate = owner;
+					uri = fileUri(owner.file);
 				}
 			}
-			if (owner) { owners.add(owner); }
-		}
+			const kind = scanFileKind(candidate.file);
+			files.set(uri, { uri: fileUri(candidate.key), owner: source?.key, kind });
+			if (source) {
+				if (changed && kind && !changed.allowsFile(source, kind, candidate.file)) { excludedFiles.add(uri); }
+				else { owners.add(source.key); }
+			}
+			return uri;
+		});
+		if (selected) { requested = { ...requested, files: selected }; }
 		for (const target of new Set([...(requested.targetKeys ?? []), ...(requested.pairs ?? []).map(pair => pair.targetKey)])) {
 			const descriptor = scanTarget(target);
 			if (!descriptor) { continue; }
 			const { file, sourceKey, kind } = descriptor;
-			targetOwners.set(target, sourceKey);
 			if (changed && kind === scanFileKind(file) && !changed.allowsFile(known.get(sourceKey)!, kind, file)) {
 				excludedTargets.add(target);
 			} else { owners.add(sourceKey); }
@@ -105,43 +105,41 @@ export function resolveScanSelection(project: ProjectRef, requested: ScanScope, 
 			if (route.scope.mode === 'full') { return; }
 			const bySource = new Map(route.sourceKeys.map(key => [key, new Map<string, Set<string> | undefined>()]));
 			for (const uri of route.scope.files ?? []) {
-				const file = filePath(uri);
-				if (!file || scanFileKind(file) !== kind) { continue; }
-				const owner = paths.sourceForFile(file);
-				if (owner) { bySource.get(owner.key)?.set(canonicalFileUri(uri), undefined); }
+				const file = files.get(uri);
+				if (file?.owner && file.kind === kind) { bySource.get(file.owner)?.set(file.uri, undefined); }
 			}
 			for (const key of route.scope.targetKeys ?? []) {
 				const target = scanTarget(key);
-				if (target?.kind === kind) { bySource.get(target.sourceKey)?.set(canonicalFileUri(fileUri(target.file)), undefined); }
+				if (target?.kind === kind) { bySource.get(target.sourceKey)?.set(fileUri(target.file), undefined); }
 			}
 			for (const { ruleId, targetKey } of route.scope.pairs ?? []) {
 				const target = scanTarget(targetKey);
 				if (target?.kind !== kind) { continue; }
 				const selectors = bySource.get(target.sourceKey);
 				if (!selectors) { continue; }
-				const uri = canonicalFileUri(fileUri(target.file));
+				const uri = fileUri(target.file);
 				if (!selectors.has(uri)) { selectors.set(uri, new Set()); }
 				selectors.get(uri)?.add(ruleId);
 			}
 			return bySource;
 		},
-		missing(scope: ScanScope, targets: readonly TargetDescriptor[]): CodeStyleError[] {
+		missing(scope: ScanScope, found: readonly TargetDescriptor[]): CodeStyleError[] {
 			if (scope.mode !== 'partial') { return []; }
-			const foundFiles = new Set(targets.map(target => canonicalFileUri(target.uri)));
-			const foundTargets = new Set(targets.map(target => target.targetKey));
+			const foundFiles = new Set(found.map(target => canonicalFileUri(target.uri)));
+			const foundTargets = new Set(found.map(target => target.targetKey));
 			const errors: CodeStyleError[] = [];
 			for (const uri of scope.files ?? []) {
-				const normalized = tryFileUri(uri);
-				if (!normalized || !filePath(normalized)) {
+				const normalized = files.get(uri)?.uri;
+				if (!normalized) {
 					errors.push({ code: 'unsupportedSource', projectKey: project.key, message: 'Ожидался файловый URI: ' + uri });
 				} else if (!foundFiles.has(normalized)) {
-					errors.push({ code: 'unknownTarget', projectKey: project.key, sourceKey: fileOwners.get(uri),
+					errors.push({ code: 'unknownTarget', projectKey: project.key, sourceKey: files.get(uri)?.owner,
 						message: 'Файл не найден в выбранных источниках: ' + uri });
 				}
 			}
 			for (const targetKey of [...(scope.targetKeys ?? []), ...(scope.pairs ?? []).map(pair => pair.targetKey)]) {
 				if (!foundTargets.has(targetKey)) {
-					errors.push({ code: 'unknownTarget', projectKey: project.key, sourceKey: targetOwners.get(targetKey), targetKey,
+					errors.push({ code: 'unknownTarget', projectKey: project.key, sourceKey: targets.get(targetKey)?.sourceKey, targetKey,
 						message: 'Цель не найдена в выбранном источнике.' });
 				}
 			}
@@ -150,9 +148,9 @@ export function resolveScanSelection(project: ProjectRef, requested: ScanScope, 
 		select(enabled: (key: string) => boolean) {
 			const allowed = (owner?: string) => !owner || enabled(owner);
 			const scope = requested.mode === 'full' ? requested : { ...requested,
-				files: requested.files?.filter(uri => allowed(fileOwners.get(uri)) && !excludedFiles.has(uri)),
-				targetKeys: requested.targetKeys?.filter(key => allowed(targetOwners.get(key)) && !excludedTargets.has(key)),
-				pairs: requested.pairs?.filter(pair => allowed(targetOwners.get(pair.targetKey)) && !excludedTargets.has(pair.targetKey)),
+				files: requested.files?.filter(uri => allowed(files.get(uri)?.owner) && !excludedFiles.has(uri)),
+				targetKeys: requested.targetKeys?.filter(key => allowed(targets.get(key)?.sourceKey) && !excludedTargets.has(key)),
+				pairs: requested.pairs?.filter(pair => allowed(targets.get(pair.targetKey)?.sourceKey) && !excludedTargets.has(pair.targetKey)),
 			};
 			return { scope, sourceKeys: candidates.filter(enabled) };
 		},

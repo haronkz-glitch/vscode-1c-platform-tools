@@ -1,7 +1,7 @@
 import type { CommitEntry } from './contracts';
 import { canonicalFileUri } from '../identity';
 import { persistedVersion } from '../sourceVersion';
-import { ensureOwnedUri } from '../../sources/project/projectSource';
+import { prepareProjectSources } from '../../sources/project/projectSource';
 
 export function bslBatchUriResolver(): (uri: string) => string {
 	const keys = new Map<string, string>();
@@ -46,9 +46,10 @@ export async function finalBslVersions(moduleUri: string, checked: readonly Comm
 			if (uri !== moduleUri) { versions.set(uri, undefined); }
 		}
 	}
+	const files = missing.size ? prepareProjectSources(checked[0].ticket.project).ownedUris() : undefined;
 	const verify = async (uri: string): Promise<void> => {
-		if (missing.has(uri)) {
-			try { versions.set(uri, await ensureOwnedUri(checked[0].ticket.project, uri)); }
+		if (files && missing.has(uri)) {
+			try { versions.set(uri, await files.saved(uri)); }
 			catch (error) { versions.set(uri, (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined); }
 			return;
 		}

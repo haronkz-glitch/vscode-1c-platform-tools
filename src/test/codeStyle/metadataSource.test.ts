@@ -1,3 +1,5 @@
+import { TargetSources } from '../../features/codeStyle/execution/targetSources';
+import { sourceCalls } from './sourceCalls';
 import { createRequire } from 'node:module';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
@@ -5,7 +7,9 @@ import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { loadSubject } from './loadSubject';
 import * as assert from 'node:assert';
-import * as fs from 'node:fs/promises';
+import * as targets from '../../features/codeStyle/sources/metadata/metadataTargets';
+import { mock } from 'node:test';
+import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
@@ -41,7 +45,6 @@ import type { MetadataSourceDto, ProjectMetadataTreeDto } from '../../features/m
 async function isolatedProvider(e: Environment, loader?: typeof treeService.loadProjectMetadataTree) {
 	const tree: ProjectMetadataTreeDto = JSON.parse(await fs.readFile(fixturePath('codeStyle', 'tree.json'), 'utf8'));
 	let runtimeCalls = 0, revision = 0;
-	const parsed: string[] = [];
 	const calls: {
 		params: Record<string, unknown>;
 		options: {
@@ -54,6 +57,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 	let read = async (op: unknown) => ({ exitCode: 0, stdout: op === 'cf-md-object-get' ? dto : '{"name":"Test","version":"1.0"}', stderr: '' });
 	const dependencies: Record<string, unknown> = {
 		'./metadataObjectSource': metadataObjectSource,
+		'./metadataTargets': targets,
 		'./composition/metadataComposition': metadataComposition,
 		'./composition/metadataLayers': metadataLayers,
 		'./composition/metadataConsumers': metadataConsumers,
@@ -82,16 +86,13 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 				token: vscode.CancellationToken;
 			}) => { calls.push({ params, options }); return read(params.op); } },
 		'../../core/sourceVersion': versions, '../../../metadata/mdSparrowSchemaVersion': schema,
-		'../../core/identity': identity, '../project/projectSource': { ...projects, filePath: (uri: string) => {
-			parsed.push(uri);
-			return projects.filePath(uri);
-		} }, './metadataTreeScope': scopes,
+		'../../core/identity': identity, '../project/projectSource': projects, './metadataTreeScope': scopes,
 	};
 	const exports = await loadSubject<{
 		MetadataSourceProvider: typeof MetadataSourceProvider;
 	}>('sources/metadata/metadataSource.ts', dependencies);
 	const provider = new exports.MetadataSourceProvider!(createMockExtensionContext(e.root), () => revision);
-	return { provider, tree, calls, parsed, next: () => ++revision, runtimeCalls: () => runtimeCalls, setLoad: (fn: typeof load) => { load = fn; }, setRead: (fn: typeof read) => { read = fn; } };
+	return { provider, tree, dto, calls, next: () => ++revision, runtimeCalls: () => runtimeCalls, setLoad: (fn: typeof load) => { load = fn; }, setRead: (fn: typeof read) => { read = fn; } };
 }
 suite('Code Style: метаданные', () => {
 	let e: Environment;
@@ -349,10 +350,112 @@ suite('Code Style: метаданные', () => {
 		for (const root of [false, true]) {
 			layouts = 0;
 			const target = inventory.targets.find(item => !!item.isSourceRoot === root)!;
-			await h.provider.read(project, target, token);
-			assert.strictEqual(layouts, 1);
+			const { objectFile, configurationFile } = target.metadata!;
+			const calls = sourceCalls();
+			const before: number[][] = [];
+			h.setRead(async () => {
+				before.push([calls.roots(), calls.stat(objectFile), calls.stat(configurationFile)]);
+				return { exitCode: 0, stdout: root ? '{"name":"Test","version":"1.0","usePurposes":[]}' : h.dto, stderr: '' };
+			});
+			try {
+				if (root) { await h.provider.readConfiguration(project, target, token); }
+				else { await h.provider.read(project, target, token); }
+				assert.strictEqual(layouts, 1);
+				assert.deepStrictEqual(before, [[1, 1, 1]]);
+				assert.deepStrictEqual([calls.roots(), calls.stat(objectFile), calls.stat(configurationFile)], [1, 2, 2]);
+			} finally { calls.restore(); }
 		}
 	});
+	test('#69: общая конфигурация проверяется один раз после всех объектов дерева', async () => {
+		const items = h.tree.sources[0].groups[0].items;
+		const second = await e.write('CommonModules/Second.xml');
+		items.push({ ...items[0], name: 'Second', relativePath: 'configuration/CommonModules/Second.xml' });
+		const config = path.join(e.dir, 'Configuration.xml');
+		const calls = sourceCalls();
+		h.setLoad(async () => { calls.reset(); return h.tree; });
+		try {
+			const all = await h.provider.enumerate(e.project, {}, token);
+			assert.strictEqual(all.targets.length, 3);
+			assert.strictEqual(calls.roots(), 1);
+			assert.deepStrictEqual(calls.stats(e.root), [path.join(e.dir, 'CommonModules/Test.xml'), second, config].map(identity.keyOfPath));
+			await h.provider.enumerate(e.project, { files: [] }, token);
+			assert.deepStrictEqual(calls.stats(e.root), []);
+		} finally { calls.restore(); }
+	});
+
+	test('#69: выход конфигурации за границу во время обработки объекта не затрагивает соседнее расширение', async () => {
+		await fiveSources();
+		const config = path.join(e.dir, 'Configuration.xml');
+		const object = path.join(e.dir, 'CommonModules/Test.xml');
+		let redirected = false;
+		const real = mock.method(fs, 'realpath', new Proxy(fs.realpath, { apply(method, receiver, args) {
+			if (projects.sameFile(args[0], object)) { redirected = true; }
+			if (redirected && projects.sameFile(args[0], config)) { return Promise.resolve(path.join(e.root, 'outside.xml')); }
+			return Reflect.apply(method, receiver, args);
+		} }));
+		try {
+			const result = await h.provider.enumerate(e.project, {}, token);
+			assert.strictEqual(result.errors.filter(item => item.sourceKey === e.target.sourceKey).length, 2);
+			assert.deepStrictEqual(result.targets.map(item => item.name), ['e1', 'e2', 'e3', 'e4']);
+		} finally { real.mock.restore(); }
+	});
+
+	async function treeProvider(read: (params: MdSparrowParams) => Promise<ProjectMetadataTreeDto>) {
+		const calls: MdSparrowParams[] = [];
+		const walks: string[][] = [];
+		const service = await loadSubject<typeof treeService>('../metadata/metadataTreeService.ts', {
+			'node:path': path, 'node:fs/promises': fs, vscode, '../../shared/logger': { logger },
+			'./mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ releaseTag: 'test' }) },
+			'./mdSparrowErrors': {}, '../../shared/sourcePaths': { detectedSourceDirs: () => assert.fail('Обход без границ') },
+			'./mdSparrowCache': { ...cache, sourceFingerprint: async (...args: Parameters<typeof cache.sourceFingerprint>) => {
+				const captured = args[2] ?? new Map<string, string>();
+				const fingerprint = await cache.sourceFingerprint(args[0], args[1], captured, args[3], args[4]);
+				walks.push([...captured.keys()]);
+				return fingerprint;
+			} },
+			'./mdSparrowParams': { supportEnabled: () => false,
+				runMdSparrowParamsRead: async (_runtime: unknown, params: MdSparrowParams) => {
+					calls.push(params);
+					return { exitCode: 0, stdout: JSON.stringify(await read(params)), stderr: '' };
+				},
+			},
+		});
+		const { provider } = await isolatedProvider(e, service.loadProjectMetadataTree);
+		return { provider, walks, calls };
+	}
+
+	test('#69: смена физического корня между проверками дерева отклоняет только зависимые описания', async function () {
+		const { roots } = await fiveSources();
+		const extension = roots.find(s => s.kind === 'extension')!;
+		const other = path.join(e.root, 'other');
+		await fs.mkdir(other);
+		await fs.writeFile(path.join(other, 'Configuration.xml'), '<configuration/>');
+		const link = path.join(e.root, 'link');
+		try { await fs.symlink(other, link, process.platform === 'win32' ? 'junction' : 'dir'); }
+		catch (error) {
+			if (['EPERM', 'EACCES', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) { this.skip(); }
+			throw error;
+		}
+		const { provider, walks, calls } = await treeProvider(async params => {
+			if (params.cfeDirs?.includes(path.basename(extension.root))) {
+				await fs.rename(extension.root, extension.root + '.old');
+				await fs.rename(link, extension.root);
+				return h.tree;
+			}
+			return { ...h.tree, sources: h.tree.sources.filter(source => source.id !== path.basename(extension.root)) };
+		});
+		const checks = sourceCalls();
+		try {
+			const result = await provider.enumerate(e.project, {}, token);
+			assert.strictEqual(result.complete, false);
+			assert.deepStrictEqual(result.errors.map(error => [error.code, error.sourceKey]), [['metadataTreeFailed', extension.key]]);
+			assert.deepStrictEqual(calls.map(call => call.cfeDirs), [['e1', 'e2', 'e3', 'e4'], ['e2', 'e3', 'e4']]);
+			assert.deepStrictEqual(walks.map(files => files.includes(identity.keyOfPath(extension.entry))), [true, false, false]);
+			assert.deepStrictEqual(new Set(result.targets.map(target => target.sourceKey)), new Set(roots.filter(r => r !== extension).map(r => r.key)));
+			assert.strictEqual(checks.roots(), 8); // Исходные корни, по три validate на маршрут и заключительный отбор.
+		} finally { checks.restore(); }
+	});
+
 	test('017: вспомогательный XML выбирает DTO объекта, удалённое описание исключает его даже при изменении дочернего XML', async () => {
 		const object = path.join(e.dir, 'CommonModules', 'Test.xml');
 		const aux = { path: path.join(e.dir, 'CommonModules', 'Test', 'Forms', 'Form.xml'), exists: false };
@@ -392,10 +495,12 @@ suite('Code Style: метаданные', () => {
 		const selector = 'untitled:other';
 		for (const size of [1, 64]) {
 			while (group.items.length < size) { group.items.push(group.items[0]); }
-			h.parsed.length = 0;
-			const result = await h.provider.enumerate(e.project, { files: [selector] }, token);
-			assert.strictEqual(result.complete, true);
-			assert.strictEqual(h.parsed.filter(uri => uri === selector).length, 1);
+			const parse = mock.method(vscode.Uri, 'parse');
+			try {
+				const result = await h.provider.enumerate(e.project, { files: [selector] }, token);
+				assert.strictEqual(result.complete, true);
+				assert.strictEqual(parse.mock.calls.filter(call => call.arguments[0] === selector).length, 1);
+			} finally { parse.mock.restore(); }
 		}
 	});
 	test('ID-038-04-0002: неполный обход различает ошибку маршрута, пропуск корня и неподдерживаемую схему', async () => {
@@ -583,8 +688,29 @@ suite('Code Style: метаданные', () => {
 				...(projects.sameFile(String(h.calls.at(-1)?.params.objectXml), path.join(dir, 'CommonModules/Test.xml')) ? local : base) }) }));
 		};
 		const read = () => h.provider.readCommonModuleFlags(e.project, target, 'Test', uri, versions.persistedVersion, token);
-		dto({ commonModule: { objectBelonging: 'Adopted', server: false } });
-		assert.equal((await read())?.server, true);
+		const host = new TargetSources(e.project, target, new BslSourceProvider(h.provider), () => 0, createConfigurationCache());
+		const calls = sourceCalls();
+		try {
+			const before: number[][] = [];
+			h.setRead(async () => {
+				const object = String(h.calls.at(-1)?.params.objectXml);
+				const local = projects.sameFile(object, path.join(dir, 'CommonModules/Test.xml'));
+				const config = path.join(local ? dir : e.dir, 'Configuration.xml');
+				before.push([calls.roots(), calls.stat(object), calls.stat(config)]);
+				const commonModule = local ? { objectBelonging: 'Adopted', server: false } : { server: true };
+				return { exitCode: 0, stderr: '', stdout: JSON.stringify({ ...common, commonModule }) };
+			});
+			const result = await host.request({ kind: 'readCommonModuleFlags' }, token, token, 'v');
+			assert.ok(result && 'flags' in result && result.flags?.server);
+			assert.deepStrictEqual(before, [[2, 2, 2], [4, 2, 2]]);
+			assert.equal(calls.roots(), 4);
+			for (const root of [dir, e.dir]) {
+				for (const file of ['Configuration.xml', 'CommonModules/Test.xml']) {
+					assert.equal(calls.real(path.join(root, file)), 2);
+					assert.equal(calls.stat(path.join(root, file)), 3);
+				}
+			}
+		} finally { calls.restore(); }
 		dto({});
 		assert.equal(await read(), undefined);
 		assert.equal(loads, 0);
@@ -803,26 +929,7 @@ suite('Code Style: метаданные', () => {
 		await fs.writeFile(marker, '<child/>');
 		const project = { ...e.project, excludedRoots: [child], layout: { ...e.project.layout,
 			extensions: [{ dir: extension, name: 'ChildExtension', format: 'designer' as const, isExtension: true }] } };
-		const calls: MdSparrowParams[] = [];
-		const walks: string[][] = [];
-		const service = await loadSubject<typeof treeService>('../metadata/metadataTreeService.ts', {
-			'node:path': path, 'node:fs/promises': fs, vscode, '../../shared/logger': { logger },
-			'./mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ releaseTag: 'test' }) },
-			'./mdSparrowErrors': {}, '../../shared/sourcePaths': { detectedSourceDirs: () => assert.fail('Обход без границ') },
-			'./mdSparrowCache': { ...cache, sourceFingerprint: async (...args: Parameters<typeof cache.sourceFingerprint>) => {
-				const captured = args[2] ?? new Map<string, string>();
-				const fingerprint = await cache.sourceFingerprint(args[0], args[1], captured, args[3], args[4]);
-				walks.push([...captured.keys()]);
-				return fingerprint;
-			} },
-			'./mdSparrowParams': { supportEnabled: () => false,
-				runMdSparrowParamsRead: async (_runtime: unknown, params: MdSparrowParams) => {
-					calls.push(params);
-					return { exitCode: 0, stdout: JSON.stringify(h.tree), stderr: '' };
-				},
-			},
-		});
-		const { provider } = await isolatedProvider(e, service.loadProjectMetadataTree);
+		const { calls, walks, provider } = await treeProvider(async () => h.tree);
 		assert.strictEqual((await provider.enumerate(project, {}, token)).complete, true);
 		assert.strictEqual(walks.length, 2);
 		assert.ok(walks.every((files) => files.includes(identity.keyOfPath(path.join(e.dir, 'Configuration.xml'))) &&
@@ -840,8 +947,12 @@ suite('Code Style: метаданные', () => {
 		}
 		const unsafe = { ...project, layout: { ...project.layout, extensions: [{ ...project.layout.extensions[0], dir: alias }] } };
 		const previousWalks = walks.length;
-		assert.strictEqual((await provider.enumerate(unsafe, {}, token)).complete, false);
-		assert.strictEqual(walks.length, previousWalks);
+		const partial = await provider.enumerate(unsafe, {}, token);
+		assert.strictEqual(partial.complete, false);
+		assert.deepStrictEqual(partial.errors.map(error => error.sourceKey), [projects.sourceForFile(unsafe, alias)!.key]);
+		assert.deepStrictEqual(partial.targets.map(item => item.sourceKey), [e.target.sourceKey, e.target.sourceKey]);
+		// После отказа валидации расширения проверяем кэш только оставшейся конфигурации.
+		assert.deepStrictEqual(walks.slice(previousWalks), [walks[0]]);
 		assert.strictEqual(calls.length, 1);
 	});
 	test('0030: ошибки дерева, unsupported и поздняя отмена не становятся пустым успехом', async () => {

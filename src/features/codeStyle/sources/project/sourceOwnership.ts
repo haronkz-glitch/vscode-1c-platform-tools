@@ -1,3 +1,4 @@
+import { createCache } from '../../cache/cache';
 import * as path from 'node:path';
 import { externalEntry } from '../../../../shared/projectLayout';
 import { edtBaseProjectOf } from '../../../edt/edtSourceBridge';
@@ -18,25 +19,32 @@ export function edtProjectDirectory(project: ProjectRef, source: SourceRef): str
 		.find(entry => sameFile(externalEntry(entry), source.entry))?.dir;
 }
 
+export function baseConfigurations(project: ProjectRef, paths: PreparedProjectSources, format: SourceRef['format']) {
+	const candidates = paths.roots.filter(root => root.kind === 'configuration' && root.format === format);
+	const configurations = candidates.map(root => path.dirname(root.root));
+	const names = createCache(edtProjectName);
+	return (source: SourceRef, directory?: string): SourceRef | undefined => {
+		if (format !== 'edt') { return candidates.length === 1 ? candidates[0] : undefined; }
+		if (!candidates.length || source.kind === 'configuration') { return undefined; }
+		directory ??= edtProjectDirectory(project, source);
+		if (!directory) { return undefined; }
+		const base = edtBaseProjectOf(directory, { configurations, projectName: names.getOrCompute, strict: true });
+		return base ? candidates[configurations.indexOf(base)] : undefined;
+	};
+}
+
 export function baseConfiguration(project: ProjectRef, source: SourceRef, paths: PreparedProjectSources): SourceRef | undefined {
-	const candidates = paths.roots.filter(root => root.kind === 'configuration' && root.format === source.format);
-	if (source.format !== 'edt') { return candidates.length === 1 ? candidates[0] : undefined; }
-	if (!candidates.length) { return undefined; }
-	const directory = source.kind !== 'configuration' && edtProjectDirectory(project, source);
-	if (!directory) { return undefined; }
-	const base = edtBaseProjectOf(directory, {
-		configurations: candidates.map(root => path.dirname(root.root)), projectName: edtProjectName, strict: true,
-	});
-	return base ? candidates.find(root => sameFile(path.dirname(root.root), base)) : undefined;
+	return baseConfigurations(project, paths, source.format)(source);
 }
 
 export function compositionSources(project: ProjectRef, source: SourceRef, paths: PreparedProjectSources, local?: string) {
-	const base = source.kind === 'configuration' ? source : baseConfiguration(project, source, paths);
+	const resolveBase = baseConfigurations(project, paths, source.format);
+	const base = source.kind === 'configuration' ? source : resolveBase(source);
 	const roots = base ? [base] : source.kind === 'extension' ? [source] : [];
 	const unconfirmedSources = new Set<string>();
 	for (const root of paths.roots) {
 		if (!base || root.kind !== 'extension' || root.format !== base.format || local && root.key !== local) { continue; }
-		const owner = baseConfiguration(project, root, paths);
+		const owner = root.key === source.key ? base : resolveBase(root);
 		if (!owner) { unconfirmedSources.add(root.key); }
 		else if (owner.key === base.key) { roots.push(root); }
 	}

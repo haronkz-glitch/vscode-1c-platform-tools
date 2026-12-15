@@ -116,7 +116,7 @@ function gitCheckScope(entry: Pick<Entry, 'project' | 'paths' | 'repositories' |
 	};
 	const files = items.flatMap(({ repository, result }) => result?.state === 'available' ?
 		[...result.snapshot.paths.values()].filter(file => repositoryOwner(roots, keyOfPath(file.path))?.key === repository.key) : []);
-	const changed = new ChangedTargets(entry.project, files, admission);
+	const changed = new ChangedTargets(entry.project, files, admission, entry.paths);
 	const branchKey = JSON.stringify(repositories.map(gitBranch));
 	return { mode: 'changes', changed, branchKey, git, gitPending } satisfies Omit<CheckScope, 'revision'>;
 }
@@ -155,14 +155,19 @@ export class CheckModeProjects {
 	private runnable(state: ProjectSettingsState): boolean {
 		return !!state.settings?.enabled && Object.values(state.settings.rules).some(rule => rule.enabled);
 	}
-	configure(project: ProjectRef, state: ProjectSettingsState, transition = false, layout = false): Entry {
+	configure(project: ProjectRef, state: ProjectSettingsState, transition = false, layout = false, paths?: Entry['paths']): Entry {
 		const previous = this.entries.get(project.key);
+		if (previous && previous.project !== project && !layout) {
+			paths ??= prepareProjectSources(project);
+			layout = JSON.stringify([paths.roots, project.excludedRoots]) !==
+				JSON.stringify([previous.paths.roots, previous.project.excludedRoots]);
+		}
 		if (previous && previous.mode === state.checkMode && previous.modeError === state.checkModeError && !layout) { return previous; }
 		transition ||= !!previous && (previous.mode !== state.checkMode || previous.modeError !== state.checkModeError);
 		if (previous || transition || layout) { this.cancelResolving(project.key); }
 		if (previous) { this.release(previous); }
 		const entry: Entry = {
-			project, paths: prepareProjectSources(project), mode: state.checkMode, modeError: state.checkModeError,
+			project, paths: paths ?? (previous?.project === project ? previous.paths : prepareProjectSources(project)), mode: state.checkMode, modeError: state.checkModeError,
 			controller: new AbortController(), repositories: new Map(), topology: 0, discovered: -1,
 			forceScan: transition, selectionChanged: layout, headSources: new Set(), explicit: 0,
 			afterStatus: layout && previous ? previous.afterStatus : new Map(),
@@ -200,7 +205,7 @@ export class CheckModeProjects {
 			if (topology !== entry.discovered) {
 				let discovery: GitDiscoveryResult;
 				try {
-					discovery = await this.git.discover(entry.project, entry.paths.roots, entry.controller.signal);
+					discovery = await this.git.discover(entry.project, entry.paths.roots, entry.controller.signal, entry.paths);
 				} catch (error) {
 					discovery = { repositories: [], failures: [{ path: entry.project.root, reason: messageOf(error) }] };
 				}
@@ -223,7 +228,7 @@ export class CheckModeProjects {
 		const roots = new Set(discovery.repositories.map(repository => repository.key));
 		const failures = new Map(discovery.failures.map(error => [keyOfPath(error.path), error]));
 		const blocked = blockedPaths(entry.project.key, discovery);
-		const relevant = repositorySources(entry.project, entry.paths.roots, discovery.repositories, blocked);
+		const relevant = repositorySources(entry.project, entry.paths.roots, discovery.repositories, blocked, entry.paths);
 		for (const [key, old] of entry.repositories) {
 			if (!roots.has(key)) { old.subscription?.dispose(); entry.repositories.delete(key); }
 		}
@@ -413,9 +418,9 @@ export class CheckModeProjects {
 			}
 		}
 	}
-	getState(project: ProjectRef): CheckModeState {
+	getState(project: ProjectRef, paths?: Entry['paths']): CheckModeState {
 		const state = this.settings.safeRead(project.root);
-		const entry = this.configure(project, state);
+		const entry = this.configure(project, state, false, false, paths);
 		const scope = this.store.checkScope(project.key);
 		const git = entry.mode === 'changes' ? scope.git ?? emptySnapshot : emptySnapshot;
 		const available = git.repositories.some(repo => repo.state === 'available');

@@ -2,11 +2,11 @@ import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import * as vscode from 'vscode';
 import { roleRightsFileOf } from '../../../shared/objectPaths';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
-import { ensureOwnedUri, fileUri, prepareProjectSources, sourceForFile } from '../sources/project/projectSource';
+import { fileUri, prepareProjectSources, type PreparedProjectSources } from '../sources/project/projectSource';
 import { createCache, createSourceCache, createWeakCache } from '../cache/cache';
 import { canonicalFileUri } from '../core/identity';
 import { omittedKnownMembers } from '../core/requests/metadataMemberTransport';
-import { assertSavedCanonical, freezeSnapshot, persistedVersion, readPersisted } from '../core/sourceVersion';
+import { assertSavedCanonical, batchFileVersion, freezeSnapshot, persistedVersion, readPersisted, verifyFileVersion } from '../core/sourceVersion';
 import { SourceDataError, sourceError } from '../core/sourceError';
 import { compareText } from '../core/stableIdentity';
 import { selectRoleRights, validRoleRightsSelection } from '../core/metadata/roleRights';
@@ -22,7 +22,7 @@ import type {
 import type { RuleInput } from '../contracts/rule';
 import type { QueryGroup, QueryGroups, SourceProvider, WorkerBslReadPlan } from '../contracts/sourceProvider';
 
-import type { Dependency, FileVersion, ListProjection } from '../contracts/inputs';
+import type { Dependency, FileVersion, ListProjection, VersionCheck } from '../contracts/inputs';
 import { InputGroup } from './inputGroups';
 
 type ConfigurationRead = { generation: number; version: string; data: Promise<ConfigurationProperties> };
@@ -55,6 +55,8 @@ export class TargetSources {
 	private readonly missingRelated = createCache<string, Set<string>>(() => new Set());
 	private readonly flagInputs = new InputGroup();
 	private commonModuleFlags?: Promise<CommonModuleFlagsRead>;
+	private prepared?: PreparedProjectSources;
+	private get paths() { return this.prepared ??= prepareProjectSources(this.project); }
 	private readonly related = createCache<string, RelatedFile>();
 	private readonly documentReaders = createWeakCache<object, MetadataReader>(() => this.metadataConsumer());
 	private readonly metadataDependencies = new Map<string, Set<InputGroup>>();
@@ -86,12 +88,12 @@ export class TargetSources {
 		if (this.workerBsl) { this.workerBsl.receipt = receipt; }
 	}
 
-	private file(uri: string): RelatedFile {
+	private file(uri: string, saved?: (uri: string) => Promise<string>): RelatedFile {
 		return this.related.getOrCompute(uri, () => {
 			assertSavedCanonical(uri);
 			const generation = uri === this.configuration ? this.configurationGeneration : this.generationOf(uri);
 			const schemaVersion = uri === this.configuration ? this.target.metadata?.configurationVersion : undefined;
-			return { generation, version: schemaVersion ? Promise.resolve(schemaVersion) : ensureOwnedUri(this.project, uri) };
+			return { generation, version: schemaVersion ? Promise.resolve(schemaVersion) : (saved ?? this.paths.ownedUris().saved)(uri) };
 		});
 	}
 
@@ -120,17 +122,33 @@ export class TargetSources {
 	}
 
 	private metadataConsumer(group = new InputGroup()): MetadataReader {
-		const fileVersion = group.reader(async uri => {
-			const file = this.file(uri);
-			try { return await file.version; }
-			catch (error) {
-				if ((error as NodeJS.ErrnoException).code === 'ENOENT') { file.missing = true; }
-				throw error;
-			}
-		}, uri => {
-			this.inventoryRoots ??= new Set(prepareProjectSources(this.project).roots.map(source => canonicalFileUri(fileUri(source.entry))));
+		const isRoot = (uri: string) => {
+			this.inventoryRoots ??= new Set(this.paths.roots.map(source => canonicalFileUri(fileUri(source.entry))));
 			return this.inventoryRoots.has(uri);
-		});
+		};
+		const reader = (batch: boolean, verify?: VersionCheck) => {
+			let files: ReturnType<PreparedProjectSources['ownedUris']> | undefined;
+			// Не открываем физический набор до окончания присоединённых чтений.
+			const pending = verify && verify !== 'required' && Promise.allSettled(
+				[...verify.expected.keys()].map(uri => this.related.peek(canonicalFileUri(uri))?.version));
+			const saved = async (uri: string) => {
+				if (pending) { await pending; }
+				return (files ??= this.paths.ownedUris()).saved(uri);
+			};
+			return group.reader(async (uri, raw) => {
+				const previous = verify && (this.related.peek(uri) || uri === this.configuration);
+				const file = this.file(uri, batch ? saved : undefined);
+				const initial = file.version.catch(error => {
+					if ((error as NodeJS.ErrnoException).code === 'ENOENT') { file.missing = true; }
+					throw error;
+				});
+				if (!verify) { return initial; }
+				return verifyFileVersion(initial, raw, verify, previous ?
+					() => verify === 'required' ? persistedVersion(uri) : saved(uri) : undefined);
+			}, isRoot);
+		};
+		const fileVersion = reader(false);
+		fileVersion.batch = verify => reader(true, verify);
 		return { group, fileVersion };
 	}
 
@@ -161,7 +179,7 @@ export class TargetSources {
 		const { objectFile } = role.metadata;
 		const pending = this.rights.getOrCompute(role.targetKey, () => {
 			const expected = canonicalFileUri(fileUri(roleRightsFileOf(objectFile)));
-			if (sourceForFile(this.project, vscode.Uri.parse(expected).fsPath)?.key !== role.sourceKey) {
+			if (this.paths.sourceForFile(vscode.Uri.parse(expected).fsPath)?.key !== role.sourceKey) {
 				throw new SourceDataError('unsupportedSource', 'Файл прав вне источника роли.');
 			}
 			const group = new InputGroup();
@@ -178,13 +196,13 @@ export class TargetSources {
 	private async readRights(role: TargetDescriptor, expected: string, token: vscode.CancellationToken, group: InputGroup): Promise<RoleRightsRead> {
 		const { uris } = group;
 		const { fileVersion } = this.metadataConsumer(group);
-		if (await fileVersion(role.uri) !== role.metadata?.targetVersion) {
+		const read = batchFileVersion(fileVersion);
+		if (await read(role.uri) !== role.metadata?.targetVersion) {
 			throw new SourceDataError('staleSource', 'Описание роли изменилось во время чтения.');
 		}
-		try { await fileVersion(expected); }
+		try { await read(expected); }
 		catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-			this.file(expected).missing = true;
 			return { snapshot: { status: 'skipped', reason: 'Файл прав роли отсутствует.' }, uris: [...uris] };
 		}
 		const snapshot = await this.provider.readRoleRights!(this.project, role, fileVersion, token);
@@ -197,12 +215,13 @@ export class TargetSources {
 		const info = moduleInfo(), uri = commonModuleUri();
 		if (info.kind !== 'common' || !uri) { return { uris: [] }; }
 		const consumer = this.metadataConsumer(this.flagInputs);
-		try { await consumer.fileVersion(uri); }
+		const initial = batchFileVersion(consumer.fileVersion);
+		try { await initial(uri); }
 		catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
 			return { uris: [...consumer.group.uris] };
 		}
-		const flags = await provider.readCommonModuleFlags?.(project, target, info.name, uri, consumer.fileVersion, token);
+		const flags = await provider.readCommonModuleFlags?.(project, target, info.name, uri, consumer.fileVersion, token, initial);
 		return { flags, uris: [...consumer.group.uris] };
 	}
 
@@ -211,12 +230,12 @@ export class TargetSources {
 			peek: async key => {
 				const entry = this.queryReads.peek('group:' + key);
 				if (!entry?.internal) { return; }
+				const files = this.paths.ownedUris();
 				await Promise.all([...entry.group.uris].map(async uri => {
 					const file = this.related.peek(uri)!;
 					const expected = file.missing ? null : await file.version;
 					try {
-						if (await persistedVersion(uri, false, true) === expected &&
-							await ensureOwnedUri(this.project, uri) === expected) { return; }
+						if (await files.saved(uri) === expected) { return; }
 					} catch (error) {
 						if (expected === null && (error as NodeJS.ErrnoException).code === 'ENOENT') { return; }
 						if (error instanceof SourceDataError && error.code === 'dirtySource') { throw error; }
@@ -334,10 +353,11 @@ export class TargetSources {
 				case 'readQueryTable':
 				case 'readQueryType': return await this.readQuery(req, token);
 				case 'resolveLocations': {
+					const files = this.paths.ownedUris();
 					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string] | undefined> => {
 						const uri = canonicalFileUri(raw);
 						if (uri !== this.targetUri) {
-							const file = this.file(uri);
+							const file = this.file(uri, files.saved);
 							try { await file.version; }
 							catch (error) {
 								if (req.optional && (error as NodeJS.ErrnoException).code === 'ENOENT') {

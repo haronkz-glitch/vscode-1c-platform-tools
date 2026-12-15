@@ -1,3 +1,4 @@
+import { sourceCalls } from './sourceCalls';
 import { createHash } from 'node:crypto';
 import { completeIssue } from '../../features/codeStyle/execution/completeIssue';
 import * as assert from 'node:assert/strict';
@@ -118,9 +119,17 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/ruleCatalog/ruleVersions': ruleVersions, '../ruleApi/targetQuerySemantics': queryRunner,
 			'../core/freezeSnapshot': versions, '../ruleApi/metadataApi': metadataApi, './normalizeIssues': normalization, '../core/sourceError': errors,
 		});
-		const projectSource = { ...projects, ensureOwnedUri: (...args: Parameters<typeof projects.ensureOwnedUri>) => {
-			ownershipChecks.push(args[1]);
-			return projects.ensureOwnedUri(...args);
+		const projectSource = { ...projects, prepareProjectSources(project: Environment['project']) {
+			const paths = projects.prepareProjectSources(project);
+			const owned = paths.ownedUris.bind(paths);
+			mock.method(paths, 'ownedUris', () => {
+				const files = owned();
+				return { ...files, saved: (uri: string, source?: string) => {
+					ownershipChecks.push(uri);
+					return files.saved(uri, source);
+				} };
+			});
+			return paths;
 		} };
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
 			'./inputGroups': inputGroups,
@@ -1014,6 +1023,25 @@ suite('Code Style: общий контекст BSL', () => {
 		} })]);
 		assert.deepEqual(result.pairs.map(pair => pair.status), ['error', 'error', 'completed']);
 		assert.equal(analyses, 1);
+	});
+
+	test('#69: resolveLocations объединяет новые пути, сохраняя порядок и исходные URI', async () => {
+		const target = new sources.TargetSources(e.project, e.target, provider, () => 0, sources.createConfigurationCache());
+		const files = await Promise.all(['A.xml', 'B.xml'].map(name => e.write(name)));
+		const [a, b] = files.map(projects.fileUri), alias = a.replace('A.xml', '%41.xml');
+		const missing = projects.fileUri(path.join(e.dir, 'Missing.xml'));
+		const request = { kind: 'resolveLocations', uris: [b, missing, a, alias, e.target.uri], optional: true } as const;
+		const calls = sourceCalls();
+		try {
+			const result = await target.request(request, token, token, 'v', 'a');
+			assert.deepEqual(result, [b, a, alias, e.target.uri].map(raw => [raw, identity.canonicalFileUri(raw)]));
+			assert.equal(calls.roots(), 1);
+			assert.deepEqual(files.map(calls.stat), [1, 1]);
+			assert.equal(calls.stats(e.root).length, 2);
+			await target.request(request, token, token, 'v', 'b');
+			assert.equal(calls.roots(), 1);
+			assert.equal(calls.stats(e.root).length, 2);
+		} finally { calls.restore(); }
 	});
 
 	test('Локации и чтения стороннего файла используют общую версию и отдельные зависимости правил', async () => {

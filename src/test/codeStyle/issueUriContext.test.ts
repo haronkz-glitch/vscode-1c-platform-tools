@@ -3,7 +3,8 @@ import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
-import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { sourceCalls } from './sourceCalls';
+import { canonicalFileUri, keyOfPath } from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
@@ -15,6 +16,26 @@ suite('Code Style: URI-контекст хранилища', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+
+	test('#69: приём BSL проверяет отсутствующие URI двух правил один раз, модуль последним', async () => {
+		const files = ['A.xml', 'B.xml', 'C.xml'].map(name => path.join(e.dir, name));
+		const shared = await e.write('Shared.xml');
+		const version = await persistedVersion(fileUri(shared));
+		const entries = await Promise.all(['test-a', 'test-b'].map(async (id, i) => ({
+			status: 'completed' as const, issues: [], ticket: { ...await e.ticket(1, id), dependencies: [
+				...files.slice(i, i + 2).map(file => ({ uri: fileUri(file), version: null, generation: 0 })),
+				{ uri: fileUri(shared), version, generation: 0 },
+			] },
+		})));
+		const calls = sourceCalls();
+		try {
+			assert.deepEqual((await e.store.commitTarget(entries)).map(r => r.applied), [true, true]);
+			assert.equal(calls.roots(), 1);
+			assert.deepEqual(files.map(calls.real), [1, 1, 1]);
+			assert.deepEqual(files.map(calls.last), [1, 1, 1]);
+			assert.deepEqual(calls.stats(e.root), [shared, vscode.Uri.parse(e.target.uri).fsPath].map(keyOfPath));
+		} finally { calls.restore(); }
+	});
 
 	test('#53: отсутствие каталога описаний допустимо только при подтверждённом корне', async () => {
 		const dir = path.join(e.dir, 'Ext');
@@ -68,7 +89,7 @@ suite('Code Style: URI-контекст хранилища', () => {
 		assert.equal(e.store.getIssues().length, 1);
 	});
 
-	test('042-09-0005: commit и пропуск по описанию канонизируют каждый URI один раз помимо persistedVersion', async () => {
+	test('042-09-0005: commit и пропуск по описанию различают канонизацию и строгую проверку сохранённого URI', async () => {
 		const configurationFile = vscode.Uri.joinPath(vscode.Uri.file(e.dir), 'Configuration.xml').fsPath;
 		const objectFile = await e.write('CommonModules/Test.xml');
 		const uri = fileUri(objectFile), config = fileUri(configurationFile);
@@ -86,7 +107,7 @@ suite('Code Style: URI-контекст хранилища', () => {
 			const descriptor = { ...ticket, sequence: 2, dependencies: [], sourceVersion: '' };
 			parse.mock.resetCalls();
 			assert.ok(await e.store.deactivatePair(descriptor));
-			assert.deepEqual([count(uri), count(config)], [2, 2]);
+			assert.deepEqual([count(uri), count(config)], [1, 1]);
 			const pending = e.store.deactivatePair({ ...descriptor, sequence: 3 });
 			e.store.removeUri(config);
 			assert.equal(await pending, false);
@@ -120,7 +141,6 @@ suite('Code Style: URI-контекст хранилища', () => {
 			if (scenario === 'configuration') { await e.write('Configuration.xml', 'Другая версия'); }
 			const signals: number[] = [];
 			store.onDidChangeCoverage(() => signals.push(store['freshness']['skipped'].size));
-			// На каждое подтверждение приходятся stat в ensureOwnedUri и stat в persistedVersion.
 			let objects = 0, configs = 0;
 			const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { apply(method, receiver, args) {
 				if (args[1]?.bigint) {
@@ -144,13 +164,13 @@ suite('Code Style: URI-контекст хранилища', () => {
 				assert.deepEqual(results.map(item => item.applied), ids.map((_, i) => scenario !== 'configuration' &&
 					!(scenario === 'failed' && !i) && !(scenario === 'cancelled' && i === 1)));
 				if (scenario === 'group') {
-					assert.deepEqual([objects, configs], [2, 2]);
+					assert.deepEqual([objects, configs], [1, 1]);
 					assert.deepEqual(signals, [4]);
 					assert.deepEqual(store.getPairStates(), []);
 				}
 				if (scenario === 'cancelled') { assert.equal(signals[0], 1); }
 				if (scenario === 'completed' || scenario === 'previous') {
-					assert.deepEqual([objects, configs], [6, 6]);
+					assert.deepEqual([objects, configs], [3, 3]);
 					assert.equal(store.getPairStates().length, 1);
 				}
 				assert.equal(store['freshness']['skipped'].size, results.filter(result => result.applied && result.status === 'skipped').length);

@@ -71,12 +71,13 @@ async function countEnumerableOperations(project: ProjectRef, roots: readonly st
 		await session.post('Profiler.enable');
 		await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
 		const projectFile = 'sources/project/projectSource.ts';
-		const projectSource = await loadSubject(projectFile, { ...common,
+		const projectSource = await loadSubject(projectFile, { ...common, '../../core/sourceVersion': sourceVersion,
 			'../../../../shared/fileVersion': fileVersion, '../../../../shared/objectPaths': objectPaths,
 			'../../../../shared/projectLayout': projectLayout, '../../../../shared/workspaceProjects': workspaceProjects,
 		});
 		const { BslSourceProvider: Provider } = await loadSubject<{ BslSourceProvider: typeof BslSourceProvider }>('sources/bsl/bslSource.ts', {
 			...common, '../../core/sourceVersion': sourceVersion, '../project/projectSource': projectSource,
+			'../../../../shared/fileVersion': fileVersion,
 		});
 		const result = await new Provider().enumerate(project, {}, token);
 		const coverage = await session.post('Profiler.takePreciseCoverage');

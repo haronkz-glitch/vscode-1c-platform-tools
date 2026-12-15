@@ -4,7 +4,7 @@ import { objectType, unknownType, valueType } from '../../../analysis/metadata/r
 import type { MetadataValueType } from '../../../analysis/metadata/valueTypes';
 import { createWeakCache } from '../../../cache/cache';
 import { documentMovements } from './documentMovements';
-import { persistedVersion } from '../../../core/sourceVersion';
+import { batchFileVersion, persistedVersion } from '../../../core/sourceVersion';
 import { order, resolve, stale, type Item } from '../metadataInventory';
 import { checkCancellation } from '../../../core/sourceError';
 import type { MetadataDirection, MetadataRelationsReadResult } from '../../../contracts/metadata';
@@ -75,7 +75,23 @@ export class MetadataConsumers {
 		const view = typeof ref === 'string' ? undefined : ref.view;
 		const document = direction === 'outgoing'
 			? await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view) : undefined;
-		const group = document ?? await this.registerEndpoint(project, composition, item, fileVersion, token, view);
+		let required: FileVersion | undefined;
+		const registerEndpoint = async (item: Item): Promise<Omit<MetadataGroup, 'layers'>> => {
+			const { object } = item;
+			const base = composition.roots[0];
+			if (base.kind !== 'configuration' || object.sourceKey !== base.key ||
+				composition.layers.get(object.fullName.toLowerCase())?.length !== 1) {
+				required = undefined;
+				return this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view);
+			}
+			// Список движений хранится в документах. Для одиночного регистра достаточно проверить версию.
+			required ??= batchFileVersion(fileVersion, 'required');
+			await required(object.uri);
+			return { object: view ? { ...object, view } : object, ownerStatus: 'known',
+				complete: composition.complete && !composition.unconfirmedSources.size,
+				provenance: { scope: view ?? 'sources', sources: [object], issues: [] } };
+		};
+		const group = document ?? await registerEndpoint(item);
 		if (group.ownerStatus !== 'known') {
 			return { status: 'ready', object: group.object, provenance: group.provenance, objects: [], complete: false, incomplete };
 		}
@@ -88,7 +104,7 @@ export class MetadataConsumers {
 				checkCancellation(token);
 				const register = lookup(composition, fileVersion, name);
 				if (!register || !registers.has(register.object.kind)) { complete = false; continue; }
-				const linked = await this.registerEndpoint(project, composition, register, fileVersion, token, view);
+				const linked = await registerEndpoint(register);
 				complete &&= linked.complete;
 				if (linked.ownerStatus === 'known') { objects.push(linked.object); }
 			}
@@ -129,26 +145,12 @@ export class MetadataConsumers {
 			origins: [...direct.origins ?? [], { kind: 'relation', name: 'documentPostingRegisters' }] };
 	}
 
-	private async registerEndpoint(project: ProjectRef, composition: Composition, item: Item, fileVersion: FileVersion, token: Token,
-		view?: 'local'): Promise<Omit<MetadataGroup, 'layers'>> {
-		const { object } = item;
-		const base = composition.roots[0];
-		if (base.kind !== 'configuration' || object.sourceKey !== base.key ||
-			composition.layers.get(object.fullName.toLowerCase())?.length !== 1) {
-			return this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view);
-		}
-		// Список движений хранится в документах. Для одиночного регистра достаточно проверить версию.
-		if (await fileVersion(object.uri) !== await persistedVersion(object.uri)) { stale(); }
-		return { object: view ? { ...object, view } : object, ownerStatus: 'known',
-			complete: composition.complete && !composition.unconfirmedSources.size,
-			provenance: { scope: view ?? 'sources', sources: [object], issues: [] } };
-	}
-
 	private async captureRelations(project: ProjectRef, composition: Composition, fileVersion: FileVersion, token: Token,
 		view?: 'local'): Promise<Relations> {
 		observeRoots(composition, fileVersion, { reason: 'kind', kind: 'Document' });
 		const { documents } = composition;
-		const versions = await Promise.all(documents.map(doc => fileVersion(doc.object.uri)));
+		const read = batchFileVersion(fileVersion);
+		const versions = await Promise.all(documents.map(doc => read(doc.object.uri)));
 		const index = await composition.relations.getOrCompute('documentPostingRegisters', JSON.stringify(versions), token, async token => {
 			const captured = new Map(documents.map((doc, i) => [doc.object.uri, versions[i]]));
 			const capturedVersion = async (uri: string) => captured.get(uri) ?? fileVersion(uri);

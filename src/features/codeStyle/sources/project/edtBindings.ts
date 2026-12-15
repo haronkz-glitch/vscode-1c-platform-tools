@@ -1,7 +1,7 @@
 import * as path from 'node:path';
 import { keyOfPath } from '../../core/identity';
 import type { ProjectRef } from '../../contracts/targets';
-import { baseConfiguration, edtProjectDirectory } from './sourceOwnership';
+import { baseConfigurations, edtProjectDirectory } from './sourceOwnership';
 import type { PreparedProjectSources } from './projectSource';
 
 export function edtBindings(project: ProjectRef, paths: PreparedProjectSources) {
@@ -9,12 +9,13 @@ export function edtBindings(project: ProjectRef, paths: PreparedProjectSources) 
 	const owners = new Map<string, string | undefined>();
 	const roots = paths.roots.filter(root => root.format === 'edt');
 	if (roots.some(root => root.kind !== 'configuration')) {
+		const resolveBase = baseConfigurations(project, paths, 'edt');
 		for (const root of roots) {
 			const directory = edtProjectDirectory(project, root);
 			if (!directory) { continue; }
 			const pattern = root.kind === 'configuration' ? '.project' : 'DT-INF/PROJECT.PMF';
 			files.set(keyOfPath(path.join(directory, pattern)), { directory, pattern });
-			if (root.kind !== 'configuration') { owners.set(root.key, baseConfiguration(project, root, paths)?.key); }
+			if (root.kind !== 'configuration') { owners.set(root.key, resolveBase(root, directory)?.key); }
 		}
 	}
 	return { files, owners };

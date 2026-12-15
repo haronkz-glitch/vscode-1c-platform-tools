@@ -1,3 +1,7 @@
+import fs from 'node:fs/promises';
+import { sourceCalls } from './sourceCalls';
+import { TargetSources, createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
+import { filePath } from '../../features/codeStyle/sources/project/projectSource';
 import { Session } from 'node:inspector';
 import type { Relations } from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
 import { createHostCache } from '../../features/codeStyle/cache/hostCache';
@@ -24,6 +28,57 @@ suite('Code Style #53: состав и связи', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => e.cleanup());
+
+	test('#69: исходящие связи разделяют проверку соседних регистров до чтения многослойной группы', async () => {
+		const { provider, add } = await fixture(e);
+		const c = 'AccumulationRegister.C', d = 'AccumulationRegister.D';
+		await add(sale, { document: { registerRecords: [a, b, c, d] } });
+		const registers = await Promise.all([a, b, c, d].map(name => add(name, {})));
+		await add(c, {}, 'x');
+		const host = new TargetSources(e.project, e.target, provider, () => 0, createConfigurationCache());
+		const calls = sourceCalls();
+		const read = provider.read;
+		const phases: number[] = [];
+		provider.read = async (...args) => {
+			phases.push(calls.roots());
+			return read(...args);
+		};
+		try {
+			const result = await provider.consumers.relations(e.project, e.target, sale, relation, 'outgoing',
+				host['metadataConsumer']().fileVersion, token);
+			assert.ok(result.status === 'ready');
+			assert.deepEqual(result.objects.map(object => object.fullName), [a, b, c, d]);
+			assert.deepEqual(phases, [2, 4, 4]);
+			assert.equal(calls.roots(), 5);
+			assert.deepEqual(registers.map(reg => calls.stat(filePath(reg.uri)!)), [1, 1, 2, 1]);
+		} finally { calls.restore(); }
+	});
+
+	test('#69: наборы слоёв и входящих документов, обязательное повторное чтение регистра', async () => {
+		const { provider, snapshot, add } = await fixture(e);
+		const docs = await Promise.all([add(sale, {}), add(sale, {}, 'x'), add('Document.Other', {})]);
+		const register = await add(a, {});
+		const host = () => new TargetSources(e.project, e.target, provider, () => 0, createConfigurationCache());
+		const reader = host()['metadataConsumer']().fileVersion;
+		const calls = sourceCalls();
+		try {
+			await provider.composition.readGroup(e.project, snapshot, snapshot.byKey.get(docs[0].targetKey)!, reader, token);
+			assert.equal(calls.roots(), 1);
+			assert.deepEqual(docs.map(doc => calls.stat(filePath(doc.uri)!)), [2, 2, 0]);
+			const other = host()['metadataConsumer']().fileVersion;
+			const incoming = () => provider.consumers.relations(e.project, e.target, a, relation, 'incoming', other, token);
+			calls.reset();
+			assert.equal((await incoming()).status, 'ready');
+			assert.equal(calls.roots(), 3);
+			assert.deepEqual(docs.map(doc => calls.real(filePath(doc.uri)!)), [1, 1, 1]);
+			assert.equal(calls.stat(filePath(register.uri)!), 1);
+			await fs.unlink(filePath(register.uri)!);
+			calls.reset();
+			await assert.rejects(incoming(), { code: 'sourceReadFailed' });
+			assert.equal(calls.roots(), 0);
+			assert.equal(calls.stat(filePath(register.uri)!), 1);
+		} finally { calls.restore(); }
+	});
 
 	test('Раскрытие CatalogRef перечисляет вид, CatalogRef.X ищет только имя', async () => {
 		const { provider, add } = await fixture(e);

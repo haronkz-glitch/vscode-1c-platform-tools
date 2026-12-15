@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { canonicalFileUri } from './identity';
 import { fileStatVersion } from '../../../shared/fileVersion';
+import type { FileVersion, VersionCheck } from '../contracts/inputs';
 import type { TargetDescriptor } from '../contracts/targets';
 export { freezeSnapshot } from './freezeSnapshot';
 
@@ -20,14 +21,49 @@ export function bslSourceVersion(target: TargetDescriptor): string {
 	if (!target.sourceVersion) { throw new SourceDataError('sourceReadFailed', 'У BSL-цели отсутствует исходная версия.'); }
 	return target.sourceVersion;
 }
+export function batchFileVersion(fileVersion: FileVersion, verify?: VersionCheck): FileVersion {
+	if (fileVersion.batch) { return fileVersion.batch(verify); }
+	if (!verify) { return fileVersion; }
+	const read: FileVersion = (uri, usage) => verifyFileVersion(fileVersion(uri, usage), uri, verify,
+		() => verify === 'required' ? persistedVersion(uri) : persistedVersion(uri, false, true));
+	read.observe = fileVersion.observe;
+	return read;
+}
+
+/** Сначала подтверждаем исходный факт читателя, затем при необходимости сверяем его с диском. */
+export async function verifyFileVersion(initial: Promise<string>, uri: string, verify: VersionCheck,
+	current?: () => Promise<string | null>): Promise<string> {
+	const stale = () => new SourceDataError('staleSource', 'Изменился вход метаданных.');
+	let version: string | null;
+	let missing: unknown;
+	try { version = await initial; }
+	catch (error) {
+		if (verify === 'required' || (error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+		version = null;
+		missing = error;
+	}
+	if (verify !== 'required' && verify.expected.get(uri) !== version) { throw stale(); }
+	if (current) {
+		let actual: string | null;
+		try { actual = await current(); }
+		catch (error) {
+			if (verify === 'required' || (error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+			actual = null;
+		}
+		if (actual !== version) { throw stale(); }
+	}
+	if (version === null) { throw missing; }
+	return version;
+}
+
 /** Compare against the same target and schema revisions that supplied the tree facts. */
-export async function verifyDescriptorVersion(target: TargetDescriptor, allowDirty = false): Promise<string> {
+export async function verifyDescriptorVersion(target: TargetDescriptor, read: (uri: string) => Promise<string> = persistedVersion): Promise<string> {
 	const metadata = target.metadata;
-	const targetVersion = await persistedVersion(target.uri, allowDirty);
+	const targetVersion = await read(target.uri);
 	if (metadata) {
 		const configUri = vscode.Uri.file(metadata.configurationFile).toString();
 		const configVersion = canonicalFileUri(configUri) === canonicalFileUri(target.uri)
-			? targetVersion : await persistedVersion(configUri, allowDirty);
+			? targetVersion : await read(configUri);
 		if (metadata.targetVersion !== targetVersion || metadata.configurationVersion !== configVersion) {
 			throw new SourceDataError('staleSource', 'Изменились файлы, по которым построено описание metadata-цели.');
 		}

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
-import { ensureOwnedUri, fileUri } from '../sources/project/projectSource';
+import { prepareProjectSources } from '../sources/project/projectSource';
 import type { WorkerPool } from '../workers/workerPool';
 import { createWeakCache } from '../cache/cache';
 import { compareText } from '../core/stableIdentity';
@@ -100,9 +100,8 @@ export class CodeStyleEngine {
 				if (target.sourceKind === 'bsl') {
 					sourceVersion = bslSourceVersion(target);
 				} else {
-					await ensureOwnedUri(project, target.uri, target.sourceKey);
-					if (target.metadata) { await ensureOwnedUri(project, fileUri(target.metadata.configurationFile), target.sourceKey); }
-					sourceVersion = await verifyDescriptorVersion(target, true);
+					const files = prepareProjectSources(project).ownedUris();
+					sourceVersion = await verifyDescriptorVersion(target, uri => files.ensure(uri, target.sourceKey));
 				}
 			}
 		} catch (error) {

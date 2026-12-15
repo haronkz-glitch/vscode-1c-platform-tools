@@ -21,3 +21,19 @@
 - **Вызовы БСП.** Для [правила BSL](../../../user-rules/bsp-user-messages.js) метод `RuleContext.analyzeBsl` через [getBslAnalysis](execution/targetRunner.ts) запускает [analyzeBsl](analysis/bsl/analyzeBsl.ts) локально. За флагами общего модуля `readCommonModuleFlags` обращается через [Host](execution/targetSources.ts) к [поставщику метаданных](sources/metadata/metadataSource.ts).
 - **Права.** [metadata.roleRights](ruleApi/metadataApi.ts) может [выбрать права](core/metadata/roleRights.ts) из готового полного снимка или запросить `readRoleRights` у [Host](execution/targetSources.ts). Из [исходных прав](sources/metadata/rights/roleRightsSource.ts) [roleRightsResult](ruleApi/roleRightsResult.ts) формирует результат с `effectiveRights`. Критерий нарушения ищите в [#46](../../../user-rules/right-subordinate-register-update.js).
 - **Повторное чтение.** [API](ruleApi/metadataApi.ts) записывает ключ в `usedMetadataReads` каждого правила до обращения к кэшу цели. [engine](execution/engine.ts) получает зависимости через [TargetSources.dependencies](execution/targetSources.ts). [Планировщик](core/scanPlanner.ts) передаёт их [хранилищу](core/issueStore.ts). Для метаданных проследите `commitMetadata` → [verifyCurrentVersions](core/store/metadataVerification.ts), для BSL — `commitTarget` → [finalBslVersions](core/store/bslBatch.ts). [Актуальность](core/store/freshness.ts) проверяет билет и ведёт [обратные связи](core/store/inputIndex.ts). [Результаты](core/store/results.ts) отвечают за выдачу, дерево, покрытие и историю.
+
+## Как проверить файлы источников
+
+Для отбора без обращения к диску используйте логического владельца `paths.resolve(file).source`. Для одиночной проверки принадлежности подходит `ensureOwnedUri(project, uri, sourceKey)`. Для набора подготовьте [пути](sources/project/projectSource.ts) один раз или возьмите уже готовые.
+
+```ts
+const paths = prepareProjectSources(project);
+const files = paths.ownedUris();
+const objectVersion = await files.saved(target.uri, target.sourceKey);
+const configVersion = canonicalFileUri(configUri) === canonicalFileUri(target.uri)
+    ? objectVersion : await files.saved(configUri, target.sourceKey);
+```
+
+- `saved` проверяет сохранённость, `ensure` допускает несохранённые изменения. Оба возвращают версию файла. Проверяйте каждое ожидание, даже если пути совпали.
+- Для регистрации входов каждого читателя берите [batchFileVersion(fileVersion)](core/sourceVersion.ts) перед обходом. Для немедленной сверки передайте вторым аргументом `'required'` для обязательного файла или `{ expected: inputs }` для прямых входов S9. Для проверки только версии известного файла используйте `persistedVersion`.
+- После чтения содержимого, ожидания поставщика и при приёме результата создавайте новый набор. Не вызывайте одиночный помощник в цикле, не кэшируйте физические пути и не определяйте самостоятельно физического владельца или отсутствие файла.

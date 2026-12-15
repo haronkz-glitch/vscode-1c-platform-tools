@@ -12,7 +12,7 @@ import { SettingsProvider } from './settings';
 import { IssueStore, type AffectedPair } from './issueStore';
 import { ScanScheduler } from './scheduler';
 import type { CheckModeProjects } from './checkModeProjects';
-import { sameFile } from '../sources/project/projectSource';
+import { sameFile, type PreparedProjectSources } from '../sources/project/projectSource';
 import { fileFingerprint } from '../sources/bsl/bslSource';
 import { SourceDataError } from './sourceError';
 import type { CodeStyleError, ProjectRef, SourceKind, SourceRef } from '../contracts/targets';
@@ -47,8 +47,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 		this.projects = new EventProjects(rules, settings, store, scheduler,
 			(uri, created) => { void this.changedFile(uri, created); }, uri => this.deleted(uri), onSettingsChanged, modes, known => {
 				for (const { uri, isDirty } of vscode.workspace.textDocuments) {
-					if (isDirty && uri.scheme === 'file' && this.dataSource(known, uri.fsPath)) {
-						this.markDirty(canonicalFileUri(uri.toString()), known, uri.fsPath);
+					if (isDirty && uri.scheme === 'file') {
+						const roles = this.fileRoles(known, uri.fsPath);
+						if (roles.data) { this.markDirty(canonicalFileUri(uri.toString()), known, uri.fsPath, roles); }
 					}
 				}
 			});
@@ -59,8 +60,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 				const id = canonicalFileUri(document.uri.toString());
 				if (document.isDirty) {
 					const known = this.projects.owner(document.uri.fsPath);
-					if (this.store.tracksUri(id) || this.fileTarget(known, document.uri.fsPath) || this.dataSource(known, document.uri.fsPath)) {
-						this.markDirty(id, known, document.uri.fsPath);
+					const roles = this.fileRoles(known, document.uri.fsPath);
+					if (this.store.tracksUri(id) || roles.target || roles.data) {
+						this.markDirty(id, known, document.uri.fsPath, roles);
 					}
 				} else if (this.dirty.has(id)) {
 					void this.changedFile(document.uri);
@@ -93,8 +95,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 	projectsForRuleUpdate(): Promise<readonly ProjectRef[]> {
 		return this.projects.projectsForRuleUpdate();
 	}
-	applySourceSettings(key: string, state: ProjectSettingsState, project?: ProjectRef): void {
-		this.projects.applySourceSettings(key, state, project);
+	applySourceSettings(key: string, state: ProjectSettingsState, project?: ProjectRef, paths?: PreparedProjectSources): void {
+		this.projects.applySourceSettings(key, state, project, paths);
 	}
 	applyRuleSettings(root: string, state: ProjectSettingsState): void {
 		this.projects.applyRuleSettings(root, state);
@@ -106,17 +108,19 @@ export class CodeStyleEvents implements vscode.Disposable {
 		return [...this.fileWork].some(read => (!layoutOnly || read.layout) &&
 			(read.projects.has(key) || (read.unresolved && sameOrUnder(read.path, key))));
 	}
-	private dataSource(known: KnownProject | undefined, file: string): SourceRef | undefined {
+	private fileRoles(known: KnownProject | undefined, file: string) {
+		const source = known?.paths.sourceForFile(file);
+		return { known, source, data: this.dataSource(known, file, source), target: this.fileTarget(known, file, source) };
+	}
+	private dataSource(known: KnownProject | undefined, file: string, source: SourceRef | undefined): SourceRef | undefined {
 		if (!known || !isMetadata(file)) { return; }
-		const source = known.paths.sourceForFile(file);
 		if (!source || !isInventoryDescriptor(source, file)) { return; }
 		const selection = this.store.sourceScope.snapshot(known.project.key);
 		if (this.store.tracksUri(canonicalFileUri(vscode.Uri.file(source.entry).toString())) ||
 			known.kinds.length && visibleInput(known.project, known.paths, source, selection.enabled)) { return source; }
 	}
-	private fileTarget(known: KnownProject | undefined, file: string): { source: SourceRef; kind: SourceKind; role?: string } | undefined {
+	private fileTarget(known: KnownProject | undefined, file: string, source: SourceRef | undefined): { source: SourceRef; kind: SourceKind; role?: string } | undefined {
 		if (!known || (!isBsl(file) && !isMetadata(file))) { return undefined; }
-		const source = known.paths.sourceForFile(file);
 		if (!source || !this.store.sourceScope.snapshot(known.project.key).enabled(source.key)) { return undefined; }
 		if (isMetadata(file)) {
 			const role = roleRightsOwner(source, file);
@@ -125,8 +129,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 		}
 		return known.paths.excludedDirectory(path.dirname(file)) ? undefined : { source, kind: 'bsl' };
 	}
-	private markDirty(id: string, known: KnownProject | undefined, file: string): void {
-		const source = this.dataSource(known, file);
+	private markDirty(id: string, known: KnownProject | undefined, file: string, roles: ReturnType<CodeStyleEvents['fileRoles']>): void {
+		const { data: source, target } = roles;
 		const change = source && inventoryChange(source, file);
 		if (this.dirty.has(id)) {
 			if (this.dirty.get(id)?.root === change?.root) { return; }
@@ -136,7 +140,6 @@ export class CodeStyleEvents implements vscode.Disposable {
 		this.reads.delete(id);
 		this.versions.delete(id);
 		this.store.applyFileChange(() => {
-			const target = this.fileTarget(known, file);
 			if (known && target) { this.invalidateFileCoverage(known, target.source, target.kind, target.role ?? id, 'dirty'); }
 			if (change) {
 				this.store.setDirtyKind(id, change, true);
@@ -194,29 +197,32 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (!this.rules.list().length) { this.clearDirty(id); return; }
 		const known = this.projects.owner(uri.fsPath);
 		if (known && this.projects.bindingChanged(known, uri.fsPath)) { return; }
-		const data = this.dataSource(known, uri.fsPath);
-		const target = this.fileTarget(known, uri.fsPath);
+		const roles = this.fileRoles(known, uri.fsPath);
+		const { data, target, source } = roles;
 		const projects = new Set(this.store.trackedProjects(id));
 		const directory = created && !!known && !known.paths.excludedDirectory(uri.fsPath) &&
 			((!isBsl(uri.fsPath) && !isMetadata(uri.fsPath)) || this.modes?.isChanges(known.project.key) === true);
-		const layout = directory && !known.paths.sourceForFile(uri.fsPath);
+		const layout = directory && !source;
 		if (known && (data || (target && known.kinds.includes(target.kind)) || directory)) {
 			projects.add(known.project.key);
 		}
 		const work = { uri: id, path: uri.fsPath, projects, layout, unresolved: !known && !!this.projects.ready && !this.projects.known.size };
 		this.fileWork.add(work);
-		try { await this.readChangedFile(uri, id, created); }
+		try { await this.readChangedFile(uri, id, created, roles); }
 		finally { this.fileWork.delete(work); }
 	}
-	private async readChangedFile(uri: vscode.Uri, id: string, created: boolean): Promise<void> {
-		if (!this.projects.known.size && this.projects.ready) { await this.projects.ready; }
-		if (this.disposed) { return; }
-		const known = this.projects.owner(uri.fsPath);
+	private async readChangedFile(uri: vscode.Uri, id: string, created: boolean,
+		roles: ReturnType<CodeStyleEvents['fileRoles']>): Promise<void> {
+		if (!this.projects.known.size && this.projects.ready) {
+			await this.projects.ready;
+			if (this.disposed) { return; }
+			roles = this.fileRoles(this.projects.owner(uri.fsPath), uri.fsPath);
+		}
+		const { known, data, target } = roles;
 		if (known && !known.paths.excludedDirectory(path.dirname(uri.fsPath))) {
 			this.modes?.signal(known.project.key, undefined, undefined, uri.fsPath);
 		}
-		const data = this.dataSource(known, uri.fsPath);
-		const { kind, source: owner, role } = this.fileTarget(known, uri.fsPath) ?? (data ? { kind: 'metadata' as const, source: data, role: undefined } : {});
+		const { kind, source: owner, role } = target ?? (data ? { kind: 'metadata' as const, source: data, role: undefined } : {});
 		let change = data && inventoryChange(data, uri.fsPath);
 		const root = data && canonicalFileUri(vscode.Uri.file(data.entry).toString());
 		let confirm: ReturnType<IssueStore['rootConfirmation']>;
@@ -235,7 +241,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		const stillActive = (): boolean => !!owner && this.projects.owner(uri.fsPath) === known &&
 			this.store.sourceScope.snapshot(owner.projectKey).current(owner.key, generation);
 		const invalidate = (active: boolean): readonly AffectedPair[] => {
-			const outdated = !active && !!(owner || this.fileTarget(this.projects.owner(uri.fsPath), uri.fsPath));
+			const outdated = !active && !!(owner || this.fileRoles(this.projects.owner(uri.fsPath), uri.fsPath).target);
 			if (!outdated) { this.scheduler.cancelForFile(id); }
 			if (change) { return this.store.invalidateDescriptor(id, change, outdated ? 'dependencies' : 'file'); }
 			if (confirm && slice) { return confirm(slice); }
@@ -258,7 +264,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		}
 		if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === 'file' &&
 			canonicalFileUri(document.uri.toString()) === id)) {
-			this.markDirty(id, known, uri.fsPath);
+			this.markDirty(id, known, uri.fsPath, roles);
 			return;
 		}
 		const reverted = this.dirty.has(id);
@@ -370,9 +376,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 		const known = this.projects.owner(uri.fsPath);
 		if (known && this.projects.bindingChanged(known, uri.fsPath)) { return; }
 		known?.directoryErrors.delete(id);
-		const data = this.dataSource(known, uri.fsPath);
+		const { data, target } = this.fileRoles(known, uri.fsPath);
 		const change = data && inventoryChange(data, uri.fsPath);
-		const { kind, source, role } = this.fileTarget(known, uri.fsPath) ?? {};
+		const { kind, source, role } = target ?? {};
 		if (known && !known.paths.excludedDirectory(path.dirname(uri.fsPath))) {
 			this.modes?.signal(known.project.key, undefined, undefined, uri.fsPath, !kind);
 		}
@@ -442,7 +448,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 					if (!roots.length) { continue; }
 					const selection = this.store.sourceScope.snapshot(entry.project.key);
 					const active = roots.filter(source => selection.enabled(source.key));
-					const inputs = roots.filter(source => this.dataSource(entry, source.entry));
+					const inputs = roots.filter(source => this.dataSource(entry, source.entry, entry.paths.sourceForFile(source.entry)));
 					if (!active.length && !inputs.length) { continue; }
 					pairs.push(...this.invalidateDirectory(entry, inputs, active));
 					scheduled.set(entry, active.map(source => source.key));
@@ -485,7 +491,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		const owner = known.paths.sourceForFile(uri.fsPath);
 		const sources = known.paths.roots.filter(source => source.key === owner?.key || sameOrUnder(source.root, uri.fsPath));
 		const before = this.store.sourceScope.snapshot(known.project.key);
-		const inputs = sources.filter(source => this.dataSource(known, source.entry));
+		const inputs = sources.filter(source => this.dataSource(known, source.entry, known.paths.sourceForFile(source.entry)));
 		if (!this.modes?.isChanges(known.project.key) && sources.length && !inputs.length && !sources.some(source => before.enabled(source.key))) { return; }
 		const release = inputs.map(source => this.store.beginSourceRead(canonicalFileUri(vscode.Uri.file(source.entry).toString())));
 		const activeSources = () => {

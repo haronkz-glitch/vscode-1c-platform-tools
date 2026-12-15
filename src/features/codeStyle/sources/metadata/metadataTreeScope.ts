@@ -25,6 +25,12 @@ export interface TreeRoute {
 	readonly roots: SourceRef[];
 }
 
+export class TreeValidationError extends Error {
+	constructor(readonly failures: ReadonlyMap<SourceRef, unknown>) {
+		super(String(failures.values().next().value));
+	}
+}
+
 /** Designer accepts one configuration per call. EDT accepts an explicit configuration or extension as its anchor. */
 export function treeRoutes(selected: readonly SourceRef[], primary: SourceRef | undefined): TreeRoute[] {
 	const routes: TreeRoute[] = [];
@@ -64,10 +70,16 @@ export async function treeScope(project: ProjectRef, route: TreeRoute, paths: Pr
 			epfDirs: roots.filter(s => s.kind === 'processor').map(directory), erfDirs: roots.filter(s => s.kind === 'report').map(directory) },
 		includes: (root, file) => !paths.excludedDirectory(file) && paths.sourceForPathKey(keyOfPath(file))?.key === owned.get(root),
 		validate: async () => {
-			await Promise.all(roots.map(async source => {
-				await paths.ownedPath(source.root, source, trusted);
-				await paths.ensureSafeFile(source.entry, source, trusted);
+			const current = await paths.trustedRoots(trusted);
+			const results = await Promise.allSettled(roots.map(async source => {
+				paths.resolve(source.root).checkRoot(source, current);
+				await paths.ensureSafeFile(source.entry, source, current);
 			}));
+			const failures = new Map<SourceRef, unknown>();
+			results.forEach((result, index) => {
+				if (result.status === 'rejected') { failures.set(roots[index], result.reason); }
+			});
+			if (failures.size) { throw new TreeValidationError(failures); }
 		},
 	};
 }

@@ -7,7 +7,7 @@ import { matchesOriginal, ownership } from './composition/metadataLayers';
 import { loadProjectMetadataTree, MetadataTreeChangedError, type MetadataItemDto, type MetadataSourceDto } from '../../../metadata/metadataTreeService';
 import { ensureMdSparrowRuntime } from '../../../metadata/mdSparrowBootstrap';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../../metadata/mdSparrowParams';
-import { persistedVersion, verifyDescriptorVersion, freezeSnapshot, SourceDataError } from '../../core/sourceVersion';
+import { batchFileVersion, verifyDescriptorVersion, freezeSnapshot, SourceDataError } from '../../core/sourceVersion';
 import { mdSparrowSchemaFlagFromConfigurationXml, designerXmlVersionToMdSparrowFlag } from '../../../metadata/mdSparrowSchemaVersion';
 import { keyOfPath, stableHash, stableHashParts, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../../core/identity';
 import type {
@@ -16,7 +16,7 @@ import type {
 } from '../../contracts/targets';
 import type { SourceInventory, SourceProvider, SourceSelection } from '../../contracts/sourceProvider';
 import {
-	filePath, fileUri, prepareProjectSources, sameFile, sameOrUnderPathKey, sourceForFile,
+	filePath, fileUri, prepareProjectSources, sameFile, sameOrUnderPathKey,
 	type PreparedProjectSources, type TrustedRoots,
 } from '../project/projectSource';
 import { RoleRightsSource } from './rights/roleRightsSource';
@@ -27,7 +27,8 @@ import { MetadataConsumers } from './composition/metadataConsumers';
 import { MetadataObjectSource } from './metadataObjectSource';
 import { QueryMetadataSource } from './queries/queryMetadataSource';
 import { metadataIdentifier } from '../../core/metadata/metadataPropertySelection';
-import { treeRoutes, treeScope } from './metadataTreeScope';
+import { metadataTargets } from './metadataTargets';
+import { treeRoutes, treeScope, TreeValidationError } from './metadataTreeScope';
 
 type Candidate = ReturnType<PreparedProjectSources['resolve']>;
 
@@ -171,7 +172,7 @@ export class MetadataSourceProvider implements SourceProvider {
 			return { targets, errors, complete: true, revision: stableHash() };
 		}
 		const paths = prepareProjectSources(project);
-		const selectedKeys = selection.sourceKeys && new Set(selection.sourceKeys);
+		let selectedKeys = selection.sourceKeys && new Set(selection.sourceKeys);
 		const selected = paths.roots.filter(s => !selectedKeys || selectedKeys.has(s.key));
 		const primary = project.layout.configuration && paths.sourceByEntry(sourceEntry(project.layout.configuration));
 		const routes = treeRoutes(selected, primary);
@@ -193,6 +194,26 @@ export class MetadataSourceProvider implements SourceProvider {
 					const tree = await loadProjectMetadataTree(this.extensionContext, project.root, token, versions, scope);
 					for (const dto of tree.sources) { sources.push({ dto, base: scope.projectRoot }); }
 				} catch (error) {
+					if (error instanceof TreeValidationError) {
+						selectedKeys ??= new Set(selected.map(root => root.key));
+						for (const [root, reason] of error.failures) {
+							selectedKeys.delete(root.key);
+							accountedSourceKeys.add(root.key);
+							errors.push({ code: 'metadataTreeFailed', message: String(reason), projectKey: project.key, sourceKey: root.key });
+						}
+						const remaining = route.roots.filter(root => !error.failures.has(root));
+						if (remaining.length) {
+							// Отбрасываем снимок неудавшегося чтения и заново проверяем только независимые корни.
+							const keys = new Set(route.roots.map(root => root.key));
+							for (const file of versions!.keys()) {
+								const owner = paths.sourceForPathKey(file);
+								if (owner && keys.has(owner.key)) { versions!.delete(file); }
+							}
+							const retry = treeRoutes(remaining, primary);
+							routes.push(...retry.length ? retry : [{ roots: remaining }]);
+						}
+						continue;
+					}
 					const code = error instanceof MetadataTreeChangedError ? 'sourceInventoryChanged' : 'metadataTreeFailed';
 					for (const root of route.roots) {
 						accountedSourceKeys.add(root.key);
@@ -200,6 +221,7 @@ export class MetadataSourceProvider implements SourceProvider {
 					}
 				}
 			}
+			if (routes.length) { trusted = await paths.trustedRoots(trusted); }
 		} catch (error) {
 			return { targets, revision: '', complete: false,
 				errors: [{ code: 'metadataTreeFailed', message: String(error), projectKey: project.key }] };
@@ -209,34 +231,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		}
 		let interrupted = false;
 		const unsupportedSourceKeys: string[] = [];
-		const targetKeys = selection.targetKeys && new Set(selection.targetKeys);
-		const fileKeys = selection.files && new Set(selection.files.map(filePath).filter(file => file !== undefined).map(keyOfPath));
-		const push = async (descriptor: TargetDescriptor, candidate: Candidate, configuration = candidate): Promise<void> => {
-			if ((selectedKeys && !selectedKeys.has(descriptor.sourceKey)) || selection.allowsTarget?.(descriptor) === false) { return; }
-			const file = filePath(descriptor.uri);
-			if ((fileKeys || targetKeys) && !fileKeys?.has(keyOfPath(file ?? '')) && !targetKeys?.has(descriptor.targetKey)) { return; }
-			try {
-				const target = file === candidate.file ? candidate : file ? paths.resolve(file) : undefined;
-				const source = target?.source;
-				if (!target || !source || descriptor.sourceKey !== source.key) {
-					throw new Error('metadata-цель больше не принадлежит своему источнику.');
-				}
-				await target.ensureSafeFile(source, trusted);
-				if (configuration.file !== source.entry && configuration.key !== keyOfPath(source.entry)) {
-					throw new Error('Конфигурация не принадлежит выбранному источнику.');
-				}
-				const isConfiguration = configuration.key === target.key;
-				if (!isConfiguration) { await configuration.ensureSafeFile(source, trusted); }
-				const targetVersion = versions ? versions.get(target.key) : await persistedVersion(descriptor.uri);
-				const configurationVersion = isConfiguration ? targetVersion :
-					versions ? versions.get(configuration.key) : await persistedVersion(fileUri(configuration.file));
-				if (!targetVersion || !configurationVersion) { throw new Error('Файл отсутствовал при построении дерева метаданных.'); }
-				targets.push({ ...descriptor, metadata: { ...descriptor.metadata!, targetVersion, configurationVersion } });
-			} catch (error) {
-				errors.push({ code: 'metadataTargetFailed', message: String(error), targetKey: descriptor.targetKey,
-					sourceKey: descriptor.sourceKey, projectKey: project.key });
-			}
-		};
+		const { push, flush } = metadataTargets(selection, selectedKeys, trusted, versions, targets, errors);
 		for (const { dto: treeSource, base } of sources) {
 			if (token.isCancellationRequested) { interrupted = true; break; }
 			const sourceFile = treeSource.configurationXmlRelativePath
@@ -332,6 +327,7 @@ export class MetadataSourceProvider implements SourceProvider {
 						sourceKey: rootSource?.key ?? source?.key });
 				}
 			}
+			await flush();
 		}
 		// Every recognized selected source must be accounted for, even in a partial request.
 		for (const root of selected) {
@@ -349,6 +345,7 @@ export class MetadataSourceProvider implements SourceProvider {
 				metadata: { configurationFile: root.entry, objectFile: root.entry },
 			}, candidate);
 		}
+		await flush();
 		const byKey = new Map(targets.map((target) => [target.targetKey, target]));
 		const sorted = [...byKey.values()].sort(targetCompare);
 		const complete = errors.length === 0 && !interrupted;
@@ -356,12 +353,12 @@ export class MetadataSourceProvider implements SourceProvider {
 	}
 
 	async readCommonModuleFlags(project: ProjectRef, module: TargetDescriptor, name: string, uri: string,
-		fileVersion: FileVersion, token: vscode.CancellationToken) {
+		fileVersion: FileVersion, token: vscode.CancellationToken, initial = batchFileVersion(fileVersion)) {
 		const paths = prepareProjectSources(project);
 		const source = bslSource(project, module, paths);
 		const file = filePath(uri);
 		if (!source || !file || source.kind !== 'configuration' && source.kind !== 'extension') { return undefined; }
-		const local = await this.readCommonModule(project, source, name, file, fileVersion, token);
+		const local = await this.readCommonModule(project, source, name, file, initial, token, paths);
 		if (!local) { return undefined; }
 		let flags = local.flags;
 		if (local.adopted) {
@@ -369,7 +366,7 @@ export class MetadataSourceProvider implements SourceProvider {
 			if (!base) { return undefined; }
 			const baseFile = path.join(base.root, objectFileInDirectory(base.format, COMMON_MODULES_DIRECTORY, name));
 			if (paths.sourceForFile(baseFile)?.key !== base.key) { return undefined; }
-			const original = await this.readCommonModule(project, base, name, baseFile, fileVersion, token);
+			const original = await this.readCommonModule(project, base, name, baseFile, batchFileVersion(fileVersion), token, paths);
 			if (!original) { return undefined; }
 			if (!matchesOriginal(original.uuids, local.references)) { return undefined; }
 			flags = original.flags;
@@ -380,7 +377,7 @@ export class MetadataSourceProvider implements SourceProvider {
 	}
 
 	private async readCommonModule(project: ProjectRef, source: SourceRef, name: string, file: string,
-		fileVersion: FileVersion, token: vscode.CancellationToken) {
+		fileVersion: FileVersion, token: vscode.CancellationToken, paths: PreparedProjectSources) {
 		const uri = fileUri(file);
 		let configurationVersion: string, targetVersion: string;
 		try {
@@ -393,7 +390,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		const target: TargetDescriptor = { projectKey: project.key, sourceKey: source.key, sourceRoot: source.root,
 			targetKey: targetKeyOf(source, 'metadata', file), uri, format: source.format, sourceKind: 'metadata', name,
 			metadata: { configurationFile: source.entry, objectFile: file, configurationVersion, targetVersion } };
-		const { dto } = await this.read(project, target, token);
+		const { dto } = await this.read(project, target, token, paths);
 		if (!dto || typeof dto.kind !== 'string' || dto.kind.toLowerCase() !== 'commonmodule' || dto.internalName !== name) { return undefined; }
 		const flags = dto.commonModule;
 		if (!isRecord(flags)) { return undefined; }
@@ -415,23 +412,20 @@ export class MetadataSourceProvider implements SourceProvider {
 		return matchesOriginal(uuids, []) ? { flags, adopted, references, uuids } : undefined;
 	}
 
-	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot> {
+	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken, paths = prepareProjectSources(project)): Promise<TargetSnapshot> {
 		if (!target.metadata || target.metadata.schemaSupported === false) {
 			throw new SourceDataError('unsupportedSource', 'metadata-цель не поддерживается.');
 		}
 		const file = filePath(target.uri);
 		if (!file) { throw new Error('metadata-цель больше не принадлежит источнику.'); }
-		const paths = prepareProjectSources(project);
 		const source = paths.sourceForFile(file);
 		if (!source || source.key !== target.sourceKey || target.projectKey !== project.key ||
 			!sameFile(target.metadata.objectFile, file) || !sameFile(target.metadata.configurationFile, source.entry)) {
 			throw new Error('metadata-цель больше не принадлежит источнику.');
 		}
-		const trusted = await paths.trustedRoots();
-		await paths.ensureSafeFile(file, source, trusted);
-		if (!sameFile(file, source.entry)) { await paths.ensureSafeFile(source.entry, source, trusted); }
+		const files = paths.ownedUris();
+		const version = await verifyDescriptorVersion(target, uri => files.saved(uri, target.sourceKey));
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-		const version = await verifyDescriptorVersion(target);
 		const config = target.metadata.configurationFile;
 		const isRoot = target.isSourceRoot === true;
 		const flagFile = source.kind === 'processor' || source.kind === 'report' ? file : (isRoot ? file : config);
@@ -456,7 +450,8 @@ export class MetadataSourceProvider implements SourceProvider {
 	async readConfiguration(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties> {
 		const metadata = target.metadata;
 		const file = filePath(target.uri);
-		const source = file && sourceForFile(project, file);
+		const paths = prepareProjectSources(project);
+		const source = file && paths.sourceForFile(file);
 		if (!metadata || !source || source.key !== target.sourceKey ||
 			(source.kind !== 'configuration' && source.kind !== 'extension') || !sameFile(metadata.configurationFile, source.entry)) {
 			throw new SourceDataError('unsupportedSource', 'У цели нет конфигурационного корня.');
@@ -465,7 +460,7 @@ export class MetadataSourceProvider implements SourceProvider {
 			...target, uri: fileUri(source.entry), targetKey: targetKeyOf(source, this.kind, source.entry),
 			isSourceRoot: true, metadata: { ...metadata, objectFile: source.entry, targetVersion: metadata.configurationVersion },
 		};
-		const { dto } = await this.read(project, root, token);
+		const { dto } = await this.read(project, root, token, paths);
 		const purposes = dto?.usePurposes, variant = dto?.scriptVariant;
 		if (!Array.isArray(purposes) || !purposes.every((purpose: unknown) => typeof purpose === 'string') ||
 			(variant !== undefined && variant !== null && typeof variant !== 'string')) {

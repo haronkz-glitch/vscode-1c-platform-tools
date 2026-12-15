@@ -1,7 +1,9 @@
 import { TargetSources, createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import * as assert from 'node:assert';
-import * as fs from 'node:fs/promises';
+import { mock } from 'node:test';
+import { sourceCalls } from './sourceCalls';
+import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import * as vscode from 'vscode';
@@ -119,7 +121,7 @@ async function querySource(e: Environment, dictionary?: {
 	const host = () => new TargetSources(e.project, e.target, provider, uri => e.store.fileGeneration(uri), createConfigurationCache());
 	const read = (cancellation = token, uris: string[] = [], forMember = false) => source.read(e.project, e.target, name,
 		uri => { uris.push(uri); return projects.ensureOwnedUri(e.project, uri); }, cancellation, undefined, forMember);
-	return { read, host, addDefinition, main, target, name, source, operations: () => [objects, layers, reads], started, joined, nextRead, third, release, tokens, state,
+	return { read, host, addDefinition, definitions, main, target, name, source, operations: () => [objects, layers, reads], started, joined, nextRead, third, release, tokens, state,
 		counts: () => [cacheCalls, reads], addChartOnHit: () => { addChart = true; } };
 }
 
@@ -246,6 +248,181 @@ suite('Code Style: совместное чтение схем запросов',
 		source.dependencies({ ruleId, status: 'completed', definitionRevision: 1,
 			settingsRevision: 'r1', sourceVersion: 'v', usedInputs: [], issues: [], usedRelatedUris: [],
 			usedQueryReads: [queryReadKey({ kind: 'readQueryTable', name })] });
+
+	test('#69: смешанный слой, два корня, отдельное подтверждение ответа и каждого читателя', async () => {
+		e.project.layout.extensions.push({ dir: e.dir + '.Extra', name: 'Extra', format: 'designer', isExtension: true });
+		const roots = projects.sourceRoots(e.project);
+		const extension = roots.find(root => root.kind === 'extension')!;
+		await e.write(path.relative(e.dir, extension.entry));
+		const h = await querySource(e);
+		await h.addDefinition(defined);
+		await h.addDefinition(chart);
+		h.state.dto = { object: h.main.name, kind: 'AccountingRegister',
+			tables: [{ ...h.main, fields: [entry(defined.source)], params: [entry(chart.source)] }],
+			typeCompositions: [defined, chart].map(({ source }) => ({ source, types: ['xs:string'] })) };
+		const files = roots.flatMap(root => [defined, chart].map(type => path.join(root.root, type.file)));
+		const request = (target: TargetSources, name = h.name) => target.request({ kind: 'readQueryTable', name }, token, token, 'v');
+		const a = h.host(), b = h.host(), calls = sourceCalls();
+		const check = (sets: number) => {
+			assert.deepStrictEqual([calls.roots(), calls.real(e.root)], [sets, sets]);
+			assert.deepStrictEqual(files.map(calls.real), files.map(() => sets));
+			assert.deepStrictEqual(files.map(calls.stat), files.map(file => file.startsWith(extension.root) ? 0 : sets));
+			assert.deepStrictEqual(files.map(calls.last), files.map(file => file.startsWith(extension.root) ? sets : 0));
+		};
+		try {
+			const first = request(a);
+			await within(h.started.promise);
+			assert.strictEqual(calls.roots(), 3); // Корни схемы, объект и резервный план счетов.
+			assert.deepStrictEqual(roots.map(root => calls.real(root.entry)), [1, 1]);
+			const second = request(b);
+			await within(h.joined.promise);
+			assert.strictEqual(calls.roots(), 6);
+			calls.reset();
+			h.release.resolve();
+			await Promise.all([first, second]);
+			check(3);
+			assert.deepStrictEqual([calls.roots(a['paths']), calls.roots(b['paths'])], [1, 1]);
+			assert.deepStrictEqual(h.operations(), [2, 2, 1]);
+			const deps = await dependencies(a, h.name);
+			assert.deepStrictEqual(await dependencies(b, h.name), deps);
+			for (const file of files) {
+				const uri = projects.fileUri(file);
+				assert.strictEqual(deps.find(dep => dep.uri === canonicalFileUri(uri))?.version, await versions.persistedVersion(uri, false, true));
+			}
+			calls.reset();
+			await request(a);
+			check(0);
+			await request(a, [...h.name, 'Rows']);
+			check(1);
+			assert.strictEqual(calls.roots(a['paths']), 1);
+			calls.reset();
+			await request(h.host());
+			assert.deepStrictEqual(h.operations(), [3, 3, 1]);
+			assert.strictEqual(calls.roots(), 4);
+			assert.deepStrictEqual(files.map(calls.real), [1, 1, 1, 1]);
+			assert.deepStrictEqual(files.map(calls.stat), [2, 2, 1, 1]);
+		} finally { h.release.resolve(); calls.restore(); }
+	});
+
+	test('#69: сверка related не заменяет исходную версию и поколение, расхождение останавливает чтение', async () => {
+		const h = await querySource(e), host = h.host();
+		const uri = await h.addDefinition(defined);
+		const version = await versions.persistedVersion(uri);
+		const key = canonicalFileUri(uri), reader = host['metadataConsumer']().fileVersion;
+		await reader(uri);
+		const initial = host['related'].peek(key)!;
+		await e.write(defined.file, 'changed-without-event');
+		const calls = sourceCalls();
+		try {
+			for (const read of [reader, async () => version]) {
+				await assert.rejects(definitionInputs.registerInputs(new Map([[uri, null]]), read), { code: 'staleSource' });
+				assert.strictEqual(calls.stats(e.root).length, 0);
+				assert.strictEqual(calls.roots(), 0);
+				await assert.rejects(definitionInputs.registerInputs(new Map([[uri, version]]), read), { code: 'staleSource' });
+				assert.strictEqual(calls.stats(e.root).length, 1);
+				calls.reset();
+			}
+			assert.strictEqual(host['related'].peek(key), initial);
+			assert.strictEqual(await reader(uri), version);
+			assert.strictEqual(initial.generation, 0);
+			assert.strictEqual(calls.stats(e.root).length, 0);
+		} finally { calls.restore(); }
+		await fs.unlink(vscode.Uri.parse(uri).fsPath);
+		await assert.rejects(versions.batchFileVersion(reader, 'required')(uri), { code: 'sourceReadFailed' });
+	});
+
+	for (const waiting of [false, true]) {
+		test('#69: отсутствие не сохраняется после подмены предка, ожидание ' + waiting, async function () {
+			const host = (await querySource(e)).host();
+			const dir = path.join(e.dir, 'Definitions'), outside = path.join(e.root, 'outside');
+			await fs.mkdir(dir);
+			await fs.mkdir(outside);
+			const link = path.join(e.dir, 'link');
+			try { await fs.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir'); }
+			catch (error) {
+				if (['EPERM', 'EACCES', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) { this.skip(); }
+				throw error;
+			}
+			const inputs = new Map(['x.xml', 'y.xml'].map(name => [projects.fileUri(path.join(dir, name)), null]));
+			const reader = host['metadataConsumer']().fileVersion;
+			const captured = versions.batchFileVersion(reader);
+			const release = deferred<void>(), reached = deferred<void>();
+			let arrived = 0;
+			const original = fs.lstat;
+			const last = mock.method(fs, 'lstat', new Proxy(original, { async apply(method, receiver, args) {
+				try { return await Reflect.apply(method, receiver, args); }
+				catch (error) {
+					if (++arrived === inputs.size) { reached.resolve(); }
+					if (String(args[0]).endsWith('x.xml')) { await release.promise; }
+					throw error;
+				}
+			} }));
+			const roots = mock.method(projects.PreparedProjectSources.prototype, 'trustedRoots');
+			try {
+				const first = Promise.all([...inputs.keys()].map(uri => assert.rejects(captured(uri), { code: 'ENOENT' })));
+				await within(reached.promise);
+				if (!waiting) { release.resolve(); await first; }
+				const verify = () => assert.rejects(definitionInputs.registerInputs(inputs, reader), /выходит за разрешённую область/);
+				const next = waiting ? verify() : undefined;
+				await fs.rmdir(dir);
+				await fs.rename(link, dir);
+				assert.strictEqual(roots.mock.callCount(), 1);
+				release.resolve();
+				await first;
+				await (next ?? verify());
+				assert.strictEqual(roots.mock.callCount(), 2);
+			} finally { release.resolve(); last.mock.restore(); roots.mock.restore(); }
+		});
+	}
+
+	test('#69: known имеет приоритет при смене написания URI, регистрация сохраняет текущий URI', async () => {
+		const h = await querySource(e);
+		const uri = await h.addDefinition(defined);
+		const file = vscode.Uri.parse(uri).fsPath;
+		const old = uri.replace('X.xml', process.platform === 'win32' ? 'x.xml' : '%58.xml');
+		const paths = projects.prepareProjectSources(e.project);
+		const version = await versions.persistedVersion(uri);
+		const layer: dto.QueryLayer = { definitions: [{ kind: 'definedType', name: 'X' }], complete: true, hidden: false, retain: true };
+		const read = (known: string | null) => definitionInputs.definitionInputs(paths, {
+			roots: paths.roots, layers: h.definitions,
+		}, layer, new Map([[old, known]]));
+		const calls = sourceCalls();
+		try {
+			await assert.rejects(read(null), { code: 'staleSource' });
+			assert.strictEqual(calls.stat(file), 1);
+			await e.write(defined.file, 'newer version');
+			const current = await versions.persistedVersion(uri);
+			assert.notStrictEqual(current, version);
+			calls.reset();
+			const { inputs } = await read(current);
+			assert.deepStrictEqual([...inputs], [[uri, current]]);
+			assert.deepStrictEqual([calls.roots(), calls.real(file), calls.stat(file)], [1, 1, 1]);
+			const reader = h.host()['metadataConsumer']();
+			await definitionInputs.registerInputs(inputs, reader.fileVersion);
+			assert.deepStrictEqual([...reader.group.uris], [canonicalFileUri(uri)]);
+			await fs.unlink(file);
+			calls.reset();
+			const absent = await read(null);
+			assert.deepStrictEqual([...absent.inputs], [[uri, null]]);
+			assert.deepStrictEqual([calls.real(file), calls.last(file), calls.stat(file)], [1, 1, 0]);
+		} finally { calls.restore(); }
+	});
+
+	test('#69: проверка прежнего пути, исчезнувшего из нового ответа', async () => {
+		const uri = projects.fileUri(await e.write(defined.file));
+		const known = new Map([[uri, await versions.persistedVersion(uri)]]);
+		const paths = projects.prepareProjectSources(e.project);
+		const read = () => definitionInputs.definitionInputs(paths, { roots: paths.roots, layers: new Map() },
+			{ definitions: [], complete: true, hidden: false, retain: true }, known);
+		const calls = sourceCalls();
+		try {
+			assert.strictEqual((await read()).inputs.size, 0);
+			assert.strictEqual(calls.stats(e.root).length, 1);
+			assert.strictEqual(calls.roots(), 0);
+			await e.write(defined.file, 'different');
+			await assert.rejects(read(), { code: 'staleSource' });
+		} finally { calls.restore(); }
+	});
 
 	for (const inputs of [[defined], [chart], [defined, chart]]) {
 		test('S9 и группа проверяют прямые определения ' + inputs.map(input => input.source).join(' + '), async () => {

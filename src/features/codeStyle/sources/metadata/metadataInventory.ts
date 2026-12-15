@@ -96,7 +96,7 @@ export class MetadataInventory {
 	}
 
 	async list(project: ProjectRef, target: TargetDescriptor, kind: string, fileVersion: FileVersion, token: Token): Promise<MetadataObjectListResult> {
-		const source = metadataSource(project, target) ?? bslSource(project, target);
+		const source = target.sourceKind === 'metadata' ? metadataSource(project, target) : bslSource(project, target);
 		if (!source) { return { status: 'skipped', reason: 'Источник метаданных недоступен.' }; }
 		if (source.kind !== 'configuration' && source.kind !== 'extension') {
 			return { status: 'skipped', reason: 'У источника нет локального состава метаданных.' };

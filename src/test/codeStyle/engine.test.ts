@@ -1,3 +1,5 @@
+import { sourceCalls } from './sourceCalls';
+import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { canonicalFileUri, stableIssueId } from '../../features/codeStyle/core/identity';
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
@@ -26,6 +28,23 @@ suite('Code Style: движок', () => {
 	const completed = (task: ExecuteTarget, rule: ExecuteTarget['rules'][number], usedInputs: WorkerPair['usedInputs']): WorkerPair => ({
 		ruleId: rule.id, definitionRevision: rule.definitionRevision, settingsRevision: rule.settings.revision,
 		sourceVersion: task.sourceVersion, status: 'completed', issues: [], usedInputs, usedRelatedUris: [],
+	});
+
+	test('#69: движок проверяет каждый путь описания один раз до supportsTarget', async () => {
+		const configurationFile = await e.write('Configuration.xml');
+		const configurationVersion = await persistedVersion(fileUri(configurationFile));
+		const select = rule('metadata', { sourceKinds: ['metadata'], supportsTarget: () => false });
+		for (const objectFile of [await e.write('CommonModules/Test.xml'), configurationFile]) {
+			const uri = fileUri(objectFile), targetVersion = await persistedVersion(uri);
+			e.target = { ...e.target, sourceKind: 'metadata', uri,
+				metadata: { configurationFile, configurationVersion, objectFile, targetVersion } };
+			const calls = sourceCalls();
+			try {
+				assert.strictEqual((await run([select])).pairs[0].status, 'skipped');
+				assert.deepStrictEqual([calls.roots(), calls.stat(objectFile), calls.stat(configurationFile)], [1, 1, 1]);
+				assert.deepStrictEqual([calls.real(objectFile), calls.real(configurationFile)], [1, 1]);
+			} finally { calls.restore(); }
+		}
 	});
 
 	test('Прямой BSL-ввод включается только для Worker и поставщика с выданным планом', async () => {

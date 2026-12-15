@@ -1,3 +1,8 @@
+import { TargetSources, createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
+import { sourceRoots, fileUri } from '../../features/codeStyle/sources/project/projectSource';
+import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { sourceCalls } from './sourceCalls';
+import * as path from 'node:path';
 import * as assert from 'node:assert/strict';
 import { SourceDataError } from '../../features/codeStyle/core/sourceError';
 import { fixture } from './composition53Fixture';
@@ -20,6 +25,38 @@ suite('Code Style #57: зависимости членов метаданных'
 				{ metadataTarget }, { select: 'types', names: [name] });
 		return { provider, read, version, other };
 	}
+
+	test('#69: кандидаты отсутствующего типа проверяются набором и воспроизводятся у другого читателя', async () => {
+		e.project.layout.extensions.push({ name: 'Extra', dir: path.join(e.dir, 'Extra'), format: 'designer', isExtension: true });
+		await e.write('Extra/Configuration.xml');
+		const { provider, add, snapshot } = await fixture(e);
+		const roots = sourceRoots(e.project);
+		const files = roots.map(root => path.join(root.root, 'DefinedTypes/Absent.xml'));
+		snapshot.roots = roots.map((root, i) => ({ ...root, key: i ? 'x' : 'cf' }));
+		const owner = await add('Catalog.Goods', { attributes: [
+			{ name: 'A', type: { typeSets: ['cfg:DefinedType.Absent'] }, objectBelonging: 'Own' },
+		] });
+		const metadataTarget = {};
+		const calls = sourceCalls();
+		try {
+			for (let i = 0; i < 2; i++) {
+				const host = new TargetSources(e.project, e.target, provider, () => i, createConfigurationCache());
+				const { fileVersion, group } = host['metadataConsumer']();
+				calls.reset();
+				const result = await provider.readMetadataMembers(e.project, e.target, owner.fullName, undefined,
+					fileVersion, token, { metadataTarget }, { select: 'types', names: ['A'] });
+				assert.equal(result.status, 'ready');
+				assert.equal(calls.roots(), 3);
+				assert.deepEqual(files.map(calls.last), [1, 1]);
+				for (const file of files) {
+					const key = canonicalFileUri(fileUri(file));
+					assert.ok(group.uris.has(key));
+					assert.equal(host['related'].peek(key)?.generation, i);
+					assert.ok(host['related'].peek(key)?.missing);
+				}
+			}
+		} finally { calls.restore(); }
+	});
 
 	for (const kind of ['memberTypes', 'memberTables'] as const) {
 		test(kind + ': присоединение, повторная регистрация URI и отсутствие схемы', async () => {
