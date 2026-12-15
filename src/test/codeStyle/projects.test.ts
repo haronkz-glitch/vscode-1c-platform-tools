@@ -1,3 +1,4 @@
+import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { sourceCalls } from './sourceCalls';
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
@@ -22,7 +23,32 @@ suite('Code Style: проекты', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
-	test('#69: набор разделяет только подготовку корней и заново читает исключения', async () => {
+	test('#71: до чтения отклоняются чужой адрес, исключение и неверный владелец', async () => {
+		const excluded = path.join(e.dir, 'Nested');
+		const target = new TargetInputs({ ...e.project, excludedRoots: [excluded] }, e.target, () => 0);
+		const calls = sourceCalls();
+		try {
+			for (const uri of ['untitled:test', fileUri(path.join(e.root, 'outside.xml')), fileUri(path.join(excluded, 'A.xml'))]) {
+				assert.throws(() => target.file(target.resolve(uri)), /файловый URI|вне разрешённой области/);
+			}
+			assert.throws(() => target.resolve(e.target.uri, 'foreign'), { code: 'unsupportedSource' });
+			assert.deepStrictEqual(calls.stats(e.root), []);
+			assert.strictEqual(calls.roots(), 0);
+		} finally { calls.restore(); }
+	});
+
+	test('#71: недоступный корень и каталог вместо файла не дают подтверждённого пропуска', async () => {
+		const inputs = new TargetInputs(e.project, e.target, () => 0);
+		await fs.unlink(path.join(e.dir, 'Configuration.xml'));
+		const root = inputs.file(inputs.resolve(fileUri(path.join(e.dir, 'Configuration.xml'))));
+		await assert.rejects(root.version, { code: 'sourceReadFailed' });
+		assert.strictEqual(root.value, undefined);
+		const directory = inputs.file(inputs.resolve(fileUri(e.dir)));
+		await assert.rejects(directory.version, { code: 'unsupportedSource' });
+		assert.strictEqual(directory.value, undefined);
+	});
+
+	test('Store: набор разделяет только подготовку корней и заново читает исключения', async () => {
 		const paths = projectSource.prepareProjectSources(e.project);
 		const files = await Promise.all(['A.xml', 'B.xml', 'New/C.xml'].map(name => e.write(name)));
 		const uris = files.map(fileUri);
@@ -45,12 +71,12 @@ suite('Code Style: проекты', () => {
 				get: (key: string, fallback: unknown) => key === 'artifacts.exclude' ? ['New'] : fallback,
 			} as vscode.WorkspaceConfiguration));
 			try {
-				await assert.rejects(paths.ownedUris().saved(uris[2]), /вне разрешённой области/);
+				await assert.rejects(paths.ownedUris().saved(uris[2]), /разрешённ/);
 				assert.strictEqual(calls.roots(), 3);
 			} finally { config.mock.restore(); }
 		} finally { calls.restore(); }
 	});
-	test('#69: файл появляется во время проверки предка, исчезновение корня не подтверждает отсутствие', async () => {
+	test('Store: файл появляется во время проверки предка, исчезновение корня не подтверждает отсутствие', async () => {
 		const paths = projectSource.prepareProjectSources(e.project);
 		const dir = path.join(e.dir, 'New'), file = path.join(dir, 'A.xml'), uri = fileUri(file);
 		await fs.mkdir(dir);

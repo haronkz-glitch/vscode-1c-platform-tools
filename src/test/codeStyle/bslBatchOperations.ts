@@ -19,7 +19,7 @@ export async function observeBsl(service: CodeStyleService, file: vscode.Uri, cr
 	const observed = deferred<void>(), uri = canonicalFileUri(file.toString());
 	const events = service['events'];
 	const check = () => {
-		if (events['versions'].get(uri) === saved) { observed.resolve(); }
+		if (events['versions'].get(uri)?.version === saved) { observed.resolve(); }
 	};
 	const sub = service.onDidChangeIssues(check);
 	let timer: NodeJS.Timeout | undefined;
@@ -82,7 +82,7 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 			assert.equal(result.status, 'completed', JSON.stringify(result.errors));
 			assert.equal(result.pairs.length, rules.length);
 			const hostReads = direct ? 0 : 1;
-			assert.deepEqual(calls, { realpath: 1, stat: 2, readFile: hostReads });
+			assert.deepEqual(calls, { realpath: 0, stat: 2, readFile: hostReads });
 			assert.equal(decode.mock.calls.filter(call => call.arguments[1]?.uri?.fsPath && isTarget(call.arguments[1].uri.fsPath)).length, hostReads);
 			assert.deepEqual(events, index === 2 ? [] : [200]);
 			assert.equal(set.mock.callCount(), direct ? 1 : 0);

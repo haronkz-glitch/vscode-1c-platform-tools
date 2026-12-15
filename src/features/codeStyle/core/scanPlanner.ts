@@ -3,6 +3,7 @@ import { logger } from '../../../shared/logger';
 import { createCache } from '../cache/cache';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
 import { filePath, fileUri, projectByExplicitRoot } from '../sources/project/projectSource';
+import { sourceInputs } from '../sources/freshness/inputs';
 import { prepareRuleSelection, resolveScanSelection, scanFileKind } from './scanSelection';
 import { gitCoverage } from './gitCoverage';
 import { SourceRegistry } from '../sources/sourceRegistry';
@@ -76,7 +77,8 @@ export class ScanPlanner {
 		private readonly pool?: WorkerPool,
 		private readonly syncSources = (key: string, state: ProjectSettingsState): void => {
 			this.store.applySourceScope(key, state.sourceError ? undefined : new Set(state.disabledSources));
-		}
+		},
+		private readonly eventVersions?: () => (uri: string) => string | null | undefined,
 	) { this.work = new ScanWorkQueue(pool); }
 
 	dispose(): void { this.work.dispose(); }
@@ -180,6 +182,7 @@ export class ScanPlanner {
 		}
 		this.store.confirmCoverageResolution(key, projectEpoch, sequence);
 		const project = resolvedProject;
+		sourceInputs(project).changed = this.eventVersions?.();
 		const selection = resolveScanSelection(project, requested, changed);
 		if (selection.unknown.length) {
 			return result('unsupported', selection.unknown.map(sourceKey => ({
@@ -391,7 +394,8 @@ export class ScanPlanner {
 						files: mode === 'partial' ? files : kind === 'bsl' ? changed?.bslFiles(remaining.sourceKeys) : undefined,
 						targetKeys: mode === 'partial' && direct.length ? direct : undefined,
 						sourceKeys: remaining.sourceKeys,
-						allowsTarget: changed && (target => changed.allows(target)),
+						resolved: selection.resolved,
+						allowsTarget: mode === 'full' && kind === 'metadata' && changed ? target => changed.allows(target) : undefined,
 					}, enumeration.token));
 					if (!enumeration.token.isCancellationRequested) { inventory = response; break; }
 				} catch (error) {
@@ -408,7 +412,7 @@ export class ScanPlanner {
 			inventories.set(kind, inventory);
 			errors.push(...inventory.errors.map((error) => ({ ...error, sourceKind: kind })));
 			const targets = inventory.targets.filter(target => target.projectKey === key && allowed.has(target.sourceKey) &&
-				current(target.sourceKey) && (!changed || changed.allows(target))).sort(targetCompare);
+				current(target.sourceKey)).sort(targetCompare);
 			if (changed && kind === 'metadata') { metadataTargets = this.store.watchMetadataTargets(targets); }
 			inventoryTargetCount += targets.length;
 			const applicable = new Set<string>();

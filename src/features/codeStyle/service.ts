@@ -100,7 +100,7 @@ export class CodeStyleService implements vscode.Disposable {
 		this.sources.register(new BslSourceProvider(metadata, metadata.queryMetadata));
 		this.sources.register(metadata);
 		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool,
-			(key, state) => this.events.applySourceSettings(key, state));
+			(key, state) => this.events.applySourceSettings(key, state), () => this.events.versionsAfterStart());
 		this.scheduler = new ScanScheduler(this.planner, this.rules, this.store, scope => this.modes.waitForBackground(scope));
 		this.modes = new CheckModeProjects(git, this.settings, this.store, this.scheduler,
 			projectKey => this.settingsEmitter.fire({ projectKey }));
@@ -120,9 +120,9 @@ export class CodeStyleService implements vscode.Disposable {
 		this.dispatcher = new ActionDispatcher(this.actions, this.runActionInContext.bind(this),
 			effect => effect === 'read' || effect === 'settingsWrite');
 		this.events = new CodeStyleEvents(this.rules, this.settings, this.store, this.scheduler,
-			(event) => this.settingsEmitter.fire(event), this.modes, async (project, source, revision) => {
+			(event) => this.settingsEmitter.fire(event), this.modes, async (project, source, revision, version) => {
 				const cancellation = new vscode.CancellationTokenSource();
-				try { return await metadata.inventory.slice(project, source, revision, cancellation.token); }
+				try { return await metadata.inventory.slice(project, source, revision, cancellation.token, version); }
 				finally { cancellation.dispose(); }
 			});
 		this.editorDecorations = new CodeStyleEditorIssueDecorations(this.store, id => this.rules.get(id));

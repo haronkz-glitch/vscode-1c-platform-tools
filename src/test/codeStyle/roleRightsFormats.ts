@@ -156,10 +156,12 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 	const configuration = canonicalFileUri(fileUri(path.join(dir, 'Configuration.xml')));
 	for (const uri of [base, goods, configuration, rightsUri]) { assert.ok(own.dependencies.some(dep => dep.uri === uri), uri); }
 	await write(native, rights(true, true));
+	await provider.enumerate(project, {}, token);
 	const explicit = await run('Native', true);
 	assert.equal(explicit.issues.length, 1);
 	assert.equal(canonicalFileUri(explicit.issues[0].location.uri), rightsUri);
 	await write(native, rightsXml(false, { 'Catalog.Extra': { InteractiveDelete: true } }));
+	await provider.enumerate(project, {}, token);
 	const baseOnly = await run('Native', true);
 	assert.equal(baseOnly.issues.length, 1);
 	assert.match(baseOnly.issues[0].message, /Справочник\.Extra.*\(явно\)/u);
@@ -211,10 +213,10 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 	};
 	const { status, git, commit, changes } = roleGit(e);
 	try {
-		const enumerate = provider.enumerate.bind(provider);
-		const interrupted = mock.method(provider, 'enumerate', async (...args: Parameters<typeof enumerate>) => {
+		const enumerate = provider.sourceInventory.bind(provider);
+		const interrupted = mock.method(provider, 'sourceInventory', async (...args: Parameters<typeof enumerate>) => {
 			const inventory = await enumerate(...args);
-			if (!args[1].files && !args[1].targetKeys) { store.bumpInventory(project.key); }
+			store.bumpInventory(project.key);
 			return inventory;
 		});
 		try {

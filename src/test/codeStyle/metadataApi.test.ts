@@ -127,7 +127,8 @@ suite('Code Style: metadata API', () => {
 				assert.ok(names(byName).includes('role.other'));
 				assert.ok(!names(byName).includes('role.absent'));
 				assert.ok(names(byList).includes('role.absent'));
-				assert.ok(byName.dependencies.some(dep => dep.uri === canonicalFileUri(other.uri)));
+				assert.ok(!byName.dependencies.some(dep => dep.uri === canonicalFileUri(other.uri)));
+				assert.ok(byName.dependencies.some(dep => /\/Other\/.*Rights\.(xml|rights)$/i.test(dep.uri)));
 				assert.ok(!byName.dependencies.some(dep => dep.uri === canonicalFileUri(role.uri)));
 				await run(role);
 				assert.deepEqual(physical().sort(), [role.metadata!.objectFile, other.metadata!.objectFile].sort());
@@ -137,12 +138,14 @@ suite('Code Style: metadata API', () => {
 				console.log(format, 'Role: 1 список, 3 передачи Worker по', serialize(results[0]).byteLength, 'байт, API списка',
 					results.length, 'чтений поставщика', rights.mock.callCount(), 'cf-role-rights-get', physical().length);
 				e.store.bumpInventory(e.project.key);
-				const partial = mock.method(provider, 'fullInventoryCovering', async () => ({ ...inventory, complete: false }));
+				const current = await provider.enumerate(e.project, {}, token);
+				const partial = mock.method(provider, 'fullInventoryCovering', async () => ({ ...current, complete: false }));
 				try {
 					const list = await provider.listMetadata(e.project, catalog, 'Role', persistedVersion, token);
 					assert.ok(list.status === 'ready' && !list.complete && list.incomplete.key && list.incomplete.reason);
 					assert.deepEqual(list.objects.map(item => item.name), ['Other', 'Test']);
 				} finally { partial.mock.restore(); }
+				await provider.enumerate(e.project, {}, token);
 				const rightsBefore = rights.mock.callCount();
 				const readers: RuleDefinition[] = ['full', 'selection'].map(id => ({ ...script, id, requires: ['metadata.roleRights'],
 					check: async ({ metadata }) => {
@@ -173,6 +176,7 @@ suite('Code Style: metadata API', () => {
 				const files = [file, second];
 				const contents = await Promise.all(files.map(f => fs.readFile(f)));
 				for (const f of files) { await fs.unlink(f); }
+				await provider.enumerate(e.project, {}, token);
 				const probes: RuleDefinition[] = ['current', 'named'].map(id => ({ ...script, id, requires: ['metadata.roleRights'],
 					check: async ({ metadata }) => {
 						const result = id === 'current' ? await metadata.roleRights() : await metadata.roleRights('Role.Test');
@@ -195,7 +199,10 @@ suite('Code Style: metadata API', () => {
 						assert.ok(dep);
 						assert.equal(dep.version === null, j >= i);
 					}
-					if (i < files.length) { await fs.writeFile(files[i], contents[i]); }
+					if (i < files.length) {
+						await fs.writeFile(files[i], contents[i]);
+						await provider.enumerate(e.project, {}, token);
+					}
 				}
 			} finally {
 				writes.mock.restore();

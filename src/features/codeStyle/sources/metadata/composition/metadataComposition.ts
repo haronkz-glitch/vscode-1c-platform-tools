@@ -3,16 +3,15 @@ import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { METADATA_TYPES, moduleFile, typeDirectory, type ModuleKind } from '../../../../../shared/objectPaths';
 import { isAdopted } from '../../../../metadata/isAdopted';
-import { ensureMdSparrowRuntime } from '../../../../metadata/mdSparrowBootstrap';
-import { runtimeSalt } from '../../../../metadata/mdSparrowCache';
+import { sourceInputs } from '../../freshness/inputs';
 import { createWeakCache } from '../../../cache/cache';
 import { createHostCache } from '../../../cache/hostCache';
-import { batchFileVersion, persistedVersion, SourceDataError } from '../../../core/sourceVersion';
+import { SourceDataError } from '../../../core/sourceVersion';
 import { compositionSources, bslSource } from '../../project/sourceOwnership';
 import { normalizeMetadataObjectType } from '../../../../metadata/metadataObjectSectionProfiles';
 import { queryTableObjectKind } from '../../../../metadata/queryObjectKinds';
 import type { MetadataSourceProvider } from '../metadataSource';
-import { filePath, fileUri, prepareProjectSources, sameFile } from '../../project/projectSource';
+import { filePath, fileUri, sameFile } from '../../project/projectSource';
 import { candidateIdentity, completeForKind, metadataSource, order, resolve, stale, topLevel, type Index, type Inventory, type Item } from '../metadataInventory';
 import { checkCancellation } from '../../../core/sourceError';
 import type { MetadataApi, MetadataObjectListResult } from '../../../contracts/metadata';
@@ -25,7 +24,7 @@ import { composeLayers } from './metadataLayers';
 import { isMetadataObjectType } from '../../../../metadata/metadataObjectPaths';
 
 type Token = vscode.CancellationToken;
-export type Relations = { searches: readonly string[]; incomingComplete: boolean; links: Map<string, MetadataObjectIdentity[]> };
+export type Relations = { inputs: import('../../freshness/inputGroups').InputGroup; searches: readonly string[]; incomingComplete: boolean; links: Map<string, MetadataObjectIdentity[]> };
 export type MetadataGroup = {
 	ownerStatus: 'known' | 'ambiguous' | 'missing';
 	object: MetadataObjectIdentity;
@@ -74,12 +73,6 @@ export function observeRoots(composition: Composition, reader: FileVersion, usag
 	for (const root of composition.roots) { reader.observe?.(fileUri(root.entry), usage); }
 }
 
-export function observeDefinitions(composition: Composition, reader: FileVersion): void {
-	for (const kind of ['DefinedType', 'ChartOfCharacteristicTypes']) {
-		observeRoots(composition, reader, { reason: 'content', kind });
-	}
-}
-
 export function lookup(composition: Composition, reader: FileVersion, ref: MetadataObjectRef): Item | undefined {
 	const item = resolve(composition, ref);
 	if (reader.observe) {
@@ -112,7 +105,7 @@ export class MetadataComposition {
 	private readonly sessions = new WeakMap<object, {
 		project: ProjectRef; target: TargetDescriptor; snapshot: Promise<Composition | undefined>;
 	}>();
-	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
+	constructor(private readonly metadata: MetadataSourceProvider,
 		private readonly revision: (projectKey: string) => number) {}
 
 	async list(project: ProjectRef, target: TargetDescriptor, kind: string, fileVersion: FileVersion, token: Token,
@@ -192,44 +185,48 @@ export class MetadataComposition {
 	private async prepare(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion, token: Token,
 		local?: string): Promise<Composition | undefined> {
 		checkCancellation(token);
-		const paths = prepareProjectSources(project);
+		const { paths, run } = sourceInputs(project);
 		const source = target.sourceKind === 'metadata' ? metadataSource(project, target, paths) : bslSource(project, target, paths);
 		if (!source) { return undefined; }
 		const { roots, unconfirmedSources } = compositionSources(project, source, paths, local);
 		if (!roots.length) { return undefined; }
 		const revision = this.revision(project.key);
-		const read = batchFileVersion(fileVersion);
-		const versions = await Promise.all(roots.map(root => read(fileUri(root.entry), { reason: 'version' })));
-		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
-		const runtimeVersion = await runtimeSalt(runtime);
-		this.metadata.inventory.observeRuntime(runtime.jarPath, runtimeVersion);
-		const stamp = JSON.stringify([roots.map(root => root.key), [...unconfirmedSources], versions, runtime.jarPath, runtimeVersion]);
-		checkCancellation(token);
-		if (revision !== this.revision(project.key)) { stale(); }
+		const scope = JSON.stringify([revision, run, roots.map(root => root.key), [...unconfirmedSources]]);
 		const cache = this.inventories.getOrCompute(project);
 		const key = local ? 'local:' + local : roots[0].key;
 		const previous = cache.peekReady(key);
-		return cache.getOrCompute(key, revision + stamp, token, async token => {
-			const current = await this.inventory(project, roots, versions, revision, token, stamp, unconfirmedSources, !!local);
+		const result = await cache.getOrCompute(key, scope, token, async token => {
+			const inventories = await Promise.all(roots.map(root => this.metadata.inventory.get(project, root, undefined, revision, token)));
+			const stamp = JSON.stringify([roots.map(root => root.key), [...unconfirmedSources],
+				inventories.map(local => local.root?.target.metadata?.configurationVersion)]);
+			const current = this.inventory(roots, inventories, revision, token, stamp, unconfirmedSources, !!local);
 			const prior = await previous;
-			if (prior?.stamp === stamp) {
+			if (prior?.stamp === stamp && this.languages(prior) === this.languages(current)) {
 				current.properties.copyReadyFrom(prior.properties, token, key => current.byKey.has(key));
 			}
 			return current;
 		}, value => value.inventoryComplete);
+		for (const [i, root] of roots.entries()) {
+			const version = await fileVersion(fileUri(root.entry), { reason: 'version' });
+			const known = result.inventories?.[i].root;
+			if (known && version !== known.target.metadata?.configurationVersion) { stale(); }
+		}
+		return result;
 	}
 
-	private async inventory(project: ProjectRef, roots: SourceRef[], versions: string[], revision: number, token: Token,
-		stamp: string, unconfirmedSources: Set<string>, localOnly: boolean): Promise<Composition> {
+	private languages(composition: Composition) {
+		return JSON.stringify([...composition.byKey.values()].filter(item => item.object.kind === 'Language')
+			.map(item => [item.object.targetKey, item.target.metadata?.targetVersion]));
+	}
+
+	private inventory(roots: SourceRef[], inventories: Inventory[], revision: number, token: Token,
+		stamp: string, unconfirmedSources: Set<string>, localOnly: boolean): Composition {
 		const index: Index = { byKey: new Map(), byName: new Map() };
-		const inventories: Inventory[] = [];
 		const documents: Item[] = [];
 		const layers = new Map<string, Item[]>();
 		let complete = localOnly || roots[0].kind === 'configuration';
 		let inventoryComplete = true;
-		for (const [i, root] of roots.entries()) {
-			const local = await this.metadata.inventory.get(project, root, versions[i], revision, token);
-			inventories.push(local);
+		for (const local of inventories) {
 			complete &&= local.objectsComplete;
 			inventoryComplete &&= local.complete;
 			for (const item of local.byKey.values()) {
@@ -256,8 +253,7 @@ export class MetadataComposition {
 		view?: 'local'): Promise<MetadataGroup> {
 		const name = item.object.fullName.toLowerCase();
 		const candidates = view ? [item] : composition.layers.get(name)!;
-		const read = batchFileVersion(fileVersion);
-		const versions = await Promise.all(candidates.map(candidate => read(candidate.object.uri)));
+		const versions = await Promise.all(candidates.map(candidate => fileVersion(candidate.object.uri)));
 		const key = JSON.stringify([view, item.object.targetKey]);
 		const group = await composition.groups.getOrCompute(key, JSON.stringify(versions), token, async token => {
 			const layers = await Promise.all(candidates.map(async (candidate, i) => {
@@ -267,9 +263,6 @@ export class MetadataComposition {
 			}));
 			return composeLayers(composition, item, layers, view);
 		}, () => true);
-		await Promise.all(candidates.map(async (candidate, i) => {
-			if (await persistedVersion(candidate.object.uri) !== versions[i]) { stale(); }
-		}));
 		if (composition.revision !== this.revision(project.key)) { stale(); }
 		checkCancellation(token);
 		return group;
@@ -278,9 +271,7 @@ export class MetadataComposition {
 	private async read(project: ProjectRef, composition: Composition, item: Item, version: string, token: Token): Promise<MetadataProperties> {
 		const { target, object } = item;
 		return composition.properties.getOrCompute(object.targetKey, version, token, async token => {
-			const { dto } = await this.metadata.read(project, {
-				...target, metadata: { ...target.metadata!, targetVersion: version },
-			}, token);
+			const { dto } = await this.metadata.read(project, target, token);
 			if (!dto || dto.internalName !== object.name || typeof dto.kind !== 'string' || dto.kind.toLowerCase() !== object.kind.toLowerCase()) {
 				throw new SourceDataError('sourceReadFailed', 'Ответ md-sparrow не соответствует объекту метаданных.');
 			}

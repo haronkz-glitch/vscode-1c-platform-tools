@@ -230,7 +230,7 @@ suite('Code Style: Git status', function () {
 			assert.deepEqual(calls, ['.git', 'first', 'last']);
 			delayed.resolve();
 			const result = snapshot(await pending);
-			assert.deepEqual(calls, ['.git', 'first', 'last', '.git']);
+			assert.deepEqual(calls, ['.git', 'first', 'last']);
 			assert.deepEqual([...result.paths.values()].map(item => [path.basename(item.path), item.exists]),
 				[['first', false], ['ordinary', true], ['last', true]]);
 			fail = true;

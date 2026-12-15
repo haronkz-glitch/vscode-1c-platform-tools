@@ -31,7 +31,7 @@ import type { CheckModeState, RuleSettingsPatch, ScanResult } from '../../featur
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
-import { deferred, effective, environment, rule, token } from './helpers';
+import { deferred, effective, environment, rule, token, readClientFlags } from './helpers';
 import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 import { fixtureGitProvider, git, initGit, task20Project } from './task20Fixtures';
 
@@ -286,9 +286,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 				} }, vscode.ConfigurationTarget.Global);
 				await listCandidates();
 				service = new CodeStyleService(context);
-				service['sources'].get('bsl')!.readCommonModuleFlags = async () => ({
-					clientManagedApplication: true, clientOrdinaryApplication: false, server: false, externalConnection: false,
-				});
+				service['sources'].get('bsl')!.readCommonModuleFlags = readClientFlags;
 				loader = new UserRuleLoader(new UserRuleStorage(vscode.Uri.file(storage)), service);
 				for (const id of ids) {
 					const script = vscode.Uri.file(fixturePath('../../../user-rules', id + '.js'));

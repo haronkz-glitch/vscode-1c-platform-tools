@@ -50,7 +50,10 @@ suite('Code Style #53: выборочные свойства и номер до�
 				const engine = new CodeStyleEngine();
 				await pool.start();
 				for (const mode of ['namesOnly', 'numeric', 'string']) {
-					if (mode === 'string') { await series('String'); }
+					if (mode === 'string') {
+						await series('String');
+						await provider.enumerate(e.project, {}, token);
+					}
 					const run = (worker: boolean) => engine.checkTarget(e.project, target, bsl, [rule],
 						{ [rule.id]: { ...effective, options: { [mode]: true } } }, token, () => 0, undefined, undefined,
 						worker ? { runId: mode, bindings, pool, dispatch: (_token, start) => start() } : undefined);

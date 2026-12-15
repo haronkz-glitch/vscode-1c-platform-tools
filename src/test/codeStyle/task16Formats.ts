@@ -111,7 +111,7 @@ export async function checkScopedMetadata(original: ProjectRef, context: vscode.
 	const processor = paths.roots.find(s => s.kind === 'processor')!;
 	await expectSubset([extension.key, processor.key]);
 	const [route] = treeRoutes([extension], main);
-	const scope = await treeScope(project, route, paths, await paths.trustedRoots());
+	const scope = await treeScope(project, route, paths);
 	const params = await projectMetadataTreeParams(project.root, { scope, storage: context.storageUri!.fsPath });
 	assert.deepEqual(params.cfeDirs, format === 'designer' ? [path.relative(project.root, extension.root)] : []);
 	assert.deepEqual(params.epfDirs, []);

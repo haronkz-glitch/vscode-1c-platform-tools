@@ -1,11 +1,11 @@
 import type { FileVersion } from './inputs';
 import type * as vscode from 'vscode';
-import type { MetadataTypeDescription } from '../analysis/metadata/valueTypes';
+import type { MetadataDeclaredType, MetadataTypeDescription } from '../analysis/metadata/valueTypes';
 import type { RoleRightsSnapshot } from '../core/metadata/roleRights';
 import type { CommonModuleFlags } from '../analysis/bsl/types';
 import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import type {
-	CodeStyleError, ConfigurationProperties, MetadataObjectRef, ProjectRef, SourceKind, TargetDescriptor,
+	CodeStyleError, ConfigurationProperties, MetadataObjectRef, ProjectRef, SourceKind, SourceRef, TargetDescriptor,
 	TargetSnapshot,
 } from './targets';
 import type {
@@ -23,6 +23,7 @@ export interface SourceInventory {
 	readonly errors: readonly CodeStyleError[];
 }
 export interface SourceSelection {
+	readonly resolved?: ReadonlyMap<string, import('../sources/project/projectSource').ResolvedSourcePath>;
 	readonly files?: readonly string[];
 	readonly targetKeys?: readonly string[];
 	readonly sourceKeys?: readonly string[];
@@ -42,14 +43,20 @@ export interface MetadataRelationsConsumer {
 }
 
 export interface QueryGroup {
-	readonly jarPath: string;
-	readonly runtimeVersion: string;
+	readonly typed: boolean;
 	readonly revision: number;
+	readonly surveys: ReadonlyMap<SourceRef, number | undefined>;
 	readonly tables: readonly QueryTableSchema[];
-	readonly verify: readonly (() => Promise<boolean>)[];
+	readonly withTypes: (types: FileVersion, token: vscode.CancellationToken,
+		definitions?: readonly NonNullable<MetadataDeclaredType['definition']>[]) => Promise<{
+		readonly tables?: readonly QueryTableSchema[];
+		readonly reusable: boolean;
+	}>;
 }
 
 export interface QueryGroups {
+	withTypes?: QueryGroup['withTypes'];
+	readonly types?: FileVersion;
 	peek(key: string): Promise<QueryGroup | undefined>;
 	seedIfAbsent(key: string, group: QueryGroup): void;
 }
@@ -57,7 +64,7 @@ export interface QueryGroups {
 export interface SourceProvider {
 	readonly kind: SourceKind;
 	readCommonModuleFlags?(project: ProjectRef, target: TargetDescriptor, name: string, uri: string,
-		fileVersion: FileVersion, token: vscode.CancellationToken, initial?: FileVersion): Promise<CommonModuleFlags | undefined>;
+		fileVersion: FileVersion, token: vscode.CancellationToken): Promise<CommonModuleFlags | undefined>;
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory>;
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
 	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
@@ -74,7 +81,7 @@ export interface SourceProvider {
 	resolveRole?(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef,
 		fileVersion: FileVersion, token: vscode.CancellationToken): Promise<TargetDescriptor | undefined>;
 	readRoleRights?(project: ProjectRef, target: TargetDescriptor,
-		fileVersion: FileVersion, token: vscode.CancellationToken): Promise<RoleRightsSnapshot>;
+		fileVersion: FileVersion, token: vscode.CancellationToken, rights?: { uri: string; version: string }): Promise<RoleRightsSnapshot>;
 	readMetadataProperties?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef,
 		fileVersion: FileVersion, token: vscode.CancellationToken, consumer?: object,
 		selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
@@ -84,5 +91,5 @@ export interface SourceProvider {
 	readQueryTable?(project: ProjectRef, target: TargetDescriptor, name: readonly string[],
 		fileVersion: FileVersion, token: vscode.CancellationToken, consumer?: object & { queryGroups?: QueryGroups }): Promise<QueryTableSchema | undefined>;
 	readQueryFieldType?(project: ProjectRef, target: TargetDescriptor, table: QueryTableSchema, field: QueryTableField,
-		fileVersion: FileVersion, token: vscode.CancellationToken, consumer?: object): Promise<MetadataResolvedTypeResult>;
+		fileVersion: FileVersion, token: vscode.CancellationToken, consumer?: object, withTypes?: QueryGroup['withTypes']): Promise<MetadataResolvedTypeResult>;
 }

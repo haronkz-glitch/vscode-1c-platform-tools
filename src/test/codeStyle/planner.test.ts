@@ -1,3 +1,5 @@
+import { inventoryChange } from '../../features/codeStyle/sources/project/metadataFilePaths';
+import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
@@ -15,7 +17,7 @@ import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadat
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { checkMetadataObjects } from './metadataObjectsFormats';
 import { checkAdoptedFlags } from './adoptedFlagsFormats';
-import { environment, type Environment, rule, token, deferred, effective } from './helpers';
+import { environment, type Environment, rule, token, deferred, effective, readClientFlags } from './helpers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
@@ -64,7 +66,7 @@ suite('Code Style: Planner', () => {
 			} },
 			'../sources/sourceRegistry': { SourceRegistry }, './ruleCatalog/ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
 			'./issueStore': { IssueStore },
-			'../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
+			'../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);
 		settings.safeRead = root => ({ ...safeRead(root), disabledSources, checkMode: e.store.checkScope(e.project.key).mode });
@@ -137,6 +139,7 @@ suite('Code Style: Planner', () => {
 			assert.match(confirmed.issues.find(issue => issue.anchor === 'document.sale:delete')!.message, /по умолчанию/u);
 			assert.deepEqual(confirmed.unchecked ?? [], []);
 			await unlink(file);
+			await provider.enumerate(e.project, {}, token);
 			const unknown = await check();
 			assert.deepEqual(unknown.issues, []);
 			assert.deepEqual(unknown.unchecked?.map(reason => reason.code), ['role-rights-unavailable']);
@@ -170,7 +173,7 @@ suite('Code Style: Planner', () => {
 			rules.register(rule(id, { sourceKinds: ['metadata', 'bsl'], check: async ({ metadata }) => {
 				const result = await metadata.resolveType({ typeSets: ['cfg:DefinedType.Missing'] });
 				assert.ok(result.status === 'ready');
-				if (early) { await appear(); }
+				if (early) { await appear(); e.store.bumpInventory(e.project.key); }
 				if (result.complete) { assert.equal(result.type.alternatives[0].name, 'xs:string'); }
 				return result.complete ? [] : { issues: [], unchecked: [{ code: 'missing-type', reason: result.incomplete!.reason }] };
 			} }));
@@ -186,7 +189,9 @@ suite('Code Style: Planner', () => {
 			assert.deepEqual(retries, []);
 			const file = await appear();
 			e.store.bumpInventory(e.project.key);
-			assert.deepEqual(e.store.invalidateUri(projects.fileUri(file)).map(pair => pair.sourceKind).sort(), ['bsl', 'metadata']);
+			const root = projects.sourceForFile(e.project, file)!;
+			const affected = e.store.invalidateDescriptor(projects.fileUri(file), inventoryChange(root, file)!);
+			assert.deepEqual(affected.map(pair => pair.sourceKind).sort(), ['bsl', 'metadata']);
 			const updated = await scan();
 			assert.deepEqual(updated.pairs.map(pair => [pair.status, pair.unchecked]), [['completed', undefined], ['completed', undefined]]);
 			early = true;
@@ -569,8 +574,7 @@ suite('Code Style: Planner', () => {
 				e.project = { ...e.project, layout: { ...e.project.layout, configuration } };
 				addBsp();
 				const provider = sources.get('bsl')!;
-				provider.readCommonModuleFlags = async () => ({ clientManagedApplication: true, clientOrdinaryApplication: false,
-					server: false, externalConnection: false });
+				provider.readCommonModuleFlags = readClientFlags;
 				const subject = workerPlanner();
 				try {
 					const calls = ['Message("hello");', 'PredefinedValue("Catalog.X.Default");'];

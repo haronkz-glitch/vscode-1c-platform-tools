@@ -47,7 +47,7 @@ async function prepareRole(e: Environment) {
 }
 
 suite('Code Style: metadata.roleRights', () => {
-	test('#69: до готовности полных прав выборка обращается к Host, но разделяет чтение роли', async () => {
+	test('#71: явные права читаются один раз без обращения к XML роли', async () => {
 		const e = await environment();
 		try {
 			const { rightsUri, target } = await prepareRole(e);
@@ -62,15 +62,15 @@ suite('Code Style: metadata.roleRights', () => {
 			const metadata = new TargetMetadata(target, (id, request) => {
 				assert.equal(request.kind, 'readRoleRights');
 				requests.push(request.selection?.names);
-				return sources.request(request, token, token, target.metadata.targetVersion, id);
+				return sources.request(request, token, token, id);
 			}).forRule('test', new Set(), used, () => {}, promise => promise, true);
 			const calls = sourceCalls();
 			const full = metadata.roleRights('Role.Test');
 			const narrow = metadata.roleRights('Role.Test', { names: ['Delete'] });
 			assert.deepEqual(requests, [undefined, ['delete']]);
 			const [all, selected] = await Promise.all([full, narrow]).finally(calls.restore);
-			assert.equal(calls.roots(), 1);
-			assert.equal(calls.stat(target.metadata.objectFile), 1);
+			assert.equal(calls.roots(), 0);
+			assert.equal(calls.stat(target.metadata.objectFile), 0);
 			assert.equal(calls.stat(vscode.Uri.parse(rightsUri).fsPath), 1);
 			assert.ok(all.status === 'ready' && selected.status === 'ready');
 			assert.deepEqual(all.records, data.records);
@@ -81,7 +81,7 @@ suite('Code Style: metadata.roleRights', () => {
 			assert.deepEqual(projection.records, data.records);
 			assert.equal(requests.length, 2);
 			assert.equal(reads, 1);
-			assert.deepEqual(used, new Set([canonicalFileUri(target.uri), canonicalFileUri(rightsUri)]));
+			assert.deepEqual(used, new Set([canonicalFileUri(rightsUri)]));
 		} finally { await e.cleanup(); }
 	});
 

@@ -4,7 +4,7 @@ import type { SourceRequest } from './targetData';
 export type QuerySourceRequest = Extract<SourceRequest, { kind: 'readQueryTable' | 'readQueryType' }>;
 
 export function queryReadKey(request: QuerySourceRequest): string {
-	return request.kind === 'readQueryTable' ? `table:${queryTableNameKey(request.name)}` :
+	return request.kind === 'readQueryTable' ? `${request.full ? 'full' : 'table'}:${queryTableNameKey(request.name)}` :
 		`type:${request.table.toLowerCase()}:${request.field.toLowerCase()}`;
 }
 

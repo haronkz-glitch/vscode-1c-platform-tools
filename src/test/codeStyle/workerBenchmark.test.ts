@@ -1,3 +1,4 @@
+import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -45,7 +46,7 @@ suite('Task14 benchmark', () => {
 
 async function plannerFor(project: ProjectRef) {
 	const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-		vscode, '../../../shared/logger': { logger }, './identity': identity, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
+		vscode, '../../../shared/logger': { logger }, './identity': identity, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 		'./gitCoverage': gitCoverage,
 		'./issueStore': { IssueStore }, '../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => project },
 	});

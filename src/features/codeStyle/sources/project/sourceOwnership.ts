@@ -1,12 +1,15 @@
-import { createCache } from '../../cache/cache';
+import { sourceInputs } from '../freshness/inputs';
+import { createCache, createWeakCache } from '../../cache/cache';
 import * as path from 'node:path';
 import { externalEntry } from '../../../../shared/projectLayout';
 import { edtBaseProjectOf } from '../../../edt/edtSourceBridge';
 import { edtProjectName } from '../../../edt/edtRunner';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
-import { filePath, prepareProjectSources, sameFile, type PreparedProjectSources } from './projectSource';
+import { filePath, sameFile, type PreparedProjectSources } from './projectSource';
 
-export function bslSource(project: ProjectRef, target: TargetDescriptor, paths = prepareProjectSources(project)): SourceRef | undefined {
+export function bslSource(project: ProjectRef, target: TargetDescriptor, paths = sourceInputs(project).paths): SourceRef | undefined {
+	const accepted = sourceInputs(project).descriptors.get(target);
+	if (accepted) { return accepted.source; }
 	const file = filePath(target.uri);
 	const source = file && paths.sourceForFile(file);
 	return target.sourceKind === 'bsl' && target.projectKey === project.key && source && source.key === target.sourceKey &&
@@ -33,12 +36,20 @@ export function baseConfigurations(project: ProjectRef, paths: PreparedProjectSo
 	};
 }
 
+const bindings = createWeakCache((project: ProjectRef) => {
+	const { paths } = sourceInputs(project);
+	const resolve = baseConfigurations(project, paths, 'edt');
+	return createCache((source: SourceRef) => resolve(source));
+});
+
 export function baseConfiguration(project: ProjectRef, source: SourceRef, paths: PreparedProjectSources): SourceRef | undefined {
-	return baseConfigurations(project, paths, source.format)(source);
+	return source.format === 'edt' ? bindings.getOrCompute(project).getOrCompute(source) :
+		baseConfigurations(project, paths, source.format)(source);
 }
 
 export function compositionSources(project: ProjectRef, source: SourceRef, paths: PreparedProjectSources, local?: string) {
-	const resolveBase = baseConfigurations(project, paths, source.format);
+	const resolveBase = source.format === 'edt' ? bindings.getOrCompute(project).getOrCompute :
+		baseConfigurations(project, paths, source.format);
 	const base = source.kind === 'configuration' ? source : resolveBase(source);
 	const roots = base ? [base] : source.kind === 'extension' ? [source] : [];
 	const unconfirmedSources = new Set<string>();

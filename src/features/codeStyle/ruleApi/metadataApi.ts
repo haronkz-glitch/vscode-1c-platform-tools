@@ -150,7 +150,7 @@ export class TargetMetadata {
 				const currentRoleSelection = args.length === 1 && validRoleRightsSelection(args[0]);
 				const object = currentRoleSelection ? undefined : args[0] as MetadataObjectRef | undefined;
 				const selection = currentRoleSelection ? args[0] as RoleRightsSelection : args[1];
-				if (args.length > 2 || selection !== undefined && !validRoleRightsSelection(selection)) {
+				if (args.length > 2 || !currentRoleSelection && selection !== undefined && !validRoleRightsSelection(selection)) {
 					throw new Error('Некорректный отбор прав роли.');
 				}
 				if (target.sourceKind !== 'metadata' || (args.length && !currentRoleSelection ? !validMetadataRef(object!) :

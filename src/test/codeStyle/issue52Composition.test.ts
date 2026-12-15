@@ -36,7 +36,7 @@ suite('Code Style #52: состав исходников', () => {
 			try {
 				const edt = format === 'edt';
 				if (edt) { await fs.unlink(path.join(e.dir, 'Configuration.xml')); }
-				const { project } = e;
+				let { project } = e;
 				project.layout.configuration = { dir: e.dir, name: 'Test', format, isExtension: false };
 				const entry = edt ? '<catalogs>Catalog.Контрагенты</catalogs>' : '<Catalog>Контрагенты</Catalog>';
 				const adopted = edt ? '<objectBelonging>Adopted</objectBelonging>' : '<ObjectBelonging>Adopted</ObjectBelonging>';
@@ -65,6 +65,7 @@ suite('Code Style #52: состав исходников', () => {
 				await pool.start();
 				let sequence = 0;
 				const check = async (fields: string[], conflict = false) => {
+					project = { ...project };
 					const count = 1 + project.layout.extensions.length;
 					const settings = { [scripts[0].id]: { ...effective, options: { count, fields: fields.join(','), conflict } }, [scripts[1].id]: effective };
 					const run = (worker: boolean) => engine.checkTarget(project, target, bsl, scripts, settings, token, () => 0,

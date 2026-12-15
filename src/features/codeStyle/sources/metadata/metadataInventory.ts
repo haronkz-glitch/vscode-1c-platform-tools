@@ -5,13 +5,14 @@ import { isMetadataObjectType } from '../../../metadata/metadataObjectPaths';
 import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
 import { createWeakCache } from '../../cache/cache';
 import { createHostCache } from '../../cache/hostCache';
-import { freezeSnapshot, persistedVersion, SourceDataError } from '../../core/sourceVersion';
+import { freezeSnapshot, SourceDataError } from '../../core/sourceVersion';
 import { compareText } from '../../core/stableIdentity';
 import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
 import type { MetadataObjectListResult } from '../../contracts/metadata';
 import type { MetadataSourceProvider } from './metadataSource';
 import { bslSource } from '../project/sourceOwnership';
-import { filePath, fileUri, prepareProjectSources, sameFile } from '../project/projectSource';
+import { sourceInputs, stale, type Survey } from '../freshness/inputs';
+import { filePath, fileUri, sameFile } from '../project/projectSource';
 import { checkCancellation } from '../../core/sourceError';
 
 type Token = vscode.CancellationToken;
@@ -19,23 +20,28 @@ export type Item = { target: TargetDescriptor; object: MetadataObjectIdentity };
 export type Index = { byKey: Map<string, Item>; byName: Map<string, Item | undefined> };
 export type Inventory = Index & {
 	root?: Item;
+	survey?: Survey;
 	revision?: number;
 	complete: boolean;
 	objectsComplete: boolean;
 	lists: Map<string, { result: MetadataObjectListResult; projection?: ListProjection }>;
 };
 
-export function stale(): never {
-	throw new SourceDataError('staleSource', 'Состав метаданных или исходные данные изменились во время чтения.');
-}
+export { stale };
 
 export function completeForKind(kind: string, objectsComplete: boolean, inventoryComplete: boolean): boolean {
 	return objectsComplete && (kind !== 'DefinedType' || inventoryComplete);
 }
 
-export function metadataSource(project: ProjectRef, target: TargetDescriptor, paths = prepareProjectSources(project)): SourceRef | undefined {
+export function metadataSource(project: ProjectRef, target: TargetDescriptor, paths = sourceInputs(project).paths): SourceRef | undefined {
+	const accepted = sourceInputs(project).descriptors.get(target);
+	if (accepted) {
+		const source = accepted.source;
+		return source?.kind === 'configuration' || source?.kind === 'extension' ? source : undefined;
+	}
 	const file = filePath(target.uri);
-	const source = file && paths.sourceForFile(file);
+	const candidate = file && paths.resolve(file);
+	const source = candidate && !candidate.excluded && candidate.source;
 	if (!source || !target.metadata || target.metadata.schemaSupported === false || !sameFile(file, target.metadata.objectFile) ||
 		target.sourceKind !== 'metadata' || target.projectKey !== project.key || source.key !== target.sourceKey ||
 		!sameFile(source.entry, target.metadata.configurationFile) || (source.kind !== 'configuration' && source.kind !== 'extension')) {
@@ -82,18 +88,9 @@ export function addItem(index: Index, item: Item): void {
 }
 
 export class MetadataInventory {
-	private runtime?: string;
-	private runtimeRevision = 0;
 	private readonly sources = createWeakCache((_: ProjectRef) => createHostCache<string, Inventory>());
 
 	constructor(private readonly provider: MetadataSourceProvider, private readonly revision: (projectKey: string) => number) {}
-
-	// The tree DTO has no runtime identity. Only use conflicts already seen by other metadata reads.
-	observeRuntime(jar: string, version: string): void {
-		const stamp = JSON.stringify([jar, version]);
-		if (this.runtime && stamp !== this.runtime) { this.runtimeRevision++; }
-		this.runtime = stamp;
-	}
 
 	async list(project: ProjectRef, target: TargetDescriptor, kind: string, fileVersion: FileVersion, token: Token): Promise<MetadataObjectListResult> {
 		const source = target.sourceKind === 'metadata' ? metadataSource(project, target) : bslSource(project, target);
@@ -124,19 +121,16 @@ export class MetadataInventory {
 		freezeSnapshot(result);
 		const projection = result.complete && local.root && objects.every(object => local.byName.get(object.fullName.toLowerCase()))
 			? Object.freeze({ uri: fileUri(source.entry), sourceKey: source.key, kind, schema: local.root.target.metadata?.schemaVersion, objects,
-				runtimeRevision: this.runtimeRevision, ownership: Object.freeze(objects.map(object => local.byKey.get(object.targetKey)?.target.objectBelonging)) })
+				ownership: Object.freeze(objects.map(object => local.byKey.get(object.targetKey)?.target.objectBelonging)) })
 			: undefined;
 		local.lists.set(kind, { result, projection });
 		return result;
 	}
 
-	async slice(project: ProjectRef, source: SourceRef, revision: number, token: Token): Promise<InventorySlice> {
-		const version = await persistedVersion(fileUri(source.entry));
-		const ready = await this.sources.getOrCompute(project).peekReady(source.key);
-		checkCancellation(token);
-		if (revision !== this.revision(project.key)) { stale(); }
-		const local = ready?.revision === revision && ready.root?.target.metadata?.configurationVersion === version
-			? ready : await this.get(project, source, version, revision, token);
+	async slice(project: ProjectRef, source: SourceRef, revision: number, token: Token, known?: string): Promise<InventorySlice> {
+		const local = await this.get(project, source, known, revision, token);
+		const version = local.root?.target.metadata?.configurationVersion;
+		if (!version) { throw new SourceDataError('sourceReadFailed', 'Нет версии корня источника.'); }
 		return {
 			version, complete: local.complete,
 			list: kind => {
@@ -165,19 +159,18 @@ export class MetadataInventory {
 	private async local(project: ProjectRef, source: SourceRef, fileVersion: FileVersion, token: Token): Promise<Inventory> {
 		checkCancellation(token);
 		const revision = this.revision(project.key);
+		const local = await this.get(project, source, undefined, revision, token);
 		const version = await fileVersion(fileUri(source.entry), { reason: 'version' });
-		return this.get(project, source, version, revision, token);
+		if (local.root && local.root.target.metadata?.configurationVersion !== version) { stale(); }
+		return local;
 	}
 
-	async get(project: ProjectRef, source: SourceRef, version: string, revision: number, token: Token): Promise<Inventory> {
+	async get(project: ProjectRef, source: SourceRef, version: string | undefined, revision: number, token: Token): Promise<Inventory> {
 		const cache = this.sources.getOrCompute(project);
-		const verify = async () => {
-			checkCancellation(token);
-			if (await persistedVersion(fileUri(source.entry)) !== version || revision !== this.revision(project.key)) { stale(); }
-			checkCancellation(token);
-		};
-		await verify();
-		const result = await cache.getOrCompute(source.key, revision + ':' + version, token, async token => {
+		const inputs = sourceInputs(project);
+		const stamp = revision + ':' + inputs.run;
+		if (revision !== this.revision(project.key)) { stale(); }
+		const result = await cache.getOrCompute(source.key, stamp, token, async token => {
 			const inventory = await this.provider.sourceInventory(project, source.key, version, revision, token);
 			checkCancellation(token);
 			if (inventory.errors.some(error => error.code === 'sourceInventoryChanged')) { stale(); }
@@ -187,16 +180,17 @@ export class MetadataInventory {
 			const index: Inventory = { revision, byKey: new Map(), byName: new Map(), complete: inventory.complete, lists: new Map(),
 				objectsComplete: inventory.complete || inventory.errors.length > 0 &&
 					inventory.errors.every(error => error.code === 'metadataTypeDefinitionMissing') };
-			const paths = prepareProjectSources(project);
+			index.survey = inventory.surveys?.get(source.key);
+			if (index.survey && index.survey !== inputs.survey(source)) { stale(); }
 			for (const target of inventory.targets) {
 				checkCancellation(token);
 				const { sourceKey, targetKey, objectType: kind, name, uri } = target;
 				if (sourceKey !== source.key) { continue; }
-				if (!kind || !name || metadataSource(project, target, paths)?.key !== source.key) {
+				if (!kind || !name || !target.metadata) {
 					index.complete = index.objectsComplete = false;
 					continue;
 				}
-				if (target.metadata?.configurationVersion !== version) { stale(); }
+				if (version && target.metadata.configurationVersion !== version) { stale(); }
 				const fullName = kind + '.' + name;
 				const displayName = (queryTableObjectKind(kind)?.ru ?? kind) + '.' + name;
 				const item = { target, object: { sourceKey, targetKey, kind, name, fullName, displayName, uri } };
@@ -206,7 +200,8 @@ export class MetadataInventory {
 			if (!index.root) { index.complete = index.objectsComplete = false; }
 			return index;
 		}, value => value.complete);
-		await verify();
+		checkCancellation(token);
+		if (revision !== this.revision(project.key) || version && result.root && result.root.target.metadata?.configurationVersion !== version) { stale(); }
 		return result;
 	}
 }

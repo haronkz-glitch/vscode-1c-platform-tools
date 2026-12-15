@@ -1,6 +1,7 @@
 import { isMetadataFile, roleRightsOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
-import { filePath, fileUri, prepareProjectSources, sameOrUnderPathKey } from '../sources/project/projectSource';
+import { filePath, fileUri, sameOrUnderPathKey } from '../sources/project/projectSource';
+import { sourceInputs } from '../sources/freshness/inputs';
 import { keyOfPath } from './identity';
 import type { CheckMode, ProjectGitSnapshot, RepositoryGitState } from './types';
 import type { CodeStyleError, ProjectRef, SourceKind, SourceRef, TargetDescriptor } from '../contracts/targets';
@@ -31,7 +32,7 @@ export class ChangedTargets {
 
 	constructor(project: ProjectRef, changes: Iterable<{ path: string; exists: boolean }>,
 		private readonly admission?: { readonly key: string; readonly sourceKeys?: ReadonlyMap<string, string>; allows(fileKey: string): boolean },
-		private readonly paths = prepareProjectSources(project)) {
+		private readonly paths = sourceInputs(project).paths) {
 		let count = 0;
 		const seen = new Set<string>();
 		for (const { path: file, exists } of changes) {
@@ -42,7 +43,7 @@ export class ChangedTargets {
 			const bsl = /\.bsl$/i.test(file);
 			if (bsl ? !exists : !isMetadataFile(file)) { continue; }
 			const source = paths.sourceForPathKey(key);
-			if (!source || paths.excludedDirectory(path.dirname(file))) { continue; }
+			if (!source || paths.excludedDirectory(file)) { continue; }
 			if (/\.rights$/i.test(file) && !roleRightsOwner(source, file)) { continue; }
 			let group = this.sources.get(source.key);
 			if (!group) {

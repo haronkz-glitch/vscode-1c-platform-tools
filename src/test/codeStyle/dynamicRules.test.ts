@@ -1,3 +1,4 @@
+import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -128,7 +129,7 @@ suite('Code Style: динамическое управление правила�
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-			...deps, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
+			...deps, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settingsModule = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
 			vscode, '../../../shared/logger': { logger }, '../contracts/diagnostics': diagnostics, './identity': identity, './ruleCatalog/validateRule': validateRule,

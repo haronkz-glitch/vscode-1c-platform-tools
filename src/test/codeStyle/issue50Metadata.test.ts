@@ -174,10 +174,13 @@ suite('Code Style #50: штатные метаданные', () => {
 			assert.ok(repeat.checks > 0);
 			assert.ok(versionChecks.some(uri => canonicalFileUri(uri) === canonicalFileUri(fileUri(doc))));
 			await link(true);
+			e.store.bumpInventory(e.project.key);
 			assert.deepEqual((await measure('add-link')).names, ['Возврат', 'Поставка']);
 			await link(false);
+			e.store.bumpInventory(e.project.key);
 			assert.deepEqual((await measure('remove-link')).names, ['Поставка']);
 			await link(true);
+			e.store.bumpInventory(e.project.key);
 			assert.deepEqual(await req(), ['Возврат', 'Поставка']);
 			const manifestFile = path.join(e.dir, 'Configuration.xml');
 			const manifest = await fs.readFile(manifestFile, 'utf8');
@@ -536,6 +539,7 @@ suite('Code Style #50: штатные метаданные', () => {
 				}
 				return { target, result };
 			};
+			e.store.bumpInventory(e.project.key);
 			await runMissing(false, false);
 			const missing = await runMissing(true, false);
 			e.store.setRuleRevisions(e.project.key, Object.fromEntries(rules.map(({ id }) => [id, effective.revision])));

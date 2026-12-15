@@ -1,12 +1,11 @@
-import type { FileVersion, ListProjection, Usage } from '../../contracts/inputs';
-import * as path from 'node:path';
+import type { FileVersion } from '../../contracts/inputs';
 import type * as vscode from 'vscode';
 import { declaredMembers, type DeclaredMember } from '../../analysis/metadata/metadataMembers';
 import { declareType, objectType, resolveValueType, supportsObjectRepresentation, typeCompositions, typeDescription, typeRecord, valueType, type MetadataTypeLookup } from '../../analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
 import { hasAdoptedProperties, isAdopted } from '../../../metadata/isAdopted';
-import { batchFileVersion, persistedVersion } from '../../core/sourceVersion';
+import { InputGroup, groupOf } from '../freshness/inputGroups';
 import { createSourceCache, createWeakCache } from '../../cache/cache';
 import { validMetadataRef } from '../../core/requests/metadataRequest';
 import { memberPath, tabularSectionPath } from '../../core/metadata/metadataPropertyKeys';
@@ -21,23 +20,19 @@ import { numberingType } from './composition/standardNumbering';
 import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
 import { metadataCompositionIncomplete as incomplete, projectMembers } from './composition/metadataMemberProjection';
 import { fieldDefinition } from './queries/queryMetadataDto';
-import { objectFile } from '../../../../shared/objectPaths';
-import { fileUri } from '../project/projectSource';
 import { order, resolve, stale, type Item } from './metadataInventory';
 import { checkCancellation } from '../../core/sourceError';
 import type { MetadataSourceProvider } from './metadataSource';
 import { commonAttributeUse, effectiveProperties, identityConflict, memberTypeConflict, publicProperties, withTypeConflict } from './composition/metadataEffectiveProperties';
 import { projectProperties } from './composition/metadataPropertyProjection';
-import { confirmed, lookup, observeDefinitions, observeRoots, requiresGroup, type Composition } from './composition/metadataComposition';
+import { confirmed, lookup, observeRoots, requiresGroup, type Composition } from './composition/metadataComposition';
 
 type Token = vscode.CancellationToken;
 const unavailable = { status: 'skipped' as const, reason: 'Объект метаданных отсутствует или неоднозначен.' };
 const identifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
-type MemberRead = [uri: string, usage?: Usage, projection?: ListProjection];
-
 function memberCache<T>() {
-	return createWeakCache((_: object) => createSourceCache<string, { result: Promise<T>; reads: MemberRead[] }>());
+	return createWeakCache((_: object) => createSourceCache<string, { result: Promise<T>; group: InputGroup }>());
 }
 
 export class MetadataObjectSource {
@@ -66,9 +61,8 @@ export class MetadataObjectSource {
 			const type = valueType(undefined, known ? [objectType(representation, resolved)] : [], complete ? [] : [incomplete]);
 			return { status: 'ready', type, complete, ...(!complete && { incomplete }) };
 		}
-		const ownerVersion = compositions?.length && owner ? await fileVersion(owner.uri) : undefined;
+		if (compositions?.length && owner) { await fileVersion(owner.uri); }
 		const type = await resolveValueType(description, this.typeLookup(project, composition, fileVersion, token), compositions);
-		if (ownerVersion && await persistedVersion(owner!.uri) !== ownerVersion) { stale(); }
 		const snapshot = await pending;
 		if (snapshot && snapshot.revision !== this.revision(project.key)) { stale(); }
 		return { status: 'ready', type, complete: type.complete, incomplete: type.incomplete[0] };
@@ -151,9 +145,6 @@ export class MetadataObjectSource {
 				origin: field.originObject?.fullName ?? owner.fullName, originObject: field.originObject ?? owner, type,
 				...(field.kind === 'table' && { rowType: valueType(undefined, [objectType('row', owner, field.name)]) }) };
 		}), ambiguous);
-		for (const layer of layers) {
-			if (await persistedVersion(layer.item.object.uri) !== layer.version) { stale(); }
-		}
 		if (composition.revision !== this.revision(project.key)) { stale(); }
 		checkCancellation(token);
 		return result;
@@ -182,33 +173,14 @@ export class MetadataObjectSource {
 
 	private async memberFact<T>(entries: ReturnType<typeof memberCache<T>>, target: object, key: string, fileVersion: FileVersion,
 		read: (fileVersion: FileVersion) => Promise<T>): Promise<T> {
-		const cache = entries.getOrCompute(target);
-		let created = false;
-		const pending = cache.getOrCompute(key, () => {
-			created = true;
-			const reads: MemberRead[] = [];
-			const record = (reader: FileVersion): FileVersion => {
-				const logged: FileVersion = (uri, usage) => {
-					reads.push([uri, usage]);
-					return reader(uri, usage);
-				};
-				logged.observe = (uri, usage, projection) => {
-					reads.push([uri, usage, projection]);
-					reader.observe?.(uri, usage, projection);
-				};
-				if (reader.batch) { logged.batch = verify => record(batchFileVersion(reader, verify)); }
-				return logged;
-			};
-			return { reads, result: read(record(fileVersion)) };
+		const current = groupOf(fileVersion);
+		if (!current) { return read(fileVersion); }
+		const pending = entries.getOrCompute(target).getOrCompute(key, () => {
+			const group = new InputGroup(current.inputs);
+			return { group, result: read(group.reader()) };
 		});
-		if (created) { return pending.result; }
 		const result = await pending.result;
-		const replay = batchFileVersion(fileVersion);
-		for (const [uri, usage, projection] of pending.reads) {
-			if (usage && replay.observe) { replay.observe(uri, usage, projection); continue; }
-			try { await replay(uri, usage); }
-			catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
-		}
+		current.include(pending.group);
 		return result;
 	}
 
@@ -251,14 +223,6 @@ export class MetadataObjectSource {
 			const item = lookup(composition, fileVersion, kind + '.' + name);
 			if (item && (view || confirmed(composition, item))) {
 				return { composition, item, kind, version: await fileVersion(item.object.uri) };
-			}
-			const platformKind = kind === 'DefinedType' ? 'ОпределяемыйТип' : 'ПланВидовХарактеристик';
-			const read = batchFileVersion(fileVersion);
-			for (const root of composition.roots) {
-				const relative = objectFile(root.format, platformKind, name);
-				if (!relative) { continue; }
-				try { await read(fileUri(path.join(root.root, relative))); }
-				catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }
 			}
 			return undefined;
 		};
@@ -304,7 +268,6 @@ export class MetadataObjectSource {
 			embeddedDefinition: async (name, nested) => {
 				const found = await definition(name);
 				if (!found) { return undefined; }
-				observeDefinitions(found.composition, fileVersion);
 				if (nested && found.item.target.metadata?.targetVersion !== found.version) { stale(); }
 				const layers = found.composition.layers.get(found.item.object.fullName.toLowerCase());
 				return layers && layers.length > 1 ? readDefinition(found) : undefined;
@@ -316,9 +279,7 @@ export class MetadataObjectSource {
 				const description = await readDefinition(found);
 				if (description) { return description; }
 				if (kind !== 'DefinedType' || !fieldType) { return undefined; }
-				const fallback = await fieldType(name, item, version);
-				if (await persistedVersion(item.object.uri) !== version) { stale(); }
-				return fallback;
+				return fieldType(name, item, version);
 			},
 		};
 	}

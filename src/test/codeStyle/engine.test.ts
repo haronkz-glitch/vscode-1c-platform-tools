@@ -30,7 +30,7 @@ suite('Code Style: движок', () => {
 		sourceVersion: task.sourceVersion, status: 'completed', issues: [], usedInputs, usedRelatedUris: [],
 	});
 
-	test('#69: движок проверяет каждый путь описания один раз до supportsTarget', async () => {
+	test('#71: при отказе supportsTarget нет обращений к описаниям', async () => {
 		const configurationFile = await e.write('Configuration.xml');
 		const configurationVersion = await persistedVersion(fileUri(configurationFile));
 		const select = rule('metadata', { sourceKinds: ['metadata'], supportsTarget: () => false });
@@ -41,8 +41,8 @@ suite('Code Style: движок', () => {
 			const calls = sourceCalls();
 			try {
 				assert.strictEqual((await run([select])).pairs[0].status, 'skipped');
-				assert.deepStrictEqual([calls.roots(), calls.stat(objectFile), calls.stat(configurationFile)], [1, 1, 1]);
-				assert.deepStrictEqual([calls.real(objectFile), calls.real(configurationFile)], [1, 1]);
+				assert.deepStrictEqual([calls.roots(), calls.stat(objectFile), calls.stat(configurationFile)], [0, 0, 0]);
+				assert.deepStrictEqual([calls.real(objectFile), calls.real(configurationFile)], [0, 0]);
 			} finally { calls.restore(); }
 		}
 	});
@@ -94,14 +94,15 @@ suite('Code Style: движок', () => {
 		}
 	});
 
-	test('Повторная проверка dirty при dispatch останавливает прямое чтение после ожидания', async () => {
+	test('После ожидания dispatch несохранённый ввод обнаруживает финальная сверка', async () => {
 		const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(e.target.uri));
 		const queued = deferred<void>(), release = deferred<void>();
 		const rules = [rule('a', { prefetch: ['target'] })];
 		let executed = false;
-		const runtime = worker(rules, async () => {
+		const runtime = worker(rules, async task => {
 			executed = true;
-			return { pairs: [] };
+			return { pairs: [completed(task, task.rules[0], ['target'])],
+				bslRead: { state: 'read', uri: task.target.uri, version: task.sourceVersion } };
 		}, async (_token, start) => {
 			queued.resolve();
 			await release.promise;
@@ -114,8 +115,9 @@ suite('Code Style: движок', () => {
 			edit.insert(document.uri, new vscode.Position(0, 0), '// unsaved');
 			assert.ok(await vscode.workspace.applyEdit(edit));
 			release.resolve();
-			assert.equal((await runPromise).pairs[0]?.error?.code, 'dirtySource');
-			assert.strictEqual(executed, false);
+			assert.equal((await runPromise).pairs[0].status, 'completed');
+			assert.strictEqual(executed, true);
+			await assert.rejects(persistedVersion(e.target.uri), { code: 'dirtySource' });
 		} finally {
 			release.resolve();
 			await runPromise;

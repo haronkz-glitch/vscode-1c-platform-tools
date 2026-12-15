@@ -14,19 +14,20 @@ suite('Code Style #57: зависимости членов метаданных'
 	teardown(async () => e.cleanup());
 
 	async function members() {
-		const { provider, add, version } = await fixture(e);
+		const { provider, add } = await fixture(e);
 		const attributes = ['A', 'B', 'C'].map(name =>
 			({ name, type: { typeSets: ['cfg:DefinedType.Value'] }, objectBelonging: 'Own' }));
 		const owner = await add('Catalog.Goods', { attributes });
 		const other = await add('Catalog.Other', { attributes });
 		await add('DefinedType.Value', {});
-		const read = (name: string, metadataTarget: object, fileVersion = version, ref = owner.fullName) =>
+		const reader = (generation = 0) => new TargetSources(e.project, e.target, provider, () => generation, createConfigurationCache())['metadataConsumer']();
+		const read = (name: string, metadataTarget: object, fileVersion = reader().fileVersion, ref = owner.fullName) =>
 			provider.readMetadataMembers(e.project, e.target, ref, undefined, fileVersion, token,
 				{ metadataTarget }, { select: 'types', names: [name] });
-		return { provider, read, version, other };
+		return { provider, read, reader, other };
 	}
 
-	test('#69: кандидаты отсутствующего типа проверяются набором и воспроизводятся у другого читателя', async () => {
+	test('#71: отсутствующий тип оставляет поиск обоим читателям без проверки путей по корням', async () => {
 		e.project.layout.extensions.push({ name: 'Extra', dir: path.join(e.dir, 'Extra'), format: 'designer', isExtension: true });
 		await e.write('Extra/Configuration.xml');
 		const { provider, add, snapshot } = await fixture(e);
@@ -46,13 +47,13 @@ suite('Code Style #57: зависимости членов метаданных'
 				const result = await provider.readMetadataMembers(e.project, e.target, owner.fullName, undefined,
 					fileVersion, token, { metadataTarget }, { select: 'types', names: ['A'] });
 				assert.equal(result.status, 'ready');
-				assert.equal(calls.roots(), 3);
-				assert.deepEqual(files.map(calls.last), [1, 1]);
-				for (const file of files) {
-					const key = canonicalFileUri(fileUri(file));
-					assert.ok(group.uris.has(key));
-					assert.equal(host['related'].peek(key)?.generation, i);
-					assert.ok(host['related'].peek(key)?.missing);
+				assert.equal(calls.roots(), 0);
+				assert.deepEqual(files.map(calls.last), [0, 0]);
+				assert.deepEqual(files.map(calls.stat), [0, 0]);
+				for (const root of roots) {
+					const key = canonicalFileUri(fileUri(root.entry));
+					assert.ok(group.facts(key)?.usages.some(u => u.reason === 'lookup' && u.name?.toLowerCase() === 'definedtype.absent'));
+					if (root.key === roots[0].key) { assert.equal(host['inputs'].files.get(key)?.generation, i); }
 				}
 			}
 		} finally { calls.restore(); }
@@ -60,26 +61,21 @@ suite('Code Style #57: зависимости членов метаданных'
 
 	for (const kind of ['memberTypes', 'memberTables'] as const) {
 		test(kind + ': присоединение, повторная регистрация URI и отсутствие схемы', async () => {
-			const { provider, read, version, other } = await members();
+			const { provider, read, reader, other } = await members();
 			const target = {}, started = deferred<void>(), joined = deferred<void>(), release = deferred<void>();
 			const name = kind === 'memberTypes' ? 'A' : 'B';
-			const first: string[] = [], second: string[] = [];
-			const track = (uris: string[], code?: string) => async (uri: string) => {
-				if (!uri.startsWith('test:')) { return version(uri); }
-				uris.push(uri);
-				if (code && uri === 'test:1') { throw Object.assign(new Error(code), { code }); }
-				return 'v1';
-			};
+			const first = reader(1), second = reader(2);
+			const uris = await Promise.all(['One.xml', 'Two.xml'].map(async name => canonicalFileUri(fileUri(await e.write(name)))));
 			let reads = 0;
 			provider.queryMetadata.read = async (_project, _target, _name, capture) => {
 				reads++;
-				await capture('test:1');
+				await capture(uris[0]);
 				started.resolve();
 				await release.promise;
-				await capture('test:2');
+				await capture(uris[1]);
 				return undefined;
 			};
-			const creator = read('A', target, track(first));
+			const creator = read('A', target, first.fileVersion);
 			let neighbor: ReturnType<typeof read> | undefined;
 			try {
 				await within(started.promise);
@@ -91,20 +87,27 @@ suite('Code Style #57: зависимости членов метаданных'
 						return entry;
 					},
 				});
-				neighbor = read(name, target, track(second, 'ENOENT'));
+				neighbor = read(name, target, second.fileVersion);
 				await within(joined.promise);
-				assert.deepEqual([reads, first, second], [1, ['test:1'], []]);
+				assert.equal(reads, 1);
+				assert.ok(!second.group.uris.has(uris[0]));
 				release.resolve();
 				await Promise.all([creator, neighbor]);
-				assert.deepEqual(first, ['test:1', 'test:2']);
-				assert.deepEqual(second, first);
+				for (const uri of uris) {
+					assert.ok(first.group.uris.has(uri) && second.group.uris.has(uri));
+					assert.equal(first.group.inputs!.files.get(uri)?.generation, 1);
+					assert.equal(second.group.inputs!.files.get(uri)?.generation, 2);
+				}
 				const retry = kind === 'memberTypes' ? 'A' : 'C';
-				await assert.rejects(read(retry, target, track([], 'EACCES')), /EACCES/u);
-				await read(retry, target, track([]));
+				const conflict = reader();
+				conflict.group.inputs!.known(uris[0], 'different');
+				await assert.rejects(read(retry, target, conflict.fileVersion), { code: 'staleSource' });
+				if (kind === 'memberTables') { await assert.rejects(read(retry, target), { code: 'staleSource' }); }
+				else { await read(retry, target); }
 				assert.equal(reads, 1);
-				await read(name, target, track([]), other.fullName);
+				await read(name, target, reader().fileVersion, other.fullName);
 				assert.equal(reads, 2);
-				await read(name, {}, track([]));
+				await read(name, {});
 				assert.equal(reads, 3);
 			} finally { release.resolve(); await Promise.allSettled([creator, neighbor]); }
 		});

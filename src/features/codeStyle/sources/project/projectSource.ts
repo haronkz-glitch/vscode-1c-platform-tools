@@ -177,7 +177,7 @@ export function excludedDirectory(root: string, directory: string, names: Readon
 	return false;
 }
 
-/** Local to one enumeration or read. Files still need their own physical check. */
+/** Logical layout shared by the providers. Physical checks are confined to publication. */
 export class PreparedProjectSources {
 	readonly roots: readonly SourceRef[];
 	private readonly logicalRoots: ReturnType<typeof collectSourceRoots>;
@@ -224,8 +224,16 @@ export class PreparedProjectSources {
 		return excludedDirectory(this.project.root, file, names);
 	}
 
-	resolve(file: string): ResolvedSourcePath {
-		return new ResolvedSourcePath(file, this);
+	/** The parent has already passed admission during traversal. */
+	walkChildren() {
+		const boundaries = new Set([...this.excludedKeys, ...this.logicalRoots.map(root => root.rootKey)]);
+		const names = this.directories ??= excludedDirectories(this.project);
+		return (fileKey: string, name: string) => !name.startsWith('.') && !boundaries.has(fileKey) &&
+			!names.has(segmentKey(name)) && !names.has(path.relative(this.project.root, fileKey).split(path.sep).join('/'));
+	}
+
+	resolve(file: string, owner?: SourceRef): ResolvedSourcePath {
+		return new ResolvedSourcePath(file, this, owner);
 	}
 
 	ownedUris() {
@@ -252,12 +260,9 @@ export class PreparedProjectSources {
 		};
 	}
 
-	async trustedRoots(expected?: TrustedRoots): Promise<TrustedRoots> {
+	async trustedRoots(): Promise<TrustedRoots> {
 		const project = this.project;
 		const projectReal = await fs.realpath(project.root);
-		if (expected && !sameFile(expected.projectReal, projectReal)) {
-			throw new Error('Изменился физический корень проекта.');
-		}
 		const physical = async (root: string): Promise<string | undefined> => {
 			try { return await fs.realpath(root); }
 			catch (error) {
@@ -271,8 +276,7 @@ export class PreparedProjectSources {
 				const actual = rootKey === project.key ? projectReal : await physical(source.root);
 				const real = actual ?? fallback(source.root);
 				const key = keyOfPath(real);
-				const initial = expected?.sources.find(entry => entry.source.key === source.key);
-				return { source, real, key, unavailable: !actual || !!initial && (initial.unavailable || initial.key !== key) };
+				return { source, real, key, unavailable: !actual };
 			})),
 			Promise.all(project.excludedRoots.map(async root => keyOfPath(await physical(root) ?? fallback(root)))),
 		]);
@@ -288,22 +292,21 @@ export class PreparedProjectSources {
 	ownedPath(file: string, source: SourceRef, trusted: TrustedRoots): Promise<string> {
 		return this.resolve(file).ownedPath(source, trusted);
 	}
-
-	ensureSafeFile(file: string, source: SourceRef, trusted: TrustedRoots): Promise<string> {
-		return this.resolve(file).ensureSafeFile(source, trusted);
-	}
 }
 
 export function prepareProjectSources(project: ProjectRef): PreparedProjectSources {
 	return new PreparedProjectSources(project);
 }
 
-class ResolvedSourcePath {
+export class ResolvedSourcePath {
+	private canonical?: string;
+	get uri(): string { return this.canonical ??= fileUri(this.key); }
 	readonly key: string;
 	private owner?: SourceRef | null;
 	private isExcluded?: boolean;
 
-	constructor(readonly file: string, private readonly paths: PreparedProjectSources) {
+	constructor(readonly file: string, private readonly paths: PreparedProjectSources, owner?: SourceRef) {
+		this.owner = owner;
 		this.key = keyOfPath(file);
 	}
 
@@ -317,21 +320,16 @@ class ResolvedSourcePath {
 	}
 
 	async ownedPath(source: SourceRef, trusted: TrustedRoots): Promise<string> {
-		this.checkLogical(source, trusted);
+		this.admit(source.key);
 		return this.checkOwner(source, trusted, await fs.realpath(this.file));
 	}
 
-	checkRoot(source: SourceRef, trusted: TrustedRoots): void {
-		this.checkLogical(source, trusted);
-		const root = trusted.sources.find(entry => entry.source.key === source.key);
-		if (!root || root.unavailable) { throw new Error('Не подтверждён физический корень источника.'); }
-		this.checkOwner(source, trusted, root.real);
-	}
-
-	private checkLogical(source: SourceRef, trusted: TrustedRoots): void {
-		if (this.source?.key !== source.key || this.paths.excludedDirectory(this.file, trusted.directories)) {
+	admit(expected?: string): SourceRef {
+		const source = this.source;
+		if (!source || expected !== undefined && source.key !== expected || this.excluded) {
 			throw new Error('Путь вне разрешённой области источника.');
 		}
+		return source;
 	}
 
 	private checkOwner(source: SourceRef, trusted: TrustedRoots, real: string): string {

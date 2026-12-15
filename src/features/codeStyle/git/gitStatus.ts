@@ -98,7 +98,7 @@ async function repositoryMarker(root: string) {
 async function readStatus(repository: GitRepository, signal: AbortSignal): Promise<GitStatusSnapshot> {
 	const { root } = repository;
 	// After removal of a nested repository, Git can silently look for a parent repository.
-	const before = await repositoryMarker(root);
+	await repositoryMarker(root);
 	const { branch, head, entries } = parseGitStatus(await runGit(root, STATUS_ARGUMENTS, signal, STATUS_TIMEOUT_MS), root);
 	const paths = new Map<string, GitChangedPath>();
 	const checks: Promise<void>[] = [];
@@ -110,10 +110,6 @@ async function readStatus(repository: GitRepository, signal: AbortSignal): Promi
 		}
 	}
 	await Promise.all(checks);
-	const after = await repositoryMarker(root);
-	if (before.dev !== after.dev || before.ino !== after.ino) {
-		throw new GitUnavailableError('Рабочее дерево Git изменилось. Необходимо заново определить репозиторий.');
-	}
 	return { repository, branch, head, paths };
 }
 

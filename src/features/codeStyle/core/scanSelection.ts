@@ -1,6 +1,7 @@
 import { isMetadataFile, roleRightsOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
-import { filePath, fileUri, prepareProjectSources } from '../sources/project/projectSource';
+import { filePath, fileUri, type ResolvedSourcePath } from '../sources/project/projectSource';
+import { sourceInputs } from '../sources/freshness/inputs';
 import { canonicalFileUri, keyOfPath } from './identity';
 import type { ChangedTargets } from './checkScope';
 import { SOURCE_KINDS, type CodeStyleError, type ProjectRef, type SourceKind, type TargetDescriptor } from '../contracts/targets';
@@ -52,11 +53,18 @@ export function prepareRuleSelection(scope: ScanScope, selected: readonly RuleDe
 
 /** Resolve owners against every logical root once, including disabled, nested sources. */
 export function resolveScanSelection(project: ProjectRef, requested: ScanScope, changed?: ChangedTargets) {
-	const paths = prepareProjectSources(project);
+	const { paths } = sourceInputs(project);
+	const resolved = new Map<string, ResolvedSourcePath>();
 	const files = new Map<string, { uri: string; owner?: string; kind?: SourceKind }>();
 	const targets = new Map<string, ReturnType<typeof scanTargetPath>>();
 	const scanTarget = (key: string) => {
-		if (!targets.has(key)) { targets.set(key, scanTargetPath(key, file => paths.sourceForPathKey(file)?.key)); }
+		if (!targets.has(key)) {
+			targets.set(key, scanTargetPath(key, file => {
+				const candidate = paths.resolve(file);
+				resolved.set(key, candidate);
+				return candidate.source?.key;
+			}));
+		}
 		return targets.get(key);
 	};
 	const known = new Map(paths.roots.map(root => [root.key, root]));
@@ -79,7 +87,8 @@ export function resolveScanSelection(project: ProjectRef, requested: ScanScope, 
 				}
 			}
 			const kind = scanFileKind(candidate.file);
-			files.set(uri, { uri: fileUri(candidate.key), owner: source?.key, kind });
+			resolved.set(uri, candidate);
+			files.set(uri, { uri: candidate.uri, owner: source?.key, kind });
 			if (source) {
 				if (changed && kind && !changed.allowsFile(source, kind, candidate.file)) { excludedFiles.add(uri); }
 				else { owners.add(source.key); }
@@ -99,7 +108,7 @@ export function resolveScanSelection(project: ProjectRef, requested: ScanScope, 
 	const candidates = [...known.keys()].filter(key => (!explicit || explicit.has(key)) &&
 		(requested.mode !== 'partial' || owners.has(key)));
 	return {
-		unknown,
+		unknown, resolved,
 		scanTarget,
 		coverageSelectors(kind: SourceKind, route: { scope: ScanScope; sourceKeys: readonly string[] }) {
 			if (route.scope.mode === 'full') { return; }

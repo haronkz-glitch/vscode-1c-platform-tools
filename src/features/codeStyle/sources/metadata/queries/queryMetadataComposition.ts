@@ -8,7 +8,7 @@ import type { MetadataGroup } from '../composition/metadataComposition';
 import { commonAttributeUse, effectiveProperties, memberTypeConflict } from '../composition/metadataEffectiveProperties';
 import { numberingType } from '../composition/standardNumbering';
 
-const commonOwners = new Set(['Catalog', 'Document', 'ChartOfCharacteristicTypes', 'ChartOfAccounts', 'ChartOfCalculationTypes',
+export const commonOwners = new Set(['Catalog', 'Document', 'ChartOfCharacteristicTypes', 'ChartOfAccounts', 'ChartOfCalculationTypes',
 	'ExchangePlan', 'BusinessProcess', 'Task', 'InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister']);
 
 // Слой свойства определяет, в какой схеме SDBL проверять видимость поля.

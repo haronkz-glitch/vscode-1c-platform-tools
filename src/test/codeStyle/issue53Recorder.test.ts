@@ -72,11 +72,12 @@ suite('Code Style #53: регистратор в составе исходник
 				await pool.start();
 				let sequence = 0;
 				const check = async (linked: boolean, attached = true) => {
+					const pass = { ...project };
 					const settings = { [probe.id]: { ...effective, options: { linked } }, [query.id]: effective,
 						[rights.id]: { ...effective, options } };
 					const run = async (selected: RuleDefinition[]) => {
 						const metadata = selected[0] === rights;
-						const execute = (worker: boolean) => engine.checkTarget(project, metadata ? role : target, metadata ? provider : bsl,
+						const execute = (worker: boolean) => engine.checkTarget(pass, metadata ? role : target, metadata ? provider : bsl,
 							selected, settings, token, () => 0, undefined, undefined,
 							worker ? { runId: 'issue53-' + ++sequence, bindings, pool, dispatch: (_token, start) => start() } : undefined);
 						const host = await execute(false);

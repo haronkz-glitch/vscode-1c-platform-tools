@@ -178,6 +178,7 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 			assert.deepEqual(await scan(undefined, cause), partial);
 		};
 		await changed(await document('Other', [info], false), 4);
+		store.bumpInventory(project.key);
 		const incoming = await provider.readMetadataRelations(project, role, info, relation, 'incoming', persistedVersion, token);
 		assert.ok(incoming.status === 'ready' && incoming.complete);
 		assert.deepEqual(incoming.objects.map(item => item.name), ['Other', 'Sale']);
@@ -209,6 +210,7 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 		} finally { cancelled.dispose(); }
 		const original = await fs.readFile(sale);
 		await fs.writeFile(sale, '<invalid>');
+		store.bumpInventory(project.key);
 		await assert.rejects(provider.readMetadataRelations(project, role, stock, relation, 'incoming', persistedVersion, token));
 		await fs.writeFile(sale, original);
 		if (format === 'designer') { await checkExtension(e, provider, role); }

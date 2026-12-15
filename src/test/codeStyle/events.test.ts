@@ -1,3 +1,4 @@
+import { sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert';
 import * as fs from 'node:fs/promises';
 import syncFs from 'node:fs';
@@ -361,7 +362,7 @@ suite('Code Style: события', () => {
 			const bsl = new BslSourceProvider(provider, provider.queryMetadata);
 			const engine = new CodeStyleEngine();
 			events.dispose();
-			events = createEvents(rules, undefined, (project, source, revision) => provider.inventory.slice(project, source, revision, token));
+			events = createEvents(rules, undefined, (project, source, revision, known) => provider.inventory.slice(project, source, revision, token, known));
 			await settle();
 			store.applySourceScope(project.key, new Set([source.key]));
 			assert.ok(await store.commit({ ...await e.ticket(1, 'test-b'), project }, [e.issue('text', 'test-b')]));
@@ -429,9 +430,11 @@ suite('Code Style: события', () => {
 			metadata['readInventory'] = (...args) => { reads++; return read(...args); };
 			events.dispose();
 			auto = false;
-			events = createEvents(rules, undefined, (project, source, revision) => {
+			const knownRoots: (string | undefined)[] = [];
+			events = createEvents(rules, undefined, (project, source, revision, known) => {
 				slices++;
-				return metadata.inventory.slice(project, source, revision, token);
+				knownRoots.push(known);
+				return metadata.inventory.slice(project, source, revision, token, known);
 			});
 			await settle();
 			scopes.length = 0;
@@ -462,6 +465,7 @@ suite('Code Style: события', () => {
 			version = await persistedVersion(root.toString());
 			await events['changedFile'](root);
 			assert.deepStrictEqual([reads, slices], [2, 1]);
+			assert.deepStrictEqual(knownRoots, [version]);
 			assert.strictEqual(store.knownSourceVersion(root.toString()), version);
 			assert.deepStrictEqual(await store.changedVersionUris(project.key, () => true), []);
 			watcher.fire(root);
@@ -486,7 +490,9 @@ suite('Code Style: события', () => {
 				const beforeEvent = reads;
 				gate.resolve();
 				await pending;
-				assert.deepStrictEqual([get.mock.callCount(), reads - beforeEvent, slices], [0, 0, 2]);
+				assert.deepStrictEqual([get.mock.callCount(), reads - beforeEvent, slices], [1, 0, 2]);
+				assert.equal(knownRoots[1], undefined);
+				assert.equal(get.mock.calls[0].arguments[2], undefined);
 				assert.deepStrictEqual(store.getIssues(), before);
 			} finally { gate.resolve(); get.mock.restore(); }
 			store.removeRule('test-a', true);
@@ -540,17 +546,18 @@ suite('Code Style: события', () => {
 		const uri = vscode.Uri.file(await e.write(manifest, 'Base-Project: A'));
 		layoutChanged.fire();
 		await settle();
-		const roots = new Map(projects.sourceRoots(e.project).map(source => [path.basename(path.dirname(source.root)), source]));
-		const paths = projects.prepareProjectSources(e.project);
+		const { paths } = sourceInputs(e.project);
+		const roots = new Map(paths.roots.map(source => [path.basename(path.dirname(source.root)), source]));
 		const reads = mock.method(syncFs, 'readFileSync');
 		try {
-			for (const compute of [() => compositionSources(e.project, roots.get('Ext')!, paths), () => edtBindings.edtBindings(e.project, paths)]) {
+			const compose = () => compositionSources(e.project, roots.get('Ext')!, paths);
+			for (const [compute, expected] of [[compose, 1], [compose, 0], [() => edtBindings.edtBindings(e.project, paths), 1]] as const) {
 				reads.mock.resetCalls();
 				compute();
 				const files = reads.mock.calls.map(call => String(call.arguments[0]));
 				for (const name of ['A', 'B', 'Other', 'Ext', 'Dependent']) {
 					const file = path.join(e.dir, name, name === 'Ext' || name === 'Dependent' ? 'DT-INF/PROJECT.PMF' : '.project');
-					assert.equal(files.filter(item => item === file).length, 1);
+					assert.equal(files.filter(item => item === file).length, expected);
 				}
 			}
 		} finally { reads.mock.restore(); }

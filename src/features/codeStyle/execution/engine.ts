@@ -1,11 +1,10 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
-import { prepareProjectSources } from '../sources/project/projectSource';
 import type { WorkerPool } from '../workers/workerPool';
 import { createWeakCache } from '../cache/cache';
 import { compareText } from '../core/stableIdentity';
-import { bslSourceVersion, freezeSnapshot, verifyDescriptorVersion } from '../core/sourceVersion';
+import { freezeSnapshot } from '../core/sourceVersion';
 import { SourceDataError, sourceError } from '../core/sourceError';
 import { errorStatus, runTarget } from './targetRunner';
 import { createConfigurationCache, TargetSources } from './targetSources';
@@ -86,7 +85,6 @@ export class CodeStyleEngine {
 		const pairs: EnginePair[] = [];
 		const selected = new Map<string, RuleDefinition>();
 		const descriptor = freezeSnapshot({ ...target, metadata: target.metadata && { ...target.metadata } });
-		const sources = new TargetSources(project, target, provider, generationOf, configurations);
 		let sourceVersion = '';
 		const failure = (ruleId: string, error: SourceDataError, version = sourceVersion): EnginePair => ({
 			ruleId, target, status: errorStatus(error.code), issues: [], sourceVersion: version, dependencies: [],
@@ -95,19 +93,6 @@ export class CodeStyleEngine {
 		const cancelled = () => new SourceDataError('cancelled', 'Операция отменена.');
 		const candidates = rules.filter(rule => rule.sourceKinds.includes(target.sourceKind) && settings[rule.id]?.enabled)
 			.sort((a, b) => compareText(a.id, b.id));
-		try {
-			if (candidates.length && !token.isCancellationRequested) {
-				if (target.sourceKind === 'bsl') {
-					sourceVersion = bslSourceVersion(target);
-				} else {
-					const files = prepareProjectSources(project).ownedUris();
-					sourceVersion = await verifyDescriptorVersion(target, uri => files.ensure(uri, target.sourceKey));
-				}
-			}
-		} catch (error) {
-			return { pairs: candidates.map(rule => failure(rule.id,
-				token.isCancellationRequested ? cancelled() : sourceError(error))), sourceVersion };
-		}
 		for (const rule of candidates) {
 			const id = rule.id;
 			try {
@@ -135,7 +120,8 @@ export class CodeStyleEngine {
 		const targetToken = cancellation.token;
 		try {
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
-			sources.assertSaved();
+			const sources = new TargetSources(project, target, provider, generationOf, configurations);
+			sourceVersion = await sources.initialVersion();
 			const refs = [...selected.keys()].map(id => {
 				const binding = runtime?.bindings.get(id) ?? { kind: 'host' as const, id, definitionRevision: 0 };
 				return { ...binding, settings: settings[id] };
@@ -144,17 +130,16 @@ export class CodeStyleEngine {
 				? provider.prepareWorkerBslRead?.(project, target) : undefined;
 			const inputs = new Set([...selected.values()].flatMap(rule => rule.prefetch ?? []));
 			if (plan) { inputs.delete('target'); }
-			const prefetched = plan && !inputs.size ? {} : await sources.prefetch(inputs, targetToken, token, sourceVersion);
+			const prefetched = plan && !inputs.size ? {} : await sources.prefetch(inputs, targetToken, token);
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
 			const ruleProject = this.ruleProjects.getOrCompute(project);
 			const data: TargetData = { project: ruleProject, target: descriptor, targetUri: sources.targetUri, sourceVersion, prefetched };
-			const source: RequestSource = (id, request) => sources.request(request, targetToken, token, sourceVersion, id);
+			const source: RequestSource = (id, request) => sources.request(request, targetToken, token, id);
 			const ready = refs.filter(ref => keepActive(ref.id));
 			let executed: readonly WorkerPair[];
 			if (runtime && ready.every((ref): ref is RuleRef & { settings: EffectiveRuleSettings } => ref.kind !== 'host')) {
 				const result = await runtime.dispatch(targetToken, () => {
 					if (targetToken.isCancellationRequested) { throw cancelled(); }
-					if (plan) { sources.assertSaved(); }
 					const active = ready.filter(ref => keepActive(ref.id));
 					if (!active.length) { throw cancelled(); }
 					const workerRules: ExecuteTarget['rules'] = plan ? active.map(ref =>

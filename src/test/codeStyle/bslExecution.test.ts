@@ -27,7 +27,9 @@ import * as querySourceProjection from '../../features/codeStyle/core/requests/q
 import * as semanticTypes from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import * as combineQueryFacts from '../../features/codeStyle/analysis/sdbl/combineQueryFacts';
 import type * as runner from '../../features/codeStyle/execution/targetRunner';
-import * as inputGroups from '../../features/codeStyle/execution/inputGroups';
+import * as inputGroups from '../../features/codeStyle/sources/freshness/inputGroups';
+import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
+import * as util from 'node:util';
 import * as sources from '../../features/codeStyle/execution/targetSources';
 import type { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -72,7 +74,12 @@ suite('Code Style: общий контекст BSL', () => {
 	let flagsDto: CommonModuleFlags | undefined;
 	let flagsReads: string[];
 	const provider = Object.assign(new BslSourceProvider(), {
-		readCommonModuleFlags: async (_project: unknown, _target: unknown, _name: string, uri: string) => {
+		readCommonModuleFlags: async (_project: unknown, _target: unknown, _name: string, uri: string, version: (uri: string) => Promise<string>) => {
+			try { await version(uri); }
+			catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+				throw error;
+			}
 			flagsReads.push(uri);
 			if (failRelatedRead) { throw new Error('Файл недоступен'); }
 			return flagsDto;
@@ -119,30 +126,25 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/ruleCatalog/ruleVersions': ruleVersions, '../ruleApi/targetQuerySemantics': queryRunner,
 			'../core/freezeSnapshot': versions, '../ruleApi/metadataApi': metadataApi, './normalizeIssues': normalization, '../core/sourceError': errors,
 		});
-		const projectSource = { ...projects, prepareProjectSources(project: Environment['project']) {
-			const paths = projects.prepareProjectSources(project);
-			const owned = paths.ownedUris.bind(paths);
-			mock.method(paths, 'ownedUris', () => {
-				const files = owned();
-				return { ...files, saved: (uri: string, source?: string) => {
-					ownershipChecks.push(uri);
-					return files.saved(uri, source);
-				} };
-			});
-			return paths;
-		} };
+		const paths = inputs.sourceInputs(e.project).paths;
+		const resolve = paths.resolve.bind(paths);
+		mock.method(paths, 'resolve', (file: string) => {
+			const path = resolve(file);
+			if (path.uri !== identity.canonicalFileUri(e.target.uri)) { ownershipChecks.push(path.uri); }
+			return path;
+		});
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
-			'./inputGroups': inputGroups,
+			'../sources/freshness/inputGroups': inputGroups, '../sources/freshness/inputs': inputs, 'node:util': util,
 			'../cache/cache': cache,
 			'../../../shared/objectPaths': objectPaths, '../core/requests/metadataRequest': metadataRequest, '../core/metadata/roleRights': roleRights,
 			'../core/requests/metadataMemberTransport': metadataMemberTransport,
 			'../core/requests/querySourceProjection': querySourceProjection,
 			vscode, '../analysis/bsl/moduleInfo': moduleInfo,
-			'../sources/project/projectSource': projectSource, '../core/identity': identity, '../core/stableIdentity': identity,
-			'../core/sourceError': errors, '../core/sourceVersion': { ...versions, readPersisted: (...args: Parameters<typeof versions.readPersisted>) => {
+			'../sources/project/projectSource': projects, '../core/identity': identity, '../core/stableIdentity': identity,
+			'../core/sourceError': errors, '../core/sourceVersion': { ...versions, readSnapshotText: (...args: Parameters<typeof versions.readSnapshotText>) => {
 				relatedReads.push(args[0]);
 				if (failRelatedRead) { throw new Error('Файл недоступен'); }
-				return versions.readPersisted(...args);
+				return versions.readSnapshotText(...args);
 			} },
 		});
 		const request = targetSources.TargetSources.prototype.request;
@@ -154,7 +156,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'../cache/cache': cache,
 			vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,
 			'../core/sourceVersion': versions, '../core/sourceError': errors, './targetRunner': targetRunner,
-			'./targetSources': targetSources, '../core/stableIdentity': identity, '../sources/project/projectSource': projectSource,
+			'./targetSources': targetSources, '../core/stableIdentity': identity, '../sources/project/projectSource': projects,
 		});
 		engine = new subject.CodeStyleEngine();
 	});
@@ -231,7 +233,7 @@ suite('Code Style: общий контекст BSL', () => {
 					},
 				} satisfies Partial<SourceProvider>);
 				const source = new sources.TargetSources(e.project, e.target, controlled, uri => uri === y ? 9 : 4, sources.createConfigurationCache());
-				const request = (id: string) => source.request(req, token, token, 'v', id);
+				const request = (id: string) => source.request(req, token, token, id);
 				await assert.rejects(source.dependencies(pair), { code: 'workerFailed' });
 				assert.equal(calls, 0);
 				const pending = ['a', 'b'].map(id => assert.rejects(request(id), reason => reason === error));
@@ -508,7 +510,7 @@ suite('Code Style: общий контекст BSL', () => {
 	});
 
 	for (const outcome of ['dirtySource', 'cancelled'] as const) {
-		test('Поздний результат резервного decode отклоняется при ' + outcome, async () => {
+		test('Резервный decode учитывает отмену и оставляет сверку Store при ' + outcome, async () => {
 			const targetSources = new sources.TargetSources(e.project, e.target, provider, () => 0, sources.createConfigurationCache());
 			targetSources.issueWorkerBslInput(provider.prepareWorkerBslRead(e.project, e.target), true);
 			const cancellation = new vscode.CancellationTokenSource();
@@ -520,7 +522,10 @@ suite('Code Style: общий контекст BSL', () => {
 			});
 			const read = targetSources.request({ kind: 'decodeBslTarget', bytes: new Uint8Array([65]) },
 				cancellation.token, token, e.target.sourceVersion!);
-			const rejected = assert.rejects(read, { code: outcome });
+			const rejected = outcome === 'cancelled' ? assert.rejects(read, { code: outcome }) : read.then(value => {
+				assert.deepEqual(value, { kind: 'decodedBslTarget', text: 'A' });
+				return assert.rejects(versions.persistedVersion(e.target.uri), { code: 'dirtySource' });
+			});
 			try {
 				await Promise.race([entered.promise, read]);
 				if (outcome === 'dirtySource') {
@@ -1033,14 +1038,14 @@ suite('Code Style: общий контекст BSL', () => {
 		const request = { kind: 'resolveLocations', uris: [b, missing, a, alias, e.target.uri], optional: true } as const;
 		const calls = sourceCalls();
 		try {
-			const result = await target.request(request, token, token, 'v', 'a');
+			const result = await target.request(request, token, token, 'a');
 			assert.deepEqual(result, [b, a, alias, e.target.uri].map(raw => [raw, identity.canonicalFileUri(raw)]));
-			assert.equal(calls.roots(), 1);
+			assert.equal(calls.roots(), 0);
 			assert.deepEqual(files.map(calls.stat), [1, 1]);
-			assert.equal(calls.stats(e.root).length, 2);
-			await target.request(request, token, token, 'v', 'b');
-			assert.equal(calls.roots(), 1);
-			assert.equal(calls.stats(e.root).length, 2);
+			assert.equal(calls.stats(e.root).length, 3);
+			await target.request(request, token, token, 'b');
+			assert.equal(calls.roots(), 0);
+			assert.equal(calls.stats(e.root).length, 3);
 		} finally { calls.restore(); }
 	});
 

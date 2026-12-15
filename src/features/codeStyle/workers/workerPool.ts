@@ -3,7 +3,7 @@ import { Worker } from 'node:worker_threads';
 import type { CancellationToken, Disposable } from 'vscode';
 import type { ExecuteTarget, RequestSource, WorkerResult } from '../core/requests/targetData';
 import type { Assignment, HostMessage, WorkerIdentity, WorkerMessage, WorkerTiming } from './workerProtocol';
-import { restoreResult, validBslInput, validBslRead, validRequest, validResultPairs } from './workerProtocol';
+import { restoreResult, validBslRead, validRequest, validResultPairs } from './workerProtocol';
 
 export const WORKER_COUNT = 4;
 const CANCEL_GRACE_MS = 100;
@@ -142,7 +142,6 @@ export class WorkerPool {
 	execute(task: ExecuteTarget, token: CancellationToken, ruleToken: (id: string) => CancellationToken,
 		source: RequestSource): Promise<WorkerResult> {
 		if (this.unavailable) { return Promise.reject(this.unavailable); }
-		if (!validBslInput(task)) { return Promise.reject(failed('Некорректный план чтения BSL.')); }
 		const slot = this.slots.find(({ instance }) => instance?.ready && !instance.active);
 		const instance = slot?.instance;
 		if (!slot || !instance) { return Promise.reject(failed('Нет свободного Worker.')); }

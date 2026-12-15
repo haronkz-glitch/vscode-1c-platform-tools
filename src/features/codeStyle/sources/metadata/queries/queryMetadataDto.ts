@@ -71,11 +71,19 @@ function hiddenType(type: unknown, definitions?: Map<string, Definition>): boole
 		for (const name of names ?? []) {
 			const { kind, definition, canonicalName } = typeName(name);
 			if (definition && queryIdentifier.test(definition.name)) {
-				definitions?.set(canonicalName.toLowerCase(), definition);
+				if (names === type.typeSets && /^cfg:(DefinedType|Characteristic)\./iu.test(name)) {
+					definitions?.set(canonicalName.toLowerCase(), definition);
+				}
 			} else if (kind === 'unrecognized' || kind === 'opaque') { hidden = true; }
 		}
 	}
 	return hidden;
+}
+
+export function fieldDefinitions(field: QueryTableField) {
+	const definitions = new Map<string, Definition>();
+	hiddenType(field.type, definitions);
+	return [...definitions.values()];
 }
 
 function confirmedCompositions(raw: unknown, definitions: ReadonlyMap<string, Definition>): boolean {
@@ -120,8 +128,7 @@ export function completeTables(tables: readonly QueryTableSchema[]): boolean {
 export function queryLayer(value: unknown, names: QueryMetadataNames, expectedObject: string, owner: MetadataObjectIdentity): QueryLayer {
 	const tables = queryTables(value, names, expectedObject, true, owner);
 	if (!record(value) || !Array.isArray(value.tables)) { return { definitions: [], complete: false, hidden: false, retain: false }; }
-	const definitions = new Map<string, Definition>();
-	let hidden = false;
+	const typed: Record<string, unknown>[] = [];
 	let complete = !!tables && tables.length === value.tables.length && completeTables(tables);
 	for (const table of value.tables) {
 		if (!record(table)) { continue; }
@@ -131,12 +138,23 @@ export function queryLayer(value: unknown, names: QueryMetadataNames, expectedOb
 				if (!record(entry)) { continue; }
 				if (!entry.name || !entry.kind || typeof entry.name === 'string' && !entry.name.trim() ||
 					entry.nameEn != null && (typeof entry.nameEn !== 'string' || !entry.nameEn.trim())) { complete = false; }
-				if (entry.type != null && hiddenType(entry.type, definitions)) { hidden = true; }
+				typed.push(entry);
 			}
 		}
 	}
-	hidden ||= !confirmedCompositions(value.typeCompositions, definitions);
-	return { tables, definitions: [...definitions.values()], complete, hidden, retain: complete && !hidden };
+	const raw = value.typeCompositions;
+	let facts: { definitions: Definition[]; hidden: boolean } | undefined;
+	const types = () => {
+		if (facts) { return facts; }
+		const definitions = new Map<string, Definition>();
+		let hidden = false;
+		for (const { type } of typed) {
+			if (type != null && hiddenType(type, definitions)) { hidden = true; }
+		}
+		return facts = { definitions: [...definitions.values()], hidden: hidden || !confirmedCompositions(raw, definitions) };
+	};
+	return { tables, complete, get definitions() { return types().definitions; },
+		get hidden() { return types().hidden; }, get retain() { return complete && !types().hidden; } };
 }
 
 export function queryTables(value: unknown, names: QueryMetadataNames, expectedObject: string,
@@ -159,10 +177,12 @@ export function queryTables(value: unknown, names: QueryMetadataNames, expectedO
 		const parameters: QueryTableParameter[] = [];
 		for (const field of table.fields) {
 			if (record(field) && typeof field.name === 'string' && typeof field.kind === 'string') {
-				const rawType = field.type;
 				let description: ReturnType<typeof typeDescription> | undefined;
 				fields.push({ name: field.name, kind: field.kind, nameEn: typeof field.nameEn === 'string' ? field.nameEn : undefined,
-					get type() { return record(rawType) ? description ??= typeDescription(rawType) : rawType === null ? null : undefined; },
+					get type() {
+						const raw = field.type;
+						return record(raw) ? description ??= typeDescription(raw) : raw === null ? null : undefined;
+					},
 					source: typeof field.source === 'string' ? field.source : undefined,
 					balance: typeof field.balance === 'boolean' ? field.balance : undefined });
 			}

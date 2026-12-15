@@ -44,9 +44,11 @@ export async function fixture(e: Environment) {
 	const add = async (fullName: string, props: Record<string, unknown>, sourceKey = 'cf') => {
 		const [kind, name] = fullName.split('.');
 		const targetKey = sourceKey + '-' + fullName;
-		const uri = fileUri(await e.write(targetKey + '.xml'));
+		const objectFile = await e.write(targetKey + '.xml');
+		const uri = fileUri(objectFile);
+		const metadata = { objectFile, configurationFile: snapshot.roots[0].entry, targetVersion: await persistedVersion(uri) };
 		const object = { sourceKey, targetKey, kind, name, fullName, displayName: fullName, uri };
-		const item = { object, target: { ...target, sourceKey, targetKey, uri } };
+		const item = { object, target: { ...target, sourceKey, targetKey, uri, metadata } };
 		const key = fullName.toLowerCase();
 		snapshot.byKey.set(targetKey, item);
 		if (!snapshot.byName.has(key)) { snapshot.byName.set(key, item); }

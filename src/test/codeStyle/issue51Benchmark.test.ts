@@ -248,7 +248,10 @@ suite('Code Style #51: измерения', () => {
 			const catalog = path.join(e.dir, 'Catalogs', 'Номенклатура.xml');
 			let previous: EnginePair[] | undefined;
 			for (const changed of [false, true]) {
-				if (changed) { await fs.appendFile(catalog, '\n'); }
+				if (changed) {
+					await fs.appendFile(catalog, '\n');
+					await metadata.enumerate(e.project, {}, token);
+				}
 				const single: EnginePair[] = [];
 				for (const rule of rules) {
 					const host = await run(false, [rule]);

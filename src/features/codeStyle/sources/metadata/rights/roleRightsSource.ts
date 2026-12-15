@@ -4,17 +4,17 @@ import type * as vscode from 'vscode';
 import { objectFile, roleRightsFileOf } from '../../../../../shared/objectPaths';
 import { isAdopted } from '../../../../metadata/isAdopted';
 import { ensureMdSparrowRuntime, type MdSparrowRuntime } from '../../../../metadata/mdSparrowBootstrap';
-import { cachedByFiles, runtimeSalt } from '../../../../metadata/mdSparrowCache';
+import { cachedByFiles } from '../../../../metadata/mdSparrowCache';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../../../metadata/mdSparrowParams';
-import { mdSparrowSchemaFlagFromConfigurationXml } from '../../../../metadata/mdSparrowSchemaVersion';
+import { sourceInputs } from '../../freshness/inputs';
 import type { RoleRightsObject, RoleRightsSnapshot } from '../../../core/metadata/roleRights';
 import { createWeakCache } from '../../../cache/cache';
 import { createHostCache, createPendingHostCache } from '../../../cache/hostCache';
-import { batchFileVersion, persistedVersion, SourceDataError, verifyDescriptorVersion } from '../../../core/sourceVersion';
+import { SourceDataError } from '../../../core/sourceVersion';
 import { compareText } from '../../../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../../contracts/targets';
 import type { MetadataSourceProvider } from '../metadataSource';
-import { fileUri, prepareProjectSources, sameFile } from '../../project/projectSource';
+import { fileUri, sameFile } from '../../project/projectSource';
 import { lookup } from '../composition/metadataComposition';
 import { completeForKind, metadataSource, observeLookup, stale, type Item } from '../metadataInventory';
 import { baseConfiguration } from '../../project/sourceOwnership';
@@ -28,7 +28,6 @@ type Composition = {
 	complete: boolean;
 	missingDefinitions: boolean;
 	defaultRoles: Set<string>;
-	dependencies: Map<string, string>;
 };
 async function readJson(runtime: MdSparrowRuntime, params: MdSparrowParams, cwd: string, token: Token): Promise<unknown> {
 	checkCancellation(token);
@@ -48,11 +47,12 @@ export class RoleRightsSource {
 		private readonly inventoryRevision: (key: string) => number = () => 0) {}
 
 	async read(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion,
-		token: Token): Promise<RoleRightsSnapshot> {
+		token: Token, rights?: { uri: string; version: string }): Promise<RoleRightsSnapshot> {
 		const check = () => checkCancellation(token);
 		check();
 		const { metadata, name } = target;
-		const paths = prepareProjectSources(project);
+		const inputs = sourceInputs(project);
+		const { paths } = inputs;
 		const source = metadataSource(project, target, paths);
 		if (!metadata || !name || !source || target.objectType !== 'Role' ||
 			!/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name) ||
@@ -60,29 +60,21 @@ export class RoleRightsSource {
 			throw new SourceDataError('unsupportedSource', 'Описание роли не принадлежит выбранному источнику.');
 		}
 		const revision = this.inventoryRevision(project.key);
-		const rightsFile = roleRightsFileOf(metadata.objectFile);
-		const rightsUri = fileUri(rightsFile);
-		const read = batchFileVersion(fileVersion);
-		const rightsVersion = await read(rightsUri);
-		check();
-		const configurationVersion = await read(fileUri(source.entry), { reason: 'all' });
-		check();
-		const targetVersion = await verifyDescriptorVersion(target);
-		check();
-		const runtime = await ensureMdSparrowRuntime(this.context, project.root);
-		check();
-		const runtimeVersion = await runtimeSalt(runtime);
-		this.metadata.inventory.observeRuntime(runtime.jarPath, runtimeVersion);
-		const stamp = JSON.stringify([runtime.jarPath, runtimeVersion]);
-		const catalog = await this.catalog.getOrCompute('labels', stamp, token,
-			async token => roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token)), value => value.valid);
+		const rightsUri = rights?.uri ?? fileUri(roleRightsFileOf(metadata.objectFile));
+		if (!rights) { inputs.resolve(rightsUri).admit(source.key); }
+		const rightsVersion = rights?.version ?? await fileVersion(rightsUri);
+		const configurationVersion = await fileVersion(fileUri(source.entry), { reason: 'all' });
+		const catalog = await this.catalog.getOrCompute(project.key, 'labels', token, async token => {
+			const runtime = await ensureMdSparrowRuntime(this.context, project.root);
+			return roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token));
+		}, value => value.valid);
 		check();
 		if (revision !== this.inventoryRevision(project.key)) { stale(); }
 		const cache = this.compositions.getOrCompute(project).getOrCompute(catalog);
-		const composition = await cache.getOrCompute(source.key, JSON.stringify([revision, configurationVersion, stamp]), token,
+		const composition = await cache.getOrCompute(source.key, JSON.stringify([revision, inputs.run, configurationVersion]), token,
 			token => this.compose(project, source, revision, configurationVersion, catalog, token), value => value.complete && catalog.valid);
 		check();
-		const { complete: inventoryComplete, defaultRoles, dependencies } = composition;
+		const { complete: inventoryComplete, defaultRoles } = composition;
 		const isDefault = defaultRoles.has(name.toLowerCase());
 		let nativeDefaultRole = isDefault && /^(own|native)$/i.test(target.objectBelonging ?? '');
 		if (isDefault && !target.objectBelonging) {
@@ -95,34 +87,20 @@ export class RoleRightsSource {
 					!inventory.byName.has('role.' + name.toLowerCase());
 			}
 		}
-		if (nativeDefaultRole) {
-			const dependency = batchFileVersion(fileVersion);
-			for (const [uri, version] of dependencies) {
-				check();
-				if (await dependency(uri) !== version) { stale(); }
-			}
-		}
+		const key = JSON.stringify(['code-style-role-rights-dto', project.key, source.key, rightsUri]);
+		const survey = inputs.survey(source);
+		const data = await this.pending.getOrCompute(key, JSON.stringify([revision, survey?.id, rightsVersion]), token, token =>
+			cachedByFiles(key, [], [rightsVersion], async () => {
+				const runtime = await ensureMdSparrowRuntime(this.context, project.root);
+				const dto = await readJson(runtime, { op: 'cf-role-rights-get', objectXml: metadata.objectFile }, project.root, token);
+				return roleRightsData(dto, () => checkCancellation(token));
+			}, () => {
+				checkCancellation(token);
+				if (revision !== this.inventoryRevision(project.key) || survey !== inputs.survey(source)) { stale(); }
+				return true;
+			}));
 		check();
-		const schemaVersion = metadata.schemaVersion ?? await mdSparrowSchemaFlagFromConfigurationXml(source.entry);
-		const key = 'code-style-role-rights-dto|' + target.targetKey;
-		const salt = [stamp, schemaVersion, rightsVersion, targetVersion];
-		const verify = async (token: Token) => {
-			checkCancellation(token);
-			await verifyDescriptorVersion(target);
-			if (await persistedVersion(rightsUri, false, true) !== rightsVersion ||
-				revision !== this.inventoryRevision(project.key)) { stale(); }
-			checkCancellation(token);
-		};
-		await verify(token);
-		const data = await this.pending.getOrCompute(key, JSON.stringify([revision, configurationVersion, salt]), token, token =>
-			cachedByFiles(key, [metadata.objectFile, rightsFile], salt, async () => {
-				const dto = await readJson(runtime, { op: 'cf-role-rights-get', objectXml: metadata.objectFile, schemaVersion },
-					project.root, token);
-				const result = roleRightsData(dto, () => checkCancellation(token));
-				await verify(token);
-				return result;
-			}, () => true));
-		await verify(token);
+		if (revision !== this.inventoryRevision(project.key)) { stale(); }
 		const { objects, adopted, unresolved } = source.kind === 'extension' ?
 			await this.extensionObjects(project, source, target, composition, catalog, data.records, nativeDefaultRole, fileVersion, token) :
 			{ objects: composition.objects, adopted: [], unresolved: false };
@@ -168,8 +146,8 @@ export class RoleRightsSource {
 			objects.push({ kind, name, fullName, objectUri: uri, displayName: (catalog.labels[kind] || kind) + '.' + name });
 		}
 		if (nativeDefaultRole) {
-			for (const { fullName, objectUri } of local.objects) {
-				if (!objectUri || !local.dependencies.has(objectUri)) { continue; }
+			for (const { fullName, kind } of local.objects) {
+				if (!catalog.rightsByKind[kind]?.length) { continue; }
 				lookup(composition, fileVersion, fullName);
 				const candidates = composition.layers.get(fullName.toLowerCase());
 				const item = candidates?.find(layer => layer.object.sourceKey === source.key);
@@ -187,7 +165,6 @@ export class RoleRightsSource {
 		const local = await this.metadata.inventory.get(project, source, version, revision, token);
 		const objects = new Map<string, RoleRightsObject>();
 		const defaultRoles = new Set<string>();
-		const dependencies = new Map<string, string>();
 		if (source.kind === 'extension' && local.root) {
 			const { dto } = await this.metadata.read(project, local.root.target, token);
 			checkCancellation(token);
@@ -197,14 +174,12 @@ export class RoleRightsSource {
 				}
 			}
 		}
-		const addObject = ({ object, target }: Item) => {
+		const addObject = ({ object }: Item) => {
 			checkCancellation(token);
 			const { kind, name, fullName, uri } = object;
 			const displayName = (catalog.labels[kind] || kind) + '.' + name;
 			objects.set(fullName.toLowerCase(), { name, kind, displayName, fullName, objectUri: uri });
-			if (defaultRoles.size && target.metadata?.targetVersion && catalog.rightsByKind[kind]?.length) {
-				dependencies.set(uri, target.metadata.targetVersion);
-			}
+
 		};
 		if (source.kind === 'configuration' && local.root) { addObject(local.root); }
 		for (const item of local.byKey.values()) {
@@ -215,7 +190,7 @@ export class RoleRightsSource {
 			objects: [...objects.values()].sort((a, b) => compareText(a.fullName, b.fullName)),
 			complete: local.objectsComplete && local.byName.size === local.byKey.size,
 			missingDefinitions: !local.complete,
-			defaultRoles, dependencies,
+			defaultRoles,
 		};
 	}
 }

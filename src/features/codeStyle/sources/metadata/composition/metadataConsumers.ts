@@ -1,10 +1,14 @@
+import * as path from 'node:path';
+import { typeDirectory } from '../../../../../shared/objectPaths';
+import { keyOfPath } from '../../../core/identity';
+import { commonOwners } from '../queries/queryMetadataComposition';
 import type { FileVersion } from '../../../contracts/inputs';
 import type * as vscode from 'vscode';
 import { objectType, unknownType, valueType } from '../../../analysis/metadata/resolveTypes';
 import type { MetadataValueType } from '../../../analysis/metadata/valueTypes';
-import { createWeakCache } from '../../../cache/cache';
+import { createCache, createWeakCache } from '../../../cache/cache';
 import { documentMovements } from './documentMovements';
-import { batchFileVersion, persistedVersion } from '../../../core/sourceVersion';
+import { groupOf, InputGroup } from '../../freshness/inputGroups';
 import { order, resolve, stale, type Item } from '../metadataInventory';
 import { checkCancellation } from '../../../core/sourceError';
 import type { MetadataDirection, MetadataRelationsReadResult } from '../../../contracts/metadata';
@@ -19,20 +23,40 @@ type Token = vscode.CancellationToken;
 const registers = new Set(['InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister']);
 const unavailable = { status: 'skipped' as const, reason: 'Объект метаданных отсутствует или неоднозначен.' };
 
-function queryDependencies(composition: Composition): { common: readonly Item[]; accounting: readonly Item[] } {
-	const common: Item[] = [], accounting: Item[] = [];
-	for (const item of composition.byKey.values()) {
-		if (item.object.kind === 'CommonAttribute') {
-			common.push(item);
-			accounting.push(item);
-		} else if (item.object.kind === 'ChartOfAccounts') {
-			accounting.push(item);
-		}
-	}
-	return { common, accounting };
+function queryDependencies(composition: Composition) {
+	return [...composition.byKey.values()].filter(item => item.object.kind === 'CommonAttribute');
+}
+
+/** Java also sees ordinary sibling descriptions outside the logical tree. */
+function neighbors(composition: Composition) {
+	return new Map(composition.roots.map((root, i) => {
+		const survey = composition.inventories?.[i].survey;
+		const siblings = createCache((kind: string) => {
+			const dir = path.join(root.root, typeDirectory(kind)!);
+			if (!survey?.includes(root.root, dir)) { return; }
+			const prefix = keyOfPath(dir) + path.sep;
+			for (const key of survey.excluded) {
+				if (!key.startsWith(prefix)) { continue; }
+				const parts = key.slice(prefix.length).split(path.sep);
+				if (root.format === 'designer' ? parts.length === 1 && /\.xml$/i.test(key) :
+					parts.length === 1 || parts.length === 2 && parts[1] === parts[0] + '.mdo') { return; }
+			}
+			const entries: [string, string][] = [];
+			for (const pair of survey.versions) {
+				if (!pair[0].startsWith(prefix)) { continue; }
+				const relative = pair[0].slice(prefix.length);
+				const parts = relative.split(path.sep);
+				if (root.format === 'designer' ? parts.length === 1 && /\.xml$/i.test(relative) :
+					parts.length === 2 && parts[1] === parts[0] + '.mdo') { entries.push(pair); }
+			}
+			return JSON.stringify(entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+		});
+		return [root.key, { survey, siblings }] as const;
+	}));
 }
 
 export class MetadataConsumers {
+	private readonly neighbors = createWeakCache(neighbors);
 	private readonly queryDependencies = createWeakCache(queryDependencies);
 
 	constructor(private readonly metadata: MetadataSourceProvider, private readonly revision: (projectKey: string) => number) {}
@@ -46,19 +70,19 @@ export class MetadataConsumers {
 		const layered = !local && requiresGroup(composition, item);
 		const group = layered ? await this.metadata.composition.readGroup(project, composition, item, fileVersion, token) : undefined;
 		if (group && group.ownerStatus !== 'known') { return undefined; }
-		observeRoots(composition, fileVersion, { reason: 'content', kind: 'CommonAttribute' });
-		const candidates = this.queryDependencies.getOrCompute(composition);
-		const dependencies = item.object.kind === 'AccountingRegister' ? candidates.accounting : candidates.common;
+		const applicable = commonOwners.has(item.object.kind);
+		if (applicable) { observeRoots(composition, fileVersion, { reason: 'content', kind: 'CommonAttribute' }); }
+		const dependencies = applicable ? this.queryDependencies.getOrCompute(composition) : [];
 		const common = new Map<string, MetadataGroup | undefined>();
 		for (const { object } of dependencies) {
-			if (object.kind !== 'CommonAttribute' || object.sourceKey === item.object.sourceKey) { continue; }
+			if (object.sourceKey === item.object.sourceKey) { continue; }
 			const key = object.fullName.toLowerCase();
 			if (common.has(key)) { continue; }
 			const attribute = resolve(composition, key);
 			common.set(key, attribute && await this.metadata.composition.readGroup(project, composition, attribute, fileVersion, token));
 		}
 		return { item, roots: composition.roots, complete: group?.complete ?? (composition.complete && composition.unconfirmedSources.size === 0),
-			layers: composition.layers, dependencies, ...(group && { group }), ...(common.size && { common }) };
+			layers: composition.layers, neighbors: this.neighbors.getOrCompute(composition), ...(group && { group }), ...(common.size && { common }) };
 	}
 
 	async relations(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef, relationKind: 'documentPostingRegisters',
@@ -75,18 +99,13 @@ export class MetadataConsumers {
 		const view = typeof ref === 'string' ? undefined : ref.view;
 		const document = direction === 'outgoing'
 			? await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view) : undefined;
-		let required: FileVersion | undefined;
 		const registerEndpoint = async (item: Item): Promise<Omit<MetadataGroup, 'layers'>> => {
 			const { object } = item;
 			const base = composition.roots[0];
 			if (base.kind !== 'configuration' || object.sourceKey !== base.key ||
 				composition.layers.get(object.fullName.toLowerCase())?.length !== 1) {
-				required = undefined;
 				return this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view);
 			}
-			// Список движений хранится в документах. Для одиночного регистра достаточно проверить версию.
-			required ??= batchFileVersion(fileVersion, 'required');
-			await required(object.uri);
 			return { object: view ? { ...object, view } : object, ownerStatus: 'known',
 				complete: composition.complete && !composition.unconfirmedSources.size,
 				provenance: { scope: view ?? 'sources', sources: [object], issues: [] } };
@@ -149,11 +168,13 @@ export class MetadataConsumers {
 		view?: 'local'): Promise<Relations> {
 		observeRoots(composition, fileVersion, { reason: 'kind', kind: 'Document' });
 		const { documents } = composition;
-		const read = batchFileVersion(fileVersion);
-		const versions = await Promise.all(documents.map(doc => read(doc.object.uri)));
-		const index = await composition.relations.getOrCompute('documentPostingRegisters', JSON.stringify(versions), token, async token => {
-			const captured = new Map(documents.map((doc, i) => [doc.object.uri, versions[i]]));
-			const capturedVersion = async (uri: string) => captured.get(uri) ?? fileVersion(uri);
+		const index = await composition.relations.getOrCompute('documentPostingRegisters', view ?? 'sources', token, async token => {
+			const inputs = new InputGroup();
+			for (const doc of documents) {
+				const version = await fileVersion(doc.object.uri);
+				inputs.record(doc.object.uri, version);
+			}
+			const capturedVersion = async (uri: string) => inputs.versions.get(uri)!;
 			const searches = new Set<string>();
 			const links = new Map<string, MetadataObjectIdentity[]>();
 			let incomingComplete = composition.complete;
@@ -179,12 +200,12 @@ export class MetadataConsumers {
 					incoming.push(group.object);
 				}
 			}
-			return { incomingComplete, links, searches: [...searches] };
+			return { incomingComplete, links, inputs, searches: [...searches] };
 		}, () => true);
 		for (const name of index.searches) { lookup(composition, fileVersion, name); }
-		await Promise.all(documents.map(async (doc, i) => {
-			if (await persistedVersion(doc.object.uri) !== versions[i]) { stale(); }
-		}));
+		const reader = groupOf(fileVersion);
+		if (reader) { reader.include(index.inputs); }
+		else { for (const doc of documents) { await fileVersion(doc.object.uri); } }
 		checkCancellation(token);
 		return index;
 	}

@@ -2,14 +2,14 @@ import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import * as vscode from 'vscode';
 import { roleRightsFileOf } from '../../../shared/objectPaths';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
-import { fileUri, prepareProjectSources, type PreparedProjectSources } from '../sources/project/projectSource';
+import { fileUri } from '../sources/project/projectSource';
 import { createCache, createSourceCache, createWeakCache } from '../cache/cache';
-import { canonicalFileUri } from '../core/identity';
 import { omittedKnownMembers } from '../core/requests/metadataMemberTransport';
-import { assertSavedCanonical, batchFileVersion, freezeSnapshot, persistedVersion, readPersisted, verifyFileVersion } from '../core/sourceVersion';
+import { freezeSnapshot, readSnapshotText } from '../core/sourceVersion';
 import { SourceDataError, sourceError } from '../core/sourceError';
 import { compareText } from '../core/stableIdentity';
-import { selectRoleRights, validRoleRightsSelection } from '../core/metadata/roleRights';
+import { selectRoleRights } from '../core/metadata/roleRights';
+import { isDeepStrictEqual } from 'node:util';
 import { queryNamesSchema, queryReadKey, querySchemaTypes, type QuerySourceRequest } from '../core/requests/querySourceProjection';
 import { metadataRequestKey, roleRequestKey, type MetadataRequest } from '../core/requests/metadataRequest';
 import type {
@@ -22,12 +22,12 @@ import type {
 import type { RuleInput } from '../contracts/rule';
 import type { QueryGroup, QueryGroups, SourceProvider, WorkerBslReadPlan } from '../contracts/sourceProvider';
 
-import type { Dependency, FileVersion, ListProjection, VersionCheck } from '../contracts/inputs';
-import { InputGroup } from './inputGroups';
+import type { Dependency, FileVersion, ListProjection } from '../contracts/inputs';
+import { InputGroup } from '../sources/freshness/inputGroups';
+import { TargetInputs } from '../sources/freshness/inputs';
 
 type ConfigurationRead = { generation: number; version: string; data: Promise<ConfigurationProperties> };
 export type ConfigurationCache = ReturnType<typeof createConfigurationCache>;
-type RelatedFile = { generation: number; version: Promise<string>; missing?: true; snapshot?: Promise<DependencySnapshot> };
 type MetadataReader = { group: InputGroup; fileVersion: FileVersion };
 
 export function createConfigurationCache() {
@@ -46,38 +46,36 @@ async function resource<T>(read: () => Promise<T>): Promise<Resource<T>> {
 export class TargetSources {
 	readonly targetUri: string;
 	readonly configuration?: string;
-	private readonly configurationGeneration: number;
+	private readonly inputs: TargetInputs;
+	private get configurationGeneration() {
+		return this.inputs.known(this.configuration!, this.target.metadata!.configurationVersion!).generation;
+	}
 	private configurationRead?: ConfigurationRead;
 	private detail?: Promise<TargetSnapshot>;
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
-	private inventoryRoots?: Set<string>;
 	private readonly rights = createCache<string, { group: InputGroup; result: Promise<RoleRightsRead> }>();
 	private readonly missingRelated = createCache<string, Set<string>>(() => new Set());
-	private readonly flagInputs = new InputGroup();
+	private readonly flagInputs: InputGroup;
 	private commonModuleFlags?: Promise<CommonModuleFlagsRead>;
-	private prepared?: PreparedProjectSources;
-	private get paths() { return this.prepared ??= prepareProjectSources(this.project); }
-	private readonly related = createCache<string, RelatedFile>();
+	private readonly related = createCache<string, Promise<DependencySnapshot>>();
 	private readonly documentReaders = createWeakCache<object, MetadataReader>(() => this.metadataConsumer());
 	private readonly metadataDependencies = new Map<string, Set<InputGroup>>();
 	private readonly queryReads = createSourceCache<string,
-		{ group: InputGroup; result: Promise<SourceValue>; internal?: false } |
-		{ group: InputGroup; result: Promise<QueryGroup>; internal: true }>();
-	private readonly queryTables = new Map<string, QueryTableSchema>();
+		{ group: InputGroup; types?: InputGroup; result: Promise<SourceValue>; internal?: false } |
+		{ group: InputGroup; types?: InputGroup; result: Promise<QueryGroup>; internal: true }>();
+	private readonly queryTables = new Map<string, { schema: QueryTableSchema; withTypes?: QueryGroup['withTypes'] }>();
 	private readonly metadataReads = createSourceCache<string, { groups: InputGroup[]; result: Promise<SourceValue> }>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
-		private readonly provider: SourceProvider, private readonly generationOf: (uri: string) => number,
+		private readonly provider: SourceProvider, generationOf: (uri: string) => number,
 		private readonly configurations: ConfigurationCache) {
-		this.targetUri = canonicalFileUri(target.uri);
-		this.configuration = target.metadata && canonicalFileUri(fileUri(target.metadata.configurationFile));
-		this.configurationGeneration = this.configuration ? generationOf(this.configuration) : 0;
+		this.inputs = new TargetInputs(project, target, generationOf);
+		this.targetUri = this.inputs.targetUri;
+		this.configuration = this.inputs.configuration;
+		this.flagInputs = new InputGroup(this.inputs);
 	}
 
-	assertSaved(): void {
-		assertSavedCanonical(this.targetUri);
-		if (this.configuration && this.configuration !== this.targetUri) { assertSavedCanonical(this.configuration); }
-	}
+	initialVersion(): Promise<string> { return this.inputs.initialVersion(); }
 
 	issueWorkerBslInput(plan: WorkerBslReadPlan, prefetchTarget: boolean): NonNullable<ExecuteTarget['bslInput']> {
 		this.workerBsl = {};
@@ -88,23 +86,9 @@ export class TargetSources {
 		if (this.workerBsl) { this.workerBsl.receipt = receipt; }
 	}
 
-	private file(uri: string, saved?: (uri: string) => Promise<string>): RelatedFile {
-		return this.related.getOrCompute(uri, () => {
-			assertSavedCanonical(uri);
-			const generation = uri === this.configuration ? this.configurationGeneration : this.generationOf(uri);
-			const schemaVersion = uri === this.configuration ? this.target.metadata?.configurationVersion : undefined;
-			return { generation, version: schemaVersion ? Promise.resolve(schemaVersion) : (saved ?? this.paths.ownedUris().saved)(uri) };
-		});
-	}
-
-	private read(token: vscode.CancellationToken, version: string): Promise<TargetSnapshot> {
+	private read(token: vscode.CancellationToken): Promise<TargetSnapshot> {
 		if (this.workerBsl) { throw new SourceDataError('workerFailed', 'Назначенный BSL-модуль читает Worker.'); }
-		return this.detail ??= this.provider.read(this.project, this.target, token).then(snapshot => {
-			if (snapshot.version !== version || snapshot.uri !== this.target.uri || snapshot.kind !== this.target.sourceKind) {
-				throw new SourceDataError('staleSource', 'Подробные данные не соответствуют снимку цели.');
-			}
-			return freezeSnapshot(snapshot);
-		});
+		return this.detail ??= this.provider.read(this.project, this.target, token).then(freezeSnapshot);
 	}
 
 	private readConfiguration(runToken: vscode.CancellationToken): Promise<ConfigurationProperties> {
@@ -121,35 +105,8 @@ export class TargetSources {
 		return this.configurationRead.data;
 	}
 
-	private metadataConsumer(group = new InputGroup()): MetadataReader {
-		const isRoot = (uri: string) => {
-			this.inventoryRoots ??= new Set(this.paths.roots.map(source => canonicalFileUri(fileUri(source.entry))));
-			return this.inventoryRoots.has(uri);
-		};
-		const reader = (batch: boolean, verify?: VersionCheck) => {
-			let files: ReturnType<PreparedProjectSources['ownedUris']> | undefined;
-			// Не открываем физический набор до окончания присоединённых чтений.
-			const pending = verify && verify !== 'required' && Promise.allSettled(
-				[...verify.expected.keys()].map(uri => this.related.peek(canonicalFileUri(uri))?.version));
-			const saved = async (uri: string) => {
-				if (pending) { await pending; }
-				return (files ??= this.paths.ownedUris()).saved(uri);
-			};
-			return group.reader(async (uri, raw) => {
-				const previous = verify && (this.related.peek(uri) || uri === this.configuration);
-				const file = this.file(uri, batch ? saved : undefined);
-				const initial = file.version.catch(error => {
-					if ((error as NodeJS.ErrnoException).code === 'ENOENT') { file.missing = true; }
-					throw error;
-				});
-				if (!verify) { return initial; }
-				return verifyFileVersion(initial, raw, verify, previous ?
-					() => verify === 'required' ? persistedVersion(uri) : saved(uri) : undefined);
-			}, isRoot);
-		};
-		const fileVersion = reader(false);
-		fileVersion.batch = verify => reader(true, verify);
-		return { group, fileVersion };
+	private metadataConsumer(group = new InputGroup(this.inputs)): MetadataReader {
+		return { group, fileVersion: group.reader() };
 	}
 
 	private documentVersions(snapshot: object, groups: InputGroup[]) {
@@ -178,11 +135,9 @@ export class TargetSources {
 		}
 		const { objectFile } = role.metadata;
 		const pending = this.rights.getOrCompute(role.targetKey, () => {
-			const expected = canonicalFileUri(fileUri(roleRightsFileOf(objectFile)));
-			if (this.paths.sourceForFile(vscode.Uri.parse(expected).fsPath)?.key !== role.sourceKey) {
-				throw new SourceDataError('unsupportedSource', 'Файл прав вне источника роли.');
-			}
-			const group = new InputGroup();
+			const expected = fileUri(roleRightsFileOf(objectFile));
+			this.inputs.resolve(expected, role.sourceKey);
+			const group = new InputGroup(this.inputs);
 			return { group, result: this.readRights(role, expected, token, group) };
 		});
 		groups.push(pending.group);
@@ -196,16 +151,13 @@ export class TargetSources {
 	private async readRights(role: TargetDescriptor, expected: string, token: vscode.CancellationToken, group: InputGroup): Promise<RoleRightsRead> {
 		const { uris } = group;
 		const { fileVersion } = this.metadataConsumer(group);
-		const read = batchFileVersion(fileVersion);
-		if (await read(role.uri) !== role.metadata?.targetVersion) {
-			throw new SourceDataError('staleSource', 'Описание роли изменилось во время чтения.');
-		}
-		try { await read(expected); }
+		let version: string;
+		try { version = await fileVersion(expected); }
 		catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
 			return { snapshot: { status: 'skipped', reason: 'Файл прав роли отсутствует.' }, uris: [...uris] };
 		}
-		const snapshot = await this.provider.readRoleRights!(this.project, role, fileVersion, token);
+		const snapshot = await this.provider.readRoleRights!(this.project, role, fileVersion, token, { uri: expected, version });
 		return { snapshot, uris: [...uris] };
 	}
 
@@ -215,38 +167,28 @@ export class TargetSources {
 		const info = moduleInfo(), uri = commonModuleUri();
 		if (info.kind !== 'common' || !uri) { return { uris: [] }; }
 		const consumer = this.metadataConsumer(this.flagInputs);
-		const initial = batchFileVersion(consumer.fileVersion);
-		try { await initial(uri); }
-		catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-			return { uris: [...consumer.group.uris] };
-		}
-		const flags = await provider.readCommonModuleFlags?.(project, target, info.name, uri, consumer.fileVersion, token, initial);
+		const flags = await provider.readCommonModuleFlags?.(project, target, info.name, uri, consumer.fileVersion, token);
 		return { flags, uris: [...consumer.group.uris] };
 	}
 
-	private queryGroups(group: InputGroup): QueryGroups {
+	private queryGroups(group: InputGroup, types?: MetadataReader): QueryGroups {
+		const prefix = types ? 'group:full:' : 'group:';
 		return {
+			types: types?.fileVersion,
 			peek: async key => {
-				const entry = this.queryReads.peek('group:' + key);
+				const entry = this.queryReads.peek(prefix + key) ?? (types && this.queryReads.peek('group:' + key));
 				if (!entry?.internal) { return; }
-				const files = this.paths.ownedUris();
-				await Promise.all([...entry.group.uris].map(async uri => {
-					const file = this.related.peek(uri)!;
-					const expected = file.missing ? null : await file.version;
-					try {
-						if (await files.saved(uri) === expected) { return; }
-					} catch (error) {
-						if (expected === null && (error as NodeJS.ErrnoException).code === 'ENOENT') { return; }
-						if (error instanceof SourceDataError && error.code === 'dirtySource') { throw error; }
-					}
-					throw new SourceDataError('staleSource', 'Изменился вход схемы запроса.');
-				}));
 				group.include(entry.group);
+				if (entry.types) { types?.group.include(entry.types); }
 				return entry.result;
 			},
-			seedIfAbsent: (key, value) => this.queryReads.seedIfAbsent('group:' + key,
-				() => ({ internal: true, group, result: Promise.resolve(value) })),
+			seedIfAbsent: (key, value) => {
+				const result = Promise.resolve(value);
+				this.queryReads.seedIfAbsent('group:' + key, () => ({ internal: true, group, result }));
+				if (types) {
+					this.queryReads.seedIfAbsent(prefix + key, () => ({ internal: true, group, types: types.group, result }));
+				}
+			},
 		};
 	}
 
@@ -254,24 +196,38 @@ export class TargetSources {
 		const key = queryReadKey(req);
 		const pending = this.queryReads.getOrCompute(key, () => {
 			const consumer = this.metadataConsumer();
+			const types = req.kind === 'readQueryTable' && req.full ? this.metadataConsumer() : undefined;
 			const { project, target, provider } = this;
 			const result = (async (): Promise<SourceValue> => {
 				if (req.kind === 'readQueryTable') {
-					const schema = await provider.readQueryTable?.(project, target, req.name, consumer.fileVersion, token,
-						{ queryGroups: this.queryGroups(consumer.group) });
+					const queryGroups = this.queryGroups(consumer.group, types);
+					const schema = await provider.readQueryTable?.(project, target, req.name, consumer.fileVersion, token, { queryGroups });
+					if (req.full) {
+						const names = queryReadKey({ kind: req.kind, name: req.name });
+						if (req.typesOnly) {
+							const previous = await this.queryReads.peek(names)?.result;
+							if (!previous || !('schema' in previous) || !previous.schema || !schema ||
+								!isDeepStrictEqual(queryNamesSchema(previous.schema), queryNamesSchema(schema))) {
+								throw new SourceDataError('staleSource', 'Изменился состав таблицы запроса.');
+							}
+						}
+						this.queryReads.seedIfAbsent(names, () => ({ group: consumer.group, result: Promise.resolve({ schema }) }));
+					}
 					if (schema) {
-						this.queryTables.set(schema.name.toLowerCase(), schema);
-						for (const nested of schema.nestedTables ?? []) { this.queryTables.set(nested.name.toLowerCase(), nested); }
+						for (const table of [schema, ...schema.nestedTables ?? []]) {
+							this.queryTables.set(table.name.toLowerCase(), { schema: table, withTypes: queryGroups.withTypes });
+						}
 					}
 					return { schema };
 				}
-				const schema = this.queryTables.get(req.table.toLowerCase());
+				const table = this.queryTables.get(req.table.toLowerCase());
+				const schema = table?.schema;
 				const field = schema?.fields.find(field => field.name.toLowerCase() === req.field.toLowerCase());
 				if (!schema || !field) { throw new SourceDataError('workerFailed', 'Поле запроса не принадлежит прочитанной схеме.'); }
-				return await provider.readQueryFieldType?.(project, target, schema, field, consumer.fileVersion, token, consumer) ??
+				return await provider.readQueryFieldType?.(project, target, schema, field, consumer.fileVersion, token, consumer, table?.withTypes) ??
 					{ status: 'skipped', reason: 'Источник типов полей недоступен.' };
 			})();
-			return { group: consumer.group, result };
+			return { group: consumer.group, types: types?.group, result };
 		});
 		if (pending.internal) { throw new SourceDataError('workerFailed', 'Служебный ключ схемы запроса.'); }
 		const value = await pending.result;
@@ -317,22 +273,19 @@ export class TargetSources {
 		return req.kind === 'readMetadataMembers' ? omittedKnownMembers(req, result) : result;
 	}
 
-	async request(req: SourceRequest, token: vscode.CancellationToken, runToken: vscode.CancellationToken,
-		version: string, ruleId?: string): Promise<SourceValue> {
+	async request(req: SourceRequest, token: vscode.CancellationToken, runToken: vscode.CancellationToken, ruleId?: string): Promise<SourceValue> {
 		try {
 			if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 			switch (req.kind) {
-				case 'readTarget': return await this.read(token, version);
+				case 'readTarget': return await this.read(token);
 				case 'readCommonModuleFlags': return await (this.commonModuleFlags ??= this.readCommonModuleFlags(token));
 				case 'decodeBslTarget': {
 					if (!this.workerBsl || this.workerBsl.receipt || this.workerBsl.decodeRequested || !(req.bytes instanceof Uint8Array)) {
 						throw new SourceDataError('workerFailed', 'Worker отправил неожиданный запрос декодирования BSL.');
 					}
 					this.workerBsl.decodeRequested = true;
-					this.assertSaved();
 					const text = await vscode.workspace.decode(req.bytes, { uri: vscode.Uri.parse(this.target.uri) });
 					if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-					this.assertSaved();
 					return { kind: 'decodedBslTarget', text };
 				}
 				case 'readConfiguration': return await this.readConfiguration(runToken);
@@ -344,24 +297,20 @@ export class TargetSources {
 				case 'resolveMetadataType':
 					return await this.requestMetadata(req, token, runToken, ruleId);
 				case 'readRoleRights': {
-					if (req.selection !== undefined && !validRoleRightsSelection(req.selection)) {
-						throw new SourceDataError('workerFailed', 'Некорректный отбор прав роли.');
-					}
 					const result = await this.roleRights(req.object, token);
 					return req.selection ? { ...result, snapshot: selectRoleRights(result.snapshot, req.selection.names) } : result;
 				}
 				case 'readQueryTable':
 				case 'readQueryType': return await this.readQuery(req, token);
 				case 'resolveLocations': {
-					const files = this.paths.ownedUris();
 					const locations = await Promise.allSettled(req.uris.map(async (raw): Promise<[string, string] | undefined> => {
-						const uri = canonicalFileUri(raw);
+						const path = this.inputs.resolve(raw);
+						const { uri } = path;
 						if (uri !== this.targetUri) {
-							const file = this.file(uri, files.saved);
+							const file = this.inputs.file(path);
 							try { await file.version; }
 							catch (error) {
 								if (req.optional && (error as NodeJS.ErrnoException).code === 'ENOENT') {
-									file.missing = true;
 									if (ruleId) { this.missingRelated.getOrCompute(ruleId).add(uri); }
 									return undefined;
 								}
@@ -376,20 +325,22 @@ export class TargetSources {
 					});
 				}
 				case 'readRelated': {
-					const uri = canonicalFileUri(req.uri);
-					if (uri === this.targetUri && this.target.sourceKind === 'bsl') { return await this.read(token, version); }
-					const file = this.file(uri);
-					file.snapshot ??= file.version.then(async initial => Object.freeze({ uri, ...await readPersisted(uri, initial) }));
-					return await file.snapshot;
+					const path = this.inputs.resolve(req.uri);
+					const { uri } = path;
+					if (uri === this.targetUri && this.target.sourceKind === 'bsl') { return await this.read(token); }
+					return await this.related.getOrCompute(uri, async () => {
+						const version = await this.inputs.file(path).version;
+						return Object.freeze({ uri, version, text: await readSnapshotText(uri) });
+					});
 				}
 			}
 		} catch (error) { throw sourceError(error); }
 	}
 
 	async prefetch(inputs: ReadonlySet<RuleInput>, token: vscode.CancellationToken,
-		runToken: vscode.CancellationToken, version: string): Promise<TargetData['prefetched']> {
+		runToken: vscode.CancellationToken): Promise<TargetData['prefetched']> {
 		const [target, configuration] = await Promise.all([
-			inputs.has('target') ? resource(() => this.read(token, version)) : undefined,
+			inputs.has('target') ? resource(() => this.read(token)) : undefined,
 			inputs.has('configuration') && this.target.sourceKind === 'metadata'
 				? resource(() => this.readConfiguration(runToken)) : undefined,
 		]);
@@ -415,6 +366,7 @@ export class TargetSources {
 			const read = this.queryReads.peek(key);
 			if (!read || read.internal) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос семантики.'); }
 			groups.add(read.group);
+			if (read.types) { groups.add(read.types); }
 		}
 		for (const key of pair.usedMetadataReads ?? []) {
 			const read = this.metadataReads.peek(key);
@@ -435,9 +387,9 @@ export class TargetSources {
 				return { uri, ...inventory, version: cached?.version ?? this.target.metadata.configurationVersion,
 					generation: cached?.generation ?? this.configurationGeneration };
 			}
-			const file = this.related.peek(uri);
+			const file = this.inputs.files.get(uri);
 			if (!file) { throw new SourceDataError('workerFailed', 'Worker вернул неизвестную зависимость.'); }
-			return { uri, ...inventory, generation: file.generation, version: file.missing ? null : await file.version };
+			return { uri, ...inventory, generation: file.generation, version: file.value === null ? null : await file.version };
 		}));
 	}
 }

@@ -396,7 +396,8 @@ suite('Code Style: пользовательское правило read-attribut
 		const { project, store } = e;
 		store.setRuleRevisions(project.key, { [definition.id]: settings.revision });
 		const pool = new WorkerPool(path.join(root, 'out/codeStyle/worker.js'), 1);
-		const provider = new BslSourceProvider(new MetadataSourceProvider(createMockExtensionContext(e.root, e.root)));
+		const provider = new BslSourceProvider(new MetadataSourceProvider(createMockExtensionContext(e.root, e.root),
+			key => store.inventoryRevision(key)));
 		const engine = new CodeStyleEngine();
 		const bindings = new Map([[definition.id, { id: definition.id, kind: 'module' as const, definitionRevision: 1,
 			path: scriptPath, fingerprint: fingerprint(scriptPath) }]]);
@@ -436,6 +437,7 @@ suite('Code Style: пользовательское правило read-attribut
 			await pool.start();
 			assert.deepEqual(await run(), [0, 1, 2, 3]);
 			await commonAttribute('DontUse');
+			store.bumpInventory(project.key);
 			assert.equal(store.invalidateUri(commonUri)[0]?.targetUri, canonicalFileUri(moduleUri));
 			assert.deepEqual(store.getIssues({ ruleId: definition.id }), []);
 			assert.deepEqual(await run(), [0, 2, 3]);

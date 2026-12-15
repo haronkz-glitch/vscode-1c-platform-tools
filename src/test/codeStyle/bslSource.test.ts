@@ -8,6 +8,7 @@ import * as vscode from 'vscode';
 import { keyOfPath, stableHash, stableHashParts, targetCompare, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bsl/bslSource';
 import { ensureOwnedUri, fileUri, PreparedProjectSources, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
+import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { environment, type Environment, token } from './helpers';
 suite('Code Style: BSL-источники', () => {
 	let e: Environment;
@@ -25,9 +26,7 @@ suite('Code Style: BSL-источники', () => {
 		const file = await e.write('MixedCase # % Модуль.bsl');
 		const { targets: [target] } = await provider.enumerate(e.project, { files: [fileUri(file)] }, token);
 		const spies = [mock.method(fs, 'readFile'), mock.method(fs, 'realpath'), mock.method(fs, 'stat')];
-		const project = { ...e.project, get layout(): Environment['project']['layout'] {
-			return assert.fail('Подготовка плана не обращается к корням проекта');
-		} };
+		const project = e.project;
 		try {
 			const plan = provider.prepareWorkerBslRead(project, target);
 			assert.deepStrictEqual(plan, { kind: 'bsl-file', fsPath: vscode.Uri.parse(target.uri).fsPath });
@@ -71,7 +70,7 @@ suite('Code Style: BSL-источники', () => {
 		assert.strictEqual(inventory.targets.length, 1);
 		assert.strictEqual(new Set(inventory.targets.map(t => t.targetKey)).size, 1);
 	});
-	test('Список корней строится один раз, логический и физический отбор выполняются отдельно', async () => {
+	test('Отбор BSL определяет владельцев корней один раз без realpath', async () => {
 		const extra = path.join(e.root, 'extension');
 		const extraDir = path.join(extra, 'Ext');
 		const extraFile = path.join(extraDir, 'Module.bsl');
@@ -98,11 +97,8 @@ suite('Code Style: BSL-источники', () => {
 			const result = await scope.run(true, () => provider.enumerate(project, {}, token));
 			assert.ok(result.complete);
 			assert.strictEqual(rootBuilds, 1);
-			const mainModule = vscode.Uri.parse(e.target.uri).fsPath;
-			const expected = [e.dir, path.join(e.dir, 'CommonModules'), path.join(e.dir, 'CommonModules', 'Test'),
-				path.dirname(mainModule), mainModule, extra, extraDir, extraFile].map(keyOfPath).sort();
-			assert.deepStrictEqual(lookups.sort(), expected);
-			assert.deepStrictEqual(realpaths.filter(file => file.endsWith('.bsl')).sort(), [mainModule, extraFile].map(keyOfPath).sort());
+			assert.deepStrictEqual(lookups.sort(), [e.dir, extra].map(keyOfPath).sort());
+			assert.deepStrictEqual(realpaths, []);
 		} finally {
 			owner.mock.restore();
 			realpath.mock.restore();
@@ -203,7 +199,7 @@ suite('Code Style: BSL-источники', () => {
 			const inventory = await provider.enumerate(e.project, { files: [e.target.uri], targetKeys: [e.target.targetKey] }, cancellation.token);
 			assert.strictEqual(inventory.complete, false);
 			assert.deepStrictEqual(inventory.targets, []);
-			assert.strictEqual(resolve.mock.callCount(), 0);
+			assert.ok(resolve.mock.calls.every(call => !String(call.arguments[0]).endsWith('.bsl')));
 		} finally {
 			resolve.mock.restore();
 			cancellation.dispose();
@@ -226,7 +222,7 @@ suite('Code Style: BSL-источники', () => {
 		edit.insert(document.uri, new vscode.Position(0, 0), 'Тестовые данные');
 		assert.ok(await vscode.workspace.applyEdit(edit));
 		try {
-			await assert.rejects(() => provider.read(e.project, initial, token));
+			await assert.rejects(new TargetInputs(e.project, initial, () => 0).initialVersion(), { code: 'dirtySource' });
 		}
 		finally {
 			await document.save();
@@ -248,14 +244,13 @@ suite('Code Style: BSL-источники', () => {
 		assert.deepStrictEqual(inventory.errors.map(err => [err.code, err.sourceKey]), [['bslFileUnavailable', e.target.sourceKey]]);
 		await assert.rejects(() => fs.stat(file));
 	});
-	test('Скрытый файл даёт ошибку безопасного пути, скрытый каталог штатно пропускается', async () => {
+	test('Скрытый файл и скрытый каталог исключены из отбора', async () => {
 		const hiddenFile = await e.write('.Module.bsl');
 		const hiddenDirectoryFile = await e.write('.hidden/Module.bsl');
 		const inventory = await provider.enumerate(e.project, { files: [fileUri(hiddenFile), fileUri(hiddenDirectoryFile)] }, token);
-		assert.strictEqual(inventory.complete, false);
+		assert.strictEqual(inventory.complete, true);
 		assert.deepStrictEqual(inventory.targets, []);
-		assert.deepStrictEqual(inventory.errors.map(error => error.code), ['bslFileUnavailable']);
-		assert.ok(inventory.errors[0].message.includes(vscode.Uri.parse(fileUri(hiddenFile)).fsPath));
+		assert.deepStrictEqual(inventory.errors, []);
 		await assert.rejects(ensureOwnedUri(e.project, fileUri(hiddenFile)), /Путь вне разрешённой области источника/);
 	});
 	test('Ошибка чтения каталога и отмена помечают обход неполным', async () => {
@@ -282,88 +277,6 @@ suite('Code Style: BSL-источники', () => {
 			readdir.mock.restore();
 			cancellation.dispose();
 		}
-	});
-	test('#69: после классификации ссылки обход читает только проверенный каталог', async function () {
-		const link = path.join(e.dir, 'A'), safe = path.join(e.dir, 'Z'), outside = path.join(e.root, 'outside');
-		await fs.mkdir(safe);
-		await fs.mkdir(outside);
-		await fs.writeFile(path.join(outside, 'Forbidden.bsl'), '');
-		const connect = (dir: string) => fs.symlink(dir, link, process.platform === 'win32' ? 'junction' : 'dir');
-		try { await connect(safe); }
-		catch (error) {
-			if (['EPERM', 'EACCES', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) { this.skip(); }
-			throw error;
-		}
-		const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { async apply(method, receiver, args) {
-			const result = await Reflect.apply(method, receiver, args);
-			if (keyOfPath(args[0]) === keyOfPath(safe)) {
-				await fs.unlink(link);
-				await connect(outside);
-			}
-			return result;
-		} }));
-		const read = mock.method(fs, 'readdir');
-		try {
-			const result = await provider.enumerate(e.project, {}, token);
-			assert.deepStrictEqual(result.targets, [e.target]);
-			const dirs = read.mock.calls.map(call => keyOfPath(String(call.arguments[0])));
-			assert.ok(dirs.includes(keyOfPath(safe)));
-			assert.ok(!dirs.includes(keyOfPath(link)) && !dirs.includes(keyOfPath(outside)));
-			assert.strictEqual(stat.mock.calls.filter(call => keyOfPath(String(call.arguments[0])) === keyOfPath(safe)).length, 1);
-		} finally { read.mock.restore(); stat.mock.restore(); }
-		await fs.rm(outside, { recursive: true });
-		await assert.rejects(ensureOwnedUri(e.project, fileUri(path.join(link, 'Unknown.bsl'))), /Не подтверждён/);
-	});
-
-	test('0023: junction не открывает вложенный проект, другой источник или каталог сборки', async function () {
-		const nested = path.join(e.dir, 'nested');
-		const extension = path.join(e.dir, 'extension');
-		const project = { ...e.project, excludedRoots: [nested], layout: { ...e.project.layout,
-			extensions: [{ dir: extension, format: 'designer' as const, name: 'Extension', isExtension: true }] } };
-		for (const name of ['nested', 'extension', 'build']) {
-			await e.write(name + '/Module.bsl');
-			const link = path.join(e.dir, 'alias-' + name);
-			try { await fs.symlink(path.join(e.dir, name), link, process.platform === 'win32' ? 'junction' : 'dir'); }
-			catch (error) {
-				const code = (error as NodeJS.ErrnoException).code ?? '';
-				if (['EPERM', 'EACCES', 'ENOTSUP'].includes(code)) {
-					console.warn('Тест junction пропущен: создание символической ссылки вернуло ' + code);
-					this.skip();
-				}
-				throw error;
-			}
-			const uri = fileUri(path.join(link, 'Module.bsl'));
-			const selection = await provider.enumerate(project, { files: [uri] }, token);
-			assert.strictEqual(selection.complete, false);
-			assert.deepStrictEqual(selection.targets, []);
-			await assert.rejects(provider.read(project, { ...e.target, uri }, token));
-			await assert.rejects(ensureOwnedUri(project, uri));
-		}
-		const inventory = await provider.enumerate(project, {}, token);
-		assert.strictEqual(inventory.complete, false);
-		assert.deepStrictEqual(inventory.targets.map((item) => item.uri).sort(),
-			[e.target.uri, fileUri(path.join(extension, 'Module.bsl'))].sort());
-		for (const [name, destination] of [['alias-loop', e.dir], ['alias-outside', path.dirname(e.root)]]) {
-			await fs.symlink(destination, path.join(e.dir, name), process.platform === 'win32' ? 'junction' : 'dir');
-		}
-		const stats = mock.method(fs, 'stat');
-		try {
-			const unsafe = await provider.enumerate(project, { sourceKeys: [e.target.sourceKey] }, token);
-			assert.strictEqual(unsafe.complete, false);
-			assert.deepStrictEqual(unsafe.targets, [e.target]);
-			assert.ok(unsafe.errors.every(error => error.sourceKey === e.target.sourceKey));
-			assert.ok(unsafe.errors.some(error => error.code === 'bslDirectoryUnsafe' && error.message.includes('цикл')));
-			assert.ok(unsafe.errors.some(error => error.code === 'bslSymlinkUnavailable' && error.message.includes('alias-outside')));
-			const forbidden = [extension, path.join(e.dir, 'alias-extension')].map(keyOfPath);
-			assert.ok(stats.mock.calls.every(call => !forbidden.some(file => keyOfPath(String(call.arguments[0])).startsWith(file))));
-		} finally { stats.mock.restore(); }
-		const ambiguous = { ...project, layout: { ...project.layout, extensions: [...project.layout.extensions,
-			{ dir: path.join(e.dir, 'alias-extension'), format: 'designer' as const, name: 'Alias', isExtension: true }] } };
-		const module = fileUri(path.join(extension, 'Module.bsl'));
-		const aliased = await provider.enumerate(ambiguous, { files: [module] }, token);
-		assert.strictEqual(aliased.complete, false);
-		assert.deepStrictEqual(aliased.targets, []);
-		await assert.rejects(ensureOwnedUri(ambiguous, module), /Символическая ссылка выходит/);
 	});
 	test('0024: новая версия на диске получает новый текст до уведомления открытого редактора', async () => {
 		const uri = vscode.Uri.parse(e.target.uri);

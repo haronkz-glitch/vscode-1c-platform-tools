@@ -7,7 +7,8 @@ import { matchesOriginal, ownership } from './composition/metadataLayers';
 import { loadProjectMetadataTree, MetadataTreeChangedError, type MetadataItemDto, type MetadataSourceDto } from '../../../metadata/metadataTreeService';
 import { ensureMdSparrowRuntime } from '../../../metadata/mdSparrowBootstrap';
 import { runMdSparrowParamsRead, type MdSparrowParams } from '../../../metadata/mdSparrowParams';
-import { batchFileVersion, verifyDescriptorVersion, freezeSnapshot, SourceDataError } from '../../core/sourceVersion';
+import { sourceInputs, type Survey } from '../freshness/inputs';
+import { freezeSnapshot, SourceDataError } from '../../core/sourceVersion';
 import { mdSparrowSchemaFlagFromConfigurationXml, designerXmlVersionToMdSparrowFlag } from '../../../metadata/mdSparrowSchemaVersion';
 import { keyOfPath, stableHash, stableHashParts, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../../core/identity';
 import type {
@@ -16,8 +17,8 @@ import type {
 } from '../../contracts/targets';
 import type { SourceInventory, SourceProvider, SourceSelection } from '../../contracts/sourceProvider';
 import {
-	filePath, fileUri, prepareProjectSources, sameFile, sameOrUnderPathKey,
-	type PreparedProjectSources, type TrustedRoots,
+	filePath, fileUri, sameFile, sameOrUnderPathKey,
+	type PreparedProjectSources,
 } from '../project/projectSource';
 import { RoleRightsSource } from './rights/roleRightsSource';
 import { baseConfiguration, bslSource } from '../project/sourceOwnership';
@@ -30,6 +31,7 @@ import { metadataIdentifier } from '../../core/metadata/metadataPropertySelectio
 import { metadataTargets } from './metadataTargets';
 import { treeRoutes, treeScope, TreeValidationError } from './metadataTreeScope';
 
+type SurveyedInventory = SourceInventory & { readonly surveys?: ReadonlyMap<string, Survey> };
 type Candidate = ReturnType<PreparedProjectSources['resolve']>;
 
 function fallbackExternals(project: ProjectRef, paths: PreparedProjectSources, selected: ReadonlySet<string>): MetadataSourceDto[] {
@@ -79,7 +81,7 @@ export class MetadataSourceProvider implements SourceProvider {
 	private readonly fullInventories = new WeakMap<ProjectRef, {
 		readonly sourceKeys?: ReadonlySet<string>;
 		readonly revision: number;
-		readonly inventory: Promise<SourceInventory>;
+		readonly inventory: Promise<SurveyedInventory>;
 	}>();
 	readonly inventory: MetadataInventory;
 	readonly listMetadata: MetadataComposition['list'];
@@ -101,7 +103,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		this.resolveRole = this.inventory.resolveRole.bind(this.inventory);
 		const rights = new RoleRightsSource(extensionContext, this, inventoryRevision);
 		this.readRoleRights = rights.read.bind(rights);
-		const composition = this.composition = new MetadataComposition(extensionContext, this, inventoryRevision);
+		const composition = this.composition = new MetadataComposition(this, inventoryRevision);
 		const consumers = this.consumers = new MetadataConsumers(this, inventoryRevision);
 		const objects = this.objects = new MetadataObjectSource(this, inventoryRevision);
 		this.listMetadata = composition.list.bind(composition);
@@ -113,6 +115,15 @@ export class MetadataSourceProvider implements SourceProvider {
 	}
 
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
+		if (token.isCancellationRequested || selection.sourceKeys?.length === 0) {
+			return this.readInventory(project, selection, token);
+		}
+		sourceInputs(project).run++;
+		this.fullInventories.delete(project);
+		return this.enumerateSources(project, selection, token);
+	}
+
+	private enumerateSources(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SurveyedInventory> {
 		const revision = this.inventoryRevision(project.key);
 		const inventory = this.readInventory(project, selection, token);
 		if (token.isCancellationRequested || selection.files || selection.targetKeys || selection.allowsTarget) { return inventory; }
@@ -124,7 +135,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		return inventory.finally(() => subscription.dispose());
 	}
 
-	async fullInventoryCovering(project: ProjectRef, sourceKeys: readonly string[], revision: number): Promise<SourceInventory | undefined> {
+	async fullInventoryCovering(project: ProjectRef, sourceKeys: readonly string[], revision: number): Promise<SurveyedInventory | undefined> {
 		const snapshot = this.fullInventories.get(project);
 		const covered = snapshot?.sourceKeys;
 		if (!snapshot || snapshot.revision !== revision || covered && !sourceKeys.every(key => covered.has(key))) { return undefined; }
@@ -134,8 +145,8 @@ export class MetadataSourceProvider implements SourceProvider {
 		return { ...inventory, targets: inventory.targets.filter(target => selected.has(target.sourceKey)) };
 	}
 
-	async sourceInventory(project: ProjectRef, key: string, version: string, revision: number,
-		token: vscode.CancellationToken): Promise<SourceInventory> {
+	async sourceInventory(project: ProjectRef, key: string, version: string | undefined, revision: number,
+		token: vscode.CancellationToken): Promise<SurveyedInventory> {
 		const verify = () => {
 			if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 			if (revision !== this.inventoryRevision(project.key)) { stale(); }
@@ -148,10 +159,10 @@ export class MetadataSourceProvider implements SourceProvider {
 			verify();
 			if (snapshot !== this.fullInventories.get(project)) { continue; }
 			if (inventory?.targets.some(item => item.isSourceRoot && item.sourceKey === key &&
-				item.metadata?.configurationVersion === version)) { return inventory; }
+				(!version || item.metadata?.configurationVersion === version))) { return inventory; }
 			if (!attempt && (!snapshot || snapshot.revision !== revision ||
 				snapshot.sourceKeys?.size === 1 && snapshot.sourceKeys.has(key))) {
-				const result = await this.enumerate(project, { sourceKeys }, token);
+				const result = await this.enumerateSources(project, { sourceKeys }, token);
 				verify();
 				return result;
 			}
@@ -162,7 +173,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		return result;
 	}
 
-	private async readInventory(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
+	private async readInventory(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SurveyedInventory> {
 		if (token.isCancellationRequested) {
 			return { targets: [], revision: '', complete: false, errors: [{ code: 'cancelled', message: 'Отменено.', projectKey: project.key }] };
 		}
@@ -171,17 +182,19 @@ export class MetadataSourceProvider implements SourceProvider {
 		if (selection.sourceKeys?.length === 0) {
 			return { targets, errors, complete: true, revision: stableHash() };
 		}
-		const paths = prepareProjectSources(project);
+		const inputs = sourceInputs(project);
+		const { paths } = inputs;
+		const revision = this.inventoryRevision(project.key);
+		inputs.revision = () => this.inventoryRevision(project.key);
+		const id = inputs.nextSurvey();
 		let selectedKeys = selection.sourceKeys && new Set(selection.sourceKeys);
 		const selected = paths.roots.filter(s => !selectedKeys || selectedKeys.has(s.key));
 		const primary = project.layout.configuration && paths.sourceByEntry(sourceEntry(project.layout.configuration));
 		const routes = treeRoutes(selected, primary);
-		const sources: { dto: MetadataSourceDto; base: string }[] = [];
+		const sources: { dto: MetadataSourceDto; base: string; survey?: Survey }[] = [];
 		const accountedSourceKeys = new Set<string>();
-		const versions = routes.length ? new Map<string, string>() : undefined;
-		let trusted: TrustedRoots;
+		const surveys = new Map<string, Survey>();
 		try {
-			trusted = await paths.trustedRoots();
 			if (!routes.length) {
 				const keys = new Set(selected.map(s => s.key));
 				for (const dto of fallbackExternals(project, paths, keys)) { sources.push({ dto, base: project.root }); }
@@ -189,10 +202,13 @@ export class MetadataSourceProvider implements SourceProvider {
 			for (const route of routes) {
 				if (token.isCancellationRequested) { break; }
 				try {
-					const scope = await treeScope(project, route, paths, trusted);
+					const versions = new Map<string, string>();
+					const scope = await treeScope(project, route, paths);
 					if (token.isCancellationRequested) { break; }
 					const tree = await loadProjectMetadataTree(this.extensionContext, project.root, token, versions, scope);
-					for (const dto of tree.sources) { sources.push({ dto, base: scope.projectRoot }); }
+					const survey = { revision, id, versions, includes: scope.includes, excluded: scope.excluded };
+					for (const root of route.roots) { surveys.set(root.key, survey); }
+					for (const dto of tree.sources) { sources.push({ dto, base: scope.projectRoot, survey }); }
 				} catch (error) {
 					if (error instanceof TreeValidationError) {
 						selectedKeys ??= new Set(selected.map(root => root.key));
@@ -203,12 +219,6 @@ export class MetadataSourceProvider implements SourceProvider {
 						}
 						const remaining = route.roots.filter(root => !error.failures.has(root));
 						if (remaining.length) {
-							// Отбрасываем снимок неудавшегося чтения и заново проверяем только независимые корни.
-							const keys = new Set(route.roots.map(root => root.key));
-							for (const file of versions!.keys()) {
-								const owner = paths.sourceForPathKey(file);
-								if (owner && keys.has(owner.key)) { versions!.delete(file); }
-							}
 							const retry = treeRoutes(remaining, primary);
 							routes.push(...retry.length ? retry : [{ roots: remaining }]);
 						}
@@ -221,7 +231,6 @@ export class MetadataSourceProvider implements SourceProvider {
 					}
 				}
 			}
-			if (routes.length) { trusted = await paths.trustedRoots(trusted); }
 		} catch (error) {
 			return { targets, revision: '', complete: false,
 				errors: [{ code: 'metadataTreeFailed', message: String(error), projectKey: project.key }] };
@@ -231,8 +240,8 @@ export class MetadataSourceProvider implements SourceProvider {
 		}
 		let interrupted = false;
 		const unsupportedSourceKeys: string[] = [];
-		const { push, flush } = metadataTargets(selection, selectedKeys, trusted, versions, targets, errors);
-		for (const { dto: treeSource, base } of sources) {
+		const { push, flush } = metadataTargets(selection, selectedKeys, inputs, surveys, targets, errors);
+		for (const { dto: treeSource, base, survey } of sources) {
 			if (token.isCancellationRequested) { interrupted = true; break; }
 			const sourceFile = treeSource.configurationXmlRelativePath
 				? path.resolve(base, treeSource.configurationXmlRelativePath) : undefined;
@@ -256,6 +265,7 @@ export class MetadataSourceProvider implements SourceProvider {
 				}
 				continue;
 			}
+			const schemaVersion = schemaFlag(treeSource.schemaVersion);
 			let configuration: Candidate | undefined;
 			let rootSource: SourceRef | undefined;
 			const metadataRoot = treeSource.metadataRootRelativePath
@@ -268,9 +278,9 @@ export class MetadataSourceProvider implements SourceProvider {
 			try {
 				if (sourceFile) {
 					configuration = paths.resolve(sourceFile);
-					requirePathSource(configuration);
+					configuration.admit(declaredSource?.key);
 					rootSource = declaredSource;
-					if (!rootSource) { throw new Error('Корень дерева отсутствует в раскладке проекта.'); }
+					if (!rootSource || surveys.get(rootSource.key) !== survey) { throw new Error('Корень дерева отсутствует в раскладке проекта.'); }
 					if (metadataRoot && rootSource && !sameOrUnder(metadataRoot, rootSource.root)) {
 						throw new Error('metadataRootRelativePath вне корня объявленного источника.');
 					}
@@ -278,6 +288,10 @@ export class MetadataSourceProvider implements SourceProvider {
 				if (configuration && rootSource && (rootSource.kind === 'configuration' || rootSource.kind === 'extension')) {
 					accountedSourceKeys.add(rootSource.key);
 					const configFile = configuration.file;
+					const version = survey?.versions.get(configuration.key);
+					if (version && schemaVersion && rootSource.format === 'designer') {
+						inputs.schemas.seedIfAbsent(JSON.stringify([rootSource.key, version]), () => Promise.resolve(schemaVersion));
+					}
 					await push({
 						projectKey: project.key, sourceKey: rootSource.key,
 						targetKey: targetKeyOfPathKey(rootSource, this.kind, configuration.key),
@@ -285,7 +299,7 @@ export class MetadataSourceProvider implements SourceProvider {
 						format: rootSource.format, objectType: rootSource.kind === 'extension' ? 'ConfigurationExtension' : 'Configuration',
 						name: treeSource.label, isSourceRoot: true,
 						metadata: { configurationFile: configFile, objectFile: configFile,
-							schemaVersion: schemaFlag(treeSource.schemaVersion),
+							schemaVersion,
 							schemaSupported: treeSource.schemaSupported },
 					}, configuration);
 				}
@@ -307,7 +321,7 @@ export class MetadataSourceProvider implements SourceProvider {
 					const file = path.resolve(base, item.relativePath);
 					const candidate = paths.resolve(file);
 					source = requirePathSource(candidate);
-					if ((rootSource && source.key !== rootSource.key) ||
+					if (surveys.get(source.key) !== survey || (rootSource && source.key !== rootSource.key) ||
 						(metadataRootKey && !sameOrUnderPathKey(candidate.key, metadataRootKey))) {
 						throw new Error('Metadata-объект находится вне metadataRootRelativePath или принадлежит другому источнику.');
 					}
@@ -319,7 +333,7 @@ export class MetadataSourceProvider implements SourceProvider {
 						uri: fileUri(file), sourceRoot: source.root, format: source.format,
 						objectType: item.objectType, name: item.name, objectBelonging: item.objectBelonging,
 						metadata: { configurationFile: entry.file, objectFile: file,
-							schemaVersion: schemaFlag(treeSource.schemaVersion),
+							schemaVersion,
 							schemaSupported: treeSource.schemaSupported },
 					}, candidate, entry);
 				} catch (error) {
@@ -346,19 +360,27 @@ export class MetadataSourceProvider implements SourceProvider {
 			}, candidate);
 		}
 		await flush();
+		if (!interrupted && !token.isCancellationRequested && this.inventoryRevision(project.key) === revision) {
+			for (const root of selected) {
+				if ((inputs.surveys.get(root.key)?.id ?? 0) > id) { continue; }
+				const survey = surveys.get(root.key);
+				if (survey) { inputs.surveys.set(root.key, survey); }
+				else { inputs.surveys.delete(root.key); }
+			}
+		}
 		const byKey = new Map(targets.map((target) => [target.targetKey, target]));
 		const sorted = [...byKey.values()].sort(targetCompare);
 		const complete = errors.length === 0 && !interrupted;
-		return { targets: sorted, complete, errors, unsupportedSourceKeys, revision: stableHashParts(sorted.map((target) => target.targetKey)) };
+		return { targets: sorted, complete, errors, unsupportedSourceKeys, surveys, revision: stableHashParts(sorted.map((target) => target.targetKey)) };
 	}
 
 	async readCommonModuleFlags(project: ProjectRef, module: TargetDescriptor, name: string, uri: string,
-		fileVersion: FileVersion, token: vscode.CancellationToken, initial = batchFileVersion(fileVersion)) {
-		const paths = prepareProjectSources(project);
+		fileVersion: FileVersion, token: vscode.CancellationToken) {
+		const { paths } = sourceInputs(project);
 		const source = bslSource(project, module, paths);
 		const file = filePath(uri);
 		if (!source || !file || source.kind !== 'configuration' && source.kind !== 'extension') { return undefined; }
-		const local = await this.readCommonModule(project, source, name, file, initial, token, paths);
+		const local = await this.readCommonModule(project, source, name, file, fileVersion, token, paths);
 		if (!local) { return undefined; }
 		let flags = local.flags;
 		if (local.adopted) {
@@ -366,7 +388,7 @@ export class MetadataSourceProvider implements SourceProvider {
 			if (!base) { return undefined; }
 			const baseFile = path.join(base.root, objectFileInDirectory(base.format, COMMON_MODULES_DIRECTORY, name));
 			if (paths.sourceForFile(baseFile)?.key !== base.key) { return undefined; }
-			const original = await this.readCommonModule(project, base, name, baseFile, batchFileVersion(fileVersion), token, paths);
+			const original = await this.readCommonModule(project, base, name, baseFile, fileVersion, token, paths);
 			if (!original) { return undefined; }
 			if (!matchesOriginal(original.uuids, local.references)) { return undefined; }
 			flags = original.flags;
@@ -379,9 +401,9 @@ export class MetadataSourceProvider implements SourceProvider {
 	private async readCommonModule(project: ProjectRef, source: SourceRef, name: string, file: string,
 		fileVersion: FileVersion, token: vscode.CancellationToken, paths: PreparedProjectSources) {
 		const uri = fileUri(file);
-		let configurationVersion: string, targetVersion: string;
+		let targetVersion: string;
+		const configurationVersion = await fileVersion(fileUri(source.entry), { reason: 'version' });
 		try {
-			configurationVersion = await fileVersion(fileUri(source.entry), { reason: 'version' });
 			targetVersion = await fileVersion(uri);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
@@ -404,7 +426,6 @@ export class MetadataSourceProvider implements SourceProvider {
 				item.target.metadata?.targetVersion !== targetVersion || item.target.metadata.configurationVersion !== configurationVersion) {
 				return undefined;
 			}
-			await verifyDescriptorVersion(item.target);
 			evidence = ownership(dto, 'CommonModule', item.target.objectBelonging);
 		}
 		const { explicit, adopted, own, references, uuids } = evidence;
@@ -412,25 +433,34 @@ export class MetadataSourceProvider implements SourceProvider {
 		return matchesOriginal(uuids, []) ? { flags, adopted, references, uuids } : undefined;
 	}
 
-	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken, paths = prepareProjectSources(project)): Promise<TargetSnapshot> {
+	schemaVersion(project: ProjectRef, source: SourceRef, target: TargetDescriptor): string | Promise<string> | undefined {
+		if (source.format !== 'designer') { return; }
+		const metadata = target.metadata!;
+		if (metadata.schemaVersion) { return metadata.schemaVersion; }
+		const external = source.kind === 'processor' || source.kind === 'report';
+		const file = external ? metadata.objectFile : metadata.configurationFile;
+		const version = external ? metadata.targetVersion : metadata.configurationVersion;
+		if (!version) { return mdSparrowSchemaFlagFromConfigurationXml(file); }
+		const key = JSON.stringify([source.key, version]);
+		return sourceInputs(project).schemas.getOrCompute(key, () => mdSparrowSchemaFlagFromConfigurationXml(file));
+	}
+
+	async read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken, paths = sourceInputs(project).paths): Promise<TargetSnapshot> {
 		if (!target.metadata || target.metadata.schemaSupported === false) {
 			throw new SourceDataError('unsupportedSource', 'metadata-цель не поддерживается.');
 		}
-		const file = filePath(target.uri);
-		if (!file) { throw new Error('metadata-цель больше не принадлежит источнику.'); }
-		const source = paths.sourceForFile(file);
-		if (!source || source.key !== target.sourceKey || target.projectKey !== project.key ||
-			!sameFile(target.metadata.objectFile, file) || !sameFile(target.metadata.configurationFile, source.entry)) {
+		const accepted = sourceInputs(project).descriptors.get(target);
+		const file = accepted?.file ?? filePath(target.uri, true);
+		const source = accepted?.source ?? (file && paths.resolve(file).admit(target.sourceKey));
+		if (!source || !file || !accepted && (target.projectKey !== project.key ||
+			!sameFile(target.metadata.objectFile, file) || !sameFile(target.metadata.configurationFile, source.entry))) {
 			throw new Error('metadata-цель больше не принадлежит источнику.');
 		}
-		const files = paths.ownedUris();
-		const version = await verifyDescriptorVersion(target, uri => files.saved(uri, target.sourceKey));
+		const version = target.metadata.targetVersion;
+		if (!version) { throw new SourceDataError('sourceReadFailed', 'Отсутствует версия объекта.'); }
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-		const config = target.metadata.configurationFile;
 		const isRoot = target.isSourceRoot === true;
-		const flagFile = source.kind === 'processor' || source.kind === 'report' ? file : (isRoot ? file : config);
-		const flag = target.metadata.schemaVersion ??
-			await mdSparrowSchemaFlagFromConfigurationXml(flagFile);
+		const flag = await this.schemaVersion(project, source, target);
 		const params: MdSparrowParams = isRoot
 			? { op: 'cf-configuration-properties-get', configurationXml: file, schemaVersion: flag }
 			: { op: 'cf-md-object-get', objectXml: file, schemaVersion: flag };
@@ -439,7 +469,6 @@ export class MetadataSourceProvider implements SourceProvider {
 		const result = await runMdSparrowParamsRead(runtime, params, { cwd: project.root, token });
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		if (result.exitCode !== 0) { throw new Error(result.stderr.trim() || result.stdout.trim() || 'md-sparrow завершился с ошибкой.'); }
-		await verifyDescriptorVersion(target);
 		let dto: unknown;
 		try { dto = JSON.parse(result.stdout) as unknown; }
 		catch { throw new Error('md-sparrow вернул некорректный JSON.'); }
@@ -449,11 +478,11 @@ export class MetadataSourceProvider implements SourceProvider {
 
 	async readConfiguration(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties> {
 		const metadata = target.metadata;
-		const file = filePath(target.uri);
-		const paths = prepareProjectSources(project);
-		const source = file && paths.sourceForFile(file);
+		const { paths, descriptors } = sourceInputs(project);
+		const accepted = descriptors.get(target);
+		const source = accepted?.source ?? (metadata && paths.sourceForFile(metadata.objectFile));
 		if (!metadata || !source || source.key !== target.sourceKey ||
-			(source.kind !== 'configuration' && source.kind !== 'extension') || !sameFile(metadata.configurationFile, source.entry)) {
+			(source.kind !== 'configuration' && source.kind !== 'extension') || !accepted && !sameFile(metadata.configurationFile, source.entry)) {
 			throw new SourceDataError('unsupportedSource', 'У цели нет конфигурационного корня.');
 		}
 		const root: TargetDescriptor = {

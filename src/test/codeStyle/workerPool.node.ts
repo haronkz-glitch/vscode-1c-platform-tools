@@ -516,7 +516,7 @@ for (const metadataFirst of [false, true]) {
 		assert.deepEqual(requests, [['РегистрНакопления', 'Товары', 'Остатки']]);
 		const key = queryReadKey({ kind: 'readQueryTable', name: requests[0] });
 		for (const pair of result.pairs) {
-			assert.deepEqual(pair.usedQueryReads, [key]);
+			assert.deepEqual(pair.usedQueryReads, [key, queryReadKey({ kind: 'readQueryTable', name: requests[0], full: true })]);
 			assert.equal(pair.issues.length, 1);
 			assert.deepEqual(pair.issues[0].location.range, semanticsConsumer.expectedRange);
 			assert.match(pair.issues[0].message, /Неоднозначное поле «Склад».*«А».*«Б»/u);
@@ -882,17 +882,21 @@ test('ID-038-03-0002: неверный ruleId и повторный requestId н
 });
 
 test('a malformed plan or a conflicting Host snapshot is rejected before Worker I/O', { timeout: 15_000 }, async t => {
-	const { pool, file } = await bslScenario(t);
+	const file = path.resolve('guard.bsl');
 	const assignment = directTask(file);
-	for (const bslInput of [null, { kind: 'other', fsPath: file, prefetchTarget: false },
-		{ kind: 'bsl-file', fsPath: 'relative', prefetchTarget: false }, { kind: 'bsl-file', fsPath: file }]) {
-		await assert.rejects(pool.execute({ ...assignment, bslInput } as ExecuteTarget, never, () => never, unexpectedSource),
-			{ code: 'workerFailed', message: /план/ });
+	const invalid = [null, { kind: 'other', fsPath: file, prefetchTarget: false },
+		{ kind: 'bsl-file', fsPath: 'relative', prefetchTarget: false }, { kind: 'bsl-file', fsPath: file }];
+	const tasks = invalid.map(bslInput => ({ ...assignment, bslInput }) as ExecuteTarget);
+	tasks.push({ ...assignment, prefetched: { target: { ok: true, value: snapshot } } });
+	for (const task of tasks) {
+		const pool = open(t, 1, bslEntry);
+		await pool.start();
+		await assert.rejects(pool.execute(task, never, () => never, unexpectedSource), { code: 'workerFailed', message: /план/ });
+		const probe = new Int32Array(assignment.probe);
+		assert.ok(Atomics.load(probe, 2) > 0);
+		assert.equal(Atomics.load(probe, 0), 0);
+		await untilReady(pool);
 	}
-	await assert.rejects(pool.execute({ ...assignment, prefetched: { target: { ok: true, value: snapshot } } },
-		never, () => never, unexpectedSource), { code: 'workerFailed', message: /план/ });
-	assert.equal(Atomics.load(new Int32Array(assignment.probe), 2), 0);
-	assert.equal(pool.restoreAndCountAvailable(), 1);
 });
 
 test('Worker receipt and decode guards reject malformed messages', { timeout: 15_000 }, async t => {

@@ -63,7 +63,7 @@ export async function environment() {
 	};
 	await write('Configuration.xml', '<configuration/>');
 	const file = await write('CommonModules/Test/Ext/Module.bsl');
-	const { targets: [target] } = await new BslSourceProvider().enumerate(project, { files: [fileUri(file)] }, token);
+	const { targets: [target] } = await new BslSourceProvider().enumerate({ ...project }, { files: [fileUri(file)] }, token);
 	const store = new IssueStore();
 	store.setRuleRevisions(project.key, { 'test-a': 'r1', 'test-b': 'r1' });
 	const issue = (id = 'one', ruleId = 'test-a'): Issue => ({ id, ruleId, area: 'bsl', category: 'style', severity: 'warning',
@@ -76,3 +76,13 @@ export async function environment() {
 		cleanup: async () => { store.dispose(); await cleanupTestWorkspace(root); } };
 }
 export type Environment = Awaited<ReturnType<typeof environment>>;
+
+export const readClientFlags: NonNullable<import('../../features/codeStyle/contracts/sourceProvider').SourceProvider['readCommonModuleFlags']> =
+	async (_project, _target, _name, uri, version) => {
+		try { await version(uri); }
+		catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+			throw error;
+		}
+		return { clientManagedApplication: true, clientOrdinaryApplication: false, server: false, externalConnection: false };
+	};

@@ -1,3 +1,4 @@
+import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { environment, deferred } from './helpers';
 import { prepareProjectSources, fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import * as assert from 'node:assert/strict';
@@ -10,7 +11,27 @@ import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { assertSaved, persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 
 suite('Code Style: проверка несохранённых документов', () => {
-	test('#69: saved обнаруживает dirty до и после ожидания, в том числе при отсутствии', async () => {
+	test('#71: первый доступ к связанному файлу учитывает открытую правку, повтор использует факт цели', async () => {
+		const e = await environment();
+		const uri = vscode.Uri.file(await e.write('Related.xml'));
+		const inputs = new TargetInputs(e.project, e.target, () => 3);
+		const path = inputs.resolve(uri.toString());
+		let dirty = true;
+		const docs = mock.getter(vscode.workspace, 'textDocuments', () => dirty ? [{ isDirty: true, uri } as vscode.TextDocument] : []);
+		const stat = mock.method(fs, 'stat');
+		try {
+			assert.throws(() => inputs.file(path), { code: 'dirtySource' });
+			assert.equal(stat.mock.callCount(), 0);
+			dirty = false;
+			const first = inputs.file(path);
+			assert.ok(await first.version);
+			assert.equal(inputs.file(path), first);
+			assert.equal(stat.mock.callCount(), 1);
+			assert.equal(docs.mock.callCount(), 2);
+		} finally { stat.mock.restore(); docs.mock.restore(); await e.cleanup(); }
+	});
+
+	test('Store: saved обнаруживает dirty до и после ожидания, в том числе при отсутствии', async () => {
 		const e = await environment();
 		const paths = prepareProjectSources(e.project);
 		const uri = vscode.Uri.file(await e.write('A.xml'));

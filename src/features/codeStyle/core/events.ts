@@ -26,7 +26,16 @@ const isBsl = (file: string): boolean => /\.bsl$/i.test(file);
 export class CodeStyleEvents implements vscode.Disposable {
 	private readonly subscriptions: vscode.Disposable[] = [];
 	private readonly projects: EventProjects;
-	private readonly versions = new Map<string, string>();
+	private readonly versions = new Map<string, { version: string | null; sequence: number }>();
+	private sequence = 0;
+
+	versionsAfterStart() {
+		const start = this.sequence;
+		return (uri: string) => {
+			const fact = this.versions.get(uri);
+			return fact && fact.sequence > start ? fact.version : undefined;
+		};
+	}
 	private readonly existence = new Map<string, boolean | 'created'>();
 	private readonly reads = new Map<string, { created: boolean; wasDeleted: boolean; inventoryBumped: boolean }>();
 	private readonly fileWork = new Set<{ uri: string; path: string; projects: Set<string>; unresolved: boolean; layout: boolean }>();
@@ -42,7 +51,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		private readonly scheduler: ScanScheduler,
 		onSettingsChanged: (event: SettingsChangedEvent) => void,
 		private readonly modes?: CheckModeProjects,
-		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number) => Promise<InventorySlice>
+		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version?: string) => Promise<InventorySlice>
 	) {
 		this.projects = new EventProjects(rules, settings, store, scheduler,
 			(uri, created) => { void this.changedFile(uri, created); }, uri => this.deleted(uri), onSettingsChanged, modes, known => {
@@ -257,7 +266,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		let inventoryBumped = previous?.inventoryBumped === true;
 		if (firstCreate) {
 			this.existence.set(id, addedDescriptor ? 'created' : true);
-			if (inInventory && !this.versions.has(id) && (wasDeleted || !this.store.knownSourceVersion(id))) {
+			if (inInventory && !this.versions.get(id)?.version && (wasDeleted || !this.store.knownSourceVersion(id))) {
 				this.store.bumpInventory(known.project.key);
 				inventoryBumped = true;
 			}
@@ -276,7 +285,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (this.disposed || this.reads.get(id) !== read) { return; }
 			let active = stillActive();
 			if (!active && !data && !this.store.tracksUri(id)) { return; }
-			const recorded = this.versions.get(id) ?? (wasDeleted ? undefined : this.store.knownSourceVersion(id));
+			const recorded = this.versions.get(id)?.version ?? (wasDeleted ? undefined : this.store.knownSourceVersion(id));
 			if (wasDeleted || addedDescriptor) { this.existence.set(id, true); }
 			if (!reverted && !addedDescriptor && recorded === version) { return; }
 			// Metadata edits can change the inventory of a source even when its entry file keeps its name.
@@ -291,7 +300,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 				}
 				if (confirm || change && this.store.needsInventory(change)) {
 					try {
-						slice = await this.refine(known.project, data, revision);
+						slice = await this.refine(known.project, data, revision, root === id ? version : undefined);
 						if (await fileFingerprint(uri.fsPath) !== version || revision !== this.store.inventoryRevision(known.project.key) ||
 							this.projects.owner(uri.fsPath) !== known ||
 							this.store.sourceScope.snapshot(data.projectKey).generation(data.key) !== generation ||
@@ -302,7 +311,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 					if (change) { change = { ...change, current: slice, uncertain: !slice?.complete }; }
 				}
 			}
-			this.versions.set(id, version);
+			this.versions.set(id, { version, sequence: ++this.sequence });
 			const gitMode = known && this.modes?.isChanges(known.project.key);
 			let dependents = this.store.applyFileChange(() => {
 				if (known && active && kind && owner) {
@@ -371,7 +380,6 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (this.disposed || uri.scheme !== 'file') { return; }
 		const id = canonicalFileUri(uri.toString());
 		if (!this.rules.list().length) { this.clearDirty(id); return; }
-		this.versions.delete(id);
 		const waiting = this.clearDirty(id);
 		const known = this.projects.owner(uri.fsPath);
 		if (known && this.projects.bindingChanged(known, uri.fsPath)) { return; }
@@ -385,6 +393,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (data || kind || this.store.tracksUri(id)) {
 			if (this.existence.get(id) === false) { return; }
 			this.existence.set(id, false);
+			this.versions.set(id, { version: null, sequence: ++this.sequence });
 			this.reads.delete(id);
 			for (const work of this.fileWork) { if (work.uri === id) { this.fileWork.delete(work); } }
 			let current: InventorySlice | undefined;
@@ -504,8 +513,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 			known.directoryErrors.delete(id);
 			if (!(stat.type & vscode.FileType.Directory)) { return; }
 			const version = JSON.stringify(['directory', stat.ctime, stat.mtime]);
-			if (this.versions.get(id) === version) { return; }
-			this.versions.set(id, version);
+			if (this.versions.get(id)?.version === version) { return; }
+			this.versions.set(id, { version, sequence: ++this.sequence });
 			this.existence.set(id, true);
 			if (!sources.length) { this.projects.refresh({ projects: true, files: [uri.fsPath] }); return; }
 			const active = activeSources();

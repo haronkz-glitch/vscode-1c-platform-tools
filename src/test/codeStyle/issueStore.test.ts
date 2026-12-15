@@ -116,20 +116,18 @@ suite('Code Style: хранилище', () => {
 		assert.deepStrictEqual(store.getIssues().map(i => i.id), ['a', 'b']);
 	});
 
-	for (const change of [{ ownership: ['Adopted'] }, { runtimeRevision: 2 }]) {
-		test('Локальный список не подтверждается при смене ' + Object.keys(change)[0], async () => {
-			const { source, root, ticket, projection } = await observed();
-			const object = { kind: 'Catalog', name: 'Cars', fullName: 'Catalog.Cars', displayName: 'Справочник.Cars',
-				sourceKey: source.key, targetKey: 'cars', uri: fileUri(await e.write('Catalogs/Cars.xml')) };
-			const list = { ...projection('Catalog'), objects: [object], ownership: ['Own'], runtimeRevision: 1 };
-			const input = await ticket('test-a', [{ reason: 'kind', kind: 'Catalog', local: true }], 1, [list]);
-			assert.ok(await e.store.commit(input, [e.issue()]));
-			const confirm = e.store.rootConfirmation(root, e.project.key)!;
-			const affected = confirm({ version: 'new', complete: true, list: () => ({ ...list, ...change }), lookup: () => [] });
-			assert.deepStrictEqual(affected.map(pair => pair.ruleId), ['test-a']);
-			assert.deepStrictEqual(e.store.getIssues(), []);
-		});
-	}
+	test('Локальный список не подтверждается при смене ownership', async () => {
+		const { source, root, ticket, projection } = await observed();
+		const object = { kind: 'Catalog', name: 'Cars', fullName: 'Catalog.Cars', displayName: 'Справочник.Cars',
+			sourceKey: source.key, targetKey: 'cars', uri: fileUri(await e.write('Catalogs/Cars.xml')) };
+		const list = { ...projection('Catalog'), objects: [object], ownership: ['Own'] };
+		const input = await ticket('test-a', [{ reason: 'kind', kind: 'Catalog', local: true }], 1, [list]);
+		assert.ok(await e.store.commit(input, [e.issue()]));
+		const confirm = e.store.rootConfirmation(root, e.project.key)!;
+		const affected = confirm({ version: 'new', complete: true, list: () => ({ ...list, ownership: ['Adopted'] }), lookup: () => [] });
+		assert.deepStrictEqual(affected.map(pair => pair.ruleId), ['test-a']);
+		assert.deepStrictEqual(e.store.getIssues(), []);
+	});
 
 	test('Появление необязательного файла до приёма и рассогласование пропуска до watcher', async () => {
 		const { store } = e;

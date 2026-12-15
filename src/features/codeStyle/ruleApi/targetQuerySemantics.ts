@@ -14,7 +14,7 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 	type Analysis = { readonly facts?: readonly QuerySemanticFact[]; readonly reads: Set<string>; readonly result: Promise<QuerySemanticAnalysisResult> };
 	const analyses = createSourceCache<string, Analysis>();
 	const data = createSourceCache<string, Promise<SourceValue>>();
-	const fullTables = new Set<string>();
+	const readyTables = new Set<string>();
 	const directBindings: QueryDirectBindings = new WeakMap();
 
 	function direct(ruleId: string, syntax: () => Promise<QueryAnalysisResult>, request: Request): Analysis {
@@ -22,32 +22,29 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 		const full = request === 'full';
 		const reads = new Set<string>();
 		const read = (req: QuerySourceRequest) => {
-			const readKey = queryReadKey(req);
-			reads.add(readKey);
-			const cacheKey = req.kind === 'readQueryTable' ? `${readKey}:${req.full ? 'full' : 'names'}` : readKey;
-			return data.getOrCompute(cacheKey, () => {
-				let result: Promise<SourceValue> | undefined;
-				if (req.kind === 'readQueryTable' && !req.full && fullTables.has(readKey)) {
-					result = data.peek(`${readKey}:full`)?.then(value => {
-						const { schema } = value as QueryTableRead;
-						return { schema: schema && freezeSnapshot(queryNamesSchema(schema)) };
-					});
-				}
-				if (req.kind === 'readQueryTable' && req.full) {
-					result = data.peek(`${readKey}:names`)?.then(async value => {
-						const { schema } = value as QueryTableRead;
-						if (!schema) { return value; }
-						const { types } = await source(ruleId, { ...req, typesOnly: true }) as QueryTableRead;
-						if (!types) { throw new Error('Host не подтвердил объявленные типы прочитанной схемы.'); }
-						return { schema: freezeSnapshot(restoreQuerySchemaTypes(schema, types)) };
-					});
-				}
-				if (!result) { result = source(ruleId, req).then(freezeSnapshot); }
-				if (req.kind === 'readQueryTable' && req.full) {
-					result.then(() => fullTables.add(readKey), () => undefined);
-				}
-				return result;
+			const key = queryReadKey(req);
+			if (req.kind !== 'readQueryTable') {
+				reads.add(key);
+				return data.getOrCompute(key, () => source(ruleId, req).then(freezeSnapshot));
+			}
+			const names = queryReadKey({ kind: req.kind, name: req.name });
+			const full = queryReadKey({ ...req, full: true });
+			reads.add(names);
+			const pending = data.getOrCompute(key, async () => {
+				const previous = req.full ? data.peek(names) : readyTables.has(full) && data.peek(full);
+				if (!previous) { return freezeSnapshot(await source(ruleId, req)); }
+				const { schema } = await previous as QueryTableRead;
+				if (!schema) { return { schema }; }
+				if (!req.full) { return { schema: freezeSnapshot(queryNamesSchema(schema)) }; }
+				const { types } = await source(ruleId, { ...req, typesOnly: true }) as QueryTableRead;
+				if (!types) { throw new Error('Host не подтвердил объявленные типы прочитанной схемы.'); }
+				return { schema: freezeSnapshot(restoreQuerySchemaTypes(schema, types)) };
 			});
+			return req.full ? pending.then(value => {
+				readyTables.add(full);
+				if ('schema' in value && value.schema) { reads.add(full); }
+				return value;
+			}) : pending;
 		};
 		const result = syntax().then(model => {
 			if (request === 'base') { return analyzeQuerySemantics(model, token); }

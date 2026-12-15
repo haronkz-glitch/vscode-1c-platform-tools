@@ -119,7 +119,10 @@ suite('Code Style #53: поиск колонок и повторные набо�
 			} else {
 				assert.equal((await full()).status, 'ready');
 				assert.deepEqual(calls, ['names', 'typesOnly', 'typesOnly']);
-				assert.deepEqual(reads, new Set([queryReadKey({ kind: 'readQueryTable', name: items.split('.') })]));
+				const table = { kind: 'readQueryTable' as const, name: items.split('.') };
+				const expected = new Set([queryReadKey(table)]);
+				expected.add(queryReadKey({ ...table, full: true }));
+				assert.deepEqual(reads, expected);
 			}
 		});
 	}
@@ -138,7 +141,10 @@ suite('Code Style #53: поиск колонок и повторные набо�
 				const reads = new Set<string>();
 				const result = await analyze('test', async () => parsed, reads, full ? { metadata: true } : { facts: ['nameProblems'] });
 				assert.equal(result.status, 'ready');
-				assert.deepEqual(reads, new Set([queryReadKey({ kind: 'readQueryTable', name: items.split('.') })]));
+				const table = { kind: 'readQueryTable' as const, name: items.split('.') };
+				const expected = new Set([queryReadKey(table)]);
+				if (fullFirst && full) { expected.add(queryReadKey({ ...table, full: true })); }
+				assert.deepEqual(reads, expected);
 			}
 			assert.equal(calls, 1);
 		}

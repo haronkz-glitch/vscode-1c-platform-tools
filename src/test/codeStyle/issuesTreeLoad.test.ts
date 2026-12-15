@@ -1,3 +1,4 @@
+import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -92,7 +93,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		const effective = settings.read(e.root);
 		settings.safeRead = () => ({ settings: { ...effective, maxConcurrency: 8 } });
 		const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-			vscode, '../../../shared/logger': { logger }, './identity': identity, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
+			vscode, '../../../shared/logger': { logger }, './identity': identity, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 			'./gitCoverage': gitCoverage,
 			'./issueStore': { IssueStore },
 			'../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => e.project },

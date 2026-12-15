@@ -1,3 +1,4 @@
+import { createHostCache } from '../../features/codeStyle/cache/hostCache';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -39,7 +40,7 @@ async function roleSource(e: Environment, rightsUri: string) {
 		movements.push(extra.fullName, objects[0].fullName);
 		return e.write(other.targetKey + '.xml', 'changed');
 	};
-	return { source, snapshot, reads, objects, extra, documents, change };
+	return { source, snapshot, reads, documents, change };
 }
 
 suite('Code Style #53: входящие связи на одной цели роли', () => {
@@ -64,13 +65,15 @@ suite('Code Style #53: входящие связи на одной цели ро
 			const engine = new CodeStyleEngine();
 			await pool.start();
 			let sequence = 0;
-			const excess: number[] = [];
 			for (const worker of [false, true]) {
-				const { source, snapshot, reads, objects, extra, documents, change } = await roleSource(e, rightsUri);
+				const { source, snapshot, reads, documents, change } = await roleSource(e, rightsUri);
 				let builds = 0;
-				const get = snapshot.relations.getOrCompute;
-				const indexes = mock.method(snapshot.relations, 'getOrCompute', (...[key, stamp, active, read, reusable]: Parameters<typeof get>) =>
-					get(key, stamp, active, token => { builds++; return read(token); }, reusable));
+				const watchIndex = () => {
+					const get = snapshot.relations.getOrCompute;
+					return mock.method(snapshot.relations, 'getOrCompute', (...[key, stamp, active, read, reusable]: Parameters<typeof get>) =>
+						get(key, stamp, active, token => { builds++; return read(token); }, reusable));
+				};
+				let indexes = watchIndex();
 				const stats = mock.method(requireFile('node:fs/promises') as typeof import('node:fs/promises'), 'stat');
 				const docStats = () => stats.mock.calls.filter(call => /cf-Document\./iu.test(String(call.arguments[0]))).length;
 				try {
@@ -90,18 +93,23 @@ suite('Code Style #53: входящие связи на одной цели ро
 						for (const pair of pairs) {
 							assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
 							assert.deepEqual(pair.unchecked ?? [], []);
-							const expected: string[] = pair.ruleId === audit.id ? [...objects.map(item => item.uri), target.uri, rightsUri]
-								: [extra.uri, objects[0].uri];
+							const expected = pair.ruleId === audit.id ? [rightsUri] : [];
+							const lookups = pair.dependencies.flatMap(dep => dep.usages?.filter(usage => usage.reason === 'lookup') ?? []);
+							assert.ok(lookups.length);
 							assert.deepEqual(new Set(pair.dependencies.map(dep => dep.uri)),
 								new Set([...documents, ...expected.map(canonicalFileUri), canonicalFileUri(fileUri(configurationFile))]));
 						}
 						assert.equal(pairs[0].issues.length, (count - Number(linked)) * 2);
 						assert.equal(builds, Number(phase === 'cold' || linked));
 						assert.equal(reads.length, phase === 'cold' ? documents.length : Number(linked));
-						assert.ok(checks >= documents.length, 'Счётчик stat должен видеть документы этой цели');
-						// Принадлежность и проверка индекса, при построении ещё и группы, затем свойства только регистраторов.
-						if (checks > documents.length * (2 + builds) + count + Number(linked)) { excess.push(checks); }
-						if (phase === 'stale') { await change(); }
+						assert.equal(checks, phase === 'cold' || linked ? documents.length : 0);
+						if (phase === 'stale') {
+							await change();
+							indexes.mock.restore();
+							snapshot.relations = createHostCache();
+							indexes = watchIndex();
+							snapshot.consumers = new WeakMap();
+						}
 						stats.mock.resetCalls();
 						const publish = performance.now();
 						for (const pair of pairs) {
@@ -117,7 +125,6 @@ suite('Code Style #53: входящие связи на одной цели ро
 					}
 				} finally { stats.mock.restore(); indexes.mock.restore(); }
 			}
-			assert.deepEqual(excess, [], 'Повторный stat документов для разных регистров');
 		} finally { await pool.dispose(); await e.cleanup(); }
 	});
 });

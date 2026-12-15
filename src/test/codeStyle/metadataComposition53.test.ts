@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises';
 import { sourceCalls } from './sourceCalls';
 import { TargetSources, createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
 import { filePath } from '../../features/codeStyle/sources/project/projectSource';
@@ -29,7 +28,7 @@ suite('Code Style #53: состав и связи', () => {
 	setup(async () => { e = await environment(); });
 	teardown(async () => e.cleanup());
 
-	test('#69: исходящие связи разделяют проверку соседних регистров до чтения многослойной группы', async () => {
+	test('#71: исходящие связи читают только многослойный регистр', async () => {
 		const { provider, add } = await fixture(e);
 		const c = 'AccumulationRegister.C', d = 'AccumulationRegister.D';
 		await add(sale, { document: { registerRecords: [a, b, c, d] } });
@@ -48,13 +47,13 @@ suite('Code Style #53: состав и связи', () => {
 				host['metadataConsumer']().fileVersion, token);
 			assert.ok(result.status === 'ready');
 			assert.deepEqual(result.objects.map(object => object.fullName), [a, b, c, d]);
-			assert.deepEqual(phases, [2, 4, 4]);
-			assert.equal(calls.roots(), 5);
-			assert.deepEqual(registers.map(reg => calls.stat(filePath(reg.uri)!)), [1, 1, 2, 1]);
+			assert.deepEqual(phases, [0, 0, 0]);
+			assert.equal(calls.roots(), 0);
+			assert.deepEqual(registers.map(reg => calls.stat(filePath(reg.uri)!)), [0, 0, 1, 0]);
 		} finally { calls.restore(); }
 	});
 
-	test('#69: наборы слоёв и входящих документов, обязательное повторное чтение регистра', async () => {
+	test('#71: входящие связи переиспользуют версии документов и индекс состава', async () => {
 		const { provider, snapshot, add } = await fixture(e);
 		const docs = await Promise.all([add(sale, {}), add(sale, {}, 'x'), add('Document.Other', {})]);
 		const register = await add(a, {});
@@ -63,20 +62,22 @@ suite('Code Style #53: состав и связи', () => {
 		const calls = sourceCalls();
 		try {
 			await provider.composition.readGroup(e.project, snapshot, snapshot.byKey.get(docs[0].targetKey)!, reader, token);
-			assert.equal(calls.roots(), 1);
-			assert.deepEqual(docs.map(doc => calls.stat(filePath(doc.uri)!)), [2, 2, 0]);
+			assert.equal(calls.roots(), 0);
+			assert.deepEqual(docs.map(doc => calls.stat(filePath(doc.uri)!)), [1, 1, 0]);
 			const other = host()['metadataConsumer']().fileVersion;
 			const incoming = () => provider.consumers.relations(e.project, e.target, a, relation, 'incoming', other, token);
 			calls.reset();
 			assert.equal((await incoming()).status, 'ready');
-			assert.equal(calls.roots(), 3);
-			assert.deepEqual(docs.map(doc => calls.real(filePath(doc.uri)!)), [1, 1, 1]);
-			assert.equal(calls.stat(filePath(register.uri)!), 1);
-			await fs.unlink(filePath(register.uri)!);
-			calls.reset();
-			await assert.rejects(incoming(), { code: 'sourceReadFailed' });
 			assert.equal(calls.roots(), 0);
-			assert.equal(calls.stat(filePath(register.uri)!), 1);
+			assert.deepEqual(docs.map(doc => calls.stat(filePath(doc.uri)!)), [1, 1, 1]);
+			assert.equal(calls.stat(filePath(register.uri)!), 0);
+			calls.reset();
+			assert.equal((await incoming()).status, 'ready');
+			assert.deepEqual(calls.stats(e.root), []);
+			const another = host()['metadataConsumer']();
+			assert.equal((await provider.consumers.relations(e.project, e.target, a, relation, 'incoming', another.fileVersion, token)).status, 'ready');
+			assert.deepEqual(docs.map(doc => calls.stat(filePath(doc.uri)!)), [0, 0, 0]);
+			assert.ok(docs.every(doc => another.group.uris.has(canonicalFileUri(doc.uri))));
 		} finally { calls.restore(); }
 	});
 
@@ -141,17 +142,14 @@ suite('Code Style #53: состав и связи', () => {
 				snapshot.byKey.set(name, { target: item.target, object: { ...owner, kind, name, fullName: kind + '.' + name, targetKey: name } });
 			}
 			provider.composition.snapshot = async () => snapshot;
-			const all = Array.from(snapshot.byKey, ([, value]) => value);
-			const ordinary = all.filter(({ object }) => object.kind === 'CommonAttribute');
-			const accounts = all.filter(({ object }) => object.kind === 'CommonAttribute' || object.kind === 'ChartOfAccounts');
-			assert.deepEqual([ordinary.length, accounts.length], [200, 280]);
+			let neighbors;
 			for (let i = 1; i <= count; i++) {
 				const accounting = i % 10 === 0;
 				const result = await provider.consumers.queryObjects(e.project, e.target, accounting ? register : sale, version, token, {});
-				const expected = accounting ? accounts : ordinary;
 				assert.ok(result);
-				assert.equal(result.dependencies.length, expected.length);
-				result.dependencies.forEach((value, j) => assert.equal(value, expected[j]));
+				neighbors ??= result.neighbors;
+				assert.equal(result.neighbors, neighbors);
+				assert.equal(result.common, undefined);
 			}
 			assert.deepEqual(selection(), [1, 20_000]);
 		}
@@ -165,7 +163,7 @@ suite('Code Style #53: состав и связи', () => {
 		const query = (name: string) => provider.consumers.queryObjects(e.project, e.target, name, version, token, {});
 		assert.equal(await query(a), undefined);
 		assert.deepEqual(selection(), [0, 0]);
-		assert.deepEqual((await query(sale))?.dependencies, []);
+		assert.equal((await query(sale))?.common, undefined);
 		assert.deepEqual(selection(), [1, 3]);
 
 		const layered = await fixture(e);
@@ -184,7 +182,7 @@ suite('Code Style #53: состав и связи', () => {
 			if (changed) { await e.write(adopted.targetKey + '.xml', '<changed/>'); }
 			layered.checks.length = layered.reads.length = 0;
 			const result = await read();
-			assert.deepEqual(result?.dependencies.map(item => item.object.uri), expected);
+			assert.deepEqual([...result!.common!.values()].flatMap(group => group?.layers.map(layer => layer.item.object.uri)), expected);
 			assert.deepEqual(layered.checks, expected);
 			if (changed) { assert.deepEqual(layered.reads, [adopted.targetKey]); }
 		}
@@ -371,7 +369,7 @@ suite('Code Style #53: состав и связи', () => {
 		await add(a, {}); await add(b, {});
 		await add('Document.Other', { document: { registerRecords: [] } });
 		const outgoing = await provider.readMetadataRelations(e.project, e.target, sale, relation, 'outgoing', version, token);
-		assert.deepEqual([checks.length, reads.length], [4, 2]);
+		assert.deepEqual([checks.length, reads.length], [2, 2]);
 		assert.ok(outgoing.status === 'ready' && outgoing.complete);
 		const props = await provider.readMetadataProperties(e.project, e.target, sale, version, token);
 		assert.ok(props.status === 'ready' && props.complete);
@@ -460,12 +458,12 @@ suite('Code Style #53: состав и связи', () => {
 			{ select: 'types', names: ['Recorder'] }), /test failure/u);
 		let first;
 		for (const name of ['Recorder', 'Регистратор']) {
-			checks.length = 0;
-			const result = await provider.readMetadataMembers(e.project, e.target, a, undefined, version, token,
+			const reader = new TargetSources(e.project, e.target, provider, () => 0, createConfigurationCache())['metadataConsumer']();
+			const result = await provider.readMetadataMembers(e.project, e.target, a, undefined, reader.fileVersion, token,
 				{ metadataTarget }, { select: 'types', names: [name] });
 			assert.ok(result.status === 'ready' && 'select' in result && result.select === 'types');
 			const type = result.fields[0].alternatives[0].member?.type;
-			assert.deepEqual([type?.complete, type?.alternatives.map(value => value.object?.fullName), checks.includes(doc.uri),
+			assert.deepEqual([type?.complete, type?.alternatives.map(value => value.object?.fullName), reader.group.uris.has(canonicalFileUri(doc.uri)),
 				!!snapshot.relations.peekReady('documentPostingRegisters')], [true, [sale], true, true]);
 			first ??= type;
 			assert.equal(type, first);
@@ -493,7 +491,7 @@ suite('Code Style #53: состав и связи', () => {
 		assert.deepEqual([checks.length, reads.length], [4, 2]);
 		checks.length = 0;
 		await provider.readMetadataRelations(e.project, e.target, b, relation, 'incoming', uri => version(uri), token, consumer);
-		assert.deepEqual([checks.includes(doc.uri), checks.length, reads.length], [true, 3, 2]);
+		assert.deepEqual([checks.includes(doc.uri), checks.length, reads.length], [true, 2, 2]);
 	});
 
 	test('На одной цели входящие разных снимков и узкие запросы не обмениваются зависимостями', async () => {
@@ -528,7 +526,7 @@ suite('Code Style #53: состав и связи', () => {
 		}));
 		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
 			{ composed: effective, local: effective, narrow: effective }, token, () => 0);
-		const expected = [[base, layer, other, second], [base, second], [base, layer, first, second]];
+		const expected = [[base, layer, other], [base], [base, layer, first]];
 		assert.deepEqual(pairs.map(pair => pair.status), ['completed', 'completed', 'completed']);
 		assert.deepEqual(pairs.map(pair => new Set(pair.dependencies.map(dep => dep.uri))),
 			expected.map(objects => new Set([canonicalFileUri(fileUri(snapshot.roots[0].entry)), ...objects.map(object => canonicalFileUri(object.uri))])));
