@@ -19,7 +19,8 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { sameProjectRoot } from '../../shared/workspaceProjects';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { issuedTicket, unusedContextMethods, effective, environment, token, type Environment } from './helpers';
+import { deferred, issuedTicket, unusedContextMethods, effective, environment, token, within, type Environment } from './helpers';
+import { scalarFixture } from './queryNameFixture';
 import { ruleCancellation } from './ruleCancellation';
 
 const root = path.resolve(__dirname, '../../..');
@@ -86,7 +87,7 @@ suite('Code Style: пользовательское правило read-attribut
 			}))] : fields;
 		};
 		const cancellation = ruleCancellation(token);
-		const metadata = new TargetMetadata(target, async (_ruleId, request) => {
+		const metadata = new TargetMetadata(target, scalarFixture(async (_ruleId, request) => {
 			switch (request.kind) {
 				case 'readMetadataOwner': return ownerObject ? { status: 'ready', complete: true, object: ownerObject } : skipped;
 				case 'readMetadataMembers': {
@@ -114,7 +115,7 @@ suite('Code Style: пользовательское правило read-attribut
 				}
 				default: return assert.fail('Неожиданный запрос метаданных ' + request.kind);
 			}
-		}).forRule(script.id, new Set(), new Set(), cancellation.checkCancellation, promise => promise, false);
+		})).forRule(script.id, new Set(), new Set(), cancellation.checkCancellation, promise => promise, false);
 		return {
 			...unusedContextMethods,
 			moduleInfo: () => ({ kind: 'other' }),
@@ -151,7 +152,7 @@ suite('Code Style: пользовательское правило read-attribut
 
 	test('Объявляет пользовательское правило BSL, ошибку производительности и стандарт №496', () => {
 		const { rule, execution } = exportedRule(script);
-		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.2.2', '0.9.40-rev9']);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.2.3', '0.9.40-rev9']);
 		assert.deepEqual(rule.requires, ['analyzeBsl', 'moduleInfo', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation']);
 		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultSeverity, execution],
@@ -294,7 +295,80 @@ suite('Code Style: пользовательское правило read-attribut
 			'    Значение = Ссылка.Код;',
 			'КонецПроцедуры',
 		];
-		await assertIssues(lines, [[1, 'Код'], [8, 'Код']], contextFor(lines, [catalog, other], owner));
+		const context = contextFor(lines, [catalog, other], owner);
+		const calls: string[][] = [];
+		const grouped = await assertIssues(lines, [[1, 'Код'], [8, 'Код']], { ...context, metadata: {
+			...context.metadata, resolveMembers(items) {
+				calls.push(items.map(item => item.type.alternatives[0].object!.name + '.' + item.name));
+				return context.metadata.resolveMembers!(items);
+			},
+		} });
+		assert.deepEqual(calls.filter(group => group.length > 1), [['Контрагенты.код', 'Организации.код']]);
+		const legacy = contextFor(lines, [catalog, other], owner);
+		assert.deepEqual(await script.check({ ...legacy, metadata: { ...legacy.metadata, resolveMembers: undefined } }), grouped);
+		const missing = ['Значение = ЭтотОбъект.ОднаИзСсылок.ИНН;'];
+		await assertIssues(missing, [], contextFor(missing, [catalog, other], owner));
+	});
+
+	test('#79: смешанный шаг ждёт тип ссылки из менеджера и целиком использует resolveMember', async () => {
+		const lines = [
+			'Если Условие Тогда',
+			'    Ссылка = ЭтотОбъект.Партнер;',
+			'Иначе',
+			'    Ссылка = Справочники.Организации.НайтиПоКоду("1");',
+			'КонецЕсли;',
+			'Значение = Ссылка.Код;',
+		];
+		const owner = { ...catalog, name: 'Владелец', attributes: [attribute('Партнер', ['cfg:CatalogRef.Контрагенты'])] };
+		const context = contextFor(lines, [catalog, { ...catalog, name: 'Организации' }], owner);
+		const started = deferred<void>(), release = deferred<void>();
+		const reads: string[] = [];
+		const result = assertIssues(lines, [[5, 'Код']], { ...context, metadata: {
+			...context.metadata,
+			resolveMembers: () => assert.fail('Смешанный шаг нельзя объединять'),
+			async resolveType(description) {
+				if ('representation' in description && description.representation === 'reference') {
+					started.resolve();
+					await release.promise;
+				}
+				return context.metadata.resolveType(description);
+			},
+			resolveMember(type, name) {
+				if (name === 'код') { reads.push(type.alternatives[0].object!.name); }
+				return context.metadata.resolveMember(type, name);
+			},
+		} });
+		try {
+			await within(Promise.race([started.promise, result]));
+			assert.deepEqual(reads, ['Контрагенты']);
+		} finally { release.resolve(); }
+		await result;
+		assert.deepEqual(reads, ['Контрагенты', 'Организации']);
+	});
+
+	test('#79: при завершении B → A последняя причина A, первая ошибка B', async () => {
+		const lines = ['Значение = ЭтотОбъект.Ссылка.Код;'];
+		const owner = { ...catalog, name: 'Владелец', attributes: [
+			attribute('Ссылка', ['cfg:CatalogRef.А', 'cfg:CatalogRef.Б']),
+		] };
+		for (const reject of [false, true]) {
+			const context = contextFor(lines, ['А', 'Б'].map(name => ({ ...catalog, name })), owner);
+			const run = async () => script.check({ ...context, metadata: {
+				...context.metadata, resolveMembers(items) {
+					if (items.length !== 2) { return undefined; }
+					const gates = items.map(() => deferred<void>());
+					queueMicrotask(() => { gates[1].resolve(); gates[0].resolve(); });
+					return items.map(async ({ type }, i) => {
+						await gates[i].promise;
+						const reason = type.alternatives[0].object!.name;
+						if (reject) { throw new Error(reason); }
+						return { status: 'skipped' as const, reason };
+					});
+				},
+			} });
+			if (reject) { await assert.rejects(run(), { message: 'Б' }); }
+			else { assert.deepEqual(await run(), { issues: [], unchecked: [{ code: 'metadata-member-unknown', reason: 'А' }] }); }
+		}
 	});
 
 	test('После ветвей препроцессора повторно использует владельца и сохраняет текст цепочки без комментария', async () => {

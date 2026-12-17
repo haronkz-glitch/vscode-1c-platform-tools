@@ -140,7 +140,7 @@ class SelectResolver {
 		const pendingJoins: PendingJoin[] = [];
 		const sources: Source[] = [];
 		const dependencies: PossibleSourceIds[] = [];
-		const implicit = this.metadata && await queryImplicitSources(branch, this.metadata.loadSchema, this.checkCancellation);
+		const implicit = this.metadata && await queryImplicitSources(branch, this.metadata.loadKnownSchemas, this.checkCancellation);
 		for (const source of implicit?.sources.length ? implicit.sources : branch.sources) {
 			await this.source(source, sources, pendingJoins, bindings, dependencies, outer ?? inherited, [], !branch.sources.length, branch);
 		}

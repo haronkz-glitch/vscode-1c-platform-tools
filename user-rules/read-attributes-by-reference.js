@@ -5,7 +5,7 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.2.2',
+	version: '1.2.3',
 	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['analyzeBsl', 'moduleInfo', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation'],
 	id: 'read-attributes-by-reference',
@@ -45,7 +45,7 @@ const documentation = `Правило проверяет каждый шаг ц�
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.2.2. Записи и ранние выходы в циклах и попытках определяются без повторного обхода токенов.`;
+const changes = `Версия 1.2.3. Для уже известных вариантов типа реквизиты запрашиваются одной группой.`;
 //#endregion
 
 //#region Типы значений и менеджеры
@@ -345,7 +345,11 @@ async function check(context) {
 		if (!/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name)) { return undefined; }
 		const type = await resolvedType(value);
 		if (!type) { return undefined; }
-		const result = await context.metadata.resolveMember(type, name);
+		return acceptMemberResult(await context.metadata.resolveMember(type, name));
+	}
+
+	/** @param {import('../docs/code-style-authoring/code-style').MetadataResolvedMemberResult} result */
+	function acceptMemberResult(result) {
 		checkCancellation();
 		if (result.status !== 'ready' || !result.member.presenceComplete) {
 			unavailable(result.status === 'ready' ? result.incomplete : undefined,
@@ -387,15 +391,25 @@ async function check(context) {
 	 * @returns {Promise<{ confirmed: boolean, next: Values }>}
 	 */
 	async function member(values, name) {
-		/** @param {Variant} value @returns {Promise<{ referenceAttribute?: boolean, next?: Values }>} */
-		async function resolveVariant(value) {
+		function knownMembers() {
+			if (!context.metadata.resolveMembers || !/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name)) { return undefined; }
+			const items = [];
+			for (const value of values) {
+				if ((value.mode !== 'ref' && value.mode !== 'object' && value.mode !== 'row') || !value.type) { return undefined; }
+				items.push({ type: value.type, name });
+			}
+			return context.metadata.resolveMembers(items);
+		}
+		const pending = knownMembers();
+		/** @param {Variant} value @param {number} index @returns {Promise<{ referenceAttribute?: boolean, next?: Values }>} */
+		async function resolveVariant(value, index) {
 			if (value.mode === 'structure') { return { next: value.fields.get(name) }; }
 			if (value.mode === 'unknown') {
 				for (const reason of value.reasons ?? []) { unavailable(reason, 'Состав типа не подтверждён.'); }
 				return {};
 			}
 			if (value.mode !== 'ref' && value.mode !== 'object' && value.mode !== 'row') { return {}; }
-			const member = await metadataMember(value, name);
+			const member = pending ? acceptMemberResult(await pending[index]) : await metadataMember(value, name);
 			return member ? { referenceAttribute: value.mode === 'ref' && member.kind !== 'table',
 				next: await fieldValues(member.type, member.rowType) } : {};
 		}

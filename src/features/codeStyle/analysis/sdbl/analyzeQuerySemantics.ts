@@ -40,7 +40,7 @@ export async function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: 
 	for (const queryPackage of syntax.model.packages) {
 		if (metadata) {
 			const tables = explicitTables.getOrCompute(queryPackage, () => explicitTableNames(queryPackage, checkCancellation));
-			for (const table of tables) { await metadata.loadSchema(table); }
+			await metadata.loadKnownSchemas(tables);
 		}
 		packages.push(await analyzePackage(queryPackage, checkCancellation, selected, metadata));
 	}

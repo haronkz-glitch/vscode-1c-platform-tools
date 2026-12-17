@@ -24,12 +24,14 @@ const files = {
 		before('instance.lastTaskId = assignment.taskId;', "P.msg('assign', assignment, task.target.sourceKind);");
 		before("post({ ...assignment, type: 'execute'", "P.msg('send', assignment);");
 		before('if (instance.active?.id === msg.taskId)', "P.msg(msg.type === 'sourceRequest' ? 'receive' : 'result', msg);");
-		before('post(response);', "P.msg('reply', response);");
+		before('post(response);', `P.msg('reply', response, response.ok ?
+			(response.value?.kind === 'knownBatchResult' ? response.value.items.filter(item => !item.ok).map(item => item.code === 'cancelled') : []) :
+			response.error.code === 'cancelled');`);
 		before('finish(undefined, result);', "P.msg('done', msg);");
 	},
 	'workers/workerTransport': ({ before }) => {
 		before('const { task, taskId } = msg;', "P.msg('begin', msg);");
-		before("post({ ...assignment, type: 'sourceRequest'", "P.msg('ask', assignment, ruleId, request.kind, requestId);");
+		before("post({ ...assignment, type: 'sourceRequest'", "P.msg('ask', assignment, ruleId, request.kind === 'readKnownBatch' ? [request.items[0].kind, request.items.length] : request.kind, requestId);");
 		before('const read = pending.get(response.requestId);', "P.msg('answer', response);");
 		before("post({ ...assignment, type: 'result'", "P.msg('return', assignment);");
 	},
@@ -38,6 +40,12 @@ const files = {
 		before('if (timing) { timing.localReadMs', "P.span('bsl.read', reading);");
 		before('let text = tryDecodeUtf8Bom', 'const decoding = P.time();');
 		replace('let text = tryDecodeUtf8Bom(bytes);', "let text = tryDecodeUtf8Bom(bytes); P.span('bsl.decode', decoding);");
+	},
+	'analysis/sdbl/queryMetadata': ({ before }) => {
+		before('for (let i = 0; i < tables.length;)', "if (readSchema.known) P.count('logical.readQueryTable', tables.length);");
+	},
+	'ruleApi/metadataApi': ({ before }) => {
+		before('const batch = new KnownBatch();', "P.count('logical.readMetadataMembers', plans.length);");
 	},
 	'execution/targetRunner': ({ before, replace }) => {
 		before('const cancellation = ruleToken(ruleId);', 'const checking = P.time();');

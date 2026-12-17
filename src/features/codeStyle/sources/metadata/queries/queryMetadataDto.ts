@@ -233,12 +233,3 @@ export function fieldDefinition(table: QueryTableSchema | undefined, owner: Meta
 	if (matches?.length !== 1 || !declareType(matches[0]).entries.length) { return; }
 	return { ...matches[0], compositions: table.typeCompositions };
 }
-
-export function queryTableMatches(schema: QueryTableSchema, name: readonly string[]): boolean {
-	const russian = schema.name.toLowerCase().split('.');
-	const english = schema.nameEn?.toLowerCase().split('.');
-	return russian.length === name.length && name.every((part, i) => {
-		const key = part.toLowerCase();
-		return key === russian[i] || key === english?.[i];
-	});
-}

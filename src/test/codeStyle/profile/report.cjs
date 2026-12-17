@@ -81,6 +81,14 @@ function markdown(data) {
 				Object.entries(op).filter(([k]) => k.startsWith('byRule.') === byRule).map(([k, v]) =>
 					[k.replace(/^byRule\./, ''), v.count, ...[v.sum, v.p95, v.max, v.union, v.external, v.enumeration].map(ms)]));
 		}
+		if (data.batches) {
+			lines.push('## Пакетные чтения', '',
+				'Логические позиции включают попадания в кэш и повторы. Промахи — позиции в отправленных пакетах. ' +
+				'Ошибки и отмены считаются по позициям. Открытое ожидание суммируется по конвертам и может перекрываться с работой CPU.', '');
+			table(['Вид', 'Логические', 'Попадания/повторы', 'Промахи', 'Worker → Host', 'Host → Worker', '1', '2', '3+', 'Макс.',
+				'Ошибки', 'Отмены', 'Открыто, мс'], Object.entries(data.batches).map(([kind, v]) =>
+				[kind, v.logical, v.hits, v.items, v.sent, v.replies, v.one, v.two, v.many, v.max, v.errors, v.cancelled, ms(v.openMs)]));
+		}
 		lines.push('## Повторное использование', '', 'Подготовлено полей — ' + data.members.prepared + ', отдано позиций — ' + data.members.returned +
 			'. Гистограмма показывает, сколько ключей встретилось N раз.', '');
 		for (const [title, v] of [['Группа, секция и представление', data.members], ['Слои composeQueryTables', data.compositions]]) {

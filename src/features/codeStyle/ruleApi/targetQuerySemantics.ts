@@ -1,3 +1,5 @@
+import type { ReadQuerySchema } from '../analysis/sdbl/queryTableSchema';
+import { KnownBatch } from '../core/requests/knownBatch';
 import { analyzeQuerySemantics } from '../analysis/sdbl/analyzeQuerySemantics';
 import { QUERY_SEMANTIC_FACTS, type QuerySemanticAnalysisResult, type QuerySemanticFact, type QuerySemanticOptions } from '../analysis/sdbl/semanticTypes';
 import { combineQueryFacts, withoutNameProblems } from '../analysis/sdbl/combineQueryFacts';
@@ -21,7 +23,7 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 		const facts = typeof request === 'string' ? undefined : request;
 		const full = request === 'full';
 		const reads = new Set<string>();
-		const read = (req: QuerySourceRequest) => {
+		const read = (req: QuerySourceRequest, batch?: KnownBatch) => {
 			const key = queryReadKey(req);
 			if (req.kind !== 'readQueryTable') {
 				reads.add(key);
@@ -29,11 +31,11 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 			}
 			const names = queryReadKey({ kind: req.kind, name: req.name });
 			const full = queryReadKey({ ...req, full: true });
-			reads.add(names);
+			if (!batch) { reads.add(names); }
 			if (req.full) { reads.add(full); }
 			const pending = data.getOrCompute(key, async () => {
 				const previous = req.full ? data.peek(names) : readyTables.has(full) && data.peek(full);
-				if (!previous) { return freezeSnapshot(await source(ruleId, req)); }
+				if (!previous) { return freezeSnapshot(await (batch ? batch.add(req) : source(ruleId, req))); }
 				const { schema } = await previous as QueryTableRead;
 				if (!schema) { return { schema }; }
 				if (!req.full) { return { schema: freezeSnapshot(queryNamesSchema(schema)) }; }
@@ -49,7 +51,22 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 		};
 		const result = syntax().then(model => {
 			if (request === 'base') { return analyzeQuerySemantics(model, token); }
-			const table = async (name: readonly string[]) => (await read({ kind: 'readQueryTable', name, ...(full && { full: true }) }) as QueryTableRead).schema;
+			const table: ReadQuerySchema = async (name: readonly string[]) => (await read({ kind: 'readQueryTable', name, ...(full && { full: true }) }) as QueryTableRead).schema;
+			if (!full) {
+				table.known = tables => {
+					const batch = new KnownBatch();
+					const pending = tables.map(name => {
+						const req = { kind: 'readQueryTable', name } as const;
+						const result = read(req, batch) as Promise<QueryTableRead>;
+						return async () => {
+							reads.add(queryReadKey(req));
+							return (await result).schema;
+						};
+					});
+					void batch.send(source, ruleId);
+					return pending;
+				};
+			}
 			const type = async (schema: NonNullable<QueryTableRead['schema']>, field: NonNullable<QueryTableRead['schema']>['fields'][number]) => {
 				if (!schema.owner) { return undefined; }
 				const value = await read({ kind: 'readQueryType', table: schema.name, field: field.name }) as MetadataResolvedTypeResult;

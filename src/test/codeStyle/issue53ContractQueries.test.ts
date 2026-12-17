@@ -7,7 +7,7 @@ import type { QueryColumnDetail } from '../../features/codeStyle/analysis/sdbl/r
 import { queryNamesSchema, queryReadKey, querySchemaTypes } from '../../features/codeStyle/core/requests/querySourceProjection';
 import { SourceDataError } from '../../features/codeStyle/core/sourceError';
 import type { RequestSource } from '../../features/codeStyle/core/requests/targetData';
-import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
+import { scalarQueryFixture } from './queryNameFixture';
 import { deferred } from './helpers';
 import { balance, items, queryModule, readSchema, token, uri } from './queryNameFixture';
 
@@ -41,7 +41,7 @@ suite('Code Style #53: поиск колонок и повторные набо�
 			const row = Array.from({ length: size }, (_, i) => i + ' КАК П' + i).join(', ');
 			const parsed = await syntax(`ВЫБРАТЬ ${row} ПОМЕСТИТЬ ВТ ОБЪЕДИНИТЬ ВСЕ ВЫБРАТЬ ${row};
 ВЫБРАТЬ ${row} ДОБАВИТЬ ВТ; ВЫБРАТЬ * ИЗ ВТ`);
-			const analyze = targetQuerySemantics(token, async () => assert.fail('Запрос метаданных'));
+			const analyze = scalarQueryFixture(token, async () => assert.fail('Запрос метаданных'));
 			const result = await analyze('columns', async () => parsed, new Set(), { facts: ['selects'] });
 			assert.equal(result.status, 'ready');
 			const columns = result.packages[0].selects?.at(-1)?.columns.details;
@@ -67,10 +67,10 @@ suite('Code Style #53: поиск колонок и повторные набо�
 			};
 			for (const fact of ['conditions', 'selects', 'memberAccesses', 'expressionBindings'] as const) {
 				let passes = 0;
-				const analyze = targetQuerySemantics(token, serve);
+				const analyze = scalarQueryFixture(token, serve);
 				const run = async (facts: QuerySemanticFact[], cold = false) => {
 					const reads = new Set<string>();
-					const invoke = cold ? targetQuerySemantics(token, serve) : analyze;
+					const invoke = cold ? scalarQueryFixture(token, serve) : analyze;
 					const result = await invoke('test', async () => { if (!cold) { passes++; } return parsed; }, reads, { facts });
 					assert.equal(result.status, 'ready');
 					assert.equal(result.packages.length, 1);
@@ -97,7 +97,7 @@ suite('Code Style #53: поиск колонок и повторные набо�
 			assert.ok(schema);
 			const error = new SourceDataError(code, code);
 			const calls: string[] = [];
-			const analyze = targetQuerySemantics(token, async (_, req) => {
+			const analyze = scalarQueryFixture(token, async (_, req) => {
 				assert.equal(req.kind, 'readQueryTable');
 				if (!req.full) {
 					calls.push('names');
@@ -131,7 +131,7 @@ suite('Code Style #53: поиск колонок и повторные набо�
 		const parsed = await syntax(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н`);
 		for (const fullFirst of [true, false]) {
 			let calls = 0;
-			const analyze = targetQuerySemantics(token, async (_, req) => {
+			const analyze = scalarQueryFixture(token, async (_, req) => {
 				assert.equal(req.kind, 'readQueryTable');
 				assert.equal(!!req.full, fullFirst);
 				calls++;
@@ -156,7 +156,7 @@ suite('Code Style #53: поиск колонок и повторные набо�
 		assert.ok(schema);
 		const started = deferred<void>(), release = deferred<void>();
 		let calls = 0;
-		const analyze = targetQuerySemantics(token, async (_, req) => {
+		const analyze = scalarQueryFixture(token, async (_, req) => {
 			assert.equal(req.kind, 'readQueryTable');
 			calls++;
 			if (!req.full) { return { schema: queryNamesSchema(schema) }; }

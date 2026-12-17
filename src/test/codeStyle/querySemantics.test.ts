@@ -16,7 +16,7 @@ import type { QueryDirectBindings } from '../../features/codeStyle/analysis/sdbl
 import { QUERY_SEMANTIC_FACTS, type QueryMetadataAnalysisResult, type QuerySemanticAnalysisResult,
 	type QuerySemanticFact } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { QueryCondition, QueryFieldBinding } from '../../features/codeStyle/analysis/sdbl/resolution/sourceResolutionTypes';
-import { analyzeNames, balance, conflicts, goods, itemRef, items, pairedSources, partnerRef,
+import { scalarQueryFixture, analyzeNames, balance, conflicts, goods, itemRef, items, pairedSources, partnerRef,
 	partners, queryLiteral, queryModule, rangeText, readSchema, turnovers, uri } from './queryNameFixture';
 import { readVirtualTableFixture } from './virtualTableFiltersFixture';
 
@@ -134,7 +134,7 @@ suite('Code Style: семантика запросов', () => {
 				return result;
 			} });
 			const calls: string[] = [];
-			const analyze = targetQuerySemantics(token, async (id, req) => {
+			const analyze = scalarQueryFixture(token, async (id, req) => {
 				assert.equal(req.kind, 'readQueryTable');
 				calls.push(id + ':' + req.name.join('.'));
 				return { schema: { ...schema, fields } };
@@ -524,6 +524,71 @@ suite('Code Style: семантика запросов', () => {
 		const complete = await analyzeNames(`ВЫБРАТЬ Н.Отсутствует ИЗ ${items} КАК Н`);
 		assert.deepEqual(complete.pkg.nameProblems!.map(problem => problem.kind), ['not-found']);
 	});
+
+	test('#79: явные и неявные схемы сохраняют источники, диапазоны, привязки и версии #78', async () => {
+		const baseline = createHash('sha256');
+		for (const [query, ...expected] of [
+			[`${items}.Код, ${items}.Наименование, ${partners}.Код КАК Партнер`, [items, partners]],
+			[`${items}.Код, Catalog.Номенклатура.Code`, [items]],
+			[`Справочник.Нет.Код, Справочник.Нет.Имя, ${partners}.Код`, ['Справочник.Нет', partners]],
+			['1'], [`${items}.Код ИЗ ${items}`, [items]],
+			['* ИЗ Document.Поставка.Товары КАК Т, Документ.Поставка КАК Д', ['Документ.Поставка']],
+			['* ИЗ Справочник.А, Справочник.Б, Справочник.В', ['Справочник.В', 'Справочник.Б', 'Справочник.А']],
+			['Справочник.А.Код, Справочник.Б.Код, Справочник.В.Код', ['Справочник.А', 'Справочник.Б', 'Справочник.В']],
+			[`* ИЗ Документ.Поставка, Catalog.Номенклатура, ${partners}; ВЫБРАТЬ * ИЗ Catalog.Номенклатура КАК Н, ${items}`,
+				[items], [partners, 'Документ.Поставка']],
+			[`* ИЗ ${items}; ВЫБРАТЬ ${partners}.Код, Catalog.Номенклатура.Code, Документ.Поставка.Номер`, [items], [partners, 'Документ.Поставка']],
+		] as const) {
+			const text = queryModule('ВЫБРАТЬ ' + query);
+			const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+			const groups: string[][] = [];
+			const analyze = targetQuerySemantics(token, async (id, req) => {
+				assert.equal(id, 'test');
+				assert.equal(req.kind, 'readKnownBatch');
+				const names = req.items.map(item => {
+					assert.equal(item.kind, 'readQueryTable');
+					return item.name.join('.');
+				});
+				groups.push(names);
+				return { kind: 'knownBatchResult', settledOrder: [...names.keys()].reverse(),
+					items: await Promise.all(names.map(async name => ({ ok: true as const, value: { schema: await readSchema(name.split('.')) } }))) };
+			});
+			const load = async () => syntax;
+			await analyze('base', load, new Set(), { facts: [] });
+			assert.equal(groups.length, 0);
+			const reads = new Set<string>();
+			const result = await analyze('test', load, reads, { facts: ['nameProblems'] });
+			baseline.update(JSON.stringify(result));
+			assert.deepEqual([...reads], expected.flat().map(name => 'table:' + name.toLowerCase()));
+			await analyze('cached', load, new Set(), { facts: ['conditions'] });
+			assert.deepEqual(groups, expected, query);
+		}
+		// Полная выдача скалярного targetQuerySemantics из cfaf1f39.
+		assert.equal(baseline.digest('hex'), '60fdfefbb5279134a7279664b5d55d8cce646700d30d2d6a81e4bab01cb4294d');
+	});
+
+	for (const query of ['* ИЗ Catalog.C, Catalog.B, Catalog.A', 'Catalog.A.Code, Catalog.B.Code, Catalog.C.Code']) {
+		test('#79: ошибка B сохраняет префикс зависимостей и повтор только B — ' + query, async () => {
+			const text = queryModule('ВЫБРАТЬ ' + query);
+			const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+			const calls: string[][] = [];
+			const analyze = targetQuerySemantics(token, async (_, req) => {
+				assert.equal(req.kind, 'readKnownBatch');
+				const names = req.items.map(item => { assert.equal(item.kind, 'readQueryTable'); return item.name[1]; });
+				calls.push(names);
+				return { kind: 'knownBatchResult', settledOrder: [...names.keys()].reverse(),
+					items: names.map(name => name === 'B' && calls.length === 1 ?
+						{ ok: false, code: 'sourceReadFailed', message: 'B' } : { ok: true, value: { schema: undefined } }) };
+			});
+			const reads = new Set<string>();
+			const run = () => analyze('test', async () => syntax, reads, { facts: ['nameProblems'] });
+			await assert.rejects(run(), { code: 'sourceReadFailed', message: 'B' });
+			assert.deepEqual([...reads], ['table:catalog.a', 'table:catalog.b']);
+			assert.equal((await run()).status, 'ready');
+			assert.deepEqual([...reads], ['table:catalog.a', 'table:catalog.b', 'table:catalog.c']);
+			assert.deepEqual(calls, [['A', 'B', 'C'], ['B']]);
+		});
+	}
 
 	test('R35 S05: полные пути без ИЗ связываются с одним экземпляром на объект и сохраняют границу строк', async () => {
 		const { pkg } = await analyzeNames(`ВЫБРАТЬ ${items}.Код, ${items}.Наименование, ${partners}.Код КАК Партнер ПОМЕСТИТЬ ВТ`);

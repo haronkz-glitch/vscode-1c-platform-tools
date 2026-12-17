@@ -36,7 +36,10 @@ export interface QueryTableSchema {
 	readonly nestedTablesComplete?: boolean;
 }
 
-export type ReadQuerySchema = (name: readonly string[]) => Promise<QueryTableSchema | undefined>;
+export type ReadQuerySchema = {
+	(name: readonly string[]): Promise<QueryTableSchema | undefined>;
+	known?(tables: readonly (readonly string[])[]): readonly (() => Promise<QueryTableSchema | undefined>)[];
+};
 
 export function queryNameKey(name: QueryName): string {
 	return name.segments.map(part => part.text.toLowerCase()).join('.');
@@ -48,4 +51,13 @@ export function queryTableNameKey(name: readonly string[]): string {
 
 export function isQueryTableObjectKind(name: string): boolean {
 	return queryTableObjectKind(name) !== undefined;
+}
+
+export function queryTableMatches(schema: QueryTableSchema, name: readonly string[]): boolean {
+	const russian = schema.name.toLowerCase().split('.');
+	const english = schema.nameEn?.toLowerCase().split('.');
+	return russian.length === name.length && name.every((part, i) => {
+		const key = part.toLowerCase();
+		return key === russian[i] || key === english?.[i];
+	});
 }

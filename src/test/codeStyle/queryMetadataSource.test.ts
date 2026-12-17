@@ -24,6 +24,7 @@ import { metadataSource, type Item } from '../../features/codeStyle/sources/meta
 import * as ownership from '../../features/codeStyle/sources/project/sourceOwnership';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import * as definitionInputs from '../../features/codeStyle/sources/metadata/queries/queryDefinitionInputs';
+import * as queryTableSchema from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
 import * as dto from '../../features/codeStyle/sources/metadata/queries/queryMetadataDto';
 import * as composition from '../../features/codeStyle/sources/metadata/queries/queryMetadataComposition';
 import type { QueryMetadataSource } from '../../features/codeStyle/sources/metadata/queries/queryMetadataSource';
@@ -98,7 +99,7 @@ async function querySource(e: Environment, dictionary?: {
 	await survey();
 	const subject = await loadSubject<{ QueryMetadataSource: typeof QueryMetadataSource }>('sources/metadata/queries/queryMetadataSource.ts', {
 		'node:path': path, '../../../../../shared/objectPaths': paths,
-		'../../../core/sourceError': errors, '../../../cache/cache': caches,
+		'../../../analysis/sdbl/queryTableSchema': queryTableSchema, '../../../core/sourceError': errors, '../../../cache/cache': caches,
 		'../../../core/identity': identity, '../../freshness/inputs': freshness, '../../project/projectSource': projects,
 		'../../project/sourceOwnership': ownership, '../composition/metadataEffectiveProperties': effectiveProperties,
 		'../metadataInventory': { metadataSource },
@@ -244,6 +245,49 @@ suite('Code Style: совместное чтение схем запросов',
 			await e.write('ChartsOfAccounts/Test.xml');
 			state.revision++;
 			await assert.rejects(source.request(request(main.name + '.Other'), token, token), { code: 'staleSource' });
+		});
+	}
+
+	for (const size of [1, 3, 19, 20]) {
+		test('#79: Host возвращает один ответ на ' + size + ' схем, отмена при 20', async () => {
+			const stop = new vscode.CancellationTokenSource();
+			const gates = Array.from({ length: size }, () => deferred<void>());
+			const started: number[] = [];
+			const host = new TargetSources(e.project, e.target, {
+				kind: 'bsl', read: async () => assert.fail(), enumerate: async () => assert.fail(),
+				readQueryTable: async (_, __, name) => {
+					const i = Number(name[1].slice(1));
+					started.push(i);
+					await gates[i].promise;
+					if (i === 5) { throw new errors.SourceDataError('sourceReadFailed', '5'); }
+					return undefined;
+				},
+			}, () => 0, createConfigurationCache());
+			const items = gates.map((_, i) => ({ kind: 'readQueryTable' as const, name: ['Catalog', 'T' + i] }));
+			let replies = 0;
+			const pending = host.request({ kind: 'readKnownBatch', items }, stop.token, token, 'rule')
+				.then(result => { replies++; return result; });
+			try {
+				assert.deepStrictEqual(started, [...items.keys()].slice(0, 4));
+				if (size === 20) { stop.cancel(); }
+				const rejected = size === 20 && assert.rejects(pending, { code: 'cancelled' });
+				for (const gate of gates.slice(1)) { gate.resolve(); }
+				await nextTurn();
+				assert.strictEqual(replies, 0);
+				assert.deepStrictEqual(started, [...items.keys()].slice(0, size === 20 ? 4 : size));
+				gates[0].resolve();
+				if (rejected) { await rejected; return; }
+				const result = await within(pending);
+				assert.ok('kind' in result && result.kind === 'knownBatchResult');
+				assert.strictEqual(replies, 1);
+				assert.strictEqual(result.settledOrder.at(-1), 0);
+				assert.deepStrictEqual([...result.settledOrder].sort((a, b) => a - b), [...items.keys()]);
+				assert.deepStrictEqual(result.items.map(item => item.ok ? item.value : item.message),
+					items.map((_, i) => i === 5 ? '5' : { schema: undefined }));
+			} finally {
+				for (const gate of gates) { gate.resolve(); }
+				stop.dispose();
+			}
 		});
 	}
 

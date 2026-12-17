@@ -23,6 +23,8 @@ import * as metadataApi from '../../features/codeStyle/ruleApi/metadataApi';
 import * as metadataRequest from '../../features/codeStyle/core/requests/metadataRequest';
 import * as metadataMemberTransport from '../../features/codeStyle/core/requests/metadataMemberTransport';
 import * as ruleVersions from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
+import * as knownBatch from '../../features/codeStyle/core/requests/knownBatch';
+import * as knownReads from '../../features/codeStyle/execution/knownReads';
 import * as querySourceProjection from '../../features/codeStyle/core/requests/querySourceProjection';
 import * as semanticTypes from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import * as combineQueryFacts from '../../features/codeStyle/analysis/sdbl/combineQueryFacts';
@@ -108,6 +110,7 @@ suite('Code Style: общий контекст BSL', () => {
 				return analyzeQuerySemantics(syntax, cancellation, read);
 			} },
 			'../analysis/sdbl/semanticTypes': semanticTypes, '../analysis/sdbl/combineQueryFacts': combineQueryFacts,
+			'../core/requests/knownBatch': knownBatch,
 			'../core/requests/querySourceProjection': querySourceProjection, '../core/freezeSnapshot': versions,
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
@@ -137,6 +140,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'../sources/freshness/inputGroups': inputGroups, '../sources/freshness/inputs': inputs, 'node:util': util,
 			'../cache/cache': cache,
 			'../../../shared/objectPaths': objectPaths, '../core/requests/metadataRequest': metadataRequest, '../core/metadata/roleRights': roleRights,
+			'./knownReads': knownReads,
 			'../core/requests/metadataMemberTransport': metadataMemberTransport,
 			'../core/requests/querySourceProjection': querySourceProjection,
 			vscode, '../analysis/bsl/moduleInfo': moduleInfo,

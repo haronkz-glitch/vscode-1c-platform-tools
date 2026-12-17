@@ -6,6 +6,26 @@ import type { QueryTableField, QueryTableSchema, ReadQuerySchema } from '../../f
 import type { QuerySemanticPackage } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
 
+import type { KnownReadValue, RequestSource } from '../../features/codeStyle/core/requests/targetData';
+import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
+
+export function scalarFixture(source: RequestSource): RequestSource {
+	return async (id, req) => {
+		if (req.kind !== 'readKnownBatch') { return source(id, req); }
+		const settledOrder: number[] = [];
+		const items = await Promise.all(req.items.map(async (item, index) => {
+			const value = await source(id, item) as KnownReadValue;
+			settledOrder.push(index);
+			return { ok: true as const, value };
+		}));
+		return { kind: 'knownBatchResult', items, settledOrder };
+	};
+}
+
+export function scalarQueryFixture(cancel: typeof token, source: RequestSource) {
+	return targetQuerySemantics(cancel, scalarFixture(source));
+}
+
 export const uri = 'file:///query.bsl';
 export const token = { isCancellationRequested: false };
 export const items = 'Справочник.Номенклатура';

@@ -9,6 +9,8 @@ import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import type { CancellationToken } from 'vscode';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
+import { KnownBatch } from '../../features/codeStyle/core/requests/knownBatch';
+import { validRequest } from '../../features/codeStyle/workers/workerProtocol';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import type { ExecuteTarget, SourceValue, WorkerResult } from '../../features/codeStyle/core/requests/targetData';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
@@ -496,6 +498,41 @@ for (const ambiguous of [false, true]) {
 	});
 }
 
+test('#79: по одному ответу на пакет, поздний ответ прежнего назначения игнорируется', { timeout: 15_000 }, async t => {
+	const { pool, file } = await bslScenario(t);
+	const id = 'query-ambiguous-field';
+	const location = path.resolve(__dirname, '../../../user-rules/' + id + '.js');
+	const input = directTask(file, [{ ...ref, id, path: location, fingerprint: fingerprint(location) }]);
+	const post = Worker.prototype.postMessage;
+	let previous: HostMessage | undefined;
+	let requests = 0, replies = 0;
+	t.mock.method(Worker.prototype, 'postMessage', function (this: Worker, msg: HostMessage) {
+		if (msg.type === 'sourceResponse') {
+			if (previous) { post.call(this, previous); }
+			previous = msg;
+			replies++;
+		}
+		post.call(this, msg);
+	});
+	for (const names of [['A'], ['A', 'B'], ['A', 'B', 'C']]) {
+		const query = 'ВЫБРАТЬ ' + names.map(name => 'Catalog.' + name + '.Code').join(', ');
+		await fs.writeFile(file, '\ufeffЗапрос.Текст = "' + query + '";');
+		const result = await pool.execute(input, never, () => never, async (rule, req) => {
+			assert.equal(rule, id);
+			assert.equal(req.kind, 'readKnownBatch');
+			assert.deepEqual(req.items, names.map(name => ({ kind: 'readQueryTable', name: ['Catalog', name] })));
+			requests++;
+			await delay(1);
+			assert.equal(replies, requests - 1);
+			return { kind: 'knownBatchResult', items: names.map(() => ({ ok: true, value: { schema: undefined } })),
+				settledOrder: [...names.keys()].reverse() };
+		});
+		completed(result, [['target']]);
+		assert.deepEqual(result.pairs[0].usedQueryReads, names.map(name => 'table:catalog.' + name.toLowerCase()));
+		assert.deepEqual([requests, replies], [names.length, names.length]);
+	}
+});
+
 for (const metadataFirst of [false, true]) {
 	test('Worker: metadata query semantics shares the AST and opts in, metadataFirst=' + metadataFirst, { timeout: 15_000 }, async t => {
 		const { pool, file, rule, measurements } = await bslScenario(t);
@@ -865,6 +902,45 @@ test('ID-042-03-0001: Worker sends normalized IDs and no pair fields, Host resto
 	const keys = host[0].issues.map(issue => Object.keys(issue));
 	assert.deepEqual(pairs[0].issues.map(issue => Object.keys(issue)), keys);
 	assert.deepEqual(wireKeys, keys.map(fields => fields.slice(0, -8)));
+});
+
+test('#79: Worker/Host проверяют весь пакет перед чтением и перед выдачей', async t => {
+	const table = { kind: 'readQueryTable', name: ['Catalog', 'A'] } as const;
+	const member = { kind: 'readMetadataMembers', object: 'Catalog.A' } as const;
+	const request = { kind: 'readKnownBatch', items: [table] } as const;
+	assert.ok(validRequest(request));
+	assert.ok(validRequest({ ...request, items: [member] }));
+	for (const items of [[], [table, , table], [table, member], [request], [{ ...member, extra: 1 }],
+		[{ ...table, full: true }], [{ ...table, typesOnly: true }], [{ kind: 'readTarget' }]]) {
+		assert.ok(!validRequest({ ...request, items } as unknown as typeof request));
+	}
+	const damaged = { ...request, items: [table, { ...table, name: [] }, table] };
+	const pool = await protocolProbe(t, 'request(msg, 1, ' + JSON.stringify(damaged) + ')');
+	let calls = 0;
+	await assert.rejects(pool.execute(task, never, () => never, async () => { calls++; return snapshot; }), { code: 'workerFailed' });
+	assert.equal(calls, 0);
+	const ok = { ok: true, value: { schema: undefined } };
+	const reply = { kind: 'knownBatchResult', items: [ok, ok], settledOrder: [1, 0] };
+	const schema = { name: 'Catalog.B', object: 'Catalog.B', objectKind: 'catalog', kind: 'main', complete: true,
+		fields: [null], parameters: [] };
+	for (const patch of [
+		{ items: [ok, { ok: true, value: { schema } }] },
+		{ kind: 'other' }, { items: [ok] }, { items: [ok, ,] }, { items: [ok, { ok: false, code: '', message: 'B' }] },
+		{ items: [ok, { ok: true, value: { status: 'skipped', reason: 'B' } }] },
+		...[[], [0, 0], [1, 2], [0, 0.5], [0, ,]].map(settledOrder => ({ settledOrder })),
+	]) {
+		const batch = new KnownBatch();
+		const pending = [batch.add(table), batch.add({ ...table, name: ['Catalog', 'B'] })];
+		await batch.send(async () => ({ ...reply, ...patch } as SourceValue), ref.id);
+		await Promise.all(pending.map(result => assert.rejects(result, { code: 'workerFailed' })));
+	}
+	for (const alternatives of [[null], [{}], new Array(1)]) {
+		const batch = new KnownBatch();
+		const pending = batch.add({ ...member, selection: { select: 'types', names: ['code'] } });
+		const value = { status: 'ready', complete: true, select: 'types', fields: [{ name: 'code', complete: true, alternatives }] };
+		await batch.send(async () => ({ ...reply, items: [{ ok: true, value }], settledOrder: [0] } as SourceValue), ref.id);
+		await assert.rejects(pending, { code: 'workerFailed' });
+	}
 });
 
 test('ID-038-03-0002: неверный ruleId и повторный requestId не доходят до источника', { timeout: 15_000 }, async t => {

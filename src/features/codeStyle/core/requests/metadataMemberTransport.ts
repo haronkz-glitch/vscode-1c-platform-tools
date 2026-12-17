@@ -1,3 +1,4 @@
+import type { KnownBatch } from './knownBatch';
 import { compareMetadataMembers } from '../../analysis/metadata/metadataMembers';
 import type { MetadataMember, MetadataSelectedMember, MetadataTypedAlternative } from '../../analysis/metadata/valueTypes';
 import { knownMemberNames, ownerFact } from '../metadata/memberFacts';
@@ -20,17 +21,18 @@ function fieldOfFull(full: Full, name: string, presence: boolean): Field {
 		complete: fact.state !== 'unknown' && (presence || member?.type.complete !== false) };
 }
 
-export function metadataMemberTransport(source: RequestSource): RequestSource {
+export function metadataMemberTransport(source: RequestSource) {
 	const scopes = new Map<string, Scope>();
-	return async (id, request) => {
+	return async (id: string, request: SourceRequest, batch?: KnownBatch): Promise<SourceValue> => {
 		if (request.kind !== 'readMetadataMembers') { return source(id, request); }
 		const { object, selection, section } = request;
+		const send = (item: typeof request) => batch ? batch.add(item) : source(id, item);
 		const key = JSON.stringify([typeof object === 'string' ? object.toLowerCase() : [object.sourceKey, object.targetKey, object.view], section?.toLowerCase()]);
 		let scope = scopes.get(key);
 		if (!scope) { scopes.set(key, scope = { types: new Map(), presence: new Map() }); }
 		if (selection?.select === 'names') {
 			const full = scope.full;
-			const result = await source(id, full ? { ...request, knownNames: true } : request);
+			const result = await send(full ? { ...request, knownNames: true } : request);
 			return full && 'select' in result && result.select === 'names' ? { ...result, names: knownMemberNames(full) } : result;
 		}
 		const knownFields = new Map<string, Field>();
@@ -55,7 +57,7 @@ export function metadataMemberTransport(source: RequestSource): RequestSource {
 		}
 		const delta = knownFields.size ? { knownNames: [...knownFields.keys()].sort(compareText) } :
 			knownMembers.size ? { knownMembers: [...knownMembers.keys()].sort(compareText) } : {};
-		const result = await source(id, { ...request, ...delta });
+		const result = await send({ ...request, ...delta });
 		if (!('status' in result) || result.status !== 'ready') { return result; }
 		if (selection && 'select' in result && result.select === selection.select && 'fields' in result) {
 			const fields = [...knownFields.values(), ...result.fields].sort((a, b) => compareText(a.name, b.name));

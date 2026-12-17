@@ -6,7 +6,7 @@ export type SourceKind = 'bsl' | 'metadata' | 'form' | 'query' | 'rights';
 export type Severity = 'error' | 'warning' | 'information' | 'hint';
 export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
 	| 'metadata.list' | 'metadata.properties' | 'metadata.relations' | 'metadata.owner'
-	| 'metadata.members' | 'metadata.resolveType' | 'metadata.resolveMember'
+	| 'metadata.members' | 'metadata.resolveType' | 'metadata.resolveMember' | 'metadata.resolveMembers'
 	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'metadata.roleRights' | 'checkCancellation'
 	| 'moduleInfo' | 'readCommonModuleFlags' | 'createBranchTracker' | 'unwrapQueryGroups';
 
@@ -345,6 +345,8 @@ export type MetadataObjectListResult = MetadataSkipped |
 	{ readonly status: 'ready'; readonly objects: readonly MetadataObjectIdentity[]; readonly complete: false;
 		readonly incomplete: { readonly key: string; readonly reason: string } };
 
+export type MetadataResolvedMemberResult = MetadataResult<{ readonly member: MetadataMemberResolution }>;
+
 export interface MetadataApi {
 	list(kind: string, options?: { readonly view: 'composed' }): Promise<MetadataObjectListResult>;
 	owner(): Promise<MetadataResult<{ readonly object: MetadataObjectIdentity; readonly moduleKind?: string }>>;
@@ -356,7 +358,10 @@ export interface MetadataApi {
 		selection: { readonly select: 'types'; readonly names: readonly string[] }): Promise<MetadataSelectedTypesResult>;
 	resolveType(description: MetadataTypeDescription | MetadataTypeAddress | MetadataValueType): Promise<MetadataResolvedTypeResult>;
 	resolveType(type: MetadataValueType, selection: MetadataAlternativeSelection): Promise<MetadataResolvedTypeResult>;
-	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResult<{ readonly member: MetadataMemberResolution }>>;
+	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResolvedMemberResult>;
+	/** Для уже известных вариантов. При undefined весь список нужно обработать через resolveMember. */
+	resolveMembers?(items: readonly { readonly type: MetadataValueType; readonly name: string }[]):
+		readonly Promise<MetadataResolvedMemberResult>[] | undefined;
 	properties(object: MetadataObjectRef, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
 	/** По умолчанию связи всех подтверждённых слоёв. При view: 'local' обе стороны принадлежат одному источнику. */
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',

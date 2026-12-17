@@ -24,6 +24,8 @@ export type MetadataObjectListResult = MetadataSkipped |
 	{ readonly status: 'ready'; readonly objects: readonly MetadataObjectIdentity[]; readonly complete: false;
 		readonly incomplete: { readonly key: string; readonly reason: string } };
 
+export type MetadataResolvedMemberResult = MetadataResult<{ readonly member: MetadataMemberResolution }>;
+
 export interface MetadataApi {
 	list(kind: string, options?: { readonly view: 'composed' }): Promise<MetadataObjectListResult>;
 	owner(): Promise<MetadataResult<{ readonly object: MetadataObjectIdentity; readonly moduleKind?: string }>>;
@@ -35,7 +37,10 @@ export interface MetadataApi {
 		selection: { readonly select: 'types'; readonly names: readonly string[] }): Promise<MetadataSelectedTypesResult>;
 	resolveType(description: MetadataTypeDescription | MetadataTypeAddress | MetadataValueType): Promise<MetadataResolvedTypeResult>;
 	resolveType(type: MetadataValueType, selection: MetadataAlternativeSelection): Promise<MetadataResolvedTypeResult>;
-	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResult<{ readonly member: MetadataMemberResolution }>>;
+	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResolvedMemberResult>;
+	/** Для уже известных вариантов. При undefined весь список нужно обработать через resolveMember. */
+	resolveMembers?(items: readonly { readonly type: MetadataValueType; readonly name: string }[]):
+		readonly Promise<MetadataResolvedMemberResult>[] | undefined;
 	properties(object: MetadataObjectRef, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;

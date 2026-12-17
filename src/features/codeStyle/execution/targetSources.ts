@@ -1,3 +1,4 @@
+import { KnownReads } from './knownReads';
 import type { RetryInput } from '../core/store/contracts';
 import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import * as vscode from 'vscode';
@@ -14,7 +15,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { queryNamesSchema, queryReadKey, querySchemaTypes, type QuerySourceRequest } from '../core/requests/querySourceProjection';
 import { metadataRequestKey, roleRequestKey, type MetadataRequest } from '../core/requests/metadataRequest';
 import type {
-	CommonModuleFlagsRead, ExecuteTarget, Resource, RoleRightsRead, SourceRequest,
+	CommonModuleFlagsRead, ExecuteTarget, KnownReadValue, Resource, RoleRightsRead, SourceRequest,
 	SourceValue, TargetData, WorkerBslReadReceipt, WorkerPair,
 } from '../core/requests/targetData';
 import type {
@@ -59,6 +60,7 @@ export class TargetSources {
 	private readonly related = createCache<string, Promise<DependencySnapshot>>();
 	private readonly documentReaders = createWeakCache<object, MetadataReader>(() => this.metadataConsumer());
 	private readonly metadataDependencies = new Map<string, Set<InputGroup>>();
+	private knownReads?: KnownReads;
 	private readonly queryReads = createSourceCache<string,
 		{ group: InputGroup; types?: InputGroup; result: Promise<SourceValue>; internal?: false } |
 		{ group: InputGroup; types?: InputGroup; result: Promise<QueryGroup>; internal: true }>();
@@ -281,6 +283,9 @@ export class TargetSources {
 		try {
 			if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 			switch (req.kind) {
+				case 'readKnownBatch':
+					return await (this.knownReads ??= new KnownReads()).run(req.items, token,
+						item => resource(() => this.request(item, token, runToken, ruleId) as Promise<KnownReadValue>));
 				case 'readTarget': return await this.read(token);
 				case 'readCommonModuleFlags': return await (this.commonModuleFlags ??= this.readCommonModuleFlags(token));
 				case 'decodeBslTarget': {

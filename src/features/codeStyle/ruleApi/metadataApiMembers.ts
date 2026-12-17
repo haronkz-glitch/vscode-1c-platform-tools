@@ -26,12 +26,16 @@ function selectedResult(selection: Selection, fields: readonly Selected[], incom
 	return selection.select === 'presence' ? { ...details, select: 'presence', fields } : { ...details, select: 'types', fields };
 }
 
+function ownerKey(ref: MetadataObjectRef, section?: string): string {
+	return JSON.stringify([typeof ref === 'string' ? ref.toLowerCase() : [ref.sourceKey, ref.targetKey, ref.view], section?.toLowerCase()]);
+}
+
 export function scopedMembers(read: Read) {
 	const requests = createCache<string, Promise<MetadataMembersReadResult>>();
 	const selected = createCache<string, Map<string, Promise<MetadataMembersReadResult>>>(() => new Map());
 	const fullSchemas = new Map<string, Extract<MetadataMembersResult, { status: 'ready' }>>();
 	const readOwner: Read = async (ref, section, selection) => {
-		const owner = JSON.stringify([typeof ref === 'string' ? ref.toLowerCase() : [ref.sourceKey, ref.targetKey, ref.view], section?.toLowerCase()]);
+		const owner = ownerKey(ref, section);
 		const scope = owner + (selection?.select ?? '');
 		const full = fullSchemas.get(owner);
 		if (full && selection?.select === 'names') {
@@ -106,6 +110,17 @@ export function scopedMembers(read: Read) {
 	};
 	return {
 		readOwner,
+		planOne(type: MetadataValueType, name: string) {
+			const [alternative] = type.alternatives;
+			if (type.alternatives.length !== 1 || !applicable(alternative) || !alternative.object) { return undefined; }
+			const { object, section } = alternative;
+			const owner = ownerKey(object, section);
+			if (fullSchemas.has(owner)) { return { local: true } as const; }
+			const field = name.toLowerCase();
+			const pending = selected.peek(owner + 'types')?.get(field);
+			if (pending) { return { local: true, pending } as const; }
+			return { local: false, object, section, selection: { select: 'types', names: [field] } } as const;
+		},
 		async readType(type: MetadataValueType, selection: MetadataMembersSelection | undefined, legacy: boolean): Promise<MetadataMembersReadResult> {
 			if (selection && selection.select !== 'names' && !selection.names.length) { return selectedResult(selection, []); }
 			const results = await schemas(type, selection);

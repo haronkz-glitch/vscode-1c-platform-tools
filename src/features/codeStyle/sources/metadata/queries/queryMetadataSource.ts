@@ -7,7 +7,7 @@ import { ensureMdSparrowRuntime } from '../../../../metadata/mdSparrowBootstrap'
 import { cachedByFiles } from '../../../../metadata/mdSparrowCache';
 import { hasAdoptedProperties } from '../../../../metadata/isAdopted';
 import { runMdSparrowParamsRead } from '../../../../metadata/mdSparrowParams';
-import type { QueryTableField, QueryTableSchema } from '../../../analysis/sdbl/queryTableSchema';
+import { queryTableMatches, type QueryTableField, type QueryTableSchema } from '../../../analysis/sdbl/queryTableSchema';
 import { checkCancellation, SourceDataError, sourceError } from '../../../core/sourceError';
 import { createSourceCache } from '../../../cache/cache';
 import { sourceInputs, stale } from '../../freshness/inputs';
@@ -22,7 +22,7 @@ import { fileUri, sameFile } from '../../project/projectSource';
 import { commonOwners, composeQueryTables, queryFieldConflicts } from './queryMetadataComposition';
 import { definitionInputs, fieldInputs, registerInputs, sameInputs, type DefinitionInputs } from './queryDefinitionInputs';
 import { withTypeConflict } from '../composition/metadataEffectiveProperties';
-import { completeTables, fieldDefinitions, queryIdentifier as identifier, queryTableMatches, queryLayer, type QueryLayer, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
+import { completeTables, fieldDefinitions, queryIdentifier as identifier, queryLayer, type QueryLayer, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
 
 type Token = vscode.CancellationToken;
 type Upgrade = (types: FileVersion, token: Token, definitions?: QueryLayer['definitions']) => Promise<readonly QueryTableSchema[] | undefined>;

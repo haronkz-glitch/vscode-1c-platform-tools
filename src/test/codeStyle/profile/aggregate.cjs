@@ -87,6 +87,33 @@ function modules(dir, name) {
 	return { name, modules };
 }
 
+function batchStats(requests, counters) {
+	const result = {};
+	for (const kind of ['readQueryTable', 'readMetadataMembers']) {
+		const logical = counters['logical.' + kind] ?? 0;
+		result[kind] = { logical, hits: logical, items: 0, sent: 0, replies: 0, one: 0, two: 0, many: 0,
+			max: 0, errors: 0, cancelled: 0, openMs: 0 };
+	}
+	for (const r of requests) {
+		if (!r.batch) continue;
+		const [kind, size] = r.batch;
+		const row = result[kind];
+		row.sent++;
+		row.items += size;
+		row.hits -= size;
+		row[size === 1 ? 'one' : size === 2 ? 'two' : 'many']++;
+		row.max = Math.max(row.max, size);
+		if (r.reply != null) row.replies++;
+		if (r.answer != null) row.openMs += r.answer - r.ask;
+		if (Array.isArray(r.failures)) {
+			for (const cancelled of r.failures) row[cancelled ? 'cancelled' : 'errors']++;
+		} else {
+			row[r.failures === false ? 'errors' : 'cancelled'] += size;
+		}
+	}
+	return result;
+}
+
 function aggregate(dir, data) {
 	const start = Number(data.start) / 1e6, end = Number(data.end) / 1e6;
 	const size = data.parameters.workers;
@@ -127,7 +154,11 @@ function aggregate(dir, data) {
 			assert(!Object.hasOwn(record, name), 'Duplicate event: ' + name);
 			record[name] = t;
 			if (name === 'assign' && rule === 'bsl') marks.assignment ??= t - start;
-			if (name === 'ask') record.label = rule + '/' + kind;
+			if (name === 'ask') {
+				if (Array.isArray(kind)) record.batch = kind;
+				record.label = rule + '/' + (record.batch ? 'readKnownBatch.' + kind[0] : kind);
+			}
+			if (name === 'reply') record.failures = rule;
 		}
 	}
 	assert.equal(workers.size, data.hot ? 0 : size);
@@ -144,6 +175,7 @@ function aggregate(dir, data) {
 		marks.lastResult = Math.max(marks.lastResult ?? 0, t.result - start);
 	}
 	for (const r of requests.values()) {
+		if (r.batch && r.answer == null) continue;
 		open[r.worker - 1].push([r.ask, r.answer]);
 		for (const [stage, a, b] of [['toHost', r.ask, r.receive], ['host', r.receive, r.reply],
 			['toWorker', r.reply, r.answer], ['open', r.ask, r.answer]]) {
@@ -177,8 +209,8 @@ function aggregate(dir, data) {
 		for (const n of map.values()) histogram[n] = (histogram[n] ?? 0) + 1;
 		return { distinct: map.size, histogram };
 	};
-	return { operations, counters, marks, occupancy, cpu, members: { ...repeats(memberGroups), prepared, returned },
+	return { operations, batches: batchStats(requests.values(), counters), counters, marks, occupancy, cpu, members: { ...repeats(memberGroups), prepared, returned },
 		compositions: repeats(compositions), externalMs: sum(external), enumerationMs: sum(enumeration),
 		concurrentMs: overlap(external, enumeration) };
 }
-module.exports = { aggregate, timeline, stats, merge, overlap };
+module.exports = { aggregate, batchStats, timeline, stats, merge, overlap };

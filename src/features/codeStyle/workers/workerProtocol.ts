@@ -131,6 +131,16 @@ function compactRef(value: unknown): boolean {
 
 export function validRequest(request: SourceRequest): boolean {
 	switch (request?.kind) {
+		case 'readKnownBatch': {
+			const { items } = request;
+			if (Object.keys(request).length !== 2 || !Array.isArray(items) || !items.length) { return false; }
+			for (const item of items) {
+				if (!item || item.kind !== items[0].kind ||
+					!(item.kind === 'readMetadataMembers' || item.kind === 'readQueryTable' && Object.keys(item).length === 2) ||
+					!validRequest(item)) { return false; }
+			}
+			return true;
+		}
 		case 'readCommonModuleFlags': return Object.keys(request).length === 1;
 		case 'listMetadata': return typeof request.objectType === 'string' && metadataIdentifier.test(request.objectType) &&
 			(!('view' in request) || request.view === 'composed') &&
@@ -162,7 +172,7 @@ export function validRequest(request: SourceRequest): boolean {
 			(validTypeDescription(request.description) || validMetadataTypeAddress(request.description) &&
 				(!validMetadataRef(request.description.object) || compactRef(request.description.object)));
 		case 'readQueryTable': return Array.isArray(request.name) && request.name.length >= 2 &&
-			request.name.every(part => typeof part === 'string' && metadataIdentifier.test(part)) &&
+			[...request.name].every(part => typeof part === 'string' && metadataIdentifier.test(part)) &&
 			(request.full === undefined || request.full === true) && (request.typesOnly === undefined || request.typesOnly === true && request.full === true) &&
 			Object.keys(request).every(key => key === 'kind' || key === 'name' || key === 'full' || key === 'typesOnly');
 		case 'readQueryType': return typeof request.table === 'string' && typeof request.field === 'string' &&

@@ -11,7 +11,7 @@ import { QUERY_SEMANTIC_FACTS, type QuerySemanticFact, type QuerySemanticPackage
 import { SourceDataError } from '../../features/codeStyle/core/sourceError';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import type { RequestSource, SourceRequest } from '../../features/codeStyle/core/requests/targetData';
-import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
+import { scalarQueryFixture } from './queryNameFixture';
 import { deferred } from './helpers';
 import { balance, items, partnerRef, partners, queryModule, rangeText, readSchema, token, uri } from './queryNameFixture';
 
@@ -206,7 +206,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 			for (const wideFirst of [false, true]) {
 				const { parsed } = await syntax(query);
 				const calls: SourceRequest[] = [];
-				const semantics = targetQuerySemantics(token, async (_id, request) => {
+				const semantics = scalarQueryFixture(token, async (_id, request) => {
 					assert.equal(request.kind, 'readQueryTable');
 					calls.push(request);
 					return { schema };
@@ -246,7 +246,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 			assert.equal(request.kind, 'readQueryType');
 			throw new SourceDataError('staleSource', 'Сменилось отдельное определение типа.');
 		};
-		const semantics = targetQuerySemantics(token, serve);
+		const semantics = scalarQueryFixture(token, serve);
 		const usedNames = new Set<string>();
 		const usedTypes = new Set<string>();
 		const names = semantics('names', async () => parsed, usedNames, { facts: ['nameProblems'] });
@@ -267,7 +267,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 		const { parsed } = await syntax(`ВЫБРАТЬ Н.Поставщик ИЗ ${items} КАК Н`);
 		const schema = await ownedSchema();
 		const calls: SourceRequest[] = [];
-		const semantics = targetQuerySemantics(token, async (_id, request) => {
+		const semantics = scalarQueryFixture(token, async (_id, request) => {
 			calls.push(request);
 			if (request.kind === 'readQueryTable') { return { schema }; }
 			assert.equal(request.kind, 'readQueryType');
@@ -298,7 +298,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 				return { status: 'ready', complete: true, type: await resolveValueType(field.type) };
 			};
 			const calls: string[] = [];
-			const analyze = targetQuerySemantics(token, async (id, req) => {
+			const analyze = scalarQueryFixture(token, async (id, req) => {
 				assert.ok(req.kind === 'readQueryTable' || req.kind === 'readQueryType');
 				calls.push(queryReadKey(req));
 				return serve(id, req);
@@ -330,7 +330,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 			const actual = await a;
 			assert.strictEqual(await b, actual);
 			assert.strictEqual(await analyze('repeat', load, repeated, { facts }), actual);
-			assert.deepEqual(actual, await targetQuerySemantics(token, serve)('cold', async () => parsed, new Set(), { facts }));
+			assert.deepEqual(actual, await scalarQueryFixture(token, serve)('cold', async () => parsed, new Set(), { facts }));
 			for (const reads of [first, second, repeated]) { assert.deepEqual(reads, new Set(keys)); }
 			assert.equal(passes, composed ? 2 : 1);
 			assert.deepEqual(calls.sort(), keys.sort());
@@ -344,7 +344,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 			const { parsed } = await syntax(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н; ВЫБРАТЬ К.Код ИЗ ${partners} КАК К`);
 			const keys = [partners, items].map(name => queryReadKey({ kind: 'readQueryTable', name: name.split('.') }));
 			const calls: string[] = [];
-			const analyze = targetQuerySemantics(token, async (_, request) => {
+			const analyze = scalarQueryFixture(token, async (_, request) => {
 				assert.equal(request.kind, 'readQueryTable');
 				calls.push(queryReadKey(request));
 				return { schema: await readSchema(request.name) };
@@ -392,7 +392,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 	for (const [code, settled] of [['sourceReadFailed', false], ['cancelled', false], ['staleSource', false], ['staleSource', true]] as const) {
 		test(`Отказ подмножества ${settled ? 'до' : 'после'} объединения, ${code}`, async () => {
 			const { parsed } = await syntax(`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н`);
-			const analyze = targetQuerySemantics(token, async (_, req) => {
+			const analyze = scalarQueryFixture(token, async (_, req) => {
 				assert.equal(req.kind, 'readQueryTable');
 				return { schema: await readSchema(req.name) };
 			});

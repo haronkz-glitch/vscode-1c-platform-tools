@@ -5,8 +5,9 @@ import { mock } from 'node:test';
 import { serialize } from 'node:v8';
 import * as vscode from 'vscode';
 import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
+import { TargetSources } from '../../features/codeStyle/execution/targetSources';
 import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
-import { valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
+import { objectType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
@@ -20,7 +21,7 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { effective, environment, rule, token } from './helpers';
+import { deferred, within, effective, environment, rule, token } from './helpers';
 import { metadataFixture } from './metadataObjectsFormats';
 import { metadataRuntime } from './roleRightsFormats';
 
@@ -30,6 +31,93 @@ const script = requireFile(path) as RuleDefinition;
 const bindings = new Map([[script.id, { id: script.id, kind: 'module' as const, definitionRevision: 1, path, fingerprint: fingerprint(path) }]]);
 
 suite('Code Style: metadata API', () => {
+	function item(name: string, section?: string) {
+		const object = { sourceKey: 'cf', targetKey: name, kind: 'Catalog', name, fullName: 'Catalog.' + name,
+			displayName: name, uri: 'file:///' + name };
+		return { name: 'Код', type: valueType(undefined, [objectType(section ? 'row' : 'reference', object, section)]) };
+	}
+
+	test('#79: локальный ответ, два раздела, повторы и отказ до регистрации зависимостей', async () => {
+		const [a, b, c] = [item('A'), item('B', 'Rows'), item('B', 'Other')];
+		const gate = deferred<void>();
+		const calls: string[] = [];
+		const skipped = { status: 'skipped', reason: 'Нет схемы' } as const;
+		const target = new TargetMetadata({ sourceKind: 'bsl' }, async (id, req) => {
+			assert.equal(id, 'rule');
+			calls.push(req.kind);
+			if (req.kind === 'readMetadataMembers') { return skipped; }
+			assert.equal(req.kind, 'readKnownBatch');
+			assert.deepEqual(req.items.map(entry => entry.kind === 'readMetadataMembers' && entry.section), ['Rows', 'Other']);
+			await gate.promise;
+			return { kind: 'knownBatchResult', items: req.items.map(() => ({ ok: true, value: skipped })), settledOrder: [1, 0] };
+		});
+		const composite = valueType(undefined, [...a.type.alternatives, ...b.type.alternatives]);
+		target.remember([a, b, c, composite]);
+		const reads = new Set<string>();
+		const api = target.forRule('rule', reads, new Set(), () => {}, p => p, true);
+		for (const invalid of [{ ...c, name: '?' }, { ...c, type: { ...c.type } }, { ...c, type: composite }]) {
+			assert.equal(api.resolveMembers!([b, invalid]), undefined);
+		}
+		assert.equal(reads.size, 0);
+		assert.deepEqual(calls, []);
+		const first = api.resolveMember(a.type, a.name);
+		assert.equal(api.resolveMembers!([b, a]), undefined);
+		assert.equal(reads.size, 1);
+		const cached = await first;
+		const results = api.resolveMembers!([a, b, c, b])!;
+		assert.deepEqual(calls, ['readMetadataMembers', 'readKnownBatch']);
+		assert.deepEqual(await within(results[0]), cached);
+		gate.resolve();
+		const actual = await Promise.all(results);
+		assert.deepEqual(actual[1], actual[3]);
+		assert.deepEqual(await Promise.all(api.resolveMembers!([a, b, c, b])!), actual);
+		assert.equal(reads.size, 3);
+		assert.equal(calls.length, 2);
+		const control = new TargetMetadata({ sourceKind: 'bsl' }, async () => skipped);
+		control.remember([a, b, c]);
+		const prior = new Set<string>();
+		const scalar = control.forRule('rule', prior, new Set(), () => {}, p => p, true);
+		assert.deepEqual(await Promise.all([a, b, c, b].map(x => scalar.resolveMember(x.type, x.name))), actual);
+		assert.deepEqual([...reads], [...prior]);
+	});
+
+	test('#79: пять одновременных чтений, две ошибки B → A, сохранены остальные результаты', async () => {
+		const e = await environment();
+		try {
+			const gates = Array.from({ length: 5 }, () => deferred<void>());
+			const started: string[] = [];
+			const provider = new BslSourceProvider() as SourceProvider;
+			provider.readMetadataMembers = async (_, __, object) => {
+				assert.ok(typeof object !== 'string');
+				started.push(object.targetKey);
+				const i = object.targetKey.charCodeAt(0) - 65;
+				await gates[i].promise;
+				if (i < 2) { throw new Error(object.targetKey); }
+				return { status: 'skipped', reason: 'Нет схемы' };
+			};
+			const host = new TargetSources(e.project, e.target, provider, () => 0, createConfigurationCache());
+			let requests = 0;
+			const target = new TargetMetadata(e.target, (id, req) => {
+				assert.equal(req.kind, 'readKnownBatch');
+				requests++;
+				return host.request(req, token, token, id);
+			});
+			const items = [...'ABCDE'].map(name => item(name));
+			target.remember(items);
+			const api = target.forRule('rule', new Set(), new Set(), () => {}, p => p, true);
+			const results = api.resolveMembers!(items)!;
+			assert.deepEqual(started, [...'ABCDE']);
+			assert.equal(requests, 1);
+			const first = assert.rejects(Promise.all(results), { message: 'B' });
+			for (const gate of gates.slice(1)) { gate.resolve(); }
+			await new Promise<void>(resolve => setImmediate(resolve));
+			gates[0].resolve();
+			await first;
+			assert.deepEqual((await Promise.allSettled(results)).map(entry => entry.status),
+				['rejected', 'rejected', 'fulfilled', 'fulfilled', 'fulfilled']);
+		} finally { await e.cleanup(); }
+	});
+
 	test('#53: уже известный результат и его дети обходятся один раз за цель', () => {
 		let visits = 0;
 		const types = new TargetMetadata({ sourceKind: 'bsl' }, () => assert.fail('Неожиданное чтение источника'));

@@ -1,3 +1,4 @@
+import { KnownBatch } from '../core/requests/knownBatch';
 import { objectType, supportsObjectRepresentation, unknownType, valueType } from '../analysis/metadata/resolveTypes';
 import type { MetadataValueType } from '../analysis/metadata/valueTypes';
 import { createCache, createSourceCache } from '../cache/cache';
@@ -27,7 +28,8 @@ function metadataReference(ref: MetadataObjectRef): MetadataObjectRef {
 
 export class TargetMetadata {
 	private readonly metadataReads = createSourceCache<string, Promise<SourceValue>>();
-	private readonly metadataTransport: RequestSource;
+	private readonly metadataTransport: ReturnType<typeof metadataMemberTransport>;
+	private readonly settling = new WeakSet<Promise<unknown>>();
 	private readonly rights = createCache<string, Promise<RoleRightsRead>>();
 	private readonly fullRights = new Map<string, RoleRightsRead>();
 	readonly known = new WeakSet<object>();
@@ -51,11 +53,17 @@ export class TargetMetadata {
 	forRule(ruleId: string, usedMetadataReads: Set<string>, usedRoleUris: Set<string>, assertActive: () => void,
 		track: <T>(promise: Promise<T>) => Promise<T>, revision9: boolean): Readonly<MetadataApi> {
 		const { target, source, metadataReads, metadataTransport, rights, fullRights } = this;
-		const metadataSource: RequestSource = (id, request) => {
+		const observe = <T>(promise: Promise<T>) => {
+			this.settling.add(promise);
+			const done = () => this.settling.delete(promise);
+			void promise.then(done, done);
+			return promise;
+		};
+		const metadataSource = (id: string, request: Parameters<RequestSource>[1], batch?: KnownBatch) => {
 			const key = metadataRequestKey(request);
 			if (!key) { return source(id, request); }
-			usedMetadataReads.add(key);
-			return metadataReads.getOrCompute(key, () => metadataTransport(id, request).then(freezeSnapshot));
+			if (!batch) { usedMetadataReads.add(key); }
+			return metadataReads.getOrCompute(key, () => observe(metadataTransport(id, request, batch).then(freezeSnapshot)));
 		};
 		const supported = target.sourceKind === 'bsl' || target.sourceKind === 'metadata';
 		const read = <T>(promise: Promise<T>): Promise<T> => promise.then(result => {
@@ -64,9 +72,11 @@ export class TargetMetadata {
 			this.remember(snapshot);
 			return snapshot;
 		});
-		const scoped = scopedMembers((ref, section, selection) => read(metadataSource(ruleId, {
-			kind: 'readMetadataMembers', object: metadataReference(ref), ...(section && { section }), ...(selection && { selection }),
-		}) as Promise<MetadataMembersReadResult>));
+		const memberRequest = (ref: MetadataObjectRef, section?: string, selection?: MetadataMembersSelection) => ({
+			kind: 'readMetadataMembers' as const, object: metadataReference(ref), ...(section && { section }), ...(selection && { selection }),
+		});
+		const scoped = scopedMembers((ref, section, selection) => observe(read(metadataSource(ruleId,
+			memberRequest(ref, section, selection)) as Promise<MetadataMembersReadResult>)));
 		const typeReads = createCache<string, Promise<MetadataResolvedTypeResult>>();
 		const isKnown = (type: unknown): type is MetadataValueType => !!type && typeof type === 'object' && this.known.has(type);
 		const ready = (type: MetadataValueType): Promise<MetadataResolvedTypeResult> =>
@@ -78,6 +88,14 @@ export class TargetMetadata {
 				if (isKnown(ref)) { return read(scoped.readType(ref, selection, !revision9)); }
 				return validMetadataRef(ref) ? read(scoped.readOwner(ref, undefined, selection)) : skipped;
 			})())) as MetadataApi['members'];
+		const resolveMember: MetadataApi['resolveMember'] = (type, name) => track((async (): ReturnType<MetadataApi['resolveMember']> => {
+			assertActive();
+			if (!supported || !isKnown(type) || typeof name !== 'string' || !metadataIdentifier.test(name)) { return skipped; }
+			const member = await scoped.readOne(type, name);
+			assertActive();
+			return await read(Promise.resolve({ status: 'ready', member, complete: member.presenceComplete && member.typeComplete,
+				incomplete: member.type.incomplete[0] }));
+		})());
 		return Object.freeze<MetadataApi>({
 			list: (kind, options) => track((async () => {
 				assertActive();
@@ -137,14 +155,29 @@ export class TargetMetadata {
 					read(metadataSource(ruleId, { kind: 'resolveMetadataType', description: normalized }) as Promise<MetadataResolvedTypeResult>));
 			})()),
 			members,
-			resolveMember: (type, name) => track((async (): ReturnType<MetadataApi['resolveMember']> => {
+			resolveMember,
+			resolveMembers: items => {
 				assertActive();
-				if (!supported || !isKnown(type) || typeof name !== 'string' || !metadataIdentifier.test(name)) { return skipped; }
-				const member = await scoped.readOne(type, name);
-				assertActive();
-				return await read(Promise.resolve({ status: 'ready', member, complete: member.presenceComplete && member.typeComplete,
-					incomplete: member.type.incomplete[0] }));
-			})()),
+				if (!supported || !Array.isArray(items)) { return undefined; }
+				const plans = [];
+				for (const item of items) {
+					const { type, name } = item ?? {};
+					if (!isKnown(type) || typeof name !== 'string' || !metadataIdentifier.test(name)) { return undefined; }
+					const plan = scoped.planOne(type, name);
+					if (!plan) { return undefined; }
+					const request = plan.local ? undefined : memberRequest(plan.object, plan.section, plan.selection);
+					const pending = plan.local ? plan.pending : metadataReads.peek(metadataRequestKey(request!)!);
+					if (pending && this.settling.has(pending)) { return undefined; }
+					plans.push({ type, name, request, pending });
+				}
+				const batch = new KnownBatch();
+				for (const { request, pending } of plans) {
+					if (request && !pending) { void metadataSource(ruleId, request, batch); }
+				}
+				const results = plans.map(({ type, name }) => resolveMember(type, name));
+				void batch.send(source, ruleId);
+				return results;
+			},
 			roleRights: (...args: [] | [MetadataObjectRef | RoleRightsSelection] | [MetadataObjectRef, RoleRightsSelection]) => track((async () => {
 				assertActive();
 				const currentRoleSelection = args.length === 1 && validRoleRightsSelection(args[0]);

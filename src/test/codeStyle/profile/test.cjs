@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { options, bundle } = require('./run.cjs');
-const { stats, timeline, merge } = require('./aggregate.cjs');
+const { batchStats, stats, timeline, merge } = require('./aggregate.cjs');
 const { transform } = require('./probes.cjs');
 const { markdown } = require('./report.cjs');
 const { Worker, BroadcastChannel } = require('node:worker_threads');
@@ -39,6 +39,15 @@ async function test() {
 	}
 	assert.throws(() => transform('workers/workerTransport', ''));
 	assert.throws(() => transform('workers/workerTransport', 'const { task, taskId } = msg;'.repeat(2)));
+	const batches = batchStats([
+		{ batch: ['readQueryTable', 1], ask: 1, reply: 2, answer: 3, failures: [] },
+		{ batch: ['readQueryTable', 2], ask: 2, reply: 5, answer: 6, failures: [false] },
+		{ batch: ['readMetadataMembers', 5], failures: true }, { ask: 1, reply: 2 },
+	], { 'logical.readQueryTable': 5, 'logical.readMetadataMembers': 5 });
+	assert.deepEqual(batches.readQueryTable, { logical: 5, hits: 2, items: 3, sent: 2, replies: 2, one: 1, two: 1,
+		many: 0, max: 2, errors: 1, cancelled: 0, openMs: 6 });
+	assert.deepEqual(batches.readMetadataMembers, { logical: 5, hits: 0, items: 5, sent: 1, replies: 0, one: 0, two: 0,
+		many: 1, max: 5, errors: 0, cancelled: 5, openMs: 0 });
 	const rows = [[2, 5], [1, 3], [7, 9], [3, 4]];
 	assert.deepEqual(stats(rows, { overlap: [[4, 8]] }), { count: 4, sum: 8, p95: 3, max: 3, union: 6, overlap: 2 });
 	const result = timeline(0, 10, 2, { live: [[1, 10], [2, 10]], busy: [[2, 6], [4, 8]], ready: [[1, 3]],

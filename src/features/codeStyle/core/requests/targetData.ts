@@ -25,15 +25,24 @@ type Revision = { readonly id: string; readonly definitionRevision: number };
 export type RuleRef = Revision & ({ readonly kind: 'builtin' } | ModuleBinding);
 export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
-export type SourceRequest = { kind: 'readTarget' } | { kind: 'readConfiguration' } |
+type MembersRead = { kind: 'readMetadataMembers'; object: MetadataObjectRef; section?: string; selection?: MetadataMembersSelection;
+	knownNames?: true | readonly string[]; knownMembers?: readonly string[] };
+export type KnownReadItem = { kind: 'readQueryTable'; name: readonly string[] } | MembersRead;
+export type KnownReadValue = QueryTableRead | MetadataMembersReadResult;
+export type KnownBatchResult = {
+	readonly kind: 'knownBatchResult';
+	readonly items: readonly Resource<KnownReadValue>[];
+	readonly settledOrder: readonly number[];
+};
+
+export type SourceRequest = { kind: 'readKnownBatch'; items: readonly KnownReadItem[] } | { kind: 'readTarget' } | { kind: 'readConfiguration' } |
 	{ kind: 'readCommonModuleFlags' } |
 	{ kind: 'listMetadata'; objectType: string; view?: 'composed' } |
 	{ kind: 'readRoleRights'; object?: MetadataObjectRef; selection?: import('../metadata/roleRights').RoleRightsSelection } |
 	{ kind: 'readMetadataProperties'; object: MetadataObjectRef; selection?: MetadataPropertiesSelection } |
 	{ kind: 'readMetadataRelations'; object: MetadataObjectRef; relationKind: 'documentPostingRegisters'; direction: MetadataDirection } |
 	{ kind: 'readMetadataOwner' } |
-	{ kind: 'readMetadataMembers'; object: MetadataObjectRef; section?: string; selection?: MetadataMembersSelection;
-		knownNames?: true | readonly string[]; knownMembers?: readonly string[] } |
+	MembersRead |
 	{ kind: 'resolveMetadataType'; description: MetadataTypeDescription | MetadataTypeAddress } |
 	{ kind: 'readQueryTable'; name: readonly string[]; full?: true; typesOnly?: true } |
 	{ kind: 'readQueryType'; table: string; field: string } |
@@ -44,7 +53,7 @@ export type DecodedBslTarget = { readonly kind: 'decodedBslTarget'; readonly tex
 export type QueryTableRead = { readonly schema?: QueryTableSchema; readonly types?: QueryTableTypes };
 export type RoleRightsRead = { readonly snapshot: RoleRightsSnapshot; readonly uris: readonly string[] };
 export type CommonModuleFlagsRead = { readonly flags?: CommonModuleFlags; readonly uris: readonly string[] };
-export type SourceValue = TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
+export type SourceValue = KnownBatchResult | TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
 	DecodedBslTarget | RoleRightsRead | CommonModuleFlagsRead | QueryTableRead | MetadataObjectListResult | MetadataPropertiesReadResult | MetadataRelationsReadResult |
 	MetadataMembersReadResult | MetadataResolvedTypeResult | Awaited<ReturnType<MetadataApi['owner']>>;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
