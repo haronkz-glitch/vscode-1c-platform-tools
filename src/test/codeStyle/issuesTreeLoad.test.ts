@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
+import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -70,10 +71,14 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		const results = e.store['results'], apply = results.apply.bind(results);
 		results.apply = (...args) => measure('applyEntryMs', () => apply(...args));
 		const bsl = new BslSourceProvider();
-		const enumerate = bsl.enumerate.bind(bsl);
-		bsl.enumerate = async (...args) => {
-			const start = performance.now();
-			try { return await enumerate(...args); } finally { times.bslEnumerationMs = performance.now() - start; }
+		const batches = bsl.enumerateBatches.bind(bsl);
+		bsl.enumerateBatches = (...args) => {
+			const iterator = batches(...args), next = iterator.next.bind(iterator);
+			iterator.next = async () => {
+				const start = performance.now();
+				try { return await next(); } finally { times.bslEnumerationMs = (times.bslEnumerationMs ?? 0) + performance.now() - start; }
+			};
+			return iterator;
 		};
 		sources.register(bsl);
 		const xml = identity.canonicalFileUri(vscode.Uri.file(path.join(e.dir, 'Configuration.xml')).toString());
@@ -93,6 +98,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		const effective = settings.read(e.root);
 		settings.safeRead = () => ({ settings: { ...effective, maxConcurrency: 8 } });
 		const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
+			'./sourceVersion': sourceVersion,
 			vscode, '../../../shared/logger': { logger }, './identity': identity, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 			'./gitCoverage': gitCoverage,
 			'./issueStore': { IssueStore },

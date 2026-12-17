@@ -13,10 +13,11 @@ import { CodeStyleEngine, createConfigurationCache, type EnginePair, type Worker
 import type { WorkerPool } from '../workers/workerPool';
 import { IssueStore, type CommitTicket, type CommitEntry, type CommitResult } from './issueStore';
 import { ScanWorkQueue, workCancelled } from './scanWorkQueue';
+import { persistedVersion } from './sourceVersion';
 import type { CodeStyleError, SourceKind, TargetDescriptor } from '../contracts/targets';
 import type { PairResult, ProjectSettingsState, ScanResult, ScanScope } from './types';
 import type { RuleDefinition } from '../contracts/rule';
-import type { SourceInventory, SourceProvider } from '../contracts/sourceProvider';
+import type { SourceInventory, SourceInventoryBatches, SourceProvider, SourceSelection } from '../contracts/sourceProvider';
 
 const log = logger.scope('code-style');
 function matchesSelectors(scope: ScanScope, kind: SourceKind): boolean {
@@ -73,7 +74,7 @@ export class ScanPlanner {
 		private readonly store: Pick<IssueStore, 'applySourceScope' | 'commitTarget' | 'commitMetadata' | 'checkScope' | 'currentScan' | 'sourceScope' |
 			'setRuleRevisions' | 'ruleGeneration' | 'inventoryRevision' | 'projectGeneration' | 'resultRevision' |
 			'confirmCoverageResolution' | 'fileGeneration' | 'ticket' | 'reconcileFull' | 'applyCoverageInventory' |
-			'watchMetadataTargets'>,
+			'watchMetadataTargets' | 'invalidateBslRetryInput'>,
 		private readonly pool?: WorkerPool,
 		private readonly syncSources = (key: string, state: ProjectSettingsState): void => {
 			this.store.applySourceScope(key, state.sourceError ? undefined : new Set(state.disabledSources));
@@ -257,12 +258,11 @@ export class ScanPlanner {
 		};
 		// Сохранённые результаты не должны удерживать ключ временных кэшей сканирования.
 		const ticketProject = IssueStore.projectSnapshot(project);
-		const checkTarget = async (provider: SourceProvider, target: TargetDescriptor, applicable: Set<string>,
-			rejected: Map<string, Set<string>>,
-			targetToken: vscode.CancellationToken): Promise<void> => {
-			if (!current(target.sourceKey)) { return; }
+		const checkTarget = async (provider: SourceProvider, target: TargetDescriptor,
+			targetToken: vscode.CancellationToken): Promise<readonly CommitResult[]> => {
+			if (!current(target.sourceKey)) { return []; }
 			const rules = rulesForTarget(target);
-			if (rules.length === 0) { return; }
+			if (rules.length === 0) { return []; }
 			const tickets = new Map<string, CommitTicket>();
 			for (const rule of rules) {
 				const { area, category, severity, revision } = effective.rules[rule.id];
@@ -275,10 +275,13 @@ export class ScanPlanner {
 				}));
 			}
 			const executed = await executeTarget(provider, target, rules, targetToken);
-			if (!current(target.sourceKey)) { return; }
-			const results = await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
+			if (!current(target.sourceKey)) { return []; }
+			return this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
 				...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
 			} })));
+		};
+		const recordTargetResults = (target: TargetDescriptor, results: readonly CommitResult[], applicable: Set<string>,
+			rejected: Map<string, Set<string>>): void => {
 			for (const { applied, ...pair } of results) {
 				pairs.push({ ...pair, sourceKey: target.sourceKey });
 				if (target.sourceKind === 'bsl' || pair.status !== 'skipped') {
@@ -366,6 +369,96 @@ export class ScanPlanner {
 		const sourceTokens = createCache((sourceKey: string) => sourceScope.watch(key, [sourceKey], snapshot, token));
 		let metadataTargets: vscode.Disposable | undefined;
 		const targetToken = (sourceKey: string) => sourceTokens.getOrCompute(sourceKey).token;
+		type IssuedBslTarget = {
+			readonly target: TargetDescriptor;
+			readonly generation: number;
+			readonly version: string;
+			results?: readonly CommitResult[];
+		};
+		type BslBatchAttempt =
+			| { kind: 'completed'; inventory: SourceInventory }
+			| { kind: 'retry' }
+			| { kind: 'cancelled'; failures: readonly CodeStyleError[] }
+			| { kind: 'failed'; failures: readonly CodeStyleError[] };
+		const bslError = (code: string, message: string, target?: TargetDescriptor): CodeStyleError => ({
+			code, message, projectKey: key, sourceKind: 'bsl',
+			...(target && { sourceKey: target.sourceKey, targetKey: target.targetKey, path: filePath(target.uri) }),
+		});
+		const matchesIssued = (entry: IssuedBslTarget, target: TargetDescriptor) =>
+			entry.target.sourceKey === target.sourceKey && entry.generation === snapshot.generation(target.sourceKey) &&
+			entry.version === target.sourceVersion;
+		const markConflict = (staleByTarget: Map<string, CodeStyleError>, target: TargetDescriptor) => {
+			if (!staleByTarget.has(target.targetKey)) {
+				staleByTarget.set(target.targetKey, bslError('staleSource', 'Версия цели изменилась во время обхода.', target));
+			}
+		};
+		const runBslBatches = async (provider: SourceProvider, iterator: SourceInventoryBatches,
+			enumerationToken: vscode.CancellationToken, issued: Map<string, IssuedBslTarget>,
+			staleByTarget: Map<string, CodeStyleError>): Promise<BslBatchAttempt> => {
+			let batch: readonly TargetDescriptor[] = [];
+			let cursor = 0, pending = 0, advancePending = false, done = false;
+			let inventory: SourceInventory | undefined;
+			const fatalFailures: CodeStyleError[] = [];
+			let wake: (() => void) | undefined;
+			const fail = (error: unknown, linked: vscode.CancellationToken, target?: TargetDescriptor) => {
+				if (error === workCancelled && linked.isCancellationRequested) { return; }
+				fatalFailures.push(bslError(target ? 'targetCheckFailed' : 'sourceEnumerateFailed', String(error), target));
+			};
+			const settled = () => {
+				pending--;
+				const resume = wake;
+				wake = undefined;
+				resume?.();
+			};
+			// Enumeration and checks share the same bounded window, including work waiting for a slot.
+			do {
+				while (!token.isCancellationRequested && !enumerationToken.isCancellationRequested && !fatalFailures.length &&
+					pending < effective.maxConcurrency && !done && !advancePending) {
+					if (cursor === batch.length) {
+						advancePending = true;
+						pending++;
+						void runWork('bsl', enumerationToken, () => iterator.next()).then(step => {
+							advancePending = false;
+							if (step.done) { done = true; inventory = step.value; }
+							else { batch = step.value; cursor = 0; }
+						}).catch(error => fail(error, enumerationToken)).finally(settled);
+						break;
+					}
+					const target = batch[cursor++];
+					const { sourceKey, targetKey, sourceVersion } = target;
+					if (target.sourceKind !== 'bsl' || target.projectKey !== key || !sourceVersion) {
+						fail('Некорректная цель в порции BSL.', enumerationToken);
+						break;
+					}
+					if (!allowed.has(sourceKey) || !current(sourceKey)) { continue; }
+					const previous = issued.get(targetKey);
+					if (previous) {
+						if (!matchesIssued(previous, target)) { markConflict(staleByTarget, previous.target); }
+						continue;
+					}
+					const entry: IssuedBslTarget = { target, generation: snapshot.generation(sourceKey), version: sourceVersion };
+					issued.set(targetKey, entry);
+					const linked = targetToken(sourceKey);
+					pending++;
+					void runWork('bsl', linked, async () => {
+						if (!linked.isCancellationRequested && current(sourceKey)) {
+							entry.results = await checkTarget(provider, target, linked);
+						}
+					}).catch(error => fail(error, linked, target)).finally(settled);
+				}
+				if (!pending) { break; }
+				await new Promise<void>(resolve => { wake = resolve; });
+			} while (true);
+			if (!done) {
+				try { await iterator.return({ targets: [], errors: [], revision: '', complete: false }); }
+				catch (error) { fail(error, enumerationToken); }
+			}
+			if (token.isCancellationRequested) { return { kind: 'cancelled', failures: fatalFailures }; }
+			if (fatalFailures.length) { return { kind: 'failed', failures: fatalFailures }; }
+			if (enumerationToken.isCancellationRequested) { return { kind: 'retry' }; }
+			if (inventory) { return { kind: 'completed', inventory }; }
+			return { kind: 'failed', failures: [bslError('sourceEnumerateFailed', 'Не получен итоговый список целей BSL.')] };
+		};
 		const routes = await Promise.allSettled(kinds.map(async (kind) => {
 			sourceCompleteness[kind] = false;
 			if (token.isCancellationRequested) { return; }
@@ -385,19 +478,64 @@ export class ScanPlanner {
 				return;
 			}
 			let inventory: SourceInventory | undefined;
+			const applicable = new Set<string>();
+			const rejected = new Map<string, Set<string>>();
+			const issued = new Map<string, IssuedBslTarget>();
+			const staleByTarget = new Map<string, CodeStyleError>();
+			let batched = false, retried = false;
 			while (remaining.sourceKeys.length && !token.isCancellationRequested) {
 				const enumeration = sourceScope.watch(key, remaining.sourceKeys, snapshot, token);
 				try {
 					const { files, targetKeys, pairs, mode } = remaining.scope;
 					const direct = [...new Set([...(targetKeys ?? []), ...(pairs ?? []).map(pair => pair.targetKey)])];
-					const response = await runWork(kind, enumeration.token, () => provider.enumerate(project, {
+					const sourceSelection: SourceSelection = {
 						files: mode === 'partial' ? files : kind === 'bsl' ? changed?.bslFiles(remaining.sourceKeys) : undefined,
 						targetKeys: mode === 'partial' && direct.length ? direct : undefined,
 						sourceKeys: remaining.sourceKeys,
 						resolved: selection.resolved,
 						allowsTarget: mode === 'full' && kind === 'metadata' && changed ? target => changed.allows(target) : undefined,
-					}, enumeration.token));
-					if (!enumeration.token.isCancellationRequested) { inventory = response; break; }
+					};
+					if (kind === 'bsl' && checkMode === 'all' && !changed && mode === 'full' && provider.enumerateBatches !== undefined) {
+						batched = true;
+						let attempt: BslBatchAttempt;
+						try {
+							const iterator = provider.enumerateBatches(project, sourceSelection, enumeration.token);
+							attempt = await runBslBatches(provider, iterator, enumeration.token, issued, staleByTarget);
+						} catch (error) {
+							const failures = error === workCancelled && enumeration.token.isCancellationRequested
+								? [] : [bslError('sourceEnumerateFailed', String(error))];
+							attempt = token.isCancellationRequested ? { kind: 'cancelled', failures }
+								: failures.length ? { kind: 'failed', failures } : { kind: 'retry' };
+						}
+						switch (attempt.kind) {
+							case 'completed':
+								inventory = attempt.inventory;
+								break;
+							case 'retry':
+								retried = true;
+								break;
+							case 'cancelled':
+							case 'failed': {
+								const { failures } = attempt;
+								errors.push(...failures);
+								const settledTargets: TargetDescriptor[] = [];
+								for (const { target, results } of issued.values()) {
+									if (results === undefined || !current(target.sourceKey)) { continue; }
+									settledTargets.push(target);
+									recordTargetResults(target, results, applicable, rejected);
+								}
+								if (attempt.kind === 'cancelled') { cancelled = true; }
+								else {
+									coverageUpdates.push(() => recordCoverage('bsl', remaining, settledTargets, failures, false, false, rejected));
+								}
+								return;
+							}
+						}
+					} else {
+						const response = await runWork(kind, enumeration.token, () => provider.enumerate(project, sourceSelection, enumeration.token));
+						if (!enumeration.token.isCancellationRequested) { inventory = response; }
+					}
+					if (inventory) { break; }
 				} catch (error) {
 					if (!enumeration.token.isCancellationRequested) {
 						const failure = routeError(kind, 'sourceEnumerateFailed', error);
@@ -411,45 +549,112 @@ export class ScanPlanner {
 			if (!inventory) { return; }
 			inventories.set(kind, inventory);
 			errors.push(...inventory.errors.map((error) => ({ ...error, sourceKind: kind })));
-			const targets = inventory.targets.filter(target => target.projectKey === key && allowed.has(target.sourceKey) &&
+			const targets = inventory.targets.filter(target => (!batched || target.sourceKind === 'bsl') &&
+				target.projectKey === key && allowed.has(target.sourceKey) &&
 				current(target.sourceKey)).sort(targetCompare);
 			if (changed && kind === 'metadata') { metadataTargets = this.store.watchMetadataTargets(targets); }
 			inventoryTargetCount += targets.length;
-			const applicable = new Set<string>();
-			const rejected = new Map<string, Set<string>>();
 			const failures = [...inventory.errors];
 			if (!inventory.complete && !failures.length) {
 				failures.push({ code: 'resultsUnavailable', projectKey: key, sourceKind: kind,
 					message: 'Поставщик не подтвердил полный состав целей.' });
 			}
-			let next = 0, failed = false;
-			const consumers = await Promise.allSettled(Array.from({ length: Math.min(effective.maxConcurrency, targets.length) }, async () => {
-				while (!token.isCancellationRequested && !cancelled && next < targets.length) {
-					const target = targets[next++];
-					if (!current(target.sourceKey)) { continue; }
-					const linked = targetToken(target.sourceKey);
-					try { await runWork(kind, linked, () => checkTarget(provider, target, applicable, rejected, linked)); }
-					catch (error) {
-						if (!current(target.sourceKey) && !token.isCancellationRequested) { continue; }
-						const failure = routeError(kind, 'targetCheckFailed', error, target);
-						if (failure) { failures.push(failure); }
-						failed = true;
-						return;
+			let failed = false;
+			if (batched) {
+				const report = (error: CodeStyleError) => {
+					failures.push(error);
+					errors.push(error);
+				};
+				const retainErrors = ({ target, results }: IssuedBslTarget) => {
+					for (const result of results ?? []) {
+						if (!result.error) { continue; }
+						// Keep the rule diagnostic in the run even when currentScan drops the revoked source.
+						const sourceKey = current(target.sourceKey) ? target.sourceKey : undefined;
+						errors.push({ ...result.error, sourceKey, sourceKind: kind });
+					}
+				};
+				// Consume matching entries once. Only missing or changed inputs need a retry observation.
+				for (const target of targets) {
+					const entry = issued.get(target.targetKey);
+					if (!entry || entry.target.sourceKey !== target.sourceKey) {
+						report(bslError('resultsUnavailable', 'Цель BSL не была проверена.', target));
+						continue;
+					}
+					if (!matchesIssued(entry, target)) { continue; }
+					issued.delete(target.targetKey);
+					if (staleByTarget.has(target.targetKey)) {
+						retainErrors(entry);
+					} else if (entry.results === undefined) {
+						report(bslError('resultsUnavailable', 'Цель BSL не была проверена.', target));
+					} else {
+						recordTargetResults(target, entry.results, applicable, rejected);
 					}
 				}
-			}));
-			for (const outcome of consumers) {
-				if (outcome.status === 'fulfilled') { continue; }
-				const failure = routeError(kind, 'targetCheckFailed', outcome.reason);
-				if (failure) { failures.push(failure); }
-				failed = true;
+				for (const entry of issued.values()) {
+					retainErrors(entry);
+					if (current(entry.target.sourceKey)) { markConflict(staleByTarget, entry.target); }
+				}
+				for (const failure of staleByTarget.values()) {
+					if (failure.sourceKey && current(failure.sourceKey)) { report(failure); }
+				}
+				if (retried) {
+					for (const { target, generation, version } of issued.values()) {
+						const { sourceKey } = target;
+						if (!current(sourceKey)) { continue; }
+						const linked = targetToken(sourceKey);
+						const live = () => !token.isCancellationRequested && !linked.isCancellationRequested &&
+							current(sourceKey) && isInventoryCurrent() && this.store.checkScope(key).revision === checkScopeRevision;
+						if (!live()) { continue; }
+						try {
+							await runWork('bsl', linked, async () => {
+								if (!live()) { return; }
+								let observedVersion: string | null;
+								try { observedVersion = await persistedVersion(target.uri, false, true); }
+								catch { return; } // An unreadable or dirty file does not prove a change.
+								if (live() && observedVersion !== version) {
+									this.store.invalidateBslRetryInput({ projectKey: key, projectGeneration: projectEpoch,
+										inventoryGeneration: inventoryEpoch, checkScopeRevision, sequence, target,
+										sourceScopeGeneration: generation, issuedVersion: version, observedVersion });
+								}
+							});
+						} catch (error) {
+							if (error !== workCancelled || !linked.isCancellationRequested) { throw error; }
+						}
+					}
+				}
+			} else {
+				let next = 0;
+				const consumers = await Promise.allSettled(Array.from({ length: Math.min(effective.maxConcurrency, targets.length) }, async () => {
+					while (!token.isCancellationRequested && !cancelled && next < targets.length) {
+						const target = targets[next++];
+						if (!current(target.sourceKey)) { continue; }
+						const linked = targetToken(target.sourceKey);
+						try {
+							await runWork(kind, linked, async () => {
+								recordTargetResults(target, await checkTarget(provider, target, linked), applicable, rejected);
+							});
+						} catch (error) {
+							if (!current(target.sourceKey) && !token.isCancellationRequested) { continue; }
+							const failure = routeError(kind, 'targetCheckFailed', error, target);
+							if (failure) { failures.push(failure); }
+							failed = true;
+							return;
+						}
+					}
+				}));
+				for (const outcome of consumers) {
+					if (outcome.status === 'fulfilled') { continue; }
+					const failure = routeError(kind, 'targetCheckFailed', outcome.reason);
+					if (failure) { failures.push(failure); }
+					failed = true;
+				}
 			}
 			if (cancelled || token.isCancellationRequested) { return; }
 			if (failed) {
 				coverageUpdates.push(() => recordCoverage(kind, remaining, targets, failures, false, false, rejected));
 				return;
 			}
-			sourceCompleteness[kind] = inventory.complete && inventory.errors.length === 0;
+			sourceCompleteness[kind] = inventory.complete && failures.length === 0;
 			if (!isInventoryCurrent()) { return; }
 			const confirmedSources = sourceCompleteness[kind] ? remaining.sourceKeys : failures.length && failures.every(error => error.sourceKey)
 				? remaining.sourceKeys.filter(sourceKey => !failures.some(error => error.sourceKey === sourceKey)) : [];

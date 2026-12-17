@@ -1,3 +1,4 @@
+import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -46,6 +47,7 @@ suite('Task14 benchmark', () => {
 
 async function plannerFor(project: ProjectRef) {
 	const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
+		'./sourceVersion': sourceVersion,
 		vscode, '../../../shared/logger': { logger }, './identity': identity, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 		'./gitCoverage': gitCoverage,
 		'./issueStore': { IssueStore }, '../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => project },
@@ -126,6 +128,15 @@ suite('Task13 benchmark', () => {
 					bsl.enumerate = async (...args) => {
 						const t = performance.now();
 						try { return await enumerate(...args); } finally { enumMs += performance.now() - t; }
+					};
+					const batches = bsl.enumerateBatches.bind(bsl);
+					bsl.enumerateBatches = (...args) => {
+						const iterator = batches(...args), next = iterator.next.bind(iterator);
+						iterator.next = async () => {
+							const t = performance.now();
+							try { return await next(); } finally { enumMs += performance.now() - t; }
+						};
+						return iterator;
 					};
 					const check = engine.checkTarget.bind(engine);
 					engine.checkTarget = async (...args) => {

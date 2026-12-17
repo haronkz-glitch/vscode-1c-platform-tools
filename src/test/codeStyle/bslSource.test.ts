@@ -15,6 +15,75 @@ suite('Code Style: BSL-источники', () => {
 	const provider = new BslSourceProvider();
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	async function collect(iterator: ReturnType<BslSourceProvider['enumerateBatches']>) {
+		const batches = [];
+		for (;;) {
+			const step = await iterator.next();
+			if (step.done) { return { batches, inventory: step.value }; }
+			batches.push(step.value);
+		}
+	}
+	test('full BSL enumeration emits batches of 16 and a final remainder', async () => {
+		await fs.unlink(vscode.Uri.parse(e.target.uri).fsPath);
+		e.project.layout.extensions.push({ ...e.project.layout.configuration!, dir: path.join(e.dir, 'Nested'), isExtension: true });
+		await fs.mkdir(path.join(e.dir, 'Nested'));
+		let count = 0;
+		for (const [size, expected] of [[0, []], [1, [1]], [15, [15]], [16, [16]], [17, [16, 1]],
+			[32, [16, 16]], [35, [16, 16, 3]]] as const) {
+			while (count < size) {
+				const dir = count < 5 ? 'A' : count < 10 ? 'B' : 'Nested';
+				await e.write(dir + '/' + count++ + '.bsl');
+			}
+			const ordinary = await provider.enumerate(e.project, {}, token);
+			const reads = mock.method(fs, 'readdir');
+			try {
+				const { batches, inventory } = await collect(provider.enumerateBatches(e.project, {}, token));
+				assert.deepStrictEqual(batches.map(batch => batch.length), expected);
+				assert.deepStrictEqual(batches.flat().sort(targetCompare), ordinary.targets);
+				assert.deepStrictEqual(inventory, ordinary);
+				if (size >= 16) { assert.equal(new Set(batches[0].map(t => t.sourceKey)).size, 2); }
+				const dirs = reads.mock.calls.map(call => keyOfPath(String(call.arguments[0]))).filter(dir => dir.startsWith(keyOfPath(e.dir)));
+				assert.ok(dirs.length && new Set(dirs).size === dirs.length);
+			} finally { reads.mock.restore(); }
+		}
+	});
+	test('full BSL batches preserve exclusions and inventory failures', async () => {
+		const nested = path.join(e.dir, 'Nested');
+		e.project.layout.extensions.push({ ...e.project.layout.configuration!, dir: nested, isExtension: true });
+		await e.write('Nested/Module.bsl');
+		const blocked = path.dirname(await e.write('Zblocked/Module.bsl'));
+		await e.write('Other/Module.bsl');
+		const selection = { sourceKeys: [e.target.sourceKey] };
+		const cancel = new vscode.CancellationTokenSource();
+		let stop = false;
+		const stats = mock.method(fs, 'stat');
+		const reads = mock.method(fs, 'readdir', new Proxy(fs.readdir, { apply(method, receiver, args: [string, unknown]) {
+			if (keyOfPath(args[0]) === keyOfPath(blocked)) {
+				if (stop) { cancel.cancel(); }
+				throw Object.assign(new Error('denied'), { code: 'EACCES' });
+			}
+			return Reflect.apply(method, receiver, args);
+		} }));
+		try {
+			const empty = await collect(provider.enumerateBatches(e.project, { sourceKeys: [] }, token));
+			assert.deepEqual(empty.batches, []);
+			assert.deepStrictEqual(empty.inventory, { targets: [], errors: [], revision: stableHash(), complete: true });
+			assert.equal(reads.mock.callCount(), 0);
+			assert.equal(stats.mock.callCount(), 0);
+			const failed = await collect(provider.enumerateBatches(e.project, selection, token));
+			assert.equal(failed.inventory.complete, false);
+			assert.deepEqual(failed.inventory.errors.map(error => error.code), ['bslEnumerate']);
+			assert.deepEqual(failed.batches.map(batch => batch.length), [2]);
+			stop = true;
+			const cancelled = await collect(provider.enumerateBatches(e.project, selection, cancel.token));
+			assert.equal(cancelled.inventory.complete, false);
+			assert.equal(cancelled.inventory.targets.length, 2);
+			assert.deepEqual(cancelled.batches, []);
+			for (const spy of [reads, stats]) {
+				assert.ok(spy.mock.calls.every(call => !keyOfPath(String(call.arguments[0])).startsWith(keyOfPath(nested))));
+			}
+		} finally { reads.mock.restore(); stats.mock.restore(); cancel.dispose(); }
+	});
 	test('ID-042-04-0003: ревизия списка сохраняет JSON и не зависит от предела числа аргументов', () => {
 		for (const keys of [[], ['Ё🚀', '"', 'Ё🚀', ''], Array.from({ length: 200_000 }, (_, i) => String(i))]) {
 			const expected = createHash('sha256').update(JSON.stringify(keys)).digest('hex').slice(0, 24);

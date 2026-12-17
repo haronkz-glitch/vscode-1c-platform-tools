@@ -7,12 +7,13 @@ import { bslSourceVersion, readSnapshotText, SourceDataError } from '../../core/
 import type { MetadataSourceProvider } from '../metadata/metadataSource';
 import type { QueryMetadataSource } from '../metadata/queries/queryMetadataSource';
 import type { CodeStyleError, ProjectRef, TargetDescriptor, TargetSnapshot } from '../../contracts/targets';
-import type { SourceInventory, SourceProvider, SourceSelection, WorkerBslReadPlan } from '../../contracts/sourceProvider';
+import type { SourceInventory, SourceInventoryBatches, SourceProvider, SourceSelection, WorkerBslReadPlan } from '../../contracts/sourceProvider';
 import {
 	filePath, fileUri, type PreparedProjectSources,
 } from '../project/projectSource';
 
 type Candidate = ReturnType<PreparedProjectSources['resolve']>;
+const BSL_ENUMERATION_BATCH_SIZE = 16;
 const isBslFile = (file: string): boolean => /\.bsl$/i.test(file);
 
 export async function fileFingerprint(file: string): Promise<string> {
@@ -47,6 +48,18 @@ export class BslSourceProvider implements SourceProvider {
 	}
 
 	async enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory> {
+		const iterator = this.enumerateCore(project, selection, token, false);
+		let step = await iterator.next();
+		while (!step.done) { step = await iterator.next(); }
+		return step.value;
+	}
+
+	enumerateBatches(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): SourceInventoryBatches {
+		return this.enumerateCore(project, selection, token, true);
+	}
+
+	private async *enumerateCore(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken,
+		emitBatches: boolean): SourceInventoryBatches {
 		if (selection.sourceKeys?.length === 0) {
 			return { targets: [], errors: [], revision: stableHash(), complete: true };
 		}
@@ -66,7 +79,7 @@ export class BslSourceProvider implements SourceProvider {
 			errors.push({ code, projectKey: project.key, sourceKey, ...(code === 'bslFileUnavailable' && { path: file }),
 				message: file + ': ' + String(problem) });
 		};
-		const add = async (candidate: Candidate, listedFile = false, owner?: typeof roots[number]): Promise<void> => {
+		const add = async (candidate: Candidate, listedFile = false, owner?: typeof roots[number]): Promise<TargetDescriptor | undefined> => {
 			const { file } = candidate;
 			const source = owner ?? candidate.source;
 			if (!source || (sourceKeys && !sourceKeys.has(source.key)) || !owner && candidate.excluded) {
@@ -84,6 +97,7 @@ export class BslSourceProvider implements SourceProvider {
 				inputs.accept(target, candidate);
 				inputs.modules.set(candidate.key, sourceVersion);
 				targets.push(target);
+				return target;
 			} catch (problem) { error(source.key, 'bslFileUnavailable', file, problem); }
 		};
 		if (partial) {
@@ -117,11 +131,12 @@ export class BslSourceProvider implements SourceProvider {
 			}
 		} else {
 			const allows = paths.walkChildren();
+			let batch: TargetDescriptor[] = [];
 			for (const source of roots) {
 				if (token.isCancellationRequested) { complete = false; break; }
 				const root = paths.resolve(source.root);
 				if (root.excluded || root.source?.key !== source.key) { continue; }
-				const walk = async (directory: string): Promise<void> => {
+				async function* walk(directory: string): AsyncGenerator<readonly TargetDescriptor[], void, void> {
 					if (token.isCancellationRequested) { complete = false; return; }
 					let entries: import('node:fs').Dirent[];
 					try { entries = await fs.readdir(directory, { withFileTypes: true }); }
@@ -132,12 +147,20 @@ export class BslSourceProvider implements SourceProvider {
 						if (!entry.isDirectory() && !(entry.isFile() && isBslFile(entry.name))) { continue; }
 						const candidate = paths.resolve(path.join(directory, entry.name), source);
 						if (!allows(candidate.key, entry.name)) { continue; }
-						if (entry.isDirectory()) { await walk(candidate.file); }
-						else { await add(candidate, false, source); }
+						if (entry.isDirectory()) { yield* walk(candidate.file); continue; }
+						const target = await add(candidate, false, source);
+						if (!emitBatches || !target) { continue; }
+						batch.push(target);
+						if (batch.length === BSL_ENUMERATION_BATCH_SIZE && !token.isCancellationRequested) {
+							yield batch;
+							batch = [];
+						}
 					}
-				};
-				await walk(source.root);
+				}
+				yield* walk(source.root);
 			}
+			if (token.isCancellationRequested) { complete = false; }
+			else if (batch.length) { yield batch; }
 		}
 		targets.sort(targetCompare);
 		return { targets, complete, errors, revision: stableHashParts(targets.map((target) => target.targetKey)) };

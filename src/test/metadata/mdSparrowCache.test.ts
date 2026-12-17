@@ -99,6 +99,19 @@ suite('кэш ответов md-sparrow', () => {
 		}
 	});
 
+	test('stores 10000 shared answers and evicts the first on entry 10001', async () => {
+		let reads = 0;
+		const request = (key: number) => cachedByFiles('answer|' + key, [], [], async () => ++reads, () => true);
+		forgetCachedReads();
+		try {
+			for (let key = 1; key <= 10_000; key++) { assert.strictEqual(await request(key), key); }
+			assert.strictEqual(await request(1), 1);
+			assert.strictEqual(await request(10_001), 10_001);
+			assert.strictEqual(await request(2), 2);
+			assert.strictEqual(await request(1), 10_002);
+		} finally { forgetCachedReads(); }
+	});
+
 	test('ответ по файлу берётся из памяти, пока файл не менялся', async () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-sparrow-file-'));
 		const file = path.join(dir, 'Справочник.xml');

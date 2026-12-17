@@ -317,6 +317,38 @@ export class IssueStore implements vscode.Disposable {
 		return true;
 	}
 
+	invalidateBslRetryInput(input: {
+		projectKey: string; projectGeneration: number; inventoryGeneration: number; checkScopeRevision: number;
+		sequence: number; target: TargetDescriptor; sourceScopeGeneration: number; issuedVersion: string; observedVersion: string | null;
+	}): void {
+		const { projectKey, target, sequence, issuedVersion, observedVersion } = input;
+		if (this.disposed || target.projectKey !== projectKey || target.sourceKind !== 'bsl' || observedVersion === issuedVersion ||
+			this.projectGeneration(projectKey) !== input.projectGeneration || this.inventoryRevision(projectKey) !== input.inventoryGeneration) { return; }
+		const scope = this.checkScope(projectKey);
+		const sources = this.sourceScope.snapshot(projectKey);
+		if (scope.mode !== 'all' || scope.revision !== input.checkScopeRevision ||
+			!sources.current(target.sourceKey, input.sourceScopeGeneration)) { return; }
+
+		const uri = canonicalFileUri(target.uri);
+		const versions = new Map([[uri, observedVersion]]);
+		const before = this.resultRevision(projectKey);
+		const changes = new Changes();
+		for (const skip of [false, true]) {
+			for (const [id, basis] of this.freshness.outdated(projectKey, sequence, versions, skip)) {
+				const { ticket, uris } = basis;
+				const { sourceKey, sourceKind } = ticket.target;
+				if (basis.stale || !sources.current(sourceKey, ticket.sourceScopeGeneration) || this.freshness.sequence(id) > sequence ||
+					this.coverage.pairSequence(projectKey, sourceKey, sourceKind, ticket.ruleId, uris.target) > sequence) { continue; }
+				if (!(uris.target === uri && ticket.sourceVersion === issuedVersion) &&
+					!ticket.dependencies.some(dep => uris.keys.get(dep.uri) === uri && dep.version === issuedVersion)) { continue; }
+				this.markStale(id, basis, changes, skip);
+				basis.lastSequence = sequence;
+			}
+		}
+		if (changes.rules.size) { this.publish('invalidate', changes); }
+		else { this.coverageChanged(projectKey, before); }
+	}
+
 	/** Apply a BSL module synchronously after its last filesystem await. */
 	async commitTarget(entries: readonly CommitEntry[]): Promise<CommitResult[]> {
 		if (!entries.length) { return []; }

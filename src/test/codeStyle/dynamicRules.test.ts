@@ -14,6 +14,7 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { EventProjects } from '../../features/codeStyle/core/eventProjects';
+import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -75,6 +76,7 @@ suite('Code Style: динамическое управление правила�
 	let rejectSourceLayout: boolean;
 	const sourceSettingsApi = { ...sourceSettings };
 	const configuration = vscode.workspace.getConfiguration;
+	const batches = BslSourceProvider.prototype.enumerateBatches;
 	const enumerate = BslSourceProvider.prototype.enumerate, read = BslSourceProvider.prototype.read;
 	const id = 'dynamic-a';
 	const finding = (uri: string, message: string) => ({ message, location: { uri,
@@ -129,6 +131,7 @@ suite('Code Style: динамическое управление правила�
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
+			'./sourceVersion': sourceVersion,
 			...deps, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settingsModule = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
@@ -199,6 +202,7 @@ suite('Code Style: динамическое управление правила�
 				},
 			} as vscode.WorkspaceConfiguration;
 		};
+		BslSourceProvider.prototype.enumerateBatches = function (...args) { sourceCalls++; return batches.apply(this, args); };
 		BslSourceProvider.prototype.enumerate = function (...args) { sourceCalls++; return enumerate.apply(this, args); };
 		BslSourceProvider.prototype.read = function (...args) { sourceCalls++; return read.apply(this, args); };
 	});
@@ -208,6 +212,7 @@ suite('Code Style: динамическое управление правила�
 		saved.dispose();
 		projectChanges.dispose();
 		vscode.workspace.getConfiguration = configuration;
+		BslSourceProvider.prototype.enumerateBatches = batches;
 		BslSourceProvider.prototype.enumerate = enumerate;
 		BslSourceProvider.prototype.read = read;
 		await Promise.all([a.cleanup(), b.cleanup()]);

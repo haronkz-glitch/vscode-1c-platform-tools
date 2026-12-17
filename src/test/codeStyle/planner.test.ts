@@ -33,6 +33,7 @@ import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { logger } from '../../shared/logger';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
@@ -65,7 +66,7 @@ suite('Code Style: Planner', () => {
 				return root === e.root ? e.project : undefined;
 			} },
 			'../sources/sourceRegistry': { SourceRegistry }, './ruleCatalog/ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
-			'./issueStore': { IssueStore },
+			'./issueStore': { IssueStore }, './sourceVersion': sourceVersion,
 			'../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
 		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);
@@ -205,6 +206,19 @@ suite('Code Style: Planner', () => {
 		} finally { config.mock.restore(); await stopMdSparrowResidents(); }
 	});
 
+	const bsl = () => sources.get('bsl') as BslSourceProvider;
+	function beforeBatch(step: number, action: () => Promise<void>) {
+		const enumerate = bsl().enumerateBatches.bind(bsl());
+		bsl().enumerateBatches = (...args) => {
+			const iterator = enumerate(...args), next = iterator.next.bind(iterator);
+			let count = 0;
+			iterator.next = async () => {
+				if (++count === step) { await action(); }
+				return next();
+			};
+			return iterator;
+		};
+	}
 	async function nestedModule() {
 		const dir = path.join(e.dir, 'Nested');
 		e.project.layout.extensions.push({ dir, name: 'Nested', format: 'designer', isExtension: true });
@@ -275,7 +289,8 @@ suite('Code Style: Planner', () => {
 	});
 	test('016: полный проход и объединение явных селекторов передают только владельцев выбранных целей', async () => {
 		const nested = await nestedModule();
-		const enumerate = mock.method(sources.get('bsl')!, 'enumerate');
+		const enumerate = mock.method(bsl(), 'enumerate');
+		const batches = mock.method(bsl(), 'enumerateBatches');
 		const base = { projectRoot: e.root, mode: 'partial' } as const;
 		const pair = { targetKey: nested.targetKey, ruleId: 'test-a' };
 		select([nested.sourceKey]);
@@ -286,8 +301,11 @@ suite('Code Style: Planner', () => {
 			assert.deepEqual(result.actualTargets, [e.target.targetKey]);
 			assert.deepEqual(result.errors, []);
 			assert.deepEqual(result.inventorySources, [e.target.sourceKey]);
-			assert.deepEqual(enumerate.mock.calls.at(-1)!.arguments[1].sourceKeys, [e.target.sourceKey]);
+			const route = scope.mode === 'full' ? batches : enumerate;
+			assert.deepEqual(route.mock.calls.at(-1)!.arguments[1].sourceKeys, [e.target.sourceKey]);
 		}
+		assert.deepEqual([batches.mock.callCount(), enumerate.mock.callCount()], [1, 3]);
+		batches.mock.resetCalls();
 		enumerate.mock.resetCalls();
 		for (const scope of [{ ...base, pairs: [pair] }, { ...base, files: [nested.uri + '.absent'] },
 			{ ...base, targetKeys: [nested.targetKey] }, { ...base, mode: 'full' as const, sourceKeys: [] }]) {
@@ -300,11 +318,13 @@ suite('Code Style: Planner', () => {
 		assert.deepEqual(missing.errors.map(error => error.code), ['unsupportedSource', 'unknownTarget']);
 		assert.equal((await planner.scan({ ...base, mode: 'full' }, 'empty', 4, token)).status, 'noApplicableRules');
 		assert.equal(enumerate.mock.callCount(), 0);
+		assert.equal(batches.mock.callCount(), 0);
 	});
 	test('016: изменение при разрешении проекта останавливает старое перечисление', async () => {
 		const entered = deferred<void>(), release = deferred<void>();
 		resolving = () => { entered.resolve(); return release.promise; };
-		const enumerate = mock.method(sources.get('bsl')!, 'enumerate');
+		const enumerate = mock.method(bsl(), 'enumerate');
+		const batches = mock.method(bsl(), 'enumerateBatches');
 		const run = planner.scan({ projectRoot: e.root, mode: 'full' }, 'resolve', 1, token);
 		await entered.promise;
 		select([e.target.sourceKey]);
@@ -312,6 +332,7 @@ suite('Code Style: Planner', () => {
 		release.resolve();
 		assert.equal((await run).status, 'stale');
 		assert.equal(enumerate.mock.callCount(), 0);
+		assert.equal(batches.mock.callCount(), 0);
 	});
 	test('016: отсутствие файла и цели одного источника не добавляет ошибок соседу', async () => {
 		const nested = await nestedModule();
@@ -401,14 +422,18 @@ suite('Code Style: Planner', () => {
 	});
 	test('016: отмена общего enumerate повторяет оставшийся источник, старый reconcile сохраняет новые пары', async () => {
 		const nested = await nestedModule();
-		const provider = sources.get('bsl')!, enumerate = provider.enumerate.bind(provider);
 		const entered = deferred<vscode.CancellationToken>(), release = deferred<void>();
 		const subscriptions = trackWatches();
 		const inputs: (readonly string[] | undefined)[] = [];
-		provider.enumerate = async (project, selection, cancel) => {
+		const enumerate = bsl().enumerateBatches.bind(bsl());
+		bsl().enumerateBatches = (project, selection, cancel) => {
 			inputs.push(selection.sourceKeys);
-			if (inputs.length === 1) { entered.resolve(cancel); await release.promise; }
-			return enumerate(project, selection, cancel);
+			const iterator = enumerate(project, selection, cancel);
+			if (inputs.length === 1) {
+				const next = iterator.next.bind(iterator);
+				iterator.next = async () => { entered.resolve(cancel); await release.promise; return next(); };
+			}
+			return iterator;
 		};
 		const scope = { projectRoot: e.root, mode: 'full' } as const;
 		const old = planner.scan(scope, 'old', 1, token);
@@ -438,6 +463,8 @@ suite('Code Style: Planner', () => {
 			return [{ message: 'remark', location: { ...e.issue().location, uri: context.target.uri } }];
 		} }));
 		const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['hold'] } as const;
+		// Keep the attempt open so disabling the source always creates a retry watcher.
+		beforeBatch(2, () => release.promise);
 		const subscriptions = trackWatches();
 		const run = planner.scan(scope, 'hold', 1, token);
 		try {
@@ -450,7 +477,7 @@ suite('Code Style: Planner', () => {
 			assert.deepEqual(result.actualTargets, [e.target.targetKey]);
 			assert.equal(result.complete, false);
 			assert.equal(result.issues, 1);
-			assert.deepStrictEqual(subscriptions.map(item => item.disposed), [1, 1, 1]);
+			assert.deepStrictEqual(subscriptions.map(item => item.disposed), [1, 1, 1, 1]);
 			assert.equal(e.store.getPairStates({ sourceKey: nested.sourceKey }).length, 0);
 		} finally { release.resolve(); await run; }
 	});
@@ -528,13 +555,14 @@ suite('Code Style: Planner', () => {
 		}]]));
 		return path;
 	}
-	function workerPlanner(maxConcurrency?: number) {
+	function workerPlanner(maxConcurrency?: number, full = false) {
 		const pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'), 1);
 		const settings = new SettingsProvider(rules);
 		if (maxConcurrency !== undefined) { settings.safeRead = root => ({ settings: { ...settings.read(root), maxConcurrency } }); }
 		const subject = new (planner.constructor as typeof ScanPlanner)(rules, sources, settings, new CodeStyleEngine(), e.store, pool);
 		const scan = (ruleIds: string[], forRule = (_id: string) => token) => subject.scan(
-			{ projectRoot: e.root, files: [e.target.uri], mode: 'partial', ruleIds }, 'worker', 1, token, forRule);
+			full ? { projectRoot: e.root, mode: 'full', ruleIds } :
+				{ projectRoot: e.root, files: [e.target.uri], mode: 'partial', ruleIds }, 'worker', 1, token, forRule);
 		return { scan, pool, dispose: () => { subject.dispose(); return pool.dispose(); } };
 	}
 
@@ -807,6 +835,526 @@ suite('Code Style: Planner', () => {
 		sources.register({ kind: 'metadata', enumerate, read: async () => assert.fail('Правило не читает содержимое XML') });
 	}
 
+	async function addModules(count: number) {
+		return Promise.all(Array.from({ length: count }, (_, i) => e.write('Z' + i + '.bsl')));
+	}
+	async function withBlockedSecondBatch(start: () => Promise<ScanResult>, check: () => Promise<void>) {
+		const entered = deferred<void>(), release = deferred<void>(), committed = deferred<void>();
+		beforeBatch(2, async () => { entered.resolve(); await release.promise; });
+		const sub = e.store.onDidChange(event => {
+			if (event.reason === 'commit' && e.store.getIssues({ status: 'current' }).length) { committed.resolve(); }
+		});
+		let finished = false;
+		const run = start().finally(() => { finished = true; });
+		try {
+			await Promise.all([entered.promise, committed.promise]);
+			assert.equal(finished, false);
+			assert.ok(e.store.getIssues({ status: 'current' }).length);
+			await check();
+		} finally { release.resolve(); sub.dispose(); await run; }
+		return run;
+	}
+	test('BSL publishes while next batch is still blocked', async () => {
+		await addModules(16);
+		rules.register(issueRule('bsl'));
+		const run = await withBlockedSecondBatch(() => planner.scan({ projectRoot: e.root, mode: 'full' }, 'early', 1, token),
+			async () => assert.ok(e.store.getIssues({ status: 'current' }).length <= 16));
+		assert.equal(run.issues, 17);
+	});
+	test('full BSL batch reaches real Worker before enumeration finishes', async () => {
+		await addModules(32);
+		await workerRule('thread', `
+			if (require('node:worker_threads').threadId === 0) throw new Error('Host');
+			await ctx.read();
+			return [{ message: 'worker', location: { uri: ctx.target.uri, range: ${JSON.stringify(e.issue().location.range)} } }];
+		`);
+		const subject = workerPlanner(8, true);
+		const execute = mock.method(subject.pool, 'execute');
+		try {
+			const result = await withBlockedSecondBatch(() => subject.scan(['thread']), async () => {
+				const task = execute.mock.calls[0].arguments[0];
+				assert.ok(task.bslInput);
+				assert.equal(task.sourceVersion, await persistedVersion(task.target.uri));
+			});
+			assert.equal(result.complete, true, JSON.stringify(result.errors));
+			assert.equal(execute.mock.callCount(), 33);
+			assert.equal(e.store.getIssues({ status: 'current' }).length, 33);
+		} finally { await subject.dispose(); }
+	});
+	test('BSL early target reads a related module that is not inventoried yet', async () => {
+		await addModules(15);
+		const uri = projects.fileUri(await e.write('ZZ.bsl', 'related'));
+		rules.register(rule('early', { requires: ['readRelated'], check: async context => {
+			if (context.target.targetKey !== e.target.targetKey) { return []; }
+			const snapshot = await context.readRelated(uri);
+			return [{ message: snapshot.text, location: e.issue().location }];
+		} }));
+		const commit = mock.method(e.store, 'commitTarget');
+		await withBlockedSecondBatch(() => planner.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['early'] }, 'read', 1, token),
+			async () => {
+				const ticket = commit.mock.calls.flatMap(call => call.arguments[0]).find(entry => entry.ticket.target.targetKey === e.target.targetKey)!.ticket;
+				assert.deepEqual(ticket.dependencies.map(dep => [dep.uri, dep.version]), [[identity.canonicalFileUri(uri), await persistedVersion(uri)]]);
+				assert.equal(e.store.getIssues()[0].message, 'related');
+			});
+	});
+	test('BSL schedules batch two while a target in batch one is blocked', async () => {
+		await addModules(16);
+		const release = deferred<void>(), last = deferred<void>();
+		const starts = new Set<string>();
+		rules.register(rule('hold-first', { check: async ({ target }) => {
+			starts.add(target.targetKey);
+			if (starts.size === 1) { await release.promise; }
+			if (starts.size === 17) { last.resolve(); }
+			return [];
+		} }));
+		const subject = configuredPlanner(8);
+		const run = subject.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['hold-first'] }, 'hold', 1, token);
+		try {
+			await last.promise;
+			assert.equal(starts.size, 17);
+		} finally { release.resolve(); await run; subject.dispose(); }
+		assert.equal((await run).pairs.length, 17);
+	});
+	test('BSL batch work stays bounded at limits 1, 2 and 8', async () => {
+		const xml = await metadataTarget();
+		registerMetadata(async () => inventory([xml]));
+		const original = scanWorkQueue.ScanWorkQueue.prototype.run;
+		for (const limit of [1, 2, 8]) {
+			const count = limit === 1 ? 33 : 1000;
+			const targets = Array.from({ length: count }, (_, i) => ({ ...e.target, targetKey: e.target.targetKey + '-' + i }));
+			const checked: string[] = [];
+			let advances = 0, pending = 0, peak = 0, terminals = 0;
+			const engine = new CodeStyleEngine();
+			const metadata = deferred<void>(), started = deferred<void>();
+			const check = engine.checkTarget.bind(engine);
+			engine.checkTarget = async (...args) => {
+				const [, target, , rules] = args;
+				if (target.sourceKind === 'metadata') {
+					metadata.resolve();
+					await started.promise;
+					return check(...args);
+				}
+				checked.push(target.targetKey);
+				if (limit > 1 && checked.length === 1) { started.resolve(); await metadata.promise; }
+				return { pairs: rules.map(rule => ({ target, ruleId: rule.id, status: 'skipped', sourceVersion: '', dependencies: [], issues: [] })),
+					sourceVersion: '' };
+			};
+			bsl().enumerateBatches = async function* () {
+				for (let i = 0; i < count; i += 16) { advances++; yield targets.slice(i, i + 16); }
+				advances++;
+				return inventory(targets);
+			};
+			let calls = 0;
+			scanWorkQueue.ScanWorkQueue.prototype.run = function<T>(runId: string, kind: SourceKind, max: number,
+				cancel: vscode.CancellationToken, callback: () => Promise<T>): Promise<T> {
+				if (kind === 'metadata') { return original.bind(this)<T>(runId, kind, max, cancel, callback); }
+				calls++;
+				peak = Math.max(peak, ++pending);
+				return original.bind(this)<T>(runId, kind, max, cancel, callback).finally(() => { pending--; });
+			};
+			const scheduler = new ScanScheduler(configuredPlanner(limit, engine), rules, e.store);
+			const sub = scheduler.onDidChangeScanState(scan => {
+				if (scan.status !== 'queued' && scan.status !== 'running') { terminals++; }
+			});
+			try {
+				const scan = await scheduler.run({ projectRoot: e.root, mode: 'full', ruleIds: limit === 1 ? ['test-a'] : ['test-a', 'issue-metadata'] });
+				const expected = targets.map(target => target.targetKey).sort();
+				assert.deepStrictEqual(checked.sort(), expected);
+				assert.deepStrictEqual(scan.pairs.filter(pair => pair.ruleId === 'test-a').map(pair => pair.targetKey).sort(), expected);
+				assert.deepEqual([peak, pending, calls, advances, terminals], [limit, 0, count + advances, Math.ceil(count / 16) + 1, 1]);
+				if (limit > 1) { assert.equal(scan.pairs.filter(pair => pair.ruleId === 'issue-metadata').length, 1); }
+			} finally {
+				scanWorkQueue.ScanWorkQueue.prototype.run = original;
+				sub.dispose();
+				scheduler.dispose();
+			}
+		}
+	});
+	function coverage(sourceKey: string, id = 'issue-bsl') {
+		return e.store.coverageErrors(e.project, projects.sourceRoots(e.project).filter(root => root.key === sourceKey), [rules.get(id)!]);
+	}
+	function extraRoot(name: string) {
+		const dir = path.join(e.dir, name);
+		e.project.layout.extensions.push({ dir, name, format: 'designer', isExtension: true });
+		return projects.sourceForFile(e.project, path.join(dir, 'Module.bsl'))!.key;
+	}
+	test('BSL batch retry keeps only current source generations and versions', async () => {
+		const nested = await nestedModule(), healthy = extraRoot('Other');
+		await e.write('Other/Module.bsl');
+		const changed = await e.write('Change.bsl'), gone = await e.write('Gone.bsl');
+		const entered = deferred<void>(), release = deferred<void>();
+		const visits: string[] = [];
+		rules.register(rule('hold', { check: async ({ target }) => {
+			visits.push(target.uri);
+			if (target.sourceKey === nested.sourceKey) { entered.resolve(); await release.promise; }
+			return [{ message: 'seen', location: { ...e.issue().location, uri: target.uri } }];
+		} }));
+		const reconcile = mock.method(e.store, 'reconcileFull');
+		const batches = mock.method(bsl(), 'enumerateBatches');
+		beforeBatch(2, async () => { await release.promise; });
+		const run = planner.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['hold'] }, 'retry', 1, token);
+		try {
+			await entered.promise;
+			select([nested.sourceKey]);
+			select([]);
+			await writeFile(changed, 'v2');
+			await unlink(gone);
+			release.resolve();
+			const result = await run;
+			assert.equal(batches.mock.callCount(), 2);
+			const stale = result.errors.filter(error => error.code === 'staleSource');
+			assert.deepEqual(stale.map(error => identity.keyOfPath(error.path!)).sort(), [changed, gone].map(identity.keyOfPath).sort());
+			assert.deepEqual(reconcile.mock.calls.map(call => call.arguments[0].sourceKeys), [[healthy]]);
+			assert.equal(e.store.getIssues({ sourceKey: nested.sourceKey }).length, 0);
+			assert.equal(visits.filter(uri => uri === e.target.uri).length, 1);
+			assert.equal(result.pairs.filter(pair => pair.targetKey === e.target.targetKey).length, 1);
+			assert.equal(new Set(visits).size, visits.length);
+		} finally { release.resolve(); await run; }
+	});
+	for (const variant of ['changed', 'partial', 'ENOENT', 'EACCES'] as const) {
+		const name = variant === 'changed' ? 'BSL retry revokes the published old version without a file event'
+			: variant === 'partial' ? 'BSL retry demotion preserves a higher-sequence partial'
+			: 'BSL retry distinguishes ENOENT from EACCES: ' + variant;
+		test(name, async () => {
+			const nested = await nestedModule();
+			const file = projects.filePath(e.target.uri)!;
+			const dependent = projects.fileUri(await e.write('Dependent.bsl'));
+			const independent = projects.fileUri(await e.write('Independent.bsl'));
+			rules.register(rule('issue-bsl', { check: async ({ target, readRelated }) => {
+				if (target.uri === dependent) { await readRelated(e.target.uri); }
+				return [{ message: 'issue', location: { ...e.issue().location, uri: target.uri } }];
+			} }));
+			rules.register(rule('skip-related', { check: async ({ target, readRelated }) => {
+				if (target.uri !== dependent) { return []; }
+				await readRelated(e.target.uri);
+				return { status: 'skipped' };
+			} }));
+			const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['issue-bsl', 'skip-related'] } as const;
+			const seed = await planner.scan(scope, 'seed', 1, token);
+			assert.ok(seed.complete, JSON.stringify(seed.errors));
+			assert.deepEqual(coverage(e.target.sourceKey), []);
+			const skipId = IssueStore.pairId(e.project.key, 'skip-related', seed.pairs.find(pair =>
+				pair.ruleId === 'skip-related' && pair.status === 'skipped')!.targetKey);
+			const isCurrentSkip = () => e.store['freshness'].currentSkip(skipId);
+			const current = (uri: string) => e.store.getIssues({ status: 'current' }).filter(issue => issue.location.uri === identity.canonicalFileUri(uri));
+			const stable = current(independent);
+			assert.equal(stable.length, 1);
+			const published = deferred<void>(), blocked = deferred<void>(), release = deferred<void>();
+			const observed = deferred<void>(), resume = deferred<void>();
+			const commit = e.store.commitTarget.bind(e.store);
+			let finished = 0;
+			e.store.commitTarget = async entries => {
+				const results = await commit(entries);
+				if (++finished === 4) { published.resolve(); }
+				return results;
+			};
+			const revoke = mock.method(e.store, 'invalidateBslRetryInput');
+			const enumerate = bsl().enumerateBatches.bind(bsl());
+			let attempts = 0, verifying = false;
+			bsl().enumerateBatches = (...args) => {
+				const iterator = enumerate(...args), next = iterator.next.bind(iterator);
+				const attempt = ++attempts;
+				let step = 0;
+				iterator.next = async () => {
+					if (++step === 2 && attempt === 1) { blocked.resolve(); await release.promise; }
+					const result = await next();
+					if (result.done && attempt === 2) {
+						if (variant === 'changed' || variant === 'partial') { await writeFile(file, 'version three'); }
+						verifying = true;
+					}
+					return result;
+				};
+				return iterator;
+			};
+			const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { apply(method, receiver, args: [string, unknown]) {
+				if (verifying && identity.keyOfPath(args[0]) === identity.keyOfPath(file)) {
+					verifying = false;
+					if (variant === 'EACCES') { throw Object.assign(new Error('denied'), { code: 'EACCES' }); }
+					if (variant === 'partial') {
+						return Reflect.apply(method, receiver, args).then(async (value: unknown) => { observed.resolve(); await resume.promise; return value; });
+					}
+				}
+				return Reflect.apply(method, receiver, args);
+			} }));
+			const proof = () => ({
+				sequence: e.store['freshness'].sequence(IssueStore.pairId(e.project.key, 'issue-bsl', e.target.targetKey)),
+				coverage: e.store['coverage'].pairSequence(e.project.key, e.target.sourceKey, 'bsl', 'issue-bsl', identity.canonicalFileUri(e.target.uri)),
+			});
+			let partialProof;
+			const run = planner.scan(scope, 'retry', 2, token);
+			try {
+				await Promise.all([published.promise, blocked.promise]);
+				assert.equal(current(e.target.uri)[0].sourceVersion, e.target.sourceVersion);
+				assert.equal(current(dependent).length, 1);
+				assert.ok(isCurrentSkip());
+				select([nested.sourceKey]);
+				if (variant === 'ENOENT' || variant === 'EACCES') { await unlink(file); }
+				else { await writeFile(file, 'v2'); }
+				release.resolve();
+				if (variant === 'partial') {
+					await observed.promise;
+					const partial = await planner.scan({ ...scope, mode: 'partial', files: [e.target.uri, independent] }, 'newer', 3, token);
+					assert.ok(partial.complete, JSON.stringify(partial.errors));
+					partialProof = proof();
+					assert.equal(partialProof.sequence, 3);
+					assert.ok(partialProof.coverage > 0);
+					resume.resolve();
+				}
+				const result = await run;
+				assert.equal(attempts, 2);
+				assert.equal(verifying, false);
+				assert.equal(result.complete, false);
+				assert.deepEqual(result.errors.filter(error => error.code === 'staleSource').map(error => error.targetKey), [e.target.targetKey]);
+				assert.equal(revoke.mock.callCount(), variant === 'EACCES' ? 0 : 1);
+				assert.deepEqual(current(independent), stable);
+				const states = e.store.getPairStates({ ruleId: 'issue-bsl', targetKey: e.target.targetKey });
+				assert.equal(states.length, 1);
+				if (variant === 'partial') {
+					assert.equal(current(e.target.uri)[0].sourceVersion, await persistedVersion(e.target.uri));
+					assert.equal(states[0].stale, false);
+					assert.deepEqual(proof(), partialProof);
+					assert.ok(!coverage(e.target.sourceKey).some(error => error.targetKey === e.target.targetKey ||
+						(error.path && identity.keyOfPath(error.path) === identity.keyOfPath(file))));
+				} else if (variant === 'EACCES') {
+					assert.equal(current(e.target.uri)[0].sourceVersion, e.target.sourceVersion);
+					assert.ok(isCurrentSkip());
+					assert.ok(coverage(e.target.sourceKey).length);
+				} else {
+					assert.deepEqual(current(e.target.uri), []);
+					assert.deepEqual(current(dependent), []);
+					assert.ok(states[0].stale);
+					assert.ok(!isCurrentSkip());
+					assert.ok(coverage(e.target.sourceKey).length);
+					assert.ok(coverage(e.target.sourceKey, 'skip-related').length);
+					const input = revoke.mock.calls[0].arguments[0];
+					assert.equal(input.issuedVersion, e.target.sourceVersion);
+					assert.equal(input.observedVersion, variant === 'ENOENT' ? null : await persistedVersion(e.target.uri));
+				}
+			} finally { release.resolve(); resume.resolve(); await run; stat.mock.restore(); }
+		});
+	}
+	for (const mode of ['cancel', 'fatal', 'fatal-cancel'] as const) {
+		test('BSL batch cancellation or fatal iteration does not reconcile incomplete sources: ' + mode, async () => {
+			const nested = await nestedModule();
+			rules.register(issueRule('bsl'));
+			const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['issue-bsl'] } as const;
+			const scheduler = new ScanScheduler(planner, rules, e.store);
+			assert.ok((await scheduler.run(scope)).complete);
+			for (const key of [nested.sourceKey, e.target.sourceKey]) { assert.deepEqual(coverage(key), []); }
+			const active = deferred<void>(), release = deferred<void>(), iteration = deferred<void>();
+			const closed = deferred<void>(), close = deferred<void>();
+			const reconcile = mock.method(e.store, 'reconcileFull'), revoke = mock.method(e.store, 'invalidateBslRetryInput');
+			const commit = e.store.commitTarget.bind(e.store);
+			let calls = 0, steps = 0, settled = false, settledBeforeClose = false;
+			e.store.commitTarget = async entries => {
+				calls++;
+				active.resolve();
+				await release.promise;
+				try { return await commit(entries); } finally { settled = true; }
+			};
+			const iterator = bsl().enumerateBatches(e.project, {}, token);
+			iterator.next = async () => {
+				if (++steps === 1) { return { done: false, value: [e.target] }; }
+				await active.promise;
+				iteration.resolve();
+				if (mode === 'cancel') {
+					scheduler.cancelProject(e.project.key);
+					return { done: false, value: [e.target] };
+				}
+				throw new Error('inventory failed');
+			};
+			const finish = iterator.return.bind(iterator);
+			iterator.return = async value => {
+				settledBeforeClose = settled;
+				closed.resolve();
+				await close.promise;
+				return finish(value);
+			};
+			bsl().enumerateBatches = () => iterator;
+			const terminals: ScanResult[] = [];
+			const sub = scheduler.onDidChangeScanState(scan => {
+				if (scan.status !== 'queued' && scan.status !== 'running') { terminals.push(scan); }
+			});
+			const run = scheduler.run(scope);
+			try {
+				await iteration.promise;
+				await new Promise<void>(resolve => setImmediate(resolve));
+				assert.equal(terminals.length, 0);
+				if (mode === 'fatal-cancel') { scheduler.cancelProject(e.project.key); }
+				release.resolve();
+				await closed.promise;
+				assert.equal(settledBeforeClose, true);
+				assert.equal(terminals.length, 0);
+				close.resolve();
+				const result = await run;
+				assert.deepEqual([steps, calls, terminals.length, reconcile.mock.callCount(), revoke.mock.callCount()], [2, 1, 1, 0, 0]);
+				assert.equal(result.complete, false);
+				assert.equal(e.store.getIssues({ status: 'current', sourceKey: nested.sourceKey }).length, 1);
+				if (mode !== 'fatal') { assert.equal(result.status, 'cancelled'); }
+				if (mode !== 'cancel') { assert.ok(result.errors.some(error => error.code === 'sourceEnumerateFailed')); }
+				if (mode === 'fatal') {
+					for (const key of [nested.sourceKey, e.target.sourceKey]) {
+						assert.deepEqual(coverage(key).map(error => error.code), ['sourceEnumerateFailed']);
+					}
+				}
+			} finally { release.resolve(); close.resolve(); await run; sub.dispose(); scheduler.dispose(); }
+		});
+	}
+	for (const terminal of [false, true]) {
+		test('BSL fatal commit in live source wins over retry of disabled sibling' + (terminal ? ' after inventory' : ''), async () => {
+			const nested = await nestedModule(), healthy = extraRoot('Healthy');
+			await e.write('Healthy/Module.bsl');
+			const xml = await metadataTarget();
+			registerMetadata(async () => inventory([xml]));
+			rules.register(issueRule('bsl'));
+			const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['issue-bsl', 'issue-metadata'] } as const;
+			const scheduler = new ScanScheduler(planner, rules, e.store);
+			assert.ok((await scheduler.run(scope)).complete);
+			for (const key of [healthy, e.target.sourceKey]) { assert.deepEqual(coverage(key), []); }
+			const entered = deferred<void>(), release = deferred<void>(), advanced = deferred<void>(), resume = deferred<void>();
+			const closed = deferred<void>(), close = deferred<void>();
+			const reconcile = mock.method(e.store, 'reconcileFull');
+			const commit = e.store.commitTarget.bind(e.store);
+			e.store.commitTarget = async entries => {
+				if (entries[0].ticket.target.sourceKey !== e.target.sourceKey) { return commit(entries); }
+				entered.resolve();
+				await release.promise;
+				throw new Error('commit failed');
+			};
+			const enumerate = bsl().enumerateBatches.bind(bsl());
+			const watchers: vscode.CancellationToken[] = [];
+			bsl().enumerateBatches = (...args) => {
+				watchers.push(args[2]);
+				const iterator = enumerate(...args), next = iterator.next.bind(iterator), finish = iterator.return.bind(iterator);
+				let step = 0;
+				iterator.next = async () => {
+					if (++step === 1) { return next(); }
+					if (terminal) {
+						const result = await next();
+						assert.ok(result.done);
+						advanced.resolve();
+						return result;
+					}
+					advanced.resolve();
+					await resume.promise;
+					return { done: false, value: [] };
+				};
+				iterator.return = async value => { closed.resolve(); await close.promise; return finish(value); };
+				return iterator;
+			};
+			const terminals: ScanResult[] = [];
+			const sub = scheduler.onDidChangeScanState(scan => {
+				if (scan.status !== 'queued' && scan.status !== 'running') { terminals.push(scan); }
+			});
+			const run = scheduler.run(scope);
+			try {
+				await Promise.all([entered.promise, advanced.promise]);
+				select([nested.sourceKey]);
+				assert.ok(watchers[0].isCancellationRequested);
+				assert.equal(terminals.length, 0);
+				release.resolve();
+				resume.resolve();
+				if (!terminal) {
+					await closed.promise;
+					assert.equal(terminals.length, 0);
+					close.resolve();
+				}
+				const result = await run;
+				assert.equal(watchers.length, 1);
+				assert.equal(terminals.length, 1);
+				assert.deepEqual(result.sourceCompleteness, { bsl: false, metadata: true });
+				assert.deepEqual(result.errors.filter(error => error.code === 'targetCheckFailed').map(error => error.sourceKey), [e.target.sourceKey]);
+				assert.ok(reconcile.mock.calls.every(call => !call.arguments[0].kinds?.includes('bsl')));
+				assert.deepEqual(coverage(e.target.sourceKey).map(error => [error.code, error.targetKey]), [['targetCheckFailed', e.target.targetKey]]);
+				assert.deepEqual(coverage(healthy), []);
+			} finally { release.resolve(); resume.resolve(); close.resolve(); await run; sub.dispose(); scheduler.dispose(); }
+		});
+	}
+	test('BSL batch engine error leaves other rules and targets running', async () => {
+		await addModules(16);
+		rules.register(issueRule('bsl'));
+		rules.register(rule('broken', { check: ({ target }) => {
+			if (target.targetKey === e.target.targetKey) { throw new Error('engine error'); }
+			return [];
+		} }));
+		const result = await planner.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['broken', 'issue-bsl'] }, 'engine', 1, token);
+		assert.equal(result.issues, 17);
+		assert.equal(result.pairs.length, 34);
+		assert.equal(result.pairs.filter(pair => pair.status === 'error').length, 1);
+		assert.equal(result.sourceCompleteness?.bsl, true);
+	});
+	test('BSL scheduled full batches enumerate only one selected root', async () => {
+		const nested = await nestedModule();
+		const batches = mock.method(bsl(), 'enumerateBatches');
+		const scheduler = new ScanScheduler(planner, rules, e.store);
+		try {
+			for (const single of [true, false]) {
+				const terminal = deferred<ScanResult>();
+				const sub = scheduler.onDidChangeScanState(scan => {
+					if (scan.status !== 'queued' && scan.status !== 'running') { terminal.resolve(scan); }
+				});
+				if (single) { scheduler.scheduleSource(e.root, nested.sourceKey, 'bsl'); }
+				else { scheduler.scheduleSources(e.root, [nested.sourceKey]); }
+				const result = await terminal.promise;
+				sub.dispose();
+				assert.deepEqual(result.actualTargets, [nested.targetKey]);
+				assert.equal(result.requested.mode, 'full');
+			}
+			assert.deepEqual(batches.mock.calls.map(call => call.arguments[1].sourceKeys), [[nested.sourceKey], [nested.sourceKey]]);
+		} finally { scheduler.dispose(); }
+	});
+	test('BSL done without terminal inventory stops after one next and fails coverage', async () => {
+		const iterator = bsl().enumerateBatches(e.project, {}, token);
+		const close = mock.method(iterator, 'return');
+		let calls = 0;
+		iterator.next = async () => {
+			if (++calls > 1) { throw new Error('next after done'); }
+			return { done: true, value: undefined as unknown as SourceInventory };
+		};
+		bsl().enumerateBatches = () => iterator;
+		const reconcile = mock.method(e.store, 'reconcileFull');
+		const result = await planner.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['test-a'] }, 'missing-terminal', 1, token);
+		assert.deepEqual([calls, close.mock.callCount(), reconcile.mock.callCount()], [1, 0, 0]);
+		assert.deepEqual(result.errors.map(error => error.code), ['sourceEnumerateFailed']);
+		assert.equal(result.sourceCompleteness?.bsl, false);
+		assert.equal(result.complete, false);
+		assert.deepEqual(coverage(e.target.sourceKey, 'test-a').map(error => error.code), ['sourceEnumerateFailed']);
+	});
+	test('BSL retry retains revoked rule diagnostics and rejects a new owner of an issued key', async () => {
+		const nested = await nestedModule();
+		const { targets: [former] } = await bsl().enumerate(e.project, { files: [nested.uri] }, token);
+		const replacement = { ...e.target, targetKey: former.targetKey };
+		rules.register(rule('broken', { check: () => { throw new Error('old source'); } }));
+		const checked = deferred<void>();
+		const commit = e.store.commitTarget.bind(e.store);
+		e.store.commitTarget = async entries => {
+			const result = await commit(entries);
+			checked.resolve();
+			return result;
+		};
+		let attempts = 0;
+		bsl().enumerateBatches = async function* () {
+			if (++attempts === 1) {
+				yield [former];
+				await checked.promise;
+				select([nested.sourceKey]);
+				return inventory([former]);
+			}
+			yield [replacement];
+			return inventory([replacement]);
+		};
+		const reconcile = mock.method(e.store, 'reconcileFull');
+		const result = await planner.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['broken'] }, 'owner', 1, token);
+		assert.equal(attempts, 2);
+		assert.deepEqual(result.pairs, []);
+		assert.equal(result.sourceCompleteness?.bsl, false);
+		assert.equal(reconcile.mock.callCount(), 0);
+		assert.deepEqual(result.errors.filter(error => error.code === 'ruleCheckFailed').map(error => [error.ruleId, error.targetKey]),
+			[['broken', former.targetKey]]);
+		assert.deepEqual(result.errors.filter(error => error.code === 'resultsUnavailable').map(error => [error.sourceKey, error.targetKey]),
+			[[replacement.sourceKey, replacement.targetKey]]);
+		assert.ok(coverage(e.target.sourceKey, 'broken').length);
+	});
 	test('F4: обе записи сохраняют отдельный общий контекст запуска и принадлежность файлов', async () => {
 		const xml = await metadataTarget();
 		registerMetadata(async project => {
@@ -988,12 +1536,7 @@ suite('Code Style: Planner', () => {
 				return inventory([metadata]);
 			});
 			rules.register(issueRule('bsl'));
-			const provider = sources.get('bsl')!;
-			const enumerate = provider.enumerate.bind(provider);
-			provider.enumerate = async (...args) => {
-				if (heldKind === 'bsl') { await held(); }
-				return enumerate(...args);
-			};
+			if (heldKind === 'bsl') { beforeBatch(1, held); }
 			const readyKind = heldKind === 'bsl' ? 'metadata' : 'bsl';
 			const subscription = e.store.onDidChange(event => {
 				if (event.reason === 'commit' && event.ruleIds.includes('issue-' + readyKind)) { committed.resolve(); }
@@ -1058,7 +1601,9 @@ suite('Code Style: Planner', () => {
 			assert.ok(seed.complete, JSON.stringify(seed.errors));
 			e.store.recordScan(seed);
 			const otherKind = directKind === 'bsl' ? 'metadata' : 'bsl';
-			sources.get(otherKind)!.enumerate = async () => { throw new Error('inventory unavailable'); };
+			const fail = async () => { throw new Error('inventory unavailable'); };
+			if (otherKind === 'bsl') { beforeBatch(1, fail); }
+			else { sources.get(otherKind)!.enumerate = fail; }
 			const scan = await planner.scan(scope, 'scan-2', 2, token);
 			e.store.recordScan(scan);
 			const direct = e.store.query({ uri: main });
@@ -1133,7 +1678,8 @@ suite('Code Style: Planner', () => {
 	});
 	test('ID-012-06-0006: число операций в очереди ограничено потребителями, быстрые цели уступают цикл событий', async () => {
 		const targets = Array.from({ length: 1000 }, (_, i) => ({ ...e.target, targetKey: e.target.targetKey + '-' + i }));
-		sources.get('bsl')!.enumerate = async () => inventory(targets);
+		sources = new SourceRegistry();
+		sources.register({ kind: 'bsl', enumerate: async () => inventory(targets), read: async () => assert.fail() });
 		const engine = new CodeStyleEngine();
 		let checks = 0, checksAtYield = -1;
 		const yielded = deferred<void>();
@@ -1199,7 +1745,7 @@ suite('Code Style: Planner', () => {
 		rules.register(issueRule('bsl'));
 		const scope = { projectRoot: e.root, mode: 'full' } as const;
 		assert.equal((await planner.scan(scope, 'seed-both', 1, token)).issues, 2);
-		sources.get('bsl')!.enumerate = async () => { throw new Error('inventory unavailable'); };
+		beforeBatch(1, async () => { throw new Error('inventory unavailable'); });
 		sources.get('metadata')!.enumerate = async () => inventory([]);
 		const scan = await planner.scan(scope, 'clean-metadata', 2, token);
 		assert.equal(scan.complete, false);
@@ -1459,11 +2005,13 @@ suite('Code Style: Planner', () => {
 	test('0045: Пустой partial не перечисляет проект; all-skipped возвращает noApplicableRules', async () => {
 		const provider = sources.get('bsl')!;
 		const enumerate = provider.enumerate.bind(provider);
+		const batches = mock.method(bsl(), 'enumerateBatches');
 		let enumerations = 0;
 		provider.enumerate = (...args) => { enumerations++; return enumerate(...args); };
 		const empty = await planner.scan({ projectRoot: e.root, mode: 'partial', files: [] }, 'empty', 1, token);
 		assert.strictEqual(empty.complete, false);
 		assert.strictEqual(enumerations, 0);
+		assert.strictEqual(batches.mock.callCount(), 0);
 		rules.register(rule('test-skip', { supportsTarget: () => false, check: () => assert.fail('skipped') }));
 		const skipped = await planner.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['test-skip'] }, 'skip', 2, token);
 		assert.deepStrictEqual(skipped.pairs.map((pair) => pair.status), ['skipped']);
