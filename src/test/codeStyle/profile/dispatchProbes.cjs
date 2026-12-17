@@ -1,0 +1,180 @@
+// These anchors describe the #80 topology. No diagnostic identifiers travel in production messages.
+module.exports = {
+	'workers/workerTransport': ({ before, replace }) => {
+		replace('const post = (message: WorkerMessage) => port.postMessage(message);', `const post = (message: WorkerMessage) => {
+			if (message.type !== 'sourceRequest' && message.type !== 'result') return port.postMessage(message);
+			P.wire('send', message);
+			try {
+				const value = port.postMessage(message);
+				P.wire('sent', message);
+				return value;
+			} catch (error) { P.wire('sendError', message); throw error; }
+		};`);
+		before('const { task, taskId } = msg;', "P.wire('execute', msg);");
+		replace("for (const read of pending.values()) { read.reject(new SourceDataError('cancelled', 'Операция отменена.')); }",
+			"for (const [requestId, read] of pending) { P.wire('abandoned', assignment, null, requestId); read.reject(new SourceDataError('cancelled', 'Операция отменена.')); }");
+		before('if (response.ok) { read.resolve', "P.wire('settle', response, response.ok ? 'ok' : response.error.code === 'cancelled' ? 'cancelled' : 'error');");
+		before('current = undefined;\n\t\t\tfor (const', "P.wire('executionEnd', assignment);");
+		before('current = undefined;\n\t\t\tclearPending();', "P.wire('executionExit', assignment, targetToken.isCancellationRequested ? 'cancelled' : null);");
+		replace("port.on('message', receive);\n\tdispatchPort?.on('message', receive);", `port.on('message', (msg: HostMessage) => {
+			if (msg?.type === 'sourceResponse') P.wire('callback', msg, 'host');
+			receive(msg);
+		});
+		dispatchPort?.on('message', (msg: HostMessage) => {
+			if (msg?.type === 'sourceResponse') P.wire('callback', msg, 'dispatcher');
+			receive(msg);
+		});`);
+	},
+	'workers/workerPool': ({ before, replace }) => {
+		before('if (stopping || this.unavailable)', "if (msg?.type === 'sourceRequest' || msg?.type === 'result') P.wire('callback', msg);");
+		replace('try { instance.worker.postMessage(msg); } catch (error) { instance.stop(failed(error)); }', `const response = msg.type === 'sourceResponse';
+			if (response) P.wire('send', msg, msg.ok ? 'ok' : msg.error.code === 'cancelled' ? 'cancelled' : 'error');
+			try {
+				instance.worker.postMessage(msg);
+				if (response) P.wire('sent', msg);
+			} catch (error) {
+				if (response) P.wire('sendError', msg);
+				instance.stop(failed(error));
+			}`);
+		before('if (!ids.has(msg.ruleId)', "P.wire('handle', msg);");
+		replace("if (Atomics.load(flags, 0)) { return; }\n\t\t\tif (decode)", "if (Atomics.load(flags, 0)) { P.wire('suppressed', msg, 'cancelled'); return; }\n\t\t\tif (decode)");
+		replace('if (!active() || Atomics.load(flags, 0)) { return; }', `if (!active()) { P.wire('suppressed', msg, 'inactive'); return; }
+				if (Atomics.load(flags, 0)) { P.wire('suppressed', msg, 'cancelled'); return; }`);
+		replace('.then(() => resource.runInAsyncScope(source, undefined, msg.ruleId, msg.request))', `.then(() => {
+			P.wire('sourceCall', msg);
+			try {
+				const value = resource.runInAsyncScope(source, undefined, msg.ruleId, msg.request);
+				P.wire('sourceReturn', msg);
+				return value;
+			} catch (error) { P.wire('sourceThrow', msg); throw error; }
+		})`);
+		replace('.then(value => respond({ ...reply, ok: true, value }), (error: unknown) => {', `.then(value => {
+			P.wire('sourceOutcome', msg, 'ok');
+			return respond({ ...reply, ok: true, value });
+		}, (error: unknown) => {
+			P.wire('sourceOutcome', msg, 'error');`);
+		before('if (this.observe && msg.timing)', "P.wire('restored', msg);");
+		before('if (outcome) { reject(outcome); }', "P.op('workerOutcome', operationId, outcome?.code ?? 'ok');");
+		before('dispatcher.send(prepared', "P.op('preparedOnHost', operationId);");
+		before('post({ ...assignment, type: \'execute\'', "P.op('directAssignment', operationId);");
+	},
+	'core/scanPlanner': ({ before, replace }) => {
+		before("if (planId !== undefined) { this.pool!.dispatcher!", "P.step('routesSettled', null);");
+		replace('if (!current(target.sourceKey)) { return []; }\n\t\t\tconst rules = rulesForTarget(target);\n\t\t\tif (rules.length === 0) { return []; }',
+			`P.op('prepareStart', operationId, target.sourceKind);
+			if (!current(target.sourceKey)) { P.op('prepareAbort', operationId, 'stale'); return []; }
+			const rules = rulesForTarget(target);
+			if (rules.length === 0) { P.op('prepareAbort', operationId, 'noRules'); return []; }`);
+		replace('onHostExecution: () => { hostTargets++; }', "onHostExecution: () => { P.op('hostExecution', operationId); hostTargets++; }");
+		replace(`if (!linked.isCancellationRequested && current(target.sourceKey)) {
+							return checkTarget(provider, target, linked, operationId, true);
+						}`, `if (linked.isCancellationRequested) { P.op('prepareAbort', operationId, 'cancelled'); return; }
+						if (current(target.sourceKey)) { return checkTarget(provider, target, linked, operationId, true); }
+						P.op('prepareAbort', operationId, 'stale');`);
+		replace(`const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, batched);
+				if (!current(target.sourceKey)) { return []; }
+				return await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
+					...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
+				} })));`, `const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, batched);
+				P.op('acceptStart', operationId);
+				let acceptOutcome = 'noCommit';
+				try {
+					if (!current(target.sourceKey)) { return []; }
+					acceptOutcome = 'error';
+					const accepted = await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
+						...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
+					} })));
+					acceptOutcome = P.commitOutcome(accepted) ?? 'noCommit';
+					return accepted;
+				} finally { P.op('acceptEnd', operationId, acceptOutcome); }`);
+	},
+	'core/issueStore': ({ before, replace }) => {
+		before('const results: CommitResult[] = [];', "let profileOutcome = 'noCommit';");
+		replace('results.push(...this.commitGroup(entries.slice(start, end), bslBatchUriResolver(), false));', `const groupResult = this.commitGroup(entries.slice(start, end), bslBatchUriResolver(), false);
+			const outcome = P.commitOutcome(groupResult);
+			if (outcome === 'commit' || (profileOutcome !== 'commit' && outcome === 'cancelled')) profileOutcome = outcome;
+			P.commitResult(results, profileOutcome);
+			results.push(...groupResult);`);
+		before('const results = entries.map', 'let profileCancelled = false;');
+		before('return { ruleId: ticket.ruleId, targetKey: ticket.target.targetKey, applied, status,',
+			"if (status === 'cancelled') profileCancelled = true;");
+		before('if (affected.length) { this.notify(this.dependencyChanged, affected); }\n\t\treturn results;',
+			"P.commitResult(results, plans.size ? 'commit' : profileCancelled ? 'cancelled' : 'noCommit');");
+	},
+	'core/bslProducer': ({ before, replace }) => {
+		before('let interrupted = false;', 'const profileAttempt = P.attempt(scan); let profileStep = 0;');
+		replace('if (!entry || entry.revoked || aborted || (entry.sequence ?? 0) !== sequence) { return; }', `if (!entry || entry.revoked || aborted || (entry.sequence ?? 0) !== sequence) {
+			P.op('prepareAbort', operationId, aborted || entry?.revoked ? 'cancelled' : 'stale');
+			return;
+		}`);
+		replace('const step = await P.wait(\'enumerate.bsl.next\', P.time(), iterator.next());', `const stepId = ++profileStep;
+			P.step('nextCall', profileAttempt, stepId);
+			const stepAt = P.time();
+			let step;
+			try {
+				const pendingStep = iterator.next();
+				P.step('nextReturn', profileAttempt, stepId);
+				step = await P.wait('enumerate.bsl.next', stepAt, pendingStep);
+			} catch (error) { P.step('nextError', profileAttempt, stepId); throw error; }
+			P.step(step.done ? 'inventoryDone' : 'discovered', profileAttempt, stepId, step.done ? null : step.value.length);`);
+		replace("if (!aborted && entries.length) { scan.send({ type: 'batch', entries }); }",
+			"if (!aborted && entries.length) { P.batch(profileAttempt, stepId, entries.length); scan.send({ type: 'batch', entries }); }");
+		before('subscription.dispose();', "P.step('producerDrained', profileAttempt);");
+	},
+	'workers/dispatchClient': ({ before, replace }) => {
+		before("if (message.type === 'channelClosed')", "if (message.type === 'drain') P.step('drainCallback', message.attempt, null, message.revision);");
+		replace("if (message.type === 'drain' && revision === message.revision) { end(); }",
+			"if (message.type === 'drain' && revision === message.revision) { P.step('drainAccepted', attempt, null, revision); end(); }");
+		before("this.send({ ...message, attempt });", "if (message.type === 'end' || message.type === 'abort') P.step(message.type === 'end' ? 'producerEnd' : 'producerAbort', attempt);");
+		replace('return {\n\t\t\tget failure()', 'return P.scan(attempt, {\n\t\t\tget failure()');
+		replace('this.send({ ...message, attempt });\n\t\t\t},\n\t\t};', 'this.send({ ...message, attempt });\n\t\t\t},\n\t\t});');
+	},
+	'workers/dispatcher': ({ before, replace }) => {
+		before('let nextBsl', 'let releasedBlocker: number | undefined, blockedOperation: number | undefined, releasedOperation: number | undefined; const profileBatches = new Map<number, number>();');
+		replace('function enqueue(scan: Attempt, entry: Entry)', 'function enqueue(scan: Attempt, entry: Entry, profileBatch?: number)');
+		before('function enqueue(', `P.onPhaseStart(() => {
+			for (const slot of slots.values()) if (!slot.disconnected && !slot.current) P.life('initial', slot.identity);
+			P.step('initialDispatcher', null, null, active.size || waiting.hasWork() || prepared.hasWork() ||
+				[...slots.values()].some(slot => slot.current || slot.disconnected) ? 'warmWorkPending' : 'idle');
+		});`);
+		before("waiting.add('bsl',", "P.op('incoming', operationId, profileBatch == null ? 'bslUpdate' : 'bsl', scan.id, profileBatch);");
+		before("reply({ type: 'drain'", "P.step('drainSent', scan.id, null, scan.revision);");
+		replace('const op = waiting.take(op => canAdmit(op.limit, active));', `blockedOperation = undefined;
+			const op = waiting.take(op => {
+				const allowed = canAdmit(op.limit, active);
+				if (!allowed) blockedOperation = op.operationId;
+				return allowed;
+			});`);
+		before('active.set(operationId, op);', `P.op('admit', operationId, op.limit);
+			if (releasedBlocker === operationId) P.op('unblocked', operationId, releasedOperation);
+			releasedBlocker = releasedOperation = undefined;`);
+		before('slot.current = assignment;', "P.wire('assigned', assignment, operationId);");
+		before('slot.port.postMessage(', "P.wire('assignmentPost', assignment);");
+		replace('break;\n\t\t\t} catch (error) {\n\t\t\t\tslot.current = undefined;', `P.wire('assignmentSent', assignment);
+				break;
+			} catch (error) {
+				P.wire('assignmentError', assignment); P.wire('free', assignment);
+				slot.current = undefined;`);
+		replace('if (prepared.remove(operationId)) { reply', "if (prepared.remove(operationId)) { P.op('readyCancelled', operationId); reply");
+		replace("if (!rules.length || Atomics.load(state, 0)) {", "if (!rules.length || Atomics.load(state, 0)) { P.op('readyCancelled', operationId);");
+		before("const scan = attempts.get(msg.attempt)!;\n\t\t\tfor (const entry of msg.entries)", `const profileBatch = (profileBatches.get(msg.attempt) ?? 0) + 1;
+			profileBatches.set(msg.attempt, profileBatch);
+			P.step('batchCallback', msg.attempt, profileBatch, msg.entries.length);`);
+		replace('if (!entry.retained) { enqueue(scan, entry); }', 'if (!entry.retained) { enqueue(scan, entry, profileBatch); }');
+		replace('if (id !== undefined) { waiting.remove(id);', "if (id !== undefined) { if (waiting.remove(id)) P.op('incomingCancelled', id);");
+		replace('for (const id of scan.waiting.values()) { waiting.remove(id); }',
+			"for (const id of scan.waiting.values()) { if (waiting.remove(id)) P.op('incomingCancelled', id); }");
+		replace("case 'close': attempts.delete", "case 'close': profileBatches.delete(msg.attempt); attempts.delete");
+		before('waiting.add(msg.kind, msg.operationId, msg);', "P.op('incoming', msg.operationId, msg.kind);");
+		before('if (!op) { waiting.remove(msg.operationId); }', `if (op && blockedOperation !== undefined) { releasedBlocker = blockedOperation; releasedOperation = msg.operationId; }`);
+		replace("if (!op) { waiting.remove(msg.operationId); }\n\t\t\tactive.delete(msg.operationId);",
+			"if (!op && waiting.remove(msg.operationId)) P.op('incomingCancelled', msg.operationId);\n\t\t\tif (active.delete(msg.operationId)) P.op('release', msg.operationId);");
+		before('prepared.add(task.target.sourceKind', "P.op('ready', msg.operationId);");
+		before('slots.set(workerInstanceId, slot);', "P.life('registered', slot.identity);");
+		before('slot.disconnected = true;', "P.life('disconnected', slot.identity);");
+		before('slots.delete(msg.workerInstanceId);', "if (slot) { P.life('exit', slot.identity); if (slot.current) P.wire('free', { ...slot.identity, taskId: slot.current.taskId }, 'exit'); }");
+		before('slot.current = undefined;\n\t\t\t\tdispatch();', "P.wire('free', { ...slot.identity, taskId: msg.taskId });");
+		before('\n\tadmit();\n});', "\n\t// A release proves a dependency only for the previously blocked head admitted by this turn.");
+		replace('\n\tadmit();\n});', '\n\tadmit();\n\treleasedBlocker = releasedOperation = undefined;\n});');
+	}
+};

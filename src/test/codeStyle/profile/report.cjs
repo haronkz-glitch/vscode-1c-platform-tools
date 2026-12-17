@@ -1,10 +1,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { dispatchReport } = require('./dispatchReport.cjs');
 const ms = n => n == null ? '—' : n.toFixed(3);
 const seconds = n => ms(n / 1000) + ' с';
 
 function markdown(data) {
-	if (data.format !== 1 || !['simple', 'detailed'].includes(data.mode)) throw Error('Unknown profile format or mode');
+	if (![1, 2].includes(data.format) || !['simple', 'detailed'].includes(data.mode)) throw Error('Unknown profile format or mode');
 	const { mode, result: r, operations: op, counters: c, parameters: p, environment: env } = data;
 	const detailed = mode === 'detailed';
 	const lines = ['# ' + (data.hot ? 'Горячий' : 'Холодный') + ' профиль УТ · ' + mode, '',
@@ -21,7 +22,7 @@ function markdown(data) {
 		for (const row of rows) lines.push('| ' + row.join(' | ') + ' |');
 		lines.push('');
 	};
-	if (detailed) {
+	if (detailed && !data.dispatchProfile) {
 		lines.push('## Где проверить возможность ускорения', '');
 		const candidates = Object.entries(op).filter(([key]) =>
 			/^(members\.|query\.(readLayer|composeQueryTables|fieldType)|rights\.(filter|compose|read)|store\.commit|external\.|enumerate\.|bsl\.|worker\.(restore|result)|request\.to)/.test(key));
@@ -60,10 +61,21 @@ function markdown(data) {
 		lines.push(title + ' — ' + (value.identical === null ? 'только счётчики, идентичность не доказана' :
 			value.identical ? 'побайтное совпадение с #74' : '**расхождение с #74**') + '. SHA-256 · `' + value.sha256 + '`', '');
 	}
+	if (data.control) {
+		table(['Показатель', 'С прогревом', 'С #80'], Object.keys(data.control.warmup)
+			.map(key => [key, data.control.warmup[key] ? 'совпало' : 'расхождение', data.control.issue80[key] ? 'совпало' : 'расхождение']));
+		lines.push('Отпечатки #80 · правила — ' + (data.control.rules ? 'совпали' : 'расхождение') +
+			', настройки — ' + (data.control.settings ? 'совпали' : 'расхождение') +
+			'. Происхождение снимка УТ — ' + (data.control.corpusSnapshot === 'operator-confirmed' ?
+				'подтверждено оператором по локальному происхождению' : 'не подтверждено') + '.', '');
+	}
 	lines.push('## Условия', '', data.date + ' · ' + data.corpus + ' · SHA `' + data.revision + '`',
 		'', 'Стенд `' + data.bench + '`', '', 'Правила `' + data.rulesSha256 + '`', '', 'Настройки `' + data.settingsSha256 + '`', '');
 	table(['Параметр', 'Значение'], Object.entries({ ...p, ...env }));
+	if (data.recipe) lines.push('Локальный рецепт `' + data.recipe + '`.', '');
+	if (data.bundleSha256) lines.push('Отпечаток диагностической сборки `' + data.bundleSha256 + '`.', '');
 	if (detailed) {
+		dispatchReport(data, lines, table, ms);
 		const { occupancy: o, marks: m, diagnostics: d } = data;
 		lines.push('## Общая шкала', '', 'Отметки от начала scanProject в мс. tail — длительность от последнего результата до конца.', '');
 		table(['Отметка', 'мс'], Object.entries(m).map(([k, v]) => [k, ms(v)]));

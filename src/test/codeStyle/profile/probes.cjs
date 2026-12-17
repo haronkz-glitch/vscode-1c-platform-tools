@@ -2,6 +2,7 @@
 const ts = require('typescript');
 const fs = require('node:fs');
 const path = require('node:path');
+const dispatchProbes = require('./dispatchProbes.cjs');
 
 const files = {
 	'core/scanPlanner': ({ before, replace, promise }) => {
@@ -28,6 +29,7 @@ const files = {
 	'workers/workerPool': ({ before }) => {
 		before('const worker = new Worker', "P.msg('spawn', identity);");
 		before('didStart = instance.ready', "P.msg('ready', identity);");
+		before("clearTimeout(timer);\n\t\t\t\tconst reason = stopping", 'P.workerExit(identity);');
 		before('if (instance.active?.id === msg.taskId)', "P.msg(msg.type === 'sourceRequest' ? 'receive' : 'result', msg);");
 		before('post(response);', `P.msg('reply', response, response.ok ?
 			(response.value?.kind === 'knownBatchResult' ? response.value.items.filter(item => !item.ok).map(item => item.code === 'cancelled') : []) :
@@ -148,16 +150,19 @@ function transform(file, source) {
 		const call = unique(n => ts.isCallExpression(n) && n.expression.getText() === name, name);
 		code = code.slice(0, call.getStart()) + `P.wait('${label}', P.time(), ${call.getText()})` + code.slice(call.end);
 	}
-	files[file]({ replace, before, method, promise });
+	const edits = { replace, before, method, promise };
+	files[file]?.(edits);
+	dispatchProbes[file]?.(edits);
 	return 'const P = globalThis.profile75;\n' + code;
 }
 
 function probes() {
-	const missing = new Set(Object.keys(files));
+	const required = new Set([...Object.keys(files), ...Object.keys(dispatchProbes)]);
+	const missing = new Set(required);
 	const plugin = { name: 'profile', setup(build) {
 		build.onLoad({ filter: /[\\/]features[\\/]codeStyle[\\/].*\.ts$/ }, ({ path: filename }) => {
 			const key = path.relative(path.resolve(__dirname, '../../../features/codeStyle'), filename).replaceAll('\\', '/').slice(0, -3);
-			if (!Object.hasOwn(files, key)) return;
+			if (!required.has(key)) return;
 			const contents = transform(key, fs.readFileSync(filename, 'utf8'));
 			missing.delete(key);
 			return { contents, loader: 'ts' };

@@ -2,34 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 
-const sum = rows => rows.reduce((total, [a, b]) => total + b - a, 0);
-function merge(rows) {
-	const merged = [];
-	for (const [a, b] of rows.sort((x, y) => x[0] - y[0])) {
-		assert(Number.isFinite(a) && b >= a, 'Invalid interval');
-		const last = merged.at(-1);
-		if (last && a <= last[1]) last[1] = Math.max(last[1], b);
-		else merged.push([a, b]);
-	}
-	return merged;
-}
-function overlap(left, right) {
-	let ms = 0, i = 0, j = 0;
-	while (i < left.length && j < right.length) {
-		const [a, b] = left[i], [c, d] = right[j];
-		ms += Math.max(0, Math.min(b, d) - Math.max(a, c));
-		if (b <= d) i++; else j++;
-	}
-	return ms;
-}
-function stats(rows, groups = {}) {
-	const durations = rows.map(([a, b]) => b - a).sort((a, b) => a - b);
-	const union = merge(rows);
-	return {
-		count: rows.length, sum: sum(rows), p95: durations[Math.ceil(rows.length * .95) - 1], max: durations.at(-1),
-		union: sum(union), ...Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, overlap(union, v)]))
-	};
-}
+const { sum, merge, overlap, stats } = require('./intervals.cjs');
+const { dispatchAnalysis } = require('./dispatchAnalysis.cjs');
 
 // Both request and assignment counts are per instance, not per outstanding Promise.
 function timeline(start, end, size, intervals) {
@@ -68,7 +42,7 @@ function cpuSummary(profile, bundle) {
 	let probes = 0, own = 0;
 	for (const id of profile.samples) {
 		const { url, functionName, lineNumber } = nodes.get(id);
-		if (url.endsWith('/trace.cjs') || url.endsWith('\\trace.cjs')) { probes++; continue; }
+		if (/[\\/](trace|dispatchTrace|diagnostics)\.cjs$/.test(url)) { probes++; continue; }
 		if (!url.endsWith(bundle.name) || !bundle.modules[lineNumber]) continue;
 		const label = bundle.modules[lineNumber] + ':' + (functionName || '<anonymous>') + '@' + (lineNumber + 1);
 		functions.set(label, (functions.get(label) ?? 0) + 1);
@@ -124,8 +98,10 @@ function aggregate(dir, data) {
 	const memberGroups = new Map(), compositions = new Map();
 	const open = Array.from({ length: size }, () => []);
 	const marks = {};
+	const dispatch = [], currentTrace = new Set(), unavailableThreads = [];
 	const bundle = modules(dir, 'worker.cjs');
 	function add(name, a, b) {
+		if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return;
 		if (!ops.has(name)) ops.set(name, []);
 		ops.get(name).push([a, b]);
 	}
@@ -134,9 +110,21 @@ function aggregate(dir, data) {
 		map.set(value, (map.get(value) ?? 0) + 1);
 	}
 	let prepared = 0, returned = 0;
-	for (let i = -1; i <= size; i++) {
-		const raw = JSON.parse(fs.readFileSync(path.join(dir, 'thread-' + i + '.json'), 'utf8'));
-		cpu[i < 0 ? 'Dispatcher' : i ? 'Worker' + i : 'Host'] = cpuSummary(raw.profile, i < 0 ? modules(dir, 'dispatcher.cjs') : i ? bundle : modules(dir, 'host.cjs'));
+	const threads = new Set(Array.from({ length: size + 2 }, (_, i) => i - 1));
+	for (const file of fs.readdirSync(dir)) {
+		const match = /^thread-([1-9]\d*)\.json$/.exec(file);
+		if (match) threads.add(Number(match[1]));
+	}
+	for (const i of threads) {
+		const file = path.join(dir, 'thread-' + i + '.json');
+		const name = i < 0 ? 'Dispatcher' : i ? 'Worker' + i : 'Host';
+		if (!fs.existsSync(file)) { unavailableThreads.push(name); continue; }
+		const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+		if (raw.profile?.samples?.length) cpu[name] = cpuSummary(raw.profile, i < 0 ? modules(dir, 'dispatcher.cjs') : i ? bundle : modules(dir, 'host.cjs'));
+		if (raw.traceVersion === 1) {
+			currentTrace.add(i);
+			for (const row of raw.dispatch) dispatch.push(row);
+		}
 		for (const [k, v] of Object.entries(raw.counters)) counters[k] = (counters[k] ?? 0) + v;
 		for (const [version, section, n, m] of raw.groups) {
 			frequency(memberGroups, [version, section?.toLowerCase()]);
@@ -161,9 +149,6 @@ function aggregate(dir, data) {
 			if (name === 'reply') record.failures = rule;
 		}
 	}
-	assert.equal(workers.size, data.hot ? 0 : size);
-	assert.equal(new Set([...tasks.values()].map(task => task.worker)).size, size);
-	assert.equal(counters.observed, tasks.size);
 	for (const w of workers.values()) add('worker.start', w.spawn, w.ready);
 	for (const t of tasks.values()) {
 		add('worker.assigned', t.assign, t.done);
@@ -172,10 +157,11 @@ function aggregate(dir, data) {
 		add('worker.execute', t.begin, t.return);
 		add('worker.result', t.return, t.result);
 		add('worker.restore', t.result, t.done);
-		marks.lastResult = Math.max(marks.lastResult ?? 0, t.result - start);
+		if (t.result != null) marks.lastResult = Math.max(marks.lastResult ?? 0, t.result - start);
 	}
 	for (const r of requests.values()) {
-		if (r.batch && r.answer == null) continue;
+		if (r.ask == null || r.answer == null) continue;
+		if (!open[r.worker - 1]) open[r.worker - 1] = [];
 		open[r.worker - 1].push([r.ask, r.answer]);
 		for (const [stage, a, b] of [['toHost', r.ask, r.receive], ['host', r.receive, r.reply],
 			['toWorker', r.reply, r.answer], ['open', r.ask, r.answer]]) {
@@ -183,17 +169,16 @@ function aggregate(dir, data) {
 			add('byRule.' + r.label + '/' + stage, a, b);
 		}
 	}
-	for (const key of ['batch', 'inventory', 'assignment', 'lastResult']) assert(Number.isFinite(marks[key]), key);
-	marks.tail = data.elapsedMs - marks.lastResult;
-	if (!data.hot) {
+	marks.tail = marks.lastResult == null ? null : data.elapsedMs - marks.lastResult;
+	if (!data.hot && workers.size && [...workers.values()].every(w => w.spawn != null && w.ready != null)) {
 		marks.poolStart = Math.min(...[...workers.values()].map(w => w.spawn)) - start;
 		marks.poolReady = Math.max(...[...workers.values()].map(w => w.ready)) - start;
 	}
 	const collect = prefix => merge([...ops].filter(([k]) => k.startsWith(prefix)).flatMap(([, rows]) => rows));
 	const external = collect('external.'), enumeration = collect('enumerate.');
 	const intervals = {
-		busy: ops.get('worker.assigned'), live: data.hot ? Array(size).fill([start, end]) : [...workers.values()].map(w => [w.ready, end]),
-		ready: ops.get('queue.ready'), requests: open.flatMap(merge), external, enumeration
+		busy: ops.get('worker.assigned') ?? [], live: data.hot ? Array(size).fill([start, end]) : [...workers.values()].filter(w => w.ready != null).map(w => [w.ready, end]),
+		ready: ops.get('queue.ready') ?? [], requests: open.flatMap(merge), external, enumeration
 	};
 	const occupancy = timeline(start, end, size, intervals);
 	const operations = Object.fromEntries([...ops].sort(([a], [b]) => a.localeCompare(b))
@@ -209,8 +194,20 @@ function aggregate(dir, data) {
 		for (const n of map.values()) histogram[n] = (histogram[n] ?? 0) + 1;
 		return { distinct: map.size, histogram };
 	};
-	return { operations, batches: batchStats(requests.values(), counters), counters, marks, occupancy, cpu, members: { ...repeats(memberGroups), prepared, returned },
+	const dispatchProfile = currentTrace.has(0) && currentTrace.has(-1) ?
+		dispatchAnalysis(dispatch, { start, end, hot: data.hot, workers: size, window: data.parameters.window },
+			data.diagnostics?.hostTimeline) : null;
+	if (dispatchProfile) {
+		dispatchProfile.unavailableThreads = unavailableThreads;
+		dispatchProfile.route.verified = dispatchProfile.route.dispatcherAssignments > 0 && !dispatchProfile.route.directAssignments &&
+			!dispatchProfile.route.intermediateResponses && dispatchProfile.route.sourceRoundTrips > 0 &&
+			dispatchProfile.route.results > 0 && !unavailableThreads.length &&
+			dispatchProfile.route.bslBatches > 0 && dispatchProfile.route.admissionLimits.length === 1 &&
+			dispatchProfile.route.admissionLimits[0] === data.parameters.window && dispatchProfile.window.peakWorkers === size &&
+			(!data.hot || (dispatchProfile.window.initialWorkers === size && dispatchProfile.route.initialDispatcher === 'idle'));
+	}
+	return { operations, batches: batchStats(requests.values(), counters), counters, marks, occupancy, cpu, dispatchProfile, members: { ...repeats(memberGroups), prepared, returned },
 		compositions: repeats(compositions), externalMs: sum(external), enumerationMs: sum(enumeration),
 		concurrentMs: overlap(external, enumeration) };
 }
-module.exports = { aggregate, batchStats, timeline, stats, merge, overlap };
+module.exports = { aggregate, batchStats, timeline, stats, sum, merge, overlap };

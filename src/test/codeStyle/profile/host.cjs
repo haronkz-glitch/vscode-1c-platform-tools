@@ -45,14 +45,18 @@ exports.run = async () => {
 	const context = { ...createMockExtensionContext(cfg.project, root), globalStorageUri: storage, globalStoragePath: storage.fsPath,
 		storageUri: storage, storagePath: storage.fsPath };
 	assert.equal(WORKER_COUNT, 4);
+	const workers = PROFILE_WORKERS;
 	let probe, pool;
 	if (PROFILE_DETAILED) {
 		probe = globalThis.profile75;
-		pool = new WorkerPool(worker, WORKER_COUNT, probe.observe, dispatcher);
+		pool = new WorkerPool(worker, workers, probe.observe, dispatcher);
 	} else {
-		pool = new WorkerPool(worker, WORKER_COUNT, undefined, dispatcher);
+		pool = new WorkerPool(worker, workers, undefined, dispatcher);
 	}
 	const service = new CodeStyleService(context, pool);
+	assert(service.pool === pool && service.planner.pool === pool && service.planner.work.pool === pool && pool.dispatcher,
+		'Expected CodeStyleService using the #80 WorkerPool and dispatcher');
+	assert.equal(pool.slots.length, workers);
 	let start, first, end;
 	const subscription = service.onDidChangeIssues(event => {
 		if (!first && event.reason === 'commit' && event.issueBuckets.length) first = now();
@@ -66,7 +70,7 @@ exports.run = async () => {
 		const disabled = sources.filter(s => !selected.includes(s)).map(s => s.key);
 		await service.updateSourceSettings(project.root, disabled.map(sourceKey => ({ sourceKey, enabled: false })));
 		const { settings, disabledSources, checkMode, error } = service.getSettingsState(project.root);
-		assert(!error && settings.enabled && !settings.scanOnSave && settings.maxConcurrency === 8 && checkMode === 'all');
+		assert(!error && settings.enabled && !settings.scanOnSave && settings.maxConcurrency === PROFILE_WINDOW && checkMode === 'all');
 		assert.deepEqual(new Set(disabledSources), new Set(disabled));
 		assert.equal(service.rules.select(settings).length, 18);
 		assert.equal(service.listRules().length, 18);
@@ -81,7 +85,7 @@ exports.run = async () => {
 		}
 		meta.environment.hostNode = process.version;
 		meta.environment.vscode = vscode.version;
-		meta.parameters = { workers: WORKER_COUNT, window: settings.maxConcurrency, batch: 16, cache: 10000,
+		meta.parameters = { workers, window: settings.maxConcurrency, batch: 16, cache: 10000,
 			rules: service.listRules().length, sources: selected.length, checkMode, scanOnSave: settings.scanOnSave };
 		meta.settingsSha256 = hash().update(JSON.stringify([meta.parameters, settings.categories, Object.entries(revisions).sort()])).digest('hex');
 		const scheduler = service.scheduler;
@@ -90,7 +94,7 @@ exports.run = async () => {
 		if (meta.hot) {
 			const warm = await service.scanProject(project.root);
 			assert(!warm.errors.length && warm.checkMode === 'all' && ['partial', 'completed'].includes(warm.status));
-			assert.equal(pool.restoreAndCountAvailable(), WORKER_COUNT);
+			assert.equal(pool.restoreAndCountAvailable(), workers);
 			meta.warmup = { status: warm.status, targets: warm.actualTargets.length,
 				pairs: digest('allPairs', warm.pairs),
 				issues: digest('issues', service.getIssues({ projectKey: project.key }, { includeScans: false }).issues) };

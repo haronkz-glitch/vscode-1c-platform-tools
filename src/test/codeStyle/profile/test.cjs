@@ -4,32 +4,162 @@ const path = require('node:path');
 const os = require('node:os');
 const { options, bundle } = require('./run.cjs');
 const { batchStats, stats, timeline, merge } = require('./aggregate.cjs');
-const { transform } = require('./probes.cjs');
+const { probes, transform } = require('./probes.cjs');
 const { markdown } = require('./report.cjs');
-const { Worker, BroadcastChannel } = require('node:worker_threads');
+const { dispatchAnalysis } = require('./dispatchAnalysis.cjs');
+const { clockOffset, phaseDiagnostics } = require('./diagnostics.cjs');
+const { issue80, parameters } = require('./recipe.cjs');
+const { Worker, BroadcastChannel, MessageChannel } = require('node:worker_threads');
 const { once } = require('node:events');
 
-async function checkHotWorkers(worker, dir) {
+async function checkHotWorkers(worker, dispatcher, dir) {
 	const channel = new BroadcastChannel('profile-' + process.pid);
+	const env = { ...process.env, PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ meta: { hot: true } }) };
 	const workers = Array.from({ length: 4 }, (_, index) => new Worker(worker, {
-		workerData: { generation: 1, workerInstanceId: index + 1 },
-		env: { ...process.env, PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ meta: { hot: true } }) }
+		workerData: { generation: 1, workerInstanceId: index + 1 }, env
 	}));
+	const dispatch = new Worker(dispatcher, { env });
+	const { port1, port2 } = new MessageChannel();
 	try {
 		await Promise.all(workers.map(w => once(w, 'message')));
+		dispatch.postMessage({ type: 'worker', identity: { generation: 1, workerInstanceId: 1 }, port: port2 }, [port2]);
+		dispatch.postMessage({ type: 'plan', id: 1, plan: {} });
+		dispatch.postMessage({ type: 'open', id: 1, attempt: 1 });
+		dispatch.postMessage({ type: 'end', attempt: 1 });
+		assert.equal((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0].type, 'drain');
 		for (const command of ['start', 'stop']) {
-			const pending = new Set([1, 2, 3, 4]);
+			const pending = new Set([-1, 1, 2, 3, 4]);
 			channel.postMessage(command);
 			while (pending.size) {
 				const [{ data }] = await once(channel, 'message', { signal: AbortSignal.timeout(5000) });
 				assert(pending.delete(data.id), data.error);
 			}
+			if (command === 'start') {
+				dispatch.postMessage({ type: 'request', kind: 'query', operationId: 1, limit: 1 });
+				assert.deepEqual((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0],
+					{ type: 'admit', operationId: 1 });
+				dispatch.postMessage({ type: 'request', kind: 'query', operationId: 2, limit: 1 });
+				dispatch.postMessage({ type: 'release', operationId: 1 });
+				assert.deepEqual((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0],
+					{ type: 'admit', operationId: 2 });
+				dispatch.postMessage({ type: 'release', operationId: 2 });
+				dispatch.postMessage({ type: 'end', attempt: 1 });
+				assert.equal((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0].type, 'drain');
+			}
 		}
 		for (let i = 1; i <= 4; i++) assert(JSON.parse(fs.readFileSync(path.join(dir, 'thread-' + i + '.json'))).profile);
+		const trace = JSON.parse(fs.readFileSync(path.join(dir, 'thread--1.json'), 'utf8'));
+		assert(trace.profile);
+		assert.deepEqual(trace.dispatch.filter(([name]) => name === 'life.initial').map(([, , ...id]) => id), [[1, 1]]);
+		assert(trace.dispatch.some(([name, , , , status]) => name === 'step.initialDispatcher' && status === 'idle'));
+		const operations = trace.dispatch.filter(([name]) => name.startsWith('op.'))
+			.map(([name, , id, detail]) => [name, id, detail]);
+		assert.deepEqual(operations, [
+			['op.incoming', 1, 'query'], ['op.admit', 1, 1], ['op.incoming', 2, 'query'], ['op.release', 1, undefined],
+			['op.admit', 2, 1], ['op.unblocked', 2, 1], ['op.release', 2, undefined]
+		]);
 	} finally {
 		channel.close();
-		await Promise.all(workers.map(w => w.terminate()));
+		port1.close();
+		await Promise.all([...workers, dispatch].map(w => w.terminate()));
 	}
+}
+
+function checkDiagnostics() {
+	const clock = clockOffset(1000, 25, 1002);
+	assert.deepEqual(clock, { offsetMs: 976, uncertaintyMs: 1 });
+	const raw = { clock, resolutionMs: 40, timerWindows: [[980, 1005], [1040, 1095]], pendingDue: 1120,
+		gc: [[20, 4, 1], [22, 5, 1], [30, 3, 1], [170, 10, 2], [174, 5, 0]] };
+	const { gc, timer } = phaseDiagnostics(raw, 1000, 1150);
+	assert.deepEqual(gc, { windows: [[1000, 1003], [1006, 1009], [1146, 1150]],
+		byKind: { 1: 2, 2: 1 }, started: 2, uncertaintyMs: 1 });
+	assert.deepEqual(timer, { resolutionMs: 40, windows: [[1000, 1005], [1040, 1095]], missed: 1, unobservedTailMs: 30 });
+	assert.equal(phaseDiagnostics({ ...raw, gc: null }, 1000, 1150).gc, null);
+	assert.deepEqual(phaseDiagnostics({ ...raw, gc: [] }, 1000, 1150).gc.windows, []);
+}
+
+function checkDispatch() {
+	const rows = [
+		['life.initial', 99, 7, 1], ['step.initialDispatcher', 99, null, null, 'idle'],
+		['step.nextCall', 100, 2, 1], ['step.nextReturn', 101, 2, 1], ['step.discovered', 103, 2, 1, 1],
+		['step.batchSend', 103, 2, 1, 1, 1], ['step.batchCallback', 104, 2, 1, 1],
+		['op.incoming', 104, -1, 'bsl', 2, 1], ['op.admit', 105, -1, 1], ['op.prepareStart', 106, -1], ['op.preparedOnHost', 107, -1],
+		['op.ready', 108, -1], ['op.assigned', 110, -1], ['wire.assigned', 110, 7, 1, 3, null, null, -1],
+		['wire.assignmentPost', 110, 7, 1, 3], ['wire.assignmentSent', 111, 7, 1, 3], ['wire.execute', 112, 7, 1, 3],
+		['step.inventoryDone', 130, 2, 2], ['step.producerEnd', 131, 2],
+		['wire.executionEnd', 135, 7, 1, 3], ['wire.send', 136, 7, 1, 3, null, 'result'],
+		['wire.sent', 137, 7, 1, 3, null, 'result'], ['wire.callback', 140, 7, 1, 3, null, 'result'],
+		['wire.restored', 141, 7, 1, 3, null, 'result'], ['wire.free', 142, 7, 1, 3],
+		['op.acceptStart', 143, -1], ['op.acceptEnd', 145, -1, 'commit'], ['op.release', 147, -1],
+		['step.drainAccepted', 148, 2], ['step.producerDrained', 149, 2], ['step.routesSettled', 150, null]
+	];
+	const request = (name, at, id, detail, rule, kind, size) => ['wire.' + name, at, 7, 1, 3, id, 'sourceRequest', detail, rule, kind, size];
+	const response = (name, at, id, detail) => ['wire.' + name, at, 7, 1, 3, id, 'sourceResponse', detail];
+	rows.push(
+		request('send', 114, 1, null, 'fixture', 'readMetadataMembers', 5), request('sent', 117, 1),
+		request('callback', 116, 1), request('handle', 117, 1), request('sourceCall', 118, 1),
+		request('sourceReturn', 119, 1), request('sourceOutcome', 122, 1, 'ok'), response('send', 123, 1, 'ok'),
+		response('sent', 124, 1), response('callback', 125, 1, 'host'), response('settle', 126, 1, 'ok'),
+		request('send', 115, 2, null, 'fixture', 'readMetadataOwner'), request('sent', 118, 2), request('abandoned', 129, 2),
+		request('send', 120, 3, null, 'fixture', 'readRoleRights'), request('sendError', 124, 3),
+		request('callback', 126, 4), request('callback', 127, 5), request('callback', 128, 5)
+	);
+	const phase = { start: 100, end: 151, workers: 1, window: 1, hot: true };
+	const result = dispatchAnalysis(rows, phase, {
+		clock: { offsetMs: 100, uncertaintyMs: 0 }, resolutionMs: 40, timerWindows: [[138, 142]], pendingDue: 178,
+		gc: [[39, 2, 1]]
+	});
+	const { stages, window, marks } = result;
+	assert.deepEqual(result.requestOutcomes, { scalar: { cancelled: 1, error: 1 }, batch: { ok: 1 }, unknown: { unknown: 1, ambiguous: 1 } });
+	assert.equal(stages['source.fixture/batch.readMetadataMembers.request.post'].matched, 1);
+	assert.equal(stages['source.fixture/batch.readMetadataMembers.request.delivery'].sum, 0);
+	assert.equal(stages['source.fixture/batch.readMetadataMembers.request.callbackBeforeReturn'].sum, 1);
+	assert.deepEqual(stages['source.request.delivery'].incomplete,
+		{ cancelled: 1, postMessageThrew: 1, missingBoundary: 1, ambiguousIdentity: 1 });
+	const post = stages['source.request.post'];
+	assert.deepEqual([post.matched, post.sum, post.union, post.p50, post.p95, post.p99, post.max], [3, 10, 8, 3, 4, 4, 4]);
+	assert.deepEqual(stages['result.delivery'].tailOverlap, { timer: 2, gc: 1 });
+	assert.equal(window.initialWorkers, 1);
+	assert.equal(window.peakWorkers, 1);
+	assert.equal(result.route.initialDispatcher, 'idle');
+	assert.equal(result.route.sourceRoundTrips, 1);
+	assert.equal(result.route.results, 1);
+	assert.equal(window.states['0/1/1/true/true/false'], 2);
+	assert.equal(window.states['0/1/1/true/false/false'], 8);
+	assert.equal(Object.values(window.states).reduce((total, ms) => total + ms, 0), 51);
+	assert.equal(window.discoveryWithSpace, 2);
+	assert.deepEqual([marks.inventoryDone, marks.resultCallback, marks.workerFree, marks.acceptEnd, marks.release, marks.scanReturned],
+		[30, 40, 42, 45, 47, 51]);
+	assert.deepEqual([stages['operation.accept'].sum, stages['operation.acceptToRelease'].sum], [2, 2]);
+	assert.deepEqual([stages['operation.admitToPreparation'].sum, stages['operation.preparation'].sum], [1, 1]);
+	assert.equal(result.chains[0].finishDependency, 'bslDrain');
+	assert.equal(result.chains[0].provenUnblock, null);
+	assert.equal(result.chains[0].segments.reduce((total, stage) => total + stage.ms, 0), 46);
+	const partial = rows.filter(([name]) => name !== 'op.ready').map(row => row[0] === 'op.acceptStart' ? [row[0], 138, ...row.slice(2)] : row);
+	const [chain] = dispatchAnalysis(partial, phase).chains;
+	assert(chain.missing.some(({ to, reason }) => to === 'ready' && reason === 'missingBoundary'));
+	assert(chain.missing.some(({ to, reason }) => to === 'acceptStart' && reason === 'outOfOrder'));
+	assert(chain.missing.some(({ to, reason }) => to === 'acceptEnd' && reason === 'outOfOrder'));
+	assert.deepEqual(chain.sharedFinish, { routesSettled: 50, scanReturned: 51 });
+	return result;
+}
+
+function checkReleases() {
+	const rows = [
+		['op.admit', 101, 1, 8], ['op.prepareStart', 103, 1], ['op.preparedOnHost', 104, 1], ['op.release', 110, 1],
+		['op.admit', 120, 2, 8], ['op.prepareStart', 121, 2], ['op.preparedOnHost', 122, 2], ['op.release', 130, 2],
+		['op.incoming', 138, 3, 'query'], ['op.incomingCancelled', 139, 3],
+		['op.admit', 140, 4, 8], ['op.release', 152, 4], ['op.admit', 141, 5, 8], ['op.release', 153, 6]
+	];
+	const result = dispatchAnalysis(rows, { start: 100, end: 151, workers: 8, window: 8, hot: true }, {
+		clock: { offsetMs: 100, uncertaintyMs: 0 }, resolutionMs: 40, timerWindows: [[124, 128]], pendingDue: 164, gc: [[25, 1, 1]]
+	});
+	const gap = result.stages['operation.reservationUnmeasured'];
+	assert.deepEqual([gap.matched, gap.unmatched, gap.sum, gap.union, gap.tailOverlap], [2, 2, 14, 14, { timer: 4, gc: 1 }]);
+	assert.equal(result.stages['operation.admission'].incomplete.cancelled, 1);
+	assert.deepEqual(result.releases, { afterReturn: 1, unobserved: 1 });
+	assert.deepEqual([result.marks.release, result.marks.scanReturned, result.marks.releaseObserved], [30, 51, 52]);
+	assert.equal(result.window.peakWorkers, 0);
 }
 
 async function test() {
@@ -39,6 +169,15 @@ async function test() {
 	}
 	assert.throws(() => transform('workers/workerTransport', ''));
 	assert.throws(() => transform('workers/workerTransport', 'const { task, taskId } = msg;'.repeat(2)));
+	assert.throws(() => probes().verify(), /workers\/dispatcher|core\/bslProducer/);
+	assert.throws(() => options([...args, '--mode', 'detailed', '--recipe', issue80]));
+	assert.throws(() => parameters(issue80, 'simple'));
+	assert.throws(() => parameters('wrong', 'detailed'));
+	assert.deepEqual(parameters(undefined, 'detailed'), { workers: 4, window: 8 });
+	assert.deepEqual(parameters(issue80, 'detailed'), { workers: 8, window: 12 });
+	checkDiagnostics();
+	const dispatchProfile = checkDispatch();
+	checkReleases();
 	const batches = batchStats([
 		{ batch: ['readQueryTable', 1], ask: 1, reply: 2, answer: 3, failures: [] },
 		{ batch: ['readQueryTable', 2], ask: 2, reply: 5, answer: 6, failures: [false] },
@@ -60,23 +199,31 @@ async function test() {
 	const rowsDigest = { pairs: { sha256: 'a' }, issues: { sha256: 'b' } };
 	const hot = markdown({ format: 1, mode: 'simple', hot: true, elapsedMs: 1, firstMs: null, warmup: rowsDigest, result: rowsDigest });
 	assert(hot.includes('Горячий') && hot.includes('совпадение.') && hot.includes('issueBuckets'));
-	const legacy = markdown({ format: 1, mode: 'detailed', elapsedMs: 10, result: rowsDigest, occupancy: result,
+	const detailedData = { format: 1, mode: 'detailed', elapsedMs: 10, result: rowsDigest, occupancy: result,
 		counters: { 'rights.bypass': 0, 'query.bypass': 98 }, operations: {}, marks: {}, diagnostics: {}, cpu: {},
-		members: { histogram: {} }, compositions: { histogram: {} } });
+		members: { histogram: {} }, compositions: { histogram: {} } };
+	const legacy = markdown(detailedData);
 	assert(!legacy.includes('rights.bypass') && legacy.includes('| query.bypass | 98 |'));
+	assert.match(legacy, /Нет данных о новых границах/);
+	const detailed = markdown({ ...detailedData, format: 2, elapsedMs: 51, dispatchProfile });
+	for (const marker of ['callbackBeforeReturn', 'awaitOutcome', 'callbackToSettle', 'postMessageThrew',
+		'| acceptEnd | 45.000 |', '| release | 47.000 |', '| scanReturned | 51.000 |']) assert(detailed.includes(marker), marker);
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-check-'));
 	try {
 		for (const mode of ['simple', 'detailed']) {
 			assert.equal(options([...args, '--mode', mode]).mode, mode);
-			const { worker, host } = await bundle(path.join(tmp, mode), mode);
-			if (mode === 'detailed') await checkHotWorkers(worker, tmp);
-			for (const file of [host, worker]) {
+			const { worker, host, dispatcher } = await bundle(path.join(tmp, mode), mode);
+			if (mode === 'detailed') await checkHotWorkers(worker, dispatcher, tmp);
+			for (const [file, marker] of [[host, 'probe.observe'], [worker, '.msg("ask"'], [dispatcher, '.op("admit"']]) {
 				const code = fs.readFileSync(file, 'utf8');
-				for (const marker of ['trace.cjs', 'globalThis.profile75', file === host ? 'probe.observe' : '.msg("ask"']) {
-					assert.equal(code.includes(marker), mode === 'detailed', marker);
+				for (const probe of ['trace.cjs', 'globalThis.profile75', marker]) {
+					assert.equal(code.includes(probe), mode === 'detailed', probe);
 				}
 			}
+			assert.match(fs.readFileSync(host, 'utf8'), /maxConcurrency > 8/);
 		}
+		const { host } = await bundle(path.join(tmp, issue80), 'detailed', issue80);
+		assert.match(fs.readFileSync(host, 'utf8'), /maxConcurrency > 12/);
 	} finally { fs.rmSync(tmp, { recursive: true }); }
 }
 test().then(() => console.log('Profile checks passed'));
