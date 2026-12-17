@@ -25,6 +25,7 @@ type Token = vscode.CancellationToken;
 type Catalog = ReturnType<typeof roleRightsCatalog>;
 type Composition = {
 	objects: RoleRightsObject[];
+	readonly owners?: ReadonlyMap<string, RoleRightsObject>;
 	complete: boolean;
 	missingDefinitions: boolean;
 	defaultRoles: Set<string>;
@@ -104,7 +105,7 @@ export class RoleRightsSource {
 		const { objects, adopted, unresolved } = source.kind === 'extension' ?
 			await this.extensionObjects(project, source, target, composition, catalog, data.records, nativeDefaultRole, fileVersion, token) :
 			{ objects: composition.objects, adopted: [], unresolved: false };
-		const owners = new Set(objects.map(object => object.fullName.toLowerCase()));
+		const owners = composition.owners ?? new Set(objects.map(object => object.fullName.toLowerCase()));
 		const records = data.records.filter(({ fullName }) => {
 			check();
 			const key = fullName.toLowerCase();
@@ -188,6 +189,7 @@ export class RoleRightsSource {
 		if (revision !== this.inventoryRevision(project.key)) { stale(); }
 		return {
 			objects: [...objects.values()].sort((a, b) => compareText(a.fullName, b.fullName)),
+			...(source.kind === 'configuration' && { owners: objects }),
 			complete: local.objectsComplete && local.byName.size === local.byKey.size,
 			missingDefinitions: !local.complete,
 			defaultRoles,

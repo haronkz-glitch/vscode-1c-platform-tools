@@ -21,6 +21,18 @@ import { fileUri, sourceRoots } from '../../features/codeStyle/sources/project/p
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { loadSubject } from './loadSubject';
+import * as objectPaths from '../../shared/objectPaths';
+import * as cache from '../../features/codeStyle/cache/cache';
+import * as hostCache from '../../features/codeStyle/cache/hostCache';
+import * as sourceError from '../../features/codeStyle/core/sourceError';
+import * as stableIdentity from '../../features/codeStyle/core/stableIdentity';
+import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
+import * as roleRightsDto from '../../features/codeStyle/sources/metadata/rights/roleRightsDto';
+import { lookup } from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
+import { sameFile } from '../../features/codeStyle/sources/project/projectSource';
+import type { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import type { FileVersion } from '../../features/codeStyle/contracts/inputs';
 import { effective, environment, rule, token, type Environment } from './helpers';
 
 const root = fixturePath('..', '..', '..');
@@ -46,7 +58,149 @@ async function prepareRole(e: Environment) {
 	return { rightsUri, target };
 }
 
+function right(fullName: string, name = 'Read') {
+	return { fullName, name, value: true, restricted: false };
+}
+
+async function rightsSource(e: Environment, roles: Record<string, ReturnType<typeof right>[]>, extension = false) {
+	const source = { ...sourceRoots(e.project)[0], kind: extension ? 'extension' : 'configuration' };
+	const { RoleRightsSource } = await loadSubject<typeof import('../../features/codeStyle/sources/metadata/rights/roleRightsSource')>(
+		'sources/metadata/rights/roleRightsSource.ts', {
+			'node:path': path, '../../../../../shared/objectPaths': objectPaths,
+			'../../../../metadata/isAdopted': {}, '../../../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({}) },
+			'../../../../metadata/mdSparrowCache': { cachedByFiles: (_key: string, _files: string[], _versions: string[], read: () => unknown) => read() },
+			'../../../../metadata/mdSparrowParams': {
+				runMdSparrowParamsRead: async (_runtime: unknown, params: { op: string; objectXml: string }) => {
+					const dto = params.op === 'cf-enum-labels' ? { rightsByKind: data.rightsByKind } : {
+						...data, objects: roles[path.basename(params.objectXml, '.xml')].map(({ fullName, ...record }) =>
+							({ name: fullName, rights: [record] })),
+					};
+					return { exitCode: 0, stdout: JSON.stringify(dto) };
+				},
+			},
+			'../../freshness/inputs': inputs, '../../../cache/cache': cache, '../../../cache/hostCache': hostCache,
+			'../../../core/sourceVersion': sourceError, '../../../core/stableIdentity': stableIdentity,
+			'../../project/projectSource': { fileUri, sameFile }, '../composition/metadataComposition': { lookup },
+			'../metadataInventory': { metadataSource: () => source }, '../../project/sourceOwnership': {},
+			'./roleRightsDto': roleRightsDto, '../../../core/sourceError': sourceError,
+		});
+	const state = { revision: 0, objectsComplete: true, names: ['Document.Sale', 'Catalog.Goods'] };
+	const item = (fullName: string, sourceKey = source.key) => {
+		const [kind, name] = fullName.split('.');
+		return { object: { kind, name, fullName, sourceKey, uri: fileUri(path.join(e.dir, fullName)) } };
+	};
+	const base = ['Catalog.A', 'Document.B'].map(name => item(name, 'base'));
+	const provider = {
+		inventory: { get: async () => {
+			const items = state.names.map(name => item(name));
+			return { root: item('Configuration.Test'), complete: state.objectsComplete, objectsComplete: state.objectsComplete,
+				byName: new Map(items.map(i => [i.object.fullName.toLowerCase(), i])), byKey: new Map(items.entries()) };
+		} },
+		read: async () => ({ dto: { defaultRoles: Object.keys(roles) } }),
+		composition: {
+			snapshot: async () => ({ roots: [{ key: 'base', kind: 'configuration' }], layers: new Map(),
+				byName: new Map(base.map(i => [i.object.fullName.toLowerCase(), i])) }),
+			readGroup: async (_project: unknown, _snapshot: unknown, item: typeof base[number]) => item,
+		},
+	};
+	const reader = new RoleRightsSource({} as vscode.ExtensionContext, provider as unknown as MetadataSourceProvider, () => state.revision);
+	const compose = reader['compose'].bind(reader);
+	const maps: (Map<string, unknown> | undefined)[] = [];
+	const searches: string[][] = [];
+	reader['compose'] = async (...args) => {
+		const result = await compose(...args);
+		const owners = result.owners;
+		assert.equal('owners' in result, !extension);
+		if (owners instanceof Map) {
+			const keys: string[] = [];
+			searches.push(keys);
+			const has = owners.has.bind(owners);
+			owners.has = key => { keys.push(key); return has(key); };
+			maps.push(owners);
+		} else { maps.push(undefined); }
+		return result;
+	};
+	const read = async (name: string) => {
+		const objectFile = path.join(e.dir, 'Roles', name + '.xml');
+		const calls: Parameters<FileVersion>[] = [];
+		const result = await reader.read(e.project, { ...e.target, name, objectType: 'Role', objectBelonging: 'Own',
+			uri: fileUri(objectFile), sourceKind: 'metadata', metadata: { objectFile, configurationFile: source.entry } },
+		async (...args) => { calls.push(args); return '1'; }, token);
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(calls, [[fileUri(path.join(e.dir, 'Roles', name, 'Ext', 'Rights.xml'))], [fileUri(source.entry), { reason: 'all' }]]);
+		assert.ok(!('owners' in result));
+		return result;
+	};
+	return { read, state, maps, searches };
+}
+
 suite('Code Style: metadata.roleRights', () => {
+	test('#74: две роли проверяют права по одной карте владельцев конфигурации', async () => {
+		const e = await environment();
+		try {
+			const root = right('Configuration.Test', 'Administration');
+			const nested = right('document.SALE.Attribute.Note');
+			const other = right('CATALOG.goods', 'Delete');
+			const { read, maps, searches } = await rightsSource(e, { Manager: [nested, right('Catalog.Missing'), root], Accountant: [other] });
+			const manager = await read('Manager');
+			assert.deepEqual(manager.records, [nested, root]);
+			assert.deepEqual(searches, [['document.sale.attribute.note', 'document.sale', 'catalog.missing', 'catalog.missing', 'configuration.test']]);
+			const accountant = await read('Accountant');
+			assert.deepEqual(accountant.records, [other]);
+			assert.equal(maps.length, 1);
+			assert.equal(searches[0].at(-1), 'catalog.goods');
+			for (const role of [manager, accountant]) {
+				assert.deepEqual(role.objects.map(o => o.fullName), ['Catalog.Goods', 'Configuration.Test', 'Document.Sale']);
+				assert.equal(role.complete, true);
+				assert.equal(role.incomplete, undefined);
+			}
+		} finally { await e.cleanup(); }
+	});
+
+	test('#74: смена ревизии заменяет карту, неполный состав не переиспользуется', async () => {
+		const e = await environment();
+		try {
+			const old = right('Catalog.Goods');
+			const added = right('Catalog.New');
+			const { read, maps, state } = await rightsSource(e, { Manager: [old, added] });
+			assert.deepEqual((await read('Manager')).records, [old]);
+			state.revision++;
+			state.names = ['Catalog.New'];
+			assert.deepEqual((await read('Manager')).records, [added]);
+			assert.notEqual(maps[0], maps[1]);
+			state.revision++;
+			state.objectsComplete = false;
+			for (let i = 0; i < 2; i++) {
+				const partial = await read('Manager');
+				assert.deepEqual(partial.records, [added]);
+				assert.equal(partial.complete, false);
+				assert.equal(partial.incomplete?.key, 'role-rights-source-unverified');
+			}
+			assert.equal(maps.length, 4);
+			assert.notEqual(maps[2], maps[3]);
+		} finally { await e.cleanup(); }
+	});
+
+	test('#74: объекты основной конфигурации добавляются отдельно для каждой роли расширения', async () => {
+		const e = await environment();
+		try {
+			const roles = { Manager: [right('Catalog.A')], Accountant: [right('Document.B')] };
+			const { read, maps } = await rightsSource(e, roles, true);
+			const manager = await read('Manager');
+			const accountant = await read('Accountant');
+			assert.deepEqual(maps, [undefined]);
+			assert.deepEqual(manager.records, roles.Manager);
+			assert.deepEqual(accountant.records, roles.Accountant);
+			assert.deepEqual(manager.objects.map(o => o.fullName), ['Catalog.A', 'Catalog.Goods', 'Document.Sale']);
+			assert.deepEqual(accountant.objects.map(o => o.fullName), ['Catalog.Goods', 'Document.B', 'Document.Sale']);
+			for (const role of [manager, accountant]) {
+				assert.equal(role.complete, true);
+				assert.equal(role.incomplete, undefined);
+				assert.deepEqual(role.extension, { nativeDefaultRole: true, adopted: [] });
+			}
+		} finally { await e.cleanup(); }
+	});
+
 	test('#71: явные права читаются один раз без обращения к XML роли', async () => {
 		const e = await environment();
 		try {
