@@ -314,7 +314,7 @@ export class Freshness {
 		return removed;
 	}
 
-	get(id: string) { return this.bases.get(id); }
+	get(id: string, skip = false) { return (skip ? this.skipped : this.bases).get(id); }
 	hasSkip(id: string) { return this.skipped.has(id); }
 	currentSkip(id: string) { return this.skipped.get(id)?.stale === false; }
 	entries() { return this.bases.entries(); }

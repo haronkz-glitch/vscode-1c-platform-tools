@@ -74,7 +74,7 @@ export class ScanPlanner {
 		private readonly store: Pick<IssueStore, 'applySourceScope' | 'commitTarget' | 'commitMetadata' | 'checkScope' | 'currentScan' | 'sourceScope' |
 			'setRuleRevisions' | 'ruleGeneration' | 'inventoryRevision' | 'projectGeneration' | 'resultRevision' |
 			'confirmCoverageResolution' | 'fileGeneration' | 'ticket' | 'reconcileFull' | 'applyCoverageInventory' |
-			'watchMetadataTargets' | 'invalidateBslRetryInput'>,
+			'watchMetadataTargets' | 'invalidateBslRetryInput' | 'currentBslResult'>,
 		private readonly pool?: WorkerPool,
 		private readonly syncSources = (key: string, state: ProjectSettingsState): void => {
 			this.store.applySourceScope(key, state.sourceError ? undefined : new Set(state.disabledSources));
@@ -281,12 +281,12 @@ export class ScanPlanner {
 			} })));
 		};
 		const recordTargetResults = (target: TargetDescriptor, results: readonly CommitResult[], applicable: Set<string>,
-			rejected: Map<string, Set<string>>): void => {
-			for (const { applied, ...pair } of results) {
+			rejected: Map<string, Set<string>>, batched = false): void => {
+			for (const result of results) {
+				const id = IssueStore.pairId(key, result.ruleId, target.targetKey);
+				const { applied, ...pair } = batched ? this.store.currentBslResult(id, sequence, result) : result;
 				pairs.push({ ...pair, sourceKey: target.sourceKey });
-				if (target.sourceKind === 'bsl' || pair.status !== 'skipped') {
-					applicable.add(IssueStore.pairId(key, pair.ruleId, target.targetKey));
-				}
+				if (target.sourceKind === 'bsl' || pair.status !== 'skipped') { applicable.add(id); }
 				if (applied && pair.status === 'completed') {
 					checkedTargets.add(target.targetKey);
 					acceptedCount += pair.issues;
@@ -419,8 +419,10 @@ export class ScanPlanner {
 						pending++;
 						void runWork('bsl', enumerationToken, () => iterator.next()).then(step => {
 							advancePending = false;
-							if (step.done) { done = true; inventory = step.value; }
-							else { batch = step.value; cursor = 0; }
+							if (step.done) {
+								done = true;
+								if (!enumerationToken.isCancellationRequested) { inventory = step.value; }
+							} else { batch = step.value; cursor = 0; }
 						}).catch(error => fail(error, enumerationToken)).finally(settled);
 						break;
 					}
@@ -454,7 +456,11 @@ export class ScanPlanner {
 				catch (error) { fail(error, enumerationToken); }
 			}
 			if (token.isCancellationRequested) { return { kind: 'cancelled', failures: fatalFailures }; }
-			if (fatalFailures.length) { return { kind: 'failed', failures: fatalFailures }; }
+			if (fatalFailures.length) {
+				// A late commit failure does not erase local diagnostics or validate the inventory.
+				for (const error of inventory?.errors ?? []) { fatalFailures.push({ ...error, sourceKind: 'bsl' }); }
+				return { kind: 'failed', failures: fatalFailures };
+			}
 			if (enumerationToken.isCancellationRequested) { return { kind: 'retry' }; }
 			if (inventory) { return { kind: 'completed', inventory }; }
 			return { kind: 'failed', failures: [bslError('sourceEnumerateFailed', 'Не получен итоговый список целей BSL.')] };
@@ -522,7 +528,7 @@ export class ScanPlanner {
 								for (const { target, results } of issued.values()) {
 									if (results === undefined || !current(target.sourceKey)) { continue; }
 									settledTargets.push(target);
-									recordTargetResults(target, results, applicable, rejected);
+									recordTargetResults(target, results, applicable, rejected, true);
 								}
 								if (attempt.kind === 'cancelled') { cancelled = true; }
 								else {
@@ -573,6 +579,8 @@ export class ScanPlanner {
 						errors.push({ ...result.error, sourceKey, sourceKind: kind });
 					}
 				};
+				// On retry, defer the summary until all conflicting inputs have revoked their readers.
+				const deferred: { target: TargetDescriptor; results: readonly CommitResult[] }[] = [];
 				// Consume matching entries once. Only missing or changed inputs need a retry observation.
 				for (const target of targets) {
 					const entry = issued.get(target.targetKey);
@@ -586,8 +594,10 @@ export class ScanPlanner {
 						retainErrors(entry);
 					} else if (entry.results === undefined) {
 						report(bslError('resultsUnavailable', 'Цель BSL не была проверена.', target));
+					} else if (retried) {
+						deferred.push({ target, results: entry.results });
 					} else {
-						recordTargetResults(target, entry.results, applicable, rejected);
+						recordTargetResults(target, entry.results, applicable, rejected, true);
 					}
 				}
 				for (const entry of issued.values()) {
@@ -620,6 +630,9 @@ export class ScanPlanner {
 						} catch (error) {
 							if (error !== workCancelled || !linked.isCancellationRequested) { throw error; }
 						}
+					}
+					for (const { target, results } of deferred) {
+						recordTargetResults(target, results, applicable, rejected, true);
 					}
 				}
 			} else {

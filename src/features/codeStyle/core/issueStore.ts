@@ -349,6 +349,14 @@ export class IssueStore implements vscode.Disposable {
 		else { this.coverageChanged(projectKey, before); }
 	}
 
+	/** A later BSL observation may have revoked an already accepted reader in this scan. */
+	currentBslResult(id: string, sequence: number, result: CommitResult): CommitResult {
+		if (!result.applied || (result.status !== 'completed' && result.status !== 'skipped')) { return result; }
+		const basis = this.freshness.get(id, result.status === 'skipped');
+		if (!basis?.stale || basis.lastSequence !== sequence) { return result; }
+		return { ruleId: result.ruleId, targetKey: result.targetKey, status: 'stale', applied: false, issues: 0 };
+	}
+
 	/** Apply a BSL module synchronously after its last filesystem await. */
 	async commitTarget(entries: readonly CommitEntry[]): Promise<CommitResult[]> {
 		if (!entries.length) { return []; }

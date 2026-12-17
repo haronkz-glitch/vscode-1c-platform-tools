@@ -1033,8 +1033,8 @@ suite('Code Style: Planner', () => {
 			const seed = await planner.scan(scope, 'seed', 1, token);
 			assert.ok(seed.complete, JSON.stringify(seed.errors));
 			assert.deepEqual(coverage(e.target.sourceKey), []);
-			const skipId = IssueStore.pairId(e.project.key, 'skip-related', seed.pairs.find(pair =>
-				pair.ruleId === 'skip-related' && pair.status === 'skipped')!.targetKey);
+			const dependentKey = seed.pairs.find(pair => pair.ruleId === 'skip-related' && pair.status === 'skipped')!.targetKey;
+			const skipId = IssueStore.pairId(e.project.key, 'skip-related', dependentKey);
 			const isCurrentSkip = () => e.store['freshness'].currentSkip(skipId);
 			const current = (uri: string) => e.store.getIssues({ status: 'current' }).filter(issue => issue.location.uri === identity.canonicalFileUri(uri));
 			const stable = current(independent);
@@ -1107,6 +1107,14 @@ suite('Code Style: Planner', () => {
 				assert.deepEqual(result.errors.filter(error => error.code === 'staleSource').map(error => error.targetKey), [e.target.targetKey]);
 				assert.equal(revoke.mock.callCount(), variant === 'EACCES' ? 0 : 1);
 				assert.deepEqual(current(independent), stable);
+				// In the partial case the newer scan, not this retry, revoked the dependent pairs.
+				const revokedHere = variant === 'changed' || variant === 'ENOENT';
+				assert.equal(result.issues, revokedHere ? 1 : 2);
+				assert.deepEqual(result.pairs.filter(pair => pair.targetKey === dependentKey)
+					.map(pair => [pair.ruleId, pair.status, pair.issues, pair.unchecked]), [
+					['issue-bsl', revokedHere ? 'stale' : 'completed', revokedHere ? 0 : 1, undefined],
+					['skip-related', revokedHere ? 'stale' : 'skipped', 0, undefined],
+				]);
 				const states = e.store.getPairStates({ ruleId: 'issue-bsl', targetKey: e.target.targetKey });
 				assert.equal(states.length, 1);
 				if (variant === 'partial') {
@@ -1200,8 +1208,11 @@ suite('Code Style: Planner', () => {
 			} finally { release.resolve(); close.resolve(); await run; sub.dispose(); scheduler.dispose(); }
 		});
 	}
-	for (const terminal of [false, true]) {
-		test('BSL fatal commit in live source wins over retry of disabled sibling' + (terminal ? ' after inventory' : ''), async () => {
+	for (const mode of ['interrupted', 'terminal', 'missing'] as const) {
+		const terminal = mode !== 'interrupted';
+		const name = mode === 'missing' ? 'BSL fatal commit retains directory errors from the terminal inventory'
+			: 'BSL fatal commit in live source wins over retry of disabled sibling' + (terminal ? ' after inventory' : '');
+		test(name, async () => {
 			const nested = await nestedModule(), healthy = extraRoot('Healthy');
 			await e.write('Healthy/Module.bsl');
 			const xml = await metadataTarget();
@@ -1210,7 +1221,10 @@ suite('Code Style: Planner', () => {
 			const scope = { projectRoot: e.root, mode: 'full', ruleIds: ['issue-bsl', 'issue-metadata'] } as const;
 			const scheduler = new ScanScheduler(planner, rules, e.store);
 			assert.ok((await scheduler.run(scope)).complete);
-			for (const key of [healthy, e.target.sourceKey]) { assert.deepEqual(coverage(key), []); }
+			for (const key of [healthy, e.target.sourceKey, nested.sourceKey]) { assert.deepEqual(coverage(key), []); }
+			if (mode === 'missing') {
+				await fs.rename(path.dirname(projects.filePath(nested.uri)!), path.join(e.root, 'offline'));
+			}
 			const entered = deferred<void>(), release = deferred<void>(), advanced = deferred<void>(), resume = deferred<void>();
 			const closed = deferred<void>(), close = deferred<void>();
 			const reconcile = mock.method(e.store, 'reconcileFull');
@@ -1249,8 +1263,8 @@ suite('Code Style: Planner', () => {
 			const run = scheduler.run(scope);
 			try {
 				await Promise.all([entered.promise, advanced.promise]);
-				select([nested.sourceKey]);
-				assert.ok(watchers[0].isCancellationRequested);
+				if (mode !== 'missing') { select([nested.sourceKey]); }
+				assert.equal(watchers[0].isCancellationRequested, mode !== 'missing');
 				assert.equal(terminals.length, 0);
 				release.resolve();
 				resume.resolve();
@@ -1263,6 +1277,13 @@ suite('Code Style: Planner', () => {
 				assert.equal(watchers.length, 1);
 				assert.equal(terminals.length, 1);
 				assert.deepEqual(result.sourceCompleteness, { bsl: false, metadata: true });
+				assert.equal(result.inventoryTargetCount, 1);
+				assert.equal(result.inventoryRevision, 'metadata:fixture');
+				if (mode === 'missing') {
+					assert.deepEqual(result.errors.filter(error => error.code === 'bslEnumerate')
+						.map(error => [error.sourceKind, error.sourceKey]), [['bsl', nested.sourceKey]]);
+					assert.deepEqual(coverage(nested.sourceKey).map(error => error.code), ['bslEnumerate']);
+				}
 				assert.deepEqual(result.errors.filter(error => error.code === 'targetCheckFailed').map(error => error.sourceKey), [e.target.sourceKey]);
 				assert.ok(reconcile.mock.calls.every(call => !call.arguments[0].kinds?.includes('bsl')));
 				assert.deepEqual(coverage(e.target.sourceKey).map(error => [error.code, error.targetKey]), [['targetCheckFailed', e.target.targetKey]]);
