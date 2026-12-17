@@ -6,6 +6,31 @@ const { options, bundle } = require('./run.cjs');
 const { stats, timeline, merge } = require('./aggregate.cjs');
 const { transform } = require('./probes.cjs');
 const { markdown } = require('./report.cjs');
+const { Worker, BroadcastChannel } = require('node:worker_threads');
+const { once } = require('node:events');
+
+async function checkHotWorkers(worker, dir) {
+	const channel = new BroadcastChannel('profile-' + process.pid);
+	const workers = Array.from({ length: 4 }, (_, index) => new Worker(worker, {
+		workerData: { generation: 1, workerInstanceId: index + 1 },
+		env: { ...process.env, PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ meta: { hot: true } }) }
+	}));
+	try {
+		await Promise.all(workers.map(w => once(w, 'message')));
+		for (const command of ['start', 'stop']) {
+			const pending = new Set([1, 2, 3, 4]);
+			channel.postMessage(command);
+			while (pending.size) {
+				const [{ data }] = await once(channel, 'message', { signal: AbortSignal.timeout(5000) });
+				assert(pending.delete(data.id), data.error);
+			}
+		}
+		for (let i = 1; i <= 4; i++) assert(JSON.parse(fs.readFileSync(path.join(dir, 'thread-' + i + '.json'))).profile);
+	} finally {
+		channel.close();
+		await Promise.all(workers.map(w => w.terminate()));
+	}
+}
 
 async function test() {
 	const args = ['--config', 'local.json', '--out', 'out'];
@@ -31,6 +56,7 @@ async function test() {
 		for (const mode of ['simple', 'detailed']) {
 			assert.equal(options([...args, '--mode', mode]).mode, mode);
 			const { worker, host } = await bundle(path.join(tmp, mode), mode);
+			if (mode === 'detailed') await checkHotWorkers(worker, tmp);
 			for (const file of [host, worker]) {
 				const code = fs.readFileSync(file, 'utf8');
 				for (const marker of ['trace.cjs', 'globalThis.profile75', file === host ? 'probe.observe' : '.msg("ask"']) {

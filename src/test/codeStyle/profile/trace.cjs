@@ -36,6 +36,8 @@ function reset() {
 if (!isMainThread) {
 	let started = hot ? undefined : sampling();
 	channel.onmessage = async ({ data }) => {
+		// Workers also receive each other's acknowledgements.
+		if (data !== 'start' && data !== 'stop') return;
 		try {
 			if (data === 'start') {
 				reset();
