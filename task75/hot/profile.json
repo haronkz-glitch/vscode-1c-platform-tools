@@ -1,0 +1,1877 @@
+{
+  "format": 1,
+  "mode": "detailed",
+  "hot": true,
+  "corpus": "ut74",
+  "revision": "4908967812ab3e134643a56fb7bfc8a006e7fa21",
+  "bench": "04a949497cc354acdeb58132132ef7293190fd7641601e5c3c91111de6a421cc",
+  "rulesSha256": "fa2e5481f39fe30d81b290a7f735afaf13f2c39d28e6e8adc2920a39ea13315f",
+  "date": "2026-12-17T11:38:34.751Z",
+  "environment": {
+    "platform": "win32",
+    "release": "10.0.19042",
+    "cpu": "Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz",
+    "threads": 12,
+    "ram": 34189455360,
+    "java": "openjdk 25.0.5 2026-10-20 LTS",
+    "sparrow": "md-sparrow 0.8.0",
+    "node": "v26.13.1",
+    "esbuild": "0.28.2",
+    "hostNode": "v24.22.3",
+    "vscode": "1.150.0"
+  },
+  "parameters": {
+    "workers": 4,
+    "window": 8,
+    "batch": 16,
+    "cache": 10000,
+    "rules": 18,
+    "sources": 3,
+    "checkMode": "all",
+    "scanOnSave": false
+  },
+  "settingsSha256": "492260f484b7daabcba8567f8ec2109938451c5e35a43873a5dc0ab031b0933a",
+  "warmup": {
+    "status": "partial",
+    "targets": 18891,
+    "pairs": {
+      "count": 168430,
+      "sha256": "051ace23c74497cdd22bb1afe90fd1b4a72856e615c396ac0ef67ad94150eb52",
+      "identical": true
+    },
+    "issues": {
+      "count": 574522,
+      "sha256": "05df49a20190c295316d67c2051d9c7b231d25d342dd1861ea6e6f69f3c77741",
+      "identical": true
+    }
+  },
+  "diagnostics": {
+    "heap": 2271837404,
+    "rss": 3401965568,
+    "loopP95Ms": 27.508735,
+    "loopMaxMs": 466.354175
+  },
+  "result": {
+    "status": "partial",
+    "errors": 0,
+    "targets": 18891,
+    "unchecked": 4489,
+    "pairs": {
+      "count": 168430,
+      "sha256": "051ace23c74497cdd22bb1afe90fd1b4a72856e615c396ac0ef67ad94150eb52",
+      "identical": true
+    },
+    "issues": {
+      "count": 574522,
+      "sha256": "05df49a20190c295316d67c2051d9c7b231d25d342dd1861ea6e6f69f3c77741",
+      "identical": true
+    },
+    "rules": 18,
+    "sources": 3,
+    "checkMode": "all"
+  },
+  "elapsedMs": 55402.4716,
+  "firstMs": null,
+  "operations": {
+    "bsl.decode": {
+      "count": 8651,
+      "sum": 354.78743267059326,
+      "p95": 0.15780019760131836,
+      "max": 5.1545000076293945,
+      "union": 349.12523317337036,
+      "external": 30.490696907043457,
+      "enumeration": 70.91999435424805
+    },
+    "bsl.read": {
+      "count": 8651,
+      "sum": 877.7390942573547,
+      "p95": 0.15999984741210938,
+      "max": 2.5725998878479004,
+      "union": 817.7644872665405,
+      "external": 82.91820240020752,
+      "enumeration": 147.7029037475586
+    },
+    "byRule.bsp-predefined-values/readCommonModuleFlags/host": {
+      "count": 265,
+      "sum": 391.45189905166626,
+      "p95": 2.966899871826172,
+      "max": 10.064500331878662,
+      "union": 375.05789947509766,
+      "external": 123.66480207443237,
+      "enumeration": 77.65359926223755
+    },
+    "byRule.bsp-predefined-values/readCommonModuleFlags/open": {
+      "count": 265,
+      "sum": 621.5547986030579,
+      "p95": 8.470499992370605,
+      "max": 22.956600189208984,
+      "union": 578.9907994270325,
+      "external": 130.6700029373169,
+      "enumeration": 116.64219856262207
+    },
+    "byRule.bsp-predefined-values/readCommonModuleFlags/toHost": {
+      "count": 265,
+      "sum": 158.18290090560913,
+      "p95": 2.609300136566162,
+      "max": 16.624599933624268,
+      "union": 151.5321011543274,
+      "external": 9.550000190734863,
+      "enumeration": 33.189900398254395
+    },
+    "byRule.bsp-predefined-values/readCommonModuleFlags/toWorker": {
+      "count": 265,
+      "sum": 71.91999864578247,
+      "p95": 1.7932000160217285,
+      "max": 8.352499961853027,
+      "union": 71.8885989189148,
+      "external": 6.148001194000244,
+      "enumeration": 11.038799285888672
+    },
+    "byRule.bsp-user-messages/readCommonModuleFlags/host": {
+      "count": 93,
+      "sum": 124.77839946746826,
+      "p95": 2.423099994659424,
+      "max": 4.23859977722168,
+      "union": 124.77839946746826,
+      "external": 38.158602714538574,
+      "enumeration": 18.426100730895996
+    },
+    "byRule.bsp-user-messages/readCommonModuleFlags/open": {
+      "count": 93,
+      "sum": 218.25640058517456,
+      "p95": 6.5528998374938965,
+      "max": 20.49119997024536,
+      "union": 218.25640058517456,
+      "external": 43.11690330505371,
+      "enumeration": 26.82449960708618
+    },
+    "byRule.bsp-user-messages/readCommonModuleFlags/toHost": {
+      "count": 93,
+      "sum": 59.2344970703125,
+      "p95": 2.9628000259399414,
+      "max": 18.91540002822876,
+      "union": 59.2344970703125,
+      "external": 4.212900161743164,
+      "enumeration": 3.140798568725586
+    },
+    "byRule.bsp-user-messages/readCommonModuleFlags/toWorker": {
+      "count": 93,
+      "sum": 34.2435040473938,
+      "p95": 3.2165002822875977,
+      "max": 6.640100002288818,
+      "union": 34.2435040473938,
+      "external": 0.7454004287719727,
+      "enumeration": 5.2576003074646
+    },
+    "byRule.common-module-type/readConfiguration/host": {
+      "count": 1627,
+      "sum": 18.3915114402771,
+      "p95": 0.013300418853759766,
+      "max": 3.150399684906006,
+      "union": 18.3915114402771,
+      "external": 10.056306838989258,
+      "enumeration": 14.056206226348877
+    },
+    "byRule.common-module-type/readConfiguration/open": {
+      "count": 1627,
+      "sum": 1398.5912885665894,
+      "p95": 1.7128000259399414,
+      "max": 11.175299644470215,
+      "union": 1045.5849924087524,
+      "external": 569.7133951187134,
+      "enumeration": 740.7712926864624
+    },
+    "byRule.common-module-type/readConfiguration/toHost": {
+      "count": 1627,
+      "sum": 1342.2830810546875,
+      "p95": 1.6814002990722656,
+      "max": 11.109399795532227,
+      "union": 1006.3121919631958,
+      "external": 549.2547950744629,
+      "enumeration": 714.6942977905273
+    },
+    "byRule.common-module-type/readConfiguration/toWorker": {
+      "count": 1627,
+      "sum": 37.916696071624756,
+      "p95": 0.04909992218017578,
+      "max": 0.4101996421813965,
+      "union": 37.430697441101074,
+      "external": 20.096996307373047,
+      "enumeration": 26.522695541381836
+    },
+    "byRule.query-ambiguous-field/readQueryTable/host": {
+      "count": 12112,
+      "sum": 8467.84590435028,
+      "p95": 0.48820018768310547,
+      "max": 1896.1020998954773,
+      "union": 4681.398404598236,
+      "external": 217.63530445098877,
+      "enumeration": 2470.866008758545
+    },
+    "byRule.query-ambiguous-field/readQueryTable/open": {
+      "count": 12112,
+      "sum": 14758.341200351715,
+      "p95": 1.992800235748291,
+      "max": 1898.0282001495361,
+      "union": 9860.968990802765,
+      "external": 658.3160982131958,
+      "enumeration": 3674.3614826202393
+    },
+    "byRule.query-ambiguous-field/readQueryTable/toHost": {
+      "count": 12112,
+      "sum": 4984.324379444122,
+      "p95": 1.4953999519348145,
+      "max": 19.384700298309326,
+      "union": 4510.429078578949,
+      "external": 379.0385947227478,
+      "enumeration": 1044.3888750076294
+    },
+    "byRule.query-ambiguous-field/readQueryTable/toWorker": {
+      "count": 12112,
+      "sum": 1306.170916557312,
+      "p95": 0.19339990615844727,
+      "max": 7.700500011444092,
+      "union": 1298.9495153427124,
+      "external": 84.08699893951416,
+      "enumeration": 301.83310174942017
+    },
+    "byRule.query-ambiguous-field/readQueryType/host": {
+      "count": 4579,
+      "sum": 787.0946397781372,
+      "p95": 0.297299861907959,
+      "max": 7.027400016784668,
+      "union": 786.6921396255493,
+      "external": 45.549500465393066,
+      "enumeration": 176.11551332473755
+    },
+    "byRule.query-ambiguous-field/readQueryType/open": {
+      "count": 4579,
+      "sum": 2707.706207752228,
+      "p95": 1.8414998054504395,
+      "max": 13.841000080108643,
+      "union": 2461.682710647583,
+      "external": 121.6189980506897,
+      "enumeration": 491.0804991722107
+    },
+    "byRule.query-ambiguous-field/readQueryType/toHost": {
+      "count": 4579,
+      "sum": 1596.5508980751038,
+      "p95": 1.302499771118164,
+      "max": 13.647500038146973,
+      "union": 1456.2339973449707,
+      "external": 61.70739936828613,
+      "enumeration": 272.1655926704407
+    },
+    "byRule.query-ambiguous-field/readQueryType/toWorker": {
+      "count": 4579,
+      "sum": 324.0606698989868,
+      "p95": 0.08610010147094727,
+      "max": 9.041900157928467,
+      "union": 310.0802698135376,
+      "external": 16.273298263549805,
+      "enumeration": 59.1679949760437
+    },
+    "byRule.query-composite-reference-field-coverage/readQueryTable/host": {
+      "count": 8,
+      "sum": 2.8382997512817383,
+      "p95": 0.6806998252868652,
+      "max": 0.6806998252868652,
+      "union": 2.8382997512817383,
+      "external": 0,
+      "enumeration": 0.6806998252868652
+    },
+    "byRule.query-composite-reference-field-coverage/readQueryTable/open": {
+      "count": 8,
+      "sum": 31.678799629211426,
+      "p95": 26.577899932861328,
+      "max": 26.577899932861328,
+      "union": 31.678799629211426,
+      "external": 0,
+      "enumeration": 0.9600000381469727
+    },
+    "byRule.query-composite-reference-field-coverage/readQueryTable/toHost": {
+      "count": 8,
+      "sum": 27.61019992828369,
+      "p95": 25.662700176239014,
+      "max": 25.662700176239014,
+      "union": 27.61019992828369,
+      "external": 0,
+      "enumeration": 0.06209993362426758
+    },
+    "byRule.query-composite-reference-field-coverage/readQueryTable/toWorker": {
+      "count": 8,
+      "sum": 1.230299949645996,
+      "p95": 0.2743997573852539,
+      "max": 0.2743997573852539,
+      "union": 1.230299949645996,
+      "external": 0,
+      "enumeration": 0.21720027923583984
+    },
+    "byRule.query-composite-reference-field-coverage/readQueryType/host": {
+      "count": 10229,
+      "sum": 1849.5583424568176,
+      "p95": 0.1975998878479004,
+      "max": 292.2399001121521,
+      "union": 1281.5289435386658,
+      "external": 212.93050479888916,
+      "enumeration": 225.82190370559692
+    },
+    "byRule.query-composite-reference-field-coverage/readQueryType/open": {
+      "count": 10229,
+      "sum": 5290.709369659424,
+      "p95": 1.2128000259399414,
+      "max": 293.1958999633789,
+      "union": 4382.304573535919,
+      "external": 418.2627034187317,
+      "enumeration": 764.1639933586121
+    },
+    "byRule.query-composite-reference-field-coverage/readQueryType/toHost": {
+      "count": 10229,
+      "sum": 2830.0446791648865,
+      "p95": 0.9629001617431641,
+      "max": 42.21709966659546,
+      "union": 2677.4073843955994,
+      "external": 181.50159692764282,
+      "enumeration": 490.2485885620117
+    },
+    "byRule.query-composite-reference-field-coverage/readQueryType/toWorker": {
+      "count": 10229,
+      "sum": 611.1063480377197,
+      "p95": 0.07149982452392578,
+      "max": 11.49970006942749,
+      "union": 605.5408501625061,
+      "external": 41.18330192565918,
+      "enumeration": 84.74149990081787
+    },
+    "byRule.read-attributes-by-reference/readMetadataMembers/host": {
+      "count": 17045,
+      "sum": 8247.943828582764,
+      "p95": 0.45149993896484375,
+      "max": 209.17339992523193,
+      "union": 7390.048730373383,
+      "external": 3298.0382990837097,
+      "enumeration": 2088.231198787689
+    },
+    "byRule.read-attributes-by-reference/readMetadataMembers/open": {
+      "count": 17045,
+      "sum": 16218.777505397797,
+      "p95": 2.5604000091552734,
+      "max": 209.97730016708374,
+      "union": 13090.000492572784,
+      "external": 3687.802707195282,
+      "enumeration": 3907.5920991897583
+    },
+    "byRule.read-attributes-by-reference/readMetadataMembers/toHost": {
+      "count": 17045,
+      "sum": 7007.237677574158,
+      "p95": 1.7958998680114746,
+      "max": 27.441400051116943,
+      "union": 6045.103370666504,
+      "external": 700.0323996543884,
+      "enumeration": 2052.1938977241516
+    },
+    "byRule.read-attributes-by-reference/readMetadataMembers/toWorker": {
+      "count": 17045,
+      "sum": 963.5959992408752,
+      "p95": 0.07709980010986328,
+      "max": 9.208300113677979,
+      "union": 952.2165012359619,
+      "external": 91.48519515991211,
+      "enumeration": 249.41531467437744
+    },
+    "byRule.read-attributes-by-reference/readMetadataOwner/host": {
+      "count": 2744,
+      "sum": 2337.038592338562,
+      "p95": 0.22319984436035156,
+      "max": 1898.9843997955322,
+      "union": 2336.735191822052,
+      "external": 54.40619373321533,
+      "enumeration": 1942.9479970932007
+    },
+    "byRule.read-attributes-by-reference/readMetadataOwner/open": {
+      "count": 2744,
+      "sum": 4173.737197399139,
+      "p95": 2.448200225830078,
+      "max": 1901.4692997932434,
+      "union": 3964.6339955329895,
+      "external": 263.3986964225769,
+      "enumeration": 2314.9877033233643
+    },
+    "byRule.read-attributes-by-reference/readMetadataOwner/toHost": {
+      "count": 2744,
+      "sum": 1690.802294254303,
+      "p95": 2.1188998222351074,
+      "max": 28.637199878692627,
+      "union": 1557.1502962112427,
+      "external": 190.13549995422363,
+      "enumeration": 343.79170513153076
+    },
+    "byRule.read-attributes-by-reference/readMetadataOwner/toWorker": {
+      "count": 2744,
+      "sum": 145.8963108062744,
+      "p95": 0.061699867248535156,
+      "max": 10.37939977645874,
+      "union": 145.87171077728271,
+      "external": 24.398102283477783,
+      "enumeration": 43.272000789642334
+    },
+    "byRule.read-attributes-by-reference/resolveMetadataType/host": {
+      "count": 1112,
+      "sum": 116.76340007781982,
+      "p95": 0.16880035400390625,
+      "max": 0.542600154876709,
+      "union": 116.76340007781982,
+      "external": 12.440600872039795,
+      "enumeration": 27.30269765853882
+    },
+    "byRule.read-attributes-by-reference/resolveMetadataType/open": {
+      "count": 1112,
+      "sum": 835.4832015037537,
+      "p95": 2.4541001319885254,
+      "max": 22.990299701690674,
+      "union": 828.0125017166138,
+      "external": 69.9291000366211,
+      "enumeration": 177.80000066757202
+    },
+    "byRule.read-attributes-by-reference/resolveMetadataType/toHost": {
+      "count": 1112,
+      "sum": 591.2433953285217,
+      "p95": 1.941500186920166,
+      "max": 22.762799739837646,
+      "union": 587.4550971984863,
+      "external": 52.603800773620605,
+      "enumeration": 135.38110208511353
+    },
+    "byRule.read-attributes-by-reference/resolveMetadataType/toWorker": {
+      "count": 1112,
+      "sum": 127.47640609741211,
+      "p95": 0.07499980926513672,
+      "max": 12.66409969329834,
+      "union": 127.47640609741211,
+      "external": 5.30089807510376,
+      "enumeration": 15.411401271820068
+    },
+    "byRule.right-delete/readRoleRights/host": {
+      "count": 769,
+      "sum": 862.850697517395,
+      "p95": 1.5306000709533691,
+      "max": 16.409200191497803,
+      "union": 862.4841976165771,
+      "external": 53.60610008239746,
+      "enumeration": 281.52079725265503
+    },
+    "byRule.right-delete/readRoleRights/open": {
+      "count": 769,
+      "sum": 2101.8407039642334,
+      "p95": 4.82889986038208,
+      "max": 22.532999992370605,
+      "union": 2027.1609029769897,
+      "external": 124.7694959640503,
+      "enumeration": 753.9424982070923
+    },
+    "byRule.right-delete/readRoleRights/toHost": {
+      "count": 769,
+      "sum": 709.990505695343,
+      "p95": 3.0552000999450684,
+      "max": 20.977400302886963,
+      "union": 683.8648052215576,
+      "external": 39.482399463653564,
+      "enumeration": 316.16029691696167
+    },
+    "byRule.right-delete/readRoleRights/toWorker": {
+      "count": 769,
+      "sum": 528.9995007514954,
+      "p95": 0.9007000923156738,
+      "max": 5.17519998550415,
+      "union": 528.9995007514954,
+      "external": 33.624096393585205,
+      "enumeration": 182.1118040084839
+    },
+    "byRule.right-delete/resolveLocations/host": {
+      "count": 37,
+      "sum": 0.8714995384216309,
+      "p95": 0.04920005798339844,
+      "max": 0.06580018997192383,
+      "union": 0.8714995384216309,
+      "external": 0.037799835205078125,
+      "enumeration": 0.2712993621826172
+    },
+    "byRule.right-delete/resolveLocations/open": {
+      "count": 37,
+      "sum": 54.059597969055176,
+      "p95": 8.827899932861328,
+      "max": 10.40429973602295,
+      "union": 53.970298290252686,
+      "external": 0.5467000007629395,
+      "enumeration": 24.247299194335938
+    },
+    "byRule.right-delete/resolveLocations/toHost": {
+      "count": 37,
+      "sum": 51.30510091781616,
+      "p95": 8.71969985961914,
+      "max": 10.32200002670288,
+      "union": 51.28520107269287,
+      "external": 0.430300235748291,
+      "enumeration": 23.577800273895264
+    },
+    "byRule.right-delete/resolveLocations/toWorker": {
+      "count": 37,
+      "sum": 1.8829975128173828,
+      "p95": 0.08550024032592773,
+      "max": 0.1875,
+      "union": 1.8829975128173828,
+      "external": 0.07859992980957031,
+      "enumeration": 0.46759939193725586
+    },
+    "byRule.right-interactive-delete/readRoleRights/host": {
+      "count": 771,
+      "sum": 627.341203212738,
+      "p95": 1.3158998489379883,
+      "max": 2.4944000244140625,
+      "union": 627.341203212738,
+      "external": 40.83219861984253,
+      "enumeration": 185.73689889907837
+    },
+    "byRule.right-interactive-delete/readRoleRights/open": {
+      "count": 771,
+      "sum": 2164.18430519104,
+      "p95": 6.086599826812744,
+      "max": 22.41230010986328,
+      "union": 2078.664804458618,
+      "external": 131.8383026123047,
+      "enumeration": 816.1723031997681
+    },
+    "byRule.right-interactive-delete/readRoleRights/toHost": {
+      "count": 771,
+      "sum": 1012.4649019241333,
+      "p95": 4.539100170135498,
+      "max": 20.700900077819824,
+      "union": 979.9864010810852,
+      "external": 53.77280139923096,
+      "enumeration": 484.9010043144226
+    },
+    "byRule.right-interactive-delete/readRoleRights/toWorker": {
+      "count": 771,
+      "sum": 524.3782000541687,
+      "p95": 0.9464998245239258,
+      "max": 3.554500102996826,
+      "union": 524.3782000541687,
+      "external": 38.87340211868286,
+      "enumeration": 180.18519926071167
+    },
+    "byRule.right-interactive-delete/resolveLocations/host": {
+      "count": 1,
+      "sum": 0.017199993133544922,
+      "p95": 0.017199993133544922,
+      "max": 0.017199993133544922,
+      "union": 0.017199993133544922,
+      "external": 0,
+      "enumeration": 0
+    },
+    "byRule.right-interactive-delete/resolveLocations/open": {
+      "count": 1,
+      "sum": 0.5620999336242676,
+      "p95": 0.5620999336242676,
+      "max": 0.5620999336242676,
+      "union": 0.5620999336242676,
+      "external": 0.08260011672973633,
+      "enumeration": 0
+    },
+    "byRule.right-interactive-delete/resolveLocations/toHost": {
+      "count": 1,
+      "sum": 0.4973001480102539,
+      "p95": 0.4973001480102539,
+      "max": 0.4973001480102539,
+      "union": 0.4973001480102539,
+      "external": 0.08260011672973633,
+      "enumeration": 0
+    },
+    "byRule.right-interactive-delete/resolveLocations/toWorker": {
+      "count": 1,
+      "sum": 0.04759979248046875,
+      "p95": 0.04759979248046875,
+      "max": 0.04759979248046875,
+      "union": 0.04759979248046875,
+      "external": 0,
+      "enumeration": 0
+    },
+    "byRule.right-predefined-data-deletion/readRoleRights/host": {
+      "count": 771,
+      "sum": 598.5348954200745,
+      "p95": 1.2285003662109375,
+      "max": 1.9402999877929688,
+      "union": 598.5348954200745,
+      "external": 42.22389888763428,
+      "enumeration": 185.78839588165283
+    },
+    "byRule.right-predefined-data-deletion/readRoleRights/open": {
+      "count": 771,
+      "sum": 1990.8197994232178,
+      "p95": 5.745299816131592,
+      "max": 24.11269998550415,
+      "union": 1951.0818009376526,
+      "external": 133.30169773101807,
+      "enumeration": 778.8150005340576
+    },
+    "byRule.right-predefined-data-deletion/readRoleRights/toHost": {
+      "count": 771,
+      "sum": 1042.407205581665,
+      "p95": 4.583800315856934,
+      "max": 22.652100086212158,
+      "union": 1035.5909051895142,
+      "external": 68.04620122909546,
+      "enumeration": 498.00650453567505
+    },
+    "byRule.right-predefined-data-deletion/readRoleRights/toWorker": {
+      "count": 771,
+      "sum": 349.87769842147827,
+      "p95": 0.6119999885559082,
+      "max": 3.3564000129699707,
+      "union": 349.87769842147827,
+      "external": 25.454297065734863,
+      "enumeration": 120.10569906234741
+    },
+    "byRule.right-related-role-consistency/listMetadata/host": {
+      "count": 271,
+      "sum": 20.46949338912964,
+      "p95": 0.10570001602172852,
+      "max": 3.209700107574463,
+      "union": 20.46949338912964,
+      "external": 0.22620010375976562,
+      "enumeration": 4.197500705718994
+    },
+    "byRule.right-related-role-consistency/listMetadata/open": {
+      "count": 271,
+      "sum": 656.9087014198303,
+      "p95": 9.15749979019165,
+      "max": 19.30460023880005,
+      "union": 646.8901014328003,
+      "external": 16.126700401306152,
+      "enumeration": 40.055999755859375
+    },
+    "byRule.right-related-role-consistency/listMetadata/toHost": {
+      "count": 271,
+      "sum": 241.18700075149536,
+      "p95": 7.551900386810303,
+      "max": 17.90310001373291,
+      "union": 233.52950048446655,
+      "external": 7.665999889373779,
+      "enumeration": 8.713199615478516
+    },
+    "byRule.right-related-role-consistency/listMetadata/toWorker": {
+      "count": 271,
+      "sum": 395.2522072792053,
+      "p95": 2.050600051879883,
+      "max": 3.1624999046325684,
+      "union": 394.81210708618164,
+      "external": 8.234500408172607,
+      "enumeration": 27.318899154663086
+    },
+    "byRule.right-related-role-consistency/readRoleRights/host": {
+      "count": 334,
+      "sum": 47.79209899902344,
+      "p95": 0.3278999328613281,
+      "max": 0.4430999755859375,
+      "union": 47.79209899902344,
+      "external": 0.7285003662109375,
+      "enumeration": 0.8463001251220703
+    },
+    "byRule.right-related-role-consistency/readRoleRights/open": {
+      "count": 334,
+      "sum": 5153.843006134033,
+      "p95": 18.71280002593994,
+      "max": 25.64359998703003,
+      "union": 4879.594605445862,
+      "external": 91.97490215301514,
+      "enumeration": 188.2738013267517
+    },
+    "byRule.right-related-role-consistency/readRoleRights/toHost": {
+      "count": 334,
+      "sum": 209.40510511398315,
+      "p95": 3.42579984664917,
+      "max": 10.913899898529053,
+      "union": 208.19920539855957,
+      "external": 1.36899995803833,
+      "enumeration": 14.818799495697021
+    },
+    "byRule.right-related-role-consistency/readRoleRights/toWorker": {
+      "count": 334,
+      "sum": 4896.645802021027,
+      "p95": 16.84950017929077,
+      "max": 19.07290029525757,
+      "union": 4750.076102733612,
+      "external": 89.87740182876587,
+      "enumeration": 180.90820169448853
+    },
+    "byRule.right-related-role-consistency/resolveLocations/host": {
+      "count": 31,
+      "sum": 1.005199909210205,
+      "p95": 0.06329965591430664,
+      "max": 0.06360006332397461,
+      "union": 1.005199909210205,
+      "external": 0,
+      "enumeration": 0.052100181579589844
+    },
+    "byRule.right-related-role-consistency/resolveLocations/open": {
+      "count": 31,
+      "sum": 78.47669982910156,
+      "p95": 8.741199970245361,
+      "max": 12.941400051116943,
+      "union": 78.47669982910156,
+      "external": 0,
+      "enumeration": 0.8178997039794922
+    },
+    "byRule.right-related-role-consistency/resolveLocations/toHost": {
+      "count": 31,
+      "sum": 73.91450023651123,
+      "p95": 8.644899845123291,
+      "max": 12.821199893951416,
+      "union": 73.91450023651123,
+      "external": 0,
+      "enumeration": 0.23469972610473633
+    },
+    "byRule.right-related-role-consistency/resolveLocations/toWorker": {
+      "count": 31,
+      "sum": 3.556999683380127,
+      "p95": 0.6985998153686523,
+      "max": 0.8605999946594238,
+      "union": 3.556999683380127,
+      "external": 0,
+      "enumeration": 0.531099796295166
+    },
+    "byRule.right-subordinate-register-update/readMetadataProperties/host": {
+      "count": 1075,
+      "sum": 2105.7586002349854,
+      "p95": 8.539000034332275,
+      "max": 18.655700206756592,
+      "union": 1977.8485970497131,
+      "external": 538.0288028717041,
+      "enumeration": 649.2736005783081
+    },
+    "byRule.right-subordinate-register-update/readMetadataProperties/open": {
+      "count": 1075,
+      "sum": 3294.280695915222,
+      "p95": 10.411799907684326,
+      "max": 25.46339988708496,
+      "union": 2972.347903728485,
+      "external": 551.5174040794373,
+      "enumeration": 980.4469971656799
+    },
+    "byRule.right-subordinate-register-update/readMetadataProperties/toHost": {
+      "count": 1075,
+      "sum": 1122.322705745697,
+      "p95": 4.0167999267578125,
+      "max": 10.95959997177124,
+      "union": 1072.0732064247131,
+      "external": 47.578396797180176,
+      "enumeration": 342.40410137176514
+    },
+    "byRule.right-subordinate-register-update/readMetadataProperties/toWorker": {
+      "count": 1075,
+      "sum": 66.1993899345398,
+      "p95": 0.07520008087158203,
+      "max": 6.256999969482422,
+      "union": 66.03368997573853,
+      "external": 4.0493011474609375,
+      "enumeration": 12.931593894958496
+    },
+    "byRule.right-subordinate-register-update/readMetadataRelations/host": {
+      "count": 116,
+      "sum": 59.73349714279175,
+      "p95": 4.559199810028076,
+      "max": 6.418900012969971,
+      "union": 59.73349714279175,
+      "external": 0.8965001106262207,
+      "enumeration": 12.672399997711182
+    },
+    "byRule.right-subordinate-register-update/readMetadataRelations/open": {
+      "count": 116,
+      "sum": 217.67469787597656,
+      "p95": 6.297299861907959,
+      "max": 13.675300121307373,
+      "union": 217.67469787597656,
+      "external": 6.270199298858643,
+      "enumeration": 76.6131010055542
+    },
+    "byRule.right-subordinate-register-update/readMetadataRelations/toHost": {
+      "count": 116,
+      "sum": 149.12190055847168,
+      "p95": 4.575500011444092,
+      "max": 9.008300304412842,
+      "union": 149.12190055847168,
+      "external": 4.702399730682373,
+      "enumeration": 60.98389959335327
+    },
+    "byRule.right-subordinate-register-update/readMetadataRelations/toWorker": {
+      "count": 116,
+      "sum": 8.819300174713135,
+      "p95": 0.11209964752197266,
+      "max": 0.25619983673095703,
+      "union": 8.819300174713135,
+      "external": 0.6712994575500488,
+      "enumeration": 2.956801414489746
+    },
+    "byRule.right-subordinate-register-update/readRoleRights/host": {
+      "count": 602,
+      "sum": 459.52089977264404,
+      "p95": 1.3062000274658203,
+      "max": 1.873800277709961,
+      "union": 459.52089977264404,
+      "external": 40.96659994125366,
+      "enumeration": 177.77280235290527
+    },
+    "byRule.right-subordinate-register-update/readRoleRights/open": {
+      "count": 602,
+      "sum": 2750.5289969444275,
+      "p95": 6.837399959564209,
+      "max": 22.357600212097168,
+      "union": 2499.506196975708,
+      "external": 215.5989966392517,
+      "enumeration": 1047.6244974136353
+    },
+    "byRule.right-subordinate-register-update/readRoleRights/toHost": {
+      "count": 602,
+      "sum": 589.2107009887695,
+      "p95": 3.0855002403259277,
+      "max": 18.492300033569336,
+      "union": 567.2450013160706,
+      "external": 41.880496978759766,
+      "enumeration": 302.2130994796753
+    },
+    "byRule.right-subordinate-register-update/readRoleRights/toWorker": {
+      "count": 602,
+      "sum": 1701.797396183014,
+      "p95": 3.548499584197998,
+      "max": 5.005799770355225,
+      "union": 1689.7040963172913,
+      "external": 148.57219886779785,
+      "enumeration": 712.542197227478
+    },
+    "byRule.virtual-table-filters/readQueryType/host": {
+      "count": 1895,
+      "sum": 519.041600227356,
+      "p95": 0.9544000625610352,
+      "max": 15.757799625396729,
+      "union": 519.041600227356,
+      "external": 44.72589874267578,
+      "enumeration": 115.08400774002075
+    },
+    "byRule.virtual-table-filters/readQueryType/open": {
+      "count": 1895,
+      "sum": 1362.1074995994568,
+      "p95": 2.584399700164795,
+      "max": 19.429699897766113,
+      "union": 1329.7146997451782,
+      "external": 73.62760210037231,
+      "enumeration": 268.91170024871826
+    },
+    "byRule.virtual-table-filters/readQueryType/toHost": {
+      "count": 1895,
+      "sum": 717.5737900733948,
+      "p95": 1.2981996536254883,
+      "max": 18.70260000228882,
+      "union": 708.992190361023,
+      "external": 22.942002296447754,
+      "enumeration": 131.7057957649231
+    },
+    "byRule.virtual-table-filters/readQueryType/toWorker": {
+      "count": 1895,
+      "sum": 125.49210929870605,
+      "p95": 0.13320016860961914,
+      "max": 4.12339973449707,
+      "union": 125.38730907440186,
+      "external": 5.959701061248779,
+      "enumeration": 24.218496799468994
+    },
+    "enumerate.bsl.next": {
+      "count": 542,
+      "sum": 15273.315204620361,
+      "p95": 124.66760015487671,
+      "max": 580.3463997840881,
+      "union": 15273.315204620361,
+      "external": 2427.26659822464,
+      "enumeration": 15273.315204620361
+    },
+    "enumerate.metadata": {
+      "count": 1,
+      "sum": 2222.9258999824524,
+      "p95": 2222.9258999824524,
+      "max": 2222.9258999824524,
+      "union": 2222.9258999824524,
+      "external": 0,
+      "enumeration": 2222.9258999824524
+    },
+    "external.metadata": {
+      "count": 4746,
+      "sum": 4292.342000007629,
+      "p95": 2.2603001594543457,
+      "max": 11.923200130462646,
+      "union": 3273.7395009994507,
+      "external": 3273.7395009994507,
+      "enumeration": 1806.7128953933716
+    },
+    "external.query": {
+      "count": 98,
+      "sum": 2956.79430437088,
+      "p95": 63.252399921417236,
+      "max": 204.01629972457886,
+      "union": 2688.2642045021057,
+      "external": 2688.2642045021057,
+      "enumeration": 645.2733001708984
+    },
+    "members.common": {
+      "count": 16287,
+      "sum": 333.9461259841919,
+      "p95": 0.03020000457763672,
+      "max": 1.1665997505187988,
+      "union": 333.8586263656616,
+      "external": 33.126712799072266,
+      "enumeration": 92.39832878112793
+    },
+    "members.fieldsAndConflicts": {
+      "count": 17045,
+      "sum": 527.5620074272156,
+      "p95": 0.07920026779174805,
+      "max": 0.4387998580932617,
+      "union": 527.5620074272156,
+      "external": 52.42870235443115,
+      "enumeration": 126.49000978469849
+    },
+    "members.projectMembers": {
+      "count": 17045,
+      "sum": 4470.772698402405,
+      "p95": 0.16639995574951172,
+      "max": 208.6380000114441,
+      "union": 4026.9480967521667,
+      "external": 2879.9487977027893,
+      "enumeration": 1146.542194366455
+    },
+    "members.readGroup": {
+      "count": 17045,
+      "sum": 1231.7064085006714,
+      "p95": 0.015200138092041016,
+      "max": 14.64680004119873,
+      "union": 1098.405704498291,
+      "external": 367.8732976913452,
+      "enumeration": 349.56679105758667
+    },
+    "prepare": {
+      "count": 12276,
+      "sum": 13099.03073978424,
+      "p95": 4.737599849700928,
+      "max": 17.2020001411438,
+      "union": 4777.8981194496155,
+      "external": 2293.7712926864624,
+      "enumeration": 2481.643000125885
+    },
+    "query.cached": {
+      "count": 10931,
+      "sum": 106.72656440734863,
+      "p95": 0.01380014419555664,
+      "max": 0.08080005645751953,
+      "union": 106.60066413879395,
+      "external": 7.559803009033203,
+      "enumeration": 24.12948989868164
+    },
+    "query.composeQueryTables": {
+      "count": 3535,
+      "sum": 944.2361888885498,
+      "p95": 0.37200021743774414,
+      "max": 64.01870012283325,
+      "union": 922.9404883384705,
+      "external": 304.43370246887207,
+      "enumeration": 202.00430536270142
+    },
+    "query.fieldType": {
+      "count": 16703,
+      "sum": 2807.9026188850403,
+      "p95": 0.2203998565673828,
+      "max": 292.210000038147,
+      "union": 2226.2871174812317,
+      "external": 271.86769914627075,
+      "enumeration": 453.7521939277649
+    },
+    "query.readLayer": {
+      "count": 11030,
+      "sum": 3674.796085834503,
+      "p95": 0.0773000717163086,
+      "max": 206.97300004959106,
+      "union": 3349.57638835907,
+      "external": 2713.1191053390503,
+      "enumeration": 815.8059091567993
+    },
+    "query.resolveTypes": {
+      "count": 651,
+      "sum": 48.91370248794556,
+      "p95": 0.16499996185302734,
+      "max": 0.41009998321533203,
+      "union": 48.91370248794556,
+      "external": 4.047300815582275,
+      "enumeration": 9.804802417755127
+    },
+    "queue.ready": {
+      "count": 12276,
+      "sum": 164901.10001325607,
+      "p95": 54.19939994812012,
+      "max": 1923.2030000686646,
+      "union": 45583.997799396515,
+      "external": 4360.392118930817,
+      "enumeration": 8442.11180305481
+    },
+    "queue.run": {
+      "count": 19434,
+      "sum": 123002.15251255035,
+      "p95": 19.02369976043701,
+      "max": 1908.0205998420715,
+      "union": 24986.379488945007,
+      "external": 3328.415509223938,
+      "enumeration": 9343.537499904633
+    },
+    "request.host": {
+      "count": 56487,
+      "sum": 27646.641702651978,
+      "p95": 0.9355001449584961,
+      "max": 1898.9843997955322,
+      "union": 19130.740492343903,
+      "external": 4196.997117519379,
+      "enumeration": 6460.9817237854
+    },
+    "request.open": {
+      "count": 56487,
+      "sum": 66080.12277364731,
+      "p95": 3.568300247192383,
+      "max": 1901.4692997932434,
+      "union": 36619.90800666809,
+      "external": 5086.563008785248,
+      "enumeration": 10712.031080722809
+    },
+    "request.toHost": {
+      "count": 56487,
+      "sum": 26206.91472053528,
+      "p95": 1.913099765777588,
+      "max": 42.21709966659546,
+      "union": 18823.584661483765,
+      "external": 2043.997887134552,
+      "enumeration": 5743.661673069
+    },
+    "request.toWorker": {
+      "count": 56487,
+      "sum": 12226.566350460052,
+      "p95": 0.5911998748779297,
+      "max": 19.07290029525757,
+      "union": 11626.427160263062,
+      "external": 630.0844917297363,
+      "enumeration": 2164.27890253067
+    },
+    "rights.cached": {
+      "count": 935,
+      "sum": 10.899714946746826,
+      "p95": 0.017999649047851562,
+      "max": 0.07770013809204102,
+      "union": 10.899714946746826,
+      "external": 0.5185012817382812,
+      "enumeration": 3.005605697631836
+    },
+    "rights.compose": {
+      "count": 2,
+      "sum": 15.104199886322021,
+      "p95": 14.157999992370605,
+      "max": 14.157999992370605,
+      "union": 15.104199886322021,
+      "external": 0.2913999557495117,
+      "enumeration": 15.104199886322021
+    },
+    "rights.extensionObjects": {
+      "count": 1,
+      "sum": 0.24030017852783203,
+      "p95": 0.24030017852783203,
+      "max": 0.24030017852783203,
+      "union": 0.24030017852783203,
+      "external": 0,
+      "enumeration": 0.24030017852783203
+    },
+    "rights.filter": {
+      "count": 935,
+      "sum": 52.357189655303955,
+      "p95": 0.10059976577758789,
+      "max": 7.770899772644043,
+      "union": 52.357189655303955,
+      "external": 3.4583005905151367,
+      "enumeration": 15.782298564910889
+    },
+    "rights.read": {
+      "count": 935,
+      "sum": 118.73659467697144,
+      "p95": 0.16249990463256836,
+      "max": 14.764100074768066,
+      "union": 118.73659467697144,
+      "external": 6.376799583435059,
+      "enumeration": 45.66349792480469
+    },
+    "rule.alignment": {
+      "count": 8651,
+      "sum": 11983.426414012909,
+      "p95": 5.867400169372559,
+      "max": 215.61469984054565,
+      "union": 9988.364906311035,
+      "external": 981.300498008728,
+      "enumeration": 1800.0248112678528
+    },
+    "rule.block-blank-lines": {
+      "count": 8651,
+      "sum": 972.5521969795227,
+      "p95": 0.4043998718261719,
+      "max": 14.586900234222412,
+      "union": 956.571798324585,
+      "external": 93.55150508880615,
+      "enumeration": 185.72639274597168
+    },
+    "rule.bsp-predefined-values": {
+      "count": 8651,
+      "sum": 2754.042817592621,
+      "p95": 1.338599681854248,
+      "max": 23.355899810791016,
+      "union": 2622.7072105407715,
+      "external": 336.4963994026184,
+      "enumeration": 500.394898891449
+    },
+    "rule.bsp-user-messages": {
+      "count": 8651,
+      "sum": 2708.3452048301697,
+      "p95": 1.3632001876831055,
+      "max": 31.91770029067993,
+      "union": 2605.5046010017395,
+      "external": 283.65900135040283,
+      "enumeration": 469.52030658721924
+    },
+    "rule.common-module-type": {
+      "count": 1627,
+      "sum": 1467.3544034957886,
+      "p95": 1.7499003410339355,
+      "max": 11.252999782562256,
+      "union": 1090.1104984283447,
+      "external": 595.4108939170837,
+      "enumeration": 769.0123963356018
+    },
+    "rule.db-object-anyref-type": {
+      "count": 1227,
+      "sum": 164.2320990562439,
+      "p95": 0.3744997978210449,
+      "max": 2.2817001342773438,
+      "union": 149.39520120620728,
+      "external": 80.42509508132935,
+      "enumeration": 105.10899782180786
+    },
+    "rule.db-object-ref-non-ref-type": {
+      "count": 1227,
+      "sum": 119.49059867858887,
+      "p95": 0.3125,
+      "max": 2.118299961090088,
+      "union": 113.05940103530884,
+      "external": 62.76239824295044,
+      "enumeration": 79.44259691238403
+    },
+    "rule.method-description": {
+      "count": 8651,
+      "sum": 2902.688735485077,
+      "p95": 1.4328999519348145,
+      "max": 35.10129976272583,
+      "union": 2783.7888402938843,
+      "external": 223.14051055908203,
+      "enumeration": 472.48561668395996
+    },
+    "rule.query-ambiguous-field": {
+      "count": 8651,
+      "sum": 40346.753504276276,
+      "p95": 14.919000148773193,
+      "max": 1932.8033995628357,
+      "union": 24797.0302028656,
+      "external": 1886.9626026153564,
+      "enumeration": 6532.125801563263
+    },
+    "rule.query-composite-reference-field-coverage": {
+      "count": 8651,
+      "sum": 11280.270516872406,
+      "p95": 3.4485998153686523,
+      "max": 300.4963002204895,
+      "union": 9204.770907878876,
+      "external": 876.0708079338074,
+      "enumeration": 1543.0824975967407
+    },
+    "rule.read-attributes-by-reference": {
+      "count": 8651,
+      "sum": 37137.22688245773,
+      "p95": 19.555500030517578,
+      "max": 1901.5914998054504,
+      "union": 26620.787395477295,
+      "external": 4052.082010269165,
+      "enumeration": 8070.625193595886
+    },
+    "rule.right-delete": {
+      "count": 771,
+      "sum": 2721.1241035461426,
+      "p95": 5.752099990844727,
+      "max": 23.492499828338623,
+      "union": 2604.3234038352966,
+      "external": 161.98399925231934,
+      "enumeration": 954.8617010116577
+    },
+    "rule.right-interactive-delete": {
+      "count": 771,
+      "sum": 2739.325005054474,
+      "p95": 6.934999942779541,
+      "max": 23.17199993133545,
+      "union": 2599.084203720093,
+      "external": 167.94170331954956,
+      "enumeration": 984.0767040252686
+    },
+    "rule.right-predefined-data-deletion": {
+      "count": 771,
+      "sum": 3114.9093012809753,
+      "p95": 7.20389986038208,
+      "max": 26.44099998474121,
+      "union": 2961.70090007782,
+      "external": 207.64749956130981,
+      "enumeration": 1100.347996711731
+    },
+    "rule.right-related-role-consistency": {
+      "count": 271,
+      "sum": 31537.935599803925,
+      "p95": 198.52010011672974,
+      "max": 209.3607997894287,
+      "union": 10230.087300300598,
+      "external": 250.56480360031128,
+      "enumeration": 388.64380073547363
+    },
+    "rule.right-subordinate-register-update": {
+      "count": 771,
+      "sum": 9473.802196025848,
+      "p95": 17.6596999168396,
+      "max": 2474.3229999542236,
+      "union": 6034.360500335693,
+      "external": 575.6640033721924,
+      "enumeration": 1817.0143990516663
+    },
+    "rule.temp-table-index": {
+      "count": 8651,
+      "sum": 3732.8778557777405,
+      "p95": 1.5525999069213867,
+      "max": 64.27699995040894,
+      "union": 3490.976556301117,
+      "external": 249.46610260009766,
+      "enumeration": 614.1922769546509
+    },
+    "rule.virtual-table-filters": {
+      "count": 8651,
+      "sum": 8037.596197605133,
+      "p95": 3.1848998069763184,
+      "max": 171.1493000984192,
+      "union": 7100.332698345184,
+      "external": 516.9292874336243,
+      "enumeration": 1265.4306111335754
+    },
+    "source.listMetadata": {
+      "count": 271,
+      "sum": 17.25259828567505,
+      "p95": 0.0840001106262207,
+      "max": 3.2001004219055176,
+      "union": 17.25259828567505,
+      "external": 0.18069982528686523,
+      "enumeration": 3.9813003540039062
+    },
+    "source.readCommonModuleFlags": {
+      "count": 358,
+      "sum": 513.1185002326965,
+      "p95": 2.8050003051757812,
+      "max": 10.058399677276611,
+      "union": 493.41700077056885,
+      "external": 159.22280502319336,
+      "enumeration": 95.50140047073364
+    },
+    "source.readConfiguration": {
+      "count": 1627,
+      "sum": 9.426716327667236,
+      "p95": 0.0055999755859375,
+      "max": 3.144400119781494,
+      "union": 9.426716327667236,
+      "external": 5.050909042358398,
+      "enumeration": 7.5998077392578125
+    },
+    "source.readMetadataMembers": {
+      "count": 17045,
+      "sum": 8142.940454959869,
+      "p95": 0.44409990310668945,
+      "max": 209.16400003433228,
+      "union": 7295.0638637542725,
+      "external": 3294.2160000801086,
+      "enumeration": 2061.5552792549133
+    },
+    "source.readMetadataOwner": {
+      "count": 2744,
+      "sum": 2320.882106781006,
+      "p95": 0.2136998176574707,
+      "max": 1898.893099784851,
+      "union": 2320.5926065444946,
+      "external": 52.44980049133301,
+      "enumeration": 1939.2921071052551
+    },
+    "source.readMetadataProperties": {
+      "count": 1075,
+      "sum": 2093.596697330475,
+      "p95": 8.528200149536133,
+      "max": 18.637100219726562,
+      "union": 1967.8917999267578,
+      "external": 537.8767042160034,
+      "enumeration": 646.8412971496582
+    },
+    "source.readMetadataRelations": {
+      "count": 116,
+      "sum": 58.70359945297241,
+      "p95": 4.545300006866455,
+      "max": 6.403400421142578,
+      "union": 58.70359945297241,
+      "external": 0.825200080871582,
+      "enumeration": 12.342799663543701
+    },
+    "source.readQueryTable": {
+      "count": 12120,
+      "sum": 8391.001484394073,
+      "p95": 0.4802999496459961,
+      "max": 1896.0645999908447,
+      "union": 4604.653785228729,
+      "external": 211.17900896072388,
+      "enumeration": 2452.9295887947083
+    },
+    "source.readQueryType": {
+      "count": 16703,
+      "sum": 3046.5396118164062,
+      "p95": 0.23780012130737305,
+      "max": 292.2277002334595,
+      "union": 2464.286512851715,
+      "external": 289.69870233535767,
+      "enumeration": 492.04590368270874
+    },
+    "source.readRoleRights": {
+      "count": 3247,
+      "sum": 2563.0802912712097,
+      "p95": 1.3255000114440918,
+      "max": 16.395099639892578,
+      "union": 2562.715491771698,
+      "external": 176.17749691009521,
+      "enumeration": 821.2905945777893
+    },
+    "source.resolveLocations": {
+      "count": 69,
+      "sum": 1.0955963134765625,
+      "p95": 0.03189992904663086,
+      "max": 0.05389976501464844,
+      "union": 1.0955963134765625,
+      "external": 0.02319955825805664,
+      "enumeration": 0.21739864349365234
+    },
+    "source.resolveMetadataType": {
+      "count": 1112,
+      "sum": 106.19909811019897,
+      "p95": 0.1565999984741211,
+      "max": 0.5304999351501465,
+      "union": 106.19909811019897,
+      "external": 11.351999282836914,
+      "enumeration": 24.84409809112549
+    },
+    "store.apply": {
+      "count": 18891,
+      "sum": 196.34496021270752,
+      "p95": 0.019199848175048828,
+      "max": 0.8008999824523926,
+      "union": 196.34496021270752,
+      "external": 28.67068099975586,
+      "enumeration": 86.0535569190979
+    },
+    "store.assessInputs": {
+      "count": 18891,
+      "sum": 3599.3598046302795,
+      "p95": 0.3180999755859375,
+      "max": 7.842400074005127,
+      "union": 3599.3598046302795,
+      "external": 536.641303062439,
+      "enumeration": 1862.4378066062927
+    },
+    "store.commitMetadata": {
+      "count": 10240,
+      "sum": 2916.829601287842,
+      "p95": 0.4186997413635254,
+      "max": 12.390100002288818,
+      "union": 2916.829601287842,
+      "external": 578.1977915763855,
+      "enumeration": 2309.2206082344055
+    },
+    "store.commitTarget": {
+      "count": 8651,
+      "sum": 4029.7296228408813,
+      "p95": 1.0576000213623047,
+      "max": 13.544600009918213,
+      "union": 4029.7296228408813,
+      "external": 385.4033012390137,
+      "enumeration": 966.4089121818542
+    },
+    "store.publish": {
+      "count": 18891,
+      "sum": 9.051365852355957,
+      "p95": 0.0009999275207519531,
+      "max": 0.11520004272460938,
+      "union": 9.051365852355957,
+      "external": 1.2895936965942383,
+      "enumeration": 4.1224822998046875
+    },
+    "store.reconcileFull": {
+      "count": 2,
+      "sum": 103.98939990997314,
+      "p95": 55.982800006866455,
+      "max": 55.982800006866455,
+      "union": 103.98939990997314,
+      "external": 0,
+      "enumeration": 48.00659990310669
+    },
+    "worker.assigned": {
+      "count": 12276,
+      "sum": 187390.7164773941,
+      "p95": 56.20759963989258,
+      "max": 2521.7726998329163,
+      "union": 52048.55899953842,
+      "external": 5757.843510150909,
+      "enumeration": 14479.700903892517
+    },
+    "worker.delivery": {
+      "count": 12276,
+      "sum": 1366.0347094535828,
+      "p95": 0.1746997833251953,
+      "max": 14.602699756622314,
+      "union": 1254.9020929336548,
+      "external": 231.16610145568848,
+      "enumeration": 383.3639121055603
+    },
+    "worker.dispatch": {
+      "count": 12276,
+      "sum": 107.08378744125366,
+      "p95": 0.014699935913085938,
+      "max": 0.09310007095336914,
+      "union": 107.08378744125366,
+      "external": 18.388099193572998,
+      "enumeration": 25.899892330169678
+    },
+    "worker.execute": {
+      "count": 12276,
+      "sum": 175050.76148176193,
+      "p95": 54.40220022201538,
+      "max": 2512.314699649811,
+      "union": 51247.354501247406,
+      "external": 5393.1421184539795,
+      "enumeration": 13825.613807678223
+    },
+    "worker.restore": {
+      "count": 12276,
+      "sum": 213.80620193481445,
+      "p95": 0.03789997100830078,
+      "max": 1.2892999649047852,
+      "union": 213.80620193481445,
+      "external": 30.407588958740234,
+      "enumeration": 60.02059745788574
+    },
+    "worker.result": {
+      "count": 12276,
+      "sum": 10653.03029680252,
+      "p95": 2.740300178527832,
+      "max": 38.80170011520386,
+      "union": 8958.536081314087,
+      "external": 1606.7490916252136,
+      "enumeration": 3066.242992401123
+    }
+  },
+  "counters": {
+    "acceptIO": 0,
+    "inventoryRetry": 0,
+    "retryPairs": 0,
+    "rights.shared": 0,
+    "query.shared": 1,
+    "query.sharedTypes": 0,
+    "rights.cached": 935,
+    "query.cached": 10931,
+    "query.reread": 0,
+    "query.rereadTypes": 0,
+    "query.bypass": 98,
+    "rights.bypass": 0,
+    "observed": 12276,
+    "bsl.fast": 8651,
+    "groups": 18891,
+    "rights.first": 1,
+    "rights.reuse": 933,
+    "rights.extensionIndex": 1,
+    "rights.loader": 0,
+    "query.loader": 0
+  },
+  "marks": {
+    "batch": 380.0002999305725,
+    "assignment": 383.1662998199463,
+    "inventory": 54785.860699653625,
+    "lastResult": 54856.51049995422,
+    "tail": 545.9611000457735
+  },
+  "occupancy": {
+    "times": [
+      {
+        "ms": 3353.912600040436,
+        "external": 160.15719985961914,
+        "enumeration": 2638.8998007774353,
+        "allRequest": 0
+      },
+      {
+        "ms": 2650.1367058753967,
+        "external": 594.2619023323059,
+        "enumeration": 2449.6126070022583,
+        "allRequest": 0
+      },
+      {
+        "ms": 2285.893795490265,
+        "external": 589.2700991630554,
+        "enumeration": 1784.947193622589,
+        "allRequest": 0
+      },
+      {
+        "ms": 8281.321812152863,
+        "external": 1259.2819027900696,
+        "enumeration": 2766.810793876648,
+        "allRequest": 0
+      },
+      {
+        "ms": 38831.2066860199,
+        "external": 3315.0296058654785,
+        "enumeration": 7478.330309391022,
+        "allRequest": 2846.902114868164
+      }
+    ],
+    "freeReady": 7760.457316398621,
+    "freeEmpty": 8810.80759716034,
+    "allRequest": 2846.902114868164
+  },
+  "cpu": {
+    "Host": {
+      "samples": 9716,
+      "probes": 43,
+      "own": 2858,
+      "top": {
+        "core/metadata/roleRights:selectRoleRights@654": 299,
+        "sources/freshness/inputGroups:add@15002": 266,
+        "core/metadata/roleRights:<anonymous>@668": 98,
+        "core/store/contracts:pairKey@15843": 95,
+        "sources/metadata/metadataInventory:candidateIdentity@33848": 81,
+        "sources/metadata/queries/queryMetadataComposition:composeQueryTables@35314": 68,
+        "sources/metadata/composition/metadataComposition:prepare@34322": 51,
+        "core/metadata/metadataPropertyKeys:itemPath@34793": 47,
+        "sources/metadata/composition/metadataMemberProjection:projectMembers@34069": 46,
+        "sources/freshness/inputs:resolve@4724": 44,
+        "cache/internal:getOrCreate@4471": 36,
+        "sources/metadata/metadataSource:read@37787": 34,
+        "execution/engine:checkTarget@15618": 34,
+        "sources/project/projectSource:excludedDirectory@3508": 32,
+        "core/store/results:sameShape@20023": 32,
+        "core/settings:effectiveRule@4100": 31,
+        "core/store/results:<anonymous>@20041": 31,
+        "core/store/results:ownIssues@20062": 30,
+        "sources/bsl/bslSource:walk2@25489": 28,
+        "sources/metadata/metadataObjectSource:members@36209": 27,
+        "sources/metadata/metadataObjectSource:<anonymous>@36230": 26,
+        "sources/metadata/composition/metadataComposition:lookup@34162": 25,
+        "sources/metadata/composition/metadataComposition:readGroup@34408": 24,
+        "sources/freshness/inputGroups:reader@15016": 23,
+        "core/store/resultCoverage:unitKey@19796": 22
+      }
+    },
+    "Worker1": {
+      "samples": 9770,
+      "probes": 7,
+      "own": 3091,
+      "top": {
+        "ruleApi/roleRightsResult:effectiveRights@9448": 546,
+        "workers/workerTransport:get isCancellationRequested@11394": 418,
+        "ruleApi/roleRightsResult:rightKey@9483": 259,
+        "core/freezeSnapshot:freezeSnapshot@4113": 192,
+        "ruleApi/metadataApi:remember@9785": 188,
+        "analysis/bsl/analyzeBsl:analyzeBsl@4404": 137,
+        "analysis/bsl/tokenize:emit@4161": 100,
+        "analysis/bsl/tokenize:tokenize@4155": 100,
+        "analysis/sdbl/resolution/resolveQuerySelect:bindExpression@8446": 45,
+        "workers/workerTransport:post@11425": 45,
+        "analysis/sdbl/resolution/resolveQueryFields:resolveField@7727": 42,
+        "analysis/sdbl/resolution/resolveQuerySelect:tableFields@8812": 42,
+        "analysis/sdbl/syntax/extractQueryLiterals:extractQueryLiterals@5643": 39,
+        "analysis/sdbl/resolution/resolveQueryFields:normalize2@7645": 28,
+        "analysis/sdbl/resolution/resolveQueryFields:bindField@7662": 27,
+        "analysis/sdbl/syntax/querySyntaxNodes:querySyntaxNodes@6468": 26,
+        "execution/targetRunner:runTarget@10131": 26,
+        "execution/normalizeIssues:normalizeIssues@10026": 26,
+        "analysis/sdbl/resolution/resolveQueryFields:<anonymous>@7970": 22,
+        "execution/targetRunner:assertActive@10237": 21,
+        "analysis/sdbl/queryMetadata:remember@6426": 20,
+        "execution/targetRunner:checkCancellation@10242": 20,
+        "analysis/sdbl/resolution/resolveQuerySelect:projection@8262": 19,
+        "cache/internal:getOrCreate@4459": 19,
+        "analysis/sdbl/syntax/extractQueryLiterals:sourcePosition@5579": 19
+      }
+    },
+    "Worker2": {
+      "samples": 9805,
+      "probes": 6,
+      "own": 3167,
+      "top": {
+        "ruleApi/roleRightsResult:effectiveRights@9448": 528,
+        "workers/workerTransport:get isCancellationRequested@11394": 436,
+        "ruleApi/roleRightsResult:rightKey@9483": 310,
+        "core/freezeSnapshot:freezeSnapshot@4113": 210,
+        "ruleApi/metadataApi:remember@9785": 180,
+        "analysis/bsl/analyzeBsl:analyzeBsl@4404": 139,
+        "analysis/bsl/tokenize:tokenize@4155": 103,
+        "analysis/bsl/tokenize:emit@4161": 91,
+        "workers/workerTransport:post@11425": 55,
+        "analysis/sdbl/resolution/resolveQuerySelect:bindExpression@8446": 49,
+        "analysis/sdbl/resolution/resolveQueryFields:resolveField@7727": 48,
+        "analysis/sdbl/resolution/resolveQuerySelect:tableFields@8812": 36,
+        "analysis/sdbl/syntax/extractQueryLiterals:extractQueryLiterals@5643": 36,
+        "execution/normalizeIssues:normalizeIssues@10026": 32,
+        "execution/targetRunner:runTarget@10131": 31,
+        "execution/targetRunner:assertActive@10237": 27,
+        "analysis/sdbl/resolution/resolveQuerySelect:projection@8262": 26,
+        "analysis/sdbl/resolution/resolveQueryFields:normalize2@7645": 25,
+        "analysis/sdbl/resolution/resolveQueryFields:bindField@7662": 23,
+        "analysis/sdbl/syntax/extractQueryLiterals:sourcePosition@5579": 22,
+        "analysis/sdbl/resolution/resolveQueryFields:<anonymous>@7970": 19,
+        "analysis/sdbl/syntax/querySyntaxNodes:querySyntaxNodes@6468": 19,
+        "analysis/sdbl/queryMetadata:remember@6426": 19,
+        "execution/targetRunner:checkCancellation@10242": 18,
+        "core/stableIdentity:<anonymous>@9266": 16
+      }
+    },
+    "Worker3": {
+      "samples": 9778,
+      "probes": 5,
+      "own": 3040,
+      "top": {
+        "ruleApi/roleRightsResult:effectiveRights@9448": 497,
+        "workers/workerTransport:get isCancellationRequested@11394": 430,
+        "core/freezeSnapshot:freezeSnapshot@4113": 251,
+        "ruleApi/roleRightsResult:rightKey@9483": 240,
+        "ruleApi/metadataApi:remember@9785": 217,
+        "analysis/bsl/analyzeBsl:analyzeBsl@4404": 124,
+        "analysis/bsl/tokenize:emit@4161": 85,
+        "analysis/bsl/tokenize:tokenize@4155": 79,
+        "workers/workerTransport:post@11425": 49,
+        "analysis/sdbl/resolution/resolveQueryFields:resolveField@7727": 47,
+        "analysis/sdbl/resolution/resolveQuerySelect:tableFields@8812": 45,
+        "analysis/sdbl/resolution/resolveQuerySelect:bindExpression@8446": 39,
+        "analysis/sdbl/syntax/extractQueryLiterals:extractQueryLiterals@5643": 36,
+        "execution/targetRunner:assertActive@10237": 33,
+        "analysis/sdbl/resolution/resolveQueryFields:normalize2@7645": 32,
+        "analysis/sdbl/syntax/querySyntaxNodes:querySyntaxNodes@6468": 30,
+        "analysis/sdbl/resolution/resolveQueryFields:<anonymous>@7970": 29,
+        "execution/targetRunner:runTarget@10131": 23,
+        "analysis/sdbl/resolution/resolveQueryFields:bindField@7662": 23,
+        "analysis/sdbl/values/queryFieldPath:coverage@6225": 22,
+        "execution/normalizeIssues:normalizeIssues@10026": 21,
+        "analysis/sdbl/queryMetadata:remember@6426": 17,
+        "analysis/bsl/analyzeBsl:parseBodies@4300": 17,
+        "analysis/sdbl/values/queryFieldPath:include@6291": 17,
+        "execution/targetRunner:checkCancellation@10242": 15
+      }
+    },
+    "Worker4": {
+      "samples": 9854,
+      "probes": 9,
+      "own": 3129,
+      "top": {
+        "ruleApi/roleRightsResult:effectiveRights@9448": 511,
+        "workers/workerTransport:get isCancellationRequested@11394": 389,
+        "ruleApi/roleRightsResult:rightKey@9483": 270,
+        "core/freezeSnapshot:freezeSnapshot@4113": 210,
+        "ruleApi/metadataApi:remember@9785": 206,
+        "analysis/bsl/analyzeBsl:analyzeBsl@4404": 110,
+        "analysis/bsl/tokenize:tokenize@4155": 94,
+        "analysis/sdbl/resolution/resolveQuerySelect:bindExpression@8446": 79,
+        "analysis/bsl/tokenize:emit@4161": 67,
+        "analysis/sdbl/resolution/resolveQueryFields:resolveField@7727": 51,
+        "workers/workerTransport:post@11425": 45,
+        "analysis/sdbl/syntax/querySyntaxNodes:querySyntaxNodes@6468": 39,
+        "analysis/sdbl/resolution/resolveQueryFields:normalize2@7645": 36,
+        "analysis/sdbl/resolution/resolveQuerySelect:tableFields@8812": 36,
+        "analysis/sdbl/syntax/extractQueryLiterals:extractQueryLiterals@5643": 36,
+        "execution/normalizeIssues:normalizeIssues@10026": 35,
+        "execution/targetRunner:assertActive@10237": 32,
+        "execution/targetRunner:runTarget@10131": 27,
+        "analysis/sdbl/resolution/resolveQueryFields:bindField@7662": 27,
+        "analysis/sdbl/resolution/resolveQuerySelect:projection@8262": 24,
+        "analysis/sdbl/resolution/resolveQueryFields:<anonymous>@7970": 24,
+        "analysis/sdbl/resolution/resolveQuerySelect:branch@8105": 20,
+        "ruleApi/metadataApiMembers:readOwner@9288": 19,
+        "analysis/sdbl/queryMetadata:remember@6426": 17,
+        "cache/internal:getOrCreate@4459": 17
+      }
+    }
+  },
+  "members": {
+    "distinct": 888,
+    "histogram": {
+      "1": 55,
+      "2": 62,
+      "3": 62,
+      "4": 41,
+      "5": 22,
+      "6": 40,
+      "7": 35,
+      "8": 28,
+      "9": 30,
+      "10": 23,
+      "11": 27,
+      "12": 24,
+      "13": 29,
+      "14": 24,
+      "15": 24,
+      "16": 20,
+      "17": 22,
+      "18": 11,
+      "19": 10,
+      "20": 15,
+      "21": 10,
+      "22": 12,
+      "23": 13,
+      "24": 14,
+      "25": 17,
+      "26": 10,
+      "27": 10,
+      "28": 10,
+      "29": 13,
+      "30": 8,
+      "31": 8,
+      "32": 7,
+      "33": 3,
+      "34": 9,
+      "35": 8,
+      "36": 7,
+      "37": 7,
+      "38": 2,
+      "39": 4,
+      "40": 4,
+      "41": 2,
+      "42": 2,
+      "43": 5,
+      "44": 2,
+      "45": 1,
+      "46": 3,
+      "47": 5,
+      "48": 4,
+      "49": 4,
+      "50": 1,
+      "51": 7,
+      "52": 2,
+      "53": 2,
+      "54": 2,
+      "55": 3,
+      "56": 3,
+      "57": 5,
+      "59": 1,
+      "60": 1,
+      "62": 1,
+      "64": 3,
+      "65": 3,
+      "66": 3,
+      "67": 2,
+      "69": 3,
+      "70": 5,
+      "71": 1,
+      "72": 1,
+      "73": 2,
+      "74": 1,
+      "75": 2,
+      "76": 1,
+      "77": 1,
+      "78": 1,
+      "80": 2,
+      "81": 1,
+      "83": 2,
+      "84": 3,
+      "85": 1,
+      "93": 1,
+      "95": 1,
+      "96": 1,
+      "98": 2,
+      "99": 2,
+      "100": 1,
+      "108": 1,
+      "109": 1,
+      "123": 1,
+      "135": 1,
+      "154": 1,
+      "166": 1
+    },
+    "prepared": 517806,
+    "returned": 17045
+  },
+  "compositions": {
+    "distinct": 83,
+    "histogram": {
+      "1": 10,
+      "2": 2,
+      "3": 2,
+      "4": 3,
+      "6": 4,
+      "7": 1,
+      "8": 1,
+      "9": 1,
+      "10": 2,
+      "11": 1,
+      "12": 1,
+      "14": 1,
+      "15": 3,
+      "16": 3,
+      "18": 1,
+      "19": 3,
+      "20": 2,
+      "24": 1,
+      "25": 1,
+      "26": 1,
+      "28": 1,
+      "29": 1,
+      "31": 1,
+      "33": 1,
+      "36": 2,
+      "37": 1,
+      "38": 1,
+      "40": 1,
+      "41": 1,
+      "42": 1,
+      "43": 2,
+      "45": 2,
+      "49": 1,
+      "54": 1,
+      "56": 1,
+      "60": 1,
+      "61": 1,
+      "67": 1,
+      "72": 1,
+      "73": 1,
+      "83": 3,
+      "93": 1,
+      "98": 1,
+      "101": 1,
+      "107": 1,
+      "110": 1,
+      "115": 1,
+      "116": 1,
+      "130": 2,
+      "155": 1,
+      "173": 1,
+      "180": 1,
+      "299": 1
+    }
+  },
+  "externalMs": 5918.000710010529,
+  "enumerationMs": 17118.600704669952,
+  "concurrentMs": 2427.26659822464
+}
