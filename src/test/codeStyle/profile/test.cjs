@@ -51,6 +51,10 @@ async function test() {
 	const rowsDigest = { pairs: { sha256: 'a' }, issues: { sha256: 'b' } };
 	const hot = markdown({ format: 1, mode: 'simple', hot: true, elapsedMs: 1, firstMs: null, warmup: rowsDigest, result: rowsDigest });
 	assert(hot.includes('Горячий') && hot.includes('совпадение.') && hot.includes('issueBuckets'));
+	const legacy = markdown({ format: 1, mode: 'detailed', elapsedMs: 10, result: rowsDigest, occupancy: result,
+		counters: { 'rights.bypass': 0, 'query.bypass': 98 }, operations: {}, marks: {}, diagnostics: {}, cpu: {},
+		members: { histogram: {} }, compositions: { histogram: {} } });
+	assert(!legacy.includes('rights.bypass') && legacy.includes('| query.bypass | 98 |'));
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-check-'));
 	try {
 		for (const mode of ['simple', 'detailed']) {

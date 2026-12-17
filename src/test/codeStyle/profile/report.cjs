@@ -87,7 +87,8 @@ function markdown(data) {
 			lines.push(title + ' · уникальных ключей ' + v.distinct, '');
 			table(['N', 'Ключи'], Object.entries(v.histogram));
 		}
-		table(['Счётчик', 'Число'], Object.entries(c).sort());
+		// В старых профилях rights.bypass всегда заполнялся нулём без датчика.
+		table(['Счётчик', 'Число'], Object.entries(c).filter(([key]) => key !== 'rights.bypass').sort());
 		lines.push('## CPU и память', '', 'Задержка цикла Host p95 / максимум — ' + ms(d.loopP95Ms) + ' / ' + ms(d.loopMaxMs) +
 			' мс. Наблюдаемый пик heap Host / RSS процесса — ' + ms(d.heap / 1048576) + ' / ' + ms(d.rss / 1048576) + ' МиБ.', '',
 			'Выборка V8 каждые 5 мс. Приведены собственные сэмплы функций Code Style, отдельно сэмплы trace.cjs. Встроенные отметки могут учитываться в вызывающей функции.', '');

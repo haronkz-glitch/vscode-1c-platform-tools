@@ -92,7 +92,7 @@ function aggregate(dir, data) {
 	const size = data.parameters.workers;
 	const ops = new Map(), cpu = {}, counters = { acceptIO: 0, inventoryRetry: 0, retryPairs: 0,
 		'rights.shared': 0, 'query.shared': 0, 'query.sharedTypes': 0, 'rights.cached': 0, 'query.cached': 0,
-		'query.reread': 0, 'query.rereadTypes': 0, 'query.bypass': 0, 'rights.bypass': 0 };
+		'query.reread': 0, 'query.rereadTypes': 0, 'query.bypass': 0 };
 	const tasks = new Map(), requests = new Map(), workers = new Map();
 	const memberGroups = new Map(), compositions = new Map();
 	const open = Array.from({ length: size }, () => []);
