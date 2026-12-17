@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { createModuleInfo } from '../../features/codeStyle/analysis/bsl/moduleInfo';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { matchMember, objectType, resolveValueType, unknownType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeDescription } from '../../features/codeStyle/analysis/metadata/valueTypes';
@@ -116,6 +117,7 @@ suite('Code Style: пользовательское правило read-attribut
 		}).forRule(script.id, new Set(), new Set(), cancellation.checkCancellation, promise => promise, false);
 		return {
 			...unusedContextMethods,
+			moduleInfo: () => ({ kind: 'other' }),
 			project: e.project, target, sourceVersion: snapshot.version, ...cancellation,
 			settings: { ...effective, category: 'performance', severity: 'error' },
 			read: async () => snapshot,
@@ -149,8 +151,8 @@ suite('Code Style: пользовательское правило read-attribut
 
 	test('Объявляет пользовательское правило BSL, ошибку производительности и стандарт №496', () => {
 		const { rule, execution } = exportedRule(script);
-		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.2.0', '0.9.40-rev9']);
-		assert.deepEqual(rule.requires, ['analyzeBsl', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation']);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.2.1', '0.9.40-rev9']);
+		assert.deepEqual(rule.requires, ['analyzeBsl', 'moduleInfo', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation']);
 		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultSeverity, execution],
 			['read-attributes-by-reference', 'bsl', 'performance', ['bsl'], 'error', 'worker']);
@@ -158,6 +160,41 @@ suite('Code Style: пользовательское правило read-attribut
 		assert.match(rule.description, /ОбщегоНазначения\.ЗначенияРеквизитовОбъекта/u);
 		assert.deepEqual(rule.references?.map(({ title, url }) => [title.match(/\b496\b/u)?.[0], title.includes(reference.title), url]),
 			[['496', true, reference.url]]);
+	});
+
+	test('В известных необъектных модулях проверяет ссылки без запроса владельца', async () => {
+		const lines = ['Ссылка = Справочники.Контрагенты.НайтиПоКоду("1");', 'Значение = Ссылка.ИНН;'];
+		const context = contextFor(lines, [catalog]);
+		for (const [format, relative] of [
+			['designer', 'CommonModules/Test/Ext/Module.bsl'], ['edt', 'CommonModules/Test/Module.bsl'],
+			['designer', 'Documents/Sale/Forms/Edit/Ext/Form/Module.bsl'], ['edt', 'Documents/Sale/Forms/Edit/Module.bsl'],
+			['designer', 'CommonCommands/Print/Ext/CommandModule.bsl'], ['edt', 'HTTPServices/Test/Module.bsl'],
+			['designer', 'Ext/ManagedApplicationModule.bsl'], ['edt', 'Configuration/OrdinaryApplicationModule.bsl'],
+			['designer', 'Ext/SessionModule.bsl'],
+		] as const) {
+			const target = { ...e.target, format, uri: vscode.Uri.file(path.join(e.dir, relative)).toString() };
+			const { moduleInfo } = createModuleInfo(e.project, target);
+			await assertIssues(lines, [[1, 'ИНН']], {
+				...context, moduleInfo,
+				metadata: { ...context.metadata, owner: async () => assert.fail(relative) },
+			});
+		}
+	});
+
+	test('В объектном и нераспознанном модуле запрашивает владельца и сохраняет неполноту', async () => {
+		const context = contextFor(['Значение = 1;'], [], catalog);
+		for (const relative of ['Catalogs/Goods/Ext/ObjectModule.bsl', 'Other/Test.bsl']) {
+			const target = { ...e.target, uri: vscode.Uri.file(path.join(e.dir, relative)).toString() };
+			const { moduleInfo } = createModuleInfo(e.project, target);
+			const result = await script.check({
+				...context, moduleInfo, metadata: { ...context.metadata, owner: async () => {
+					const owner = await context.metadata.owner();
+					assert.equal(owner.status, 'ready');
+					return { ...owner, moduleKind: 'object', complete: false, incomplete: { key: 'partial', reason: 'Нет данных' } };
+				} },
+			});
+			assert.deepEqual(result, { issues: [], unchecked: [{ code: 'partial', reason: 'Нет данных' }] });
+		}
 	});
 
 	test('Проверяет стандартные и прикладные реквизиты восьми видов ссылок', async () => {

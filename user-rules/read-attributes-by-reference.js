@@ -5,9 +5,9 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.2.0',
+	version: '1.2.1',
 	minPlatformToolsVersion: '0.9.40-rev9',
-	requires: ['analyzeBsl', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation'],
+	requires: ['analyzeBsl', 'moduleInfo', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation'],
 	id: 'read-attributes-by-reference',
 	title: 'Чтение реквизитов по ссылке',
 	description: 'Чтение одного реквизита по ссылке может загрузить объект с табличными частями. '
@@ -45,8 +45,7 @@ const documentation = `Правило проверяет каждый шаг ц�
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.2.0. Правило запрашивает нужный член и переносит идентичность объекта между звеньями.
-При нехватке метаданных сохраняются подтверждённые замечания и причина непроверенности.`;
+const changes = `Версия 1.2.1. Для известных необъектных модулей пропущен запрос владельца.`;
 //#endregion
 
 //#region Типы значений и менеджеры
@@ -237,6 +236,8 @@ function positionRange(first, last) {
 //#endregion
 
 //#region Проверка
+const nonObjectModules = new Set(['common', 'form', 'command', 'service', 'managedApplication', 'ordinaryApplication', 'session']);
+
 /**
  * @param {import('../docs/code-style-authoring/code-style').RuleContext} context
  * @returns {Promise<import('../docs/code-style-authoring/code-style').RuleCheckResult>}
@@ -260,9 +261,9 @@ async function check(context) {
 		const code = reason?.key.split(':', 1)[0] ?? 'metadata-member-unknown';
 		unchecked.set(code, { code, reason: reason?.reason ?? fallback });
 	}
-	const owner = await context.metadata.owner();
+	const owner = nonObjectModules.has(context.moduleInfo().kind) ? undefined : await context.metadata.owner();
 	checkCancellation();
-	const objectModule = owner.status === 'ready' && (!owner.moduleKind || owner.moduleKind === 'object');
+	const objectModule = owner?.status === 'ready' && (!owner.moduleKind || owner.moduleKind === 'object');
 	if (objectModule && !owner.complete) { unavailable(owner.incomplete, 'Действующий владелец модуля не подтверждён.'); }
 	/** @type {ObjectValue | undefined} */
 	const thisObject = objectModule ?
