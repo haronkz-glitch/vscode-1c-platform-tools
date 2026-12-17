@@ -130,7 +130,8 @@ function aggregate(dir, data) {
 			if (name === 'ask') record.label = rule + '/' + kind;
 		}
 	}
-	assert.equal(workers.size, size);
+	assert.equal(workers.size, data.hot ? 0 : size);
+	assert.equal(new Set([...tasks.values()].map(task => task.worker)).size, size);
 	assert.equal(counters.observed, tasks.size);
 	for (const w of workers.values()) add('worker.start', w.spawn, w.ready);
 	for (const t of tasks.values()) {
@@ -152,12 +153,14 @@ function aggregate(dir, data) {
 	}
 	for (const key of ['batch', 'inventory', 'assignment', 'lastResult']) assert(Number.isFinite(marks[key]), key);
 	marks.tail = data.elapsedMs - marks.lastResult;
-	marks.poolStart = Math.min(...[...workers.values()].map(w => w.spawn)) - start;
-	marks.poolReady = Math.max(...[...workers.values()].map(w => w.ready)) - start;
+	if (!data.hot) {
+		marks.poolStart = Math.min(...[...workers.values()].map(w => w.spawn)) - start;
+		marks.poolReady = Math.max(...[...workers.values()].map(w => w.ready)) - start;
+	}
 	const collect = prefix => merge([...ops].filter(([k]) => k.startsWith(prefix)).flatMap(([, rows]) => rows));
 	const external = collect('external.'), enumeration = collect('enumerate.');
 	const intervals = {
-		busy: ops.get('worker.assigned'), live: [...workers.values()].map(w => [w.ready, end]),
+		busy: ops.get('worker.assigned'), live: data.hot ? Array(size).fill([start, end]) : [...workers.values()].map(w => [w.ready, end]),
 		ready: ops.get('queue.ready'), requests: open.flatMap(merge), external, enumeration
 	};
 	const occupancy = timeline(start, end, size, intervals);

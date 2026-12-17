@@ -71,6 +71,7 @@ async function bundle(dir, mode) {
 async function main({ config, mode, dir }) {
 	assert.equal(process.cwd(), root, 'Run from the checkout root');
 	const cfg = JSON.parse(read(config));
+	assert(cfg.hot === undefined || typeof cfg.hot === 'boolean', 'Expected boolean hot');
 	for (const key of ['project', 'rules', 'code', 'java', 'jar', 'exports74']) {
 		if (key === 'exports74' && !cfg[key]) continue;
 		cfg[key] = path.resolve(path.dirname(config), cfg[key]);
@@ -88,7 +89,7 @@ async function main({ config, mode, dir }) {
 	const sparrow = execFileSync(cfg.java, ['-jar', cfg.jar, '--version'], { encoding: 'utf8' }).trim();
 	assert(/md-sparrow \d+\.\d+/.test(sparrow) && java, 'Runtime not available');
 	const meta = {
-		format: 1, mode, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
+		format: 1, mode, hot: !!cfg.hot, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
 		bench: sha(JSON.stringify(fs.readdirSync(__dirname).filter(f => f.endsWith('.cjs')).sort()
 			.map(f => [f, sha(fs.readFileSync(path.join(__dirname, f)))]))),
 		rulesSha256: sha(JSON.stringify(hashes)), date: new Date().toISOString(),

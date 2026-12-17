@@ -23,6 +23,9 @@ async function test() {
 	assert.deepEqual(result.times[2], { ms: 2, external: 2, enumeration: 1, allRequest: 2 });
 	const report = markdown({ format: 1, mode: 'simple', elapsedMs: 1, result: { pairs: { identical: null }, issues: { identical: null } } });
 	assert(report.includes('идентичность не доказана') && !/CPU|acceptIO|retryPairs/.test(report));
+	const rowsDigest = { pairs: { sha256: 'a' }, issues: { sha256: 'b' } };
+	const hot = markdown({ format: 1, mode: 'simple', hot: true, elapsedMs: 1, firstMs: null, warmup: rowsDigest, result: rowsDigest });
+	assert(hot.includes('Горячий') && hot.includes('совпадение.') && hot.includes('issueBuckets'));
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-check-'));
 	try {
 		for (const mode of ['simple', 'detailed']) {

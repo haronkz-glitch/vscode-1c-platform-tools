@@ -15,15 +15,16 @@ const dir = process.env.PROFILE_DIR;
 const { cfg, rules, meta, worker, root } = JSON.parse(process.env.PROFILE_CONFIG);
 const now = () => process.hrtime.bigint();
 const hash = () => createHash('sha256');
+const pass = meta.hot ? 2 : 1;
 
 function digest(name, rows) {
 	const sha = hash();
 	let identical = cfg.exports74 ? true : null;
-	const files = new Set(cfg.exports74 && fs.readdirSync(cfg.exports74).filter(f => f.startsWith(name + '1-') && f.endsWith('.json')));
+	const files = new Set(cfg.exports74 && fs.readdirSync(cfg.exports74).filter(f => f.startsWith(name + pass + '-') && f.endsWith('.json')));
 	for (let i = 0; i < rows.length; i += 5000) {
 		const bytes = Buffer.from(JSON.stringify(rows.slice(i, i + 5000)));
 		sha.update(bytes);
-		const file = name + '1-' + i + '.json';
+		const file = name + pass + '-' + i + '.json';
 		if (cfg.exports74 && (!files.delete(file) || !bytes.equals(fs.readFileSync(path.join(cfg.exports74, file))))) identical = false;
 	}
 	return { count: rows.length, sha256: sha.digest('hex'), identical: files.size ? false : identical };
@@ -74,7 +75,7 @@ exports.run = async () => {
 		assert.equal(runtime.get('components.path.metadataJar'), cfg.jar);
 		const revisions = Object.fromEntries(Object.entries(settings.rules).map(([id, rule]) => [id, rule.revision]));
 		if (cfg.exports74) {
-			const baseline = JSON.parse(fs.readFileSync(path.join(cfg.exports74, 'summary1.json'), 'utf8'));
+			const baseline = JSON.parse(fs.readFileSync(path.join(cfg.exports74, 'summary' + pass + '.json'), 'utf8'));
 			assert.deepEqual(revisions, baseline.ruleRevisions);
 			assert.deepEqual(new Set(selected.map(s => s.key)), new Set(baseline.inventorySources));
 		}
@@ -86,6 +87,15 @@ exports.run = async () => {
 		const scheduler = service.scheduler;
 		assert(!scheduler.sequence && !scheduler.jobs.size && !scheduler.pending.size && !scheduler.preparing.size &&
 			!first && !pool.starting && !pool.nextTask && !fs.existsSync(path.join(storage.fsPath, 'md-sparrow-cache')), 'Unexpected warm-up');
+		if (meta.hot) {
+			const warm = await service.scanProject(project.root);
+			assert(!warm.errors.length && warm.checkMode === 'all' && ['partial', 'completed'].includes(warm.status));
+			assert.equal(pool.restoreAndCountAvailable(), WORKER_COUNT);
+			meta.warmup = { status: warm.status, targets: warm.actualTargets.length,
+				pairs: digest('allPairs', warm.pairs),
+				issues: digest('issues', service.getIssues({ projectKey: project.key }, { includeScans: false }).issues) };
+			first = undefined;
+		}
 		if (probe) await probe.start(service, vscode);
 		start = now();
 		const scan = await service.scanProject(project.root);

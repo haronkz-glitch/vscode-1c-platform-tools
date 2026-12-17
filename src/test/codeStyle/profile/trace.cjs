@@ -4,6 +4,7 @@ const { monitorEventLoopDelay } = require('node:perf_hooks');
 const fs = require('node:fs');
 const path = require('node:path');
 const dir = process.env.PROFILE_DIR;
+const hot = JSON.parse(process.env.PROFILE_CONFIG).meta.hot;
 const id = isMainThread ? 0 : workerData.workerInstanceId;
 const channel = new BroadcastChannel('profile-' + process.pid);
 const cpu = new Session();
@@ -28,15 +29,26 @@ async function finish() {
 	cpu.disconnect();
 	fs.writeFileSync(path.join(dir, 'thread-' + id + '.json'), JSON.stringify({ events, spans, groups, layers, counters, profile }));
 }
+function reset() {
+	events.length = spans.length = groups.length = layers.length = 0;
+	for (const key of Object.keys(counters)) delete counters[key];
+}
 if (!isMainThread) {
-	const started = sampling();
-	channel.onmessage = async () => {
+	let started = hot ? undefined : sampling();
+	channel.onmessage = async ({ data }) => {
 		try {
+			if (data === 'start') {
+				reset();
+				started = sampling();
+				await started;
+				channel.postMessage({ id });
+				return;
+			}
 			await started;
 			await finish();
 			channel.postMessage({ id });
 		} catch (e) { channel.postMessage({ error: String(e) }); }
-		finally { channel.close(); }
+		finally { if (data === 'stop') channel.close(); }
 	};
 	channel.unref();
 }
@@ -73,6 +85,20 @@ function watchCommit(service, vscode) {
 }
 
 let timer, heap = 0, rss = 0;
+const workers = new Set();
+function signal(command) {
+	const pending = new Set(workers);
+	return new Promise((resolve, reject) => {
+		if (!pending.size) return resolve();
+		const timeout = setTimeout(() => reject(Error('Missing Worker acknowledgement: ' + [...pending])), 60000);
+		channel.onmessage = ({ data }) => {
+			if (data.error) { clearTimeout(timeout); reject(Error(data.error)); return; }
+			pending.delete(data.id);
+			if (!pending.size) { clearTimeout(timeout); resolve(); }
+		};
+		channel.postMessage(command);
+	});
+}
 function sample() {
 	const { heapUsed, rss: bytes } = process.memoryUsage();
 	heap = Math.max(heap, heapUsed);
@@ -82,6 +108,7 @@ globalThis.profile75 = {
 	time, span, count,
 	mark(name) { events.push([name, time()]); },
 	msg(name, msg, rule, kind, request = msg.requestId) {
+		if (name === 'ready') workers.add(msg.workerInstanceId);
 		events.push([name, time(), msg.workerInstanceId, msg.taskId, request, rule, kind]);
 	},
 	async wait(name, at, promise) {
@@ -102,6 +129,10 @@ globalThis.profile75 = {
 		if (timing.bslRoute) count('bsl.' + timing.bslRoute);
 	},
 	async start(service, vscode) {
+		if (hot) {
+			reset();
+			await signal('start');
+		}
 		watchCommit(service, vscode);
 		await sampling();
 		delay.enable();
@@ -112,18 +143,7 @@ globalThis.profile75 = {
 		clearInterval(timer);
 		delay.disable();
 		sample();
-		const workers = new Set(events.filter(e => e[0] === 'ready').map(e => e[2]));
-		const stopped = new Promise((resolve, reject) => {
-			if (!workers.size) return resolve();
-			const timeout = setTimeout(() => reject(Error('Missing Worker profile: ' + [...workers])), 60000);
-			channel.onmessage = ({ data }) => {
-				if (data.error) { clearTimeout(timeout); reject(Error(data.error)); }
-				workers.delete(data.id);
-				if (!workers.size) { clearTimeout(timeout); resolve(); }
-			};
-		});
-		channel.postMessage('stop');
-		await Promise.all([finish(), stopped]);
+		await Promise.all([signal('stop'), finish()]);
 		return { heap, rss, loopP95Ms: delay.percentile(95) / 1e6, loopMaxMs: delay.max / 1e6 };
 	},
 	dispose() {

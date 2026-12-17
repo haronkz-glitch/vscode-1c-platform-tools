@@ -7,9 +7,15 @@ function markdown(data) {
 	if (data.format !== 1 || !['simple', 'detailed'].includes(data.mode)) throw Error('Unknown profile format or mode');
 	const { mode, result: r, operations: op, counters: c, parameters: p, environment: env } = data;
 	const detailed = mode === 'detailed';
-	const lines = ['# Холодный профиль УТ · ' + mode, '',
+	const lines = ['# ' + (data.hot ? 'Горячий' : 'Холодный') + ' профиль УТ · ' + mode, '',
 		'Полный анализ — **' + seconds(data.elapsedMs) + '**. Первое замечание — ' + ms(data.firstMs) + ' мс.',
-		'94,952 с в #74 — ориентир. По этим двум запускам нельзя измерить накладные расходы датчиков.', ''];
+		(data.hot ? '54,756' : '94,952') + ' с в #74 — ориентир. По этим двум запускам нельзя измерить накладные расходы датчиков.', ''];
+	if (data.hot) {
+		const same = ['pairs', 'issues'].every(k => data.warmup[k].sha256 === r[k].sha256);
+		lines.push('Полный прогрев в том же процессе исключён из измерения. Сверка SHA-256 пар и замечаний с прогревом — ' +
+			(same ? 'совпадение.' : '**расхождение**.'), '');
+		if (data.firstMs === null) lines.push('События commit с непустыми issueBuckets не было.', '');
+	}
 	const table = (headers, rows) => {
 		lines.push('| ' + headers.join(' | ') + ' |', '|' + '---|'.repeat(headers.length));
 		for (const row of rows) lines.push('| ' + row.join(' | ') + ' |');
