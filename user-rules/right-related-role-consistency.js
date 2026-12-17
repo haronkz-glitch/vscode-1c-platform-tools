@@ -6,7 +6,7 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'right-related-role-consistency',
-	version: '1.1.1',
+	version: '1.1.2',
 	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['metadata.list', 'metadata.roleRights', 'checkCancellation'],
 	title: 'Согласованность прав связанных ролей',
@@ -38,7 +38,7 @@ const documentation = `Правило сравнивает роли одного
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.1.1. Права старшей роли перебираются только при необходимости сравнения.';
+const changes = 'Версия 1.1.2. Право старшей роли проверяется точечно для сравниваемого объекта, если платформа поддерживает такое чтение.';
 //#endregion
 
 //#region Сопоставление ролей
@@ -139,14 +139,19 @@ async function check(context) {
 		for (const row of junior.effectiveRights(right)) {
 			context.checkCancellation();
 			if (row.value === false) { continue; }
-			if (!byKey) {
-				byKey = new Map();
-				for (const entry of senior.effectiveRights(right)) {
-					context.checkCancellation();
-					byKey.set(entry.key, entry);
+			let other;
+			if (typeof senior.effectiveRight === 'function') {
+				other = senior.effectiveRight(row.fullName, right);
+			} else {
+				if (!byKey) {
+					byKey = new Map();
+					for (const entry of senior.effectiveRights(right)) {
+						context.checkCancellation();
+						byKey.set(entry.key, entry);
+					}
 				}
+				other = byKey.get(row.key);
 			}
-			const other = byKey.get(row.key);
 			if (other?.value === true) { continue; }
 			if (row.value === 'unknown' || other?.value !== false) {
 				if (!(row.value === 'unknown' && row.code && row.code === junior.incomplete?.key) &&

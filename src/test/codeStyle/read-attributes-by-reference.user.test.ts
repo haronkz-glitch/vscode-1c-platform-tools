@@ -151,7 +151,7 @@ suite('Code Style: пользовательское правило read-attribut
 
 	test('Объявляет пользовательское правило BSL, ошибку производительности и стандарт №496', () => {
 		const { rule, execution } = exportedRule(script);
-		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.2.1', '0.9.40-rev9']);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.2.2', '0.9.40-rev9']);
 		assert.deepEqual(rule.requires, ['analyzeBsl', 'moduleInfo', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation']);
 		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultSeverity, execution],
@@ -160,6 +160,29 @@ suite('Code Style: пользовательское правило read-attribut
 		assert.match(rule.description, /ОбщегоНазначения\.ЗначенияРеквизитовОбъекта/u);
 		assert.deepEqual(rule.references?.map(({ title, url }) => [title.match(/\b496\b/u)?.[0], title.includes(reference.title), url]),
 			[['496', true, reference.url]]);
+	});
+
+	test('#78: неизвестный вызов в попытке сбрасывает глобальную, запись после блока не влияет на исключение', async () => {
+		const lines = ['Перем Глобальная;', 'Глобальная = Справочники.Контрагенты.НайтиПоКоду("1");',
+			'Ссылка = Глобальная;', 'Попытка', '    А = Ссылка.ИНН;', '    Вызов();', 'Исключение',
+			'    Б = Глобальная.Код;', '    В = Ссылка.Код;', 'КонецПопытки;', 'Ссылка = Неопределено;'];
+		const context = contextFor(lines, [catalog]);
+		const requests: unknown[] = [];
+		const metadata = { ...context.metadata,
+			owner: () => { requests.push('owner'); return context.metadata.owner(); },
+			resolveType: type => {
+				requests.push(type);
+				return context.metadata.resolveType(type);
+			},
+			resolveMember: (type, name) => { requests.push(name); return context.metadata.resolveMember(type, name); },
+		} satisfies RuleContext['metadata'];
+		const result = await script.check({ ...context, metadata });
+		const ref = { object: { kind: 'Catalog', name: 'Контрагенты' }, representation: 'reference' };
+		assert.deepEqual(requests, ['owner', ref, 'инн', ref, 'код']);
+		assert.deepEqual(result, [[4, 'ИНН'], [8, 'Код']].map(([line, name]) => ({
+			message: `Чтение реквизита "${name}" по ссылке. В серверном коде используйте ОбщегоНазначения.ЗначениеРеквизитаОбъекта(Ссылка, "${name}").`,
+			location: { uri: context.target.uri, range: { start: { line, character: 15 }, end: { line, character: 18 } } },
+		})));
 	});
 
 	test('В известных необъектных модулях проверяет ссылки без запроса владельца', async () => {

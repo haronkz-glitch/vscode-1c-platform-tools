@@ -20,22 +20,33 @@ type Value = boolean | 'unknown' | undefined;
 type Row = [typeof goods, string, Value, Value];
 const incomplete = { key: 'partial', reason: 'Неполный состав' };
 
-async function run(target = edit, objects = [read, edit], younger?: typeof read, mode = '', rows: Row[] = [], seniorReads: string[] = []) {
+async function run(target = edit, objects = [read, edit], younger?: typeof read, mode = '', rows: Row[] = [],
+	seniorReads: string[] = [], point = false) {
 	const calls: unknown[][] = [];
 	const rights = (name: string, junior: boolean) => ({
 		status: 'ready', roleName: name, rightsUri: location(name).uri, objects: [goods, sale],
 		complete: mode !== 'partial', incomplete: mode === 'partial' ? incomplete : undefined,
 		rightsByKind: mode === 'noCatalog' ? {} : { Catalog: ['Read', 'Delete'], Document: ['Read', 'Post'] },
 		effectiveRights(right: string) {
-			if (!junior) { seniorReads.push(right); }
-			return rows.flatMap(([object, action, a, b]) => {
-				const value = junior ? a : b;
-				if (right !== action || value === undefined) { return []; }
-				return [{ ...object, key: object.name + '/' + right, location: location(name), value, restricted: true,
-					origin: value === 'unknown' ? 'unknown' : junior ? 'default' : 'explicit' }];
-			});
+			if (!junior) {
+				assert.ok(!point, 'Полный обход старшей роли');
+				seniorReads.push(right);
+			}
+			return entries(name, junior, right);
 		},
+		effectiveRight: point && !junior ? (fullName: string, right: string) => {
+			seniorReads.push(fullName + '/' + right);
+			return entries(name, false, right).find(entry => entry.fullName === fullName);
+		} : undefined,
 	});
+	function entries(name: string, junior: boolean, right: string) {
+		return rows.flatMap(([object, action, a, b]) => {
+			const value = junior ? a : b;
+			if (right !== action || value === undefined) { return []; }
+			return [{ ...object, key: object.name + '/' + right, location: location(name), value, restricted: true,
+				origin: value === 'unknown' ? 'unknown' : junior ? 'default' : 'explicit' }];
+		});
+	}
 	const result = await script.check({
 		target: { ...target, sourceKind: 'metadata', objectType: 'Role' },
 		checkCancellation() {
@@ -56,7 +67,7 @@ async function run(target = edit, objects = [read, edit], younger?: typeof read,
 		},
 	} as unknown as RuleContext);
 	assert.deepEqual(calls[0], ['Role']);
-	assert.deepEqual(calls.slice(1).sort((a, b) => a.length - b.length), younger ? [[], [younger]] : []);
+	assert.deepEqual(calls.slice(1), younger ? [[], [younger]] : []);
 	return result;
 }
 
@@ -64,7 +75,7 @@ suite('Code Style: right-related-role-consistency', () => {
 	test('Манифест и применимость к старшим ролям', () => {
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion, script.apiVersion],
-			['right-related-role-consistency', 'Согласованность прав связанных ролей', '1.1.1', '0.9.40-rev9', 2]);
+			['right-related-role-consistency', 'Согласованность прав связанных ролей', '1.1.2', '0.9.40-rev9', 2]);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
 		assert.deepEqual(script.requires, ['metadata.list', 'metadata.roleRights', 'checkCancellation']);
 		assert.deepEqual(script.sourceKinds, ['metadata']);
@@ -106,8 +117,8 @@ suite('Code Style: right-related-role-consistency', () => {
 			[goods, 'Delete', true, false], [sale, 'Post', true, false], [goods, 'Read', 'unknown', false], [sale, 'Read', true, undefined],
 		]);
 		assert.ok('issues' in result);
-		assert.deepEqual(result.issues.map(issue => issue.anchor).sort(), ['Goods/Delete', 'Sale/Post']);
-		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), ['Goods/Read', 'Sale/Read']);
+		assert.deepEqual(result.issues.map(issue => issue.anchor), ['Goods/Delete', 'Sale/Post']);
+		assert.deepEqual(result.unverifiedPropertyKeys, ['Goods/Read', 'Sale/Read']);
 		for (const issue of result.issues) {
 			assert.deepEqual(issue.location, location(edit.name));
 			for (const text of [edit.name, read.name, ...issue.anchor!.split('/')]) { assert.ok(issue.message.includes(text), issue.message); }
@@ -121,11 +132,20 @@ suite('Code Style: right-related-role-consistency', () => {
 
 	test('Не перебирает старшую роль для снятых прав, остальные сравнивает один раз по порядку', async () => {
 		const seniorReads: string[] = [];
-		const result = await run(edit, [read, edit], read, '', [
+		const rows: Row[] = [
 			[goods, 'Read', true, false], [sale, 'Read', true, false],
 			[goods, 'Delete', false, true], [sale, 'Post', 'unknown', false],
-		], seniorReads);
+		];
+		const result = await run(edit, [read, edit], read, '', rows, seniorReads);
 		assert.deepEqual(seniorReads, ['Read', 'Post']);
+		const requests: string[] = [];
+		assert.deepEqual(await run(edit, [read, edit], read, '', rows, requests, true), result);
+		assert.deepEqual(requests, ['Catalog.Goods/Read', 'Document.Sale/Read', 'Document.Sale/Post']);
+		for (const point of [true, false]) {
+			const skipped: string[] = [];
+			await run(edit, [read, edit], read, '', [[goods, 'Read', false, true]], skipped, point);
+			assert.deepEqual(skipped, []);
+		}
 		assert.ok('issues' in result);
 		assert.deepEqual(result.issues.map(issue => issue.anchor), ['Goods/Read', 'Sale/Read']);
 		assert.deepEqual(result.unverifiedPropertyKeys, ['Sale/Post']);

@@ -329,6 +329,76 @@ suite('Code Style: metadata.roleRights', () => {
 		assert.deepEqual(read({ ...data, rightsByKind: {} }).map(row => row.value), ['unknown', 'unknown']);
 	});
 
+	test('#78: перечисление и точечное чтение сохраняют строки 382fa95b и последнюю выданную коллизию', () => {
+		const start = { line: 0, character: 0 };
+		const location = { uri: data.rightsUri, range: { start, end: start } };
+		const snapshot = { ...data, objects: [data.objects[0]], records: [], rightsByKind: { Catalog: ['Read'], Role: [] } };
+		const row = { ...data.objects[0], location, key: 'catalog.goods:read' };
+		const fallback = { ...row, value: false, origin: 'default' };
+		const records = [{ ...data.records[0], name: 'read' }];
+		const unknown = { value: 'unknown', origin: 'unknown', reason: 'Неизвестна применимость права к виду объекта.' };
+		const extension = { nativeDefaultRole: true, adopted: [fullName] };
+		const incomplete = { key: 'role-rights-source-unverified', reason: 'Нет доказательства полноты ответа.' };
+		const upper = { kind: 'Catalog', name: 'AΣ', fullName: 'Catalog.AΣ', displayName: 'Справочник.AΣ' };
+		const lower = { kind: 'Catalog', name: 'Aσ', fullName: 'Catalog.Aσ', displayName: 'Справочник.Aσ' };
+		const first = { ...upper, location, key: 'catalog.aσ:read', value: false, origin: 'default' };
+		const last = { ...first, ...lower };
+		function verify(input: Parameters<typeof roleRightsResult>[0], expected: unknown[], name = fullName) {
+			const result = roleRightsResult(input, () => {});
+			assert.equal(result.status, 'ready');
+			assert.deepEqual([...result.effectiveRights('Read')], expected);
+			assert.deepEqual(result.effectiveRight(name, 'rEad'), expected.at(-1));
+		}
+		verify(snapshot, [fallback]);
+		verify({ ...snapshot, records }, [{ ...row, value: true, origin: 'explicit', restricted: true }]);
+		verify({ ...snapshot, records, rightsByKind: {} }, [{ ...row, ...unknown }]);
+		verify({ ...snapshot, rightsByKind: { Catalog: [] } }, []);
+		verify({ ...snapshot, extension, setForNewObjects: true }, [fallback]);
+		verify({ ...snapshot, extension: { ...extension, nativeDefaultRole: false } }, [
+			{ ...row, value: 'unknown', origin: 'unknown', reason: 'Не подтверждено наследование права в расширении.' },
+		]);
+		verify(selectRoleRights({ ...snapshot, incomplete, complete: false }, ['Read']), [
+			{ ...row, value: 'unknown', origin: 'unknown', code: incomplete.key, reason: incomplete.reason },
+		]);
+		verify({ ...snapshot, objects: [upper] }, [first], lower.fullName);
+		verify({ ...snapshot, objects: [upper, lower] }, [first, last], upper.fullName);
+		verify({ ...snapshot, objects: [upper, { ...lower, kind: 'Role' }] }, [first], lower.fullName);
+		verify({ ...snapshot, objects: [upper, { ...lower, kind: 'Other' }] }, [
+			first, { ...lower, kind: 'Other', location, key: 'catalog.aσ:read', ...unknown },
+		], lower.fullName);
+	});
+
+	test('#78: один индекс старшей роли на снимок, одна строка на проверку, отмена и отбор', () => {
+		let visits = 0, rows = 0, cancelled = false;
+		const names = ['Read', 'Delete', 'Update'];
+		const objects = Array.from({ length: 32 }, (_, i) => ({
+			kind: 'Catalog', name: String(i), fullName: 'Catalog.' + i,
+			get displayName() { rows++; return String(i); },
+		}));
+		const snapshot = { ...data, records: [], selectedRights: names.map(name => name.toLowerCase()),
+			rightsByKind: { Catalog: names }, objects: new Proxy(objects, {
+				get(target, key) {
+					if (typeof key === 'string' && /^\d+$/u.test(key)) { visits++; }
+					return Reflect.get(target, key);
+				},
+			}) };
+		const result = roleRightsResult(snapshot, () => { if (cancelled) { throw Error('Отмена'); } });
+		assert.equal(result.status, 'ready');
+		const error = { message: 'Право Post не было запрошено.' };
+		assert.throws(() => [...result.effectiveRights('Post')], error);
+		assert.throws(() => result.effectiveRight(fullName, 'Post'), error);
+		assert.equal(visits, 0);
+		const actual = names.map(name => result.effectiveRight('Catalog.5', name));
+		assert.equal(result.effectiveRight(fullName, 'Read'), undefined);
+		assert.deepEqual([visits, rows], [objects.length, names.length]);
+		visits = rows = 0;
+		assert.deepEqual(names.map(name => [...result.effectiveRights(name)][5]), actual);
+		assert.deepEqual([visits, rows], [objects.length * names.length, objects.length * names.length]);
+		cancelled = true;
+		assert.throws(() => result.effectiveRight('Catalog.5', 'Read'), /Отмена/u);
+		assert.throws(() => [...result.effectiveRights('Read')], /Отмена/u);
+	});
+
 	test('#53: пробел DefinedType влияет только на применимые права, известная строка сохраняет умолчание', () => {
 		const incomplete = { key: 'role-rights-definitions', reason: 'Не подтверждён состав определяемых типов.' };
 		const partial = { ...data, complete: false, incomplete, rightsByKind: { ...data.rightsByKind, DefinedType: ['Read'] } };

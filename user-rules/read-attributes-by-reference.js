@@ -5,7 +5,7 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.2.1',
+	version: '1.2.2',
 	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['analyzeBsl', 'moduleInfo', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation'],
 	id: 'read-attributes-by-reference',
@@ -45,7 +45,7 @@ const documentation = `Правило проверяет каждый шаг ц�
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.2.1. Для известных необъектных модулей пропущен запрос владельца.`;
+const changes = `Версия 1.2.2. Записи и ранние выходы в циклах и попытках определяются без повторного обхода токенов.`;
 //#endregion
 
 //#region Типы значений и менеджеры
@@ -146,6 +146,18 @@ function clearStructures(environment) {
 //#endregion
 
 //#region Границы выражений и ветвей
+/** @param {{ position: number }[]} events @param {number} start */
+function lowerBound(events, start) {
+	let low = 0;
+	let high = events.length;
+	while (low < high) {
+		const middle = Math.floor((low + high) / 2);
+		if (events[middle].position < start) { low = middle + 1; }
+		else { high = middle; }
+	}
+	return low;
+}
+
 /**
  * @param {import('../docs/code-style-authoring/code-style').BslModel} model
  * @param {() => void} checkCancellation
@@ -162,9 +174,17 @@ function indexTokens(model, checkCancellation) {
 	const close = new Map();
 	/** @type {[number, string][]} */
 	const stack = [];
+	/** @type {{ position: number, name?: string }[] | undefined} */
+	let writes;
+	/** @type {{ position: number }[] | undefined} */
+	let exits;
 
 	for (const body of bodies) {
 		checkCancellation();
+		if (!writes && (body.kind === 'for' || body.kind === 'while' || body.kind === 'try')) {
+			writes = [];
+			exits = [];
+		}
 		indices.set(body.headerStart, undefined);
 		indices.set(body.headerEnd, undefined);
 		indices.set(body.boundary, undefined);
@@ -172,6 +192,21 @@ function indexTokens(model, checkCancellation) {
 	for (let index = 0; index < codeTokens.length; index++) {
 		checkCancellation();
 		const token = codeTokens[index];
+		if (writes && exits) {
+			if (token.keyword === 'for' && each.has(keyOf(codeTokens[index + 1])) && word(codeTokens[index + 2])) {
+				writes.push({ position: index, name: keyOf(codeTokens[index + 2]) });
+			}
+			if (word(token)) {
+				const previous = codeTokens[index - 1]?.text;
+				const next = codeTokens[index + 1]?.text;
+				const name = keyOf(token);
+				if (next === '=' && previous !== '.' || ['(', ','].includes(previous) && [')', ','].includes(next)) {
+					writes.push({ position: index, name });
+				}
+				if (next === '(' && !filled.has(name)) { writes.push({ position: index }); }
+				if (earlyLoopExit.has(name) && previous !== '.') { exits.push({ position: index }); }
+			}
+		}
 		if (indices.has(token)) { indices.set(token, index); }
 		if (token.text === '(' || token.text === '[') { stack.push([index, token.text === '(' ? ')' : ']']); }
 		if (token.text === ')' || token.text === ']') {
@@ -220,7 +255,7 @@ function indexTokens(model, checkCancellation) {
 		});
 		groups.set(groupStart, clauses);
 	}
-	return { groups, close };
+	return { groups, close, writes, exits };
 }
 
 /** @param {Token} first @param {Token} last */
@@ -251,7 +286,7 @@ async function check(context) {
 
 	const { model } = result;
 	const tokens = model.codeTokens;
-	const { groups, close } = indexTokens(model, checkCancellation);
+	const { groups, close, writes, exits } = indexTokens(model, checkCancellation);
 	/** @type {import('../docs/code-style-authoring/code-style').RuleIssue[]} */
 	const issues = [];
 	/** @type {Map<string, {code: string, reason: string}>} */
@@ -588,19 +623,15 @@ async function check(context) {
 	/** @param {number} start @param {number} end @param {Environment} incoming */
 	function withoutAssignments(start, end, incoming) {
 		const environment = new Map(incoming);
-		for (let index = start; index < end; index++) {
-			checkCancellation();
-			const previous = tokens[index - 1]?.text;
-			const next = tokens[index + 1]?.text;
-			if (tokens[index].keyword === 'for' && each.has(keyOf(tokens[index + 1])) && word(tokens[index + 2])) {
-				environment.set(keyOf(tokens[index + 2]), undefined);
-			}
-			if (word(tokens[index]) && (next === '=' && previous !== '.' ||
-				['(', ','].includes(previous) && [')', ','].includes(next))) {
-				environment.set(keyOf(tokens[index]), undefined);
-			}
-			if (next === '(' && word(tokens[index]) && !filled.has(keyOf(tokens[index]))) {
-				for (const name of globals) { environment.set(name, undefined); }
+		if (writes) {
+			for (let index = lowerBound(writes, start); index < writes.length && writes[index].position < end; index++) {
+				checkCancellation();
+				const write = writes[index];
+				if (write.name !== undefined) {
+					environment.set(write.name, undefined);
+				} else {
+					for (const name of globals) { environment.set(name, undefined); }
+				}
 			}
 		}
 		clearStructures(environment);
@@ -625,12 +656,9 @@ async function check(context) {
 	//#region Обход модуля
 	/** @param {Clause} clause */
 	function hasEarlyExit(clause) {
-		for (let index = clause.content; index < clause.end; index++) {
-			checkCancellation();
-			const token = tokens[index];
-			if (word(token) && earlyLoopExit.has(keyOf(token)) && tokens[index - 1]?.text !== '.') { return true; }
-		}
-		return false;
+		checkCancellation();
+		const exit = exits?.[lowerBound(exits, clause.content)];
+		return exit !== undefined && exit.position < clause.end;
 	}
 
 	/** @type {Environment} */
