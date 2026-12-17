@@ -137,7 +137,7 @@ export function queryLayer(value: unknown, names: QueryMetadataNames, expectedOb
 			for (const entry of entries) {
 				if (!record(entry)) { continue; }
 				if (!entry.name || !entry.kind || typeof entry.name === 'string' && !entry.name.trim() ||
-					entry.nameEn != null && (typeof entry.nameEn !== 'string' || !entry.nameEn.trim())) { complete = false; }
+					entry.nameEn !== null && entry.nameEn !== undefined && (typeof entry.nameEn !== 'string' || !entry.nameEn.trim())) { complete = false; }
 				typed.push(entry);
 			}
 		}
@@ -149,7 +149,7 @@ export function queryLayer(value: unknown, names: QueryMetadataNames, expectedOb
 		const definitions = new Map<string, Definition>();
 		let hidden = false;
 		for (const { type } of typed) {
-			if (type != null && hiddenType(type, definitions)) { hidden = true; }
+			if (type !== null && type !== undefined && hiddenType(type, definitions)) { hidden = true; }
 		}
 		return facts = { definitions: [...definitions.values()], hidden: hidden || !confirmedCompositions(raw, definitions) };
 	};
