@@ -86,7 +86,8 @@ export class CodeStyleService implements vscode.Disposable {
 
 	constructor(
 		context: vscode.ExtensionContext,
-		private readonly pool = new WorkerPool(vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'worker.js').fsPath),
+		private readonly pool = new WorkerPool(vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'worker.js').fsPath,
+			undefined, undefined, vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'dispatcher.js').fsPath),
 		publishToProblems: boolean = PUBLISH_TO_PROBLEMS,
 		git: CheckModeGit = new GitStatusProvider(),
 	) {

@@ -1,8 +1,9 @@
 import { AsyncResource } from 'node:async_hooks';
-import { Worker } from 'node:worker_threads';
+import { DispatchClient } from './dispatchClient';
+import { Worker, MessageChannel } from 'node:worker_threads';
 import type { CancellationToken, Disposable } from 'vscode';
 import type { ExecuteTarget, RequestSource, WorkerResult } from '../core/requests/targetData';
-import type { Assignment, HostMessage, WorkerIdentity, WorkerMessage, WorkerTiming } from './workerProtocol';
+import type { ExpectedTarget, Assignment, HostMessage, WorkerIdentity, WorkerMessage, WorkerTiming } from './workerProtocol';
 import { restoreResult, validBslRead, validRequest, validResultPairs } from './workerProtocol';
 
 export const WORKER_COUNT = 4;
@@ -22,7 +23,7 @@ export interface WorkerMeasurement extends WorkerTiming {
 }
 interface ActiveTask {
 	readonly id: number;
-	readonly message: (msg: Exclude<WorkerMessage, { type: 'ready' }>) => void;
+	readonly message: (msg: Exclude<WorkerMessage, { type: 'ready' | 'started' }>) => void;
 	readonly stop: (error: WorkerPoolError) => void;
 }
 interface Instance {
@@ -40,6 +41,12 @@ export class WorkerPool {
 	private readonly generation = ++nextGeneration;
 	private nextInstance = 0;
 	private nextTask = 0;
+	readonly dispatcher?: DispatchClient;
+	private dispatcherClosed?: Promise<number>;
+	private readonly pending = new Map<number, {
+		bind(instance: Instance, msg: Extract<WorkerMessage, { type: 'started' }>): void;
+		reject(error?: string): void;
+	}>();
 	private readonly slots: { instance?: Instance; retried: boolean }[];
 	private readonly listeners = new Set<() => void>();
 	private readonly operations = new Set<Promise<WorkerResult>>();
@@ -48,7 +55,14 @@ export class WorkerPool {
 	private closing?: Promise<void>;
 
 	constructor(private readonly entryPath: string, count = WORKER_COUNT,
-		private readonly observe?: (sample: WorkerMeasurement) => void) {
+		private readonly observe?: (sample: WorkerMeasurement) => void, dispatcherPath?: string) {
+		if (dispatcherPath) {
+			this.dispatcher = new DispatchClient(dispatcherPath, error => this.disable(error),
+				(id, error) => this.pending.get(id)?.reject(error), id => {
+					const slot = this.slots.find(slot => slot.instance?.identity.workerInstanceId === id);
+					slot?.instance?.stop(failed('Канал диспетчера Worker закрыт.'));
+				});
+		}
 		if (!Number.isSafeInteger(count) || count < 1) { throw new RangeError('Некорректный размер пула Worker.'); }
 		this.slots = Array.from({ length: count }, () => ({ retried: false }));
 	}
@@ -80,7 +94,9 @@ export class WorkerPool {
 	private async spawn(index: number): Promise<void> {
 		const slot = this.slots[index];
 		const identity = { generation: this.generation, workerInstanceId: ++this.nextInstance };
-		const worker = new Worker(this.entryPath, { execArgv: [], workerData: identity });
+		const channel = this.dispatcher && new MessageChannel();
+		const worker = new Worker(this.entryPath, { execArgv: [], workerData: channel ? { ...identity, dispatchPort: channel.port1 } : identity,
+			transferList: channel ? [channel.port1] : [] });
 		let close!: () => void;
 		const closed = new Promise<void>(resolve => { close = resolve; });
 		await new Promise<void>((resolve, reject) => {
@@ -107,8 +123,15 @@ export class WorkerPool {
 					if (msg.type === 'ready' && !didStart) {
 						clearTimeout(timer);
 						didStart = instance.ready = true;
+						if (channel) { this.dispatcher!.send({ type: 'worker', identity, port: channel.port2 }); }
 						resolve();
 						this.changed();
+					} else if (msg.type === 'started') {
+						const bind = this.pending.get(msg.operationId)?.bind;
+						if (!bind || !instance.ready || instance.active || !Number.isSafeInteger(msg.taskId) || msg.taskId <= instance.lastTaskId) {
+							throw new Error('Неизвестное назначение Worker.');
+						}
+						bind(instance, msg);
 					} else if (msg.type === 'sourceRequest' || msg.type === 'result') {
 						if (!Number.isSafeInteger(msg.taskId) || msg.taskId < 1 || msg.taskId > instance.lastTaskId) {
 							throw new Error('Неизвестное назначение Worker.');
@@ -124,12 +147,15 @@ export class WorkerPool {
 				const reason = stopping ?? failed('Worker завершился до результата (' + code + ').');
 				instance.ready = false;
 				instance.active?.stop(reason);
+				this.dispatcher?.send({ type: 'exit', workerInstanceId: identity.workerInstanceId });
 				if (!didStart) { reject(reason); }
 				slot.instance = undefined;
 				close();
 				if (this.unavailable) { return; }
 				if (!didStart) { this.disable(reason); return; }
-				if (reason.code !== 'cancelled') {
+				if (reason.code === 'cancelled' && this.dispatcher) {
+					void this.spawn(index).catch(error => this.disable(error));
+				} else if (reason.code !== 'cancelled') {
 					if (slot.retried) { this.disable(reason); return; }
 					slot.retried = true;
 					void this.spawn(index).catch(error => this.disable(error));
@@ -140,13 +166,26 @@ export class WorkerPool {
 	}
 
 	execute(task: ExecuteTarget, token: CancellationToken, ruleToken: (id: string) => CancellationToken,
-		source: RequestSource): Promise<WorkerResult> {
+		source: RequestSource, admittedOperation?: number): Promise<WorkerResult> {
+		// Validation retains the original descriptor and rules, never the prefetched payload.
+		const { target, runId, project, rules, sourceVersion, targetUri, bslInput } = task;
+		return this.submit({ target, runId, project, rules, sourceVersion, targetUri, bslInput },
+			token, ruleToken, source, admittedOperation, task);
+	}
+
+	submit(task: ExpectedTarget, token: CancellationToken, ruleToken: (id: string) => CancellationToken,
+		source: RequestSource, admittedOperation?: number, prepared?: ExecuteTarget): Promise<WorkerResult> {
 		if (this.unavailable) { return Promise.reject(this.unavailable); }
-		const slot = this.slots.find(({ instance }) => instance?.ready && !instance.active);
-		const instance = slot?.instance;
-		if (!slot || !instance) { return Promise.reject(failed('Нет свободного Worker.')); }
-		const assignment: Assignment = { ...instance.identity, taskId: ++this.nextTask };
-		instance.lastTaskId = assignment.taskId;
+		const dispatcher = this.dispatcher;
+		const operationId = admittedOperation ?? dispatcher?.nextId();
+		let instance!: Instance, assignment!: Assignment;
+		if (!dispatcher) {
+			const slot = this.slots.find(({ instance }) => instance?.ready && !instance.active);
+			if (!slot?.instance) { return Promise.reject(failed('Нет свободного Worker.')); }
+			instance = slot.instance;
+			assignment = { ...instance.identity, taskId: ++this.nextTask };
+			instance.lastTaskId = assignment.taskId;
+		} else { void this.start().catch(error => this.disable(error)); }
 		const flags = new Int32Array(new SharedArrayBuffer((1 + task.rules.length) * Int32Array.BYTES_PER_ELEMENT));
 		const tokens = task.rules.map(rule => ruleToken(rule.id));
 		const ids = new Map(task.rules.map(rule => [rule.id, rule]));
@@ -158,7 +197,8 @@ export class WorkerPool {
 		let sent = false;
 		let lastRequestId = 0;
 		let decodeState: 'pending' | 'read' | 'failed' | undefined;
-		const active = () => instance.active?.id === assignment.taskId;
+		let finished = false;
+		const active = () => !finished && (!instance || instance.active?.id === assignment.taskId);
 		const post = (msg: HostMessage) => {
 			try { instance.worker.postMessage(msg); } catch (error) { instance.stop(failed(error)); }
 		};
@@ -195,7 +235,10 @@ export class WorkerPool {
 			if (!active()) { return; }
 			tokens.forEach((t, i) => { if (t.isCancellationRequested) { Atomics.store(flags, i + 1, 1); } });
 			if (token.isCancellationRequested || tokens.every(t => t.isCancellationRequested)) { Atomics.store(flags, 0, 1); }
-			if (!sent) { return; }
+			if (!sent) {
+				if (dispatcher && Atomics.load(flags, 0)) { dispatcher.send({ type: 'cancel', operationId: operationId! }); }
+				return;
+			}
 			post({ ...assignment, type: 'cancel' });
 			if (Atomics.load(flags, 0) && !timer && active()) {
 				timer = setTimeout(() => { if (active()) { instance.stop(cancelled()); } }, CANCEL_GRACE_MS);
@@ -207,12 +250,20 @@ export class WorkerPool {
 				if (!active()) { return; }
 				clearTimeout(timer);
 				for (const sub of subscriptions) { sub.dispose(); }
-				instance.active = undefined;
+				finished = true;
+				if (dispatcher) {
+					this.pending.delete(operationId!);
+					if (sent && !stoppedWorker) {
+						dispatcher.send({ type: 'finish', operationId: operationId!, workerInstanceId: instance.identity.workerInstanceId,
+							taskId: assignment.taskId });
+					}
+				}
+				if (instance) { instance.active = undefined; }
 				const outcome = Atomics.load(flags, 0) ? cancelled() : error;
 				if (outcome) { reject(outcome); } else { resolve(result!); }
 				this.changed();
 			};
-			instance.active = { id: assignment.taskId, stop: error => {
+			const context: ActiveTask = { get id() { return assignment.taskId; }, stop: error => {
 				stoppedWorker = instance.closed;
 				finish(error);
 			}, message: msg => {
@@ -226,14 +277,48 @@ export class WorkerPool {
 					resource.runInAsyncScope(this.observe, undefined, { ...msg.timing, runId: task.runId,
 						targetKey: task.target.targetKey, roundTripMs: performance.now() - started });
 				}
-				slot.retried = false;
+				this.slots.find(slot => slot.instance === instance)!.retried = false;
 				finish(undefined, result);
 			} };
+			if (dispatcher) {
+				const bind = (worker: Instance, msg: Extract<WorkerMessage, { type: 'started' }>) => {
+					const assigned = new Set<string>();
+					for (const ref of msg.rules) {
+						const expected = ids.get(ref.id);
+						if (!expected || assigned.has(ref.id) || expected.definitionRevision !== ref.definitionRevision ||
+							expected.settings.revision !== ref.settingsRevision) { throw new Error('Неверное правило Worker.'); }
+						assigned.add(ref.id);
+					}
+					if (!assigned.size) { throw new Error('Нет правил Worker.'); }
+					task.rules.forEach((rule, i) => {
+						if (!assigned.has(rule.id)) {
+							if (!Atomics.load(flags, i + 1)) { throw new Error('Пропущено правило Worker.'); }
+							ids.delete(rule.id);
+						}
+					});
+					this.pending.delete(operationId!);
+					instance = worker;
+					assignment = { ...instance.identity, taskId: msg.taskId };
+					instance.lastTaskId = msg.taskId;
+					instance.active = context;
+					sent = true;
+					if (flags.some(Boolean)) { refreshCancellation(); }
+				};
+				this.pending.set(operationId!, { bind, reject: error => finish(error ? failed(error) : cancelled()) });
+			} else { instance.active = context; }
 			for (const t of new Set([token, ...tokens])) { subscriptions.push(t.onCancellationRequested(refreshCancellation)); }
 			refreshCancellation();
 			if (Atomics.load(flags, 0)) { finish(cancelled()); return; }
+			if (dispatcher) {
+				const common = { operationId: operationId!, flags: flags.buffer as SharedArrayBuffer, measure: !!this.observe };
+				dispatcher.send(prepared
+					? { ...common, type: 'ready', task: prepared }
+					: { ...common, type: 'bind', ids: [...ids.keys()], fsPath: task.bslInput!.fsPath, targetUri: task.targetUri });
+				prepared = undefined;
+				return;
+			}
 			sent = true;
-			post({ ...assignment, type: 'execute', task, flags: flags.buffer, measure: !!this.observe });
+			post({ ...assignment, type: 'execute', task: prepared!, flags: flags.buffer, measure: !!this.observe });
 		}).finally(async () => {
 			await Promise.allSettled([...reads, stoppedWorker]);
 			resource.emitDestroy();
@@ -253,6 +338,8 @@ export class WorkerPool {
 	private disable(reason: unknown): WorkerPoolError {
 		if (!this.unavailable) {
 			this.unavailable = new WorkerPoolError('workerUnavailable', reason instanceof Error ? reason.message : String(reason));
+			this.dispatcherClosed = this.dispatcher?.stop(this.unavailable);
+			for (const entry of this.pending.values()) { entry.reject(this.unavailable.message); }
 			for (const { instance } of this.slots) { instance?.stop(this.unavailable); }
 			this.changed();
 		}
@@ -262,7 +349,7 @@ export class WorkerPool {
 		if (!this.closing) {
 			this.disable('Пул Worker закрыт.');
 			this.listeners.clear();
-			this.closing = Promise.allSettled([...this.slots.map(slot => slot.instance?.closed), ...this.operations]).then(() => {});
+			this.closing = Promise.allSettled([this.dispatcherClosed, ...this.slots.map(slot => slot.instance?.closed), ...this.operations]).then(() => {});
 		}
 		return this.closing;
 	}

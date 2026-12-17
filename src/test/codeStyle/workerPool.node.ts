@@ -9,6 +9,8 @@ import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import type { CancellationToken } from 'vscode';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
+import { ScanWorkQueue } from '../../features/codeStyle/core/scanWorkQueue';
+import type { DispatchMessage } from '../../features/codeStyle/workers/dispatcherProtocol';
 import { KnownBatch } from '../../features/codeStyle/core/requests/knownBatch';
 import { validRequest } from '../../features/codeStyle/workers/workerProtocol';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
@@ -81,6 +83,101 @@ function open(t: TestContext, count: number, entry = workerEntry, observe?: (sam
 function valueOf({ pairs }: WorkerResult): { threadId: number; start: number; end: number; total: number } {
 	assert.equal(pairs[0].status, 'completed', pairs[0].error?.message ?? 'worker result');
 	return JSON.parse(pairs[0].issues[0].message);
+}
+
+function dispatchedPool(t: TestContext, count: number, entry = workerEntry) {
+	const pool = new WorkerPool(entry, count, undefined, path.join(path.dirname(workerEntry), 'dispatcher.js'));
+	t.after(() => pool.dispose());
+	return pool;
+}
+
+test('#80: overlapping host operations share a fair dispatcher and the smallest active limit', async t => {
+	const pool = dispatchedPool(t, 1);
+	const queue = new ScanWorkQueue(pool);
+	t.after(() => queue.dispose());
+	const order: string[] = [];
+	const run = (name: string, limit: number) => queue.run(name, name.startsWith('m') ? 'metadata' : 'bsl',
+		limit, never, async () => { order.push(name); });
+	let release!: () => void;
+	const held = new Promise<void>(resolve => { release = resolve; });
+	const first = queue.run('one', 'bsl', 1, never, () => held);
+	const jobs = [run('b1', 8), run('b2', 8), run('m1', 1), run('m2', 1)];
+	const id = pool.dispatcher!.nextId();
+	pool.dispatcher!.send({ type: 'plan', id, plan: { ...task, limit: 8 } });
+	const barrier = pool.dispatcher!.open(id, async () => assert.fail(), () => {});
+	barrier.send({ type: 'end' });
+	await barrier.drained;
+	pool.dispatcher!.send({ type: 'forget', id });
+	assert.deepEqual(order, []);
+	release();
+	await Promise.all([first, ...jobs]);
+	assert.deepEqual(order, ['m1', 'b1', 'm2', 'b2']);
+});
+
+test('#80: one dispatcher sends prepared jobs, drops queued cancellations and filters rules at assignment',
+	{ timeout: 15_000 }, async t => {
+		const dir = await tempDir(t);
+		const entry = path.join(dir, 'count.cjs'), log = path.join(dir, 'commands');
+		await fs.writeFile(entry, `require('node:worker_threads').workerData.dispatchPort.on('message', msg =>
+			require('node:fs').appendFileSync(${JSON.stringify(log)}, msg.task.runId + '\\n'));
+			require(${JSON.stringify(workerEntry)});`);
+		const post = Worker.prototype.postMessage;
+		const ready: string[] = [];
+		let direct = 0;
+		t.mock.method(Worker.prototype, 'postMessage', function (this: Worker, msg: HostMessage | DispatchMessage) {
+			if (msg.type === 'ready') { ready.push(msg.task.runId); }
+			if (msg.type === 'execute') { direct++; }
+			return Reflect.apply(post, this, arguments);
+		});
+		const pool = dispatchedPool(t, 4, entry);
+		await pool.start();
+		const lock = new Int32Array(new SharedArrayBuffer(8));
+		const holders = Array.from({ length: 4 }, (_, i) => pool.execute({ ...task, runId: String(i) }, never, () => never,
+			async () => ({ ...snapshot, dto: { kind: 'probe', internalName: 'barrier', barrier: lock.buffer } })));
+		await waitForCount(lock, 4);
+		const cancelled = cancellation(), removed = cancellation();
+		const skipped = pool.execute({ ...task, runId: 'skip' }, cancelled.token, () => never, async () => snapshot);
+		cancelled.cancel();
+		await assert.rejects(skipped, { code: 'cancelled' });
+		const bsl = pool.execute({ ...task, runId: 'bsl', rules: [{ ...ref, id: 'removed' }, ref] },
+			never, id => id === 'removed' ? removed.token : never, async () => snapshot);
+		const meta = pool.execute({ ...task, runId: 'meta', target: { ...task.target, sourceKind: 'metadata' } },
+			never, () => never, async () => ({ ...snapshot, kind: 'metadata' }));
+		removed.cancel();
+		Atomics.store(lock, 1, 1);
+		Atomics.notify(lock, 1);
+		assert.equal(new Set((await Promise.all(holders)).map(result => valueOf(result).threadId)).size, 4);
+		for (const result of await Promise.all([bsl, meta])) {
+			assert.equal(result.pairs.length, 1);
+			valueOf(result);
+		}
+		assert.deepEqual(ready, ['0', '1', '2', '3', 'skip', 'bsl', 'meta']);
+		assert.equal(direct, 0);
+		assert.deepEqual((await fs.readFile(log, 'utf8')).trim().split('\n').sort(), ['0', '1', '2', '3', 'bsl', 'meta']);
+		assert.equal(pool['pending'].size, 0);
+	});
+
+for (const failure of ['exit', 'port close']) {
+	test('#80: ' + failure + ' before started rejects only that reservation and never retries it',
+		{ timeout: 15_000 }, t => checkLostAssignment(t, failure));
+}
+
+async function checkLostAssignment(t: TestContext, failure: string) {
+	const file = path.join(await tempDir(t), 'early-exit.cjs');
+	await fs.writeFile(file, `const { parentPort, workerData: { dispatchPort, ...id } } = require('node:worker_threads');
+		if (id.workerInstanceId === 1) {
+			parentPort.on('message', () => {});
+			dispatchPort.once('message', () => ${failure === 'exit' ? 'process.exit(1)' : 'dispatchPort.close()'});
+			parentPort.postMessage({ ...id, type: 'ready' });
+		} else { require(${JSON.stringify(workerEntry)}); }`);
+	const pool = dispatchedPool(t, 1, file);
+	await pool.start();
+	const first = pool.execute(task, never, () => never, async () => snapshot);
+	const next = pool.execute(task, never, () => never, async () => snapshot);
+	await assert.rejects(first, { code: 'workerFailed' });
+	pool.dispatcher!.send({ type: 'exit', workerInstanceId: 1 });
+	valueOf(await next);
+	assert.equal(pool['pending'].size, 0);
 }
 
 test('ID-039-06-0002: standalone author template uses each project’s UTF-16 limit in Worker and Host', { timeout: 10_000 }, async t => {

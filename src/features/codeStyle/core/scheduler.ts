@@ -253,6 +253,12 @@ export class ScanScheduler implements vscode.Disposable {
 		this.pending.set(key, entry);
 		this.flushAt(key, entry, Math.min(entry.due ?? Infinity, target.due));
 	}
+	revokeBsl(targetKey: string, reason: 'dirtySource' | 'staleSource') {
+		this.planner.revokeBsl?.({ kind: 'target', targetKey, reason });
+	}
+	updateBsl(...args: Parameters<ScanPlanner['updateBsl']>) {
+		return this.planner.updateBsl?.(...args);
+	}
 	schedule(root: string, uri?: string, ruleIds?: readonly string[], sourceKinds?: readonly SourceKind[], sourceKeys?: readonly string[]): void {
 		this.scheduleScope({ projectRoot: root, mode: uri ? 'partial' : 'full',
 			files: uri ? [uri] : undefined, ruleIds, sourceKinds, ...(sourceKeys && { sourceKeys }) });
@@ -336,6 +342,7 @@ export class ScanScheduler implements vscode.Disposable {
 		for (const job of stop) { job.source.cancel(); }
 		for (const job of mixed) {
 			for (const id of cancelled) { job.ruleSources.getOrCompute(id).cancel(); }
+			this.planner.revokeBsl?.({ kind: 'rules', runId: job.runId, ids: [...cancelled] });
 		}
 	}
 	cancelProject(projectKey: string, backgroundOnly: boolean | 'oldScope' = false): void {

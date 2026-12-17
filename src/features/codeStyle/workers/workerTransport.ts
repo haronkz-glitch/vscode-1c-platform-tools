@@ -30,7 +30,8 @@ class FlagToken implements CancellationToken {
 
 export function serveWorker(execute: Execute, invalidate: (id: string, revision: number) => void): void {
 	const port = parentPort!;
-	const identity: WorkerIdentity = workerData;
+	const { dispatchPort, generation, workerInstanceId } = workerData;
+	const identity: WorkerIdentity = { generation, workerInstanceId };
 	const post = (message: WorkerMessage) => port.postMessage(message);
 	let current: { id: number; cancel(): void; respond(message: Extract<HostMessage, { type: 'sourceResponse' }>): void } | undefined;
 	const invalidations: { id: string; revision: number }[] = [];
@@ -40,9 +41,13 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 		const { task, taskId } = msg;
 		if (!validBslInput(task)) { throw new Error('Некорректный план чтения BSL.'); }
 		const assignment: Assignment = { ...identity, taskId };
+		if (dispatchPort) {
+			post({ ...assignment, type: 'started', operationId: msg.operationId!,
+				rules: task.rules.map(({ id, definitionRevision, settings }) => ({ id, definitionRevision, settingsRevision: settings.revision })) });
+		}
 		const flags = new Int32Array(msg.flags);
 		const targetToken = new FlagToken(flags);
-		const tokens = new Map(task.rules.map((rule, index) => [rule.id, new FlagToken(flags, index + 1)]));
+		const tokens = new Map(task.rules.map((rule, index) => [rule.id, new FlagToken(flags, msg.indices?.[index] ?? index + 1)]));
 		const pending = new Map<number, { decode: boolean; resolve(value: SourceValue): void; reject(error: Error): void }>();
 		const reads = new Set<Promise<SourceValue>>();
 		let seq = 0;
@@ -104,7 +109,7 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			for (const token of tokens.values()) { token.clear(); }
 		}
 	};
-	port.on('message', (msg: HostMessage) => {
+	const receive = (msg: HostMessage) => {
 		if (!msg || msg.generation !== identity.generation || msg.workerInstanceId !== identity.workerInstanceId) {
 			throw new Error('Неверный идентификатор Worker.');
 		}
@@ -121,7 +126,11 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 				break;
 			default: throw new Error('Неизвестное сообщение Extension Host.');
 		}
-	});
+	};
+	port.on('message', receive);
+	dispatchPort?.on('message', receive);
+	dispatchPort?.on('messageerror', (error: Error) => { throw error; });
+	dispatchPort?.on('close', () => { throw new Error('Канал диспетчера закрыт.'); });
 	port.on('messageerror', error => { throw error; });
 	post({ ...identity, type: 'ready' });
 }

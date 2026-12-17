@@ -30,6 +30,7 @@ class SourceInputs {
 	readonly paths;
 	readonly surveys = new Map<string, Survey>();
 	readonly schemas = createSourceCache<string, Promise<string>>();
+	readonly updated = new WeakSet<TargetDescriptor>();
 	readonly descriptors = new WeakMap<TargetDescriptor, ResolvedSourcePath>();
 	readonly roots = new Map<string, ResolvedSourcePath>();
 	readonly admitted = new Map<string, ResolvedSourcePath>();
@@ -203,7 +204,8 @@ export class TargetInputs {
 		const generation = this.capture(uri);
 		const source = candidate.source!;
 		const survey = this.sources.survey(source);
-		const current = survey?.versions.get(candidate.key) ?? this.sources.modules.get(candidate.key);
+		const current = uri === this.targetUri && this.sources.updated.has(this.target)
+			? this.target.sourceVersion : survey?.versions.get(candidate.key) ?? this.sources.modules.get(candidate.key);
 		if (current !== undefined && current !== value) { stale(); }
 		const changed = this.sources.changed?.(uri);
 		if (changed !== undefined && changed !== value) { stale(); }

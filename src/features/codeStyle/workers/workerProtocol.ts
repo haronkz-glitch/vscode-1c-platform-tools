@@ -17,6 +17,8 @@ export interface WorkerIdentity {
 export interface Assignment extends WorkerIdentity {
 	readonly taskId: number;
 }
+export type ExpectedTarget = Pick<ExecuteTarget, 'project' | 'runId' | 'target' | 'targetUri' | 'sourceVersion' | 'rules'> &
+	{ bslInput?: Pick<NonNullable<ExecuteTarget['bslInput']>, 'fsPath'> };
 type RuleMap = ReadonlyMap<string, ExecuteTarget['rules'][number]>;
 interface CompactResult {
 	readonly pairs: readonly WorkerPair<CompactIssue>[];
@@ -26,7 +28,7 @@ export type Execute = (task: ExecuteTarget, token: CancellationToken,
 	ruleToken: (id: string) => CancellationToken, source: RequestSource, bslTiming?: WorkerBslTiming) => Promise<CompactResult>;
 
 export type HostMessage =
-	| (Assignment & { type: 'execute'; task: ExecuteTarget; flags: SharedArrayBuffer; measure: boolean })
+	| (Assignment & { type: 'execute'; operationId?: number; indices?: number[]; task: ExecuteTarget; flags: SharedArrayBuffer; measure: boolean })
 	| (Assignment & { type: 'cancel' })
 	| (Assignment & { type: 'sourceResponse'; requestId: number } & (
 		{ ok: true; value: SourceValue } | { ok: false; error: { code: string; message: string } }))
@@ -49,6 +51,7 @@ export interface WorkerTiming extends Readonly<WorkerBslTiming> {
 	readonly heapUsed: number;
 }
 export type WorkerMessage =
+	| (Assignment & { type: 'started'; operationId: number; rules: { id: string; definitionRevision: number; settingsRevision: string }[] })
 	| (WorkerIdentity & { type: 'ready' })
 	| (Assignment & { type: 'sourceRequest'; ruleId: string; requestId: number; request: SourceRequest })
 	| (Assignment & CompactResult & { type: 'result'; targetKey: string; projectKey: string; sourceKey: string;
@@ -66,7 +69,7 @@ export function validBslInput(task: ExecuteTarget): boolean {
 		input.prefetchTarget === task.rules.some(ref => ref.prefetchBslTarget === true));
 }
 
-export function validBslRead(task: ExecuteTarget, result: Pick<WorkerResult, 'bslRead'>): boolean {
+export function validBslRead(task: ExpectedTarget, result: Pick<WorkerResult, 'bslRead'>): boolean {
 	if (!task.bslInput) { return !('bslRead' in result); }
 	const receipt: WorkerBslReadReceipt | undefined = result.bslRead;
 	if (!receipt || typeof receipt !== 'object') { return false; }
@@ -77,7 +80,7 @@ export function validBslRead(task: ExecuteTarget, result: Pick<WorkerResult, 'bs
 		(receipt.state === 'failed' && size === 4 && typeof receipt.code === 'string' && receipt.code.length > 0);
 }
 
-export function validResultPairs(task: ExecuteTarget, msg: Extract<WorkerMessage, { type: 'result' }>,
+export function validResultPairs(task: ExpectedTarget, msg: Extract<WorkerMessage, { type: 'result' }>,
 	ids: RuleMap): boolean {
 	return msg.projectKey === task.project.key && msg.targetKey === task.target.targetKey &&
 		msg.sourceKey === task.target.sourceKey && Array.isArray(msg.pairs) && msg.pairs.length === ids.size &&
@@ -107,7 +110,7 @@ function validCompactIssue(issue: CompactIssue): boolean {
 			'sourceKey' in issue || 'targetKey' in issue || 'sourceKind' in issue || 'sourceVersion' in issue);
 }
 
-export function restoreResult(task: ExecuteTarget, { pairs, bslRead }: CompactResult, ids: RuleMap): WorkerResult {
+export function restoreResult(task: ExpectedTarget, { pairs, bslRead }: CompactResult, ids: RuleMap): WorkerResult {
 	for (const pair of pairs) {
 		if (!pair.issues.length) { continue; }
 		const { settings } = ids.get(pair.ruleId)!;

@@ -5,24 +5,29 @@ const path = require('node:path');
 
 const files = {
 	'core/scanPlanner': ({ before, replace, promise }) => {
-		promise('iterator.next', 'enumerate.bsl.next');
 		promise('provider.enumerate', 'enumerate.metadata');
-		before('inventory = step.value;', "P.mark('inventory');");
-		before('batch = step.value;', "P.mark('batch');");
 		replace("case 'retry':", "case 'retry': P.count('inventoryRetry');");
 		before('const execution: WorkerExecution', 'const preparing = P.time();');
 		replace('dispatch: (targetToken, execute) => this.work.ready(target.sourceKind, targetToken, execute)',
 			"dispatch: (targetToken, execute) => { P.span('prepare', preparing); return this.work.ready(target.sourceKind, targetToken, execute); }");
 	},
-	'core/scanWorkQueue': ({ before }) => {
-		before('const work: Work = {', 'const queued = P.time();');
-		before('if (limit !== undefined) { this.active.set', "P.span(limit === undefined ? 'queue.ready' : 'queue.run', queued);");
+	'core/bslProducer': ({ before, promise }) => {
+		promise('iterator.next', 'enumerate.bsl.next');
+		before('inventory = step.value;', "P.mark('inventory');");
+		before('const entries: Entry[]', "P.mark('batch');");
+	},
+	'workers/dispatcher': ({ before }) => {
+		before('const attempts =', 'const readyAt = new Map(), requestedAt = new Map();');
+		before('prepared.add(', 'readyAt.set(msg.operationId, P.time());');
+		before('slot.current = assignment;', "P.span('queue.ready', readyAt.get(operationId)); readyAt.delete(operationId); P.msg('assign', assignment, task.target.sourceKind);");
+		before('slot.port.postMessage(', "P.msg('send', assignment);");
+		before('waiting.add(msg.kind', 'requestedAt.set(msg.operationId, P.time());');
+		before("reply({ type: 'admit'", "P.span('queue.run', requestedAt.get(operationId)); requestedAt.delete(operationId);");
+		before('scan.waiting.set(', "P.peak('bsl.backlog', scan.waiting.size + 1);");
 	},
 	'workers/workerPool': ({ before }) => {
 		before('const worker = new Worker', "P.msg('spawn', identity);");
 		before('didStart = instance.ready', "P.msg('ready', identity);");
-		before('instance.lastTaskId = assignment.taskId;', "P.msg('assign', assignment, task.target.sourceKind);");
-		before("post({ ...assignment, type: 'execute'", "P.msg('send', assignment);");
 		before('if (instance.active?.id === msg.taskId)', "P.msg(msg.type === 'sourceRequest' ? 'receive' : 'result', msg);");
 		before('post(response);', `P.msg('reply', response, response.ok ?
 			(response.value?.kind === 'knownBatchResult' ? response.value.items.filter(item => !item.ok).map(item => item.code === 'cancelled') : []) :

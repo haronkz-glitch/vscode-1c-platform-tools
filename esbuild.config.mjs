@@ -71,6 +71,12 @@ const workerOptions = {
 	}],
 };
 
+const dispatcherOptions = {
+	...workerOptions,
+	entryPoints: [path.join(__dirname, 'src', 'features', 'codeStyle', 'workers', 'dispatcher.ts')],
+	outfile: path.join(__dirname, 'out', 'codeStyle', 'dispatcher.js'),
+};
+
 const testOptions = {
 	entryPoints: testEntryPoints,
 	bundle: true,
@@ -103,6 +109,7 @@ if (watch) {
 	await extCtx.watch();
 	const workerCtx = await esbuild.context(workerOptions);
 	await workerCtx.watch();
+	await (await esbuild.context(dispatcherOptions)).watch();
 	const erCtx = await esbuild.context(erCanvasOptions);
 	await erCtx.watch();
 	if (testEntryPoints.length > 0) {
@@ -114,6 +121,7 @@ if (watch) {
 } else {
 	await esbuild.build(extensionOptions);
 	await esbuild.build(workerOptions);
+	await esbuild.build(dispatcherOptions);
 	await esbuild.build(erCanvasOptions);
 	if (testEntryPoints.length > 0) {
 		cleanTestBuild();

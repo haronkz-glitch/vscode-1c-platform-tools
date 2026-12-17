@@ -81,8 +81,10 @@ export class TargetSources {
 
 	initialVersion(): Promise<string> { return this.inputs.initialVersion(); }
 
+	markWorkerBslInput(): void { this.workerBsl = {}; }
+
 	issueWorkerBslInput(plan: WorkerBslReadPlan, prefetchTarget: boolean): NonNullable<ExecuteTarget['bslInput']> {
-		this.workerBsl = {};
+		this.markWorkerBslInput();
 		return { ...plan, prefetchTarget };
 	}
 

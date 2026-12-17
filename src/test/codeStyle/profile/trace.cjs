@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const dir = process.env.PROFILE_DIR;
 const hot = JSON.parse(process.env.PROFILE_CONFIG).meta.hot;
-const id = isMainThread ? 0 : workerData.workerInstanceId;
+const id = isMainThread ? 0 : workerData?.workerInstanceId ?? -1;
 const channel = new BroadcastChannel('profile-' + process.pid);
 const cpu = new Session();
 const delay = isMainThread && monitorEventLoopDelay({ resolution: 20 });
@@ -87,7 +87,7 @@ function watchCommit(service, vscode) {
 }
 
 let timer, heap = 0, rss = 0;
-const workers = new Set();
+const workers = new Set([-1]);
 function signal(command) {
 	const pending = new Set(workers);
 	return new Promise((resolve, reject) => {
@@ -108,6 +108,7 @@ function sample() {
 }
 globalThis.profile75 = {
 	time, span, count,
+	peak(name, value) { counters[name] = Math.max(counters[name] ?? 0, value); },
 	mark(name) { events.push([name, time()]); },
 	msg(name, msg, rule, kind, request = msg.requestId) {
 		if (name === 'ready') workers.add(msg.workerInstanceId);

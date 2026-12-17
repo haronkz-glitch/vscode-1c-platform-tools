@@ -12,7 +12,7 @@ const { stopMdSparrowResidents } = require('../../../features/metadata/mdSparrow
 const { createMockExtensionContext } = require('../../fixtures/mocks/vscodeMocks');
 
 const dir = process.env.PROFILE_DIR;
-const { cfg, rules, meta, worker, root } = JSON.parse(process.env.PROFILE_CONFIG);
+const { cfg, rules, meta, worker, dispatcher, root } = JSON.parse(process.env.PROFILE_CONFIG);
 const now = () => process.hrtime.bigint();
 const hash = () => createHash('sha256');
 const pass = meta.hot ? 2 : 1;
@@ -48,9 +48,9 @@ exports.run = async () => {
 	let probe, pool;
 	if (PROFILE_DETAILED) {
 		probe = globalThis.profile75;
-		pool = new WorkerPool(worker, WORKER_COUNT, probe.observe);
+		pool = new WorkerPool(worker, WORKER_COUNT, probe.observe, dispatcher);
 	} else {
-		pool = new WorkerPool(worker, WORKER_COUNT);
+		pool = new WorkerPool(worker, WORKER_COUNT, undefined, dispatcher);
 	}
 	const service = new CodeStyleService(context, pool);
 	let start, first, end;

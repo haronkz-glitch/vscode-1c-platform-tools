@@ -1,7 +1,8 @@
 import * as assert from 'node:assert/strict';
 import * as asyncHooks from 'node:async_hooks';
 import * as vscode from 'vscode';
-import * as targets from '../../features/codeStyle/contracts/targets';
+import type * as targets from '../../features/codeStyle/contracts/targets';
+import * as kindQueues from '../../features/codeStyle/core/kindQueues';
 import { ScanWorkQueue, workCancelled } from '../../features/codeStyle/core/scanWorkQueue';
 import { deferred, token } from './helpers';
 import { loadSubject } from './loadSubject';
@@ -223,7 +224,7 @@ suite('Code Style: общий диспетчер', () => {
 	test('ID-012-06-0018: порции общего pump уступают event loop, один pump запланирован', async () => {
 		const scheduled = new Set<NodeJS.Immediate>();
 		const subject = await loadSubject<typeof import('../../features/codeStyle/core/scanWorkQueue')>('core/scanWorkQueue.ts', {
-			'node:async_hooks': asyncHooks, '../contracts/targets': targets,
+			'node:async_hooks': asyncHooks, './kindQueues': kindQueues,
 		}, {
 			setImmediate: (callback: () => void) => {
 				assert.equal(scheduled.size, 0);

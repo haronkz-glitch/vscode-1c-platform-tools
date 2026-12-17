@@ -134,9 +134,9 @@ function aggregate(dir, data) {
 		map.set(value, (map.get(value) ?? 0) + 1);
 	}
 	let prepared = 0, returned = 0;
-	for (let i = 0; i <= size; i++) {
+	for (let i = -1; i <= size; i++) {
 		const raw = JSON.parse(fs.readFileSync(path.join(dir, 'thread-' + i + '.json'), 'utf8'));
-		cpu[i ? 'Worker' + i : 'Host'] = cpuSummary(raw.profile, i ? bundle : modules(dir, 'host.cjs'));
+		cpu[i < 0 ? 'Dispatcher' : i ? 'Worker' + i : 'Host'] = cpuSummary(raw.profile, i < 0 ? modules(dir, 'dispatcher.cjs') : i ? bundle : modules(dir, 'host.cjs'));
 		for (const [k, v] of Object.entries(raw.counters)) counters[k] = (counters[k] ?? 0) + v;
 		for (const [version, section, n, m] of raw.groups) {
 			frequency(memberGroups, [version, section?.toLowerCase()]);

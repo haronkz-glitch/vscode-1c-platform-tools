@@ -46,14 +46,14 @@ async function bundle(dir, mode) {
 	}
 	const detailed = mode === 'detailed';
 	const probes = detailed && require('./probes.cjs').probes();
-	const worker = path.join(out, 'worker.cjs'), host = path.join(out, 'host.cjs');
+	const worker = path.join(out, 'worker.cjs'), host = path.join(out, 'host.cjs'), dispatcher = path.join(out, 'dispatcher.cjs');
 	const esbuild = require('esbuild');
 	const scenario = await esbuild.transform(read(path.join(__dirname, 'host.cjs')), {
 		minifySyntax: true, define: { PROFILE_DETAILED: String(detailed) }
 	});
-	for (const outfile of [worker, host]) {
+	for (const outfile of [worker, host, dispatcher]) {
 		await esbuild.build({
-			...(outfile === worker ? { entryPoints: ['src/features/codeStyle/workers/workerEntry.ts'] } :
+			...(outfile === dispatcher ? { entryPoints: ['src/features/codeStyle/workers/dispatcher.ts'] } : outfile === worker ? { entryPoints: ['src/features/codeStyle/workers/workerEntry.ts'] } :
 				{ stdin: { contents: scenario.code, resolveDir: __dirname, sourcefile: 'host.cjs' } }),
 			absWorkingDir: root, outfile, bundle: true, platform: 'node',
 			target: 'node20', format: 'cjs', external: ['vscode'], alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
@@ -65,7 +65,7 @@ async function bundle(dir, mode) {
 	const code = read(host);
 	for (const pattern of [/\bMEMORY_LIMIT = 1e4;/, /memory.size >= MEMORY_LIMIT/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
 		/batch.length === BSL_ENUMERATION_BATCH_SIZE/]) assert(pattern.test(code), String(pattern));
-	return { worker, host };
+	return { worker, host, dispatcher };
 }
 
 async function main({ config, mode, dir }) {
@@ -97,7 +97,7 @@ async function main({ config, mode, dir }) {
 			ram: os.totalmem(), java, sparrow, node: process.version, esbuild: require('esbuild').version }
 	};
 	fs.mkdirSync(dir);
-	const { worker, host } = await bundle(dir, mode);
+	const { worker, host, dispatcher } = await bundle(dir, mode);
 	const profile = path.join(dir, 'profile');
 	const values = settings(cfg);
 	fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
@@ -114,7 +114,7 @@ async function main({ config, mode, dir }) {
 	await runTests({ vscodeExecutablePath: cfg.code, extensionDevelopmentPath: dir, extensionTestsPath: host,
 		launchArgs: [cfg.project, '--disable-workspace-trust', '--disable-updates', '--skip-welcome', '--disable-extensions',
 			'--extensions-dir=' + path.join(dir, 'extensions'), '--user-data-dir=' + profile],
-		extensionTestsEnv: { PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, root }) } });
+		extensionTestsEnv: { PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root }) } });
 	summarize(dir);
 }
 

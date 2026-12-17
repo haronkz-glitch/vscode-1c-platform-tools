@@ -1,3 +1,5 @@
+import { produceBsl, type AcceptUpdate, type IssuedBslTarget } from './bslProducer';
+import type { Revocation, ScanPlan } from '../workers/dispatcherProtocol';
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { createCache } from '../cache/cache';
@@ -66,6 +68,28 @@ function scanOutcome(pairs: readonly PairResult[], errors: readonly CodeStyleErr
 /** Maps a scope to descriptors once, runs independent targets, and delegates commit to Store. */
 export class ScanPlanner {
 	private readonly work: ScanWorkQueue;
+	private readonly updates = new Map<AcceptUpdate, (change: Revocation) => void>();
+
+	revokeBsl(change: Revocation) {
+		for (const revoke of this.updates.values()) { revoke(change); }
+	}
+
+	updateBsl(update: Parameters<AcceptUpdate>[0], fallback: Parameters<AcceptUpdate>[1]) {
+		const claims = new Map<string, number>();
+		for (const accept of this.updates.keys()) {
+			const ids = accept(update, missed => {
+				const uncovered = missed.filter(id => {
+					const remaining = claims.get(id)! - 1;
+					claims.set(id, remaining);
+					return !remaining;
+				});
+				if (uncovered.length) { fallback(uncovered); }
+			});
+			for (const id of ids) { claims.set(id, (claims.get(id) ?? 0) + 1); }
+		}
+		return new Set(claims.keys());
+	}
+
 	constructor(
 		private readonly rules: RuleRegistry,
 		private readonly sources: SourceRegistry,
@@ -229,18 +253,20 @@ export class ScanPlanner {
 		let unsupported = false, cancelled = false, started = false;
 		const configurations = createConfigurationCache();
 		let hostTargets = 0;
-		const runWork = <T>(kind: SourceKind, workToken: vscode.CancellationToken, callback: () => Promise<T>): Promise<T> =>
-			this.work.run(runId, kind, effective.maxConcurrency, workToken, async () => {
-				if (!started) { started = true; onStart?.(); }
+		const markStarted = () => { if (!started) { started = true; onStart?.(); } };
+		const runWork = <T>(kind: SourceKind, workToken: vscode.CancellationToken, callback: (operationId?: number) => Promise<T>): Promise<T> =>
+			this.work.run(runId, kind, effective.maxConcurrency, workToken, async operationId => {
+				markStarted();
 				if (workToken.isCancellationRequested) { throw workCancelled; }
-				return callback();
+				return callback(operationId);
 			});
 
 		const executeTarget = async (provider: SourceProvider, target: TargetDescriptor,
-			rules: readonly RuleDefinition[], targetToken: vscode.CancellationToken, inputs: TargetInputs): Promise<readonly EnginePair[]> => {
+			rules: readonly RuleDefinition[], targetToken: vscode.CancellationToken, inputs: TargetInputs, operationId?: number, batched = false): Promise<readonly EnginePair[]> => {
 			try {
 				const execution: WorkerExecution | undefined = this.pool && {
-					runId, bindings, pool: this.pool,
+					runId, bindings, operationId, pool: this.pool,
+					batched,
 					dispatch: (targetToken, execute) => this.work.ready(target.sourceKind, targetToken, execute),
 					onHostExecution: () => { hostTargets++; },
 				};
@@ -259,7 +285,7 @@ export class ScanPlanner {
 		// Сохранённые результаты не должны удерживать ключ временных кэшей сканирования.
 		const ticketProject = IssueStore.projectSnapshot(project);
 		const checkTarget = async (provider: SourceProvider, target: TargetDescriptor,
-			targetToken: vscode.CancellationToken): Promise<readonly CommitResult[]> => {
+			targetToken: vscode.CancellationToken, operationId?: number, batched = false): Promise<readonly CommitResult[]> => {
 			if (!current(target.sourceKey)) { return []; }
 			const rules = rulesForTarget(target);
 			if (rules.length === 0) { return []; }
@@ -278,7 +304,7 @@ export class ScanPlanner {
 						sourceVersion: '', cancellation: cancellationForRule(rule.id),
 					}));
 				}
-				const executed = await executeTarget(provider, target, rules, targetToken, inputs);
+				const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, batched);
 				if (!current(target.sourceKey)) { return []; }
 				return await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
 					...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
@@ -374,12 +400,7 @@ export class ScanPlanner {
 		const sourceTokens = createCache((sourceKey: string) => sourceScope.watch(key, [sourceKey], snapshot, token));
 		let metadataTargets: vscode.Disposable | undefined;
 		const targetToken = (sourceKey: string) => sourceTokens.getOrCompute(sourceKey).token;
-		type IssuedBslTarget = {
-			readonly target: TargetDescriptor;
-			readonly generation: number;
-			readonly version: string;
-			results?: readonly CommitResult[];
-		};
+
 		type BslBatchAttempt =
 			| { kind: 'completed'; inventory: SourceInventory }
 			| { kind: 'retry' }
@@ -397,68 +418,108 @@ export class ScanPlanner {
 				staleByTarget.set(target.targetKey, bslError('staleSource', 'Версия цели изменилась во время обхода.', target));
 			}
 		};
+		const saves = new Map<string, () => void>();
+		let planId: number | undefined;
 		const runBslBatches = async (provider: SourceProvider, iterator: SourceInventoryBatches,
 			enumerationToken: vscode.CancellationToken, issued: Map<string, IssuedBslTarget>,
 			staleByTarget: Map<string, CodeStyleError>): Promise<BslBatchAttempt> => {
-			let batch: readonly TargetDescriptor[] = [];
-			let cursor = 0, pending = 0, advancePending = false, done = false;
 			let inventory: SourceInventory | undefined;
 			const fatalFailures: CodeStyleError[] = [];
-			let wake: (() => void) | undefined;
 			const fail = (error: unknown, linked: vscode.CancellationToken, target?: TargetDescriptor) => {
 				if (error === workCancelled && linked.isCancellationRequested) { return; }
 				fatalFailures.push(bslError(target ? 'targetCheckFailed' : 'sourceEnumerateFailed', String(error), target));
 			};
-			const settled = () => {
-				pending--;
-				const resume = wake;
-				wake = undefined;
-				resume?.();
-			};
-			// Enumeration and checks share the same bounded window, including work waiting for a slot.
-			do {
-				while (!token.isCancellationRequested && !enumerationToken.isCancellationRequested && !fatalFailures.length &&
-					pending < effective.maxConcurrency && !done && !advancePending) {
-					if (cursor === batch.length) {
-						advancePending = true;
-						pending++;
-						void runWork('bsl', enumerationToken, () => iterator.next()).then(step => {
-							advancePending = false;
-							if (step.done) {
-								done = true;
-								if (!enumerationToken.isCancellationRequested) { inventory = step.value; }
-							} else { batch = step.value; cursor = 0; }
-						}).catch(error => fail(error, enumerationToken)).finally(settled);
-						break;
-					}
-					const target = batch[cursor++];
-					const { sourceKey, targetKey, sourceVersion } = target;
-					if (target.sourceKind !== 'bsl' || target.projectKey !== key || !sourceVersion) {
-						fail('Некорректная цель в порции BSL.', enumerationToken);
-						break;
-					}
-					if (!allowed.has(sourceKey) || !current(sourceKey)) { continue; }
-					const previous = issued.get(targetKey);
-					if (previous) {
-						if (!matchesIssued(previous, target)) { markConflict(staleByTarget, previous.target); }
-						continue;
-					}
-					const entry: IssuedBslTarget = { target, generation: snapshot.generation(sourceKey), version: sourceVersion };
-					issued.set(targetKey, entry);
-					const linked = targetToken(sourceKey);
-					pending++;
-					void runWork('bsl', linked, async () => {
-						if (!linked.isCancellationRequested && current(sourceKey)) {
-							entry.results = await checkTarget(provider, target, linked);
-						}
-					}).catch(error => fail(error, linked, target)).finally(settled);
+			const register = (target: TargetDescriptor): IssuedBslTarget | undefined => {
+				const { sourceKey, targetKey, sourceVersion } = target;
+				if (target.sourceKind !== 'bsl' || target.projectKey !== key || !sourceVersion) {
+					fail('Некорректная цель в порции BSL.', enumerationToken);
+					return;
 				}
-				if (!pending) { break; }
-				await new Promise<void>(resolve => { wake = resolve; });
-			} while (true);
-			if (!done) {
-				try { await iterator.return({ targets: [], errors: [], revision: '', complete: false }); }
-				catch (error) { fail(error, enumerationToken); }
+				if (!allowed.has(sourceKey) || !current(sourceKey)) { return; }
+				const previous = issued.get(targetKey);
+				if (previous) {
+					if (matchesIssued(previous, target)) { return this.pool?.dispatcher ? previous : undefined; }
+					markConflict(staleByTarget, previous.target);
+					return;
+				}
+				const entry = { target, generation: snapshot.generation(sourceKey), version: sourceVersion };
+				issued.set(targetKey, entry);
+				return entry;
+			};
+			const dispatcher = this.pool?.dispatcher;
+			if (dispatcher) {
+				if (planId === undefined) {
+					const rules: ScanPlan['rules'] = selected.flatMap(rule => {
+						const binding = bindings.get(rule.id)!;
+						if (!rule.sourceKinds.includes('bsl') || binding.kind === 'host') { return []; }
+						return [{ ...binding, settings: effective.rules[rule.id],
+							...(rule.prefetch?.includes('target') && { prefetchBslTarget: true as const }) }];
+					});
+					planId = dispatcher.nextId();
+					dispatcher.send({ type: 'plan', id: planId, plan: { project, runId, rules, limit: effective.maxConcurrency } });
+				}
+				inventory = await produceBsl({
+					dispatcher, iterator, issued, token: enumerationToken, updates: this.updates, markStarted,
+					project, planId, saves, run: token, runId,
+					revokedSources: () => [...allowed].filter(source => !current(source)),
+					fail: (error, target) => fail(error, target ? targetToken(target.sourceKey) : enumerationToken, target),
+					eligible: target => current(target.sourceKey) && this.store.checkScope(key).revision === checkScopeRevision
+						? rulesForTarget(target).filter(rule => !cancellationForRule(rule.id).isCancellationRequested &&
+							ruleEpochs[rule.id] === this.store.ruleGeneration(key, rule.id)).map(rule => rule.id) : [],
+					check: async (target, operationId) => {
+						const linked = targetToken(target.sourceKey);
+						if (!linked.isCancellationRequested && current(target.sourceKey)) {
+							return checkTarget(provider, target, linked, operationId, true);
+						}
+					},
+					register,
+					failed: () => !!fatalFailures.length,
+				});
+			} else {
+				let batch: readonly TargetDescriptor[] = [];
+				let cursor = 0, pending = 0, advancePending = false, done = false;
+				let wake: (() => void) | undefined;
+				const settled = () => {
+					pending--;
+					const resume = wake;
+					wake = undefined;
+					resume?.();
+				};
+				// Enumeration and checks share the same bounded window, including work waiting for a slot.
+				do {
+					while (!token.isCancellationRequested && !enumerationToken.isCancellationRequested && !fatalFailures.length &&
+						pending < effective.maxConcurrency && !done && !advancePending) {
+						if (cursor === batch.length) {
+							advancePending = true;
+							pending++;
+							void runWork('bsl', enumerationToken, () => iterator.next()).then(step => {
+								advancePending = false;
+								if (step.done) {
+									done = true;
+									if (!enumerationToken.isCancellationRequested) { inventory = step.value; }
+								} else { batch = step.value; cursor = 0; }
+							}).catch(error => fail(error, enumerationToken)).finally(settled);
+							break;
+						}
+						const target = batch[cursor++];
+						const entry = register(target);
+						if (!entry) { continue; }
+						const { sourceKey } = target;
+						const linked = targetToken(sourceKey);
+						pending++;
+						void runWork('bsl', linked, async () => {
+							if (!linked.isCancellationRequested && current(sourceKey)) {
+								entry.results = await checkTarget(provider, target, linked);
+							}
+						}).catch(error => fail(error, linked, target)).finally(settled);
+					}
+					if (!pending) { break; }
+					await new Promise<void>(resolve => { wake = resolve; });
+				} while (true);
+				if (!done) {
+					try { await iterator.return({ targets: [], errors: [], revision: '', complete: false }); }
+					catch (error) { fail(error, enumerationToken); }
+				}
 			}
 			if (token.isCancellationRequested) { return { kind: 'cancelled', failures: fatalFailures }; }
 			if (fatalFailures.length) {
@@ -466,7 +527,7 @@ export class ScanPlanner {
 				for (const error of inventory?.errors ?? []) { fatalFailures.push({ ...error, sourceKind: 'bsl' }); }
 				return { kind: 'failed', failures: fatalFailures };
 			}
-			if (enumerationToken.isCancellationRequested) { return { kind: 'retry' }; }
+			if (!inventory && enumerationToken.isCancellationRequested) { return { kind: 'retry' }; }
 			if (inventory) { return { kind: 'completed', inventory }; }
 			return { kind: 'failed', failures: [bslError('sourceEnumerateFailed', 'Не получен итоговый список целей BSL.')] };
 		};
@@ -593,16 +654,23 @@ export class ScanPlanner {
 						report(bslError('resultsUnavailable', 'Цель BSL не была проверена.', target));
 						continue;
 					}
-					if (!matchesIssued(entry, target)) { continue; }
+					if (!matchesIssued(entry, target) && !(entry.sequence && entry.discovered === target.sourceVersion &&
+						entry.generation === snapshot.generation(target.sourceKey))) { continue; }
 					issued.delete(target.targetKey);
 					if (staleByTarget.has(target.targetKey)) {
 						retainErrors(entry);
+					} else if (entry.revoked && !entry.results) {
+						report(bslError(entry.revoked, 'Входные данные BSL изменились во время проверки.', entry.target));
+						for (const rule of rulesForTarget(entry.target)) {
+							pairs.push({ ruleId: rule.id, sourceKey: target.sourceKey, targetKey: target.targetKey, issues: 0,
+								status: cancellationForRule(rule.id).isCancellationRequested ? 'cancelled' : 'stale' });
+						}
 					} else if (entry.results === undefined) {
 						report(bslError('resultsUnavailable', 'Цель BSL не была проверена.', target));
 					} else if (retried) {
-						deferred.push({ target, results: entry.results });
+						deferred.push({ target: entry.target, results: entry.results });
 					} else {
-						recordTargetResults(target, entry.results, applicable, rejected, true);
+						recordTargetResults(entry.target, entry.results, applicable, rejected, true);
 					}
 				}
 				for (const entry of issued.values()) {
@@ -648,8 +716,8 @@ export class ScanPlanner {
 						if (!current(target.sourceKey)) { continue; }
 						const linked = targetToken(target.sourceKey);
 						try {
-							await runWork(kind, linked, async () => {
-								recordTargetResults(target, await checkTarget(provider, target, linked), applicable, rejected);
+							await runWork(kind, linked, async operationId => {
+								recordTargetResults(target, await checkTarget(provider, target, linked, operationId), applicable, rejected);
 							});
 						} catch (error) {
 							if (!current(target.sourceKey) && !token.isCancellationRequested) { continue; }
@@ -692,6 +760,8 @@ export class ScanPlanner {
 				recordCoverage(kind, { ...remaining, sourceKeys: other }, targets, failures, sourceCompleteness[kind] === true, false, rejected);
 			});
 		}));
+		if (planId !== undefined) { this.pool!.dispatcher!.send({ type: 'forget', id: planId }); }
+		for (const fallback of saves.values()) { fallback(); }
 		metadataTargets?.dispose();
 		for (const linked of sourceTokens.values()) { linked.dispose(); }
 		for (const [index, outcome] of routes.entries()) {

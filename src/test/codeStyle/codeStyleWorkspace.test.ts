@@ -601,7 +601,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await save(2, { [parent]: enabled, [standalone]: enabled });
 			await setFolders(0, ...folders);
 			added = true;
-			const context = createMockExtensionContext(f.directory, f.directory);
+			const context = { ...createMockExtensionContext(f.directory, f.directory), extensionUri: createMockExtensionContext().extensionUri };
 			service = new CodeStyleService(context, undefined, undefined, await fixtureGitProvider(f.directory));
 			loader = new UserRuleLoader(new UserRuleStorage(context.globalStorageUri), service);
 			const version1 = await writeScript('old'), version2 = await writeScript('new');

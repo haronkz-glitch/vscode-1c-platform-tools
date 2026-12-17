@@ -3,7 +3,7 @@ import { inventoryChange, visibleInput, isInventoryDirectory, isInventoryDescrip
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { sameOrUnder } from '../../../shared/projectLayout';
-import { canonicalFileUri } from './identity';
+import { canonicalFileUri, targetKeyOf } from './identity';
 import { logger } from '../../../shared/logger';
 import { onDidChangeMetadataFiles } from '../../metadata/metadataFileChanges';
 import { EventProjects, type KnownProject, type SettingsChangedEvent, type EventProjectStore } from './eventProjects';
@@ -157,6 +157,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 				this.store.invalidateDescriptor(id, { ...change, contentOnly: true });
 			} else { this.store.invalidateUri(id); }
 		});
+		if (target?.kind === 'bsl') { this.scheduler.revokeBsl?.(targetKeyOf(target.source, 'bsl', file), 'dirtySource'); }
 		this.scheduler.cancelForFile(id);
 	}
 	private clearDirty(id: string): readonly AffectedPair[] {
@@ -313,7 +314,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 					if (change) { change = { ...change, current: slice, uncertain: !slice?.complete }; }
 				}
 			}
-			this.versions.set(id, { version, sequence: ++this.sequence });
+			const sequence = ++this.sequence;
+			this.versions.set(id, { version, sequence });
 			const gitMode = known && this.modes?.isChanges(known.project.key);
 			let dependents = this.store.applyFileChange(() => {
 				if (known && active && kind && owner) {
@@ -326,6 +328,13 @@ export class CodeStyleEvents implements vscode.Disposable {
 				if (known && kind === 'metadata' && active && gitMode && !descriptor) { this.store.invalidateMetadataFile(known.project, uri.fsPath); }
 				return affected;
 			});
+			const claimed = known && kind === 'bsl' && active && owner && !gitMode && !created && !read.created && !wasDeleted
+				? this.scheduler.updateBsl?.({ projectKey: known.project.key, sourceKey: owner.key, generation,
+					targetKey: targetKeyOf(owner, kind, uri.fsPath), version, sequence }, ids => {
+					if (!this.disposed && this.versions.get(id)?.sequence === sequence && stillActive() && this.projects.auto(known, kind)) {
+						this.scheduler.schedule(known.project.root, id, ids, [kind], [owner.key]);
+					}
+				}) : undefined;
 			const schedule = () => {
 				if (!(known && kind && owner && stillActive() && this.projects.auto(known, kind))) {
 					this.rescheduleAffected(dependents, known?.project.key); return;
@@ -339,7 +348,11 @@ export class CodeStyleEvents implements vscode.Disposable {
 				} else {
 					const scope = this.store.checkScope(known.project.key);
 					if (scope.mode === 'all' || scope.changed?.allowsFile(owner, kind, uri.fsPath)) {
-						this.scheduler.schedule(known.project.root, id, undefined, [kind], [owner.key]);
+						const remaining = claimed?.size && known.settings ? this.rules.select(known.settings, { kinds: [kind] })
+							.map(rule => rule.id).filter(ruleId => !claimed.has(ruleId)) : undefined;
+						if (!remaining || remaining.length) {
+							this.scheduler.schedule(known.project.root, id, remaining, [kind], [owner.key]);
+						}
 					}
 				}
 				this.rescheduleAffected(dependents, known?.project.key);
@@ -395,6 +408,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (data || kind || waiting.length || this.store.tracksUri(id)) {
 			if (this.existence.get(id) === false) { return; }
 			this.existence.set(id, false);
+			if (kind === 'bsl' && source) { this.scheduler.revokeBsl?.(targetKeyOf(source, kind, uri.fsPath), 'staleSource'); }
 			this.versions.set(id, { version: null, sequence: ++this.sequence });
 			this.reads.delete(id);
 			for (const work of this.fileWork) { if (work.uri === id) { this.fileWork.delete(work); } }

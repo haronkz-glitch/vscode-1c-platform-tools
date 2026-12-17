@@ -801,6 +801,23 @@ suite('Code Style: события', () => {
 		assert.deepStrictEqual(scopes, [[e.root, [e.target.sourceKey]],
 			[e.root, identity.canonicalFileUri(e.target.uri), undefined, ['bsl'], [e.target.sourceKey]]]);
 	});
+	test('#80: onSave schedules only unclaimed rules and resumes normal scheduling after close', async () => {
+		const uri = vscode.Uri.parse(e.target.uri), file = identity.canonicalFileUri(e.target.uri);
+		const updates: string[] = [];
+		queue.updateBsl = update => {
+			updates.push(update.version);
+			return new Set(updates.length === 1 ? ['test-a'] : []);
+		};
+		for (version of ['v11', 'v12']) {
+			saved.fire({ uri } as vscode.TextDocument);
+			await settle();
+		}
+		assert.deepStrictEqual(updates, ['v11', 'v12']);
+		assert.deepStrictEqual(scopes, [
+			[e.root, file, ['test-b'], ['bsl'], [e.target.sourceKey]],
+			[e.root, file, undefined, ['bsl'], [e.target.sourceKey]],
+		]);
+	});
 	test('Первичная проверка выполняется один раз и учитывает настройку фоновых проверок', async () => {
 		layoutChanged.fire();
 		await settle();

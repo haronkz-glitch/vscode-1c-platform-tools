@@ -39,6 +39,8 @@ export interface WorkerExecution {
 	readonly runId: string;
 	readonly bindings: ReadonlyMap<string, RuleBinding>;
 	readonly pool: WorkerPool;
+	readonly operationId?: number;
+	readonly batched?: boolean;
 	dispatch<T>(token: vscode.CancellationToken, execute: () => Promise<T>): Promise<T>;
 	onHostExecution?(): void;
 }
@@ -154,14 +156,24 @@ export class CodeStyleEngine {
 					if (targetToken.isCancellationRequested) { throw cancelled(); }
 					const active = ready.filter(ref => keepActive(ref.id));
 					if (!active.length) { throw cancelled(); }
+					if (runtime.batched && runtime.operationId !== undefined && plan && candidates.every(rule =>
+						!rule.supportsTarget && !rule.prefetch?.includes('configuration') && runtime.bindings.get(rule.id)?.kind !== 'host')) {
+						sources.markWorkerBslInput();
+						return runtime.pool.submit({ project, runId: runtime.runId, target, sourceVersion, rules: active,
+							targetUri: sources.targetUri, bslInput: plan }, targetToken, cancellationForRule, source, runtime.operationId);
+					}
 					const workerRules: ExecuteTarget['rules'] = plan ? active.map(ref =>
 						selected.get(ref.id)?.prefetch?.includes('target') ? { ...ref, prefetchBslTarget: true } : ref) : active;
 					const bslInput = plan && sources.issueWorkerBslInput(plan,
 						workerRules.some(ref => ref.prefetchBslTarget));
-					return runtime.pool.execute({ ...data, runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source);
+					return runtime.pool.execute({ ...data, runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source, runtime.operationId);
 				});
 				sources.acceptWorkerBslRead(result.bslRead);
 				executed = result.pairs;
+				if (runtime.pool.dispatcher && executed.length !== selected.size) {
+					const executedIds = new Set(executed.map(pair => pair.ruleId));
+					for (const id of selected.keys()) { if (!executedIds.has(id)) { keepActive(id); } }
+				}
 			} else {
 				runtime?.onHostExecution?.();
 				executed = await runTarget(data, ready, ref => selected.get(ref.id)!, targetToken,

@@ -26,6 +26,7 @@ import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegi
 import * as ruleOptionUpdate from '../../features/codeStyle/core/ruleOptionUpdate';
 import * as ruleSettingsLayers from '../../features/codeStyle/core/ruleSettingsLayers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
+import * as bslProducer from '../../features/codeStyle/core/bslProducer';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -131,6 +132,7 @@ suite('Code Style: динамическое управление правила�
 		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
+			'./bslProducer': bslProducer,
 			'./sourceVersion': sourceVersion,
 			...deps, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
@@ -457,10 +459,10 @@ suite('Code Style: динамическое управление правила�
 			const full = () => service.scanProject(b.root, [def.id]);
 			const seeded = await full();
 			assert.equal(seeded.status, 'completed', JSON.stringify(seeded.errors));
-			const pool = service['pool'], execute = pool.execute.bind(pool);
+			const pool = service['pool'], submit = pool.submit.bind(pool);
 			const entered = deferred<void>(), release = deferred<void>();
 			let hold = true;
-			pool.execute = (task, token, ruleToken, read) => execute(task, token, ruleToken, async (id, input) => {
+			pool.submit = (task, token, ruleToken, read, operation, prepared) => submit(task, token, ruleToken, async (id, input) => {
 				assert.ok(task.bslInput);
 				const result = await read(id, input);
 				if (hold && input.kind === 'readRelated') {
@@ -469,7 +471,7 @@ suite('Code Style: динамическое управление правила�
 					await release.promise;
 				}
 				return result;
-			});
+			}, operation, prepared);
 			const old = full();
 			let document: vscode.TextDocument | undefined, lateCommits = 0;
 			let commits: vscode.Disposable | undefined;
@@ -522,6 +524,15 @@ suite('Code Style: динамическое управление правила�
 				commits = service.onDidChangeIssues(e => { if (e.reason === 'commit') { lateCommits++; } });
 				release.resolve();
 				const result = await old;
+				if (change === 'save') {
+					assert.equal(result.status, 'completed', JSON.stringify(result));
+					assert.equal(lateCommits, 1);
+					const issues = service.getIssues({ ruleId: def.id }).issues;
+					assert.equal(issues.length, 1);
+					assert.equal(issues[0].sourceVersion, await sourceVersion.persistedVersion(target.toString()));
+					assert.equal(problems(b.target.uri).length, 1);
+					return;
+				}
 				assert.ok(['stale', 'cancelled'].includes(result.status), JSON.stringify(result));
 				assert.equal(lateCommits, 0);
 				assert.equal(service.getIssues({ ruleId: def.id }).issues.length, change === 'new-partial' ? 1 : 0);
