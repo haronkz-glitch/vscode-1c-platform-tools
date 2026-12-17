@@ -1,7 +1,5 @@
 import type { CommitEntry } from './contracts';
 import { canonicalFileUri } from '../identity';
-import { persistedVersion } from '../sourceVersion';
-import { prepareProjectSources } from '../../sources/project/projectSource';
 
 export function bslBatchUriResolver(): (uri: string) => string {
 	const keys = new Map<string, string>();
@@ -30,33 +28,4 @@ export function validateBslBatch(entries: readonly CommitEntry[], keyFor: (uri: 
 
 export function requiresBslVersion(entry: CommitEntry): boolean {
 	return entry.status === 'completed' || (entry.status === 'skipped' && Boolean(entry.ticket.sourceVersion));
-}
-
-/** Owned by enumeration/Engine. Finish all dependency I/O before checking the module. */
-export async function finalBslVersions(moduleUri: string, checked: readonly CommitEntry[],
-	keyFor: (uri: string) => string): Promise<Map<string, string | null | undefined>> {
-	// null confirms absence. Failed checks must never match a missing dependency.
-	const versions = new Map<string, string | null | undefined>();
-	if (!checked.length) { return versions; }
-	const missing = new Set<string>();
-	for (const { ticket } of checked) {
-		for (const dependency of ticket.dependencies) {
-			const uri = keyFor(dependency.uri);
-			if (dependency.version === null) { missing.add(uri); }
-			if (uri !== moduleUri) { versions.set(uri, undefined); }
-		}
-	}
-	const files = missing.size ? prepareProjectSources(checked[0].ticket.project).ownedUris() : undefined;
-	const verify = async (uri: string): Promise<void> => {
-		if (files && missing.has(uri)) {
-			try { versions.set(uri, await files.saved(uri)); }
-			catch (error) { versions.set(uri, (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined); }
-			return;
-		}
-		try { versions.set(uri, await persistedVersion(uri, false, true)); }
-		catch { versions.set(uri, undefined); }
-	};
-	await Promise.all([...versions.keys()].map(verify));
-	await verify(moduleUri);
-	return versions;
 }

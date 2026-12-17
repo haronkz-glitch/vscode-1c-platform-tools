@@ -5,7 +5,7 @@ import { GROUPS, type Grouping } from '../../features/codeStyle/presentation/iss
 import { issuesTreeItem } from '../../features/codeStyle/presentation/issuesTreeItem';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { environment, type Environment } from './helpers';
+import { issuedTicket, environment, type Environment } from './helpers';
 import { childrenOfKind, descriptor, nextTreeEvent, treeHarness } from './issuesTreeHarness';
 
 suite('Code Style: дерево замечаний', () => {
@@ -158,7 +158,7 @@ suite('Code Style: дерево замечаний', () => {
 		const other = { ...env.target, targetKey: 'other', uri: otherUri };
 		let sequence = 0;
 		const commit = async (ids: string[], target = env.target) => {
-			const ticket = env.store.ticket({ ...await env.ticket(++sequence), target, sourceVersion: await persistedVersion(target.uri) });
+			const ticket = issuedTicket(env.store, { ...await env.ticket(++sequence), target, sourceVersion: await persistedVersion(target.uri) });
 			const issues = ids.map(id => {
 				const issue = env.issue(id);
 				return { ...issue, targetKey: target.targetKey, location: { ...issue.location, uri: target.uri } };

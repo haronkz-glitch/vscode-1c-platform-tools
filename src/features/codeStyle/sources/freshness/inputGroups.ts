@@ -37,7 +37,11 @@ export class InputGroup {
 			this.add(candidate.uri, usage ?? (inputs.sources.roots.has(candidate.uri) ? { reason: 'all' } : undefined));
 			return inputs.file(candidate).version;
 		};
-		version.observe = (raw, usage, projection) => this.add(inputs.resolve(raw).uri, usage, projection);
+		version.observe = (raw, usage, projection) => {
+			const { uri } = inputs.resolve(raw);
+			this.add(uri, usage, projection);
+			inputs.capture(uri);
+		};
 		groups.set(version, this);
 		return version;
 	}
@@ -46,15 +50,15 @@ export class InputGroup {
 		for (const uri of group.uris) {
 			if (this.inputs && group.versions.has(uri)) {
 				const path = this.inputs.resolve(uri);
-				this.inputs.known(path.uri, group.versions.get(uri)!);
 				this.uris.add(path.uri);
+				this.inputs.known(path.uri, group.versions.get(uri)!);
 				continue;
 			}
+			this.uris.add(uri);
 			if (this.inputs && group.inputs && group.inputs !== this.inputs) {
 				const file = group.inputs.files.get(uri);
 				if (file?.value !== undefined) { this.inputs.known(uri, file.value); }
 			}
-			this.uris.add(uri);
 		}
 		for (const [uri, reasons] of group.reasons) {
 			for (const usage of reasons.values()) { this.add(uri, usage); }

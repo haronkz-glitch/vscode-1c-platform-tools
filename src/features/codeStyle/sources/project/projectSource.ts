@@ -177,7 +177,7 @@ export function excludedDirectory(root: string, directory: string, names: Readon
 	return false;
 }
 
-/** Logical layout shared by the providers. Physical checks are confined to publication. */
+/** Logical layout shared by the providers. Code Style uses logical admission for source files. */
 export class PreparedProjectSources {
 	readonly roots: readonly SourceRef[];
 	private readonly logicalRoots: ReturnType<typeof collectSourceRoots>;

@@ -1,3 +1,7 @@
+import { TargetSources, createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
+import { confirmedInputs } from '../../features/codeStyle/sources/freshness/inputs';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import syncFs from 'node:fs';
 import type { Usage, ListProjection } from '../../features/codeStyle/contracts/inputs';
 import { inventoryChange } from '../../features/codeStyle/sources/project/metadataFilePaths';
 import * as assert from 'node:assert';
@@ -5,7 +9,7 @@ import fs from 'node:fs/promises';
 import { mock } from 'node:test';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { environment, type Environment, deferred } from './helpers';
+import { withFacts, issuedTicket, environment, type Environment, deferred } from './helpers';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
@@ -17,16 +21,101 @@ suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
+	for (const kind of ['bsl', 'metadata'] as const) {
+		test('#73: приём без файловых операций, проверка исходных фактов — ' + kind, async () => {
+			const { store } = e;
+			const configurationFile = path.join(e.dir, 'Configuration.xml'), objectFile = await e.write('Target.xml');
+			const configurationVersion = await persistedVersion(fileUri(configurationFile));
+			const targetVersion = await persistedVersion(fileUri(objectFile));
+			const target = kind === 'bsl' ? e.target : { ...e.target, uri: fileUri(objectFile), sourceKind: kind,
+				metadata: { objectFile, targetVersion, configurationFile, configurationVersion } };
+			const dependencies = [{ uri: fileUri(path.join(e.dir, 'Absent.json')), version: null, generation: 0 },
+				{ uri: fileUri(configurationFile), version: configurationVersion, generation: 0 }];
+			const base = await e.ticket();
+			const ticket = withFacts({ ...base, target, dependencies, sourceVersion: kind === 'bsl' ? base.sourceVersion : targetVersion });
+			const accept = kind === 'bsl' ? store.commitTarget.bind(store) : store.commitMetadata.bind(store);
+			const sources = new TargetSources(ticket.project, ticket.target, new BslSourceProvider(),
+				confirmedInputs(ticket, canonicalFileUri)!, createConfigurationCache());
+			const spies = [];
+			const workspaceFs = { ...vscode.workspace.fs };
+			const getter = mock.getter(vscode.workspace, 'fs', () => workspaceFs);
+			try {
+				for (const api of [syncFs, fs, workspaceFs]) {
+					for (const name of Object.keys(api).filter(key =>
+						/^(stat|statfs|lstat|fstat|realpath|read|readFile|readlink|readDirectory|readdir|open|opendir|access|exists|createReadStream)(Sync)?$/.test(key))) {
+						spies.push({ name, spy: mock.method(api as unknown as Record<string, () => unknown>, name) });
+					}
+				}
+				const collected = await sources.dependencies({ ruleId: ticket.ruleId, status: 'completed', issues: [],
+					sourceVersion: ticket.sourceVersion, definitionRevision: 1, settingsRevision: 'r1', usedInputs: [],
+					usedRelatedUris: dependencies.map(dep => canonicalFileUri(dep.uri)) });
+				assert.deepStrictEqual(collected.map(dep => dep.version), [null, configurationVersion]);
+				for (const invalid of [{ inputProof: undefined }, { inputProof: {} as typeof ticket.inputProof },
+					{ sequence: 2 }, { runId: 'foreign' }, { project: { ...ticket.project } },
+					{ target: { ...target, sourceKey: 'foreign' } }, { sourceVersion: 'wrong' },
+					{ dependencies: [{ ...dependencies[0], version: 'wrong' }] },
+					...target.metadata ? [{ target: { ...target, metadata: { ...target.metadata, configurationVersion: 'wrong' } } }] : []]) {
+					assert.ok(!await store.commit({ ...ticket, ...invalid }, []));
+					assert.ok(!await store.deactivatePair({ ...ticket, ...invalid }));
+				}
+				assert.ok(await store.commit(ticket, []));
+				assert.ok(await store.deactivatePair(ticket));
+				for (const status of ['completed', 'skipped'] as const) {
+					const result = await accept([{ ticket, status, issues: [] },
+						{ ticket: { ...ticket, ruleId: 'test-b' }, status: 'skipped', issues: [] }]);
+					assert.deepStrictEqual(result.map(pair => pair.applied), [true, true]);
+				}
+				store.invalidateUri(target.uri);
+				const stale = await accept([{ ticket, status: 'completed', issues: [] }, {
+					ticket: { ...ticket, ruleId: 'test-b' }, status: 'cancelled', issues: [],
+				}]);
+				assert.deepStrictEqual(stale.map(pair => pair.applied), [false, false]);
+				assert.deepStrictEqual(spies.filter(({ spy }) => spy.mock.callCount()).map(({ name }) => name), []);
+			} finally { getter.mock.restore(); for (const { spy } of spies) { spy.mock.restore(); } }
+		});
+	}
+
+	for (const single of [true, false]) {
+		test('#73: новый metadata partial другого правила защищает покрытие, одиночный приём ' + single, async () => {
+			const { store, project } = e;
+			const objectFile = await e.write('Test.xml'), configurationFile = path.join(e.dir, 'Configuration.xml');
+			const uri = fileUri(objectFile), root = fileUri(configurationFile);
+			const configurationVersion = await persistedVersion(root), targetVersion = await persistedVersion(uri);
+			const target = { ...e.target, sourceKind: 'metadata' as const, uri, metadata: {
+				objectFile, configurationFile, targetVersion, configurationVersion,
+			} };
+			const shared = fileUri(await e.write('Shared.xml'));
+			const prepare = async (sequence: number, ruleId: string) => withFacts({
+				...await e.ticket(sequence, ruleId), target, sourceVersion: targetVersion, dependencies: [
+					{ uri: root, generation: 0, version: configurationVersion },
+					{ uri: shared, generation: 0, version: await persistedVersion(shared) },
+				],
+			});
+			const older = await prepare(1, 'test-a');
+			store.setRuleRevisions(project.key, { third: 'r1' });
+			assert.ok(await store.commit({ ...older, ruleId: 'third' }, []));
+			await e.write('Shared.xml', 'new');
+			const newer = await prepare(2, 'test-b');
+			const accept = async (ticket: typeof older) => single ? store.commit(ticket, [], ['field']) :
+				(await store.commitMetadata([{ ticket, status: 'completed', issues: [], checkedPropertyKeys: ['field'] }]))[0].applied;
+			assert.ok(await accept(newer));
+			const revision = store.resultRevision(project.key);
+			assert.equal(await accept(older), false);
+			assert.equal(store.resultRevision(project.key), revision);
+			assert.deepStrictEqual(store.getPairStates({ status: 'current' }).map(p => p.ruleId), ['test-b']);
+		});
+	}
+
 	async function observed() {
 		const { store, project, target } = e;
 		const source = sourceRoots(project)[0];
 		const root = canonicalFileUri(fileUri(source.entry));
 		const version = await persistedVersion(root);
 		const projection = (kind: string): ListProjection => Object.freeze({ uri: root, sourceKey: target.sourceKey, kind, objects: Object.freeze([]) });
-		const ticket = async (id: string, usages: Usage[], sequence = 1, projections?: ListProjection[]) => ({
+		const ticket = async (id: string, usages: Usage[], sequence = 1, projections?: ListProjection[]) => (withFacts({
 			...await e.ticket(sequence, id), projections,
 			dependencies: [{ uri: root, version, generation: store.fileGeneration(root), inventory: true as const, usages }],
-		});
+		}));
 		return { source, root, version, projection, ticket };
 	}
 
@@ -111,7 +200,7 @@ suite('Code Style: хранилище', () => {
 		assert.strictEqual(store.knownSourceVersion(root), version);
 		assert.deepStrictEqual(await store.changedVersionUris(project.key, () => true), []);
 		const next = await ticket('d', [local], 2, [document]);
-		assert.ok((await store.commitTarget([{ ticket: { ...next, dependencies: [{ ...next.dependencies[0], version }] },
+		assert.ok((await store.commitTarget([{ ticket: withFacts({ ...next, dependencies: [{ ...next.dependencies[0], version }] }),
 			status: 'completed', issues: [] }]))[0].applied);
 		assert.deepStrictEqual(store.getIssues().map(i => i.id), ['a', 'b']);
 	});
@@ -133,16 +222,16 @@ suite('Code Style: хранилище', () => {
 		const { store } = e;
 		const uri = fileUri(path.join(e.dir, 'missing.xml'));
 		const dependencies = [{ uri, version: null, generation: 0 }];
-		assert.ok(await store.deactivatePair({ ...await e.ticket(), dependencies }));
-		const pending = { ...await e.ticket(2, 'test-b'), dependencies };
+		assert.ok(await store.deactivatePair(withFacts({ ...await e.ticket(), dependencies })));
+		const pending = withFacts({ ...await e.ticket(2, 'test-b'), dependencies });
 		await e.write('missing.xml');
-		assert.ok(!await store.commit(pending, []));
+		assert.ok(await store.commit(pending, []));
 		const version = await persistedVersion(uri);
-		const ticket = { ...await e.ticket(3, 'test-b'), dependencies: [{ uri, version, generation: store.fileGeneration(uri) }] };
+		const ticket = withFacts({ ...await e.ticket(3, 'test-b'), dependencies: [{ uri, version, generation: store.fileGeneration(uri) }] });
 		assert.ok((await store.commitTarget([{ ticket, status: 'completed', issues: [] }]))[0].applied);
 		assert.deepStrictEqual(await store.changedVersionUris(e.project.key, () => true), []);
 		for (const dependencies of [[], ticket.dependencies]) {
-			const late = { ...await e.ticket(2), dependencies };
+			const late = withFacts({ ...await e.ticket(2), dependencies });
 			const [result] = await store.commitTarget([{ ticket: late, status: 'completed', issues: [e.issue()] }]);
 			assert.deepStrictEqual([result.applied, result.status], [false, 'stale']);
 		}
@@ -173,7 +262,7 @@ suite('Code Style: хранилище', () => {
 		const { store } = e;
 		const uri = fileUri(await e.write('Related.xml')), related = fileUri(await e.write('Historical.xml'));
 		const dependencies = [{ uri, version: await persistedVersion(uri), generation: 0 }];
-		const ticket = async (sequence: number) => ({ ...await e.ticket(sequence), dependencies });
+		const ticket = async (sequence: number) => (withFacts({ ...await e.ticket(sequence), dependencies }));
 		const issue = e.issue();
 		const historical = { ...issue, anchor: 'old', relatedLocations: [uri, related].map(uri => ({ ...issue.location, uri })) };
 		assert.ok(await store.commit(await ticket(1), [historical]));
@@ -231,7 +320,7 @@ suite('Code Style: хранилище', () => {
 			{ uri: second, version: null, generation: store.fileGeneration(second) },
 		];
 		const entries = await Promise.all(['test-a', 'test-b'].map(async ruleId => ({
-			ticket: store.ticket({ ...await e.ticket(1, ruleId), dependencies }),
+			ticket: issuedTicket(store, { ...await e.ticket(1, ruleId), dependencies }),
 			status: 'completed' as const, issues: [e.issue(ruleId, ruleId)],
 		})));
 		const retries: string[][] = [];
@@ -257,7 +346,7 @@ suite('Code Style: хранилище', () => {
 		const subscription = store.onDidChangeBeforeCommit(pairs => retries.push(...pairs.map(pair => pair.targetKey)));
 		try {
 			for (const skip of [false, true]) {
-				const ticket = store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
+				const ticket = issuedTicket(store, { ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
 					dependencies: [{ uri: root, generation: store.fileGeneration(root), inventory: true, version: await persistedVersion(root) }] });
 				store.bumpInventory(project.key);
 				assert.equal(await (skip ? store.deactivatePair(ticket) : store.commit(ticket, [e.issue()])), false);
@@ -359,11 +448,11 @@ suite('Code Style: хранилище', () => {
 	test('038-09-0002: после сбоя и инвалидации URI и статус по-разному отбирают замечания и пары', async () => {
 		const { store, target } = e;
 		const uri = fileUri(await e.write('Related.bsl'));
-		const ticket = { ...await e.ticket(), dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] };
+		const ticket = withFacts({ ...await e.ticket(), dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] });
 		const filter = { projectKey: e.project.key, sourceKey: target.sourceKey, targetKey: target.targetKey,
 			ruleId: ticket.ruleId, area: ticket.area, category: ticket.category, severity: ticket.severity };
 		assert.ok(await store.commit(ticket, [e.issue()]));
-		assert.ok(store.fail({ ...ticket, sequence: 2 }, 'error'));
+		assert.ok(store.fail(withFacts({ ...ticket, sequence: 2 }), 'error'));
 		for (const stale of [false, true]) {
 			if (stale) { assert.equal(store.invalidateUri(uri).length, 1); }
 			for (const status of [undefined, 'current', 'stale', 'all'] as const) {
@@ -394,7 +483,7 @@ suite('Code Style: хранилище', () => {
 		assert.equal(await commit(4, ['b']), gap + 1);
 		const skip = async (sequence: number, uri: string) => {
 			const dependencies = [{ uri, version: await persistedVersion(uri), generation: 0 }];
-			assert.ok(await store.deactivatePair({ ...await e.ticket(sequence), dependencies }));
+			assert.ok(await store.deactivatePair(withFacts({ ...await e.ticket(sequence), dependencies })));
 			return revision();
 		};
 		const first = fileUri(await e.write('A.bsl')), second = fileUri(await e.write('B.bsl'));
@@ -448,7 +537,7 @@ suite('Code Style: хранилище', () => {
 			const base = await e.ticket();
 			const target = { ...e.target, uri: fileUri(await e.write('Documents/Test.xml')),
 				objectType: 'Document', sourceKind: 'metadata' as const };
-			assert.ok(await store.commit(store.ticket({ ...base, target, ruleId: broad, sourceVersion: await persistedVersion(target.uri) }), []));
+			assert.ok(await store.commit(issuedTicket(store, { ...base, target, ruleId: broad, sourceVersion: await persistedVersion(target.uri) }), []));
 			const uris: string[] = [];
 			store.onDidChange(change => uris.push(...change.uris));
 			store.setRuleRevisions(e.project.key, { [module]: 'r2' });
@@ -524,7 +613,7 @@ suite('Code Style: хранилище', () => {
 		const base = await e.ticket();
 		const target = { ...e.target, sourceKey: extension.key, sourceRoot: extension.root, uri: fileUri(file),
 			targetKey: targetKeyOf(extension, 'metadata', file), sourceKind: 'metadata' as const };
-		const old = e.store.ticket({ ...base, target, sourceVersion: await persistedVersion(target.uri) });
+		const old = issuedTicket(e.store, { ...base, target, sourceVersion: await persistedVersion(target.uri) });
 		e.store.applySourceScope(e.project.key, new Set());
 		assert.ok(await e.store.commit(base, [e.issue('shared')]));
 		const issues = Array.from({ length: 2048 }, (_, i) => ({ ...e.issue('nested-' + i),
@@ -579,14 +668,14 @@ suite('Code Style: хранилище', () => {
 		store.onDidChange(change => events.push(change.reason));
 		const invalid = { ...e.issue('broken', second.ruleId), get message(): string { throw new Error('broken issue'); } };
 		await assert.rejects(store.commitTarget([
-			{ ticket: { ...base, sequence: 2, runId: second.runId }, status: 'completed', issues: [e.issue('new')] },
+			{ ticket: withFacts({ ...base, sequence: 2, runId: second.runId }), status: 'completed', issues: [e.issue('new')] },
 			{ ticket: second, status: 'completed', issues: [invalid] },
 		]), /broken issue/);
 		assert.deepStrictEqual(store.getIssues().map(item => item.id), ['old']);
 		assert.strictEqual(store.getIssueTreeSummary('area').total, 1);
 		assert.strictEqual(store.resultRevision(project.key), revision);
 		assert.deepStrictEqual(events, []);
-		assert.ok(await store.commit({ ...base, sequence: 2 }, [e.issue('new')]));
+		assert.ok(await store.commit(withFacts({ ...base, sequence: 2 }), [e.issue('new')]));
 	});
 	test('011-04-0003: успешной паре нужна собственная исходная версия', async () => {
 		const base = await e.ticket();
@@ -604,7 +693,7 @@ suite('Code Style: хранилище', () => {
 		assert.deepStrictEqual(e.store.getIssues({ status: 'current' }).map(issue => issue.id), ['b']);
 	});
 	for (const mutation of ['save', 'delete', 'dirty']) {
-		test('011-06-0007: финальная проверка отзывает замечания всего модуля до watcher — ' + mutation, async () => {
+		test('011-06-0007: событие отзывает замечания всего модуля — ' + mutation, async () => {
 			const base = await e.ticket();
 			const entries: CommitEntry[] = ['test-a', 'test-b'].map(id => ({ ticket: { ...base, ruleId: id },
 				status: 'completed', issues: [e.issue(id, id)] }));
@@ -623,7 +712,8 @@ suite('Code Style: хранилище', () => {
 				const events: { total: number; ruleIds: string[] }[] = [];
 				e.store.onDidChange(change => events.push({ total: e.store.getIssueTreeSummary('severity').total,
 					ruleIds: change.issueBuckets.map(bucket => bucket.ruleId).sort() }));
-				const [late] = await e.store.commitTarget([{ ...entries[0], ticket: { ...base, sequence: 2 },
+				e.store.invalidateUri(uri.toString());
+				const [late] = await e.store.commitTarget([{ ...entries[0], ticket: base,
 					status: mutation === 'dirty' ? 'skipped' : 'completed', issues: [] }]);
 				assert.deepStrictEqual([late.applied, late.status, late.issues], [false, 'stale', 0]);
 				assert.deepStrictEqual(e.store.getIssues({ status: 'current' }), []);
@@ -632,13 +722,13 @@ suite('Code Style: хранилище', () => {
 			} finally { await doc?.save(); }
 		});
 	}
-	for (const change of ['before', 'watcher', 'dirty XML', 'late', 'module', 'dirty module']) {
-		test('066 A2: финальная сверка XML и модуля — ' + change, async () => {
+	for (const change of ['watcher', 'dirty XML', 'late', 'module', 'dirty module']) {
+		test('066 A2: изменение XML и модуля — ' + change, async () => {
 			const { store, target } = e;
 			const base = await e.ticket(), xml = fileUri(await e.write('Dependency.xml'));
 			const version = await persistedVersion(xml);
 			const batch = (sequence: number): CommitEntry[] => ['test-a', 'test-b'].map((ruleId, i) => ({
-				ticket: { ...base, ruleId, sequence, dependencies: i ? [] : [{ uri: xml, version, generation: 0 }] },
+				ticket: withFacts({ ...base, ruleId, sequence, dependencies: i ? [] : [{ uri: xml, version, generation: 0 }] }),
 				status: 'completed', issues: [e.issue(ruleId + sequence, ruleId)],
 			}));
 			const current = () => store.getIssues({ status: 'current' }).map(issue => issue.id).sort();
@@ -647,34 +737,19 @@ suite('Code Style: хранилище', () => {
 			const events: string[][] = [];
 			store.onDidChange(() => events.push(current()));
 			const module = canonicalFileUri(target.uri), dependency = canonicalFileUri(xml);
-			const reads: string[] = [];
+			const incoming = batch(2);
 			const dirty = change.startsWith('dirty');
 			const affected = change.endsWith('module') ? module : dependency;
 			const uri = vscode.Uri.parse(affected);
 			const document = dirty ? await vscode.workspace.openTextDocument(uri) : undefined;
-			const stat = mock.method(fs, 'stat', new Proxy(fs.stat, {
-				async apply(method, receiver, args) {
-					if (!args[1]?.bigint) { return Reflect.apply(method, receiver, args); }
-					const input = canonicalFileUri(fileUri(args[0]));
-					if (input === module || input === dependency) {
-						reads.push(input);
-						if (input === (change === 'before' ? dependency : module)) {
-							if (dirty) {
-								const edit = new vscode.WorkspaceEdit();
-								edit.insert(uri, new vscode.Position(0, 0), 'Черновик');
-								assert.ok(await vscode.workspace.applyEdit(edit));
-							} else {
-								await fs.writeFile(uri.fsPath, 'Новая версия на диске');
-								if (change === 'watcher') { store.invalidateUri(xml); }
-							}
-						}
-					}
-					return Reflect.apply(method, receiver, args);
-				},
-			}));
 			try {
-				const results = await store.commitTarget(batch(2));
-				assert.deepStrictEqual(reads, [dependency, module]);
+				if (dirty) {
+					const edit = new vscode.WorkspaceEdit();
+					edit.insert(uri, new vscode.Position(0, 0), 'Черновик');
+					assert.ok(await vscode.workspace.applyEdit(edit));
+				} else { await fs.writeFile(uri.fsPath, 'Новая версия на диске'); }
+				if (change !== 'late') { store.invalidateUri(affected); }
+				const results = await store.commitTarget(incoming);
 				const expected = affected === module ? [] : ['test-b2'];
 				if (change === 'late') {
 					assert.deepStrictEqual(current(), ['test-a2', 'test-b2']);
@@ -683,9 +758,9 @@ suite('Code Style: хранилище', () => {
 				assert.deepStrictEqual(results.map(row => row.status),
 					[change === 'late' ? 'completed' : 'stale', affected === module ? 'stale' : 'completed']);
 				assert.deepStrictEqual(current(), expected);
-				assert.deepStrictEqual(events, change === 'watcher' ? [['test-b1'], expected] :
-					change === 'late' ? [['test-a2', 'test-b2'], expected] : [expected]);
-			} finally { stat.mock.restore(); await document?.save(); }
+				assert.deepStrictEqual(events, change === 'late' ? [['test-a2', 'test-b2'], expected] :
+					affected === module ? [[]] : [['test-b1'], expected]);
+			} finally { await document?.save(); }
 		});
 	}
 	test('066 A2/R2: повторный приём отозванной пары сохраняет порядок события пакета', async () => {
@@ -693,13 +768,13 @@ suite('Code Style: хранилище', () => {
 		const uri = fileUri(await e.write('Shared.xml'));
 		const dependencies = [{ uri, version: await persistedVersion(uri), generation: 0 }];
 		const entries = ['test-a', 'test-b'].map(ruleId => ({
-			ticket: { ...base, ruleId, dependencies }, status: 'completed' as const, issues: [e.issue(ruleId, ruleId)],
+			ticket: withFacts({ ...base, ruleId, dependencies }), status: 'completed' as const, issues: [e.issue(ruleId, ruleId)],
 		}));
 		assert.ok((await store.commitTarget(entries)).every(row => row.applied));
 		await e.write('Shared.xml', 'Новая версия');
 		const events: string[][] = [];
 		store.onDidChange(event => events.push([...event.ruleIds]));
-		const ticket = { ...base, sequence: 2, dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] };
+		const ticket = withFacts({ ...base, sequence: 2, dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] });
 		const [result] = await store.commitTarget([{ ...entries[0], ticket }]);
 		assert.ok(result.applied);
 		assert.deepStrictEqual(events, [['test-a', 'test-b']]);
@@ -714,7 +789,7 @@ suite('Code Style: хранилище', () => {
 			let events = 0;
 			e.store.onDidChange(() => events++);
 			cancellation.cancel();
-			for (const ticket of [old, { ...old, ruleId: 'test-b' }, { ...fresh, sequence: 4, cancellation: cancellation.token }]) {
+			for (const ticket of [old, { ...old, ruleId: 'test-b' }, withFacts({ ...fresh, sequence: 4, cancellation: cancellation.token })]) {
 				const [result] = await e.store.commitTarget([{ ticket, status: 'completed', issues: [e.issue('late')] }]);
 				assert.strictEqual(result.applied, false);
 				assert.strictEqual(result.issues, 0);
@@ -772,7 +847,7 @@ suite('Code Style: хранилище', () => {
 	});
 	test('0039: Инвалидация исходника и зависимости', async () => {
 		const uri = fileUri(await e.write('Related.bsl', 'dependency'));
-		const ticket = { ...await e.ticket(), dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] };
+		const ticket = withFacts({ ...await e.ticket(), dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] });
 		await e.store.commit(ticket, [e.issue()]);
 		await e.store.commit(await e.ticket(2, 'test-b'), [e.issue('neighbor', 'test-b')]);
 		assert.strictEqual(e.store.invalidateUri(uri).length, 1);
@@ -789,12 +864,12 @@ suite('Code Style: хранилище', () => {
 		const second = await target('Second.bsl'), late = await target('Late.bsl');
 		assert.ok(await store.commit(base, [e.issue()]));
 		assert.ok(await store.deactivatePair(skip));
-		assert.ok(await store.deactivatePair({ ...skip, target: second, sourceVersion: await persistedVersion(second.uri) }));
+		assert.ok(await store.deactivatePair(withFacts({ ...skip, target: second, sourceVersion: await persistedVersion(second.uri) })));
 		let added = false;
 		const subscription = store.onDidChange(() => {
 			subscription.dispose();
 			store.removeRule('test-b', true);
-			added = store.fail({ ...base, target: late }, 'error');
+			added = store.fail(withFacts({ ...base, target: late }), 'error');
 		});
 		assert.deepStrictEqual(store.removeDirectory(directory), []);
 		assert.ok(added);
@@ -864,7 +939,7 @@ suite('Code Style: хранилище', () => {
 		test('066 R5: первая запись после очистки не восстанавливает проект — ' + removal, async () => {
 			const { store, project, target } = e;
 			const ticket = await e.ticket();
-			const pending = store.commit(ticket, [e.issue('late')]);
+
 			switch (removal) {
 				case 'rule':
 					store.removeRule(ticket.ruleId, true);
@@ -874,7 +949,7 @@ suite('Code Style: хранилище', () => {
 				case 'project': store.removeProject(project.key); break;
 				case 'dispose': store.dispose(); break;
 			}
-			assert.strictEqual(await pending, false);
+			assert.strictEqual(await store.commit(ticket, [e.issue('late')]), false);
 			assert.strictEqual(store.fail(ticket, 'error'), false);
 			assert.strictEqual(store.tracksUri(target.uri), false);
 			assert.deepStrictEqual(store.getPairStates(), []);
@@ -954,7 +1029,7 @@ suite('Code Style: хранилище', () => {
 		const target = { ...e.target, projectKey: other.key, sourceKey: source.key,
 			targetKey: targetKeyOf(source, 'bsl', vscode.Uri.parse(uri).fsPath) };
 		e.store.setRuleRevisions(other.key, { [ruleId]: ticket.settingsRevision });
-		assert.ok(await e.store.commit(e.store.ticket({ ...ticket, project: other, projectKey: other.key, target }), []));
+		assert.ok(await e.store.commit(issuedTicket(e.store, { ...ticket, project: other, projectKey: other.key, target }), []));
 		const checked = { actualTargets: [target.targetKey], pairs: [{ targetKey: target.targetKey, ruleId, status: 'completed' as const, issues: 0 }] };
 		e.store.recordScan({ ...explicit, ...checked });
 		e.store.recordScan({ ...otherScan, runId: 'scan-4', ...checked });
@@ -986,7 +1061,7 @@ suite('Code Style: хранилище', () => {
 			for (const [index, uri] of files.entries()) {
 				const target = { ...e.target, uri, targetKey: index ? uri : e.target.targetKey,
 					sourceKind: index === 2 ? 'metadata' as const : 'bsl' as const };
-				assert.ok(await store.commit({ ...base, target, sourceVersion: await persistedVersion(uri), sequence: index + 1 },
+				assert.ok(await store.commit(withFacts({ ...base, target, sourceVersion: await persistedVersion(uri), sequence: index + 1 }),
 					[{ ...e.issue(), targetKey: target.targetKey, location: { ...e.issue().location, uri } }]));
 			}
 			store.setRuleRevisions(other.project.key, { 'test-a': 'r1' });

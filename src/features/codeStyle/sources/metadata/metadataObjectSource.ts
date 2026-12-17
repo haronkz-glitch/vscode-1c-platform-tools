@@ -179,9 +179,8 @@ export class MetadataObjectSource {
 			const group = new InputGroup(current.inputs);
 			return { group, result: read(group.reader()) };
 		});
-		const result = await pending.result;
-		current.include(pending.group);
-		return result;
+		try { return await pending.result; }
+		finally { current.include(pending.group); }
 	}
 
 	private async commonMembers(project: ProjectRef, composition: Composition, owner: MetadataObjectIdentity,

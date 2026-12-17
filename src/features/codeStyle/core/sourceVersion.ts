@@ -39,7 +39,7 @@ export async function persistedVersion(uri: string, option: boolean | import('..
 	if (!stat.isFile()) { throw new SourceDataError('unsupportedSource', 'Ожидался файл источника.'); }
 	return fileStatVersion(stat);
 }
-/** Read an enumerated BSL target without a second stat; its batch verifies the revision. */
+/** Read the admitted file directly. Store checks the captured generation on publication. */
 export async function readSnapshotText(uri: string): Promise<string> {
 	const resource = vscode.Uri.parse(uri);
 	const bytes = await fs.readFile(resource.fsPath);

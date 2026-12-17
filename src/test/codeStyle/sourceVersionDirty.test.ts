@@ -107,7 +107,7 @@ suite('Code Style: проверка несохранённых документ�
 			await assert.rejects(persistedVersion(uri), { code: 'dirtySource' });
 			assert.equal(workspace.mock.callCount(), 2);
 			assert.equal(stat.mock.calls.filter(call => call.arguments[0] === canonicalPath).length, 1);
-			assert.deepEqual(parse.mock.calls.filter(call => call.arguments[1] === true).map(call => call.arguments[0]), [uri, uri]);
+			assert.deepEqual(parse.mock.calls.filter(call => call.arguments[1] === true && call.arguments[0] === uri).map(call => call.arguments[0]), [uri, uri]);
 		} finally {
 			stat.mock.restore();
 			parse.mock.restore();

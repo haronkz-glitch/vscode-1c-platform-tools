@@ -2,7 +2,7 @@ import * as assert from 'node:assert';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
-import { environment, type Environment } from './helpers';
+import { withFacts, environment, type Environment } from './helpers';
 suite('Code Style: Problems', () => {
 	let e: Environment;
 	let publisher: CodeStyleProblemsPublisher;
@@ -50,22 +50,22 @@ suite('Code Style: Problems', () => {
 		const events: number[] = [];
 		store.onDidChange(change => events.push(change.issueBuckets.length));
 		try {
-			const changed = { ...base, target: { ...base.target, name: 'Second' } };
-			assert.ok(await store.commit({ ...base, sequence: 2 }, [shared, second], ['a']));
+			const changed = withFacts({ ...base, target: { ...base.target, name: 'Second' } });
+			assert.ok(await store.commit(withFacts({ ...base, sequence: 2 }), [shared, second], ['a']));
 			assert.deepStrictEqual(events, []);
-			assert.ok(await store.commit({ ...base, sequence: 3 }, [shared, second], ['b']));
+			assert.ok(await store.commit(withFacts({ ...base, sequence: 3 }), [shared, second], ['b']));
 			assert.deepStrictEqual(events, [0]);
-			assert.ok(await store.commit({ ...changed, sequence: 4 }, [shared, second], ['b']));
+			assert.ok(await store.commit(withFacts({ ...changed, sequence: 4 }), [shared, second], ['b']));
 			for (const spy of [get, set, read, build]) { assert.strictEqual(spy.mock.callCount(), 0); }
 			const related = { ...shared, relatedLocations: [second.location] };
-			assert.ok(await store.commit({ ...changed, sequence: 5 }, [related, second], ['b']));
+			assert.ok(await store.commit(withFacts({ ...changed, sequence: 5 }), [related, second], ['b']));
 			assert.strictEqual(set.mock.callCount(), 1);
 			assert.strictEqual(build.mock.callCount(), 101);
 			assert.strictEqual(diagnostics().find(item => item.message === 'A')?.relatedInformation?.[0].location.uri.toString(), second.location.uri);
 			assert.ok(await store.commit(await e.ticket(2, 'test-b'), [other]));
 			assert.deepStrictEqual(diagnostics().map(item => item.message).sort(), ['A', 'B']);
 			set.mock.resetCalls();
-			assert.ok(await store.commit({ ...changed, sequence: 6 }, [second], ['b']));
+			assert.ok(await store.commit(withFacts({ ...changed, sequence: 6 }), [second], ['b']));
 			assert.deepStrictEqual(diagnostics().map(item => item.message), ['B']);
 			assert.ok(await store.commit(await e.ticket(3, 'test-b'), []));
 			assert.deepStrictEqual(diagnostics(), []);
@@ -80,7 +80,7 @@ suite('Code Style: Problems', () => {
 			const ticket = await e.ticket();
 			if (separate) {
 				const target = { ...e.target, targetKey: 'other' };
-				assert.ok(await e.store.commit({ ...ticket, target }, [{ ...second, targetKey: target.targetKey }]));
+				assert.ok(await e.store.commit(withFacts({ ...ticket, target }), [{ ...second, targetKey: target.targetKey }]));
 			}
 			const rest = separate ? [] : [second];
 			assert.ok(await e.store.commit(ticket, [first, ...rest]));

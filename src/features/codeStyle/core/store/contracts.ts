@@ -1,10 +1,14 @@
+import type { InputProof } from '../../sources/freshness/inputs';
 import type * as vscode from 'vscode';
 import type { Dependency, ListProjection } from '../../contracts/inputs';
 import type { CodeStyleError, SourceKind, ProjectRef, TargetDescriptor } from '../../contracts/targets';
 import type { Issue, RuleArea, RuleCategory, Severity, PropertyCoverage } from '../../contracts/diagnostics';
 import type { PairResult, PairStatus } from '../types';
 
+export type RetryInput = Pick<Dependency, 'uri' | 'generation' | 'inventory' | 'usages'>;
+
 export interface CommitTicket {
+	readonly inputProof?: InputProof;
 	readonly runId: string;
 	readonly sequence: number;
 	readonly projectKey: string;
@@ -35,6 +39,7 @@ export interface AffectedPair {
 	readonly sourceKind: SourceKind;
 }
 export interface CommitEntry extends PropertyCoverage {
+	readonly retryInputs?: readonly RetryInput[];
 	readonly ticket: CommitTicket;
 	readonly status: PairStatus;
 	readonly issues: readonly Issue[];
@@ -62,7 +67,7 @@ export interface CoverageRoute {
 export const pairKey = (projectKey: string, ruleId: string, targetKey: string): string =>
 	JSON.stringify([projectKey, ruleId, targetKey]);
 
-export type BasisTicket = Omit<CommitTicket, 'projections' | 'cancellation' | 'runId' | 'sequence' | 'project'> & { project: ProjectRef };
+export type BasisTicket = Omit<CommitTicket, 'inputProof' | 'projections' | 'cancellation' | 'runId' | 'sequence' | 'project'> & { project: ProjectRef };
 
 export interface PairUris {
 	readonly target: string;

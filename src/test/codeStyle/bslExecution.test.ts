@@ -40,7 +40,7 @@ import type { SourceProvider } from '../../features/codeStyle/contracts/sourcePr
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { logger } from '../../shared/logger';
-import { deferred, effective, environment, rule, token, type Environment } from './helpers';
+import { issuedTicket, deferred, effective, environment, rule, token, type Environment } from './helpers';
 import { loadSubject } from './loadSubject';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { items, partners, queryModule, readSchema } from './queryNameFixture';
@@ -153,6 +153,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return request.call(this, req, ...args);
 		};
 		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('execution/engine.ts', {
+			'../sources/freshness/inputs': inputs,
 			'../cache/cache': cache,
 			vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,
 			'../core/sourceVersion': versions, '../core/sourceError': errors, './targetRunner': targetRunner,
@@ -175,7 +176,8 @@ suite('Code Style: общий контекст BSL', () => {
 		}
 		const configurationFile = path.join(e.dir, 'Configuration.xml');
 		const target = { ...e.target, sourceKind: 'metadata' as const,
-			metadata: { configurationFile, configurationVersion: 'cfg', objectFile: path.join(e.dir, 'Object.xml') } };
+			uri: projects.fileUri(path.join(e.dir, 'Object.xml')),
+			metadata: { configurationFile, configurationVersion: 'cfg', targetVersion: 'v', objectFile: path.join(e.dir, 'Object.xml') } };
 		const metadata = new sources.TargetSources(e.project, target, provider, () => 7, sources.createConfigurationCache());
 		assert.deepEqual(await metadata.dependencies(pair), [
 			{ uri: identity.canonicalFileUri(projects.fileUri(configurationFile)), generation: 7, version: 'cfg' },
@@ -409,7 +411,7 @@ suite('Code Style: общий контекст BSL', () => {
 				for (const [index, pair] of pairs.entries()) {
 					assert.deepEqual(pair.dependencies, index < count ? [dependency] : []);
 					if (count === 1) {
-						const ticket = e.store.ticket({ ...await e.ticket(1, pair.ruleId), project: e.project, target: e.target,
+						const ticket = issuedTicket(e.store, { ...await e.ticket(1, pair.ruleId), project: e.project, target: e.target,
 							sourceVersion: pair.sourceVersion, dependencies: pair.dependencies });
 						assert.ok(await e.store.commit(ticket, pair.issues));
 					}

@@ -2,12 +2,14 @@ import * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
 import { filePath } from '../sources/project/projectSource';
 import { canonicalFileUri, compareText, targetKeyOfPathKey, keyOfPath } from './identity';
-import { assertSavedCanonical, freezeSnapshot } from './sourceVersion';
-import { bslBatchUriResolver, finalBslVersions, requiresBslVersion, validateBslBatch } from './store/bslBatch';
-import { verifyCurrentVersions } from './store/metadataVerification';
+import { freezeSnapshot } from './sourceVersion';
+import { bslBatchUriResolver, requiresBslVersion, validateBslBatch } from './store/bslBatch';
+import { consistentMetadata } from './store/metadataVerification';
 import { pairKey, type AffectedPair, type Basis, type CommitEntry, type CommitResult,
-	type CommitTicket, type CoverageRoute, type RuleRevisionReader } from './store/contracts';
-import { Freshness, readProjectSnapshot, registerProjectSnapshot } from './store/freshness';
+	type CommitTicket, type CoverageRoute, type RetryInput, type RuleRevisionReader } from './store/contracts';
+import { confirmedInputs } from '../sources/freshness/inputs';
+import { InputObservations } from './store/inputObservations';
+import { Freshness, type Observe, readProjectSnapshot, registerProjectSnapshot } from './store/freshness';
 import { Results, Changes, copyUnchecked } from './store/results';
 import { gitCoverage, isGitError } from './gitCoverage';
 import { gitBranch, type CheckScope } from './checkScope';
@@ -93,6 +95,9 @@ export class IssueStore implements vscode.Disposable {
 	ruleGeneration(key: string, id: string) { return this.freshness.ruleGeneration(key, id); }
 	checkScope(key: string) { return this.freshness.checkScope(key); }
 	changedVersionUris(key: string, current: () => boolean) { return this.freshness.inputs.changedVersionUris(key, current); }
+	retainInput(projectKey: string, uri: string) { return this.freshness.retainInput(projectKey, uri); }
+	isDirtyFile(uri: string) { return this.freshness.isDirtyFile(uri); }
+	setDirtyFile(uri: string, dirty: boolean) { return this.freshness.setDirtyFile(uri, dirty); }
 	tracksUri(uri: string) { return this.freshness.tracksUri(uri); }
 	trackedProjects(uri: string) { return this.freshness.trackedProjects(uri); }
 	knownSourceVersion(uri: string) { return this.freshness.knownSourceVersion(uri); }
@@ -275,11 +280,12 @@ export class IssueStore implements vscode.Disposable {
 		return true;
 	}
 
-	private isTicketCurrent(ticket: CommitTicket, allowCancelled = false, keyFor = canonicalFileUri, read?: RuleRevisionReader): boolean {
+	private isTicketCurrent(ticket: CommitTicket, allowCancelled = false, keyFor = canonicalFileUri,
+		read?: RuleRevisionReader, observe?: Observe, allowDirty = false): boolean {
 		const { projectKey, target, ruleId } = ticket;
 		return this.freshness.isTicketCurrent(ticket,
 			this.coverage.pairSequence(projectKey, target.sourceKey, target.sourceKind, ruleId, keyFor(target.uri)),
-			allowCancelled, keyFor, read);
+			allowCancelled, keyFor, read, observe, allowDirty);
 	}
 
 	private prepare(entry: CommitEntry, keyFor: (uri: string) => string, revoke = false) {
@@ -357,44 +363,121 @@ export class IssueStore implements vscode.Disposable {
 		return { ruleId: result.ruleId, targetKey: result.targetKey, status: 'stale', applied: false, issues: 0 };
 	}
 
-	/** Apply a BSL module synchronously after its last filesystem await. */
+	private descriptor(ticket: CommitTicket, keyFor: (uri: string) => string): CommitTicket {
+		if (ticket.sourceVersion) { return ticket; }
+		const { metadata, sourceVersion } = ticket.target;
+		if (!metadata) { return sourceVersion ? { ...ticket, sourceVersion } : ticket; }
+		const inputs = confirmedInputs(ticket, keyFor);
+		const uri = inputs?.configuration;
+		const file = uri && inputs.files.get(uri);
+		if (!uri || !file || !file.value || ticket.dependencies.length) { return ticket; }
+		return { ...ticket, sourceVersion: metadata.targetVersion ?? '',
+			dependencies: [{ uri, version: file.value, generation: file.generation }] };
+	}
+
+	private assessInputs(batch: readonly CommitEntry[], keyFor: (uri: string) => string) {
+		const read = this.freshness.revisionsFor?.(batch[0].ticket.projectKey);
+		const entries = batch.map(entry => entry.status === 'skipped' && !entry.ticket.sourceVersion
+			? { ...entry, ticket: this.descriptor(entry.ticket, keyFor) } : entry);
+		const observations = new InputObservations(this.freshness, keyFor);
+		const versions = new Map<string, string | null>();
+		const retry: { ticket: CommitTicket; dependencies: readonly RetryInput[] }[] = [];
+		const current = entries.map((entry, index) => {
+			if (entry.status === 'cancelled') { return false; }
+			const { ticket, status, retryInputs } = entry;
+			const success = status === 'completed' || status === 'skipped';
+			if (success && (requiresBslVersion(entry) || ticket.target.metadata || ticket.dependencies.length)) {
+				const inputs = confirmedInputs(ticket, keyFor);
+				if (!inputs || !consistentMetadata(ticket, inputs, keyFor) || ticket.dependencies.some(dep => {
+					const file = inputs.files.get(keyFor(dep.uri));
+					return file?.value === undefined || file.value !== dep.version || file.generation !== dep.generation;
+				})) { return false; }
+			}
+			const allowDirty = !!ticket.target.metadata && !batch[index].ticket.sourceVersion && status === 'skipped';
+			const valid = this.isTicketCurrent(ticket, false, keyFor, read, observations.observe, allowDirty);
+			const failedRead = entry.error?.code === 'staleSource' || entry.error?.code === 'dirtySource';
+			const dependencies = success && !valid ? ticket.dependencies : failedRead ? retryInputs : undefined;
+			// A related file may have been edited before its first reader registered interest.
+			if (valid && entry.error?.code === 'dirtySource') {
+				for (const { uri } of retryInputs ?? []) {
+					if (!observations.saved(uri)) { this.freshness.setDirtyFile(keyFor(uri), true); }
+				}
+			}
+			if (dependencies?.length && this.freshness.dependenciesChanged({ ...ticket, dependencies }, keyFor, observations.observe, allowDirty)) {
+				retry.push({ ticket, dependencies });
+				return false;
+			}
+			if (!valid) { return false; }
+			if (success && ticket.sourceVersion) {
+				if (!allowDirty && (!observations.saved(ticket.target.uri) ||
+					ticket.dependencies.some(dep => !observations.saved(dep.uri)))) { return false; }
+				observations.add(ticket);
+			}
+			return true;
+		});
+		for (const [index, entry] of entries.entries()) {
+			if (current[index] && requiresBslVersion(entry)) { current[index] = observations.confirm(entry.ticket, versions); }
+		}
+		return { entries, current, versions, retry };
+	}
+
 	async commitTarget(entries: readonly CommitEntry[]): Promise<CommitResult[]> {
 		if (!entries.length) { return []; }
 		const keyFor = bslBatchUriResolver();
-		const uri = validateBslBatch(entries, keyFor);
-		const first = entries[0].ticket;
-		const filterCurrent = (batch: readonly CommitEntry[]) => {
-			const read = this.freshness.revisionsFor?.(first.projectKey);
-			return batch.filter(entry => entry.status !== 'cancelled' &&
-				(entry.status !== 'completed' || entry.ticket.sourceVersion) && this.isTicketCurrent(entry.ticket, false, keyFor, read));
-		};
-		const candidates = filterCurrent(entries);
-		const versions = await finalBslVersions(uri, candidates.filter(requiresBslVersion), keyFor);
-		const current = new Set(filterCurrent(candidates));
-		for (const file of new Set([uri, ...versions.keys()])) {
-			try { assertSavedCanonical(file); } catch { versions.set(file, undefined); }
+		validateBslBatch(entries, keyFor);
+		return this.commitGroup(entries, keyFor, true);
+	}
+
+	async commitMetadata(entries: readonly CommitEntry[]): Promise<CommitResult[]> {
+		const results: CommitResult[] = [];
+		while (results.length < entries.length) {
+			const start = results.length;
+			const first = entries[start].ticket;
+			const rules = new Set<string>();
+			let end = start;
+			while (end < entries.length) {
+				const { ticket } = entries[end];
+				if (ticket.projectKey !== first.projectKey || ticket.runId !== first.runId || ticket.sequence !== first.sequence ||
+					ticket.target.targetKey !== first.target.targetKey || rules.has(ticket.ruleId)) { break; }
+				rules.add(ticket.ruleId);
+				end++;
+			}
+			results.push(...this.commitGroup(entries.slice(start, end), bslBatchUriResolver(), false));
 		}
-		const outdated = current.size ? this.freshness.outdated(first.projectKey, first.sequence, versions) : new Map<string, Basis>();
-		const outdatedSkips = current.size ? this.freshness.outdated(first.projectKey, first.sequence, versions, true) : [];
-		const checkedMain = candidates.find(requiresBslVersion)?.ticket.sourceVersion;
-		const retry: CommitTicket[] = [];
+		return results;
+	}
+
+	private outdated({ projectKey, sequence }: CommitTicket, versions: ReadonlyMap<string, string | null>, skip: boolean) {
+		const selected = this.freshness.outdated(projectKey, sequence, versions, skip);
+		if (!selected.size) { return selected; }
+		const sources = this.sourceScope.snapshot(projectKey);
+		const scope = this.checkScope(projectKey);
+		for (const [id, { ticket, uris }] of selected) {
+			const { target, ruleId } = ticket;
+			if (!sources.current(target.sourceKey, ticket.sourceScopeGeneration) || this.freshness.sequence(id) > sequence ||
+				scope.error || scope.mode !== 'all' && !scope.changed?.allows(target) ||
+				this.coverage.pairSequence(projectKey, target.sourceKey, target.sourceKind, ruleId, uris.target) > sequence) {
+				selected.delete(id);
+			}
+		}
+		return selected;
+	}
+
+	private commitGroup(batch: readonly CommitEntry[], keyFor: (uri: string) => string, bsl: boolean): CommitResult[] {
+		const first = batch[0].ticket;
+		const { entries, current, versions, retry } = this.assessInputs(batch, keyFor);
+		const outdated = this.outdated(first, versions, false);
+		const outdatedSkips = this.outdated(first, versions, true);
 		const plans = new Map<string, ReturnType<IssueStore['prepare']>>();
-		const results = entries.map(entry => {
+		const results = entries.map((entry, index) => {
 			const { ticket, error } = entry;
 			let status = entry.status;
-			const source = ticket.sourceVersion || checkedMain;
-			const staleVersion = versions.has(uri) && (!versions.get(uri) || (source && versions.get(uri) !== source));
-			const applied = current.has(entry) && !staleVersion && (!requiresBslVersion(entry) ||
-				ticket.dependencies.every(dep => versions.get(keyFor(dep.uri)) === dep.version));
+			const applied = current[index];
 			if (applied) {
 				const id = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
 				plans.set(id, this.prepare(entry, keyFor, outdated.has(id)));
 			} else {
 				status = ticket.cancellation.isCancellationRequested || status === 'cancelled' ? 'cancelled' : 'stale';
-				const appeared = ticket.dependencies.some(dep => dep.version === null &&
-					(versions.get(keyFor(dep.uri)) || this.freshness.fileGenerationForKey(keyFor(dep.uri)) !== dep.generation));
-				if (status !== 'cancelled' && (appeared || ticket.dependencies.some(dep => dep.inventory) &&
-					this.freshness.dependenciesChanged(ticket, keyFor))) { retry.push(ticket); }
 			}
 			return { ruleId: ticket.ruleId, targetKey: ticket.target.targetKey, applied, status,
 				issues: applied && status === 'completed' ? entry.issues.length : 0, error: applied || status === 'cancelled' ? error : undefined,
@@ -402,117 +485,39 @@ export class IssueStore implements vscode.Disposable {
 		});
 		const before = this.resultRevision(first.projectKey);
 		const changes = new Changes();
+		const invalidated = bsl ? changes : new Changes();
 		for (const [id, basis] of outdatedSkips) {
 			if (!plans.has(id)) {
-				this.markStale(id, basis, changes, true);
+				this.markStale(id, basis, invalidated, true);
 				basis.lastSequence = first.sequence;
 			}
 		}
 		for (const [id, basis] of outdated) {
 			// Preserve revocation order even when this same batch immediately replaces the pair.
-			if (plans.size) { this.results.reserve(id, basis, changes); }
+			if (bsl) { this.results.reserve(id, basis, changes); }
 			if (plans.has(id)) { continue; }
-			this.markStale(id, basis, changes);
+			this.markStale(id, basis, invalidated);
 			basis.lastSequence = first.sequence;
 		}
-		for (const plan of plans.values()) { this.applyEntry(plan, changes); }
+		for (const plan of plans.values()) {
+			this.applyEntry(plan, plan.status === 'completed' ? changes : invalidated);
+		}
+		if (!bsl && invalidated.rules.size) { this.publish('invalidate', invalidated); }
 		if (changes.rules.size) { this.publish('commit', changes); }
-		else { this.coverageChanged(first.projectKey, before); }
-		const affected = retry.flatMap(ticket => this.retryPair(ticket, keyFor));
+		else if (!invalidated.rules.size) { this.coverageChanged(first.projectKey, before); }
+		const affected = retry.flatMap(({ ticket, dependencies }) => this.retryPair(ticket, dependencies, keyFor));
 		if (affected.length) { this.notify(this.dependencyChanged, affected); }
 		return results;
 	}
 
-	private retryPair(ticket: CommitTicket, keyFor: (uri: string) => string): AffectedPair[] {
+	private retryPair(ticket: CommitTicket, dependencies: readonly RetryInput[], keyFor: (uri: string) => string): AffectedPair[] {
 		if (!this.isTicketCurrent({ ...ticket, dependencies: [] }, false, keyFor)) { return []; }
 		const pair = affectedPair(ticket, keyFor(ticket.target.uri));
-		return this.freshness.deferDirty(ticket, pair, keyFor) ? [] : [pair];
+		return this.freshness.deferDirty({ ...ticket, dependencies }, pair, keyFor) ? [] : [pair];
 	}
 
-	private retryChangedInput(ticket: CommitTicket, keyFor: (uri: string) => string, appeared = false): false {
-		if (ticket.target.sourceKind === 'metadata' && (appeared || this.freshness.dependenciesChanged(ticket, keyFor))) {
-			const affected = this.retryPair(ticket, keyFor);
-			if (affected.length) { this.notify(this.dependencyChanged, affected); }
-		}
-		return false;
-	}
-
-	private descriptor(ticket: CommitTicket, keyFor: (uri: string) => string): CommitTicket {
-		const metadata = ticket.target.metadata;
-		if (ticket.sourceVersion || !metadata?.targetVersion || !metadata.configurationVersion) { return ticket; }
-		const uri = vscode.Uri.file(metadata.configurationFile).toString();
-		return { ...ticket, sourceVersion: metadata.targetVersion,
-			dependencies: [{ uri, version: metadata.configurationVersion, generation: this.freshness.fileGenerationForKey(keyFor(uri)) }] };
-	}
-
-	private async accept(entry: CommitEntry, keyFor = bslBatchUriResolver(), prepared?: CommitTicket): Promise<boolean> {
-		const { ticket, status } = entry;
-		if (status !== 'completed' && status !== 'skipped') { return this.fail(ticket, status, entry.error); }
-		if (!this.isTicketCurrent(ticket, false, keyFor)) { return this.retryChangedInput(ticket, keyFor); }
-		const checked = prepared ?? (status === 'skipped' ? this.descriptor(ticket, keyFor) : ticket);
-		if (checked.sourceVersion || status === 'completed') {
-			const verified = await verifyCurrentVersions(checked, keyFor, status === 'skipped' && !ticket.sourceVersion);
-			if (verified !== true || !this.isTicketCurrent(checked, false, keyFor)) {
-				return this.retryChangedInput(checked, keyFor, verified === 'appeared');
-			}
-		}
-		return this.applyOne({ ...entry, ticket: checked }, keyFor);
-	}
-
-	async commitMetadata(entries: readonly CommitEntry[]): Promise<CommitResult[]> {
-		const results: CommitResult[] = [];
-		const record = ({ ticket, status, issues, error, unchecked }: CommitEntry, applied: boolean) => {
-			results.push({ ruleId: ticket.ruleId, targetKey: ticket.target.targetKey, applied,
-				status: !applied && ticket.cancellation.isCancellationRequested ? 'cancelled' :
-					!applied && (status === 'skipped' || status === 'completed') ? 'stale' : status,
-				issues: applied && status === 'completed' ? issues.length : 0, error, ...(applied && unchecked && { unchecked }) });
-		};
-		const keyFor = bslBatchUriResolver();
-		const prepared = entries.map(({ status, ticket }) => status === 'skipped' ? this.descriptor(ticket, keyFor) : ticket);
-		let individualUntil = 0;
-		while (results.length < entries.length) {
-			const start = results.length;
-			const first = entries[start].ticket;
-			const { projectKey, target } = first;
-			const rules = new Set<string>();
-			const compatible = ({ ticket, status, error, issues }: CommitEntry) =>
-				status === 'skipped' && !error && !issues.length && !ticket.dependencies.length && !ticket.sourceVersion &&
-				ticket.project === first.project && ticket.target === target && ticket.runId === first.runId &&
-				ticket.sequence === first.sequence && !this.results.has(pairKey(projectKey, ticket.ruleId, target.targetKey));
-			let end = start;
-			if (start >= individualUntil && target.metadata?.targetVersion && target.metadata.configurationVersion) {
-				while (end < entries.length && compatible(entries[end]) && !rules.has(entries[end].ticket.ruleId)) {
-					rules.add(entries[end++].ticket.ruleId);
-				}
-			}
-			if (end - start < 2 || !this.isTicketCurrent(first, false, keyFor)) {
-				record(entries[start], await this.accept(entries[start], keyFor, prepared[start]));
-				continue;
-			}
-			const checked = prepared[start];
-			const verified = await verifyCurrentVersions(checked, keyFor, true);
-			if (verified !== true) {
-				record(entries[start], this.retryChangedInput(checked, keyFor, verified === 'appeared'));
-				individualUntil = end;
-				continue;
-			}
-			const plans: ReturnType<IssueStore['prepare']>[] = [];
-			for (let i = start; i < end; i++) {
-				const entry = entries[i];
-				const ticket = prepared[i];
-				if (!compatible(entry) || !this.isTicketCurrent(ticket, false, keyFor)) { break; }
-				plans.push(this.prepare({ ...entry, ticket }, keyFor));
-			}
-			const before = this.resultRevision(projectKey);
-			const changes = new Changes();
-			for (const plan of plans) {
-				this.applyEntry(plan, changes);
-				record(entries[results.length], true);
-			}
-			this.coverageChanged(projectKey, before);
-			if (results.length < end) { individualUntil = end; }
-		}
-		return results;
+	private async accept(entry: CommitEntry): Promise<boolean> {
+		return this.commitGroup([entry], bslBatchUriResolver(), false)[0].applied;
 	}
 
 	commit(ticket: CommitTicket, issues: readonly Issue[], checkedPropertyKeys?: readonly string[],
@@ -521,6 +526,7 @@ export class IssueStore implements vscode.Disposable {
 	}
 
 	fail(ticket: CommitTicket, status: PairStatus, error?: CodeStyleError): boolean {
+		if (status === 'completed' || status === 'skipped') { return false; }
 		const keyFor = bslBatchUriResolver();
 		if (!this.isTicketCurrent(ticket, status === 'cancelled', keyFor)) { return false; }
 		return this.applyOne({ ticket, status, error, issues: [] }, keyFor);
@@ -629,7 +635,10 @@ export class IssueStore implements vscode.Disposable {
 
 	removeDirectory(directoryUri: string): readonly AffectedPair[] | undefined {
 		const matches = this.freshness.directory(vscode.Uri.parse(canonicalFileUri(directoryUri)).fsPath);
-		return matches.length ? this.invalidateIndexed(matches, 'remove') : undefined;
+		if (!matches.length) { return; }
+		const indexed = matches.some(uri => this.freshness.inputs.byUri.has(uri) || this.freshness.inputs.skippedByUri.has(uri));
+		const affected = this.invalidateIndexed(matches, 'remove');
+		return indexed || affected.length ? affected : undefined;
 	}
 
 	private invalidateIndexed(files: string[], mode: 'file' | 'remove' | 'dependencies' | 'inventory',
@@ -640,6 +649,11 @@ export class IssueStore implements vscode.Disposable {
 		const changes = new Changes(), removed = new Changes();
 		for (const uri of files) {
 			if (mode !== 'inventory') { this.freshness.bumpFile(uri, mode === 'dependencies'); }
+			if (deleted) {
+				for (const pair of this.freshness.setDirtyFile(uri, false)) {
+					if (!deleted.has(pair.targetUri)) { affected.set(pairKey(pair.projectKey, pair.ruleId, pair.targetKey), pair); }
+				}
+			}
 			for (const skip of [false, true]) {
 				const selected = this.freshness.affected(uri, skip, mode);
 				if (change) { selected.push(...this.freshness.inventoryAffected(change, skip)); }

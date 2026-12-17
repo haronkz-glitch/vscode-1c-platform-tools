@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
-import { environment, rule, type Environment } from './helpers';
+import { issuedTicket, environment, rule, type Environment } from './helpers';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
@@ -206,7 +206,7 @@ suite('Code Style: декорации редактора', () => {
 		const otherUri = vscode.Uri.file(await e.write('Other.bsl')).toString();
 		const base = await e.ticket(2);
 		const target = { ...base.target, uri: otherUri, targetKey: base.target.targetKey + '-other' };
-		const ticket = e.store.ticket({ ...base, target, sourceVersion: await persistedVersion(otherUri) });
+		const ticket = issuedTicket(e.store, { ...base, target, sourceVersion: await persistedVersion(otherUri) });
 		const otherIssue = { ...e.issue('закрытый'), targetKey: target.targetKey, location: { uri: otherUri, range: range(0, 0, 0, 2) } };
 		assert.ok(await e.store.commit(ticket, [otherIssue]));
 		assert.deepEqual(queries, []);

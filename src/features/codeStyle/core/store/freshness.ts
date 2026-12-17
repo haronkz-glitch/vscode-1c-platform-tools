@@ -7,9 +7,12 @@ import { canonicalFileUri } from '../identity';
 import { ChangedTargets, type CheckScope } from '../checkScope';
 import { SourceScope } from '../sourceScope';
 import { pairKey, type AffectedPair, type Basis, type BasisTicket, type CommitTicket, type CommitEntry, type CoverageRoute,
-	type RuleRevisionReader, type PairUris } from './contracts';
+	type RetryInput, type RuleRevisionReader, type PairUris } from './contracts';
 import { affectedBy, compareLists, localLists } from './inventoryInputs';
 import { InputIndex, link } from './inputIndex';
+
+type InputTicket = Pick<CommitTicket, 'projectKey' | 'inventoryGeneration'> & { dependencies: readonly RetryInput[] };
+export type Observe = (uri: string) => { target: number; file: number };
 
 const configKey = (projectKey: string, ruleId: string): string => JSON.stringify([projectKey, ruleId]);
 const routeKey = ({ projectKey, ruleId, target }: BasisTicket) =>
@@ -84,6 +87,8 @@ export class Freshness {
 	private readonly projectEpoch = new Map<string, number>();
 	private readonly checkScopes = new Map<string, CheckScope>();
 	private readonly metadataInventories = new Set<readonly TargetDescriptor[]>();
+	private readonly active = new Map<string, Map<string, { count: number }>>();
+	private readonly dirtyFiles = new Set<string>();
 	private readonly deferred = new Map<string, Map<string, AffectedPair>>();
 	private readonly dirtyKinds = new Map<string, Set<string>>();
 	private readonly pendingSources = new Map<string, number>();
@@ -140,7 +145,24 @@ export class Freshness {
 		};
 	}
 
-	isTicketCurrent(ticket: CommitTicket, coverageSequence: number, allowCancelled = false, keyFor = canonicalFileUri, read?: RuleRevisionReader): boolean {
+	retainInput(projectKey: string, uri: string): () => void {
+		if (this.disposed) { return () => {}; }
+		let projects = this.active.get(uri);
+		if (!projects) { this.active.set(uri, projects = new Map()); }
+		let reader = projects.get(projectKey);
+		if (!reader) { projects.set(projectKey, reader = { count: 0 }); }
+		reader.count++;
+		let released = false;
+		return () => {
+			if (released || this.active.get(uri)?.get(projectKey) !== reader) { return; }
+			released = true;
+			if (--reader.count === 0) { projects.delete(projectKey); }
+			if (!projects.size) { this.active.delete(uri); }
+		};
+	}
+
+	isTicketCurrent(ticket: CommitTicket, coverageSequence: number, allowCancelled = false, keyFor = canonicalFileUri,
+		read?: RuleRevisionReader, observe?: Observe, allowDirty = false): boolean {
 		const scope = this.checkScopes.get(ticket.projectKey);
 		const targetUri = keyFor(ticket.target.uri);
 		if (ticket.projectKey !== ticket.project.key || ticket.target.projectKey !== ticket.projectKey ||
@@ -153,8 +175,10 @@ export class Freshness {
 			(this.revisionResolver !== undefined &&
 				this.currentRevision(ticket.projectKey, ticket.ruleId, read) !== ticket.settingsRevision) ||
 			this.projectGeneration(ticket.projectKey) !== ticket.projectGeneration ||
-			this.targetGenerationForKey(targetUri) !== ticket.sourceGeneration ||
-			this.dependenciesChanged(ticket, keyFor)) {
+			(observe?.(targetUri).target ?? this.targetGenerationForKey(targetUri)) !== ticket.sourceGeneration ||
+			this.dependenciesChanged(ticket, keyFor, observe, allowDirty) ||
+			// A pending fingerprint blocks acceptance but does not yet prove an input change.
+			(this.pendingSources.size && ticket.dependencies.some(dep => dep.inventory && this.pendingSources.has(keyFor(dep.uri))))) {
 			return false;
 		}
 		const id = pairKey(ticket.projectKey, ticket.ruleId, ticket.target.targetKey);
@@ -167,29 +191,50 @@ export class Freshness {
 		const key = JSON.stringify([change.root, change.kind]);
 		link(this.dirtyKinds, key, uri, dirty);
 		if (this.dirtyKinds.has(key)) { return []; }
-		const waiting = this.deferred.get(key);
-		this.deferred.delete(key);
-		return [...waiting?.values() ?? []];
+		return this.releaseDirty(key);
 	}
 
-	private dirtyInput(ticket: CommitTicket, keyFor: (uri: string) => string): string | undefined {
-		if (!this.dirtyKinds.size) { return; }
+	isDirtyFile(uri: string): boolean { return this.dirtyFiles.has(uri); }
+
+	setDirtyFile(uri: string, dirty: boolean): readonly AffectedPair[] {
+		if (dirty) { this.dirtyFiles.add(uri); return []; }
+		this.dirtyFiles.delete(uri);
+		return this.releaseDirty(uri);
+	}
+
+	private releaseDirty(key: string): readonly AffectedPair[] {
+		const waiting = this.deferred.get(key);
+		if (!waiting) { return []; }
+		this.deferred.delete(key);
+		const ready: AffectedPair[] = [];
+		for (const [id, pair] of waiting) {
+			if (![...this.deferred.values()].some(others => others.has(id))) { ready.push(pair); }
+		}
+		return ready;
+	}
+
+	private *dirtyInputs(ticket: InputTicket, keyFor: (uri: string) => string, allowDirty = false) {
+		if (!this.dirtyKinds.size && !this.dirtyFiles.size) { return; }
 		for (const dep of ticket.dependencies) {
+			const uri = keyFor(dep.uri);
+			if (!allowDirty && this.dirtyFiles.has(uri)) { yield uri; }
 			for (const usage of dep.usages ?? []) {
 				if (usage.reason !== 'content') { continue; }
-				const key = JSON.stringify([keyFor(dep.uri), usage.kind]);
-				if (this.dirtyKinds.has(key)) { return key; }
+				const key = JSON.stringify([uri, usage.kind]);
+				if (this.dirtyKinds.has(key)) { yield key; }
 			}
 		}
 	}
 
-	deferDirty(ticket: CommitTicket, pair: AffectedPair, keyFor: (uri: string) => string): boolean {
-		const key = this.dirtyInput(ticket, keyFor);
-		if (!key) { return false; }
-		let waiting = this.deferred.get(key);
-		if (!waiting) { this.deferred.set(key, waiting = new Map()); }
-		waiting.set(pairKey(pair.projectKey, pair.ruleId, pair.targetKey), pair);
-		return true;
+	deferDirty(ticket: InputTicket, pair: AffectedPair, keyFor: (uri: string) => string): boolean {
+		let deferred = false;
+		for (const key of this.dirtyInputs(ticket, keyFor)) {
+			let waiting = this.deferred.get(key);
+			if (!waiting) { this.deferred.set(key, waiting = new Map()); }
+			waiting.set(pairKey(pair.projectKey, pair.ruleId, pair.targetKey), pair);
+			deferred = true;
+		}
+		return deferred;
 	}
 
 	beginSourceRead(root: string): () => void {
@@ -201,10 +246,10 @@ export class Freshness {
 		};
 	}
 
-	dependenciesChanged(ticket: CommitTicket, keyFor: (uri: string) => string): boolean {
-		return ticket.dependencies.some(dep => this.fileGenerationForKey(keyFor(dep.uri)) !== dep.generation ||
-			(dep.inventory && (ticket.inventoryGeneration !== this.inventoryRevision(ticket.projectKey) ||
-				this.pendingSources.has(keyFor(dep.uri))))) || !!this.dirtyInput(ticket, keyFor);
+	dependenciesChanged(ticket: InputTicket, keyFor: (uri: string) => string, observe?: Observe, allowDirty = false): boolean {
+		return ticket.dependencies.some(dep => (observe?.(keyFor(dep.uri)).file ?? this.fileGenerationForKey(keyFor(dep.uri))) !== dep.generation ||
+			(dep.inventory && ticket.inventoryGeneration !== this.inventoryRevision(ticket.projectKey))) ||
+			!this.dirtyInputs(ticket, keyFor, allowDirty).next().done;
 	}
 
 	prepare(id: string, entry: CommitEntry, locations: ReadonlyMap<string, boolean>, keyFor: (uri: string) => string,
@@ -384,6 +429,15 @@ export class Freshness {
 		(skip ? this.skipped : this.bases).set(id, after);
 	}
 
+	conflicts(projectKey: string, uri: string, version: string | null, sequence: number): boolean {
+		for (const skip of [false, true]) {
+			for (const id of this.inputs.mismatches(projectKey, uri, version, skip)) {
+				if (this.get(id, skip)!.lastSequence >= sequence) { return true; }
+			}
+		}
+		return false;
+	}
+
 	outdated(key: string, sequence: number, versions: ReadonlyMap<string, string | null | undefined>, skip = false) {
 		const selected = new Map<string, Basis>();
 		for (const [uri, version] of versions) {
@@ -395,7 +449,7 @@ export class Freshness {
 	}
 
 	directory(directory: string): string[] {
-		const uris = new Set([...this.inputs.byUri.keys(), ...this.inputs.skippedByUri.keys()]);
+		const uris = new Set([...this.inputs.byUri.keys(), ...this.inputs.skippedByUri.keys(), ...this.active.keys(), ...this.dirtyFiles]);
 		return [...uris].filter(uri => sameOrUnder(vscode.Uri.parse(uri).fsPath, directory));
 	}
 
@@ -426,12 +480,15 @@ export class Freshness {
 
 	tracksUri(uri: string): boolean {
 		const key = canonicalFileUri(uri);
-		return this.inputs.byUri.has(key) || this.inputs.skippedByUri.has(key);
+		return this.active.has(key) || this.deferred.has(key) || this.inputs.byUri.has(key) || this.inputs.skippedByUri.has(key);
 	}
 
 	trackedProjects(uri: string): readonly string[] {
 		const key = canonicalFileUri(uri);
-		return [...new Set([...this.forUri(key), ...this.forUri(key, true)].map(([, input]) => input.ticket.projectKey))];
+		const projects = new Set(this.active.get(key)?.keys());
+		for (const pair of this.deferred.get(key)?.values() ?? []) { projects.add(pair.projectKey); }
+		for (const [, input] of [...this.forUri(key), ...this.forUri(key, true)]) { projects.add(input.ticket.projectKey); }
+		return [...projects];
 	}
 
 	knownSourceVersion(uri: string) { return this.inputs.knownSourceVersion(canonicalFileUri(uri)); }
@@ -455,6 +512,10 @@ export class Freshness {
 
 	removeProject(key: string): void {
 		this.bumpProject(key);
+		for (const [uri, projects] of this.active) {
+			projects.delete(key);
+			if (!projects.size) { this.active.delete(uri); }
+		}
 		for (const [group, waiting] of this.deferred) {
 			for (const [id, pair] of waiting) { if (pair.projectKey === key) { waiting.delete(id); } }
 			if (!waiting.size) { this.deferred.delete(group); }
@@ -486,6 +547,7 @@ export class Freshness {
 		this.inputs.clear();
 		this.bases.clear(); this.skipped.clear(); this.routes.clear();
 		this.generation.clear(); this.preservedTargetGeneration.clear(); this.projectEpoch.clear();
+		this.active.clear(); this.dirtyFiles.clear();
 		this.pendingSources.clear(); this.dirtyKinds.clear(); this.deferred.clear();
 		this.inventoryEpoch.clear(); this.settings.clear(); this.settingsEpoch.clear(); this.removedAt.clear();
 		this.checkScopes.clear(); this.metadataInventories.clear();

@@ -14,7 +14,7 @@ import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { fixture } from './composition53Fixture';
-import { effective, environment, token, type Environment } from './helpers';
+import { issuedTicket, effective, environment, token, type Environment } from './helpers';
 
 const requireFile = createRequire(__filename);
 const benchmark = process.env.CODE_STYLE_ISSUE53_INCOMING === '1';
@@ -87,7 +87,7 @@ suite('Code Style #53: входящие связи на одной цели ро
 						builds = 0;
 						const start = performance.now();
 						const { pairs } = await engine.checkTarget(project, target, source, together ? rules : [audit], settings,
-							token, () => 0, undefined, undefined, worker ? { runId, bindings, pool, dispatch: (_token, run) => run() } : undefined);
+							token, uri => store.fileGeneration(uri), undefined, undefined, worker ? { runId, bindings, pool, dispatch: (_token, run) => run() } : undefined);
 						const ms = Math.round(performance.now() - start), checks = docStats();
 						assert.equal(pairs.length, together ? 2 : 1);
 						for (const pair of pairs) {
@@ -104,7 +104,7 @@ suite('Code Style #53: входящие связи на одной цели ро
 						assert.equal(reads.length, phase === 'cold' ? documents.length : Number(linked));
 						assert.equal(checks, phase === 'cold' || linked ? documents.length : 0);
 						if (phase === 'stale') {
-							await change();
+							store.invalidateUri(fileUri(await change()));
 							indexes.mock.restore();
 							snapshot.relations = createHostCache();
 							indexes = watchIndex();
@@ -113,7 +113,7 @@ suite('Code Style #53: входящие связи на одной цели ро
 						stats.mock.resetCalls();
 						const publish = performance.now();
 						for (const pair of pairs) {
-							const ticket = store.ticket({ runId, sequence, project, projectKey: project.key, ruleId: pair.ruleId,
+							const ticket = issuedTicket(store, { runId, sequence, project, projectKey: project.key, ruleId: pair.ruleId,
 								ruleDefinitionRevision: 1, target, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies,
 								area: audit.area, category: audit.category, severity: 'warning', settingsRevision: 'r1', cancellation: token });
 							assert.equal(await store.commit(ticket, pair.issues), phase !== 'stale');

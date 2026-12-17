@@ -134,7 +134,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const initial = await service.dispatch('listIssues', { action: 'listIssues', filters: { sourceKeys: ['unconfirmed'] } }, root);
 			assert.equal(initial.error?.code, 'resultsUnavailable');
 			assert.equal(states.length, 0);
-			await Promise.all([file, skip].map(uri => observeBsl(service!, uri, true)));
+			// The service starts after creation; also deliver the reader's first dependency before the baseline.
+			const release = service['store'].retainInput(key, canonicalFileUri(related.toString()));
+			try { await Promise.all([file, skip, related].map(uri => observeBsl(service!, uri, true))); }
+			finally { release(); }
 			const partial = await service.scanFiles(root, [file.toString()]);
 			assert.equal(partial.status, 'completed', JSON.stringify(partial));
 			assert.equal(await code(), 'resultsUnavailable');

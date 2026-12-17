@@ -1,3 +1,5 @@
+import * as inputObservations from '../../features/codeStyle/core/store/inputObservations';
+import * as proofInputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as inventoryInputs from '../../features/codeStyle/core/store/inventoryInputs';
 import * as assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -20,7 +22,7 @@ import type { BucketChanges, IssueIndex } from '../../features/codeStyle/core/st
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { loadSubject } from './loadSubject';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
-import { environment } from './helpers';
+import { withFacts, environment } from './helpers';
 
 suite('Code Style: нагрузка индекса', () => {
 	test('Точное имя не обходит посторонние поиски того же корня', async () => {
@@ -31,10 +33,10 @@ suite('Code Style: нагрузка индекса', () => {
 			const version = await sourceVersion.persistedVersion(root);
 			const ids = Array.from({ length: 32 }, (_, i) => 'rule-' + i);
 			store.setRuleRevisions(project.key, Object.fromEntries(ids.map(id => [id, 'r1'])));
-			const tickets = await Promise.all(ids.map(async (ruleId, i) => ({ ...await e.ticket(1, ruleId), dependencies: [{
+			const tickets = await Promise.all(ids.map(async (ruleId, i) => (withFacts({ ...await e.ticket(1, ruleId), dependencies: [{
 				uri: root, version, generation: 0, inventory: true,
 				usages: [{ reason: 'lookup', name: 'catalog.item' + i, candidates: [], complete: true }],
-			}] } as const)));
+			}] } as const))));
 			const result = await store.commitTarget(tickets.map(ticket => ({ ticket, status: 'completed', issues: [] })));
 			assert.ok(result.every(row => row.applied));
 			const reads = mock.method(store['freshness']['bases'], 'get');
@@ -65,7 +67,7 @@ suite('Code Style: нагрузка индекса', () => {
 					const target = { ...e.target, targetKey, sourceKind: kind,
 						uri: vscode.Uri.joinPath(vscode.Uri.file(e.dir), name).toString() };
 					const source = await sourceVersion.persistedVersion(target.uri);
-					const ticket = { ...base, sequence, target, sourceVersion: source, dependencies: [{ uri, version, generation: 0 }] };
+					const ticket = withFacts({ ...base, sequence, target, sourceVersion: source, dependencies: [{ uri, version, generation: 0 }] });
 					const entry = { ticket, status: 'completed' as const, issues: [] };
 					const [result] = kind === 'bsl' ? await store.commitTarget([entry]) : await store.commitMetadata([entry]);
 					assert.ok(result.applied);
@@ -75,23 +77,29 @@ suite('Code Style: нагрузка индекса', () => {
 				for (let i = 0; i < 2; i++) { await write(i, 1, old, 'metadata'); }
 				if (missing) { await fs.unlink(path.fsPath); }
 				const current = missing ? null : await file();
-				for (let i = 2; i < 34; i++) { await write(i, 1, current, 'metadata'); }
+				const visits = mock.method(bases, 'get');
+				const countForeign = (self: string) => new Set(visits.mock.calls.map(call => call.arguments[0]).filter(id => id !== self));
+				const mismatched = new Set(inputs['versions'].get(project.key)!.get(uri)!.groups.get(old));
+				assert.equal(mismatched.size, 2);
+				for (let i = 2; i < 34; i++) {
+					visits.mock.resetCalls();
+					await write(i, 2, current, 'metadata');
+					const own = IssueStore.pairId(project.key, base.ruleId, 'metadata' + i);
+					assert.deepEqual(countForeign(own), i === 2 ? mismatched : new Set());
+				}
 				const versions = inputs['versions'].get(project.key)!.get(uri)!;
 				const matching = versions.groups.get(current)!;
 				assert.equal(matching.size, 32);
-				assert.equal(versions.groups.get(old)!.size, 2);
-				const visits = mock.method(bases, 'get');
+				assert.equal(versions.groups.has(old), false);
 				const skipped = mock.method(matching, Symbol.iterator);
 				const reverse = mock.method(inputs['byUri'].get(uri)!, Symbol.iterator);
-				const countForeign = (self: string) => new Set(visits.mock.calls.map(call => call.arguments[0]).filter(id => id !== self));
-				const mismatched = new Set(versions.groups.get(old));
 				const set = mock.method(matching, 'add'), remove = mock.method(matching, 'delete');
 				for (const sequence of [2, 3]) {
 					for (let i = 0; i < 32; i++) {
 						visits.mock.resetCalls();
 						await write(i, sequence, current, 'bsl');
 						const own = IssueStore.pairId(project.key, base.ruleId, 'bsl' + i);
-						assert.deepEqual(countForeign(own), i === 0 && sequence === 2 ? mismatched : new Set());
+						assert.deepEqual(countForeign(own), new Set());
 					}
 					assert.equal(skipped.mock.callCount(), 0);
 					assert.equal(reverse.mock.callCount(), 0);
@@ -125,7 +133,7 @@ suite('Code Style: нагрузка индекса', () => {
 				},
 			});
 			const first = { ...e.issue('A'), propertyFindings }, second = { ...e.issue('B'), severity: 'hint' as const };
-			const ticket = (sequence: number) => ({ ...base, sequence, runId: 'run-' + sequence });
+			const ticket = (sequence: number) => (withFacts({ ...base, sequence, runId: 'run-' + sequence }));
 			const id = IssueStore.pairId(project.key, base.ruleId, base.target.targetKey);
 			const changes: string[] = [];
 			store.onDidChange(change => changes.push(change.reason));
@@ -267,7 +275,8 @@ suite('Code Style: нагрузка индекса', () => {
 				'./identity': identity, './sourceVersion': sourceVersion, './gitCoverage': gitCoverage, './checkScope': checkScope,
 				'./store/freshness': freshness, './store/results': owner, './store/contracts': contracts,
 				'./store/metadataVerification': metadataVerification,
-				'./store/bslBatch': { ...bslBatch, finalBslVersions: async (uri: string) => new Map([[uri, 'fixture']]) },
+				'./store/bslBatch': bslBatch, './store/inputObservations': inputObservations,
+				'../sources/freshness/inputs': proofInputs,
 			}, globals);
 			const active = store = new subject.IssueStore();
 			pairMap = active['results']['pairs'];
@@ -277,7 +286,7 @@ suite('Code Style: нагрузка индекса', () => {
 			const write = async (file: number, sequence: number) => {
 				const uri = e.target.uri + '-' + file + '.bsl';
 				const target = { ...e.target, uri, targetKey: uri };
-				const ticket = active.ticket({ ...base, sequence, target, sourceVersion: 'fixture' });
+				const ticket = active.ticket(withFacts({ ...base, sequence, target, sourceVersion: 'fixture' }));
 				const location = { ...sample.location, uri };
 				const issues = Array.from({ length: 100 }, (_, i) => ({
 					...sample, location, targetKey: uri, id: [file, sequence, i].join('-'),

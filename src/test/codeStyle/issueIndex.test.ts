@@ -6,7 +6,7 @@ import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
 import type { IssueTreeBranch, StoreChange } from '../../features/codeStyle/core/types';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
-import { environment, type Environment } from './helpers';
+import { withFacts, issuedTicket, environment, type Environment } from './helpers';
 
 /** Full reads are the independent oracle for the small mutation fixtures only. */
 function checkIndex(store: IssueStore): void {
@@ -72,7 +72,7 @@ suite('Code Style: индекс текущих замечаний', () => {
 			const target = { ...dependency, sourceKind: 'metadata' as const, uri,
 				targetKey: targetKeyOf(sourceRoots(project)[0], 'metadata', file) };
 			const base = await e.ticket();
-			const ticket = store.ticket({ ...base, target, sourceVersion: await persistedVersion(uri),
+			const ticket = issuedTicket(store, { ...base, target, sourceVersion: await persistedVersion(uri),
 				dependencies: [{ uri: dependency.uri, version: base.sourceVersion, generation: base.sourceGeneration }] });
 			const { projectKey, ruleId, projectGeneration } = ticket;
 			const { sourceKey } = target;
@@ -198,7 +198,7 @@ suite('Code Style: индекс текущих замечаний', () => {
 			const location = { ...e.issue().location, uri: primaryUri };
 			const base = { ...e.issue(), location, relatedLocations: [{ ...location, uri: unrelated }] };
 			const ticket = await e.ticket();
-			const also = { ...ticket, target: { ...ticket.target, targetKey: 'second-target' } };
+			const also = withFacts({ ...ticket, target: { ...ticket.target, targetKey: 'second-target' } });
 			const add = async (issues: Issue[]) => { assert.ok(await store.commit(ticket, issues)); checkIndex(store); };
 			await add([{ ...base, id: 'first' }]);
 			await store.commit(also, [{ ...base, id: 'second', targetKey: also.target.targetKey }]);
@@ -237,9 +237,9 @@ suite('Code Style: индекс текущих замечаний', () => {
 	test('066 R2: равная выдача обновляет основание, подпись файла и порядок выборочного отзыва', async () => {
 		const { store, project } = e;
 		const old = fileUri(await e.write('old.xml')), next = fileUri(await e.write('new.xml'));
-		const ticket = async (sequence: number, uri: string) => ({
+		const ticket = async (sequence: number, uri: string) => (withFacts({
 			...await e.ticket(sequence), dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }],
-		});
+		}));
 		const issue = e.issue();
 		assert.ok(await store.commit(await ticket(1, old), [issue]));
 		assert.ok(await store.commit(await e.ticket(1, 'test-b'), [e.issue('second', 'test-b')]));
@@ -253,7 +253,7 @@ suite('Code Style: индекс текущих замечаний', () => {
 		const changed = { ...project, layout: { ...project.layout, configuration: { ...project.layout.configuration!, name: 'Новое имя' } } };
 		const events: StoreChange[] = [];
 		store.onDidChange(change => events.push(change));
-		assert.ok(await store.commit({ ...await ticket(4, next), project: changed }, [issue]));
+		assert.ok(await store.commit(withFacts({ ...await ticket(4, next), project: changed }), [issue]));
 		assert.equal(events.length, 1);
 		assert.equal(events[0].issueBuckets.length, 1);
 		const [file] = store.getIssueTreeFiles({ grouping: 'area', groupKey: 'bsl', ruleId: 'test-a' }, true);
@@ -265,7 +265,7 @@ suite('Code Style: индекс текущих замечаний', () => {
 	test('066 R1/R2: поверхностная заморозка проекта не открывает вложенный контекст', async () => {
 		const { store } = e, excludedRoots: string[] = [];
 		const project = Object.freeze({ ...e.project, excludedRoots });
-		assert.ok(await store.commit({ ...await e.ticket(), project }, [e.issue()]));
+		assert.ok(await store.commit(withFacts({ ...await e.ticket(), project }), [e.issue()]));
 		const [file] = store.getIssueTreeFiles({ grouping: 'area', groupKey: 'bsl', ruleId: 'test-a' });
 		excludedRoots.push(e.dir);
 		const read = () => store.getIssueTreeFile(file, true)!.context!.project.excludedRoots;
@@ -285,15 +285,15 @@ suite('Code Style: индекс текущих замечаний', () => {
 		assert.equal(file.context?.target?.format, target.format);
 		assert.deepEqual(store.getIssueTreeFile(file, true), file);
 		const otherTarget = { ...target, targetKey: 'other-target' };
-		const other = { ...await e.ticket(2), target: otherTarget, project: { ...project,
-			layout: { ...project.layout, configuration: { ...project.layout.configuration!, name: 'Другая конфигурация' } } } };
+		const other = withFacts({ ...await e.ticket(2), target: otherTarget, project: { ...project,
+			layout: { ...project.layout, configuration: { ...project.layout.configuration!, name: 'Другая конфигурация' } } } });
 		assert.ok(await store.commit(other, [{ ...e.issue('other'), targetKey: otherTarget.targetKey }]));
 		const ambiguous = store.getIssueTreeFile(file, true);
 		assert.equal(ambiguous?.count, 2);
 		assert.equal(ambiguous.context, undefined);
-		assert.ok(await store.commit({ ...other, sequence: 3 }, []));
+		assert.ok(await store.commit(withFacts({ ...other, sequence: 3 }), []));
 		assert.deepEqual(store.getIssueTreeFile(file, true), file);
-		const excluded = { ...other, sequence: 4, project: { ...project, excludedRoots: [e.root + '/nested'] } };
+		const excluded = withFacts({ ...other, sequence: 4, project: { ...project, excludedRoots: [e.root + '/nested'] } });
 		assert.ok(await store.commit(excluded, [{ ...e.issue('other'), targetKey: otherTarget.targetKey }]));
 		assert.equal(store.getIssueTreeFile(file, true)?.context, undefined);
 	});

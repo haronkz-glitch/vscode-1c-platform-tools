@@ -147,6 +147,12 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					(source(ruleId, { kind: 'readRelated', uri }) as Promise<DependencySnapshot>).then(freezeSnapshot));
 			})());
 		}
+		const used = () => ({
+			usedInputs: [...usedInputs], usedRelatedUris: [...usedRelatedUris],
+			...(usedQueryReads.size && { usedQueryReads: [...usedQueryReads] }),
+			...(usedMetadataReads.size && { usedMetadataReads: [...usedMetadataReads] }), ...(usedRoleUris.size && { usedRoleUris: [...usedRoleUris] }),
+			...(usedCommonModuleFlags && { usedCommonModuleFlags })
+		});
 		const base = { ruleId, definitionRevision, settingsRevision: settings.revision, sourceVersion };
 		try {
 			assertActive();
@@ -199,15 +205,13 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				checkedPropertyKeys: checkedPropertyKeys && [...checked],
 				unverifiedPropertyKeys: unverifiedPropertyKeys && [...new Set(unverifiedPropertyKeys)],
 				...(unchecked && { unchecked }),
-				usedInputs: [...usedInputs], usedRelatedUris: [...usedRelatedUris],
-				...(usedQueryReads.size && { usedQueryReads: [...usedQueryReads] }),
-				...(usedMetadataReads.size && { usedMetadataReads: [...usedMetadataReads] }), ...(usedRoleUris.size && { usedRoleUris: [...usedRoleUris] }),
-				...(usedCommonModuleFlags && { usedCommonModuleFlags }) });
+				...used() });
 		} catch (error) {
 			await Promise.allSettled(pending);
 			const resolved = token.isCancellationRequested || cancellation.isCancellationRequested
 				? new SourceDataError('cancelled', 'Операция отменена.') : sourceError(error, 'ruleCheckFailed');
-			results.push({ ...base, status: errorStatus(resolved.code), issues: [], usedInputs: [], usedRelatedUris: [],
+			results.push({ ...base, status: errorStatus(resolved.code), issues: [],
+				...(resolved.code === 'staleSource' || resolved.code === 'dirtySource' ? used() : { usedInputs: [], usedRelatedUris: [] }),
 				errorStack: error instanceof Error ? error.stack : undefined,
 				error: { code: resolved.code, message: resolved.message, projectKey: project.key, targetKey: target.targetKey, ruleId } });
 		}

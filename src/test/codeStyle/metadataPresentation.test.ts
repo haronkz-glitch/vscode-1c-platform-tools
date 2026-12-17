@@ -20,7 +20,7 @@ import { storedFieldTypeKey } from '../../features/codeStyle/core/metadata/metad
 import { sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { environment, rule, token } from './helpers';
+import { withFacts, issuedTicket, environment, rule, token } from './helpers';
 import { buildCommonModuleEditTabs } from '../../features/metadata/metadataObjectEditSpec';
 import { paletteGroupsFromSpec } from '../../features/properties/propertyPaletteSpec';
 import { registerMetadataPaletteSource } from '../../features/properties/metadataPaletteSource';
@@ -60,7 +60,7 @@ suite('Code Style: отображение результатов', () => {
 			context.subscriptions.push(service.onDidChangeIssues(change => {
 				if (change.uris.includes(canonicalFileUri(target.uri))) { coverageEvents.push(change.issueBuckets.length); }
 			}));
-			assert.ok(await store.commit(store.ticket({ ...await env.ticket(1, id), target: descriptor, settingsRevision,
+			assert.ok(await store.commit(issuedTicket(store, { ...await env.ticket(1, id), target: descriptor, settingsRevision,
 				sourceVersion: await persistedVersion(target.uri), ruleDefinitionRevision: rules.revisionOf(id)! }), [], ['name']));
 			assert.deepEqual(coverageEvents, [0]);
 			assert.deepEqual(notifications, [new Set([target.uri]), new Set([target.uri])]);
@@ -121,7 +121,7 @@ suite('Code Style: отображение результатов', () => {
 			for (const ruleId of ruleIds) {
 				const issue = { ...env.issue(ruleId, ruleId), ...target, area: 'metadata' as const, category: 'performance' as const,
 					location: { ...env.issue().location, uri: target.uri }, propertyFindings: [{ propertyKey: key, message: ruleId }] };
-				const ticket = store.ticket({ sequence: 1, runId: 'nested', ruleId, project: env.project, projectKey: env.project.key,
+				const ticket = issuedTicket(store, { sequence: 1, runId: 'nested', ruleId, project: env.project, projectKey: env.project.key,
 					ruleDefinitionRevision: rules.revisionOf(ruleId)!,
 					target, settingsRevision: settings.rules[ruleId].revision, sourceVersion: version, area: issue.area,
 					category: issue.category, severity: issue.severity, cancellation: token });
@@ -176,7 +176,7 @@ suite('Code Style: отображение результатов', () => {
 			const group = new MetadataMdGroupTreeItem('main', 'documents', 'Документы', '', true, false, undefined, env.dir);
 			assert.equal(tree.getTreeItem(group), group);
 			for (const ruleId of ruleIds) {
-				const ticket = store.ticket({ sequence: 2, runId: 'corrected', ruleId, project: env.project, projectKey: env.project.key,
+				const ticket = issuedTicket(store, { sequence: 2, runId: 'corrected', ruleId, project: env.project, projectKey: env.project.key,
 					ruleDefinitionRevision: rules.revisionOf(ruleId)!,
 					target, settingsRevision: settings.rules[ruleId].revision, sourceVersion: version, area: 'metadata',
 					category: 'performance', severity: 'warning', cancellation: token });
@@ -190,7 +190,7 @@ suite('Code Style: отображение результатов', () => {
 				assert.equal(metadataPresentation(object.presentationTarget!).state, 'neutral');
 				const revision = service.getSettings(env.root)!.rules[added.id].revision;
 				store.setRuleRevisions(env.project.key, { [added.id]: revision });
-				const ticket = store.ticket({ sequence: 3, runId: 'dynamic', ruleId: added.id, project: env.project,
+				const ticket = issuedTicket(store, { sequence: 3, runId: 'dynamic', ruleId: added.id, project: env.project,
 					projectKey: env.project.key, ruleDefinitionRevision: rules.revisionOf(added.id)!, target,
 					settingsRevision: revision, sourceVersion: version, area: added.area, category: added.category,
 					severity: added.defaultSeverity, cancellation: token });
@@ -203,7 +203,7 @@ suite('Code Style: отображение результатов', () => {
 				assert.notEqual(tree.getTreeItem(object).iconPath, object.iconPath);
 				const issue = { ...env.issue('Старая ошибка', added.id), ...target,
 					location: { ...env.issue().location, uri: target.uri }, propertyFindings: [{ propertyKey: key, message: 'Старая ошибка' }] };
-				assert.ok(await store.commit({ ...ticket, sequence: 4 }, [issue], [key]));
+				assert.ok(await store.commit(withFacts({ ...ticket, sequence: 4 }), [issue], [key]));
 				assert.match(String(tree.getTreeItem(field).tooltip), /Старая ошибка/);
 				const broken = () => { throw new Error('Ошибка отбора'); };
 				service.addUserRule({ ...added, id: 'aaa-broken', supportsMetadataObjectType: broken, supportsTarget: broken });
@@ -261,7 +261,7 @@ suite('Code Style: отображение результатов', () => {
 		const source = sourceRoots(env.project)[0];
 		const descriptor = { ...env.target, uri: uri.toString(), objectType: 'CommonModule', sourceKind: 'metadata' as const,
 			targetKey: targetKeyOf(source, 'metadata', uri.fsPath) };
-		const ticket = async (sequence: number) => store.ticket({ sequence, ruleId, runId: 'presentation-' + sequence,
+		const ticket = async (sequence: number) => issuedTicket(store, { sequence, ruleId, runId: 'presentation-' + sequence,
 			ruleDefinitionRevision: rules.revisionOf(ruleId)!,
 			project: env.project, projectKey: env.project.key, target: descriptor, settingsRevision: settings.revision,
 			area: 'metadata', category: 'metadata', severity: 'error', sourceVersion: await persistedVersion(uri.toString()),

@@ -18,7 +18,7 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { sameProjectRoot } from '../../shared/workspaceProjects';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { unusedContextMethods, effective, environment, token, type Environment } from './helpers';
+import { issuedTicket, unusedContextMethods, effective, environment, token, type Environment } from './helpers';
 import { ruleCancellation } from './ruleCancellation';
 
 const root = path.resolve(__dirname, '../../..');
@@ -426,7 +426,7 @@ suite('Code Style: пользовательское правило read-attribut
 			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
 			assert.ok(pair.unchecked?.some(reason => reason.code === 'type-definition'), JSON.stringify(pair.unchecked));
 			assert.ok(pair.dependencies.some(({ uri }) => uri === commonUri), JSON.stringify(pair.dependencies));
-			assert.ok(await store.commit(store.ticket({
+			assert.ok(await store.commit(issuedTicket(store, {
 				runId, sequence, project, projectKey: project.key, ruleId: definition.id, ruleDefinitionRevision: 1,
 				area: 'bsl', category: settings.category, severity: settings.severity, target, settingsRevision: settings.revision,
 				sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, cancellation: token,

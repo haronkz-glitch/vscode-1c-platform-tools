@@ -254,7 +254,7 @@ suite('Code Style #51: выборочные факты запросов', () => 
 		const [actual] = await Promise.all([names, assert.rejects(types, { code: 'staleSource' })]);
 		assert.equal(actual.status, 'ready');
 		assert.equal(usedNames.size, 1);
-		assert.equal(usedTypes.size, 0);
+		assert.equal(usedTypes.size, 2);
 		assert.deepEqual(calls.map(request => request.kind), ['readQueryTable', 'readQueryType']);
 		const otherDependencies = new Set<string>();
 		const repeated = await semantics('names-again', async () => parsed, otherDependencies, { facts: ['nameProblems'] });

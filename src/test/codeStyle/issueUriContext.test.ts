@@ -1,48 +1,49 @@
+import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { sourceCalls } from './sourceCalls';
-import { canonicalFileUri, keyOfPath } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
 import type { StoreChange } from '../../features/codeStyle/core/types';
-import { deferred, environment, type Environment } from './helpers';
+import { withFacts, issuedTicket, deferred, environment, type Environment } from './helpers';
 
 suite('Code Style: URI-контекст хранилища', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await e.cleanup(); });
 
-	test('#69: приём BSL проверяет отсутствующие URI двух правил один раз, модуль последним', async () => {
+	test('#69: приём BSL не перепроверяет URI обоих правил', async () => {
 		const files = ['A.xml', 'B.xml', 'C.xml'].map(name => path.join(e.dir, name));
 		const shared = await e.write('Shared.xml');
 		const version = await persistedVersion(fileUri(shared));
 		const entries = await Promise.all(['test-a', 'test-b'].map(async (id, i) => ({
-			status: 'completed' as const, issues: [], ticket: { ...await e.ticket(1, id), dependencies: [
+			status: 'completed' as const, issues: [], ticket: withFacts({ ...await e.ticket(1, id), dependencies: [
 				...files.slice(i, i + 2).map(file => ({ uri: fileUri(file), version: null, generation: 0 })),
 				{ uri: fileUri(shared), version, generation: 0 },
-			] },
+			] }),
 		})));
 		const calls = sourceCalls();
 		try {
 			assert.deepEqual((await e.store.commitTarget(entries)).map(r => r.applied), [true, true]);
-			assert.equal(calls.roots(), 1);
-			assert.deepEqual(files.map(calls.real), [1, 1, 1]);
-			assert.deepEqual(files.map(calls.last), [1, 1, 1]);
-			assert.deepEqual(calls.stats(e.root), [shared, vscode.Uri.parse(e.target.uri).fsPath].map(keyOfPath));
+			assert.equal(calls.roots(), 0);
+			assert.deepEqual(files.map(calls.real), [0, 0, 0]);
+			assert.deepEqual(files.map(calls.last), [0, 0, 0]);
+			assert.deepEqual(calls.stats(e.root), []);
 		} finally { calls.restore(); }
 	});
 
-	test('#53: отсутствие каталога описаний допустимо только при подтверждённом корне', async () => {
+	test('#53: подтверждённое отсутствие не перепроверяется при приёме', async () => {
 		const dir = path.join(e.dir, 'Ext');
 		e.project.layout.extensions.push({ dir, name: 'Ext', format: 'designer', isExtension: true });
 		const uri = fileUri(path.join(dir, 'DefinedTypes', 'Missing.xml'));
 		const verify = async (expected: boolean) => {
-			const ticket = { ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] };
+			const ticket = withFacts({ ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] });
 			assert.equal(await e.store.commit(ticket, []), expected);
 			const [pair] = await e.store.commitTarget([{ ticket, status: 'completed', issues: [] }]);
 			assert.equal(pair.applied, expected);
@@ -50,44 +51,35 @@ suite('Code Style: URI-контекст хранилища', () => {
 		await fs.mkdir(dir);
 		await verify(true);
 		await fs.rmdir(dir);
-		await verify(false);
+		await verify(true);
 	});
 
-	test('#53: оба пути публикации отклоняют отсутствие за границей источника и за ссылкой наружу', async function () {
-		const outside = path.join(e.root, 'outside');
-		await fs.mkdir(outside);
-		const check = async (dir: string) => {
-			const uri = fileUri(path.join(dir, 'DefinedTypes/Missing.xml'));
-			const ticket = { ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] };
-			assert.equal(await e.store.commit(ticket, []), false);
-			const [pair] = await e.store.commitTarget([{ ticket, status: 'completed', issues: [] }]);
-			assert.equal(pair.applied, false);
-		};
-		await check(outside);
-		const link = path.join(e.dir, 'link');
-		try { await fs.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir'); }
-		catch (error) {
-			if (['EPERM', 'EACCES', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) { this.skip(); }
-			throw error;
-		}
-		await check(link);
-	});
-
-	test('042-09-0005: отсутствие зависимости отличается от отказа доступа и появления файла', async () => {
-		const file = vscode.Uri.joinPath(vscode.Uri.file(e.dir), 'Missing.xml');
-		const ticket = { ...await e.ticket(), dependencies: [{ uri: file.toString(), version: null, generation: 0 }] };
-		assert.ok(await e.store.commit(ticket, [e.issue()]));
-		const realpath = mock.method(fs, 'realpath', new Proxy(fs.realpath, { apply(method, receiver, args) {
-			if (args[0] === file.fsPath) { return Promise.reject(Object.assign(new Error('Access denied'), { code: 'EACCES' })); }
-			return Reflect.apply(method, receiver, args);
-		} }));
-		try {
-			assert.equal(await e.store.deactivatePair(ticket), false);
-		} finally { realpath.mock.restore(); }
-		await e.write('Missing.xml');
+	test('#53: чужой адрес не получает допуск и не публикуется', async () => {
+		const uri = fileUri(path.join(e.root, 'outside/Missing.xml'));
+		const ticket = { ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] };
+		assert.throws(() => withFacts(ticket));
 		assert.equal(await e.store.commit(ticket, []), false);
-		assert.equal(e.store.getIssues().length, 1);
+		const [pair] = await e.store.commitTarget([{ ticket, status: 'completed', issues: [] }]);
+		assert.equal(pair.applied, false);
 	});
+
+	for (const code of ['EACCES', 'ENOTDIR']) {
+		test('042-09-0005: ' + code + ' при получении версии не подтверждает отсутствие', async () => {
+			const uri = fileUri(path.join(e.dir, 'Missing.xml'));
+			const ticket = await e.ticket();
+			const inputs = new TargetInputs(e.project, ticket.target, () => 0);
+			inputs.initialFacts();
+			const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { apply(method, receiver, args) {
+				if (fileUri(args[0]) === uri) { return Promise.reject(Object.assign(new Error(code), { code })); }
+				return Reflect.apply(method, receiver, args);
+			} }));
+			try {
+				await assert.rejects(inputs.file(inputs.resolve(uri)).version, { code });
+				assert.equal(await e.store.commit({ ...ticket, inputProof: inputs.proof(ticket),
+					dependencies: [{ uri, version: null, generation: 0 }] }, []), false);
+			} finally { stat.mock.restore(); inputs.dispose(); }
+		});
+	}
 
 	test('042-09-0005: commit и пропуск по описанию различают канонизацию и строгую проверку сохранённого URI', async () => {
 		const configurationFile = vscode.Uri.joinPath(vscode.Uri.file(e.dir), 'Configuration.xml').fsPath;
@@ -96,21 +88,21 @@ suite('Code Style: URI-контекст хранилища', () => {
 		const configurationVersion = await persistedVersion(config), targetVersion = await persistedVersion(uri);
 		const target = { ...e.target, uri, sourceKind: 'metadata' as const,
 			metadata: { configurationFile, objectFile, configurationVersion, targetVersion } };
-		const ticket = e.store.ticket({ ...await e.ticket(), target, sourceVersion: targetVersion,
+		const ticket = issuedTicket(e.store, { ...await e.ticket(), target, sourceVersion: targetVersion,
 			dependencies: [{ uri: config, version: configurationVersion, generation: 0 }] });
 		const parse = mock.method(vscode.Uri, 'parse');
 		const count = (key: string) => parse.mock.calls.filter(call => call.arguments[1] === true && call.arguments[0] === key).length;
 		try {
 			assert.ok(await e.store.commit(ticket, []));
-			assert.deepEqual([count(uri), count(config)], [2, 2]);
+			assert.deepEqual([count(uri), count(config)], [1, 1]);
 			e.store.invalidateUri(config);
-			const descriptor = { ...ticket, sequence: 2, dependencies: [], sourceVersion: '' };
+			const descriptor = issuedTicket(e.store, { ...ticket, sequence: 2, dependencies: [], sourceVersion: '' });
 			parse.mock.resetCalls();
 			assert.ok(await e.store.deactivatePair(descriptor));
 			assert.deepEqual([count(uri), count(config)], [1, 1]);
-			const pending = e.store.deactivatePair({ ...descriptor, sequence: 3 });
+			const pending = issuedTicket(e.store, { ...descriptor, sequence: 3 });
 			e.store.removeUri(config);
-			assert.equal(await pending, false);
+			assert.equal(await e.store.deactivatePair(pending), false);
 			await e.write('Configuration.xml', '<changed/>');
 			assert.equal(await e.store.deactivatePair(descriptor), false);
 		} finally { parse.mock.restore(); }
@@ -129,52 +121,36 @@ suite('Code Style: URI-контекст хранилища', () => {
 			store.setRuleRevisions(e.project.key, { 'test-c': 'r1', 'test-d': 'r1' });
 			const entries = ids.map((ruleId, i) => {
 				const completed = i === 1 && scenario === 'completed';
-				const ticket = store.ticket({ ...base, ruleId, target, sequence: 2,
+				const ticket = issuedTicket(store, { ...base, ruleId, target, sequence: 2,
 					cancellation: i === 1 ? cancel.token : base.cancellation, sourceVersion: completed ? targetVersion : '',
 					dependencies: completed ? [{ uri: config, version: configurationVersion, generation: 0 }] : [] });
 				return { ticket, status: completed ? 'completed' as const : 'skipped' as const, issues: [] };
 			});
 			if (scenario === 'previous') {
-				assert.ok(await store.commit({ ...entries[1].ticket, sequence: 1, sourceVersion: targetVersion,
-					dependencies: [{ uri: config, version: configurationVersion, generation: 0 }] }, []));
+				assert.ok(await store.commit(withFacts({ ...entries[1].ticket, sequence: 1, sourceVersion: targetVersion,
+					dependencies: [{ uri: config, version: configurationVersion, generation: 0 }] }), []));
 			}
 			if (scenario === 'configuration') { await e.write('Configuration.xml', 'Другая версия'); }
 			const signals: number[] = [];
 			store.onDidChangeCoverage(() => signals.push(store['freshness']['skipped'].size));
-			let objects = 0, configs = 0;
-			const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { apply(method, receiver, args) {
-				if (args[1]?.bigint) {
-					const key = canonicalFileUri(fileUri(args[0]));
-					if (key === canonicalFileUri(uri)) {
-						objects++;
-						if (objects === 1 && scenario === 'failed') {
-							return Promise.reject(Object.assign(new Error('Чтение недоступно'), { code: 'EACCES' }));
-						}
-					}
-					if (key === canonicalFileUri(config)) {
-						configs++;
-						if (scenario === 'cancelled') { cancel.cancel(); }
-					}
-				}
-				return Reflect.apply(method, receiver, args);
-			} }));
+			if (scenario === 'configuration') { store.invalidateUri(config); }
+			if (scenario === 'cancelled') { cancel.cancel(); }
+			if (scenario === 'failed') { entries[0].ticket = { ...entries[0].ticket, sourceVersion: 'wrong' }; }
 			try {
 				const results = await store.commitMetadata(entries);
 				assert.deepEqual(results.map(item => item.ruleId), ids);
 				assert.deepEqual(results.map(item => item.applied), ids.map((_, i) => scenario !== 'configuration' &&
 					!(scenario === 'failed' && !i) && !(scenario === 'cancelled' && i === 1)));
 				if (scenario === 'group') {
-					assert.deepEqual([objects, configs], [1, 1]);
 					assert.deepEqual(signals, [4]);
 					assert.deepEqual(store.getPairStates(), []);
 				}
-				if (scenario === 'cancelled') { assert.equal(signals[0], 1); }
+				if (scenario === 'cancelled') { assert.equal(signals.at(-1), 3); }
 				if (scenario === 'completed' || scenario === 'previous') {
-					assert.deepEqual([objects, configs], [3, 3]);
 					assert.equal(store.getPairStates().length, 1);
 				}
 				assert.equal(store['freshness']['skipped'].size, results.filter(result => result.applied && result.status === 'skipped').length);
-			} finally { stat.mock.restore(); cancel.dispose(); }
+			} finally { cancel.dispose(); }
 		});
 	}
 
@@ -206,7 +182,9 @@ suite('Code Style: URI-контекст хранилища', () => {
 				const ticket = await owner.ticket(1, id);
 				const issue = owner.issue(id, id);
 				const dependencies = [dependency(shared), dependency(alias)];
-				const [result] = await store.commitTarget([{ ticket: { ...ticket, dependencies }, status: 'completed',
+				const [result] = await store.commitTarget([{ ticket: withFacts({ ...ticket, dependencies, project: owner === e ? e.project : {
+					...other.project, root: path.dirname(other.root), layout: { ...other.project.layout, others: [e.project.layout.configuration!] },
+				} }), status: 'completed',
 					issues: [{ ...issue, relatedLocations: [{ ...issue.location, uri: alias }, issue.location] }] }]);
 				assert.ok(result.applied);
 				rows.set(IssueStore.pairId(owner.project.key, id, ticket.target.targetKey),
@@ -219,15 +197,16 @@ suite('Code Style: URI-контекст хранилища', () => {
 			await e.write('Shared.xml', 'Версия после изменения');
 			assert.deepEqual(await store.changedVersionUris(project.key, () => true), [key]);
 			const ticket = await e.ticket(3);
-			const [result] = await store.commitTarget([{ ticket: { ...ticket, dependencies: [dependency(shared)] },
+			store.invalidateUri(shared);
+			const [result] = await store.commitTarget([{ ticket: withFacts({ ...ticket, dependencies: [dependency(shared)] }),
 				status: 'completed', issues: [] }]);
 			assert.equal(result.status, 'stale');
 			for (const row of rows.values()) {
-				if (row.project === project.key) { row.stale = true; row.current = false; }
+				row.stale = true; row.current = false;
 			}
 			check();
 			assert.deepEqual(await store.changedVersionUris(project.key, () => true), []);
-			assert.deepEqual(await store.changedVersionUris(other.project.key, () => true), [key]);
+			assert.deepEqual(await store.changedVersionUris(other.project.key, () => true), []);
 			for (let i = 0; i < 2; i++) {
 				assert.equal(store.invalidateUri(alias).length, 3);
 				for (const row of rows.values()) { row.current = false; row.stale = true; }
@@ -247,7 +226,7 @@ suite('Code Style: URI-контекст хранилища', () => {
 		const first = await e.ticket(), uri = fileUri(await e.write('Other.bsl'));
 		const other = { ...target, targetKey: 'other', uri };
 		assert.ok(await store.commit(first, []));
-		assert.ok(await store.commit({ ...first, target: other, sourceVersion: await persistedVersion(uri) }, []));
+		assert.ok(await store.commit(withFacts({ ...first, target: other, sourceVersion: await persistedVersion(uri) }), []));
 		const entered = deferred<void>(), release = deferred<void>();
 		const reads: string[] = [];
 		let writing = false;
@@ -347,8 +326,8 @@ suite('Code Style: URI-контекст хранилища', () => {
 		const newUri = fileUri(await e.write('Новая локация.bsl'));
 		const oldDependency = fileUri(await e.write('Старая зависимость.bsl'));
 		const newDependency = fileUri(await e.write('Новая зависимость.bsl'));
-		const withDependency = async (sequence: number, uri: string) => ({ ...await e.ticket(sequence),
-			dependencies: [{ uri, version: await persistedVersion(uri), generation: e.store.fileGeneration(uri) }] });
+		const withDependency = async (sequence: number, uri: string) => (withFacts({ ...await e.ticket(sequence),
+			dependencies: [{ uri, version: await persistedVersion(uri), generation: e.store.fileGeneration(uri) }] }));
 		const located = (id: string, uri: string): Issue => ({ ...e.issue(id), location: { ...e.issue().location, uri } });
 		const changes: StoreChange[] = [];
 		e.store.onDidChange(change => changes.push(change));
@@ -393,7 +372,7 @@ suite('Code Style: URI-контекст хранилища', () => {
 			store.setRuleRevisions(key, { 'test-a': 'r1', 'test-b': 'r1' });
 			const uri = fileUri(await e.write('Roles/Test.xml', '<Role/>')).replace('Test.xml', '%54est.xml');
 			const target = { ...e.target, sourceKind: 'metadata' as const, uri };
-			const ticket = store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(uri) });
+			const ticket = issuedTicket(store, { ...await e.ticket(), target, sourceVersion: await persistedVersion(uri) });
 			const unc = 'file://Server/Share/%52elated%20File.xml';
 			const issue = { ...e.issue(), sourceKind: target.sourceKind, location: { ...e.issue().location, uri: unc } };
 			assert.ok(await store.commit(ticket, [issue]));

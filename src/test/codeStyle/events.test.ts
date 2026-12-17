@@ -1,4 +1,4 @@
-import { sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
+import { TargetInputs, sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert';
 import * as fs from 'node:fs/promises';
 import syncFs from 'node:fs';
@@ -15,7 +15,7 @@ import { metadataRuntime, metadataWriter } from './roleRightsFormats';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
-import { deferred, environment, type Environment, rule, token, effective } from './helpers';
+import { withFacts, issuedTicket, deferred, environment, type Environment, rule, token, effective } from './helpers';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -37,6 +37,7 @@ suite('Code Style: события', () => {
 	let signals: vscode.Disposable[];
 	let dirty: vscode.EventEmitter<vscode.TextDocumentChangeEvent>;
 	let saved: vscode.EventEmitter<vscode.TextDocument>;
+	let closed: vscode.EventEmitter<vscode.TextDocument>;
 	let metadata: vscode.EventEmitter<string[]>;
 	let watcher: vscode.EventEmitter<vscode.Uri>;
 	let created: vscode.EventEmitter<vscode.Uri>;
@@ -78,6 +79,7 @@ suite('Code Style: события', () => {
 		signals = [];
 		dirty = new vscode.EventEmitter();
 		saved = new vscode.EventEmitter();
+		closed = new vscode.EventEmitter();
 		metadata = new vscode.EventEmitter();
 		watcher = new vscode.EventEmitter();
 		created = new vscode.EventEmitter();
@@ -85,7 +87,7 @@ suite('Code Style: события', () => {
 		renamed = new vscode.EventEmitter();
 		configuration = new vscode.EventEmitter();
 		layoutChanged = new vscode.EventEmitter();
-		signals.push(dirty, saved, metadata, watcher, created, deleted, renamed, configuration, layoutChanged);
+		signals.push(dirty, saved, closed, metadata, watcher, created, deleted, renamed, configuration, layoutChanged);
 		projectsNow = [e.project];
 		complete = true;
 		resolutions = 0;
@@ -125,7 +127,7 @@ suite('Code Style: события', () => {
 				return { type: uri.fsPath === newDirectory ? vscode.FileType.Directory : vscode.FileType.File, ctime: 10, mtime: 20 };
 			} },
 			onDidChangeTextDocument: dirty.event, onDidSaveTextDocument: saved.event,
-			onDidCloseTextDocument: noEvent, onDidDeleteFiles: noEvent, onDidRenameFiles: renamed.event, onDidChangeConfiguration: configuration.event,
+			onDidCloseTextDocument: closed.event, onDidDeleteFiles: noEvent, onDidRenameFiles: renamed.event, onDidChangeConfiguration: configuration.event,
 			createFileSystemWatcher: () => ({ onDidChange: watcher.event, onDidCreate: created.event, onDidDelete: deleted.event, dispose: () => undefined }),
 		}).map(([key, value]) => [key, { value, configurable: true }])));
 		const api = { ...vscode, workspace };
@@ -193,9 +195,9 @@ suite('Code Style: события', () => {
 		const root = projects.fileUri(entry);
 		const version = await persistedVersion(root);
 		const uri = vscode.Uri.file(path.join(dir, 'DefinedTypes', 'Inner.xml'));
-		const ticket = async (sequence: number, id = 'test-a') => ({ ...await e.ticket(sequence, id), project,
+		const ticket = async (sequence: number, id = 'test-a') => (withFacts({ ...await e.ticket(sequence, id), project,
 			dependencies: [{ uri: root, version, generation: e.store.fileGeneration(root), inventory: true as const,
-				usages: [{ reason: 'content' as const, kind: 'DefinedType' }] }] });
+				usages: [{ reason: 'content' as const, kind: 'DefinedType' }] }] }));
 		scopes.length = 0;
 		return { project, uri, ticket, root, version, source };
 	}
@@ -310,9 +312,9 @@ suite('Code Style: события', () => {
 			}));
 			await settle();
 			e.store.applySourceScope(project.key, new Set([source.key]));
-			const dependent = async (sequence: number) => ({ ...await e.ticket(sequence), project, dependencies: [
+			const dependent = async (sequence: number) => (withFacts({ ...await e.ticket(sequence), project, dependencies: [
 				{ ...input, usages: [{ reason: 'content' as const, kind: 'CommonAttribute' }] },
-			] });
+			] }));
 			scopes.length = 0;
 			const gate = deferred<void>();
 			fingerprintGate = gate.promise;
@@ -325,9 +327,9 @@ suite('Code Style: события', () => {
 			await settle();
 			scopes.length = 0;
 			assert.ok(await e.store.commit(await dependent(2), [e.issue()]));
-			assert.ok(await e.store.commit({ ...await e.ticket(2, 'test-b'), project, dependencies: [
+			assert.ok(await e.store.commit(withFacts({ ...await e.ticket(2, 'test-b'), project, dependencies: [
 				{ ...input, usages: [{ reason: 'kind', kind: 'Catalog' }] },
-			] }, [e.issue('independent', 'test-b')]));
+			] }), [e.issue('independent', 'test-b')]));
 			version = 'saved';
 			watcher.fire(uri);
 			await settle();
@@ -365,7 +367,7 @@ suite('Code Style: события', () => {
 			events = createEvents(rules, undefined, (project, source, revision, known) => provider.inventory.slice(project, source, revision, token, known));
 			await settle();
 			store.applySourceScope(project.key, new Set([source.key]));
-			assert.ok(await store.commit({ ...await e.ticket(1, 'test-b'), project }, [e.issue('text', 'test-b')]));
+			assert.ok(await store.commit(withFacts({ ...await e.ticket(1, 'test-b'), project }), [e.issue('text', 'test-b')]));
 			const run = async (sequence: number, expected: string) => {
 				const probe = rule('test-a', { requires: ['metadata.members'], minPlatformToolsVersion: '0.9.40-rev9',
 					async check({ metadata }) {
@@ -380,7 +382,7 @@ suite('Code Style: события', () => {
 				assert.strictEqual(pair.status, 'completed', JSON.stringify(pair.error));
 				const direct = pair.dependencies.find(dep => dep.uri === identity.canonicalFileUri(uri.toString()));
 				assert.strictEqual(direct?.version, await persistedVersion(uri.toString()));
-				const ticket = { ...await e.ticket(sequence), project, dependencies: pair.dependencies };
+				const ticket = withFacts({ ...await e.ticket(sequence), project, dependencies: pair.dependencies });
 				assert.ok((await store.commitTarget([{ ticket, status: 'completed', issues: [e.issue(expected)] }]))[0].applied);
 			};
 			await run(1, 'xs:string');
@@ -444,7 +446,7 @@ suite('Code Style: события', () => {
 				const entries = await Promise.all(result.pairs.map(async pair => {
 					assert.strictEqual(pair.status, 'completed', JSON.stringify(pair.error));
 					assert.ok(pair.projections?.length);
-					const ticket = store.ticket({ ...await e.ticket(sequence, pair.ruleId), target, sourceVersion: pair.sourceVersion,
+					const ticket = issuedTicket(store, { ...await e.ticket(sequence, pair.ruleId), target, sourceVersion: pair.sourceVersion,
 						dependencies: pair.dependencies, projections: pair.projections });
 					const issue = e.issue(target.targetKey + pair.ruleId, pair.ruleId);
 					return { ticket, status: pair.status, issues: [{ ...issue, targetKey: target.targetKey,
@@ -567,9 +569,9 @@ suite('Code Style: события', () => {
 			const target = { ...e.target, uri: projects.fileUri(file), sourceKey: root.key, sourceRoot: root.root,
 				targetKey: identity.targetKeyOf(root, 'bsl', file) };
 			const dependency = name === 'Dependent' ? 'A' : name;
-			const entry = projects.fileUri(await e.write(dependency + '/src/Configuration/Configuration.mdo'));
-			const ticket = e.store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
-				dependencies: [{ uri: entry, generation: 0, version: await persistedVersion(entry), inventory: true }] });
+			const entry = projects.fileUri(dependency === name ? await e.write(name + '/src/Configuration/Configuration.mdo') : path.join(e.dir, dependency, 'src/Configuration/Configuration.mdo'));
+			const ticket = issuedTicket(e.store, { ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
+				dependencies: [{ uri: entry, generation: e.store.fileGeneration(entry), version: await persistedVersion(entry), inventory: true }] });
 			assert.ok(await e.store.commit(ticket, [{ ...e.issue(name), location: { ...e.issue().location, uri: target.uri },
 				targetKey: target.targetKey, sourceKey: target.sourceKey }]));
 			return ticket;
@@ -737,7 +739,7 @@ suite('Code Style: события', () => {
 		test('Смена поколения во время fingerprint сохраняет инвалидацию активной зависимости: ' + (fails ? 'ошибка' : 'успех'), async () => {
 			const { project, file, sourceKey } = await withExtension();
 			const uri = projects.fileUri(file);
-			const ticket = { ...await e.ticket(), project, dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] };
+			const ticket = withFacts({ ...await e.ticket(), project, dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] });
 			assert.ok(await e.store.commit(ticket, [e.issue()]));
 			await fs.writeFile(file, 'new contents');
 			const gate = deferred<void>();
@@ -748,7 +750,7 @@ suite('Code Style: события', () => {
 			events.applySourceSettings(project.key, { ...state, disabledSources: [sourceKey] }, project);
 			events.applySourceSettings(project.key, { ...state, disabledSources: [] }, project);
 			const source = projects.sourceForFile(project, file)!;
-			const direct = e.store.ticket({ ...ticket, sourceScopeGeneration: undefined, dependencies: [], target: { ...e.target, sourceKey, uri,
+			const direct = issuedTicket(e.store, { ...ticket, sourceScopeGeneration: undefined, dependencies: [], target: { ...e.target, sourceKey, uri,
 				sourceRoot: source.root, targetKey: identity.targetKeyOf(source, 'bsl', file) }, sourceVersion: await persistedVersion(uri) });
 			scopes.length = 0;
 			unreadable = fails;
@@ -840,8 +842,8 @@ suite('Code Style: события', () => {
 		const dependentFile = await e.write('Dependent.bsl'), dependentUri = projects.fileUri(dependentFile);
 		const dependentTarget = { ...e.target, uri: dependentUri,
 			targetKey: identity.targetKeyOf({ key: e.target.sourceKey }, 'bsl', dependentFile) };
-		await e.store.commitTarget([{ ticket: { ...base, target: dependentTarget, sourceVersion: await persistedVersion(dependentUri),
-			dependencies: [{ uri: e.target.uri, version: base.sourceVersion, generation: 0 }] }, status: 'completed', issues: [] }]);
+		await e.store.commitTarget([{ ticket: withFacts({ ...base, target: dependentTarget, sourceVersion: await persistedVersion(dependentUri),
+			dependencies: [{ uri: e.target.uri, version: base.sourceVersion, generation: 0 }] }), status: 'completed', issues: [] }]);
 		await fs.writeFile(moduleUri.fsPath, 'Внешнее сохранение');
 		const fresh = await e.ticket(2);
 		version = fresh.sourceVersion;
@@ -884,13 +886,102 @@ suite('Code Style: события', () => {
 		assert.strictEqual(e.store.inventoryRevision(e.project.key), initial + 2);
 		assert.strictEqual(scopes.length, 2);
 	});
+	for (const action of ['save', 'revert', 'close']) {
+		test('#73: два читателя уже изменённых JSON ждут очистки последнего файла — ' + action, async () => {
+			const { store, project, target } = e;
+			const ids = ['test-a', 'test-b'];
+			const documents = await Promise.all(['first.json', 'second.json'].map(async name =>
+				({ uri: vscode.Uri.file(await e.write(name, '{}')), isDirty: true } as vscode.TextDocument)));
+			const uris = documents.map(doc => identity.canonicalFileUri(doc.uri.toString()));
+			textDocuments.push(...documents);
+			for (const document of documents) { dirty.fire({ document } as vscode.TextDocumentChangeEvent); }
+			assert.ok(uris.every(uri => !store.tracksUri(uri)));
+			const readers = ids.map(id => rule(id, { check: async ctx => {
+				await Promise.all(uris.map(uri => ctx.readRelated(uri)));
+				return [];
+			} }));
+			const base = await e.ticket();
+			const inputs = new TargetInputs(project, target, uri => store.fileGeneration(uri), uri => store.retainInput(project.key, uri));
+			const docs = mock.getter(vscode.workspace, 'textDocuments', () => textDocuments);
+			try {
+				const { pairs } = await new CodeStyleEngine().checkTarget(project, target, new BslSourceProvider(), readers,
+					{ 'test-a': effective, 'test-b': effective }, token, inputs);
+				assert.deepStrictEqual(pairs.map(p => p.error?.code), ['dirtySource', 'dirtySource']);
+				const inputProof = inputs.proof(base);
+				const results = await store.commitTarget(pairs.map(pair => ({ ...pair,
+					ticket: { ...base, inputProof, ruleId: pair.ruleId, dependencies: pair.dependencies, sourceVersion: pair.sourceVersion },
+				})));
+				assert.deepStrictEqual(results.map(row => row.applied), [false, false]);
+			} finally { inputs.dispose(); docs.mock.restore(); }
+			assert.ok(uris.every(uri => store.tracksUri(uri)));
+			assert.deepStrictEqual(scopes, []);
+			for (const [index, document] of documents.entries()) {
+				textDocuments.shift();
+				const clean = { ...document, isDirty: false };
+				if (action === 'save') { saved.fire(clean); }
+				else if (action === 'close') { closed.fire(clean); }
+				else { dirty.fire({ document: clean } as vscode.TextDocumentChangeEvent); }
+				await settle();
+				assert.ok(!store.tracksUri(uris[index]));
+				if (!index) { assert.deepStrictEqual(scopes, []); }
+			}
+			assert.deepStrictEqual(scopes, [[e.root, ids.map(ruleId => ({ ruleId, targetKey: target.targetKey })), target.sourceKey]]);
+		});
+	}
+
+	for (const moment of ['before', 'during', 'after', 'target', 'disabled']) {
+		test('#73: первая зависимость JSON у двух из пяти правил — ' + moment, async () => {
+			const { store, project, target } = e;
+			const ids = ['test-a', 'test-b', 'third', 'fourth', 'fifth'];
+			for (const id of ids.slice(2)) { rules.register(rule(id)); }
+			store.setRuleRevisions(project.key, Object.fromEntries(ids.map(id => [id, 'r1'])));
+			auto = moment !== 'disabled';
+			configuration.fire({ affectsConfiguration: () => true });
+			scopes.length = 0;
+			const file = vscode.Uri.file(await e.write('options.json', '{}'));
+			const uri = identity.canonicalFileUri(file.toString());
+			await events['changedFile'](vscode.Uri.file(await e.write('unused.cmd')));
+			assert.deepStrictEqual(scopes, []);
+			for (let n = 0; n < 7; n++) { store.invalidateUri(uri); }
+			const base = await e.ticket();
+			const inputs = new TargetInputs(project, base.target, key => store.fileGeneration(key), key => store.retainInput(project.key, key));
+			try {
+				inputs.initialFacts();
+				if (moment === 'before') { store.invalidateUri(uri); }
+				const request = inputs.file(inputs.resolve(uri));
+				assert.ok(store.tracksUri(uri));
+				assert.equal(request.generation, moment === 'before' ? 8 : 7);
+				if (moment === 'during' || moment === 'disabled') { await events['changedFile'](file); }
+				const dependency = { uri, version: await request.version, generation: request.generation };
+				const inputProof = inputs.proof(base);
+				const entries = ids.map((ruleId, index) => ({
+					ticket: { ...base, inputProof, ruleId, dependencies: index < 2 ? [dependency] : [] },
+					status: 'completed' as const, issues: [e.issue(ruleId, ruleId)],
+				}));
+				if (moment === 'target') { await events['changedFile'](vscode.Uri.parse(target.uri)); }
+				const results = await store.commitTarget(entries);
+				assert.deepStrictEqual(results.map(row => row.issues), ids.map((_, i) =>
+					Number(moment !== 'target' && (i >= 2 || moment === 'before' || moment === 'after'))));
+			} finally { inputs.dispose(); }
+			assert.equal(store['freshness']['active'].size, 0);
+			if (moment === 'after') { await events['changedFile'](file); }
+			if (moment === 'target') { assert.equal(scopes.length, 1); }
+			else {
+				assert.equal(store.fileGeneration(uri), 8);
+				assert.deepStrictEqual(scopes, moment === 'during' || moment === 'after' ?
+					[[e.root, ids.slice(0, 2).map(ruleId => ({ ruleId, targetKey: target.targetKey })), target.sourceKey]] : []);
+				assert.deepStrictEqual(store.getIssues().map(issue => issue.id).sort(), ids.slice(moment === 'before' ? 0 : 2).sort());
+			}
+		});
+	}
+
 	for (const [scanOnSave, delivered] of [[false, true], [true, true], [true, false]]) {
 		test(`ID-041-01-0001: описание появилось до первой публикации, scanOnSave=${scanOnSave}, watcher=${delivered}`, async () => {
 			auto = scanOnSave;
 			configuration.fire({ affectsConfiguration: () => true });
 			const uri = vscode.Uri.file(path.join(e.dir, 'CommonModules/Test.xml'));
 			const dependency = { uri: uri.toString(), version: null, generation: e.store.fileGeneration(uri.toString()) };
-			const ticket = { ...await e.ticket(), dependencies: [dependency] };
+			const ticket = withFacts({ ...await e.ticket(), dependencies: [dependency] });
 			await fs.writeFile(uri.fsPath, '<CommonModule/>');
 			if (delivered) { await events['changedFile'](uri, true); }
 			scopes.length = 0;
@@ -898,7 +989,12 @@ suite('Code Style: события', () => {
 				{ ticket, status: 'completed', issues: [e.issue()] },
 				{ ticket: await e.ticket(1, 'test-b'), status: 'completed', issues: [e.issue('neighbor', 'test-b')] },
 			]);
-			assert.deepStrictEqual(result.map(pair => [pair.status, pair.applied]), [['stale', false], ['completed', true]]);
+			assert.deepStrictEqual(result.map(pair => [pair.status, pair.applied]),
+				[delivered ? ['stale', false] : ['completed', true], ['completed', true]]);
+			if (!delivered) {
+				await events['changedFile'](uri, true);
+				assert.deepStrictEqual(scopes.shift(), [e.root, identity.canonicalFileUri(uri.toString()), undefined, ['metadata'], [e.target.sourceKey]]);
+			}
 			assert.deepStrictEqual(e.store.getIssues().map(issue => issue.id), ['neighbor']);
 			assert.deepStrictEqual(scopes, scanOnSave
 				? [[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], e.target.sourceKey]] : []);
@@ -907,7 +1003,7 @@ suite('Code Style: события', () => {
 	test('0058: внешняя правка прочитанного JSON скрывает и назначает только зависимую пару', async () => {
 		const uri = vscode.Uri.file(await e.write('settings.json', '{}'));
 		const dependency = { uri: uri.toString(), version: await persistedVersion(uri.toString()), generation: 0 };
-		assert.ok(await e.store.commit({ ...await e.ticket(), dependencies: [dependency] }, [e.issue()]));
+		assert.ok(await e.store.commit(withFacts({ ...await e.ticket(), dependencies: [dependency] }), [e.issue()]));
 		assert.ok(await e.store.commit(await e.ticket(2, 'test-b'), [e.issue('neighbor', 'test-b')]));
 		watcher.fire(uri);
 		await settle();
@@ -974,12 +1070,12 @@ suite('Code Style: события', () => {
 		const uri = vscode.Uri.file(file).toString();
 		const target = { ...e.target, sourceKey: source.key, sourceRoot: dir, uri, targetKey: identity.targetKeyOf(source, 'bsl', file) };
 		const sourceVersion = await persistedVersion(uri);
-		assert.ok(await e.store.commit({ ...await e.ticket(), project, target, sourceVersion }, [{
+		assert.ok(await e.store.commit(withFacts({ ...await e.ticket(), project, target, sourceVersion }), [{
 			...e.issue('extension'), sourceKey: source.key, targetKey: target.targetKey, location: { ...e.issue().location, uri },
 		}]));
-		assert.ok(await e.store.commit({ ...await e.ticket(2), project, dependencies: [{ uri, version: sourceVersion, generation: 0 }] },
+		assert.ok(await e.store.commit(withFacts({ ...await e.ticket(2), project, dependencies: [{ uri, version: sourceVersion, generation: 0 }] }),
 			[e.issue('dependent')]));
-		assert.ok(await e.store.commit({ ...await e.ticket(3, 'test-b'), project }, [e.issue('independent', 'test-b')]));
+		assert.ok(await e.store.commit(withFacts({ ...await e.ticket(3, 'test-b'), project }), [e.issue('independent', 'test-b')]));
 		projectsNow = [e.project];
 		markerError = 'EACCES';
 		layoutChanged.fire();
@@ -1023,9 +1119,9 @@ suite('Code Style: события', () => {
 	test('0058: та же версия после ошибки чтения повторно назначает зависимую пару', async () => {
 		const uri = vscode.Uri.file(await e.write('settings.json', '{}'));
 		const sourceVersion = await persistedVersion(uri.toString());
-		const commit = async (sequence: number) => e.store.commit({ ...await e.ticket(sequence), dependencies: [{
+		const commit = async (sequence: number) => e.store.commit(withFacts({ ...await e.ticket(sequence), dependencies: [{
 			uri: uri.toString(), version: sourceVersion, generation: e.store.fileGeneration(uri.toString()),
-		}] }, [e.issue()]);
+		}] }), [e.issue()]);
 		assert.ok(await commit(1));
 		watcher.fire(uri);
 		await settle();
@@ -1177,7 +1273,7 @@ suite('Code Style: события', () => {
 				}
 				await settle();
 				assert.deepStrictEqual(scopes.splice(0), [[e.root, uri, undefined, ['metadata'], [source.key]]]);
-				const ticket = store.ticket({ ...base, project: projectsNow[0], target, sequence: ++sequence,
+				const ticket = issuedTicket(store, { ...base, project: projectsNow[0], target, sequence: ++sequence,
 					sourceScopeGeneration: store.sourceScope.snapshot(projectKey).generation(source.key), sourceVersion: await persistedVersion(uri),
 					dependencies: [{ uri: rights.toString(), version: absent ? null : version, generation: store.fileGeneration(rights.toString()) }] });
 				assert.ok(await (absent ? store.deactivatePair(ticket) : store.commit(ticket, [])));
@@ -1195,7 +1291,7 @@ suite('Code Style: события', () => {
 		const file = await e.write('Roles/EditGoods.xml');
 		const target = { ...e.target, sourceKind: 'metadata' as const, objectType: 'Role', name: 'EditGoods',
 			targetKey: identity.targetKeyOf(source, 'metadata', file), uri: vscode.Uri.file(file).toString() };
-		const ticket = store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
+		const ticket = issuedTicket(store, { ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
 			dependencies: [{ uri: root, generation: store.fileGeneration(root), version: await persistedVersion(root), inventory: true }] });
 		assert.ok(await store.commit(ticket, []));
 		const rights = vscode.Uri.file(await e.write('Roles/ReadGoods/Ext/Rights.xml'));
@@ -1238,7 +1334,7 @@ suite('Code Style: события', () => {
 		const rootUri = root.toString();
 		const target = { ...e.target, sourceKind: 'metadata' as const, uri: object.toString() };
 		const rootVersion = await persistedVersion(rootUri);
-		const ticket = e.store.ticket({ ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
+		const ticket = issuedTicket(e.store, { ...await e.ticket(), target, sourceVersion: await persistedVersion(target.uri),
 			dependencies: [{ uri: rootUri, version: rootVersion, generation: 0 }] });
 		assert.ok(await e.store.commit(ticket, [], ['flag']));
 		scopes.length = 0;

@@ -14,7 +14,7 @@ import type { GitRepository, GitStatusResult } from '../../features/codeStyle/gi
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { resolveScanSelection } from '../../features/codeStyle/core/scanSelection';
 import { PreparedProjectSources, prepareProjectSources, filePath, fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
-import { deferred, effective, environment, token, type Environment } from './helpers';
+import { withFacts, issuedTicket, deferred, effective, environment, token, type Environment } from './helpers';
 
 const repositoryOf = (root: string) => ({ key: keyOfPath(root), root });
 const statusOf = (repository: GitRepository, files: readonly string[] = [], branch = 'main', head = 'a'): GitStatusResult => ({
@@ -126,9 +126,9 @@ suite('Code Style: Git в области проекта', () => {
 			const uri = fileUri(sourceRoots(project)[0].entry);
 			const dependencies = [{ uri, version: await persistedVersion(uri), generation: 0, inventory: true,
 				usages: [{ reason: 'content', kind: 'DefinedType' }] }] as const;
-			assert.ok(await store.commit({ ...await e.ticket(), dependencies }, [e.issue('type')]));
+			assert.ok(await store.commit(withFacts({ ...await e.ticket(), dependencies }), [e.issue('type')]));
 			assert.ok(await store.commit(await e.ticket(1, 'test-b'), [e.issue('text', 'test-b')]));
-			const pending = { ...await e.ticket(2), dependencies };
+			const pending = withFacts({ ...await e.ticket(2), dependencies });
 			signal(repo, statusOf(repo, files, 'main', 'next'));
 			await ready();
 			assert.strictEqual(store.checkScope(project.key).revision, revision);
@@ -170,7 +170,7 @@ suite('Code Style: Git в области проекта', () => {
 		assert.deepEqual(new Set(statusCalls), new Set([repo.key, nested.key]));
 		assert.equal(statusCalls.length, 2);
 		assert.ok(await e.store.commit(await e.ticket(), [e.issue('Доступный')]));
-		assert.ok(await e.store.commit(e.store.ticket({ ...await e.ticket(2), target, sourceVersion: await persistedVersion(target.uri) }),
+		assert.ok(await e.store.commit(issuedTicket(e.store, { ...await e.ticket(2), target, sourceVersion: await persistedVersion(target.uri) }),
 			[{ ...e.issue('Вложенный'), sourceKey: target.sourceKey, targetKey: childKey, location: { ...e.issue().location, uri: childUri } }]));
 		signal(nested, { state: 'error', reason: 'Вложенный Git недоступен' });
 		const mode = modes.getState(e.project);
@@ -279,7 +279,7 @@ suite('Code Style: Git в области проекта', () => {
 
 	test('ID-042-02-0002: разные версии одной цели не требуют stat, зависимость пропуска проверяется', async () => {
 		const uri = fileUri(path.join(e.dir, 'Missing.xml'));
-		assert.ok(await e.store.deactivatePair({ ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] }));
+		assert.ok(await e.store.deactivatePair(withFacts({ ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] })));
 		assert.ok(e.store.fail({ ...await e.ticket(2, 'test-b'), sourceVersion: 'old' }, 'error'));
 		const stat = mock.method(fs, 'stat');
 		try {
@@ -298,7 +298,7 @@ suite('Code Style: Git в области проекта', () => {
 			modes.configure(e.project, state);
 			await ready();
 			const uri = fileUri(path.join(e.dir, 'Missing.xml'));
-			assert.ok(await e.store.commit({ ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] }, [e.issue()]));
+			assert.ok(await e.store.commit(withFacts({ ...await e.ticket(), dependencies: [{ uri, version: null, generation: 0 }] }), [e.issue()]));
 			const entered = deferred<void>(), release = deferred<void>();
 			const reads: string[] = [];
 			const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { apply(method, receiver, args) {

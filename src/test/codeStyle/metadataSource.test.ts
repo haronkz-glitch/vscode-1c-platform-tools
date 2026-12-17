@@ -39,7 +39,7 @@ import * as roleRightsSource from '../../features/codeStyle/sources/metadata/rig
 import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { environment, type Environment, rule, effective, token, deferred, within } from './helpers';
+import { withFacts, environment, type Environment, rule, effective, token, deferred, within } from './helpers';
 import type { ConfigurationProperties, MetadataProperties } from '../../features/codeStyle/contracts/targets';
 import type { MetadataSourceDto, ProjectMetadataTreeDto } from '../../features/metadata/metadataTreeService';
 // Load the unchanged provider with doubles only at the external tree/runtime boundary.
@@ -164,7 +164,7 @@ suite('Code Style: метаданные', () => {
 						assert.strictEqual(projections?.[0]?.kind, listed ? ruleId === 'another' ? 'Document' : 'Catalog' : undefined);
 						if (listed && ruleId !== 'another') { assert.strictEqual(projections?.[0], projection); }
 						if (worker && selected.length > 1) {
-							const ticket = { ...await e.ticket(1, ruleId), dependencies, projections };
+							const ticket = withFacts({ ...await e.ticket(1, ruleId), dependencies, projections });
 							assert.ok(status === 'skipped' ? await e.store.deactivatePair(ticket) : await e.store.commit(ticket, []));
 						}
 					}
@@ -438,6 +438,12 @@ suite('Code Style: метаданные', () => {
 			assert.deepStrictEqual(calls.stats(e.root), []);
 			assert.ok(all.targets.find(item => item.metadata?.objectFile === second)?.metadata?.targetVersion);
 			assert.ok(all.targets.every(item => item.metadata?.configurationFile === config && item.metadata.configurationVersion));
+			const reader = rule('reader', { check: async ctx => { await ctx.readRelated(projects.fileUri(second)); return []; } });
+			const result = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(h.provider),
+				[reader], { reader: effective }, token, () => 0);
+			assert.equal(result.pairs[0].status, 'completed', JSON.stringify(result));
+			assert.deepStrictEqual(result.pairs[0].dependencies.map(dep => dep.uri), [identity.canonicalFileUri(projects.fileUri(second))]);
+			assert.deepStrictEqual(calls.stats(e.root), []);
 			await h.provider.enumerate(e.project, { files: [] }, token);
 			assert.deepStrictEqual(calls.stats(e.root), []);
 		} finally { calls.restore(); }
@@ -822,7 +828,7 @@ suite('Code Style: метаданные', () => {
 		assert.deepStrictEqual(h.calls.map(call => call.params.op), ['cf-configuration-properties-get']);
 		assert.ok(results.every(r => r.pairs[0].dependencies[0].version === targets[0].metadata!.configurationVersion));
 		generation++;
-		assert.strictEqual((await check(targets[1])).pairs[0].dependencies[0].generation, 1);
+		assert.strictEqual((await check(targets[1])).pairs[0].dependencies[0].generation, 2);
 		assert.strictEqual(h.calls.length, 1);
 		await e.write('Configuration.xml', '<changed/>');
 		h.next();
@@ -862,17 +868,18 @@ suite('Code Style: метаданные', () => {
 				{ [ruleId]: effective }, token, uri => e.store.fileGeneration(uri))).pairs[0];
 		};
 		const previous = await check(false);
-		const ticket = { ...await e.ticket(), target, sourceVersion: previous.sourceVersion, dependencies: previous.dependencies };
+		const ticket = withFacts({ ...await e.ticket(), target, sourceVersion: previous.sourceVersion, dependencies: previous.dependencies });
 		assert.strictEqual(await e.store.commit(ticket, previous.issues), true);
 		const skipped = await check(true);
 		assert.strictEqual(skipped.status, 'skipped');
 		assert.ok(skipped.dependencies.some(dep => dep.uri === identity.canonicalFileUri(related)));
-		const next = { ...ticket, sequence: 2, dependencies: skipped.dependencies };
+		const next = withFacts({ ...ticket, sequence: 2, dependencies: skipped.dependencies });
 		await e.write('Related.xml', '<changed/>');
+		e.store.invalidateUri(related);
 		assert.strictEqual(await e.store.deactivatePair(next), false);
 		const fresh = await check(true);
 		e.store.invalidateUri(related);
-		assert.strictEqual(await e.store.deactivatePair({ ...next, dependencies: fresh.dependencies }), false);
+		assert.strictEqual(await e.store.deactivatePair(withFacts({ ...next, dependencies: fresh.dependencies })), false);
 		assert.strictEqual(e.store.getIssues()[0].message, 'Прежнее замечание');
 	});
 	test('Несохранённый черновик не мешает пропуску по проверенному описанию на диске', async () => {
@@ -887,7 +894,13 @@ suite('Code Style: метаданные', () => {
 			const { pairs } = await new CodeStyleEngine().checkTarget(e.project, target, h.provider, rules,
 				{ 'test-a': effective, 'test-b': effective }, token, () => 0);
 			assert.deepStrictEqual(pairs.map(pair => pair.status), ['skipped', 'stale']);
-			assert.ok(await e.store.deactivatePair({ ...await e.ticket(), target, sourceVersion: pairs[0].sourceVersion }));
+			const base = await e.ticket();
+			const entries = pairs.map(pair => ({ ticket: withFacts({ ...base, target, ruleId: pair.ruleId,
+				sourceVersion: pair.sourceVersion, dependencies: pair.dependencies }),
+				status: pair.status, issues: pair.issues, error: pair.error }));
+			const accepted = await e.store.commitMetadata(entries);
+			assert.deepEqual(accepted.map(row => row.status), ['skipped', 'stale']);
+			assert.ok(accepted[0].applied);
 			assert.strictEqual(h.runtimeCalls(), 0);
 		} finally { await document.save(); }
 	});

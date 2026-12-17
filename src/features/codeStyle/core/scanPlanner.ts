@@ -3,7 +3,7 @@ import { logger } from '../../../shared/logger';
 import { createCache } from '../cache/cache';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
 import { filePath, fileUri, projectByExplicitRoot } from '../sources/project/projectSource';
-import { sourceInputs } from '../sources/freshness/inputs';
+import { sourceInputs, TargetInputs } from '../sources/freshness/inputs';
 import { prepareRuleSelection, resolveScanSelection, scanFileKind } from './scanSelection';
 import { gitCoverage } from './gitCoverage';
 import { SourceRegistry } from '../sources/sourceRegistry';
@@ -74,7 +74,7 @@ export class ScanPlanner {
 		private readonly store: Pick<IssueStore, 'applySourceScope' | 'commitTarget' | 'commitMetadata' | 'checkScope' | 'currentScan' | 'sourceScope' |
 			'setRuleRevisions' | 'ruleGeneration' | 'inventoryRevision' | 'projectGeneration' | 'resultRevision' |
 			'confirmCoverageResolution' | 'fileGeneration' | 'ticket' | 'reconcileFull' | 'applyCoverageInventory' |
-			'watchMetadataTargets' | 'invalidateBslRetryInput' | 'currentBslResult'>,
+			'watchMetadataTargets' | 'retainInput' | 'invalidateBslRetryInput' | 'currentBslResult'>,
 		private readonly pool?: WorkerPool,
 		private readonly syncSources = (key: string, state: ProjectSettingsState): void => {
 			this.store.applySourceScope(key, state.sourceError ? undefined : new Set(state.disabledSources));
@@ -237,7 +237,7 @@ export class ScanPlanner {
 			});
 
 		const executeTarget = async (provider: SourceProvider, target: TargetDescriptor,
-			rules: readonly RuleDefinition[], targetToken: vscode.CancellationToken): Promise<readonly EnginePair[]> => {
+			rules: readonly RuleDefinition[], targetToken: vscode.CancellationToken, inputs: TargetInputs): Promise<readonly EnginePair[]> => {
 			try {
 				const execution: WorkerExecution | undefined = this.pool && {
 					runId, bindings, pool: this.pool,
@@ -245,7 +245,7 @@ export class ScanPlanner {
 					onHostExecution: () => { hostTargets++; },
 				};
 				return (await this.engine.checkTarget(project, target, provider, rules,
-					effective.rules, targetToken, uri => this.store.fileGeneration(uri), cancellationForRule, configurations, execution)).pairs;
+					effective.rules, targetToken, inputs, cancellationForRule, configurations, execution)).pairs;
 			} catch (error) {
 				const technical: CodeStyleError = {
 					code: 'targetCheckFailed', sourceKind: target.sourceKind, message: String(error),
@@ -263,22 +263,27 @@ export class ScanPlanner {
 			if (!current(target.sourceKey)) { return []; }
 			const rules = rulesForTarget(target);
 			if (rules.length === 0) { return []; }
-			const tickets = new Map<string, CommitTicket>();
-			for (const rule of rules) {
-				const { area, category, severity, revision } = effective.rules[rule.id];
-				tickets.set(rule.id, this.store.ticket({
-					runId, sequence, project: ticketProject, projectKey: key, projectGeneration: projectEpoch,
-					ruleId: rule.id, settingsGeneration: ruleEpochs[rule.id], ruleDefinitionRevision: ruleDefinitionRevisions[rule.id],
-					area, category, severity, target, settingsRevision: revision,
-					sourceScopeGeneration: snapshot.generation(target.sourceKey),
-					sourceVersion: '', cancellation: cancellationForRule(rule.id),
-				}));
-			}
-			const executed = await executeTarget(provider, target, rules, targetToken);
-			if (!current(target.sourceKey)) { return []; }
-			return this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
-				...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
-			} })));
+			const inputs = new TargetInputs(project, target, uri => this.store.fileGeneration(uri),
+				uri => this.store.retainInput(key, uri));
+			const inputProof = inputs.proof({ project: ticketProject, runId, sequence });
+			try {
+				const tickets = new Map<string, CommitTicket>();
+				for (const rule of rules) {
+					const { area, category, severity, revision } = effective.rules[rule.id];
+					tickets.set(rule.id, this.store.ticket({
+						inputProof, runId, sequence, project: ticketProject, projectKey: key, projectGeneration: projectEpoch,
+						ruleId: rule.id, settingsGeneration: ruleEpochs[rule.id], ruleDefinitionRevision: ruleDefinitionRevisions[rule.id],
+						area, category, severity, target, settingsRevision: revision,
+						sourceScopeGeneration: snapshot.generation(target.sourceKey),
+						sourceVersion: '', cancellation: cancellationForRule(rule.id),
+					}));
+				}
+				const executed = await executeTarget(provider, target, rules, targetToken, inputs);
+				if (!current(target.sourceKey)) { return []; }
+				return await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
+					...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
+				} })));
+			} finally { inputs.dispose(); }
 		};
 		const recordTargetResults = (target: TargetDescriptor, results: readonly CommitResult[], applicable: Set<string>,
 			rejected: Map<string, Set<string>>, batched = false): void => {

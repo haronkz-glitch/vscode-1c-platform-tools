@@ -14,7 +14,7 @@ import { dbObjectRefNonRefTypeRule as rule } from '../../features/codeStyle/rule
 import { registerRules } from '../../features/codeStyle/rules/registerRules';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { environment, token } from './helpers';
+import { issuedTicket, environment, token } from './helpers';
 import { ruleCancellation } from './ruleCancellation';
 import { checked, context, ownerDto, taskDto, typeDto } from './storedFieldTypesHelpers';
 
@@ -221,7 +221,7 @@ suite('Code Style: db-object-ref-non-ref-type', () => {
 				Object.entries(current.rules).map(([id, settings]) => [id, settings.revision]),
 			));
 			for (const [index, pair] of pairs.entries()) {
-				assert.ok(await testEnv.store.commit(testEnv.store.ticket({
+				assert.ok(await testEnv.store.commit(issuedTicket(testEnv.store, {
 					runId: `formats-${index}`, sequence: index + 1, project: testEnv.project, projectKey: testEnv.project.key,
 					ruleId: pair.ruleId, ruleDefinitionRevision: index + 1, area: 'metadata', category: 'performance', severity: current.rules[pair.ruleId].severity,
 					target: owner, settingsRevision: current.rules[pair.ruleId].revision, sourceVersion: pair.sourceVersion,

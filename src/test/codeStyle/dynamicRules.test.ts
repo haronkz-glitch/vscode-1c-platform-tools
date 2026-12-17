@@ -50,7 +50,7 @@ import * as validateRule from '../../features/codeStyle/core/ruleCatalog/validat
 import * as layout from '../../shared/projectLayout';
 import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { deferred, environment, rule, type Environment } from './helpers';
+import { withFacts, deferred, environment, rule, type Environment } from './helpers';
 import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
 
@@ -263,7 +263,7 @@ suite('Code Style: динамическое управление правила�
 		let sequence = 10;
 		let metadata: { name?: string; objectType?: string; objectBelonging?: string } | undefined = { name: 'First' };
 		const commit = async () => {
-			const ticket = { ...base, sequence: ++sequence, target: { ...base.target, name: undefined, ...metadata } };
+			const ticket = withFacts({ ...base, sequence: ++sequence, target: { ...base.target, name: undefined, ...metadata } });
 			assert.ok(await store.commit(ticket, issues));
 		};
 		const page = async (request: typeof calls[number], index: number, cursor?: string, stale = false) => {
@@ -334,10 +334,10 @@ suite('Code Style: динамическое управление правила�
 			assert.ok(notify.mock.calls.some(call => call.arguments[0] === a.project.key));
 			assert.equal(set.mock.callCount(), 0);
 			const issue = a.issue('issue', id);
-			assert.ok(await store.commit({ ...ticket, sequence: 2 }, [issue], ['a']));
+			assert.ok(await store.commit(withFacts({ ...ticket, sequence: 2 }), [issue], ['a']));
 			assert.equal(set.mock.callCount(), 1);
 			notify.mock.resetCalls();
-			assert.ok(await store.commit({ ...ticket, sequence: 3 }, [issue], ['b']));
+			assert.ok(await store.commit(withFacts({ ...ticket, sequence: 3 }), [issue], ['b']));
 			assert.ok(notify.mock.calls.some(call => call.arguments[0] === a.project.key));
 			assert.equal(set.mock.callCount(), 1);
 		} finally { notify.mock.restore(); set.mock.restore(); }
@@ -918,7 +918,7 @@ suite('Code Style: динамическое управление правила�
 		assert.deepEqual(problems(slow), ['Готово']);
 	});
 
-	test('011-06-0008: общая зависимость проверяется до модуля и отклоняет только зависимые правила', async () => {
+	test('011-06-0008: общая зависимость при изменении отклоняет только зависимые правила', async () => {
 		await open();
 		const related = projectSource.fileUri(await a.write('Shared.txt'));
 		const watched = [related, a.target.uri].map(identity.canonicalFileUri);
@@ -930,7 +930,7 @@ suite('Code Style: динамическое управление правила�
 		const stat = mock.method(fs, 'stat');
 		try {
 			service.addUserRules([dependent('dep-one'), dependent('dep-two'), rule('independent', { check: async ctx => {
-				if (changeFile) { await fs.writeFile(vscode.Uri.parse(related).fsPath, 'Изменено'); }
+				if (changeFile) { await fs.writeFile(vscode.Uri.parse(related).fsPath, 'Изменено'); service['store'].invalidateUri(related); }
 				lastCheck = stat.mock.callCount();
 				return [finding(ctx.target.uri, 'Независимое')];
 			} })]);
@@ -940,7 +940,7 @@ suite('Code Style: динамическое управление правила�
 				const files = stat.mock.calls.slice(lastCheck).map(call => call.arguments[0])
 					.filter((file): file is string => typeof file === 'string')
 					.map(file => identity.canonicalFileUri(vscode.Uri.file(file).toString())).filter(uri => watched.includes(uri));
-				assert.deepEqual(files, watched);
+				assert.deepEqual(files, []);
 				assert.deepEqual(result.pairs.map(pair => pair.status), changed ? ['stale', 'stale', 'completed'] :
 					['completed', 'completed', 'completed']);
 				assert.equal(result.issues, changed ? 1 : 3);
@@ -985,8 +985,8 @@ suite('Code Style: динамическое управление правила�
 		const settingsRevision = service.getSettings(a.root)!.rules.neighbor.revision;
 		store.setRuleRevisions(a.project.key, { neighbor: settingsRevision });
 		const base = await a.ticket(1, 'neighbor');
-		assert.ok(await store.commit({ ...base, ruleDefinitionRevision: registry.revisionOf('neighbor')!, settingsRevision,
-			target: { ...base.target, sourceKind: 'metadata' } }, []));
+		assert.ok(await store.commit(withFacts({ ...base, ruleDefinitionRevision: registry.revisionOf('neighbor')!, settingsRevision,
+			target: { ...base.target, sourceKind: 'metadata' } }), []));
 		let predicates = 0;
 		const def = rule(id, { sourceKinds: ['metadata'], supportsTarget: () => { predicates++; throw new Error('Предикат'); } });
 		for (let i = 0; i < 2; i++) {

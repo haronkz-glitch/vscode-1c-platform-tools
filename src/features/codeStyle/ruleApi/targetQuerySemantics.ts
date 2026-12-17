@@ -30,6 +30,7 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 			const names = queryReadKey({ kind: req.kind, name: req.name });
 			const full = queryReadKey({ ...req, full: true });
 			reads.add(names);
+			if (req.full) { reads.add(full); }
 			const pending = data.getOrCompute(key, async () => {
 				const previous = req.full ? data.peek(names) : readyTables.has(full) && data.peek(full);
 				if (!previous) { return freezeSnapshot(await source(ruleId, req)); }
@@ -42,7 +43,7 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 			});
 			return req.full ? pending.then(value => {
 				readyTables.add(full);
-				if ('schema' in value && value.schema) { reads.add(full); }
+				if (!('schema' in value && value.schema)) { reads.delete(full); }
 				return value;
 			}) : pending;
 		};
@@ -97,9 +98,8 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 	}
 
 	async function collect(pending: Analysis, dependencies: Set<string>): Promise<QuerySemanticAnalysisResult> {
-		const result = await pending.result;
-		for (const read of pending.reads) { dependencies.add(read); }
-		return result;
+		try { return await pending.result; }
+		finally { for (const read of pending.reads) { dependencies.add(read); } }
 	}
 	return async function semantics(ruleId: string, syntax: () => Promise<QueryAnalysisResult>, dependencies: Set<string>,
 		options?: QuerySemanticOptions): Promise<QuerySemanticAnalysisResult> {

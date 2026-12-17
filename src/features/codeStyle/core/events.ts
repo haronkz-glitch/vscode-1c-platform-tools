@@ -45,7 +45,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		private readonly rules: RuleRegistry,
 		settings: SettingsProvider,
 		private readonly store: EventProjectStore & Pick<IssueStore, 'onDidChangeBeforeCommit' | 'tracksUri' | 'sourceScope' | 'invalidateUri' | 'invalidateFileCoverage' |
-			'applyFileChange' | 'inventoryRevision' | 'invalidateDescriptor' | 'beginSourceRead' | 'setDirtyKind' | 'rootConfirmation' | 'needsInventory' |
+			'applyFileChange' | 'inventoryRevision' | 'invalidateDescriptor' | 'beginSourceRead' | 'setDirtyKind' | 'setDirtyFile' | 'isDirtyFile' | 'rootConfirmation' | 'needsInventory' |
 			'trackedProjects' | 'invalidateInventory' | 'knownSourceVersion' | 'bumpInventory' | 'invalidateSourceCoverage' |
 			'invalidateMetadataFile' | 'checkScope' | 'removeUri' | 'removeDirectory'>,
 		private readonly scheduler: ScanScheduler,
@@ -73,12 +73,12 @@ export class CodeStyleEvents implements vscode.Disposable {
 					if (this.store.tracksUri(id) || roles.target || roles.data) {
 						this.markDirty(id, known, document.uri.fsPath, roles);
 					}
-				} else if (this.dirty.has(id)) {
+				} else if (this.store.isDirtyFile(id)) {
 					void this.changedFile(document.uri);
 				}
 			}),
 			vscode.workspace.onDidCloseTextDocument((document) => {
-				if (document.uri.scheme === 'file' && this.dirty.has(canonicalFileUri(document.uri.toString()))) {
+				if (document.uri.scheme === 'file' && this.store.isDirtyFile(canonicalFileUri(document.uri.toString()))) {
 					void this.changedFile(document.uri);
 				}
 			}),
@@ -146,6 +146,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			this.clearDirty(id);
 		}
 		this.dirty.set(id, change);
+		this.store.setDirtyFile(id, true);
 		this.reads.delete(id);
 		this.versions.delete(id);
 		this.store.applyFileChange(() => {
@@ -161,7 +162,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 	private clearDirty(id: string): readonly AffectedPair[] {
 		const change = this.dirty.get(id);
 		this.dirty.delete(id);
-		return change ? this.store.setDirtyKind(id, change, false) : [];
+		const waiting = this.store.setDirtyFile(id, false);
+		return change ? [...waiting, ...this.store.setDirtyKind(id, change, false)] : waiting;
 	}
 	private invalidateFileCoverage(known: KnownProject, source: SourceRef, kind: SourceKind, uri: string,
 		change: 'changed' | 'deleted' | 'dirty', error?: CodeStyleError): void {
@@ -276,7 +278,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			this.markDirty(id, known, uri.fsPath, roles);
 			return;
 		}
-		const reverted = this.dirty.has(id);
+		const reverted = this.store.isDirtyFile(id);
 		const finish = root && this.store.beginSourceRead(root);
 		const read = { created: firstCreate || previous?.created === true, wasDeleted, inventoryBumped };
 		this.reads.set(id, read);
@@ -390,7 +392,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (known && !known.paths.excludedDirectory(path.dirname(uri.fsPath))) {
 			this.modes?.signal(known.project.key, undefined, undefined, uri.fsPath, !kind);
 		}
-		if (data || kind || this.store.tracksUri(id)) {
+		if (data || kind || waiting.length || this.store.tracksUri(id)) {
 			if (this.existence.get(id) === false) { return; }
 			this.existence.set(id, false);
 			this.versions.set(id, { version: null, sequence: ++this.sequence });

@@ -21,8 +21,8 @@ export async function registerInputs(inputs: DefinitionInputs, fileVersion: File
 	const group = groupOf(fileVersion);
 	for (const [key, value] of inputs) {
 		const uri = fileUri(key);
+		group?.add(uri);
 		const file = group?.inputs?.known(uri, value);
-		if (file) { group!.add(uri); }
 		if (file?.value !== undefined) { continue; }
 		try { await (file ? file.version : fileVersion(uri)); }
 		catch (error) { if (value !== null || (error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } }

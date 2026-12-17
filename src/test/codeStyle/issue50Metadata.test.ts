@@ -24,7 +24,7 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { effective, environment, rule, token } from './helpers';
+import { issuedTicket, effective, environment, rule, token } from './helpers';
 import { configurationWithSecondDocument, issue50Configuration as fixture, issue50Register as register } from './issue50Fixture';
 import { metadataFixture } from './metadataObjectsFormats';
 import { items, partners, queryModule } from './queryNameFixture';
@@ -544,7 +544,7 @@ suite('Code Style #50: штатные метаданные', () => {
 			const missing = await runMissing(true, false);
 			e.store.setRuleRevisions(e.project.key, Object.fromEntries(rules.map(({ id }) => [id, effective.revision])));
 			const tickets = missing.result.pairs.map(pair => ({
-				ticket: e.store.ticket({ runId: 'issue50-record', sequence: 1, project: e.project, projectKey: e.project.key,
+				ticket: issuedTicket(e.store, { runId: 'issue50-record', sequence: 1, project: e.project, projectKey: e.project.key,
 					ruleId: pair.ruleId, ruleDefinitionRevision: 1, settingsRevision: effective.revision, area: effective.area,
 					category: effective.category, severity: effective.severity, target: missing.target, sourceVersion: pair.sourceVersion,
 					dependencies: pair.dependencies, cancellation: token }),

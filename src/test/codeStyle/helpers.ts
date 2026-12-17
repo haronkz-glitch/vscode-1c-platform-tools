@@ -1,12 +1,13 @@
+import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { createTestWorkspace, cleanupTestWorkspace } from '../fixtures/helpers/testWorkspace';
-import { projectKeyOf } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { IssueStore } from '../../features/codeStyle/core/issueStore';
+import { IssueStore, type CommitTicket } from '../../features/codeStyle/core/issueStore';
 import type { ProjectRef } from '../../features/codeStyle/contracts/targets';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
@@ -47,6 +48,19 @@ export async function within<T>(promise: Promise<T>): Promise<T> {
 	try { return await Promise.race([promise, timeout]); }
 	finally { clearTimeout(timer); }
 }
+export function issuedTicket(store: IssueStore, data: Parameters<IssueStore['ticket']>[0]) {
+	return withFacts(store.ticket(data), store);
+}
+
+export function withFacts<T extends CommitTicket>(ticket: T, store?: IssueStore) {
+	const target = { ...ticket.target, sourceVersion: ticket.sourceVersion };
+	const inputs = new TargetInputs(ticket.project, target, uri => ticket.dependencies.find(dep => canonicalFileUri(dep.uri) === uri)?.generation ?? store?.fileGeneration(uri) ?? 0);
+	inputs.initialFacts();
+	if (ticket.sourceVersion) { inputs.known(target.uri, ticket.sourceVersion); }
+	for (const dep of ticket.dependencies) { inputs.known(dep.uri, dep.version); }
+	return { ...ticket, target, inputProof: inputs.proof(ticket) };
+}
+
 export async function environment() {
 	const root = await createTestWorkspace({ template: 'empty-project' });
 	const dir = path.join(root, 'configuration');
@@ -69,7 +83,7 @@ export async function environment() {
 	const issue = (id = 'one', ruleId = 'test-a'): Issue => ({ id, ruleId, area: 'bsl', category: 'style', severity: 'warning',
 		projectKey: project.key, sourceKey: target.sourceKey, targetKey: target.targetKey, sourceKind: 'bsl', sourceVersion: '',
 		message: id, location: { uri: target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 2 } } } });
-	const ticket = async (sequence = 1, ruleId = 'test-a') => store.ticket({ runId: 'run-' + sequence, sequence,
+	const ticket = async (sequence = 1, ruleId = 'test-a') => issuedTicket(store, { runId: 'run-' + sequence, sequence,
 		project, projectKey: project.key, ruleId, ruleDefinitionRevision: 1, area: 'bsl', category: 'style', severity: 'warning', target,
 		settingsRevision: 'r1', sourceVersion: await persistedVersion(target.uri), cancellation: token });
 	return { root, dir, project, target, store, issue, ticket, write,

@@ -14,7 +14,7 @@ import { sourceEntry } from '../../shared/projectLayout';
 import { sameProjectRoot } from '../../shared/workspaceProjects';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { effective, token } from './helpers';
+import { issuedTicket, effective, token } from './helpers';
 import { checkScopedMetadata } from './task16Formats';
 
 const designerHeader = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21">';
@@ -129,7 +129,7 @@ suite('Code Style: common-module-type с md-sparrow', () => {
 					const [pair] = result.pairs;
 					if (file === adoptedFile) { return pair; }
 					assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
-					assert.ok(await store.commit(store.ticket({
+					assert.ok(await store.commit(issuedTicket(store, {
 						runId: 'run-' + ++sequence, sequence, project, projectKey: project.key, ruleId: commonModuleTypeRule.id,
 						ruleDefinitionRevision: 1, area: 'metadata', category: 'metadata', severity: settings.severity, target,
 						settingsRevision: settings.revision, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies,

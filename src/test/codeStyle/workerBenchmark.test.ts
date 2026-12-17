@@ -115,7 +115,7 @@ suite('Task13 benchmark', () => {
 					const xml = identity.canonicalFileUri(projects.fileUri(path.join(e.dir, 'Configuration.xml')));
 					if (workload === 'findings') {
 						sources.register({ kind: 'metadata', enumerate: async () => ({
-							targets: [{ ...e.target, uri: xml, sourceKind: 'metadata', targetKey: 'fixture-xml' }],
+							targets: [{ ...e.target, sourceVersion: undefined, uri: xml, sourceKind: 'metadata', targetKey: 'fixture-xml' }],
 							revision: '1', complete: true, errors: [],
 						}), read: async () => assert.fail('Descriptor-only rule requested data') });
 					}

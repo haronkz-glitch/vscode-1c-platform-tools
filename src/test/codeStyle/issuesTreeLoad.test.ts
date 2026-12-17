@@ -83,7 +83,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		sources.register(bsl);
 		const xml = identity.canonicalFileUri(vscode.Uri.file(path.join(e.dir, 'Configuration.xml')).toString());
 		sources.register({ kind: 'metadata', enumerate: async () => measure('metadataInventoryMs', () => ({
-			targets: [{ ...e.target, uri: xml, sourceKind: 'metadata' as const, targetKey: 'fixture-xml' }],
+			targets: [{ ...e.target, sourceVersion: undefined, uri: xml, sourceKind: 'metadata' as const, targetKey: 'fixture-xml' }],
 			revision: '1', complete: true, errors: [],
 		})), read: async () => assert.fail('Правилу достаточно дескриптора') });
 		let perFile = 100, revision = 1;

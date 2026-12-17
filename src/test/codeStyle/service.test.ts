@@ -9,7 +9,7 @@ import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/rul
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { RuleDescriptor } from '../../features/codeStyle/core/types';
-import { deferred, environment, rule, type Environment } from './helpers';
+import { withFacts, issuedTicket, deferred, environment, rule, type Environment } from './helpers';
 suite('Code Style: сервис', () => {
 	let e: Environment;
 	let service: CodeStyleService;
@@ -52,7 +52,7 @@ suite('Code Style: сервис', () => {
 				const store = service['store'];
 				const settingsRevision = service.getSettings(e.root)!.rules[ruleId].revision;
 				store.setRuleRevisions(e.project.key, { [ruleId]: settingsRevision });
-				const ticket = store.ticket({ ...await e.ticket(1, ruleId), settingsRevision,
+				const ticket = issuedTicket(store, { ...await e.ticket(1, ruleId), settingsRevision,
 					ruleDefinitionRevision: service['rules'].revisionOf(ruleId)! });
 				assert.ok(await store.commit(ticket, [issue]));
 				assert.equal(rendered.length, 1);
@@ -147,7 +147,7 @@ suite('Code Style: сервис', () => {
 		store.setRuleRevisions(e.project.key, { [id]: revision });
 		const ticket = { ...await e.ticket(), ruleId: id, settingsRevision: revision };
 		assert.ok(await store.commit(ticket, [e.issue('old', id)], ['flag']));
-		assert.ok(store.fail({ ...ticket, sequence: 2 }, 'error'));
+		assert.ok(store.fail(withFacts({ ...ticket, sequence: 2 }), 'error'));
 		assert.deepStrictEqual(service.getIssues().issues, []);
 		assert.deepStrictEqual(service.getIssues({}, { includeScans: false }).issues, []);
 		assert.deepStrictEqual(service.getIssues({ status: 'all' }).issues.map(issue => issue.id), ['old']);

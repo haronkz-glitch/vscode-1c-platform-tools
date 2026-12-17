@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { createIssueFileClassifier } from '../../features/codeStyle/presentation/issueFileMetadata';
 import { resolveBslPathFromMetadata } from '../../features/diagnostics/metadataPathResolver';
 import { configurationModuleFile, nestedSubsystemFileOf, objectFile } from '../../shared/objectPaths';
-import { environment } from './helpers';
+import { withFacts, issuedTicket, environment } from './helpers';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { childrenOfKind, nextTreeEvent, treeHarness } from './issuesTreeHarness';
 
@@ -105,10 +105,10 @@ suite('Code Style: дерево объектов метаданных', () => {
 			const other = vscode.Uri.file(await env.write('Other.bsl')).toString();
 			const at = (id: string, uri: string) => ({ ...env.issue(id), location: { ...env.issue().location, uri } });
 			const ticket = await env.ticket();
-			const xml = { ...ticket, target: { ...ticket.target, targetKey: 'xml', uri: description },
-				sourceVersion: await persistedVersion(description) };
+			const xml = withFacts({ ...ticket, target: { ...ticket.target, targetKey: 'xml', uri: description },
+				sourceVersion: await persistedVersion(description) });
 			const commit = async (sequence: number, extra: string) => {
-				assert.ok(await env.store.commit({ ...ticket, sequence }, [env.issue(), at('extra', extra), at('other', other)]));
+				assert.ok(await env.store.commit(withFacts({ ...ticket, sequence }), [env.issue(), at('extra', extra), at('other', other)]));
 			};
 			let classifications = 0;
 			const classify = provider['classifyFile'];
@@ -139,11 +139,11 @@ suite('Code Style: дерево объектов метаданных', () => {
 			assert.deepEqual([owner.count, module.count, rule.count], [2, 1, 4]);
 			assert.equal(provider.getTreeItem(provider.getChildren(owner)[1]), item);
 			const replaced = nextTreeEvent(provider);
-			assert.ok(await env.store.commit({ ...xml, sequence: 4 }, [at('changed', description)]));
+			assert.ok(await env.store.commit(withFacts({ ...xml, sequence: 4 }), [at('changed', description)]));
 			assert.deepEqual(await replaced, [owner]);
 			assert.equal(provider.getChildren(owner)[1].id, 'issue:changed');
 			const removed = nextTreeEvent(provider);
-			assert.ok(await env.store.commit({ ...xml, sequence: 5 }, []));
+			assert.ok(await env.store.commit(withFacts({ ...xml, sequence: 5 }), []));
 			assert.deepEqual(await removed, [group]);
 			assert.equal(provider.getChildren(rule)[0], module);
 			assert.deepEqual([module.id, owner.id, owner.count], [moduleId, ownerId, 1]);
@@ -162,7 +162,7 @@ suite('Code Style: дерево объектов метаданных', () => {
 				const target = targets[i];
 				const project = renamed ? { ...env.project, layout: { ...env.project.layout,
 					configuration: { ...env.project.layout.configuration!, name: 'НовоеИмя' } } } : env.project;
-				const ticket = env.store.ticket({ ...await env.ticket(sequence), project, target, sourceVersion: await persistedVersion(target.uri) });
+				const ticket = issuedTicket(env.store, { ...await env.ticket(sequence), project, target, sourceVersion: await persistedVersion(target.uri) });
 				const issue = { ...env.issue('config-' + i), targetKey: target.targetKey, location: { ...env.issue().location, uri: target.uri } };
 				assert.ok(await env.store.commit(ticket, [issue]));
 			};
@@ -197,7 +197,7 @@ suite('Code Style: дерево объектов метаданных', () => {
 			for (const [i, relative] of paths.entries()) {
 				const uri = vscode.Uri.file(await env.write(relative)).toString();
 				const target = { ...env.target, uri: i === 5 ? env.target.uri : uri, targetKey: 'target-' + i };
-				const ticket = env.store.ticket({ ...await env.ticket(i + 1), target, sourceVersion: await persistedVersion(target.uri) });
+				const ticket = issuedTicket(env.store, { ...await env.ticket(i + 1), target, sourceVersion: await persistedVersion(target.uri) });
 				const issue = { ...env.issue('issue-' + i), targetKey: target.targetKey, location: { ...env.issue().location, uri },
 					...(i === 5 && { relatedLocations: [{ ...env.issue().location, uri: env.target.uri }] }) };
 				assert.ok(await env.store.commit(ticket, [issue]));
@@ -231,7 +231,7 @@ suite('Code Style: дерево объектов метаданных', () => {
 			const before = { ...calls };
 			const descriptionUri = vscode.Uri.file(path.join(env.dir, 'Documents/Заказ.xml')).toString();
 			const target = { ...env.target, uri: descriptionUri, targetKey: 'target-4' };
-			const ticket = env.store.ticket({ ...await env.ticket(10), target, sourceVersion: await persistedVersion(descriptionUri) });
+			const ticket = issuedTicket(env.store, { ...await env.ticket(10), target, sourceVersion: await persistedVersion(descriptionUri) });
 			const direct = (id: string) => ({ ...env.issue(id), targetKey: target.targetKey,
 				location: { ...env.issue().location, uri: descriptionUri } });
 			assert.ok(await env.store.commit(ticket, [direct('new-1'), direct('new-2')]));

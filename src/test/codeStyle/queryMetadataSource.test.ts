@@ -28,7 +28,7 @@ import * as dto from '../../features/codeStyle/sources/metadata/queries/queryMet
 import * as composition from '../../features/codeStyle/sources/metadata/queries/queryMetadataComposition';
 import type { QueryMetadataSource } from '../../features/codeStyle/sources/metadata/queries/queryMetadataSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { deferred, environment, type Environment, token, within } from './helpers';
+import { withFacts, deferred, environment, type Environment, token, within } from './helpers';
 import { loadSubject } from './loadSubject';
 
 const defined = { source: 'cfg:DefinedType.X', kind: 'DefinedType', file: 'DefinedTypes/X.xml' };
@@ -574,7 +574,7 @@ suite('Code Style: совместное чтение схем запросов',
 			let ready = await check(2, 1);
 			assert.ok(await e.store.commit(await e.ticket(1, 'test-b'), [e.issue('independent', 'test-b')]));
 			for (const [i, input] of inputs.entries()) {
-				const ticket = { ...await e.ticket(i + 1), dependencies: ready.deps };
+				const ticket = withFacts({ ...await e.ticket(i + 1), dependencies: ready.deps });
 				assert.ok((await e.store.commitTarget([{ ticket, status: 'completed', issues: [e.issue()] }]))[0].applied);
 				await e.write(input.file, 'xs:decimal');
 				compositions[i].types = ['xs:decimal'];

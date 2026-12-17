@@ -1,3 +1,4 @@
+import { sourceCalls } from './sourceCalls';
 import { inventoryChange } from '../../features/codeStyle/sources/project/metadataFilePaths';
 import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert';
@@ -17,7 +18,7 @@ import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadat
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { checkMetadataObjects } from './metadataObjectsFormats';
 import { checkAdoptedFlags } from './adoptedFlagsFormats';
-import { environment, type Environment, rule, token, deferred, effective, readClientFlags } from './helpers';
+import { issuedTicket, environment, type Environment, rule, token, deferred, effective, readClientFlags } from './helpers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
@@ -563,7 +564,7 @@ suite('Code Style: Planner', () => {
 		const scan = (ruleIds: string[], forRule = (_id: string) => token) => subject.scan(
 			full ? { projectRoot: e.root, mode: 'full', ruleIds } :
 				{ projectRoot: e.root, files: [e.target.uri], mode: 'partial', ruleIds }, 'worker', 1, token, forRule);
-		return { scan, pool, dispose: () => { subject.dispose(); return pool.dispose(); } };
+		return { scan, pool, subject, dispose: () => { subject.dispose(); return pool.dispose(); } };
 	}
 
 	function addScript(script: string, worker: boolean) {
@@ -712,6 +713,76 @@ suite('Code Style: Planner', () => {
 			assert.strictEqual(decode.mock.callCount(), 1);
 		} finally { decode.mock.restore(); await subject.dispose(); }
 	});
+	for (const outcome of ['changed', 'stale', 'failed', 'cancelled']) {
+		test('#73: общее первое чтение до появления обратных связей — ' + outcome, async () => {
+			const file = await e.write('New.json', '{}'), uri = projects.fileUri(file);
+			const cancellation = new vscode.CancellationTokenSource();
+			const ids = ['first', 'second'];
+			for (const id of ids) {
+				rules.register(rule(id, { check: async ctx => { await ctx.readRelated(uri); return []; } }));
+			}
+			const retried: string[] = [];
+			e.store.onDidChangeBeforeCommit(pairs => retried.push(...pairs.map(pair => pair.ruleId)));
+			let calls = 0;
+			const read = mock.method(fs, 'readFile', new Proxy(fs.readFile, { apply(method, receiver, args) {
+				if (typeof args[0] !== 'string' || identity.keyOfPath(args[0]) !== identity.keyOfPath(file)) {
+					return Reflect.apply(method, receiver, args);
+				}
+				calls++;
+				assert.ok(e.store.tracksUri(uri));
+				if (outcome === 'changed') { e.store.invalidateUri(uri); }
+				if (outcome === 'cancelled') { cancellation.cancel(); }
+				throw new sourceVersion.SourceDataError(outcome === 'failed' ? 'sourceReadFailed' : 'staleSource', outcome);
+			} }));
+			try {
+				const result = await planner.scan({ mode: 'partial', projectRoot: e.root, files: [e.target.uri],
+					ruleIds: [...ids, 'test-a'] }, 'first', 1, token, id => id === 'test-a' ? token : cancellation.token);
+				assert.equal(calls, 1);
+				assert.deepStrictEqual(retried.sort(), outcome === 'changed' ? ids : []);
+				assert.equal(result.pairs.find(pair => pair.ruleId === 'test-a')?.status, 'completed');
+				assert.equal(e.store.tracksUri(uri), false);
+				assert.equal(e.store['freshness']['active'].size, 0);
+			} finally { read.mock.restore(); cancellation.dispose(); }
+		});
+	}
+
+	test('#73: явная и автоматическая partial делят исходное чтение одного и пяти правил', async () => {
+		const uri = projects.fileUri(await e.write('Related.json', '{}'));
+		const excluded = await e.write('Excluded/Module.bsl');
+		e.project = { ...e.project, excludedRoots: [path.dirname(excluded)] };
+		const ids = ['one', 'two', 'three', 'four', 'five'];
+		for (const id of ids) { await workerRule(id, `await ctx.readRelated(${JSON.stringify(uri)}); return [];`); }
+		const subject = workerPlanner();
+		const execute = mock.method(subject.pool, 'execute');
+		const calls = sourceCalls();
+		const retries = mock.fn();
+		e.store.onDidChangeBeforeCommit(retries);
+		const file = vscode.Uri.parse(e.target.uri).fsPath, related = vscode.Uri.parse(uri).fsPath;
+		try {
+			for (const count of [1, 5]) {
+				calls.reset();
+				const scan = await subject.scan(ids.slice(0, count));
+				assert.equal(scan.status, 'completed', JSON.stringify(scan));
+				assert.equal(scan.pairs.length, count);
+				assert.deepStrictEqual([calls.stat(file), calls.stat(related), calls.real(file), calls.real(related), calls.roots()], [1, 1, 0, 0, 0]);
+			}
+			assert.equal(retries.mock.callCount(), 0);
+			const scheduler = new ScanScheduler(subject.subject, rules, e.store);
+			try {
+				for (const background of [false, true]) {
+					for (const target of [e.target.uri, projects.fileUri(excluded)]) {
+						calls.reset();
+						execute.mock.resetCalls();
+						const result = await scheduler['start']({ mode: 'partial', projectRoot: e.root, files: [target], ruleIds: ids }, background);
+						assert.equal(execute.mock.callCount(), Number(target === e.target.uri), JSON.stringify(result));
+						assert.equal(calls.stat(file), Number(target === e.target.uri));
+						assert.deepStrictEqual([calls.real(file), calls.real(excluded), calls.roots()], [0, 0, 0]);
+					}
+				}
+			} finally { scheduler.dispose(); }
+		} finally { execute.mock.restore(); calls.restore(); await subject.dispose(); }
+	});
+
 	test('ID-013-08-0020: кеш связанного файла сохраняет исходное поколение для каждого потребителя', async () => {
 		await writeFile(vscode.Uri.parse(e.target.uri).fsPath, '\uFEFFПроцедура Тест()\nКонецПроцедуры');
 		const uri = projects.fileUri(await e.write('Related.xml', '<object/>'));
@@ -725,6 +796,8 @@ suite('Code Style: Planner', () => {
 		}
 		await workerRule('independent', 'return [];');
 		const commit = e.store.commitTarget.bind(e.store), subject = workerPlanner();
+		const retried: string[] = [];
+		e.store.onDidChangeBeforeCommit(pairs => retried.push(...pairs.map(p => p.ruleId)));
 		e.store.commitTarget = async entries => {
 			assert.strictEqual(entries.length, 5);
 			for (const { ticket } of entries) {
@@ -741,6 +814,8 @@ suite('Code Style: Planner', () => {
 			assert.deepStrictEqual(result.pairs.map(p => [p.ruleId, p.status]), [
 				['independent', 'completed'], ['location-a', 'stale'], ['location-b', 'completed'], ['reader-a', 'stale'], ['reader-b', 'stale'],
 			], JSON.stringify(result.errors));
+			assert.deepStrictEqual(retried.sort(), ['location-a', 'reader-a', 'reader-b']);
+			assert.equal(e.store['freshness']['active'].size, 0);
 		} finally { await subject.dispose(); }
 	});
 	for (const removed of [false, true]) {
@@ -767,29 +842,23 @@ suite('Code Style: Planner', () => {
 				assert.doesNotMatch(JSON.stringify(task), /"documentation"|"changes"/);
 				assert.strictEqual(task.sourceVersion, e.target.sourceVersion);
 				assert.strictEqual((await call.result)?.bslRead?.state, removed ? 'failed' : 'read');
-				assert.deepStrictEqual(result.pairs.map(pair => pair.status), ['stale', 'stale']);
+				assert.deepStrictEqual(result.pairs.map(pair => pair.status), ['completed', removed ? 'error' : 'completed']);
 			} finally { execute.mock.restore(); await subject.dispose(); }
 		});
 	}
-	test('Dirty во время финального stat отклоняет пакет с прочитанным Worker-снимком', async () => {
+	test('Dirty до приёма отклоняет пакет с прочитанным Worker-снимком', async () => {
 		const uri = vscode.Uri.parse(e.target.uri);
 		await writeFile(uri.fsPath, '\uFEFFПерем Тест;');
 		const document = await vscode.workspace.openTextDocument(uri);
 		await workerRule('reader', 'await ctx.read(); return [];', ['target']);
-		const checking = new AsyncLocalStorage<boolean>();
+		const entered = deferred<void>(), release = deferred<void>();
 		const commit = e.store.commitTarget.bind(e.store);
-		e.store.commitTarget = entries => {
+		e.store.commitTarget = async entries => {
 			assert.strictEqual(entries[0].status, 'completed');
-			return checking.run(true, () => commit(entries));
+			entered.resolve();
+			await release.promise;
+			return commit(entries);
 		};
-		const entered = deferred<void>(), release = deferred<void>(), fileKey = identity.keyOfPath(uri.fsPath);
-		const stat = mock.method(fs, 'stat', new Proxy(fs.stat, { apply(method, receiver, args) {
-			if (checking.getStore() && typeof args[0] === 'string' && identity.keyOfPath(args[0]) === fileKey) {
-				entered.resolve();
-				return release.promise.then(() => Reflect.apply(method, receiver, args));
-			}
-			return Reflect.apply(method, receiver, args);
-		} }));
 		const subject = workerPlanner();
 		const scan = subject.scan(['reader']);
 		try {
@@ -803,7 +872,6 @@ suite('Code Style: Planner', () => {
 		} finally {
 			release.resolve();
 			await Promise.allSettled([scan]);
-			stat.mock.restore();
 			if (document.isDirty) { await document.save(); }
 			await subject.dispose();
 		}
@@ -821,7 +889,7 @@ suite('Code Style: Planner', () => {
 	});
 	async function metadataTarget(name = 'Test.xml'): Promise<TargetDescriptor> {
 		const file = await e.write(name, '<object/>');
-		return { ...e.target, sourceKind: 'metadata', uri: projects.fileUri(file),
+		return { ...e.target, sourceKind: 'metadata', sourceVersion: undefined, uri: projects.fileUri(file),
 			targetKey: identity.targetKeyOf({ key: e.target.sourceKey }, 'metadata', file) };
 	}
 	const inventory = (targets: readonly TargetDescriptor[]): SourceInventory => ({
@@ -1535,9 +1603,8 @@ suite('Code Style: Planner', () => {
 		rules.register(rule('second', { sourceKinds: ['metadata'] }));
 		const commit = e.store.commitMetadata.bind(e.store);
 		e.store.commitMetadata = entries => {
-			const pending = commit(entries);
 			if (entries.some(entry => entry.ticket.ruleId === 'issue-metadata')) { cancelled.cancel(); }
-			return pending;
+			return commit(entries);
 		};
 		try {
 			const scan = await planner.scan({ projectRoot: e.root, mode: 'full', sourceKinds: ['metadata'] },
@@ -2075,7 +2142,7 @@ suite('Code Style: Planner', () => {
 		e.store.setRuleRevisions(e.project.key, { 'test-metadata': revision });
 		const target = { ...e.target, sourceKind: 'metadata' as const, targetKey: 'unvisited',
 			uri: projects.fileUri(await e.write('Unvisited.xml')) };
-		const ticket = e.store.ticket({ ...await e.ticket(), ruleId: 'test-metadata', target,
+		const ticket = issuedTicket(e.store, { ...await e.ticket(), ruleId: 'test-metadata', target,
 			settingsRevision: revision, sourceVersion: await persistedVersion(target.uri) });
 		assert.ok(await e.store.commit(ticket, [{ ...e.issue('old', 'test-metadata'), targetKey: target.targetKey }]));
 		let unsupportedSourceKeys: string[] = [];

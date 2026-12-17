@@ -1,3 +1,5 @@
+import { TargetInputs } from '../sources/freshness/inputs';
+import type { RetryInput } from '../core/store/contracts';
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../../shared/workspaceTrust';
@@ -25,6 +27,7 @@ export interface EnginePair extends PropertyCoverage {
 	readonly issues: readonly Issue[];
 	readonly sourceVersion: string;
 	readonly dependencies: readonly Dependency[];
+	readonly retryInputs?: readonly RetryInput[];
 	readonly projections?: readonly ListProjection[];
 	readonly error?: CodeStyleError;
 }
@@ -78,7 +81,7 @@ export class CodeStyleEngine {
 	async checkTarget(
 		project: ProjectRef, target: TargetDescriptor, provider: SourceProvider,
 		rules: readonly RuleDefinition[], settings: Readonly<Record<string, EffectiveRuleSettings>>,
-		token: vscode.CancellationToken, generationOf: (uri: string) => number,
+		token: vscode.CancellationToken, context: TargetInputs | ((uri: string) => number),
 		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token,
 		configurations = createConfigurationCache(), runtime?: WorkerExecution
 	): Promise<EngineTargetResult> {
@@ -93,6 +96,15 @@ export class CodeStyleEngine {
 		const cancelled = () => new SourceDataError('cancelled', 'Операция отменена.');
 		const candidates = rules.filter(rule => rule.sourceKinds.includes(target.sourceKind) && settings[rule.id]?.enabled)
 			.sort((a, b) => compareText(a.id, b.id));
+		const facts = typeof context === 'function' ? new TargetInputs(project, target, context) : context;
+		try { facts.initialFacts(); }
+		catch (error) {
+			for (const { id } of candidates) {
+				pairs.push(failure(id, token.isCancellationRequested || cancellationForRule(id).isCancellationRequested
+					? cancelled() : sourceError(error)));
+			}
+			return { pairs, sourceVersion };
+		}
 		for (const rule of candidates) {
 			const id = rule.id;
 			try {
@@ -120,7 +132,7 @@ export class CodeStyleEngine {
 		const targetToken = cancellation.token;
 		try {
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
-			const sources = new TargetSources(project, target, provider, generationOf, configurations);
+			const sources = new TargetSources(project, target, provider, facts, configurations);
 			sourceVersion = await sources.initialVersion();
 			const refs = [...selected.keys()].map(id => {
 				const binding = runtime?.bindings.get(id) ?? { kind: 'host' as const, id, definitionRevision: 0 };
@@ -165,7 +177,9 @@ export class CodeStyleEngine {
 					if (pair.error) { log.error(pair.ruleId + ': ' + (pair.errorStack ?? pair.error.message)); }
 					pairs.push({ ruleId: pair.ruleId, target, status: pair.status, issues: pair.issues, sourceVersion, dependencies, ...(projections.length && { projections }),
 						checkedPropertyKeys: pair.checkedPropertyKeys, unverifiedPropertyKeys: pair.unverifiedPropertyKeys,
-						unchecked: pair.unchecked, error: pair.error });
+						unchecked: pair.unchecked, error: pair.error,
+						retryInputs: pair.error?.code === 'staleSource' || pair.error?.code === 'dirtySource'
+							? sources.retryInputs(pair) : undefined });
 				} catch (error) { pairs.push(failure(pair.ruleId, sourceError(error))); }
 			}
 		} catch (error) {
@@ -173,7 +187,11 @@ export class CodeStyleEngine {
 			const resolved = sourceError(error, code);
 			log.error(resolved.stack ?? resolved.message);
 			for (const id of selected.keys()) {
-				pairs.push(failure(id, targetToken.isCancellationRequested || cancellationForRule(id).isCancellationRequested ? cancelled() : resolved));
+				const pair = failure(id, targetToken.isCancellationRequested || cancellationForRule(id).isCancellationRequested ? cancelled() : resolved);
+				const uri = facts.configuration;
+				const generation = uri && facts.generation(uri);
+				pairs.push(pair.status === 'stale' && uri && uri !== facts.targetUri && typeof generation === 'number'
+					? { ...pair, retryInputs: [{ uri, generation }] } : pair);
 			}
 		} finally {
 			cancellation.dispose();

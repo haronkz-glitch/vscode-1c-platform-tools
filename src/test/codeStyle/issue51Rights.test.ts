@@ -16,7 +16,7 @@ import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { effective, environment, token } from './helpers';
+import { issuedTicket, effective, environment, token } from './helpers';
 
 const requireFile = createRequire(__filename);
 const file = fixturePath('..', '..', '..', 'user-rules', 'right-related-role-consistency.js');
@@ -95,7 +95,7 @@ suite('Code Style #51: непроверенность прав', () => {
 				assert.equal(rightsReplies.length, 2);
 				const results = packets.filter(message => message.type === 'result');
 				assert.equal(results.length, 1);
-				assert.ok(await e.store.commit(e.store.ticket({ ...await e.ticket(sequence, rule.id), target: senior,
+				assert.ok(await e.store.commit(issuedTicket(e.store, { ...await e.ticket(sequence, rule.id), target: senior,
 					sourceVersion: senior.metadata.targetVersion, dependencies: pair.dependencies }), pair.issues,
 				pair.checkedPropertyKeys, pair.unverifiedPropertyKeys, pair.unchecked));
 				const stored = e.store.query({ projectKey: e.project.key, targetKey: senior.targetKey, ruleId: rule.id }).pairStates[0];

@@ -1,3 +1,4 @@
+import type { CommitTicket } from '../../core/store/contracts';
 import * as fs from 'node:fs/promises';
 import { fileStatVersion } from '../../../../shared/fileVersion';
 import { createSourceCache, createWeakCache } from '../../cache/cache';
@@ -80,42 +81,100 @@ export type InputFile = {
 	expected?: string | null;
 };
 
+type Run = Pick<CommitTicket, 'project' | 'sequence' | 'runId'>;
+export type InputProof = { readonly token: unique symbol };
+const proofs = new WeakMap<InputProof, Run & {
+	targetKey: string; sourceKey: string; kind: TargetDescriptor['sourceKind']; inputs: TargetInputs;
+}>();
+
+export function confirmedInputs(ticket: CommitTicket, keyFor: (uri: string) => string) {
+	const proof = ticket.inputProof && proofs.get(ticket.inputProof);
+	const { target } = ticket;
+	if (!proof || proof.project !== ticket.project || proof.runId !== ticket.runId || proof.sequence !== ticket.sequence ||
+		proof.targetKey !== target.targetKey || proof.sourceKey !== target.sourceKey || proof.kind !== target.sourceKind) { return; }
+	const { inputs } = proof;
+	if (!inputs.ready || inputs.targetUri !== keyFor(target.uri)) { return; }
+	return inputs;
+}
+
 /** Original facts live for the target. Text and rule ownership stay in execution. */
 export class TargetInputs {
 	readonly sources;
-	readonly targetUri: string;
-	readonly configuration?: string;
+	targetUri = '';
+	configuration?: string;
+	ready = false;
 	readonly files = new Map<string, InputFile>();
 	private readonly paths = new Map<string, ResolvedSourcePath>();
+	private readonly generations = new Map<string, number>();
+	private readonly releases: (() => void)[] = [];
+	private disposed = false;
 
-	constructor(project: ProjectRef, private readonly target: TargetDescriptor,
-		private readonly generationOf: (uri: string) => number) {
+	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
+		private readonly generationOf: (uri: string) => number, private readonly retain?: (uri: string) => () => void) {
 		this.sources = sourceInputs(project);
-		const candidate = this.sources.descriptors.get(target) ?? this.sources.resolve(target.uri);
+	}
+
+	proof({ project, runId, sequence }: Run): InputProof {
+		const token = {} as InputProof;
+		const { targetKey, sourceKey, sourceKind: kind } = this.target;
+		if (project.key === this.project.key) {
+			proofs.set(token, { project, runId, sequence, targetKey, sourceKey, kind, inputs: this });
+		}
+		return token;
+	}
+
+	dispose(): void {
+		this.ready = false;
+		this.disposed = true;
+		for (const release of this.releases.splice(0)) { release(); }
+	}
+
+	generation(uri: string) { return this.generations.get(uri); }
+
+	capture(uri: string): number {
+		if (this.disposed) { stale(); }
+		let generation = this.generations.get(uri);
+		if (generation === undefined) {
+			if (this.retain && uri !== this.targetUri) { this.releases.push(this.retain(uri)); }
+			generation = this.generationOf(uri);
+			this.generations.set(uri, generation);
+		}
+		return generation;
+	}
+
+	initialFacts(): void {
+		if (this.disposed) { stale(); }
+		if (this.ready) { return; }
+		const { target, sources } = this;
+		const candidate = sources.descriptors.get(target) ?? this.resolve(target.uri, target.sourceKey);
+		if (candidate.source?.key !== target.sourceKey || target.projectKey !== this.project.key) { stale(); }
 		this.targetUri = candidate.uri;
 		this.paths.set(target.uri, candidate);
-		if (target.metadata) {
-			const config = fileUri(target.metadata.configurationFile);
-			const root = this.sources.roots.get(config) ?? this.sources.paths.resolve(target.metadata.configurationFile);
+		this.paths.set(candidate.uri, candidate);
+		const metadata = target.metadata;
+		if (metadata) {
+			const root = this.resolve(fileUri(metadata.configurationFile), target.sourceKey);
+			if (root.key !== sources.roots.get(fileUri(candidate.source.entry))?.key ||
+				!sources.descriptors.has(target) && this.resolve(fileUri(metadata.objectFile)).uri !== candidate.uri) { stale(); }
 			this.configuration = root.uri;
-			this.paths.set(config, root);
+			const survey = sources.surveys.get(target.sourceKey);
+			if (survey && survey.revision !== sources.revision?.()) { stale(); }
+			if (!metadata.configurationVersion || !metadata.targetVersion) {
+				throw new SourceDataError('sourceReadFailed', 'У цели отсутствует исходная версия.');
+			}
+			this.known(root.uri, metadata.configurationVersion, true);
+			this.known(candidate.uri, metadata.targetVersion, true);
+		} else if (target.sourceKind === 'bsl') {
+			this.known(candidate.uri, bslSourceVersion(target));
 		}
+		this.ready = true;
 	}
 
 	async initialVersion(): Promise<string> {
-		const { target, configuration } = this;
-		if (target.sourceKind !== 'bsl' && !target.metadata) {
-			return this.file(this.resolve(target.uri, target.sourceKey)).version;
-		}
-		const version = target.sourceKind === 'bsl' ? bslSourceVersion(target) : target.metadata?.targetVersion;
-		if (!version || configuration && !target.metadata?.configurationVersion) {
-			throw new SourceDataError('sourceReadFailed', 'У цели отсутствует исходная версия.');
-		}
-		const survey = this.sources.surveys.get(target.sourceKey);
-		if (configuration && survey && survey.revision !== this.sources.revision?.()) { stale(); }
-		this.known(this.targetUri, version);
-		if (configuration && configuration !== this.targetUri) { this.known(configuration, target.metadata!.configurationVersion!); }
-		return version;
+		this.initialFacts();
+		assertSavedCanonical(this.targetUri);
+		if (this.configuration && this.configuration !== this.targetUri) { assertSavedCanonical(this.configuration); }
+		return this.file(this.resolve(this.targetUri)).version;
 	}
 
 	resolve(raw: string, expected?: string): ResolvedSourcePath {
@@ -131,7 +190,9 @@ export class TargetInputs {
 		return path;
 	}
 
-	known(uri: string, value: string | null): InputFile {
+	known(uri: string, value: string | null, descriptorOnly = false): InputFile {
+		const candidate = this.resolve(uri);
+		uri = candidate.uri;
 		const previous = this.files.get(uri);
 		if (previous) {
 			const known = previous.value === undefined ? previous.expected : previous.value;
@@ -139,10 +200,14 @@ export class TargetInputs {
 			if (previous.value === undefined) { previous.expected = value; }
 			return previous;
 		}
+		const generation = this.capture(uri);
+		const source = candidate.source!;
+		const survey = this.sources.survey(source);
+		const current = survey?.versions.get(candidate.key) ?? this.sources.modules.get(candidate.key);
+		if (current !== undefined && current !== value) { stale(); }
 		const changed = this.sources.changed?.(uri);
 		if (changed !== undefined && changed !== value) { stale(); }
-		assertSavedCanonical(uri);
-		const generation = this.generationOf(uri);
+		if (!descriptorOnly) { assertSavedCanonical(uri); }
 		const file: InputFile = value === null ? {
 			generation, value,
 			get version() { return Promise.reject<string>(Object.assign(new Error('Файл отсутствует.'), { code: 'ENOENT' })); },
@@ -153,21 +218,24 @@ export class TargetInputs {
 
 	file(candidate: ResolvedSourcePath): InputFile {
 		const { uri } = candidate;
+		if (this.paths.get(uri) !== candidate) { candidate = this.resolve(uri); }
 		const existing = this.files.get(uri);
 		if (existing) { return existing; }
 		const source = candidate.source!;
-		const value = this.sources.survey(source)?.versions.get(candidate.key) ?? this.sources.modules.get(candidate.key);
+		const survey = this.sources.survey(source);
+		const value = survey?.versions.get(candidate.key) ?? this.sources.modules.get(candidate.key);
 		if (value !== undefined) { return this.known(uri, value); }
+		const generation = this.capture(uri);
 		assertSavedCanonical(uri);
-		const generation = this.generationOf(uri);
+		const changed = this.sources.changed?.(uri);
 		const version = diskVersion(candidate.file).then(value => {
-			if (file.expected !== undefined && file.expected !== value) { stale(); }
+			if (changed !== undefined && changed !== value || file.expected !== undefined && file.expected !== value) { stale(); }
 			file.value = value;
 			return value;
 		}, error => {
 			if (error.code === 'ENOENT') {
 				if (this.sources.roots.has(uri)) { throw new SourceDataError('sourceReadFailed', 'Недоступен корень источника.'); }
-				if (file.expected !== undefined && file.expected !== null) { stale(); }
+				if (changed != null || file.expected !== undefined && file.expected !== null) { stale(); }
 				file.value = null;
 			}
 			throw error;
