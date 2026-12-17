@@ -1,0 +1,9 @@
+{
+  "id": "ut74",
+  "project": "D:/Bench/UT",
+  "rules": "D:/Dev/PlatformTools/user-rules",
+  "code": "D:/Bench/VSCode/Code.exe",
+  "java": "D:/Bench/jdk/bin/java.exe",
+  "jar": "D:/Bench/md-sparrow-0.8.0-all.jar",
+  "exports74": "D:/Bench/exports74"
+}

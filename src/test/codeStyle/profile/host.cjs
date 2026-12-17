@@ -1,0 +1,109 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const vscode = require('vscode');
+const { CodeStyleService } = require('../../../features/codeStyle/service');
+const { WorkerPool, WORKER_COUNT } = require('../../../features/codeStyle/workers/workerPool');
+const { UserRuleLoader } = require('../../../features/codeStyle/userRules/userRuleLoader');
+const { UserRuleStorage } = require('../../../features/codeStyle/userRules/userRuleStorage');
+const { projectByExplicitRoot, sourceRoots } = require('../../../features/codeStyle/sources/project/projectSource');
+const { stopMdSparrowResidents } = require('../../../features/metadata/mdSparrowRunner');
+const { createMockExtensionContext } = require('../../fixtures/mocks/vscodeMocks');
+
+const dir = process.env.PROFILE_DIR;
+const { cfg, rules, meta, worker, root } = JSON.parse(process.env.PROFILE_CONFIG);
+const now = () => process.hrtime.bigint();
+const hash = () => createHash('sha256');
+
+function digest(name, rows) {
+	const sha = hash();
+	let identical = cfg.exports74 ? true : null;
+	const files = new Set(cfg.exports74 && fs.readdirSync(cfg.exports74).filter(f => f.startsWith(name + '1-') && f.endsWith('.json')));
+	for (let i = 0; i < rows.length; i += 5000) {
+		const bytes = Buffer.from(JSON.stringify(rows.slice(i, i + 5000)));
+		sha.update(bytes);
+		const file = name + '1-' + i + '.json';
+		if (cfg.exports74 && (!files.delete(file) || !bytes.equals(fs.readFileSync(path.join(cfg.exports74, file))))) identical = false;
+	}
+	return { count: rows.length, sha256: sha.digest('hex'), identical: files.size ? false : identical };
+}
+
+exports.run = async () => {
+	const project = await projectByExplicitRoot(cfg.project);
+	const sources = sourceRoots(project);
+	const selected = ['CF', 'AS', 'ОсновныеДоработки'].map((name, index) => {
+		const matches = sources.filter(s => s.kind === (index ? 'extension' : 'configuration') && path.basename(s.root) === name);
+		assert.equal(matches.length, 1, name);
+		assert(fs.statSync(matches[0].entry).isFile());
+		return matches[0];
+	});
+	const storage = vscode.Uri.file(path.join(dir, 'storage'));
+	fs.mkdirSync(storage.fsPath);
+	assert.deepEqual(fs.readdirSync(storage.fsPath), []);
+	const context = { ...createMockExtensionContext(cfg.project, root), globalStorageUri: storage, globalStoragePath: storage.fsPath,
+		storageUri: storage, storagePath: storage.fsPath };
+	assert.equal(WORKER_COUNT, 4);
+	let probe, pool;
+	if (PROFILE_DETAILED) {
+		probe = globalThis.profile75;
+		pool = new WorkerPool(worker, WORKER_COUNT, probe.observe);
+	} else {
+		pool = new WorkerPool(worker, WORKER_COUNT);
+	}
+	const service = new CodeStyleService(context, pool);
+	let start, first, end;
+	const subscription = service.onDidChangeIssues(event => {
+		if (!first && event.reason === 'commit' && event.issueBuckets.length) first = now();
+	});
+	try {
+		const loader = new UserRuleLoader(new UserRuleStorage(storage), service);
+		for (const file of rules) {
+			const result = await loader.importScript(vscode.Uri.file(path.join(cfg.rules, file)));
+			assert.equal(result.status, 'added', file);
+		}
+		const disabled = sources.filter(s => !selected.includes(s)).map(s => s.key);
+		await service.updateSourceSettings(project.root, disabled.map(sourceKey => ({ sourceKey, enabled: false })));
+		const { settings, disabledSources, checkMode, error } = service.getSettingsState(project.root);
+		assert(!error && settings.enabled && !settings.scanOnSave && settings.maxConcurrency === 8 && checkMode === 'all');
+		assert.deepEqual(new Set(disabledSources), new Set(disabled));
+		assert.equal(service.rules.select(settings).length, 18);
+		assert.equal(service.listRules().length, 18);
+		const runtime = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
+		assert.equal(runtime.get('components.path.java'), cfg.java);
+		assert.equal(runtime.get('components.path.metadataJar'), cfg.jar);
+		const revisions = Object.fromEntries(Object.entries(settings.rules).map(([id, rule]) => [id, rule.revision]));
+		if (cfg.exports74) {
+			const baseline = JSON.parse(fs.readFileSync(path.join(cfg.exports74, 'summary1.json'), 'utf8'));
+			assert.deepEqual(revisions, baseline.ruleRevisions);
+			assert.deepEqual(new Set(selected.map(s => s.key)), new Set(baseline.inventorySources));
+		}
+		meta.environment.hostNode = process.version;
+		meta.environment.vscode = vscode.version;
+		meta.parameters = { workers: WORKER_COUNT, window: settings.maxConcurrency, batch: 16, cache: 10000,
+			rules: service.listRules().length, sources: selected.length, checkMode, scanOnSave: settings.scanOnSave };
+		meta.settingsSha256 = hash().update(JSON.stringify([meta.parameters, settings.categories, Object.entries(revisions).sort()])).digest('hex');
+		const scheduler = service.scheduler;
+		assert(!scheduler.sequence && !scheduler.jobs.size && !scheduler.pending.size && !scheduler.preparing.size &&
+			!first && !pool.starting && !pool.nextTask && !fs.existsSync(path.join(storage.fsPath, 'md-sparrow-cache')), 'Unexpected warm-up');
+		if (probe) await probe.start(service, vscode);
+		start = now();
+		const scan = await service.scanProject(project.root);
+		end = now();
+		if (probe) meta.diagnostics = await probe.stop();
+		const issues = service.getIssues({ projectKey: project.key }, { includeScans: false }).issues;
+		const result = {
+			status: scan.status, errors: scan.errors.length, targets: scan.actualTargets.length,
+			unchecked: scan.pairs.filter(pair => pair.unchecked?.length).length,
+			pairs: digest('allPairs', scan.pairs), issues: digest('issues', issues),
+			rules: scan.selectedRules.length, sources: scan.inventorySources.length, checkMode: scan.checkMode
+		};
+		fs.writeFileSync(path.join(dir, 'scan.json'), JSON.stringify({ ...meta, result,
+			start: String(start), end: String(end), elapsedMs: Number(end - start) / 1e6,
+			firstMs: first && first <= end ? Number(first - start) / 1e6 : null }));
+	} finally {
+		subscription.dispose();
+		probe?.dispose();
+		try { await service.dispose(); } finally { stopMdSparrowResidents(); }
+	}
+};

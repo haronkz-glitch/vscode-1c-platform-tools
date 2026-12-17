@@ -1,0 +1,137 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { parseArgs } = require('node:util');
+const assert = require('node:assert/strict');
+
+const root = path.resolve(__dirname, '../../../..');
+const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
+const sha = data => createHash('sha256').update(data).digest('hex');
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed --config <local.json> --out <new-directory>';
+
+function options(args) {
+	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out']
+		.map(k => [k, { type: 'string', multiple: true }])) });
+	for (const k of ['mode', 'config', 'out']) assert(values[k]?.length === 1 && values[k][0], usage);
+	const mode = values.mode[0];
+	assert(['simple', 'detailed'].includes(mode), usage);
+	return { mode, config: path.resolve(values.config[0]), dir: path.resolve(values.out[0]) };
+}
+
+function outside(parent, dir) {
+	const relative = path.relative(fs.realpathSync(parent), dir);
+	return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
+}
+
+function settings({ java, jar }) {
+	return {
+		'1c-platform-tools.components.path.metadataJar': jar, '1c-platform-tools.components.path.java': java,
+		'1c-platform-tools.codeStyle.enabled': true, '1c-platform-tools.codeStyle.scanOnSave': false,
+		'1c-platform-tools.codeStyle.maxConcurrency': 8, '1c-platform-tools.codeStyle.projectDisabledSources': {},
+		'git.enabled': false, 'extensions.autoUpdate': 'off'
+	};
+}
+
+async function bundle(dir, mode) {
+	const out = path.join(dir, 'out');
+	const assets = path.join(out, 'codeStyle/sdbl');
+	fs.mkdirSync(assets, { recursive: true });
+	for (const file of [require.resolve('web-tree-sitter/web-tree-sitter.wasm'),
+		path.join(root, 'src/features/codeStyle/analysis/sdbl/grammar/tree-sitter-sdbl.wasm')]) {
+		assert(WebAssembly.validate(fs.readFileSync(file)), file);
+		fs.copyFileSync(file, path.join(assets, path.basename(file)));
+	}
+	const detailed = mode === 'detailed';
+	const probes = detailed && require('./probes.cjs').probes();
+	const worker = path.join(out, 'worker.cjs'), host = path.join(out, 'host.cjs');
+	const esbuild = require('esbuild');
+	const scenario = await esbuild.transform(read(path.join(__dirname, 'host.cjs')), {
+		minifySyntax: true, define: { PROFILE_DETAILED: String(detailed) }
+	});
+	for (const outfile of [worker, host]) {
+		await esbuild.build({
+			...(outfile === worker ? { entryPoints: ['src/features/codeStyle/workers/workerEntry.ts'] } :
+				{ stdin: { contents: scenario.code, resolveDir: __dirname, sourcefile: 'host.cjs' } }),
+			absWorkingDir: root, outfile, bundle: true, platform: 'node',
+			target: 'node20', format: 'cjs', external: ['vscode'], alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
+			plugins: detailed ? [probes.plugin] : [],
+			banner: detailed ? { js: `require(${JSON.stringify(require.resolve('./trace.cjs'))});` } : {}
+		});
+	}
+	if (detailed) probes.verify();
+	const code = read(host);
+	for (const pattern of [/\bMEMORY_LIMIT = 1e4;/, /memory.size >= MEMORY_LIMIT/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
+		/batch.length === BSL_ENUMERATION_BATCH_SIZE/]) assert(pattern.test(code), String(pattern));
+	return { worker, host };
+}
+
+async function main({ config, mode, dir }) {
+	assert.equal(process.cwd(), root, 'Run from the checkout root');
+	const cfg = JSON.parse(read(config));
+	for (const key of ['project', 'rules', 'code', 'java', 'jar', 'exports74']) {
+		if (key === 'exports74' && !cfg[key]) continue;
+		cfg[key] = path.resolve(path.dirname(config), cfg[key]);
+		assert(fs.existsSync(cfg[key]), key);
+	}
+	assert(/^[a-z0-9_-]+$/i.test(cfg.id ?? ''), 'Use an anonymous corpus id');
+	const real = path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir));
+	assert(outside(root, real) && outside(cfg.project, real) && !fs.existsSync(dir), 'Expected a new directory outside checkout and project');
+	assert(!git('status', '--porcelain', '--', 'src/features', 'src/shared', 'package.json', 'package-lock.json', 'src/test/fixtures'), 'Dirty analysis sources');
+	const rules = fs.readdirSync(cfg.rules).filter(f => f.endsWith('.js')).sort();
+	assert.equal(rules.length, 15);
+	const hashes = rules.map(file => sha(fs.readFileSync(path.join(cfg.rules, file))));
+	assert(fs.statSync(cfg.code).isFile(), 'VS Code executable required');
+	const java = execFileSync(cfg.java, ['--version'], { encoding: 'utf8' }).split(/\r?\n/)[0];
+	const sparrow = execFileSync(cfg.java, ['-jar', cfg.jar, '--version'], { encoding: 'utf8' }).trim();
+	assert(/md-sparrow \d+\.\d+/.test(sparrow) && java, 'Runtime not available');
+	const meta = {
+		format: 1, mode, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
+		bench: sha(JSON.stringify(fs.readdirSync(__dirname).filter(f => f.endsWith('.cjs')).sort()
+			.map(f => [f, sha(fs.readFileSync(path.join(__dirname, f)))]))),
+		rulesSha256: sha(JSON.stringify(hashes)), date: new Date().toISOString(),
+		environment: { platform: os.platform(), release: os.release(), cpu: os.cpus()[0].model, threads: os.cpus().length,
+			ram: os.totalmem(), java, sparrow, node: process.version, esbuild: require('esbuild').version }
+	};
+	fs.mkdirSync(dir);
+	const { worker, host } = await bundle(dir, mode);
+	const profile = path.join(dir, 'profile');
+	const values = settings(cfg);
+	fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
+	fs.writeFileSync(path.join(profile, 'User/settings.json'), JSON.stringify(values));
+	const manifest = JSON.parse(read('package.json'));
+	const properties = Object.fromEntries(manifest.contributes.configuration.flatMap(group =>
+		Object.entries(group.properties ?? {}).filter(([k]) => k in values)));
+	fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'code-style-profile', publisher: 'local',
+		version: '1.0.0', engines: { vscode: '*' }, contributes: { configuration: { title: 'Profile', properties } } }));
+	for (const sub of ['storage', 'profile/User/globalStorage', 'profile/User/workspaceStorage', 'extensions']) {
+		assert(!fs.existsSync(path.join(dir, sub)), sub);
+	}
+	const { runTests } = require('@vscode/test-electron');
+	await runTests({ vscodeExecutablePath: cfg.code, extensionDevelopmentPath: dir, extensionTestsPath: host,
+		launchArgs: [cfg.project, '--disable-workspace-trust', '--disable-updates', '--skip-welcome', '--disable-extensions',
+			'--extensions-dir=' + path.join(dir, 'extensions'), '--user-data-dir=' + profile],
+		extensionTestsEnv: { PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, root }) } });
+	summarize(dir);
+}
+
+function summarize(dir) {
+	const data = JSON.parse(read(path.join(dir, 'scan.json')));
+	if (data.mode === 'detailed') Object.assign(data, require('./aggregate.cjs').aggregate(dir, data));
+	delete data.start;
+	delete data.end;
+	const file = path.join(dir, 'profile.json');
+	fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
+	require('./report.cjs').report(file);
+	console.log(file);
+}
+
+module.exports = { options, bundle, summarize };
+if (require.main === module) {
+	Promise.resolve().then(() => main(options(process.argv.slice(2)))).catch(error => {
+		console.error(usage, '\n', error);
+		process.exitCode = 1;
+	});
+}

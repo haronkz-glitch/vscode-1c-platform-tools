@@ -1,0 +1,156 @@
+// Only the diagnostic bundles see these edits. Fail closed on source drift.
+const ts = require('typescript');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const files = {
+	'core/scanPlanner': ({ before, replace, promise }) => {
+		promise('iterator.next', 'enumerate.bsl.next');
+		promise('provider.enumerate', 'enumerate.metadata');
+		before('inventory = step.value;', "P.mark('inventory');");
+		before('batch = step.value;', "P.mark('batch');");
+		replace("case 'retry':", "case 'retry': P.count('inventoryRetry');");
+		before('const execution: WorkerExecution', 'const preparing = P.time();');
+		replace('dispatch: (targetToken, execute) => this.work.ready(target.sourceKind, targetToken, execute)',
+			"dispatch: (targetToken, execute) => { P.span('prepare', preparing); return this.work.ready(target.sourceKind, targetToken, execute); }");
+	},
+	'core/scanWorkQueue': ({ before }) => {
+		before('const work: Work = {', 'const queued = P.time();');
+		before('if (limit !== undefined) { this.active.set', "P.span(limit === undefined ? 'queue.ready' : 'queue.run', queued);");
+	},
+	'workers/workerPool': ({ before }) => {
+		before('const worker = new Worker', "P.msg('spawn', identity);");
+		before('didStart = instance.ready', "P.msg('ready', identity);");
+		before('instance.lastTaskId = assignment.taskId;', "P.msg('assign', assignment, task.target.sourceKind);");
+		before("post({ ...assignment, type: 'execute'", "P.msg('send', assignment);");
+		before('if (instance.active?.id === msg.taskId)', "P.msg(msg.type === 'sourceRequest' ? 'receive' : 'result', msg);");
+		before('post(response);', "P.msg('reply', response);");
+		before('finish(undefined, result);', "P.msg('done', msg);");
+	},
+	'workers/workerTransport': ({ before }) => {
+		before('const { task, taskId } = msg;', "P.msg('begin', msg);");
+		before("post({ ...assignment, type: 'sourceRequest'", "P.msg('ask', assignment, ruleId, request.kind, requestId);");
+		before('const read = pending.get(response.requestId);', "P.msg('answer', response);");
+		before("post({ ...assignment, type: 'result'", "P.msg('return', assignment);");
+	},
+	'workers/workerBslInput': ({ before, replace }) => {
+		before('try { bytes = readFileSync', 'const reading = P.time();');
+		before('if (timing) { timing.localReadMs', "P.span('bsl.read', reading);");
+		before('let text = tryDecodeUtf8Bom', 'const decoding = P.time();');
+		replace('let text = tryDecodeUtf8Bom(bytes);', "let text = tryDecodeUtf8Bom(bytes); P.span('bsl.decode', decoding);");
+	},
+	'execution/targetRunner': ({ before, replace }) => {
+		before('const cancellation = ruleToken(ruleId);', 'const checking = P.time();');
+
+		replace('\n\t\t}\n\t}\n\treturn results;', "\n\t\t} finally { P.span('rule.' + ruleId, checking); }\n\t}\n\treturn results;");
+	},
+	'execution/targetSources': ({ method, promise }) => {
+		method('request', "'source.' + req.kind");
+		promise('vscode.workspace.decode', 'bsl.decodeHost');
+	},
+	'sources/metadata/metadataObjectSource': ({ before, promise, replace }) => {
+		before('const combined = await this.metadata.composition.readGroup', 'const groupStart = P.time();');
+		before("if (typeof ref === 'string' && combined.ownerStatus", "P.span('members.readGroup', groupStart);");
+		before('const { object: owner, layers } = combined;', 'const fieldsStart = P.time();');
+		before('let complete = combined.complete', "P.span('members.fieldsAndConflicts', fieldsStart);");
+		promise('this.commonMembers', 'members.common');
+		before('const result = await projectMembers', 'const projecting = P.time();');
+		replace('}), ambiguous);', `}), ambiguous);
+			P.span('members.projectMembers', projecting);
+			P.group(version, section, declared.length, result.members?.length ?? result.fields?.length ?? result.names?.length ?? 0);`);
+	},
+	'sources/metadata/metadataSource': ({ promise }) => promise('runMdSparrowParamsRead', 'external.metadata'),
+	'sources/metadata/queries/queryMetadataComposition': ({ method, before }) => {
+		method('composeQueryTables', "'query.composeQueryTables'");
+		before('const layers = group ? await', 'P.layers(item, group, used);');
+	},
+	'sources/metadata/queries/queryMetadataSource': ({ method, before, promise }) => {
+		method('readLayer', "'query.readLayer'");
+		method('fieldType', "'query.fieldType'");
+		promise('runMdSparrowParamsRead', 'external.query');
+		promise('ready.withTypes', 'query.withTypes');
+		promise('withTypes', 'query.resolveTypes');
+		before('if (forMember) { return (await read(token))', "if (forMember || !survey || common === undefined || chart === undefined) P.count('query.bypass');");
+		before('let cold = false;', 'const cachedAt = P.time();');
+		before('const previous = entry.current;\n\t\t\tif (cold', "P.span(cold ? 'query.loader' : 'query.cached', cachedAt);");
+		before('return replace(entry, previous, prepare(await read(active)', "P.count('query.reread');");
+		before('const result = prepare(local ? layer', "P.count(local ? 'query.localTypes' : 'query.rereadTypes');");
+
+	},
+	'sources/metadata/rights/roleRightsSource': ({ method, before, replace, promise }) => {
+		for (const name of ['read', 'compose', 'extensionObjects']) method(name, "'rights." + name + "'");
+		promise('runMdSparrowParamsRead', 'external.rights');
+		replace('token =>\n\t\t\tcachedByFiles(key, [], [rightsVersion], async () => {', `async token => {
+			let loaded = false;
+			const cachedAt = P.time();
+			const value = await cachedByFiles(key, [], [rightsVersion], async () => {
+				loaded = true;`);
+		replace('}));\n\t\tcheck();', `});
+			P.span(loaded ? 'rights.loader' : 'rights.cached', cachedAt);
+			return value;
+		});
+		check();`);
+		before('const owners = composition.owners', 'const filterAt = P.time(); P.owner(composition.owners);');
+		before('const reason = !inventoryComplete', "P.span('rights.filter', filterAt);");
+	},
+	'cache/hostCache': ({ before }) => {
+		before('pending.consumers++;', `if (pending.consumers && typeof key === 'string') {
+			if (key.startsWith('["code-style-role-rights-dto"')) P.count('rights.shared');
+			if (key.startsWith('["code-style-query-tables"')) P.count('query.shared');
+			if (key.startsWith('types:["code-style-query-tables"')) P.count('query.sharedTypes');
+		}`);
+	},
+	'core/issueStore': ({ method, before }) => {
+		for (const name of ['commitTarget', 'commitMetadata', 'assessInputs', 'reconcileFull']) method(name, "'store." + name + "'");
+		before('const before = this.resultRevision(first.projectKey);', 'const applying = P.time();');
+		before("if (!bsl && invalidated.rules.size)", "P.span('store.apply', applying); const publishing = P.time();");
+		before('const affected = retry.flatMap', "P.span('store.publish', publishing);");
+	}
+};
+
+function transform(file, source) {
+	let code = source.replaceAll('\r\n', '\n');
+	const replace = (needle, next) => {
+		if (code.split(needle).length !== 2) throw Error(file + ': missing or ambiguous: ' + needle);
+		code = code.replace(needle, () => next);
+	};
+	const before = (needle, insert) => replace(needle, insert + ' ' + needle);
+	function unique(predicate, name) {
+		const tree = ts.createSourceFile(file + '.ts', code, ts.ScriptTarget.Latest, true);
+		const found = [];
+		function visit(node) {
+			if (predicate(node)) found.push(node);
+			ts.forEachChild(node, visit);
+		}
+		visit(tree);
+		if (found.length !== 1) throw Error(file + ': ' + name + ' matched ' + found.length);
+		return found[0];
+	}
+	function method(name, label) {
+		const { body } = unique(n => (ts.isMethodDeclaration(n) || ts.isFunctionDeclaration(n)) && n.name?.getText() === name, name);
+		code = code.slice(0, body.getStart() + 1) + 'const profileAt = P.time(); try {' +
+			code.slice(body.getStart() + 1, body.end - 1) + '} finally { P.span(' + label + ', profileAt); }' + code.slice(body.end - 1);
+	}
+	function promise(name, label) {
+		const call = unique(n => ts.isCallExpression(n) && n.expression.getText() === name, name);
+		code = code.slice(0, call.getStart()) + `P.wait('${label}', P.time(), ${call.getText()})` + code.slice(call.end);
+	}
+	files[file]({ replace, before, method, promise });
+	return 'const P = globalThis.profile75;\n' + code;
+}
+
+function probes() {
+	const missing = new Set(Object.keys(files));
+	const plugin = { name: 'profile', setup(build) {
+		build.onLoad({ filter: /[\\/]features[\\/]codeStyle[\\/].*\.ts$/ }, ({ path: filename }) => {
+			const key = path.relative(path.resolve(__dirname, '../../../features/codeStyle'), filename).replaceAll('\\', '/').slice(0, -3);
+			if (!Object.hasOwn(files, key)) return;
+			const contents = transform(key, fs.readFileSync(filename, 'utf8'));
+			missing.delete(key);
+			return { contents, loader: 'ts' };
+		});
+	} };
+	return { plugin, verify() { if (missing.size) throw Error('Missing probes: ' + [...missing]); } };
+}
+
+module.exports = { probes, transform };
