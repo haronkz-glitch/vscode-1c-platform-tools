@@ -36,6 +36,7 @@ export class MetadataReads implements vscode.Disposable {
 	private readonly runtimes = new Map<string, RuntimeEntry>();
 	private readonly supportWatches = new Map<string, vscode.Disposable>();
 	private readonly fileChanges = new Map<string, number>();
+	private readonly sourceWatches = new Map<string, { generation: number; watching: boolean }>();
 	private nextVersion = 0;
 	private fileEpoch = 0;
 	private disposed = false;
@@ -100,8 +101,15 @@ export class MetadataReads implements vscode.Disposable {
 		if (structural) { this.fileChanges.set(keyOfPath(path.dirname(file)), version); }
 	}
 
-	propertyFiles(file: string, configurationFile: string, sourceRoot: string) {
+	sourceWatchChanged(projectKey: string, watching: boolean): void {
+		const previous = this.sourceWatches.get(projectKey);
+		if ((previous?.watching ?? true) === watching) { return; }
+		this.sourceWatches.set(projectKey, { generation: (previous?.generation ?? 0) + 1, watching });
+	}
+
+	propertyFiles(projectKey: string, file: string, configurationFile: string, sourceRoot: string) {
 		if (this.disposed) { stale(); }
+		const coverage = this.sourceWatches.get(projectKey);
 		const source = keyOfPath(sourceRoot);
 		let directory = path.dirname(file);
 		const files = [file, directory, configurationFile];
@@ -119,7 +127,15 @@ export class MetadataReads implements vscode.Disposable {
 			if (parent === directory) { break; }
 			directory = parent;
 		}
-		return this.files(files);
+		const observed = this.files(files);
+		return {
+			stamp: [coverage?.generation ?? 0, observed.stamp],
+			reusable: coverage?.watching ?? true,
+			current: () => {
+				if (this.sourceWatches.get(projectKey) !== coverage) { stale(); }
+				observed.current();
+			},
+		};
 	}
 
 	files(files: readonly string[]) {
@@ -212,5 +228,6 @@ export class MetadataReads implements vscode.Disposable {
 		this.supportWatches.clear();
 		this.ready.clear();
 		this.fileChanges.clear();
+		this.sourceWatches.clear();
 	}
 }

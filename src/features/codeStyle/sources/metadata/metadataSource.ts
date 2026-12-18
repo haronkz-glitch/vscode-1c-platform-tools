@@ -462,7 +462,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		if (!version) { throw new SourceDataError('sourceReadFailed', 'Отсутствует версия объекта.'); }
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		const revision = this.inventoryRevision(project.key);
-		const files = this.reads.propertyFiles(file, target.metadata.configurationFile, source.root);
+		const files = this.reads.propertyFiles(project.key, file, target.metadata.configurationFile, source.root);
 		const isRoot = target.isSourceRoot === true;
 		const flag = await this.schemaVersion(project, source, target);
 		const params: MdSparrowParams = isRoot
@@ -484,7 +484,7 @@ export class MetadataSourceProvider implements SourceProvider {
 				catch { throw new Error('md-sparrow вернул некорректный JSON.'); }
 				if (!validProperties(dto, target)) { throw new Error('Некорректная структура свойств метаданных в ответе md-sparrow.'); }
 				return { dto: freezeSnapshot(dto), length: result.stdout.length };
-			}, value => value.length <= 4_000_000);
+			}, value => files.reusable && value.length <= 4_000_000);
 		return freezeSnapshot({ kind: this.kind, uri: target.uri, version, dto });
 	}
 

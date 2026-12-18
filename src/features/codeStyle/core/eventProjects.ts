@@ -98,6 +98,7 @@ export class EventProjects implements vscode.Disposable {
 		private readonly onSettingsChanged: (event: SettingsChangedEvent) => void,
 		private readonly modes?: CheckModeProjects,
 		private readonly watchDirty?: (known: KnownProject) => void,
+		private readonly sourceWatchChanged?: (projectKey: string, watching: boolean) => void,
 	) {
 		this.subscriptions = [
 			onDidChangeProjectLayout(change => this.refresh(change)),
@@ -191,7 +192,7 @@ export class EventProjects implements vscode.Disposable {
 		this.onSettingsChanged({ projectKey: key });
 		return true;
 	}
-	private watch(known: KnownProject): void {
+	private watch(known: KnownProject, wasWatching = !!(known.watchers || known.gitMarkers)): void {
 		known.kinds = known.settings ? [...new Set(this.rules.select(known.settings).flatMap(rule => rule.sourceKinds))] : [];
 		this.watchDirty?.(known);
 		const changes = this.modes?.isChanges(known.project.key);
@@ -217,6 +218,8 @@ export class EventProjects implements vscode.Disposable {
 		if (!known.kinds.length || changes) {
 			known.watchers?.dispose();
 			known.watchers = undefined;
+			const watching = !!known.gitMarkers;
+			if (watching !== wasWatching) { this.sourceWatchChanged?.(known.project.key, watching); }
 			return;
 		}
 		if (known.watchers) { return; }
@@ -235,6 +238,7 @@ export class EventProjects implements vscode.Disposable {
 				watcher.onDidDelete(this.onFileDeleted));
 		}
 		known.watchers = vscode.Disposable.from(...watchers);
+		if (!wasWatching) { this.sourceWatchChanged?.(known.project.key, true); }
 	}
 	bindingChanged(known: KnownProject, file: string): boolean {
 		if (!known.bindings.files.size || !known.bindings.files.has(projectKeyOf(file))) { return false; }
@@ -306,6 +310,7 @@ export class EventProjects implements vscode.Disposable {
 					const old = this.known.get(key);
 					old?.watchers?.dispose();
 					old?.gitMarkers?.dispose();
+					if (old?.watchers || old?.gitMarkers) { this.sourceWatchChanged?.(key, false); }
 					this.known.delete(key);
 					this.explicit.delete(key);
 					this.configurationErrors.delete(key);
@@ -376,7 +381,7 @@ export class EventProjects implements vscode.Disposable {
 		this.explicit.delete(project.key);
 		this.modes?.configure(project, state, false, !!old, paths);
 		this.applySourceSettings(project.key, state);
-		this.watch(known);
+		this.watch(known, !!(old?.watchers || old?.gitMarkers));
 		if (old) {
 			const rebound = changedBindings(paths, old.bindings, bindings);
 			const previousOwner = ownerOf(previous);

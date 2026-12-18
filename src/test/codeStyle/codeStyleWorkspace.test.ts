@@ -20,18 +20,20 @@ import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issues
 import { childrenOfKind } from './issuesTreeHarness';
 import { verifyCompositeRuleWorkspace } from './issue50Workspace';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
-import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
+import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { listCandidates, refreshProjects } from '../../shared/workspaceProjects';
 import { notifyProjectLayoutChanged } from '../../shared/projectLayoutWatch';
 import type { CheckModeState, RuleSettingsPatch, ScanResult } from '../../features/codeStyle/core/types';
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
-import { deferred, effective, environment, rule, token, readClientFlags } from './helpers';
+import { deferred, effective, environment, rule, token, readClientFlags, within } from './helpers';
 import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 import { fixtureGitProvider, git, initGit, task20Project } from './task20Fixtures';
 
@@ -70,6 +72,118 @@ suite('Code Style: интеграция в рабочей области VS Code
 		this.timeout(120_000);
 		await verifyCompositeRuleWorkspace(jar);
 	});
+
+	for (const [format, delayed] of [['designer', false], ['edt', false], ['designer', true]] as const) {
+		test(`#86: пропуск наблюдения за поддержкой, ${format}, ожидающее чтение ${delayed}`, async function () {
+			this.timeout(20_000);
+			const projects = await Promise.all([environment(), environment()]);
+			const [a, b] = projects;
+			const folders = projects.map(project => ({ uri: vscode.Uri.file(project.root) }));
+			const index = vscode.workspace.workspaceFolders!.length;
+			const updateFolders = async (remove: number, ...added: typeof folders) => {
+				const changed = deferred<void>();
+				const subscription = vscode.workspace.onDidChangeWorkspaceFolders(() => changed.resolve());
+				try {
+					assert.ok(vscode.workspace.updateWorkspaceFolders(index, remove, ...added));
+					await within(changed.promise);
+					await refreshProjects();
+				} finally { subscription.dispose(); }
+			};
+			const settings = vscode.workspace.getConfiguration('1c-platform-tools');
+			const keys = ['codeStyle.scanOnSave', 'codeStyle.projectRules', 'codeStyle.projectCheckModes'];
+			const previous = keys.map(key => settings.inspect(key)?.globalValue);
+			const configure = (i: number, value: unknown) => settings.update(keys[i], value, vscode.ConfigurationTarget.Global);
+			const entered = deferred<void>(), release = deferred<void>();
+			const pending: Promise<unknown>[] = [];
+			let service: CodeStyleService | undefined;
+			let foldersAdded = false;
+			try {
+				if (format === 'edt') {
+					await fs.unlink(path.join(a.dir, 'Configuration.xml'));
+					await a.write('src/Configuration/Configuration.mdo', '<Configuration/>');
+				}
+				const files = await Promise.all(projects.map((fixture, i) => fixture.write(
+					i === 0 && format === 'edt' ? 'src/Catalogs/Lookup/Lookup.mdo' : 'Catalogs/Lookup.xml', '<Catalog/>')));
+				const support = await Promise.all(projects.map((fixture, i) => fixture.write(i === 0 && format === 'edt'
+					? 'src/Configuration/Configuration.distr' : 'Ext/ParentConfigurations.bin', '1')));
+				await configure(0, false);
+				await configure(2, {});
+				await updateFolders(0, ...folders);
+				foldersAdded = true;
+				const current = service = new CodeStyleService(contextFor(a.root));
+				const activeRule = 'common-module-type';
+				const rules = Object.fromEntries(current.listRules().map(({ id }) => [id, { enabled: id === activeRule }]));
+				await configure(1, { [a.project.key]: rules, [b.project.key]: rules });
+				const events = current['events'];
+				await events['projects'].ready;
+				const known = projects.map(({ project }) => events.knownProject(project.key)!);
+				assert.ok(known.every(entry => entry?.watchers && !entry.gitMarkers));
+				assert.equal((await current.getCheckModeState(a.root)).mode, 'all');
+				const provider = current['sources'].get('metadata');
+				assert.ok(provider instanceof MetadataSourceProvider);
+				provider.reads.environment = async () => ({ runtime: { java: 'java', jarPath: 'test.jar', javaVersion: 25 },
+					stamp: 1, support: true, current() {} });
+				const physical = [0, 0];
+				provider.reads.read = async (_runtime, root) => {
+					const i = projectKeyOf(root) === a.project.key ? 0 : 1;
+					const result = await fs.readFile(support[i], 'utf8');
+					if (++physical[i] === 1 && i === 0 && delayed) { entered.resolve(); await release.promise; }
+					return { exitCode: 0, stderr: '', stdout: JSON.stringify({ kind: 'Catalog', internalName: 'Lookup', comment: result }) };
+				};
+				const targets = await Promise.all(known.map(async ({ paths }, i) => {
+					const source = paths.sourceForFile(files[i]);
+					assert.equal(source?.format, i === 0 ? format : 'designer');
+					assert.ok(source);
+					const uri = vscode.Uri.file(files[i]).toString();
+					return { ...projects[i].target, uri, sourceKind: 'metadata' as const, objectType: 'Catalog', name: 'Lookup',
+						sourceKey: source.key, sourceRoot: source.root, format: source.format,
+						targetKey: targetKeyOf(source, 'metadata', files[i]), metadata: { objectFile: files[i], configurationFile: source.entry,
+							targetVersion: await persistedVersion(uri), schemaVersion: 'V2_17' } };
+				}));
+				const read = async (i: number) => (await provider.read(known[i].project, targets[i], token)).dto?.comment;
+				assert.equal(await read(1), '1');
+				assert.equal(await read(1), '1');
+				const priorWatch = known[0].watchers;
+				const otherWatch = known[1].watchers;
+				let old: Promise<void> | undefined;
+				if (delayed) {
+					old = assert.rejects(read(0), { code: 'staleSource' });
+					pending.push(old);
+					void old.catch(() => {});
+					await within(entered.promise);
+				} else {
+					assert.equal(await read(0), '1');
+					await current.updateRuleSettings(a.root, [{ ruleId: activeRule, patch: { severity: 'hint' } }]);
+					assert.equal(events.knownProject(a.project.key)?.watchers, priorWatch);
+					assert.equal(await read(0), '1');
+				}
+				assert.deepEqual(physical, [1, 1]);
+				await current.updateRuleSettings(a.root, [{ ruleId: activeRule, patch: { enabled: false } }]);
+				assert.equal(events.knownProject(a.project.key)?.watchers, undefined);
+				assert.equal(events.knownProject(a.project.key)?.gitMarkers, undefined);
+				await fs.writeFile(support[0], '2');
+				await current.updateRuleSettings(a.root, [{ ruleId: activeRule, patch: { enabled: true } }]);
+				assert.ok(events.knownProject(a.project.key)?.watchers);
+				assert.notEqual(events.knownProject(a.project.key)?.watchers, priorWatch);
+				assert.equal(events.knownProject(b.project.key)?.watchers, otherWatch);
+				const fresh = read(0);
+				pending.push(fresh);
+				assert.equal(await within(fresh), '2');
+				release.resolve();
+				await old;
+				assert.equal(await read(0), '2');
+				assert.equal(await read(1), '1');
+				assert.deepEqual(physical, [2, 1]);
+			} finally {
+				release.resolve();
+				await Promise.allSettled(pending);
+				await service?.dispose();
+				for (const [i, value] of previous.entries()) { await configure(i, value); }
+				if (foldersAdded) { await updateFolders(folders.length); }
+				await Promise.all(projects.map(project => project.cleanup()));
+			}
+		});
+	}
 
 	test('ID-023-04-0006/0007/0009/0010/0011/0012: жизненный цикл актуальной выдачи', async function () {
 		this.timeout(45_000);

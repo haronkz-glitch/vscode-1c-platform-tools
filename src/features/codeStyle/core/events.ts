@@ -53,6 +53,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		private readonly modes?: CheckModeProjects,
 		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version?: string) => Promise<InventorySlice>,
 		private readonly readInputChanged?: (file: string, structural: boolean) => void,
+		sourceWatchChanged?: (projectKey: string, watching: boolean) => void,
 	) {
 		this.projects = new EventProjects(rules, settings, store, scheduler,
 			(uri, created) => { void this.changedFile(uri, created, !created); }, uri => this.deleted(uri), onSettingsChanged, modes, known => {
@@ -62,7 +63,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 						if (roles.data) { this.markDirty(canonicalFileUri(uri.toString()), known, uri.fsPath, roles); }
 					}
 				}
-			});
+			}, sourceWatchChanged);
 		this.subscriptions.push(
 			store.onDidChangeBeforeCommit(affected => this.rescheduleAffected(affected)),
 			vscode.workspace.onDidChangeTextDocument(({ document }) => {
