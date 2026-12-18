@@ -5,7 +5,7 @@ import type { RoleRightsSnapshot } from '../core/metadata/roleRights';
 import type { CommonModuleFlags } from '../analysis/bsl/types';
 import type { QueryTableField, QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import type {
-	CodeStyleError, ConfigurationProperties, MetadataObjectRef, ProjectRef, SourceKind, SourceRef, TargetDescriptor,
+	CodeStyleError, ConfigurationProperties, MetadataObjectRef, ProjectRef, SourceKind, TargetDescriptor,
 	TargetSnapshot,
 } from './targets';
 import type {
@@ -45,8 +45,7 @@ export interface MetadataRelationsConsumer {
 
 export interface QueryGroup {
 	readonly typed: boolean;
-	readonly revision: number;
-	readonly surveys: ReadonlyMap<SourceRef, number | undefined>;
+	readonly assertCurrent: (token: vscode.CancellationToken) => void;
 	readonly tables: readonly QueryTableSchema[];
 	readonly withTypes: (types: FileVersion, token: vscode.CancellationToken,
 		definitions?: readonly NonNullable<MetadataDeclaredType['definition']>[]) => Promise<{

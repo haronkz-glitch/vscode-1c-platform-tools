@@ -1,15 +1,16 @@
 import * as path from 'node:path';
 import {
 	commandModuleFileOf, configurationModuleFile, formModuleFileOf, METADATA_TYPES, moduleFileOf,
-	nestedSubsystemFileOf, objectFileInDirectory, typeDirectory,
+	nestedSubsystemFileOf, objectDirectoryOf, typeDirectory,
 } from '../../../shared/objectPaths';
-import { SINGLE_MODULES } from '../../diagnostics/metadataPathResolver';
+import { objectFileInDirectory } from '../sources/project/objectFileInDirectory';
 import {
-	metadataObjectDirectory, metadataTypeByDirectory, objectChildFromFilePath,
+	metadataObjectDirectory,
 	objectModuleFilePath, objectModuleKindsForType, type ObjectModuleKind,
 } from '../../metadata/metadataObjectPaths';
+import { metadataTypeByDirectory } from '../sources/project/metadataObjectTypes';
 import { METADATA_OBJECT_SECTION_SOURCES_BY_TYPE, normalizeMetadataObjectType } from '../../metadata/metadataObjectSectionProfiles';
-import { metadataNodeIconName, metadataObjectIconName } from '../../metadata/metadataTreeIcons';
+import { metadataObjectIconName } from '../../metadata/metadataTreeIcons';
 import { createWeakCache } from '../cache/cache';
 import { keyOfPath } from '../core/identity';
 import type { IssueTreeFileContext, SourceSettingsEntry } from '../core/types';
@@ -95,7 +96,7 @@ function result(source: SourceSettingsEntry, ownerKey: string, type: string, obj
 		...fileKind, ownerKey, objectType, objectName, objectLabel, standalone,
 		sourceKey: source.sourceKey, sourcePath: source.root,
 		sourceDescription: source.primary ? 'Основная конфигурация' : `${SOURCE_LABELS[source.kind]}: ${source.name}`,
-		objectIcon: metadataObjectIconName(type),
+		objectIcon: issueObjectIcon(type),
 	};
 }
 
@@ -113,30 +114,43 @@ function configurationFile(file: string, fileKey: string, source: SourceSettings
 	return undefined;
 }
 
-function metadataFileKind(file: string, fileKey: string, entry: string, type: string, label: string): FileKind | undefined {
+function issueObjectIcon(type: string): string | undefined {
+	if (type === 'Configuration') { return 'configuration.svg'; }
+	if (type === 'Extension') { return 'extension.svg'; }
+	return metadataObjectIconName(type);
+}
+
+function issueChildFile(entry: string, file: string) {
+	const directory = path.normalize(objectDirectoryOf(entry)) + path.sep;
+	if (!file.toLowerCase().startsWith(directory.toLowerCase())) { return undefined; }
+	const [section, part] = file.slice(directory.length).split(path.sep);
+	const kind = section.toLowerCase();
+	if (part && (kind === 'commands' || kind === 'forms')) {
+		const name = part.replace(/\.[^.]+$/, '');
+		if (name) { return { sectionKind: kind, name } as const; }
+	}
+}
+
+function metadataFileKind(file: string, fileKey: string, entry: string, type: string): FileKind | undefined {
 	if (fileKey === keyOfPath(entry)) { return description; }
 	const matches = (expected: string) => keyOfPath(expected) === fileKey;
-	const single = SINGLE_MODULES[label];
-	if (single) {
-		return matches(moduleFileOf(entry, single))
-			? moduleKind(single === 'command' ? MODULE_LABELS.command : MODULE_LABELS.module, 0,
-				single === 'command' ? metadataNodeIconName('command') : MODULE_ICON)
-			: undefined;
+	if (type === 'CommonCommand') {
+		return matches(moduleFileOf(entry, 'command')) ? moduleKind(MODULE_LABELS.command, 0, 'command.svg') : undefined;
 	}
 	const kinds: readonly ObjectModuleKind[] = type === 'ExternalReport' || type === 'ExternalDataProcessor'
 		? ['object'] : objectModuleKindsForType(type);
 	const order = kinds.findIndex(kind => matches(objectModuleFilePath(entry, kind)));
 	if (order !== -1) {
 		const kind = kinds[order];
-		return moduleKind(MODULE_LABELS[kind], order, kind === 'form' ? metadataNodeIconName('form') : MODULE_ICON);
+		return moduleKind(MODULE_LABELS[kind], order, kind === 'form' ? 'form.svg' : MODULE_ICON);
 	}
-	const child = objectChildFromFilePath(entry, file);
+	const child = issueChildFile(entry, file);
 	if (!child || !METADATA_OBJECT_SECTION_SOURCES_BY_TYPE[type]?.includes(child.sectionKind)) { return undefined; }
 	if (child.sectionKind === 'commands' && matches(commandModuleFileOf(entry, child.name))) {
-		return { kind: 'command', label: `Команда.${child.name}`, order: COMMAND_ORDER, icon: metadataNodeIconName('command') };
+		return { kind: 'command', label: `Команда.${child.name}`, order: COMMAND_ORDER, icon: 'command.svg' };
 	}
 	if (child.sectionKind === 'forms' && matches(formModuleFileOf(entry, child.name))) {
-		return { kind: 'form', label: `Форма.${child.name}`, order: FORM_ORDER, icon: metadataNodeIconName('form') };
+		return { kind: 'form', label: `Форма.${child.name}`, order: FORM_ORDER, icon: 'form.svg' };
 	}
 	return undefined;
 }
@@ -144,7 +158,7 @@ function metadataFileKind(file: string, fileKey: string, entry: string, type: st
 function externalFile(file: string, fileKey: string, source: SourceSettingsEntry): IssueFileMetadata | undefined {
 	const type = source.kind === 'processor' ? 'ExternalDataProcessor' : 'ExternalReport';
 	const label = source.kind === 'processor' ? 'ВнешняяОбработка' : 'ВнешнийОтчет';
-	const fileKind = metadataFileKind(file, fileKey, source.entry, type, label);
+	const fileKind = metadataFileKind(file, fileKey, source.entry, type);
 	return fileKind && result(source, keyOfPath(source.entry), type, label, source.name, false, fileKind);
 }
 
@@ -167,13 +181,16 @@ function nestedSubsystem(parts: string[], entry: string, fileKey: string, source
 	return undefined;
 }
 
+function standalone(type: string): boolean {
+	return type === 'CommonForm' || type === 'CommonCommand' || objectModuleKindsForType(type).includes('module');
+}
+
 function metadataFile(file: string, fileKey: string, source: SourceSettingsEntry, target: Target): IssueFileMetadata | undefined {
 	const knownType = target?.objectType && typeByName.get(normalizeMetadataObjectType(target.objectType));
 	if (knownType && validName(target?.name)) {
 		const entry = path.join(source.root, objectFileInDirectory(source.format, knownType.directory, target.name));
 		if (fileKey === keyOfPath(entry)) {
-			const standalone = knownType.type === 'CommonForm' || !!SINGLE_MODULES[knownType.label];
-			return result(source, fileKey, knownType.type, knownType.label, target.name, standalone, description);
+			return result(source, fileKey, knownType.type, knownType.label, target.name, standalone(knownType.type), description);
 		}
 	}
 	const parts = path.relative(source.root, file).split(path.sep);
@@ -185,9 +202,8 @@ function metadataFile(file: string, fileKey: string, source: SourceSettingsEntry
 	if (type.type === 'Subsystem' && parts.length > 3) {
 		return nestedSubsystem(parts, entry, fileKey, source, type.label);
 	}
-	const fileKind = metadataFileKind(file, fileKey, entry, type.type, type.label);
-	const standalone = type.type === 'CommonForm' || !!SINGLE_MODULES[type.label];
-	return fileKind && result(source, keyOfPath(entry), type.type, type.label, name, standalone, fileKind);
+	const fileKind = metadataFileKind(file, fileKey, entry, type.type);
+	return fileKind && result(source, keyOfPath(entry), type.type, type.label, name, standalone(type.type), fileKind);
 }
 
 /** Классификатор панели использует готовый снимок проекта и не обращается к файлам. */

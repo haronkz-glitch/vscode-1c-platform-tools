@@ -44,7 +44,7 @@ suite('Code Style #50: чтение реальных выгрузок', () => {
 						...e.project.layout, configuration: { dir, format: 'designer', name: sample.label, isExtension: false },
 					} };
 					const meta = new MetadataSourceProvider(context);
-					const bsl = new BslSourceProvider(meta, new QueryMetadataSource(context, meta));
+					const bsl = new BslSourceProvider(meta, new QueryMetadataSource(meta.reads, meta));
 					const totals = { targets: 0, packages: 0, skippedPackages: 0, accesses: 0, knownAccesses: 0, compositeAccesses: 0, findings: 0 };
 					const consumer = rule('read-only-issue50', { requires: ['analyzeQuerySemantics'],
 						async check({ analyzeQuerySemantics }) {

@@ -4,7 +4,7 @@ import { declaredMembers, type DeclaredMember } from '../../analysis/metadata/me
 import { declareType, objectType, resolveValueType, supportsObjectRepresentation, typeCompositions, typeDescription, typeRecord, valueType, type MetadataTypeLookup } from '../../analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
-import { hasAdoptedProperties, isAdopted } from '../../../metadata/isAdopted';
+import { hasAdoptedProperties, isAdopted } from './isAdopted';
 import { InputGroup, groupOf } from '../freshness/inputGroups';
 import { createSourceCache, createWeakCache } from '../../cache/cache';
 import { validMetadataRef } from '../../core/requests/metadataRequest';
@@ -17,7 +17,7 @@ import type {
 import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, TargetDescriptor } from '../../contracts/targets';
 import { bslStandardAttributes } from './bslStandardAttributes';
 import { numberingType } from './composition/standardNumbering';
-import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
+import { queryTableObjectKind } from './queries/queryObjectKinds';
 import { metadataCompositionIncomplete as incomplete, projectMembers } from './composition/metadataMemberProjection';
 import { fieldDefinition } from './queries/queryMetadataDto';
 import { order, resolve, stale, type Item } from './metadataInventory';

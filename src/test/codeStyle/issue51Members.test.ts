@@ -289,7 +289,7 @@ suite('Code Style #51: выборка реквизитов', () => {
 				undefined, undefined, worker ? { runId: 'definition', bindings, pool, dispatch: (_token, start) => start() } : undefined);
 			const writes = mock.method(requireFile('node:fs/promises') as typeof fs, 'writeFile');
 			const commands = () => writes.mock.calls.filter(({ arguments: [file, text] }) =>
-				String(file).includes('md-sparrow-read-json-') && typeof text === 'string' && text.includes('"cf-md-query-tables"')).length;
+				String(file).includes('code-style-read-') && typeof text === 'string' && text.includes('"cf-md-query-tables"')).length;
 			const members = (select: 'types' | 'presence', names = ['Сосед1', 'Сосед2'], metadataTarget = {}) =>
 				provider.readMetadataMembers(e.project, target, 'Catalog.Номенклатура', undefined,
 					new TargetSources(e.project, target, bsl, () => 0, createConfigurationCache())['metadataConsumer']().fileVersion,

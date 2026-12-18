@@ -25,6 +25,9 @@ import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { loadSubject } from './loadSubject';
 import * as objectPaths from '../../shared/objectPaths';
+import * as rightsPath from '../../features/codeStyle/sources/metadata/rights/roleRightsPath';
+import { metadataReadsFixture } from './metadataReadsFixture';
+import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import * as cache from '../../features/codeStyle/cache/cache';
 import * as hostCache from '../../features/codeStyle/cache/hostCache';
 import * as sourceError from '../../features/codeStyle/core/sourceError';
@@ -69,20 +72,10 @@ async function rightsSource(e: Environment, roles: Record<string, ReturnType<typ
 	const { RoleRightsSource } = await loadSubject<typeof import('../../features/codeStyle/sources/metadata/rights/roleRightsSource')>(
 		'sources/metadata/rights/roleRightsSource.ts', {
 			'node:path': path, '../../../../../shared/objectPaths': objectPaths,
-			'../../../../metadata/isAdopted': {}, '../../../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({}) },
-			'../../../../metadata/mdSparrowCache': { cachedByFiles: (_key: string, _files: string[], _versions: string[], read: () => unknown) => read() },
-			'../../../../metadata/mdSparrowParams': {
-				runMdSparrowParamsRead: async (_runtime: unknown, params: { op: string; objectXml: string }) => {
-					const dto = params.op === 'cf-enum-labels' ? { rightsByKind: data.rightsByKind } : {
-						...data, objects: roles[path.basename(params.objectXml, '.xml')].map(({ fullName, ...record }) =>
-							({ name: fullName, rights: [record] })),
-					};
-					return { exitCode: 0, stdout: JSON.stringify(dto) };
-				},
-			},
+			'../isAdopted': {}, './roleRightsPath': rightsPath,
 			'../../freshness/inputs': inputs, '../../../cache/cache': cache, '../../../cache/hostCache': hostCache,
 			'../../../core/sourceVersion': sourceError, '../../../core/stableIdentity': stableIdentity,
-			'../../project/projectSource': { fileUri, sameFile }, '../composition/metadataComposition': { lookup },
+			'../../project/projectSource': { fileUri, sameFile, filePath: (uri: string) => vscode.Uri.parse(uri).fsPath }, '../composition/metadataComposition': { lookup },
 			'../metadataInventory': { metadataSource: () => source }, '../../project/sourceOwnership': {},
 			'./roleRightsDto': roleRightsDto, '../../../core/sourceError': sourceError,
 		});
@@ -105,7 +98,16 @@ async function rightsSource(e: Environment, roles: Record<string, ReturnType<typ
 			readGroup: async (_project: unknown, _snapshot: unknown, item: typeof base[number]) => item,
 		},
 	};
-	const reader = new RoleRightsSource({} as vscode.ExtensionContext, provider as unknown as MetadataSourceProvider, () => state.revision);
+	const Reads = await metadataReadsFixture(async params => {
+		const dto = params.op === 'cf-enum-labels' ? { rightsByKind: data.rightsByKind } : {
+			...data, objects: roles[path.basename((params as { objectXml: string }).objectXml, '.xml')].map(({ fullName, ...record }) =>
+				({ name: fullName, rights: [record] })),
+		};
+		return { exitCode: 0, stdout: JSON.stringify(dto) };
+	});
+	const reads = new Reads(createMockExtensionContext(e.root));
+	readers.push(reads);
+	const reader = new RoleRightsSource(reads, provider as unknown as MetadataSourceProvider, () => state.revision);
 	const compose = reader['compose'].bind(reader);
 	const maps: (Map<string, unknown> | undefined)[] = [];
 	const searches: string[][] = [];
@@ -136,7 +138,10 @@ async function rightsSource(e: Environment, roles: Record<string, ReturnType<typ
 	return { read, state, maps, searches };
 }
 
+const readers: vscode.Disposable[] = [];
+
 suite('Code Style: metadata.roleRights', () => {
+	teardown(() => { for (const reader of readers.splice(0)) { reader.dispose(); } });
 	test('#82: проверка формы запроса прав на границе Worker', () => {
 		const valid = (fields: object) => validRequest({ kind: 'readRoleRights', ...fields } as SourceRequest);
 		const object = 'Role.Other', reuseCurrentRoleComposition = true;

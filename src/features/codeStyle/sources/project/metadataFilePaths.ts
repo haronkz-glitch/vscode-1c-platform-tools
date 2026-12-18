@@ -1,6 +1,8 @@
 import * as path from 'node:path';
-import { objectFile, objectFileInDirectory, roleRightsFileOf } from '../../../../shared/objectPaths';
-import { metadataTypeByDirectory } from '../../../metadata/metadataObjectPaths';
+import { objectFile } from '../../../../shared/objectPaths';
+import { objectFileInDirectory } from './objectFileInDirectory';
+import { roleRightsFileOf } from '../metadata/rights/roleRightsPath';
+import { metadataTypeByDirectory } from './metadataObjectTypes';
 import { compositionSources } from './sourceOwnership';
 import type { ProjectRef, SourceRef } from '../../contracts/targets';
 import { targetKeyOf, canonicalFileUri } from '../../core/identity';

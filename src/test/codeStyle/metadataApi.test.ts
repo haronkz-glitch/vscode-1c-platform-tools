@@ -184,7 +184,7 @@ suite('Code Style: metadata API', () => {
 			// Считаем только реальные команды md-sparrow после всех уровней кэширования.
 			const writes = mock.method(requireFile('node:fs/promises') as typeof fs, 'writeFile');
 			const physical = () => writes.mock.calls.flatMap(({ arguments: [file, text] }) =>
-				String(file).includes('md-sparrow-read-json-') && typeof text === 'string' && text.includes('"cf-role-rights-get"')
+				String(file).includes('code-style-read-') && typeof text === 'string' && text.includes('"cf-role-rights-get"')
 					? [JSON.parse(text).objectXml as string] : []);
 			try {
 				const { file } = await metadataFixture(e, format);

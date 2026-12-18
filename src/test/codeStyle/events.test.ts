@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
+import { MetadataReads } from '../../features/codeStyle/sources/metadata/metadataReads';
 import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import * as sourceError from '../../features/codeStyle/core/sourceError';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
@@ -60,7 +61,8 @@ suite('Code Style: события', () => {
 	let settingsEvents: string[];
 	let rules: RuleRegistry;
 	let createEvents: (rules: RuleRegistry, modes?: CheckModeProjects,
-		refine?: ConstructorParameters<typeof CodeStyleEvents>[6]) => CodeStyleEvents;
+		refine?: ConstructorParameters<typeof CodeStyleEvents>[6],
+		readInputChanged?: ConstructorParameters<typeof CodeStyleEvents>[7]) => CodeStyleEvents;
 	let queue: ScanScheduler;
 	let settings: SettingsProvider;
 	let auto: boolean;
@@ -150,7 +152,7 @@ suite('Code Style: события', () => {
 				return { isFile: () => true };
 			} },
 			vscode: api, '../../../shared/projectLayout': layout, './identity': identity, '../../../shared/logger': { logger },
-			'../../../shared/gitHeadWatch': { watchWindowsDirectory: () => undefined },
+			'../git/gitMarkerWatch': { watchGitTopology: () => new vscode.Disposable(() => undefined) },
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: metadata.event },
 			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: layoutChanged.event, affectsProjectLayout },
 			'./sourceError': sourceError,
@@ -174,8 +176,8 @@ suite('Code Style: события', () => {
 		const projectEvents = await loadSubject('core/eventProjects.ts', dependencies);
 		const subject = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>(
 			'core/events.ts', { ...dependencies, './eventProjects': projectEvents });
-		createEvents = (registry, modes, refine) => new subject.CodeStyleEvents(registry, settings, e.store, queue,
-			event => settingsEvents.push(event.projectKey), modes, refine);
+		createEvents = (registry, modes, refine, readInputChanged) => new subject.CodeStyleEvents(registry, settings, e.store, queue,
+			event => settingsEvents.push(event.projectKey), modes, refine, readInputChanged);
 		events = createEvents(rules);
 		await settle();
 		assert.deepStrictEqual(scopes, [[e.root]]);
@@ -211,6 +213,37 @@ suite('Code Style: события', () => {
 		scopes.length = 0;
 		return { project, uri, ticket, root, version, source };
 	}
+
+	test('#86: событие XML отклоняет старое чтение до fingerprint при отключённой автопроверке', async () => {
+		auto = false;
+		events.dispose();
+		const reads = new MetadataReads(createMockExtensionContext(e.root));
+		signals.push(reads);
+		events = createEvents(rules, undefined, undefined, (file, structural) => reads.fileChanged(file, structural));
+		await events['projects'].ready;
+		scopes.length = 0;
+		const file = await e.write('CommonModules/Test.xml', '<object/>');
+		const started = deferred<void>(), release = deferred<string>();
+		const fingerprint = deferred<void>();
+		fingerprintGate = fingerprint.promise;
+		const read = (operation: () => Promise<string>) => {
+			const input = reads.files([file]);
+			return reads.cached([e.root, e.dir, file], [input.stamp], [], token, input.current, operation, () => true);
+		};
+		const old = assert.rejects(read(() => { started.resolve(); return release.promise; }), { code: 'staleSource' });
+		try {
+			await started.promise;
+			await e.write('CommonModules/Test.xml', '<object changed="true"/>');
+			metadata.fire([file]);
+			await settle();
+			assert.equal(fingerprints, 1);
+			release.resolve('old');
+			await old;
+			assert.equal(await read(async () => 'new'), 'new');
+			assert.equal(await read(async () => assert.fail('Повторное чтение')), 'new');
+		} finally { release.resolve('old'); fingerprint.resolve(); await settle(); }
+		assert.deepEqual(scopes, []);
+	});
 
 	for (const save of [true, false]) {
 		test('Первая пара с dirty при включении ждёт очистки без повторного назначения, сохранение ' + save, async () => {

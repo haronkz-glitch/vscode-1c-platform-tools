@@ -2,14 +2,14 @@ import type { FileVersion, Usage } from '../../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { METADATA_TYPES, moduleFile, typeDirectory, type ModuleKind } from '../../../../../shared/objectPaths';
-import { isAdopted } from '../../../../metadata/isAdopted';
+import { isAdopted } from '../isAdopted';
 import { sourceInputs } from '../../freshness/inputs';
 import { createWeakCache } from '../../../cache/cache';
 import { createHostCache } from '../../../cache/hostCache';
 import { SourceDataError } from '../../../core/sourceVersion';
 import { compositionSources, bslSource } from '../../project/sourceOwnership';
 import { normalizeMetadataObjectType } from '../../../../metadata/metadataObjectSectionProfiles';
-import { queryTableObjectKind } from '../../../../metadata/queryObjectKinds';
+import { queryTableObjectKind } from '../queries/queryObjectKinds';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { filePath, fileUri, sameFile } from '../../project/projectSource';
 import { candidateIdentity, completeForKind, metadataSource, order, resolve, stale, topLevel, type Index, type Inventory, type Item } from '../metadataInventory';
@@ -21,7 +21,7 @@ import type {
 } from '../../../contracts/targets';
 import { metadataCompositionIncomplete as incomplete } from './metadataMemberProjection';
 import { composeLayers } from './metadataLayers';
-import { isMetadataObjectType } from '../../../../metadata/metadataObjectPaths';
+import { isMetadataObjectType } from '../../project/metadataObjectTypes';
 
 type Token = vscode.CancellationToken;
 export type Relations = { inputs: import('../../freshness/inputGroups').InputGroup; searches: readonly string[]; incomingComplete: boolean; links: Map<string, MetadataObjectIdentity[]> };

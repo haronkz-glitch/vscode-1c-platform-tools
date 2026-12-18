@@ -3,13 +3,10 @@ import type { FileVersion } from '../../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { objectFile } from '../../../../../shared/objectPaths';
-import { ensureMdSparrowRuntime } from '../../../../metadata/mdSparrowBootstrap';
-import { cachedByFiles } from '../../../../metadata/mdSparrowCache';
-import { hasAdoptedProperties } from '../../../../metadata/isAdopted';
-import { runMdSparrowParamsRead } from '../../../../metadata/mdSparrowParams';
+import { hasAdoptedProperties } from '../isAdopted';
+import type { MetadataReadEnvironment, MetadataReads } from '../metadataReads';
 import { queryTableMatches, type QueryTableField, type QueryTableSchema } from '../../../analysis/sdbl/queryTableSchema';
 import { checkCancellation, SourceDataError, sourceError } from '../../../core/sourceError';
-import { createSourceCache } from '../../../cache/cache';
 import { sourceInputs, stale } from '../../freshness/inputs';
 import { keyOfPath } from '../../../core/identity';
 import type { MetadataObjectIdentity, MetadataProperties, ProjectRef, SourceRef, TargetDescriptor } from '../../../contracts/targets';
@@ -20,17 +17,20 @@ import { metadataSource, type Item } from '../metadataInventory';
 import type { MetadataSourceProvider } from '../metadataSource';
 import { fileUri, sameFile } from '../../project/projectSource';
 import { commonOwners, composeQueryTables, queryFieldConflicts } from './queryMetadataComposition';
-import { definitionInputs, fieldInputs, registerInputs, sameInputs, type DefinitionInputs } from './queryDefinitionInputs';
+import { definitionFile, definitionInputs, fieldInputs, registerInputs, sameInputs, type DefinitionInputs } from './queryDefinitionInputs';
 import { withTypeConflict } from '../composition/metadataEffectiveProperties';
 import { completeTables, fieldDefinitions, queryIdentifier as identifier, queryLayer, type QueryLayer, readQueryMetadataNames, type QueryMetadataNames } from './queryMetadataDto';
 
 type Token = vscode.CancellationToken;
 type Upgrade = (types: FileVersion, token: Token, definitions?: QueryLayer['definitions']) => Promise<readonly QueryTableSchema[] | undefined>;
-type LayerRead = {
+type RawLayer = {
+	readonly layer: QueryLayer;
+	readonly unchangedSinceRead: (files: Iterable<string>) => boolean;
+};
+type LayerRead = RawLayer & {
 	readonly id: number;
 	readonly common?: string;
 	readonly chart?: string;
-	readonly layer: QueryLayer;
 	readonly inputs?: DefinitionInputs;
 	readonly missing?: boolean;
 	readonly covered?: boolean;
@@ -41,12 +41,14 @@ function cacheable(value: LayerRead): boolean {
 	return value.inputs ? !!value.covered && (value.layer.retain || !!value.missing) : value.layer.complete;
 }
 
+function definitionsCurrent(value: RawLayer, inputs?: DefinitionInputs): boolean {
+	return !inputs || value.unchangedSinceRead(inputs.keys());
+}
+
 /** Query-table metadata is read in Host, using the Code Style inventory and md-sparrow runtime. */
 export class QueryMetadataSource {
 	private readonly pending = createPendingHostCache<string, LayerEntry>();
-	private readonly dictionary = createSourceCache<string, Promise<QueryMetadataNames | undefined>>();
-
-	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
+	constructor(private readonly reads: MetadataReads, private readonly metadata: MetadataSourceProvider,
 		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {}
 
 	async read(project: ProjectRef, target: TargetDescriptor, name: readonly string[], fileVersion: FileVersion,
@@ -67,33 +69,25 @@ export class QueryMetadataSource {
 		const { paths } = sources;
 		const source = target.sourceKind === 'bsl' ? bslSource(project, target, paths) : metadataSource(project, target, paths);
 		if (!source) { return undefined; }
-		const names = await this.dictionary.getOrCompute(project.key, async () => {
-			const runtime = await ensureMdSparrowRuntime(this.context, project.root);
-			return readQueryMetadataNames(runtime.jarPath);
-		});
+		const revision = this.inventoryRevision(project.key);
+		const environment = await this.reads.environment(project, token);
+		const names = await this.reads.cached(['query-names', project.key, project.root], [environment.stamp], [], token,
+			environment.current, () => readQueryMetadataNames(environment.runtime.jarPath), () => true);
 		const kind = names?.objects.get(name[0].toLowerCase());
 		if (!names || !kind) { return undefined; }
-		const revision = this.inventoryRevision(project.key);
-		const current = (active: Token, surveys: QueryGroup['surveys']) => {
-			checkCancellation(active);
-			if (revision !== this.inventoryRevision(project.key)) { stale(); }
-			for (const [root, id] of surveys) {
-				if (sources.survey(root)?.id !== id) { stale(); }
-			}
-		};
 		const groups = !local && !forMember ? (consumer as { queryGroups?: QueryGroups } | undefined)?.queryGroups : undefined;
 		const types = groups ? groups.types : fileVersion;
-		const key = kind.en + '.' + name[1].toLowerCase();
+		const key = JSON.stringify([kind.en, name[1].toLowerCase(), environment.stamp, environment.support]);
 		checkCancellation(token);
 		const ready = await groups?.peek(key);
 		if (ready) {
-			if (ready.revision !== revision) { stale(); }
-			current(token, ready.surveys);
+			ready.assertCurrent(token);
 			const matches = ready.tables.filter(table => queryTableMatches(table, name));
 			if (matches.length !== 1) { return; }
 			groups!.withTypes = ready.withTypes;
 			if (!types || ready.typed) { return matches[0]; }
 			const { tables, reusable } = await ready.withTypes(types, token);
+			ready.assertCurrent(token);
 			if (!tables) { return; }
 			if (reusable && completeTables(tables)) { groups!.seedIfAbsent(key, { ...ready, typed: true, tables }); }
 			const typed = tables.filter(table => queryTableMatches(table, name));
@@ -104,41 +98,53 @@ export class QueryMetadataSource {
 		const { item, group, common } = snapshot;
 		let eligible = snapshot.complete && !!groups;
 		const upgrades = new Map<Item, Upgrade>();
-		const surveys = new Map<SourceRef, number | undefined>();
-		const definitionsByRoot = new Map<SourceRef, DefinitionInputs>();
+		const layerChecks = new Set<() => void>();
+		const definitionsByLayer = new Map<Item, { root: SourceRef; inputs: DefinitionInputs; current(): void }>();
+		const assertCurrent = (active: Token) => {
+			checkCancellation(active);
+			environment.current();
+			if (revision !== this.inventoryRevision(project.key)) { stale(); }
+			for (const check of layerChecks) { check(); }
+			for (const definitions of definitionsByLayer.values()) { definitions.current(); }
+		};
 		const readLayer = async (item: Item, properties?: MetadataProperties) => {
 			const tables = await this.readLayer(item, properties, {
-				project, snapshot, names, kind, revision, fileVersion, types, token, forMember, surveys,
+				project, snapshot, environment, names, kind, revision, fileVersion, types, token, forMember,
 				incomplete: () => { eligible = false; },
 				upgrade: read => upgrades.set(item, read),
-				capture: (root, inputs) => definitionsByRoot.set(root, inputs),
+				watch: check => layerChecks.add(check),
+				capture: (root, inputs, current) => {
+					definitionsByLayer.get(item)?.current();
+					current();
+					definitionsByLayer.set(item, { root, inputs, current });
+				},
 			});
 			if (!tables) { eligible = false; }
 			return tables;
 		};
 		const schemas = group || common ? await composeQueryTables(item, readLayer, group, common) : await readLayer(item);
-		current(token, surveys);
+		assertCurrent(token);
 		if (groups && schemas) {
 			let typed = types ? schemas : undefined;
 			const withTypes: QueryGroup['withTypes'] = async (reader, token, definitions) => {
+				assertCurrent(token);
 				// A field reader needs its own inputs even after another rule requested the full schema.
 				if (typed && (eligible || definitions)) {
-					current(token, surveys);
-					for (const [root, inputs] of definitionsByRoot) {
+					for (const { root, inputs } of definitionsByLayer.values()) {
 						await registerInputs(definitions ? fieldInputs(inputs, root, definitions) : inputs, reader);
 					}
-					current(token, surveys);
+					assertCurrent(token);
 					return { tables: typed, reusable: eligible };
 				}
 				const load = (item: Item) => upgrades.get(item)?.(reader, token, definitions) ?? Promise.resolve(undefined);
 				const tables = await (group || common ? composeQueryTables(item, load, group, common) : load(item));
-				current(token, surveys);
+				assertCurrent(token);
 				if (eligible || !definitions) { typed = tables; }
 				return { tables, reusable: eligible };
 			};
 			groups.withTypes = withTypes;
 			if (eligible && completeTables(schemas)) {
-				groups.seedIfAbsent(key, { revision, surveys, typed: !!types, tables: schemas, withTypes });
+				groups.seedIfAbsent(key, { assertCurrent, typed: !!types, tables: schemas, withTypes });
 			}
 		}
 		const matching = schemas?.filter(schema => queryTableMatches(schema, name));
@@ -149,14 +155,15 @@ export class QueryMetadataSource {
 
 	private async readLayer(item: Item, properties: MetadataProperties | undefined, context: {
 		project: ProjectRef; snapshot: NonNullable<Awaited<ReturnType<MetadataSourceProvider['consumers']['queryObjects']>>>;
+		environment: MetadataReadEnvironment;
 		names: QueryMetadataNames; kind: { en: string; ru: string };
 		revision: number; fileVersion: FileVersion; types?: FileVersion; token: Token; forMember: boolean;
-		surveys: Map<SourceRef, number | undefined>;
+		watch(current: () => void): void;
 		incomplete(): void;
 		upgrade(read: Upgrade): void;
-		capture(root: SourceRef, inputs: DefinitionInputs): void;
+		capture(root: SourceRef, inputs: DefinitionInputs, current: () => void): void;
 	}) {
-		const { project, snapshot, names, kind, revision, fileVersion, types, token, forMember } = context;
+		const { project, snapshot, environment, names, kind, revision, fileVersion, types, token, forMember } = context;
 		const { roots } = snapshot;
 		const owner = item.target;
 		const root = roots.find(root => root.key === owner.sourceKey);
@@ -164,11 +171,23 @@ export class QueryMetadataSource {
 		if (!root || !object || object.schemaSupported === false || !owner.name) { return undefined; }
 		const relative = objectFile(root.format, kind.ru, owner.name);
 		if (!relative || !sameFile(path.join(root.root, relative), object.objectFile)) { return undefined; }
+		const observed = [this.reads.files([object.objectFile, root.entry])];
 		const objectVersion = snapshot.group?.layers.find(layer => layer.item === item)?.version ?? await fileVersion(owner.uri);
 		const neighbors = snapshot.neighbors.get(root.key)!;
 		const { survey } = neighbors;
-		context.surveys.set(root, survey?.id);
-		const common = commonOwners.has(kind.en) ? neighbors.siblings.getOrCompute('ОбщийРеквизит') : '';
+		const inputs = sourceInputs(project);
+		const current = () => {
+			environment.current();
+			for (const input of observed) { input.current(); }
+			if (revision !== this.inventoryRevision(project.key) || survey !== inputs.survey(root)) { stale(); }
+		};
+		context.watch(current);
+		const siblings = (kind: string) => {
+			const group = neighbors.siblings.getOrCompute(kind);
+			if (group) { observed.push(this.reads.files(group.files)); }
+			return group?.stamp;
+		};
+		const common = commonOwners.has(kind.en) ? siblings('ОбщийРеквизит') : '';
 		let chart: string | undefined = '';
 		if (kind.en === 'AccountingRegister') {
 			const dto = properties ?? (await this.metadata.read(project, owner, token)).dto;
@@ -179,6 +198,7 @@ export class QueryMetadataSource {
 			if (name && identifier.test(name)) {
 				const file = path.join(root.root, objectFile(root.format, 'ПланСчетов', name)!);
 				if (survey?.includes(root.root, file)) {
+					observed.push(this.reads.files([file]));
 					const key = keyOfPath(file);
 					const value = survey.versions.get(key) ?? null;
 					chart = JSON.stringify([key, value]);
@@ -186,105 +206,113 @@ export class QueryMetadataSource {
 				} else { chart = undefined; }
 			} else if (ref !== '') {
 				fileVersion.observe?.(fileUri(root.entry), { reason: 'content', kind: 'ChartOfAccounts' });
-				chart = neighbors.siblings.getOrCompute('ПланСчетов');
+				chart = siblings('ПланСчетов');
 			}
 		}
 		const schemaVersion = await this.metadata.schemaVersion(project, root, owner);
-		const inputs = sourceInputs(project);
-		const current = (active: Token) => {
-			checkCancellation(active);
-			if (revision !== this.inventoryRevision(project.key) || survey !== inputs.survey(root)) { stale(); }
-		};
-		const read = async (active: Token) => {
-			const runtime = await ensureMdSparrowRuntime(this.context, project.root);
-			current(active);
-			const result = await runMdSparrowParamsRead(runtime, {
-				op: 'cf-md-query-tables', objectXml: object.objectFile, schemaVersion, lang: 'ru',
-			}, { cwd: project.root, token: active }).catch(error => { checkCancellation(active); throw error; });
-			current(active);
+		const params = { op: 'cf-md-query-tables', objectXml: object.objectFile, schemaVersion, lang: 'ru' } as const;
+		const read = async (active: Token): Promise<RawLayer> => {
+			current();
+			// The response can identify dependencies that were unknown before the read.
+			const unchangedSinceRead = this.reads.inputCheckpoint();
+			const result = await this.reads.read(environment, project.root, params, active);
+			current();
 			if (result.exitCode !== 0) {
 				throw new SourceDataError('sourceReadFailed', `cf-md-query-tables: ${result.stderr.trim() || result.stdout.trim()}`);
 			}
-			return queryLayer(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, item.object);
+			return { layer: queryLayer(JSON.parse(result.stdout) as unknown, names, `${kind.ru}.${owner.name}`, item.object),
+				unchangedSinceRead };
 		};
-		if (forMember) { return (await read(token)).tables; }
-		if (!survey || common === undefined || chart === undefined) {
+		const registerDefinitions = async (value: RawLayer, inputs: DefinitionInputs, reader: FileVersion,
+			definitions?: QueryLayer['definitions']) => {
+			const definitionsAreCurrent = () => { if (!definitionsCurrent(value, inputs)) { stale(); } };
+			context.capture(root, inputs, definitionsAreCurrent);
+			await registerInputs(definitions ? fieldInputs(inputs, root, definitions) : inputs, reader);
+			current();
+			definitionsAreCurrent();
+		};
+		if (forMember || !survey || common === undefined || chart === undefined) {
+			const raw = await read(token);
+			const paths = raw.layer.definitions.map(definition => definitionFile(root, definition));
+			context.watch(() => { if (!raw.unchangedSinceRead(paths)) { stale(); } });
+			if (forMember) { return raw.layer.tables; }
 			context.incomplete();
-			const layer = await read(token);
 			const partial = (value: QueryLayer) => value.tables?.map(table => ({ ...table, complete: false, nestedTablesComplete: false }));
 			const upgrade: Upgrade = async (reader, token, definitions) => {
-				current(token);
-				if (!survey) { return partial(layer); }
-				const facts = definitionInputs(root, survey, layer);
-				context.capture(root, facts.inputs);
-				await registerInputs(definitions ? fieldInputs(facts.inputs, root, definitions) : facts.inputs, reader);
+				checkCancellation(token);
+				current();
+				if (!survey) { return partial(raw.layer); }
+				const facts = definitionInputs(root, survey, raw.layer);
+				await registerDefinitions(raw, facts.inputs, reader, definitions);
 				return partial(facts.layer);
 			};
 			if (types) { return upgrade(types, token); }
 			context.upgrade(upgrade);
-			return partial(layer);
+			return partial(raw.layer);
 		}
-		const key = JSON.stringify(['code-style-query-tables', project.key, root.key, object.objectFile]);
-		const stamp = JSON.stringify([objectVersion, root.format, schemaVersion, 'ru']);
-		const prepare = (layer: QueryLayer, full: boolean): LayerRead => {
-			const base = { id: survey.id, common, chart, layer };
+		const key = ['query-tables', project.key, project.root, root.key, object.objectFile];
+		const facts = [environment.stamp, environment.support, objectVersion, root.format, params, observed.map(input => input.stamp)];
+		const generation = [revision, survey.id];
+		const sharing = JSON.stringify([facts, generation]);
+		const prepare = (raw: RawLayer, full: boolean): LayerRead => {
+			const base = { id: survey.id, common, chart, layer: raw.layer, unchangedSinceRead: raw.unchangedSinceRead };
 			if (!full) { return base; }
-			return { ...base, ...definitionInputs(root, survey, layer) };
+			return { ...base, ...definitionInputs(root, survey, raw.layer) };
+		};
+		const reusable = (value: LayerRead) => {
+			if (!definitionsCurrent(value, value.inputs)) { stale(); }
+			return cacheable(value);
 		};
 		const replace = (entry: LayerEntry, previous: LayerRead, result: LayerRead, active: Token) => {
 			if (entry.current !== previous) { stale(); }
-			current(active);
-			if (!cacheable(result)) { return { current: result }; }
+			checkCancellation(active);
+			current();
+			if (!reusable(result)) { return { current: result }; }
 			entry.current = result;
 			entry.retryTypes = false;
 			return entry;
 		};
-		const readCached = async (active: Token): Promise<LayerEntry> => {
-			let cold = false;
-			const entry = await cachedByFiles<LayerEntry>(key, [], [stamp], async () => {
-				cold = true;
-				return { current: prepare(await read(active), !!types) };
-			}, ({ current: value }) => {
-				current(active);
-				return cacheable(value);
-			});
-			const previous = entry.current;
-			if (cold || previous.common === common && previous.chart === chart) { return entry; }
-			return replace(entry, previous, prepare(await read(active), !!types), active);
-		};
-		const sharing = JSON.stringify([stamp, revision, survey.id]);
-		const entry = await this.pending.getOrCompute(key, sharing, token, readCached);
+		let entry = await this.reads.cached<LayerEntry>(key, facts, generation, token, current,
+			async active => ({ current: prepare(await read(active), !!types) }), value => reusable(value.current));
+		const previous = entry.current;
+		if (previous.common !== common || previous.chart !== chart || !definitionsCurrent(previous, previous.inputs)) {
+			const prior = entry;
+			entry = await this.pending.getOrCompute(JSON.stringify(key), sharing, token,
+				async active => replace(prior, previous, prepare(await read(active), !!types), active));
+		}
 		const upgrade: Upgrade = async (reader, token, definitions) => {
 			const ready = entry.current;
-			const result = ready.id === survey.id && ready.inputs ? entry :
-				await this.pending.getOrCompute('types:' + key, sharing, token, async active => {
-					current(active);
+			const result = ready.id === survey.id && ready.inputs && definitionsCurrent(ready, ready.inputs) ? entry :
+				await this.pending.getOrCompute(JSON.stringify(['types', ...key]), sharing, token, async active => {
+					checkCancellation(active);
+					current();
 					const previous = entry.current;
 					if (previous.common !== common || previous.chart !== chart) { stale(); }
 					const { layer, inputs } = previous;
-					if (inputs && (previous.id === survey.id || (previous.layer.retain || previous.missing) && sameInputs(inputs, survey, root))) {
+					if (inputs && definitionsCurrent(previous, inputs) &&
+						(previous.id === survey.id || (previous.layer.retain || previous.missing) && sameInputs(inputs, survey, root))) {
 						if (previous.id !== survey.id) { entry.current = { ...previous, id: survey.id }; }
 						return entry;
 					}
-					const local = !inputs && !entry.retryTypes && (previous.id === survey.id || !layer.definitions.length);
-					const result = prepare(local ? layer : await read(active), true);
+					const local = !inputs && !entry.retryTypes && (previous.id === survey.id || !layer.definitions.length)
+						? prepare(previous, true) : undefined;
+					const result = local && definitionsCurrent(local, local.inputs) ? local : prepare(await read(active), true);
 					const updated = replace(entry, previous, result, active);
 					// Keep good names, but do not promote the same unusable expansion on the next request.
-					if (local && updated !== entry) { entry.retryTypes = true; }
+					if (local === result && updated !== entry) { entry.retryTypes = true; }
 					return updated;
 				});
-			current(token);
+			checkCancellation(token);
+			current();
 			const { inputs, layer } = result.current;
-			if (inputs) {
-				context.capture(root, inputs);
-				await registerInputs(definitions ? fieldInputs(inputs, root, definitions) : inputs, reader);
-			}
+			if (inputs) { await registerDefinitions(result.current, inputs, reader, definitions); }
 			if (!layer.retain) { context.incomplete(); }
 			return layer.tables;
 		};
 		if (!entry.current.layer.complete) { context.incomplete(); }
 		if (types) { return upgrade(types, token); }
-		current(token);
+		checkCancellation(token);
+		current();
 		context.upgrade(upgrade);
 		return entry.current.layer.tables;
 	}

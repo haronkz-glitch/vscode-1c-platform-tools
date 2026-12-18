@@ -1,4 +1,4 @@
-import { isAdopted } from '../../../../metadata/isAdopted';
+import { isAdopted } from '../isAdopted';
 import { typeRecord } from '../../../analysis/metadata/resolveTypes';
 import type { MetadataProvenance } from '../../../contracts/targets';
 import type { Composition, MetadataGroup } from './metadataComposition';

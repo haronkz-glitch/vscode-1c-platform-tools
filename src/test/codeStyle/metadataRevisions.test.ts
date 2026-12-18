@@ -1,14 +1,15 @@
 import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
-import * as memory from '../../features/metadata/mdSparrowCache';
+import { metadataReadsFixture } from './metadataReadsFixture';
+import * as rightsPath from '../../features/codeStyle/sources/metadata/rights/roleRightsPath';
+import * as objectTypes from '../../features/codeStyle/sources/project/metadataObjectTypes';
 import { sourceCalls } from './sourceCalls';
 import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as paths from '../../shared/objectPaths';
-import * as adoption from '../../features/metadata/isAdopted';
+import * as adoption from '../../features/codeStyle/sources/metadata/isAdopted';
 import * as profiles from '../../features/metadata/metadataObjectSectionProfiles';
-import * as objectPaths from '../../features/metadata/metadataObjectPaths';
-import * as kinds from '../../features/metadata/queryObjectKinds';
+import * as kinds from '../../features/codeStyle/sources/metadata/queries/queryObjectKinds';
 import * as cache from '../../features/codeStyle/cache/cache';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import * as identity from '../../features/codeStyle/core/stableIdentity';
@@ -29,8 +30,7 @@ import { deferred, environment, type Environment, token, within } from './helper
 import { loadSubject } from './loadSubject';
 
 const dependencies = {
-	'node:path': path, '../../../../../shared/objectPaths': paths, '../../../../metadata/isAdopted': adoption,
-	'../../../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
+	'node:path': path, '../../../../../shared/objectPaths': paths, '../isAdopted': adoption, './roleRightsPath': rightsPath,
 	'../../freshness/inputs': inputs, '../../../cache/cache': cache,
 	'../../../core/sourceVersion': versions, '../../project/sourceOwnership': ownership,
 	'../../project/projectSource': projects, '../metadataInventory': inventory, '../../../core/sourceError': errors,
@@ -42,9 +42,10 @@ function observeHost(joined: (key: string) => void, afterLabels?: () => Promise<
 		Object.assign(instance, { getOrCompute: (...args: A) => {
 			const result = read(...args);
 			joined(args[0]);
-			return args[1] === 'labels' && afterLabels ? result.then(async value => { await afterLabels(); return value; }) : result;
+			return result;
 		} });
 	return {
+		afterLabels,
 		createHostCache() {
 			const cache = host.createHostCache<string, unknown>();
 			return observe(cache, cache.getOrCompute);
@@ -59,6 +60,7 @@ function observeHost(joined: (key: string) => void, afterLabels?: () => Promise<
 async function fixture(e: Environment) {
 	const context = createMockExtensionContext(e.root);
 	const metadata = new MetadataSourceProvider(context);
+	readers.push(metadata.reads);
 	const objectFile = await e.write('Roles/Test.xml');
 	const configurationFile = path.join(e.dir, 'Configuration.xml');
 	const target = { ...e.target, sourceKind: 'metadata' as const, name: 'Test', objectType: 'Role', uri: projects.fileUri(objectFile),
@@ -77,7 +79,7 @@ async function compositionSource(e: Environment, observe: typeof host | ReturnTy
 	const { metadata, item, byKey } = await fixture(e);
 	const { MetadataComposition } = await loadSubject<typeof composition>('sources/metadata/composition/metadataComposition.ts', {
 		...dependencies, '../../../cache/hostCache': observe, '../../../../metadata/metadataObjectSectionProfiles': profiles,
-		'../../../../metadata/queryObjectKinds': kinds, '../../../../metadata/metadataObjectPaths': objectPaths,
+		'../queries/queryObjectKinds': kinds, '../../project/metadataObjectTypes': objectTypes,
 		'./metadataMemberProjection': projection, './metadataLayers': layers,
 	});
 	let revision = 1, reads = 0;
@@ -102,15 +104,21 @@ async function rightsSource(e: Environment, observe: ReturnType<typeof observeHo
 	let revision = 1;
 	const { RoleRightsSource } = await loadSubject<typeof roles>('sources/metadata/rights/roleRightsSource.ts', {
 		...dependencies, '../composition/metadataComposition': composition, './roleRightsDto': rights, '../../../core/stableIdentity': identity,
-		'../../../../metadata/mdSparrowSchemaVersion': {}, '../../../cache/hostCache': observe,
-		'../../../../metadata/mdSparrowCache': {
-			cachedByFiles: (_key: string, _files: string[], _salt: string[], read: () => Promise<unknown>) => read() },
-		'../../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, { op }: { op: string }) => ({
-			exitCode: 0, stdout: JSON.stringify(op === 'cf-enum-labels' ? catalog() : { objects: [], setForNewObjects: false,
-				setForAttributesByDefault: false, independentRightsOfChildObjects: false }),
-		}) },
+		'../../../cache/hostCache': observe,
 	});
-	const source = new RoleRightsSource(context, metadata, () => revision);
+	const Reads = await metadataReadsFixture(async ({ op }) => ({
+		exitCode: 0, stdout: JSON.stringify(op === 'cf-enum-labels' ? catalog() : { objects: [], setForNewObjects: false,
+			setForAttributesByDefault: false, independentRightsOfChildObjects: false }),
+	}));
+	const reader = new Reads(context);
+	readers.push(reader);
+	const cached = reader.cached.bind(reader);
+	reader.cached = async (...args) => {
+		const result = await cached(...args);
+		if (args[0][0] === 'rights-labels') { await observe.afterLabels?.(); }
+		return result;
+	};
+	const source = new RoleRightsSource(reader, metadata, () => revision);
 	const snapshot = async (cancel = token, fileVersion = versions.persistedVersion, project = e.project) => {
 		const result = await source.read(project, target, fileVersion, cancel);
 		assert.ok(result.status === 'ready');
@@ -119,10 +127,15 @@ async function rightsSource(e: Environment, observe: ReturnType<typeof observeHo
 	return { metadata, snapshot, item, target, next: () => revision++ };
 }
 
+const readers: vscode.Disposable[] = [];
+
 suite('Code Style: #57 смена ревизии метаданных', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
-	teardown(async () => { await e.cleanup(); });
+	teardown(async () => {
+		for (const reader of readers.splice(0)) { reader.dispose(); }
+		await e.cleanup();
+	});
 
 	for (const path of ['S2', 'S7']) {
 		for (const state of ['в работе', 'готов', 'отмена A']) {
@@ -341,16 +354,18 @@ suite('Code Style: #57 смена ревизии метаданных', () => {
 		const commands: string[] = [];
 		const { RoleRightsSource } = await loadSubject<typeof roles>('sources/metadata/rights/roleRightsSource.ts', {
 			...dependencies, '../composition/metadataComposition': composition, './roleRightsDto': rights,
-			'../../../core/stableIdentity': identity, '../../../cache/hostCache': host, '../../../../metadata/mdSparrowCache': memory,
-			'../../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, params: { op: string }) => {
-				commands.push(params.op);
-				if (params.op === 'cf-enum-labels') { return { exitCode: 0, stdout: '{"rightsByKind":{"Role":["Read"]}}' }; }
-				assert.deepEqual(params, { op: 'cf-role-rights-get', objectXml: target.metadata.objectFile });
-				return { exitCode: 0, stdout: JSON.stringify({ setForNewObjects: false, setForAttributesByDefault: false,
-					independentRightsOfChildObjects: false, objects: [{ name: 'Role.Test', rights: [{ name: 'Read', value: true, restricted: false }] }] }) };
-			} },
+			'../../../core/stableIdentity': identity, '../../../cache/hostCache': host,
 		});
-		const source = new RoleRightsSource(context, metadata, () => revision);
+		const Reads = await metadataReadsFixture(async params => {
+			commands.push(params.op);
+			if (params.op === 'cf-enum-labels') { return { exitCode: 0, stdout: '{"rightsByKind":{"Role":["Read"]}}' }; }
+			assert.deepEqual(params, { op: 'cf-role-rights-get', objectXml: target.metadata.objectFile });
+			return { exitCode: 0, stdout: JSON.stringify({ setForNewObjects: false, setForAttributesByDefault: false,
+				independentRightsOfChildObjects: false, objects: [{ name: 'Role.Test', rights: [{ name: 'Read', value: true, restricted: false }] }] }) };
+		});
+		const reader = new Reads(context);
+		readers.push(reader);
+		const source = new RoleRightsSource(reader, metadata, () => revision);
 		const read = async () => {
 			const result = await source.read({ ...e.project }, target, async file => {
 				assert.ok(facts.has(file), file);
@@ -384,28 +399,26 @@ suite('Code Style: #57 смена ревизии метаданных', () => {
 			let revision = 1, reads = 0, requests = 0;
 			const { RoleRightsSource } = await loadSubject<typeof roles>('sources/metadata/rights/roleRightsSource.ts', {
 				...dependencies, '../composition/metadataComposition': composition, './roleRightsDto': rights, '../../../core/stableIdentity': identity,
-				'../../../../metadata/mdSparrowSchemaVersion': {},
-				'../../../cache/hostCache': observeHost(key => {
-					if (key.includes('code-style-role-rights-dto') && ++requests === (change !== 'revision' ? 2 : 3)) {
-						joined.resolve();
-					}
-				}),
-				'../../../../metadata/mdSparrowCache': {
-					cachedByFiles: (key: string, files: string[], salt: string[], read: () => Promise<unknown>) => {
-						calls.push({ key, files, salt });
-						return read();
-					},
-				},
-				'../../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, { op }: { op: string }) => {
-					if (op === 'cf-enum-labels') { return { exitCode: 0, stdout: '{"rightsByKind":{"Role":[]}}' }; }
-					const index = reads++;
-					(index ? second : started).resolve();
-					await release[index].promise;
-					return { exitCode: 0, stdout: JSON.stringify({ objects: [], setForNewObjects: false,
-						setForAttributesByDefault: false, independentRightsOfChildObjects: false }) };
-				} },
+				'../../../cache/hostCache': host,
 			});
-			const source = new RoleRightsSource(context, metadata, () => revision);
+			const Reads = await metadataReadsFixture(async params => {
+				if (params.op === 'cf-enum-labels') { return { exitCode: 0, stdout: '{"rightsByKind":{"Role":[]}}' }; }
+				calls.push(params);
+				const index = reads++;
+				(index ? second : started).resolve();
+				await release[index].promise;
+				return { exitCode: 0, stdout: JSON.stringify({ objects: [], setForNewObjects: false,
+					setForAttributesByDefault: false, independentRightsOfChildObjects: false }) };
+			});
+			const reader = new Reads(context);
+			readers.push(reader);
+			const cached = reader.cached.bind(reader);
+			reader.cached = (...args) => {
+				const result = cached(...args);
+				if (args[0][0] === 'rights-dto' && ++requests === (change === 'revision' ? 3 : 2)) { joined.resolve(); }
+				return result;
+			};
+			const source = new RoleRightsSource(reader, metadata, () => revision);
 			const read = (role: typeof target) => source.read(e.project, role, versions.persistedVersion, token);
 			try {
 				const first = read(target);
@@ -426,11 +439,7 @@ suite('Code Style: #57 смена ревизии метаданных', () => {
 				for (const gate of release) { gate.resolve(); }
 				assert.equal((await current).status, 'ready');
 				assert.deepEqual(await neighbor, await current);
-				const rightsFile = path.join(e.dir, 'Roles/Test/Ext/Rights.xml');
-				const expected = {
-					key: JSON.stringify(['code-style-role-rights-dto', e.project.key, target.sourceKey, projects.fileUri(rightsFile)]),
-					files: [], salt: [await versions.persistedVersion(projects.fileUri(rightsFile))],
-				};
+				const expected = { op: 'cf-role-rights-get', objectXml: target.metadata.objectFile };
 				assert.equal(reads, change !== 'revision' ? 1 : 2);
 				assert.deepEqual(calls, change !== 'revision' ? [expected] : [expected, expected]);
 			} finally { for (const gate of release) { gate.resolve(); } }

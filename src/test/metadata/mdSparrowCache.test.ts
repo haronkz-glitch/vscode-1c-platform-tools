@@ -99,16 +99,16 @@ suite('кэш ответов md-sparrow', () => {
 		}
 	});
 
-	test('stores 10000 shared answers and evicts the first on entry 10001', async () => {
+	test('#86: stores 100 shared answers and evicts the first on entry 101', async () => {
 		let reads = 0;
 		const request = (key: number) => cachedByFiles('answer|' + key, [], [], async () => ++reads, () => true);
 		forgetCachedReads();
 		try {
-			for (let key = 1; key <= 10_000; key++) { assert.strictEqual(await request(key), key); }
+			for (let key = 1; key <= 100; key++) { assert.strictEqual(await request(key), key); }
 			assert.strictEqual(await request(1), 1);
-			assert.strictEqual(await request(10_001), 10_001);
+			assert.strictEqual(await request(101), 101);
 			assert.strictEqual(await request(2), 2);
-			assert.strictEqual(await request(1), 10_002);
+			assert.strictEqual(await request(1), 102);
 		} finally { forgetCachedReads(); }
 	});
 

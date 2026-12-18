@@ -16,7 +16,7 @@ import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, TargetDescr
 import type { MetadataRelationsConsumer } from '../../../contracts/sourceProvider';
 import { metadataCompositionIncomplete as incomplete } from './metadataMemberProjection';
 import type { MetadataSourceProvider } from '../metadataSource';
-import { isAdopted } from '../../../../metadata/isAdopted';
+import { isAdopted } from '../isAdopted';
 import { lookup, observeRoots, requiresGroup, type Composition, type MetadataGroup, type Relations } from './metadataComposition';
 
 type Token = vscode.CancellationToken;
@@ -49,7 +49,8 @@ function neighbors(composition: Composition) {
 				if (root.format === 'designer' ? parts.length === 1 && /\.xml$/i.test(relative) :
 					parts.length === 2 && parts[1] === parts[0] + '.mdo') { entries.push(pair); }
 			}
-			return JSON.stringify(entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
+			entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+			return { stamp: JSON.stringify(entries), files: [dir, ...entries.map(([file]) => file)] };
 		});
 		return [root.key, { survey, siblings }] as const;
 	}));

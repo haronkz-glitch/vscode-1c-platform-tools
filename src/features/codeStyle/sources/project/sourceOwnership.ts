@@ -1,8 +1,9 @@
 import { sourceInputs } from '../freshness/inputs';
 import { createCache, createWeakCache } from '../../cache/cache';
+import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { externalEntry } from '../../../../shared/projectLayout';
-import { edtBaseProjectOf } from '../../../edt/edtSourceBridge';
+import { baseProjectOfManifest, samePath } from '../../../edt/edtSourceBridge';
 import { edtProjectName } from '../../../edt/edtRunner';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
 import { filePath, sameFile, type PreparedProjectSources } from './projectSource';
@@ -22,6 +23,17 @@ export function edtProjectDirectory(project: ProjectRef, source: SourceRef): str
 		.find(entry => sameFile(externalEntry(entry), source.entry))?.dir;
 }
 
+function strictEdtBase(projectDir: string, configurations: readonly string[], projectName: (dir: string) => string): string | undefined {
+	if (configurations.some(dir => samePath(dir, projectDir))) { return undefined; }
+	let named: string | undefined;
+	try { named = baseProjectOfManifest(readFileSync(path.join(projectDir, 'DT-INF', 'PROJECT.PMF'), 'utf8')); }
+	catch { /* Without a manifest the extension is matched by its directory name. */ }
+	const matches = named === undefined
+		? configurations.filter(dir => path.basename(projectDir).startsWith(path.basename(dir) + '.'))
+		: configurations.filter(dir => projectName(dir) === named);
+	return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function baseConfigurations(project: ProjectRef, paths: PreparedProjectSources, format: SourceRef['format']) {
 	const candidates = paths.roots.filter(root => root.kind === 'configuration' && root.format === format);
 	const configurations = candidates.map(root => path.dirname(root.root));
@@ -31,7 +43,7 @@ export function baseConfigurations(project: ProjectRef, paths: PreparedProjectSo
 		if (!candidates.length || source.kind === 'configuration') { return undefined; }
 		directory ??= edtProjectDirectory(project, source);
 		if (!directory) { return undefined; }
-		const base = edtBaseProjectOf(directory, { configurations, projectName: names.getOrCompute, strict: true });
+		const base = strictEdtBase(directory, configurations, names.getOrCompute);
 		return base ? candidates[configurations.indexOf(base)] : undefined;
 	};
 }

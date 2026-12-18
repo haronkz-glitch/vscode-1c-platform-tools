@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { COMMON_MODULES_DIRECTORY, objectFileInDirectory, sourceDirectory } from '../../../../shared/objectPaths';
+import { objectFile, sourceDirectory } from '../../../../shared/objectPaths';
 import { SourceDataError } from '../../core/sourceError';
 import type { ProjectRef, TargetDescriptor } from '../../contracts/targets';
 import type { BslModuleInfo } from './types';
@@ -44,7 +44,7 @@ export function createModuleInfo(project: ProjectRef, target: TargetDescriptor) 
 		const module = moduleInfo();
 		if (module.kind !== 'common') { return undefined; }
 		return uri ??= pathToFileURL(path.join(target.sourceRoot,
-			objectFileInDirectory(target.format, COMMON_MODULES_DIRECTORY, module.name))).href;
+			objectFile(target.format, 'ОбщийМодуль', module.name)!)).href;
 	}
 	return { moduleInfo, commonModuleUri };
 }

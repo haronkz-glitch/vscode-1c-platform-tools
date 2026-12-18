@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { watchWindowsDirectory } from '../../../shared/gitHeadWatch';
+import { watchGitTopology } from '../git/gitMarkerWatch';
 import { sameOrUnder } from '../../../shared/projectLayout';
 import { logger } from '../../../shared/logger';
 import { affectsProjectLayout, onDidChangeProjectLayout, type ProjectLayoutChange } from '../../../shared/projectLayoutWatch';
@@ -196,31 +196,15 @@ export class EventProjects implements vscode.Disposable {
 		this.watchDirty?.(known);
 		const changes = this.modes?.isChanges(known.project.key);
 		if (changes && this.modes && !known.gitMarkers) {
-			const watchers: vscode.Disposable[] = [];
-			const topologyChanged = () => { this.modes!.topologyChanged(known.project.key); };
-			const native = watchWindowsDirectory(known.project.root, (file, event) => {
-				if (event !== 'rename') { return; }
-				if (!file || (path.basename(projectKeyOf(file)) === '.git' &&
-					!known.paths.excludedDirectory(path.dirname(file)) && !known.paths.isExcludedRoot(projectKeyOf(file)))) {
-					topologyChanged();
-				}
-			}, topologyChanged);
-			if (native) { watchers.push(native); }
-			const signal = (uri: vscode.Uri) => {
-				if (path.basename(projectKeyOf(uri.fsPath)) === '.git') { topologyChanged(); }
-				else { this.modes!.signal(known.project.key, undefined, undefined, uri.fsPath); }
-			};
-			for (let dir = known.project.root; ; dir = path.dirname(dir)) {
-				const pattern = dir === known.project.root ? '{.git,**/.git,.gitignore,**/.gitignore}' : '{.git,.gitignore}';
-				const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), pattern));
-				watchers.push(watcher, watcher.onDidCreate(signal), watcher.onDidChange(signal), watcher.onDidDelete(signal));
-				if (dir === path.dirname(dir)) { break; }
-			}
+			const included = (file: string) => !known.paths.isExcludedRoot(projectKeyOf(file)) &&
+				!known.paths.excludedDirectory(path.dirname(file));
+			const topology = watchGitTopology(known.project.root, included,
+				() => this.modes!.topologyChanged(known.project.key),
+				file => { this.modes!.signal(known.project.key, undefined, undefined, file); });
 			const files = vscode.workspace.createFileSystemWatcher(
 				new vscode.RelativePattern(vscode.Uri.file(known.project.root), '**/*'));
-			const allowed = (uri: vscode.Uri) => !known.paths.isExcludedRoot(projectKeyOf(uri.fsPath)) &&
-				!known.paths.excludedDirectory(path.dirname(uri.fsPath)) && path.basename(projectKeyOf(uri.fsPath)) !== '.git';
-			watchers.push(files, files.onDidChange(uri => { if (allowed(uri)) { this.onFileChanged(uri); } }),
+			const allowed = (uri: vscode.Uri) => included(uri.fsPath) && path.basename(projectKeyOf(uri.fsPath)) !== '.git';
+			known.gitMarkers = vscode.Disposable.from(topology, files, files.onDidChange(uri => { if (allowed(uri)) { this.onFileChanged(uri); } }),
 				files.onDidCreate(uri => {
 					if (!allowed(uri)) { return; }
 					this.onFileChanged(uri, true);
@@ -229,7 +213,6 @@ export class EventProjects implements vscode.Disposable {
 					this.modes!.directoryRemoved(known.project.key, uri.fsPath);
 					this.onFileDeleted(uri);
 				}));
-			known.gitMarkers = vscode.Disposable.from(...watchers);
 		} else if (!changes) { known.gitMarkers?.dispose(); known.gitMarkers = undefined; }
 		if (!known.kinds.length || changes) {
 			known.watchers?.dispose();

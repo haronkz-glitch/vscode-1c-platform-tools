@@ -24,7 +24,7 @@ suite('Code Style: right-subordinate-register-update', () => {
 			excludeRoleNamePattern: 'ПолныеПрава|АдминистраторСистемы|FullAccess|SystemAdministrator' });
 	});
 
-	async function check({ kind = 'InformationRegister', role = 'Кладовщик', mode = '', options = {}, cancelAfterRead = false,
+	async function check({ kind = 'InformationRegister', role = 'Кладовщик', mode = '', options = {} as Record<string, unknown>, cancelAfterRead = false,
 		supportsKinds = false } = {}) {
 		const fullName = kind + '.AB';
 		const calls: string[] = [], properties: string[] = [];

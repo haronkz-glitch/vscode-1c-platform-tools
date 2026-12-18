@@ -2,7 +2,7 @@ import { declareType, typeDescription } from '../../analysis/metadata/resolveTyp
 import { memberCollection, memberNodes } from '../../analysis/metadata/metadataMembers';
 import type { MetadataDeclaredType, MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import { normalizeMetadataObjectType } from '../../../metadata/metadataObjectSectionProfiles';
-import { isAdopted } from '../../../metadata/isAdopted';
+import { isAdopted } from '../../sources/metadata/isAdopted';
 import { storedFieldTypeKey, tabularSectionPath, type StoredFieldCollection } from '../../core/metadata/metadataPropertyKeys';
 import { SourceDataError } from '../../core/sourceError';
 import type { RuleContext } from '../../contracts/rule';

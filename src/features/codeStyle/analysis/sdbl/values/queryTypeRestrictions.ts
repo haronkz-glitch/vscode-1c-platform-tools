@@ -1,4 +1,4 @@
-import { queryTableObjectKind } from '../../../../metadata/queryObjectKinds';
+import { queryTableObjectKind } from '../../../sources/metadata/queries/queryObjectKinds';
 import { createCache } from '../../../cache/cache';
 import { objectType, resolveValueType, unknownType, valueType } from '../../metadata/resolveTypes';
 import type { MetadataTypeAlternative, MetadataTypeDescription, MetadataValueType } from '../../metadata/valueTypes';

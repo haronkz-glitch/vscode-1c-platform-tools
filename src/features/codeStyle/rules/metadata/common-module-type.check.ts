@@ -1,5 +1,5 @@
 import { COMMON_MODULES_DIRECTORY } from '../../../../shared/objectPaths';
-import { isAdopted } from '../../../metadata/isAdopted';
+import { isAdopted } from '../../sources/metadata/isAdopted';
 import { PLATFORM_TOOLS_VERSION } from '../../core/ruleCatalog/ruleVersions';
 import { SourceDataError } from '../../core/sourceError';
 import type { PropertyDifference } from '../../contracts/diagnostics';

@@ -332,7 +332,7 @@ suite('Code Style #51: измерения', () => {
 						const file = role ? await rightsTarget(e) : await bslTarget(e);
 						const context = createMockExtensionContext(e.root, e.root);
 						const metadata = new MetadataSourceProvider(context);
-						const query = new QueryMetadataSource(context, metadata);
+						const query = new QueryMetadataSource(metadata.reads, metadata);
 						const source = role ? metadata : new BslSourceProvider(metadata, query);
 						const targets = await source.enumerate(e.project, { files: [fileUri(file)] }, token);
 						assert.ok(targets.complete, JSON.stringify(targets.errors));
@@ -415,7 +415,7 @@ suite('Code Style #51: измерения', () => {
 								if (executor === 'host' && phase === 'first') { reference = pairs; }
 								else { assert.deepEqual(pairs, reference); }
 								const jars = writes.mock.calls.flatMap(({ arguments: [name, body] }) => {
-									if (!String(name).includes('md-sparrow-read-json-') || typeof body !== 'string') { return []; }
+									if (!/(?:md-sparrow-read-json|code-style-read)-/u.test(String(name)) || typeof body !== 'string') { return []; }
 									const request = JSON.parse(body) as { op: string; projectRoot?: string; objectXml?: string; configurationXml?: string };
 									const inputs = [request.projectRoot, request.objectXml, request.configurationXml];
 									return inputs.some(input => input && path.isAbsolute(input) &&

@@ -11,6 +11,9 @@ import * as assert from 'node:assert';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
+import { LaunchProfileViewProvider } from '../../features/launch/launchProfileViewProvider';
+import { watchGitHead } from '../../shared/gitHeadWatch';
 import { VRunnerManager } from '../../shared/vrunnerManager';
 import { LOCAL_OVERRIDES_FILE } from '../../shared/envProfiles';
 import { writeLocalRunner } from '../fixtures/helpers/vrunnerStub';
@@ -88,6 +91,36 @@ suite('перекрытия профиля запуска (интеграция)
 			// отсоединённый HEAD — первые 8 символов хэша
 			writeHead(root, 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\n');
 			assert.deepStrictEqual(vrunner.getActiveEnvOverrideArgs(), ['--ibconnection', '/F./build/a1b2c3d4']);
+		});
+	});
+
+	test('#86: Windows обновляет Launch Profiles при смене HEAD и позволяет переименовать .git', async function () {
+		if (process.platform !== 'win32') { this.skip(); }
+		this.timeout(10_000);
+		const root = makeProject();
+		writeHead(root, 'ref: refs/heads/dev\n');
+		writeJson(root, 'env.json', { default: { '--ibconnection': '/F./build/${gitBranch}' } });
+
+		await runAsV2(vrunner, root, async () => {
+			const profiles = new LaunchProfileViewProvider(vrunner);
+			const connection = () => profiles.getChildren().find(item => String(item.label).startsWith('ИБ:'))?.label;
+			const branch = new Promise<void>(resolve => {
+				const watch = profiles.onDidChangeTreeData(() => {
+					if (connection() === 'ИБ: /F./build/hotfix-x') { watch.dispose(); resolve(); }
+				});
+			});
+			let onLaunchRefresh!: () => void;
+			const launchRefreshed = new Promise<void>(resolve => { onLaunchRefresh = resolve; });
+			const launchWatch = watchGitHead(root, onLaunchRefresh);
+			const timer = new AbortController();
+			try {
+				assert.strictEqual(connection(), 'ИБ: /F./build/dev');
+				writeHead(root, 'ref: refs/heads/hotfix/x\n');
+				await Promise.race([Promise.all([branch, launchRefreshed]), delay(5000, undefined, { signal: timer.signal }).then(() => {
+					assert.fail('Нет обновления после смены HEAD');
+				})]);
+				fs.renameSync(path.join(root, '.git'), path.join(root, '.git-renamed'));
+			} finally { timer.abort(); launchWatch.dispose(); profiles.dispose(); }
 		});
 	});
 

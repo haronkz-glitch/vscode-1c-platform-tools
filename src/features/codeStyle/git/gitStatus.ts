@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { gitHeadFile } from '../../../shared/gitHead';
-import { gitMarkerParent, watchGitHead, watchGitMarkerFiles } from '../../../shared/gitHeadWatch';
+import { gitMarkerParent, watchGitMarkerFiles } from './gitMarkerWatch';
 import { keyOfPath } from '../core/identity';
 import { gitLine, GitCommandError, GitUnavailableError, runGit, STATUS_TIMEOUT_MS } from './gitCommands';
 import { parseGitStatus } from './gitPorcelain';
@@ -43,7 +43,6 @@ interface RepositoryStatus {
 	refreshRequested: boolean;
 	watchRefresh: boolean;
 	watchedBranch?: string;
-	headWatch?: vscode.Disposable;
 	markerWatch?: vscode.Disposable;
 	dataWatches?: vscode.Disposable;
 	timer?: ReturnType<typeof setTimeout>;
@@ -127,7 +126,7 @@ async function symbolicHead(root: string, signal: AbortSignal): Promise<string |
 }
 
 /** Watch the first missing directory too, as Git can create it when it writes a nested ref. */
-async function watchGitFile(file: string, onChange: (parentChanged: boolean) => void): Promise<vscode.Disposable> {
+async function prepareGitFileWatch(file: string, onChange: (parentChanged: boolean) => void): Promise<() => vscode.Disposable> {
 	let child = file;
 	let directory = path.dirname(child);
 	for (;;) {
@@ -144,8 +143,10 @@ async function watchGitFile(file: string, onChange: (parentChanged: boolean) => 
 	const changed = (uri: vscode.Uri) => {
 		if (keyOfPath(uri.fsPath) === childKey) { onChange(child !== file); }
 	};
-	const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(directory), '*'));
-	return vscode.Disposable.from(watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed));
+	return () => {
+		const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(directory), '*'));
+		return vscode.Disposable.from(watcher, watcher.onDidCreate(changed), watcher.onDidChange(changed), watcher.onDidDelete(changed));
+	};
 }
 
 export class GitStatusProvider implements vscode.Disposable {
@@ -171,7 +172,6 @@ export class GitStatusProvider implements vscode.Disposable {
 				entry.watchRefresh = true;
 				this.invalidate(repository);
 			};
-			entry.headWatch = watchGitHead(repository.root, invalidate);
 			const marker = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(repository.root, '.git'));
 			entry.markerWatch = vscode.Disposable.from(marker, marker.onDidChange(invalidate), marker.onDidCreate(invalidate),
 				marker.onDidDelete(invalidate));
@@ -215,7 +215,6 @@ export class GitStatusProvider implements vscode.Disposable {
 		clearTimeout(entry.timer);
 		entry.controller.abort();
 		entry.markerWatch?.dispose();
-		entry.headWatch?.dispose();
 		entry.dataWatches?.dispose();
 		entry.updates.dispose();
 	}
@@ -289,9 +288,10 @@ export class GitStatusProvider implements vscode.Disposable {
 			const files = [index, packedRefs, config, worktreeConfig, exclude];
 			if (ref) { files.push(await gitDataPath(root, ref, signal)); }
 			const head = gitHeadFile(root);
-			const groupedHead = head && gitMarkerParent(head) ? head : undefined;
-			if (groupedHead) { files.push(groupedHead); }
+			if (head) { files.push(head); }
+			const headKey = head && keyOfPath(head);
 			const directories = new Map<string, string[]>();
+			const subscribe: Array<() => vscode.Disposable> = [];
 			const changed = (parentChanged: boolean) => {
 				if (parentChanged) { entry.watchRefresh = true; }
 				this.invalidate(repository);
@@ -303,19 +303,17 @@ export class GitStatusProvider implements vscode.Disposable {
 					const group = directories.get(parent) ?? [];
 					group.push(file);
 					directories.set(parent, group);
-				} else { watches.push(await watchGitFile(file, changed)); }
-			}
-			for (const [parent, group] of directories) {
-				watches.push(watchGitMarkerFiles(parent, group, changed));
+				} else { subscribe.push(await prepareGitFileWatch(file, parentChanged => changed(parentChanged || file === head))); }
 			}
 			signal.throwIfAborted();
 			entry.dataWatches?.dispose();
+			entry.dataWatches = undefined;
+			for (const watch of subscribe) { watches.push(watch()); }
+			for (const [parent, group] of directories) {
+				watches.push(watchGitMarkerFiles(parent, group, (parentChanged, file) =>
+					changed(parentChanged || file !== undefined && keyOfPath(file) === headKey)));
+			}
 			entry.dataWatches = vscode.Disposable.from(...watches);
-			entry.headWatch?.dispose();
-			entry.headWatch = groupedHead ? undefined : watchGitHead(root, () => {
-				entry.watchRefresh = true;
-				this.invalidate(repository);
-			});
 			entry.watchedBranch = ref?.replace(/^refs\/heads\//, '') ?? '(detached)';
 		} catch (error) {
 			for (const watch of watches) { watch.dispose(); }

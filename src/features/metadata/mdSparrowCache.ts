@@ -41,7 +41,7 @@ const DESCRIPTOR_EXTENSIONS = new Set([
 const WALK_WIDTH = 32;
 
 /** Сколько ответов на объекты держим в памяти: панель ходит по дереву туда-сюда. */
-const MEMORY_LIMIT = 10_000;
+const MEMORY_LIMIT = 100;
 
 /** Ответы на файлы объектов: живут в памяти сеанса, проверяются отпечатком файлов. */
 const memory = new Map<string, { fingerprint: string; value: unknown }>();

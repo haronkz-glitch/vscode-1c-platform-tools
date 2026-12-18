@@ -15,7 +15,8 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
 import * as objectPaths from '../../shared/objectPaths';
-import { isAdopted } from '../../features/metadata/isAdopted';
+import * as objectInDirectory from '../../features/codeStyle/sources/project/objectFileInDirectory';
+import { metadataReadsFixture } from './metadataReadsFixture';
 import * as identity from '../../features/codeStyle/core/identity';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
@@ -48,7 +49,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 	let runtimeCalls = 0, revision = 0;
 	const schemaReads: string[] = [];
 	const calls: {
-		params: Record<string, unknown>;
+		params: MdSparrowParams;
 		options: {
 			cwd: string;
 			token: vscode.CancellationToken;
@@ -69,7 +70,7 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 		'./rights/roleRightsSource': roleRightsSource,
 		'../../core/metadata/metadataPropertySelection': metadataPropertySelection,
 		'node:path': path, vscode, '../../../../shared/projectLayout': layout,
-		'../../../../shared/objectPaths': objectPaths, '../../../metadata/isAdopted': { isAdopted },
+		'../../../../shared/objectPaths': objectPaths, '../project/objectFileInDirectory': objectInDirectory,
 		'../../../metadata/metadataTreeService': { MetadataTreeChangedError: treeService.MetadataTreeChangedError, loadProjectMetadataTree: loader ?? (async (_ctx: unknown, root: string,
 			cancellation: vscode.CancellationToken, captured: Map<string, string>, scope?: treeService.MetadataTreeScope) => {
 			for (const source of tree.sources) {
@@ -82,11 +83,6 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 			}
 			return load(cancellation, scope);
 		}) },
-		'../../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => { runtimeCalls++; return {}; } },
-		'../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, params: Record<string, unknown>, options: {
-				cwd: string;
-				token: vscode.CancellationToken;
-			}) => { calls.push({ params, options }); return read(params.op); } },
 		'../../core/sourceVersion': versions, '../../../metadata/mdSparrowSchemaVersion': { ...schema,
 			mdSparrowSchemaFlagFromConfigurationXml: async (file: string) => {
 				schemaReads.push(file);
@@ -94,6 +90,10 @@ async function isolatedProvider(e: Environment, loader?: typeof treeService.load
 			} },
 		'../../core/identity': identity, '../project/projectSource': projects, './metadataTreeScope': scopes,
 	};
+	dependencies['./metadataReads'] = { MetadataReads: await metadataReadsFixture(async (params, options) => {
+		calls.push({ params, options });
+		return read(params.op);
+	}, async () => { runtimeCalls++; return { jarPath: 'test.jar' }; }) };
 	const exports = await loadSubject<{
 		MetadataSourceProvider: typeof MetadataSourceProvider;
 	}>('sources/metadata/metadataSource.ts', dependencies);
@@ -104,7 +104,7 @@ suite('Code Style: метаданные', () => {
 	let e: Environment;
 	let h: Awaited<ReturnType<typeof isolatedProvider>>;
 	setup(async () => { e = await environment(); h = await isolatedProvider(e); await e.write('CommonModules/Test.xml', '<object/>'); });
-	teardown(async () => { await e.cleanup(); });
+	teardown(async () => { h?.provider.reads.dispose(); await e.cleanup(); });
 	test('API 2: Host и Worker подтверждают отсутствие и общий список только фактическим читателям', async function () {
 		this.timeout(15000);
 		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), 1);
@@ -271,7 +271,7 @@ suite('Code Style: метаданные', () => {
 			const [a, b, schema] = await Promise.all([read(), read(), h.provider.schemaVersion(e.project, source, target)]);
 			assert.ok(a?.server && b?.server);
 			assert.strictEqual(schema, 'V2_17');
-			assert.deepStrictEqual(h.calls.map(call => call.params.schemaVersion), ['V2_17', 'V2_17']);
+			assert.deepStrictEqual(h.calls.map(call => call.params.schemaVersion), ['V2_17']);
 			assert.deepStrictEqual(h.schemaReads, known ? [] : [file]);
 		});
 	}
@@ -689,17 +689,31 @@ suite('Code Style: метаданные', () => {
 		for (const target of targets) {
 			await h.provider.read(project, target, token);
 		}
+		for (const target of [...targets].reverse()) {
+			await h.provider.read(project, target, token);
+		}
 		assert.deepStrictEqual(h.calls.map(c => c.params.op).sort(), ['cf-configuration-properties-get', 'cf-configuration-properties-get', 'cf-md-object-get']);
 		assert.ok(h.calls.some(c => typeof c.params.configurationXml === 'string' &&
 			identity.keyOfPath(c.params.configurationXml) === identity.keyOfPath(path.join(extensionDir, 'Configuration.xml')) &&
 			c.params.schemaVersion === 'V2_18'));
 		for (const call of h.calls) {
 			assert.strictEqual(call.options.cwd, e.root);
-			assert.strictEqual(call.options.token, token);
+			assert.strictEqual(call.options.token.isCancellationRequested, false);
 			assert.ok(call.params.schemaVersion);
 		}
 		assert.ok(h.calls.some(c => typeof c.params.objectXml === 'string' && identity.keyOfPath(c.params.objectXml) === identity.keyOfPath(path.join(e.dir, 'CommonModules/Test.xml'))));
 		assert.ok(h.calls.some(c => typeof c.params.configurationXml === 'string' && identity.keyOfPath(c.params.configurationXml) === identity.keyOfPath(path.join(e.dir, 'Configuration.xml'))));
+		const another = await environment();
+		try {
+			const file = await another.write('CommonModules/Test.xml', '<object/>');
+			const { targets } = await h.provider.enumerate(another.project, { sourceKeys: [another.target.sourceKey] }, token);
+			const target = targets.find(target => target.objectType === 'CommonModule')!;
+			await h.provider.read(another.project, target, token);
+			await h.provider.read(another.project, target, token);
+			assert.strictEqual(h.calls.length, 4);
+			assert.strictEqual(h.calls.at(-1)?.options.cwd, another.root);
+			assert.ok(projects.sameFile(h.calls.at(-1)?.params.objectXml ?? '', file));
+		} finally { await another.cleanup(); }
 	});
 	test('#53: заимствование общего модуля подтверждено только актуальным деревом CFE', async () => {
 		const dir = path.join(e.dir, 'Ext');
@@ -724,6 +738,8 @@ suite('Code Style: метаданные', () => {
 		});
 		const common = { kind: 'commonModule', internalName: 'Test' };
 		const dto = (local: object, base: object = { commonModule: { server: true } }) => {
+			h.provider.reads.fileChanged(path.join(dir, 'CommonModules/Test.xml'), false);
+			h.provider.reads.fileChanged(path.join(e.dir, 'CommonModules/Test.xml'), false);
 			h.setRead(async () => ({ exitCode: 0, stderr: '', stdout: JSON.stringify({ ...common,
 				...(projects.sameFile(String(h.calls.at(-1)?.params.objectXml), path.join(dir, 'CommonModules/Test.xml')) ? local : base) }) }));
 		};
@@ -911,6 +927,7 @@ suite('Code Style: метаданные', () => {
 		assert.ok(Object.isFrozen(snapshot.dto?.commonModule));
 		assert.throws(() => { (snapshot.dto?.commonModule as { server: boolean }).server = false; });
 		for (const target of targets) {
+			h.provider.reads.fileChanged(target.metadata!.objectFile, false);
 			for (const stdout of ['null', '[]', '42', '{}', target.isSourceRoot
 				? '{"kind":"CommonModule","internalName":"Test"}' : '{"name":"Test","version":"1.0"}']) {
 				h.setRead(async () => ({ exitCode: 0, stdout, stderr: '' }));

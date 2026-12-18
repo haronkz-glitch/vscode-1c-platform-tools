@@ -92,7 +92,7 @@ suite('Code Style #50: миграция', () => {
 				let hostPairs: unknown;
 				for (const inWorker of [false, true]) {
 					const metadata = new MetadataSourceProvider(context);
-					const query = new QueryMetadataSource(context, metadata);
+					const query = new QueryMetadataSource(metadata.reads, metadata);
 					const schemaReads = mock.method(query, 'read');
 					const properties = mock.method(metadata, 'read');
 					const relations = mock.method(metadata, 'readMetadataRelations');
@@ -120,7 +120,7 @@ suite('Code Style #50: миграция', () => {
 						if (inWorker || phase === 'repeat') { assert.deepEqual(run.pairs, hostPairs); }
 						else { hostPairs = run.pairs; }
 						const physical = writes.mock.calls.flatMap(({ arguments: [file, body] }) =>
-							String(file).includes('md-sparrow-read-json-') && typeof body === 'string'
+							/(?:md-sparrow-read-json|code-style-read)-/u.test(String(file)) && typeof body === 'string'
 								? [JSON.parse(body).op as string] : []);
 						if (mode === 'base') {
 							assert.deepEqual([schemaReads.mock.callCount(), properties.mock.callCount(), relations.mock.callCount(), physical.length],

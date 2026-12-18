@@ -29,7 +29,7 @@ export async function registerInputs(inputs: DefinitionInputs, fileVersion: File
 	}
 }
 
-function definitionFile(root: SourceRef, { kind, name }: QueryLayer['definitions'][number]) {
+export function definitionFile(root: SourceRef, { kind, name }: QueryLayer['definitions'][number]) {
 	const platformKind = kind === 'definedType' ? 'ОпределяемыйТип' : 'ПланВидовХарактеристик';
 	return path.join(root.root, objectFile(root.format, platformKind, name)!);
 }

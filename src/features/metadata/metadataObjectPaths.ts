@@ -113,21 +113,6 @@ export function metadataObjectDirectory(objectType: string): string | undefined 
 	return METADATA_OBJECT_XML_SUBDIR_BY_TYPE[normalizeMetadataObjectType(objectType)];
 }
 
-const METADATA_OBJECT_TYPE_BY_DIRECTORY = new Map(
-	Object.entries({ Subsystem: 'Subsystems', ...METADATA_OBJECT_XML_SUBDIR_BY_TYPE })
-		.map(([type, directory]) => [directory, type])
-);
-
-const TOP_LEVEL_TYPES = new Set(METADATA_OBJECT_TYPE_BY_DIRECTORY.values());
-
-export function isMetadataObjectType(type: string): boolean {
-	return TOP_LEVEL_TYPES.has(type);
-}
-
-export function metadataTypeByDirectory(directory: string): string | undefined {
-	return METADATA_OBJECT_TYPE_BY_DIRECTORY.get(directory);
-}
-
 type ChildFileSection = 'forms' | 'commands' | 'templates';
 
 /** Каталог раздела в выгрузке -> раздел объекта в дереве. */

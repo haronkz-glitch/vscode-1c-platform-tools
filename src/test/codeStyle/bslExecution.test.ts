@@ -17,7 +17,7 @@ import * as normalization from '../../features/codeStyle/execution/normalizeIssu
 import * as cache from '../../features/codeStyle/cache/cache';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as trust from '../../shared/workspaceTrust';
-import * as objectPaths from '../../shared/objectPaths';
+import * as roleRightsPath from '../../features/codeStyle/sources/metadata/rights/roleRightsPath';
 import * as roleRights from '../../features/codeStyle/core/metadata/roleRights';
 import * as roleRightsTransport from '../../features/codeStyle/core/requests/roleRightsTransport';
 import * as metadataApi from '../../features/codeStyle/ruleApi/metadataApi';
@@ -140,7 +140,8 @@ suite('Code Style: общий контекст BSL', () => {
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
 			'../sources/freshness/inputGroups': inputGroups, '../sources/freshness/inputs': inputs, 'node:util': util,
 			'../cache/cache': cache,
-			'../../../shared/objectPaths': objectPaths, '../core/requests/metadataRequest': metadataRequest, '../core/metadata/roleRights': roleRights,
+			'../sources/metadata/rights/roleRightsPath': roleRightsPath,
+			'../core/requests/metadataRequest': metadataRequest, '../core/metadata/roleRights': roleRights,
 			'../core/requests/roleRightsTransport': roleRightsTransport,
 			'./knownReads': knownReads,
 			'../core/requests/metadataMemberTransport': metadataMemberTransport,

@@ -1,4 +1,4 @@
-import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
+import { queryTableObjectKind } from '../../sources/metadata/queries/queryObjectKinds';
 import type { MetadataObjectIdentity } from '../../contracts/targets';
 import type { MetadataTypeComposition, MetadataTypeDescription, MetadataValueType } from '../metadata/valueTypes';
 import type { QueryName } from './syntax/types';

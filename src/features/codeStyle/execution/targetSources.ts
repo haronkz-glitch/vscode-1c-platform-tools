@@ -2,7 +2,7 @@ import { KnownReads } from './knownReads';
 import type { RetryInput } from '../core/store/contracts';
 import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
 import * as vscode from 'vscode';
-import { roleRightsFileOf } from '../../../shared/objectPaths';
+import { roleRightsFileOf } from '../sources/metadata/rights/roleRightsPath';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
 import { fileUri } from '../sources/project/projectSource';
 import { createCache, createSourceCache, createWeakCache } from '../cache/cache';

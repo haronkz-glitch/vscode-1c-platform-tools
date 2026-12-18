@@ -1,8 +1,8 @@
 import type { FileVersion, InventorySlice, ListProjection } from '../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
-import { isMetadataObjectType } from '../../../metadata/metadataObjectPaths';
-import { queryTableObjectKind } from '../../../metadata/queryObjectKinds';
+import { isMetadataObjectType } from '../project/metadataObjectTypes';
+import { queryTableObjectKind } from './queries/queryObjectKinds';
 import { createWeakCache } from '../../cache/cache';
 import { createHostCache } from '../../cache/hostCache';
 import { freezeSnapshot, SourceDataError } from '../../core/sourceVersion';

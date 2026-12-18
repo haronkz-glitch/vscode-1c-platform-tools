@@ -1,20 +1,20 @@
 import type { FileVersion } from '../../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
-import { objectFile, roleRightsFileOf } from '../../../../../shared/objectPaths';
-import { isAdopted } from '../../../../metadata/isAdopted';
-import { ensureMdSparrowRuntime, type MdSparrowRuntime } from '../../../../metadata/mdSparrowBootstrap';
-import { cachedByFiles } from '../../../../metadata/mdSparrowCache';
-import { runMdSparrowParamsRead, type MdSparrowParams } from '../../../../metadata/mdSparrowParams';
+import { objectFile } from '../../../../../shared/objectPaths';
+import { roleRightsFileOf } from './roleRightsPath';
+import { isAdopted } from '../isAdopted';
+import type { MetadataReadEnvironment, MetadataReads } from '../metadataReads';
+import type { MdSparrowParams } from '../../../../metadata/mdSparrowParams';
 import { sourceInputs } from '../../freshness/inputs';
 import type { RoleRightsObject, RoleRightsSnapshot } from '../../../core/metadata/roleRights';
 import { createWeakCache } from '../../../cache/cache';
-import { createHostCache, createPendingHostCache } from '../../../cache/hostCache';
+import { createHostCache } from '../../../cache/hostCache';
 import { SourceDataError } from '../../../core/sourceVersion';
 import { compareText } from '../../../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../../contracts/targets';
 import type { MetadataSourceProvider } from '../metadataSource';
-import { fileUri, sameFile } from '../../project/projectSource';
+import { filePath, fileUri, sameFile } from '../../project/projectSource';
 import { lookup } from '../composition/metadataComposition';
 import { completeForKind, metadataSource, observeLookup, stale, type Item } from '../metadataInventory';
 import { baseConfiguration } from '../../project/sourceOwnership';
@@ -30,22 +30,17 @@ type Composition = {
 	missingDefinitions: boolean;
 	defaultRoles: Set<string>;
 };
-async function readJson(runtime: MdSparrowRuntime, params: MdSparrowParams, cwd: string, token: Token): Promise<unknown> {
-	checkCancellation(token);
-	const result = await runMdSparrowParamsRead(runtime, params, { cwd, token });
-	checkCancellation(token);
-	if (result.exitCode !== 0) { throw new Error(result.stderr.trim() || result.stdout.trim() || 'Ошибка чтения ' + params.op); }
-	return JSON.parse(result.stdout) as unknown;
-}
-
 export class RoleRightsSource {
 	private readonly compositions = createWeakCache((_: ProjectRef) =>
 		createWeakCache((_: Catalog) => createHostCache<string, Composition>()));
-	private readonly catalog = createHostCache<string, Catalog>();
-	private readonly pending = createPendingHostCache<string, ReturnType<typeof roleRightsData>>();
-
-	constructor(private readonly context: vscode.ExtensionContext, private readonly metadata: MetadataSourceProvider,
+	constructor(private readonly reads: MetadataReads, private readonly metadata: MetadataSourceProvider,
 		private readonly inventoryRevision: (key: string) => number = () => 0) {}
+
+	private async readJson(environment: MetadataReadEnvironment, params: MdSparrowParams, cwd: string, token: Token) {
+		const result = await this.reads.read(environment, cwd, params, token);
+		if (result.exitCode !== 0) { throw new Error(result.stderr.trim() || result.stdout.trim() || 'Ошибка чтения ' + params.op); }
+		return { json: JSON.parse(result.stdout) as unknown, length: result.stdout.length };
+	}
 
 	async read(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion,
 		token: Token, rights?: { uri: string; version: string }): Promise<RoleRightsSnapshot> {
@@ -63,12 +58,17 @@ export class RoleRightsSource {
 		const revision = this.inventoryRevision(project.key);
 		const rightsUri = rights?.uri ?? fileUri(roleRightsFileOf(metadata.objectFile));
 		if (!rights) { inputs.resolve(rightsUri).admit(source.key); }
+		const files = this.reads.files([metadata.objectFile, filePath(rightsUri) ?? roleRightsFileOf(metadata.objectFile)]);
+		const configuration = this.reads.files([source.entry]);
 		const rightsVersion = rights?.version ?? await fileVersion(rightsUri);
 		const configurationVersion = await fileVersion(fileUri(source.entry), { reason: 'all' });
-		const catalog = await this.catalog.getOrCompute(project.key, 'labels', token, async token => {
-			const runtime = await ensureMdSparrowRuntime(this.context, project.root);
-			return roleRightsCatalog(await readJson(runtime, { op: 'cf-enum-labels' }, project.root, token));
-		}, value => value.valid);
+		const environment = await this.reads.environment(project, token);
+		const runtimeFacts = [environment.stamp, environment.support];
+		const { value: catalog } = await this.reads.cached(['rights-labels', project.key, project.root], runtimeFacts, [], token,
+			environment.current, async active => {
+				const { json, length } = await this.readJson(environment, { op: 'cf-enum-labels' }, project.root, active);
+				return { value: roleRightsCatalog(json), length };
+			}, entry => entry.value.valid && entry.length <= 4_000_000);
 		check();
 		if (revision !== this.inventoryRevision(project.key)) { stale(); }
 		const cache = this.compositions.getOrCompute(project).getOrCompute(catalog);
@@ -88,23 +88,26 @@ export class RoleRightsSource {
 					!inventory.byName.has('role.' + name.toLowerCase());
 			}
 		}
-		const key = JSON.stringify(['code-style-role-rights-dto', project.key, source.key, rightsUri]);
 		const survey = inputs.survey(source);
-		const data = await this.pending.getOrCompute(key, JSON.stringify([revision, survey?.id, rightsVersion]), token, token =>
-			cachedByFiles(key, [], [rightsVersion], async () => {
-				const runtime = await ensureMdSparrowRuntime(this.context, project.root);
-				const dto = await readJson(runtime, { op: 'cf-role-rights-get', objectXml: metadata.objectFile }, project.root, token);
-				return roleRightsData(dto, () => checkCancellation(token));
-			}, () => {
-				checkCancellation(token);
-				if (revision !== this.inventoryRevision(project.key) || survey !== inputs.survey(source)) { stale(); }
-				return true;
-			}));
+		const current = () => {
+			environment.current();
+			files.current();
+			if (revision !== this.inventoryRevision(project.key) || survey !== inputs.survey(source)) { stale(); }
+		};
+		const params = { op: 'cf-role-rights-get', objectXml: metadata.objectFile } as const;
+		const data = await this.reads.cached(['rights-dto', project.key, project.root, source.key, rightsUri],
+			[...runtimeFacts, rightsVersion, files.stamp, params], [revision, survey?.id], token, current,
+			async active => {
+				const { json } = await this.readJson(environment, params, project.root, active);
+				return roleRightsData(json, () => checkCancellation(active));
+			}, () => true);
 		check();
 		if (revision !== this.inventoryRevision(project.key)) { stale(); }
 		const { objects, adopted, unresolved } = source.kind === 'extension' ?
 			await this.extensionObjects(project, source, target, composition, catalog, data.records, nativeDefaultRole, fileVersion, token) :
 			{ objects: composition.objects, adopted: [], unresolved: false };
+		current();
+		configuration.current();
 		const owners = composition.owners ?? new Set(objects.map(object => object.fullName.toLowerCase()));
 		const records = data.records.filter(({ fullName }) => {
 			check();

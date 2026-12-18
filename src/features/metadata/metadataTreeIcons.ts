@@ -49,8 +49,6 @@ const ICON_BY_NODE_KIND: Record<MetadataNodeKind, string> = {
 };
 
 const METADATA_OBJECT_TYPE_ICON_BY_TYPE: Record<string, string> = {
-	Configuration: 'configuration.svg',
-	Extension: 'extension.svg',
 	Subsystem: 'subsystem.svg',
 	CommonModule: 'commonModule.svg',
 	SessionParameter: 'sessionParameter.svg',

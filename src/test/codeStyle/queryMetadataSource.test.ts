@@ -13,8 +13,8 @@ import * as path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import * as vscode from 'vscode';
 import * as paths from '../../shared/objectPaths';
-import * as adoption from '../../features/metadata/isAdopted';
-import * as cache from '../../features/metadata/mdSparrowCache';
+import * as adoption from '../../features/codeStyle/sources/metadata/isAdopted';
+import { metadataReadsFixture } from './metadataReadsFixture';
 import * as effectiveProperties from '../../features/codeStyle/sources/metadata/composition/metadataEffectiveProperties';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
@@ -66,7 +66,8 @@ async function querySource(e: Environment, dictionary?: {
 		return {
 			complete: true, layers: definitions, roots: inputs.paths.roots,
 			neighbors: new Map(inputs.paths.roots.map(root => [root.key, {
-				survey: inputs.survey(root), siblings: caches.createCache((_kind: string) => state.common),
+				survey: inputs.survey(root), siblings: caches.createCache((_kind: string) =>
+					state.common === undefined ? undefined : { stamp: state.common, files: [] }),
 			}])),
 			item: { target, object: { ...target, kind: kind.en, fullName: `${kind.en}.${name[1]}`, displayName: object } },
 		};
@@ -78,7 +79,7 @@ async function querySource(e: Environment, dictionary?: {
 	const tokens: vscode.CancellationToken[] = [];
 	const main = { kind: 'main', name: object, fields: [], params: [] };
 	const state = { dto: { object, kind: kind.en, tables: [main] } as unknown, revision: 0, common: '[]' as string | undefined, cancelProvider: false };
-	let reads = 0, cacheCalls = 0, requests = 0;
+	let reads = 0, requests = 0;
 	const inputs = freshness.sourceInputs(e.project);
 	inputs.revision = () => state.revision;
 	const survey = async (excluded = new Set<string>()) => {
@@ -103,40 +104,35 @@ async function querySource(e: Environment, dictionary?: {
 		'../../../core/identity': identity, '../../freshness/inputs': freshness, '../../project/projectSource': projects,
 		'../../project/sourceOwnership': ownership, '../composition/metadataEffectiveProperties': effectiveProperties,
 		'../metadataInventory': { metadataSource },
-		'../../../cache/hostCache': { createPendingHostCache() {
-			const cache = createPendingHostCache<string, unknown>();
-			return { getOrCompute(...args: Parameters<typeof cache.getOrCompute>) {
-				const result = cache.getOrCompute(...args);
-				if (++requests === 2) { joined.resolve(); }
-				if (requests === 3) { third.resolve(); }
-				return result;
-			} };
-		} },
+		'../../../cache/hostCache': { createPendingHostCache },
 		'./queryMetadataComposition': composition, './queryDefinitionInputs': definitionInputs,
-		'../../../../metadata/isAdopted': adoption,
-		'../../../../metadata/mdSparrowBootstrap': { ensureMdSparrowRuntime: async () => ({ jarPath: 'test.jar' }) },
+		'../isAdopted': adoption,
 		'./queryMetadataDto': { ...dto, readQueryMetadataNames: async () => {
 			if (dictionary && !await dictionary.read()) { return undefined; }
 			const balance = { ru: 'Остатки', en: 'Balance' };
 			return { objects: new Map([[kind.ru.toLowerCase(), kind], [kind.en.toLowerCase(), kind]]),
 				tables: new Map([['остатки', balance], ['balance', balance]]), params: new Map(), standardTabularSections: new Map() };
 		} },
-		'../../../../metadata/mdSparrowCache': {
-			cachedByFiles: async (...args: Parameters<typeof cache.cachedByFiles>) => {
-				cacheCalls++;
-				assert.deepStrictEqual(args[1], []);
-				return cache.cachedByFiles(...args);
-			},
-		},
-		'../../../../metadata/mdSparrowParams': { runMdSparrowParamsRead: async (_runtime: unknown, _params: unknown, options: { token: vscode.CancellationToken }) => {
-			tokens.push(options.token);
-			(++reads === 1 ? started : nextRead).resolve();
-			await release.promise;
-			if (state.cancelProvider) { throw new errors.SourceDataError('cancelled', 'provider'); }
-			return { exitCode: 0, stdout: JSON.stringify(state.dto) };
-		} },
 	});
-	const source = new subject.QueryMetadataSource(context, metadata, () => state.revision);
+	const Reads = await metadataReadsFixture(async (_params, options) => {
+		tokens.push(options.token);
+		(++reads === 1 ? started : nextRead).resolve();
+		await release.promise;
+		if (state.cancelProvider) { throw new errors.SourceDataError('cancelled', 'provider'); }
+		return { exitCode: 0, stdout: JSON.stringify(state.dto) };
+	});
+	const reader = new Reads(context);
+	const cached = reader.cached.bind(reader);
+	reader.cached = (...args) => {
+		const result = cached(...args);
+		if (args[0][0] === 'query-tables') {
+			if (++requests === 2) { joined.resolve(); }
+			if (requests === 3) { third.resolve(); }
+		}
+		return result;
+	};
+	readers.push(reader, metadata.reads);
+	const source = new subject.QueryMetadataSource(reader, metadata, () => state.revision);
 	const layer = source['readLayer'].bind(source);
 	source['readLayer'] = (...args) => { layers++; return layer(...args); };
 	const provider = Object.assign(metadata, { readQueryTable: source.read.bind(source), readQueryFieldType: source.fieldType.bind(source) });
@@ -147,17 +143,22 @@ async function querySource(e: Environment, dictionary?: {
 			return freshness.diskVersion(vscode.Uri.parse(uri).fsPath);
 		}, cancellation, undefined, forMember);
 	return { read, host, addDefinition, definitions, main, target, name, source, provider, operations: () => [objects, layers, reads], started, joined, nextRead, third, release, tokens, state,
-		counts: () => [cacheCalls, reads], survey };
+		reads: () => reads, survey, fileChanged: (file: string) => reader.fileChanged(file, false) };
 }
+
+const readers: vscode.Disposable[] = [];
 
 suite('Code Style: совместное чтение схем запросов', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
-	teardown(async () => { await e.cleanup(); });
+	teardown(async () => {
+		for (const reader of readers.splice(0)) { reader.dispose(); }
+		await e.cleanup();
+	});
 
 	test('S9 проверяет исходный DTO до потери повреждённых записей и скрытых ссылок', async function () {
 		this.timeout(15000);
-		const { main, state, read, release, counts, addDefinition, survey } = await querySource(e);
+		const { main, state, read, release, reads, addDefinition, survey } = await querySource(e);
 		release.resolve();
 		await addDefinition(defined);
 		await addDefinition(chart);
@@ -197,7 +198,7 @@ suite('Code Style: совместное чтение схем запросов',
 			}
 		}
 		for (const candidate of [...broken, ...valid]) {
-			const before = counts()[1];
+			const before = reads();
 			await e.write('AccountingRegisters/Test.xml', String(before));
 			await survey();
 			state.dto = candidate;
@@ -205,7 +206,7 @@ suite('Code Style: совместное чтение схем запросов',
 			state.dto = good;
 			const corrected = await read();
 			const retain = valid.includes(candidate);
-			assert.strictEqual(counts()[1] - before, retain ? 1 : 2, JSON.stringify(candidate));
+			assert.strictEqual(reads() - before, retain ? 1 : 2, JSON.stringify(candidate));
 			if (!retain) { assert.strictEqual(corrected?.name, main.name); }
 		}
 	});
@@ -344,12 +345,42 @@ suite('Code Style: совместное чтение схем запросов',
 				{ ...valid('xs:decimal'), typeCompositions: [{ source: defined.source, typeIds: ['opaque'] }] };
 			const broken = await h.read();
 			assert.ok(!broken?.typeCompositions?.[0]?.types?.length);
-			assert.strictEqual(h.counts()[1], 2);
+			assert.strictEqual(h.reads(), 2);
 			h.state.dto = valid('xs:decimal');
 			for (let i = 0; i < 2; i++) {
 				assert.deepStrictEqual((await h.read())?.typeCompositions?.[0].types, ['xs:decimal']);
-				assert.strictEqual(h.counts()[1], 3);
+				assert.strictEqual(h.reads(), 3);
 			}
+		});
+	}
+
+	for (const surveyed of [true, false]) {
+		test('#86: событие определения до ответа Java отклоняет старый тип, есть обследование: ' + surveyed, async () => {
+			const h = await querySource(e);
+			const file = vscode.Uri.parse(await h.addDefinition(defined)).fsPath;
+			if (!surveyed) { freshness.sourceInputs(e.project).surveys.clear(); }
+			const dto = (type: string) => ({ object: h.main.name, kind: 'AccountingRegister',
+				tables: [{ ...h.main, fields: [entry(defined.source)] }],
+				typeCompositions: [{ source: defined.source, types: [type] }] });
+			h.state.dto = dto('xs:string');
+			const outdated = assert.rejects(h.read(), { code: 'staleSource' });
+			try {
+				await within(h.started.promise);
+				h.fileChanged(file);
+				h.release.resolve();
+				await outdated;
+				h.state.dto = dto('xs:decimal');
+				assert.deepStrictEqual((await h.read())?.typeCompositions?.[0].types, ['xs:decimal']);
+				assert.strictEqual(h.reads(), 2);
+				if (surveyed) {
+					assert.deepStrictEqual((await h.read())?.typeCompositions?.[0].types, ['xs:decimal']);
+					assert.strictEqual(h.reads(), 2);
+					h.fileChanged(file);
+					h.state.dto = dto('xs:boolean');
+					assert.deepStrictEqual((await h.read())?.typeCompositions?.[0].types, ['xs:boolean']);
+					assert.strictEqual(h.reads(), 3);
+				}
+			} finally { h.release.resolve(); }
 		});
 	}
 
@@ -378,7 +409,7 @@ suite('Code Style: совместное чтение схем запросов',
 					assert.strictEqual(deps.find(dep => dep.uri === visible)?.version, version);
 					assert.ok(!deps.some(dep => dep.uri === hidden));
 					assert.strictEqual(calls.stat(hiddenFile), 0);
-					assert.strictEqual(h.counts()[1], count);
+					assert.strictEqual(h.reads(), count);
 				} finally { calls.restore(); }
 			}
 			const docs = mock.getter(vscode.workspace, 'textDocuments', () =>
@@ -820,7 +851,7 @@ suite('Code Style: совместное чтение схем запросов',
 				await within(h.started.promise);
 				const second = h.read(cancelFirst ? token : cancelled.token, b);
 				await within(h.joined.promise);
-				assert.deepStrictEqual(h.counts(), [1, 1]);
+				assert.strictEqual(h.reads(), 1);
 				const rejected = assert.rejects(cancelFirst ? first : second, { code: 'cancelled' });
 				cancelled.cancel();
 				await within(rejected);
@@ -830,9 +861,9 @@ suite('Code Style: совместное чтение схем запросов',
 				assert.deepStrictEqual(b, a);
 				h.release.resolve();
 				assert.strictEqual((await (cancelFirst ? second : first))?.complete, true);
-				assert.deepStrictEqual(h.counts(), [1, 1]);
+				assert.strictEqual(h.reads(), 1);
 				assert.strictEqual((await h.read())?.complete, true);
-				assert.deepStrictEqual(h.counts(), [2, 1]);
+				assert.strictEqual(h.reads(), 1);
 			} finally { h.release.resolve(); cancelled.dispose(); }
 		});
 	}
@@ -849,12 +880,12 @@ suite('Code Style: совместное чтение схем запросов',
 			b.cancel();
 			await within(Promise.all([first, second]));
 			assert.strictEqual(h.tokens[0].isCancellationRequested, true);
-			assert.deepStrictEqual(h.counts(), [1, 1]);
+			assert.strictEqual(h.reads(), 1);
 			const current = h.read();
 			await within(h.nextRead.promise);
 			h.release.resolve();
 			assert.strictEqual((await current)?.complete, true);
-			assert.deepStrictEqual(h.counts(), [2, 2]);
+			assert.strictEqual(h.reads(), 2);
 		} finally { h.release.resolve(); a.dispose(); b.dispose(); }
 	});
 
@@ -862,7 +893,7 @@ suite('Code Style: совместное чтение схем запросов',
 		test('Параллельные A → B → A, меняется только ' + change, async () => {
 			const h = await querySource(e);
 			try {
-				const first = h.read();
+				const first = assert.rejects(h.read(), { code: 'staleSource' });
 				await within(h.started.promise);
 				if (change === 'revision') { h.state.revision++; }
 				const inputs = freshness.sourceInputs(e.project);
@@ -876,9 +907,9 @@ suite('Code Style: совместное чтение схем запросов',
 				await within(h.third.promise);
 				h.release.resolve();
 				await stale;
-				assert.strictEqual((await first)?.complete, true);
-				assert.deepStrictEqual(await third, await first);
-				assert.deepStrictEqual(h.counts(), [3, 3]);
+				await first;
+				assert.strictEqual((await third)?.complete, true);
+				assert.strictEqual(h.reads(), 3);
 			} finally { h.release.resolve(); }
 		});
 	}
@@ -893,10 +924,10 @@ suite('Code Style: совместное чтение схем запросов',
 			await within(h.joined.promise);
 			h.release.resolve();
 			await Promise.all([first, second]);
-			assert.deepStrictEqual(h.counts(), [1, 1]);
+			assert.strictEqual(h.reads(), 1);
 			h.state.cancelProvider = false;
 			assert.strictEqual((await h.read())?.complete, true);
-			assert.deepStrictEqual(h.counts(), [2, 2]);
+			assert.strictEqual(h.reads(), 2);
 		} finally { h.release.resolve(); }
 	});
 
@@ -911,7 +942,7 @@ suite('Code Style: совместное чтение схем запросов',
 			h.release.resolve();
 			assert.strictEqual((await common)?.complete, true);
 			assert.deepStrictEqual(await member, await common);
-			assert.deepStrictEqual(h.counts(), [1, 2]);
+			assert.strictEqual(h.reads(), 2);
 		} finally { h.release.resolve(); }
 	});
 
@@ -921,9 +952,9 @@ suite('Code Style: совместное чтение схем запросов',
 		assert.strictEqual((await h.read())?.complete, true);
 		await e.write('ChartsOfAccounts/Test.xml');
 		assert.strictEqual((await h.read())?.complete, true);
-		assert.deepStrictEqual(h.counts(), [2, 1]);
+		assert.strictEqual(h.reads(), 1);
 		await h.survey();
 		assert.strictEqual((await h.read())?.complete, true);
-		assert.deepStrictEqual(h.counts(), [3, 2]);
+		assert.strictEqual(h.reads(), 2);
 	});
 });

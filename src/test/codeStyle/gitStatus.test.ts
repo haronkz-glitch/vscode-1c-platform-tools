@@ -205,7 +205,7 @@ suite('Code Style: Git status', function () {
 		let fail = false;
 		const output = header + ordinary('.D', 'first') + '? ordinary\0' + ordinary('D.', 'last');
 		const subject = await loadSubject<typeof import('../../features/codeStyle/git/gitStatus')>('git/gitStatus.ts', {
-			'node:path': path, vscode, '../../../shared/gitHead': {}, '../../../shared/gitHeadWatch': {},
+			'node:path': path, vscode, '../../../shared/gitHead': {}, './gitMarkerWatch': {},
 			'../core/identity': identity, './gitPorcelain': gitPorcelain, './gitRepositories': gitRepositories,
 			'./gitCommands': { ...gitCommands, runGit: async (_: string, args: string[]) =>
 				args.includes('--show-toplevel') ? tmp + '\n' : output },
@@ -257,10 +257,13 @@ suite('Code Style: Git status', function () {
 		const gates = [deferred<string>(), deferred<string>(), deferred<string>()];
 		const started = [first, second, third];
 		const signals: AbortSignal[] = [];
+		const head = path.join(tmp, '.git', 'HEAD');
+		let activeHead = 0;
+		let headChanged: ((parent: boolean, file: string) => void) | undefined;
 		const runGit: typeof gitCommands.runGit = async (_root, args, signal) => {
 			if (args[0] === 'symbolic-ref') { return 'refs/heads/main\n'; }
 			if (args.includes('--show-toplevel')) { return _root + '\n'; }
-			if (args[0] === 'rev-parse') { return `${args[2]}\n`; }
+			if (args[0] === 'rev-parse') { return `.git/${args[2]}\n`; }
 			const index = signals.push(signal) - 1;
 			const gate = gates[index];
 			assert.ok(gate, 'Все status должны поместиться в три волны.');
@@ -271,8 +274,15 @@ suite('Code Style: Git status', function () {
 		const subject = await loadSubject<typeof import('../../features/codeStyle/git/gitStatus')>('git/gitStatus.ts', {
 			'node:fs/promises': fs, 'node:path': path, vscode,
 			'../../../shared/gitHead': { gitHeadFile },
-			'../../../shared/gitHeadWatch': {
-				gitMarkerParent: () => undefined, watchGitHead: () => new vscode.Disposable(() => undefined),
+			'./gitMarkerWatch': {
+				gitMarkerParent: () => tmp,
+				watchGitMarkerFiles: (_parent: string, files: string[], changed: typeof headChanged) => {
+					assert.equal(activeHead, 0);
+					assert.equal(files.filter(file => file === head).length, 1);
+					activeHead++;
+					headChanged = changed;
+					return new vscode.Disposable(() => { activeHead--; });
+				},
 			},
 			'../core/identity': identity,
 			'./gitCommands': { ...gitCommands, runGit }, './gitPorcelain': gitPorcelain, './gitRepositories': gitRepositories,
@@ -285,11 +295,14 @@ suite('Code Style: Git status', function () {
 			const two = managed.watch(repo, value => published.push(value));
 			const pending = managed.status(repo);
 			await first.promise;
+			assert.equal(activeHead, 1);
+			headChanged!(false, head);
 			managed.invalidate(repo);
 			managed.invalidate(repo);
 			assert.equal(managed.status(repo), pending);
 			gates[0].resolve(header + '? obsolete.bsl\0');
 			await second.promise;
+			assert.equal(activeHead, 1);
 			assert.equal(published.length, 0);
 			gates[1].resolve(header + '? current.bsl\0');
 			assert.deepEqual([...snapshot(await pending).paths.keys()], [identity.keyOfPath(path.join(tmp, 'current.bsl'))]);
@@ -300,6 +313,7 @@ suite('Code Style: Git status', function () {
 			await third.promise;
 			two.dispose();
 			assert.equal(signals[2].aborted, true);
+			assert.equal(activeHead, 0);
 			await gates[2].promise;
 			assert.equal(published.length, 2);
 		} finally {

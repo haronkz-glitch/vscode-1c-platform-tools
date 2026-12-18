@@ -122,20 +122,10 @@ export function objectDirectory(type: string, name: string): string | undefined 
  */
 export function objectFile(format: SourceFormat, type: string, name: string): string | undefined {
 	const directory = typeDirectory(type);
-	return directory ? objectFileInDirectory(format, directory, name) : undefined;
-}
-
-/** Файл описания по известному каталогу типа метаданных. */
-export function objectFileInDirectory(format: SourceFormat, directory: string, name: string): string {
+	if (!directory) {
+		return undefined;
+	}
 	return format === 'edt' ? `${directory}/${name}/${name}.mdo` : `${directory}/${name}.xml`;
-}
-
-/** Файл прав по описанию роли. */
-export function roleRightsFileOf(objectFile: string): string {
-	const directory = objectDirectoryOf(objectFile);
-	return formatOfFile(objectFile) === 'edt'
-		? path.join(directory, 'Rights.rights')
-		: path.join(directory, 'Ext', 'Rights.xml');
 }
 
 /**

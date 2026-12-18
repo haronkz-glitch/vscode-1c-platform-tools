@@ -1,4 +1,4 @@
-import { hasAdoptedProperties } from '../../../metadata/isAdopted';
+import { hasAdoptedProperties } from '../../sources/metadata/isAdopted';
 import { compareText } from '../../core/stableIdentity';
 import type { MetadataObjectIdentity } from '../../contracts/targets';
 import { typeDescription, typeRecord } from './resolveTypes';

@@ -51,7 +51,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 		private readonly scheduler: ScanScheduler,
 		onSettingsChanged: (event: SettingsChangedEvent) => void,
 		private readonly modes?: CheckModeProjects,
-		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version?: string) => Promise<InventorySlice>
+		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version?: string) => Promise<InventorySlice>,
+		private readonly readInputChanged?: (file: string, structural: boolean) => void,
 	) {
 		this.projects = new EventProjects(rules, settings, store, scheduler,
 			(uri, created) => { void this.changedFile(uri, created, !created); }, uri => this.deleted(uri), onSettingsChanged, modes, known => {
@@ -205,6 +206,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 	}
 	private async changedFile(uri: vscode.Uri, created = false, written = false): Promise<void> {
 		if (this.disposed || uri.scheme !== 'file') { return; }
+		this.readInputChanged?.(uri.fsPath, created);
 		const id = canonicalFileUri(uri.toString());
 		if (!this.rules.list().length) { this.clearDirty(id); return; }
 		const known = this.projects.owner(uri.fsPath);
@@ -408,6 +410,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 	}
 	private async deleted(uri: vscode.Uri): Promise<void> {
 		if (this.disposed || uri.scheme !== 'file') { return; }
+		this.readInputChanged?.(uri.fsPath, true);
 		const id = canonicalFileUri(uri.toString());
 		if (!this.rules.list().length) { this.clearDirty(id); return; }
 		const waiting = this.clearDirty(id);

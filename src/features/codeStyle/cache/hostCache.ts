@@ -4,6 +4,7 @@ import { deleteIfCurrent, getOrCreate } from './internal';
 
 type Token = vscode.CancellationToken;
 type Args<K, T> = [key: K, stamp: string, token: Token, read: (active: Token) => Promise<NoInfer<T>>];
+type PendingArgs<K, T> = [key: K, stamp: string, token: Token, read: (active: Token, isCurrent: () => boolean) => Promise<NoInfer<T>>];
 type Entry<T> = {
 	stamp: string;
 	value: Promise<T>;
@@ -11,13 +12,13 @@ type Entry<T> = {
 };
 
 async function shared<K extends string, T>(cache: Map<K, Entry<T>>, key: K, stamp: string, token: Token,
-	read: (active: Token) => Promise<NoInfer<T>>, reusable?: (value: T) => boolean): Promise<T> {
+	read: (active: Token, isCurrent: () => boolean) => Promise<NoInfer<T>>, reusable?: (value: T) => boolean): Promise<T> {
 	checkCancellation(token);
 	const entry = getOrCreate(cache, key, () => {
 		const source = new vscode.CancellationTokenSource();
 		const current: Entry<T> = {
 			stamp, pending: { source, consumers: 0 },
-			value: Promise.resolve().then(() => read(source.token)).then(value => {
+			value: Promise.resolve().then(() => read(source.token, () => cache.get(key) === current)).then(value => {
 				if (!reusable?.(value)) { deleteIfCurrent(cache, key, current); }
 				return value;
 			}).catch(error => {
@@ -74,7 +75,7 @@ export function createHostCache<K extends string, T>() {
 }
 
 export function createPendingHostCache<K extends string, T>(): {
-	readonly getOrCompute: (...args: Args<K, T>) => Promise<T>;
+	readonly getOrCompute: (...args: PendingArgs<K, T>) => Promise<T>;
 } {
 	const cache = new Map<K, Entry<T>>();
 	return { getOrCompute: (key, stamp, token, read) => shared(cache, key, stamp, token, read) };

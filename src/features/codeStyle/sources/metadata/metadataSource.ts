@@ -1,12 +1,12 @@
 import type { FileVersion } from '../../contracts/inputs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { COMMON_MODULES_DIRECTORY, objectFileInDirectory } from '../../../../shared/objectPaths';
+import { objectFile } from '../../../../shared/objectPaths';
 import { externalEntry, sameOrUnder, sourceEntry } from '../../../../shared/projectLayout';
 import { matchesOriginal, ownership } from './composition/metadataLayers';
 import { loadProjectMetadataTree, MetadataTreeChangedError, type MetadataItemDto, type MetadataSourceDto } from '../../../metadata/metadataTreeService';
-import { ensureMdSparrowRuntime } from '../../../metadata/mdSparrowBootstrap';
-import { runMdSparrowParamsRead, type MdSparrowParams } from '../../../metadata/mdSparrowParams';
+import type { MdSparrowParams } from '../../../metadata/mdSparrowParams';
+import { MetadataReads } from './metadataReads';
 import { sourceInputs, type Survey } from '../freshness/inputs';
 import { freezeSnapshot, SourceDataError } from '../../core/sourceVersion';
 import { mdSparrowSchemaFlagFromConfigurationXml, designerXmlVersionToMdSparrowFlag } from '../../../metadata/mdSparrowSchemaVersion';
@@ -77,6 +77,7 @@ function validProperties(value: unknown, target: TargetDescriptor): value is Met
 		(target.objectType !== 'CommonModule' || isRecord(value.commonModule));
 }
 export class MetadataSourceProvider implements SourceProvider {
+	readonly reads: MetadataReads;
 	readonly kind = 'metadata' as const;
 	private readonly fullInventories = new WeakMap<ProjectRef, {
 		readonly sourceKeys?: ReadonlySet<string>;
@@ -99,9 +100,10 @@ export class MetadataSourceProvider implements SourceProvider {
 	constructor(private readonly extensionContext: vscode.ExtensionContext,
 		private readonly inventoryRevision: (projectKey: string) => number = () => 0) {
 		this.inventory = new MetadataInventory(this, inventoryRevision);
-		this.queryMetadata = new QueryMetadataSource(extensionContext, this, inventoryRevision);
+		this.reads = new MetadataReads(extensionContext);
+		this.queryMetadata = new QueryMetadataSource(this.reads, this, inventoryRevision);
 		this.resolveRole = this.inventory.resolveRole.bind(this.inventory);
-		const rights = new RoleRightsSource(extensionContext, this, inventoryRevision);
+		const rights = new RoleRightsSource(this.reads, this, inventoryRevision);
 		this.readRoleRights = rights.read.bind(rights);
 		const composition = this.composition = new MetadataComposition(this, inventoryRevision);
 		const consumers = this.consumers = new MetadataConsumers(this, inventoryRevision);
@@ -386,7 +388,7 @@ export class MetadataSourceProvider implements SourceProvider {
 		if (local.adopted) {
 			const base = baseConfiguration(project, source, paths);
 			if (!base) { return undefined; }
-			const baseFile = path.join(base.root, objectFileInDirectory(base.format, COMMON_MODULES_DIRECTORY, name));
+			const baseFile = path.join(base.root, objectFile(base.format, 'ОбщийМодуль', name)!);
 			if (paths.sourceForFile(baseFile)?.key !== base.key) { return undefined; }
 			const original = await this.readCommonModule(project, base, name, baseFile, fileVersion, token, paths);
 			if (!original) { return undefined; }
@@ -459,20 +461,30 @@ export class MetadataSourceProvider implements SourceProvider {
 		const version = target.metadata.targetVersion;
 		if (!version) { throw new SourceDataError('sourceReadFailed', 'Отсутствует версия объекта.'); }
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+		const revision = this.inventoryRevision(project.key);
+		const files = this.reads.propertyFiles(file, target.metadata.configurationFile, source.root);
 		const isRoot = target.isSourceRoot === true;
 		const flag = await this.schemaVersion(project, source, target);
 		const params: MdSparrowParams = isRoot
 			? { op: 'cf-configuration-properties-get', configurationXml: file, schemaVersion: flag }
 			: { op: 'cf-md-object-get', objectXml: file, schemaVersion: flag };
-		const runtime = await ensureMdSparrowRuntime(this.extensionContext, project.root);
-		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-		const result = await runMdSparrowParamsRead(runtime, params, { cwd: project.root, token });
-		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
-		if (result.exitCode !== 0) { throw new Error(result.stderr.trim() || result.stdout.trim() || 'md-sparrow завершился с ошибкой.'); }
-		let dto: unknown;
-		try { dto = JSON.parse(result.stdout) as unknown; }
-		catch { throw new Error('md-sparrow вернул некорректный JSON.'); }
-		if (!validProperties(dto, target)) { throw new Error('Некорректная структура свойств метаданных в ответе md-sparrow.'); }
+		const environment = await this.reads.environment(project, token);
+		const current = () => {
+			environment.current();
+			files.current();
+			if (revision !== this.inventoryRevision(project.key)) { stale(); }
+		};
+		const { dto } = await this.reads.cached([project.key, project.root, source.key, params.op, file],
+			[environment.stamp, environment.support, version, target.metadata.configurationVersion, target.objectType, files.stamp, params],
+			[revision], token, current, async active => {
+				const result = await this.reads.read(environment, project.root, params, active);
+				if (result.exitCode !== 0) { throw new Error(result.stderr.trim() || result.stdout.trim() || 'md-sparrow завершился с ошибкой.'); }
+				let dto: unknown;
+				try { dto = JSON.parse(result.stdout) as unknown; }
+				catch { throw new Error('md-sparrow вернул некорректный JSON.'); }
+				if (!validProperties(dto, target)) { throw new Error('Некорректная структура свойств метаданных в ответе md-sparrow.'); }
+				return { dto: freezeSnapshot(dto), length: result.stdout.length };
+			}, value => value.length <= 4_000_000);
 		return freezeSnapshot({ kind: this.kind, uri: target.uri, version, dto });
 	}
 

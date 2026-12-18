@@ -478,7 +478,12 @@ suite('Code Style: отображение результатов', () => {
 					INITIAL_JSON: JSON.stringify(model), KIND_LABEL: 'Общий модуль', OBJECT_NAME: 'Test',
 				});
 				// Share the single VS Code bridge between the production renderer and the assertions.
-				const setup = 'const testBridge = acquireVsCodeApi(); globalThis.acquireVsCodeApi = () => testBridge;';
+				const setup = `const testBridge = acquireVsCodeApi();
+					const saves = [];
+					globalThis.acquireVsCodeApi = () => ({ ...testBridge, postMessage(message) {
+						if (message.type === 'apply' || message.type === 'save') saves.push(message);
+						testBridge.postMessage(message);
+					} });`;
 				const script = `
 					try {
 						const send = data => window.dispatchEvent(new MessageEvent('message', { data }));
@@ -493,6 +498,7 @@ suite('Code Style: отображение результатов', () => {
 						const control = key => document.querySelector('[' + attr + '="' + key + '"]');
 						const server = control('commonModule.server');
 						const empty = control('commonModule.serverCall');
+						ensure(!empty.disabled, 'проверяемый флажок редактируется');
 						const global = control('commonModule.global');
 						const reuse = control('commonModule.returnValuesReuse');
 						const comment = control('comment');
@@ -533,6 +539,13 @@ suite('Code Style: отображение результатов', () => {
 						edited.value = 'DURING_REQUEST';
 						edited.dispatchEvent(new Event('change'));
 						ensure(control('commonModule.returnValuesReuse').title === issueTitle, 'возврат к сохранённому значению');
+						control('commonModule.serverCall').click();
+						ensure(control('commonModule.serverCall').checked && !control('commonModule.serverCall').dataset.codeStyle,
+							'изменённый флаг вне сохранённого результата');
+						send({ type: 'saveRequested' });
+						const write = saves.at(-1);
+						ensure(palette ? write?.edits['commonModule.serverCall'] === 'true' : write?.payload.commonModule.serverCall === true,
+							'неверный флаг передан в штатное сохранение');
 						if (palette) {
 							send({type:'propertyDiagnostics', target:{...target, uri:'file:///two/Test.xml'}, fields:{}});
 							ensure(global.dataset.codeStyle === 'error', 'чужой объект');

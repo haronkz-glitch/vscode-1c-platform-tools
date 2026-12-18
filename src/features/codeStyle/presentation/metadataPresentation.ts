@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
-import { isAdopted } from '../../metadata/objectBelonging';
+import { isAdopted } from '../sources/metadata/isAdopted';
 import type { MetadataLeafTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSectionTreeItem } from '../../metadata/metadataTreeView';
 import { formatOfFile } from '../../../shared/objectPaths';
 import { deepestProject, onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';

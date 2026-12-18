@@ -114,7 +114,7 @@ suite('Code Style: динамическое управление правила�
 		const deps = { vscode: { ...vscode, workspace }, '../../../shared/logger': { logger }, './identity': identity,
 			'../sources/project/edtBindings': edtBindings,
 			'../sources/project/metadataFilePaths': metadataFilePaths,
-			'../../../shared/gitHeadWatch': { watchWindowsDirectory: () => undefined },
+			'../git/gitMarkerWatch': { watchGitTopology: () => new vscode.Disposable(() => undefined) },
 			'../sources/project/projectSource': { ...projectSource, projectsForWorkspace: resolveProjects,
 				workspaceProjectResolutions: async () => (await resolveProjects()).map(project => ({
 					key: project.key, resolve: async () => project,

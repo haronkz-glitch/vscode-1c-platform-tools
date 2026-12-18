@@ -124,7 +124,7 @@ suite('Code Style #50: штатные метаданные', () => {
 		const context = createMockExtensionContext(e.root, e.root);
 		const revision = () => e.store.inventoryRevision(e.project.key);
 		const metadata = new MetadataSourceProvider(context, revision);
-		const query = new QueryMetadataSource(context, metadata, revision);
+		const query = new QueryMetadataSource(metadata.reads, metadata, revision);
 		const source = new BslSourceProvider(metadata, query);
 		const writes = mock.method(requireFile('node:fs/promises') as typeof fs, 'writeFile');
 		const versionChecks: string[] = [];
@@ -159,7 +159,7 @@ suite('Code Style #50: штатные метаданные', () => {
 				versionChecks.length = 0;
 				builds = 0;
 				const names = await req();
-				const reads = writes.mock.calls.filter(({ arguments: [file, body] }) => String(file).includes('md-sparrow-read-json-') &&
+				const reads = writes.mock.calls.filter(({ arguments: [file, body] }) => String(file).includes('code-style-read-') &&
 					typeof body === 'string' && /"op":"cf-md-object-get".*[\\/]Documents[\\/]/u.test(body)).length;
 				const checks = versionChecks.filter(uri => /\/Documents\//iu.test(uri)).length;
 				console.log('Issue50 recorder ' + JSON.stringify({ phase, reads, checks, builds, alternatives: names.length }));
@@ -450,7 +450,7 @@ suite('Code Style #50: штатные метаданные', () => {
 		const context = createMockExtensionContext(e.root, e.root);
 		const revision = () => e.store.inventoryRevision(e.project.key);
 		const metadata = new MetadataSourceProvider(context, revision);
-		const query = new QueryMetadataSource(context, metadata, revision);
+		const query = new QueryMetadataSource(metadata.reads, metadata, revision);
 		const reads = mock.method(query, 'read');
 		const objects = mock.method(metadata.consumers, 'queryObjects');
 		const layer = query['readLayer'].bind(query);
