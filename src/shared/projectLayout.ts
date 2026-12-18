@@ -251,16 +251,12 @@ export function stopsLayoutWalk(directory: string): boolean {
 
 /** Маркер в каталоге; undefined — исходного кода тут нет. */
 export function markerIn(directory: string): { format: SourceFormat; file: string } | undefined {
-	return matchingMarker(directory, fssync.existsSync);
-}
-
-function matchingMarker(directory: string, exists: (file: string) => boolean): { format: SourceFormat; file: string } | undefined {
 	const designer = path.join(directory, DESIGNER_MARKER);
-	if (exists(designer)) {
+	if (fssync.existsSync(designer)) {
 		return { format: 'designer', file: designer };
 	}
 	const edt = path.join(directory, EDT_MARKER);
-	if (exists(edt)) {
+	if (fssync.existsSync(edt)) {
 		return { format: 'edt', file: edt };
 	}
 	return undefined;
@@ -378,23 +374,8 @@ export function externalEntry(root: ExternalRoot): string {
 	return path.join(externalDirectory(root), root.format === 'designer' ? `${root.file}.xml` : `${root.file}.mdo`);
 }
 
-export interface ProjectLayoutFailure {
-	readonly path: string;
-	readonly message: string;
-}
-type ReportLayoutFailure = (path: string, error: unknown) => void;
-
-function layoutPathExists(file: string, report: ReportLayoutFailure): boolean {
-	try {
-		return fssync.statSync(file, { throwIfNoEntry: false }) !== undefined;
-	} catch (error) {
-		report(file, error);
-		return false;
-	}
-}
-
 /** Первые байты файла: заголовка хватает, чтобы понять, что это. */
-async function readHead(file: string, report?: ReportLayoutFailure): Promise<string | undefined> {
+async function readHead(file: string): Promise<string | undefined> {
 	try {
 		const handle = await fs.open(file, 'r');
 		try {
@@ -404,18 +385,17 @@ async function readHead(file: string, report?: ReportLayoutFailure): Promise<str
 		} finally {
 			await handle.close();
 		}
-	} catch (error) {
-		report?.(file, error);
+	} catch {
 		return undefined;
 	}
 }
 
-async function readRoot(directory: string, report: ReportLayoutFailure): Promise<SourceRoot | undefined> {
-	const marker = matchingMarker(directory, file => layoutPathExists(file, report));
+async function readRoot(directory: string): Promise<SourceRoot | undefined> {
+	const marker = markerIn(directory);
 	if (!marker) {
 		return undefined;
 	}
-	const head = await readHead(marker.file, report);
+	const head = await readHead(marker.file);
 	if (head === undefined) {
 		return undefined;
 	}
@@ -431,8 +411,7 @@ async function readRoot(directory: string, report: ReportLayoutFailure): Promise
  */
 export async function readDesignerExternal(
 	directory: string,
-	entries?: readonly fssync.Dirent[],
-	report?: ReportLayoutFailure
+	entries?: readonly fssync.Dirent[]
 ): Promise<ExternalRoot | undefined> {
 	const name = path.basename(directory);
 	const files = (entries ?? await fs.readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
@@ -446,7 +425,7 @@ export async function readDesignerExternal(
 		.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 	const found: ExternalRoot[] = [];
 	for (const file of files) {
-		const kind = externalKindOfHead((await readHead(path.join(directory, file), report)) ?? '');
+		const kind = externalKindOfHead((await readHead(path.join(directory, file))) ?? '');
 		if (!kind) {
 			continue;
 		}
@@ -466,8 +445,8 @@ export async function readDesignerExternal(
  * Проект EDT: объекты лежат в `src/ExternalDataProcessors` и `src/ExternalReports`,
  * каждый в своём каталоге с `<Имя>.mdo`.
  */
-async function readExternals(directory: string, entries: readonly fssync.Dirent[], report: ReportLayoutFailure): Promise<ExternalRoot[]> {
-	const designer = await readDesignerExternal(directory, entries, report);
+async function readExternals(directory: string, entries: readonly fssync.Dirent[]): Promise<ExternalRoot[]> {
+	const designer = await readDesignerExternal(directory, entries);
 	if (designer) {
 		return [designer];
 	}
@@ -478,12 +457,11 @@ async function readExternals(directory: string, entries: readonly fssync.Dirent[
 		let entries: fssync.Dirent[];
 		try {
 			entries = await fs.readdir(objects, { withFileTypes: true });
-		} catch (error) {
-			report(objects, error);
+		} catch {
 			continue;
 		}
 		for (const entry of entries) {
-			if (entry.isDirectory() && layoutPathExists(path.join(objects, entry.name, `${entry.name}.mdo`), report)) {
+			if (entry.isDirectory() && fssync.existsSync(path.join(objects, entry.name, `${entry.name}.mdo`))) {
 				found.push({ dir: directory, format: 'edt', kind, name: entry.name, file: entry.name });
 			}
 		}
@@ -505,25 +483,10 @@ interface Found {
 	roots: SourceRoot[];
 	externals: ExternalRoot[];
 	subProjects: FoundSubProject[];
-	failures: ProjectLayoutFailure[];
 }
 
 /** Раскладки подпроектов законченного обхода: изменения в подпроекте меняют расширения родителя. */
 const subProjectLayouts = new WeakMap<ProjectLayout, readonly Required<FoundSubProject>[]>();
-const layoutFailures = new WeakMap<ProjectLayout, readonly ProjectLayoutFailure[]>();
-
-/** Ошибки того же обхода для потребителей, которым требуется подтверждённый состав. */
-export function projectLayoutFailures(layout: ProjectLayout): readonly ProjectLayoutFailure[] {
-	return layoutFailures.get(layout) ?? [];
-}
-
-function reportFailure(found: Found): ReportLayoutFailure {
-	return (file, error) => {
-		const code = (error as NodeJS.ErrnoException | undefined)?.code;
-		if (code === 'ENOENT' || code === 'ENOTDIR') { return; }
-		found.failures.push({ path: file, message: error instanceof Error ? error.message : String(error) });
-	};
-}
 
 /** Подпроект раскладки, внутри которого лежит каталог. */
 function subProjectContaining(layout: ProjectLayout, directory: string): Required<FoundSubProject> | undefined {
@@ -565,7 +528,7 @@ async function walkProjectDirectory(root: string, skip: ReadonlySet<string>, sto
 		found.subProjects.push({ dir: root });
 		return;
 	}
-	const inner: Found = { project: true, roots: [], externals: [], subProjects: [], failures: found.failures };
+	const inner: Found = { project: true, roots: [], externals: [], subProjects: [] };
 	await walk(root, skip, stops, inner);
 	const key = directoryKey(root);
 	// Подпроектом каталог остаётся, пока есть packagedef; прозрачный становится подпроектом, когда в нём появилась конфигурация
@@ -609,13 +572,12 @@ async function walk(root: string, skip: ReadonlySet<string>, stops: ReadonlySet<
 		await walkProjectDirectory(root, skip, stops, found);
 		return;
 	}
-	const report = reportFailure(found);
-	const here = await readRoot(root, report);
+	const here = await readRoot(root);
 	if (here) {
 		found.roots.push(here);
 		// Конфигурация в корне обхода сама проект 1С: каталог тестов лежит в ней, как у выгрузки в каталоге проекта
 		const tests = top ? testsInsideConfiguration(here) : undefined;
-		if (tests !== undefined && layoutPathExists(tests, report)) {
+		if (tests !== undefined && fssync.existsSync(tests)) {
 			await walk(tests, skip, stops, found, false);
 		}
 		// Корень обхода сам является проектом: внешние проекты внутри него обычный обход не видит
@@ -627,12 +589,11 @@ async function walk(root: string, skip: ReadonlySet<string>, stops: ReadonlySet<
 	let entries: fssync.Dirent[];
 	try {
 		entries = await fs.readdir(root, { withFileTypes: true });
-	} catch (error) {
-		report(root, error);
+	} catch {
 		return;
 	}
 
-	const externals = await readExternals(root, entries, report);
+	const externals = await readExternals(root, entries);
 	if (externals.length > 0) {
 		found.externals.push(...externals);
 		return;
@@ -657,8 +618,7 @@ async function walkEdtExternalProjects(
 	let entries: fssync.Dirent[];
 	try {
 		entries = await fs.readdir(projectDir, { withFileTypes: true });
-	} catch (error) {
-		reportFailure(found)(projectDir, error);
+	} catch {
 		return;
 	}
 	for (const entry of entries) {
@@ -666,11 +626,11 @@ async function walkEdtExternalProjects(
 			continue;
 		}
 		const child = path.join(projectDir, entry.name);
-		for (const kindDirectory of Object.values(EDT_EXTERNAL_DIRECTORIES)) {
-			if (layoutPathExists(path.join(child, 'src', kindDirectory), reportFailure(found))) {
-				await walk(child, skip, stops, found, false);
-				break;
-			}
+		const external = Object.values(EDT_EXTERNAL_DIRECTORIES).some((kindDirectory) =>
+			fssync.existsSync(path.join(child, 'src', kindDirectory))
+		);
+		if (external) {
+			await walk(child, skip, stops, found, false);
 		}
 	}
 }
@@ -980,7 +940,7 @@ export function resolveProjectLayout(workspaceRoot: string): Promise<ProjectLayo
 }
 
 async function readLayout(workspaceRoot: string, skip: ReadonlySet<string>, stops: ReadonlySet<string>): Promise<ProjectLayout> {
-	const found: Found = { project: hasProjectFile(workspaceRoot), roots: [], externals: [], subProjects: [], failures: [] };
+	const found: Found = { project: hasProjectFile(workspaceRoot), roots: [], externals: [], subProjects: [] };
 	await walk(workspaceRoot, skip, stops, found);
 	return layoutOfFound(workspaceRoot, found);
 }
@@ -1007,6 +967,5 @@ function layoutOfFound(workspaceRoot: string, found: Found): ProjectLayout {
 		layout,
 		found.subProjects.filter((item): item is Required<FoundSubProject> => item.layout !== undefined)
 	);
-	if (found.failures.length) { layoutFailures.set(layout, [...found.failures]); }
 	return layout;
 }

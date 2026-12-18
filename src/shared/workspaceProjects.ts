@@ -561,7 +561,7 @@ export interface WorkspaceProjectsOptions {
 	/** Шаблон `packagedef` проекта OneScript. */
 	oneScriptTemplateFile?: string;
 	/** Сообщает потребителям раскладки об изменении; без него проекты ищутся заново сами. */
-	notifyLayout?: (change: ProjectLayoutChange) => void;
+	notifyLayout?: (change: ProjectLayoutChange, files?: readonly string[]) => void;
 }
 
 /** Что подключается при активации. */
@@ -812,7 +812,7 @@ export class WorkspaceProjects implements vscode.Disposable {
 		for (const target of added) {
 			invalidateProjectLayoutsContaining(target);
 		}
-		this.requestRefresh();
+		this.requestRefresh([...removed, ...added]);
 		return true;
 	}
 
@@ -831,9 +831,9 @@ export class WorkspaceProjects implements vscode.Disposable {
 		this.currentChanged.dispose();
 	}
 
-	private requestRefresh(): void {
+	private requestRefresh(files?: readonly string[]): void {
 		const notify = this.bindings.notifyLayout;
-		outsideProject(() => (notify ? notify({ projects: true }) : this.scheduleRefresh()));
+		outsideProject(() => (notify ? notify({ projects: true }, files) : this.scheduleRefresh()));
 	}
 
 	private touchesKnown(target: string): boolean {

@@ -275,8 +275,6 @@
 			return draft.has(row.key) ? draft.get(row.key) : (row.value || '');
 		}
 
-		let pendingSavedState;
-
 		function isTypeProperty(key) {
 			return Boolean(current?.diagnostics?.target.propertyKey && key.startsWith('type'));
 		}
@@ -291,48 +289,6 @@
 			renderPropertyDiagnostic(control, draft.has(key) || typeDirty ? undefined : current?.diagnostics?.fields[key]);
 		}
 
-		// Keep the row objects captured by input handlers; update only the baseline and clean controls.
-		function updateSavedValues(state) {
-			const target = current?.diagnostics?.target;
-			const fresh = state.diagnostics;
-			if (!samePaletteDiagnosticTarget(target, fresh?.target)) { return; }
-			const incoming = new Map(state.groups.flatMap(group => group.rows.map(row => [row.key, row.value])));
-			const keys = current.groups.flatMap(group => group.rows.map(row => row.key));
-			const typeChanged = keys.some(key => isTypeProperty(key) && !incoming.has(key)) ||
-				Array.from(incoming.keys()).some(key => isTypeProperty(key) && !keys.includes(key));
-			if (typeChanged && hasTypeDraft()) {
-				pendingSavedState = state;
-				return;
-			}
-			pendingSavedState = undefined;
-			current.diagnostics = fresh;
-			if (keys.length !== incoming.size || keys.some(key => !incoming.has(key))) {
-				const previous = current;
-				current = state;
-				renderKeepingFocus(previous);
-				syncSaveBar();
-				return;
-			}
-			const controls = new Map(Array.from(list.querySelectorAll('[data-property-key]'), el => [el.dataset.propertyKey, el]));
-			for (const group of current.groups) {
-				for (const row of group.rows) {
-					const control = controls.get(row.key);
-					const typing = control === document.activeElement && control.type === 'text' && control.value !== (row.value || '');
-					row.value = incoming.get(row.key);
-					if (draft.has(row.key) && draft.get(row.key) === row.value) { draft.delete(row.key); }
-					if (!control) { continue; }
-					if (!typing && !draft.has(row.key)) {
-						if (control.type === 'checkbox') { control.checked = row.value === 'true'; }
-						else if ('value' in control) { control.value = row.value || ''; }
-						else { control.textContent = displayText(row); }
-					}
-					control.closest('.row').classList.toggle('is-changed', draft.has(row.key));
-					paintDiagnostic(control);
-				}
-			}
-			syncSaveBar();
-		}
-
 		/**
 		 * Правка держится, только пока отличается от того, что показано: иначе строка снова обычная.
 		 * Перерисовки нет намеренно - иначе редактор терял бы фокус на каждом изменении.
@@ -342,10 +298,6 @@
 				draft.delete(row.key);
 			} else {
 				draft.set(row.key, value);
-			}
-			if (pendingSavedState && !hasTypeDraft()) {
-				updateSavedValues(pendingSavedState);
-				return;
 			}
 			line.classList.toggle('is-changed', draft.has(row.key));
 			const control = line.querySelector('[data-property-key]');
@@ -509,7 +461,6 @@
 
 		function reset(state, canEdit) {
 			current = state;
-			pendingSavedState = undefined;
 			editable = canEdit;
 			draft.clear();
 			selectedKey = undefined;
@@ -525,12 +476,10 @@
 				reset(message.state, message.editable === true);
 				saveStatus.textContent = '';
 			} else if (message.type === 'propertyDiagnostics') {
-				const snapshot = (pendingSavedState ?? current)?.diagnostics;
+				const snapshot = current?.diagnostics;
 				if (!samePaletteDiagnosticTarget(snapshot?.target, message.target)) { return; }
 				snapshot.fields = message.fields;
 				for (const control of list.querySelectorAll('[data-property-key]')) { paintDiagnostic(control); }
-			} else if (message.type === 'savedFieldValues') {
-				updateSavedValues(message.state);
 			} else if (message.type === 'rebuilt') {
 				// Черновик держим: пересобрался только состав строк
 				const previous = current;

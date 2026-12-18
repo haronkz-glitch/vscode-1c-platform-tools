@@ -551,7 +551,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (this.versions.get(id)?.version === version) { return; }
 			this.versions.set(id, { version, sequence: ++this.sequence });
 			this.existence.set(id, true);
-			if (!sources.length) { this.projects.refresh({ projects: true, files: [uri.fsPath] }); return; }
+			if (!sources.length) { this.projects.refresh([uri.fsPath]); return; }
 			const active = activeSources();
 			if (!active.length && !inputs.length) { return; }
 			const pairs = this.store.applyFileChange(() => this.invalidateDirectory(known, inputs, active));

@@ -285,7 +285,6 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 
 	const cancelSelection = (): void => {
 		generation++;
-		diagnostics.stopWatching();
 		if (timer) {
 			clearTimeout(timer);
 			timer = undefined;
@@ -319,7 +318,6 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 		}
 		const mine = ++generation;
 		try {
-			const contentVersion = target.presentationTarget && await metadataFileVersion(target.filePath);
 			const { dto, tabs, schema, version } = await readProperties(context, target);
 			if (mine !== generation) {
 				return;
@@ -328,21 +326,12 @@ export function registerMetadataPaletteSource(params: MetadataPaletteSourceParam
 			// Панель сохранения незачем показывать там, где править нечего: форма, команда, макет.
 			const editable =
 				!target.locked && shown.groups.some((group) => group.rows.some((row) => row.readonly !== true));
-			const displayTarget = target.presentationTarget;
-			if (!byUser && displayTarget && propertyPaletteProvider.diagnostics?.target === displayTarget) {
-				propertyPaletteProvider.updateSavedValues(shown);
-			} else {
-				propertyPaletteProvider.show(
-					PALETTE_OWNER,
-					shown,
-					editable ? (edits) => writeProperties(context, target, tabs, schema, edits) : undefined,
-					editable ? (edits) => previewProperties(context, target, edits) : undefined
-				);
-			}
-			diagnostics.watchSavedValues(target.filePath, contentVersion, shown.diagnostics, async () => {
-				const fresh = await readProperties(context, target);
-				return state(target, fresh.tabs, fresh.dto, fresh.version);
-			});
+			propertyPaletteProvider.show(
+				PALETTE_OWNER,
+				shown,
+				editable ? (edits) => writeProperties(context, target, tabs, schema, edits) : undefined,
+				editable ? (edits) => previewProperties(context, target, edits) : undefined
+			);
 		} catch (e) {
 			if (mine !== generation) {
 				return;
@@ -557,8 +546,14 @@ async function writeProperties(
 	edits: Readonly<Record<string, string>>
 ): Promise<PropertyPaletteState> {
 	const runtime = await ensureMdSparrowRuntime(context);
+	let skippedNotice: string | undefined;
 	const next = target.child
-		? await childObjectDto(context, target, edits)
+		? await childObjectDto(context, target, edits, (skipped, changed) => {
+			const fields = tabs.flatMap(tab => tab.groups.flatMap(group => group.fields));
+			const labels = skipped.map(key => fields.find(field => field.path === key)?.label ?? key);
+			skippedNotice = `Пропущены неприменимые правки типа реквизита (${labels.join(', ')}).`;
+			if (!changed) { throw new Error(skippedNotice); }
+		})
 		: applyPaletteEdits(await readJson(runtime, target.readOp, target, schema), tabs, edits);
 	const written = await runMdSparrowParamsMutation(
 		runtime,
@@ -573,6 +568,7 @@ async function writeProperties(
 	if (written.exitCode !== 0) {
 		throw new Error(written.stderr.trim() || written.stdout.trim() || `код ${written.exitCode}`);
 	}
+	if (skippedNotice) { void vscode.window.showWarningMessage(skippedNotice); }
 	const fresh = await readProperties(context, target);
 	return state(target, fresh.tabs, fresh.dto, fresh.version);
 }
@@ -586,7 +582,8 @@ async function writeProperties(
 async function childObjectDto(
 	context: vscode.ExtensionContext,
 	target: PaletteTarget,
-	edits: Readonly<Record<string, string>>
+	edits: Readonly<Record<string, string>>,
+	onSkipped?: (fields: readonly string[], changed: boolean) => void
 ): Promise<Record<string, unknown>> {
 	const child = target.child;
 	const list = child ? childNodeDtoList(child.nodeKind) : undefined;
@@ -596,9 +593,11 @@ async function childObjectDto(
 	const schema = await mdSparrowSchemaFlagFromConfigurationXml(target.schemaFrom);
 	const runtime = await ensureMdSparrowRuntime(context);
 	const objectDto = await readJson(runtime, 'cf-md-object-get', target, schema);
-	const next = applyChildNodeEdits(objectDto, list, child.name, edits);
+	let skipped: readonly string[] | undefined;
+	const next = applyChildNodeEdits(objectDto, list, child.name, edits, fields => { skipped = fields; });
 	if (!next) {
 		throw new Error(`в объекте больше нет узла ${child.name}`);
 	}
+	if (skipped) { onSkipped?.(skipped, next !== objectDto); }
 	return next;
 }

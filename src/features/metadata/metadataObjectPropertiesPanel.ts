@@ -3585,8 +3585,6 @@ function registerEditableSaveHandler(
 ): void {
 	const enqueue = params.enqueueMutation ?? (<T,>(fn: () => Promise<T>): Promise<T> => fn());
 	let saving = false;
-	let closed = false;
-	panel.onDidDispose(() => { closed = true; });
 	let queue: Promise<unknown> = Promise.resolve();
 
 	/** Операции панели над объектом идут по очереди, события его файла на это время откладываются. */
@@ -3597,7 +3595,7 @@ function registerEditableSaveHandler(
 	}
 
 	// Страница перечитывает объект сразу либо спрашивает, если в ней есть несохранённые правки
-	watch.onDidChange(() => void panel.webview.postMessage({ type: 'externalChange', syncFieldValues: !!onReadVersion }));
+	watch.onDidChange(() => void panel.webview.postMessage({ type: 'externalChange' }));
 
 	/** Перечитывает объект и отдаёт модель странице; при неудаче возвращает причину. */
 	async function rereadAndPushModel(): Promise<string | undefined> {
@@ -3982,17 +3980,6 @@ function registerEditableSaveHandler(
 	panel.webview.onDidReceiveMessage(
 		async (msg: MetadataPanelSaveMessage) => {
 			if (!msg) {
-				return;
-			}
-			if (msg.type === 'readSavedFields' && onReadVersion) {
-				await inTurn(async () => {
-					const version = await watch.remember();
-					const { dto } = await readCurrent();
-					if (dto && !closed) {
-						void panel.webview.postMessage({ type: 'savedFieldValues', props: dto });
-						onReadVersion(version);
-					}
-				});
 				return;
 			}
 			if (msg.type === 'createObjectForm') {

@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isProjectLayoutRefreshPending } from '../../../shared/projectLayoutWatch';
 import type { CheckModeProjects } from './checkModeProjects';
 import type { CodeStyleEvents } from './events';
 import { gitCoverage } from './gitCoverage';
@@ -43,7 +42,7 @@ export function inspectIssueResults(key: string, context: IssueReadContext, with
 		});
 		return stableHash(instance, key, JSON.stringify([
 			store.projectGeneration(key), store.resultRevision(key), check.revision, catalogue,
-			known?.signature, known?.unconfirmed.map(root => root.key), known?.layoutErrors,
+			known?.signature, known?.unconfirmed.map(root => root.key),
 			known && [...known.directoryErrors.values()],
 			appliedSettings && [appliedSettings.enabled, appliedSettings.scanOnSave, appliedSettings.maxConcurrency, appliedSettings.categories],
 			known?.paths.roots.map(root => [root.key, source.generation(root.key), source.enabled(root.key)]),
@@ -58,7 +57,7 @@ export function inspectIssueResults(key: string, context: IssueReadContext, with
 		'Актуальные результаты Code Style недоступны. Сохраните изменения или выполните штатную проверку проекта.');
 	const errors = (details: readonly CodeStyleError[]): IssueReadState => failed(details[0].code, details[0].message, details);
 
-	if (events.isRefreshing(key) || isProjectLayoutRefreshPending(key) || events.isReadingFile(key, true)) {
+	if (events.isRefreshing(key) || events.isReadingFile(key, true)) {
 		return pending('Code Style уточняет состав проекта и источников.');
 	}
 	if (settings.isApplying(key)) { return pending('Code Style применяет настройки проекта.'); }
@@ -69,7 +68,7 @@ export function inspectIssueResults(key: string, context: IssueReadContext, with
 		return failed('invalidSettings', current.checkModeError ?? current.sourceError ?? current.error ?? 'Настройки Code Style недоступны.');
 	}
 	const disabled = new Set(current.disabledSources);
-	const layoutErrors = [...known.layoutErrors, ...known.directoryErrors.values()]
+	const layoutErrors = [...known.directoryErrors.values()]
 		.filter(error => !error.sourceKey || !disabled.has(error.sourceKey));
 	if (layoutErrors.length) { return errors(layoutErrors); }
 	const unconfirmed = known.unconfirmed.filter(root => !disabled.has(root.key));

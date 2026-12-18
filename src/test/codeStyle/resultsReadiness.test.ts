@@ -25,7 +25,7 @@ suite('Code Style MCP: ожидание готовности', () => {
 			instance: 'test',
 			events: {
 				knownProject: () => ({ project: { root: 'root' }, settings, paths: { roots: [{ key: 'source' }] },
-					unconfirmed: [], layoutErrors: [], directoryErrors: new Map() }),
+					unconfirmed: [], directoryErrors: new Map() }),
 				isRefreshing: () => refreshing, isReadingFile: () => false, projectError: () => failed && { code: 'failed' },
 			},
 			settings: { safeRead: () => ({ checkMode: 'changes', settings }), isApplying: () => false },

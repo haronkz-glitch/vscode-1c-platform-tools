@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { watchGitTopology } from '../git/gitMarkerWatch';
 import { sameOrUnder } from '../../../shared/projectLayout';
 import { logger } from '../../../shared/logger';
-import { affectsProjectLayout, onDidChangeProjectLayout, type ProjectLayoutChange } from '../../../shared/projectLayoutWatch';
+import { onDidChangeProjectLayout, onDidInvalidateProjectLayout } from '../../../shared/projectLayoutWatch';
 import { onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
 import { changedBindings, edtBindings } from '../sources/project/edtBindings';
 import { codeStyleProjectRoots, prepareProjectSources, projectsForWorkspace, workspaceProjectResolutions,
@@ -26,7 +26,6 @@ export interface KnownProject {
 	signature: string;
 	layoutOptions: string;
 	unconfirmed: readonly SourceRef[];
-	layoutErrors: readonly CodeStyleError[];
 	directoryErrors: Map<string, CodeStyleError>;
 	settings?: ProjectSettings;
 	kinds: readonly SourceKind[];
@@ -75,13 +74,22 @@ function affectedLayoutSources(old: KnownProject, next: KnownProject): readonly 
 export type EventProjectStore = Pick<IssueStore, 'sourceScope' | 'applySourceScope' | 'invalidateInventory' | 'invalidateLayout' | 'setRuleRevisions' |
 			'removeProject'>;
 
+function affectsProjectLayout(files: Iterable<string> | undefined, root: string): boolean {
+	if (!files) { return true; }
+	for (const file of files) {
+		if (sameOrUnder(file, root) || sameOrUnder(root, file)) { return true; }
+	}
+	return false;
+}
+
 export class EventProjects implements vscode.Disposable {
 	readonly known = new Map<string, KnownProject>();
 	private readonly explicit = new Map<string, ProjectRef>();
 	private readonly subscriptions: vscode.Disposable[];
 	ready?: Promise<void>;
-	private refreshing?: { scope: ProjectLayoutChange; remaining?: Set<string> };
-	private discoveryError?: { scope: ProjectLayoutChange; message: string };
+	private pendingLayout?: { files?: Set<string> };
+	private refreshing?: { files?: readonly string[]; remaining?: Set<string> };
+	private discoveryError?: { files?: readonly string[]; message: string };
 	private readonly projectErrors = new Map<string, string>();
 	private readonly configurationErrors = new Map<string, string>();
 	private serial = 0;
@@ -101,7 +109,18 @@ export class EventProjects implements vscode.Disposable {
 		private readonly sourceWatchChanged?: (projectKey: string, watching: boolean) => void,
 	) {
 		this.subscriptions = [
-			onDidChangeProjectLayout(change => this.refresh(change)),
+			onDidInvalidateProjectLayout(files => {
+				this.pendingLayout ??= { files: new Set() };
+				if (!files) { this.pendingLayout.files = undefined; }
+				else if (this.pendingLayout.files) {
+					for (const file of files) { this.pendingLayout.files.add(file); }
+				}
+			}),
+			onDidChangeProjectLayout(change => {
+				const files = this.pendingLayout?.files;
+				this.pendingLayout = undefined;
+				this.refresh(files && [...files], change.projects);
+			}),
 			onDidChangeProjects(() => {
 				// Completing listProjects can emit this event before its discovery promise resolves.
 				if (this.waitingForDiscovery && projectsSnapshot().complete) {
@@ -120,8 +139,9 @@ export class EventProjects implements vscode.Disposable {
 		this.refresh();
 	}
 	isRefreshing(key: string): boolean {
+		if (this.pendingLayout && affectsProjectLayout(this.pendingLayout.files, key)) { return true; }
 		const work = this.refreshing;
-		return !!work && (work.remaining?.has(key) ?? affectsProjectLayout(work.scope, key));
+		return !!work && (work.remaining?.has(key) ?? affectsProjectLayout(work.files, key));
 	}
 	errorFor(key: string): CodeStyleError | undefined {
 		const message = this.configurationErrors.get(key);
@@ -129,7 +149,7 @@ export class EventProjects implements vscode.Disposable {
 		const project = this.projectErrors.get(key);
 		if (project) { return { code: 'projectResolveFailed', message: project, projectKey: key }; }
 		const failure = this.discoveryError;
-		if (failure && affectsProjectLayout(failure.scope, key)) {
+		if (failure && affectsProjectLayout(failure.files, key)) {
 			return { code: 'projectResolveFailed', message: failure.message, projectKey: key };
 		}
 		return undefined;
@@ -265,9 +285,9 @@ export class EventProjects implements vscode.Disposable {
 		}
 		return true;
 	}
-	refresh(change: ProjectLayoutChange = { projects: true }): void {
+	refresh(files?: readonly string[], discoverProjects = false): void {
 		if (!this.disposed && (this.rules.list().length || this.known.size || this.explicit.size)) {
-			this.ready = this.refreshProjects(true, change);
+			this.ready = this.refreshProjects(true, files, discoverProjects);
 		}
 	}
 	async projectsForRuleUpdate(): Promise<readonly ProjectRef[]> {
@@ -286,24 +306,22 @@ export class EventProjects implements vscode.Disposable {
 		}
 		if (first) { this.ready = this.refreshProjects(false); }
 	}
-	private async refreshProjects(schedule = true, requested: ProjectLayoutChange = { projects: true }): Promise<void> {
+	private async refreshProjects(schedule = true, requested?: readonly string[], discoverProjects = false): Promise<void> {
 		const serial = ++this.serial;
-		const previous = this.refreshing?.scope;
-		const scope = { projects: requested.projects || !!previous?.projects,
-			files: requested.files && (!previous || previous.files) ?
-				[...(previous?.files ?? []), ...requested.files] : undefined };
-		this.refreshing = { scope };
-		this.waitingForDiscovery = !schedule && !projectsSnapshot().complete;
+		const previous = this.refreshing;
+		const files = requested && (!previous || previous.files) ? [...(previous?.files ?? []), ...requested] : undefined;
+		this.refreshing = { files };
+		this.waitingForDiscovery ||= discoverProjects || !schedule && !projectsSnapshot().complete;
 		try {
-			const resolutions = await workspaceProjectResolutions();
+			const resolutions = await workspaceProjectResolutions(this.waitingForDiscovery);
 			if (this.disposed || serial !== this.serial) { return; }
 			this.discoveryError = undefined;
 			this.waitingForDiscovery = false;
 			const complete = projectsSnapshot().complete;
 			const present = new Set(resolutions.map(project => project.key));
-			const selected = resolutions.filter(({ key }) => affectsProjectLayout(scope, key) || !this.known.has(key));
+			const selected = resolutions.filter(({ key }) => affectsProjectLayout(files, key) || !this.known.has(key));
 			const remaining = new Set(selected.map(project => project.key));
-			this.refreshing = { scope, remaining };
+			this.refreshing = { files, remaining };
 			if (complete) {
 				for (const key of new Set([...this.explicit.keys(), ...this.known.keys(), ...this.projectErrors.keys()])) {
 					if (present.has(key)) { continue; }
@@ -337,15 +355,13 @@ export class EventProjects implements vscode.Disposable {
 			}));
 		} catch (error) {
 			if (!this.disposed && serial === this.serial) {
-				this.discoveryError = { scope, message: error instanceof Error ? error.message : String(error) };
+				this.discoveryError = { files, message: error instanceof Error ? error.message : String(error) };
 				this.waitingForDiscovery = false;
 			}
 			log.error('Событие проектов: ' + (error instanceof Error ? error.stack ?? error.message : error));
 		} finally { if (serial === this.serial) { this.refreshing = undefined; } }
 	}
 	private async refreshProject(project: ProjectRef, complete: boolean, schedule: boolean, current: () => boolean): Promise<void> {
-		await fs.access(project.root, fs.constants.R_OK);
-		if (!current()) { return; }
 		const cfg = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
 		const paths = prepareProjectSources(project), sources = paths.roots;
 		const bindings = edtBindings(project, paths);
@@ -353,11 +369,7 @@ export class EventProjects implements vscode.Disposable {
 		const signature = layoutSignature({ project, paths, bindings, layoutOptions });
 		const old = this.known.get(project.key);
 		const previous = old ? [...old.paths.roots, ...old.unconfirmed] : [];
-		const sourceOwner = ownerOf([...sources, ...previous]);
-		const layoutErrors = (project.layoutFailures ?? []).map(failure => ({
-			...failure, code: 'sourceInventoryUnavailable', projectKey: project.key, sourceKey: sourceOwner(failure.path),
-		}));
-		const sameLayout = old?.signature === signature && JSON.stringify(old.layoutErrors) === JSON.stringify(layoutErrors);
+		const sameLayout = old?.signature === signature;
 		if (old && (!complete || (sameLayout && !old.unconfirmed.length && !this.projectErrors.has(project.key)))) { return; }
 		const currentKeys = new Set(sources.map(source => source.key));
 		const currentEntries = new Set(sources.map(source => projectKeyOf(source.entry)));
@@ -371,7 +383,7 @@ export class EventProjects implements vscode.Disposable {
 		old?.watchers?.dispose();
 		old?.gitMarkers?.dispose();
 		const state = this.settings.safeRead(project.root);
-		const known: KnownProject = { project, paths, bindings, signature, layoutOptions, unconfirmed, layoutErrors,
+		const known: KnownProject = { project, paths, bindings, signature, layoutOptions, unconfirmed,
 			directoryErrors: new Map([...old?.directoryErrors ?? []].filter(([, error]) =>
 				error.path && !paths.isExcludedRoot(projectKeyOf(error.path)) && !paths.excludedDirectory(error.path) &&
 				!sources.some(source => sameOrUnder(source.root, error.path!)))),

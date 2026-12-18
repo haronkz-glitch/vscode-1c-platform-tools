@@ -7,6 +7,7 @@
  * @module childNodePropertiesSpec
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { typeDisplayText } from '../metadata/metadataObjectEditSpec';
 import type { MetadataEditField, MetadataEditGroup, MetadataEditTabSpec } from '../metadata/metadataObjectEditSpec';
 
@@ -439,17 +440,19 @@ export function applyChildNodeEdits(
 	objectDto: Record<string, unknown>,
 	listName: string,
 	name: string,
-	edits: Readonly<Record<string, string>>
+	edits: Readonly<Record<string, string>>,
+	onSkipped?: (fields: readonly string[]) => void
 ): Record<string, unknown> | undefined {
-	const next = structuredClone(objectDto);
-	const list = next[listName];
+	const list = objectDto[listName];
 	if (!Array.isArray(list)) {
 		return undefined;
 	}
-	const found = list.find((item) => (item as { name?: string }).name === name) as Record<string, unknown> | undefined;
-	if (!found) {
+	const index = list.findIndex((item) => (item as { name?: string }).name === name);
+	if (index < 0) {
 		return undefined;
 	}
+	const next = structuredClone(objectDto);
+	const found = (next[listName] as Record<string, unknown>[])[index];
 	const writable = PALETTE_FIELDS.filter((field) => !field.readonly).map((field) => field.path);
 	for (const key of ['synonym', 'comment', ...writable]) {
 		if (edits[key] !== undefined) {
@@ -459,21 +462,22 @@ export function applyChildNodeEdits(
 	const editedTypeKeys = Object.keys(edits).filter(key => key.startsWith('type'));
 	if (editedTypeKeys.length) {
 		const currentTypes = typeList(found.type);
+		let skipped: readonly string[] = [];
 		if (!isSingleType(found.type, currentTypes)) {
-			throw new Error('Тип реквизита в файле изменился. Откройте свойства заново, чтобы проверить тип перед сохранением.');
-		}
-		const current = currentTypes[0];
-		if (edits.typeSingle && edits.typeSingle !== current) {
+			skipped = editedTypeKeys;
+		} else if (edits.typeSingle && edits.typeSingle !== currentTypes[0]) {
 			found.type = typeValue(edits.typeSingle);
 		} else {
-			const qualifiers = editedTypeKeys.filter(key => key !== 'typeSingle');
+			const current = currentTypes[0];
 			const allowed = qualifierFields(current);
-			if (qualifiers.some(key => !allowed.some(field => field.path === key))) {
-				throw new Error('Квалификаторы типа в файле изменились. Откройте свойства заново, чтобы проверить тип перед сохранением.');
-			}
-			if (qualifiers.length) {
+			skipped = editedTypeKeys.filter(key => key !== 'typeSingle' && !allowed.some(field => field.path === key));
+			if (allowed.some(field => edits[field.path] !== undefined)) {
 				found.type = withQualifiers(current, found.type as Record<string, unknown>, edits);
 			}
+		}
+		if (skipped.length) {
+			onSkipped?.(skipped);
+			if (isDeepStrictEqual(found, list[index])) { return objectDto; }
 		}
 	}
 	return next;

@@ -122,8 +122,9 @@ function issueObjectIcon(type: string): string | undefined {
 
 function issueChildFile(entry: string, file: string) {
 	const directory = path.normalize(objectDirectoryOf(entry)) + path.sep;
-	if (!file.toLowerCase().startsWith(directory.toLowerCase())) { return undefined; }
-	const [section, part] = file.slice(directory.length).split(path.sep);
+	const normalizedFile = path.normalize(file);
+	if (!normalizedFile.toLowerCase().startsWith(directory.toLowerCase())) { return undefined; }
+	const [section, part] = normalizedFile.slice(directory.length).split(path.sep);
 	const kind = section.toLowerCase();
 	if (part && (kind === 'commands' || kind === 'forms')) {
 		const name = part.replace(/\.[^.]+$/, '');

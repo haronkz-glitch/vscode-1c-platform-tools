@@ -49,7 +49,6 @@ import { logger } from '../../shared/logger';
 import * as trust from '../../shared/workspaceTrust';
 import * as validateRule from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import * as layout from '../../shared/projectLayout';
-import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { withFacts, deferred, environment, rule, type Environment } from './helpers';
 import * as cache from '../../features/codeStyle/cache/cache';
@@ -124,7 +123,8 @@ suite('Code Style: динамическое управление правила�
 				projectsSnapshot: () => ({ complete, projects: includeExplicitInSnapshot ? [{
 					root: b.root, folder: b.root, name: 'B', subProject: false,
 				}] : [], candidates: [] }) },
-			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent, affectsProjectLayout }, '../../../shared/projectLayout': layout,
+			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent, onDidInvalidateProjectLayout: noEvent },
+			'../../../shared/projectLayout': layout,
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: noEvent },
 			'./sourceError': sourceError,
 			'../sources/bsl/bslSource': { fileFingerprint },

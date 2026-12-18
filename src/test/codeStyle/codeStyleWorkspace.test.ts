@@ -22,13 +22,16 @@ import { verifyCompositeRuleWorkspace } from './issue50Workspace';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
+import { getCodeStyleService, registerCodeStyleFeature } from '../../features/codeStyle/registerCodeStyleFeature';
+import { savedPropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
+import { MetadataLeafTreeItem } from '../../features/metadata/metadataTreeView';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { listCandidates, refreshProjects } from '../../shared/workspaceProjects';
-import { notifyProjectLayoutChanged } from '../../shared/projectLayoutWatch';
+import { initWorkspaceProjects, listCandidates, refreshProjects } from '../../shared/workspaceProjects';
+import { notifyProjectLayoutChanged, onDidInvalidateProjectLayout, registerProjectLayoutWatch } from '../../shared/projectLayoutWatch';
 import type { CheckModeState, RuleSettingsPatch, ScanResult } from '../../features/codeStyle/core/types';
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
@@ -36,11 +39,21 @@ import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/t
 import { deferred, effective, environment, rule, token, readClientFlags, within } from './helpers';
 import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 import { fixtureGitProvider, git, initGit, task20Project } from './task20Fixtures';
+import { metadataRuntime } from './roleRightsFormats';
 
 function folderUri(name: string): vscode.Uri {
 	const folder = vscode.workspace.workspaceFolders?.find(item => item.name === name);
 	assert.ok(folder, 'В тестовой рабочей области отсутствует папка ' + name);
 	return folder.uri;
+}
+
+async function setTestFolders(index: number, remove: number, ...folders: { uri: vscode.Uri }[]): Promise<void> {
+	const changed = deferred<void>();
+	const subscription = vscode.workspace.onDidChangeWorkspaceFolders(() => changed.resolve());
+	try {
+		assert.ok(vscode.workspace.updateWorkspaceFolders(index, remove, ...folders));
+		await changed.promise;
+	} finally { subscription.dispose(); }
 }
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
@@ -185,6 +198,167 @@ suite('Code Style: интеграция в рабочей области VS Code
 		});
 	}
 
+	test('#87: правило окрашивает сохранённое значение при scanOnSave, без сканирования при выключении', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(25_000);
+		const root = await createTestWorkspace({ template: 'empty-project' });
+		const folder = vscode.Uri.file(root), key = projectKeyOf(root);
+		const index = vscode.workspace.workspaceFolders!.length;
+		const name = 'General';
+		const file = vscode.Uri.joinPath(folder, 'CommonModules', name + '.xml');
+		const config = vscode.Uri.joinPath(folder, 'Configuration.xml');
+		const uuid = randomUUID();
+		const xml = (serverCall: boolean) =>
+			'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonModule uuid="' + uuid + '">' +
+			'<Properties><Name>' + name + '</Name><Server>true</Server><ClientOrdinaryApplication>true</ClientOrdinaryApplication>' +
+			'<ExternalConnection>true</ExternalConnection><ServerCall>' + serverCall + '</ServerCall>' +
+			'<ReturnValuesReuse>DontUse</ReturnValuesReuse></Properties></CommonModule></MetaDataObject>';
+		const context = contextFor(root);
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const options = ['codeStyle.projectRules', 'codeStyle.scanOnSave'];
+		const previous = options.map(option => cfg.inspect(option)?.globalValue);
+		const set = (index: number, value: unknown) => cfg.update(options[index], value, vscode.ConfigurationTarget.Global);
+		const runtime = metadataRuntime(root, jar);
+		let added = false, registration: vscode.Disposable | undefined, listen: vscode.Disposable | undefined;
+		try {
+			await fs.copyFile(fixturePath('workspace-templates', 'minimal-1c-project', 'packagedef'), path.join(root, 'packagedef'));
+			await fs.mkdir(path.dirname(file.fsPath), { recursive: true });
+			await fs.writeFile(file.fsPath, xml(false));
+			await fs.writeFile(config.fsPath, '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">' +
+				'<Configuration><Properties><Name>ScanOnSave</Name><ScriptVariant>English</ScriptVariant></Properties>' +
+				'<ChildObjects><CommonModule>' + name + '</CommonModule></ChildObjects></Configuration></MetaDataObject>');
+			await setTestFolders(index, 0, { uri: folder });
+			added = true;
+			await set(0, { [key]: { 'db-object-anyref-type': { enabled: false }, 'db-object-ref-non-ref-type': { enabled: false } } });
+			await set(1, true);
+			await refreshProjects();
+			registration = registerCodeStyleFeature(context);
+			const service = getCodeStyleService()!;
+			const target = new MetadataLeafTreeItem('main', 'modules', undefined, 'CommonModule', name,
+				path.relative(root, file.fsPath), undefined, root, context.extensionUri, config.fsPath, root).presentationTarget;
+			assert.ok(target);
+			const state = async () => savedPropertyDiagnostics(target, await persistedVersion(file.toString()))['commonModule.serverCall']?.state;
+			const read = async () => {
+				const result = await service.readIssueSnapshot(key);
+				assert.equal(result.status, 'ready', JSON.stringify(result));
+			};
+			const baseline = await service.scanProject(root);
+			assert.equal(baseline.status, 'completed', JSON.stringify(baseline));
+			assert.equal(await state(), 'valid');
+			await saveAndObserveBsl(service, file, xml(true));
+			await read();
+			assert.equal(await state(), 'error');
+			await saveAndObserveBsl(service, file, xml(false));
+			await read();
+			assert.equal(await state(), 'valid');
+			await set(1, false);
+			let scans = 0;
+			listen = service.onDidChangeScanState(scan => { if (scan.projectKey === key) { scans++; } });
+			await saveAndObserveBsl(service, file, xml(true));
+			assert.equal((await service.readIssueSnapshot(key)).status, 'error');
+			assert.equal(await state(), undefined);
+			assert.equal(scans, 0);
+		} finally {
+			listen?.dispose();
+			registration?.dispose();
+			for (const [index, value] of previous.entries()) { await set(index, value); }
+			runtime.mock.restore();
+			await stopMdSparrowResidents('now');
+			if (added) { await setTestFolders(index, 1); }
+			await cleanupTestWorkspace(root);
+		}
+	});
+
+	test('#87: MCP ждёт только затронутый проект при добавлении, перемещении и удалении выгрузки', async function () {
+		this.timeout(45_000);
+		const [a, b] = await Promise.all([environment(), environment()]);
+		const folders = [a, b].map(project => ({ uri: vscode.Uri.file(project.root) }));
+		const index = vscode.workspace.workspaceFolders!.length;
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const settings = ['codeStyle.projectRules', 'codeStyle.scanOnSave'];
+		const previous = settings.map(key => cfg.inspect(key)?.globalValue);
+		const set = (index: number, value: unknown) => cfg.update(settings[index], value, vscode.ConfigurationTarget.Global);
+		const context = contextFor(a.root);
+		let added = false, workspaceProjects: vscode.Disposable | undefined, service: CodeStyleService | undefined;
+		const id = 'layout-refresh-r87';
+		const ready = async (key: string) => {
+			const result = await service!.readIssueSnapshot(key);
+			assert.equal(result.status, 'ready', JSON.stringify(result));
+			return result;
+		};
+		const extra = vscode.Uri.file(path.join(a.root, 'extra'));
+		const renamed = vscode.Uri.file(path.join(a.root, 'renamed'));
+		const marker = vscode.Uri.joinPath(extra, 'Configuration.xml');
+		const relative = 'CommonModules/Added/Ext/Module.bsl';
+		const module = vscode.Uri.joinPath(extra, relative);
+		try {
+			for (const fixture of [a, b]) {
+				await fs.copyFile(fixturePath('workspace-templates', 'minimal-1c-project', 'packagedef'),
+					path.join(fixture.root, 'packagedef'));
+			}
+			await fs.mkdir(path.dirname(module.fsPath), { recursive: true });
+			await fs.writeFile(module.fsPath, '// Additional configuration\n');
+			await setTestFolders(index, 0, ...folders);
+			added = true;
+			registerProjectLayoutWatch(context);
+			workspaceProjects = initWorkspaceProjects(context);
+			await refreshProjects();
+			service = new CodeStyleService(context);
+			service.addUserRule(rule(id, { check: ({ target }) => [{
+				message: path.basename(vscode.Uri.parse(target.uri).fsPath),
+				location: { uri: target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } },
+			}] }));
+			const disabled = Object.fromEntries(service.listRules().filter(rule => rule.id !== id).map(rule => [rule.id, { enabled: false }]));
+			await set(0, { [a.project.key]: disabled, [b.project.key]: disabled });
+			await set(1, true);
+			for (const fixture of [a, b]) { assert.equal((await service.scanProject(fixture.root)).status, 'completed'); }
+			const unaffected = await ready(b.project.key);
+			const expected = (paths: readonly string[]) => paths.map(file => projectKeyOf(file)).sort();
+			const apply = async (action: (edit: vscode.WorkspaceEdit) => void) => {
+				const edit = new vscode.WorkspaceEdit();
+				action(edit);
+				assert.ok(await vscode.workspace.applyEdit(edit));
+			};
+			const steps = [
+				{ first: marker.fsPath, change: () => fs.copyFile(path.join(a.dir, 'Configuration.xml'), marker.fsPath), file: module },
+				{ first: extra.fsPath, change: () => apply(edit => edit.renameFile(extra, renamed)), file: vscode.Uri.joinPath(renamed, relative) },
+				{ first: renamed.fsPath, change: () => apply(edit => edit.deleteFile(renamed, { recursive: true })), file: undefined },
+			];
+			for (const { first, change, file } of steps) {
+				const before = await ready(a.project.key);
+				const signaled = deferred<{
+					affected: boolean | undefined;
+					other: boolean | undefined;
+					next: ReturnType<typeof ready>;
+				}>();
+				const signal = onDidInvalidateProjectLayout(paths => {
+					if (!paths?.some(changed => projectKeyOf(changed) === projectKeyOf(first))) { return; }
+					signal.dispose();
+					signaled.resolve({ affected: before.isCurrent?.(), other: unaffected.isCurrent?.(), next: ready(a.project.key) });
+				});
+				try {
+					await change();
+					const { affected, other, next } = await signaled.promise;
+					assert.equal(affected, false, first);
+					assert.equal(other, true, first);
+					const result = await next;
+					assert.notEqual(result.snapshot.revision, before.snapshot.revision);
+					assert.deepEqual(expected(result.snapshot.issues.map(issue => vscode.Uri.parse(issue.location.uri).fsPath)),
+						expected([vscode.Uri.parse(a.target.uri).fsPath, ...(file ? [file.fsPath] : [])]));
+					assert.equal((await ready(b.project.key)).snapshot.revision, unaffected.snapshot.revision);
+				} finally { signal.dispose(); }
+			}
+		} finally {
+			await service?.dispose();
+			workspaceProjects?.dispose();
+			for (const subscription of context.subscriptions) { subscription.dispose(); }
+			for (const [index, value] of previous.entries()) { await set(index, value); }
+			if (added) { await setTestFolders(index, folders.length); }
+			await Promise.all([a.cleanup(), b.cleanup()]);
+		}
+	});
+
 	test('ID-023-04-0006/0007/0009/0010/0011/0012: жизненный цикл актуальной выдачи', async function () {
 		this.timeout(45_000);
 		const folder = folderUri('standalone'), otherFolder = folderUri('minimal-1c-project');
@@ -280,7 +454,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
 			const observed = await ready();
 			await service['events']['changedFile'](file);
-			notifyProjectLayoutChanged({ projects: false, files: [file.fsPath] });
+			notifyProjectLayoutChanged({ projects: false }, [file.fsPath]);
 			assert.equal((await ready()).revision, observed.revision);
 			assert.equal(states.length, before);
 			assert.equal(current.revision, observed.revision);

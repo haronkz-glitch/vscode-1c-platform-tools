@@ -124,7 +124,24 @@ suite('Свойства узлов состава объекта', () => {
 		}) as typeof dto;
 		assert.strictEqual(next.attributes[0].synonym, 'Новое значение');
 		assert.deepStrictEqual(next.attributes[0].type, type);
-		assert.throws(() => applyChildNodeEdits(dto, 'attributes', 'Значение', { typeLength: '10' }), /Тип реквизита в файле изменился/);
+	});
+
+	test('#87: устаревшая длина пропускается для составного и одиночного нестрокового типа', () => {
+		for (const type of [
+			{ types: ['xs:string', 'xs:boolean'], typeSets: ['cfg:AnyIBRef'], typeIds: ['opaque'],
+				stringQualifiers: { length: 45, allowedLength: 'VARIABLE' } },
+			{ types: ['xs:decimal'], numberQualifiers: { digits: 10, fractionDigits: 2 } },
+		]) {
+			const dto = { attributes: [{ name: 'Значение', synonym: 'Было', type }] };
+			const skipped: (readonly string[])[] = [];
+			const save = (edits: Record<string, string>) => applyChildNodeEdits(dto, 'attributes', 'Значение', edits,
+				fields => skipped.push(fields));
+			assert.deepStrictEqual(save({ synonym: 'Стало', typeLength: '20' }),
+				{ attributes: [{ name: 'Значение', synonym: 'Стало', type }] });
+			assert.strictEqual(save({ typeLength: '20' }), dto);
+			assert.deepStrictEqual(skipped, [['typeLength'], ['typeLength']]);
+			assert.strictEqual(dto.attributes[0].synonym, 'Было');
+		}
 	});
 
 	test('палитра читает тип реквизита из выбранной табличной части', () => {

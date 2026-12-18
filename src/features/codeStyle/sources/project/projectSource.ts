@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { fileStatVersion } from '../../../../shared/fileVersion';
 import { sourceDirectory } from '../../../../shared/objectPaths';
 import {
-	externalDirectory, externalEntry, projectLayoutFailures, resolveProjectLayout, sameOrUnder, sourceEntry,
+	externalDirectory, externalEntry, resolveProjectLayout, sameOrUnder, sourceEntry,
 	type ExternalRoot, type SourceRoot,
 } from '../../../../shared/projectLayout';
 import {
@@ -50,9 +50,9 @@ export function settingsProjectForSelection(root: string, snapshot = projectsSna
 			? deepestProject(projects, root) : undefined);
 }
 
-async function knownProjects(): Promise<readonly KnownRoot[]> {
+async function knownProjects(waitForDiscovery = false): Promise<readonly KnownRoot[]> {
 	const snapshot = projectsSnapshot();
-	if (snapshot.complete) { return codeStyleProjectRoots(snapshot); }
+	if (snapshot.complete && !waitForDiscovery) { return codeStyleProjectRoots(snapshot); }
 	const [projects, candidates] = await Promise.all([listProjects(), listCandidates()]);
 	return codeStyleProjectRoots({ projects, candidates, complete: true });
 }
@@ -70,11 +70,9 @@ async function makeProject(ref: KnownRoot, known: readonly KnownRoot[]): Promise
 	const layout = await resolveProjectLayout(ref.root);
 	const rootConfiguration = ref.configuration;
 	const candidate = !('subProject' in ref);
-	const failures = projectLayoutFailures(layout);
 	const useFallback = rootConfiguration && (!layout.configuration || (candidate && !sameOrUnder(layout.configuration.dir, ref.root)));
 	return { key: projectKeyOf(ref.root), root: path.resolve(ref.root), candidate, excludedRoots,
-		layout: useFallback ? { ...layout, configuration: rootConfiguration } : layout,
-		...(failures.length && { layoutFailures: failures }) };
+		layout: useFallback ? { ...layout, configuration: rootConfiguration } : layout };
 }
 /** Never silently fall back to the active project or workspace folder. */
 export async function projectByExplicitRoot(root: string): Promise<ProjectRef | undefined> {
@@ -88,8 +86,8 @@ export async function projectsForWorkspace(): Promise<readonly ProjectRef[]> {
 }
 
 /** Exposes the discovered identities before their independent layouts finish resolving. */
-export async function workspaceProjectResolutions(): Promise<readonly { key: string; resolve(): Promise<ProjectRef> }[]> {
-	const known = await knownProjects();
+export async function workspaceProjectResolutions(waitForDiscovery = false): Promise<readonly { key: string; resolve(): Promise<ProjectRef> }[]> {
+	const known = await knownProjects(waitForDiscovery);
 	return known.map(ref => ({ key: projectKeyOf(ref.root), resolve: () => makeProject(ref, known) }));
 }
 

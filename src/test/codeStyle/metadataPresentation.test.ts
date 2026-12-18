@@ -24,9 +24,12 @@ import { withFacts, issuedTicket, environment, rule, token } from './helpers';
 import { buildCommonModuleEditTabs } from '../../features/metadata/metadataObjectEditSpec';
 import { paletteGroupsFromSpec } from '../../features/properties/propertyPaletteSpec';
 import { registerMetadataPaletteSource } from '../../features/properties/metadataPaletteSource';
-import { PropertyPaletteViewProvider } from '../../features/properties/propertyPaletteView';
+import { PropertyPaletteViewProvider, type PropertyPaletteState } from '../../features/properties/propertyPaletteView';
 import { loadPropertyWebviewHtml } from '../../features/properties/propertyWebviewHtml';
 import { metadataFileVersion, notifyMetadataFilesChanged, watchMetadataFile } from '../../features/metadata/metadataFileChanges';
+import { ensureMdSparrowRuntime } from '../../features/metadata/mdSparrowBootstrap';
+import { runMdSparrowParamsRead } from '../../features/metadata/mdSparrowParams';
+import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 
 suite('Code Style: отображение результатов', () => {
 	test('0025: открытый объект получает первую применимую проверку без перестроения дерева', async () => {
@@ -392,7 +395,126 @@ suite('Code Style: отображение результатов', () => {
 	test('дерево, поля и Problems обновляются при сохранении и инвалидации одного модуля', () => verifyMetadataPresentation(true));
 	test('дерево и поля обновляются при сохранении и инвалидации модуля при выключенной публикации', () => verifyMetadataPresentation());
 
-	test('возврат к скрытой палитре сразу снимает устаревший цвет, сохраняя строки и черновик', async () => {
+	test('#87: палитра записывает только применимые правки реквизита в XML', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); }
+		this.timeout(30_000);
+		const env = await environment();
+		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
+			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
+		const config = { 'components.path.metadataJar': jar, 'components.path.java': process.env.MD_SPARROW_JAVA ?? 'java' };
+		const original = vscode.workspace.getConfiguration;
+		const settings = mock.method(vscode.workspace, 'getConfiguration', (...args: Parameters<typeof original>) => {
+			const actual = original(...args);
+			return args[0] === '1c-platform-tools' ? { ...actual, get: (key: keyof typeof config, fallback?: unknown) =>
+				config[key] ?? actual.get(key, fallback) } : actual;
+		});
+		const warnings = mock.method(vscode.window, 'showWarningMessage', async () => undefined);
+		const xml = await fs.readFile(fixturePath('codeStyle', 'stored-field-types', 'task.xml'), 'utf8');
+		const qualified = '<v8:Type>xs:string</v8:Type><v8:StringQualifiers><v8:Length>30</v8:Length>' +
+			'<v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers>';
+		const initial = '<v8:Type>xs:boolean</v8:Type><v8:TypeSet>cfg:CatalogRef</v8:TypeSet>';
+		const file = await env.write('Tasks/Поручение.xml', xml.replace(initial, qualified));
+		const registration = registerCodeStyleFeature(context);
+		const owner = new MetadataLeafTreeItem('main', 'tasks', undefined, 'Task', 'Поручение',
+			path.relative(env.root, file), undefined, env.root, context.extensionUri, undefined, env.dir);
+		const item = new MetadataObjectNodeTreeItem('attribute', 'attribute', 'Основание', 'Основание', false, context.extensionUri, owner);
+		const selection = new vscode.EventEmitter<vscode.TreeViewSelectionChangeEvent<vscode.TreeItem>>();
+		const visibility = new vscode.EventEmitter<void>();
+		const closed = new vscode.EventEmitter<void>();
+		const projectChanges = new vscode.EventEmitter<unknown>();
+		const incoming = new vscode.EventEmitter<unknown>();
+		const outgoing = new vscode.EventEmitter<{
+			type: string; ok?: boolean; error?: string; editable?: boolean; state?: PropertyPaletteState;
+		}>();
+		const palette = new PropertyPaletteViewProvider(context.extensionUri);
+		const tree = new MetadataTreeDataProvider(context);
+		const subscriptions = registerMetadataPaletteSource({
+			context, metadataTreeProvider: tree, propertyPaletteProvider: palette,
+			metadataTreeView: { selection: [item], onDidChangeSelection: selection.event } as unknown as vscode.TreeView<vscode.TreeItem>,
+			projectChanges: projectChanges.event,
+		});
+		const next = (type: string) => new Promise<Parameters<typeof outgoing.fire>[0]>((resolve, reject) => {
+			const timer = setTimeout(() => { hook.dispose(); reject(new Error('Палитра не прислала ' + type)); }, 10_000);
+			const hook = outgoing.event(message => {
+				if (message.type !== type || (type === 'state' && message.editable !== true)) { return; }
+				clearTimeout(timer);
+				hook.dispose();
+				resolve(message);
+			});
+		});
+		const write = (edits: Record<string, string>) => {
+			const response = next('applied');
+			incoming.fire({ type: 'apply', edits });
+			return response;
+		};
+		const ready = () => next('state');
+		const view = {
+			visible: true, onDidChangeVisibility: visibility.event, onDidDispose: closed.event,
+			webview: { asWebviewUri: (uri: vscode.Uri) => uri, cspSource: 'test-resource:',
+				onDidReceiveMessage: incoming.event, postMessage: outgoing.fire.bind(outgoing) },
+		};
+		try {
+			assert.ok(owner.presentationTarget);
+			const opened = ready();
+			await palette.resolveWebviewView(view as unknown as vscode.WebviewView);
+			await opened;
+			const typeId = '<v8:TypeId>92fb25e9-5b34-4411-b876-cd83fa55a6e0</v8:TypeId>';
+			await fs.writeFile(file, xml.replace(initial, initial + typeId + qualified));
+			const runtime = await ensureMdSparrowRuntime(context);
+			const read = async () => {
+				const result = await runMdSparrowParamsRead(runtime,
+					{ op: 'cf-md-object-get', objectXml: file, schemaVersion: 'V2_21' }, { cwd: env.dir });
+				assert.equal(result.exitCode, 0, result.stderr);
+				return (JSON.parse(result.stdout) as { attributes: { name: string; synonym: string; type: unknown }[] })
+					.attributes.find(attribute => attribute.name === 'Основание')!;
+			};
+			const before = await read();
+			assert.deepEqual(before.type, {
+				types: ['xs:boolean', 'xs:string'],
+				typeSets: ['cfg:CatalogRef'],
+				typeIds: ['92fb25e9-5b34-4411-b876-cd83fa55a6e0'],
+				stringQualifiers: { length: '30', allowedLength: 'VARIABLE' },
+			});
+			const bytes = await fs.readFile(file);
+			const version = await persistedVersion(vscode.Uri.file(file).toString());
+			const skipped = await write({ typeLength: '40' });
+			assert.equal(skipped.ok, false);
+			assert.match(skipped.error ?? '', /Пропущены.*Длина/);
+			assert.deepEqual(await fs.readFile(file), bytes);
+			assert.equal(await persistedVersion(vscode.Uri.file(file).toString()), version);
+			assert.equal((await write({ synonym: 'Новый синоним', typeLength: '40' })).ok, true);
+			assert.match(String(warnings.mock.calls[0]?.arguments[0]), /Пропущены.*Длина/);
+			assert.deepEqual(await read(), { ...before, synonym: 'Новый синоним' });
+			assert.equal((await write({ synonym: 'Только синоним' })).ok, true);
+			assert.deepEqual(await read(), { ...before, synonym: 'Только синоним' });
+			assert.equal(warnings.mock.callCount(), 1);
+			const oldVersion = palette.diagnostics?.version;
+			assert.ok(oldVersion);
+			view.visible = false;
+			visibility.fire();
+			const saved = await fs.readFile(file, 'utf8');
+			await fs.writeFile(file, saved.replace('Только синоним', 'Изменено вне палитры'));
+			const reopening = ready();
+			view.visible = true;
+			visibility.fire();
+			const reopened = await reopening;
+			assert.notEqual(reopened.state?.diagnostics?.version, oldVersion);
+			assert.equal(reopened.state?.groups.flatMap(group => group.rows).find(row => row.key === 'synonym')?.value, 'Изменено вне палитры');
+		} finally {
+			closed.fire();
+			for (const disposable of [closed, selection, visibility, projectChanges, incoming, outgoing, ...subscriptions, registration]) {
+				disposable.dispose();
+			}
+			for (const disposable of context.subscriptions) { disposable.dispose(); }
+			settings.mock.restore();
+			warnings.mock.restore();
+			await stopMdSparrowResidents('now');
+			await env.cleanup();
+		}
+	});
+
+	test('возврат к скрытой палитре сразу снимает устаревший цвет', async () => {
 		const palette = new PropertyPaletteViewProvider(vscode.Uri.file(fixturePath('..', '..', '..')));
 		const visibility = new vscode.EventEmitter<void>();
 		const closed = new vscode.EventEmitter<void>();
@@ -457,7 +579,7 @@ suite('Code Style: отображение результатов', () => {
 	});
 
 	for (const palette of [false, true]) {
-		test(`${palette ? 'палитра' : 'вкладка'}: нативные контролы, синхронизация записи, фокус и черновик`, async function () {
+		test(`#87: ${palette ? 'палитра' : 'вкладка'} показывает диагностику, сохраняя значения и черновик`, async function () {
 			this.timeout(20000);
 			const extensionUri = vscode.Uri.file(fixturePath('..', '..', '..'));
 			const panel = vscode.window.createWebviewPanel('testMetadataDiagnostics', 'Тест свойств', vscode.ViewColumn.Active, {
@@ -470,7 +592,6 @@ suite('Code Style: отображение результатов', () => {
 				})) }));
 				const props = { internalName: 'Test', comment: '', commonModule: { server: true, serverCall: false,
 					global: false, client: false, returnValuesReuse: 'DONT_USE' } };
-				const saved = { ...props, commonModule: { ...props.commonModule, global: true, returnValuesReuse: 'DURING_REQUEST' } };
 				const target = { projectKey: 'project', uri: 'file:///one/Test.xml' };
 				const state = (dto: typeof props) => ({ title: 'Test', groups: paletteGroupsFromSpec(tabs, dto), diagnostics: { target, fields: {} } });
 				const model = { tabs: tabs.map(tab => ({ ...tab, render: 'edit' })), editable: { tabs, props }, objectType: 'CommonModule' };
@@ -479,9 +600,9 @@ suite('Code Style: отображение результатов', () => {
 				});
 				// Share the single VS Code bridge between the production renderer and the assertions.
 				const setup = `const testBridge = acquireVsCodeApi();
-					const saves = [];
+					const messages = [];
 					globalThis.acquireVsCodeApi = () => ({ ...testBridge, postMessage(message) {
-						if (message.type === 'apply' || message.type === 'save') saves.push(message);
+						messages.push(message);
 						testBridge.postMessage(message);
 					} });`;
 				const script = `
@@ -490,8 +611,7 @@ suite('Code Style: отображение результатов', () => {
 						const ensure = (ok, msg) => { if (!ok) throw new Error(msg); };
 						const target = ${JSON.stringify(target)};
 						const state = ${JSON.stringify(state(props))};
-						const saved = ${JSON.stringify(saved)};
-						const savedState = ${JSON.stringify(state(saved))};
+						const props = ${JSON.stringify(props)};
 						const palette = ${palette};
 						if (palette) send({ type: 'state', state, editable: true });
 						const attr = palette ? 'data-property-key' : 'data-path';
@@ -523,27 +643,25 @@ suite('Code Style: отображение результатов', () => {
 						send({type:'propertyDiagnostics', target, fields:{}});
 						ensure(!empty.dataset.codeStyle && !empty.title, 'исходное оформление');
 						if (!palette) ensure(label?.title === 'commonModule.serverCall', 'исходная подсказка названия свойства');
-						if (palette) send({type:'savedFieldValues', state: savedState});
-						else send({type:'savedFieldValues', props:saved});
 						fields['commonModule.global'] = bad;
 						send({type:'propertyDiagnostics', target, fields});
-						ensure(global.checked && global.dataset.codeStyle === 'error', 'сохранённый флажок');
-						ensure(reuse.value === 'DURING_REQUEST' && reuse.dataset.codeStyle === 'error', 'сохранённый список');
+						ensure(!global.checked && global.dataset.codeStyle === 'error', 'цвет не меняет флажок');
+						ensure(reuse.value === 'DONT_USE' && reuse.dataset.codeStyle === 'error', 'цвет не меняет значение списка');
 						ensure(control('comment') === comment && document.activeElement === comment && comment.value === 'Несохранённая правка', 'черновик и фокус');
 						reuse.focus();
 						ensure(getComputedStyle(reuse).outlineStyle !== 'none', 'видимый фокус списка');
-						reuse.value = 'DONT_USE';
+						reuse.value = 'DURING_REQUEST';
 						reuse.dispatchEvent(new Event('change'));
 						const edited = control('commonModule.returnValuesReuse');
 						ensure(!edited.dataset.codeStyle && !edited.title, 'изменённое поле');
-						edited.value = 'DURING_REQUEST';
+						edited.value = 'DONT_USE';
 						edited.dispatchEvent(new Event('change'));
 						ensure(control('commonModule.returnValuesReuse').title === issueTitle, 'возврат к сохранённому значению');
 						control('commonModule.serverCall').click();
 						ensure(control('commonModule.serverCall').checked && !control('commonModule.serverCall').dataset.codeStyle,
 							'изменённый флаг вне сохранённого результата');
 						send({ type: 'saveRequested' });
-						const write = saves.at(-1);
+						const write = messages.findLast(message => message.type === (palette ? 'apply' : 'save'));
 						ensure(palette ? write?.edits['commonModule.serverCall'] === 'true' : write?.payload.commonModule.serverCall === true,
 							'неверный флаг передан в штатное сохранение');
 						if (palette) {
@@ -554,6 +672,19 @@ suite('Code Style: отображение результатов', () => {
 							const locked = control('commonModule.serverCall');
 							ensure(locked.tagName === 'DIV' && locked.dataset.codeStyle === 'error' && locked.textContent === 'Нет'
 								&& getComputedStyle(locked).boxShadow !== 'none', 'контур значения только для чтения');
+						} else {
+							send({ type: 'saved', ok: false, error: 'проверка черновика' });
+							messages.length = 0;
+							send({ type: 'externalChange' });
+							send({ type: 'propertyDiagnostics', fields });
+							ensure(control('comment').value === 'Несохранённая правка', 'внешняя правка оставляет черновик');
+							ensure(!document.getElementById('externalChange').classList.contains('hidden'), 'предупреждение о конфликте');
+							ensure(!control('commonModule.global').dataset.codeStyle && !messages.length,
+								'устаревшие поля остаются без цвета и без фонового чтения');
+							send({ type: 'modelUpdated', props });
+							messages.length = 0;
+							send({ type: 'externalChange' });
+							ensure(messages.map(message => message.type).join(',') === 'reload', 'чистая карточка перечитана штатно');
 						}
 						testBridge.postMessage({ result:'ok' });
 					} catch (e) { testBridge.postMessage({ result: String(e.stack || e) }); }
