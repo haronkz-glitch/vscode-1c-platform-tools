@@ -33,11 +33,11 @@ import { logger } from '../../shared/logger';
 import { fileStatVersion } from '../../shared/fileVersion';
 import {
 	MetadataPaletteAdapter,
+	confirmMetadataPaletteVersion,
 	metadataChildPaletteTarget,
 	metadataPaletteDiagnostics,
 	type PalettePresentationTarget,
 } from '../codeStyle/presentation/metadataPaletteAdapter';
-import { metadataFileVersion } from '../metadata/metadataFileChanges';
 import { onDidChangeCurrentProject } from '../../shared/workspaceProjects';
 import { applyPaletteEdits, paletteGroupsFromSpec } from './propertyPaletteSpec';
 import { extendableOf, propertyStatesOf, withPropertyStates } from '../metadata/metadataObjectEditSpec';
@@ -68,7 +68,12 @@ const PALETTE_OWNER = 'metadataTree';
  * Ключ - путь и время правки файла, поэтому запись через палитру или конфигуратор сбрасывает кэш
  * сама собой. Помним один файл: выделение обычно и ходит по одному объекту.
  */
-const readCache = new Map<string, Record<string, unknown>>();
+interface PaletteRead {
+	readonly dto: Record<string, unknown>;
+	readonly version?: string;
+}
+
+const readCache = new Map<string, PaletteRead>();
 
 /** Свойства и состав объекта - два чтения на файл, плюс запас на соседние узлы дерева. */
 const READ_CACHE_LIMIT = 8;
@@ -76,11 +81,12 @@ const READ_CACHE_LIMIT = 8;
 /** Словарь значений перечислений зависит только от версии формата. */
 const enumsBySchema = new Map<string, Record<string, unknown>>();
 
-async function fileKey(filePath: string): Promise<string> {
+async function fileKey(filePath: string): Promise<{ key: string; version?: string }> {
 	try {
-		return `${filePath}|${fileStatVersion(await fs.stat(filePath, { bigint: true }))}`;
+		const version = fileStatVersion(await fs.stat(filePath, { bigint: true }));
+		return { key: `${filePath}|${version}`, version };
 	} catch {
-		return filePath;
+		return { key: filePath };
 	}
 }
 
@@ -383,9 +389,7 @@ function withLanguageOf(
 	return withEditLanguage(tabs, languageCode, localized);
 }
 
-interface ReadResult {
-	readonly version?: string;
-	readonly dto: Record<string, unknown>;
+interface ReadResult extends PaletteRead {
 	readonly tabs: readonly MetadataEditTabSpec[];
 	readonly schema: string;
 }
@@ -394,13 +398,12 @@ interface ReadResult {
 async function readProperties(
 	context: vscode.ExtensionContext,
 	target: PaletteTarget,
-	objectOverride?: Record<string, unknown>
+	objectOverride?: PaletteRead
 ): Promise<ReadResult> {
 	const schema = await mdSparrowSchemaFlagFromConfigurationXml(target.schemaFrom);
 	const runtime = await ensureMdSparrowRuntime(context);
 	await ensureMdObjectKindLabels(runtime, target.cwd);
-	const version = target.presentationTarget && await metadataFileVersion(target.filePath, true);
-	const dto = objectOverride ?? (await readJson(runtime, target.readOp, target, schema));
+	const { dto, version } = objectOverride ?? await readJsonEntry(runtime, target.readOp, target, schema);
 	if (target.readOp === 'cf-configuration-properties-get') {
 		// Ключи словаря перечислений идут с видом объекта, а пути полей конфигурации - без него.
 		const [enums, labels] = await Promise.all([
@@ -417,6 +420,7 @@ async function readProperties(
 			dto,
 			tabs: withLanguageOf(applyEnumDictionary(SOURCE_PROPERTIES_TABS, forConfiguration, labels), dto),
 			schema,
+			version,
 		};
 	}
 	if (target.child) {
@@ -464,22 +468,23 @@ async function readProperties(
 	return { dto, tabs, schema, version };
 }
 
-async function readJson(
+async function readJsonEntry(
 	runtime: Awaited<ReturnType<typeof ensureMdSparrowRuntime>>,
 	op: MdSparrowOp,
 	target: PaletteTarget,
 	schema: string
-): Promise<Record<string, unknown>> {
+): Promise<PaletteRead> {
 	if (op === 'cf-md-object-enums') {
 		const cached = enumsBySchema.get(schema);
 		if (cached) {
-			return cached;
+			return { dto: cached };
 		}
 	}
 	// Ссылочные типы принадлежат конфигурации целиком, а не файлу выделенного объекта
 	const forConfiguration = op === 'cf-list-ref-types';
 	const filePath = forConfiguration ? target.schemaFrom : target.filePath;
-	const key = `${await fileKey(filePath)}|${op}`;
+	const file = await fileKey(filePath);
+	const key = `${file.key}|${op}`;
 	const cached = readCache.get(key);
 	if (cached) {
 		return cached;
@@ -499,14 +504,23 @@ async function readJson(
 	const json = JSON.parse(result.stdout.trim()) as Record<string, unknown>;
 	if (op === 'cf-md-object-enums') {
 		enumsBySchema.set(schema, json);
-		return json;
+		return { dto: json };
 	}
+	// Свойства объекта переиспользуются для узлов состава, которым может требоваться индикация.
+	const version = op === 'cf-md-object-get' || (op === target.readOp && target.presentationTarget)
+		? await confirmMetadataPaletteVersion(filePath, file.version) : undefined;
+	const entry = { dto: json, version };
 	// Ключ несёт время правки файла, поэтому устаревшие записи не переиспользуются, а только копятся.
 	if (readCache.size >= READ_CACHE_LIMIT) {
 		readCache.delete(readCache.keys().next().value as string);
 	}
-	readCache.set(key, json);
-	return json;
+	readCache.set(key, entry);
+	return entry;
+}
+
+async function readJson(runtime: Awaited<ReturnType<typeof ensureMdSparrowRuntime>>, op: MdSparrowOp,
+	target: PaletteTarget, schema: string): Promise<Record<string, unknown>> {
+	return (await readJsonEntry(runtime, op, target, schema)).dto;
 }
 
 /**
@@ -548,12 +562,12 @@ async function writeProperties(
 	const runtime = await ensureMdSparrowRuntime(context);
 	let skippedNotice: string | undefined;
 	const next = target.child
-		? await childObjectDto(context, target, edits, (skipped, changed) => {
+		? (await childObjectDto(context, target, edits, (skipped, changed) => {
 			const fields = tabs.flatMap(tab => tab.groups.flatMap(group => group.fields));
 			const labels = skipped.map(key => fields.find(field => field.path === key)?.label ?? key);
 			skippedNotice = `Пропущены неприменимые правки типа реквизита (${labels.join(', ')}).`;
 			if (!changed) { throw new Error(skippedNotice); }
-		})
+		})).dto
 		: applyPaletteEdits(await readJson(runtime, target.readOp, target, schema), tabs, edits);
 	const written = await runMdSparrowParamsMutation(
 		runtime,
@@ -584,7 +598,7 @@ async function childObjectDto(
 	target: PaletteTarget,
 	edits: Readonly<Record<string, string>>,
 	onSkipped?: (fields: readonly string[], changed: boolean) => void
-): Promise<Record<string, unknown>> {
+): Promise<PaletteRead> {
 	const child = target.child;
 	const list = child ? childNodeDtoList(child.nodeKind) : undefined;
 	if (!child || !list) {
@@ -592,12 +606,12 @@ async function childObjectDto(
 	}
 	const schema = await mdSparrowSchemaFlagFromConfigurationXml(target.schemaFrom);
 	const runtime = await ensureMdSparrowRuntime(context);
-	const objectDto = await readJson(runtime, 'cf-md-object-get', target, schema);
+	const { dto: objectDto, version } = await readJsonEntry(runtime, 'cf-md-object-get', target, schema);
 	let skipped: readonly string[] | undefined;
 	const next = applyChildNodeEdits(objectDto, list, child.name, edits, fields => { skipped = fields; });
 	if (!next) {
 		throw new Error(`в объекте больше нет узла ${child.name}`);
 	}
 	if (skipped) { onSkipped?.(skipped, next !== objectDto); }
-	return next;
+	return { dto: next, version };
 }

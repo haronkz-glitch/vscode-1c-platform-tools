@@ -4,7 +4,7 @@ import * as vscode from 'vscode';
 import { objectFile } from '../../../../shared/objectPaths';
 import { externalEntry, sameOrUnder, sourceEntry } from '../../../../shared/projectLayout';
 import { matchesOriginal, ownership } from './composition/metadataLayers';
-import { loadProjectMetadataTree, MetadataTreeChangedError, type MetadataItemDto, type MetadataSourceDto } from '../../../metadata/metadataTreeService';
+import type { MetadataItemDto, MetadataSourceDto } from '../../../metadata/metadataTreeService';
 import type { MdSparrowParams } from '../../../metadata/mdSparrowParams';
 import { MetadataReads } from './metadataReads';
 import { sourceInputs, type Survey } from '../freshness/inputs';
@@ -30,6 +30,7 @@ import { QueryMetadataSource } from './queries/queryMetadataSource';
 import { metadataIdentifier } from '../../core/metadata/metadataPropertySelection';
 import { metadataTargets } from './metadataTargets';
 import { treeRoutes, treeScope, TreeValidationError } from './metadataTreeScope';
+import { MetadataTreeChangedError, readMetadataTreeInventory } from './metadataTreeInventory';
 
 type SurveyedInventory = SourceInventory & { readonly surveys?: ReadonlyMap<string, Survey> };
 type Candidate = ReturnType<PreparedProjectSources['resolve']>;
@@ -188,6 +189,9 @@ export class MetadataSourceProvider implements SourceProvider {
 		const { paths } = inputs;
 		const revision = this.inventoryRevision(project.key);
 		inputs.revision = () => this.inventoryRevision(project.key);
+		const current = (): void => {
+			if (revision !== this.inventoryRevision(project.key)) { throw new MetadataTreeChangedError(); }
+		};
 		const id = inputs.nextSurvey();
 		let selectedKeys = selection.sourceKeys && new Set(selection.sourceKeys);
 		const selected = paths.roots.filter(s => !selectedKeys || selectedKeys.has(s.key));
@@ -204,10 +208,9 @@ export class MetadataSourceProvider implements SourceProvider {
 			for (const route of routes) {
 				if (token.isCancellationRequested) { break; }
 				try {
-					const versions = new Map<string, string>();
 					const scope = await treeScope(project, route, paths);
 					if (token.isCancellationRequested) { break; }
-					const tree = await loadProjectMetadataTree(this.extensionContext, project.root, token, versions, scope);
+					const { tree, versions } = await readMetadataTreeInventory(this.extensionContext, project, scope, token, current);
 					const survey = { revision, id, versions, includes: scope.includes, excluded: scope.excluded };
 					for (const root of route.roots) { surveys.set(root.key, survey); }
 					for (const dto of tree.sources) { sources.push({ dto, base: scope.projectRoot, survey }); }
@@ -362,7 +365,12 @@ export class MetadataSourceProvider implements SourceProvider {
 			}, candidate);
 		}
 		await flush();
-		if (!interrupted && !token.isCancellationRequested && this.inventoryRevision(project.key) === revision) {
+		interrupted ||= token.isCancellationRequested;
+		if (this.inventoryRevision(project.key) !== revision) {
+			return { targets: [], revision: '', complete: false, errors: [{ code: 'sourceInventoryChanged',
+				message: new MetadataTreeChangedError().message, projectKey: project.key }] };
+		}
+		if (!interrupted) {
 			for (const root of selected) {
 				if ((inputs.surveys.get(root.key)?.id ?? 0) > id) { continue; }
 				const survey = surveys.get(root.key);

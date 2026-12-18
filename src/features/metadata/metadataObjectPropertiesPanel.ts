@@ -28,7 +28,7 @@ import {
 	type ModuleKind,
 } from '../../shared/objectPaths';
 import { ensureMdSparrowRuntime } from './mdSparrowBootstrap';
-import { metadataFileVersion, watchMetadataFile, type MetadataFileWatch } from './metadataFileChanges';
+import { metadataFileVersion, watchMetadataFile, type MetadataFileReadObserver, type MetadataFileWatch } from './metadataFileChanges';
 import { logger } from '../../shared/logger';
 import { mdSparrowSchemaFlagFromConfigurationXml } from './mdSparrowSchemaVersion';
 import {
@@ -2687,25 +2687,30 @@ async function openMetadataObjectPropertiesEditorInner(
 	const runtime = await ensureMdSparrowRuntime(context);
 	const editableType = normalizeMetadataObjectType(params.objectType ?? '');
 	const wantsCandidates = Boolean(params.cfgPath) && EDITABLE_CANDIDATE_TYPES.includes(editableType);
-	const diagnostics = await prepareMetadataPropertiesAdapter(params.presentationTarget, params.objectXmlFsPath);
-	const version = await metadataFileVersion(params.objectXmlFsPath);
-	const [propsResult, structureResult, candidates, enums] = await Promise.all([
-		runMdSparrowJson<MdObjectPropertiesDto>(
-			runtime,
-			{ op: 'cf-md-object-get', objectXml: params.objectXmlFsPath, schemaVersion: schema },
-			params.cwd
-		),
-		runMdSparrowJson<MdObjectStructureDto>(
-			runtime,
-			{ op: 'cf-md-object-structure-get', objectXml: params.objectXmlFsPath, schemaVersion: schema },
-			params.cwd
-		),
-		wantsCandidates
-			? loadEditCandidates(runtime, params, schema, editableType)
-			: Promise.resolve(EMPTY_CANDIDATES),
-		loadEnumDictionary(runtime, params.cwd, schema),
-		loadValueLabels(runtime, params.cwd),
-	]);
+	const diagnostics = prepareMetadataPropertiesAdapter(params.presentationTarget, params.objectXmlFsPath);
+	const read = async () => {
+		const version = await metadataFileVersion(params.objectXmlFsPath);
+		const results = await Promise.all([
+			runMdSparrowJson<MdObjectPropertiesDto>(
+				runtime,
+				{ op: 'cf-md-object-get', objectXml: params.objectXmlFsPath, schemaVersion: schema },
+				params.cwd
+			),
+			runMdSparrowJson<MdObjectStructureDto>(
+				runtime,
+				{ op: 'cf-md-object-structure-get', objectXml: params.objectXmlFsPath, schemaVersion: schema },
+				params.cwd
+			),
+			wantsCandidates
+				? loadEditCandidates(runtime, params, schema, editableType)
+				: Promise.resolve(EMPTY_CANDIDATES),
+			loadEnumDictionary(runtime, params.cwd, schema),
+			loadValueLabels(runtime, params.cwd),
+		]);
+		return { version, results };
+	};
+	const { version, results: [propsResult, structureResult, candidates, enums] } = await (diagnostics
+		? diagnostics.read(read, result => result.results[0].ok ? result.version : undefined) : read());
 	const subsystemNodes = await loadSubsystemNodes(runtime, params, schema);
 
 	const { propsDto, structureDto, warnings, fatalReason } = collectMetadataReadState(propsResult, structureResult);
@@ -2746,7 +2751,7 @@ async function openMetadataObjectPropertiesEditorInner(
 	});
 	registerFormPanel(panel);
 	trackOpenPanel('objectProperties', params.objectXmlFsPath, panel);
-	const attachedDiagnostics = diagnostics?.attach(panel);
+	diagnostics?.attach(panel);
 	panel.webview.onDidReceiveMessage(
 		async (msg: { type?: string } | null) => {
 			if (msg?.type === 'loadObjectRights') {
@@ -2758,7 +2763,7 @@ async function openMetadataObjectPropertiesEditorInner(
 	);
 
 	if (viewModel.editable) {
-		const watch = watchMetadataFile(params.objectXmlFsPath, version, undefined, attachedDiagnostics?.revisions);
+		const watch = watchMetadataFile(params.objectXmlFsPath, version, undefined, diagnostics?.check);
 		panel.onDidDispose(() => watch.dispose());
 		registerEditableSaveHandler(
 			context,
@@ -2771,7 +2776,7 @@ async function openMetadataObjectPropertiesEditorInner(
 			enums,
 			watch,
 			subsystems,
-			attachedDiagnostics?.onReadVersion
+			diagnostics?.read
 		);
 	}
 
@@ -3581,7 +3586,7 @@ function registerEditableSaveHandler(
 	enums: MetadataEnumDictionary,
 	watch: MetadataFileWatch,
 	subsystemsModel?: MetadataPanelSubsystemsModel,
-	onReadVersion?: (version: string) => void
+	observeRead?: MetadataFileReadObserver
 ): void {
 	const enqueue = params.enqueueMutation ?? (<T,>(fn: () => Promise<T>): Promise<T> => fn());
 	let saving = false;
@@ -3598,7 +3603,7 @@ function registerEditableSaveHandler(
 	watch.onDidChange(() => void panel.webview.postMessage({ type: 'externalChange' }));
 
 	/** Перечитывает объект и отдаёт модель странице; при неудаче возвращает причину. */
-	async function rereadAndPushModel(): Promise<string | undefined> {
+	async function readAndPushModel(): Promise<{ error?: string; content?: string }> {
 		const version = await watch.remember();
 		const [propsResult, structureResult, subsystemNodes] = await Promise.all([
 			runMdSparrowJson<MdObjectPropertiesDto>(
@@ -3614,7 +3619,7 @@ function registerEditableSaveHandler(
 			subsystemsModel ? loadSubsystemNodes(runtime, params, schema) : Promise.resolve(null),
 		]);
 		if (!propsResult.ok) {
-			return toUserFacingReadError(propsResult.error).slice(0, ERR_PREVIEW);
+			return { error: toUserFacingReadError(propsResult.error).slice(0, ERR_PREVIEW) };
 		}
 		const structureDto = structureResult.ok ? structureResult.value : null;
 		const subsystems = buildSubsystemsModel(subsystemNodes, params, propsResult.value, structureDto);
@@ -3659,8 +3664,12 @@ function registerEditableSaveHandler(
 			origin: vm.origin,
 			tabsChanged: true,
 		});
-		onReadVersion?.(version);
-		return undefined;
+		return { content: version };
+	}
+
+	async function rereadAndPushModel(): Promise<string | undefined> {
+		const result = await (observeRead ? observeRead(readAndPushModel, value => value.content) : readAndPushModel());
+		return result.error;
 	}
 
 	/**
@@ -3677,7 +3686,8 @@ function registerEditableSaveHandler(
 			return;
 		}
 		// Отсутствие файла тоже версия: вернувшийся файл снова будит панель
-		await watch.remember();
+		if (observeRead) { await observeRead(() => watch.remember(), () => undefined); }
+		else { await watch.remember(); }
 		const move = watch.moved();
 		if (move && (!move.to || (await fileExists(move.to)))) {
 			panel.dispose();

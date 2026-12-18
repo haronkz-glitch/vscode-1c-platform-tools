@@ -69,63 +69,55 @@ export async function sourceRoots(workspaceRoot: string): Promise<string[]> {
 	return [...new Set([...sources, ...externals])];
 }
 
-/** Описание на диске: путь, размер и время изменения. */
-type Descriptor = readonly [file: string, version: string];
-export interface FingerprintScope {
-	readonly roots: readonly string[];
-	includes(root: string, file: string): boolean;
-}
-
 /**
  * Описания в каталоге и ниже: каталоги читаются пачками, порядок в ответе не важен.
- *
- * @param root - Каталог исходного кода
  */
-async function descriptorsIn(root: string, token?: vscode.CancellationToken, scope?: FingerprintScope): Promise<Descriptor[]> {
-	const found: Descriptor[] = [];
+export async function walkDescriptorFiles(root: string, visit: (file: string) => Promise<void>, options?: {
+	include(file: string, entry: Dirent): boolean;
+	check(): void;
+	onDirectoryError(error: unknown): void;
+}): Promise<void> {
 	let level = [root];
 	while (level.length > 0) {
 		const next: string[] = [];
 		for (let start = 0; start < level.length; start += WALK_WIDTH) {
-			if (token?.isCancellationRequested) { throw new vscode.CancellationError(); }
+			options?.check();
 			await Promise.all(
 				level.slice(start, start + WALK_WIDTH).map(async (directory) => {
 					let entries: Dirent[];
 					try {
 						entries = await fs.readdir(directory, { withFileTypes: true });
 					} catch (error) {
-						if (scope) { throw error; }
+						options?.onDirectoryError(error);
 						return;
 					}
 					const files: string[] = [];
 					for (const entry of entries) {
 						const file = path.join(directory, entry.name);
-						if (scope && !scope.includes(root, file)) { continue; }
-						if (scope && entry.isSymbolicLink()) {
-							throw new Error('Не удалось подтвердить состав дерева метаданных через ссылку: ' + file);
-						}
+						if (options && !options.include(file, entry)) { continue; }
 						if (entry.isDirectory()) {
 							next.push(file);
 						} else if (entry.isFile() && DESCRIPTOR_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
 							files.push(file);
 						}
 					}
-					await Promise.all(
-						files.map(async (file) => {
-							try {
-								const stat = await fs.stat(file, { bigint: true });
-								found.push([file, fileStatVersion(stat)]);
-							} catch (error) {
-								if (scope) { throw error; }
-								/* файл исчез между обходом и чтением: отпечаток изменится при следующем обходе */
-							}
-						})
-					);
+					await Promise.all(files.map(visit));
 				})
 			);
 		}
 		level = next;
 	}
+}
+
+async function descriptorsIn(root: string, versionOf: (file: string) => Promise<string>): Promise<Array<readonly [file: string, version: string]>> {
+	const found: Array<readonly [string, string]> = [];
+	await walkDescriptorFiles(root, async (file) => {
+		try {
+			found.push([file, await versionOf(file)]);
+		} catch {
+			/* файл исчез между обходом и чтением: отпечаток изменится при следующем обходе */
+		}
+	});
 	return found;
 }
 
@@ -135,19 +127,23 @@ async function descriptorsIn(root: string, token?: vscode.CancellationToken, sco
  * @param workspaceRoot - Корень рабочей области
  * @param salt - Что ещё меняет ответ: версия md-sparrow, параметры запроса
  */
-export async function sourceFingerprint(workspaceRoot: string, salt: readonly string[],
-	versions?: Map<string, string>, token?: vscode.CancellationToken, scope?: FingerprintScope): Promise<string> {
+export async function sourceFingerprint(workspaceRoot: string, salt: readonly string[]): Promise<string> {
+	const roots = await sourceRoots(workspaceRoot);
+	const descriptors = (await Promise.all(roots.map(root => descriptorsIn(root, async file => {
+		const { size, mtimeMs } = await fs.stat(file);
+		return `${size}|${mtimeMs}`;
+	})))).flat();
+	return descriptorFingerprint(salt, descriptors.map(
+		([file, version]) => `${path.relative(workspaceRoot, file).split(path.sep).join('/')}|${version}`
+	));
+}
+
+export function descriptorFingerprint(salt: readonly string[], lines: string[]): string {
 	const hash = createHash('sha256');
 	hash.update(`v${CACHE_FORMAT_VERSION}`);
 	for (const item of salt) {
 		hash.update(`\n${item}`);
 	}
-	const roots = scope?.roots ?? await sourceRoots(workspaceRoot);
-	const descriptors = (await Promise.all(roots.map((root) => descriptorsIn(root, token, scope)))).flat();
-	const lines = descriptors.map(([file, version]) => {
-		versions?.set(directoryKey(file), version);
-		return `${path.relative(workspaceRoot, file).split(path.sep).join('/')}|${version}`;
-	});
 	// Порядок обхода зависит от планировщика, а отпечаток от него зависеть не должен
 	lines.sort();
 	for (const line of lines) {
@@ -187,32 +183,22 @@ export async function fileFingerprint(
 	salt: readonly string[],
 	directories: readonly string[] = []
 ): Promise<string> {
-	const hash = createHash('sha256');
-	hash.update(`v${CACHE_FORMAT_VERSION}`);
-	for (const item of salt) {
-		hash.update(`\n${item}`);
-	}
+	const versionOf = async (file: string) => fileStatVersion(await fs.stat(file, { bigint: true }));
 	const stats = await Promise.all(
 		files.map(async (file) => {
 			try {
-				const stat = await fs.stat(file, { bigint: true });
-				return `${file}|${fileStatVersion(stat)}`;
+				return `${file}|${await versionOf(file)}`;
 			} catch {
 				return `${file}|нет`;
 			}
 		})
 	);
-	for (const directory of await Promise.all(directories.map((dir) => descriptorsIn(dir)))) {
+	for (const directory of await Promise.all(directories.map(dir => descriptorsIn(dir, versionOf)))) {
 		for (const [file, version] of directory) {
 			stats.push(`${file}|${version}`);
 		}
 	}
-	// Каталоги обходятся параллельно, а отпечаток от порядка зависеть не должен
-	stats.sort();
-	for (const line of stats) {
-		hash.update(`\n${line}`);
-	}
-	return hash.digest('hex');
+	return descriptorFingerprint(salt, stats);
 }
 
 /**

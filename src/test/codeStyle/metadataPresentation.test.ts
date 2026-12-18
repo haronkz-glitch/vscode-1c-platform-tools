@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
@@ -15,12 +15,12 @@ import { getCodeStyleService, registerCodeStyleFeature } from '../../features/co
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, keyOfPath, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { storedFieldTypeKey } from '../../features/codeStyle/core/metadata/metadataPropertyKeys';
 import { sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { withFacts, issuedTicket, environment, rule, token } from './helpers';
+import { withFacts, issuedTicket, environment, rule, token, deferred, within } from './helpers';
 import { buildCommonModuleEditTabs } from '../../features/metadata/metadataObjectEditSpec';
 import { paletteGroupsFromSpec } from '../../features/properties/propertyPaletteSpec';
 import { registerMetadataPaletteSource } from '../../features/properties/metadataPaletteSource';
@@ -282,7 +282,10 @@ suite('Code Style: отображение результатов', () => {
 				postMessage: (message: unknown) => { tabMessages.push(message); return Promise.resolve(true); },
 			},
 		} as unknown as vscode.WebviewPanel;
-		const tabDiagnostics = (await prepareMetadataPropertiesAdapter(target, uri.fsPath))!.attach(tab);
+		const tabDiagnostics = prepareMetadataPropertiesAdapter(target, uri.fsPath)!;
+		const readTab = () => tabDiagnostics.read(() => metadataFileVersion(uri.fsPath), content => content);
+		await readTab();
+		tabDiagnostics.attach(tab);
 		const tabMessage = () => tabMessages.at(-1);
 		try {
 			store.setRuleRevisions(env.project.key, { [ruleId]: settings.revision });
@@ -367,13 +370,55 @@ suite('Code Style: отображение результатов', () => {
 			assert.equal(valid.fields[fields[1]].state, 'valid');
 			assert.deepEqual(problems(), []);
 			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
-			tabDiagnostics.onReadVersion(valid.sourceVersion!);
+			await readTab();
 			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: valid.fields });
+			// Штатный хеш прочитан до параллельной правки, даже если новые байты уже проверены.
+			await tabDiagnostics.read(async () => {
+				const content = await metadataFileVersion(uri.fsPath);
+				await fs.appendFile(uri.fsPath, '\n');
+				assert.ok(await store.commit(await ticket(3), [], fields));
+				return content;
+			}, content => content);
+			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
+			const stat = fs.stat;
+			const invalidStat = mock.method(fs, 'stat', async (...args: Parameters<typeof stat>) => {
+				if (keyOfPath(String(args[0])) === keyOfPath(uri.fsPath)) { throw new Error('Нет доступа к ревизии'); }
+				return stat(...args);
+			});
+			try {
+				assert.equal(await readTab(), await metadataFileVersion(uri.fsPath));
+				assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
+			} finally { invalidStat.mock.restore(); }
+			await readTab();
+			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: valid.fields });
+			let observed = deferred<void>();
+			const watch = watchMetadataFile(uri.fsPath, await metadataFileVersion(uri.fsPath), 10, async (read, contentOf) => {
+				const value = await tabDiagnostics.check(read, contentOf);
+				observed.resolve();
+				return value;
+			});
+			let externalChanges = 0;
+			watch.onDidChange(() => externalChanges++);
+			try {
+				await fs.utimes(uri.fsPath, new Date(), new Date(Date.now() + 2000));
+				assert.ok(await store.commit(await ticket(4), [], fields));
+				notifyMetadataFilesChanged([uri.fsPath]);
+				await within(observed.promise);
+				assert.equal(externalChanges, 0);
+				assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: valid.fields });
+				observed = deferred<void>();
+				await fs.appendFile(uri.fsPath, '<!-- external modification -->');
+				assert.ok(await store.commit(await ticket(5), [], fields));
+				notifyMetadataFilesChanged([uri.fsPath]);
+				await within(observed.promise);
+				assert.equal(externalChanges, 1);
+				assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
+			} finally { watch.dispose(); }
 			tabMessages.length = 0;
 			tabClosed.fire();
 			tabInput.fire({ type: 'ready' });
 			store.removeUri(uri.toString());
-			tabDiagnostics.onReadVersion(tabDiagnostics.revisions.known);
+			await readTab();
 			assert.deepEqual(tabMessages, []);
 			assert.equal(tree.getTreeItem(module).iconPath, module.iconPath);
 			assert.deepEqual(metadataPresentation(target).fields, {});
@@ -419,6 +464,9 @@ suite('Code Style: отображение результатов', () => {
 		const owner = new MetadataLeafTreeItem('main', 'tasks', undefined, 'Task', 'Поручение',
 			path.relative(env.root, file), undefined, env.root, context.extensionUri, undefined, env.dir);
 		const item = new MetadataObjectNodeTreeItem('attribute', 'attribute', 'Основание', 'Основание', false, context.extensionUri, owner);
+		const neutralOwner = new MetadataLeafTreeItem('main', 'tasks', undefined, 'Task', 'Поручение',
+			path.relative(env.root, file), 'ADOPTED', env.root, context.extensionUri, undefined, env.dir);
+		let selected = new MetadataObjectNodeTreeItem('neutral', 'attribute', 'Основание', 'Основание', false, context.extensionUri, neutralOwner);
 		const selection = new vscode.EventEmitter<vscode.TreeViewSelectionChangeEvent<vscode.TreeItem>>();
 		const visibility = new vscode.EventEmitter<void>();
 		const closed = new vscode.EventEmitter<void>();
@@ -431,7 +479,7 @@ suite('Code Style: отображение результатов', () => {
 		const tree = new MetadataTreeDataProvider(context);
 		const subscriptions = registerMetadataPaletteSource({
 			context, metadataTreeProvider: tree, propertyPaletteProvider: palette,
-			metadataTreeView: { selection: [item], onDidChangeSelection: selection.event } as unknown as vscode.TreeView<vscode.TreeItem>,
+			metadataTreeView: { get selection() { return [selected]; }, onDidChangeSelection: selection.event } as unknown as vscode.TreeView<vscode.TreeItem>,
 			projectChanges: projectChanges.event,
 		});
 		const next = (type: string) => new Promise<Parameters<typeof outgoing.fire>[0]>((resolve, reject) => {
@@ -449,6 +497,17 @@ suite('Code Style: отображение результатов', () => {
 			return response;
 		};
 		const ready = () => next('state');
+		const select = async (leaf: typeof selected) => {
+			const response = ready();
+			selected = leaf;
+			selection.fire({ selection: [selected] });
+			return (await response).state!;
+		};
+		const preview = async () => {
+			const response = next('rebuilt');
+			incoming.fire({ type: 'preview', edits: { synonym: 'Предпросмотр' } });
+			return (await response).state!;
+		};
 		const view = {
 			visible: true, onDidChangeVisibility: visibility.event, onDidDispose: closed.event,
 			webview: { asWebviewUri: (uri: vscode.Uri) => uri, cspSource: 'test-resource:',
@@ -456,9 +515,69 @@ suite('Code Style: отображение результатов', () => {
 		};
 		try {
 			assert.ok(owner.presentationTarget);
+			assert.equal(neutralOwner.presentationTarget, undefined);
+			const expectedVersion = await persistedVersion(owner.presentationTarget.uri);
 			const opened = ready();
 			await palette.resolveWebviewView(view as unknown as vscode.WebviewView);
-			await opened;
+			assert.equal((await opened).state?.diagnostics, undefined);
+			const stat = mock.method(fs, 'stat');
+			try {
+				const hit = await select(item);
+				assert.equal(hit.diagnostics?.version, expectedVersion);
+				assert.equal((await preview()).diagnostics?.version, expectedVersion);
+				assert.equal(stat.mock.calls.filter(call => keyOfPath(String(call.arguments[0])) === keyOfPath(file) && call.arguments[1]?.bigint).length, 6,
+					'на попадании и предпросмотре штатные ключи DTO, подписей и ссылочных типов');
+			} finally { stat.mock.restore(); }
+			const service = getCodeStyleService()!;
+			const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
+			const ruleId = 'db-object-anyref-type';
+			const settingsRevision = service.getSettings(env.root)!.rules[ruleId].revision;
+			const diagnosticTarget = metadataChildPaletteTarget(owner.presentationTarget, item)!;
+			const propertyKey = diagnosticTarget.propertyKey!;
+			await fs.utimes(file, new Date(), new Date(Date.now() + 2000));
+			const colorVersion = await persistedVersion(owner.presentationTarget.uri);
+			const target = { ...env.target, ...diagnosticTarget, sourceKind: 'metadata' as const };
+			store.setRuleRevisions(env.project.key, { [ruleId]: settingsRevision });
+			const issue = { ...env.issue('color', ruleId), ...target, area: 'metadata' as const, category: 'performance' as const,
+				severity: 'error' as const, location: { ...env.issue().location, uri: target.uri },
+				propertyFindings: [{ propertyKey, message: 'Неверный тип' }] };
+			assert.ok(await store.commit(issuedTicket(store, { ...await env.ticket(1, ruleId), target, settingsRevision,
+				sourceVersion: colorVersion, area: issue.area, category: issue.category, severity: issue.severity,
+				ruleDefinitionRevision: rules.revisionOf(ruleId)! }), [issue], [propertyKey]));
+			const miss = (await select(item)).diagnostics;
+			assert.equal(miss?.version, colorVersion);
+			assert.equal(miss?.fields.typeSingle.state, 'error');
+			assert.deepEqual((await select(item)).diagnostics, miss);
+			assert.deepEqual((await preview()).diagnostics, miss);
+			const originalStat = fs.stat;
+			const failingStat = mock.method(fs, 'stat', async (...args: Parameters<typeof originalStat>) => {
+				if (keyOfPath(String(args[0])) === keyOfPath(file) && args[1]?.bigint) { throw new Error('Нет файловой ревизии'); }
+				return originalStat(...args);
+			});
+			try {
+				const fallback = await select(item);
+				assert.equal(fallback.diagnostics?.version, undefined);
+				assert.deepEqual(fallback.diagnostics?.fields, {});
+				assert.equal((await preview()).diagnostics?.version, undefined);
+			} finally { failingStat.mock.restore(); }
+			await fs.writeFile(file, xml.replace(initial, qualified).replace('Основание', 'Внешнее'));
+			// Штатный ключ уже снят, а содержимое успело измениться до возврата DTO.
+			let changedDuringRead = false;
+			const racingStat = mock.method(fs, 'stat', async (...args: Parameters<typeof originalStat>) => {
+				const revision = await originalStat(...args);
+				if (!changedDuringRead && keyOfPath(String(args[0])) === keyOfPath(file) && args[1]?.bigint) {
+					changedDuringRead = true;
+					await fs.writeFile(file, xml.replace(initial, qualified));
+				}
+				return revision;
+			});
+			try {
+				const racing = await select(item);
+				assert.ok(changedDuringRead);
+				assert.equal(racing.diagnostics?.version, undefined);
+				assert.deepEqual(racing.diagnostics?.fields, {});
+			} finally { racingStat.mock.restore(); }
+			assert.equal((await select(item)).diagnostics?.version, await persistedVersion(owner.presentationTarget.uri));
 			const typeId = '<v8:TypeId>92fb25e9-5b34-4411-b876-cd83fa55a6e0</v8:TypeId>';
 			await fs.writeFile(file, xml.replace(initial, initial + typeId + qualified));
 			const runtime = await ensureMdSparrowRuntime(context);
@@ -483,7 +602,10 @@ suite('Code Style: отображение результатов', () => {
 			assert.match(skipped.error ?? '', /Пропущены.*Длина/);
 			assert.deepEqual(await fs.readFile(file), bytes);
 			assert.equal(await persistedVersion(vscode.Uri.file(file).toString()), version);
-			assert.equal((await write({ synonym: 'Новый синоним', typeLength: '40' })).ok, true);
+			const applied = await write({ synonym: 'Новый синоним', typeLength: '40' });
+			assert.equal(applied.ok, true);
+			assert.equal(applied.state?.diagnostics?.version, await persistedVersion(owner.presentationTarget.uri));
+			assert.notEqual(applied.state?.diagnostics?.version, version);
 			assert.match(String(warnings.mock.calls[0]?.arguments[0]), /Пропущены.*Длина/);
 			assert.deepEqual(await read(), { ...before, synonym: 'Новый синоним' });
 			assert.equal((await write({ synonym: 'Только синоним' })).ok, true);
@@ -501,6 +623,26 @@ suite('Code Style: отображение результатов', () => {
 			const reopened = await reopening;
 			assert.notEqual(reopened.state?.diagnostics?.version, oldVersion);
 			assert.equal(reopened.state?.groups.flatMap(group => group.rows).find(row => row.key === 'synonym')?.value, 'Изменено вне палитры');
+			const fixedTime = new Date('2025-11-12T10:00:00.000Z');
+			await fs.utimes(file, fixedTime, fixedTime);
+			const baseline = await select(item);
+			assert.equal(baseline.diagnostics?.version, await persistedVersion(owner.presentationTarget.uri));
+			const baselineStat = await fs.stat(file);
+			const content = await fs.readFile(file, 'utf8');
+			await fs.writeFile(file, content.replace('Изменено вне палитры', 'Обновлено из палитры'));
+			await fs.utimes(file, fixedTime, fixedTime);
+			const rewrittenStat = await fs.stat(file);
+			assert.equal(rewrittenStat.size, baselineStat.size);
+			assert.equal(rewrittenStat.mtimeMs, baselineStat.mtimeMs);
+			const rewrittenVersion = await persistedVersion(owner.presentationTarget.uri);
+			assert.notEqual(rewrittenVersion, baseline.diagnostics?.version);
+			const rewritten = await select(item);
+			const synonym = rewritten.groups.flatMap(group => group.rows).find(row => row.key === 'synonym')?.value;
+			if (synonym === 'Изменено вне палитры') {
+				assert.notEqual(rewritten.diagnostics?.version, rewrittenVersion, 'старая DTO не получает ревизию изменённого файла');
+			} else {
+				assert.equal(synonym, 'Обновлено из палитры');
+			}
 		} finally {
 			closed.fire();
 			for (const disposable of [closed, selection, visibility, projectChanges, incoming, outgoing, ...subscriptions, registration]) {
@@ -540,41 +682,6 @@ suite('Code Style: отображение результатов', () => {
 			closed.fire();
 			visibility.dispose();
 			closed.dispose();
-		}
-	});
-
-	test('смена времени и запись тех же байтов обновляют цвета без перечитывания и предупреждения о конфликте', async () => {
-		const env = await environment();
-		const file = await env.write('CommonModules/Test.xml', '<CommonModule/>');
-		const before = await metadataFileVersion(file, true);
-		let received: (revision: string) => void = () => undefined;
-		const watch = watchMetadataFile(file, await metadataFileVersion(file), 10, {
-			known: before, onIdenticalContent: version => received(version),
-		});
-		let contentChanges = 0;
-		watch.onDidChange(() => contentChanges++);
-		try {
-			for (const save of [
-				() => fs.utimes(file, new Date(), new Date(Date.now() + 2000)),
-				() => fs.writeFile(file, '<CommonModule/>'),
-			]) {
-				const updated = new Promise<string>(resolve => { received = resolve; });
-				await save();
-				notifyMetadataFilesChanged([file]);
-				const after = await updated;
-				assert.notEqual(after, before);
-				assert.equal(after, await persistedVersion(vscode.Uri.file(file).toString()));
-				assert.equal(contentChanges, 0);
-			}
-			const changed = new Promise<void>(resolve => watch.onDidChange(resolve));
-			await fs.writeFile(file, '<CommonModule changed="true"/>');
-			notifyMetadataFilesChanged([file]);
-			await changed;
-			assert.equal(contentChanges, 1);
-			assert.equal(await watch.remember(), await persistedVersion(vscode.Uri.file(file).toString()));
-		} finally {
-			watch.dispose();
-			await env.cleanup();
 		}
 	});
 

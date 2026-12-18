@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
-import { metadataFileVersion } from '../../metadata/metadataFileChanges';
+import type { MetadataFileReadObserver } from '../../metadata/metadataFileChanges';
 import { isStoredFieldCollection, storedFieldTypeKey } from '../core/metadata/metadataPropertyKeys';
 import { canonicalFileUri, targetKeyOf } from '../core/identity';
+import { persistedVersion } from '../core/sourceVersion';
 import {
 	affectsPropertyDiagnostics, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
 	type PresentationTarget,
@@ -31,30 +32,46 @@ export function metadataStructurePropertyKeys(collection: string, names: string[
 }
 
 interface MetadataPropertiesAdapter {
-	attach(panel: vscode.WebviewPanel): {
-		readonly revisions: { known: string; onIdenticalContent(revision: string): void };
-		onReadVersion(revision: string): void;
-	};
+	readonly read: MetadataFileReadObserver;
+	readonly check: MetadataFileReadObserver;
+	attach(panel: vscode.WebviewPanel): void;
 }
 
 /** Запоминает ревизию до чтения свойств и связывает диагностику с открытой вкладкой. */
-export async function prepareMetadataPropertiesAdapter(owner: PresentationTarget | undefined, file: string): Promise<MetadataPropertiesAdapter | undefined> {
+export function prepareMetadataPropertiesAdapter(owner: PresentationTarget | undefined, file: string): MetadataPropertiesAdapter | undefined {
 	if (!owner) { return undefined; }
 	// The editor follows an object renamed inside its source.
 	const target = withMetadataSource(owner, { ...owner, uri: canonicalFileUri(vscode.Uri.file(file).toString()),
 		targetKey: targetKeyOf({ key: owner.sourceKey }, 'metadata', file) });
-	const initialRevision = await metadataFileVersion(file, true);
+	let displayedVersion: string | undefined;
+	let displayedContent: string | undefined;
+	let sequence = 0;
+	let publish: (() => void) | undefined;
+	const captureVersion = () => persistedVersion(target.uri, true).catch(() => undefined);
+	const observe = (replacesSnapshot: boolean): MetadataFileReadObserver => async (read, contentOf) => {
+		const operation = ++sequence;
+		const before = await captureVersion();
+		const value = await read();
+		const content = contentOf(value);
+		const matches = content && (replacesSnapshot || content === displayedContent);
+		const version = matches && before && before === await captureVersion() ? before : undefined;
+		if (operation === sequence) {
+			if (replacesSnapshot) { displayedContent = version ? content : undefined; }
+			displayedVersion = version;
+			publish?.();
+		}
+		return value;
+	};
 	return {
+		read: observe(true),
+		check: observe(false),
 		attach(panel) {
-			let displayedVersion = initialRevision;
-			let closed = false;
 			const send = (): void => {
-				if (!closed) {
-					void panel.webview.postMessage({
-						type: 'propertyDiagnostics', fields: savedPropertyDiagnostics(target, displayedVersion),
-					});
-				}
+				void panel.webview.postMessage({
+					type: 'propertyDiagnostics', fields: savedPropertyDiagnostics(target, displayedVersion),
+				});
 			};
+			publish = send;
 			const subscriptions = vscode.Disposable.from(
 				onMetadataPresentationChange((uris, projects) => {
 					if (affectsPropertyDiagnostics(target, uris, projects)) {
@@ -68,14 +85,9 @@ export async function prepareMetadataPropertiesAdapter(owner: PresentationTarget
 				})
 			);
 			panel.onDidDispose(() => {
-				closed = true;
+				publish = undefined;
 				subscriptions.dispose();
 			});
-			const onReadVersion = (revision: string): void => {
-				displayedVersion = revision;
-				send();
-			};
-			return { revisions: { known: initialRevision, onIdenticalContent: onReadVersion }, onReadVersion };
 		},
 	};
 }

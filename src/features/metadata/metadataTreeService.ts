@@ -4,18 +4,15 @@
  */
 
 import * as path from 'node:path';
-import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
-import { clearMdSparrowJarCache, ensureMdSparrowRuntime } from './mdSparrowBootstrap';
+import { clearMdSparrowJarCache, ensureMdSparrowRuntime, type MdSparrowRuntime } from './mdSparrowBootstrap';
 import { isMdSparrowUnknownCommandError, MdSparrowOutdatedError } from './mdSparrowErrors';
 import { logger } from '../../shared/logger';
-import { detectedSourceDirs, type SourceDirs } from '../../shared/sourcePaths';
+import { detectedSourceDirs } from '../../shared/sourcePaths';
 import { runMdSparrowParamsRead, supportEnabled, type MdSparrowParams } from './mdSparrowParams';
-import { cacheFilePath, readCachedEntry, runtimeSalt, sourceFingerprint, writeCached, type FingerprintScope } from './mdSparrowCache';
+import { cacheFilePath, readCachedEntry, runtimeSalt, sourceFingerprint, writeCached } from './mdSparrowCache';
 
 const log = logger.scope('metadata');
-
-export class MetadataTreeChangedError extends Error {}
 
 /** Контракт с md-sparrow {@link io.github.yellowhammer.designerxml.cf.ProjectMetadataTreeDto}. */
 export interface ProjectMetadataTreeDto {
@@ -127,44 +124,47 @@ export function resolveMetadataOpen(
 export async function loadProjectMetadataTree(
 	context: vscode.ExtensionContext,
 	projectRoot: string,
-	token?: vscode.CancellationToken,
-	versions?: Map<string, string>,
-	scope?: MetadataTreeScope
+	token?: vscode.CancellationToken
 ): Promise<ProjectMetadataTreeDto> {
 	const abs = path.normalize(path.resolve(projectRoot));
 	const checkCancellation = (): void => {
 		if (token?.isCancellationRequested) { throw new vscode.CancellationError(); }
 	};
 	checkCancellation();
-	const params = await projectMetadataTreeParams(abs, scope && {
-		scope, storage: (context.storageUri ?? context.globalStorageUri).fsPath,
-	});
+	const params = await projectMetadataTreeParams(abs);
 	checkCancellation();
 	const runtime = await ensureMdSparrowRuntime(context, abs);
 	checkCancellation();
-	const cacheFile = cacheFilePath(context, scope ? 'code-style-project-metadata-tree' : 'project-metadata-tree', abs, params.cfDir);
+	const cacheFile = cacheFilePath(context, 'project-metadata-tree', abs, params.cfDir);
 	const salt = [
 		await runtimeSalt(runtime),
 		`поддержка:${supportEnabled()}`,
 		JSON.stringify(params),
-		...(scope ? [JSON.stringify(scope.sourceKeys)] : []),
 	];
-	const fingerprintOf = (captured?: Map<string, string>): Promise<string> =>
-		sourceFingerprint(abs, salt, captured, token, scope);
 	const entry = await readCachedEntry(cacheFile, isProjectMetadataTreeDto);
-	const initial = entry || versions ? await fingerprintOf(versions) : undefined;
+	const initial = entry ? await sourceFingerprint(abs, salt) : undefined;
 	checkCancellation();
 	if (entry && entry.fingerprint === initial) {
 		log.debug('дерево метаданных из кэша');
 		return entry.payload;
 	}
-	await scope?.validate();
-	checkCancellation();
-	const [res, fingerprint] = await Promise.all([
-		runProjectMetadataTreeWithRepair(context, abs, runtime, params, token),
-		initial ?? fingerprintOf(),
+	const [{ tree }, fingerprint] = await Promise.all([
+		readProjectMetadataTree(context, abs, runtime, params, token),
+		initial ?? sourceFingerprint(abs, salt),
 	]);
 	checkCancellation();
+	await writeCached(cacheFile, fingerprint, tree);
+	return tree;
+}
+
+type ProjectMetadataTreeParams = MdSparrowParams & { op: 'project-metadata-tree' };
+
+export async function readProjectMetadataTree(context: vscode.ExtensionContext, projectRoot: string,
+	runtime: MdSparrowRuntime, params: ProjectMetadataTreeParams,
+	token?: vscode.CancellationToken): Promise<{ tree: ProjectMetadataTreeDto; runtime: MdSparrowRuntime }> {
+	if (token?.isCancellationRequested) { throw new vscode.CancellationError(); }
+	const { result: res, runtime: usedRuntime } = await runProjectMetadataTreeWithRepair(context, projectRoot, runtime, params, token);
+	if (token?.isCancellationRequested) { throw new vscode.CancellationError(); }
 	if (res.exitCode !== 0) {
 		const errText = res.stderr.trim() || res.stdout.trim() || `код ${res.exitCode}`;
 		if (isMdSparrowUnknownCommandError(res.stderr, res.stdout)) {
@@ -183,43 +183,15 @@ export async function loadProjectMetadataTree(
 		log.error('дерево: неожиданная форма JSON ответа md-sparrow');
 		throw new Error('Не удалось разобрать ответ md-sparrow.');
 	}
-	if (versions) {
-		await scope?.validate();
-		if (await fingerprintOf() !== fingerprint) { throw new MetadataTreeChangedError('Исходники изменились во время чтения дерева метаданных.'); }
-	}
-	checkCancellation();
-	await writeCached(cacheFile, fingerprint, parsed);
-	return parsed;
+	return { tree: parsed, runtime: usedRuntime };
 }
 
-export interface MetadataTreeScope extends FingerprintScope {
-	readonly sourceKeys: readonly string[];
-	readonly projectRoot: string;
-	readonly dirs: Pick<SourceDirs, 'cfeDirs' | 'epfDirs' | 'erfDirs'> & { cf?: string };
-	validate(): Promise<void>;
-}
-/** Пустой список в md-sparrow включает поиск подкаталогов. Для отсутствующих групп каталог остаётся пустым. */
-async function scopedDirs(scope: MetadataTreeScope, storage: string, projectRoot: string): Promise<SourceDirs> {
-	await scope.validate();
-	const { dirs } = scope;
-	const empty = path.join(storage, 'md-sparrow-cache', 'empty-source-directory');
-	if (!dirs.cf || !dirs.cfeDirs.length || !dirs.epfDirs.length || !dirs.erfDirs.length) {
-		await fs.mkdir(empty, { recursive: true });
-		if (!(await fs.lstat(empty)).isDirectory() || (await fs.readdir(empty)).length > 0) {
-			throw new Error('Ожидался пустой каталог кэша для отсутствующих источников.');
-		}
-	}
-	const base = path.relative(scope.projectRoot, projectRoot) || '.';
-	return { ...dirs, cf: dirs.cf ?? empty, cfe: dirs.cfeDirs.length ? base : empty,
-		epf: dirs.epfDirs.length ? base : empty, erf: dirs.erfDirs.length ? base : empty };
-}
 /** Параметры project-metadata-tree с каталогами исходного кода из раскладки. */
-export async function projectMetadataTreeParams(projectRootAbs: string,
-	owned?: { scope: MetadataTreeScope; storage: string }): Promise<MdSparrowParams> {
-	const dirs = owned ? await scopedDirs(owned.scope, owned.storage, projectRootAbs) : await detectedSourceDirs(projectRootAbs);
+export async function projectMetadataTreeParams(projectRootAbs: string): Promise<ProjectMetadataTreeParams> {
+	const dirs = await detectedSourceDirs(projectRootAbs);
 	return {
 		op: 'project-metadata-tree',
-		projectRoot: owned?.scope.projectRoot ?? projectRootAbs,
+		projectRoot: projectRootAbs,
 		cfDir: dirs.cf,
 		cfeDir: dirs.cfe,
 		epfDir: dirs.epf,
@@ -231,16 +203,17 @@ export async function projectMetadataTreeParams(projectRootAbs: string,
 }
 
 async function runProjectMetadataTreeWithRepair(context: vscode.ExtensionContext, abs: string,
-	runtime: Awaited<ReturnType<typeof ensureMdSparrowRuntime>>, params: MdSparrowParams, token?: vscode.CancellationToken) {
+	runtime: MdSparrowRuntime, params: ProjectMetadataTreeParams, token?: vscode.CancellationToken) {
 	const initialRes = await runMdSparrowParamsRead(runtime, params, { cwd: abs, token });
 	if (!token?.isCancellationRequested && initialRes.exitCode !== 0 && shouldRepairJarAndRetry(initialRes.stderr, initialRes.stdout)) {
 		log.warn('ошибка загрузки классов md-sparrow: очищаем кэш JAR и повторяем запуск');
 		await clearMdSparrowJarCache(context);
 		const repairedRuntime = await ensureMdSparrowRuntime(context, abs);
 		if (token?.isCancellationRequested) { throw new vscode.CancellationError(); }
-		return runMdSparrowParamsRead(repairedRuntime, params, { cwd: abs, token });
+		const result = await runMdSparrowParamsRead(repairedRuntime, params, { cwd: abs, token });
+		return { result, runtime: repairedRuntime };
 	}
-	return initialRes;
+	return { result: initialRes, runtime };
 }
 
 function shouldRepairJarAndRetry(stderr: string, stdout: string): boolean {
@@ -248,7 +221,7 @@ function shouldRepairJarAndRetry(stderr: string, stdout: string): boolean {
 	return /NoClassDefFoundError|ClassNotFoundException/i.test(text);
 }
 
-function isProjectMetadataTreeDto(v: unknown): v is ProjectMetadataTreeDto {
+export function isProjectMetadataTreeDto(v: unknown): v is ProjectMetadataTreeDto {
 	if (v === null || typeof v !== 'object') {
 		return false;
 	}

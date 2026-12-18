@@ -1,7 +1,9 @@
-import type { Disposable } from 'vscode';
+import { Uri, type Disposable } from 'vscode';
 import type { PropertyPaletteState, PropertyPaletteViewProvider } from '../../properties/propertyPaletteView';
 import { createWeakCache } from '../cache/cache';
+import { persistedVersion } from '../core/sourceVersion';
 import { storedFieldCollection, storedFieldTypeKey } from '../core/metadata/metadataPropertyKeys';
+import { getCodeStyleService } from '../registerCodeStyleFeature';
 import {
 	affectsPropertyDiagnostics, onMetadataPresentationChange, savedPropertyDiagnostics, withMetadataSource,
 	type PresentationTarget,
@@ -12,6 +14,11 @@ export interface PalettePresentationTarget extends PresentationTarget {
 }
 
 const childTargets = createWeakCache<object, PalettePresentationTarget>();
+
+export async function confirmMetadataPaletteVersion(file: string, version?: string): Promise<string | undefined> {
+	if (!version || !getCodeStyleService()) { return undefined; }
+	if (await persistedVersion(Uri.file(file).toString(), true).catch(() => undefined) === version) { return version; }
+}
 
 export function metadataChildPaletteTarget(owner: PresentationTarget | undefined, child: {
 	readonly nodeKind: string;

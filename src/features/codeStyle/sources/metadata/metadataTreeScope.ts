@@ -1,6 +1,5 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import type { MetadataTreeScope } from '../../../metadata/metadataTreeService';
 import type { ProjectRef, SourceRef } from '../../contracts/targets';
 import { keyOfPath } from '../../core/identity';
 import type { PreparedProjectSources } from '../project/projectSource';
@@ -23,6 +22,17 @@ async function hasAutomaticEdtProject(root: string): Promise<boolean> {
 export interface TreeRoute {
 	readonly anchor?: SourceRef;
 	readonly roots: SourceRef[];
+}
+
+export interface MetadataTreeScope {
+	readonly projectRoot: string;
+	readonly anchorKey?: string;
+	readonly sourceKeys: readonly string[];
+	readonly roots: readonly string[];
+	readonly dirs: { cf?: string; cfeDirs: string[]; epfDirs: string[]; erfDirs: string[] };
+	readonly excluded: ReadonlySet<string>;
+	includes(root: string, file: string): boolean;
+	validate(): void;
 }
 
 export class TreeValidationError extends Error {
@@ -48,7 +58,7 @@ export function treeRoutes(selected: readonly SourceRef[], primary: SourceRef | 
 	return routes;
 }
 
-export async function treeScope(project: ProjectRef, route: TreeRoute, paths: PreparedProjectSources): Promise<MetadataTreeScope & { readonly excluded: ReadonlySet<string> }> {
+export async function treeScope(project: ProjectRef, route: TreeRoute, paths: PreparedProjectSources): Promise<MetadataTreeScope> {
 	const { roots, anchor } = route;
 	let projectRoot = project.root;
 	if (!anchor && (paths.roots.some(s => s.format === 'edt') || await hasAutomaticEdtProject(projectRoot))) {
@@ -72,7 +82,7 @@ export async function treeScope(project: ProjectRef, route: TreeRoute, paths: Pr
 		} catch (error) { failures.set(source, error); }
 	}
 	return {
-		projectRoot, sourceKeys: roots.map(s => s.key), roots: [...owned.keys()],
+		projectRoot, anchorKey: anchor?.key, sourceKeys: roots.map(s => s.key), roots: [...owned.keys()],
 		dirs: { cf: anchor && directory(anchor), cfeDirs: roots.filter(s => s !== anchor && s.kind === 'extension').map(directory),
 			epfDirs: roots.filter(s => s.kind === 'processor').map(directory), erfDirs: roots.filter(s => s.kind === 'report').map(directory) },
 		excluded,
@@ -84,7 +94,7 @@ export async function treeScope(project: ProjectRef, route: TreeRoute, paths: Pr
 			}
 			return true;
 		},
-		validate: async () => {
+		validate: () => {
 			if (failures.size) { throw new TreeValidationError(failures); }
 		},
 	};

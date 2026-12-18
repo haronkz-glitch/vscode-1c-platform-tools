@@ -9,9 +9,9 @@ import { keyOfPath } from '../../features/codeStyle/core/identity';
 import type { ProjectRef, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
 import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
+import { metadataTreeInventoryParams, readMetadataTreeInventory } from '../../features/codeStyle/sources/metadata/metadataTreeInventory';
 import { treeRoutes, treeScope } from '../../features/codeStyle/sources/metadata/metadataTreeScope';
 import { prepareProjectSources } from '../../features/codeStyle/sources/project/projectSource';
-import { loadProjectMetadataTree, projectMetadataTreeParams } from '../../features/metadata/metadataTreeService';
 import { externalEntry, type ExternalRoot } from '../../shared/projectLayout';
 import { token } from './helpers';
 
@@ -112,7 +112,7 @@ export async function checkScopedMetadata(original: ProjectRef, context: vscode.
 	await expectSubset([extension.key, processor.key]);
 	const [route] = treeRoutes([extension], main);
 	const scope = await treeScope(project, route, paths);
-	const params = await projectMetadataTreeParams(project.root, { scope, storage: context.storageUri!.fsPath });
+	const params = await metadataTreeInventoryParams(project.root, scope, context.storageUri!.fsPath);
 	assert.deepEqual(params.cfeDirs, format === 'designer' ? [path.relative(project.root, extension.root)] : []);
 	assert.deepEqual(params.epfDirs, []);
 	assert.deepEqual(params.erfDirs, []);
@@ -120,8 +120,7 @@ export async function checkScopedMetadata(original: ProjectRef, context: vscode.
 	if (format === 'designer') { assert.deepEqual(await fs.readdir(params.cfDir!), []); }
 	else { assert.equal(path.resolve(project.root, params.cfDir!), path.dirname(extension.root)); }
 	for (const dir of [params.epfDir!, params.erfDir!]) { assert.deepEqual(await fs.readdir(dir), []); }
-	const versions = new Map<string, string>();
-	const dto = await loadProjectMetadataTree(context, project.root, token, versions, scope);
+	const { tree: dto, versions } = await readMetadataTreeInventory(context, project, scope, token);
 	assert.deepEqual(dto.sources.map(s => [s.kind, keyOfPath(path.resolve(project.root, s.configurationXmlRelativePath))]),
 		[['extension', keyOfPath(extension.entry)]]);
 	assert.deepEqual([...versions.keys()].sort(), all.targets.filter(t => t.sourceKey === extension.key)

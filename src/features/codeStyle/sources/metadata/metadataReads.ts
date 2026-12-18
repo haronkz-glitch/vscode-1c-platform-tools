@@ -24,7 +24,7 @@ function watchFiles(directory: string, glob: string, changed: (uri: vscode.Uri) 
 	return vscode.Disposable.from(watch, watch.onDidChange(changed), watch.onDidCreate(changed), watch.onDidDelete(changed));
 }
 
-function runtimeSettings(root: string): string {
+export function runtimeSettings(root: string): string {
 	const cfg = projectConfiguration(root);
 	return JSON.stringify([cfg.get('components.path.metadataJar', '').trim(), cfg.get('components.path.java', '').trim(),
 		cfg.get('components.autoload.metadataJar', true), cfg.get('components.autoload.java', true)]);
