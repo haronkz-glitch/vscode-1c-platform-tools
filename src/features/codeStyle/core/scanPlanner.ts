@@ -1,4 +1,5 @@
-import { produceBsl, type AcceptUpdate, type IssuedBslTarget } from './bslProducer';
+import { produceBsl, runSavedBsl, type AcceptUpdate, type IssuedBslTarget, type SavedBslFiles } from './bslProducer';
+import type { DispatchClient } from '../workers/dispatchClient';
 import type { Revocation, ScanPlan } from '../workers/dispatcherProtocol';
 import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
@@ -118,7 +119,7 @@ export class ScanPlanner {
 
 	async scan(requested: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken,
 		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token,
-		onStart?: () => void): Promise<ScanResult> {
+		onStart?: () => void, savedBsl?: SavedBslFiles): Promise<ScanResult> {
 		let scope = requested;
 		const key = projectKeyOf(scope.projectRoot);
 		const check = this.store.checkScope(key);
@@ -158,6 +159,8 @@ export class ScanPlanner {
 			}]);
 		}
 		const effective = configured.settings;
+		const dispatchSavedBsl = effective.scanOnSave && checkMode === 'all' && !changed && scope.mode === 'partial' &&
+			scope.files?.length && !scope.targetKeys?.length && !scope.pairs?.length ? savedBsl : undefined;
 		const registry = this.rules.list();
 		const revisions = Object.fromEntries(registry.map((rule) => [rule.id, effective.rules[rule.id]?.revision]));
 		const pairsOnly = scope.mode === 'partial' && (scope.pairs?.length ?? 0) > 0 &&
@@ -262,11 +265,11 @@ export class ScanPlanner {
 			});
 
 		const executeTarget = async (provider: SourceProvider, target: TargetDescriptor,
-			rules: readonly RuleDefinition[], targetToken: vscode.CancellationToken, inputs: TargetInputs, operationId?: number, batched = false): Promise<readonly EnginePair[]> => {
+			rules: readonly RuleDefinition[], targetToken: vscode.CancellationToken, inputs: TargetInputs, operationId?: number, describedBsl = false): Promise<readonly EnginePair[]> => {
 			try {
 				const execution: WorkerExecution | undefined = this.pool && {
 					runId, bindings, operationId, pool: this.pool,
-					batched,
+					describedBsl,
 					dispatch: (targetToken, execute) => this.work.ready(target.sourceKind, targetToken, execute),
 					onHostExecution: () => { hostTargets++; },
 				};
@@ -285,7 +288,7 @@ export class ScanPlanner {
 		// Сохранённые результаты не должны удерживать ключ временных кэшей сканирования.
 		const ticketProject = IssueStore.projectSnapshot(project);
 		const checkTarget = async (provider: SourceProvider, target: TargetDescriptor,
-			targetToken: vscode.CancellationToken, operationId?: number, batched = false): Promise<readonly CommitResult[]> => {
+			targetToken: vscode.CancellationToken, operationId?: number, describedBsl = false): Promise<readonly CommitResult[]> => {
 			if (!current(target.sourceKey)) { return []; }
 			const rules = rulesForTarget(target);
 			if (rules.length === 0) { return []; }
@@ -304,7 +307,7 @@ export class ScanPlanner {
 						sourceVersion: '', cancellation: cancellationForRule(rule.id),
 					}));
 				}
-				const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, batched);
+				const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, describedBsl);
 				if (!current(target.sourceKey)) { return []; }
 				return await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
 					...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
@@ -420,6 +423,18 @@ export class ScanPlanner {
 		};
 		const saves = new Map<string, () => void>();
 		let planId: number | undefined;
+		const bslPlan = (dispatcher: DispatchClient): number => {
+			if (planId !== undefined) { return planId; }
+			const rules: ScanPlan['rules'] = selected.flatMap(rule => {
+				const binding = bindings.get(rule.id)!;
+				if (!rule.sourceKinds.includes('bsl') || binding.kind === 'host') { return []; }
+				return [{ ...binding, settings: effective.rules[rule.id],
+					...(rule.prefetch?.includes('target') && { prefetchBslTarget: true as const }) }];
+			});
+			planId = dispatcher.nextId();
+			dispatcher.send({ type: 'plan', id: planId, plan: { project, runId, rules, limit: effective.maxConcurrency } });
+			return planId;
+		};
 		const runBslBatches = async (provider: SourceProvider, iterator: SourceInventoryBatches,
 			enumerationToken: vscode.CancellationToken, issued: Map<string, IssuedBslTarget>,
 			staleByTarget: Map<string, CodeStyleError>): Promise<BslBatchAttempt> => {
@@ -448,19 +463,9 @@ export class ScanPlanner {
 			};
 			const dispatcher = this.pool?.dispatcher;
 			if (dispatcher) {
-				if (planId === undefined) {
-					const rules: ScanPlan['rules'] = selected.flatMap(rule => {
-						const binding = bindings.get(rule.id)!;
-						if (!rule.sourceKinds.includes('bsl') || binding.kind === 'host') { return []; }
-						return [{ ...binding, settings: effective.rules[rule.id],
-							...(rule.prefetch?.includes('target') && { prefetchBslTarget: true as const }) }];
-					});
-					planId = dispatcher.nextId();
-					dispatcher.send({ type: 'plan', id: planId, plan: { project, runId, rules, limit: effective.maxConcurrency } });
-				}
 				inventory = await produceBsl({
 					dispatcher, iterator, issued, token: enumerationToken, updates: this.updates, markStarted,
-					project, planId, saves, run: token, runId,
+					project, planId: bslPlan(dispatcher), saves, run: token, runId,
 					revokedSources: () => [...allowed].filter(source => !current(source)),
 					fail: (error, target) => fail(error, target ? targetToken(target.sourceKey) : enumerationToken, target),
 					eligible: target => current(target.sourceKey) && this.store.checkScope(key).revision === checkScopeRevision
@@ -632,6 +637,7 @@ export class ScanPlanner {
 					message: 'Поставщик не подтвердил полный состав целей.' });
 			}
 			let failed = false;
+			const dispatcher = this.pool?.dispatcher;
 			if (batched) {
 				const report = (error: CodeStyleError) => {
 					failures.push(error);
@@ -709,25 +715,55 @@ export class ScanPlanner {
 					}
 				}
 			} else {
+				const { descriptors } = sourceInputs(project);
+				const savedVersion = (target: TargetDescriptor) => dispatchSavedBsl?.files.get(descriptors.get(target)?.uri ?? canonicalFileUri(target.uri));
+				const isSaved = (target: TargetDescriptor) => savedVersion(target) !== undefined;
+				const scheduled = kind === 'bsl' && dispatcher && dispatchSavedBsl ? targets.filter(isSaved) : [];
+				const remainingTargets = scheduled.length ? targets.filter(target => !isSaved(target)) : targets;
+				const accept = async (target: TargetDescriptor, linked: vscode.CancellationToken, operationId?: number, describedBsl = false) => {
+					recordTargetResults(target, await checkTarget(provider, target, linked, operationId, describedBsl), applicable, rejected);
+				};
+				const failTarget = (error: unknown, target: TargetDescriptor) => {
+					if (!current(target.sourceKey) && !token.isCancellationRequested) { return false; }
+					const failure = routeError(kind, 'targetCheckFailed', error, target);
+					if (failure) { failures.push(failure); }
+					failed = true;
+					return true;
+				};
+				const descriptions = dispatcher && dispatchSavedBsl && scheduled.length ? runSavedBsl({
+					dispatcher, project, planId: bslPlan(dispatcher), token, files: dispatchSavedBsl,
+					targets: scheduled.map(target => {
+						const generation = snapshot.generation(target.sourceKey);
+						const saved = savedVersion(target);
+						const sequence = saved?.generation === generation && saved.version === target.sourceVersion ? saved.sequence : undefined;
+						return { target, generation, sequence };
+					}),
+					targetToken: target => targetToken(target.sourceKey),
+					cancelled: target => {
+						if (token.isCancellationRequested || !current(target.sourceKey)) { return; }
+						for (const rule of rulesForTarget(target)) {
+							pairs.push({ ruleId: rule.id, sourceKey: target.sourceKey, targetKey: target.targetKey, status: 'cancelled', issues: 0 });
+						}
+					},
+					check: async (target, operationId, linked) => {
+						try { await accept(target, linked, operationId, true); }
+						catch (error) { failTarget(error, target); }
+					},
+				}) : undefined;
 				let next = 0;
-				const consumers = await Promise.allSettled(Array.from({ length: Math.min(effective.maxConcurrency, targets.length) }, async () => {
-					while (!token.isCancellationRequested && !cancelled && next < targets.length) {
-						const target = targets[next++];
+				const local = Array.from({ length: Math.min(effective.maxConcurrency, remainingTargets.length) }, async () => {
+					while (!token.isCancellationRequested && !cancelled && next < remainingTargets.length) {
+						const target = remainingTargets[next++];
 						if (!current(target.sourceKey)) { continue; }
 						const linked = targetToken(target.sourceKey);
 						try {
-							await runWork(kind, linked, async operationId => {
-								recordTargetResults(target, await checkTarget(provider, target, linked, operationId), applicable, rejected);
-							});
+							await runWork(kind, linked, operationId => accept(target, linked, operationId));
 						} catch (error) {
-							if (!current(target.sourceKey) && !token.isCancellationRequested) { continue; }
-							const failure = routeError(kind, 'targetCheckFailed', error, target);
-							if (failure) { failures.push(failure); }
-							failed = true;
-							return;
+							if (failTarget(error, target)) { return; }
 						}
 					}
-				}));
+				});
+				const consumers = await Promise.allSettled([...local, descriptions]);
 				for (const outcome of consumers) {
 					if (outcome.status === 'fulfilled') { continue; }
 					const failure = routeError(kind, 'targetCheckFailed', outcome.reason);

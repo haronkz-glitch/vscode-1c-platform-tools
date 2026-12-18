@@ -150,6 +150,58 @@ for (const lateCancel of [false, true]) {
 		});
 }
 
+test('#85: dispatcher binds saved BSL once and reuses the worker within the shared limit', { timeout: 15_000 }, async t => {
+	const dir = await tempDir(t), file = path.join(dir, 'Saved.bsl');
+	await fs.writeFile(file, '\uFEFFСообщить(123);');
+	const pool = dispatchedPool(t, 1);
+	await pool.start();
+	const queue = new ScanWorkQueue(pool);
+	t.after(() => queue.dispose());
+	const barrier = holdResults(t, pool);
+	const client = pool.dispatcher!, planId = client.nextId();
+	const messages: DispatchMessage[] = [];
+	const send = client.send.bind(client);
+	client.send = message => { messages.push(message); send(message); };
+	const uri = pathToFileURL(file).href;
+	const target = { ...task.target, uri, targetKey: 'saved', sourceVersion: 'saved-version' };
+	const bslInput = { kind: 'bsl-file' as const, fsPath: file, prefetchTarget: false };
+	client.send({ type: 'plan', id: planId, plan: { project: task.project, runId: 'saved-run', rules: [ref], limit: 3 } });
+	let result: WorkerResult | undefined;
+	let failure: unknown;
+	const scan = client.open(planId, async ({ targetKey, sequence, operationId }) => {
+		try {
+			assert.deepEqual([targetKey, sequence], ['saved', 17]);
+			result = await pool.submit({ runId: 'saved-run', target, project: task.project, targetUri: uri, rules: [ref],
+				sourceVersion: target.sourceVersion, bslInput }, never, () => never, unexpectedSource, operationId);
+		} catch (error) { failure = error; }
+	}, () => {});
+	const admissions: string[] = [];
+	const run = (name: string) => queue.run(name, 'bsl', 3, never, id => {
+		admissions.push(name);
+		return pool.execute({ ...localTask, runId: name }, never, () => never, unexpectedSource, id);
+	});
+	scan.send({ type: 'batch', entries: [{ target, generation: 2, sequence: 17, input: { fsPath: file } }] });
+	scan.send({ type: 'end' });
+	const others = Promise.all(['A', 'B', 'C'].map(run));
+	try {
+		await barrier.wait(5);
+		assert.deepEqual(admissions, ['A', 'B']);
+		assert.equal(messages.filter(message => message.type === 'bind').length, 1);
+		assert.equal(messages.filter(message => message.type === 'batch').length, 1);
+		assert.deepEqual(messages.flatMap(message => message.type === 'ready' ? [message.task.runId] : []), ['A', 'B']);
+	} finally { barrier.replay(); }
+	await scan.drained;
+	client.send({ type: 'forget', id: planId });
+	await others;
+	assert.ifError(failure);
+	assert.ok(result);
+	assert.equal(valueOf(result).threadId, barrier.worker.threadId);
+	assert.equal(result.pairs[0].issues[0].targetKey, 'saved');
+	assert.equal(result.pairs[0].sourceVersion, 'saved-version');
+	assert.deepEqual(admissions, ['A', 'B', 'C']);
+	assert.equal(pool['pending'].size, 0);
+});
+
 for (const invalid of [false, true]) {
 	test('#83: drain posted results before exit, corrupt A=' + invalid, { timeout: 15_000 }, async t => {
 		const pool = dispatchedPool(t, 1);

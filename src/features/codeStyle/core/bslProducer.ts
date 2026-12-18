@@ -1,10 +1,11 @@
-import type { CancellationToken } from 'vscode';
+import { CancellationTokenSource, type CancellationToken } from 'vscode';
 import type { ProjectRef, TargetDescriptor } from '../contracts/targets';
 import type { SourceInventory, SourceInventoryBatches } from '../contracts/sourceProvider';
 import type { CommitResult } from './store/contracts';
 import type { DispatchClient } from '../workers/dispatchClient';
 import type { Entry, Revocation, Update } from '../workers/dispatcherProtocol';
 import { sourceInputs } from '../sources/freshness/inputs';
+import { canonicalFileUri } from './identity';
 
 export interface IssuedBslTarget {
 	readonly target: TargetDescriptor;
@@ -18,6 +19,100 @@ export interface IssuedBslTarget {
 }
 
 export type AcceptUpdate = (update: Update, fallback: (ids: string[]) => void) => readonly string[];
+
+type BslSubmission = ReturnType<DispatchClient['open']>;
+type BslDescription = Pick<IssuedBslTarget, 'target' | 'generation' | 'sequence' | 'results'>;
+
+export type SavedBslVersion = Pick<Update, 'generation' | 'version' | 'sequence'>;
+export interface SavedBslFiles {
+	readonly files: ReadonlyMap<string, SavedBslVersion>;
+	readonly cancelled: Set<string>;
+	revoke?(uri: string): void;
+}
+
+function submitBsl(scan: BslSubmission, project: ProjectRef, descriptions: readonly BslDescription[]): void {
+	if (!descriptions.length) { return; }
+	const { descriptors } = sourceInputs(project);
+	const entries: Entry[] = descriptions.map(({ target, generation, sequence, results }) => {
+		const path = descriptors.get(target);
+		return { target, generation, sequence: sequence ?? 0, retained: !!results,
+			...(path && { input: { fsPath: path.file, ...(path.uri !== target.uri && { targetUri: path.uri }) } }) };
+	});
+	scan.send({ type: 'batch', entries });
+}
+
+interface SavedBslSubmission {
+	dispatcher: DispatchClient;
+	project: ProjectRef;
+	planId: number;
+	targets: readonly BslDescription[];
+	token: CancellationToken;
+	files: SavedBslFiles;
+	targetToken(target: TargetDescriptor): CancellationToken;
+	check(target: TargetDescriptor, operationId: number, token: CancellationToken): Promise<void>;
+	cancelled(target: TargetDescriptor): void;
+}
+
+/** A saved file can be cancelled independently while its coalesced neighbours finish. */
+export async function runSavedBsl(options: SavedBslSubmission): Promise<void> {
+	const { project, token, targets, files } = options;
+	if (!targets.length || token.isCancellationRequested) { return; }
+	const { descriptors } = sourceInputs(project);
+	const sources = new Map<string, CancellationToken>();
+	const unstarted = new Map<string, { target: TargetDescriptor; uri: string }>();
+	const byUri = new Map<string, string>();
+	const pending = targets.filter(({ target }) => {
+		const uri = descriptors.get(target)?.uri ?? canonicalFileUri(target.uri);
+		if (files.cancelled.has(uri)) { options.cancelled(target); return false; }
+		const source = sources.get(target.sourceKey) ?? options.targetToken(target);
+		if (source.isCancellationRequested) { return false; }
+		sources.set(target.sourceKey, source);
+		unstarted.set(target.targetKey, { target, uri });
+		byUri.set(uri, target.targetKey);
+		return true;
+	});
+	if (!pending.length) { return; }
+	const active = new Map<string, CancellationTokenSource>();
+	const scan = options.dispatcher.open(options.planId, async ({ targetKey, operationId }) => {
+		const { target, uri } = unstarted.get(targetKey)!;
+		const upstream = sources.get(target.sourceKey)!;
+		if (upstream.isCancellationRequested || files.cancelled.has(uri)) { return; }
+		unstarted.delete(targetKey);
+		const source = new CancellationTokenSource();
+		const subscription = upstream.onCancellationRequested(() => source.cancel());
+		active.set(uri, source);
+		try { await options.check(target, operationId, source.token); }
+		finally {
+			active.delete(uri);
+			subscription.dispose();
+			source.dispose();
+		}
+	}, () => {});
+	files.revoke = uri => {
+		const targetKey = byUri.get(uri);
+		if (!targetKey) { return; }
+		active.get(uri)?.cancel();
+		scan.send({ type: 'revoke', change: { kind: 'target', targetKey, reason: 'staleSource' } });
+	};
+	const subscriptions = [token.onCancellationRequested(() => scan.send({ type: 'abort' }))];
+	for (const [sourceKey, source] of sources) {
+		subscriptions.push(source.onCancellationRequested(() => {
+			scan.send({ type: 'revoke', change: { kind: 'sources', sourceKeys: [sourceKey] } });
+		}));
+	}
+	try {
+		submitBsl(scan, project, pending);
+		scan.send({ type: 'end' });
+		await scan.drained;
+		if (scan.failure) { throw scan.failure; }
+		for (const { target, uri } of unstarted.values()) {
+			if (files.cancelled.has(uri)) { options.cancelled(target); }
+		}
+	} finally {
+		delete files.revoke;
+		for (const subscription of subscriptions) { subscription.dispose(); }
+	}
+}
 
 interface Producer {
 	dispatcher: DispatchClient;
@@ -102,16 +197,16 @@ export async function produceBsl(options: Producer): Promise<SourceInventory | u
 			const step = await iterator.next();
 			if (step.done) { inventory = step.value; break; }
 			if (aborted || scan.failure) { break; }
-			const entries: Entry[] = [];
+			const entries: IssuedBslTarget[] = [];
 			for (const target of step.value) {
 				const entry = options.register(target);
 				if (options.failed()) { abort(); break; }
 				if (!entry || entry.attempt === attempt) { continue; }
 				entry.attempt = attempt;
 				entry.discovered = target.sourceVersion;
-				entries.push({ target, generation: entry.generation, sequence: entry.sequence ?? 0, retained: !!entry.results });
+				entries.push(entry);
 			}
-			if (!aborted && entries.length) { scan.send({ type: 'batch', entries }); }
+			if (!aborted) { submitBsl(scan, project, entries); }
 		}
 	} catch (error) { options.fail(error); }
 	if (!inventory || interrupted || options.run.isCancellationRequested) {

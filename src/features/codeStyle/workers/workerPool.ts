@@ -325,7 +325,7 @@ export class WorkerPool {
 				const common = { operationId: operationId!, flags: flags.buffer as SharedArrayBuffer, measure: !!this.observe };
 				dispatcher.send(prepared
 					? { ...common, type: 'ready', task: prepared }
-					: { ...common, type: 'bind', ids: [...ids.keys()], fsPath: task.bslInput!.fsPath, targetUri: task.targetUri });
+					: { ...common, type: 'bind', ids: [...ids.keys()] });
 				prepared = undefined;
 				return;
 			}

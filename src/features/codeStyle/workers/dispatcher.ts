@@ -192,11 +192,13 @@ host.on('message', (msg: DispatchMessage) => {
 			let task: ExecuteTarget;
 			if (msg.type === 'ready') { task = msg.task; }
 			else {
-				const { runId, project, rules } = bsl!.scan.plan;
-				const { target } = bsl!.entry;
-				task = { runId, project, target, sourceVersion: target.sourceVersion!, targetUri: msg.targetUri,
+				const input = bsl?.entry.input;
+				if (!bsl || !input) { reply({ type: 'reject', operationId: msg.operationId, error: 'Missing BSL description.' }); return; }
+				const { runId, project, rules } = bsl.scan.plan;
+				const { target } = bsl.entry;
+				task = { runId, project, target, sourceVersion: target.sourceVersion!, targetUri: input.targetUri ?? target.uri,
 					prefetched: {}, rules: rules.filter(rule => msg.ids.includes(rule.id)),
-					bslInput: { kind: 'bsl-file', fsPath: msg.fsPath, prefetchTarget: false } };
+					bslInput: { kind: 'bsl-file', fsPath: input.fsPath, prefetchTarget: false } };
 			}
 			prepared.add(task.target.sourceKind, msg.operationId, { ...msg, task });
 			dispatch();

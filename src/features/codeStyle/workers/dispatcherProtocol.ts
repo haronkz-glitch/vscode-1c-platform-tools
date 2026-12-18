@@ -4,7 +4,13 @@ import type { ExecuteTarget } from '../core/requests/targetData';
 import type { Assignment, WorkerIdentity } from './workerProtocol';
 
 export type ScanPlan = Pick<ExecuteTarget, 'runId' | 'project' | 'rules'> & { limit: number };
-export type Entry = { retained?: boolean; target: TargetDescriptor; generation: number; sequence: number };
+export type Entry = {
+	target: TargetDescriptor;
+	generation: number;
+	sequence: number;
+	input?: { fsPath: string; targetUri?: string };
+	retained?: boolean;
+};
 export type Update = Pick<Entry, 'generation' | 'sequence'> & {
 	projectKey: string; targetKey: string; sourceKey: string; version: string;
 };
@@ -24,7 +30,7 @@ export type DispatchMessage =
 	| { type: 'request'; operationId: number; kind: SourceKind; limit: number }
 	| { type: 'release' | 'cancel'; operationId: number }
 	| (Submission & { type: 'ready'; task: ExecuteTarget })
-	| (Submission & { type: 'bind'; ids: string[]; fsPath: string; targetUri: string })
+	| (Submission & { type: 'bind'; ids: string[] })
 	| { type: 'worker'; identity: WorkerIdentity; port: MessagePort }
 	| { type: 'exit'; workerInstanceId: number };
 

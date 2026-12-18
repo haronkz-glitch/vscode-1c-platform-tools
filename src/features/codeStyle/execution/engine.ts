@@ -40,7 +40,7 @@ export interface WorkerExecution {
 	readonly bindings: ReadonlyMap<string, RuleBinding>;
 	readonly pool: WorkerPool;
 	readonly operationId?: number;
-	readonly batched?: boolean;
+	readonly describedBsl?: boolean;
 	dispatch<T>(token: vscode.CancellationToken, execute: () => Promise<T>): Promise<T>;
 	onHostExecution?(): void;
 }
@@ -146,8 +146,8 @@ export class CodeStyleEngine {
 			if (plan) { inputs.delete('target'); }
 			const prefetched = plan && !inputs.size ? {} : await sources.prefetch(inputs, targetToken, token);
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
-			const ruleProject = this.ruleProjects.getOrCompute(project);
-			const data: TargetData = { project: ruleProject, target: descriptor, targetUri: sources.targetUri, sourceVersion, prefetched };
+			const data = (): TargetData => ({ project: this.ruleProjects.getOrCompute(project), target: descriptor,
+				targetUri: sources.targetUri, sourceVersion, prefetched });
 			const source: RequestSource = (id, request) => sources.request(request, targetToken, token, id);
 			const ready = refs.filter(ref => keepActive(ref.id));
 			let executed: readonly WorkerPair[];
@@ -156,7 +156,8 @@ export class CodeStyleEngine {
 					if (targetToken.isCancellationRequested) { throw cancelled(); }
 					const active = ready.filter(ref => keepActive(ref.id));
 					if (!active.length) { throw cancelled(); }
-					if (runtime.batched && runtime.operationId !== undefined && plan && candidates.every(rule =>
+					const accepted = runtime.describedBsl && facts.sources.descriptors.get(target);
+					if (runtime.operationId !== undefined && plan && accepted && accepted.file === plan.fsPath && candidates.every(rule =>
 						!rule.supportsTarget && !rule.prefetch?.includes('configuration') && runtime.bindings.get(rule.id)?.kind !== 'host')) {
 						sources.markWorkerBslInput();
 						return runtime.pool.submit({ project, runId: runtime.runId, target, sourceVersion, rules: active,
@@ -166,7 +167,7 @@ export class CodeStyleEngine {
 						selected.get(ref.id)?.prefetch?.includes('target') ? { ...ref, prefetchBslTarget: true } : ref) : active;
 					const bslInput = plan && sources.issueWorkerBslInput(plan,
 						workerRules.some(ref => ref.prefetchBslTarget));
-					return runtime.pool.execute({ ...data, runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source, runtime.operationId);
+					return runtime.pool.execute({ ...data(), runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source, runtime.operationId);
 				});
 				sources.acceptWorkerBslRead(result.bslRead);
 				executed = result.pairs;
@@ -176,7 +177,7 @@ export class CodeStyleEngine {
 				}
 			} else {
 				runtime?.onHostExecution?.();
-				executed = await runTarget(data, ready, ref => selected.get(ref.id)!, targetToken,
+				executed = await runTarget(data(), ready, ref => selected.get(ref.id)!, targetToken,
 					id => cancellation.hostToken(id, ready.length === 1), source);
 			}
 			for (const pair of executed) {

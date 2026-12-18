@@ -37,7 +37,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		};
 	}
 	private readonly existence = new Map<string, boolean | 'created'>();
-	private readonly reads = new Map<string, { created: boolean; wasDeleted: boolean; inventoryBumped: boolean }>();
+	private readonly reads = new Map<string, { created: boolean; wasDeleted: boolean; inventoryBumped: boolean; written: boolean }>();
 	private readonly fileWork = new Set<{ uri: string; path: string; projects: Set<string>; unresolved: boolean; layout: boolean }>();
 	private readonly dirty = new Map<string, InventoryChange | undefined>();
 	private disposed = false;
@@ -54,7 +54,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version?: string) => Promise<InventorySlice>
 	) {
 		this.projects = new EventProjects(rules, settings, store, scheduler,
-			(uri, created) => { void this.changedFile(uri, created); }, uri => this.deleted(uri), onSettingsChanged, modes, known => {
+			(uri, created) => { void this.changedFile(uri, created, !created); }, uri => this.deleted(uri), onSettingsChanged, modes, known => {
 				for (const { uri, isDirty } of vscode.workspace.textDocuments) {
 					if (isDirty && uri.scheme === 'file') {
 						const roles = this.fileRoles(known, uri.fsPath);
@@ -82,7 +82,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 					void this.changedFile(document.uri);
 				}
 			}),
-			vscode.workspace.onDidSaveTextDocument((document) => { void this.changedFile(document.uri); }),
+			vscode.workspace.onDidSaveTextDocument((document) => { void this.changedFile(document.uri, false, true); }),
 			vscode.workspace.onDidDeleteFiles(({ files }) => {
 				for (const uri of files) { this.deleted(uri); }
 			}),
@@ -203,7 +203,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			else { this.projects.afterStatus(key, JSON.stringify(['dependencies', source, exact]), schedule); }
 		}
 	}
-	private async changedFile(uri: vscode.Uri, created = false): Promise<void> {
+	private async changedFile(uri: vscode.Uri, created = false, written = false): Promise<void> {
 		if (this.disposed || uri.scheme !== 'file') { return; }
 		const id = canonicalFileUri(uri.toString());
 		if (!this.rules.list().length) { this.clearDirty(id); return; }
@@ -220,10 +220,10 @@ export class CodeStyleEvents implements vscode.Disposable {
 		}
 		const work = { uri: id, path: uri.fsPath, projects, layout, unresolved: !known && !!this.projects.ready && !this.projects.known.size };
 		this.fileWork.add(work);
-		try { await this.readChangedFile(uri, id, created, roles); }
+		try { await this.readChangedFile(uri, id, created, written, roles); }
 		finally { this.fileWork.delete(work); }
 	}
-	private async readChangedFile(uri: vscode.Uri, id: string, created: boolean,
+	private async readChangedFile(uri: vscode.Uri, id: string, created: boolean, written: boolean,
 		roles: ReturnType<CodeStyleEvents['fileRoles']>): Promise<void> {
 		if (!this.projects.known.size && this.projects.ready) {
 			await this.projects.ready;
@@ -281,7 +281,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 		}
 		const reverted = this.store.isDirtyFile(id);
 		const finish = root && this.store.beginSourceRead(root);
-		const read = { created: firstCreate || previous?.created === true, wasDeleted, inventoryBumped };
+		const read = { created: firstCreate || previous?.created === true, wasDeleted, inventoryBumped,
+			written: written || previous?.written === true };
 		this.reads.set(id, read);
 		try {
 			const version = await fileFingerprint(uri.fsPath);
@@ -290,7 +291,13 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (!active && !data && !this.store.tracksUri(id)) { return; }
 			const recorded = this.versions.get(id)?.version ?? (wasDeleted ? undefined : this.store.knownSourceVersion(id));
 			if (wasDeleted || addedDescriptor) { this.existence.set(id, true); }
-			if (!reverted && !addedDescriptor && recorded === version) { return; }
+			if (!reverted && !addedDescriptor && recorded === version) {
+				if (read.written && known && kind === 'bsl' && owner && active && !created && !read.created && !wasDeleted &&
+					this.projects.auto(known, kind) && !this.modes?.isChanges(known.project.key) && this.store.checkScope(known.project.key).mode === 'all') {
+					this.scheduler.confirmBslSave(known.project.root, id, owner.key, generation, version);
+				}
+				return;
+			}
 			// Metadata edits can change the inventory of a source even when its entry file keeps its name.
 			if (inInventory && (active || data) && !read.inventoryBumped && (read.created || wasDeleted || kind === 'metadata')) {
 				this.store.bumpInventory(known.project.key);
@@ -328,11 +335,18 @@ export class CodeStyleEvents implements vscode.Disposable {
 				if (known && kind === 'metadata' && active && gitMode && !descriptor) { this.store.invalidateMetadataFile(known.project, uri.fsPath); }
 				return affected;
 			});
-			const claimed = known && kind === 'bsl' && active && owner && !gitMode && !created && !read.created && !wasDeleted
-				? this.scheduler.updateBsl?.({ projectKey: known.project.key, sourceKey: owner.key, generation,
-					targetKey: targetKeyOf(owner, kind, uri.fsPath), version, sequence }, ids => {
+			const update = known && kind === 'bsl' && active && owner && !gitMode && !created && !read.created && !wasDeleted
+				? { projectKey: known.project.key, sourceKey: owner.key, generation,
+					targetKey: targetKeyOf(owner, kind, uri.fsPath), version, sequence } : undefined;
+			const scheduleBsl = (root: string, sourceKey: string, ids: readonly string[] | undefined) => {
+				if (update && this.store.checkScope(update.projectKey).mode === 'all') {
+					this.scheduler.scheduleBslFile(root, id, ids, sourceKey, { generation, version, sequence, written: read.written });
+				} else { this.scheduler.schedule(root, id, ids, ['bsl'], [sourceKey]); }
+			};
+			const claimed = update && known && owner && kind === 'bsl'
+				? this.scheduler.updateBsl?.(update, ids => {
 					if (!this.disposed && this.versions.get(id)?.sequence === sequence && stillActive() && this.projects.auto(known, kind)) {
-						this.scheduler.schedule(known.project.root, id, ids, [kind], [owner.key]);
+						scheduleBsl(known.project.root, owner.key, ids);
 					}
 				}) : undefined;
 			const schedule = () => {
@@ -351,7 +365,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 						const remaining = claimed?.size && known.settings ? this.rules.select(known.settings, { kinds: [kind] })
 							.map(rule => rule.id).filter(ruleId => !claimed.has(ruleId)) : undefined;
 						if (!remaining || remaining.length) {
-							this.scheduler.schedule(known.project.root, id, remaining, [kind], [owner.key]);
+							if (kind === 'bsl') { scheduleBsl(known.project.root, owner.key, remaining); }
+							else { this.scheduler.schedule(known.project.root, id, remaining, [kind], [owner.key]); }
 						}
 					}
 				}

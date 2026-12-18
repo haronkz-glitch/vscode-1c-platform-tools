@@ -4,12 +4,16 @@ import { createCache } from '../cache/cache';
 import { projectKeyOf } from './identity';
 import type { CodeStyleError, SourceKind } from '../contracts/targets';
 import type { ScanPair, ScanResult, ScanScope } from './types';
+import type { SavedBslFiles, SavedBslVersion } from './bslProducer';
 import { ScanPlanner } from './scanPlanner';
 import { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import { IssueStore } from './issueStore';
 
 const log = logger.scope('code-style');
 const MAX_EXPLICIT_RUNS = 16;
+const bslFile = Symbol('automatic BSL file check');
+type BslObservation = SavedBslVersion & { readonly written: boolean };
+type ScheduledScope = ScanScope & { [bslFile]?: ReadonlyMap<string, BslObservation> };
 interface Job {
 	readonly scope: ScanScope;
 	remainingScope?: ScanScope;
@@ -20,38 +24,56 @@ interface Job {
 	readonly checkScopeRevision: number;
 	readonly ruleSources: ReturnType<typeof createCache<string, vscode.CancellationTokenSource>>;
 	readonly source: vscode.CancellationTokenSource;
+	readonly savedBsl?: SavedBslFiles;
 }
 interface Pending {
-	readonly targets: Map<string, { due: number; scopes: Map<string, ScanScope> }>;
+	readonly targets: Map<string, { due: number; scopes: Map<string, ScheduledScope> }>;
 	timer?: NodeJS.Timeout;
 	due?: number;
 }
 type ScanPreparation = (start: () => Promise<ScanResult>) => Promise<ScanResult>;
 
-function domain(scope: ScanScope): string {
+function domain(scope: ScheduledScope): string {
 	const sorted = (values: readonly string[] | undefined) => values && [...new Set(values)].sort();
 	return JSON.stringify([scope.mode, sorted(scope.sourceKeys), sorted(scope.sourceKinds), sorted(scope.ruleIds)]);
 }
 /** Merge only scopes with the same rule/kind/source restrictions. */
-function mergeScopes(scopes: ScanScope[]): ScanScope {
+function mergeScopes(scopes: ScheduledScope[]): ScheduledScope {
 	if (scopes.length === 1) { return scopes[0]; }
 	const pairs = new Map<string, ScanPair>();
 	for (const pair of scopes.flatMap((scope) => scope.pairs ?? [])) {
 		pairs.set(JSON.stringify([pair.ruleId, pair.targetKey]), pair);
 	}
+	const observed = new Map<string, BslObservation>();
+	for (const scope of scopes) {
+		for (const [file, version] of scope[bslFile] ?? []) {
+			const previous = observed.get(file);
+			if (!previous || version.sequence > previous.sequence || version.sequence === previous.sequence && version.written) {
+				observed.set(file, version);
+			}
+		}
+	}
+	for (const scope of scopes) {
+		for (const file of scope.files ?? []) {
+			if (!scope[bslFile]?.has(file)) { observed.delete(file); }
+		}
+	}
 	return { ...scopes[0], files: [...new Set(scopes.flatMap((scope) => scope.files ?? []))],
 		targetKeys: [...new Set(scopes.flatMap((scope) => scope.targetKeys ?? []))],
-		pairs: [...pairs.values()] };
+		pairs: [...pairs.values()], [bslFile]: observed.size ? observed : undefined };
 }
-function collect(groups: Map<string, ScanScope>, scope: ScanScope): void {
+function collect(groups: Map<string, ScheduledScope>, scope: ScheduledScope): void {
 	const key = domain(scope), previous = groups.get(key);
 	groups.set(key, previous ? mergeScopes([previous, scope]) : scope);
+}
+function pendingTargetId(scope: ScanScope): string {
+	return JSON.stringify([scope.mode, scope.sourceKeys, scope.files, scope.pairs?.[0]?.targetKey]);
 }
 /** Registers runs while the planner limits their shared operations. */
 export class ScanScheduler implements vscode.Disposable {
 	private readonly jobs = new Set<Job>();
 	private readonly pending = new Map<string, Pending>();
-	private readonly waitingForGit = new Map<ScanScope, ScanScope>();
+	private readonly waitingForGit = new Map<ScheduledScope, ScheduledScope>();
 	private readonly preparing = new Set<{ key: string; current: () => boolean }>();
 	private readonly explicitSlotWaiters = new Set<() => void>();
 	private readonly changed = new vscode.EventEmitter<ScanResult>();
@@ -136,14 +158,18 @@ export class ScanScheduler implements vscode.Disposable {
 			ruleEpochs: Object.fromEntries(this.registry.list().map(rule => [rule.id, this.store.ruleGeneration(result.projectKey, rule.id)])),
 			ruleDefinitionRevisions: Object.fromEntries(this.registry.list().map(rule => [rule.id, this.registry.revisionOf(rule.id)!])) });
 	}
-	private start(scope: ScanScope, background: boolean): Promise<ScanResult> {
+	private start(scheduled: ScheduledScope, background: boolean): Promise<ScanResult> {
+		const { [bslFile]: automatic, ...request } = scheduled;
+		const scope = bslFile in scheduled ? request : scheduled;
+		const saved = automatic && new Map([...automatic].filter(([, observation]) => observation.written));
 		if (this.disposed) { return Promise.resolve(this.shortResult(scope, 'cancelled')); }
 		const sequence = ++this.sequence;
 		const job: Job = { scope, sequence, runId: 'code-style-' + sequence, background,
 			projectGeneration: this.store.projectGeneration(projectKeyOf(scope.projectRoot)),
 			checkScopeRevision: this.store.checkScope(projectKeyOf(scope.projectRoot)).revision,
 			ruleSources: createCache<string, vscode.CancellationTokenSource>(() => new vscode.CancellationTokenSource()),
-			source: new vscode.CancellationTokenSource() };
+			source: new vscode.CancellationTokenSource(),
+			savedBsl: saved?.size ? { files: saved, cancelled: new Set() } : undefined };
 		this.jobs.add(job);
 		this.publish(this.shortResult(scope, 'queued', job.runId), job.projectGeneration);
 		return this.execute(job);
@@ -165,7 +191,7 @@ export class ScanScheduler implements vscode.Disposable {
 				terminal = this.store.currentScan(await this.planner.scan(execution, job.runId, job.sequence, token, id => {
 					if (token.isCancellationRequested) { return token; }
 					return job.ruleSources.getOrCompute(id).token;
-				}, () => this.publish(this.shortResult(job.scope, 'running', job.runId), job.projectGeneration)));
+				}, () => this.publish(this.shortResult(job.scope, 'running', job.runId), job.projectGeneration), job.savedBsl));
 			}
 		} catch (error) {
 			log.error('Планирование: ' + (error instanceof Error ? error.stack ?? error.message : error));
@@ -194,7 +220,7 @@ export class ScanScheduler implements vscode.Disposable {
 		// Terminal subscribers may cancel the queued background retry.
 		if (job.background && !token.isCancellationRequested &&
 			terminal.errors.some(error => error.code === 'sourceInventoryChanged')) {
-			this.scheduleScope(job.remainingScope ?? job.scope);
+			this.retry(job);
 		}
 		this.publish(terminal, job.projectGeneration);
 		return terminal;
@@ -204,7 +230,7 @@ export class ScanScheduler implements vscode.Disposable {
 		clearTimeout(pending.timer);
 		pending.due = due;
 		pending.timer = setTimeout(() => {
-			const ready = new Map<string, ScanScope[]>();
+			const ready = new Map<string, ScheduledScope[]>();
 			const now = Date.now();
 			let nextDue = Infinity;
 			for (const [id, target] of pending.targets) {
@@ -222,7 +248,7 @@ export class ScanScheduler implements vscode.Disposable {
 			for (const scopes of ready.values()) { this.startBackground(mergeScopes(scopes)); }
 		}, Math.max(0, due - Date.now()));
 	}
-	private startBackground(scope: ScanScope): void {
+	private startBackground(scope: ScheduledScope): void {
 		const waiting = this.waitForBackground?.(scope);
 		if (!waiting) { void this.start(scope, true); return; }
 		this.waitingForGit.set(scope, scope);
@@ -241,12 +267,27 @@ export class ScanScheduler implements vscode.Disposable {
 				errors: [{ code: 'gitStatusUnavailable', projectKey: projectKeyOf(current.projectRoot), message: String(error) }] });
 		});
 	}
-	private scheduleScope(scope: ScanScope): void {
+	private retry(job: Job): void {
+		const scope = job.remainingScope ?? job.scope;
+		this.scheduleScope(job.savedBsl ? { ...scope, [bslFile]: new Map([...job.savedBsl.files].map(([uri, observation]) =>
+			[uri, { ...observation, written: true }])) } : scope);
+	}
+	private scheduleScope(scope: ScheduledScope): void {
 		if (this.disposed || this.registry.list().length === 0) { return; }
 		const key = projectKeyOf(scope.projectRoot);
 		const entry: Pending = this.pending.get(key) ?? { targets: new Map() };
-		const id = JSON.stringify([scope.mode, scope.sourceKeys, scope.files, scope.pairs?.[0]?.targetKey]);
-		const target = entry.targets.get(id) ?? { due: 0, scopes: new Map<string, ScanScope>() };
+		const id = pendingTargetId(scope);
+		const target = entry.targets.get(id) ?? { due: 0, scopes: new Map<string, ScheduledScope>() };
+		for (const [uri, observation] of scope[bslFile] ?? []) {
+			const older: string[] = [];
+			for (const [group, existing] of target.scopes) {
+				const previous = existing[bslFile]?.get(uri);
+				if (!previous) { continue; }
+				if (previous.sequence > observation.sequence) { return; }
+				if (previous.sequence < observation.sequence) { older.push(group); }
+			}
+			for (const group of older) { target.scopes.delete(group); }
+		}
 		target.due = Date.now() + 300;
 		collect(target.scopes, scope);
 		entry.targets.set(id, target);
@@ -262,6 +303,21 @@ export class ScanScheduler implements vscode.Disposable {
 	schedule(root: string, uri?: string, ruleIds?: readonly string[], sourceKinds?: readonly SourceKind[], sourceKeys?: readonly string[]): void {
 		this.scheduleScope({ projectRoot: root, mode: uri ? 'partial' : 'full',
 			files: uri ? [uri] : undefined, ruleIds, sourceKinds, ...(sourceKeys && { sourceKeys }) });
+	}
+	scheduleBslFile(root: string, uri: string, ruleIds: readonly string[] | undefined, sourceKey: string, observation: BslObservation): void {
+		this.scheduleScope({ projectRoot: root, mode: 'partial', files: [uri], ruleIds, sourceKinds: ['bsl'],
+			sourceKeys: [sourceKey], [bslFile]: new Map([[uri, observation]]) });
+	}
+	confirmBslSave(root: string, uri: string, sourceKey: string, generation: number, version: string): void {
+		const id = pendingTargetId({ projectRoot: root, mode: 'partial', files: [uri], sourceKeys: [sourceKey] });
+		const scopes = this.pending.get(projectKeyOf(root))?.targets.get(id)?.scopes;
+		if (!scopes) { return; }
+		for (const [group, scope] of scopes) {
+			const observed = scope[bslFile]?.get(uri);
+			if (observed && !observed.written && observed.version === version && observed.generation === generation) {
+				scopes.set(group, { ...scope, [bslFile]: new Map([[uri, { ...observed, written: true }]]) });
+			}
+		}
 	}
 	/** Re-enumerate only one source; full cleanup is restricted to that sourceKey. */
 	scheduleSource(root: string, sourceKey: string, kind?: SourceKind): void {
@@ -297,11 +353,17 @@ export class ScanScheduler implements vscode.Disposable {
 		const matches = (job: Job): boolean => job.scope.mode === 'partial' &&
 			job.scope.files?.length === 1 && job.scope.files[0] === uri &&
 			!job.scope.targetKeys?.length && !job.scope.pairs?.length;
-		for (const job of [...this.jobs]) { if (matches(job)) { job.source.cancel(); } }
+		for (const job of [...this.jobs]) {
+			if (matches(job)) { job.source.cancel(); }
+			else if (job.savedBsl?.files.has(uri)) {
+				job.savedBsl.cancelled.add(uri);
+				job.savedBsl.revoke?.(uri);
+			}
+		}
 	}
 	cancelRules(projectKey: string | undefined, ruleIds: readonly string[]): void {
 		const cancelled = new Set(ruleIds);
-		const remaining = (scope: ScanScope): ScanScope | undefined => {
+		const remaining = (scope: ScheduledScope): ScheduledScope | undefined => {
 			const direct = scope.mode === 'full' || scope.files?.length || scope.targetKeys?.length;
 			const ids = direct ? (scope.ruleIds ?? this.registry.list().map((rule) => rule.id)) : [];
 			const ruleIds = ids.filter((id) => !cancelled.has(id));
@@ -358,7 +420,7 @@ export class ScanScheduler implements vscode.Disposable {
 		for (const job of [...this.jobs]) {
 			if (!matches(job) || job.source.token.isCancellationRequested) { continue; }
 			job.source.cancel();
-			if (backgroundOnly === 'oldScope') { this.scheduleScope(job.remainingScope ?? job.scope); }
+			if (backgroundOnly === 'oldScope') { this.retry(job); }
 		}
 	}
 	dispose(): void {

@@ -74,11 +74,11 @@ module.exports = {
 						}`, `if (linked.isCancellationRequested) { P.op('prepareAbort', operationId, 'cancelled'); return; }
 						if (current(target.sourceKey)) { return checkTarget(provider, target, linked, operationId, true); }
 						P.op('prepareAbort', operationId, 'stale');`);
-		replace(`const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, batched);
+		replace(`const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, describedBsl);
 				if (!current(target.sourceKey)) { return []; }
 				return await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
 					...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
-				} })));`, `const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, batched);
+				} })));`, `const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, describedBsl);
 				P.op('acceptStart', operationId);
 				let acceptOutcome = 'noCommit';
 				try {
@@ -120,9 +120,9 @@ module.exports = {
 				step = await P.wait('enumerate.bsl.next', stepAt, pendingStep);
 			} catch (error) { P.step('nextError', profileAttempt, stepId); throw error; }
 			P.step(step.done ? 'inventoryDone' : 'discovered', profileAttempt, stepId, step.done ? null : step.value.length);`);
-		replace("if (!aborted && entries.length) { scan.send({ type: 'batch', entries }); }",
-			"if (!aborted && entries.length) { P.batch(profileAttempt, stepId, entries.length); scan.send({ type: 'batch', entries }); }");
-		before('subscription.dispose();', "P.step('producerDrained', profileAttempt);");
+		replace('if (!aborted) { submitBsl(scan, project, entries); }',
+			'if (!aborted) { if (entries.length) { P.batch(profileAttempt, stepId, entries.length); } submitBsl(scan, project, entries); }');
+		before('subscription.dispose();\n\tcancellation.dispose();', "P.step('producerDrained', profileAttempt);");
 	},
 	'workers/dispatchClient': ({ before, replace }) => {
 		before("if (message.type === 'channelClosed')", "if (message.type === 'drain') P.step('drainCallback', message.attempt, null, message.revision);");

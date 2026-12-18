@@ -8,6 +8,7 @@ import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry'
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import type { ScanResult, ScanScope } from '../../features/codeStyle/core/types';
+import type { SavedBslFiles } from '../../features/codeStyle/core/bslProducer';
 import { environment, type Environment, rule, deferred } from './helpers';
 import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
@@ -35,6 +36,7 @@ suite('Code Style: очередь', () => {
 		token: vscode.CancellationToken;
 		ruleToken: (id: string) => vscode.CancellationToken;
 		start: () => void;
+		savedBsl?: SavedBslFiles;
 		finish: (result: ScanResult) => void;
 	}[];
 	const result = (scope: ScanScope): ScanResult => ({ requested: scope, runId: 'test', projectKey: scope.projectRoot,
@@ -47,9 +49,9 @@ suite('Code Style: очередь', () => {
 		disposed.length = 0;
 		class ControlledPlanner extends ScanPlanner {
 			override scan(scope: ScanScope, runId: string, _sequence: number, cancellation: vscode.CancellationToken,
-				ruleToken: (id: string) => vscode.CancellationToken, start: () => void): Promise<ScanResult> {
+				ruleToken: (id: string) => vscode.CancellationToken, start: () => void, savedBsl?: SavedBslFiles): Promise<ScanResult> {
 				const pending = deferred<ScanResult>();
-				calls.push({ scope, token: cancellation, ruleToken, start, finish: pending.resolve });
+				calls.push({ scope, token: cancellation, ruleToken, start, savedBsl, finish: pending.resolve });
 				return pending.promise.then((finished) => ({ ...finished, projectKey: e.project.key, runId }));
 			}
 		}
@@ -111,6 +113,36 @@ suite('Code Style: очередь', () => {
 		finally {
 			time.restore();
 		}
+	});
+	test('#85: подтверждение записи повышает ожидающую проверку в рамках прежнего debounce', () => {
+		const time = clock(), { uri, sourceKey } = e.target;
+		const observation = { generation: 0, version: 'v1', sequence: 4, written: false };
+		try {
+			scheduler.scheduleBslFile(e.root, uri, undefined, sourceKey, observation);
+			const timer = [...time.callbacks.keys()];
+			time.advance(200);
+			scheduler.confirmBslSave(e.root, uri, sourceKey, 1, 'v1');
+			scheduler.confirmBslSave(e.root, uri, sourceKey, 0, 'v1');
+			assert.deepStrictEqual([...time.callbacks.keys()], timer);
+			time.advance(100);
+			time.fire();
+			assert.equal(calls.length, 1);
+			assert.deepEqual(calls[0].savedBsl?.files.get(uri), { ...observation, written: true });
+		} finally { time.restore(); }
+	});
+	test('#85: новая запись замещает остаток правил предыдущей версии и сохраняет явную область', () => {
+		const time = clock(), { uri, sourceKey } = e.target;
+		try {
+			scheduler.scheduleBslFile(e.root, uri, ['test-b'], sourceKey,
+				{ generation: 0, version: 'v1', sequence: 1, written: true });
+			scheduler.schedule(e.root, uri, ['test-a'], ['bsl'], [sourceKey]);
+			scheduler.scheduleBslFile(e.root, uri, undefined, sourceKey,
+				{ generation: 0, version: 'v2', sequence: 2, written: true });
+			time.advance(300);
+			time.fire();
+			assert.deepStrictEqual(calls.map(call => [call.scope.ruleIds, call.savedBsl?.files.get(uri)?.version]),
+				[[['test-a'], undefined], [undefined, 'v2']]);
+		} finally { time.restore(); }
 	});
 	test('отключение фоновой проверки отменяет запрос, ожидающий Git после debounce', async () => {
 		const time = clock(), gate = deferred<boolean>();

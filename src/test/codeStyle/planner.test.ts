@@ -43,6 +43,7 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 import type { ScanResult, ScanScope } from '../../features/codeStyle/core/types';
 import type { SourceInventory, SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
 import type { SourceKind, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
+import type { DispatchMessage } from '../../features/codeStyle/workers/dispatcherProtocol';
 suite('Code Style: Planner', () => {
 	let e: Environment;
 	let rules: RuleRegistry;
@@ -547,8 +548,9 @@ suite('Code Style: Planner', () => {
 		return new (planner.constructor as typeof ScanPlanner)(rules, sources, settings, engine, e.store);
 	}
 
-	async function workerRule(id: string, body: string, prefetch?: readonly ('target' | 'configuration')[]) {
-		const definition = rule(id, { prefetch, requires: ['read', 'readRelated'], check: () => assert.fail('Проверка должна выполняться в Worker') });
+	async function workerRule(id: string, body: string, prefetch?: readonly ('target' | 'configuration')[], supportsTarget?: () => boolean) {
+		const definition = rule(id, { prefetch, supportsTarget, requires: ['read', 'readRelated'],
+			check: () => assert.fail('Проверка должна выполняться в Worker') });
 		const script = `module.exports = {...${JSON.stringify(definition)},
 			async check(ctx) { ${body} }
 		};`;
@@ -653,6 +655,261 @@ suite('Code Style: Planner', () => {
 				[['request', 'ready', 'release']]);
 		} finally { await dispose(); }
 	});
+
+	function recordDispatch(pool: WorkerPool) {
+		const client = pool.dispatcher!, send = client.send.bind(client);
+		const messages: DispatchMessage[] = [];
+		client.send = message => { messages.push(message); send(message); };
+		return messages;
+	}
+	function terminalScan(scheduler: ScanScheduler, accept = (_result: ScanResult) => true) {
+		const pending = deferred<ScanResult>();
+		const sub = scheduler.onDidChangeScanState(result => {
+			if (result.status === 'queued' || result.status === 'running' || !accept(result)) { return; }
+			sub.dispose();
+			pending.resolve(result);
+		});
+		return pending.promise;
+	}
+
+	test('#85: полный проход и одиночное сохранение передают описания и получают одинаковый результат', async function () {
+		this.timeout(15_000);
+		await Promise.all(Array.from({ length: 34 }, (_, i) => e.write(i + '.bsl', '\uFEFFМодуль ' + i)));
+		const file = projects.filePath(e.target.uri)!;
+		await writeFile(file, '\uFEFFМодуль');
+		const range = e.issue().location.range;
+		await workerRule('reader', `const { text } = await ctx.read();
+			return [{message: text, location: {uri: ctx.target.uri, range: ${JSON.stringify(range)}}}];`, ['target']);
+		const { subject, pool, dispose } = workerPlanner(3, true, true);
+		const scheduler = new ScanScheduler(subject, rules, e.store);
+		const messages = recordDispatch(pool);
+		const coverage = mock.method(e.store, 'applyCoverageInventory');
+		const fullInventory = mock.method(bsl(), 'enumerateBatches');
+		const providerRead = mock.method(bsl(), 'read');
+		const hostReads = mock.method(fs, 'readFile');
+		const calls = sourceCalls();
+		const uri = identity.canonicalFileUri(e.target.uri);
+		const scope: ScanScope = { projectRoot: e.root, mode: 'partial', files: [uri], ruleIds: ['reader'] };
+		const batchSizes = () => messages.flatMap(message => message.type === 'batch' ? [message.entries.length] : []);
+		const bindCount = () => messages.filter(message => message.type === 'bind').length;
+		const readyCount = () => messages.filter(message => message.type === 'ready').length;
+		try {
+			const full = await scheduler.run({ projectRoot: e.root, mode: 'full', ruleIds: ['reader'] });
+			assert.ok(full.complete, JSON.stringify(full.errors));
+			assert.deepStrictEqual(batchSizes(), [16, 16, 3]);
+			assert.deepStrictEqual([bindCount(), readyCount(), full.pairs.length], [35, 0, 35]);
+			const first = e.store.getIssues({ status: 'current' }).find(issue => issue.targetKey === e.target.targetKey);
+			assert.equal(first?.message, 'Модуль');
+			const version = await persistedVersion(uri);
+			const generation = e.store.sourceScope.snapshot(e.project.key).generation(e.target.sourceKey);
+			const observation = { generation, version, sequence: 51, written: true };
+			for (const [observed, sequence] of [[observation, 51], [{ ...observation, version: 'older' }, 0],
+				[{ ...observation, generation: generation + 1 }, 0]] as const) {
+				messages.length = 0;
+				calls.reset();
+				hostReads.mock.resetCalls();
+				const saved = terminalScan(scheduler);
+				scheduler.scheduleBslFile(e.root, uri, ['reader'], e.target.sourceKey, observed);
+				const partial = await saved;
+				assert.ok(partial.complete, JSON.stringify(partial.errors));
+				assert.equal(partial.requested.mode, 'partial');
+				assert.deepStrictEqual(partial.pairs, full.pairs.filter(pair => pair.targetKey === e.target.targetKey));
+				const result = e.store.getIssues({ status: 'current' }).find(issue => issue.targetKey === e.target.targetKey);
+				assert.deepStrictEqual(result, first);
+				assert.deepStrictEqual(batchSizes(), [1]);
+				const batch = messages.find(message => message.type === 'batch')!;
+				const { target, generation: describedGeneration, sequence: describedSequence, input, ...rest } = batch.entries[0];
+				assert.ok(input);
+				assert.deepStrictEqual([target.targetKey, target.sourceVersion, describedGeneration, describedSequence, identity.keyOfPath(input.fsPath)],
+					[e.target.targetKey, version, generation, sequence, identity.keyOfPath(file)]);
+				assert.deepStrictEqual(rest, { retained: false });
+				const bind = messages.find(message => message.type === 'bind')!;
+				assert.deepStrictEqual(Object.keys(bind).sort(), ['flags', 'ids', 'measure', 'operationId', 'type']);
+				assert.deepStrictEqual(bind.ids, ['reader']);
+				assert.deepStrictEqual([bindCount(), readyCount(), messages.filter(message => message.type === 'request').length], [1, 0, 1]);
+				assert.deepStrictEqual([calls.stat(file), calls.real(file), calls.roots(), providerRead.mock.callCount()], [1, 0, 0, 0]);
+				assert.ok(!hostReads.mock.calls.some(call => typeof call.arguments[0] === 'string' &&
+					identity.keyOfPath(call.arguments[0]) === identity.keyOfPath(file)));
+				assert.strictEqual(subject['updates'].size, 0);
+			}
+			assert.equal(coverage.mock.callCount(), 1);
+			assert.equal(fullInventory.mock.callCount(), 1);
+			messages.length = 0;
+			assert.ok((await scheduler.run(scope)).complete);
+			assert.deepStrictEqual([batchSizes(), bindCount(), readyCount()], [[], 0, 1]);
+			messages.length = 0;
+			assert.ok((await scheduler.run({ ...scope, files: undefined, ruleIds: undefined,
+				pairs: [{ ruleId: 'reader', targetKey: e.target.targetKey }] })).complete);
+			assert.deepStrictEqual([batchSizes(), bindCount(), readyCount()], [[], 0, 1]);
+			await workerRule('predicate', 'return [];', undefined, () => true);
+			messages.length = 0;
+			const fallback = terminalScan(scheduler);
+			scheduler.scheduleBslFile(e.root, uri, ['predicate'], e.target.sourceKey, observation);
+			assert.ok((await fallback).complete);
+			assert.deepStrictEqual([batchSizes(), bindCount(), readyCount()], [[1], 0, 1]);
+			const reserve = messages.find(message => message.type === 'ready')!;
+			assert.equal(messages.some(message => message.type === 'request' && message.operationId === reserve.operationId), false);
+			messages.length = 0;
+			e.store.applyCheckScope(e.project.key, { mode: 'changes', changed: new ChangedTargets(e.project, [{ path: file, exists: true }]) });
+			const git = await scheduler.run(scope);
+			assert.ok(git.complete, JSON.stringify(git.errors));
+			assert.deepStrictEqual([git.checkMode, batchSizes(), bindCount(), readyCount()], ['changes', [], 0, 1]);
+		} finally {
+			scheduler.dispose();
+			coverage.mock.restore(); fullInventory.mock.restore(); providerRead.mock.restore(); hostReads.mock.restore(); calls.restore();
+			await dispose();
+		}
+	});
+
+	for (const reason of ['file', 'source'] as const) {
+		test('#85: отмена ожидающего сохранения — ' + reason, async function () {
+			this.timeout(12_000);
+			const a = e.target;
+			const neighbor = reason === 'file' ? (await bsl().enumerate(e.project,
+				{ files: [projects.fileUri(await e.write('Neighbor.bsl'))] }, token)).targets[0] : await nestedModule();
+			await workerRule('saved', 'return [];');
+			const { subject, pool, dispose } = workerPlanner(1, false, true);
+			const scheduler = new ScanScheduler(subject, rules, e.store);
+			const queue = new scanWorkQueue.ScanWorkQueue(pool);
+			const client = pool.dispatcher!, messages = recordDispatch(pool), send = client.send.bind(client);
+			const held = deferred<void>(), release = deferred<void>();
+			const queued = deferred<Extract<DispatchMessage, { type: 'batch' }>>();
+			let blocker: Promise<void> | undefined;
+			client.send = message => {
+				if (message.type === 'batch' && !blocker) {
+					blocker = queue.run('other', 'metadata', 1, token, () => { held.resolve(); return release.promise; });
+					queued.resolve(message);
+				}
+				send(message);
+			};
+			const tickets = mock.method(e.store, 'ticket');
+			const targets = reason === 'file' ? [a, neighbor] : [a];
+			const observations = await Promise.all(targets.map(async target => ({ generation: 0,
+				sequence: 1, written: true, version: await persistedVersion(target.uri) })));
+			const uri = identity.canonicalFileUri(a.uri);
+			const old = terminalScan(scheduler);
+			try {
+				const time = Date.now(), clock = mock.method(Date, 'now', () => time);
+				try {
+					for (const [index, target] of targets.entries()) {
+						scheduler.scheduleBslFile(e.root, identity.canonicalFileUri(target.uri), ['saved'], target.sourceKey, observations[index]);
+					}
+				} finally { clock.mock.restore(); }
+				const batch = await Promise.race([queued.promise, old.then(result => assert.fail(JSON.stringify(result)))]);
+				await held.promise;
+				assert.equal(batch.entries.length, targets.length);
+				assert.equal(tickets.mock.callCount(), 0);
+				if (reason === 'source') {
+					select([a.sourceKey]);
+					assert.ok(!(await old).complete);
+					assert.deepStrictEqual(messages.filter(message => message.type === 'revoke').map(message => message.change),
+						[{ kind: 'sources', sourceKeys: [a.sourceKey] }]);
+					assert.equal(tickets.mock.callCount(), 0);
+					return;
+				}
+				const file = projects.filePath(a.uri)!;
+				for (const [sequence, text] of [[2, 'Вторая'], [3, 'Последняя запись']] as const) {
+					await writeFile(file, text);
+					e.store.invalidateUri(uri);
+					scheduler.cancelForFile(uri);
+					scheduler.scheduleBslFile(e.root, uri, ['saved'], a.sourceKey,
+						{ ...observations[0], sequence, version: await persistedVersion(uri) });
+				}
+				const late = { type: 'activate', attempt: batch.attempt, operationId: client.nextId(), targetKey: a.targetKey, sequence: 1 };
+				client['thread']!.emit('message', late);
+				await new Promise<void>(resolve => setImmediate(resolve));
+				assert.equal(tickets.mock.callCount(), 0);
+				assert.ok(messages.some(message => message.type === 'revoke' && message.change.kind === 'target' && message.change.targetKey === a.targetKey));
+				const latest = terminalScan(scheduler, result => result.requested.files?.length === 1);
+				release.resolve();
+				const oldResult = await old;
+				assert.deepStrictEqual([oldResult.status, oldResult.complete], ['partial', false]);
+				assert.deepStrictEqual(new Map(oldResult.pairs.map(pair => [pair.targetKey, pair.status])),
+					new Map([[a.targetKey, 'cancelled'], [neighbor.targetKey, 'completed']]));
+				assert.equal(oldResult.pairs.length, 2);
+				assert.ok((await latest).complete);
+				assert.deepStrictEqual(messages.flatMap(message => message.type === 'batch' ? message.entries : [])
+					.filter(entry => entry.target.targetKey === a.targetKey).map(entry => entry.sequence), [1, 3]);
+				assert.deepStrictEqual(tickets.mock.calls.map(call => call.arguments[0].target.targetKey), [neighbor.targetKey, a.targetKey]);
+			} finally {
+				release.resolve();
+				await blocker;
+				tickets.mock.restore();
+				scheduler.dispose(); queue.dispose(); await dispose();
+			}
+		});
+	}
+
+	for (const firstCompleted of [false, true]) {
+		test('#85: повторная запись при активной partial, первая цель завершена — ' + firstCompleted, async function () {
+			this.timeout(12_000);
+			const { target } = e;
+			const file = projects.filePath(target.uri)!;
+			await writeFile(file, '\uFEFFСтарая запись');
+			const neighbor = projects.fileUri(await e.write('Neighbor.bsl', '\uFEFFСоседний модуль'));
+			const range = e.issue().location.range;
+			await workerRule('saved', `const { text } = await ctx.read();
+				return [{message: text, location: {uri: ctx.target.uri, range: ${JSON.stringify(range)}}}];`);
+			const { subject, pool, dispose } = workerPlanner(2, false, true);
+			const scheduler = new ScanScheduler(subject, rules, e.store);
+			const messages = recordDispatch(pool);
+			const held = deferred<void>(), release = deferred<void>(), committed = deferred<void>();
+			const uri = identity.canonicalFileUri(target.uri);
+			const neighborUri = identity.canonicalFileUri(neighbor);
+			const version = await persistedVersion(uri), neighborVersion = await persistedVersion(neighborUri);
+			const submit = pool.submit.bind(pool), commit = e.store.commitTarget.bind(e.store);
+			pool.submit = async (...args) => {
+				const result = await submit(...args);
+				if (args[0].sourceVersion === (firstCompleted ? neighborVersion : version)) {
+					held.resolve();
+					await release.promise;
+				}
+				return result;
+			};
+			e.store.commitTarget = async entries => {
+				const result = await commit(entries);
+				if (entries.some(entry => entry.ticket.sourceVersion === version)) { committed.resolve(); }
+				return result;
+			};
+			const old = terminalScan(scheduler, result => result.requested.files?.length === 2);
+			const latest = terminalScan(scheduler, result => result.requested.files?.length === 1);
+			try {
+				const time = Date.now(), clock = mock.method(Date, 'now', () => time);
+				try {
+					for (const [file, stamp] of [[uri, version], [neighborUri, neighborVersion]]) {
+						scheduler.scheduleBslFile(e.root, file, ['saved'], target.sourceKey,
+							{ generation: 0, version: stamp, sequence: 1, written: true });
+					}
+				} finally { clock.mock.restore(); }
+				await Promise.race([held.promise, old.then(result => assert.fail(JSON.stringify(result)))]);
+				if (firstCompleted) { await committed.promise; }
+				assert.equal(subject['updates'].size, 0);
+				for (const [sequence, text] of [[2, 'Промежуточная запись'], [3, 'Последняя запись']] as const) {
+					await writeFile(file, '\uFEFF' + text);
+					e.store.invalidateUri(uri);
+					scheduler.cancelForFile(uri);
+					scheduler.scheduleBslFile(e.root, uri, ['saved'], target.sourceKey,
+						{ generation: 0, sequence, written: true, version: await persistedVersion(uri) });
+				}
+				release.resolve();
+				const prior = await old;
+				assert.equal(prior.pairs.length, 2);
+				assert.deepStrictEqual(prior.pairs.filter(pair => pair.targetKey === target.targetKey).map(pair => pair.status),
+					[firstCompleted ? 'completed' : 'cancelled']);
+				assert.ok((await latest).complete);
+				const bound = messages.filter(message => message.type === 'bind');
+				assert.equal(bound.length, 3);
+				assert.deepStrictEqual(messages.flatMap(message => message.type === 'batch' ? message.entries : [])
+					.filter(entry => entry.target.targetKey === target.targetKey).map(entry => entry.sequence), [1, 3]);
+				assert.deepStrictEqual(e.store.getIssues({ status: 'current' }).map(issue => issue.message).sort(),
+					['Последняя запись', 'Соседний модуль']);
+			} finally {
+				release.resolve();
+				e.store.commitTarget = commit;
+				scheduler.dispose(); await dispose();
+			}
+		});
+	}
 
 	test('#80: empty discovery starts once before next, pre-cancelled discovery never starts', async () => {
 		await unlink(projects.filePath(e.target.uri)!);

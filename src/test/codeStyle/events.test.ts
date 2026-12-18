@@ -65,6 +65,8 @@ suite('Code Style: события', () => {
 	let settings: SettingsProvider;
 	let auto: boolean;
 	let scopes: unknown[][];
+	let bslFiles: Parameters<ScanScheduler['scheduleBslFile']>[];
+	let confirmed: Parameters<ScanScheduler['confirmBslSave']>[];
 	let pendingSources: string[][];
 	const settle = async () => {
 		for (let i = 0; i < 12; i++) {
@@ -75,6 +77,8 @@ suite('Code Style: события', () => {
 		e = await environment();
 		auto = true;
 		scopes = [];
+		bslFiles = [];
+		confirmed = [];
 		pendingSources = [];
 		signals = [];
 		dirty = new vscode.EventEmitter();
@@ -119,6 +123,12 @@ suite('Code Style: события', () => {
 				pendingSources.push(keys); scopes.push([root, keys]);
 			},
 			cancelRules: (_root: string, ids: string[]) => cancelledRules.push(ids),
+			scheduleBslFile: (...args: Parameters<ScanScheduler['scheduleBslFile']>) => {
+				bslFiles.push(args);
+				const [root, uri, ids, sourceKey] = args;
+				scopes.push([root, uri, ids, ['bsl'], [sourceKey]]);
+			},
+			confirmBslSave: (...args: Parameters<ScanScheduler['confirmBslSave']>) => confirmed.push(args),
 			schedule: (...scope: unknown[]) => { scopes.push(scope); }, scheduleSource: (...scope: unknown[]) => { scopes.push(scope); }, schedulePairs: (...scope: unknown[]) => { scopes.push(scope); } } as unknown as ScanScheduler;
 		const workspace = Object.create(vscode.workspace);
 		Object.defineProperties(workspace, Object.fromEntries(Object.entries({ textDocuments, workspaceFolders: [],
@@ -817,7 +827,37 @@ suite('Code Style: события', () => {
 			[e.root, file, ['test-b'], ['bsl'], [e.target.sourceKey]],
 			[e.root, file, undefined, ['bsl'], [e.target.sourceKey]],
 		]);
+		assert.deepStrictEqual(bslFiles.map(([, , ids, , observed]) => [ids, observed.version, observed.written]),
+			[[['test-b'], 'v11', true], [undefined, 'v12', true]]);
 	});
+	for (const action of ['save', 'revert', 'close'] as const) {
+		test('#85: происхождение очистки dirty — ' + action, async () => {
+			const uri = vscode.Uri.parse(e.target.uri);
+			const changed = { uri, isDirty: true } as vscode.TextDocument;
+			const clean = { ...changed, isDirty: false } as vscode.TextDocument;
+			dirty.fire({ document: changed } as vscode.TextDocumentChangeEvent);
+			const gate = deferred<void>();
+			fingerprintGate = gate.promise;
+			if (action === 'save') { saved.fire(clean); watcher.fire(uri); }
+			else if (action === 'revert') { dirty.fire({ document: clean } as vscode.TextDocumentChangeEvent); }
+			else { closed.fire(changed); }
+			gate.resolve();
+			await settle();
+			assert.equal(bslFiles.length, 1);
+			const observation = bslFiles[0][4];
+			assert.equal(observation.written, action === 'save');
+			assert.equal(observation.version, version);
+			assert.ok(observation.sequence > 0);
+			if (action !== 'save') {
+				if (action === 'revert') { saved.fire(clean); }
+				else { watcher.fire(uri); }
+				await settle();
+				assert.equal(bslFiles.length, 1);
+				assert.deepStrictEqual(confirmed, [[e.root, identity.canonicalFileUri(e.target.uri), e.target.sourceKey,
+					observation.generation, version]]);
+			}
+		});
+	}
 	test('Первичная проверка выполняется один раз и учитывает настройку фоновых проверок', async () => {
 		layoutChanged.fire();
 		await settle();
@@ -885,6 +925,7 @@ suite('Code Style: события', () => {
 		assert.strictEqual(e.store.inventoryRevision(e.project.key), initial + 2);
 		await settle();
 		assert.strictEqual(scopes.length, 1);
+		assert.deepStrictEqual(bslFiles, []);
 		deleted.fire(vscode.Uri.parse(e.target.uri));
 		created.fire(file);
 		watcher.fire(file);
