@@ -148,10 +148,18 @@ function aggregate(dir, data) {
 			}
 			if (name === 'reply') record.failures = rule;
 		}
+		// The next assignment can start before Host finishes processing the previous result.
+		if (i === -1 && raw.traceVersion === 1) {
+			for (const [event, at, , worker, task] of raw.dispatch) {
+				if (event !== 'wire.free') continue;
+				const assignment = tasks.get([worker, task, null].join('/'));
+				if (assignment) assignment.free = at;
+			}
+		}
 	}
 	for (const w of workers.values()) add('worker.start', w.spawn, w.ready);
 	for (const t of tasks.values()) {
-		add('worker.assigned', t.assign, t.done);
+		add('worker.assigned', t.assign, t.free ?? t.done);
 		add('worker.dispatch', t.assign, t.send);
 		add('worker.delivery', t.send, t.begin);
 		add('worker.execute', t.begin, t.return);

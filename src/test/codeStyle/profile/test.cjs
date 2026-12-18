@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { options, bundle } = require('./run.cjs');
-const { batchStats, stats, timeline, merge } = require('./aggregate.cjs');
+const { aggregate, batchStats, stats, timeline, merge } = require('./aggregate.cjs');
 const { probes, transform } = require('./probes.cjs');
 const { markdown } = require('./report.cjs');
 const { dispatchAnalysis } = require('./dispatchAnalysis.cjs');
@@ -224,6 +224,14 @@ async function test() {
 		}
 		const { host } = await bundle(path.join(tmp, issue80), 'detailed', issue80);
 		assert.match(fs.readFileSync(host, 'utf8'), /maxConcurrency > 12/);
+		const dir = path.join(tmp, issue80);
+		fs.writeFileSync(path.join(dir, 'thread--1.json'), JSON.stringify({
+			traceVersion: 1, spans: [], groups: [], layers: [], counters: {},
+			events: [['assign', 1, 1, 1], ['assign', 4, 1, 2], ['done', 5, 1, 1], ['done', 8, 1, 2]],
+			dispatch: [['wire.free', 3, 7, 1, 1], ['wire.free', 7, 7, 1, 2]]
+		}));
+		const { occupancy } = aggregate(dir, { start: '0', end: '10000000', hot: true, parameters: { workers: 1 } });
+		assert.deepEqual(occupancy.times.map(t => t.ms), [5, 5]);
 	} finally { fs.rmSync(tmp, { recursive: true }); }
 }
 test().then(() => console.log('Profile checks passed'));
