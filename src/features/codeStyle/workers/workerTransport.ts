@@ -2,6 +2,8 @@ import { parentPort, threadId, workerData } from 'node:worker_threads';
 import type { CancellationToken, Disposable } from 'vscode';
 import { SourceDataError } from '../core/sourceError';
 import type { RequestSource, SourceValue } from '../core/requests/targetData';
+import { claimAssignment, RESULT_POSTED } from './assignmentLifecycle';
+import type { FinishedAssignment } from './dispatcherProtocol';
 import { isDecodedBslTarget, validBslInput, type Assignment, type Execute, type HostMessage,
 	type WorkerBslTiming, type WorkerIdentity, type WorkerMessage } from './workerProtocol';
 
@@ -107,6 +109,9 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			clearPending();
 			targetToken.clear();
 			for (const token of tokens.values()) { token.clear(); }
+		}
+		if (dispatchPort && claimAssignment(flags, RESULT_POSTED)) {
+			dispatchPort.postMessage({ ...assignment, type: 'finishedAssignment', operationId: msg.operationId! } satisfies FinishedAssignment);
 		}
 	};
 	const receive = (msg: HostMessage) => {

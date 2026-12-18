@@ -19,6 +19,7 @@ import * as errors from '../../features/codeStyle/core/sourceError';
 import * as trust from '../../shared/workspaceTrust';
 import * as objectPaths from '../../shared/objectPaths';
 import * as roleRights from '../../features/codeStyle/core/metadata/roleRights';
+import * as roleRightsTransport from '../../features/codeStyle/core/requests/roleRightsTransport';
 import * as metadataApi from '../../features/codeStyle/ruleApi/metadataApi';
 import * as metadataRequest from '../../features/codeStyle/core/requests/metadataRequest';
 import * as metadataMemberTransport from '../../features/codeStyle/core/requests/metadataMemberTransport';
@@ -140,6 +141,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'../sources/freshness/inputGroups': inputGroups, '../sources/freshness/inputs': inputs, 'node:util': util,
 			'../cache/cache': cache,
 			'../../../shared/objectPaths': objectPaths, '../core/requests/metadataRequest': metadataRequest, '../core/metadata/roleRights': roleRights,
+			'../core/requests/roleRightsTransport': roleRightsTransport,
 			'./knownReads': knownReads,
 			'../core/requests/metadataMemberTransport': metadataMemberTransport,
 			'../core/requests/querySourceProjection': querySourceProjection,

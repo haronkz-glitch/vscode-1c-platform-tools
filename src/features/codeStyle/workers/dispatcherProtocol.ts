@@ -1,7 +1,7 @@
 import type { MessagePort } from 'node:worker_threads';
 import type { SourceKind, TargetDescriptor } from '../contracts/targets';
 import type { ExecuteTarget } from '../core/requests/targetData';
-import type { WorkerIdentity } from './workerProtocol';
+import type { Assignment, WorkerIdentity } from './workerProtocol';
 
 export type ScanPlan = Pick<ExecuteTarget, 'runId' | 'project' | 'rules'> & { limit: number };
 export type Entry = { retained?: boolean; target: TargetDescriptor; generation: number; sequence: number };
@@ -26,8 +26,10 @@ export type DispatchMessage =
 	| (Submission & { type: 'ready'; task: ExecuteTarget })
 	| (Submission & { type: 'bind'; ids: string[]; fsPath: string; targetUri: string })
 	| { type: 'worker'; identity: WorkerIdentity; port: MessagePort }
-	| { type: 'exit'; workerInstanceId: number }
-	| { type: 'finish'; workerInstanceId: number; operationId: number; taskId: number };
+	| { type: 'exit'; workerInstanceId: number };
+
+export type DispatchedAssignment = Assignment & { operationId: number };
+export type FinishedAssignment = DispatchedAssignment & { type: 'finishedAssignment' };
 
 export type DispatchReply =
 	| { type: 'channelClosed'; workerInstanceId: number }

@@ -7,6 +7,7 @@ import { createModuleInfo } from '../analysis/bsl/moduleInfo';
 import { fileUri } from '../sources/project/projectSource';
 import { createCache, createSourceCache, createWeakCache } from '../cache/cache';
 import { omittedKnownMembers } from '../core/requests/metadataMemberTransport';
+import { compactRoleRights } from '../core/requests/roleRightsTransport';
 import { freezeSnapshot, readSnapshotText } from '../core/sourceVersion';
 import { SourceDataError, sourceError } from '../core/sourceError';
 import { compareText } from '../core/stableIdentity';
@@ -309,7 +310,12 @@ export class TargetSources {
 					return await this.requestMetadata(req, token, runToken, ruleId);
 				case 'readRoleRights': {
 					const result = await this.roleRights(req.object, token);
-					return req.selection ? { ...result, snapshot: selectRoleRights(result.snapshot, req.selection.names) } : result;
+					if (req.selection) {
+						return { ...result, snapshot: selectRoleRights(result.snapshot, req.selection.names, req.selection.objectKinds) };
+					}
+					if (!req.reuseCurrentRoleComposition) { return result; }
+					const current = this.metadataReads.peek(roleRequestKey(undefined));
+					return compactRoleRights(result, await current?.result as RoleRightsRead | undefined);
 				}
 				case 'readQueryTable':
 				case 'readQueryType': return await this.readQuery(req, token);

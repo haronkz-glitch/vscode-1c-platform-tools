@@ -6,7 +6,7 @@
 const manifest = {
 	apiVersion: 2,
 	id: 'right-subordinate-register-update',
-	version: '1.1.0',
+	version: '1.2.0',
 	minPlatformToolsVersion: '0.9.40-rev9',
 	requires: ['metadata.roleRights', 'metadata.relations', 'metadata.properties', 'checkCancellation'],
 	title: 'Избыточные права изменения подчинённых регистров',
@@ -44,7 +44,7 @@ const documentation = `Когда все документы-регистрато
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.1.0. Правило запрашивает нужные права и сообщает о непроверенных умолчаниях.';
+const changes = 'Версия 1.2.0. Если платформа поддерживает отбор по видам объектов, правило запрашивает права только для регистров.';
 //#endregion
 
 //#region Настройки
@@ -164,9 +164,10 @@ async function check(context) {
 	const recorderPattern = exclusion(excludeRecorderNamePattern, 'excludeRecorderNamePattern');
 	if (context.target.name && rolePattern?.test(context.target.name)) { return { status: 'skipped' }; }
 
-	const rights = await context.metadata.roleRights({ names: [
-		...(checkUpdate ? ['Update'] : []), ...(checkEdit ? ['Edit'] : []),
-	] });
+	const rights = await context.metadata.roleRights({
+		names: [...(checkUpdate ? ['Update'] : []), ...(checkEdit ? ['Edit'] : [])],
+		...(context.metadata.supportsRoleRightsObjectKinds && { objectKinds: [...registers] }),
+	});
 	context.checkCancellation();
 	if (rights.status === 'skipped') {
 		return { issues: [], unchecked: [{ code: 'role-rights-unavailable', reason: rights.reason }] };

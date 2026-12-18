@@ -5,7 +5,8 @@ import { createCache, createSourceCache } from '../cache/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { scopedMembers } from './metadataApiMembers';
 import { roleRightsResult } from './roleRightsResult';
-import { selectRoleRights, validRoleRightsSelection, type RoleRightsSelection } from '../core/metadata/roleRights';
+import { normalizeRoleRightsSelection, selectRoleRights, validRoleRightsSelection, type RoleRightsSelection } from '../core/metadata/roleRights';
+import { restoreRoleRights } from '../core/requests/roleRightsTransport';
 import { metadataMemberTransport } from '../core/requests/metadataMemberTransport';
 import { SourceDataError } from '../core/sourceError';
 import {
@@ -13,7 +14,7 @@ import {
 	validTypeDescription,
 } from '../core/requests/metadataRequest';
 import { metadataIdentifier } from '../core/metadata/metadataPropertySelection';
-import type { RequestSource, RoleRightsRead, SourceValue } from '../core/requests/targetData';
+import type { RequestSource, RoleRightsRead, RoleRightsResponse, SourceValue } from '../core/requests/targetData';
 import type {
 	MetadataAlternativeSelection, MetadataApi, MetadataMembersReadResult, MetadataMembersSelection,
 	MetadataObjectListResult, MetadataPropertiesReadResult, MetadataRelationsReadResult, MetadataResolvedTypeResult,
@@ -178,6 +179,7 @@ export class TargetMetadata {
 				void batch.send(source, ruleId);
 				return results;
 			},
+			supportsRoleRightsObjectKinds: true,
 			roleRights: (...args: [] | [MetadataObjectRef | RoleRightsSelection] | [MetadataObjectRef, RoleRightsSelection]) => track((async () => {
 				assertActive();
 				const currentRoleSelection = args.length === 1 && validRoleRightsSelection(args[0]);
@@ -191,15 +193,19 @@ export class TargetMetadata {
 					return freezeSnapshot({ status: 'skipped' as const, reason: 'Роль недоступна.' });
 				}
 				const ref = object && metadataReference(object);
-				const normalized = selection && { names: [...new Set(selection.names.map(name => name.toLowerCase()))].sort() };
+				const normalized = selection && normalizeRoleRightsSelection(selection);
 				const role = roleRequestKey(ref);
 				usedMetadataReads.add(role);
 				const key = JSON.stringify([role, normalized]);
-				const result = await rights.getOrCompute(key, () => {
-					const full = normalized && fullRights.get(role);
-					return full ? Promise.resolve({ uris: full.uris, snapshot: freezeSnapshot(selectRoleRights(full.snapshot, normalized.names)) }) :
-						(source(ruleId, { kind: 'readRoleRights', ...(ref && { object: ref }),
-							...(normalized && { selection: normalized }) }) as Promise<RoleRightsRead>).then(freezeSnapshot);
+				const result = await rights.getOrCompute(key, async () => {
+					const full = fullRights.get(role);
+					if (normalized && full) {
+						return { uris: full.uris, snapshot: freezeSnapshot(selectRoleRights(full.snapshot, normalized.names, normalized.objectKinds)) };
+					}
+					const current = ref && !normalized ? fullRights.get(roleRequestKey(undefined)) : undefined;
+					const response = await source(ruleId, { kind: 'readRoleRights', ...(ref && { object: ref }),
+						...(normalized && { selection: normalized }), ...(current && { reuseCurrentRoleComposition: true }) }) as RoleRightsResponse;
+					return freezeSnapshot(restoreRoleRights(response, current));
 				});
 				const { snapshot, uris } = result;
 				if (!normalized && snapshot.status === 'ready') { fullRights.set(role, result); }

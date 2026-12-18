@@ -124,6 +124,16 @@ function sample() {
 globalThis.profile75 = {
 	...dispatchProbe,
 	time, span, count,
+	rightsSent({ ruleId, request }, value) {
+		if (hot && process.env.PROFILE75_ACTIVE !== '1') return;
+		if (ruleId === 'right-related-role-consistency') {
+			count(value.sameAsCurrent ? 'related.sameAsCurrent' : 'related.full');
+			if (request.reuseCurrentRoleComposition) count('related.reuseRequested');
+		} else if (ruleId === 'right-subordinate-register-update') {
+			if (request.selection?.objectKinds) count('subordinate.objectKinds');
+			count('subordinate.objects', value.snapshot.objects?.length ?? 0);
+		}
+	},
 	peak(name, value) { counters[name] = Math.max(counters[name] ?? 0, value); },
 	mark(name) { events.push([name, time()]); },
 	msg(name, msg, rule, kind, request = msg.requestId) {

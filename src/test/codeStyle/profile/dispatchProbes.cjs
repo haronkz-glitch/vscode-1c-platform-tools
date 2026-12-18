@@ -1,4 +1,4 @@
-// These anchors describe the #80 topology. No diagnostic identifiers travel in production messages.
+// No diagnostic identifiers travel in production messages.
 module.exports = {
 	'workers/workerTransport': ({ before, replace }) => {
 		replace('const post = (message: WorkerMessage) => port.postMessage(message);', `const post = (message: WorkerMessage) => {
@@ -26,12 +26,15 @@ module.exports = {
 		});`);
 	},
 	'workers/workerPool': ({ before, replace }) => {
+		replace('const post = (msg: HostMessage) => {', 'const post = (msg: HostMessage, request?) => {');
+		replace('post(response);', 'post(response, msg);');
 		before('if (stopping || this.unavailable)', "if (msg?.type === 'sourceRequest' || msg?.type === 'result') P.wire('callback', msg);");
 		replace('try { instance.worker.postMessage(msg); } catch (error) { instance.stop(failed(error)); }', `const response = msg.type === 'sourceResponse';
 			if (response) P.wire('send', msg, msg.ok ? 'ok' : msg.error.code === 'cancelled' ? 'cancelled' : 'error');
 			try {
 				instance.worker.postMessage(msg);
 				if (response) P.wire('sent', msg);
+				if (request?.request.kind === 'readRoleRights' && msg.ok) P.rightsSent(request, msg.value);
 			} catch (error) {
 				if (response) P.wire('sendError', msg);
 				instance.stop(failed(error));
@@ -173,7 +176,7 @@ module.exports = {
 		before('slots.set(workerInstanceId, slot);', "P.life('registered', slot.identity);");
 		before('slot.disconnected = true;', "P.life('disconnected', slot.identity);");
 		before('slots.delete(msg.workerInstanceId);', "if (slot) { P.life('exit', slot.identity); if (slot.current) P.wire('free', { ...slot.identity, taskId: slot.current.taskId }, 'exit'); }");
-		before('slot.current = undefined;\n\t\t\t\tdispatch();', "P.wire('free', { ...slot.identity, taskId: msg.taskId });");
+		before('slot.current = undefined;\n\t\t\t\tdispatch();', "P.wire('free', current);");
 		before('\n\tadmit();\n});', "\n\t// A release proves a dependency only for the previously blocked head admitted by this turn.");
 		replace('\n\tadmit();\n});', '\n\tadmit();\n\treleasedBlocker = releasedOperation = undefined;\n});');
 	}

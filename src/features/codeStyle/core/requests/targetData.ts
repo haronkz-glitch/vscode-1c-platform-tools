@@ -38,7 +38,8 @@ export type KnownBatchResult = {
 export type SourceRequest = { kind: 'readKnownBatch'; items: readonly KnownReadItem[] } | { kind: 'readTarget' } | { kind: 'readConfiguration' } |
 	{ kind: 'readCommonModuleFlags' } |
 	{ kind: 'listMetadata'; objectType: string; view?: 'composed' } |
-	{ kind: 'readRoleRights'; object?: MetadataObjectRef; selection?: import('../metadata/roleRights').RoleRightsSelection } |
+	{ kind: 'readRoleRights'; object?: MetadataObjectRef; selection?: import('../metadata/roleRights').RoleRightsSelection;
+		reuseCurrentRoleComposition?: true } |
 	{ kind: 'readMetadataProperties'; object: MetadataObjectRef; selection?: MetadataPropertiesSelection } |
 	{ kind: 'readMetadataRelations'; object: MetadataObjectRef; relationKind: 'documentPostingRegisters'; direction: MetadataDirection } |
 	{ kind: 'readMetadataOwner' } |
@@ -52,9 +53,14 @@ export type SourceRequest = { kind: 'readKnownBatch'; items: readonly KnownReadI
 export type DecodedBslTarget = { readonly kind: 'decodedBslTarget'; readonly text: string };
 export type QueryTableRead = { readonly schema?: QueryTableSchema; readonly types?: QueryTableTypes };
 export type RoleRightsRead = { readonly snapshot: RoleRightsSnapshot; readonly uris: readonly string[] };
+export type RoleRightsResponse = RoleRightsRead | {
+	readonly sameAsCurrent: true;
+	readonly snapshot: Omit<Extract<RoleRightsSnapshot, { status: 'ready' }>, 'objects' | 'rightsByKind'>;
+	readonly uris: readonly string[];
+};
 export type CommonModuleFlagsRead = { readonly flags?: CommonModuleFlags; readonly uris: readonly string[] };
 export type SourceValue = KnownBatchResult | TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
-	DecodedBslTarget | RoleRightsRead | CommonModuleFlagsRead | QueryTableRead | MetadataObjectListResult | MetadataPropertiesReadResult | MetadataRelationsReadResult |
+	DecodedBslTarget | RoleRightsResponse | CommonModuleFlagsRead | QueryTableRead | MetadataObjectListResult | MetadataPropertiesReadResult | MetadataRelationsReadResult |
 	MetadataMembersReadResult | MetadataResolvedTypeResult | Awaited<ReturnType<MetadataApi['owner']>>;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;
 export type Resource<T> = { ok: true; value: T } | { ok: false; code: string; message: string };

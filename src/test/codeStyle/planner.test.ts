@@ -650,7 +650,7 @@ suite('Code Style: Planner', () => {
 			const result = await scan(['prepared']);
 			assert.equal(result.status, 'completed', JSON.stringify(result.errors));
 			assert.deepStrictEqual([...events.values()].filter(types => types.includes('ready')),
-				[['request', 'ready', 'finish', 'release']]);
+				[['request', 'ready', 'release']]);
 		} finally { await dispose(); }
 	});
 

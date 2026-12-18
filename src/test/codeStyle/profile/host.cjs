@@ -92,10 +92,13 @@ exports.run = async () => {
 		assert(!scheduler.sequence && !scheduler.jobs.size && !scheduler.pending.size && !scheduler.preparing.size &&
 			!first && !pool.starting && !pool.nextTask && !fs.existsSync(path.join(storage.fsPath, 'md-sparrow-cache')), 'Unexpected warm-up');
 		if (meta.hot) {
+			const coldStart = now();
 			const warm = await service.scanProject(project.root);
+			const elapsedMs = Number(now() - coldStart) / 1e6;
 			assert(!warm.errors.length && warm.checkMode === 'all' && ['partial', 'completed'].includes(warm.status));
 			assert.equal(pool.restoreAndCountAvailable(), workers);
 			meta.warmup = { status: warm.status, targets: warm.actualTargets.length,
+				...(meta.recipe && { elapsedMs, errors: warm.errors.length, unchecked: warm.pairs.filter(pair => pair.unchecked?.length).length }),
 				pairs: digest('allPairs', warm.pairs),
 				issues: digest('issues', service.getIssues({ projectKey: project.key }, { includeScans: false }).issues) };
 			first = undefined;

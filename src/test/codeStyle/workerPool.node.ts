@@ -91,6 +91,156 @@ function dispatchedPool(t: TestContext, count: number, entry = workerEntry) {
 	return pool;
 }
 
+const localTask = { ...task, prefetched: { target: { ok: true as const, value: snapshot } } };
+
+// Keep started(A) visible and hold the entire FIFO from result(A) onwards.
+function holdResults(t: TestContext, pool: WorkerPool) {
+	const worker = pool['slots'][0].instance!.worker;
+	const emit = worker.emit.bind(worker);
+	const held: WorkerMessage[] = [];
+	const barrier = t.mock.method(worker, 'emit', function (event: string, msg: WorkerMessage) {
+		if (event === 'message' && (held.length || msg.type === 'result')) {
+			held.push(msg);
+			return true;
+		}
+		return Reflect.apply(emit, worker, arguments);
+	});
+	return {
+		worker,
+		async wait(count: number, reading = false) {
+			while (held.length < count) { await delay(5, undefined, { signal: t.signal }); }
+			assert.deepEqual(held.map(msg => msg.type), ['result', 'started', 'result', 'started', reading ? 'sourceRequest' : 'result'].slice(0, count));
+			assert.equal(new Set(held.map(msg => msg.workerInstanceId)).size, 1);
+		},
+		replay(invalid = false) {
+			barrier.mock.restore();
+			for (const msg of held) { emit('message', invalid && msg === held[0] ? { ...msg, pairs: [] } : msg); }
+		},
+	};
+}
+
+for (const lateCancel of [false, true]) {
+	test('#83: Worker runs ahead of Host acceptance within the admitted window, cancel=' + lateCancel,
+		{ timeout: 15_000 }, async t => {
+			const pool = dispatchedPool(t, 1);
+			await pool.start();
+			const queue = new ScanWorkQueue(pool);
+			t.after(() => queue.dispose());
+			const barrier = holdResults(t, pool);
+			const first = cancellation(), admissions: string[] = [];
+			const jobs = ['A', 'B', 'C', 'D'].map(name => queue.run(name, 'bsl', 3, never, id => {
+				admissions.push(name);
+				return pool.execute({ ...localTask, runId: name, target: { ...task.target, targetKey: name } },
+					name === 'A' ? first.token : never, () => never, unexpectedSource, id);
+			}));
+			const results = Promise.allSettled(jobs);
+			await barrier.wait(5);
+			if (lateCancel) { first.cancel(); await delay(175); }
+			assert.deepEqual(admissions, ['A', 'B', 'C']);
+			assert.equal(pool['slots'][0].instance?.worker, barrier.worker);
+			barrier.replay();
+			const completed = await results;
+			if (lateCancel) { await assert.rejects(jobs[0], { code: 'cancelled' }); }
+			for (const result of completed.slice(lateCancel ? 1 : 0)) {
+				assert.equal(result.status, 'fulfilled');
+				assert.equal(valueOf(result.value).threadId, barrier.worker.threadId);
+			}
+			assert.deepEqual(admissions, ['A', 'B', 'C', 'D']);
+			assert.equal(pool['pending'].size, 0);
+		});
+}
+
+for (const invalid of [false, true]) {
+	test('#83: drain posted results before exit, corrupt A=' + invalid, { timeout: 15_000 }, async t => {
+		const pool = dispatchedPool(t, 1);
+		await pool.start();
+		const barrier = holdResults(t, pool);
+		let reads = 0;
+		const jobs = [localTask, localTask, invalid ? localTask : task].map(input =>
+			pool.execute(input, never, () => never, async () => { reads++; return snapshot; }));
+		const results = Promise.allSettled(jobs);
+		// C waits for a source response in the drain case. No new read may start.
+		if (invalid) { await barrier.wait(5); }
+		else {
+			await barrier.wait(5, true);
+			barrier.worker.emit('error', new Error('worker failed'));
+			void barrier.worker.terminate();
+		}
+		barrier.replay(invalid);
+		const completed = await results;
+		assert.equal(reads, 0);
+		assert.deepEqual(completed.map(item => item.status), invalid ?
+			['rejected', 'rejected', 'rejected'] : ['fulfilled', 'fulfilled', 'rejected']);
+		for (const item of completed) {
+			if (item.status === 'fulfilled') { valueOf(item.value); }
+			else { assert.equal(item.reason.code, 'workerFailed'); }
+		}
+		assert.equal(pool['pending'].size, 0);
+	});
+}
+
+test('#83: cancellation terminates a blocked dispatched worker', { timeout: 15_000 }, async t => {
+	const pool = dispatchedPool(t, 1);
+	await pool.start();
+	const original = pool['slots'][0].instance!.worker;
+	const lock = new Int32Array(new SharedArrayBuffer(8)), first = cancellation();
+	const blocked = pool.execute(task, first.token, () => never,
+		async () => ({ ...snapshot, dto: { kind: 'probe', internalName: 'barrier', barrier: lock.buffer } }));
+	await waitForCount(lock, 1);
+	first.cancel();
+	await assert.rejects(blocked, { code: 'cancelled' });
+	valueOf(await pool.execute(localTask, never, () => never, unexpectedSource));
+	assert.notEqual(pool['slots'][0].instance?.worker, original);
+});
+
+test('#83: failed result clone cannot free the slot before replacement', { timeout: 15_000 }, async t => {
+	const file = path.join(await tempDir(t), 'clone.cjs');
+	await fs.writeFile(file, `const { parentPort, workerData } = require('node:worker_threads');
+		if (workerData.workerInstanceId === 1) {
+			const post = parentPort.postMessage.bind(parentPort);
+			parentPort.postMessage = msg => post(msg.type === 'result' ? { ...msg, uncloneable() {} } : msg);
+			workerData.dispatchPort.postMessage = () => post({ type: 'unexpectedSuccess' });
+		}
+		require(${JSON.stringify(workerEntry)});`);
+	const pool = dispatchedPool(t, 1, file);
+	await pool.start();
+	const original = pool['slots'][0].instance!;
+	const messages: WorkerMessage[] = [];
+	original.worker.on('message', msg => messages.push(msg));
+	const run = () => pool.execute(localTask, never, () => never, unexpectedSource);
+	const failed = run(), next = run();
+	await assert.rejects(failed, { code: 'workerFailed' });
+	valueOf(await next);
+	assert.deepEqual(messages.map(msg => msg.type), ['started']);
+	assert.notEqual(pool['slots'][0].instance, original);
+	assert.equal(pool['pending'].size, 0);
+});
+
+test('#83: replay of finishedAssignment(A) cannot release B', { timeout: 15_000 }, async t => {
+	const file = path.join(await tempDir(t), 'duplicate.cjs');
+	await fs.writeFile(file, `const { workerData: { dispatchPort } } = require('node:worker_threads');
+		const post = dispatchPort.postMessage.bind(dispatchPort);
+		let first;
+		dispatchPort.postMessage = msg => { first ??= msg; post(msg); };
+		dispatchPort.on('message', msg => { if (msg.task.runId === 'B') post(first); });
+		require(${JSON.stringify(workerEntry)});`);
+	const pool = dispatchedPool(t, 1, file);
+	await pool.start();
+	const started: number[] = [];
+	pool['slots'][0].instance!.worker.on('message', msg => { if (msg.type === 'started') started.push(msg.taskId); });
+	let resume!: (value: typeof snapshot) => void;
+	const blocked = new Promise<typeof snapshot>(resolve => { resume = resolve; });
+	const jobs = ['A', 'B', 'C'].map(runId => pool.execute({ ...(runId === 'B' ? task : localTask), runId },
+		never, () => never, () => blocked));
+	const done = Promise.all(jobs);
+	while (started.length < 2) { await delay(5, undefined, { signal: t.signal }); }
+	await delay(100);
+	assert.equal(started.length, 2);
+	resume(snapshot);
+	(await done).forEach(valueOf);
+	assert.equal(started.length, 3);
+});
+
 test('#80: overlapping host operations share a fair dispatcher and the smallest active limit', async t => {
 	const pool = dispatchedPool(t, 1);
 	const queue = new ScanWorkQueue(pool);
@@ -479,7 +629,9 @@ module.exports = {...probe, id: 'cancel-probe', requires: ${JSON.stringify(RULE_
 	const assert = require('node:assert/strict');
 	assert.ok(Object.isFrozen(ctx.metadata));
 	const methods = Object.keys(ctx).filter(key => typeof ctx[key] === 'function');
-	for (const [key, method] of Object.entries(ctx.metadata)) {
+	const { supportsRoleRightsObjectKinds, ...metadataMethods } = ctx.metadata;
+	assert.equal(supportsRoleRightsObjectKinds, true);
+	for (const [key, method] of Object.entries(metadataMethods)) {
 		assert.equal(typeof method, 'function');
 		methods.push('metadata.' + key);
 	}

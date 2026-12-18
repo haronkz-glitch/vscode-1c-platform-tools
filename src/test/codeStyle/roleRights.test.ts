@@ -6,6 +6,8 @@ import { mock } from 'node:test';
 import { serialize } from 'node:v8';
 import type { Worker } from 'node:worker_threads';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
+import { validRequest } from '../../features/codeStyle/workers/workerProtocol';
+import type { RoleRightsResponse, SourceRequest } from '../../features/codeStyle/core/requests/targetData';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
@@ -48,11 +50,11 @@ const data: RoleRightsData = {
 	records: [{ fullName: 'catalog.GOODS', name: 'interactiveDelete', value: true, restricted: true }],
 };
 
-async function prepareRole(e: Environment) {
-	const objectFile = await e.write('Roles/Test.xml');
+async function prepareRole(e: Environment, name = 'Test') {
+	const objectFile = await e.write('Roles/' + name + '.xml');
 	const configurationFile = path.join(e.dir, 'Configuration.xml');
-	const rightsUri = fileUri(await e.write('Roles/Test/Ext/Rights.xml'));
-	const target = { ...e.target, uri: fileUri(objectFile), sourceKind: 'metadata' as const, objectType: 'Role', name: 'Test',
+	const rightsUri = fileUri(await e.write('Roles/' + name + '/Ext/Rights.xml'));
+	const target = { ...e.target, uri: fileUri(objectFile), sourceKind: 'metadata' as const, objectType: 'Role', name,
 		targetKey: targetKeyOf(sourceRoots(e.project)[0], 'metadata', objectFile), metadata: { objectFile, configurationFile,
 			targetVersion: await persistedVersion(fileUri(objectFile)), configurationVersion: await persistedVersion(fileUri(configurationFile)) } };
 	return { rightsUri, target };
@@ -135,6 +137,144 @@ async function rightsSource(e: Environment, roles: Record<string, ReturnType<typ
 }
 
 suite('Code Style: metadata.roleRights', () => {
+	test('#82: проверка формы запроса прав на границе Worker', () => {
+		const valid = (fields: object) => validRequest({ kind: 'readRoleRights', ...fields } as SourceRequest);
+		const object = 'Role.Other', reuseCurrentRoleComposition = true;
+		for (const selection of [{ names: [] }, { objectKinds: [] }, { names: ['Read'], objectKinds: ['NewKind'] }]) {
+			assert.ok(valid({ selection }));
+			assert.ok(!valid({ selection, object, reuseCurrentRoleComposition }));
+		}
+		for (const selection of [{}, { names: [], extra: 1 }, { objectKinds: ['Bad.Name'] }, { objectKinds: [3] }, { names: null }]) {
+			assert.ok(!valid({ selection }));
+		}
+		assert.ok(valid({ object, reuseCurrentRoleComposition }));
+		assert.ok(!valid({ reuseCurrentRoleComposition }));
+		assert.ok(!valid({ object, reuseCurrentRoleComposition: false }));
+	});
+
+	test('#82: Host и локальный отбор совпадают, ключ учитывает обе оси', async () => {
+		const e = await environment();
+		try {
+			const { target, rightsUri } = await prepareRole(e);
+			const nested = { ...data.records[0], fullName: 'Catalog.Absent.Attribute.Code' };
+			const unknown = { ...data.objects[0], kind: 'Other', fullName: 'Other.Goods' };
+			const snapshot = { ...data, rightsUri, complete: false, incomplete: { key: 'role-rights-definitions', reason: 'Gap' },
+				objects: [...data.objects, unknown], rightsByKind: { ...data.rightsByKind, DefinedType: ['InteractiveDelete'] },
+				records: [nested, { ...nested, fullName: 'Document.Test' }, nested],
+				extension: { nativeDefaultRole: true, adopted: [fullName, 'Document.Test', fullName] } };
+			const sources = new TargetSources(e.project, target, {
+				kind: 'metadata', enumerate: async () => assert.fail(), read: async () => assert.fail(),
+				readRoleRights: async () => snapshot,
+			}, () => 0, createConfigurationCache());
+			const replies: RoleRightsResponse[] = [];
+			const api = () => new TargetMetadata(target, async (id, request) => {
+				assert.ok(validRequest(request));
+				const dto = structuredClone(await sources.request(request, token, token, id)) as RoleRightsResponse;
+				replies.push(dto);
+				return dto;
+			}).forRule('test', new Set(), new Set(), () => {}, promise => promise, true);
+			const host = api(), local = api();
+			assert.equal(host.supportsRoleRightsObjectKinds, true);
+			const full = await local.roleRights();
+			assert.ok(full.status === 'ready');
+			assert.deepEqual(full.objects, snapshot.objects);
+			const names = ['InteractiveDelete'], objectKinds = ['Catalog'];
+			const selections = [{ names }, { objectKinds }, { names, objectKinds }, { objectKinds: [] }, { names: [] },
+				{ names, objectKinds: ['Other'] }, { names: ['Delete'], objectKinds }];
+			for (const selection of selections) {
+				const remote = await host.roleRights(selection), cached = await local.roleRights(selection);
+				assert.ok(remote.status === 'ready' && cached.status === 'ready');
+				assert.deepEqual({ ...remote, effectiveRights: null, effectiveRight: null },
+					{ ...cached, effectiveRights: null, effectiveRight: null });
+			}
+			await host.roleRights({ objectKinds: ['CATALOG', 'catalog'], names: ['InteractiveDelete', 'interactivedelete'] });
+			assert.equal(replies.length, 1 + selections.length);
+			const [, byName, byKind, both, emptyKinds, emptyNames, other, independent] = replies.map(reply => {
+				assert.ok(!('sameAsCurrent' in reply) && reply.snapshot.status === 'ready');
+				return reply.snapshot;
+			});
+			assert.equal(byName.objects.length, 2);
+			assert.equal(byKind.selectedRights, undefined);
+			assert.deepEqual(byKind.rightsByKind, { Catalog: data.rightsByKind.Catalog });
+			assert.deepEqual(both.objects, [data.objects[0]]);
+			assert.deepEqual(both.records, [nested, nested]);
+			assert.deepEqual(both.extension?.adopted, [fullName, fullName]);
+			assert.deepEqual(both.selectedRights, ['interactivedelete']);
+			assert.equal(both.complete, false);
+			assert.deepEqual(both.incomplete, snapshot.incomplete);
+			assert.equal(independent.complete, true);
+			for (const empty of [emptyKinds, emptyNames]) { assert.deepEqual([empty.objects, empty.records], [[], []]); }
+			assert.deepEqual(other.objects, [unknown]);
+			const result = roleRightsResult(other, () => {});
+			assert.ok(result.status === 'ready');
+			assert.equal(result.effectiveRight(unknown.fullName, names[0])?.value, 'unknown');
+			const unfiltered = await host.roleRights();
+			assert.ok(unfiltered.status === 'ready');
+			assert.deepEqual(unfiltered.objects, snapshot.objects);
+		} finally { await e.cleanup(); }
+	});
+
+	test('#82: две роли передают состав один раз и сохраняют собственные входы', async () => {
+		const e = await environment();
+		try {
+			const { target, rightsUri } = await prepareRole(e);
+			const junior = await prepareRole(e, 'Junior');
+			const senior = { ...data, rightsUri };
+			const other = { ...data, rightsUri: junior.rightsUri, roleName: 'Junior', complete: false,
+				incomplete: { key: 'role-rights-source-unverified', reason: 'Unknown' }, setForNewObjects: true,
+				records: [{ ...data.records[0], value: false }] };
+			for (const mode of ['shared', 'objects', 'catalog', 'extension', 'noBase', 'skipped']) {
+				const extension = mode === 'extension' ? { nativeDefaultRole: false, adopted: [fullName] } : undefined;
+				const second = { ...other, ...(extension && { extension }),
+					...(mode === 'objects' && { objects: [...data.objects] }),
+					...(mode === 'catalog' && { rightsByKind: { ...data.rightsByKind } }) };
+				let reads = 0;
+				const sources = new TargetSources(e.project, target, {
+					kind: 'metadata', enumerate: async () => assert.fail(), read: async () => assert.fail(),
+					resolveRole: async () => junior.target,
+					readRoleRights: async (_project, role) => {
+						reads++;
+						if (role.name === 'Junior') { return second; }
+						return mode === 'skipped' ? { status: 'skipped', reason: 'No role' } : senior;
+					},
+				}, () => 0, createConfigurationCache());
+				const replies: RoleRightsResponse[] = [], used = new Set<string>();
+				const metadata = new TargetMetadata(target, async (id, request) => {
+					assert.ok(request.kind === 'readRoleRights' && validRequest(request));
+					assert.equal(request.reuseCurrentRoleComposition, replies.length && mode !== 'skipped' ? true : undefined);
+					const response = structuredClone(await sources.request(request, token, token, id)) as RoleRightsResponse;
+					replies.push(response);
+					return response;
+				}).forRule('test', new Set(), used, () => {}, promise => promise, true);
+				if (mode !== 'noBase') { await metadata.roleRights(); }
+				const result = await metadata.roleRights('Role.Junior');
+				await metadata.roleRights('Role.Junior');
+				assert.equal(reads, mode === 'noBase' ? 1 : 2);
+				assert.equal(replies.length, reads);
+				const reply = replies[replies.length - 1];
+				assert.equal('sameAsCurrent' in reply, mode === 'shared');
+				for (const key of ['objects', 'rightsByKind']) {
+					assert.equal(key in reply.snapshot, mode !== 'shared');
+					if (mode === 'shared') { assert.ok(key in replies[0].snapshot); }
+				}
+				assert.deepEqual(reply.uris, [canonicalFileUri(junior.rightsUri)]);
+				assert.ok(used.has(canonicalFileUri(junior.rightsUri)));
+				const expected = roleRightsResult(second, () => {});
+				assert.ok(result.status === 'ready' && expected.status === 'ready');
+				assert.deepEqual({ ...result, effectiveRights: null, effectiveRight: null }, { ...other, effectiveRights: null, effectiveRight: null });
+				for (const right of ['InteractiveDelete', 'Delete']) {
+					assert.deepEqual(result.effectiveRight(fullName, right), expected.effectiveRight(fullName, right));
+				}
+				assert.equal(result.effectiveRight(fullName, 'Delete')?.value, 'unknown');
+				if (mode === 'shared') {
+					const fresh = new TargetMetadata(target, async () => reply)
+						.forRule('test', new Set(), new Set(), () => {}, promise => promise, true);
+					await assert.rejects(fresh.roleRights('Role.Junior'), { code: 'workerFailed' });
+				}
+			}
+		} finally { await e.cleanup(); }
+	});
+
 	test('#74: две роли проверяют права по одной карте владельцев конфигурации', async () => {
 		const e = await environment();
 		try {

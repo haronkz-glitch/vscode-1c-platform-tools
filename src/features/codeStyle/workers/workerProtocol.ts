@@ -150,7 +150,9 @@ export function validRequest(request: SourceRequest): boolean {
 			Object.keys(request).every(key => key === 'kind' || key === 'objectType' || key === 'view');
 		case 'readRoleRights': return (!('object' in request) || compactRef(request.object)) &&
 			(!('selection' in request) || validRoleRightsSelection(request.selection)) &&
-			Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection');
+			(!('reuseCurrentRoleComposition' in request) || request.reuseCurrentRoleComposition === true &&
+				'object' in request && !('selection' in request)) &&
+			Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection' || key === 'reuseCurrentRoleComposition');
 		case 'readMetadataProperties':
 			return compactRef(request.object) && (request.selection === undefined || validPropertiesSelection(request.selection)) &&
 				Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection');

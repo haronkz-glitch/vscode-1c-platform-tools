@@ -340,7 +340,9 @@ suite('Code Style: движок', () => {
 		const { pairs } = await run([rule('all', { requires: RULE_CONTEXT_METHODS, check: ctx => {
 			const functions = Object.entries(ctx).filter(([, value]) => typeof value === 'function').map(([key]) => key);
 			assert.ok(Object.isFrozen(ctx.metadata));
-			for (const [key, method] of Object.entries(ctx.metadata)) {
+			const { supportsRoleRightsObjectKinds, ...methods } = ctx.metadata;
+			assert.equal(supportsRoleRightsObjectKinds, true);
+			for (const [key, method] of Object.entries(methods)) {
 				assert.equal(typeof method, 'function');
 				functions.push('metadata.' + key);
 			}

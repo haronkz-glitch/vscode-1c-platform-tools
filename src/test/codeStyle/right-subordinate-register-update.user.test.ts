@@ -16,7 +16,7 @@ const incomplete = { key: 'inventory', reason: 'Нет данных' };
 
 suite('Code Style: right-subordinate-register-update', () => {
 	test('Манифест и настройки', () => {
-		assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.1.0', '0.9.40-rev9']);
+		assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.2.0', '0.9.40-rev9']);
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual(script.requires, ['metadata.roleRights', 'metadata.relations', 'metadata.properties', 'checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'warning', true]);
@@ -24,7 +24,8 @@ suite('Code Style: right-subordinate-register-update', () => {
 			excludeRoleNamePattern: 'ПолныеПрава|АдминистраторСистемы|FullAccess|SystemAdministrator' });
 	});
 
-	async function check({ kind = 'InformationRegister', role = 'Кладовщик', mode = '', options = {}, cancelAfterRead = false } = {}) {
+	async function check({ kind = 'InformationRegister', role = 'Кладовщик', mode = '', options = {}, cancelAfterRead = false,
+		supportsKinds = false } = {}) {
 		const fullName = kind + '.AB';
 		const calls: string[] = [], properties: string[] = [];
 		let reads = 0, relations = 0;
@@ -32,7 +33,12 @@ suite('Code Style: right-subordinate-register-update', () => {
 			target: { name: role }, settings: { options: { ...defaults, ...options } },
 			checkCancellation() { if (cancelAfterRead && relations) { throw new Error('Отмена'); } },
 			metadata: {
-				roleRights: async () => {
+				...(supportsKinds && { supportsRoleRightsObjectKinds: true }),
+				roleRights: async (...args: unknown[]) => {
+					const settings = { ...defaults, ...options };
+					const names = ['Update', 'Edit'].filter(name => settings['check' + name]);
+					const objectKinds = ['InformationRegister', 'AccumulationRegister', 'AccountingRegister', 'CalculationRegister'];
+					assert.deepEqual(args, [{ names, ...(supportsKinds && { objectKinds }) }]);
 					assert.notEqual(mode, 'invalid');
 					reads++;
 					return {
@@ -89,6 +95,12 @@ suite('Code Style: right-subordinate-register-update', () => {
 		assert.ok(relations <= 1);
 		return { calls, properties, relations, issues: result.issues, keys: [...(result.unverifiedPropertyKeys ?? [])].sort() };
 	}
+
+	test('#82: отбор по видам только на новой платформе сохраняет выдачу', async () => {
+		for (const options of [{}, { checkEdit: false }, { checkUpdate: false }, { checkEdit: false, checkUpdate: false }]) {
+			assert.deepEqual(await check({ mode: 'partial', options, supportsKinds: true }), await check({ mode: 'partial', options }));
+		}
+	});
 
 	test('Два права используют одну проверку всех регистраторов независимо от их прав', async () => {
 		const result = await check({ mode: 'partial' });

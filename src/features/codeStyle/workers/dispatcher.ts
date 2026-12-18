@@ -1,7 +1,7 @@
 import { parentPort, type MessagePort } from 'node:worker_threads';
 import { KindQueues, canAdmit } from '../core/kindQueues';
 import type { ExecuteTarget } from '../core/requests/targetData';
-import type { DispatchMessage, DispatchReply, Entry, ScanPlan } from './dispatcherProtocol';
+import type { DispatchedAssignment, DispatchMessage, DispatchReply, Entry, FinishedAssignment, ScanPlan } from './dispatcherProtocol';
 import type { HostMessage, WorkerIdentity } from './workerProtocol';
 
 const host = parentPort!;
@@ -26,7 +26,7 @@ interface Slot {
 	identity: WorkerIdentity;
 	port: MessagePort;
 	disconnected?: boolean;
-	current?: { operationId: number; taskId: number };
+	current?: DispatchedAssignment;
 }
 type Ready = { task: ExecuteTarget; operationId: number; flags: SharedArrayBuffer; measure: boolean };
 const plans = new Map<number, ScanPlan>();
@@ -35,6 +35,8 @@ const waiting = new KindQueues<number, Operation>();
 const active = new Map<number, Operation>();
 const prepared = new KindQueues<number, Ready>();
 const slots = new Map<number, Slot>();
+// A worker can finish several assignments before the host has processed their results.
+const issued = new Map<number, DispatchedAssignment>();
 let nextBsl = 0, nextTask = 0;
 
 function enqueue(scan: Attempt, entry: Entry) {
@@ -86,6 +88,7 @@ function dispatch() {
 			try {
 				slot.port.postMessage({ ...assignment, type: 'execute', flags, indices, measure,
 					task: { ...task, rules, bslInput } } satisfies HostMessage);
+				issued.set(operationId, assignment);
 				break;
 			} catch (error) {
 				slot.current = undefined;
@@ -171,6 +174,7 @@ host.on('message', (msg: DispatchMessage) => {
 		case 'close': attempts.delete(msg.attempt); return;
 		case 'request': waiting.add(msg.kind, msg.operationId, msg); break;
 		case 'release': {
+			issued.delete(msg.operationId);
 			const op = active.get(msg.operationId);
 			if (!op) { waiting.remove(msg.operationId); }
 			active.delete(msg.operationId);
@@ -203,6 +207,15 @@ host.on('message', (msg: DispatchMessage) => {
 			const { workerInstanceId } = msg.identity;
 			const slot: Slot = msg;
 			slots.set(workerInstanceId, slot);
+			msg.port.on('message', (finished: FinishedAssignment) => {
+				const current = slot.current;
+				if (slot.disconnected || slots.get(workerInstanceId) !== slot || !current ||
+					finished?.type !== 'finishedAssignment' || finished.generation !== current.generation ||
+					finished.workerInstanceId !== current.workerInstanceId || finished.operationId !== current.operationId ||
+					finished.taskId !== current.taskId) { return; }
+				slot.current = undefined;
+				dispatch();
+			});
 			msg.port.once('close', () => {
 				if (slots.get(workerInstanceId) !== slot) { return; }
 				// Keep the reservation until the pool confirms the instance has stopped.
@@ -216,14 +229,10 @@ host.on('message', (msg: DispatchMessage) => {
 			const slot = slots.get(msg.workerInstanceId);
 			slots.delete(msg.workerInstanceId);
 			slot?.port.close();
-			if (slot?.current) { reply({ type: 'reject', operationId: slot.current.operationId, error: 'Worker завершился.' }); }
-			return;
-		}
-		case 'finish': {
-			const slot = slots.get(msg.workerInstanceId);
-			if (slot?.current?.taskId === msg.taskId && slot.current.operationId === msg.operationId) {
-				slot.current = undefined;
-				dispatch();
+			for (const [operationId, assignment] of issued) {
+				if (assignment.workerInstanceId !== msg.workerInstanceId) { continue; }
+				issued.delete(operationId);
+				reply({ type: 'reject', operationId, error: 'Worker завершился.' });
 			}
 			return;
 		}

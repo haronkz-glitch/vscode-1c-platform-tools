@@ -116,7 +116,9 @@ export type EffectiveRoleRight = RoleRightsObject & {
 	| { readonly value: 'unknown'; readonly origin: 'unknown'; readonly reason: string; readonly code?: string }
 );
 
-export interface RoleRightsSelection { readonly names: readonly string[] }
+export type RoleRightsSelection =
+	| { readonly names: readonly string[]; readonly objectKinds?: readonly string[] }
+	| { readonly names?: readonly string[]; readonly objectKinds: readonly string[] };
 
 export interface RoleRightsData {
 	readonly status: 'ready';
@@ -366,6 +368,7 @@ export interface MetadataApi {
 	/** По умолчанию связи всех подтверждённых слоёв. При view: 'local' обе стороны принадлежат одному источнику. */
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
+	readonly supportsRoleRightsObjectKinds?: true;
 	/** Записи выбранной роли. Адресаты явных прав расширения могут принадлежать основной конфигурации. */
 	roleRights(): Promise<RoleRightsReadResult>;
 	roleRights(selection: RoleRightsSelection): Promise<RoleRightsReadResult>;

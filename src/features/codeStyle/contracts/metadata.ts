@@ -44,6 +44,7 @@ export interface MetadataApi {
 	properties(object: MetadataObjectRef, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
+	readonly supportsRoleRightsObjectKinds?: true;
 	roleRights(): Promise<RoleRightsReadResult>;
 	roleRights(selection: import('../core/metadata/roleRights').RoleRightsSelection): Promise<RoleRightsReadResult>;
 	roleRights(role: MetadataObjectRef): Promise<RoleRightsReadResult>;
