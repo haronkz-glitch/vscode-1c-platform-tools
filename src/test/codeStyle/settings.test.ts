@@ -306,12 +306,16 @@ suite('Code Style: настройки', () => {
 		assert.deepStrictEqual(values['codeStyle.projectRules'], { [e.project.key]: { constructor: { options: { constructor: 0, tojson: '' } } } });
 	});
 	test('0056: Включение и ограничение concurrency', () => {
-		assert.strictEqual(settings.read(e.root).maxConcurrency, 8);
+		assert.strictEqual(settings.read(e.root).maxConcurrency, 12);
+		for (const value of [1, 8, 12]) {
+			values['codeStyle.maxConcurrency'] = value;
+			assert.strictEqual(settings.read(e.root).maxConcurrency, value);
+		}
 		values['codeStyle.scanOnSave'] = false;
 		assert.strictEqual(settings.read(e.root).rules['test-a'].enabled, true);
 		values['codeStyle.enabled'] = false;
 		assert.strictEqual(settings.read(e.root).rules['test-a'].enabled, false);
-		for (const value of [0, 9, 1.5, '2']) {
+		for (const value of [0, 13, 1.5, '2']) {
 			values['codeStyle.maxConcurrency'] = value;
 			assert.throws(() => settings.read(e.root));
 		}

@@ -61,18 +61,9 @@ function markdown(data) {
 		lines.push(title + ' — ' + (value.identical === null ? 'только счётчики, идентичность не доказана' :
 			value.identical ? 'побайтное совпадение с #74' : '**расхождение с #74**') + '. SHA-256 · `' + value.sha256 + '`', '');
 	}
-	if (data.control) {
-		table(['Показатель', 'С прогревом', 'С #80'], Object.keys(data.control.warmup)
-			.map(key => [key, data.control.warmup[key] ? 'совпало' : 'расхождение', data.control.issue80[key] ? 'совпало' : 'расхождение']));
-		lines.push('Отпечатки #80 · правила — ' + (data.control.rules ? 'совпали' : 'расхождение') +
-			', настройки — ' + (data.control.settings ? 'совпали' : 'расхождение') +
-			'. Происхождение снимка УТ — ' + (data.control.corpusSnapshot === 'operator-confirmed' ?
-				'подтверждено оператором по локальному происхождению' : 'не подтверждено') + '.', '');
-	}
 	lines.push('## Условия', '', data.date + ' · ' + data.corpus + ' · SHA `' + data.revision + '`',
 		'', 'Стенд `' + data.bench + '`', '', 'Правила `' + data.rulesSha256 + '`', '', 'Настройки `' + data.settingsSha256 + '`', '');
 	table(['Параметр', 'Значение'], Object.entries({ ...p, ...env }));
-	if (data.recipe) lines.push('Локальный рецепт `' + data.recipe + '`.', '');
 	if (data.bundleSha256) lines.push('Отпечаток диагностической сборки `' + data.bundleSha256 + '`.', '');
 	if (detailed) {
 		dispatchReport(data, lines, table, ms);

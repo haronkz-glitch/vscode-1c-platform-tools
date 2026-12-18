@@ -45,7 +45,7 @@ exports.run = async () => {
 	const context = { ...createMockExtensionContext(cfg.project, root), globalStorageUri: storage, globalStoragePath: storage.fsPath,
 		storageUri: storage, storagePath: storage.fsPath };
 	assert.equal(WORKER_COUNT, 4);
-	const workers = PROFILE_WORKERS;
+	const workers = WORKER_COUNT;
 	let probe, pool;
 	if (PROFILE_DETAILED) {
 		probe = globalThis.profile75;
@@ -70,7 +70,7 @@ exports.run = async () => {
 		const disabled = sources.filter(s => !selected.includes(s)).map(s => s.key);
 		await service.updateSourceSettings(project.root, disabled.map(sourceKey => ({ sourceKey, enabled: false })));
 		const { settings, disabledSources, checkMode, error } = service.getSettingsState(project.root);
-		assert(!error && settings.enabled && !settings.scanOnSave && settings.maxConcurrency === PROFILE_WINDOW && checkMode === 'all');
+		assert(!error && settings.enabled && !settings.scanOnSave && settings.maxConcurrency === 12 && checkMode === 'all');
 		assert.deepEqual(new Set(disabledSources), new Set(disabled));
 		assert.equal(service.rules.select(settings).length, 18);
 		assert.equal(service.listRules().length, 18);
@@ -98,7 +98,7 @@ exports.run = async () => {
 			assert(!warm.errors.length && warm.checkMode === 'all' && ['partial', 'completed'].includes(warm.status));
 			assert.equal(pool.restoreAndCountAvailable(), workers);
 			meta.warmup = { status: warm.status, targets: warm.actualTargets.length,
-				...(meta.recipe && { elapsedMs, errors: warm.errors.length, unchecked: warm.pairs.filter(pair => pair.unchecked?.length).length }),
+				elapsedMs, errors: warm.errors.length, unchecked: warm.pairs.filter(pair => pair.unchecked?.length).length,
 				pairs: digest('allPairs', warm.pairs),
 				issues: digest('issues', service.getIssues({ projectKey: project.key }, { includeScans: false }).issues) };
 			first = undefined;

@@ -8,7 +8,7 @@ const { probes, transform } = require('./probes.cjs');
 const { markdown } = require('./report.cjs');
 const { dispatchAnalysis } = require('./dispatchAnalysis.cjs');
 const { clockOffset, phaseDiagnostics } = require('./diagnostics.cjs');
-const { issue80, parameters } = require('./recipe.cjs');
+
 const { Worker, BroadcastChannel, MessageChannel } = require('node:worker_threads');
 const { once } = require('node:events');
 
@@ -146,12 +146,12 @@ function checkDispatch() {
 
 function checkReleases() {
 	const rows = [
-		['op.admit', 101, 1, 8], ['op.prepareStart', 103, 1], ['op.preparedOnHost', 104, 1], ['op.release', 110, 1],
-		['op.admit', 120, 2, 8], ['op.prepareStart', 121, 2], ['op.preparedOnHost', 122, 2], ['op.release', 130, 2],
+		['op.admit', 101, 1, 12], ['op.prepareStart', 103, 1], ['op.preparedOnHost', 104, 1], ['op.release', 110, 1],
+		['op.admit', 120, 2, 12], ['op.prepareStart', 121, 2], ['op.preparedOnHost', 122, 2], ['op.release', 130, 2],
 		['op.incoming', 138, 3, 'query'], ['op.incomingCancelled', 139, 3],
-		['op.admit', 140, 4, 8], ['op.release', 152, 4], ['op.admit', 141, 5, 8], ['op.release', 153, 6]
+		['op.admit', 140, 4, 12], ['op.release', 152, 4], ['op.admit', 141, 5, 12], ['op.release', 153, 6]
 	];
-	const result = dispatchAnalysis(rows, { start: 100, end: 151, workers: 8, window: 8, hot: true }, {
+	const result = dispatchAnalysis(rows, { start: 100, end: 151, workers: 4, window: 12, hot: true }, {
 		clock: { offsetMs: 100, uncertaintyMs: 0 }, resolutionMs: 40, timerWindows: [[124, 128]], pendingDue: 164, gc: [[25, 1, 1]]
 	});
 	const gap = result.stages['operation.reservationUnmeasured'];
@@ -170,11 +170,6 @@ async function test() {
 	assert.throws(() => transform('workers/workerTransport', ''));
 	assert.throws(() => transform('workers/workerTransport', 'const { task, taskId } = msg;'.repeat(2)));
 	assert.throws(() => probes().verify(), /workers\/dispatcher|core\/bslProducer/);
-	assert.throws(() => options([...args, '--mode', 'detailed', '--recipe', issue80]));
-	assert.throws(() => parameters(issue80, 'simple'));
-	assert.throws(() => parameters('wrong', 'detailed'));
-	assert.deepEqual(parameters(undefined, 'detailed'), { workers: 4, window: 8 });
-	assert.deepEqual(parameters(issue80, 'detailed'), { workers: 8, window: 12 });
 	checkDiagnostics();
 	const dispatchProfile = checkDispatch();
 	checkReleases();
@@ -220,11 +215,9 @@ async function test() {
 					assert.equal(code.includes(probe), mode === 'detailed', probe);
 				}
 			}
-			assert.match(fs.readFileSync(host, 'utf8'), /maxConcurrency > 8/);
+			assert.match(fs.readFileSync(host, 'utf8'), /maxConcurrency > 12/);
 		}
-		const { host } = await bundle(path.join(tmp, issue80), 'detailed', issue80);
-		assert.match(fs.readFileSync(host, 'utf8'), /maxConcurrency > 12/);
-		const dir = path.join(tmp, issue80);
+		const dir = path.join(tmp, 'detailed');
 		fs.writeFileSync(path.join(dir, 'thread--1.json'), JSON.stringify({
 			traceVersion: 1, spans: [], groups: [], layers: [], counters: {},
 			events: [['assign', 1, 1, 1], ['assign', 4, 1, 2], ['done', 5, 1, 1], ['done', 8, 1, 2]],

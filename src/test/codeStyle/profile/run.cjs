@@ -5,7 +5,6 @@ const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { parseArgs } = require('node:util');
 const assert = require('node:assert/strict');
-const { issue80, parameters, windowPlugin, compareIssue80 } = require('./recipe.cjs');
 
 const root = path.resolve(__dirname, '../../../..');
 const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
@@ -27,17 +26,16 @@ function outside(parent, dir) {
 	return relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative);
 }
 
-function settings({ java, jar }, window) {
+function settings({ java, jar }) {
 	return {
 		'1c-platform-tools.components.path.metadataJar': jar, '1c-platform-tools.components.path.java': java,
 		'1c-platform-tools.codeStyle.enabled': true, '1c-platform-tools.codeStyle.scanOnSave': false,
-		'1c-platform-tools.codeStyle.maxConcurrency': window, '1c-platform-tools.codeStyle.projectDisabledSources': {},
+		'1c-platform-tools.codeStyle.maxConcurrency': 12, '1c-platform-tools.codeStyle.projectDisabledSources': {},
 		'git.enabled': false, 'extensions.autoUpdate': 'off'
 	};
 }
 
-async function bundle(dir, mode, recipe) {
-	const { workers, window } = parameters(recipe, mode);
+async function bundle(dir, mode) {
 	const out = path.join(dir, 'out');
 	const assets = path.join(out, 'codeStyle/sdbl');
 	fs.mkdirSync(assets, { recursive: true });
@@ -48,11 +46,10 @@ async function bundle(dir, mode, recipe) {
 	}
 	const detailed = mode === 'detailed';
 	const probes = detailed && require('./probes.cjs').probes();
-	const override = recipe && windowPlugin(root, window);
 	const worker = path.join(out, 'worker.cjs'), host = path.join(out, 'host.cjs'), dispatcher = path.join(out, 'dispatcher.cjs');
 	const esbuild = require('esbuild');
 	const scenario = await esbuild.transform(read(path.join(__dirname, 'host.cjs')), {
-		minifySyntax: true, define: { PROFILE_DETAILED: String(detailed), PROFILE_WORKERS: String(workers), PROFILE_WINDOW: String(window) }
+		minifySyntax: true, define: { PROFILE_DETAILED: String(detailed) }
 	});
 	for (const outfile of [worker, host, dispatcher]) {
 		await esbuild.build({
@@ -60,12 +57,11 @@ async function bundle(dir, mode, recipe) {
 				{ stdin: { contents: scenario.code, resolveDir: __dirname, sourcefile: 'host.cjs' } }),
 			absWorkingDir: root, outfile, bundle: true, platform: 'node',
 			target: 'node20', format: 'cjs', external: ['vscode'], alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
-			plugins: detailed ? [probes.plugin, ...(override ? [override.plugin] : [])] : [],
+			plugins: detailed ? [probes.plugin] : [],
 			banner: detailed ? { js: `require(${JSON.stringify(require.resolve('./trace.cjs'))});` } : {}
 		});
 	}
 	if (detailed) probes.verify();
-	override?.verify();
 	const code = read(host);
 	for (const pattern of [/\bMEMORY_LIMIT = 1e4;/, /memory.size >= MEMORY_LIMIT/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
 		/batch.length === BSL_ENUMERATION_BATCH_SIZE/]) assert(pattern.test(code), String(pattern));
@@ -76,11 +72,6 @@ async function main({ config, mode, dir }) {
 	assert.equal(process.cwd(), root, 'Run from the checkout root');
 	const cfg = JSON.parse(read(config));
 	assert(cfg.hot === undefined || typeof cfg.hot === 'boolean', 'Expected boolean hot');
-	const { window } = parameters(cfg.recipe, mode);
-	if (cfg.recipe === issue80) {
-		assert.equal(cfg.hot, true, 'Issue #80 recipe requires a hot scan');
-		assert(cfg.snapshot80 === undefined || typeof cfg.snapshot80 === 'boolean', 'Expected boolean snapshot80');
-	}
 	for (const key of ['project', 'rules', 'code', 'java', 'jar', 'exports74']) {
 		if (key === 'exports74' && !cfg[key]) continue;
 		cfg[key] = path.resolve(path.dirname(config), cfg[key]);
@@ -99,7 +90,6 @@ async function main({ config, mode, dir }) {
 	assert(/md-sparrow \d+\.\d+/.test(sparrow) && java, 'Runtime not available');
 	const meta = {
 		format: mode === 'detailed' ? 2 : 1, mode, hot: !!cfg.hot, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
-		...(cfg.recipe && { recipe: cfg.recipe, snapshot80: cfg.snapshot80 }),
 		bench: sha(JSON.stringify(fs.readdirSync(__dirname).filter(f => f.endsWith('.cjs')).sort()
 			.map(f => [f, sha(fs.readFileSync(path.join(__dirname, f)))]))),
 		rulesSha256: sha(JSON.stringify(hashes)), date: new Date().toISOString(),
@@ -107,16 +97,15 @@ async function main({ config, mode, dir }) {
 			ram: os.totalmem(), java, sparrow, node: process.version, esbuild: require('esbuild').version }
 	};
 	fs.mkdirSync(dir);
-	const { worker, host, dispatcher } = await bundle(dir, mode, cfg.recipe);
+	const { worker, host, dispatcher } = await bundle(dir, mode);
 	if (mode === 'detailed') meta.bundleSha256 = sha(JSON.stringify([worker, host, dispatcher].map(file => sha(read(file)))));
 	const profile = path.join(dir, 'profile');
-	const values = settings(cfg, window);
+	const values = settings(cfg);
 	fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
 	fs.writeFileSync(path.join(profile, 'User/settings.json'), JSON.stringify(values));
 	const manifest = JSON.parse(read('package.json'));
 	const properties = Object.fromEntries(manifest.contributes.configuration.flatMap(group =>
 		Object.entries(group.properties ?? {}).filter(([k]) => k in values)));
-	if (cfg.recipe) properties['1c-platform-tools.codeStyle.maxConcurrency'].maximum = window;
 	fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'code-style-profile', publisher: 'local',
 		version: '1.0.0', engines: { vscode: '*' }, contributes: { configuration: { title: 'Profile', properties } } }));
 	for (const sub of ['storage', 'profile/User/globalStorage', 'profile/User/workspaceStorage', 'extensions']) {
@@ -133,10 +122,6 @@ async function main({ config, mode, dir }) {
 function summarize(dir) {
 	const data = JSON.parse(read(path.join(dir, 'scan.json')));
 	if (data.mode === 'detailed') Object.assign(data, require('./aggregate.cjs').aggregate(dir, data));
-	if (data.recipe === issue80) {
-		data.control = compareIssue80(data);
-		delete data.snapshot80;
-	}
 	if (data.diagnostics) delete data.diagnostics.hostTimeline;
 	delete data.start;
 	delete data.end;

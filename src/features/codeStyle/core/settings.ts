@@ -92,9 +92,9 @@ export class SettingsProvider {
 		};
 		const enabled = boolean('enabled', true);
 		const scanOnSave = boolean('scanOnSave', true);
-		const maxConcurrency: unknown = cfg.get('codeStyle.maxConcurrency', 8);
-		if (typeof maxConcurrency !== 'number' || !Number.isInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 8) {
-			throw new Error('codeStyle.maxConcurrency: допустимо целое число 1..8');
+		const maxConcurrency: unknown = cfg.get('codeStyle.maxConcurrency', 12);
+		if (typeof maxConcurrency !== 'number' || !Number.isInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 12) {
+			throw new Error('codeStyle.maxConcurrency: допустимо целое число 1..12');
 		}
 		const categoriesRaw: unknown = cfg.get('codeStyle.categories', {});
 		const rulesRaw: unknown = cfg.get(inheritedRulesKey, {});
