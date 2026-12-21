@@ -1,7 +1,7 @@
 import type { MetadataMember, MetadataTypedAlternative, MetadataValueType } from '../../analysis/metadata/valueTypes';
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
 import { queryTableMatches } from '../../analysis/sdbl/queryTableSchema';
-import { validMetadataRef, validTypeDescription } from './metadataRequest';
+import { validMetadataRef } from './metadataRequest';
 import { SourceDataError } from '../sourceError';
 import type { KnownBatchResult, KnownReadItem, KnownReadValue, RequestSource, Resource, SourceValue } from './targetData';
 
@@ -40,13 +40,37 @@ function validFact(fact: MetadataTypedAlternative, typed: boolean): boolean {
 	return typed && fact.state === 'present' ? !!fact.member && validMember(fact.member) : fact.member === undefined;
 }
 
+function isQualifierRecord(value: unknown): value is Record<string, unknown> {
+	if (!value || typeof value !== 'object') { return false; }
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === Object.prototype || prototype === null;
+}
+
+function validQualifierFields(value: unknown, numeric: readonly string[], textual: readonly string[]): boolean {
+	if (value === undefined) { return true; }
+	return isQualifierRecord(value) && Object.entries(value).every(([key, entry]) =>
+		numeric.includes(key) ? entry === undefined || typeof entry === 'number' && Number.isFinite(entry) :
+			textual.includes(key) && (entry === undefined || typeof entry === 'string'));
+}
+
+function validQueryTypeQualifiers(value: unknown): boolean {
+	return isQualifierRecord(value) && Object.entries(value).every(([key, entry]) => {
+		switch (key) {
+			case 'stringQualifiers': return validQualifierFields(entry, ['length'], ['allowedLength']);
+			case 'numberQualifiers': return validQualifierFields(entry, ['digits', 'fractionDigits'], ['allowedSign']);
+			case 'dateQualifiers': return validQualifierFields(entry, [], ['dateFractions']);
+			default: return false;
+		}
+	});
+}
+
 function validQueryValueType(type: MetadataValueType): boolean {
 	if (!validType(type) || typeof type.single !== 'boolean' || typeof type.composite !== 'boolean' || typeof type.mixed !== 'boolean') {
 		return false;
 	}
 	const { entries, types, typeSets, typeIds, ...qualifiers } = type.declaration;
 	return [types, typeSets, typeIds].every(names => names === undefined || dense(names, name => typeof name === 'string')) &&
-		validTypeDescription(qualifiers) && dense(entries, entry => typeof entry?.name === 'string' &&
+		validQueryTypeQualifiers(qualifiers) && dense(entries, entry => typeof entry?.name === 'string' &&
 			typeof entry.canonicalName === 'string' && ['types', 'typeSets', 'typeIds'].includes(entry.part) &&
 			['broadReference', 'reference', 'nonReference', 'other', 'opaque', 'unrecognized'].includes(entry.kind) &&
 			(entry.definition === undefined || typeof entry.definition?.name === 'string' &&
@@ -55,7 +79,7 @@ function validQueryValueType(type: MetadataValueType): boolean {
 			['reference', 'object', 'table', 'row', 'primitive', 'null', 'undefined', 'other'].includes(kind) &&
 			(metadataKind === undefined || typeof metadataKind === 'string') && (queryName === undefined || typeof queryName === 'string') &&
 			(section === undefined || typeof section === 'string') && (!(kind === 'table' || kind === 'row') || !object || !!section) &&
-			(qualifiers === undefined || dense(qualifiers, validTypeDescription)) &&
+			(qualifiers === undefined || dense(qualifiers, validQueryTypeQualifiers)) &&
 			(object === undefined || validMetadataRef(object) && typeof object.kind === 'string' && typeof object.name === 'string' &&
 				typeof object.fullName === 'string' && typeof object.displayName === 'string' && typeof object.uri === 'string')) &&
 		(type.origins === undefined || dense(type.origins, origin => typeof origin?.name === 'string' &&

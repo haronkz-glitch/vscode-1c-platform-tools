@@ -78,6 +78,15 @@ suite('Code Style: #92', () => {
 			return positions;
 		};
 		assert.deepEqual(await Promise.all(submit(reply)), [ready.value, skipped.value]);
+		const qualified = await resolveValueType({
+			types: ['xs:string', 'xs:decimal', 'xs:dateTime'],
+			stringQualifiers: { length: 24 }, numberQualifiers: { digits: 12, fractionDigits: 2 }, dateQualifiers: { dateFractions: 'Date' },
+		});
+		const qualifiedReady = { ...ready, value: { ...ready.value, type: qualified } };
+		assert.deepEqual(await Promise.all(submit({ ...reply, items: [ready, qualifiedReady] })), [ready.value, qualifiedReady.value]);
+		const decimal = qualified.alternatives.find(alternative => alternative.name === 'xs:decimal');
+		assert.ok(decimal);
+		const badNumberQualifiers = { digits: 'не число' };
 		const missing = incompleteType('unknown', 'unknown type');
 		const incomplete = { ...ready.value, complete: false, type: { ...type, complete: false, incomplete: [missing] }, incomplete: missing };
 		assert.deepEqual(await Promise.all(submit({ ...reply, items: [ready, { ok: true, value: incomplete }] })), [ready.value, incomplete]);
@@ -88,6 +97,9 @@ suite('Code Style: #92', () => {
 			{ ...reply, items: [ready, { ...ready, value: { ...ready.value, complete: false } }] },
 			...[
 				{ ...type, declaration: { entries: [null] } },
+				{ ...qualified, declaration: { ...qualified.declaration, numberQualifiers: badNumberQualifiers } },
+				{ ...qualified, alternatives: [{ ...decimal, qualifiers: [{ numberQualifiers: badNumberQualifiers }] }] },
+				{ ...qualified, alternatives: [{ ...decimal, qualifiers: [{ types: ['xs:string'] }] }] },
 				{ ...type, alternatives: [{ key: 'x', kind: 'bogus', name: 'x' }] },
 				{ ...type, alternatives: [{ key: 'x', kind: 'row', name: 'x', object: { targetKey: 'x' } }] },
 			].map(type => ({ ...reply, items: [ready, { ...ready, value: { ...ready.value, type } }] }))]) {
