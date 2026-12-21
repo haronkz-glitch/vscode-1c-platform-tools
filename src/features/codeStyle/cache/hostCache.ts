@@ -1,6 +1,15 @@
-import * as vscode from 'vscode';
+import type * as vscode from 'vscode';
 import { checkCancellation, SourceDataError } from '../core/sourceError';
 import { deleteIfCurrent, getOrCreate } from './internal';
+
+import { FlagToken } from '../core/flagToken';
+
+export class LocalCancellation {
+	private readonly flags = new Int32Array(1);
+	readonly token = new FlagToken(this.flags);
+	cancel() { this.flags[0] = 1; this.token.refresh(); }
+	dispose() { this.token.clear(); }
+}
 
 type Token = vscode.CancellationToken;
 type Args<K, T> = [key: K, stamp: string, token: Token, read: (active: Token) => Promise<NoInfer<T>>];
@@ -8,14 +17,14 @@ type PendingArgs<K, T> = [key: K, stamp: string, token: Token, read: (active: To
 type Entry<T> = {
 	stamp: string;
 	value: Promise<T>;
-	pending?: { source: vscode.CancellationTokenSource; consumers: number };
+	pending?: { source: LocalCancellation; consumers: number };
 };
 
 async function shared<K extends string, T>(cache: Map<K, Entry<T>>, key: K, stamp: string, token: Token,
 	read: (active: Token, isCurrent: () => boolean) => Promise<NoInfer<T>>, reusable?: (value: T) => boolean): Promise<T> {
 	checkCancellation(token);
 	const entry = getOrCreate(cache, key, () => {
-		const source = new vscode.CancellationTokenSource();
+		const source = new LocalCancellation();
 		const current: Entry<T> = {
 			stamp, pending: { source, consumers: 0 },
 			value: Promise.resolve().then(() => read(source.token, () => cache.get(key) === current)).then(value => {

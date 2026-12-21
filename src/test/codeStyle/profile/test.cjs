@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { options, bundle } = require('./run.cjs');
+const { options, bundle, summarize } = require('./run.cjs');
 const { aggregate, batchStats, stats, timeline, merge } = require('./aggregate.cjs');
 const { probes, transform } = require('./probes.cjs');
 const { markdown } = require('./report.cjs');
@@ -19,16 +19,20 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 		workerData: { generation: 1, workerInstanceId: index + 1 }, env
 	}));
 	const dispatch = new Worker(dispatcher, { env });
+	const dataWorker = new Worker(worker, { workerData: { role: 'data', dirty: [], generations: [] }, env });
 	const { port1, port2 } = new MessageChannel();
 	try {
 		await Promise.all(workers.map(w => once(w, 'message')));
+		const dataReady = once(dataWorker, 'message');
+		dataWorker.postMessage({ type: 'call', id: 1, command: { type: 'stop', mode: 'now' } });
+		assert.deepEqual((await dataReady)[0], { type: 'reply', id: 1, value: undefined });
 		dispatch.postMessage({ type: 'worker', identity: { generation: 1, workerInstanceId: 1 }, port: port2 }, [port2]);
 		dispatch.postMessage({ type: 'plan', id: 1, plan: {} });
 		dispatch.postMessage({ type: 'open', id: 1, attempt: 1 });
 		dispatch.postMessage({ type: 'end', attempt: 1 });
 		assert.equal((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0].type, 'drain');
 		for (const command of ['start', 'stop']) {
-			const pending = new Set([-1, 1, 2, 3, 4]);
+			const pending = new Set([-2, -1, 1, 2, 3, 4]);
 			channel.postMessage(command);
 			while (pending.size) {
 				const [{ data }] = await once(channel, 'message', { signal: AbortSignal.timeout(5000) });
@@ -48,6 +52,7 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 			}
 		}
 		for (let i = 1; i <= 4; i++) assert(JSON.parse(fs.readFileSync(path.join(dir, 'thread-' + i + '.json'))).profile);
+		assert(JSON.parse(fs.readFileSync(path.join(dir, 'thread--2.json'))).profile);
 		const trace = JSON.parse(fs.readFileSync(path.join(dir, 'thread--1.json'), 'utf8'));
 		assert(trace.profile);
 		assert.deepEqual(trace.dispatch.filter(([name]) => name === 'life.initial').map(([, , ...id]) => id), [[1, 1]]);
@@ -61,7 +66,7 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 	} finally {
 		channel.close();
 		port1.close();
-		await Promise.all([...workers, dispatch].map(w => w.terminate()));
+		await Promise.all([...workers, dispatch, dataWorker].map(w => w.terminate()));
 	}
 }
 
@@ -85,7 +90,7 @@ function checkDispatch() {
 		['step.batchSend', 103, 2, 1, 1, 1], ['step.batchCallback', 104, 2, 1, 1],
 		['op.incoming', 104, -1, 'bsl', 2, 1], ['op.admit', 105, -1, 1], ['op.prepareStart', 106, -1], ['op.preparedOnHost', 107, -1],
 		['op.ready', 108, -1], ['op.assigned', 110, -1], ['wire.assigned', 110, 7, 1, 3, null, null, -1],
-		['wire.assignmentPost', 110, 7, 1, 3], ['wire.assignmentSent', 111, 7, 1, 3], ['wire.execute', 112, 7, 1, 3],
+		['wire.assignmentPost', 110, 7, 1, 3], ['wire.assignmentSent', 111, 7, 1, 3], ['wire.execute', 112, 7, 1, 3, null, null, 'bsl'],
 		['step.inventoryDone', 130, 2, 2], ['step.producerEnd', 131, 2],
 		['wire.executionEnd', 135, 7, 1, 3], ['wire.send', 136, 7, 1, 3, null, 'result'],
 		['wire.sent', 137, 7, 1, 3, null, 'result'], ['wire.callback', 140, 7, 1, 3, null, 'result'],
@@ -97,7 +102,7 @@ function checkDispatch() {
 	const response = (name, at, id, detail) => ['wire.' + name, at, 7, 1, 3, id, 'sourceResponse', detail];
 	rows.push(
 		request('send', 114, 1, null, 'fixture', 'readMetadataMembers', 5), request('sent', 117, 1),
-		request('callback', 116, 1), request('handle', 117, 1), request('sourceCall', 118, 1),
+		request('callback', 116, 1, 'host'), request('handle', 117, 1), request('sourceCall', 118, 1),
 		request('sourceReturn', 119, 1), request('sourceOutcome', 122, 1, 'ok'), response('send', 123, 1, 'ok'),
 		response('sent', 124, 1), response('callback', 125, 1, 'host'), response('settle', 126, 1, 'ok'),
 		request('send', 115, 2, null, 'fixture', 'readMetadataOwner'), request('sent', 118, 2), request('abandoned', 129, 2),
@@ -113,6 +118,21 @@ function checkDispatch() {
 	assert.deepEqual(result.requestOutcomes, { scalar: { cancelled: 1, error: 1 }, batch: { ok: 1 }, unknown: { unknown: 1, ambiguous: 1 } });
 	assert.equal(stages['source.fixture/batch.readMetadataMembers.request.post'].matched, 1);
 	assert.equal(stages['source.fixture/batch.readMetadataMembers.request.delivery'].sum, 0);
+	assert.deepEqual([stages['source.metadata.request.delivery'].matched, stages['source.metadata.request.delivery'].unmatched,
+		stages['source.metadata.request.delivery'].p95, result.route.metadataViaHost, result.route.metadataFromBsl], [1, 2, 0, 1, 3]);
+	const direct = dispatchAnalysis(rows.map(row => row[0] === 'wire.callback' && row[7] === 'host' ?
+		[...row.slice(0, 7), 'data'] : row).concat([
+			['op.dataPrepared', 108, -1], ['op.dataPayloadSeen', 109, -1], ['op.dataPayload', 109, -1],
+			['op.dataPrepared', 145, -1], ['op.dataPayloadSeen', 146, -1],
+			['op.dataPrepared', 147, -2], ['op.dataPayloadSeen', 148, -2],
+		]), phase);
+	assert.deepEqual(direct.stages['source.metadata.request.delivery'].p95, stages['source.metadata.request.delivery'].p95);
+	assert.equal(direct.route.metadataViaHost, 0);
+	assert.equal(direct.route.metadataViaData, 1);
+	assert.equal(direct.route.metadataDirectAssignments, 1);
+	assert.deepEqual(direct.route.metadataPayloads,
+		{ sent: 3, received: 3, accepted: 1, assigned: 1, duplicateSends: 1, duplicateReceives: 1 });
+	assert.equal(direct.route.sourceRoundTrips, 1);
 	assert.equal(stages['source.fixture/batch.readMetadataMembers.request.callbackBeforeReturn'].sum, 1);
 	assert.deepEqual(stages['source.request.delivery'].incomplete,
 		{ cancelled: 1, postMessageThrew: 1, missingBoundary: 1, ambiguousIdentity: 1 });
@@ -205,6 +225,14 @@ async function test() {
 		'| acceptEnd | 45.000 |', '| release | 47.000 |', '| scanReturned | 51.000 |']) assert(detailed.includes(marker), marker);
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-check-'));
 	try {
+		const errors = [{ code: 'sourceEnumerateFailed', message: 'test', projectKey: 'project',
+			sourceKey: 'source', targetKey: 'target', ruleId: 'rule', uri: 'file:///test.xml' }];
+		const unchecked = [{ ruleId: 'rule', targetKey: 'target', unchecked: [{ key: 'unknown', reason: 'test' }] }];
+		fs.writeFileSync(path.join(tmp, 'scan.json'), JSON.stringify({ format: 1, mode: 'simple', elapsedMs: 1,
+			result: { ...rowsDigest, errors: errors.length, errorDetails: errors }, uncheckedDetails: unchecked }));
+		summarize(tmp);
+		assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, 'exceptions.json'), 'utf8')), { errors, unchecked });
+		assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp, 'profile.json'), 'utf8')).result.errorDetails, errors);
 		for (const mode of ['simple', 'detailed']) {
 			assert.equal(options([...args, '--mode', mode]).mode, mode);
 			const { worker, host, dispatcher } = await bundle(path.join(tmp, mode), mode);

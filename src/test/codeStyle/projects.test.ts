@@ -6,6 +6,8 @@ import { sourceDirectory } from '../../shared/objectPaths';
 import { fileStatVersion } from '../../shared/fileVersion';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as projectSource from '../../features/codeStyle/sources/project/projectSource';
+import * as sourcePaths from '../../features/codeStyle/sources/project/sourcePaths';
+import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
 import { deepestProject, detectWorkspaceProjects, type WorkspaceProjectsSnapshot } from '../../shared/workspaceProjects';
 import { describeSources } from '../../features/codeStyle/sources/project/sourceSettings';
 import { loadSubject } from './loadSubject';
@@ -97,7 +99,7 @@ suite('Code Style: проекты', () => {
 		let requests = 0;
 		const known = { root: e.root, configuration: e.project.layout.configuration };
 		const subject = await loadSubject<typeof projectSource>('sources/project/projectSource.ts', {
-			'../../core/sourceVersion': versions, 'node:fs/promises': fs, 'node:path': path, vscode,
+			'../../core/sourcePlatform': { sourcePlatform: { ...sourcePlatform } }, './sourcePaths': sourcePaths, 'node:path': path, vscode,
 			'../../../../shared/projectLayout': { ...layout, resolveProjectLayout: async () => e.project.layout },
 			'../../../../shared/objectPaths': { sourceDirectory },
 			'../../../../shared/fileVersion': { fileStatVersion },
@@ -177,7 +179,7 @@ suite('Code Style: проекты', () => {
 			snapshot = await detectWorkspaceProjects(folders);
 		};
 		const subject = await loadSubject<typeof projectSource>('sources/project/projectSource.ts', {
-			'../../core/sourceVersion': versions, 'node:fs/promises': fs, 'node:path': path, vscode,
+			'../../core/sourcePlatform': { sourcePlatform: { ...sourcePlatform } }, './sourcePaths': sourcePaths, 'node:path': path, vscode,
 			'../../../../shared/projectLayout': layout, '../../../../shared/objectPaths': { sourceDirectory },
 			'../../../../shared/fileVersion': { fileStatVersion }, '../../core/identity': identity,
 			'../../../../shared/workspaceProjects': {

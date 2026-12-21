@@ -10,25 +10,48 @@ module.exports = {
 				return value;
 			} catch (error) { P.wire('sendError', message); throw error; }
 		};`);
-		before('const { task, taskId } = msg;', "P.wire('execute', msg);");
+		before('const { task, taskId } = msg;', "P.wire('execute', msg, msg.task.target.sourceKind);");
 		replace("for (const read of pending.values()) { read.reject(new SourceDataError('cancelled', 'Операция отменена.')); }",
 			"for (const [requestId, read] of pending) { P.wire('abandoned', assignment, null, requestId); read.reject(new SourceDataError('cancelled', 'Операция отменена.')); }");
 		before('if (response.ok) { read.resolve', "P.wire('settle', response, response.ok ? 'ok' : response.error.code === 'cancelled' ? 'cancelled' : 'error');");
 		before('current = undefined;\n\t\t\tfor (const', "P.wire('executionEnd', assignment);");
 		before('current = undefined;\n\t\t\tclearPending();', "P.wire('executionExit', assignment, targetToken.isCancellationRequested ? 'cancelled' : null);");
-		replace("port.on('message', receive);\n\tdispatchPort?.on('message', receive);", `port.on('message', (msg: HostMessage) => {
-			if (msg?.type === 'sourceResponse') P.wire('callback', msg, 'host');
-			receive(msg);
-		});
-		dispatchPort?.on('message', (msg: HostMessage) => {
-			if (msg?.type === 'sourceResponse') P.wire('callback', msg, 'dispatcher');
-			receive(msg);
-		});`);
+		for (const [port, route] of [['port', 'host'], ['dataPort?', 'data'], ['dispatchPort?', 'dispatcher']]) {
+			const listener = port + '.on';
+			replace(listener + "('message', receive);", `${listener}('message', (msg: HostMessage) => {
+				if (msg?.type === 'sourceResponse') P.wire('callback', msg, '${route}');
+				receive(msg);
+			});`);
+		}
+		replace("dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'sourceRequest',\n\t\t\t\t\t\t\trequestId, ruleId, request } satisfies Direct);", `
+			const envelope = { ...assignment, operationId: msg.operationId!, type: 'sourceRequest', requestId, ruleId, request } satisfies Direct;
+			P.wire('send', envelope, 'data');
+			try { dataPort.postMessage(envelope); P.wire('sent', envelope, 'data'); }
+			catch (error) { P.wire('sendError', envelope, 'data'); throw error; }`);
+	},
+	'workers/dataWorker': ({ before, replace }) => {
+		before('const { operationId, taskId } = msg;', "if (msg.type === 'sourceRequest') P.wire('callback', msg, 'data');");
+		before('const value = await session.request(msg.ruleId, msg.request);', "P.msg('receive', msg, 'data'); P.wire('handle', msg);");
+		for (const [response, outcome] of [["...reply, ok: true, value", "'ok'"], ["...reply, ok: false, error: failure(error)", "'error'"]]) {
+			replace(`port.postMessage({ ${response} } satisfies HostMessage);`, `
+				const profileResponse = { ${response} } satisfies HostMessage;
+				P.wire('send', profileResponse, ${outcome});
+				try { port.postMessage(profileResponse); P.wire('sent', profileResponse); }
+				catch (failure) { P.wire('sendError', profileResponse); throw failure; }
+				P.msg('reply', profileResponse, profileResponse.ok ?
+					(profileResponse.value?.kind === 'knownBatchResult' ? profileResponse.value.items.filter(item => !item.ok).map(item => item.code === 'cancelled') : []) :
+					profileResponse.error.code === 'cancelled');
+				if (profileResponse.ok && msg.request.kind === 'readRoleRights') P.rightsSent(msg, profileResponse.value);`);
+		}
+		replace('payload => dispatcher.postMessage(payload)', "payload => { dispatcher.postMessage(payload); P.op('dataPrepared', payload.operationId); }");
+		before("post({ type: 'control', id, kind", "P.count('data.control.' + kind);");
+		before("dispatcher.postMessage({ type: 'authorize'", "P.count('data.dispatcher.authorize');");
+		before("post({ type: 'receipt'", "P.count('data.compute.receipt');");
 	},
 	'workers/workerPool': ({ before, replace }) => {
 		replace('const post = (msg: HostMessage) => {', 'const post = (msg: HostMessage, request?) => {');
 		replace('post(response);', 'post(response, msg);');
-		before('if (stopping || this.unavailable)', "if (msg?.type === 'sourceRequest' || msg?.type === 'result') P.wire('callback', msg);");
+		before('if (stopping || this.unavailable)', "if (msg?.type === 'sourceRequest' || msg?.type === 'result') P.wire('callback', msg, 'host');");
 		replace('try { instance.worker.postMessage(msg); } catch (error) { instance.stop(failed(error)); }', `const response = msg.type === 'sourceResponse';
 			if (response) P.wire('send', msg, msg.ok ? 'ok' : msg.error.code === 'cancelled' ? 'cancelled' : 'error');
 			try {
@@ -58,7 +81,7 @@ module.exports = {
 			P.wire('sourceOutcome', msg, 'error');`);
 		before('if (this.observe && msg.timing)', "P.wire('restored', msg);");
 		before('if (outcome) { reject(outcome); }', "P.op('workerOutcome', operationId, outcome?.code ?? 'ok');");
-		before('dispatcher.send(prepared', "P.op('preparedOnHost', operationId);");
+		before('dispatcher.send(prepared', "P.op('preparedOnHost', operationId, prepared?.target.sourceKind);");
 		before('post({ ...assignment, type: \'execute\'', "P.op('directAssignment', operationId);");
 	},
 	'core/scanPlanner': ({ before, replace }) => {
@@ -153,7 +176,7 @@ module.exports = {
 			releasedBlocker = releasedOperation = undefined;`);
 		before('slot.current = assignment;', "P.wire('assigned', assignment, operationId);");
 		before('slot.port.postMessage(', "P.wire('assignmentPost', assignment);");
-		replace('break;\n\t\t\t} catch (error) {\n\t\t\t\tslot.current = undefined;', `P.wire('assignmentSent', assignment);
+		replace('break;\n\t\t\t\t} catch (error) {\n\t\t\t\t\tslot.current = undefined;', `P.wire('assignmentSent', assignment);
 				break;
 			} catch (error) {
 				P.wire('assignmentError', assignment); P.wire('free', assignment);
@@ -173,6 +196,9 @@ module.exports = {
 		replace("if (!op) { waiting.remove(msg.operationId); }\n\t\t\tactive.delete(msg.operationId);",
 			"if (!op && waiting.remove(msg.operationId)) P.op('incomingCancelled', msg.operationId);\n\t\t\tif (active.delete(msg.operationId)) P.op('release', msg.operationId);");
 		before('prepared.add(task.target.sourceKind', "P.op('ready', msg.operationId);");
+		before("prepared.add('metadata', operationId, { ...permit", "P.op('ready', operationId);");
+		before("const op = active.get(operationId);\n\t\tif (op && !op.closed", "P.op('dataPayloadSeen', operationId);");
+		before("op.payload = msg;", "P.op('dataPayload', operationId);");
 		before('slots.set(workerInstanceId, slot);', "P.life('registered', slot.identity);");
 		before('slot.disconnected = true;', "P.life('disconnected', slot.identity);");
 		before('slots.delete(msg.workerInstanceId);', "if (slot) { P.life('exit', slot.identity); if (slot.current) P.wire('free', { ...slot.identity, taskId: slot.current.taskId }, 'exit'); }");

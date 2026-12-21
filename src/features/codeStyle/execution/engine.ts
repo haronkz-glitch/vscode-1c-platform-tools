@@ -1,3 +1,5 @@
+import { DataOperation } from '../workers/dataOperation';
+import { dataRequest, type Prepared, type Ref } from '../workers/dataProtocol';
 import { TargetInputs } from '../sources/freshness/inputs';
 import type { RetryInput } from '../core/store/contracts';
 import * as vscode from 'vscode';
@@ -107,6 +109,8 @@ export class CodeStyleEngine {
 			}
 			return { pairs, sourceVersion };
 		}
+		const client = runtime?.operationId !== undefined ? runtime.pool.data : undefined;
+		const direct = client && target.sourceKind === 'metadata';
 		for (const rule of candidates) {
 			const id = rule.id;
 			try {
@@ -114,14 +118,24 @@ export class CodeStyleEngine {
 				if (runtime?.bindings.get(id)?.kind === 'module' && !isWorkspaceTrusted()) {
 					throw new SourceDataError('workspaceTrustRequired', WORKSPACE_TRUST_REQUIRED);
 				}
-				if (rule.supportsTarget?.(descriptor) === false) {
+				const binding = runtime?.bindings.get(id);
+				if (!(direct && binding && binding.kind !== 'host') && rule.supportsTarget?.(descriptor) === false) {
 					pairs.push({ ruleId: id, target, status: 'skipped', issues: [], sourceVersion: '', dependencies: [] });
 				} else {
 					selected.set(id, rule);
 				}
 			} catch (error) { pairs.push(failure(id, sourceError(error, 'supportsTargetFailed'), '')); }
 		}
+		let operation: DataOperation | undefined;
+		const stalePair = (id: string) => {
+			const retryInputs = operation?.staleInputs(id);
+			if (!retryInputs) { return false; }
+			pairs.push({ ...failure(id, new SourceDataError('staleSource', 'Вход изменился после подготовки.')), retryInputs });
+			selected.delete(id);
+			return true;
+		};
 		const keepActive = (id: string): boolean => {
+			if (stalePair(id)) { return false; }
 			if (!cancellationForRule(id).isCancellationRequested) { return true; }
 			pairs.push(failure(id, cancelled()));
 			selected.delete(id);
@@ -132,42 +146,65 @@ export class CodeStyleEngine {
 
 		const cancellation = linkCancellation(token, selected, cancellationForRule);
 		const targetToken = cancellation.token;
+		let prepared: Prepared | undefined;
 		try {
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
 			const sources = new TargetSources(project, target, provider, facts, configurations);
-			sourceVersion = await sources.initialVersion();
-			const refs = [...selected.keys()].map(id => {
+			let refs = [...selected.keys()].map(id => {
 				const binding = runtime?.bindings.get(id) ?? { kind: 'host' as const, id, definitionRevision: 0 };
 				return { ...binding, settings: settings[id] };
 			});
+			if (client && runtime) {
+				operation = new DataOperation(client, project, target, runtime.operationId!, runtime.runId, facts,
+					refs.map(({ id, definitionRevision, settings }) => ({ id, definitionRevision, settingsRevision: settings.revision })),
+					targetToken, cancellationForRule);
+			}
+			if (operation && direct) {
+				prepared = await operation.prepare(refs.filter((ref): ref is Ref => ref.kind !== 'host'),
+					refs.filter(ref => ref.kind === 'host').map(ref => ref.id));
+				for (const { id, error } of prepared.excluded) {
+					pairs.push(error ? failure(id, new SourceDataError(error.code, error.message)) :
+						{ ruleId: id, target, status: 'skipped', issues: [], sourceVersion: '', dependencies: [] });
+					selected.delete(id);
+				}
+				refs = refs.filter(ref => selected.has(ref.id) && keepActive(ref.id));
+				if (!refs.length) { return { pairs: pairs.sort((a, b) => compareText(a.ruleId, b.ruleId)), sourceVersion }; }
+			}
+			sourceVersion = prepared && !prepared.host ? prepared.sourceVersion : await sources.initialVersion();
 			const plan = runtime && target.sourceKind === 'bsl' && refs.every(ref => ref.kind !== 'host')
 				? provider.prepareWorkerBslRead?.(project, target) : undefined;
 			const inputs = new Set([...selected.values()].flatMap(rule => rule.prefetch ?? []));
 			if (plan) { inputs.delete('target'); }
-			const prefetched = plan && !inputs.size ? {} : await sources.prefetch(inputs, targetToken, token);
+			const prefetched = prepared && !prepared.host || plan && !inputs.size ? {} :
+				await sources.prefetch(inputs, targetToken, token, prepared?.host ? request => operation!.request(refs[0].id, request) : undefined);
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
 			const data = (): TargetData => ({ project: this.ruleProjects.getOrCompute(project), target: descriptor,
 				targetUri: sources.targetUri, sourceVersion, prefetched });
-			const source: RequestSource = (id, request) => sources.request(request, targetToken, token, id);
+			const source: RequestSource = (id, request) => operation && dataRequest(target.sourceKind, request)
+				? operation.request(id, request) : sources.request(request, targetToken, token, id);
 			const ready = refs.filter(ref => keepActive(ref.id));
 			let executed: readonly WorkerPair[];
-			if (runtime && ready.every((ref): ref is RuleRef & { settings: EffectiveRuleSettings } => ref.kind !== 'host')) {
+			if (runtime && !prepared?.host && ready.every((ref): ref is RuleRef & { settings: EffectiveRuleSettings } => ref.kind !== 'host')) {
 				const result = await runtime.dispatch(targetToken, () => {
 					if (targetToken.isCancellationRequested) { throw cancelled(); }
 					const active = ready.filter(ref => keepActive(ref.id));
 					if (!active.length) { throw cancelled(); }
+					if (prepared) {
+						return runtime.pool.submit({ project, runId: runtime.runId, target, sourceVersion, rules: active,
+							targetUri: sources.targetUri }, targetToken, cancellationForRule, source, runtime.operationId, undefined, operation);
+					}
 					const accepted = runtime.describedBsl && facts.sources.descriptors.get(target);
 					if (runtime.operationId !== undefined && plan && accepted && accepted.file === plan.fsPath && candidates.every(rule =>
 						!rule.supportsTarget && !rule.prefetch?.includes('configuration') && runtime.bindings.get(rule.id)?.kind !== 'host')) {
 						sources.markWorkerBslInput();
 						return runtime.pool.submit({ project, runId: runtime.runId, target, sourceVersion, rules: active,
-							targetUri: sources.targetUri, bslInput: plan }, targetToken, cancellationForRule, source, runtime.operationId);
+							targetUri: sources.targetUri, bslInput: plan }, targetToken, cancellationForRule, source, runtime.operationId, undefined, operation);
 					}
 					const workerRules: ExecuteTarget['rules'] = plan ? active.map(ref =>
 						selected.get(ref.id)?.prefetch?.includes('target') ? { ...ref, prefetchBslTarget: true } : ref) : active;
 					const bslInput = plan && sources.issueWorkerBslInput(plan,
 						workerRules.some(ref => ref.prefetchBslTarget));
-					return runtime.pool.execute({ ...data(), runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source, runtime.operationId);
+					return runtime.pool.execute({ ...data(), runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source, runtime.operationId, operation);
 				});
 				sources.acceptWorkerBslRead(result.bslRead);
 				executed = result.pairs;
@@ -179,27 +216,37 @@ export class CodeStyleEngine {
 				runtime?.onHostExecution?.();
 				executed = await runTarget(data(), ready, ref => selected.get(ref.id)!, targetToken,
 					id => cancellation.hostToken(id, ready.length === 1), source);
+				await operation?.finishHost(executed);
 			}
 			for (const pair of executed) {
+				if (stalePair(pair.ruleId)) { continue; }
 				try {
 					if (targetToken.isCancellationRequested || cancellationForRule(pair.ruleId).isCancellationRequested) { throw cancelled(); }
 					const projections: ListProjection[] = [];
-					const dependencies = pair.status === 'completed' || pair.status === 'skipped'
-						? await sources.dependencies(pair, projections) : [];
+					const dependencies: Dependency[] = [];
+					const local = operation?.localPair(pair, projections, dependencies) ?? pair;
+					if (pair.status === 'completed' || pair.status === 'skipped') {
+						for (const item of await sources.dependencies(local, projections)) {
+							if (!operation || !dependencies.some(dep => dep.uri === item.uri)) { dependencies.push(item); }
+						}
+						if (operation) { dependencies.sort((a, b) => compareText(a.uri, b.uri)); }
+					}
 					if (targetToken.isCancellationRequested || cancellationForRule(pair.ruleId).isCancellationRequested) { throw cancelled(); }
 					if (pair.error) { log.error(pair.ruleId + ': ' + (pair.errorStack ?? pair.error.message)); }
 					pairs.push({ ruleId: pair.ruleId, target, status: pair.status, issues: pair.issues, sourceVersion, dependencies, ...(projections.length && { projections }),
 						checkedPropertyKeys: pair.checkedPropertyKeys, unverifiedPropertyKeys: pair.unverifiedPropertyKeys,
 						unchecked: pair.unchecked, error: pair.error,
 						retryInputs: pair.error?.code === 'staleSource' || pair.error?.code === 'dirtySource'
-							? sources.retryInputs(pair) : undefined });
+							? [...sources.retryInputs(local), ...operation?.retry(pair.ruleId) ?? []] : undefined });
 				} catch (error) { pairs.push(failure(pair.ruleId, sourceError(error))); }
 			}
 		} catch (error) {
 			const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'workerFailed';
-			const resolved = sourceError(error, code);
+			let resolved = sourceError(error, code);
+			try { operation?.assertCurrent(); } catch (reason) { resolved = sourceError(reason, 'workerFailed'); }
 			log.error(resolved.stack ?? resolved.message);
 			for (const id of selected.keys()) {
+				if (stalePair(id)) { continue; }
 				const pair = failure(id, targetToken.isCancellationRequested || cancellationForRule(id).isCancellationRequested ? cancelled() : resolved);
 				const uri = facts.configuration;
 				const generation = uri && facts.generation(uri);
@@ -207,7 +254,9 @@ export class CodeStyleEngine {
 					? { ...pair, retryInputs: [{ uri, generation }] } : pair);
 			}
 		} finally {
+			operation?.dispose();
 			cancellation.dispose();
+			if (direct) { pairs.sort((a, b) => compareText(a.ruleId, b.ruleId)); }
 		}
 		return { pairs, sourceVersion };
 	}

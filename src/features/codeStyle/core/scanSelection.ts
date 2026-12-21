@@ -2,7 +2,7 @@ import { isMetadataFile, roleRightsOwner } from '../sources/project/metadataFile
 import * as path from 'node:path';
 import { filePath, fileUri, type ResolvedSourcePath } from '../sources/project/projectSource';
 import { sourceInputs } from '../sources/freshness/inputs';
-import { canonicalFileUri, keyOfPath } from './identity';
+import { canonicalFileUri, keyOfPath, originalBslUris } from './identity';
 import type { ChangedTargets } from './checkScope';
 import { SOURCE_KINDS, type CodeStyleError, type ProjectRef, type SourceKind, type TargetDescriptor } from '../contracts/targets';
 import type { RuleDefinition } from '../contracts/rule';
@@ -96,6 +96,14 @@ export function resolveScanSelection(project: ProjectRef, requested: ScanScope, 
 			return uri;
 		});
 		if (selected) { requested = { ...requested, files: selected }; }
+		for (const pair of requested.pairs ?? []) {
+			const uri = originalBslUris.get(pair);
+			const file = uri && filePath(uri, true);
+			const target = file && scanTarget(pair.targetKey);
+			if (file && target && target.kind === 'bsl' && keyOfPath(file) === target.file) {
+				resolved.set(pair.targetKey, paths.resolve(file));
+			}
+		}
 		for (const target of new Set([...(requested.targetKeys ?? []), ...(requested.pairs ?? []).map(pair => pair.targetKey)])) {
 			const descriptor = scanTarget(target);
 			if (!descriptor) { continue; }

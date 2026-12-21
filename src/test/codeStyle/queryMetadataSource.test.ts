@@ -101,7 +101,7 @@ async function querySource(e: Environment, dictionary?: {
 	const subject = await loadSubject<{ QueryMetadataSource: typeof QueryMetadataSource }>('sources/metadata/queries/queryMetadataSource.ts', {
 		'node:path': path, '../../../../../shared/objectPaths': paths,
 		'../../../analysis/sdbl/queryTableSchema': queryTableSchema, '../../../core/sourceError': errors, '../../../cache/cache': caches,
-		'../../../core/identity': identity, '../../freshness/inputs': freshness, '../../project/projectSource': projects,
+		'../../../core/identity': identity, '../../freshness/inputs': freshness, '../../project/sourcePaths': projects,
 		'../../project/sourceOwnership': ownership, '../composition/metadataEffectiveProperties': effectiveProperties,
 		'../metadataInventory': { metadataSource },
 		'../../../cache/hostCache': { createPendingHostCache },

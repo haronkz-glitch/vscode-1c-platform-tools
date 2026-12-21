@@ -1,15 +1,16 @@
 import { compareText } from './stableIdentity';
 export { compareText, stableHash, stableHashParts, stableIssueId } from './stableIdentity';
-import * as vscode from 'vscode';
+import { sourcePlatform } from './sourcePlatform';
 import { directoryKey } from '../../../shared/projectLayout';
+import type { ScanPair } from './types';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../contracts/targets';
 
 export const keyOfPath = (file: string): string => directoryKey(file);
 /** Normalize file URI spelling and Windows path case for indexing and dependency tracking. */
 export function canonicalFileUri(uri: string): string {
-	const parsed = vscode.Uri.parse(uri, true);
-	if (parsed.scheme !== 'file') { throw new Error('Ожидается файловый URI.'); }
-	return vscode.Uri.file(directoryKey(parsed.fsPath)).toString();
+	const parsed = sourcePlatform.filePath(uri, true);
+	if (!parsed) { throw new Error('Ожидается файловый URI.'); }
+	return sourcePlatform.fileUri(directoryKey(parsed));
 }
 export const projectKeyOf = (root: string): string => directoryKey(root);
 export const sourceKeyOf = (project: Pick<ProjectRef, 'key'>, root: Pick<SourceRef, 'kind' | 'format' | 'root'>): string =>
@@ -20,6 +21,16 @@ export const targetKeyOf = (source: Pick<SourceRef, 'key'>, kind: string, uri: s
 	targetKeyOfPathKey(source, kind, keyOfPath(uri));
 export const targetKeyOfPathKey = (source: Pick<SourceRef, 'key'>, kind: string, fileKey: string): string =>
 	`${source.key}|${kind}|${fileKey}`;
+
+// Keep the spelling needed for module names without exposing a path in public scan selectors.
+export const originalBslUris = new WeakMap<ScanPair, string>();
+
+export function retryPair(pair: ScanPair): ScanPair {
+	const selected = { ruleId: pair.ruleId, targetKey: pair.targetKey };
+	const uri = originalBslUris.get(pair);
+	if (uri) { originalBslUris.set(selected, uri); }
+	return selected;
+}
 
 export function targetCompare(a: TargetDescriptor, b: TargetDescriptor): number {
 	return compareText(a.sourceKey, b.sourceKey) || compareText(a.targetKey, b.targetKey);

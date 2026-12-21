@@ -1,10 +1,11 @@
+import type { Dependency } from '../../contracts/inputs';
 import type { CommitTicket } from '../../core/store/contracts';
 import * as fs from 'node:fs/promises';
 import { fileStatVersion } from '../../../../shared/fileVersion';
 import { createSourceCache, createWeakCache } from '../../cache/cache';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
 import { assertSavedCanonical, bslSourceVersion, SourceDataError } from '../../core/sourceVersion';
-import { filePath, fileUri, prepareProjectSources, type ResolvedSourcePath } from '../project/projectSource';
+import { filePath, fileUri, prepareProjectSources, type ResolvedSourcePath } from '../project/sourcePaths';
 
 export type Survey = {
 	readonly versions: ReadonlyMap<string, string>;
@@ -35,6 +36,16 @@ class SourceInputs {
 	readonly roots = new Map<string, ResolvedSourcePath>();
 	readonly admitted = new Map<string, ResolvedSourcePath>();
 	nextSurvey() { return ++surveyId; }
+	private readonly removed = new Map<string, number>();
+	removedAt(key: string) { return this.removed.get(key) ?? 0; }
+
+	invalidateSources(keys: readonly string[]) {
+		const cutoff = this.nextSurvey();
+		for (const key of keys) {
+			this.surveys.delete(key);
+			this.removed.set(key, cutoff);
+		}
+	}
 	run = 0;
 	revision?: () => number;
 	changed?: (uri: string) => string | null | undefined;
@@ -111,7 +122,8 @@ export class TargetInputs {
 	private disposed = false;
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
-		private readonly generationOf: (uri: string) => number, private readonly retain?: (uri: string) => () => void) {
+		private readonly generationOf: (uri: string) => number, private readonly retain?: (uri: string) => () => void,
+		private readonly observe?: (uri: string) => Promise<void>) {
 		this.sources = sourceInputs(project);
 	}
 
@@ -191,6 +203,20 @@ export class TargetInputs {
 		return path;
 	}
 
+	confirm({ uri, generation, version }: Dependency) {
+		const previous = this.files.get(uri);
+		if (previous) {
+			if (previous.value !== version || previous.generation !== generation) { stale(); }
+			return;
+		}
+		this.resolve(uri);
+		this.capture(uri);
+		this.generations.set(uri, generation);
+		this.files.set(uri, { generation, value: version, get version() {
+			return version === null ? Promise.reject<string>(Object.assign(new Error('Файл отсутствует.'), { code: 'ENOENT' })) : Promise.resolve(version);
+		} });
+	}
+
 	known(uri: string, value: string | null, descriptorOnly = false): InputFile {
 		const candidate = this.resolve(uri);
 		uri = candidate.uri;
@@ -230,7 +256,8 @@ export class TargetInputs {
 		const generation = this.capture(uri);
 		assertSavedCanonical(uri);
 		const changed = this.sources.changed?.(uri);
-		const version = diskVersion(candidate.file).then(value => {
+		const read = () => diskVersion(candidate.file);
+		const version = (this.observe ? this.observe(uri).then(read) : read()).then(value => {
 			if (changed !== undefined && changed !== value || file.expected !== undefined && file.expected !== value) { stale(); }
 			file.value = value;
 			return value;

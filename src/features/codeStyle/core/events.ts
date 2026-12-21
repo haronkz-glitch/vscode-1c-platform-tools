@@ -3,7 +3,7 @@ import { inventoryChange, visibleInput, isInventoryDirectory, isInventoryDescrip
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { sameOrUnder } from '../../../shared/projectLayout';
-import { canonicalFileUri, targetKeyOf } from './identity';
+import { canonicalFileUri, retryPair, targetKeyOf } from './identity';
 import { logger } from '../../../shared/logger';
 import { onDidChangeMetadataFiles } from '../../metadata/metadataFileChanges';
 import { EventProjects, type KnownProject, type SettingsChangedEvent, type EventProjectStore } from './eventProjects';
@@ -54,6 +54,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version?: string) => Promise<InventorySlice>,
 		private readonly readInputChanged?: (file: string, structural: boolean) => void,
 		sourceWatchChanged?: (projectKey: string, watching: boolean) => void,
+		private readonly editorChanged?: (uri: string, dirty: boolean) => void,
 	) {
 		this.projects = new EventProjects(rules, settings, store, scheduler,
 			(uri, created) => { void this.changedFile(uri, created, !created); }, uri => this.deleted(uri), onSettingsChanged, modes, known => {
@@ -148,6 +149,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			this.clearDirty(id);
 		}
 		this.dirty.set(id, change);
+		this.editorChanged?.(id, true);
 		this.store.setDirtyFile(id, true);
 		this.reads.delete(id);
 		this.versions.delete(id);
@@ -165,6 +167,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 	private clearDirty(id: string): readonly AffectedPair[] {
 		const change = this.dirty.get(id);
 		this.dirty.delete(id);
+		this.editorChanged?.(id, false);
 		const waiting = this.store.setDirtyFile(id, false);
 		return change ? [...waiting, ...this.store.setDirtyKind(id, change, false)] : waiting;
 	}
@@ -198,7 +201,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 					const file = vscode.Uri.parse(pair.targetUri).fsPath;
 					const owner = known.paths.sourceForFile(file);
 					return owner?.key === source && (scope.mode === 'all' || scope.changed?.allowsFile(owner, pair.sourceKind, file));
-				}).map(({ ruleId, targetKey }) => ({ ruleId, targetKey }));
+				}).map(retryPair);
 				if (enabled.length) { this.scheduler.schedulePairs(known.project.root, enabled, source); }
 			};
 			if (key === confirmedKey) { schedule(); }

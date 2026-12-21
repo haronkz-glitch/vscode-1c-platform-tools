@@ -2,7 +2,7 @@ import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import { TargetSources } from '../../features/codeStyle/execution/targetSources';
 import { sourceCalls } from './sourceCalls';
 import { createRequire } from 'node:module';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { renameSync } from 'node:fs';
 import * as os from 'node:os';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -18,7 +18,6 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as layout from '../../shared/projectLayout';
 import * as objectPaths from '../../shared/objectPaths';
-import * as objectInDirectory from '../../features/codeStyle/sources/project/objectFileInDirectory';
 import { metadataReadsFixture } from './metadataReadsFixture';
 import * as identity from '../../features/codeStyle/core/identity';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
@@ -90,23 +89,26 @@ async function isolatedProvider(e: Environment, inventory?: typeof treeInventory
 		'./rights/roleRightsSource': roleRightsSource,
 		'../../core/metadata/metadataPropertySelection': metadataPropertySelection,
 		'node:path': path, vscode, '../../../../shared/projectLayout': layout,
-		'../../../../shared/objectPaths': objectPaths, '../project/objectFileInDirectory': objectInDirectory,
-		'./metadataTreeInventory': inventory ?? { MetadataTreeChangedError: treeInventory.MetadataTreeChangedError, readMetadataTreeInventory: readTree },
+		'../../../../shared/objectPaths': objectPaths,
+		'./treeDisk': { MetadataTreeChangedError: treeInventory.MetadataTreeChangedError },
 		'../../core/sourceVersion': versions, '../../../metadata/mdSparrowSchemaVersion': { ...schema,
 			mdSparrowSchemaFlagFromConfigurationXml: async (file: string) => {
 				schemaReads.push(file);
 				return schema.mdSparrowSchemaFlagFromConfigurationXml(file);
 			} },
-		'../../core/identity': identity, '../project/projectSource': projects, './metadataTreeScope': scopes,
+		'../../core/identity': identity, '../project/sourcePaths': projects, './metadataTreeScope': scopes,
 	};
-	dependencies['./metadataReads'] = { MetadataReads: await metadataReadsFixture(async (params, options) => {
+	const MetadataReads = await metadataReadsFixture(async (params, options) => {
 		calls.push({ params, options });
 		return read(params.op);
-	}, async () => { runtimeCalls++; return { jarPath: 'test.jar' }; }) };
-	const exports = await loadSubject<{
-		MetadataSourceProvider: typeof MetadataSourceProvider;
-	}>('sources/metadata/metadataSource.ts', dependencies);
-	const provider = new exports.MetadataSourceProvider!(createMockExtensionContext(e.root), () => revision);
+	}, async () => { runtimeCalls++; return { jarPath: 'test.jar' }; });
+	const shared = await loadSubject<typeof import('../../features/codeStyle/sources/metadata/metadataProvider')>(
+		'sources/metadata/metadataProvider.ts', dependencies);
+	const exports = await loadSubject<{ MetadataSourceProvider: typeof MetadataSourceProvider }>('sources/metadata/metadataSource.ts', {
+		'./metadataReads': { MetadataReads }, './metadataProvider': shared,
+		'./metadataTreeInventory': inventory ?? { readMetadataTreeInventory: readTree },
+	});
+	const provider = new exports.MetadataSourceProvider(createMockExtensionContext(e.root), () => revision);
 	return { provider, tree, dto, calls, schemaReads, next: () => ++revision, runtimeCalls: () => runtimeCalls, setLoad: (fn: typeof load) => { load = fn; }, setRead: (fn: typeof read) => { read = fn; } };
 }
 suite('Code Style: метаданные', () => {
@@ -489,18 +491,26 @@ suite('Code Style: метаданные', () => {
 			'../../shared/sourcePaths': sourcePaths, './mdSparrowCache': cache,
 			'./mdSparrowParams': runner,
 		});
+		const disk = await loadSubject<typeof import('../../features/codeStyle/sources/metadata/treeDisk')>('sources/metadata/treeDisk.ts', {
+			'node:path': path, 'node:fs': { renameSync }, 'node:crypto': { randomUUID, createHash },
+			'node:fs/promises': {
+				...fs,
+				readdir(directory: string, options?: { withFileTypes?: boolean }) {
+					if (options?.withFileTypes && identity.keyOfPath(directory) === identity.keyOfPath(e.dir)) { walks.push([]); }
+					return options?.withFileTypes ? fs.readdir(directory, { withFileTypes: true }) : fs.readdir(directory);
+				},
+				stat(file: string, options?: { bigint?: boolean }) {
+					if (options?.bigint) { walks.at(-1)?.push(identity.keyOfPath(file)); }
+					return fs.stat(file, options);
+				},
+			},
+			'../../../../shared/fileVersion': { fileStatVersion }, '../../core/identity': identity,
+		});
 		const inventory = await loadSubject<typeof treeInventory>('sources/metadata/metadataTreeInventory.ts', {
-			'node:path': path, 'node:fs': { renameSync }, 'node:fs/promises': fs, 'node:crypto': { randomUUID }, vscode,
-			'../../../../shared/fileVersion': { fileStatVersion }, '../../../../shared/logger': { logger },
+			'node:path': path, vscode,
 			'../../../metadata/mdSparrowBootstrap': bootstrap, '../../../metadata/metadataTreeService': service,
 			'../../../metadata/mdSparrowParams': { supportEnabled: () => support }, '../../core/identity': identity,
-			'./metadataReads': { runtimeSettings: () => settings },
-			'../../../metadata/mdSparrowCache': { ...cache, walkDescriptorFiles: async (
-				root: string, visit: (file: string) => Promise<void>, walkOptions?: Parameters<typeof cache.walkDescriptorFiles>[2]) => {
-				const walked: string[] = [];
-				await cache.walkDescriptorFiles(root, file => { walked.push(identity.keyOfPath(file)); return visit(file); }, walkOptions);
-				walks.push(walked);
-			} },
+			'./metadataReads': { runtimeSettings: () => settings }, './treeDisk': disk,
 		});
 		const { provider } = await isolatedProvider(e, inventory);
 		return { provider, service, inventory, context, options, walks, calls, runtimeRoots, bootstrap, runner, repairs: () => repairs,

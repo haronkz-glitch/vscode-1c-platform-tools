@@ -1,10 +1,11 @@
 import { KnownReads } from './knownReads';
 import type { RetryInput } from '../core/store/contracts';
 import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
-import * as vscode from 'vscode';
+import { sourcePlatform } from '../core/sourcePlatform';
+import type * as vscode from 'vscode';
 import { roleRightsFileOf } from '../sources/metadata/rights/roleRightsPath';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
-import { fileUri } from '../sources/project/projectSource';
+import { fileUri } from '../sources/project/sourcePaths';
 import { createCache, createSourceCache, createWeakCache } from '../cache/cache';
 import { omittedKnownMembers } from '../core/requests/metadataMemberTransport';
 import { compactRoleRights } from '../core/requests/roleRightsTransport';
@@ -71,7 +72,7 @@ export class TargetSources {
 	private readonly metadataReads = createSourceCache<string, { groups: InputGroup[]; result: Promise<SourceValue> }>();
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
-		private readonly provider: SourceProvider, context: TargetInputs | ((uri: string) => number),
+		private readonly provider: Partial<SourceProvider>, context: TargetInputs | ((uri: string) => number),
 		private readonly configurations: ConfigurationCache) {
 		this.inputs = typeof context === 'function' ? new TargetInputs(project, target, context) : context;
 		this.inputs.initialFacts();
@@ -94,7 +95,7 @@ export class TargetSources {
 	}
 
 	private read(token: vscode.CancellationToken): Promise<TargetSnapshot> {
-		if (this.workerBsl) { throw new SourceDataError('workerFailed', 'Назначенный BSL-модуль читает Worker.'); }
+		if (this.workerBsl || !this.provider.read) { throw new SourceDataError('workerFailed', 'Назначенный BSL-модуль читает Worker.'); }
 		return this.detail ??= this.provider.read(this.project, this.target, token).then(freezeSnapshot);
 	}
 
@@ -296,7 +297,7 @@ export class TargetSources {
 						throw new SourceDataError('workerFailed', 'Worker отправил неожиданный запрос декодирования BSL.');
 					}
 					this.workerBsl.decodeRequested = true;
-					const text = await vscode.workspace.decode(req.bytes, { uri: vscode.Uri.parse(this.target.uri) });
+					const text = await sourcePlatform.decode(req.bytes, this.target.uri);
 					if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 					return { kind: 'decodedBslTarget', text };
 				}
@@ -357,11 +358,11 @@ export class TargetSources {
 	}
 
 	async prefetch(inputs: ReadonlySet<RuleInput>, token: vscode.CancellationToken,
-		runToken: vscode.CancellationToken): Promise<TargetData['prefetched']> {
+		runToken: vscode.CancellationToken, remote?: (request: SourceRequest) => Promise<SourceValue>): Promise<TargetData['prefetched']> {
 		const [target, configuration] = await Promise.all([
-			inputs.has('target') ? resource(() => this.read(token)) : undefined,
+			inputs.has('target') ? resource(() => remote ? remote({ kind: 'readTarget' }) as Promise<TargetSnapshot> : this.read(token)) : undefined,
 			inputs.has('configuration') && this.target.sourceKind === 'metadata'
-				? resource(() => this.readConfiguration(runToken)) : undefined,
+				? resource(() => remote ? remote({ kind: 'readConfiguration' }) as Promise<ConfigurationProperties> : this.readConfiguration(runToken)) : undefined,
 		]);
 		return { target, configuration };
 	}

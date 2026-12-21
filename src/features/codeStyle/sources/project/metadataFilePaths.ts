@@ -7,7 +7,7 @@ import { compositionSources } from './sourceOwnership';
 import type { ProjectRef, SourceRef } from '../../contracts/targets';
 import { targetKeyOf, canonicalFileUri } from '../../core/identity';
 import type { InventoryChange } from '../../contracts/inputs';
-import { fileUri, sameFile, type PreparedProjectSources } from './projectSource';
+import { fileUri, sameFile, type PreparedProjectSources } from './sourcePaths';
 
 export function roleRightsOwner(source: SourceRef, file: string): string | undefined {
 	if (source.kind !== 'configuration' && source.kind !== 'extension') { return; }

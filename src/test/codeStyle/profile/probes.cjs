@@ -19,7 +19,8 @@ const files = {
 	},
 	'workers/dispatcher': ({ before }) => {
 		before('const attempts =', 'const readyAt = new Map(), requestedAt = new Map();');
-		before('prepared.add(', 'readyAt.set(msg.operationId, P.time());');
+		before("prepared.add('metadata', operationId, { ...permit", 'readyAt.set(operationId, P.time());');
+		before('prepared.add(task.target.sourceKind', 'readyAt.set(msg.operationId, P.time());');
 		before('slot.current = assignment;', "P.span('queue.ready', readyAt.get(operationId)); readyAt.delete(operationId); P.msg('assign', assignment, task.target.sourceKind);");
 		before('slot.port.postMessage(', "P.msg('send', assignment);");
 		before('waiting.add(msg.kind', 'requestedAt.set(msg.operationId, P.time());');
@@ -38,7 +39,7 @@ const files = {
 	},
 	'workers/workerTransport': ({ before }) => {
 		before('const { task, taskId } = msg;', "P.msg('begin', msg);");
-		before("post({ ...assignment, type: 'sourceRequest'", "P.msg('ask', assignment, ruleId, request.kind === 'readKnownBatch' ? [request.items[0].kind, request.items.length] : request.kind, requestId);");
+		before('if (dataPort && dataRequest', "P.msg('ask', assignment, ruleId, request.kind === 'readKnownBatch' ? [request.items[0].kind, request.items.length] : request.kind, requestId);");
 		before('const read = pending.get(response.requestId);', "P.msg('answer', response);");
 		before("post({ ...assignment, type: 'result'", "P.msg('return', assignment);");
 	},
@@ -61,7 +62,7 @@ const files = {
 	},
 	'execution/targetSources': ({ method, promise }) => {
 		method('request', "'source.' + req.kind");
-		promise('vscode.workspace.decode', 'bsl.decodeHost');
+		promise('sourcePlatform.decode', 'bsl.decodeHost');
 	},
 	'sources/metadata/metadataObjectSource': ({ before, promise, replace }) => {
 		before('const combined = await this.metadata.composition.readGroup', 'const groupStart = P.time();');
@@ -74,45 +75,62 @@ const files = {
 			P.span('members.projectMembers', projecting);
 			P.group(version, section, declared.length, result.members?.length ?? result.fields?.length ?? result.names?.length ?? 0);`);
 	},
-	'sources/metadata/metadataSource': ({ promise }) => promise('runMdSparrowParamsRead', 'external.metadata'),
+	'sources/metadata/metadataProvider': ({ promise }) => promise('this.reads.read', 'external.metadata'),
+	'sources/metadata/metadataReadCache': ({ before, promise }) => {
+		before('const ready = this.ready.get(key);', "P.count('metadata.cache.lookup');");
+		before('return ready.value as T;', "P.count('metadata.cache.hit');");
+		before('const value = await this.pending.getOrCompute', 'let profileLoaded = false;');
+		before('const result = await read(active);', "profileLoaded = true; P.count('metadata.cache.load');");
+		before('return value as T;', "if (!profileLoaded) P.count('metadata.cache.shared');");
+		promise('this.run', 'metadata.java.request');
+	},
+	'sources/metadata/dataReads': ({ before, replace }) => {
+		before('const child = spawn(runtime.java', "P.count('data.java.oneShotLaunch');");
+		replace("launch: (runtime, jar) => ({ command: runtime.java, args: [...options, '-jar', jar, 'serve'] }),",
+			"launch: (runtime, jar) => { P.count('data.java.residentLaunch'); return { command: runtime.java, args: [...options, '-jar', jar, 'serve'] }; },");
+	},
+	'sources/metadata/metadataInventory': ({ before }) => {
+		before('const result = await cache.getOrCompute', "P.count('inventory.lookup');");
+		before('const inventory = await this.provider.sourceInventory', "P.count('inventory.build');");
+	},
+	'sources/metadata/composition/metadataComposition': ({ before }) => {
+		before('const result = await cache.getOrCompute', "P.count('composition.lookup');");
+		before('const inventories = await Promise.all(roots.map', "P.count('composition.build');");
+	},
 	'sources/metadata/queries/queryMetadataComposition': ({ method, before }) => {
 		method('composeQueryTables', "'query.composeQueryTables'");
 		before('const layers = group ? await', 'P.layers(item, group, used);');
 	},
-	'sources/metadata/queries/queryMetadataSource': ({ method, before, promise }) => {
+	'sources/metadata/queries/queryMetadataSource': ({ method, before, promise, replace }) => {
 		method('readLayer', "'query.readLayer'");
 		method('fieldType', "'query.fieldType'");
-		promise('runMdSparrowParamsRead', 'external.query');
+		promise('this.reads.read', 'external.query');
 		promise('ready.withTypes', 'query.withTypes');
 		promise('withTypes', 'query.resolveTypes');
-		before('if (forMember) { return (await read(token))', "if (forMember || !survey || common === undefined || chart === undefined) P.count('query.bypass');");
-		before('let cold = false;', 'const cachedAt = P.time();');
-		before('const previous = entry.current;\n\t\t\tif (cold', "P.span(cold ? 'query.loader' : 'query.cached', cachedAt);");
-		before('return replace(entry, previous, prepare(await read(active)', "P.count('query.reread');");
-		before('const result = prepare(local ? layer', "P.count(local ? 'query.localTypes' : 'query.rereadTypes');");
+		before('const raw = await read(token);', "P.count('query.bypass');");
+		before('let entry = await this.reads.cached<LayerEntry>', 'const cachedAt = P.time(); let cold = false;');
+		replace('async active => ({ current: prepare(await read(active), !!types) })',
+			"async active => { cold = true; return { current: prepare(await read(active), !!types) }; }");
+		before('const previous = entry.current;\n\t\tif (previous.common', "P.span(cold ? 'query.loader' : 'query.cached', cachedAt);");
+		before('const prior = entry;', "P.count('query.reread');");
+		before('const updated = replace(entry, previous, result, active);',
+			"P.count(local === result ? 'query.localTypes' : 'query.rereadTypes');");
 
 	},
 	'sources/metadata/rights/roleRightsSource': ({ method, before, replace, promise }) => {
 		for (const name of ['read', 'compose', 'extensionObjects']) method(name, "'rights." + name + "'");
-		promise('runMdSparrowParamsRead', 'external.rights');
-		replace('token =>\n\t\t\tcachedByFiles(key, [], [rightsVersion], async () => {', `async token => {
-			let loaded = false;
-			const cachedAt = P.time();
-			const value = await cachedByFiles(key, [], [rightsVersion], async () => {
-				loaded = true;`);
-		replace('}));\n\t\tcheck();', `});
-			P.span(loaded ? 'rights.loader' : 'rights.cached', cachedAt);
-			return value;
-		});
-		check();`);
+		promise('this.reads.read', 'external.rights');
+		before("const data = await this.reads.cached(['rights-dto'", 'const cachedAt = P.time(); let loaded = false;');
+		before('const { json } = await this.readJson(environment, params', 'loaded = true;');
+		before('const { objects, adopted, unresolved }', "P.span(loaded ? 'rights.loader' : 'rights.cached', cachedAt);");
 		before('const owners = composition.owners', 'const filterAt = P.time(); P.owner(composition.owners);');
 		before('const reason = !inventoryComplete', "P.span('rights.filter', filterAt);");
 	},
 	'cache/hostCache': ({ before }) => {
 		before('pending.consumers++;', `if (pending.consumers && typeof key === 'string') {
-			if (key.startsWith('["code-style-role-rights-dto"')) P.count('rights.shared');
-			if (key.startsWith('["code-style-query-tables"')) P.count('query.shared');
-			if (key.startsWith('types:["code-style-query-tables"')) P.count('query.sharedTypes');
+			if (key.startsWith('["rights-dto"')) P.count('rights.shared');
+			if (key.startsWith('["query-tables"')) P.count('query.shared');
+			if (key.startsWith('["types","query-tables"')) P.count('query.sharedTypes');
 		}`);
 	},
 	'core/issueStore': ({ method, before }) => {

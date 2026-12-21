@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { compareText, keyOfPath } from '../core/identity';
 import type { ProjectRef, SourceRef } from '../contracts/targets';
-import { prepareProjectSources, sameOrUnderPathKey } from '../sources/project/projectSource';
+import { prepareProjectSources, repositoryOwner, sameOrUnderPathKey } from '../sources/project/projectSource';
 import { gitLine, runGit } from './gitCommands';
 import type { GitRepository } from './gitStatus';
 
@@ -11,15 +11,7 @@ export interface GitDiscoveryResult {
 	readonly failures: readonly { path: string; reason: string }[];
 }
 
-export function repositoryOwner<T extends GitRepository>(repositories: Iterable<T>, fileKey: string): T | undefined {
-	let owner: T | undefined;
-	for (const repository of repositories) {
-		if ((!owner || repository.key.length > owner.key.length) && sameOrUnderPathKey(fileKey, repository.key)) {
-			owner = repository;
-		}
-	}
-	return owner;
-}
+export { repositoryOwner };
 
 export function repositorySources(project: ProjectRef, sources: readonly SourceRef[], repositories: readonly GitRepository[],
 	blockedPaths: readonly string[] = [], paths = prepareProjectSources(project), sourceRoots = sources.map(source => keyOfPath(source.root))) {

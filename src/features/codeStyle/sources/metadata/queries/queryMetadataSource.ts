@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import type * as vscode from 'vscode';
 import { objectFile } from '../../../../../shared/objectPaths';
 import { hasAdoptedProperties } from '../isAdopted';
-import type { MetadataReadEnvironment, MetadataReads } from '../metadataReads';
+import type { MetadataReadEnvironment, MetadataReadCache as MetadataReads } from '../metadataReadCache';
 import { queryTableMatches, type QueryTableField, type QueryTableSchema } from '../../../analysis/sdbl/queryTableSchema';
 import { checkCancellation, SourceDataError, sourceError } from '../../../core/sourceError';
 import { sourceInputs, stale } from '../../freshness/inputs';
@@ -15,7 +15,7 @@ import { bslSource } from '../../project/sourceOwnership';
 import { createPendingHostCache } from '../../../cache/hostCache';
 import { metadataSource, type Item } from '../metadataInventory';
 import type { MetadataSourceProvider } from '../metadataSource';
-import { fileUri, sameFile } from '../../project/projectSource';
+import { fileUri, sameFile } from '../../project/sourcePaths';
 import { commonOwners, composeQueryTables, queryFieldConflicts } from './queryMetadataComposition';
 import { definitionFile, definitionInputs, fieldInputs, registerInputs, sameInputs, type DefinitionInputs } from './queryDefinitionInputs';
 import { withTypeConflict } from '../composition/metadataEffectiveProperties';
@@ -45,7 +45,7 @@ function definitionsCurrent(value: RawLayer, inputs?: DefinitionInputs): boolean
 	return !inputs || value.unchangedSinceRead(inputs.keys());
 }
 
-/** Query-table metadata is read in Host, using the Code Style inventory and md-sparrow runtime. */
+/** Query-table metadata is read using the Code Style inventory and md-sparrow runtime. */
 export class QueryMetadataSource {
 	private readonly pending = createPendingHostCache<string, LayerEntry>();
 	constructor(private readonly reads: MetadataReads, private readonly metadata: MetadataSourceProvider,

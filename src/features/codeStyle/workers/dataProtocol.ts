@@ -1,0 +1,72 @@
+import type { MessagePort } from 'node:worker_threads';
+import type { SourceInventory, SourceSelection } from '../contracts/sourceProvider';
+import type { ProjectRef, TargetDescriptor } from '../contracts/targets';
+import type { ExecuteTarget, SourceRequest, SourceValue, WorkerPair } from '../core/requests/targetData';
+import type { Dependency, ListProjection } from '../contracts/inputs';
+import type { RetryInput } from '../core/store/contracts';
+import type { RuntimeDescription } from '../sources/metadata/dataReads';
+import type { Assignment, WorkerIdentity } from './workerProtocol';
+import type { DispatchedAssignment } from './dispatcherProtocol';
+
+export const OPEN = 0, UPDATING = 1, ISSUED = 2, REVOKED = 3;
+export type Ref = ExecuteTarget['rules'][number];
+export type Allowed = Pick<Ref, 'id' | 'definitionRevision'> & { settingsRevision: string };
+export const allowed = ({ id, definitionRevision, settings }: Ref): Allowed => ({ id, definitionRevision, settingsRevision: settings.revision });
+export type ErrorInfo = { code: string; message: string };
+export type Operation = { operationId: number; runId: string; projectKey: string; target: TargetDescriptor;
+	rules: Allowed[]; flags: SharedArrayBuffer; indices: number[] };
+export type Prepared = { operationId: number; targetKey: string; rules: Allowed[];
+	excluded: { id: string; error?: ErrorInfo }[]; sourceVersion: string; host: boolean;
+	files: (Dependency & { ruleIds: string[] })[]; prefetched: string[] };
+export type Usage = Pick<WorkerPair, 'ruleId' | 'definitionRevision' | 'settingsRevision' | 'status' |
+	'usedInputs' | 'usedRoleUris' | 'usedQueryReads' | 'usedMetadataReads' | 'usedCommonModuleFlags'>;
+export function usage(pair: Usage): Usage {
+	const { ruleId, definitionRevision, settingsRevision, status, usedInputs, usedRoleUris,
+		usedQueryReads, usedMetadataReads, usedCommonModuleFlags } = pair;
+	return { ruleId, definitionRevision, settingsRevision, status, usedInputs, usedRoleUris, usedQueryReads, usedMetadataReads, usedCommonModuleFlags };
+}
+export type Proof = { usage: Usage; dependencies: Dependency[]; projections: ListProjection[]; retryInputs: RetryInput[]; error?: ErrorInfo };
+export type Receipt = { operationId: number; targetKey: string; runId: string; proofs: Proof[]; assignment?: Assignment };
+export type Payload = { type: 'payload'; operationId: number; task: ExecuteTarget; indices: number[] };
+export type Direct = (DispatchedAssignment & { type: 'refresh' }) |
+	(DispatchedAssignment & { type: 'sourceRequest'; requestId: number; ruleId: string; request: SourceRequest }) |
+	(DispatchedAssignment & { type: 'endReads'; pairs: Usage[] });
+export type Slice = { version: string; complete: boolean; lists: Map<string, ListProjection | undefined>;
+	names: Map<string, readonly string[]>; keys: Map<string, readonly string[]> };
+export type Command =
+	| { type: 'enumerate'; key: string; selection: Omit<SourceSelection, 'resolved' | 'allowsTarget'>; changes?: SourceSelection['changes'] }
+	| { type: 'slice'; key: string; sourceKey: string; revision: number; version?: string }
+	| { type: 'prepare'; operation: Operation; refs: Ref[]; hostIndices: number[] }
+	| { type: 'hostRead'; operation: Operation; ruleId: string; request: SourceRequest }
+	| { type: 'hostFinish'; operationId: number; pairs: Usage[] }
+	| { type: 'stop'; mode: 'drain' | 'now' };
+export type Response = SourceInventory | Slice | Prepared | Receipt | SourceValue | undefined;
+export type ProjectScope = { stamp: number; directories: ReadonlySet<string>; revision: number };
+export type ProjectContext = ProjectScope & { project: ProjectRef };
+
+export type Control =
+	| { type: 'call'; id: number; command: Command }
+	| { type: 'interrupt' }
+	| { type: 'cancelCall'; id: number }
+	| { type: 'close' | 'refresh'; operationId: number }
+	| { type: 'dispatcher'; port: MessagePort }
+	| { type: 'compute'; identity: WorkerIdentity; port: MessagePort }
+	| ({ type: 'project' } & ProjectContext)
+	| { type: 'environment'; key: string; value: RuntimeDescription }
+	| { type: 'ack'; id: number; error?: ErrorInfo }
+	| { type: 'watching'; key: string; watching: boolean }
+	| { type: 'invalidate'; id: string; revision: number }
+	| { type: 'remove'; key: string; sources?: readonly string[]; project: boolean; through?: number }
+	| { type: 'revision'; key: string; revision: number }
+	| { type: 'generation'; uri: string; generation: number }
+	| { type: 'dirty'; uri: string; dirty: boolean }
+	| { type: 'file'; file: string; structural: boolean };
+export type Reply =
+	| { type: 'reply'; id: number; value?: Response; error?: ErrorInfo }
+	| { type: 'control'; id: number; kind: 'initialize' | 'repair' | 'watch' | 'unwatch' | 'retain'; key: string; operationId?: number }
+	| { type: 'receipt'; receipt: Receipt }
+	| { type: 'failed'; operationId: number; error: ErrorInfo };
+export function dataRequest(kind: string, request: SourceRequest) {
+	return request.kind !== 'decodeBslTarget' && request.kind !== 'resolveLocations' && request.kind !== 'readRelated' &&
+		(request.kind !== 'readTarget' || kind === 'metadata');
+}

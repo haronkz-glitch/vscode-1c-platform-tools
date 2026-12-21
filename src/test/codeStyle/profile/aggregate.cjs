@@ -112,15 +112,15 @@ function aggregate(dir, data) {
 	let prepared = 0, returned = 0;
 	const threads = new Set(Array.from({ length: size + 2 }, (_, i) => i - 1));
 	for (const file of fs.readdirSync(dir)) {
-		const match = /^thread-([1-9]\d*)\.json$/.exec(file);
+		const match = /^thread-(-2|[1-9]\d*)\.json$/.exec(file);
 		if (match) threads.add(Number(match[1]));
 	}
 	for (const i of threads) {
 		const file = path.join(dir, 'thread-' + i + '.json');
-		const name = i < 0 ? 'Dispatcher' : i ? 'Worker' + i : 'Host';
+		const name = i === -2 ? 'Data' : i === -1 ? 'Dispatcher' : i ? 'Worker' + i : 'Host';
 		if (!fs.existsSync(file)) { unavailableThreads.push(name); continue; }
 		const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-		if (raw.profile?.samples?.length) cpu[name] = cpuSummary(raw.profile, i < 0 ? modules(dir, 'dispatcher.cjs') : i ? bundle : modules(dir, 'host.cjs'));
+		if (raw.profile?.samples?.length) cpu[name] = cpuSummary(raw.profile, i === -1 ? modules(dir, 'dispatcher.cjs') : i ? bundle : modules(dir, 'host.cjs'));
 		if (raw.traceVersion === 1) {
 			currentTrace.add(i);
 			for (const row of raw.dispatch) dispatch.push(row);
@@ -147,6 +147,7 @@ function aggregate(dir, data) {
 				record.label = rule + '/' + (record.batch ? 'readKnownBatch.' + kind[0] : kind);
 			}
 			if (name === 'reply') record.failures = rule;
+			if (name === 'receive') record.route = rule;
 		}
 		// The next assignment can start before Host finishes processing the previous result.
 		if (i === -1 && raw.traceVersion === 1) {
@@ -171,7 +172,7 @@ function aggregate(dir, data) {
 		if (r.ask == null || r.answer == null) continue;
 		if (!open[r.worker - 1]) open[r.worker - 1] = [];
 		open[r.worker - 1].push([r.ask, r.answer]);
-		for (const [stage, a, b] of [['toHost', r.ask, r.receive], ['host', r.receive, r.reply],
+		for (const [stage, a, b] of [[r.route === 'data' ? 'toData' : 'toHost', r.ask, r.receive], [r.route ?? 'host', r.receive, r.reply],
 			['toWorker', r.reply, r.answer], ['open', r.ask, r.answer]]) {
 			add('request.' + stage, a, b);
 			add('byRule.' + r.label + '/' + stage, a, b);

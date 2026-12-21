@@ -737,6 +737,8 @@ suite('Code Style: Planner', () => {
 			messages.length = 0;
 			assert.ok((await scheduler.run(scope)).complete);
 			assert.deepStrictEqual([batchSizes(), bindCount(), readyCount()], [[], 0, 1]);
+			const ready = messages.find(message => message.type === 'ready')!;
+			assert.deepStrictEqual(Object.keys(ready).sort(), ['flags', 'measure', 'operationId', 'task', 'type']);
 			messages.length = 0;
 			assert.ok((await scheduler.run({ ...scope, files: undefined, ruleIds: undefined,
 				pairs: [{ ruleId: 'reader', targetKey: e.target.targetKey }] })).complete);

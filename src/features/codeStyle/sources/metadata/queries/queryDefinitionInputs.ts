@@ -5,7 +5,7 @@ import type { SourceRef } from '../../../contracts/targets';
 import type { FileVersion } from '../../../contracts/inputs';
 import type { Survey } from '../../freshness/inputs';
 import { groupOf } from '../../freshness/inputGroups';
-import { fileUri } from '../../project/projectSource';
+import { fileUri } from '../../project/sourcePaths';
 import { withoutMissingDefinitions, type QueryLayer } from './queryMetadataDto';
 
 export type DefinitionInputs = ReadonlyMap<string, string | null>;

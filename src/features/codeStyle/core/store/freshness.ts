@@ -100,6 +100,10 @@ export class Freshness {
 	revisionsFor?: (projectKey: string) => RuleRevisionReader;
 
 
+	publish?: (change: { type: 'remove'; key: string; sources?: readonly string[]; project: boolean } |
+		{ type: 'generation'; uri: string; generation: number } |
+		{ type: 'revision'; key: string; revision: number }) => void;
+
 	constructor(private readonly definitionRevision?: (id: string) => number | undefined) {}
 
 	setRevisionResolver(resolve: (projectKey: string, ruleId: string) => string | undefined,
@@ -131,7 +135,11 @@ export class Freshness {
 		return this.settingsEpoch.get(configKey(projectKey, ruleId)) ?? 0;
 	}
 	bumpInventory(key: string): void {
-		if (!this.disposed) { this.inventoryEpoch.set(key, this.inventoryRevision(key) + 1); }
+		if (!this.disposed) {
+			const revision = this.inventoryRevision(key) + 1;
+			this.inventoryEpoch.set(key, revision);
+			this.publish?.({ type: 'revision', key, revision });
+		}
 	}
 	ticket(input: Omit<CommitTicket, 'sourceGeneration' | 'sourceScopeGeneration' | 'projectGeneration' | 'settingsGeneration' | 'dependencies'>
 		& Partial<Pick<CommitTicket, 'sourceScopeGeneration' | 'projectGeneration' | 'settingsGeneration' | 'dependencies'>>): CommitTicket {
@@ -456,7 +464,9 @@ export class Freshness {
 	bumpFile(uri: string, dependenciesOnly = false): void {
 		if (dependenciesOnly) { this.preservedTargetGeneration.set(uri, this.targetGenerationForKey(uri)); }
 		else { this.preservedTargetGeneration.delete(uri); }
-		this.generation.set(uri, this.fileGenerationForKey(uri) + 1);
+		const generation = this.fileGenerationForKey(uri) + 1;
+		this.generation.set(uri, generation);
+		this.publish?.({ type: 'generation', uri, generation });
 	}
 
 	metadataFiles(project: ProjectRef, file: string): Set<string> {
@@ -512,6 +522,7 @@ export class Freshness {
 
 	removeProject(key: string): void {
 		this.bumpProject(key);
+		this.publish?.({ type: 'remove', key, project: true });
 		for (const [uri, projects] of this.active) {
 			projects.delete(key);
 			if (!projects.size) { this.active.delete(uri); }

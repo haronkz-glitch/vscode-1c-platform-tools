@@ -4,7 +4,7 @@ import type * as vscode from 'vscode';
 import { objectFile } from '../../../../../shared/objectPaths';
 import { roleRightsFileOf } from './roleRightsPath';
 import { isAdopted } from '../isAdopted';
-import type { MetadataReadEnvironment, MetadataReads } from '../metadataReads';
+import type { MetadataReadEnvironment, MetadataReadCache as MetadataReads } from '../metadataReadCache';
 import type { MdSparrowParams } from '../../../../metadata/mdSparrowParams';
 import { sourceInputs } from '../../freshness/inputs';
 import type { RoleRightsObject, RoleRightsSnapshot } from '../../../core/metadata/roleRights';
@@ -14,7 +14,7 @@ import { SourceDataError } from '../../../core/sourceVersion';
 import { compareText } from '../../../core/stableIdentity';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../../contracts/targets';
 import type { MetadataSourceProvider } from '../metadataSource';
-import { filePath, fileUri, sameFile } from '../../project/projectSource';
+import { filePath, fileUri, sameFile } from '../../project/sourcePaths';
 import { lookup } from '../composition/metadataComposition';
 import { completeForKind, metadataSource, observeLookup, stale, type Item } from '../metadataInventory';
 import { baseConfiguration } from '../../project/sourceOwnership';
@@ -72,7 +72,7 @@ export class RoleRightsSource {
 		check();
 		if (revision !== this.inventoryRevision(project.key)) { stale(); }
 		const cache = this.compositions.getOrCompute(project).getOrCompute(catalog);
-		const composition = await cache.getOrCompute(source.key, JSON.stringify([revision, inputs.run, configurationVersion]), token,
+		const composition = await cache.getOrCompute(source.key, JSON.stringify([revision, inputs.run, inputs.removedAt(source.key), configurationVersion]), token,
 			token => this.compose(project, source, revision, configurationVersion, catalog, token), value => value.complete && catalog.valid);
 		check();
 		const { complete: inventoryComplete, defaultRoles } = composition;

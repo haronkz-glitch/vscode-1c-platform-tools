@@ -11,7 +11,7 @@ import { compositionSources, bslSource } from '../../project/sourceOwnership';
 import { normalizeMetadataObjectType } from '../../../../metadata/metadataObjectSectionProfiles';
 import { queryTableObjectKind } from '../queries/queryObjectKinds';
 import type { MetadataSourceProvider } from '../metadataSource';
-import { filePath, fileUri, sameFile } from '../../project/projectSource';
+import { filePath, fileUri, sameFile } from '../../project/sourcePaths';
 import { candidateIdentity, completeForKind, metadataSource, order, resolve, stale, topLevel, type Index, type Inventory, type Item } from '../metadataInventory';
 import { checkCancellation } from '../../../core/sourceError';
 import type { MetadataApi, MetadataObjectListResult } from '../../../contracts/metadata';
@@ -185,19 +185,21 @@ export class MetadataComposition {
 	private async prepare(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion, token: Token,
 		local?: string): Promise<Composition | undefined> {
 		checkCancellation(token);
-		const { paths, run } = sourceInputs(project);
+		const inputs = sourceInputs(project);
+		const { paths, run } = inputs;
 		const source = target.sourceKind === 'metadata' ? metadataSource(project, target, paths) : bslSource(project, target, paths);
 		if (!source) { return undefined; }
 		const { roots, unconfirmedSources } = compositionSources(project, source, paths, local);
 		if (!roots.length) { return undefined; }
 		const revision = this.revision(project.key);
-		const scope = JSON.stringify([revision, run, roots.map(root => root.key), [...unconfirmedSources]]);
+		const identities = roots.map(root => [root.key, inputs.removedAt(root.key)]);
+		const scope = JSON.stringify([revision, run, identities, [...unconfirmedSources]]);
 		const cache = this.inventories.getOrCompute(project);
 		const key = local ? 'local:' + local : roots[0].key;
 		const previous = cache.peekReady(key);
 		const result = await cache.getOrCompute(key, scope, token, async token => {
 			const inventories = await Promise.all(roots.map(root => this.metadata.inventory.get(project, root, undefined, revision, token)));
-			const stamp = JSON.stringify([roots.map(root => root.key), [...unconfirmedSources],
+			const stamp = JSON.stringify([identities, [...unconfirmedSources],
 				inventories.map(local => local.root?.target.metadata?.configurationVersion)]);
 			const current = this.inventory(roots, inventories, revision, token, stamp, unconfirmedSources, !!local);
 			const prior = await previous;

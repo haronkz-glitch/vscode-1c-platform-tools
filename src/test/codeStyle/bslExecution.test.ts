@@ -44,6 +44,9 @@ import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSourc
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { logger } from '../../shared/logger';
 import { issuedTicket, deferred, effective, environment, rule, token, type Environment } from './helpers';
+import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
+import * as dataOperation from '../../features/codeStyle/workers/dataOperation';
+import * as dataProtocol from '../../features/codeStyle/workers/dataProtocol';
 import { loadSubject } from './loadSubject';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { items, partners, queryModule, readSchema } from './queryNameFixture';
@@ -138,6 +141,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return path;
 		});
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
+			'../core/sourcePlatform': { sourcePlatform },
 			'../sources/freshness/inputGroups': inputGroups, '../sources/freshness/inputs': inputs, 'node:util': util,
 			'../cache/cache': cache,
 			'../sources/metadata/rights/roleRightsPath': roleRightsPath,
@@ -147,7 +151,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/requests/metadataMemberTransport': metadataMemberTransport,
 			'../core/requests/querySourceProjection': querySourceProjection,
 			vscode, '../analysis/bsl/moduleInfo': moduleInfo,
-			'../sources/project/projectSource': projects, '../core/identity': identity, '../core/stableIdentity': identity,
+			'../sources/project/sourcePaths': projects, '../core/identity': identity, '../core/stableIdentity': identity,
 			'../core/sourceError': errors, '../core/sourceVersion': { ...versions, readSnapshotText: (...args: Parameters<typeof versions.readSnapshotText>) => {
 				relatedReads.push(args[0]);
 				if (failRelatedRead) { throw new Error('Файл недоступен'); }
@@ -160,6 +164,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return request.call(this, req, ...args);
 		};
 		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('execution/engine.ts', {
+			'../workers/dataOperation': dataOperation, '../workers/dataProtocol': dataProtocol,
 			'../sources/freshness/inputs': inputs,
 			'../cache/cache': cache,
 			vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,

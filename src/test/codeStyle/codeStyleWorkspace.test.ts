@@ -65,6 +65,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		return { ...createMockExtensionContext(root), globalStorageUri: uri, globalStoragePath: uri.fsPath,
 			storageUri: uri, storagePath: uri.fsPath };
 	};
+	const localMetadataPool = () => new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'));
 	suiteSetup(async () => {
 		storage = await createTestWorkspace({ template: 'empty-project' });
 		const uri = vscode.workspace.workspaceFile;
@@ -123,7 +124,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 				await configure(2, {});
 				await updateFolders(0, ...folders);
 				foldersAdded = true;
-				const current = service = new CodeStyleService(contextFor(a.root));
+				const current = service = new CodeStyleService(contextFor(a.root), localMetadataPool());
 				const activeRule = 'common-module-type';
 				const rules = Object.fromEntries(current.listRules().map(({ id }) => [id, { enabled: id === activeRule }]));
 				await configure(1, { [a.project.key]: rules, [b.project.key]: rules });
@@ -576,7 +577,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 					'db-object-ref-non-ref-type': { enabled: false }, [ids[1]]: { severity: 'hint' },
 				} }, vscode.ConfigurationTarget.Global);
 				await listCandidates();
-				service = new CodeStyleService(context);
+				service = new CodeStyleService(context, localMetadataPool());
 				service['sources'].get('bsl')!.readCommonModuleFlags = readClientFlags;
 				loader = new UserRuleLoader(new UserRuleStorage(vscode.Uri.file(storage)), service);
 				for (const id of ids) {

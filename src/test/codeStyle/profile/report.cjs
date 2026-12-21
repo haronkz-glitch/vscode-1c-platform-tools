@@ -57,6 +57,7 @@ function markdown(data) {
 		rules: [18, r.rules], sources: [3, r.sources], checkMode: ['all', r.checkMode] };
 	if (detailed) for (const k of ['groups', 'retryPairs', 'inventoryRetry', 'acceptIO']) checks[k] = [k === 'groups' ? 18891 : 0, c[k]];
 	table(['Показатель', '#74', 'Сейчас', 'Сверка'], Object.entries(checks).map(([k, [a, b]]) => [k, a, b, a === b ? 'совпало' : '**расхождение**']));
+	if (r.errorDetails) lines.push('Состав ошибок и непроверенных пар сохранён в `exceptions.json`.', '');
 	for (const [title, value] of [['Пары', r.pairs], ['Замечания', r.issues]]) {
 		lines.push(title + ' — ' + (value.identical === null ? 'только счётчики, идентичность не доказана' :
 			value.identical ? 'побайтное совпадение с #74' : '**расхождение с #74**') + '. SHA-256 · `' + value.sha256 + '`', '');
@@ -65,6 +66,7 @@ function markdown(data) {
 		'', 'Стенд `' + data.bench + '`', '', 'Правила `' + data.rulesSha256 + '`', '', 'Настройки `' + data.settingsSha256 + '`', '');
 	table(['Параметр', 'Значение'], Object.entries({ ...p, ...env }));
 	if (data.bundleSha256) lines.push('Отпечаток диагностической сборки `' + data.bundleSha256 + '`.', '');
+	if (data.worktreeSha256) lines.push('Отпечаток продуктовых изменений рабочей копии `' + data.worktreeSha256 + '`.', '');
 	if (detailed) {
 		dispatchReport(data, lines, table, ms);
 		const { occupancy: o, marks: m, diagnostics: d } = data;
@@ -88,7 +90,7 @@ function markdown(data) {
 			lines.push('## Пакетные чтения', '',
 				'Логические позиции включают попадания в кэш и повторы. Промахи — позиции в отправленных пакетах. ' +
 				'Ошибки и отмены считаются по позициям. Открытое ожидание суммируется по конвертам и может перекрываться с работой CPU.', '');
-			table(['Вид', 'Логические', 'Попадания/повторы', 'Промахи', 'Worker → Host', 'Host → Worker', '1', '2', '3+', 'Макс.',
+			table(['Вид', 'Логические', 'Попадания/повторы', 'Промахи', 'Запросы', 'Ответы', '1', '2', '3+', 'Макс.',
 				'Ошибки', 'Отмены', 'Открыто, мс'], Object.entries(data.batches).map(([kind, v]) =>
 				[kind, v.logical, v.hits, v.items, v.sent, v.replies, v.one, v.two, v.many, v.max, v.errors, v.cancelled, ms(v.openMs)]));
 		}

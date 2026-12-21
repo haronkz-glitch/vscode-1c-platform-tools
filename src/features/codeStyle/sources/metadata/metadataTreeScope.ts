@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { ProjectRef, SourceRef } from '../../contracts/targets';
 import { keyOfPath } from '../../core/identity';
-import type { PreparedProjectSources } from '../project/projectSource';
+import type { PreparedProjectSources } from '../project/sourcePaths';
 
 /** EdtLayout.projects probes the workspace and its immediate children, including projects outside our layout. */
 async function hasAutomaticEdtProject(root: string): Promise<boolean> {

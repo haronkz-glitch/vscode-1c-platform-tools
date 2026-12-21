@@ -75,7 +75,7 @@ async function rightsSource(e: Environment, roles: Record<string, ReturnType<typ
 			'../isAdopted': {}, './roleRightsPath': rightsPath,
 			'../../freshness/inputs': inputs, '../../../cache/cache': cache, '../../../cache/hostCache': hostCache,
 			'../../../core/sourceVersion': sourceError, '../../../core/stableIdentity': stableIdentity,
-			'../../project/projectSource': { fileUri, sameFile, filePath: (uri: string) => vscode.Uri.parse(uri).fsPath }, '../composition/metadataComposition': { lookup },
+			'../../project/sourcePaths': { fileUri, sameFile, filePath: (uri: string) => vscode.Uri.parse(uri).fsPath }, '../composition/metadataComposition': { lookup },
 			'../metadataInventory': { metadataSource: () => source }, '../../project/sourceOwnership': {},
 			'./roleRightsDto': roleRightsDto, '../../../core/sourceError': sourceError,
 		});

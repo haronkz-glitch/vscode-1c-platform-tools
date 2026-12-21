@@ -33,7 +33,7 @@ const dependencies = {
 	'node:path': path, '../../../../../shared/objectPaths': paths, '../isAdopted': adoption, './roleRightsPath': rightsPath,
 	'../../freshness/inputs': inputs, '../../../cache/cache': cache,
 	'../../../core/sourceVersion': versions, '../../project/sourceOwnership': ownership,
-	'../../project/projectSource': projects, '../metadataInventory': inventory, '../../../core/sourceError': errors,
+	'../../project/sourcePaths': projects, '../metadataInventory': inventory, '../../../core/sourceError': errors,
 };
 
 function observeHost(joined: (key: string) => void, afterLabels?: () => Promise<void>) {

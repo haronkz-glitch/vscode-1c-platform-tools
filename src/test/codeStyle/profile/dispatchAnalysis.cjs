@@ -2,6 +2,33 @@ const { merge } = require('./intervals.cjs');
 const { stageCollector, addMessage, requestStages } = require('./delivery.cjs');
 const { phaseDiagnostics } = require('./diagnostics.cjs');
 
+const metadataRequestKinds = new Set(['readConfiguration', 'readCommonModuleFlags', 'listMetadata', 'readRoleRights',
+	'readMetadataProperties', 'readMetadataRelations', 'readMetadataOwner', 'readMetadataMembers', 'resolveMetadataType',
+	'readQueryTable', 'readQueryType']);
+
+function payloadRoutes(events, operations) {
+	const counts = new Map();
+	for (const [name, , operationId] of events) {
+		if (name !== 'op.dataPrepared' && name !== 'op.dataPayloadSeen') continue;
+		const count = get(counts, operationId);
+		const key = name === 'op.dataPrepared' ? 'sent' : 'received';
+		count[key] = (count[key] ?? 0) + 1;
+	}
+	const totals = { sent: 0, received: 0, accepted: 0, assigned: 0, duplicateSends: 0, duplicateReceives: 0 };
+	for (const [id, { sent = 0, received = 0 }] of counts) {
+		const operation = operations.get(id);
+		totals.sent += sent;
+		totals.received += received;
+		totals.duplicateSends += Math.max(0, sent - 1);
+		totals.duplicateReceives += Math.max(0, received - 1);
+		if (operation?.dataPayload != null) {
+			totals.accepted++;
+			if (operation.assigned != null) totals.assigned++;
+		}
+	}
+	return totals;
+}
+
 function mark(table, event, time, detail) {
 	if (table[event] != null) table.duplicate = true;
 	else {
@@ -47,6 +74,7 @@ function correlate(events) {
 				mark(envelope, event, t, detail);
 				if (envelope.duplicate) request.duplicate = true;
 				if (rule != null) {
+					request.kind = kind;
 					request.label = rule + '/' + (batchSize != null ? 'batch.' : 'scalar.') + kind;
 					request.batch = batchSize != null;
 				}
@@ -210,6 +238,8 @@ function dispatchAnalysis(events, phase, rawHost) {
 		at <= end && (at >= start || name === 'life.initial' || name === 'step.initialDispatcher')));
 	const requestOutcomes = { scalar: {}, batch: {}, unknown: {} }, resultOutcomes = {}, outcomes = {};
 	for (const request of requests.values()) {
+		request.metadata = metadataRequestKinds.has(request.kind) ||
+			request.kind === 'readTarget' && tasks.get(request.task).executeDetail === 'metadata';
 		const outcome = requestStages(add, request);
 		const counts = requestOutcomes[request.batch == null ? 'unknown' : request.batch ? 'batch' : 'scalar'];
 		counts[outcome] = (counts[outcome] ?? 0) + 1;
@@ -269,17 +299,27 @@ function dispatchAnalysis(events, phase, rawHost) {
 	if (raw.gc) for (const [a, b] of raw.gc.windows) add('host.gc', a, b);
 	const physical = x => x?.send != null && x?.sent != null && x?.callback != null && !x.duplicate;
 	const sourceRequests = [...requests.values()].filter(r => !r.duplicate && physical(r.request)).length;
-	const sourceResponses = [...requests.values()].filter(r => !r.duplicate && physical(r.response) && r.response.callbackDetail === 'host').length;
+	const sourceResponse = r => !r.duplicate && physical(r.response) && ['host', 'data'].includes(r.response.callbackDetail);
+	const sourceResponses = [...requests.values()].filter(sourceResponse).length;
 	const sourceRoundTrips = [...requests.values()].filter(r => !r.duplicate && physical(r.request) &&
-		physical(r.response) && r.response.callbackDetail === 'host').length;
+		sourceResponse(r)).length;
 	const results = [...tasks.values()].filter(t => physical(t.result)).length;
+	const metadataPayloads = payloadRoutes(events, operations);
 	const route = {
+		metadataViaHost: [...requests.values()].filter(r => r.metadata && r.request?.callbackDetail === 'host').length,
+		metadataViaData: [...requests.values()].filter(r => r.metadata && r.request?.callbackDetail === 'data').length,
+		metadataFromBsl: [...requests.values()].filter(r => r.metadata && tasks.get(r.task).executeDetail === 'bsl').length,
+		metadataPreparedOnHost: [...operations.values()].filter(op => op.preparedOnHostDetail === 'metadata').length,
+		metadataDirectAssignments: metadataPayloads.sent || metadataPayloads.received ? metadataPayloads.assigned : null,
+		metadataPayloads,
 		dispatcherAssignments: [...tasks.values()].filter(t => t.assigned != null && t.execute != null).length,
 		directAssignments: events.filter(([name]) => name === 'op.directAssignment').length,
 		bslBatches: [...steps.values()].filter(step => step.batchCallback != null).length,
 		admissionLimits: [...new Set([...operations.values()].filter(op => op.admit != null).map(op => op.admitDetail))],
 		sourceRequests, sourceResponses, sourceRoundTrips, results,
-		requestData: sourceRoundTrips ? 'Worker↔Host' : null, resultData: results ? 'Worker→Host' : null,
+		requestData: sourceRoundTrips ? [...new Set([...requests.values()].filter(sourceResponse)
+			.map(r => r.response.callbackDetail === 'data' ? 'Worker↔Data' : 'Worker↔Host'))].join(', ') : null,
+		resultData: results ? 'Worker→Host' : null,
 		initialDispatcher: steps.get('/step/')?.initialDispatcherDetail ?? null,
 		intermediateResponses: [...requests.values()].filter(r => r.response?.callbackDetail === 'dispatcher').length
 	};

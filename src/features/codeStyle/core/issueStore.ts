@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
 import { filePath } from '../sources/project/projectSource';
-import { canonicalFileUri, compareText, targetKeyOfPathKey, keyOfPath } from './identity';
+import { canonicalFileUri, compareText, originalBslUris, targetKeyOfPathKey, keyOfPath } from './identity';
 import { freezeSnapshot } from './sourceVersion';
 import { bslBatchUriResolver, requiresBslVersion, validateBslBatch } from './store/bslBatch';
 import { consistentMetadata } from './store/metadataVerification';
@@ -29,7 +29,9 @@ const gitSourceState = (scope: Omit<CheckScope, 'revision'>, key: string): unkno
 };
 
 function affectedPair({ projectKey, ruleId, target }: Pick<CommitTicket, 'projectKey' | 'ruleId' | 'target'>, targetUri: string): AffectedPair {
-	return { projectKey, ruleId, sourceKey: target.sourceKey, sourceKind: target.sourceKind, targetKey: target.targetKey, targetUri };
+	const pair = { projectKey, ruleId, sourceKey: target.sourceKey, sourceKind: target.sourceKind, targetKey: target.targetKey, targetUri };
+	if (target.sourceKind === 'bsl' && target.uri !== targetUri) { originalBslUris.set(pair, target.uri); }
+	return pair;
 }
 
 /** Commit both owners before dispatching any public or presentation event. */
@@ -88,6 +90,7 @@ export class IssueStore implements vscode.Disposable {
 		revisionsFor?: (projectKey: string) => RuleRevisionReader): void {
 		this.freshness.setRevisionResolver(resolve, revisionsFor);
 	}
+	publishInputChanges(publish: Freshness['publish']) { this.freshness.publish = publish; }
 	fileGeneration(uri: string) { return this.freshness.fileGeneration(uri); }
 	projectGeneration(key: string) { return this.freshness.projectGeneration(key); }
 	inventoryRevision(key: string) { return this.freshness.inventoryRevision(key); }
@@ -140,6 +143,8 @@ export class IssueStore implements vscode.Disposable {
 		const sources = this.freshness.sources;
 		const delta = this.disposed ? { changed: false, enabled: [], disabled: [] } : sources.apply(projectKey, disabled, knownKeys);
 		if (delta.changed) {
+			this.freshness.publish?.({ type: 'remove', key: projectKey, project: false,
+				sources: disabled && [...delta.disabled, ...delta.enabled] });
 			const change = this.clearSources(projectKey, disabled ? delta.disabled : undefined);
 			sources.notify(projectKey);
 			if (change.rules.size) { this.publish('settings', change); }
@@ -697,6 +702,7 @@ export class IssueStore implements vscode.Disposable {
 		const skips = [...this.freshness.skips()].filter(([, input]) => lost(input));
 		const selected = [...this.freshness.entries()].filter(([, pair]) => !pair.stale && lost(pair));
 		this.freshness.bumpProject(key);
+		this.freshness.publish?.({ type: 'remove', key, project: false, sources: sourceKeys });
 		this.coverage.blockUnits(key, unit => !sourceKeys || sourceKeys.includes(unit.sourceKey));
 		for (const [id] of skips) { this.freshness.forgetSkip(id); }
 		if (inventoryChanged) { this.bumpInventory(key); }
@@ -742,6 +748,7 @@ export class IssueStore implements vscode.Disposable {
 	removeSources(projectKey: string, sourceKeys?: readonly string[]): void {
 		if (this.disposed || sourceKeys?.length === 0) { return; }
 		this.freshness.sources.invalidate(projectKey, sourceKeys);
+		this.freshness.publish?.({ type: 'remove', key: projectKey, project: false, sources: sourceKeys });
 		const changes = this.clearSources(projectKey, sourceKeys);
 		this.freshness.sources.notify(projectKey);
 		if (changes.rules.size) { this.publish('settings', changes); }

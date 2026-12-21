@@ -54,7 +54,7 @@ export type WorkerMessage =
 	| (Assignment & { type: 'started'; operationId: number; rules: { id: string; definitionRevision: number; settingsRevision: string }[] })
 	| (WorkerIdentity & { type: 'ready' })
 	| (Assignment & { type: 'sourceRequest'; ruleId: string; requestId: number; request: SourceRequest })
-	| (Assignment & CompactResult & { type: 'result'; targetKey: string; projectKey: string; sourceKey: string;
+	| (Assignment & CompactResult & { type: 'result'; dataReads?: true; targetKey: string; projectKey: string; sourceKey: string;
 		timing?: WorkerTiming });
 
 export function validBslInput(task: ExecuteTarget): boolean {

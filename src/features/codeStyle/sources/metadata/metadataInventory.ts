@@ -12,7 +12,7 @@ import type { MetadataObjectListResult } from '../../contracts/metadata';
 import type { MetadataSourceProvider } from './metadataSource';
 import { bslSource } from '../project/sourceOwnership';
 import { sourceInputs, stale, type Survey } from '../freshness/inputs';
-import { filePath, fileUri, sameFile } from '../project/projectSource';
+import { filePath, fileUri, sameFile } from '../project/sourcePaths';
 import { checkCancellation } from '../../core/sourceError';
 
 type Token = vscode.CancellationToken;
@@ -168,7 +168,8 @@ export class MetadataInventory {
 	async get(project: ProjectRef, source: SourceRef, version: string | undefined, revision: number, token: Token): Promise<Inventory> {
 		const cache = this.sources.getOrCompute(project);
 		const inputs = sourceInputs(project);
-		const stamp = revision + ':' + inputs.run;
+		const removed = inputs.removedAt(source.key);
+		const stamp = revision + ':' + inputs.run + ':' + removed;
 		if (revision !== this.revision(project.key)) { stale(); }
 		const result = await cache.getOrCompute(source.key, stamp, token, async token => {
 			const inventory = await this.provider.sourceInventory(project, source.key, version, revision, token);
@@ -201,7 +202,7 @@ export class MetadataInventory {
 			return index;
 		}, value => value.complete);
 		checkCancellation(token);
-		if (revision !== this.revision(project.key) || version && result.root && result.root.target.metadata?.configurationVersion !== version) { stale(); }
+		if (removed !== inputs.removedAt(source.key) || revision !== this.revision(project.key) || version && result.root && result.root.target.metadata?.configurationVersion !== version) { stale(); }
 		return result;
 	}
 }

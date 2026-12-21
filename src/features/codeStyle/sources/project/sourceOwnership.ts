@@ -4,9 +4,8 @@ import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { externalEntry } from '../../../../shared/projectLayout';
 import { baseProjectOfManifest, samePath } from '../../../edt/edtSourceBridge';
-import { edtProjectName } from '../../../edt/edtRunner';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
-import { filePath, sameFile, type PreparedProjectSources } from './projectSource';
+import { filePath, sameFile, type PreparedProjectSources } from './sourcePaths';
 
 export function bslSource(project: ProjectRef, target: TargetDescriptor, paths = sourceInputs(project).paths): SourceRef | undefined {
 	const accepted = sourceInputs(project).descriptors.get(target);
@@ -21,6 +20,13 @@ export function edtProjectDirectory(project: ProjectRef, source: SourceRef): str
 	if (source.kind === 'configuration' || source.kind === 'extension') { return path.dirname(source.root); }
 	return [...project.layout.processors, ...project.layout.reports, ...project.layout.testProcessors]
 		.find(entry => sameFile(externalEntry(entry), source.entry))?.dir;
+}
+
+function edtProjectName(directory: string) {
+	try {
+		const description = readFileSync(path.join(directory, '.project'), 'utf8');
+		return description.match(/<name>([^<]+)<\/name>/)?.[1]?.trim() || path.basename(directory);
+	} catch { return path.basename(directory); }
 }
 
 function strictEdtBase(projectDir: string, configurations: readonly string[], projectName: (dir: string) => string): string | undefined {

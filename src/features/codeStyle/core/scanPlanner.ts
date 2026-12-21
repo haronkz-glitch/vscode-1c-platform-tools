@@ -512,9 +512,9 @@ export class ScanPlanner {
 						const { sourceKey } = target;
 						const linked = targetToken(sourceKey);
 						pending++;
-						void runWork('bsl', linked, async () => {
+						void runWork('bsl', linked, async operationId => {
 							if (!linked.isCancellationRequested && current(sourceKey)) {
-								entry.results = await checkTarget(provider, target, linked);
+								entry.results = await checkTarget(provider, target, linked, operationId);
 							}
 						}).catch(error => fail(error, linked, target)).finally(settled);
 					}
@@ -570,6 +570,7 @@ export class ScanPlanner {
 						targetKeys: mode === 'partial' && direct.length ? direct : undefined,
 						sourceKeys: remaining.sourceKeys,
 						resolved: selection.resolved,
+						changes: mode === 'full' && kind === 'metadata' ? changed?.metadataChanges() : undefined,
 						allowsTarget: mode === 'full' && kind === 'metadata' && changed ? target => changed.allows(target) : undefined,
 					};
 					if (kind === 'bsl' && checkMode === 'all' && !changed && mode === 'full' && provider.enumerateBatches !== undefined) {

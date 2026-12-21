@@ -1,0 +1,133 @@
+import type { RuleInput } from '../contracts/rule';
+import type { ProjectRef } from '../contracts/targets';
+import type { SourceRequest, WorkerPair } from '../core/requests/targetData';
+import { FlagToken } from '../core/flagToken';
+import { freezeSnapshot } from '../core/freezeSnapshot';
+import { checkCancellation, sourceError, SourceDataError } from '../core/sourceError';
+import { TargetInputs } from '../sources/freshness/inputs';
+import type { SourceProvider } from '../contracts/sourceProvider';
+import { TargetSources, type ConfigurationCache } from '../execution/targetSources';
+import { allowed, dataRequest, type Command, type Operation, type Payload, type Prepared, type Proof, type Ref, type Usage } from './dataProtocol';
+import { validRequest } from './workerProtocol';
+import type { WorkerRules } from './workerRules';
+
+export function failure(reason: unknown, fallback?: string) {
+	const { code, message } = sourceError(reason, fallback);
+	return { code, message };
+}
+
+export class DataSession {
+	private readonly sources: TargetSources;
+	private readonly inputs: TargetInputs;
+	private readonly flags: Int32Array;
+	private readonly token: FlagToken;
+	private readonly tokens = new Map<string, FlagToken>();
+	private readonly pending = new Set<Promise<unknown>>();
+	private closed = false;
+
+	constructor(readonly operation: Operation, private readonly project: ProjectRef, provider: Partial<SourceProvider>,
+		configurations: ConfigurationCache, generation: (uri: string) => number, observe: (uri: string) => Promise<void>) {
+		const { target, flags, rules, indices } = operation;
+		this.flags = new Int32Array(flags);
+		this.token = new FlagToken(this.flags);
+		rules.forEach(({ id }, i) => this.tokens.set(id, new FlagToken(this.flags, indices[i])));
+		this.inputs = new TargetInputs(project, target, generation, undefined, observe);
+		this.sources = new TargetSources(project, target, provider, this.inputs, configurations);
+	}
+
+	refresh() {
+		this.token.refresh();
+		for (const token of this.tokens.values()) { token.refresh(); }
+	}
+
+	dispose() {
+		this.closed = true;
+		this.token.cancel();
+		for (const token of this.tokens.values()) { token.cancel(); }
+		this.inputs.dispose();
+		this.refresh();
+		this.token.clear();
+		for (const token of this.tokens.values()) { token.clear(); }
+	}
+
+	async prepare(command: Extract<Command, { type: 'prepare' }>, loader: WorkerRules, deliver: (payload: Payload) => void): Promise<Prepared> {
+		const { operationId, target, runId } = this.operation;
+		const result: Prepared = { operationId, targetKey: target.targetKey, rules: [], excluded: [],
+			sourceVersion: '', host: false, files: [], prefetched: [] };
+		const descriptor = freezeSnapshot(target);
+		const selected = new Map<Ref, readonly RuleInput[]>();
+		for (const ref of command.refs) {
+			try {
+				checkCancellation(this.tokens.get(ref.id)!);
+				const rule = loader.load(ref);
+				if (!rule.sourceKinds.includes(target.sourceKind) || !ref.settings.enabled || rule.supportsTarget?.(descriptor) === false) {
+					result.excluded.push({ id: ref.id });
+				} else { selected.set(ref, rule.prefetch ?? []); }
+			} catch (error) { result.excluded.push({ id: ref.id, error: failure(error, 'supportsTargetFailed') }); }
+		}
+		const active = () => {
+			checkCancellation(this.token);
+			for (const ref of selected.keys()) {
+				if (this.tokens.get(ref.id)!.isCancellationRequested) {
+					selected.delete(ref);
+					result.excluded.push({ id: ref.id, error: { code: 'cancelled', message: 'Операция отменена.' } });
+				}
+			}
+			result.rules = [...selected.keys()].map(allowed);
+			result.host = command.hostIndices.some(index => !Atomics.load(this.flags, index));
+		};
+		active();
+		for (const item of result.excluded) { this.tokens.delete(item.id); }
+		if (result.host || !selected.size) { return result; }
+		result.sourceVersion = await this.sources.initialVersion();
+		const prefetched = await this.sources.prefetch(new Set([...selected.values()].flat()), this.token, this.token);
+		active();
+		if (this.closed || !selected.size) { return result; }
+		for (const [uri, { value, generation }] of this.inputs.files) {
+			if (value === undefined) { continue; }
+			// TargetInputs and TargetSources bind the descriptor and its configuration to every pair.
+			const common = uri === this.inputs.targetUri || uri === this.inputs.configuration;
+			const ruleIds = [...selected].filter(([, inputs]) => common || inputs.length).map(([rule]) => rule.id);
+			result.files.push({ uri, generation, version: value, ruleIds });
+		}
+		if (prefetched.target) { result.prefetched.push('target'); }
+		if (prefetched.configuration) { result.prefetched.push('configuration'); }
+		const rules = [...selected.keys()];
+		const indices = rules.map(ref => this.operation.indices[this.operation.rules.findIndex(item => item.id === ref.id)]);
+		deliver({ type: 'payload', operationId, indices, task: { project: this.project, target: descriptor,
+			targetUri: this.sources.targetUri, sourceVersion: result.sourceVersion, runId, rules, prefetched } });
+		return result;
+	}
+
+	async request(id: string, request: SourceRequest) {
+		const token = this.tokens.get(id);
+		if (this.closed || !token || !validRequest(request) || !dataRequest(this.operation.target.sourceKind, request)) {
+			throw new SourceDataError('workerFailed', 'Недопустимый запрос метаданных.');
+		}
+		const read = this.sources.request(request, token, this.token, id);
+		this.pending.add(read);
+		try { return await read; } finally { this.pending.delete(read); }
+	}
+
+	async finish(pairs: Usage[]) {
+		await Promise.allSettled(this.pending);
+		const { operationId, target, runId } = this.operation;
+		const proofs: Proof[] = [];
+		for (const usage of pairs) {
+			const ref = this.operation.rules.find(item => item.id === usage.ruleId);
+			if (!ref || ref.definitionRevision !== usage.definitionRevision || ref.settingsRevision !== usage.settingsRevision) {
+				throw new SourceDataError('workerFailed', 'Не подтверждена версия правила.');
+			}
+			const pair: WorkerPair = { ...usage, issues: [], sourceVersion: '', usedRelatedUris: [],
+				usedInputs: target.sourceKind === 'metadata' ? usage.usedInputs : [] };
+			const proof: Proof = { usage, dependencies: [], projections: [], retryInputs: [] };
+			try {
+				if (usage.status === 'completed' || usage.status === 'skipped') {
+					proof.dependencies = await this.sources.dependencies(pair, proof.projections);
+				} else { proof.retryInputs = this.sources.retryInputs(pair); }
+			} catch (error) { proof.error = failure(error, 'workerFailed'); }
+			proofs.push(proof);
+		}
+		return { operationId, targetKey: target.targetKey, runId, proofs };
+	}
+}

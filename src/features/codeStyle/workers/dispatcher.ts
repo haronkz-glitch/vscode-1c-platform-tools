@@ -4,6 +4,8 @@ import type { ExecuteTarget } from '../core/requests/targetData';
 import type { DispatchedAssignment, DispatchMessage, DispatchReply, Entry, FinishedAssignment, ScanPlan } from './dispatcherProtocol';
 import type { HostMessage, WorkerIdentity } from './workerProtocol';
 
+import { allowed, OPEN, UPDATING, ISSUED, type Operation as DataOperation, type ProjectScope, type Payload } from './dataProtocol';
+
 const host = parentPort!;
 const reply = (message: DispatchReply) => host.postMessage(message);
 
@@ -20,6 +22,9 @@ interface Attempt {
 interface Operation {
 	operationId: number;
 	limit: number;
+	payload?: Payload;
+	permit?: Extract<DispatchMessage, { type: 'permit' }>;
+	closed?: boolean;
 	bsl?: { scan: Attempt; entry: Entry; superseded?: boolean };
 }
 interface Slot {
@@ -28,7 +33,9 @@ interface Slot {
 	disconnected?: boolean;
 	current?: DispatchedAssignment;
 }
-type Ready = { task: ExecuteTarget; operationId: number; flags: SharedArrayBuffer; measure: boolean };
+type Ready = { task: ExecuteTarget; operationId: number; flags: SharedArrayBuffer; measure: boolean; gate?: SharedArrayBuffer; indices?: number[]; scope?: AssignmentScope };
+type AssignmentScope = { facts: ProjectScope; sent?: boolean };
+const scopes = new Map<string, AssignmentScope>();
 const plans = new Map<number, ScanPlan>();
 const attempts = new Map<number, Attempt>();
 const waiting = new KindQueues<number, Operation>();
@@ -36,7 +43,7 @@ const active = new Map<number, Operation>();
 const prepared = new KindQueues<number, Ready>();
 const slots = new Map<number, Slot>();
 // A worker can finish several assignments before the host has processed their results.
-const issued = new Map<number, DispatchedAssignment>();
+const issued = new Map<number, DispatchedAssignment & { context: DataOperation; project: ExecuteTarget['project']; scope?: AssignmentScope }>();
 let nextBsl = 0, nextTask = 0;
 
 function enqueue(scan: Attempt, entry: Entry) {
@@ -63,38 +70,89 @@ function admit() {
 		reply({ type: 'activate', attempt: scan.id, operationId, targetKey, sequence: entry.sequence });
 	}
 }
+function join(op: Operation) {
+	const { payload, permit, operationId } = op;
+	if (!payload || !permit || op.closed) { return; }
+	op.closed = true;
+	op.payload = undefined;
+	op.permit = undefined;
+	const { task, indices } = payload;
+	if (task.target.targetKey !== permit.targetKey || task.runId !== permit.runId ||
+		JSON.stringify(task.rules.map(allowed)) !== JSON.stringify(permit.rules)) {
+		reply({ type: 'reject', operationId, error: 'Подготовлено другое задание.' });
+		return;
+	}
+	prepared.add('metadata', operationId, { ...permit, task, indices });
+	dispatch();
+}
+
+function connect(port: MessagePort) {
+	port.on('message', (msg: Payload | DispatchedAssignment & { type: 'authorize' }) => {
+		const { operationId } = msg;
+		if (msg.type === 'authorize') {
+			const item = issued.get(operationId);
+			const context = item && item.taskId === msg.taskId && item.workerInstanceId === msg.workerInstanceId &&
+				item.generation === msg.generation && item.context.target.sourceKind === 'bsl' ? item.context : undefined;
+			const scope = context && item?.scope;
+			const initial = scope && !scope.sent ? { ...scope.facts, project: item!.project } : undefined;
+			port.postMessage({ type: 'authorization', operationId, context, initial });
+			if (scope) { scope.sent = true; }
+			return;
+		}
+		const op = active.get(operationId);
+		if (op && !op.closed && !op.bsl && !op.payload && msg.type === 'payload') {
+			op.payload = msg;
+			join(op);
+		}
+	});
+	port.on('messageerror', error => { throw error; });
+	port.on('close', () => { throw new Error('Канал данных закрыт.'); });
+}
+
 function dispatch() {
-	for (const slot of slots.values()) {
-		if (slot.disconnected || slot.current) { continue; }
-		for (;;) {
-			const work = prepared.take(() => true);
-			if (!work) { return; }
-			const { task, operationId, flags, measure } = work;
-			const state = new Int32Array(flags);
-			const indices: number[] = [];
-			const revoked = active.get(operationId)?.bsl?.scan.revokedRules;
-			const rules = task.rules.filter((rule, i) => {
-				if (Atomics.load(state, i + 1) || revoked?.has(rule.id)) { return false; }
-				indices.push(i + 1);
-				return true;
-			});
-			if (!rules.length || Atomics.load(state, 0)) {
-				reply({ type: 'reject', operationId });
-				continue;
-			}
-			const bslInput = task.bslInput && { ...task.bslInput, prefetchTarget: rules.some(rule => rule.prefetchBslTarget) };
-			const assignment = { ...slot.identity, operationId, taskId: ++nextTask };
-			slot.current = assignment;
-			try {
-				slot.port.postMessage({ ...assignment, type: 'execute', flags, indices, measure,
-					task: { ...task, rules, bslInput } } satisfies HostMessage);
-				issued.set(operationId, assignment);
-				break;
-			} catch (error) {
-				slot.current = undefined;
-				reply({ type: 'reject', operationId, error: String(error) });
+	const deferred: Ready[] = [];
+	try {
+		for (const slot of slots.values()) {
+			if (slot.disconnected || slot.current) { continue; }
+			for (;;) {
+				const work = prepared.take(() => true);
+				if (!work) { return; }
+				const { task, operationId, flags, measure } = work;
+				if (work.gate) {
+					const previous = Atomics.compareExchange(new Int32Array(work.gate), 0, OPEN, ISSUED);
+					if (previous === UPDATING) { deferred.push(work); continue; }
+					if (previous !== OPEN) { reply({ type: 'reject', operationId }); continue; }
+				}
+				const state = new Int32Array(flags);
+				const indices: number[] = [];
+				const revoked = active.get(operationId)?.bsl?.scan.revokedRules;
+				const rules = task.rules.filter((rule, i) => {
+					const index = work.indices?.[i] ?? i + 1;
+					if (Atomics.load(state, index) || revoked?.has(rule.id)) { return false; }
+					indices.push(index);
+					return true;
+				});
+				if (!rules.length || Atomics.load(state, 0)) {
+					reply({ type: 'reject', operationId });
+					continue;
+				}
+				const bslInput = task.bslInput && { ...task.bslInput, prefetchTarget: rules.some(rule => rule.prefetchBslTarget) };
+				const assignment = { ...slot.identity, operationId, taskId: ++nextTask };
+				slot.current = assignment;
+				try {
+					slot.port.postMessage({ ...assignment, type: 'execute', flags, indices, measure,
+						task: { ...task, rules, bslInput } } satisfies HostMessage);
+					issued.set(operationId, { ...assignment, project: task.project, scope: work.scope, context: { operationId, runId: task.runId, projectKey: task.project.key,
+						target: task.target, rules: rules.map(allowed), indices, flags } });
+					break;
+				} catch (error) {
+					slot.current = undefined;
+					reply({ type: 'reject', operationId, error: String(error) });
+				}
 			}
 		}
+	} finally {
+		for (const item of deferred) { prepared.add('metadata', item.operationId, item); }
 	}
 }
 function cancel(operationId: number) {
@@ -103,6 +161,20 @@ function cancel(operationId: number) {
 
 host.on('message', (msg: DispatchMessage) => {
 	switch (msg.type) {
+		case 'scope':
+			if (msg.scope) { scopes.set(msg.key, { facts: msg.scope }); }
+			else { scopes.delete(msg.key); }
+			return;
+		case 'data': connect(msg.port); return;
+		case 'wake': dispatch(); return;
+		case 'permit': {
+			const op = active.get(msg.operationId);
+			if (op && !op.closed && !op.bsl && !op.permit) {
+				op.permit = msg;
+				join(op);
+			}
+			return;
+		}
 		case 'plan': plans.set(msg.id, msg.plan); return;
 		case 'forget': plans.delete(msg.id); return;
 		case 'open':
@@ -175,6 +247,7 @@ host.on('message', (msg: DispatchMessage) => {
 		case 'request': waiting.add(msg.kind, msg.operationId, msg); break;
 		case 'release': {
 			issued.delete(msg.operationId);
+			prepared.remove(msg.operationId);
 			const op = active.get(msg.operationId);
 			if (!op) { waiting.remove(msg.operationId); }
 			active.delete(msg.operationId);
@@ -196,11 +269,16 @@ host.on('message', (msg: DispatchMessage) => {
 				if (!bsl || !input) { reply({ type: 'reject', operationId: msg.operationId, error: 'Missing BSL description.' }); return; }
 				const { runId, project, rules } = bsl.scan.plan;
 				const { target } = bsl.entry;
+				const selected = rules.filter(rule => msg.ids.includes(rule.id));
+				if (msg.indices) {
+					const indices = msg.indices;
+					msg.indices = selected.map(rule => indices[msg.ids.indexOf(rule.id)]);
+				}
 				task = { runId, project, target, sourceVersion: target.sourceVersion!, targetUri: input.targetUri ?? target.uri,
-					prefetched: {}, rules: rules.filter(rule => msg.ids.includes(rule.id)),
+					prefetched: {}, rules: selected,
 					bslInput: { kind: 'bsl-file', fsPath: input.fsPath, prefetchTarget: false } };
 			}
-			prepared.add(task.target.sourceKind, msg.operationId, { ...msg, task });
+			prepared.add(task.target.sourceKind, msg.operationId, { ...msg, task, scope: scopes.get(task.project.key) });
 			dispatch();
 			return;
 		}
