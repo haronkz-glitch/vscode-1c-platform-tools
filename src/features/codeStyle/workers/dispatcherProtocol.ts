@@ -1,3 +1,4 @@
+import type { Allowed, ProjectScope } from './dataProtocol';
 import type { MessagePort } from 'node:worker_threads';
 import type { SourceKind, TargetDescriptor } from '../contracts/targets';
 import type { ExecuteTarget } from '../core/requests/targetData';
@@ -18,7 +19,7 @@ export type Revocation =
 	| { kind: 'target'; targetKey: string; reason: 'dirtySource' | 'staleSource' }
 	| { kind: 'sources'; sourceKeys: string[] }
 	| { kind: 'rules'; runId: string; ids: string[] };
-type Submission = { operationId: number; flags: SharedArrayBuffer; measure: boolean };
+type Submission = { indices?: number[]; operationId: number; flags: SharedArrayBuffer; measure: boolean };
 export type DispatchMessage =
 	| { type: 'plan'; id: number; plan: ScanPlan }
 	| { type: 'forget'; id: number }
@@ -31,6 +32,10 @@ export type DispatchMessage =
 	| { type: 'release' | 'cancel'; operationId: number }
 	| (Submission & { type: 'ready'; task: ExecuteTarget })
 	| (Submission & { type: 'bind'; ids: string[] })
+	| { type: 'scope'; key: string; scope?: ProjectScope }
+	| { type: 'data'; port: MessagePort }
+	| { type: 'wake'; operationId: number }
+	| (Submission & { type: 'permit'; rules: Allowed[]; gate: SharedArrayBuffer; targetKey: string; runId: string })
 	| { type: 'worker'; identity: WorkerIdentity; port: MessagePort }
 	| { type: 'exit'; workerInstanceId: number };
 

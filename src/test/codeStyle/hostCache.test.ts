@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
-import { createHostCache, createPendingHostCache } from '../../features/codeStyle/cache/hostCache';
+import { createHostCache, createPendingHostCache, LocalCancellation } from '../../features/codeStyle/cache/hostCache';
 import { SourceDataError } from '../../features/codeStyle/core/sourceError';
 import { deferred, within, token } from './helpers';
 
@@ -46,10 +46,10 @@ suite('Code Style: кэши Host', () => {
 	test('#57: только последний потребитель отменяет чтение, позднее завершение не снимает новую запись', async () => {
 		for (const outcome of ['success', 'failure', 'incomplete']) {
 			const disposed = deferred<void>();
-			const original = vscode.CancellationTokenSource.prototype.dispose;
+			const original = LocalCancellation.prototype.dispose;
 			let active: vscode.CancellationToken | undefined, disposals = 0;
-			const dispose = mock.method(vscode.CancellationTokenSource.prototype, 'dispose',
-				function (this: vscode.CancellationTokenSource) {
+			const dispose = mock.method(LocalCancellation.prototype, 'dispose',
+				function (this: LocalCancellation) {
 					if (this.token === active) { disposals++; disposed.resolve(); }
 					original.call(this);
 				});

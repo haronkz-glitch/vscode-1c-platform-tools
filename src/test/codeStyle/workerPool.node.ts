@@ -6,8 +6,14 @@ import * as path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { Worker } from 'node:worker_threads';
+import { MessageChannel, Worker } from 'node:worker_threads';
+import { once } from 'node:events';
 import type { CancellationToken } from 'vscode';
+import { allowed, ISSUED, OPEN, REVOKED, UPDATING, type Payload } from '../../features/codeStyle/workers/dataProtocol';
+import type { Prepared, Receipt } from '../../features/codeStyle/workers/dataProtocol';
+import { DataOperation } from '../../features/codeStyle/workers/dataOperation';
+import type { DataClient } from '../../features/codeStyle/workers/dataClient';
+import type { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
 import { ScanWorkQueue } from '../../features/codeStyle/core/scanWorkQueue';
 import type { DispatchMessage } from '../../features/codeStyle/workers/dispatcherProtocol';
@@ -92,6 +98,160 @@ function dispatchedPool(t: TestContext, count: number, entry = workerEntry) {
 }
 
 const localTask = { ...task, prefetched: { target: { ok: true as const, value: snapshot } } };
+
+for (const payloadFirst of [true, false]) {
+	test('#84: реальный диспетчер ждёт обе части операции, payloadFirst=' + payloadFirst, { timeout: 10_000 }, async t => {
+		const dispatch = new Worker(path.join(path.dirname(workerEntry), 'dispatcher.js'));
+		const data = new MessageChannel();
+		const compute = new MessageChannel();
+		t.after(async () => {
+			await dispatch.terminate();
+			data.port1.close();
+			compute.port1.close();
+		});
+		const post = (message: DispatchMessage, ports: MessageChannel['port2'][] = []) => dispatch.postMessage(message, ports);
+		const reply = () => once(dispatch, 'message', { signal: t.signal }).then(([msg]) => msg);
+		const assignment = () => once(compute.port1, 'message', { signal: t.signal }).then(([msg]) => msg);
+		const identity = { generation: 1, workerInstanceId: 1 };
+		post({ type: 'data', port: data.port2 }, [data.port2]);
+		post({ type: 'worker', identity, port: compute.port2 }, [compute.port2]);
+		const dataBarrier = async () => {
+			const barrier = once(data.port1, 'message', { signal: t.signal });
+			data.port1.postMessage({ ...identity, type: 'authorize', operationId: 0, taskId: 1 });
+			assert.deepEqual((await barrier)[0], { type: 'authorization', operationId: 0, context: undefined, initial: undefined });
+		};
+		const admit = async (operationId: number) => {
+			const result = reply();
+			post({ type: 'request', kind: 'metadata', operationId, limit: 2 });
+			assert.deepEqual(await result, { type: 'admit', operationId });
+		};
+		const operation = (operationId: number) => {
+			const target = { ...task.target, sourceKind: 'metadata' as const, targetKey: String(operationId) };
+			const rules = [ref, { ...ref, id: 'neighbor' }];
+			const payload: Payload = { type: 'payload', operationId, task: { ...task, target, rules }, indices: [1, 2] };
+			const gates = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+			const flags = new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT));
+			const permit: DispatchMessage = { type: 'permit', operationId, targetKey: target.targetKey, runId: task.runId,
+				rules: rules.map(allowed), gate: gates.buffer as SharedArrayBuffer, flags: flags.buffer as SharedArrayBuffer, measure: false };
+			return { payload, permit, gates, flags };
+		};
+		await admit(1);
+		const first = operation(1);
+		const computeReply = assignment();
+		if (payloadFirst) {
+			data.port1.postMessage(first.payload);
+			await dataBarrier();
+		} else {
+			post(first.permit);
+			await admit(2);
+			post({ type: 'release', operationId: 2 });
+		}
+		assert.equal(Atomics.load(first.gates, 0), OPEN);
+		Atomics.store(first.gates, 0, UPDATING);
+		if (payloadFirst) {
+			post(first.permit);
+			await admit(2);
+			post({ type: 'release', operationId: 2 });
+		} else {
+			data.port1.postMessage(first.payload);
+			await dataBarrier();
+		}
+		assert.equal(Atomics.load(first.gates, 0), UPDATING);
+		Atomics.store(first.flags, 1, 1);
+		Atomics.store(first.gates, 0, OPEN);
+		post({ type: 'wake', operationId: 1 });
+		const issued = await computeReply;
+		assert.equal(Atomics.load(first.gates, 0), ISSUED);
+		assert.equal(issued.operationId, 1);
+		assert.deepEqual(issued.indices, [2]);
+		assert.deepEqual((issued.task as ExecuteTarget).rules.map(rule => rule.id), ['neighbor']);
+		const second = operation(3);
+		await admit(3);
+		post(second.permit);
+		Atomics.store(second.gates, 0, REVOKED);
+		data.port1.postMessage(second.payload);
+		await dataBarrier();
+		const rejected = reply();
+		compute.port1.postMessage({ ...identity, type: 'finishedAssignment', operationId: 1, taskId: issued.taskId });
+		assert.deepEqual(await rejected, { type: 'reject', operationId: 3 });
+		post({ type: 'release', operationId: 3 });
+		post({ type: 'release', operationId: 1 });
+		await admit(4);
+		const next = operation(4);
+		const nextReply = assignment();
+		data.port1.postMessage(first.payload);
+		data.port1.postMessage(next.payload);
+		await dataBarrier();
+		post(first.permit);
+		post(next.permit);
+		assert.equal((await nextReply).operationId, 4);
+	});
+}
+
+test('#84: поставленный Node Worker обслуживает роль Data', { timeout: 10_000 }, async t => {
+	const data = new Worker(workerEntry, { workerData: { role: 'data', dirty: [], generations: [] } });
+	t.after(() => data.terminate());
+	const result = once(data, 'message', { signal: t.signal });
+	data.postMessage({ type: 'call', id: 1, command: { type: 'stop', mode: 'now' } });
+	assert.deepEqual((await result)[0], { type: 'reply', id: 1, value: undefined });
+});
+
+for (const assigned of [false, true]) {
+	test('#84: изменение входа подготовки отзывается только у его потребителя, assigned=' + assigned, async t => {
+		const targetUri = 'file:///Target.xml', configuration = 'file:///Configuration.xml', dependency = 'file:///Catalog.xml';
+		const rules = [ref, { ...ref, id: 'neighbor' }];
+		const target = { ...task.target, sourceKind: 'metadata' as const, uri: targetUri,
+			metadata: { objectFile: 'Target.xml', configurationFile: 'Configuration.xml', targetVersion: '1', configurationVersion: '1' } };
+		const generations = new Map<string, number>();
+		const changes: number[] = [];
+		const facts = {
+			targetUri, configuration, capture: () => 0, known: () => {},
+			generation: (key: string) => generations.get(key) ?? 0
+		} as unknown as TargetInputs;
+		const prepared: Prepared = { operationId: 1, targetKey: target.targetKey, rules: rules.map(allowed),
+			excluded: [], sourceVersion: '1', host: false, prefetched: [],
+			files: [
+				{ uri: targetUri, version: '1', generation: 0, ruleIds: rules.map(rule => rule.id) },
+				{ uri: dependency, version: '1', generation: 0, ruleIds: [ref.id] },
+			] };
+		const client = {
+			register() {}, refresh(id: number) { changes.push(id); },
+			call: async () => prepared, current: () => true, close() {}
+		} as unknown as DataClient;
+		const op = new DataOperation(client, task.project, target, 1, task.runId, facts, rules.map(allowed), never, () => never);
+		t.after(() => op.dispose());
+		await op.prepare(rules, []);
+		if (assigned) { Atomics.store(op.gate!, 0, ISSUED); }
+		generations.set(dependency, 1);
+		op.revoke(dependency);
+		assert.doesNotThrow(() => op.assertCurrent());
+		assert.deepEqual(op.staleInputs(ref.id), [{ uri: dependency, generation: 1 }]);
+		assert.equal(op.staleInputs('neighbor'), undefined);
+		assert.deepEqual([...op.flags.subarray(0, 3)], [0, assigned ? 0 : 1, 0]);
+		assert.deepEqual(changes, assigned ? [] : [1]);
+		op.revoke(configuration);
+		assert.throws(() => op.assertCurrent(), { code: 'staleSource' });
+		assert.equal(Atomics.load(op.gate!, 0), assigned ? ISSUED : REVOKED);
+	});
+}
+
+test('#84: квитанция привязана к конкретному назначению и обрыв снимает ожидание', async t => {
+	const facts = {} as TargetInputs;
+	const client = { register() {}, close() {} } as unknown as DataClient;
+	const op = new DataOperation(client, task.project, task.target, 1, task.runId, facts, [allowed(ref)], never, () => never);
+	t.after(() => op.dispose());
+	const assignment = { generation: 1, workerInstanceId: 1, taskId: 1 };
+	const receipt: Receipt = { operationId: 1, targetKey: task.target.targetKey, runId: task.runId, proofs: [],
+		assignment: { ...assignment, taskId: 2 } };
+	const completion = assert.rejects(op.join(assignment), /Не подтверждено назначение Data/);
+	op.receive(receipt);
+	await completion;
+	const lost = new DataOperation(client, task.project, task.target, 2, task.runId, facts, [allowed(ref)], never, () => never);
+	t.after(() => lost.dispose());
+	const interrupted = assert.rejects(lost.join(assignment), /порт закрыт/);
+	lost.fail(new Error('порт закрыт'));
+	await interrupted;
+});
 
 // Keep started(A) visible and hold the entire FIFO from result(A) onwards.
 function holdResults(t: TestContext, pool: WorkerPool) {

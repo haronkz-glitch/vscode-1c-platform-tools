@@ -39,9 +39,9 @@ export class DispatchClient {
 		if (this.failure) { return; }
 		try {
 			this.thread ??= this.start();
-			this.thread.postMessage(message, message.type === 'worker' ? [message.port] : []);
+			this.thread.postMessage(message, message.type === 'worker' || message.type === 'data' ? [message.port] : []);
 		} catch (error) {
-			if (message.type === 'ready' || message.type === 'bind') {
+			if (message.type === 'permit' || message.type === 'ready' || message.type === 'bind') {
 				this.reject(message.operationId, String(error));
 			} else { this.disable(error); }
 		}

@@ -1,6 +1,6 @@
 import { isMetadataFile, roleRightsOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
-import { filePath, fileUri, sameOrUnderPathKey } from '../sources/project/projectSource';
+import { filePath, fileUri, repositoryOwner, sameOrUnderPathKey } from '../sources/project/sourcePaths';
 import { sourceInputs } from '../sources/freshness/inputs';
 import { keyOfPath } from './identity';
 import type { CheckMode, ProjectGitSnapshot, RepositoryGitState } from './types';
@@ -18,6 +18,17 @@ export interface CheckScope {
 
 export const gitBranch = (repo: RepositoryGitState) => [repo.repositoryKey, repo.state, repo.branch, repo.branch === '(detached)' ? repo.head : undefined];
 
+type GitAdmission = { roots: readonly { key: string }[]; available: ReadonlySet<string>; blocked: readonly string[] };
+
+export function gitAdmission(facts: GitAdmission) {
+	const { roots, available, blocked } = facts;
+	return {
+		facts, key: JSON.stringify([roots.map(repo => [repo.key, available.has(repo.key)]), blocked]),
+		allows: (file: string) => !blocked.some(root => sameOrUnderPathKey(file, root)) &&
+			available.has(repositoryOwner(roots, file)?.key ?? ''),
+	};
+}
+
 interface SourceChanges {
 	source: SourceRef;
 	bsl: Map<string, string>;
@@ -31,7 +42,7 @@ export class ChangedTargets {
 	private readonly sources = new Map<string, SourceChanges>();
 
 	constructor(project: ProjectRef, changes: Iterable<{ path: string; exists: boolean }>,
-		private readonly admission?: { readonly key: string; readonly sourceKeys?: ReadonlyMap<string, string>; allows(fileKey: string): boolean },
+		private readonly admission?: { readonly facts?: GitAdmission; readonly key: string; readonly sourceKeys?: ReadonlyMap<string, string>; allows(fileKey: string): boolean },
 		private readonly paths = sourceInputs(project).paths) {
 		let count = 0;
 		const seen = new Set<string>();
@@ -74,6 +85,11 @@ export class ChangedTargets {
 	hasSource(key: string, kind: SourceKind): boolean {
 		const group = this.sources.get(key);
 		return Boolean(kind === 'bsl' ? group?.bsl.size : kind === 'metadata' && group?.metadata.size);
+	}
+
+	metadataChanges() {
+		const paths = [...this.sources.values()].flatMap(group => [...group.metadata].map(([path, exists]) => ({ path, exists })));
+		return { paths, admission: this.admission?.facts };
 	}
 
 	bslFiles(sourceKeys: readonly string[]): string[] {

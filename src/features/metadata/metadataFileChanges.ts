@@ -16,7 +16,6 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { directoryKey } from '../../shared/projectLayout';
-import { fileStatVersion } from '../../shared/fileVersion';
 
 const changed = new vscode.EventEmitter<readonly string[]>();
 
@@ -60,18 +59,19 @@ const SETTLE_MS = 300;
 const MISSING = 'нет файла';
 
 /**
- * Хеш содержимого либо точная файловая ревизия для сопоставления с результатом Code Style.
+ * Версия содержимого файла: хеш байтов. Запись того же содержимого версию не меняет.
  *
  * @param file - Путь к файлу
  */
-export async function metadataFileVersion(file: string, compareStat = false): Promise<string> {
+export async function metadataFileVersion(file: string): Promise<string> {
 	try {
-		if (compareStat) { return fileStatVersion(await fs.stat(file, { bigint: true })); }
 		return createHash('sha1').update(await fs.readFile(file)).digest('hex');
 	} catch {
 		return MISSING;
 	}
 }
+
+export type MetadataFileReadObserver = <T>(read: () => Promise<T>, contentOf: (value: T) => string | undefined) => Promise<T>;
 
 /** Слежение за файлом описания, который показывает панель. */
 export interface MetadataFileWatch extends vscode.Disposable {
@@ -100,14 +100,13 @@ export interface MetadataFileWatch extends vscode.Disposable {
  * @param settleMs - Пауза, после которой проверяется версия
  */
 export function watchMetadataFile(file: string, known: string, settleMs = SETTLE_MS,
-	revisions?: { known: string; onIdenticalContent(revision: string): void }): MetadataFileWatch {
+	observeRead?: MetadataFileReadObserver): MetadataFileWatch {
 	const key = directoryKey(file);
 	const emitter = new vscode.EventEmitter<void>();
 	const watcher = vscode.workspace.createFileSystemWatcher(
 		new vscode.RelativePattern(vscode.Uri.file(path.dirname(file)), path.basename(file))
 	);
 	let version = known;
-	let revision = revisions?.known;
 	let reported: string | undefined;
 	let move: MetadataFileMove | undefined;
 	let busy = 0;
@@ -115,6 +114,22 @@ export function watchMetadataFile(file: string, known: string, settleMs = SETTLE
 	let disposed = false;
 	let timer: NodeJS.Timeout | undefined;
 
+	const checkContent = async (): Promise<string | undefined> => {
+		const current = await metadataFileVersion(file);
+		if (disposed) {
+			return;
+		}
+		// Своя операция началась, пока читали файл: проверка повторится после неё
+		if (busy > 0) {
+			missed = true;
+			return;
+		}
+		if (current !== version && current !== reported) {
+			reported = current;
+			emitter.fire();
+		}
+		return current !== MISSING ? current : undefined;
+	};
 	const check = async (): Promise<void> => {
 		timer = undefined;
 		if (disposed) {
@@ -124,31 +139,8 @@ export function watchMetadataFile(file: string, known: string, settleMs = SETTLE
 			missed = true;
 			return;
 		}
-		const currentRevision = revisions && await metadataFileVersion(file, true);
-		const current = await metadataFileVersion(file);
-		if (currentRevision && revision !== currentRevision && current === version &&
-			await metadataFileVersion(file, true) !== currentRevision) {
-			schedule();
-			return;
-		}
-		if (disposed) {
-			return;
-		}
-		// Своя операция началась, пока читали файл: проверка повторится после неё
-		if (busy > 0) {
-			missed = true;
-			return;
-		}
-		if (current === version) {
-			if (currentRevision && revision !== currentRevision) {
-				revision = currentRevision;
-				revisions?.onIdenticalContent(currentRevision);
-			}
-			return;
-		}
-		if (current === reported) { return; }
-		reported = current;
-		emitter.fire();
+		if (observeRead) { await observeRead(checkContent, content => content); }
+		else { await checkContent(); }
 	};
 
 	const schedule = (): void => {
@@ -188,14 +180,13 @@ export function watchMetadataFile(file: string, known: string, settleMs = SETTLE
 	return {
 		onDidChange: emitter.event,
 		async remember(): Promise<string> {
-			revision = revisions && await metadataFileVersion(file, true);
 			version = await metadataFileVersion(file);
 			reported = undefined;
 			// Файл снова на месте: прежнее переименование или удаление к нему уже не относится
 			if (version !== MISSING) {
 				move = undefined;
 			}
-			return revision ?? version;
+			return version;
 		},
 		moved(): MetadataFileMove | undefined {
 			return move;

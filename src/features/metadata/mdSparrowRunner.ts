@@ -75,13 +75,20 @@ export function runMdSparrow(
 	return residents.run(runtime, { args, cwd: options?.cwd, token: options?.token, label: options?.label });
 }
 
+let stopReader: ((mode: ResidentStopMode) => Promise<void>) | undefined;
+
+export function registerMdSparrowReaderStop(stop: NonNullable<typeof stopReader>) {
+	stopReader = stop;
+	return { dispose() { if (stopReader === stop) { stopReader = undefined; } } };
+}
+
 /**
  * Останавливает резидентные процессы md-sparrow; следующий вызов поднимет их заново.
  *
  * @param mode - `drain` дорабатывает очередь, `now` снимает неотправленные запросы
  */
 export function stopMdSparrowResidents(mode: ResidentStopMode = 'drain'): Promise<void> {
-	return residents.stopAll(mode);
+	return Promise.all([residents.stopAll(mode), stopReader?.(mode)]).then(() => {});
 }
 
 /**

@@ -59,14 +59,17 @@ suite('Code Style: проверка несохранённых документ�
 
 	test('015-05-0014: URI преобразуются только у dirty file-документов, внешний ключ валидируется', () => {
 		const target = vscode.Uri.file(path.join(os.tmpdir(), 'Проверяемый #%.bsl')).toString();
-		const parsed: string[] = [];
+		const accessed: string[] = [];
 		let cleanUriAccesses = 0;
-		const document = (isDirty: boolean, scheme: string, uri: string) => ({ isDirty,
-			get uri() {
-				if (!isDirty) { cleanUriAccesses++; }
-				return { scheme, toString: () => { parsed.push(uri); return uri; } };
-			},
-		});
+		const document = (isDirty: boolean, scheme: string, uri: string) => {
+			const fsPath = vscode.Uri.parse(uri).fsPath;
+			return { isDirty,
+				get uri() {
+					if (!isDirty) { cleanUriAccesses++; }
+					return { scheme, get fsPath() { accessed.push(uri); return fsPath; } };
+				},
+			};
+		};
 		const neighbor = vscode.Uri.file(path.join(os.tmpdir(), 'Соседний.bsl')).toString();
 		let documents = [...Array.from({ length: 300 }, () => document(false, 'file', target)),
 			document(true, 'untitled', 'untitled:dirty'), document(true, 'file', neighbor), document(true, 'file', target)];
@@ -74,10 +77,10 @@ suite('Code Style: проверка несохранённых документ�
 		const parse = mock.method(vscode.Uri, 'parse');
 		try {
 			assert.throws(() => assertSaved(target), { code: 'dirtySource' });
-			assert.deepEqual(parsed, [neighbor, target]);
+			assert.deepEqual(accessed, [neighbor, target]);
 			assert.equal(cleanUriAccesses, 0);
 			assert.deepEqual(parse.mock.calls.filter(call => call.arguments[1] === true).map(call => call.arguments[0]),
-				[target, neighbor, target]);
+				[target]);
 			documents = [];
 			assert.doesNotThrow(() => assertSaved(target));
 			assert.throws(() => assertSaved('untitled:dirty'));
@@ -107,7 +110,7 @@ suite('Code Style: проверка несохранённых документ�
 			await assert.rejects(persistedVersion(uri), { code: 'dirtySource' });
 			assert.equal(workspace.mock.callCount(), 2);
 			assert.equal(stat.mock.calls.filter(call => call.arguments[0] === canonicalPath).length, 1);
-			assert.deepEqual(parse.mock.calls.filter(call => call.arguments[1] === true && call.arguments[0] === uri).map(call => call.arguments[0]), [uri, uri]);
+			assert.deepEqual(parse.mock.calls.filter(call => call.arguments[1] === true && call.arguments[0] === uri).map(call => call.arguments[0]), [uri]);
 		} finally {
 			stat.mock.restore();
 			parse.mock.restore();

@@ -5,6 +5,7 @@ import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../shared/works
 import type { ModuleBinding, RuleBinding } from './core/requests/targetData';
 import { RuleRegistry } from './core/ruleCatalog/ruleRegistry';
 import { validateRule } from './core/ruleCatalog/validateRule';
+import { DataClient } from './workers/dataClient';
 import { WorkerPool } from './workers/workerPool';
 import { SettingsProvider, type SettingsWriter } from './core/settings';
 import { CodeStyleEngine } from './execution/engine';
@@ -64,6 +65,7 @@ export class CodeStyleService implements vscode.Disposable {
 	private readonly engine = new CodeStyleEngine();
 	private readonly store = new IssueStore((id, target) => this.rules.supportsTarget(id, target),
 		id => this.rules.revisionOf(id), () => this.rules.registryRevision);
+	private readonly data?: DataClient;
 	private readonly planner: ScanPlanner;
 	private readonly scheduler: ScanScheduler;
 	private readonly dispatcher: ActionDispatcher;
@@ -97,16 +99,20 @@ export class CodeStyleService implements vscode.Disposable {
 		this.store.setRevisionResolver((root, ruleId) => this.settings.revisionFor(root, ruleId),
 			root => this.settings.revisionsFor(root));
 		const inventoryRevision = (key: string) => this.store.inventoryRevision(key);
-		const metadata = new MetadataSourceProvider(context, inventoryRevision);
-		this.sources.register(new BslSourceProvider(metadata, metadata.queryMetadata));
-		this.sources.register(metadata);
+		const data = this.data = pool.dispatcher ? new DataClient(context, pool.entryPath, pool.dispatcher, this.store) : undefined;
+		pool.data = data;
+		if (data) { this.store.publishInputChanges(change => data.changed(change)); }
+		const local = data ? undefined : new MetadataSourceProvider(context, inventoryRevision);
+		const reads = data ?? local!.reads;
+		this.sources.register(new BslSourceProvider(local, local?.queryMetadata));
+		this.sources.register(data ?? local!);
 		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool,
 			(key, state) => this.events.applySourceSettings(key, state), () => this.events.versionsAfterStart());
 		this.scheduler = new ScanScheduler(this.planner, this.rules, this.store, scope => this.modes.waitForBackground(scope));
 		this.modes = new CheckModeProjects(git, this.settings, this.store, this.scheduler,
 			projectKey => this.settingsEmitter.fire({ projectKey }));
 		this.lifecycleSubscriptions = vscode.Disposable.from(
-			metadata.reads,
+			...(local ? [local.reads] : []),
 			this.scheduler.onDidChangeScanState(result => {
 				this.modes.scanResult(result);
 				this.issueReadiness.notify(result.projectKey);
@@ -124,10 +130,11 @@ export class CodeStyleService implements vscode.Disposable {
 		this.events = new CodeStyleEvents(this.rules, this.settings, this.store, this.scheduler,
 			(event) => this.settingsEmitter.fire(event), this.modes, async (project, source, revision, version) => {
 				const cancellation = new vscode.CancellationTokenSource();
-				try { return await metadata.inventory.slice(project, source, revision, cancellation.token, version); }
+				try { return await (data ?? local!.inventory).slice(project, source, revision, cancellation.token, version); }
 				finally { cancellation.dispose(); }
-			}, (file, structural) => metadata.reads.fileChanged(file, structural),
-			(projectKey, watching) => metadata.reads.sourceWatchChanged(projectKey, watching));
+			}, (file, structural) => reads.fileChanged(file, structural),
+			(projectKey, watching) => reads.sourceWatchChanged(projectKey, watching),
+			(uri, dirty) => data?.dirty(uri, dirty));
 		this.editorDecorations = new CodeStyleEditorIssueDecorations(this.store, id => this.rules.get(id));
 	}
 	readonly onDidChangeScanState = (listener: (state: ScanResult) => unknown, thisArgs?: unknown,
@@ -405,6 +412,6 @@ export class CodeStyleService implements vscode.Disposable {
 		this.store.dispose();
 		this.settingsEmitter.dispose();
 		this.rulesEmitter.dispose();
-		return this.pool.dispose();
+		return Promise.all([this.pool.dispose(), this.data?.dispose()]).then(() => {});
 	}
 }

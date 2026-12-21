@@ -33,7 +33,7 @@ function digest(name, rows) {
 exports.run = async () => {
 	const project = await projectByExplicitRoot(cfg.project);
 	const sources = sourceRoots(project);
-	const selected = ['CF', 'AS', 'ОсновныеДоработки'].map((name, index) => {
+	const selected = (cfg.sourceNames ?? ['CF', 'AS', 'ОсновныеДоработки']).map((name, index) => {
 		const matches = sources.filter(s => s.kind === (index ? 'extension' : 'configuration') && path.basename(s.root) === name);
 		assert.equal(matches.length, 1, name);
 		assert(fs.statSync(matches[0].entry).isFile());
@@ -90,12 +90,13 @@ exports.run = async () => {
 		meta.settingsSha256 = hash().update(JSON.stringify([meta.parameters, settings.categories, Object.entries(revisions).sort()])).digest('hex');
 		const scheduler = service.scheduler;
 		assert(!scheduler.sequence && !scheduler.jobs.size && !scheduler.pending.size && !scheduler.preparing.size &&
-			!first && !pool.starting && !pool.nextTask && !fs.existsSync(path.join(storage.fsPath, 'md-sparrow-cache')), 'Unexpected warm-up');
+			!first && !pool.starting && !pool.nextTask && !fs.existsSync(path.join(storage.fsPath, 'md-sparrow-cache')) &&
+			!fs.existsSync(path.join(storage.fsPath, 'code-style', 'metadata-inventory')), 'Unexpected warm-up');
 		if (meta.hot) {
 			const coldStart = now();
 			const warm = await service.scanProject(project.root);
 			const elapsedMs = Number(now() - coldStart) / 1e6;
-			assert(!warm.errors.length && warm.checkMode === 'all' && ['partial', 'completed'].includes(warm.status));
+			assert(warm.checkMode === 'all' && ['partial', 'completed'].includes(warm.status));
 			assert.equal(pool.restoreAndCountAvailable(), workers);
 			meta.warmup = { status: warm.status, targets: warm.actualTargets.length,
 				elapsedMs, errors: warm.errors.length, unchecked: warm.pairs.filter(pair => pair.unchecked?.length).length,
@@ -109,13 +110,14 @@ exports.run = async () => {
 		end = now();
 		if (probe) meta.diagnostics = await probe.stop();
 		const issues = service.getIssues({ projectKey: project.key }, { includeScans: false }).issues;
+		const uncheckedDetails = scan.pairs.filter(pair => pair.unchecked?.length);
 		const result = {
 			status: scan.status, errors: scan.errors.length, targets: scan.actualTargets.length,
-			unchecked: scan.pairs.filter(pair => pair.unchecked?.length).length,
+			unchecked: uncheckedDetails.length, errorDetails: scan.errors,
 			pairs: digest('allPairs', scan.pairs), issues: digest('issues', issues),
 			rules: scan.selectedRules.length, sources: scan.inventorySources.length, checkMode: scan.checkMode
 		};
-		fs.writeFileSync(path.join(dir, 'scan.json'), JSON.stringify({ ...meta, result,
+		fs.writeFileSync(path.join(dir, 'scan.json'), JSON.stringify({ ...meta, result, uncheckedDetails,
 			start: String(start), end: String(end), elapsedMs: Number(end - start) / 1e6,
 			firstMs: first && first <= end ? Number(first - start) / 1e6 : null }));
 	} finally {

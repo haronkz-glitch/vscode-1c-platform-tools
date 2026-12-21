@@ -39,12 +39,12 @@
 			: null;
 	let editFilter = '';
 	let propertyDiagnostics = {};
-	let structureDiagnosticsCurrent = true;
+	let diagnosticsCurrent = true;
 
 	function paintDiagnostic(input) {
 		const path = input.getAttribute('data-path');
 		const savedDiagnostic = propertyDiagnostics[path];
-		const diagnostic = savedDiagnostic && !fieldChanged(path) ? savedDiagnostic : undefined;
+		const diagnostic = diagnosticsCurrent && savedDiagnostic && !fieldChanged(path) ? savedDiagnostic : undefined;
 		renderPropertyDiagnostic(input, diagnostic);
 		const label = input.closest('.edit-row')?.querySelector('.edit-label');
 		if (label) {
@@ -62,15 +62,19 @@
 				const parent = path.startsWith('t.') ? structRowByPath(path.split('.').slice(0, 2).join('.')) : undefined;
 				key = row && savedStructureDiagnosticKey(row, parent);
 			}
-			renderPropertyDiagnostic(control, key && structureDiagnosticsCurrent ? propertyDiagnostics[key] : undefined);
+			renderPropertyDiagnostic(control, key && diagnosticsCurrent ? propertyDiagnostics[key] : undefined);
 		}
+	}
+
+	function paintDiagnostics() {
+		for (const input of contentRoot?.querySelectorAll('[data-path]') || []) { paintDiagnostic(input); }
+		paintStructureDiagnostics();
 	}
 
 	window.addEventListener('message', function (event) {
 		if (event.data?.type !== 'propertyDiagnostics') { return; }
 		propertyDiagnostics = event.data.fields;
-		for (const input of contentRoot?.querySelectorAll('[data-path]') || []) { paintDiagnostic(input); }
-		paintStructureDiagnostics();
+		paintDiagnostics();
 	});
 
 	/** Синоним из имени по правилу 1С: «ВалютаБанка» → «Валюта банка», «БИКБанка» → «БИК банка». */
@@ -3122,32 +3126,13 @@
 		});
 		window.addEventListener('message', function (event) {
 			const msg = event.data;
-			if (msg?.type === 'savedFieldValues' && editedProps) {
-				for (const field of editableFields()) {
-					if (field.control !== 'check' && field.control !== 'select') { continue; }
-					const value = getPath(msg.props, field.path);
-					const dirty = fieldChanged(field.path);
-					setPath(editable.props, field.path, value);
-					if (!dirty) { setPath(editedProps, field.path, value); }
-				}
-				for (const input of contentRoot.querySelectorAll('[data-path]')) {
-					const path = input.dataset.path;
-					if (input.dataset.control === 'check') { input.checked = getPath(editedProps, path) === true; }
-					else if (input.dataset.control === 'select') { input.value = getPath(editedProps, path) ?? ''; }
-					else { continue; }
-					markRowChanged(input, path);
-				}
-				renderSaveBar();
-				return;
-			}
 			if (msg && msg.type === 'externalChange') {
 				externalStale = true;
-				structureDiagnosticsCurrent = false;
-				paintStructureDiagnostics();
+				diagnosticsCurrent = false;
+				paintDiagnostics();
 				// Без правок объект перечитывается сразу, с правками решает пользователь
 				if (saving || isDirty()) {
 					externalNotice = 'changed';
-					if (!saving && msg.syncFieldValues) { vscodeApi.postMessage({ type: 'readSavedFields' }); }
 				} else {
 					requestReload();
 				}
@@ -3275,7 +3260,7 @@
 			const msg = event.data;
 			if (msg && msg.type === 'modelUpdated') {
 				propertyDiagnostics = {};
-				structureDiagnosticsCurrent = true;
+				diagnosticsCurrent = true;
 				externalStale = false;
 				externalNotice = '';
 				reloading = false;

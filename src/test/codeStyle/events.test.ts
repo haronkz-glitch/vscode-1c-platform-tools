@@ -8,7 +8,6 @@ import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { loadSubject } from './loadSubject';
 import { MetadataReads } from '../../features/codeStyle/sources/metadata/metadataReads';
-import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import * as sourceError from '../../features/codeStyle/core/sourceError';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
@@ -154,7 +153,11 @@ suite('Code Style: события', () => {
 			vscode: api, '../../../shared/projectLayout': layout, './identity': identity, '../../../shared/logger': { logger },
 			'../git/gitMarkerWatch': { watchGitTopology: () => new vscode.Disposable(() => undefined) },
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: metadata.event },
-			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: layoutChanged.event, affectsProjectLayout },
+			'../../../shared/projectLayoutWatch': {
+				onDidChangeProjectLayout: (listener: (change: { projects: boolean }) => void) =>
+					layoutChanged.event(() => listener({ projects: false })),
+				onDidInvalidateProjectLayout: noEvent,
+			},
 			'./sourceError': sourceError,
 			'../../../shared/workspaceProjects': { onDidChangeProjects: noEvent,
 				projectsSnapshot: () => ({ projects: projectsNow, candidates: [], complete }) },

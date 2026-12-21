@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { MetadataReads } from '../../features/codeStyle/sources/metadata/metadataReads';
+import { DataReads } from '../../features/codeStyle/sources/metadata/dataReads';
 import { cachedByFiles, forgetCachedReads } from '../../features/metadata/mdSparrowCache';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, environment, token, within } from './helpers';
@@ -10,7 +10,7 @@ import { metadataReadsFixture } from './metadataReadsFixture';
 
 suite('Code Style: #86 metadata read cache', () => {
 	test('stores 10000 Code Style answers and evicts the first on entry 10001', async () => {
-		const reads = new MetadataReads(createMockExtensionContext());
+		const reads = new DataReads(async () => assert.fail('Unexpected Host control'));
 		let misses = 0;
 		const request = (key: number) => reads.cached(['answer', key], [], [], token, () => {}, async () => ++misses, () => true);
 		try {
@@ -23,9 +23,8 @@ suite('Code Style: #86 metadata read cache', () => {
 	});
 
 	test('shared and Code Style caches neither populate nor clear each other', async () => {
-		const context = createMockExtensionContext();
-		const reads = new MetadataReads(context);
-		const fresh = new MetadataReads(context);
+		const reads = new DataReads(async () => assert.fail('Unexpected Host control'));
+		const fresh = new DataReads(async () => assert.fail('Unexpected Host control'));
 		const key = ['same request'];
 		let misses = 0;
 		const read = async () => ++misses;
@@ -44,6 +43,55 @@ suite('Code Style: #86 metadata read cache', () => {
 			assert.equal(await shared(), 3);
 			assert.equal(await own(fresh), 4);
 		} finally { reads.dispose(); fresh.dispose(); forgetCachedReads(); }
+	});
+
+	test('#84: Data coalesces a miss and serves the next hit with the published environment', async () => {
+		const fixture = await environment();
+		const started = deferred<void>(), release = deferred<void>(), shared = deferred<void>();
+		const controls: string[] = [];
+		const reads = new DataReads(async kind => { controls.push(kind); });
+		const { key } = fixture.project;
+		const res = { exitCode: 0, stdout: 'Товары', stderr: '' };
+		const params = { op: 'cf-md-object-get', objectXml: path.join(fixture.dir, 'Товары.xml') } as const;
+		let loads = 0, attempts = 0;
+		const runtime = { java: 'java', javaVersion: 25, jarPath: 'test.jar', releaseTag: 'fixture' };
+		const pool = reads['pool'];
+		pool.run = async (_runtime, { args }) => {
+			assert.deepEqual(args.slice(0, 2), ['read-json', '--params']);
+			assert.deepEqual(JSON.parse(await fs.readFile(args[2], 'utf8')), params);
+			loads++;
+			started.resolve();
+			await release.promise;
+			return res;
+		};
+		const request = async () => {
+			const env = await reads.environment(fixture.project, token);
+			const pending = reads.cached([key, 'property'], [env.stamp], [], token, env.current,
+				active => reads.read(env, fixture.root, params, active), () => true);
+			if (++attempts === 2) { shared.resolve(); }
+			return pending;
+		};
+		try {
+			reads.set(key, { runtime, stamp: 1, support: true, storage: fixture.root });
+			const first = request();
+			await within(started.promise);
+			const second = request();
+			await within(shared.promise);
+			release.resolve();
+			assert.deepEqual(await Promise.all([first, second]), [res, res]);
+			assert.deepEqual(await request(), res);
+			assert.equal(loads, 1);
+			reads.forgetProject(key);
+			reads.set(key, { runtime, stamp: 2, support: true, storage: fixture.root });
+			assert.deepEqual(await request(), res);
+			assert.equal(loads, 2);
+			assert.deepEqual(controls, []);
+		} finally {
+			release.resolve();
+			await reads.stop('now');
+			reads.dispose();
+			await fixture.cleanup();
+		}
 	});
 
 	test('passes UTF-8 read-json, support and cancellation to the low runner and removes its temporary files', async () => {

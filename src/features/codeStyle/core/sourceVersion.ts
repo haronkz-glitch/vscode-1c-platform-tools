@@ -1,5 +1,5 @@
 import * as fs from 'node:fs/promises';
-import * as vscode from 'vscode';
+import { sourcePlatform } from './sourcePlatform';
 import { canonicalFileUri } from './identity';
 import { fileStatVersion } from '../../../shared/fileVersion';
 import type { TargetDescriptor } from '../contracts/targets';
@@ -11,8 +11,7 @@ export function assertSaved(uri: string): void {
 	assertSavedCanonical(canonicalFileUri(uri));
 }
 export function assertSavedCanonical(key: string): void {
-	if (vscode.workspace.textDocuments.some((document) =>
-		document.isDirty && document.uri.scheme === 'file' && canonicalFileUri(document.uri.toString()) === key)) {
+	if (sourcePlatform.dirty(key)) {
 		throw new SourceDataError('dirtySource', 'Документ содержит несохранённые изменения.');
 	}
 }
@@ -27,9 +26,9 @@ export async function persistedVersion(uri: string, option: boolean | import('..
 	const allowDirty = option === true;
 	const canonical = canonicalFileUri(uri);
 	if (!allowDirty) { assertSavedCanonical(canonical); }
-	const parsed = vscode.Uri.parse(canonical);
+	const parsed = sourcePlatform.filePath(canonical)!;
 	let stat: import('node:fs').BigIntStats;
-	try { stat = await fs.stat(parsed.fsPath, { bigint: true }); }
+	try { stat = await fs.stat(parsed, { bigint: true }); }
 	catch (error) {
 		if (!optional || (error as NodeJS.ErrnoException).code !== 'ENOENT') { throw sourceError(error); }
 		if (!allowDirty) { assertSavedCanonical(canonical); }
@@ -41,7 +40,7 @@ export async function persistedVersion(uri: string, option: boolean | import('..
 }
 /** Read the admitted file directly. Store checks the captured generation on publication. */
 export async function readSnapshotText(uri: string): Promise<string> {
-	const resource = vscode.Uri.parse(uri);
-	const bytes = await fs.readFile(resource.fsPath);
-	return vscode.workspace.decode(bytes, { uri: resource });
+	const resource = sourcePlatform.filePath(uri)!;
+	const bytes = await fs.readFile(resource);
+	return sourcePlatform.decode(bytes, uri);
 }

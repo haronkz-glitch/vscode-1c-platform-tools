@@ -1,5 +1,6 @@
 import { parentPort, threadId, workerData } from 'node:worker_threads';
-import type { CancellationToken, Disposable } from 'vscode';
+import { dataRequest, usage, type Direct } from './dataProtocol';
+import { FlagToken } from '../core/flagToken';
 import { SourceDataError } from '../core/sourceError';
 import type { RequestSource, SourceValue } from '../core/requests/targetData';
 import { claimAssignment, RESULT_POSTED } from './assignmentLifecycle';
@@ -7,32 +8,9 @@ import type { FinishedAssignment } from './dispatcherProtocol';
 import { isDecodedBslTarget, validBslInput, type Assignment, type Execute, type HostMessage,
 	type WorkerBslTiming, type WorkerIdentity, type WorkerMessage } from './workerProtocol';
 
-class FlagToken implements CancellationToken {
-	private readonly listeners = new Set<() => void>();
-	constructor(private readonly flags: Int32Array, private readonly index = 0) {}
-
-	get isCancellationRequested(): boolean {
-		return !!(Atomics.load(this.flags, 0) || (this.index && Atomics.load(this.flags, this.index)));
-	}
-	readonly onCancellationRequested: CancellationToken['onCancellationRequested'] = (fn, thisArg, disposables) => {
-		const notify = () => fn.call(thisArg, undefined);
-		const sub: Disposable = { dispose: () => { this.listeners.delete(notify); } };
-		this.listeners.add(notify);
-		disposables?.push(sub);
-		if (this.isCancellationRequested) { queueMicrotask(() => this.refresh()); }
-		return sub;
-	};
-	refresh(): void {
-		if (this.isCancellationRequested) {
-			for (const fn of [...this.listeners]) { if (this.listeners.delete(fn)) { fn(); } }
-		}
-	}
-	clear(): void { this.listeners.clear(); }
-}
-
 export function serveWorker(execute: Execute, invalidate: (id: string, revision: number) => void): void {
 	const port = parentPort!;
-	const { dispatchPort, generation, workerInstanceId } = workerData;
+	const { dataPort, dispatchPort, generation, workerInstanceId } = workerData;
 	const identity: WorkerIdentity = { generation, workerInstanceId };
 	const post = (message: WorkerMessage) => port.postMessage(message);
 	let current: { id: number; cancel(): void; respond(message: Extract<HostMessage, { type: 'sourceResponse' }>): void } | undefined;
@@ -52,6 +30,7 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 		const tokens = new Map(task.rules.map((rule, index) => [rule.id, new FlagToken(flags, msg.indices?.[index] ?? index + 1)]));
 		const pending = new Map<number, { decode: boolean; resolve(value: SourceValue): void; reject(error: Error): void }>();
 		const reads = new Set<Promise<SourceValue>>();
+		let participated = false;
 		let seq = 0;
 		let sourceMs = 0;
 		const started = msg.measure ? performance.now() : 0;
@@ -61,6 +40,9 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			pending.clear();
 		};
 		const cancel = () => {
+			if (participated) {
+				dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'refresh' } satisfies Direct);
+			}
 			targetToken.refresh();
 			for (const token of tokens.values()) { token.refresh(); }
 			if (targetToken.isCancellationRequested) { clearPending(); }
@@ -84,7 +66,13 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 				if (current?.id !== taskId || targetToken.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 				const requestId = ++seq;
 				pending.set(requestId, { decode: request.kind === 'decodeBslTarget', resolve, reject });
-				try { post({ ...assignment, type: 'sourceRequest', requestId, ruleId, request }); }
+				try {
+					if (dataPort && dataRequest(task.target.sourceKind, request)) {
+						dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'sourceRequest',
+							requestId, ruleId, request } satisfies Direct);
+						participated = true;
+					} else { post({ ...assignment, type: 'sourceRequest', requestId, ruleId, request }); }
+				}
 				catch (error) { pending.delete(requestId); throw error; }
 			});
 			reads.add(read);
@@ -102,7 +90,11 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 				heapUsed: process.memoryUsage().heapUsed, threadId } : undefined;
 			current = undefined;
 			for (const { id, revision } of invalidations.splice(0)) { invalidate(id, revision); }
-			post({ ...assignment, type: 'result', projectKey: task.project.key, sourceKey: task.target.sourceKey,
+			if (participated) {
+				dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'endReads',
+					pairs: result.pairs.map(usage) } satisfies Direct);
+			}
+			post({ ...assignment, type: 'result', ...(participated ? { dataReads: true as const } : {}), projectKey: task.project.key, sourceKey: task.target.sourceKey,
 				targetKey: task.target.targetKey, ...result, timing });
 		} finally {
 			current = undefined;
@@ -133,6 +125,9 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 		}
 	};
 	port.on('message', receive);
+	dataPort?.on('message', receive);
+	dataPort?.on('messageerror', (error: Error) => { throw error; });
+	dataPort?.on('close', () => { throw new Error('Канал данных закрыт.'); });
 	dispatchPort?.on('message', receive);
 	dispatchPort?.on('messageerror', (error: Error) => { throw error; });
 	dispatchPort?.on('close', () => { throw new Error('Канал диспетчера закрыт.'); });

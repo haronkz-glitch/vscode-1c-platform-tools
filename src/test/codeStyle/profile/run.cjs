@@ -10,15 +10,28 @@ const root = path.resolve(__dirname, '../../../..');
 const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
 const sha = data => createHash('sha256').update(data).digest('hex');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
-const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed --config <local.json> --out <new-directory>';
+const inputs = ['src/features', 'src/shared', 'package.json', 'package-lock.json', 'src/test/fixtures'];
+const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed --config <local.json> --out <new-directory> [--worktree-sha256 <sha>]';
 
 function options(args) {
-	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out']
+	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out', 'worktree-sha256']
 		.map(k => [k, { type: 'string', multiple: true }])) });
 	for (const k of ['mode', 'config', 'out']) assert(values[k]?.length === 1 && values[k][0], usage);
 	const mode = values.mode[0];
 	assert(['simple', 'detailed'].includes(mode), usage);
-	return { mode, config: path.resolve(values.config[0]), dir: path.resolve(values.out[0]) };
+	const expected = values['worktree-sha256'];
+	if (expected) assert(expected.length === 1 && /^[0-9a-f]{64}$/.test(expected[0]), usage);
+	return { mode, config: path.resolve(values.config[0]), dir: path.resolve(values.out[0]), worktree: expected?.[0] };
+}
+
+function analysisFingerprint() {
+	const files = [...new Set([
+		...git('diff', '--name-only', '-z', 'HEAD', '--', ...inputs).split('\0'),
+		...git('ls-files', '--others', '--exclude-standard', '-z', '--', ...inputs).split('\0'),
+	].filter(Boolean))].sort();
+	return files.length ? sha(JSON.stringify([git('rev-parse', 'HEAD'), files.map(file => [
+		file, fs.existsSync(path.join(root, file)) ? sha(fs.readFileSync(path.join(root, file))) : null
+	])])) : undefined;
 }
 
 function outside(parent, dir) {
@@ -63,15 +76,17 @@ async function bundle(dir, mode) {
 	}
 	if (detailed) probes.verify();
 	const code = read(host);
-	for (const pattern of [/\bMEMORY_LIMIT = 1e4;/, /memory.size >= MEMORY_LIMIT/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
+	for (const pattern of [/\b(MEMORY_LIMIT\w*) = 1e4;[\s\S]*?this\.ready\.size === \1\b/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
 		/batch.length === BSL_ENUMERATION_BATCH_SIZE/]) assert(pattern.test(code), String(pattern));
 	return { worker, host, dispatcher };
 }
 
-async function main({ config, mode, dir }) {
+async function main({ config, mode, dir, worktree }) {
 	assert.equal(process.cwd(), root, 'Run from the checkout root');
 	const cfg = JSON.parse(read(config));
 	assert(cfg.hot === undefined || typeof cfg.hot === 'boolean', 'Expected boolean hot');
+	assert(cfg.sourceNames === undefined || Array.isArray(cfg.sourceNames) && cfg.sourceNames.length > 0 &&
+		cfg.sourceNames.every(name => typeof name === 'string' && name), 'Expected an explicit source name list');
 	for (const key of ['project', 'rules', 'code', 'java', 'jar', 'exports74']) {
 		if (key === 'exports74' && !cfg[key]) continue;
 		cfg[key] = path.resolve(path.dirname(config), cfg[key]);
@@ -80,7 +95,7 @@ async function main({ config, mode, dir }) {
 	assert(/^[a-z0-9_-]+$/i.test(cfg.id ?? ''), 'Use an anonymous corpus id');
 	const real = path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir));
 	assert(outside(root, real) && outside(cfg.project, real) && !fs.existsSync(dir), 'Expected a new directory outside checkout and project');
-	assert(!git('status', '--porcelain', '--', 'src/features', 'src/shared', 'package.json', 'package-lock.json', 'src/test/fixtures'), 'Dirty analysis sources');
+	assert.equal(analysisFingerprint(), worktree, 'Analysis source fingerprint differs');
 	const rules = fs.readdirSync(cfg.rules).filter(f => f.endsWith('.js')).sort();
 	assert.equal(rules.length, 15);
 	const hashes = rules.map(file => sha(fs.readFileSync(path.join(cfg.rules, file))));
@@ -90,6 +105,7 @@ async function main({ config, mode, dir }) {
 	assert(/md-sparrow \d+\.\d+/.test(sparrow) && java, 'Runtime not available');
 	const meta = {
 		format: mode === 'detailed' ? 2 : 1, mode, hot: !!cfg.hot, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
+		worktreeSha256: worktree,
 		bench: sha(JSON.stringify(fs.readdirSync(__dirname).filter(f => f.endsWith('.cjs')).sort()
 			.map(f => [f, sha(fs.readFileSync(path.join(__dirname, f)))]))),
 		rulesSha256: sha(JSON.stringify(hashes)), date: new Date().toISOString(),
@@ -116,11 +132,17 @@ async function main({ config, mode, dir }) {
 		launchArgs: [cfg.project, '--disable-workspace-trust', '--disable-updates', '--skip-welcome', '--disable-extensions',
 			'--extensions-dir=' + path.join(dir, 'extensions'), '--user-data-dir=' + profile],
 		extensionTestsEnv: { PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root }) } });
+	assert.equal(git('rev-parse', 'HEAD'), meta.revision, 'HEAD changed during measurement');
+	assert.equal(analysisFingerprint(), worktree, 'Analysis sources changed during measurement');
 	summarize(dir);
 }
 
 function summarize(dir) {
 	const data = JSON.parse(read(path.join(dir, 'scan.json')));
+	if (data.uncheckedDetails) {
+		fs.writeFileSync(path.join(dir, 'exceptions.json'), JSON.stringify({ unchecked: data.uncheckedDetails, errors: data.result.errorDetails }));
+		delete data.uncheckedDetails;
+	}
 	if (data.mode === 'detailed') Object.assign(data, require('./aggregate.cjs').aggregate(dir, data));
 	if (data.diagnostics) delete data.diagnostics.hostTimeline;
 	delete data.start;
@@ -131,7 +153,7 @@ function summarize(dir) {
 	console.log(file);
 }
 
-module.exports = { options, bundle, summarize };
+module.exports = { options, bundle, summarize, analysisFingerprint };
 if (require.main === module) {
 	Promise.resolve().then(() => main(options(process.argv.slice(2)))).catch(error => {
 		console.error(usage, '\n', error);

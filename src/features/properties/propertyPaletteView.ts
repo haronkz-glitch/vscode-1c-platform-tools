@@ -109,9 +109,9 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 		return this._state?.diagnostics;
 	}
 
-	updateDiagnostics(target: PalettePresentationTarget, fields: PropertyDiagnostics, version = this.diagnostics?.version): void {
+	updateDiagnostics(target: PalettePresentationTarget, fields: PropertyDiagnostics): void {
 		if (!this._state?.diagnostics || this._state.diagnostics.target !== target) { return; }
-		this._state = { ...this._state, diagnostics: { target, version, fields } };
+		this._state = { ...this._state, diagnostics: { ...this._state.diagnostics, fields } };
 		this.pushDiagnostics();
 	}
 
@@ -120,13 +120,6 @@ export class PropertyPaletteViewProvider implements vscode.WebviewViewProvider {
 		if (snapshot && this._view?.visible) {
 			void this._view.webview.postMessage({ type: 'propertyDiagnostics', target: snapshot.target, fields: snapshot.fields });
 		}
-	}
-
-	updateSavedValues(state: PropertyPaletteState): void {
-		if (!state.diagnostics || state.diagnostics.target !== this.diagnostics?.target) { return; }
-		this._previewRequest++;
-		this._state = state;
-		void this._view?.webview.postMessage({ type: 'savedFieldValues', state });
 	}
 
 	async resolveWebviewView(view: vscode.WebviewView): Promise<void> {

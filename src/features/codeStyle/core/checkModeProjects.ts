@@ -7,9 +7,9 @@ import {
 import type { GitRepository, GitStatusProvider, GitStatusResult } from '../git/gitStatus';
 import { prepareProjectSources, sameOrUnderPathKey } from '../sources/project/projectSource';
 import { resolveSettingsProject } from '../sources/project/sourceSettings';
-import { ChangedTargets, gitBranch, type CheckScope } from './checkScope';
+import { ChangedTargets, gitAdmission, gitBranch, type CheckScope } from './checkScope';
 import { gitCoverage } from './gitCoverage';
-import { compareText, keyOfPath, projectKeyOf } from './identity';
+import { compareText, keyOfPath, projectKeyOf, retryPair } from './identity';
 import type { AffectedPair, IssueStore } from './issueStore';
 import type { ScanScheduler } from './scheduler';
 import type { SettingsProvider } from './settings';
@@ -106,13 +106,11 @@ function gitCheckScope(entry: Pick<Entry, 'project' | 'paths' | 'repositories' |
 	const roots = items.map(item => item.repository);
 	const blocked = blockedPaths(key, entry.discovery);
 	const admission = {
-		key: JSON.stringify([roots.map(repo => [repo.key, available.has(repo.key)]), blocked]),
+		...gitAdmission({ roots, available, blocked }),
 		sourceKeys: new Map(entry.paths.roots.map(({ key, root }) => [key, JSON.stringify([
 			items.filter(item => item.sourceKeys.includes(key)).map(({ repository }) => [repository.key, available.has(repository.key)]),
 			blocked.filter(file => overlaps(keyOfPath(root), file)),
 		])])),
-		allows: (file: string) => !blocked.some(root => sameOrUnderPathKey(file, root)) &&
-			available.has(repositoryOwner(roots, file)?.key ?? ''),
 	};
 	const files = items.flatMap(({ repository, result }) => result?.state === 'available' ?
 		[...result.snapshot.paths.values()].filter(file => repositoryOwner(roots, keyOfPath(file.path))?.key === repository.key) : []);
@@ -343,7 +341,7 @@ export class CheckModeProjects {
 					if (!entry.explicit && this.runnable(state) && state.settings?.scanOnSave && state.settings.rules[ruleId]?.enabled &&
 						source?.key === sourceKey && this.store.sourceScope.snapshot(key).enabled(sourceKey) &&
 						this.store.checkScope(key).changed?.allowsFile(source, sourceKind, file)) {
-						this.scheduler.schedulePairs(root, [{ ruleId, targetKey }], sourceKey);
+						this.scheduler.schedulePairs(root, [retryPair(pair)], sourceKey);
 					}
 				});
 			}

@@ -1,4 +1,4 @@
-import type { ProjectLayout, ProjectLayoutFailure, SourceFormat } from '../../../shared/projectLayout';
+import type { ProjectLayout, SourceFormat } from '../../../shared/projectLayout';
 
 export const SOURCE_KINDS = ['bsl', 'metadata', 'form', 'query', 'rights'] as const;
 export type SourceKind = typeof SOURCE_KINDS[number];
@@ -20,7 +20,6 @@ export interface ProjectRef {
 	readonly key: string;
 	readonly root: string;
 	readonly layout: ProjectLayout;
-	readonly layoutFailures?: readonly ProjectLayoutFailure[];
 	readonly candidate: boolean;
 	/** Deeper registered projects/candidates belong to their own lifecycle. */
 	readonly excludedRoots: readonly string[];

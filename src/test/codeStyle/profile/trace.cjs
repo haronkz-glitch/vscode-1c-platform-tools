@@ -8,7 +8,7 @@ const { observeHost } = require('./diagnostics.cjs');
 const dir = process.env.PROFILE_DIR;
 const hot = JSON.parse(process.env.PROFILE_CONFIG).meta.hot;
 const initiallyActive = !hot || process.env.PROFILE75_ACTIVE === '1';
-const id = isMainThread ? 0 : workerData?.workerInstanceId ?? -1;
+const id = isMainThread ? 0 : workerData?.role === 'data' ? -2 : workerData?.workerInstanceId ?? -1;
 const channel = new BroadcastChannel('profile-' + process.pid);
 const cpu = new Session();
 const delay = isMainThread && monitorEventLoopDelay({ resolution: 20 });
@@ -16,6 +16,7 @@ const events = [], spans = [], groups = [], layers = [], counters = {};
 const dispatch = [];
 const dispatchProbe = recorder(dispatch, initiallyActive);
 let hostObserver;
+let active = initiallyActive;
 const owners = new WeakSet();
 const restore = [];
 function count(key, amount = 1) { counters[key] = (counters[key] ?? 0) + amount; }
@@ -40,9 +41,16 @@ async function finish(started = true) {
 	}));
 }
 function reset() {
+	active = true;
 	events.length = spans.length = groups.length = layers.length = dispatch.length = 0;
 	dispatchProbe.enable();
+	const launches = id === -2 ? {
+		'data.java.warmResidentLaunch': counters['data.java.residentLaunch'] ?? 0,
+		'data.java.warmOneShotLaunch': counters['data.java.oneShotLaunch'] ?? 0,
+		'data.control.warmInitialize': counters['data.control.initialize'] ?? 0,
+	} : undefined;
 	for (const key of Object.keys(counters)) delete counters[key];
+	Object.assign(counters, launches);
 }
 if (!isMainThread) {
 	let started = initiallyActive ? sampling() : undefined;
@@ -125,7 +133,7 @@ globalThis.profile75 = {
 	...dispatchProbe,
 	time, span, count,
 	rightsSent({ ruleId, request }, value) {
-		if (hot && process.env.PROFILE75_ACTIVE !== '1') return;
+		if (!active) return;
 		if (ruleId === 'right-related-role-consistency') {
 			count(value.sameAsCurrent ? 'related.sameAsCurrent' : 'related.full');
 			if (request.reuseCurrentRoleComposition) count('related.reuseRequested');
@@ -162,6 +170,7 @@ globalThis.profile75 = {
 		if (timing.bslRoute) count('bsl.' + timing.bslRoute);
 	},
 	async start(service, vscode) {
+		if (service.data?.worker) workers.add(-2);
 		if (hot) {
 			reset();
 			await signal('start');

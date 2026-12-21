@@ -2,6 +2,8 @@ import * as assert from 'node:assert';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import fsPromises from 'node:fs/promises';
+import { mock } from 'node:test';
 import {
 	metadataFileVersion,
 	notifyMetadataFileMoved,
@@ -101,6 +103,24 @@ suite('изменения файлов описаний', () => {
 		});
 		await sleep(QUIET_MS);
 		assert.strictEqual(count(), 0);
+	});
+
+	test('#88: без Code Style проверка и remember используют только штатный хеш', async () => {
+		const { file, watch, next } = await watched();
+		const read = mock.method(fsPromises, 'readFile');
+		const stat = mock.method(fsPromises, 'stat');
+		try {
+			const changed = next();
+			fs.appendFileSync(file, '\n');
+			notifyMetadataFilesChanged([file]);
+			await changed;
+			assert.equal(await watch.remember(), await metadataFileVersion(file));
+			assert.equal(read.mock.calls.filter(call => call.arguments[0] === file).length, 3);
+			assert.equal(stat.mock.calls.filter(call => call.arguments[0] === file).length, 0);
+		} finally {
+			read.mock.restore();
+			stat.mock.restore();
+		}
 	});
 
 	test('чужая запись во время своей операции видна после неё', async () => {

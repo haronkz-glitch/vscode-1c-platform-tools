@@ -10,11 +10,22 @@ function dispatchReport(data, lines, table, ms) {
 		(route.requestData ?? 'нет данных') + ', результат: ' + (route.resultData ?? 'нет данных') + '. Назначения через диспетчер: ' +
 		route.dispatcherAssignments + ', прямые назначения: ' + route.directAssignments + ', порции BSL: ' + route.bslBatches +
 		', ответы на промежуточном порту: ' + route.intermediateResponses + '.', '',
-		'Сопоставлено физических пересылок · запросы ' + route.sourceRequests + ', ответы с порта Host ' + route.sourceResponses +
+		'Сопоставлено физических пересылок · запросы ' + route.sourceRequests + ', ответы ' + route.sourceResponses +
 		', результаты ' + route.results + '. Полных пар запрос–ответ — ' + route.sourceRoundTrips + '.', '',
 		'Наблюдавшиеся лимиты допуска — ' + (route.admissionLimits.join(', ') || 'нет данных') +
 		', зарегистрированных перед стартом горячего прохода — ' + (route.initialDispatcher ? window.initialWorkers : 'нет данных') +
 		', пик зарегистрированных доступных диспетчеру Worker — ' + window.peakWorkers + ', пик занятых мест — ' + window.peakWindow + '.', '');
+	if (route.metadataViaHost != null) {
+		lines.push('Запросов метаданных через Host — ' + route.metadataViaHost +
+			', напрямую в Data — ' + (route.metadataViaData ?? 'маршрут не существовал') + ', из BSL — ' + route.metadataFromBsl +
+			'. Метазаданий подготовлено на Host — ' + route.metadataPreparedOnHost + ', Data → диспетчер — ' +
+			(route.metadataDirectAssignments ?? 'маршрут не существовал') + '.', '');
+	}
+	if (route.metadataPayloads) {
+		const { sent, received, accepted, assigned, duplicateSends, duplicateReceives } = route.metadataPayloads;
+		lines.push('Data → диспетчер · отправлено ' + sent + ', получено ' + received + ', принято ' + accepted +
+			', выдано ' + assigned + '. Повторных отправок ' + duplicateSends + ', повторных получений ' + duplicateReceives + '.', '');
+	}
 	if (route.initialDispatcher === 'warmWorkPending') lines.push('При начальном снимке диспетчер ещё держал работу прогрева. Начальное состояние окна известно частично.', '');
 	if (profile.unavailableThreads?.length) lines.push('Нет трассы потоков ' + profile.unavailableThreads.join(', ') +
 		'. Активность в разбиении даёт нижнюю оценку; связи могут быть неполными.', '');

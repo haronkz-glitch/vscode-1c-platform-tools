@@ -1,3 +1,5 @@
+import type { DataOperation } from './dataOperation';
+import type { DataClient } from './dataClient';
 import { AsyncResource } from 'node:async_hooks';
 import { assignmentFlags, claimAssignment, STOPPING } from './assignmentLifecycle';
 import { DispatchClient } from './dispatchClient';
@@ -56,7 +58,9 @@ export class WorkerPool {
 	private unavailable?: WorkerPoolError;
 	private closing?: Promise<void>;
 
-	constructor(private readonly entryPath: string, count = WORKER_COUNT,
+	data?: DataClient;
+
+	constructor(readonly entryPath: string, count = WORKER_COUNT,
 		private readonly observe?: (sample: WorkerMeasurement) => void, dispatcherPath?: string) {
 		if (dispatcherPath) {
 			this.dispatcher = new DispatchClient(dispatcherPath, error => this.disable(error),
@@ -97,8 +101,9 @@ export class WorkerPool {
 		const slot = this.slots[index];
 		const identity = { generation: this.generation, workerInstanceId: ++this.nextInstance };
 		const channel = this.dispatcher && new MessageChannel();
-		const worker = new Worker(this.entryPath, { execArgv: [], workerData: channel ? { ...identity, dispatchPort: channel.port1 } : identity,
-			transferList: channel ? [channel.port1] : [] });
+		const dataPort = this.data?.connect(identity);
+		const worker = new Worker(this.entryPath, { execArgv: [], workerData: channel ? { ...identity, dispatchPort: channel.port1, dataPort } : identity,
+			transferList: [...(channel ? [channel.port1] : []), ...(dataPort ? [dataPort] : [])] });
 		let close!: () => void;
 		const closed = new Promise<void>(resolve => { close = resolve; });
 		await new Promise<void>((resolve, reject) => {
@@ -181,15 +186,15 @@ export class WorkerPool {
 	}
 
 	execute(task: ExecuteTarget, token: CancellationToken, ruleToken: (id: string) => CancellationToken,
-		source: RequestSource, admittedOperation?: number): Promise<WorkerResult> {
+		source: RequestSource, admittedOperation?: number, data?: DataOperation): Promise<WorkerResult> {
 		// Validation retains the original descriptor and rules, never the prefetched payload.
 		const { target, runId, project, rules, sourceVersion, targetUri, bslInput } = task;
 		return this.submit({ target, runId, project, rules, sourceVersion, targetUri, bslInput },
-			token, ruleToken, source, admittedOperation, task);
+			token, ruleToken, source, admittedOperation, task, data);
 	}
 
 	submit(task: ExpectedTarget, token: CancellationToken, ruleToken: (id: string) => CancellationToken,
-		source: RequestSource, admittedOperation?: number, prepared?: ExecuteTarget): Promise<WorkerResult> {
+		source: RequestSource, admittedOperation?: number, prepared?: ExecuteTarget, data?: DataOperation): Promise<WorkerResult> {
 		if (this.unavailable) { return Promise.reject(this.unavailable); }
 		const dispatcher = this.dispatcher;
 		const operationId = admittedOperation ?? dispatcher?.nextId();
@@ -201,7 +206,8 @@ export class WorkerPool {
 			assignment = { ...instance.identity, taskId: ++this.nextTask };
 			instance.lastTaskId = assignment.taskId;
 		} else { void this.start().catch(error => this.disable(error)); }
-		const flags = assignmentFlags(task.rules.length, !!dispatcher);
+		const metadata = data && task.target.sourceKind === 'metadata' ? data : undefined;
+		const flags = data?.flags ?? assignmentFlags(task.rules.length, !!dispatcher);
 		const tokens = task.rules.map(rule => ruleToken(rule.id));
 		const ids = new Map(task.rules.map(rule => [rule.id, rule]));
 		const resource = new AsyncResource('CodeStyleWorkerTarget');
@@ -249,7 +255,7 @@ export class WorkerPool {
 		};
 		const refreshCancellation = () => {
 			if (!active()) { return; }
-			tokens.forEach((t, i) => { if (t.isCancellationRequested) { Atomics.store(flags, i + 1, 1); } });
+			tokens.forEach((t, i) => { if (t.isCancellationRequested && !data) { Atomics.store(flags, i + 1, 1); } });
 			if (token.isCancellationRequested || tokens.every(t => t.isCancellationRequested)) { Atomics.store(flags, 0, 1); }
 			if (!sent) {
 				if (dispatcher && Atomics.load(flags, 0)) { dispatcher.send({ type: 'cancel', operationId: operationId! }); }
@@ -263,6 +269,7 @@ export class WorkerPool {
 			}
 		};
 		const started = this.observe ? performance.now() : 0;
+		let receipt: Promise<void> | undefined;
 		const operation = new Promise<WorkerResult>((resolve, reject) => {
 			const finish = (error?: WorkerPoolError, result?: WorkerResult) => {
 				if (!active()) { return; }
@@ -290,7 +297,9 @@ export class WorkerPool {
 						targetKey: task.target.targetKey, roundTripMs: performance.now() - started });
 				}
 				this.slots.find(slot => slot.instance === instance)!.retried = false;
+				if (msg.dataReads && !data) { throw new Error('Неожиданное чтение Data.'); }
 				finish(undefined, result);
+				if (msg.dataReads && !Atomics.load(flags, 0)) { receipt = data!.join(assignment); }
 			} };
 			if (dispatcher) {
 				const bind = (worker: Instance, msg: Extract<WorkerMessage, { type: 'started' }>) => {
@@ -304,7 +313,7 @@ export class WorkerPool {
 					if (!assigned.size) { throw new Error('Нет правил Worker.'); }
 					task.rules.forEach((rule, i) => {
 						if (!assigned.has(rule.id)) {
-							if (!Atomics.load(flags, i + 1)) { throw new Error('Пропущено правило Worker.'); }
+							if (!Atomics.load(flags, data?.index(rule.id) ?? i + 1)) { throw new Error('Пропущено правило Worker.'); }
 							ids.delete(rule.id);
 						}
 					});
@@ -323,15 +332,22 @@ export class WorkerPool {
 			if (Atomics.load(flags, 0)) { finish(cancelled()); return; }
 			if (dispatcher) {
 				const common = { operationId: operationId!, flags: flags.buffer as SharedArrayBuffer, measure: !!this.observe };
+				if (metadata) {
+					try { metadata.assertCurrent(); } catch (reason) { finish(failed(reason)); return; }
+					dispatcher.send({ ...common, type: 'permit', rules: metadata.permittedRules(), gate: metadata.gate!.buffer,
+						runId: task.runId, targetKey: task.target.targetKey });
+					return;
+				}
+				const submission = data ? { ...common, indices: task.rules.map(rule => data.index(rule.id)) } : common;
 				dispatcher.send(prepared
-					? { ...common, type: 'ready', task: prepared }
-					: { ...common, type: 'bind', ids: [...ids.keys()] });
+					? { ...submission, type: 'ready', task: prepared }
+					: { ...submission, type: 'bind', ids: [...ids.keys()] });
 				prepared = undefined;
 				return;
 			}
 			sent = true;
 			post({ ...assignment, type: 'execute', task: prepared!, flags: flags.buffer, measure: !!this.observe });
-		}).finally(async () => {
+		}).then(async result => { if (receipt) { await receipt; } return result; }).finally(async () => {
 			await Promise.allSettled([...reads, stoppedWorker]);
 			if (dispatcher && admittedOperation === undefined) { dispatcher.send({ type: 'release', operationId: operationId! }); }
 			resource.emitDestroy();
@@ -342,6 +358,7 @@ export class WorkerPool {
 	}
 
 	invalidateRules(id: string, revision: number): void {
+		this.data?.send({ type: 'invalidate', id, revision });
 		for (const { instance } of this.slots) {
 			if (!instance?.ready) { continue; }
 			try { instance.worker.postMessage({ ...instance.identity, type: 'invalidateRules', id, revision } satisfies HostMessage); }

@@ -28,6 +28,7 @@ export interface SourceSelection {
 	readonly files?: readonly string[];
 	readonly targetKeys?: readonly string[];
 	readonly sourceKeys?: readonly string[];
+	readonly changes?: ReturnType<import('../core/checkScope').ChangedTargets['metadataChanges']>;
 	readonly allowsTarget?: (target: TargetDescriptor) => boolean;
 }
 export interface WorkerBslReadPlan {

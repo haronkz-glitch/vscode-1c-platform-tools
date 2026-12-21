@@ -6,10 +6,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as identity from '../../features/codeStyle/core/identity';
+import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import type { ProjectRef } from '../../features/codeStyle/contracts/targets';
 import type { SourceInventory } from '../../features/codeStyle/contracts/sourceProvider';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { BslMetadata } from '../../features/codeStyle/sources/bsl/bslMetadata';
 import * as fileVersion from '../../shared/fileVersion';
 import * as objectPaths from '../../shared/objectPaths';
 import * as projectLayout from '../../shared/projectLayout';
@@ -70,12 +72,18 @@ async function countEnumerableOperations(project: ProjectRef, roots: readonly st
 	try {
 		await session.post('Profiler.enable');
 		await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
-		const projectFile = 'sources/project/projectSource.ts';
-		const projectSource = await loadSubject(projectFile, { ...common, '../../core/sourceVersion': sourceVersion,
+		const projectFile = 'sources/project/sourcePaths.ts';
+		const platform = { sourcePlatform: { ...sourcePlatform } };
+		const sourcePaths = await loadSubject(projectFile, { ...common, '../../core/sourceVersion': sourceVersion,
 			'../../../../shared/fileVersion': fileVersion, '../../../../shared/objectPaths': objectPaths,
+			'../../../../shared/projectLayout': projectLayout, '../../core/sourcePlatform': platform,
+		});
+		const projectSource = await loadSubject('sources/project/projectSource.ts', {
+			...common, './sourcePaths': sourcePaths, '../../core/sourcePlatform': platform,
 			'../../../../shared/projectLayout': projectLayout, '../../../../shared/workspaceProjects': workspaceProjects,
 		});
 		const { BslSourceProvider: Provider } = await loadSubject<{ BslSourceProvider: typeof BslSourceProvider }>('sources/bsl/bslSource.ts', {
+			'./bslMetadata': { BslMetadata },
 			...common, '../../core/sourceVersion': sourceVersion, '../project/projectSource': projectSource,
 			'../../../../shared/fileVersion': fileVersion,
 		});
@@ -83,7 +91,7 @@ async function countEnumerableOperations(project: ProjectRef, roots: readonly st
 		const coverage = await session.post('Profiler.takePreciseCoverage');
 		await session.post('Profiler.stopPreciseCoverage');
 		const script = coverage.result.find(item => item.url === projectFile);
-		assert.ok(script, 'Нет счётчиков выполнения projectSource.ts');
+		assert.ok(script, 'Нет счётчиков выполнения sourcePaths.ts');
 		const calls = (name: string) => script.functions.filter(fn => fn.functionName === name)
 			.reduce((total, fn) => total + fn.ranges[0].count, 0);
 		const sourceRootBuilds = calls('collectSourceRoots') || calls('sourceRoots');

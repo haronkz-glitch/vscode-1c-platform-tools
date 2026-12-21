@@ -835,21 +835,32 @@ suite('текущий проект: выбор и события', () => {
 		try {
 			const oldSub = normalizeProjectRoot(path.join(copy.root, 'src', 'cfe', 'подпроект'));
 			const renamed = normalizeProjectRoot(path.join(copy.root, 'src', 'cfe', 'переименованный'));
-			const local = track(new WorkspaceProjects({ folders: () => [folder(copy.root)], memento }));
+			const invalidated: (readonly string[] | undefined)[] = [];
+			const local = track(new WorkspaceProjects({
+				folders: () => [folder(copy.root)], memento,
+				notifyLayout: (change, files) => {
+					assert.deepStrictEqual(change, { projects: true });
+					invalidated.push(files);
+				},
+			}));
 			assert.strictEqual(await local.selectProject(oldSub), true);
 			const changes: CurrentProjectChange[] = [];
 			local.onDidChangeCurrentProject((change) => changes.push(change));
 
 			assert.strictEqual(local.pathsRemoved([path.join(copy.root, 'src', 'cf', 'Catalogs')]), false);
+			assert.deepStrictEqual(invalidated, []);
 			fs.renameSync(oldSub, renamed);
 			assert.strictEqual(local.pathsRemoved([oldSub], [renamed]), true);
-
+			assert.deepStrictEqual(invalidated, [[oldSub, renamed]]);
+			await local.refresh();
 			assert.deepStrictEqual((await local.listProjects()).map((project) => project.root), [copy.root, renamed]);
 			assert.strictEqual(local.currentRoot(), copy.root);
 			assert.deepStrictEqual(changes, [{ previous: oldSub, current: copy.root }]);
 
 			fs.rmSync(renamed, { recursive: true });
 			assert.strictEqual(local.pathsRemoved([renamed]), true);
+			assert.deepStrictEqual(invalidated, [[oldSub, renamed], [renamed]]);
+			await local.refresh();
 			assert.deepStrictEqual((await local.listProjects()).map((project) => project.root), [copy.root]);
 		} finally {
 			copy.dispose();

@@ -2,7 +2,7 @@ import type { CodeStyleError, SourceRef, TargetDescriptor } from '../../contract
 import type { SourceSelection } from '../../contracts/sourceProvider';
 import { keyOfPath } from '../../core/identity';
 import { diskVersion, sourceInputs, type Survey } from '../freshness/inputs';
-import { filePath, type PreparedProjectSources } from '../project/projectSource';
+import { filePath, type PreparedProjectSources } from '../project/sourcePaths';
 
 type Candidate = ReturnType<PreparedProjectSources['resolve']>;
 

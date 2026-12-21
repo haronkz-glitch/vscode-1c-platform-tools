@@ -10,6 +10,8 @@ import { compareText } from '../../features/codeStyle/core/stableIdentity';
 import * as runner from '../../features/codeStyle/execution/targetRunner';
 import * as sources from '../../features/codeStyle/execution/targetSources';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
+import * as dataOperation from '../../features/codeStyle/workers/dataOperation';
+import * as dataProtocol from '../../features/codeStyle/workers/dataProtocol';
 import { loadSubject } from './loadSubject';
 import * as assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -212,6 +214,7 @@ suite('Code Style #51: измерения', () => {
 			let reverse = false, sequence = 0;
 			// Меняем порядок назначения в одном месте для обоих исполнителей.
 			const subject = await loadSubject<typeof import('../../features/codeStyle/execution/engine')>('execution/engine.ts', {
+				'../workers/dataOperation': dataOperation, '../workers/dataProtocol': dataProtocol,
 			'../sources/freshness/inputs': inputs,
 				vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,
 				'../cache/cache': cache, '../core/sourceVersion': versions, '../core/sourceError': errors,

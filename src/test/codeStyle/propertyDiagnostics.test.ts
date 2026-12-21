@@ -63,7 +63,7 @@ suite('Webview: отображение диагностики свойств', (
 		assert.ok(!samePaletteDiagnosticTarget(target, { ...target, propertyKey: 'tabularSections["услуги"].attributes["имя"].type' }));
 	});
 
-	test('палитра гасит тип до blur и хранит черновик при внешней смене состава', async function () {
+	test('#87: цвет сохраняет черновик палитры, повторное открытие показывает сохранённые свойства', async function () {
 		this.timeout(20000);
 		const extensionUri = vscode.Uri.file(path.join(__dirname, '../../..'));
 		const panel = vscode.window.createWebviewPanel('testTypeDiagnostics', 'Тест типа реквизита', vscode.ViewColumn.Active, {
@@ -107,29 +107,22 @@ suite('Webview: отображение диагностики свойств', (
 				edit(length, '10');
 				ensure(type.dataset.codeStyle === 'valid', 'Отмена ввода восстановила подсветку');
 				edit(length, '25');
-				send({ type: 'savedFieldValues', state: structuredClone(updated) });
-				ensure(control('typeLength') === length && document.activeElement === length && length.value === '25',
-					'Смена типа в файле сохраняет контрол, фокус и черновик');
-				ensure(!type.dataset.codeStyle, 'Старая версия не получила подсветку при внешней правке');
 				const target = updated.diagnostics.target;
-				send({ type: 'propertyDiagnostics', target, fields: {
-					typeText: { ...updated.diagnostics.fields.typeText, state: 'error' },
-				} });
-				edit(length, '10');
+				send({ type: 'propertyDiagnostics', target, fields: {} });
+				ensure(control('typeLength') === length && document.activeElement === length && length.value === '25',
+					'Снятие диагностики сохраняет контрол, фокус и черновик');
+				ensure(!type.dataset.codeStyle, 'Неактуальная диагностика снята');
+				send({ type: 'applied', ok: false, error: 'Пропущена длина' });
+				ensure(document.getElementById('saveStatus').textContent === 'Пропущена длина'
+					&& control('typeLength').value === '25', 'Попытка записи только устаревшей длины оставляет черновик');
+				send({ type: 'state', state: structuredClone(updated), editable: true });
 				const wide = control('typeText');
-				ensure(!control('typeLength') && wide.dataset.codeStyle === 'error'
+				ensure(!control('typeLength') && wide.dataset.codeStyle === 'warning'
 					&& wide.title === 'Широкая ссылка\\nСмешаны типы\\nПодробнее в панели «1С: Code Style» → «Ошибки».'
 					&& getComputedStyle(wide).boxShadow !== 'none',
-					'Отмена черновика показывает новый состав, новый уровень и обе причины');
-				send({ type: 'state', state: structuredClone(initial), editable: true });
-				const nextLength = control('typeLength');
-				edit(nextLength, '25');
-				send({ type: 'savedFieldValues', state: structuredClone(updated) });
-				send({ type: 'propertyDiagnostics', target, fields: {} });
-				edit(nextLength, '10');
-				const unmarked = control('typeText');
-				ensure(unmarked.textContent.includes('AnyIBRef') && !unmarked.dataset.codeStyle && !unmarked.title,
-					'Отмена черновика не возвращает предупреждение отключённого правила');
+					'Повторное открытие показывает актуальный состав и обе причины');
+				ensure(document.getElementById('saveBtn').disabled && !document.querySelector('.row.is-changed'),
+					'Штатное открытие сбрасывает черновик');
 				testBridge.postMessage({ result: 'ok' });
 			} catch (error) { testBridge.postMessage({ result: String(error.stack || error) }); }
 		`;

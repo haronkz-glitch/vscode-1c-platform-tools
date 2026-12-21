@@ -50,6 +50,10 @@ function requestStages(add, request) {
 	const reason = request.duplicate ? 'ambiguousIdentity' : outcome === 'cancelled' ? 'cancelled' :
 		incoming.sendError != null || response.sendError != null ? 'postMessageThrew' :
 		request.suppressed != null ? 'responseSuppressed' : 'missingBoundary';
+	if (request.metadata) {
+		const [a, b] = messageStages(incoming).delivery;
+		add('source.metadata.request.delivery', request.duplicate ? null : a, request.duplicate ? null : b, reason);
+	}
 	for (const prefix of ['source', ...(label ? ['source.' + label] : [])]) {
 		const capture = (name, a, b) => add(name, request.duplicate ? null : a, request.duplicate ? null : b, reason);
 		addMessage(capture, prefix + '.request', incoming, reason);

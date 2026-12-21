@@ -11,6 +11,8 @@ import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { CheckModeProjects } from '../../features/codeStyle/core/checkModeProjects';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
+import { DataClient } from '../../features/codeStyle/workers/dataClient';
+import type { WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
 import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { EventProjects } from '../../features/codeStyle/core/eventProjects';
@@ -49,7 +51,6 @@ import { logger } from '../../shared/logger';
 import * as trust from '../../shared/workspaceTrust';
 import * as validateRule from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import * as layout from '../../shared/projectLayout';
-import { affectsProjectLayout } from '../../shared/projectLayoutWatch';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { withFacts, deferred, environment, rule, type Environment } from './helpers';
 import * as cache from '../../features/codeStyle/cache/cache';
@@ -124,7 +125,8 @@ suite('Code Style: динамическое управление правила�
 				projectsSnapshot: () => ({ complete, projects: includeExplicitInSnapshot ? [{
 					root: b.root, folder: b.root, name: 'B', subProject: false,
 				}] : [], candidates: [] }) },
-			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent, affectsProjectLayout }, '../../../shared/projectLayout': layout,
+			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: noEvent, onDidInvalidateProjectLayout: noEvent },
+			'../../../shared/projectLayout': layout,
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: noEvent },
 			'./sourceError': sourceError,
 			'../sources/bsl/bslSource': { fileFingerprint },
@@ -151,6 +153,7 @@ suite('Code Style: динамическое управление правила�
 			'./core/issueReadState': issueReadState, './core/resultsReadiness': resultsReadiness,
 			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
+			'./workers/dataClient': { DataClient },
 			'./sources/project/sourceSettings': sourceSettingsApi,
 			'./sources/project/projectSource': { ...projectSource, resolveSettingsProjectRoot: async (root: string) => {
 				const match = [a, b].find(item => item.root === root);
@@ -861,6 +864,82 @@ suite('Code Style: динамическое управление правила�
 			'required-related': ['error', 'sourceReadFailed'],
 			'outside-related': ['error', 'sourceReadFailed'],
 		});
+	});
+
+	test('#84: первое задание BSL открывает Data-контекст только при чтении метаданных', async () => {
+		await open();
+		const data = service['data']!;
+		const controls: string[] = [];
+		const send = data.send.bind(data);
+		data.send = message => { controls.push(message.type); send(message); };
+		const add = async (ruleId: string, readFlags = false) => {
+			const definition = rule(ruleId, {
+				minPlatformToolsVersion: '0.9.40-rev9',
+				requires: readFlags ? ['readCommonModuleFlags'] : [],
+				check: () => assert.fail('Ожидалось назначение вычислителю')
+			});
+			const script = `module.exports = { ...${JSON.stringify(definition)}, async check(ctx) {
+				${readFlags ? 'await ctx.readCommonModuleFlags();' : ''} return [];
+			} };`;
+			service.addUserRule(definition, { kind: 'module', path: await a.write(ruleId + '.cjs', script),
+				fingerprint: createHash('sha256').update(script).digest('hex') });
+		};
+		await add('no-metadata');
+		await add('query-flags', true);
+		await add('shared-flags', true);
+		const clean = await service.scanFiles(a.root, [a.target.uri], ['no-metadata']);
+		assert.deepEqual(clean.pairs.map(pair => [pair.ruleId, pair.status]), [['no-metadata', 'completed']]);
+		assert.ok(!controls.some(kind => ['project', 'call', 'refresh', 'close'].includes(kind)), JSON.stringify(controls));
+		const receipts: { type: string; receipt?: { proofs: { usage: { ruleId: string } }[] } }[] = [];
+		data['worker']!.on('message', msg => { if (msg.type === 'receipt') { receipts.push(msg); } });
+		const result = await service.scanFiles(a.root, [a.target.uri], ['query-flags', 'shared-flags']);
+		assert.deepEqual(result.pairs.map(pair => [pair.ruleId, pair.status, pair.error?.message]), [
+			['query-flags', 'completed', undefined], ['shared-flags', 'completed', undefined],
+		]);
+		assert.equal(receipts.length, 1);
+		assert.deepEqual(receipts[0].receipt!.proofs.map(proof => proof.usage.ruleId), ['query-flags', 'shared-flags']);
+		assert.ok(!controls.some(kind => ['project', 'call'].includes(kind)), JSON.stringify(controls));
+	});
+
+	test('#84: XML, изменённый до запуска Data, требует сохранения', async () => {
+		await open();
+		const file = await a.write('CommonModules/Test.xml', '<CommonModule/>');
+		const xml = vscode.Uri.file(file);
+		const document = await vscode.workspace.openTextDocument(xml);
+		const editor = await vscode.window.showTextDocument(document);
+		try {
+			assert.ok(await editor.edit(edit => edit.insert(new vscode.Position(0, 0), '\n')));
+			assert.ok(document.isDirty);
+			assert.equal(service['data']!['worker'], undefined);
+			const ruleId = 'dirty-xml';
+			const definition = rule(ruleId, { minPlatformToolsVersion: '0.9.40-rev9',
+				requires: ['readCommonModuleFlags'], check: () => assert.fail('Ожидалось назначение вычислителю') });
+			const script = `module.exports = { ...${JSON.stringify(definition)},
+				async check(ctx) { await ctx.readCommonModuleFlags(); return []; } };`;
+			service.addUserRule(definition, { kind: 'module', path: await a.write(ruleId + '.cjs', script),
+				fingerprint: createHash('sha256').update(script).digest('hex') });
+			const pool = service['pool'];
+			await pool.start();
+			const replies: string[] = [];
+			for (const slot of pool['slots']) {
+				slot.instance!.worker.on('message', (message: WorkerMessage) => {
+					if (message.type !== 'result') { return; }
+					for (const pair of message.pairs) { if (pair.error) { replies.push(pair.error.code); } }
+				});
+			}
+			const scan = () => service.scanFiles(a.root, [a.target.uri], [ruleId]);
+			const dirty = await scan();
+			assert.deepEqual(dirty.pairs.map(pair => pair.status), ['stale']);
+			assert.deepEqual(replies, ['dirtySource']);
+			const worker = service['data']!['worker'];
+			await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+			await fs.unlink(file);
+			const absent = await scan();
+			assert.deepEqual(absent.pairs.map(pair => [pair.status, pair.error?.code]), [['completed', undefined]]);
+			assert.equal(service['data']!['worker'], worker);
+		} finally {
+			if (document.isDirty) { await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor'); }
+		}
 	});
 
 	test('011-06-0006: одна публикация при переносе, очистке, ошибке и пропуске правила', async () => {

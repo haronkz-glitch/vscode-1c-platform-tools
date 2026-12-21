@@ -7,34 +7,42 @@ import type { Execute } from './workerProtocol';
 import { WorkerRules } from './workerRules';
 import { serveWorker } from './workerTransport';
 
-const rules = new WorkerRules();
-const load = (ref: RuleRef) => rules.load(ref);
+import { workerData } from 'node:worker_threads';
+import { serveData } from './dataWorker';
 
-const execute: Execute = async (task, token, ruleToken, source, timing) => {
-	if (!task.bslInput) { return { pairs: await runTarget(task, task.rules, load, token, ruleToken, source, 'compact') }; }
-	const session = createWorkerBslInput(task, task.bslInput, token, source, timing);
-	let pairs: WorkerPair<CompactIssue>[];
-	let bslRead: WorkerBslReadReceipt;
-	try {
-		let prefetched: Resource<TargetSnapshot> | undefined;
-		if (task.bslInput.prefetchTarget && !token.isCancellationRequested) {
-			const hinted = task.rules.find(ref => ref.prefetchBslTarget && !ruleToken(ref.id).isCancellationRequested);
-			if (hinted) {
-				try { prefetched = { ok: true, value: await session.readTarget(hinted.id) }; }
-				catch (error) {
-					const { code, message } = sourceError(error);
-					prefetched = { ok: false, code, message };
+if (workerData?.role === 'data') { serveData(); }
+else { serveCompute(); }
+
+function serveCompute() {
+	const rules = new WorkerRules();
+	const load = (ref: RuleRef) => rules.load(ref);
+
+	const execute: Execute = async (task, token, ruleToken, source, timing) => {
+		if (!task.bslInput) { return { pairs: await runTarget(task, task.rules, load, token, ruleToken, source, 'compact') }; }
+		const session = createWorkerBslInput(task, task.bslInput, token, source, timing);
+		let pairs: WorkerPair<CompactIssue>[];
+		let bslRead: WorkerBslReadReceipt;
+		try {
+			let prefetched: Resource<TargetSnapshot> | undefined;
+			if (task.bslInput.prefetchTarget && !token.isCancellationRequested) {
+				const hinted = task.rules.find(ref => ref.prefetchBslTarget && !ruleToken(ref.id).isCancellationRequested);
+				if (hinted) {
+					try { prefetched = { ok: true, value: await session.readTarget(hinted.id) }; }
+					catch (error) {
+						const { code, message } = sourceError(error);
+						prefetched = { ok: false, code, message };
+					}
 				}
 			}
+			const data = !token.isCancellationRequested && prefetched
+				? { ...task, prefetched: { ...task.prefetched, target: prefetched } } : task;
+			pairs = await runTarget(data, task.rules, load, token, ruleToken,
+				(ruleId, request) => request.kind === 'readTarget' ? session.readTarget(ruleId) : source(ruleId, request), 'compact');
+		} finally {
+			bslRead = await session.finish();
 		}
-		const data = !token.isCancellationRequested && prefetched
-			? { ...task, prefetched: { ...task.prefetched, target: prefetched } } : task;
-		pairs = await runTarget(data, task.rules, load, token, ruleToken,
-			(ruleId, request) => request.kind === 'readTarget' ? session.readTarget(ruleId) : source(ruleId, request), 'compact');
-	} finally {
-		bslRead = await session.finish();
-	}
-	return { pairs, bslRead };
-};
+		return { pairs, bslRead };
+	};
 
-serveWorker(execute, (id, revision) => rules.invalidate(id, revision));
+	serveWorker(execute, (id, revision) => rules.invalidate(id, revision));
+}
