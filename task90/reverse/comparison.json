@@ -1,0 +1,23 @@
+{
+  "elapsedMs": [
+    42561.8773,
+    37944.3966
+  ],
+  "deltaMs": -4617.4807,
+  "control": {
+    "status": true,
+    "targets": true,
+    "errors": true,
+    "unchecked": true,
+    "pairs": {
+      "count": true,
+      "sha256": true,
+      "canonicalSha256": true
+    },
+    "issues": {
+      "count": true,
+      "sha256": true,
+      "canonicalSha256": true
+    }
+  }
+}
