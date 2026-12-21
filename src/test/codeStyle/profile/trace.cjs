@@ -6,11 +6,13 @@ const path = require('node:path');
 const { recorder, traceVersion, time } = require('./dispatchTrace.cjs');
 const { observeHost } = require('./diagnostics.cjs');
 const dir = process.env.PROFILE_DIR;
-const hot = JSON.parse(process.env.PROFILE_CONFIG).meta.hot;
+const { hot, mode } = JSON.parse(process.env.PROFILE_CONFIG).meta;
+const compare = mode === 'compare';
+const threadCpu = compare && require('./comparison.cjs').cpuSampler(process.threadCpuUsage, time);
 const initiallyActive = !hot || process.env.PROFILE75_ACTIVE === '1';
 const id = isMainThread ? 0 : workerData?.role === 'data' ? -2 : workerData?.workerInstanceId ?? -1;
 const channel = new BroadcastChannel('profile-' + process.pid);
-const cpu = new Session();
+const cpu = !compare && new Session();
 const delay = isMainThread && monitorEventLoopDelay({ resolution: 20 });
 const events = [], spans = [], groups = [], layers = [], counters = {};
 const dispatch = [];
@@ -25,6 +27,7 @@ function post(method, params = {}) {
 	return new Promise((resolve, reject) => cpu.post('Profiler.' + method, params, (error, data) => error ? reject(error) : resolve(data)));
 }
 async function sampling() {
+	if (compare) { threadCpu.start(); return; }
 	cpu.connect();
 	await post('enable');
 	await post('setSamplingInterval', { interval: 5000 });
@@ -32,12 +35,13 @@ async function sampling() {
 }
 async function finish(started = true) {
 	let profile;
-	if (started) {
+	if (compare) threadCpu.stop();
+	if (started && !compare) {
 		({ profile } = await post('stop'));
 		cpu.disconnect();
 	}
 	fs.writeFileSync(path.join(dir, 'thread-' + id + '.json'), JSON.stringify({
-		events, spans, groups, layers, counters, profile, dispatch, traceVersion
+		events, spans, groups, layers, counters, profile, dispatch, traceVersion, threadCpu: threadCpu ? threadCpu.data : undefined
 	}));
 }
 function reset() {
@@ -132,6 +136,15 @@ function sample() {
 globalThis.profile75 = {
 	...dispatchProbe,
 	time, span, count,
+	analysis(label, compute) {
+		const at = time();
+		try { return compute(); } finally { span('analysis.' + label, at); }
+	},
+	async analysisAsync(label, compute) {
+		const at = time();
+		try { return await compute(); } finally { span('analysis.' + label, at); }
+	},
+	rule(label, at, target) { spans.push(['rule.' + label, at, time(), target.sourceKind, target.kind ?? null]); },
 	rightsSent({ ruleId, request }, value) {
 		if (!active) return;
 		if (ruleId === 'right-related-role-consistency') {
@@ -169,14 +182,17 @@ globalThis.profile75 = {
 		count('observed');
 		if (timing.bslRoute) count('bsl.' + timing.bslRoute);
 	},
-	async start(service, vscode) {
+	async start(service, vscode, count) {
+		if (compare) {
+			if (workers.size !== count + 1 || !service.data?.worker) throw Error('Unexpected compute or Data registration');
+		}
 		if (service.data?.worker) workers.add(-2);
 		if (hot) {
 			reset();
 			await signal('start');
 			process.env.PROFILE75_ACTIVE = '1';
 		}
-		watchCommit(service, vscode);
+		if (!compare) watchCommit(service, vscode);
 		await sampling();
 		delay.enable();
 		sample();

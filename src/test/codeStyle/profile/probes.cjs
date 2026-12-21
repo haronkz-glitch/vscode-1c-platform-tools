@@ -86,8 +86,7 @@ const files = {
 	},
 	'sources/metadata/dataReads': ({ before, replace }) => {
 		before('const child = spawn(runtime.java', "P.count('data.java.oneShotLaunch');");
-		replace("launch: (runtime, jar) => ({ command: runtime.java, args: [...options, '-jar', jar, 'serve'] }),",
-			"launch: (runtime, jar) => { P.count('data.java.residentLaunch'); return { command: runtime.java, args: [...options, '-jar', jar, 'serve'] }; },");
+		before("return { command: runtime.java, args: [...options, '-jar', jar, 'serve']", "P.count('data.java.residentLaunch');");
 	},
 	'sources/metadata/metadataInventory': ({ before }) => {
 		before('const result = await cache.getOrCompute', "P.count('inventory.lookup');");
@@ -141,7 +140,10 @@ const files = {
 	}
 };
 
-function transform(file, source) {
+const light = new Set(['core/scanPlanner', 'core/bslProducer', 'workers/dispatcher', 'workers/workerPool',
+	'workers/workerTransport', 'execution/targetRunner', 'execution/targetSources', 'sources/metadata/metadataProvider']);
+
+function transform(file, source, mode = 'detailed') {
 	let code = source.replaceAll('\r\n', '\n');
 	const replace = (needle, next) => {
 		if (code.split(needle).length !== 2) throw Error(file + ': missing or ambiguous: ' + needle);
@@ -169,19 +171,21 @@ function transform(file, source) {
 		code = code.slice(0, call.getStart()) + `P.wait('${label}', P.time(), ${call.getText()})` + code.slice(call.end);
 	}
 	const edits = { replace, before, method, promise };
-	files[file]?.(edits);
+	if (mode === 'detailed' || light.has(file)) files[file]?.(edits);
 	dispatchProbes[file]?.(edits);
+	if (mode === 'compare') require('./comparisonProbes.cjs')[file]?.(edits);
 	return 'const P = globalThis.profile75;\n' + code;
 }
 
-function probes() {
-	const required = new Set([...Object.keys(files), ...Object.keys(dispatchProbes)]);
+function probes(mode = 'detailed') {
+	const required = new Set([...Object.keys(dispatchProbes), ...(mode === 'detailed' ? Object.keys(files) :
+		[...light, ...Object.keys(require('./comparisonProbes.cjs'))])]);
 	const missing = new Set(required);
 	const plugin = { name: 'profile', setup(build) {
 		build.onLoad({ filter: /[\\/]features[\\/]codeStyle[\\/].*\.ts$/ }, ({ path: filename }) => {
 			const key = path.relative(path.resolve(__dirname, '../../../features/codeStyle'), filename).replaceAll('\\', '/').slice(0, -3);
 			if (!required.has(key)) return;
-			const contents = transform(key, fs.readFileSync(filename, 'utf8'));
+			const contents = transform(key, fs.readFileSync(filename, 'utf8'), mode);
 			missing.delete(key);
 			return { contents, loader: 'ts' };
 		});

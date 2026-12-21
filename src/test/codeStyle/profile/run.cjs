@@ -11,17 +11,19 @@ const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
 const sha = data => createHash('sha256').update(data).digest('hex');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const inputs = ['src/features', 'src/shared', 'package.json', 'package-lock.json', 'src/test/fixtures'];
-const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed --config <local.json> --out <new-directory> [--worktree-sha256 <sha>]';
+const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed|compare --config <local.json> --out <new-directory> [--workers 4|8] [--worktree-sha256 <sha>]';
 
 function options(args) {
-	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out', 'worktree-sha256']
+	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out', 'worktree-sha256', 'workers']
 		.map(k => [k, { type: 'string', multiple: true }])) });
 	for (const k of ['mode', 'config', 'out']) assert(values[k]?.length === 1 && values[k][0], usage);
 	const mode = values.mode[0];
-	assert(['simple', 'detailed'].includes(mode), usage);
+	assert(['simple', 'detailed', 'compare'].includes(mode), usage);
 	const expected = values['worktree-sha256'];
 	if (expected) assert(expected.length === 1 && /^[0-9a-f]{64}$/.test(expected[0]), usage);
-	return { mode, config: path.resolve(values.config[0]), dir: path.resolve(values.out[0]), worktree: expected?.[0] };
+	const count = values.workers ?? ['4'];
+	assert(count.length === 1 && ['4', '8'].includes(count[0]) && (!values.workers || mode === 'compare'), usage);
+	return { mode, workers: Number(count[0]), config: path.resolve(values.config[0]), dir: path.resolve(values.out[0]), worktree: expected?.[0] };
 }
 
 function analysisFingerprint() {
@@ -57,12 +59,12 @@ async function bundle(dir, mode) {
 		assert(WebAssembly.validate(fs.readFileSync(file)), file);
 		fs.copyFileSync(file, path.join(assets, path.basename(file)));
 	}
-	const detailed = mode === 'detailed';
-	const probes = detailed && require('./probes.cjs').probes();
+	const traced = mode !== 'simple';
+	const probes = traced && require('./probes.cjs').probes(mode);
 	const worker = path.join(out, 'worker.cjs'), host = path.join(out, 'host.cjs'), dispatcher = path.join(out, 'dispatcher.cjs');
 	const esbuild = require('esbuild');
 	const scenario = await esbuild.transform(read(path.join(__dirname, 'host.cjs')), {
-		minifySyntax: true, define: { PROFILE_DETAILED: String(detailed) }
+		minifySyntax: true, define: { PROFILE_DETAILED: String(traced) }
 	});
 	for (const outfile of [worker, host, dispatcher]) {
 		await esbuild.build({
@@ -70,20 +72,21 @@ async function bundle(dir, mode) {
 				{ stdin: { contents: scenario.code, resolveDir: __dirname, sourcefile: 'host.cjs' } }),
 			absWorkingDir: root, outfile, bundle: true, platform: 'node',
 			target: 'node20', format: 'cjs', external: ['vscode'], alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
-			plugins: detailed ? [probes.plugin] : [],
-			banner: detailed ? { js: `require(${JSON.stringify(require.resolve('./trace.cjs'))});` } : {}
+			plugins: traced ? [probes.plugin] : [],
+			banner: traced ? { js: `require(${JSON.stringify(require.resolve('./trace.cjs'))});` } : {}
 		});
 	}
-	if (detailed) probes.verify();
+	if (traced) probes.verify();
 	const code = read(host);
 	for (const pattern of [/\b(MEMORY_LIMIT\w*) = 1e4;[\s\S]*?this\.ready\.size === \1\b/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
 		/batch.length === BSL_ENUMERATION_BATCH_SIZE/]) assert(pattern.test(code), String(pattern));
 	return { worker, host, dispatcher };
 }
 
-async function main({ config, mode, dir, worktree }) {
+async function main({ config, mode, dir, worktree, workers }) {
 	assert.equal(process.cwd(), root, 'Run from the checkout root');
 	const cfg = JSON.parse(read(config));
+	assert(mode !== 'compare' || cfg.hot === true, 'Compare requires a full warm-up');
 	assert(cfg.hot === undefined || typeof cfg.hot === 'boolean', 'Expected boolean hot');
 	assert(cfg.sourceNames === undefined || Array.isArray(cfg.sourceNames) && cfg.sourceNames.length > 0 &&
 		cfg.sourceNames.every(name => typeof name === 'string' && name), 'Expected an explicit source name list');
@@ -104,17 +107,17 @@ async function main({ config, mode, dir, worktree }) {
 	const sparrow = execFileSync(cfg.java, ['-jar', cfg.jar, '--version'], { encoding: 'utf8' }).trim();
 	assert(/md-sparrow \d+\.\d+/.test(sparrow) && java, 'Runtime not available');
 	const meta = {
-		format: mode === 'detailed' ? 2 : 1, mode, hot: !!cfg.hot, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
+		format: mode === 'simple' ? 1 : 2, mode, hot: !!cfg.hot, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
 		worktreeSha256: worktree,
 		bench: sha(JSON.stringify(fs.readdirSync(__dirname).filter(f => f.endsWith('.cjs')).sort()
 			.map(f => [f, sha(fs.readFileSync(path.join(__dirname, f)))]))),
 		rulesSha256: sha(JSON.stringify(hashes)), date: new Date().toISOString(),
-		environment: { platform: os.platform(), release: os.release(), cpu: os.cpus()[0].model, threads: os.cpus().length,
+		environment: { platform: os.platform(), release: os.release(), cpu: os.cpus()[0].model, threads: os.cpus().length, availableThreads: os.availableParallelism(),
 			ram: os.totalmem(), java, sparrow, node: process.version, esbuild: require('esbuild').version }
 	};
 	fs.mkdirSync(dir);
 	const { worker, host, dispatcher } = await bundle(dir, mode);
-	if (mode === 'detailed') meta.bundleSha256 = sha(JSON.stringify([worker, host, dispatcher].map(file => sha(read(file)))));
+	if (mode !== 'simple') meta.bundleSha256 = sha(JSON.stringify([worker, host, dispatcher].map(file => sha(read(file)))));
 	const profile = path.join(dir, 'profile');
 	const values = settings(cfg);
 	fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
@@ -131,7 +134,7 @@ async function main({ config, mode, dir, worktree }) {
 	await runTests({ vscodeExecutablePath: cfg.code, extensionDevelopmentPath: dir, extensionTestsPath: host,
 		launchArgs: [cfg.project, '--disable-workspace-trust', '--disable-updates', '--skip-welcome', '--disable-extensions',
 			'--extensions-dir=' + path.join(dir, 'extensions'), '--user-data-dir=' + profile],
-		extensionTestsEnv: { PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root }) } });
+		extensionTestsEnv: { PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root, workers }) } });
 	assert.equal(git('rev-parse', 'HEAD'), meta.revision, 'HEAD changed during measurement');
 	assert.equal(analysisFingerprint(), worktree, 'Analysis sources changed during measurement');
 	summarize(dir);
@@ -143,7 +146,8 @@ function summarize(dir) {
 		fs.writeFileSync(path.join(dir, 'exceptions.json'), JSON.stringify({ unchecked: data.uncheckedDetails, errors: data.result.errorDetails }));
 		delete data.uncheckedDetails;
 	}
-	if (data.mode === 'detailed') Object.assign(data, require('./aggregate.cjs').aggregate(dir, data));
+	if (data.mode !== 'simple') Object.assign(data, require('./aggregate.cjs').aggregate(dir, data));
+	if (data.mode === 'compare') data.comparison = require('./comparison.cjs').analyze(dir, data);
 	if (data.diagnostics) delete data.diagnostics.hostTimeline;
 	delete data.start;
 	delete data.end;

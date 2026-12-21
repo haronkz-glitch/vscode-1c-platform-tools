@@ -182,11 +182,44 @@ function checkReleases() {
 	assert.equal(result.window.peakWorkers, 0);
 }
 
+function checkComparison(dir) {
+	const { analyze, canonicalDigest, cpuSampler, cpuSummary } = require('./comparison.cjs');
+	assert.equal(canonicalDigest([{ a: 1, b: 2 }, 3]), canonicalDigest([3, { b: 2, a: 1 }]));
+	assert.notEqual(canonicalDigest([3]), canonicalDigest([3, 3]));
+	assert.notEqual(canonicalDigest([{ a: [1, 2] }]), canonicalDigest([{ a: [2, 1] }]));
+	const unavailable = cpuSampler(() => { throw Error('unavailable'); }, () => 1);
+	unavailable.start();
+	unavailable.stop();
+	assert.equal(cpuSummary(unavailable.data, 1, 3).status, 'unavailable');
+	assert.equal(cpuSummary({ status: 'available', samples: [[2, 0, 0], [4, 1, 0]] }, 1, 3).status, 'incomplete');
+
+	const traces = [
+		{ dispatch: [['wire.callback', 3, 1, 1, 1, 1, 'sourceRequest', 'data']], spans: [] },
+		{ dispatch: [['life.initial', 0, 1, 1]], spans: [] },
+		{ dispatch: [], spans: [] },
+		{ dispatch: [
+			['wire.send', 2, 1, 1, 1, 1, 'sourceRequest', 'data'],
+			['wire.send', 3, 1, 1, 1, 2, 'sourceRequest', 'data'],
+			['wire.settle', 5, 1, 1, 1, 1], ['wire.settle', 6, 1, 1, 1, 2]
+		], spans: [['analysis.bsl', 4, 7], ['analysis.queries', 6, 8], ['rule.example', 1, 9, 'bsl']] }
+	];
+	fs.mkdirSync(dir);
+	for (const [i, trace] of traces.entries()) fs.writeFileSync(path.join(dir, 'thread-' + (i - 2) + '.json'), JSON.stringify(trace));
+	const result = analyze(dir, { start: '1000000', end: '10000000', parameters: { workers: 1 } });
+	const rule = result.rules['rule.example/bsl'];
+	assert.deepEqual([rule.sum, rule.requestMs, rule.sharedMs, rule.sharedWithRequestMs, rule.outsideSharedAndRequestMs],
+		[8, 4, 4, 2, 2]);
+}
+
 async function test() {
 	const args = ['--config', 'local.json', '--out', 'out'];
 	for (const modes of [[], ['--mode', 'wrong'], ['--mode', 'simple', '--mode', 'detailed']]) {
 		assert.throws(() => options([...args, ...modes]));
 	}
+	assert.equal(options([...args, '--mode', 'compare']).workers, 4);
+	assert.equal(options([...args, '--mode', 'compare', '--workers', '8']).workers, 8);
+	assert.throws(() => options([...args, '--mode', 'compare', '--workers', '6']));
+	assert.throws(() => options([...args, '--mode', 'detailed', '--workers', '8']));
 	assert.throws(() => transform('workers/workerTransport', ''));
 	assert.throws(() => transform('workers/workerTransport', 'const { task, taskId } = msg;'.repeat(2)));
 	assert.throws(() => probes().verify(), /workers\/dispatcher|core\/bslProducer/);
@@ -245,6 +278,8 @@ async function test() {
 			}
 			assert.match(fs.readFileSync(host, 'utf8'), /maxConcurrency > 12/);
 		}
+		checkComparison(path.join(tmp, 'compare-fixture'));
+		await bundle(path.join(tmp, 'compare'), 'compare');
 		const dir = path.join(tmp, 'detailed');
 		fs.writeFileSync(path.join(dir, 'thread--1.json'), JSON.stringify({
 			traceVersion: 1, spans: [], groups: [], layers: [], counters: {},

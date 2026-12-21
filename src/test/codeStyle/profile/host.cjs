@@ -12,7 +12,7 @@ const { stopMdSparrowResidents } = require('../../../features/metadata/mdSparrow
 const { createMockExtensionContext } = require('../../fixtures/mocks/vscodeMocks');
 
 const dir = process.env.PROFILE_DIR;
-const { cfg, rules, meta, worker, dispatcher, root } = JSON.parse(process.env.PROFILE_CONFIG);
+const { cfg, rules, meta, worker, dispatcher, root, workers: cfgWorkers } = JSON.parse(process.env.PROFILE_CONFIG);
 const now = () => process.hrtime.bigint();
 const hash = () => createHash('sha256');
 const pass = meta.hot ? 2 : 1;
@@ -27,7 +27,9 @@ function digest(name, rows) {
 		const file = name + pass + '-' + i + '.json';
 		if (cfg.exports74 && (!files.delete(file) || !bytes.equals(fs.readFileSync(path.join(cfg.exports74, file))))) identical = false;
 	}
-	return { count: rows.length, sha256: sha.digest('hex'), identical: files.size ? false : identical };
+	const canonicalSha256 = meta.mode === 'compare'
+		? require('./comparison.cjs').canonicalDigest(rows) : undefined;
+	return { canonicalSha256, count: rows.length, sha256: sha.digest('hex'), identical: files.size ? false : identical };
 }
 
 exports.run = async () => {
@@ -39,13 +41,15 @@ exports.run = async () => {
 		assert(fs.statSync(matches[0].entry).isFile());
 		return matches[0];
 	});
+	const fingerprint = () => require('./comparison.cjs').corpusDigest(selected.map(source => source.root));
+	if (meta.mode === 'compare') meta.corpusSha256 = fingerprint();
 	const storage = vscode.Uri.file(path.join(dir, 'storage'));
 	fs.mkdirSync(storage.fsPath);
 	assert.deepEqual(fs.readdirSync(storage.fsPath), []);
 	const context = { ...createMockExtensionContext(cfg.project, root), globalStorageUri: storage, globalStoragePath: storage.fsPath,
 		storageUri: storage, storagePath: storage.fsPath };
 	assert.equal(WORKER_COUNT, 4);
-	const workers = WORKER_COUNT;
+	const workers = cfgWorkers ?? WORKER_COUNT;
 	let probe, pool;
 	if (PROFILE_DETAILED) {
 		probe = globalThis.profile75;
@@ -87,7 +91,7 @@ exports.run = async () => {
 		meta.environment.vscode = vscode.version;
 		meta.parameters = { workers, window: settings.maxConcurrency, batch: 16, cache: 10000,
 			rules: service.listRules().length, sources: selected.length, checkMode, scanOnSave: settings.scanOnSave };
-		meta.settingsSha256 = hash().update(JSON.stringify([meta.parameters, settings.categories, Object.entries(revisions).sort()])).digest('hex');
+		meta.settingsSha256 = hash().update(JSON.stringify([meta.mode === 'compare' ? { ...meta.parameters, workers: undefined } : meta.parameters, settings.categories, Object.entries(revisions).sort()])).digest('hex');
 		const scheduler = service.scheduler;
 		assert(!scheduler.sequence && !scheduler.jobs.size && !scheduler.pending.size && !scheduler.preparing.size &&
 			!first && !pool.starting && !pool.nextTask && !fs.existsSync(path.join(storage.fsPath, 'md-sparrow-cache')) &&
@@ -104,7 +108,7 @@ exports.run = async () => {
 				issues: digest('issues', service.getIssues({ projectKey: project.key }, { includeScans: false }).issues) };
 			first = undefined;
 		}
-		if (probe) await probe.start(service, vscode);
+		if (probe) await probe.start(service, vscode, workers);
 		start = now();
 		const scan = await service.scanProject(project.root);
 		end = now();
@@ -117,6 +121,7 @@ exports.run = async () => {
 			pairs: digest('allPairs', scan.pairs), issues: digest('issues', issues),
 			rules: scan.selectedRules.length, sources: scan.inventorySources.length, checkMode: scan.checkMode
 		};
+		if (meta.mode === 'compare') assert.equal(fingerprint(), meta.corpusSha256, 'Corpus changed during measurement');
 		fs.writeFileSync(path.join(dir, 'scan.json'), JSON.stringify({ ...meta, result, uncheckedDetails,
 			start: String(start), end: String(end), elapsedMs: Number(end - start) / 1e6,
 			firstMs: first && first <= end ? Number(first - start) / 1e6 : null }));
