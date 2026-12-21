@@ -367,7 +367,7 @@ export class TargetSources {
 		return { target, configuration };
 	}
 
-	async dependencies(pair: WorkerPair, projections: ListProjection[] = []): Promise<Dependency[]> {
+	async dependencies(pair: WorkerPair, projections: ListProjection[] = [], includeSimple = false): Promise<Dependency[]> {
 		const targetRead = this.workerBsl ? this.workerBsl.receipt?.state === 'read' : this.detail !== undefined;
 		if (pair.usedInputs.includes('target') && !targetRead || pair.usedInputs.includes('configuration') && !this.configurationRead) {
 			throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый вход правила.');
@@ -377,7 +377,7 @@ export class TargetSources {
 		return [...used.uris].sort(compareText).map(uri => {
 			const file = this.inputs.files.get(uri);
 			if (file?.value === undefined) { throw new SourceDataError('workerFailed', 'Worker вернул неизвестную зависимость.'); }
-			return { uri, ...used.facts(uri), generation: file.generation, version: file.value };
+			return { uri, ...used.facts(uri, includeSimple), generation: file.generation, version: file.value };
 		});
 	}
 

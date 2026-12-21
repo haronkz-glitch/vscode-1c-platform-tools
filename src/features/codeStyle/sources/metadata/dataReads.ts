@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { CancellationToken } from 'vscode';
-import { MdSparrowResidentPool, type ResidentPoolOptions, type ResidentStopMode } from '../../../metadata/mdSparrowResident';
+import { MdSparrowResidentPool, RESIDENT_TIMING, type ResidentPoolOptions, type ResidentStopMode } from '../../../metadata/mdSparrowResident';
 import { MdSparrowOutdatedError, isMdSparrowUnknownCommandError } from '../../../metadata/mdSparrowErrors';
 import type { runMdSparrow, MdSparrowRunResult } from '../../../metadata/mdSparrowRunner';
 import { MetadataReadCache, type MetadataReadEnvironment } from './metadataReadCache';
@@ -23,9 +23,12 @@ const runOnce: ResidentPoolOptions['runOnce'] = (runtime, { args, cwd, token }) 
 	child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
 	child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
 	const sub = token?.onCancellationRequested(() => child.kill());
-	child.on('error', reject);
+	// A failed kill can emit error while the process is still using the JAR.
+	let failure: Error | undefined;
+	child.on('error', error => { failure = error; });
 	child.on('close', code => {
 		sub?.dispose();
+		if (failure) { reject(failure); return; }
 		if (code !== 0 && stderr.includes('UnsupportedClassVersionError')) {
 			stderr = `Дереву метаданных нужна Java ${runtime.javaVersion} или новее. Укажите её в components.path.java или очистите эту настройку и включите components.autoload.java.`;
 		}
@@ -41,7 +44,10 @@ export class DataReads extends MetadataReadCache {
 	private stopping = false;
 	private interrupted?: Promise<void>;
 	private readonly pool = new MdSparrowResidentPool({
-		launch: (runtime, jar) => ({ command: runtime.java, args: [...options, '-jar', jar, 'serve'] }),
+		launch: (runtime, jar) => {
+			if (this.stopping) { stale(); }
+			return { command: runtime.java, args: [...options, '-jar', jar, 'serve'] };
+		},
 		runOnce: (runtime, request) => this.stopping ? Promise.reject(new Error('Транспорт остановлен.')) : runOnce(runtime, request),
 		retryable: args => args[0] === 'read-json',
 		tempRoot: this.tempRoot,
@@ -61,18 +67,21 @@ export class DataReads extends MetadataReadCache {
 		if (!this.stopping || this.interrupted) { return; }
 		for (const source of this.pendingRuns.values()) { source.cancel(); }
 		this.interrupted = this.pool.stopAll('now');
+		void this.interrupted.catch(() => {});
 	}
 
 	async stop(mode: ResidentStopMode) {
 		this.environments.clear();
 		this.stopping = true;
-		try {
-			if (mode === 'now') { this.interrupt(); }
-			await Promise.allSettled(this.pendingRuns.keys());
-			await this.interrupted;
-			// A concurrent jarIdentity may have registered a resident after the first stop.
-			await this.pool.stopAll(mode);
-		} finally { this.stopping = false; this.interrupted = undefined; }
+		if (mode === 'now') { this.interrupt(); }
+		const timer = mode === 'drain' ? setTimeout(() => this.interrupt(), RESIDENT_TIMING.drainMs) : undefined;
+		try { await Promise.allSettled(this.pendingRuns.keys()); }
+		finally { clearTimeout(timer); }
+		await this.interrupted;
+		// A concurrent jarIdentity may have registered a resident after the first stop.
+		await this.pool.stopAll(mode);
+		this.interrupted = undefined;
+		this.stopping = false;
 	}
 
 	protected readonly run: typeof runMdSparrow = async (runtime, args, options) => {

@@ -66,11 +66,12 @@ export class InputGroup {
 		for (const projection of group.projections) { this.projections.add(projection); }
 	}
 
-	facts(uri: string) {
+	facts(uri: string, includeSimple = false) {
 		const reasons = this.reasons.get(uri);
 		if (!reasons) { return; }
 		const usages = [...reasons.keys()].sort(compareText).map(key => reasons.get(key)!);
 		const inventory = usages.some(u => u.reason !== 'version' && u.reason !== 'direct');
-		return inventory ? { usages, inventory: true as const } : undefined;
+		if (inventory) { return { usages, inventory: true as const }; }
+		if (includeSimple) { return { usages }; }
 	}
 }

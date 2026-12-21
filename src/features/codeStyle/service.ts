@@ -128,9 +128,9 @@ export class CodeStyleService implements vscode.Disposable {
 		this.dispatcher = new ActionDispatcher(this.actions, this.runActionInContext.bind(this),
 			effect => effect === 'read' || effect === 'settingsWrite');
 		this.events = new CodeStyleEvents(this.rules, this.settings, this.store, this.scheduler,
-			(event) => this.settingsEmitter.fire(event), this.modes, async (project, source, revision, version) => {
+			(event) => this.settingsEmitter.fire(event), this.modes, async (project, source, revision, version, kinds) => {
 				const cancellation = new vscode.CancellationTokenSource();
-				try { return await (data ?? local!.inventory).slice(project, source, revision, cancellation.token, version); }
+				try { return await (data ?? local!.inventory).slice(project, source, revision, cancellation.token, version, kinds); }
 				finally { cancellation.dispose(); }
 			}, (file, structural) => reads.fileChanged(file, structural),
 			(projectKey, watching) => reads.sourceWatchChanged(projectKey, watching),

@@ -6,6 +6,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { renameSync } from 'node:fs';
 import * as os from 'node:os';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { readTreeDisk } from '../../features/codeStyle/sources/metadata/treeDisk';
+import { DataClient } from '../../features/codeStyle/workers/dataClient';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
@@ -184,6 +186,73 @@ suite('Code Style: метаданные', () => {
 			await e.write('Catalogs/Cars.xml');
 			assert.deepStrictEqual(e.store.invalidateUri(uri).map(p => p.ruleId).sort(), ['after', 'mixed']);
 		} finally { await pool.dispose(); }
+	});
+
+	test('#89 A01/A04: Data подтверждает только неизменные локальные списки после изменения Configuration.xml', async function () {
+		this.timeout(15000);
+		const { project, store, target } = e;
+		const { paths } = inputs.sourceInputs(project);
+		const source = paths.roots[0];
+		const root = identity.canonicalFileUri(projects.fileUri(source.entry));
+		const scope = await scopes.treeScope(project, { anchor: source, roots: [source] }, paths);
+		const runtime = { java: 'unused', jarPath: 'unused.jar', javaVersion: 25, releaseTag: 'fixture' };
+		const seed = () => readTreeDisk({ storage: e.root, support: true, check() {}, runtime: async () => runtime,
+			read: async () => ({ tree: h.tree, runtime }) }, project, scope, token);
+		const entry = fixturePath('..', '..', '..', 'out/codeStyle/worker.js');
+		const pool = new WorkerPool(entry, 1, undefined, path.join(path.dirname(entry), 'dispatcher.js'));
+		const data = pool.data = new DataClient(createMockExtensionContext(e.root), entry, pool.dispatcher!, store);
+		const requests: (readonly string[] | undefined)[] = [];
+		const send = data.send.bind(data);
+		data.send = message => {
+			if (message.type === 'call' && message.command.type === 'slice') { requests.push(message.command.kinds); }
+			send(message);
+		};
+		const rules = ['mixed', 'modules', 'empty', 'copy'].map(id => rule(id, {
+			requires: ['metadata.list', 'readRelated'], minPlatformToolsVersion: '0.9.40-rev9',
+			check: async ctx => {
+				const modules = id === 'mixed' || id === 'modules';
+				const list = await ctx.metadata.list(modules ? 'CommonModule' : 'Document');
+				assert.ok(list.status === 'ready' && list.complete && list.objects.length === Number(modules));
+				if (id === 'mixed') { await ctx.readRelated(root); }
+				return [{ message: id, location: e.issue().location }];
+			},
+		}));
+		const settings = Object.fromEntries(rules.map(r => [r.id, effective]));
+		store.setRuleRevisions(project.key, Object.fromEntries(rules.map(r => [r.id, 'r1'])));
+		store.publishInputChanges(change => data.changed(change));
+		const check = (operationId: number, generation = 0) => new CodeStyleEngine().checkTarget(project, target,
+			new BslSourceProvider(), rules, settings, token, uri => uri === root ? generation : 0, undefined, undefined,
+			{ runId: 'root', operationId, pool, bindings: new Map(), dispatch: (_, run) => run() });
+		try {
+			await seed();
+			data.project(project);
+			data.send({ type: 'environment', key: project.key, value: { runtime, stamp: 1, support: true, storage: e.root } });
+			const { pairs } = await check(1);
+			assert.deepStrictEqual(pairs.map(p => p.error), rules.map(() => undefined));
+			for (const { ruleId, dependencies, projections, issues } of pairs) {
+				assert.strictEqual(dependencies.length, 1);
+				assert.strictEqual(dependencies[0].usages?.some(u => u.reason === 'direct'), ruleId === 'mixed');
+				assert.ok(await store.commit(withFacts({ ...await e.ticket(1, ruleId), dependencies, projections }), issues));
+			}
+			const conflict = (await check(2, 1)).pairs.find(p => p.ruleId === 'mixed')!;
+			assert.deepStrictEqual([conflict.status, conflict.issues], ['stale', []]);
+			const confirm = store.rootConfirmation(root, project.key)!;
+			await e.write('Configuration.xml', '<configuration compatibility="new"/>');
+			await seed();
+			store.bumpInventory(project.key);
+			const slice = await data.slice(project, source, store.inventoryRevision(project.key), token,
+				await versions.persistedVersion(root), confirm.kinds);
+			assert.deepStrictEqual(requests.map(kinds => kinds?.slice().sort()), [['CommonModule', 'Document']]);
+			assert.deepStrictEqual(slice.list('Document')?.objects, []);
+			assert.deepStrictEqual(confirm({ ...slice, complete: false }).map(p => p.ruleId), ['mixed']);
+			assert.deepStrictEqual(store.getIssues().map(i => i.ruleId).sort(), ['copy', 'empty', 'modules']);
+			const next = store.rootConfirmation(root, project.key)!;
+			const document = slice.list('Document')!;
+			const changed = next({ ...slice, list: kind => kind === 'Document'
+				? { ...document, objects: [{ ...slice.list('CommonModule')!.objects[0], kind }] } : undefined });
+			// The mixed rule is still stale from the previous change and remains indexed.
+			assert.deepStrictEqual(changed.map(p => p.ruleId).sort(), ['copy', 'empty', 'mixed', 'modules']);
+		} finally { await data.dispose(); await pool.dispose(); }
 	});
 
 	async function fiveSources() {

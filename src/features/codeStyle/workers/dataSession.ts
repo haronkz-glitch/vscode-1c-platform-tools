@@ -123,7 +123,7 @@ export class DataSession {
 			const proof: Proof = { usage, dependencies: [], projections: [], retryInputs: [] };
 			try {
 				if (usage.status === 'completed' || usage.status === 'skipped') {
-					proof.dependencies = await this.sources.dependencies(pair, proof.projections);
+					proof.dependencies = await this.sources.dependencies(pair, proof.projections, true);
 				} else { proof.retryInputs = this.sources.retryInputs(pair); }
 			} catch (error) { proof.error = failure(error, 'workerFailed'); }
 			proofs.push(proof);

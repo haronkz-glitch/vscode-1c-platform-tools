@@ -226,8 +226,16 @@ export class CodeStyleEngine {
 					const dependencies: Dependency[] = [];
 					const local = operation?.localPair(pair, projections, dependencies) ?? pair;
 					if (pair.status === 'completed' || pair.status === 'skipped') {
-						for (const item of await sources.dependencies(local, projections)) {
-							if (!operation || !dependencies.some(dep => dep.uri === item.uri)) { dependencies.push(item); }
+						for (const item of await sources.dependencies(local, projections, !!operation)) {
+							const index = operation ? dependencies.findIndex(dep => dep.uri === item.uri) : -1;
+							if (index < 0) { dependencies.push(item); continue; }
+							const previous = dependencies[index];
+							const usages = new Map([...previous.usages ?? [], ...item.usages ?? []].map(use => [JSON.stringify(use), use]));
+							if (!previous.usages?.length || !item.usages?.length) {
+								const unknown = { reason: 'all' } as const;
+								usages.set(JSON.stringify(unknown), unknown);
+							}
+							dependencies[index] = { ...previous, ...item, usages: [...usages.values()] };
 						}
 						if (operation) { dependencies.sort((a, b) => compareText(a.uri, b.uri)); }
 					}

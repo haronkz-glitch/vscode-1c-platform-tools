@@ -618,8 +618,14 @@ export class IssueStore implements vscode.Disposable {
 	rootConfirmation(root: string, projectKey: string) {
 		const readers = this.freshness.listReaders(root, projectKey);
 		if (!readers.size) { return; }
-		return (slice: InventorySlice) => this.invalidateIndexed([root], 'file', undefined,
+		const kinds = new Set<string>();
+		for (const { lists } of readers.values()) {
+			for (const list of lists) { kinds.add(list.kind); }
+		}
+		const confirm = (slice: InventorySlice) => this.invalidateIndexed([root], 'file', undefined,
 			this.freshness.confirmLists(root, readers, slice));
+		confirm.kinds = [...kinds];
+		return confirm;
 	}
 
 	invalidateDescriptor(uri: string, change: InventoryChange, mode: 'file' | 'remove' | 'dependencies' = 'file') {

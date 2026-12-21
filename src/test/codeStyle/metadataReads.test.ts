@@ -2,6 +2,11 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { mock } from 'node:test';
+import { DataClient } from '../../features/codeStyle/workers/dataClient';
+import { RESIDENT_TIMING } from '../../features/metadata/mdSparrowResident';
 import { DataReads } from '../../features/codeStyle/sources/metadata/dataReads';
 import { cachedByFiles, forgetCachedReads } from '../../features/metadata/mdSparrowCache';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
@@ -93,6 +98,73 @@ suite('Code Style: #86 metadata read cache', () => {
 			await fixture.cleanup();
 		}
 	});
+
+	test('#89 A02: drain allows a short read and releases the runtime after exit', async () => {
+		const reads = new DataReads(async () => assert.fail());
+		const runtime = { java: 'unused', jarPath: 'test.jar', javaVersion: 25, releaseTag: 'fixture' };
+		const result = { exitCode: 0, stdout: '', stderr: '' };
+		const release = deferred<void>();
+		reads['pool'].run = async (_, request) => {
+			await release.promise;
+			assert.ok(!request.token?.isCancellationRequested);
+			return result;
+		};
+		const run = () => reads['run'](runtime, ['read-json', '--params', 'fixture']);
+		try {
+			const short = run();
+			const stop = reads.stop('drain');
+			await assert.rejects(run(), { code: 'staleSource' });
+			release.resolve();
+			assert.equal(await short, result);
+			await stop;
+			assert.equal(await run(), result);
+		} finally { release.resolve(); reads.dispose(); }
+	});
+
+	for (const resident of [true, false]) {
+		test('#89 A02: unconfirmed exit blocks repeated replacement, resident=' + resident, async () => {
+			const reads = new DataReads(async () => assert.fail());
+			const started = deferred<void>();
+			let kills = 0, stops = 0;
+			const child = Object.assign(new EventEmitter(), {
+				stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(),
+				kill() { kills++; return false; },
+			});
+			const spawn = mock.method(require('node:child_process'), 'spawn', () => { started.resolve(); return child; });
+			const runtime = { java: 'unused', jarPath: resident ? __filename : __filename + '.absent', javaVersion: 25, releaseTag: 'fixture' };
+			const run = () => reads['run'](runtime, ['read-json', '--params', 'fixture']);
+			let stopped: Promise<void> | undefined;
+			const client: DataClient = Object.assign(Object.create(DataClient.prototype), {
+				published: true, environments: new Map(), environment: { clearRuntime() {} },
+				call(command: { mode: 'now' | 'drain' }) { stops++; return stopped = reads.stop(command.mode); },
+				send() { reads.interrupt(); },
+			});
+			const pending = run();
+			try {
+				await within(started.promise);
+				mock.timers.enable({ apis: ['setTimeout'] });
+				const stop = client['stop'](resident ? 'now' : 'drain');
+				if (!resident) {
+					assert.equal(kills, 0);
+					mock.timers.tick(RESIDENT_TIMING.drainMs);
+					child.emit('error', new Error('kill failed'));
+				}
+				assert.ok(kills > 0);
+				await assert.rejects(run(), { code: 'staleSource' });
+				mock.timers.tick(120_000);
+				await assert.rejects(stop, /не подтвердил/);
+				await assert.rejects(client['stop']('now'), /не подтвердил/);
+				await assert.rejects(client['initialize']('fixture'), /не подтвердил/);
+				assert.equal(stops, 1);
+			} finally {
+				mock.timers.reset();
+				child.emit('close', 1, null);
+				spawn.mock.restore();
+				await Promise.allSettled([pending, stopped]);
+				reads.dispose();
+			}
+		});
+	}
 
 	test('passes UTF-8 read-json, support and cancellation to the low runner and removes its temporary files', async () => {
 		const fixture = await environment();

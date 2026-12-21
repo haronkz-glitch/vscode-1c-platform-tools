@@ -175,8 +175,12 @@ export function serveData() {
 				const project = projects.get(msg.key) ?? stale();
 				const source = sourceInputs(project).paths.roots.find(s => s.key === msg.sourceKey) ?? stale();
 				const slice = await provider.inventory.slice(project, source, msg.revision, token, msg.version);
-				const index = await provider.inventory.get(project, source, msg.version, msg.revision, token);
 				const result: Slice = { version: slice.version, complete: slice.complete, lists: new Map(), names: new Map(), keys: new Map() };
+				if (msg.kinds) {
+					for (const kind of msg.kinds) { result.lists.set(kind, slice.list(kind)); }
+					return result;
+				}
+				const index = await provider.inventory.get(project, source, msg.version, msg.revision, token);
 				for (const [key, item] of index.byKey) {
 					const { kind, fullName } = item.object;
 					if (!result.lists.has(kind)) { result.lists.set(kind, slice.list(kind)); }

@@ -51,7 +51,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		private readonly scheduler: ScanScheduler,
 		onSettingsChanged: (event: SettingsChangedEvent) => void,
 		private readonly modes?: CheckModeProjects,
-		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version?: string) => Promise<InventorySlice>,
+		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version?: string, kinds?: readonly string[]) => Promise<InventorySlice>,
 		private readonly readInputChanged?: (file: string, structural: boolean) => void,
 		sourceWatchChanged?: (projectKey: string, watching: boolean) => void,
 		private readonly editorChanged?: (uri: string, dirty: boolean) => void,
@@ -76,13 +76,11 @@ export class CodeStyleEvents implements vscode.Disposable {
 					if (this.store.tracksUri(id) || roles.target || roles.data) {
 						this.markDirty(id, known, document.uri.fsPath, roles);
 					}
-				} else if (this.store.isDirtyFile(id)) {
-					void this.changedFile(document.uri);
-				}
+				} else { this.documentClean(document.uri, id); }
 			}),
 			vscode.workspace.onDidCloseTextDocument((document) => {
-				if (document.uri.scheme === 'file' && this.store.isDirtyFile(canonicalFileUri(document.uri.toString()))) {
-					void this.changedFile(document.uri);
+				if (!this.disposed && document.uri.scheme === 'file') {
+					this.documentClean(document.uri, canonicalFileUri(document.uri.toString()));
 				}
 			}),
 			vscode.workspace.onDidSaveTextDocument((document) => { void this.changedFile(document.uri, false, true); }),
@@ -163,6 +161,10 @@ export class CodeStyleEvents implements vscode.Disposable {
 		});
 		if (target?.kind === 'bsl') { this.scheduler.revokeBsl?.(targetKeyOf(target.source, 'bsl', file), 'dirtySource'); }
 		this.scheduler.cancelForFile(id);
+	}
+	private documentClean(uri: vscode.Uri, id: string) {
+		if (this.store.isDirtyFile(id)) { void this.changedFile(uri); }
+		else { this.editorChanged?.(id, false); }
 	}
 	private clearDirty(id: string): readonly AffectedPair[] {
 		const change = this.dirty.get(id);
@@ -316,7 +318,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 				}
 				if (confirm || change && this.store.needsInventory(change)) {
 					try {
-						slice = await this.refine(known.project, data, revision, root === id ? version : undefined);
+						slice = await this.refine(known.project, data, revision, root === id ? version : undefined, confirm?.kinds);
 						if (await fileFingerprint(uri.fsPath) !== version || revision !== this.store.inventoryRevision(known.project.key) ||
 							this.projects.owner(uri.fsPath) !== known ||
 							this.store.sourceScope.snapshot(data.projectKey).generation(data.key) !== generation ||

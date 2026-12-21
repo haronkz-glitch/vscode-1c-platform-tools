@@ -901,16 +901,9 @@ suite('Code Style: динамическое управление правила�
 		assert.ok(!controls.some(kind => ['project', 'call'].includes(kind)), JSON.stringify(controls));
 	});
 
-	test('#84: XML, изменённый до запуска Data, требует сохранения', async () => {
-		await open();
-		const file = await a.write('CommonModules/Test.xml', '<CommonModule/>');
-		const xml = vscode.Uri.file(file);
-		const document = await vscode.workspace.openTextDocument(xml);
-		const editor = await vscode.window.showTextDocument(document);
-		try {
-			assert.ok(await editor.edit(edit => edit.insert(new vscode.Position(0, 0), '\n')));
-			assert.ok(document.isDirty);
-			assert.equal(service['data']!['worker'], undefined);
+	for (const disabled of [false, true]) {
+		test('#89: несохранённый XML при запуске Data, источник отключён=' + disabled, async () => {
+			await open();
 			const ruleId = 'dirty-xml';
 			const definition = rule(ruleId, { minPlatformToolsVersion: '0.9.40-rev9',
 				requires: ['readCommonModuleFlags'], check: () => assert.fail('Ожидалось назначение вычислителю') });
@@ -918,29 +911,51 @@ suite('Code Style: динамическое управление правила�
 				async check(ctx) { await ctx.readCommonModuleFlags(); return []; } };`;
 			service.addUserRule(definition, { kind: 'module', path: await a.write(ruleId + '.cjs', script),
 				fingerprint: createHash('sha256').update(script).digest('hex') });
-			const pool = service['pool'];
-			await pool.start();
-			const replies: string[] = [];
-			for (const slot of pool['slots']) {
-				slot.instance!.worker.on('message', (message: WorkerMessage) => {
-					if (message.type !== 'result') { return; }
-					for (const pair of message.pairs) { if (pair.error) { replies.push(pair.error.code); } }
-				});
+			await projects.ready;
+			const settings = service['settings'].safeRead(a.root);
+			if (disabled) {
+				service['events'].applySourceSettings(a.project.key, { ...settings, disabledSources: [a.target.sourceKey] }, a.project);
+				assert.ok(!store.sourceScope.snapshot(a.project.key).enabled(a.target.sourceKey));
 			}
-			const scan = () => service.scanFiles(a.root, [a.target.uri], [ruleId]);
-			const dirty = await scan();
-			assert.deepEqual(dirty.pairs.map(pair => pair.status), ['stale']);
-			assert.deepEqual(replies, ['dirtySource']);
-			const worker = service['data']!['worker'];
-			await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
-			await fs.unlink(file);
-			const absent = await scan();
-			assert.deepEqual(absent.pairs.map(pair => [pair.status, pair.error?.code]), [['completed', undefined]]);
-			assert.equal(service['data']!['worker'], worker);
-		} finally {
-			if (document.isDirty) { await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor'); }
-		}
-	});
+			const file = disabled ? path.join(a.dir, 'Configuration.xml') : await a.write('CommonModules/Test.xml', '<CommonModule/>');
+			const xml = vscode.Uri.file(file);
+			const document = await vscode.workspace.openTextDocument(xml);
+			const editor = await vscode.window.showTextDocument(document);
+			try {
+				assert.ok(await editor.edit(edit => edit.insert(new vscode.Position(0, 0), '\n')));
+				assert.ok(document.isDirty);
+				assert.equal(service['data']!['worker'], undefined);
+				const pool = service['pool'];
+				await pool.start();
+				const replies: string[] = [];
+				for (const slot of pool['slots']) {
+					slot.instance!.worker.on('message', (message: WorkerMessage) => {
+						if (message.type !== 'result') { return; }
+						for (const pair of message.pairs) { if (pair.error) { replies.push(pair.error.code); } }
+					});
+				}
+				const scan = () => service.scanFiles(a.root, [a.target.uri], [ruleId]);
+				if (disabled) {
+					assert.ok(!store.isDirtyFile(identity.canonicalFileUri(xml.toString())));
+					assert.ok(!store.sourceScope.snapshot(a.project.key).enabled(a.target.sourceKey));
+				} else {
+					const dirty = await scan();
+					assert.deepEqual(dirty.pairs.map(pair => pair.status), ['stale']);
+					assert.deepEqual(replies, ['dirtySource']);
+				}
+				const worker = service['data']!['worker'];
+				assert.ok(worker);
+				await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
+				if (disabled) { service['events'].applySourceSettings(a.project.key, settings, a.project); }
+				else { await fs.unlink(file); }
+				const absent = await scan();
+				assert.deepEqual(absent.pairs.map(pair => [pair.status, pair.error?.code]), [['completed', undefined]]);
+				assert.equal(service['data']!['worker'], worker);
+			} finally {
+				if (document.isDirty) { await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor'); }
+			}
+		});
+	}
 
 	test('011-06-0006: одна публикация при переносе, очистке, ошибке и пропуске правила', async () => {
 		await open();

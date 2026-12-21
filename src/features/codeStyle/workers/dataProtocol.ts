@@ -35,7 +35,7 @@ export type Slice = { version: string; complete: boolean; lists: Map<string, Lis
 	names: Map<string, readonly string[]>; keys: Map<string, readonly string[]> };
 export type Command =
 	| { type: 'enumerate'; key: string; selection: Omit<SourceSelection, 'resolved' | 'allowsTarget'>; changes?: SourceSelection['changes'] }
-	| { type: 'slice'; key: string; sourceKey: string; revision: number; version?: string }
+	| { type: 'slice'; key: string; sourceKey: string; revision: number; version?: string; kinds?: readonly string[] }
 	| { type: 'prepare'; operation: Operation; refs: Ref[]; hostIndices: number[] }
 	| { type: 'hostRead'; operation: Operation; ruleId: string; request: SourceRequest }
 	| { type: 'hostFinish'; operationId: number; pairs: Usage[] }

@@ -167,7 +167,7 @@ export class DataClient implements SourceProvider {
 	}
 
 	private async initialize(key: string) {
-		if (this.stopping) { await this.stopping; }
+		while (this.stopping) { await this.stopping; }
 		let pending = this.environments.get(key);
 		if (!pending) {
 			const project = this.projects.get(key);
@@ -193,12 +193,21 @@ export class DataClient implements SourceProvider {
 			if (mode === 'now') { this.send({ type: 'interrupt' }); }
 			return this.stopping;
 		}
-		if (!this.worker || this.failure || !this.published) { return; }
-		this.published = false;
 		this.environment.clearRuntime();
 		this.environments.clear();
-		this.stopping = this.call<undefined>({ type: 'stop', mode }).finally(() => { this.stopping = undefined; });
-		await this.stopping;
+		if (!this.published) { return; }
+		// Only a successful reply releases the runtime, including for subsequent cleanup attempts.
+		let timer: NodeJS.Timeout;
+		const timeout = new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error('Data не подтвердил остановку Java. Замена компонентов заблокирована.')), 90_000);
+		});
+		this.stopping = Promise.race([this.call<undefined>({ type: 'stop', mode }), timeout])
+			.finally(() => clearTimeout(timer))
+			.then(() => {
+				this.published = false;
+				this.stopping = undefined;
+			});
+		return this.stopping;
 	}
 
 	fileChanged(file: string, structural: boolean) { this.send({ type: 'file', file, structural }); }
@@ -265,9 +274,9 @@ export class DataClient implements SourceProvider {
 		return result;
 	}
 
-	async slice(project: ProjectRef, source: SourceRef, revision: number, token: Token, version?: string): Promise<InventorySlice> {
+	async slice(project: ProjectRef, source: SourceRef, revision: number, token: Token, version?: string, kinds?: readonly string[]): Promise<InventorySlice> {
 		this.project(project);
-		const data = await this.call<Slice>({ type: 'slice', key: project.key, sourceKey: source.key, revision, version }, token);
+		const data = await this.call<Slice>({ type: 'slice', key: project.key, sourceKey: source.key, revision, version, kinds }, token);
 		return { version: data.version, complete: data.complete, list: kind => data.lists.get(kind),
 			lookup: (name, key) => (name ? data.names.get(name) : key ? data.keys.get(key) : undefined) ?? [] };
 	}
@@ -275,11 +284,10 @@ export class DataClient implements SourceProvider {
 	async read(): Promise<never> { throw new Error('Чтение метаданных требует контекста задания.'); }
 
 	async dispose() {
-		this.stopHook.dispose();
 		this.environment.dispose();
 		for (const sub of this.watches.values()) { sub.dispose(); }
 		for (const inputs of this.retained.values()) { for (const release of inputs.values()) { release(); } }
-		try { await this.stop('now'); }
+		try { await this.stop('now'); this.stopHook.dispose(); }
 		finally {
 			this.fail(new Error('Сервис метаданных закрыт.'));
 			await this.worker?.terminate();
