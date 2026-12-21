@@ -11,14 +11,14 @@ const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
 const sha = data => createHash('sha256').update(data).digest('hex');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const inputs = ['src/features', 'src/shared', 'package.json', 'package-lock.json', 'src/test/fixtures'];
-const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed|compare --config <local.json> --out <new-directory> [--workers 4|8] [--worktree-sha256 <sha>]';
+const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed|compare|pair --config <local.json> --out <new-directory> [--workers 4|8] [--worktree-sha256 <sha>]';
 
 function options(args) {
 	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out', 'worktree-sha256', 'workers']
 		.map(k => [k, { type: 'string', multiple: true }])) });
 	for (const k of ['mode', 'config', 'out']) assert(values[k]?.length === 1 && values[k][0], usage);
 	const mode = values.mode[0];
-	assert(['simple', 'detailed', 'compare'].includes(mode), usage);
+	assert(['simple', 'detailed', 'compare', 'pair'].includes(mode), usage);
 	const expected = values['worktree-sha256'];
 	if (expected) assert(expected.length === 1 && /^[0-9a-f]{64}$/.test(expected[0]), usage);
 	const count = values.workers ?? ['4'];
@@ -64,7 +64,8 @@ async function bundle(dir, mode) {
 	const worker = path.join(out, 'worker.cjs'), host = path.join(out, 'host.cjs'), dispatcher = path.join(out, 'dispatcher.cjs');
 	const esbuild = require('esbuild');
 	const scenario = await esbuild.transform(read(path.join(__dirname, 'host.cjs')), {
-		minifySyntax: true, define: { PROFILE_DETAILED: String(traced) }
+		minifySyntax: true, define: { PROFILE_DETAILED: String(traced) },
+		...(mode === 'pair' && { sourcemap: 'inline' })
 	});
 	for (const outfile of [worker, host, dispatcher]) {
 		await esbuild.build({
@@ -72,11 +73,13 @@ async function bundle(dir, mode) {
 				{ stdin: { contents: scenario.code, resolveDir: __dirname, sourcefile: 'host.cjs' } }),
 			absWorkingDir: root, outfile, bundle: true, platform: 'node',
 			target: 'node20', format: 'cjs', external: ['vscode'], alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
+			...(mode === 'pair' && { sourcemap: 'external', sourcesContent: false }),
 			plugins: traced ? [probes.plugin] : [],
 			banner: traced ? { js: `require(${JSON.stringify(require.resolve('./trace.cjs'))});` } : {}
 		});
 	}
 	if (traced) probes.verify();
+	if (mode === 'pair') fs.writeFileSync(path.join(out, 'source-lines.json'), JSON.stringify(probes.sourceLines));
 	const code = read(host);
 	for (const pattern of [/\b(MEMORY_LIMIT\w*) = 1e4;[\s\S]*?this\.ready\.size === \1\b/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
 		/batch.length === BSL_ENUMERATION_BATCH_SIZE/]) assert(pattern.test(code), String(pattern));
@@ -86,6 +89,7 @@ async function bundle(dir, mode) {
 async function main({ config, mode, dir, worktree, workers }) {
 	assert.equal(process.cwd(), root, 'Run from the checkout root');
 	const cfg = JSON.parse(read(config));
+	assert(mode !== 'pair' || !cfg.exports74, 'Pair uses independent checksums');
 	assert(mode !== 'compare' || cfg.hot === true, 'Compare requires a full warm-up');
 	assert(cfg.hot === undefined || typeof cfg.hot === 'boolean', 'Expected boolean hot');
 	assert(cfg.sourceNames === undefined || Array.isArray(cfg.sourceNames) && cfg.sourceNames.length > 0 &&
@@ -107,7 +111,8 @@ async function main({ config, mode, dir, worktree, workers }) {
 	const sparrow = execFileSync(cfg.java, ['-jar', cfg.jar, '--version'], { encoding: 'utf8' }).trim();
 	assert(/md-sparrow \d+\.\d+/.test(sparrow) && java, 'Runtime not available');
 	const meta = {
-		format: mode === 'simple' ? 1 : 2, mode, hot: !!cfg.hot, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
+		format: mode === 'simple' ? 1 : 2, mode, hot: mode !== 'pair' && !!cfg.hot, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
+		...(mode === 'pair' && { productRevision: git('log', '-1', '--format=%H', '--', ...inputs) }),
 		worktreeSha256: worktree,
 		bench: sha(JSON.stringify(fs.readdirSync(__dirname).filter(f => f.endsWith('.cjs')).sort()
 			.map(f => [f, sha(fs.readFileSync(path.join(__dirname, f)))]))),
@@ -137,7 +142,8 @@ async function main({ config, mode, dir, worktree, workers }) {
 		extensionTestsEnv: { PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root, workers }) } });
 	assert.equal(git('rev-parse', 'HEAD'), meta.revision, 'HEAD changed during measurement');
 	assert.equal(analysisFingerprint(), worktree, 'Analysis sources changed during measurement');
-	summarize(dir);
+	if (mode === 'pair') require('./pairReport.cjs').report(dir);
+	else summarize(dir);
 }
 
 function summarize(dir) {

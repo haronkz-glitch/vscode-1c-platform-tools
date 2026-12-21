@@ -3,6 +3,7 @@ const ts = require('typescript');
 const fs = require('node:fs');
 const path = require('node:path');
 const dispatchProbes = require('./dispatchProbes.cjs');
+const pairProbes = require('./pairProbes.cjs');
 
 const files = {
 	'core/scanPlanner': ({ before, replace, promise }) => {
@@ -143,11 +144,29 @@ const files = {
 const light = new Set(['core/scanPlanner', 'core/bslProducer', 'workers/dispatcher', 'workers/workerPool',
 	'workers/workerTransport', 'execution/targetRunner', 'execution/targetSources', 'sources/metadata/metadataProvider']);
 
-function transform(file, source, mode = 'detailed') {
+function transform(file, source, mode = 'detailed', lineMap) {
 	let code = source.replaceAll('\r\n', '\n');
+	let origins;
+	if (lineMap) {
+		let line = 1;
+		origins = code.split('').map(char => char === '\n' ? line++ : line);
+	}
+	function edit(start, end, next) {
+		if (origins) {
+			const previous = code.slice(start, end);
+			let front = 0, back = 0;
+			while (front < previous.length && previous[front] === next[front]) front++;
+			while (back < previous.length - front && back < next.length - front &&
+				previous[previous.length - 1 - back] === next[next.length - 1 - back]) back++;
+			origins = origins.slice(0, start + front).concat(
+				Array(next.length - front - back).fill(origins[start + front] ?? 0), origins.slice(end - back));
+		}
+		code = code.slice(0, start) + next + code.slice(end);
+	}
 	const replace = (needle, next) => {
 		if (code.split(needle).length !== 2) throw Error(file + ': missing or ambiguous: ' + needle);
-		code = code.replace(needle, () => next);
+		const at = code.indexOf(needle);
+		edit(at, at + needle.length, next);
 	};
 	const before = (needle, insert) => replace(needle, insert + ' ' + needle);
 	function unique(predicate, name) {
@@ -163,34 +182,45 @@ function transform(file, source, mode = 'detailed') {
 	}
 	function method(name, label) {
 		const { body } = unique(n => (ts.isMethodDeclaration(n) || ts.isFunctionDeclaration(n)) && n.name?.getText() === name, name);
-		code = code.slice(0, body.getStart() + 1) + 'const profileAt = P.time(); try {' +
-			code.slice(body.getStart() + 1, body.end - 1) + '} finally { P.span(' + label + ', profileAt); }' + code.slice(body.end - 1);
+		edit(body.end - 1, body.end - 1, '} finally { P.span(' + label + ', profileAt); }');
+		edit(body.getStart() + 1, body.getStart() + 1, 'const profileAt = P.time(); try {');
 	}
 	function promise(name, label) {
 		const call = unique(n => ts.isCallExpression(n) && n.expression.getText() === name, name);
-		code = code.slice(0, call.getStart()) + `P.wait('${label}', P.time(), ${call.getText()})` + code.slice(call.end);
+		edit(call.end, call.end, ')');
+		edit(call.getStart(), call.getStart(), `P.wait('${label}', P.time(), `);
 	}
 	const edits = { replace, before, method, promise };
-	if (mode === 'detailed' || light.has(file)) files[file]?.(edits);
+	if (mode !== 'compare' || light.has(file)) files[file]?.(edits);
 	dispatchProbes[file]?.(edits);
-	if (mode === 'compare') require('./comparisonProbes.cjs')[file]?.(edits);
+	if (mode === 'compare' || mode === 'pair') require('./comparisonProbes.cjs')[file]?.(edits);
+	if (mode === 'pair') pairProbes[file]?.(edits);
+	if (origins) {
+		lineMap.push(0, origins[0]);
+		for (let i = 0; i < code.length - 1; i++) if (code[i] === '\n') lineMap.push(origins[i + 1]);
+	}
 	return 'const P = globalThis.profile75;\n' + code;
 }
 
 function probes(mode = 'detailed') {
 	const required = new Set([...Object.keys(dispatchProbes), ...(mode === 'detailed' ? Object.keys(files) :
 		[...light, ...Object.keys(require('./comparisonProbes.cjs'))])]);
+	if (mode === 'pair') for (const key of Object.keys(pairProbes)) required.add(key);
+	if (mode === 'pair') for (const key of Object.keys(files)) required.add(key);
+	const sourceLines = {};
 	const missing = new Set(required);
 	const plugin = { name: 'profile', setup(build) {
-		build.onLoad({ filter: /[\\/]features[\\/]codeStyle[\\/].*\.ts$/ }, ({ path: filename }) => {
+		build.onLoad({ filter: /[\\/]features[\\/](codeStyle[\\/].*|metadata[\\/]mdSparrowResident)\.ts$/ }, ({ path: filename }) => {
 			const key = path.relative(path.resolve(__dirname, '../../../features/codeStyle'), filename).replaceAll('\\', '/').slice(0, -3);
 			if (!required.has(key)) return;
-			const contents = transform(key, fs.readFileSync(filename, 'utf8'), mode);
+			const lines = mode === 'pair' ? [] : undefined;
+			const contents = transform(key, fs.readFileSync(filename, 'utf8'), mode, lines);
+			if (lines) sourceLines[key] = lines;
 			missing.delete(key);
 			return { contents, loader: 'ts' };
 		});
 	} };
-	return { plugin, verify() { if (missing.size) throw Error('Missing probes: ' + [...missing]); } };
+	return { plugin, sourceLines, verify() { if (missing.size) throw Error('Missing probes: ' + [...missing]); } };
 }
 
 module.exports = { probes, transform };

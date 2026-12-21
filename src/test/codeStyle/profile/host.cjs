@@ -27,12 +27,52 @@ function digest(name, rows) {
 		const file = name + pass + '-' + i + '.json';
 		if (cfg.exports74 && (!files.delete(file) || !bytes.equals(fs.readFileSync(path.join(cfg.exports74, file))))) identical = false;
 	}
-	const canonicalSha256 = meta.mode === 'compare'
+	const canonicalSha256 = meta.mode === 'compare' || meta.mode === 'pair'
 		? require('./comparison.cjs').canonicalDigest(rows) : undefined;
 	return { canonicalSha256, count: rows.length, sha256: sha.digest('hex'), identical: files.size ? false : identical };
 }
 
+async function measurePair(service, project, probe, firstCommit, resetCommit) {
+	await probe.start(service, vscode, WORKER_COUNT);
+	const capture = async () => {
+		const start = now();
+		const scan = await service.scanProject(project.root);
+		const end = now();
+		return { start: String(start), end: String(end), elapsedMs: Number(end - start) / 1e6,
+			firstMs: firstCommit() ? Number(firstCommit() - start) / 1e6 : null, scan };
+	};
+	const cold = await capture();
+	const results = service.store.results;
+	// Copy pair references at the boundary. Sort and hash the retained issues after both timers.
+	const coldResults = Object.assign(Object.create(Object.getPrototypeOf(results)), results, { pairs: new Map(results.pairs) });
+	resetCommit();
+	const hot = await capture();
+	const diagnostics = await probe.stop();
+	return {
+		diagnostics,
+		passes: [cold, hot].map(({ scan, ...bounds }, index) => ({
+			...bounds, id: index ? 'hot' : 'cold',
+			result: {
+				status: scan.status, errors: scan.errors.length, targets: scan.actualTargets.length,
+				errorCodes: [...new Set(scan.errors.map(error => error.code))],
+				unchecked: scan.pairs.filter(pair => pair.unchecked?.length).length,
+				pairs: digest('allPairs', scan.pairs),
+				issues: digest('issues', (index ? results : coldResults).getIssues({ projectKey: project.key, status: 'current' })),
+				rules: scan.selectedRules.length, sources: scan.inventorySources.length, checkMode: scan.checkMode
+			}
+		}))
+	};
+}
+
 exports.run = async () => {
+	if (meta.mode === 'pair') {
+		await globalThis.profile75.preflight();
+		if (process.report) {
+			process.report.directory = dir;
+			process.report.excludeEnv = true;
+			process.report.reportOnFatalError = true;
+		}
+	}
 	const project = await projectByExplicitRoot(cfg.project);
 	const sources = sourceRoots(project);
 	const selected = (cfg.sourceNames ?? ['CF', 'AS', 'ОсновныеДоработки']).map((name, index) => {
@@ -42,7 +82,7 @@ exports.run = async () => {
 		return matches[0];
 	});
 	const fingerprint = () => require('./comparison.cjs').corpusDigest(selected.map(source => source.root));
-	if (meta.mode === 'compare') meta.corpusSha256 = fingerprint();
+	if (meta.mode === 'compare' || meta.mode === 'pair') meta.corpusSha256 = fingerprint();
 	const storage = vscode.Uri.file(path.join(dir, 'storage'));
 	fs.mkdirSync(storage.fsPath);
 	assert.deepEqual(fs.readdirSync(storage.fsPath), []);
@@ -88,6 +128,7 @@ exports.run = async () => {
 			assert.deepEqual(new Set(selected.map(s => s.key)), new Set(baseline.inventorySources));
 		}
 		meta.environment.hostNode = process.version;
+		meta.environment.v8 = process.versions.v8;
 		meta.environment.vscode = vscode.version;
 		meta.parameters = { workers, window: settings.maxConcurrency, batch: 16, cache: 10000,
 			rules: service.listRules().length, sources: selected.length, checkMode, scanOnSave: settings.scanOnSave };
@@ -96,6 +137,12 @@ exports.run = async () => {
 		assert(!scheduler.sequence && !scheduler.jobs.size && !scheduler.pending.size && !scheduler.preparing.size &&
 			!first && !pool.starting && !pool.nextTask && !fs.existsSync(path.join(storage.fsPath, 'md-sparrow-cache')) &&
 			!fs.existsSync(path.join(storage.fsPath, 'code-style', 'metadata-inventory')), 'Unexpected warm-up');
+		if (meta.mode === 'pair') {
+			const measured = await measurePair(service, project, probe, () => first, () => { first = undefined; });
+			assert.equal(fingerprint(), meta.corpusSha256, 'Corpus changed during measurement');
+			fs.writeFileSync(path.join(dir, 'pair.json'), JSON.stringify({ ...meta, ...measured }));
+			return;
+		}
 		if (meta.hot) {
 			const coldStart = now();
 			const warm = await service.scanProject(project.root);

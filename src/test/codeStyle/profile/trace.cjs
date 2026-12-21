@@ -8,14 +8,19 @@ const { observeHost } = require('./diagnostics.cjs');
 const dir = process.env.PROFILE_DIR;
 const { hot, mode } = JSON.parse(process.env.PROFILE_CONFIG).meta;
 const compare = mode === 'compare';
-const threadCpu = compare && require('./comparison.cjs').cpuSampler(process.threadCpuUsage, time);
+const pair = mode === 'pair';
+const born = pair ? time() : undefined;
+const packed = pair && require('./packedRows.cjs');
+const pairProbe = pair && require('./pairTrace.cjs').recorder();
+const threadCpu = (compare || pair) && require('./comparison.cjs').cpuSampler(process.threadCpuUsage, time);
 const initiallyActive = !hot || process.env.PROFILE75_ACTIVE === '1';
 const id = isMainThread ? 0 : workerData?.role === 'data' ? -2 : workerData?.workerInstanceId ?? -1;
 const channel = new BroadcastChannel('profile-' + process.pid);
 const cpu = !compare && new Session();
+const clock = {};
 const delay = isMainThread && monitorEventLoopDelay({ resolution: 20 });
-const events = [], spans = [], groups = [], layers = [], counters = {};
-const dispatch = [];
+const events = [], spans = pair ? new packed.PackedRows() : [], groups = [], layers = [], counters = {};
+const dispatch = pair ? new packed.PackedRows() : [];
 const dispatchProbe = recorder(dispatch, initiallyActive);
 let hostObserver;
 let active = initiallyActive;
@@ -27,8 +32,14 @@ function post(method, params = {}) {
 	return new Promise((resolve, reject) => cpu.post('Profiler.' + method, params, (error, data) => error ? reject(error) : resolve(data)));
 }
 async function sampling() {
-	if (compare) { threadCpu.start(); return; }
+	if (threadCpu) threadCpu.start();
+	if (compare) return;
 	cpu.connect();
+	if (pair) {
+		pairProbe.start();
+		require('./pairTrace.cjs').startProfile(cpu, clock);
+		return;
+	}
 	await post('enable');
 	await post('setSamplingInterval', { interval: 5000 });
 	await post('start');
@@ -36,13 +47,22 @@ async function sampling() {
 async function finish(started = true) {
 	let profile;
 	if (compare) threadCpu.stop();
+	if (pair) threadCpu.stop();
 	if (started && !compare) {
-		({ profile } = await post('stop'));
+		clock.stopBefore = time();
+		try { ({ profile } = await post('stop')); }
+		finally { clock.stopAfter = time(); }
 		cpu.disconnect();
 	}
-	fs.writeFileSync(path.join(dir, 'thread-' + id + '.json'), JSON.stringify({
-		events, spans, groups, layers, counters, profile, dispatch, traceVersion, threadCpu: threadCpu ? threadCpu.data : undefined
-	}));
+	const extra = pair ? await pairProbe.stop(born, clock, profile) : undefined;
+	if (pair) profile = extra.profile;
+	const file = path.join(dir, 'thread-' + id + '.json');
+	const data = {
+		events, spans, groups: pair ? [] : groups, layers: pair ? [] : layers, counters, profile, dispatch, traceVersion, threadCpu: threadCpu ? threadCpu.data : undefined,
+		pair: extra?.data
+	};
+	if (pair) packed.writeTrace(file, data);
+	else fs.writeFileSync(file, JSON.stringify(data));
 }
 function reset() {
 	active = true;
@@ -58,6 +78,7 @@ function reset() {
 }
 if (!isMainThread) {
 	let started = initiallyActive ? sampling() : undefined;
+	started?.catch(() => {});
 	channel.onmessage = async ({ data }) => {
 		// Workers also receive each other's acknowledgements.
 		if (data !== 'start' && data !== 'stop') return;
@@ -72,7 +93,7 @@ if (!isMainThread) {
 			await started;
 			await finish(started != null);
 			channel.postMessage({ id });
-		} catch (e) { channel.postMessage({ error: String(e) }); }
+		} catch (e) { channel.postMessage({ id, error: String(e) }); }
 		finally { if (data === 'stop') channel.close(); }
 	};
 	channel.unref();
@@ -110,19 +131,26 @@ function watchCommit(service, vscode) {
 }
 
 let timer, heap = 0, rss = 0;
-const workers = new Set([-1]);
+const workers = new Set(pair ? [-2, -1] : [-1]);
+const collectionErrors = [];
 let acknowledge;
 function signal(command) {
 	const pending = new Set(workers);
 	return new Promise((resolve, reject) => {
 		if (!pending.size) return resolve();
-		const timeout = setTimeout(() => reject(Error('Missing Worker acknowledgement: ' + [...pending])), 60000);
+		const timeout = setTimeout(() => {
+			const message = 'Missing Worker acknowledgement: ' + [...pending];
+			acknowledge = undefined;
+			if (pair) { collectionErrors.push(message); resolve(); }
+			else reject(Error(message));
+		}, 60000);
 		acknowledge = id => {
 			pending.delete(id);
 			if (!pending.size) { clearTimeout(timeout); acknowledge = undefined; resolve(); }
 		};
 		channel.onmessage = ({ data }) => {
-			if (data.error) { clearTimeout(timeout); reject(Error(data.error)); return; }
+			if (data.error && pair) collectionErrors.push('Worker profile failure: ' + data.id);
+			else if (data.error) { clearTimeout(timeout); reject(Error(data.error)); return; }
 			acknowledge?.(data.id);
 		};
 		channel.postMessage(command);
@@ -135,6 +163,7 @@ function sample() {
 }
 globalThis.profile75 = {
 	...dispatchProbe,
+	...(pair && pairProbe.probes),
 	time, span, count,
 	analysis(label, compute) {
 		const at = time();
@@ -156,9 +185,10 @@ globalThis.profile75 = {
 		}
 	},
 	peak(name, value) { counters[name] = Math.max(counters[name] ?? 0, value); },
-	mark(name) { events.push([name, time()]); },
+	mark(name) { if (!pair) events.push([name, time()]); },
 	msg(name, msg, rule, kind, request = msg.requestId) {
 		if (name === 'ready') workers.add(msg.workerInstanceId);
+		if (pair) return;
 		events.push([name, time(), msg.workerInstanceId, msg.taskId, request, rule, kind]);
 	},
 	workerExit(identity) {
@@ -168,8 +198,9 @@ globalThis.profile75 = {
 	async wait(name, at, promise) {
 		try { return await promise; } finally { span(name, at); }
 	},
-	group(version, section, prepared, returned) { groups.push([version, section, prepared, returned]); },
+	group(version, section, prepared, returned) { if (!pair) groups.push([version, section, prepared, returned]); },
 	layers(item, group, used) {
+		if (pair) return;
 		layers.push(group ? group.layers.filter((v, i) => !i || used.has(v.item.object.targetKey))
 			.map(v => [v.item.object.targetKey, v.version]) : [[item.object.targetKey]]);
 	},
@@ -192,19 +223,20 @@ globalThis.profile75 = {
 			await signal('start');
 			process.env.PROFILE75_ACTIVE = '1';
 		}
-		if (!compare) watchCommit(service, vscode);
+		if (!compare && !pair) watchCommit(service, vscode);
 		await sampling();
 		delay.enable();
 		sample();
 		timer = setInterval(sample, 250);
-		hostObserver = observeHost();
+		if (!pair) hostObserver = observeHost();
 	},
 	async stop() {
 		clearInterval(timer);
 		delay.disable();
 		sample();
-		const [hostTimeline] = await Promise.all([hostObserver.stop(), signal('stop'), finish()]);
-		return { heap, rss, loopP95Ms: delay.percentile(95) / 1e6, loopMaxMs: delay.max / 1e6, hostTimeline };
+		const [hostTimeline] = await Promise.all([hostObserver?.stop(), signal('stop'), finish()]);
+		return { heap, rss, loopP95Ms: delay.percentile(95) / 1e6, loopMaxMs: delay.max / 1e6, hostTimeline,
+			...(pair && { collectionErrors }) };
 	},
 	dispose() {
 		clearInterval(timer);
