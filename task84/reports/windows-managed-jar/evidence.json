@@ -1,0 +1,8 @@
+{
+  "windows": "win32",
+  "action": "jar",
+  "dataWorkerRetained": true,
+  "managedFileRemoved": true,
+  "targets": 12,
+  "authorConcurrentOutcome": 0
+}

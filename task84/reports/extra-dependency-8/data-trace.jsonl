@@ -1,0 +1,10 @@
+{"kind": "anon-04033", "value": {"request": {"kind": "anon-04034"}, "value": {"uris": ["anon-04035", "anon-00041"]}}}
+{"kind": "anon-04036", "value": "anon-04037"}
+{"kind": "anon-04038", "value": {"args": ["anon-04039", "anon-04040", "anon-04041"], "result": {"exitCode": 0, "stdout": "anon-04042", "stderr": "anon-04043"}}}
+{"kind": "anon-04038", "value": {"args": ["anon-04039", "anon-04040", "anon-04044"], "result": {"exitCode": 0, "stdout": "anon-04045", "stderr": "anon-04043"}}}
+{"kind": "anon-04033", "value": {"request": {"kind": "anon-04034"}, "value": {"uris": ["anon-04035", "anon-00041"]}}}
+{"kind": "anon-04038", "value": {"args": ["anon-04039", "anon-04040", "anon-04046"], "result": {"exitCode": 0, "stdout": "anon-04045", "stderr": "anon-04043"}}}
+{"kind": "anon-04038", "value": {"args": ["anon-04039", "anon-04040", "anon-04047"], "result": {"exitCode": 0, "stdout": "anon-04048", "stderr": "anon-04043"}}}
+{"kind": "anon-04036", "value": "anon-04037"}
+{"kind": "anon-04038", "value": {"args": ["anon-04039", "anon-04040", "anon-04049"], "result": {"exitCode": 0, "stdout": "anon-04045", "stderr": "anon-04043"}}}
+{"kind": "anon-04033", "value": {"request": {"kind": "anon-04034"}, "value": {"flags": {"clientManagedApplication": true, "clientOrdinaryApplication": false, "server": true, "externalConnection": false}, "uris": ["anon-04035", "anon-00041"]}}}

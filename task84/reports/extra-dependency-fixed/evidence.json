@@ -1,0 +1,118 @@
+{
+  "scenario": "dependency",
+  "events": [
+    {
+      "scheduler": "anon-00010",
+      "args": [
+        "anon-00063"
+      ],
+      "stack": [
+        "anon-00064",
+        "anon-00065",
+        "anon-00014",
+        "anon-00066"
+      ]
+    },
+    {
+      "registeredBeforeStat": true,
+      "absentConfirmed": true
+    },
+    {
+      "scheduler": "anon-00010",
+      "args": [
+        "anon-00063",
+        "anon-00067",
+        null,
+        [
+          "metadata"
+        ],
+        [
+          "anon-00068"
+        ]
+      ],
+      "stack": [
+        "anon-00069",
+        "anon-00070",
+        "anon-00071"
+      ]
+    },
+    {
+      "dependencyAppeared": true,
+      "knownHostGeneration": 1
+    },
+    {
+      "scheduler": "anon-00021",
+      "args": [
+        "anon-00063",
+        [
+          {
+            "ruleId": "anon-00022",
+            "targetKey": "anon-00072"
+          }
+        ],
+        "anon-00068"
+      ],
+      "stack": [
+        "anon-00073",
+        "anon-00074",
+        "anon-00075",
+        "anon-00076"
+      ]
+    },
+    {
+      "runId": "anon-00028",
+      "mode": "partial",
+      "status": "partial",
+      "pairs": [
+        [
+          "anon-00022",
+          "stale"
+        ],
+        [
+          "anon-00029",
+          "completed"
+        ]
+      ]
+    },
+    {
+      "runId": "anon-00030",
+      "mode": "partial",
+      "status": "stale",
+      "pairs": [
+        [
+          "anon-00022",
+          "stale"
+        ]
+      ]
+    },
+    {
+      "runId": "anon-00051",
+      "mode": "partial",
+      "status": "completed",
+      "pairs": [
+        [
+          "anon-00052",
+          "completed"
+        ],
+        [
+          "anon-00053",
+          "anon-00054"
+        ],
+        [
+          "anon-00055",
+          "anon-00054"
+        ]
+      ]
+    }
+  ],
+  "initialPairs": [
+    [
+      "anon-00022",
+      "stale"
+    ],
+    [
+      "anon-00029",
+      "completed"
+    ]
+  ]
+}

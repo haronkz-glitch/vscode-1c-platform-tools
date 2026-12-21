@@ -1,0 +1,245 @@
+{
+  "scenario": "dependency",
+  "events": [
+    {
+      "scheduler": "anon-00010",
+      "args": [
+        "anon-00077"
+      ],
+      "stack": [
+        "anon-00078",
+        "anon-00079",
+        "anon-00014",
+        "anon-00080"
+      ]
+    },
+    {
+      "registeredBeforeStat": true,
+      "absentConfirmed": true
+    },
+    {
+      "scheduler": "anon-00010",
+      "args": [
+        "anon-00077",
+        "anon-00081",
+        null,
+        [
+          "metadata"
+        ],
+        [
+          "anon-00082"
+        ]
+      ],
+      "stack": [
+        "anon-00083",
+        "anon-00084",
+        "anon-00085"
+      ]
+    },
+    {
+      "dependencyAppeared": true,
+      "knownHostGeneration": 1
+    },
+    {
+      "scheduler": "anon-00021",
+      "args": [
+        "anon-00077",
+        [
+          {
+            "ruleId": "anon-00022",
+            "targetKey": "anon-00086"
+          }
+        ],
+        "anon-00082"
+      ],
+      "stack": [
+        "anon-00087",
+        "anon-00088",
+        "anon-00089",
+        "anon-00090"
+      ]
+    },
+    {
+      "runId": "anon-00028",
+      "mode": "partial",
+      "status": "partial",
+      "errors": [],
+      "reasonByPair": [
+        [
+          "anon-00022",
+          null,
+          null
+        ],
+        [
+          "anon-00029",
+          null,
+          null
+        ]
+      ],
+      "pairs": [
+        [
+          "anon-00022",
+          "stale"
+        ],
+        [
+          "anon-00029",
+          "completed"
+        ]
+      ]
+    },
+    {
+      "runId": "anon-00030",
+      "mode": "partial",
+      "status": "completed",
+      "errors": [],
+      "reasonByPair": [
+        [
+          "anon-00022",
+          null,
+          null
+        ]
+      ],
+      "pairs": [
+        [
+          "anon-00022",
+          "completed"
+        ]
+      ]
+    },
+    {
+      "runId": "anon-00051",
+      "mode": "partial",
+      "status": "completed",
+      "errors": [],
+      "reasonByPair": [
+        [
+          "anon-00052",
+          null,
+          null
+        ],
+        [
+          "anon-00053",
+          null,
+          null
+        ],
+        [
+          "anon-00055",
+          null,
+          null
+        ]
+      ],
+      "pairs": [
+        [
+          "anon-00052",
+          "completed"
+        ],
+        [
+          "anon-00053",
+          "anon-00054"
+        ],
+        [
+          "anon-00055",
+          "anon-00054"
+        ]
+      ]
+    }
+  ],
+  "initialPairs": [
+    [
+      "anon-00022",
+      "stale"
+    ],
+    [
+      "anon-00029",
+      "completed"
+    ]
+  ],
+  "parallelMetadataCompleted": true,
+  "physicalCommonModuleReads": 1,
+  "publications": [
+    [],
+    [
+      [
+        "anon-00029",
+        "neighbor"
+      ]
+    ],
+    [
+      [
+        "anon-00022",
+        "present"
+      ],
+      [
+        "anon-00029",
+        "neighbor"
+      ]
+    ],
+    [
+      [
+        "anon-00022",
+        "present"
+      ],
+      [
+        "anon-00029",
+        "neighbor"
+      ]
+    ]
+  ],
+  "finalWitnesses": [
+    {
+      "message": "present",
+      "location": {
+        "uri": "anon-00091",
+        "range": {
+          "start": {
+            "line": 0,
+            "character": 0
+          },
+          "end": {
+            "line": 0,
+            "character": 1
+          }
+        }
+      },
+      "id": "anon-00092",
+      "ruleId": "anon-00022",
+      "area": "bsl",
+      "category": "anon-00033",
+      "severity": "warning",
+      "projectKey": "anon-00093",
+      "sourceKey": "anon-00082",
+      "targetKey": "anon-00086",
+      "sourceKind": "bsl",
+      "sourceVersion": "anon-00094"
+    },
+    {
+      "message": "neighbor",
+      "location": {
+        "uri": "anon-00091",
+        "range": {
+          "start": {
+            "line": 0,
+            "character": 0
+          },
+          "end": {
+            "line": 0,
+            "character": 1
+          }
+        }
+      },
+      "id": "anon-00095",
+      "ruleId": "anon-00029",
+      "area": "bsl",
+      "category": "anon-00033",
+      "severity": "warning",
+      "projectKey": "anon-00093",
+      "sourceKey": "anon-00082",
+      "targetKey": "anon-00086",
+      "sourceKind": "bsl",
+      "sourceVersion": "anon-00094"
+    }
+  ],
+  "oldAExcluded": true,
+  "singleRepeatOnlyA": true,
+  "passed": true
+}

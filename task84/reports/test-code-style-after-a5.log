@@ -1,0 +1,13 @@
+> 1c-platform-tools@0.9.40-rev13 test:code-style
+  1403 passing (52s)
+  45 pending
+  20 passing (25s)
+  2 pending
+ℹ tests 59
+ℹ suites 0
+ℹ pass 59
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15175.9607

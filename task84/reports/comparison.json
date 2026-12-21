@@ -1,0 +1,216 @@
+{
+  "integrity": {
+    "mode": true,
+    "hot": true,
+    "corpus": true,
+    "environment": true,
+    "parameters": true,
+    "settingsSha256": true,
+    "rulesSha256": true,
+    "result.status": true,
+    "result.targets": true,
+    "result.unchecked": true,
+    "result.rules": true,
+    "result.sources": true,
+    "result.checkMode": true,
+    "result.errors": true,
+    "result.errorDetails": true,
+    "result.pairs": true,
+    "result.issues": true,
+    "uncheckedComposition": true,
+    "errorComposition": true,
+    "corpusFingerprint": true
+  },
+  "before": {
+    "revision": "78dc2067e2d34dc77370d6b8857b9ea80ef582d4",
+    "bench": "dce8bf52b75bff6b17c71aaca2e88a8a7deab6d266fd5f328c855572f9ef6214",
+    "bundleSha256": "832def48d5d96f8aea79a746216ef25c6a89de16e77a3fc637436644e11068ac",
+    "elapsedMs": 49518.7726,
+    "result": {
+      "status": "partial",
+      "errors": 0,
+      "targets": 18891,
+      "unchecked": 4489,
+      "errorDetails": [],
+      "pairs": {
+        "count": 168430,
+        "sha256": "051ace23c74497cdd22bb1afe90fd1b4a72856e615c396ac0ef67ad94150eb52",
+        "identical": null
+      },
+      "issues": {
+        "count": 574522,
+        "sha256": "05df49a20190c295316d67c2051d9c7b231d25d342dd1861ea6e6f69f3c77741",
+        "identical": null
+      },
+      "rules": 18,
+      "sources": 3,
+      "checkMode": "all"
+    },
+    "warmupMatches": true,
+    "delivery": {
+      "matched": 55197,
+      "unmatched": 0,
+      "incomplete": {},
+      "sum": 37580.564974308014,
+      "union": 22112.288076877594,
+      "p50": 0.21040010452270508,
+      "p95": 2.8498001098632812,
+      "p99": 6.42140007019043,
+      "max": 56.55440044403076,
+      "tailOverlap": {
+        "timer": 584.0754008293152,
+        "gc": 771.2164354324341
+      }
+    },
+    "route": {
+      "metadataViaHost": 55197,
+      "metadataFromBsl": 48861,
+      "metadataPreparedOnHost": 3625,
+      "metadataDirectAssignments": null,
+      "dispatcherAssignments": 12276,
+      "directAssignments": 0,
+      "bslBatches": 541,
+      "admissionLimits": [
+        12
+      ],
+      "sourceRequests": 55266,
+      "sourceResponses": 55266,
+      "sourceRoundTrips": 55266,
+      "results": 12276,
+      "requestData": "Worker↔Host",
+      "resultData": "Worker→Host",
+      "initialDispatcher": "idle",
+      "intermediateResponses": 0,
+      "verified": true
+    },
+    "unavailableThreads": [],
+    "window": {
+      "peak": 12,
+      "initialWorkers": 4
+    },
+    "counters": {
+      "rights.shared": 0,
+      "query.shared": 0,
+      "query.sharedTypes": 0,
+      "rights.cached": 935,
+      "query.cached": 10932,
+      "query.bypass": 98,
+      "composition.lookup": 44237,
+      "composition.build": 1,
+      "inventory.lookup": 445,
+      "inventory.build": 5,
+      "metadata.cache.lookup": 29766,
+      "metadata.cache.hit": 29052,
+      "metadata.cache.load": 714,
+      "rights.loader": 0,
+      "query.loader": 0
+    },
+    "transportCalls": 812,
+    "peakHeap": 2415058880,
+    "peakRss": 3715620864
+  },
+  "after": {
+    "revision": "78dc2067e2d34dc77370d6b8857b9ea80ef582d4",
+    "worktreeSha256": "071362d7f96ebae425141a6a7ff9ed3773eff7864870206160d8c1b0ba125fb1",
+    "bench": "210e9328fa31d48d625e8063d36c41b959c31b786169c6db1ec62f485fdd3cd1",
+    "bundleSha256": "05780036898e7952cad63810eb40409513386935a97c9ccfb6754ca91b067983",
+    "elapsedMs": 44207.927,
+    "result": {
+      "status": "partial",
+      "errors": 0,
+      "targets": 18891,
+      "unchecked": 4489,
+      "errorDetails": [],
+      "pairs": {
+        "count": 168430,
+        "sha256": "051ace23c74497cdd22bb1afe90fd1b4a72856e615c396ac0ef67ad94150eb52",
+        "identical": null
+      },
+      "issues": {
+        "count": 574522,
+        "sha256": "05df49a20190c295316d67c2051d9c7b231d25d342dd1861ea6e6f69f3c77741",
+        "identical": null
+      },
+      "rules": 18,
+      "sources": 3,
+      "checkMode": "all"
+    },
+    "warmupMatches": true,
+    "delivery": {
+      "matched": 55197,
+      "unmatched": 0,
+      "incomplete": {},
+      "sum": 14134.02987575531,
+      "union": 9852.571365356445,
+      "p50": 0.04140043258666992,
+      "p95": 1.1353998184204102,
+      "p99": 2.755499839782715,
+      "max": 34.37790012359619,
+      "tailOverlap": {
+        "timer": 311.0362033843994,
+        "gc": 97.5945029258728
+      }
+    },
+    "route": {
+      "metadataViaHost": 0,
+      "metadataViaData": 55197,
+      "metadataFromBsl": 48861,
+      "metadataPreparedOnHost": 0,
+      "metadataDirectAssignments": 3625,
+      "metadataPayloads": {
+        "sent": 3625,
+        "received": 3625,
+        "accepted": 3625,
+        "assigned": 3625,
+        "duplicateSends": 0,
+        "duplicateReceives": 0
+      },
+      "dispatcherAssignments": 12276,
+      "directAssignments": 0,
+      "bslBatches": 541,
+      "admissionLimits": [
+        12
+      ],
+      "sourceRequests": 55266,
+      "sourceResponses": 55266,
+      "sourceRoundTrips": 55266,
+      "results": 12276,
+      "requestData": "Worker↔Host, Worker↔Data",
+      "resultData": "Worker→Host",
+      "initialDispatcher": "idle",
+      "intermediateResponses": 0,
+      "verified": true
+    },
+    "unavailableThreads": [],
+    "window": {
+      "peak": 12,
+      "initialWorkers": 4
+    },
+    "counters": {
+      "rights.shared": 0,
+      "query.shared": 0,
+      "query.sharedTypes": 0,
+      "rights.cached": 935,
+      "query.cached": 10932,
+      "query.bypass": 98,
+      "data.java.warmResidentLaunch": 1,
+      "data.java.warmOneShotLaunch": 0,
+      "data.control.warmInitialize": 1,
+      "data.dispatcher.authorize": 4038,
+      "composition.lookup": 44237,
+      "composition.build": 1,
+      "inventory.lookup": 445,
+      "inventory.build": 5,
+      "metadata.cache.lookup": 29766,
+      "metadata.cache.hit": 29052,
+      "data.compute.receipt": 6436,
+      "metadata.cache.load": 714,
+      "rights.loader": 0,
+      "query.loader": 0
+    },
+    "transportCalls": 812,
+    "peakHeap": 2026030912,
+    "peakRss": 3904966656
+  },
+  "wallDifferenceMs": -5310.845599999993
+}

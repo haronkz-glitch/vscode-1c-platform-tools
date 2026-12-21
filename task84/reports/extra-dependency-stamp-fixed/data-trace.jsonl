@@ -1,0 +1,6 @@
+{"kind": "anon-04033", "value": {"request": {"kind": "anon-04034"}, "value": {"uris": ["anon-04074", "anon-00100"]}}}
+{"kind": "anon-04036", "value": "anon-04075"}
+{"kind": "anon-04038", "value": {"args": ["anon-04039", "anon-04040", "anon-04076"], "result": {"exitCode": 0, "stdout": "anon-04077", "stderr": "anon-04043"}}}
+{"kind": "anon-04038", "value": {"args": ["anon-04039", "anon-04040", "anon-04078"], "result": {"exitCode": 0, "stdout": "anon-04045", "stderr": "anon-04043"}}}
+{"kind": "anon-04033", "value": {"request": {"kind": "anon-04034"}, "value": {"flags": {"clientManagedApplication": true, "clientOrdinaryApplication": false, "server": true, "externalConnection": false}, "uris": ["anon-04074", "anon-00100"]}}}
+{"kind": "anon-04038", "value": {"args": ["anon-04039", "anon-04040", "anon-04079"], "result": {"exitCode": 0, "stdout": "anon-04048", "stderr": "anon-04043"}}}

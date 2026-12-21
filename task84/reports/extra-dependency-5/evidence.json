@@ -1,0 +1,172 @@
+{
+  "scenario": "dependency",
+  "events": [
+    {
+      "scheduler": "anon-00010",
+      "args": [
+        "anon-00011"
+      ],
+      "stack": [
+        "anon-00012",
+        "anon-00013",
+        "anon-00014",
+        "anon-00015"
+      ]
+    },
+    {
+      "registeredBeforeStat": true,
+      "absentConfirmed": true
+    },
+    {
+      "scheduler": "anon-00010",
+      "args": [
+        "anon-00011",
+        "anon-00016",
+        null,
+        [
+          "metadata"
+        ],
+        [
+          "anon-00017"
+        ]
+      ],
+      "stack": [
+        "anon-00018",
+        "anon-00019",
+        "anon-00020"
+      ]
+    },
+    {
+      "dependencyAppeared": true,
+      "knownHostGeneration": 1
+    },
+    {
+      "scheduler": "anon-00021",
+      "args": [
+        "anon-00011",
+        [
+          {
+            "ruleId": "anon-00022",
+            "targetKey": "anon-00023"
+          }
+        ],
+        "anon-00017"
+      ],
+      "stack": [
+        "anon-00024",
+        "anon-00025",
+        "anon-00026",
+        "anon-00027"
+      ]
+    },
+    {
+      "runId": "anon-00028",
+      "mode": "partial",
+      "status": "partial",
+      "pairs": [
+        [
+          "anon-00022",
+          "stale"
+        ],
+        [
+          "anon-00029",
+          "completed"
+        ]
+      ]
+    },
+    {
+      "runId": "anon-00030",
+      "mode": "partial",
+      "status": "completed",
+      "pairs": [
+        [
+          "anon-00022",
+          "completed"
+        ]
+      ]
+    }
+  ],
+  "initialPairs": [
+    [
+      "anon-00022",
+      "stale"
+    ],
+    [
+      "anon-00029",
+      "completed"
+    ]
+  ],
+  "publications": [
+    [],
+    [
+      [
+        "anon-00029",
+        "neighbor"
+      ]
+    ],
+    [
+      [
+        "anon-00022",
+        "old"
+      ],
+      [
+        "anon-00029",
+        "neighbor"
+      ]
+    ]
+  ],
+  "finalWitnesses": [
+    {
+      "message": "old",
+      "location": {
+        "uri": "anon-00031",
+        "range": {
+          "start": {
+            "line": 0,
+            "character": 0
+          },
+          "end": {
+            "line": 0,
+            "character": 1
+          }
+        }
+      },
+      "id": "anon-00032",
+      "ruleId": "anon-00022",
+      "area": "bsl",
+      "category": "anon-00033",
+      "severity": "warning",
+      "projectKey": "anon-00034",
+      "sourceKey": "anon-00017",
+      "targetKey": "anon-00023",
+      "sourceKind": "bsl",
+      "sourceVersion": "anon-00035"
+    },
+    {
+      "message": "neighbor",
+      "location": {
+        "uri": "anon-00031",
+        "range": {
+          "start": {
+            "line": 0,
+            "character": 0
+          },
+          "end": {
+            "line": 0,
+            "character": 1
+          }
+        }
+      },
+      "id": "anon-00036",
+      "ruleId": "anon-00029",
+      "area": "bsl",
+      "category": "anon-00033",
+      "severity": "warning",
+      "projectKey": "anon-00034",
+      "sourceKey": "anon-00017",
+      "targetKey": "anon-00023",
+      "sourceKind": "bsl",
+      "sourceVersion": "anon-00035"
+    }
+  ]
+}

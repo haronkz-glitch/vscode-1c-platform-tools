@@ -1,0 +1,196 @@
+{
+  "scenario": "dependency",
+  "events": [
+    {
+      "scheduler": "anon-00010",
+      "args": [
+        "anon-00096"
+      ],
+      "stack": [
+        "anon-00097",
+        "anon-00098",
+        "anon-00014",
+        "anon-00099"
+      ]
+    },
+    {
+      "registeredBeforeStat": true,
+      "absentConfirmed": true
+    },
+    {
+      "scheduler": "anon-00010",
+      "args": [
+        "anon-00096",
+        "anon-00100",
+        null,
+        [
+          "metadata"
+        ],
+        [
+          "anon-00101"
+        ]
+      ],
+      "stack": [
+        "anon-00102",
+        "anon-00103",
+        "anon-00104"
+      ]
+    },
+    {
+      "dependencyAppeared": true,
+      "knownHostGeneration": 1
+    },
+    {
+      "scheduler": "anon-00021",
+      "args": [
+        "anon-00096",
+        [
+          {
+            "ruleId": "anon-00022",
+            "targetKey": "anon-00105"
+          }
+        ],
+        "anon-00101"
+      ],
+      "stack": [
+        "anon-00106",
+        "anon-00107",
+        "anon-00108",
+        "anon-00109"
+      ]
+    },
+    {
+      "runId": "anon-00028",
+      "mode": "partial",
+      "status": "partial",
+      "errors": [],
+      "reasonByPair": [
+        [
+          "anon-00022",
+          null,
+          null
+        ],
+        [
+          "anon-00029",
+          null,
+          null
+        ]
+      ],
+      "pairs": [
+        [
+          "anon-00022",
+          "stale"
+        ],
+        [
+          "anon-00029",
+          "completed"
+        ]
+      ]
+    },
+    {
+      "runId": "anon-00030",
+      "mode": "partial",
+      "status": "completed",
+      "errors": [],
+      "reasonByPair": [
+        [
+          "anon-00022",
+          null,
+          null
+        ]
+      ],
+      "pairs": [
+        [
+          "anon-00022",
+          "completed"
+        ]
+      ]
+    }
+  ],
+  "initialPairs": [
+    [
+      "anon-00022",
+      "stale"
+    ],
+    [
+      "anon-00029",
+      "completed"
+    ]
+  ],
+  "publications": [
+    [],
+    [
+      [
+        "anon-00029",
+        "neighbor"
+      ]
+    ],
+    [
+      [
+        "anon-00022",
+        "present"
+      ],
+      [
+        "anon-00029",
+        "neighbor"
+      ]
+    ]
+  ],
+  "finalWitnesses": [
+    {
+      "message": "present",
+      "location": {
+        "uri": "anon-00110",
+        "range": {
+          "start": {
+            "line": 0,
+            "character": 0
+          },
+          "end": {
+            "line": 0,
+            "character": 1
+          }
+        }
+      },
+      "id": "anon-00111",
+      "ruleId": "anon-00022",
+      "area": "bsl",
+      "category": "anon-00033",
+      "severity": "warning",
+      "projectKey": "anon-00112",
+      "sourceKey": "anon-00101",
+      "targetKey": "anon-00105",
+      "sourceKind": "bsl",
+      "sourceVersion": "anon-00113"
+    },
+    {
+      "message": "neighbor",
+      "location": {
+        "uri": "anon-00110",
+        "range": {
+          "start": {
+            "line": 0,
+            "character": 0
+          },
+          "end": {
+            "line": 0,
+            "character": 1
+          }
+        }
+      },
+      "id": "anon-00114",
+      "ruleId": "anon-00029",
+      "area": "bsl",
+      "category": "anon-00033",
+      "severity": "warning",
+      "projectKey": "anon-00112",
+      "sourceKey": "anon-00101",
+      "targetKey": "anon-00105",
+      "sourceKind": "bsl",
+      "sourceVersion": "anon-00113"
+    }
+  ],
+  "oldAExcluded": true,
+  "singleRepeatOnlyA": true,
+  "passed": true
+}

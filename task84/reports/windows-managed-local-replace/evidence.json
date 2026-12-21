@@ -1,0 +1,9 @@
+{
+  "windows": "win32",
+  "replacementAtSamePath": true,
+  "contentChanged": true,
+  "hostPublishedNewGeneration": true,
+  "dataWorkerRetained": true,
+  "samePairs": true,
+  "authorReadExit": 0
+}

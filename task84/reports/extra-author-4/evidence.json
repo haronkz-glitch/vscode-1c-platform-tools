@@ -1,0 +1,45 @@
+{
+  "scenario": "author",
+  "events": [
+    {
+      "treeVisible": true,
+      "children": 1,
+      "downloads": [
+        "anon-00001",
+        "anon-00002",
+        "anon-00003"
+      ],
+      "cfRoot": "anon-00004"
+    },
+    {
+      "treeVisible": true,
+      "treeChildren": 1,
+      "dataStarted": false,
+      "downloads": [
+        "anon-00001",
+        "anon-00002",
+        "anon-00003"
+      ]
+    },
+    {
+      "label": "anon-00005",
+      "generation": 1,
+      "authorExit": 0,
+      "issue": "present"
+    },
+    {
+      "label": "anon-00006",
+      "generation": 2,
+      "authorExit": 0,
+      "issue": "old"
+    }
+  ],
+  "runtime": {
+    "java": "anon-00007",
+    "jarPath": "anon-00008",
+    "releaseTag": "anon-00009",
+    "autoJava": true,
+    "javaVersion": 25
+  },
+  "passed": true
+}
