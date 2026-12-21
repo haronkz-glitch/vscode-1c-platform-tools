@@ -193,9 +193,10 @@ export class DataClient implements SourceProvider {
 			if (mode === 'now') { this.send({ type: 'interrupt' }); }
 			return this.stopping;
 		}
+		// The initial JAR install calls the same stop hook before Data has a runtime.
+		if (!this.published) { return; }
 		this.environment.clearRuntime();
 		this.environments.clear();
-		if (!this.published) { return; }
 		// Only a successful reply releases the runtime, including for subsequent cleanup attempts.
 		let timer: NodeJS.Timeout;
 		const timeout = new Promise<never>((_, reject) => {

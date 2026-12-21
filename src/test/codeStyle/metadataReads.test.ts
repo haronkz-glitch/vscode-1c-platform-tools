@@ -99,6 +99,41 @@ suite('Code Style: #86 metadata read cache', () => {
 		}
 	});
 
+	test('#89 A02: the initial managed JAR installation does not invalidate its own setup', async () => {
+		const key = 'fixture';
+		const runtime = { java: 'unused', jarPath: 'test.jar', javaVersion: 25, releaseTag: 'fixture' };
+		const context = createMockExtensionContext(process.cwd());
+		const installed = deferred<void>();
+		const messages: unknown[] = [];
+		const client: DataClient = Object.assign(Object.create(DataClient.prototype), {
+			published: false, environments: new Map(), projects: new Map([[key, { key }]]),
+			context,
+			environment: {
+				async environment() {
+					await installed.promise;
+					return { runtime, support: true, stamp: 1, current() {} };
+				},
+				clearRuntime() { assert.fail('No previously published runtime to clear'); },
+			},
+			send(message: unknown) { messages.push(message); },
+		});
+		const setup = client['initialize'](key);
+		try {
+			// The release installer invokes the stop hook before installing even the first JAR.
+			await client['stop']('drain');
+			assert.deepEqual(messages, []);
+			installed.resolve();
+			await setup;
+			assert.equal(client['published'], true);
+			assert.deepEqual(messages, [{ type: 'environment', key, value: {
+				runtime, support: true, stamp: 1, storage: context.storageUri!.fsPath,
+			} }]);
+		} finally {
+			installed.resolve();
+			await Promise.allSettled([setup]);
+		}
+	});
+
 	test('#89 A02: drain allows a short read and releases the runtime after exit', async () => {
 		const reads = new DataReads(async () => assert.fail());
 		const runtime = { java: 'unused', jarPath: 'test.jar', javaVersion: 25, releaseTag: 'fixture' };
@@ -161,6 +196,43 @@ suite('Code Style: #86 metadata read cache', () => {
 				child.emit('close', 1, null);
 				spawn.mock.restore();
 				await Promise.allSettled([pending, stopped]);
+				reads.dispose();
+			}
+		});
+	}
+
+	for (const reason of ['ready timeout', 'incompatible handshake']) {
+		test('#89 A02: drain waits for the abandoned resident to close after ' + reason, async () => {
+			const reads = new DataReads(async () => assert.fail());
+			const started = deferred<void>();
+			let kills = 0, stopped = false;
+			const child = Object.assign(new EventEmitter(), {
+				stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(),
+				kill() { kills++; return true; },
+			});
+			const spawn = mock.method(require('node:child_process'), 'spawn', () => { started.resolve(); return child; });
+			const runtime = { java: 'unused', jarPath: __filename, javaVersion: 25, releaseTag: 'fixture' };
+			mock.timers.enable({ apis: ['setTimeout'] });
+			const pending = reads['run'](runtime, ['read-json', '--params', 'fixture']);
+			let stop: Promise<void> | undefined;
+			try {
+				await within(started.promise);
+				mock.timers.tick(1);
+				stop = reads.stop('drain').then(() => { stopped = true; });
+				if (reason === 'ready timeout') { mock.timers.tick(RESIDENT_TIMING.readyTimeoutMs - 1); }
+				else { child.stdout.write('unsupported protocol\n'); }
+				await assert.rejects(pending, /Транспорт остановлен/);
+				await new Promise<void>(resolve => setImmediate(resolve));
+				assert.equal(kills, 1);
+				assert.equal(stopped, false);
+				child.emit('close', 1, null);
+				await stop;
+				assert.equal(stopped, true);
+			} finally {
+				mock.timers.reset();
+				child.emit('close', 1, null);
+				spawn.mock.restore();
+				await Promise.allSettled([pending, stop]);
 				reads.dispose();
 			}
 		});

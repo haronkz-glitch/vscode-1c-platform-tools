@@ -57,6 +57,7 @@ export interface ResidentLaunch {
 	command: string;
 	args: string[];
 	env?: NodeJS.ProcessEnv;
+	onSpawn?: (child: ChildProcess) => void;
 }
 
 /** Сроки жизни процесса. */
@@ -371,6 +372,7 @@ export class MdSparrowResident {
 			return;
 		}
 		this.child = child;
+		launch.onSpawn?.(child);
 		child.stdout?.setEncoding('utf8');
 		child.stderr?.setEncoding('utf8');
 		child.stdout?.on('data', (chunk: string) => this.onStdout(child, chunk));

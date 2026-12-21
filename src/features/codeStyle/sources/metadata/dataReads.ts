@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { LocalCancellation } from '../../cache/hostCache';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { CancellationToken } from 'vscode';
@@ -39,6 +39,7 @@ const runOnce: ResidentPoolOptions['runOnce'] = (runtime, { args, cwd, token }) 
 export class DataReads extends MetadataReadCache {
 	private readonly environments = new Map<string, RuntimeDescription>();
 	private readonly pendingRuns = new Map<Promise<MdSparrowRunResult>, LocalCancellation>();
+	private readonly residentExits = new Set<Promise<void>>();
 	private readonly tempRoot = path.join(os.tmpdir(), 'code-style-residents');
 	private directory?: Promise<unknown>;
 	private stopping = false;
@@ -46,7 +47,7 @@ export class DataReads extends MetadataReadCache {
 	private readonly pool = new MdSparrowResidentPool({
 		launch: (runtime, jar) => {
 			if (this.stopping) { stale(); }
-			return { command: runtime.java, args: [...options, '-jar', jar, 'serve'] };
+			return { command: runtime.java, args: [...options, '-jar', jar, 'serve'], onSpawn: child => this.observeExit(child) };
 		},
 		runOnce: (runtime, request) => this.stopping ? Promise.reject(new Error('Транспорт остановлен.')) : runOnce(runtime, request),
 		retryable: args => args[0] === 'read-json',
@@ -61,6 +62,12 @@ export class DataReads extends MetadataReadCache {
 	override forgetProject(key: string) {
 		super.forgetProject(key);
 		this.environments.delete(key);
+	}
+
+	private observeExit(child: ChildProcess) {
+		const exited = new Promise<void>(resolve => child.once('close', resolve));
+		this.residentExits.add(exited);
+		void exited.then(() => this.residentExits.delete(exited));
 	}
 
 	interrupt() {
@@ -80,6 +87,8 @@ export class DataReads extends MetadataReadCache {
 		await this.interrupted;
 		// A concurrent jarIdentity may have registered a resident after the first stop.
 		await this.pool.stopAll(mode);
+		// An unsupported resident can leave the pool before its Java process has closed.
+		await Promise.all(this.residentExits);
 		this.interrupted = undefined;
 		this.stopping = false;
 	}
