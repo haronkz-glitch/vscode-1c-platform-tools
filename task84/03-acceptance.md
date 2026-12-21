@@ -1,5 +1,5 @@
 # 3. Чем подтвердить выполнение
-[Матрица требований](00-index.md) · [ТЗ](https://github.com/haronkz-glitch/vscode-1c-platform-tools/issues/84)
+[Матрица требований](00-index.md) · [Фикстуры, ожидаемые результаты и команды](04-implementation.md#step-5) · [ТЗ](https://github.com/haronkz-glitch/vscode-1c-platform-tools/issues/84)
 
 Проверки ниже выполняются **при реализации**, не при написании этой спецификации. Использовать существующие фикстуры и тесты Engine/Planner/Store, workerPool/dispatcher, MetadataSourceProvider, QueryMetadataSource, RoleRightsSource, изолированного адаптера Code Style с MD-Sparrow и профилировщик #75/#81. Для авторского дерева/мутаций использовать существующие проверки или внешнее наблюдение из теста Code Style, не внедрять туда хуки/таймеры. Не создавать второй стенд/проект. Сценарии гонок воспроизводить управляемым порядком сообщений/барьерами, а не sleep с подобранным таймаутом.
 
