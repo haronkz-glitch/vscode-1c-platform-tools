@@ -9,8 +9,9 @@ import { pathToFileURL } from 'node:url';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import type { CancellationToken } from 'vscode';
-import { allowed, ISSUED, OPEN, REVOKED, UPDATING, type Payload } from '../../features/codeStyle/workers/dataProtocol';
+import { allowed, ISSUED, OPEN, REVOKED, UPDATING, type Direct, type Payload } from '../../features/codeStyle/workers/dataProtocol';
 import type { Prepared, Receipt } from '../../features/codeStyle/workers/dataProtocol';
+import { DataSession, failure } from '../../features/codeStyle/workers/dataSession';
 import { DataOperation } from '../../features/codeStyle/workers/dataOperation';
 import type { DataClient } from '../../features/codeStyle/workers/dataClient';
 import type { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
@@ -20,7 +21,10 @@ import type { DispatchMessage } from '../../features/codeStyle/workers/dispatche
 import { KnownBatch } from '../../features/codeStyle/core/requests/knownBatch';
 import { validRequest } from '../../features/codeStyle/workers/workerProtocol';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
-import type { ExecuteTarget, SourceValue, WorkerResult } from '../../features/codeStyle/core/requests/targetData';
+import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
+import { sourceRoots } from '../../features/codeStyle/sources/project/sourcePaths';
+import type { ExecuteTarget, KnownBatchResult, KnownReadValue, SourceValue, WorkerResult } from '../../features/codeStyle/core/requests/targetData';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
 import { RULE_CONTEXT_METHODS } from '../../features/codeStyle/contracts/rule';
@@ -29,6 +33,9 @@ import { runTarget } from '../../features/codeStyle/execution/targetRunner';
 import { tryDecodeUtf8Bom } from '../../features/codeStyle/sources/bsl/bslDecoding';
 import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { queryTableFixture } from './virtualTableFiltersFixture';
+import { items, partnerRef, partners, queryModule, readSchema } from './queryNameFixture';
+import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
+import { createCache } from '../../features/codeStyle/cache/cache';
 
 const workerEntry = process.env.CODE_STYLE_NODE_TEST_WORKER ?? path.resolve(__dirname, '../../codeStyle/worker.js');
 const fixture = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/worker-probe.cjs');
@@ -992,6 +999,118 @@ test('#79: по одному ответу на пакет, поздний отв
 		assert.deepEqual(result.pairs[0].usedQueryReads, names.map(name => 'table:catalog.' + name.toLowerCase()));
 		assert.deepEqual([requests, replies], [names.length, names.length]);
 	}
+});
+
+test('#92 A3: SELECT sends two known root types directly to Data in one request', { timeout: 15_000 }, async t => {
+	const root = await tempDir(t);
+	const file = path.join(root, 'names.cjs');
+	await fs.writeFile(file, `module.exports = { ...require(${JSON.stringify(fixture)}), requires: ['analyzeQuerySemantics'], async check(ctx) {
+		const result = await ctx.analyzeQuerySemantics({ facts: ['nameProblems'] });
+		const problems = result.packages[0].nameProblems;
+		return { issues: problems.map(problem => ({ anchor: problem.displayName, message: problem.displayName,
+			location: { uri: ctx.target.uri, range: problem.range } })) };
+	} };`);
+	const rule = { ...ref, path: file, fingerprint: fingerprint(file) };
+	const text = queryModule(`SELECT Д.Контрагент.Код, Д.Договор.Номер, Д.Missing FROM ${items} AS Д`);
+	const module = path.join(root, 'Module.bsl');
+	await fs.writeFile(module, text);
+	await fs.writeFile(path.join(root, 'Configuration.xml'), '<Configuration/>');
+	const uri = pathToFileURL(module).href;
+	const layout = { ...task.project.layout, configuration: { dir: root, format: 'designer' as const, name: 'Test', isExtension: false } };
+	const project = { ...task.project, root, layout };
+	t.mock.method(sourcePlatform, 'directories', () => new Set<string>());
+	const [configuration] = sourceRoots(project);
+	const target = { ...task.target, uri, sourceRoot: root, sourceKey: configuration.key, sourceVersion: task.sourceVersion };
+	const input = { ...task, targetUri: canonicalFileUri(uri), target, project,
+		rules: [rule], prefetched: { target: { ok: true as const, value: { ...snapshot, uri, text } } } };
+	const keys = ['Контрагент', 'Договор'];
+	const roots = keys.map(field => ({ kind: 'readQueryType', table: items, field } as const));
+	const identity = { generation: 1, workerInstanceId: 1 };
+	const flags = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 2);
+	const operationId = 1;
+	const origin = { ...identity, taskId: 1 };
+	let release!: () => void;
+	const secondSettled = new Promise<void>(resolve => { release = resolve; });
+	const providerReads: string[] = [];
+	const doc = 'Документ.Поставка';
+	const source = await readSchema(items.split('.'));
+	assert.ok(source);
+	const owner = { sourceKey: configuration.key, targetKey: 'catalog', kind: 'catalog', name: 'Номенклатура',
+		fullName: items, displayName: items, uri };
+	const createSession = (reverse: boolean) => {
+		const data = new DataSession({ operationId, flags, indices: [1], runId: input.runId, projectKey: task.project.key,
+			target: input.target, rules: [allowed(rule)] }, input.project, {
+			readQueryTable: async (_project, _target, name) => name.join('.') === items ?
+				{ ...source, owner, fields: [...source.fields, ...keys.map(name => ({ name, kind: 'attribute' }))] } : readSchema(name),
+			readMetadataMembers: async () => ({ status: 'skipped', reason: 'fixture has no member provider' }),
+			readQueryFieldType: async (_project, _target, table, field) => {
+				assert.equal(table.name, items);
+				assert.ok(keys.includes(field.name));
+				providerReads.push(field.name);
+				if (reverse && field.name === keys[0]) { await secondSettled; }
+				const type = await resolveValueType({ types: [field.name === keys[0] ? partnerRef : 'cfg:DocumentRef.Поставка'] });
+				if (reverse && field.name === keys[1]) { setImmediate(release); }
+				return { status: 'ready', type, complete: type.complete };
+			}
+		}, createCache(), () => 0, async () => {});
+		t.after(() => data.dispose());
+		return data;
+	};
+	const channel = new MessageChannel();
+	const worker = new Worker(workerEntry, { workerData: { ...identity, dataPort: channel.port2 }, transferList: [channel.port2] });
+	t.after(async () => { await worker.terminate(); channel.port1.close(); });
+	const session = createSession(true);
+	const requests: Extract<Direct, { type: 'sourceRequest' }>[] = [];
+	const responses: SourceValue[] = [];
+	channel.port1.on('message', async (message: Direct) => {
+		if (message.type !== 'sourceRequest') { return; }
+		requests.push(message);
+		const { requestId, ruleId, request } = message;
+		const reply = { ...origin, type: 'sourceResponse', requestId } as const;
+		try {
+			const value = await session.request(ruleId, request);
+			responses.push(value);
+			channel.port1.postMessage({ ...reply, ok: true, value });
+		} catch (error) { channel.port1.postMessage({ ...reply, ok: false, error: failure(error) }); }
+	});
+	assert.equal((await once(worker, 'message', { signal: t.signal }))[0].type, 'ready');
+	worker.postMessage({ ...origin, type: 'execute', operationId, flags, task: input });
+	const [message] = await once(worker, 'message', { signal: t.signal });
+	assert.equal(message.type, 'result', 'all reads must stay off the Host channel');
+	assert.equal(message.dataReads, true);
+	const pair = message.pairs[0];
+	assert.equal(pair.status, 'completed', pair.error?.message);
+	assert.equal(pair.issues.length, 1);
+	const [{ anchor, message: description, location }] = pair.issues;
+	const character = text.split('\n')[1].indexOf('Д.Missing');
+	assert.deepEqual({ anchor, description, location }, { anchor: 'Д.Missing', description: 'Д.Missing', location: { uri: canonicalFileUri(uri),
+		range: { start: { line: 1, character }, end: { line: 1, character: character + 'Д.Missing'.length } } } });
+	assert.deepEqual(requests.flatMap(({ request }) => request.kind === 'readQueryType' ? [request] : []), []);
+	assert.deepEqual(requests.flatMap(({ request }) => request.kind === 'readKnownBatch' &&
+		request.items[0].kind === 'readQueryType' ? [request.items] : []), [roots]);
+	assert.deepEqual(providerReads, keys);
+	const typeReplies = responses.filter((value): value is KnownBatchResult => 'kind' in value && value.kind === 'knownBatchResult' &&
+		value.items.length === 2);
+	assert.equal(typeReplies.length, 1);
+	assert.deepEqual(typeReplies[0].settledOrder, [1, 0]);
+	assert.deepEqual(pair.usedQueryReads, [queryReadKey({ kind: 'readQueryTable', name: items.split('.') }),
+		queryReadKey(roots[0]), queryReadKey({ kind: 'readQueryTable', name: partners.split('.') }),
+		queryReadKey(roots[1]), queryReadKey({ kind: 'readQueryTable', name: doc.split('.') })]);
+	const memberBatch = new KnownBatch();
+	const member = memberBatch.add({ kind: 'readMetadataMembers', object: { sourceKey: owner.sourceKey, targetKey: owner.targetKey } });
+	await memberBatch.send((id, request) => session.request(id, request), rule.id);
+	assert.deepEqual(await member, { status: 'skipped', reason: 'fixture has no member provider' });
+	const scalar = createSession(false);
+	const [control] = await runTarget(input, input.rules, () => exportedRule(require(file)).rule, never, () => never,
+		async (id, request) => {
+			if (request.kind !== 'readKnownBatch') { return scalar.request(id, request); }
+			const items: KnownBatchResult['items'][number][] = [];
+			for (const item of request.items) {
+				items.push({ ok: true, value: await scalar.request(id, item) as KnownReadValue });
+			}
+			return { kind: 'knownBatchResult', items, settledOrder: [...items.keys()] };
+		}, 'compact');
+	assert.deepEqual(pair, control);
 });
 
 for (const metadataFirst of [false, true]) {

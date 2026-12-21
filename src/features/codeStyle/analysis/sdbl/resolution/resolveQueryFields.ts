@@ -47,7 +47,16 @@ export interface FieldResolution {
 	readonly basis?: { readonly source: Source; readonly width: number; readonly root: QueryPathProof; readonly path?: QueryPath };
 }
 
-export type QueryDirectBindings = WeakMap<QueryName, Map<string, Promise<FieldResolution>>>;
+interface DirectRoot {
+	readonly branch?: QueryBranch;
+	readonly section?: QueryNameSection;
+	readonly sources: readonly Pick<QuerySourceAccess, 'source' | 'schema'>[];
+	readonly index: number;
+	readonly width: number;
+	readonly proof: QueryPathProof;
+}
+
+export type QueryDirectBindings = WeakMap<QueryName, DirectRoot>;
 
 export function normalize(identifier: QueryIdentifier): string {
 	return identifier.text.toLowerCase();
@@ -62,55 +71,43 @@ export function sourceQualifier(source: QuerySourceAccess['source']): readonly Q
 	}
 }
 
+function rootLookup(path: readonly string[], sources: readonly Source[]) {
+	const match = path.length > 1 ? findQualifier(path, sources, false) : { width: 0, sources };
+	const candidates = (match.width ? match.sources : sources).filter(entry => canProvide(entry, path[match.width]));
+	const competitors = match.width && candidates.length ? sources.filter(entry => canProvide(entry, path[0])) : [];
+	return { width: match.width, repeated: match.width > 0 && match.sources.length > 1, candidates, competitors };
+}
+
+export function prepareRoot(field: QueryName, visible: Visibility, metadata: QueryMetadata, path = field.segments.map(normalize)) {
+	const { sources, branch, section } = visible;
+	if (visible.outer || visible.inherited || visible.nested || visible.uncertainSources || visible.branchSources ||
+		visible.guards || visible.join || sources.some(({ access }) => !access.schema || access.tempTableStateId !== undefined ||
+			access.source.kind !== 'table')) { return undefined; }
+	const cached = metadata.directBindings.get(field);
+	if (cached && cached.branch === branch && cached.section === section && cached.sources.length === sources.length &&
+		cached.sources.every(({ source, schema }, i) => source === sources[i].access.source && schema === sources[i].access.schema)) {
+		return cached;
+	}
+	const { width, repeated, candidates, competitors } = rootLookup(path, sources);
+	if (repeated || candidates.length !== 1 || competitors.length) { return undefined; }
+	const source = candidates[0];
+	const proof = sourceField(source, path[width]);
+	if (proof.state !== 'confirmed' || !proof.field) { return undefined; }
+	if (!width && sources.length > 1 && !confirmedSources(candidates, sources, path[0], proof).length) { return undefined; }
+	const root = { branch, section, sources: sources.map(({ access: { source, schema } }) => ({ source, schema })),
+		index: sources.indexOf(source), width, proof };
+	metadata.directBindings.set(field, root);
+	return root;
+}
+
 export async function bindField(field: QueryName, visible: Visibility, metadata?: QueryMetadata, terminalType = true): Promise<FieldResolution> {
 	const path = field.segments.map(normalize);
-	const shared = metadata?.directBindings;
-	if (shared && (path.length === 1 || visible.sources.some(source => source.qualifier.length === path.length - 1 &&
-		source.qualifier.every((name, i) => name === path[i])))) {
-		const signature = directScopeSignature(visible);
-		if (signature) {
-			let bindings = shared.get(field);
-			if (!bindings) { bindings = new Map(); shared.set(field, bindings); }
-			const cached = bindings.get(signature);
-			if (cached) { return rebaseDirectField(await cached, visible, path); }
-			const pending = resolveField(field, path, visible, metadata, terminalType);
-			bindings.set(signature, pending);
-			return pending;
-		}
-	}
-	return resolveField(field, path, visible, metadata, terminalType);
-}
-
-function directScopeSignature(visible: Visibility): string | undefined {
-	const scopes: number[][] = [];
-	for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
-		// Computed columns can carry deferred values from this projection.
-		if (scope.sources.some(source => source.columns?.details?.length)) { return undefined; }
-		scopes.push(scope.sources.map(source => source.access.id));
-	}
-	return JSON.stringify([visible.section, scopes, visible.branchSources?.map(source => source.access.id),
-		visible.inherited?.sources.map(source => source.access.id), visible.nested, visible.uncertainSources]);
-}
-
-function rebaseDirectField(resolved: FieldResolution, visible: Visibility, path: readonly string[]): FieldResolution {
-	if (resolved.binding.kind === 'unknown') { return resolved; }
-	const { sourceId } = resolved.binding;
-	for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
-		const source = scope.sources.find(value => value.access.id === sourceId);
-		if (!source) { continue; }
-		const name = path[path.length - 1];
-		const column = source.metadataFields?.get(name);
-		const proof = sourceField(source, name);
-		const { column: previous, ...binding } = resolved.binding;
-		if (!previous && !column && !resolved.basis && !resolved.proof) { return resolved; }
-		return { ...resolved, binding: { ...binding, ...(column && { column }) },
-			...(resolved.proof && { proof }), ...(resolved.basis && { basis: { ...resolved.basis, source, root: proof } }) };
-	}
-	return resolved;
+	const prepared = metadata && prepareRoot(field, visible, metadata, path);
+	return resolveField(field, path, visible, metadata, terminalType, prepared);
 }
 
 async function resolveField(field: QueryName, path: readonly string[], visible: Visibility, metadata?: QueryMetadata,
-	terminalType = true): Promise<FieldResolution> {
+	terminalType = true, prepared?: DirectRoot): Promise<FieldResolution> {
 	let source: Source | undefined;
 	let candidates: readonly Source[] = [];
 	let width = 0;
@@ -123,18 +120,19 @@ async function resolveField(field: QueryName, path: readonly string[], visible: 
 	let qualifiedAlternatives: readonly Source[] = [];
 	if (path.length > 1) {
 		for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
-			const match = findQualifier(path, scope.sources, false);
+			const match = prepared ? { width: prepared.width, candidates: [scope.sources[prepared.index]],
+				repeated: false, competitors: [] } : rootLookup(path, scope.sources);
 			if (match.width > 0) {
 				width = match.width;
-				candidates = match.sources.filter(entry => canProvide(entry, path[width]));
-				if (match.sources.length > 1) {
+				candidates = match.candidates;
+				if (match.repeated) {
 					// Повтор декларации псевдонима — отдельная ошибка платформы.
 					return unknown(field, candidates, false, 'indeterminate');
 				}
 				source = candidates[0];
-				const competitors = source ? scope.sources.filter(entry => canProvide(entry, path[0])) : [];
+				const { competitors } = match;
 				if (source && metadata) {
-					root = proof = sourceField(source, path[width]);
+					root = proof = prepared?.proof ?? sourceField(source, path[width]);
 					if (path.length > width + 1) { proof = dereferenced = await followQueryPath(proof, path.slice(width + 1), metadata, terminalType); }
 					if (proof.state === 'impossible') { return { ...unknown(field, [], false, 'not-found'),
 						...(root.state === 'confirmed' && !competitors.length && { basis: { source, width, root, path: dereferenced } }) }; }
@@ -160,7 +158,7 @@ async function resolveField(field: QueryName, path: readonly string[], visible: 
 			if (scope.branchSources && findQualifier(path, scope.branchSources, false).width > 0) { hiddenQualifier = true; }
 			inherited = scope.inherited;
 			if (metadata && !hiddenQualifier) {
-				const roots = scope.sources.filter(entry => canProvide(entry, path[0]));
+				const roots = match.candidates;
 				if (roots.length) { lexicalScope = scope; break; }
 			}
 		}
@@ -173,17 +171,17 @@ async function resolveField(field: QueryName, path: readonly string[], visible: 
 		let confirmed: readonly Source[] = [];
 		if (metadata) {
 			for (let scope: Visibility | undefined = visible; scope; scope = scope.outer) {
-				const roots = scope.sources.filter(entry => canProvide(entry, path[0]));
+				const roots = prepared ? [scope.sources[prepared.index]] : scope.sources.filter(entry => canProvide(entry, path[0]));
 				if (scope === visible) { local = roots; }
 				if (!roots.length) { continue; }
 				candidates = roots;
-				root = proof = sourceField(roots[0], path[0]);
+				root = proof = prepared?.proof ?? sourceField(roots[0], path[0]);
 				if (path.length > 1) { proof = dereferenced = await followQueryPath(proof, path.slice(1), metadata, terminalType); }
 				if (proof.state === 'impossible') { return { ...unknown(field, [], uncertainOuter, 'not-found'),
 					...(roots.length === 1 && !uncertainOuter && root.state === 'confirmed' &&
 						{ basis: { source: roots[0], width, root, path: dereferenced } }) }; }
 				if (path.length === 1 || proof.state === 'confirmed') {
-					confirmed = confirmedSources(roots, scope.sources, path[0]);
+					confirmed = confirmedSources(roots, scope.sources, path[0], root);
 				}
 				break;
 			}
@@ -201,7 +199,7 @@ async function resolveField(field: QueryName, path: readonly string[], visible: 
 		}
 		if (metadata) {
 			if (!visible.uncertainSources && candidates.length === 1 && (confirmed.length === 1 ||
-				(local.length === 1 && visible.sources.length === 1 && !sourceField(local[0], path[0]).nested))) {
+				(local.length === 1 && visible.sources.length === 1 && !root?.nested))) {
 				source = candidates[0];
 			} else if (confirmed.length === 0 && candidates.length && !lexicalScope) {
 				candidates = unqualifiedCandidates(path[0], visible, local);
@@ -265,7 +263,7 @@ function confirmedUnqualifiedSources(name: string, visible: Visibility): readonl
 	return [];
 }
 
-function confirmedSources(candidates: readonly Source[], scope: readonly Source[], name: string): readonly Source[] {
+function confirmedSources(candidates: readonly Source[], scope: readonly Source[], name: string, first?: QueryPathProof): readonly Source[] {
 	const used = new Set<string>();
 	const repeated = new Set<string>();
 	for (const source of scope) {
@@ -275,7 +273,7 @@ function confirmedSources(candidates: readonly Source[], scope: readonly Source[
 	}
 	return candidates.filter(source => !repeated.has(source.qualifier.join('.')) &&
 		(source.qualifier.length > 0 || source.access.source.kind !== 'subquery') &&
-		sourceField(source, name).state === 'confirmed');
+		(source === candidates[0] && first ? first : sourceField(source, name)).state === 'confirmed');
 }
 
 function hasColumn(source: Source, name: string): boolean {

@@ -27,8 +27,9 @@ export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
 
 type MembersRead = { kind: 'readMetadataMembers'; object: MetadataObjectRef; section?: string; selection?: MetadataMembersSelection;
 	knownNames?: true | readonly string[]; knownMembers?: readonly string[] };
-export type KnownReadItem = { kind: 'readQueryTable'; name: readonly string[] } | MembersRead;
-export type KnownReadValue = QueryTableRead | MetadataMembersReadResult;
+type QueryTypeRead = { kind: 'readQueryType'; table: string; field: string };
+export type KnownReadItem = { kind: 'readQueryTable'; name: readonly string[] } | QueryTypeRead | MembersRead;
+export type KnownReadValue = QueryTableRead | MetadataMembersReadResult | MetadataResolvedTypeResult;
 export type KnownBatchResult = {
 	readonly kind: 'knownBatchResult';
 	readonly items: readonly Resource<KnownReadValue>[];
@@ -46,7 +47,7 @@ export type SourceRequest = { kind: 'readKnownBatch'; items: readonly KnownReadI
 	MembersRead |
 	{ kind: 'resolveMetadataType'; description: MetadataTypeDescription | MetadataTypeAddress } |
 	{ kind: 'readQueryTable'; name: readonly string[]; full?: true; typesOnly?: true } |
-	{ kind: 'readQueryType'; table: string; field: string } |
+	QueryTypeRead |
 	{ kind: 'readRelated'; uri: string } | { kind: 'resolveLocations'; uris: readonly string[]; optional?: true } |
 	{ kind: 'decodeBslTarget'; bytes: Uint8Array };
 

@@ -68,9 +68,9 @@ export async function queryPathType(proof: QueryPathProof, metadata: QueryMetada
 }
 
 type Transition = { readonly value: MetadataMemberAlternative; readonly proof?: QueryPathProof };
-type TransitionProof = { readonly state: 'present' | 'absent' | 'unknown'; readonly proof: QueryPathProof; readonly schema: QueryTableSchema };
+type TransitionProof = { readonly state: 'present' | 'absent' | 'unknown'; readonly proof: QueryPathProof };
 const transitions = createWeakCache((_: QueryMetadata) => createCache<string, Promise<Transition>>());
-type TransitionProofs = Map<string | QueryTableSchema, Map<string, Promise<TransitionProof>>>;
+type TransitionProofs = WeakMap<QueryTableSchema, Map<string, Promise<TransitionProof>>>;
 const transitionProofs = new WeakMap<QueryMetadata['directBindings'], TransitionProofs>();
 interface CoverageCache {
 	readonly types: WeakMap<MetadataValueType, number>;
@@ -82,7 +82,7 @@ const coverageByTarget = new WeakMap<QueryMetadata['directBindings'], CoverageCa
 async function transition(schema: QueryTableSchema, name: string): Promise<TransitionProof> {
 	const proof = schemaField(schema, name);
 	const state = proof.state === 'confirmed' ? 'present' : proof.state === 'impossible' ? 'absent' : 'unknown';
-	return { proof, state, schema };
+	return { proof, state };
 }
 
 async function readTransition(alternative: MetadataTypeAlternative, name: string, metadata: QueryMetadata, types: boolean): Promise<Transition> {
@@ -98,15 +98,12 @@ async function readTransition(alternative: MetadataTypeAlternative, name: string
 	}
 	// The scope of the shared binding cache is one target snapshot.
 	let target = transitionProofs.get(metadata.directBindings);
-	if (!target) { target = new Map(); transitionProofs.set(metadata.directBindings, target); }
-	const key = schema.owner ? JSON.stringify([schema.owner.targetKey, schema.name.toLowerCase()]) : schema;
-	let known = target.get(key);
-	if (!known) { known = new Map(); target.set(key, known); }
+	if (!target) { target = new WeakMap(); transitionProofs.set(metadata.directBindings, target); }
+	let known = target.get(schema);
+	if (!known) { known = new Map(); target.set(schema, known); }
 	let pending = known.get(name);
 	if (!pending) { pending = transition(schema, name); known.set(name, pending); }
-	const fact = await pending;
-	const { state } = fact;
-	const proof = fact.schema === schema ? fact.proof : schemaField(schema, name);
+	const { state, proof } = await pending;
 	return { value: { alternative, state, ...(state === 'present' && { member: await queryMember(proof, name, metadata, types) }) }, proof };
 }
 

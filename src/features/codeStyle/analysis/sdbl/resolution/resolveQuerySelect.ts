@@ -6,9 +6,9 @@ import { mergeQueryColumnTypes } from '../values/queryColumnValues';
 import type { QueryColumnOrigin, QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from '../values/queryValueFacts';
 import { QueryValues } from '../values/queryValues';
 import { queryImplicitSources } from './queryImplicitSources';
-import type { QueryMetadata } from '../queryMetadata';
+import type { QueryMetadata, QueryTypeInput } from '../queryMetadata';
 import { queryNameKey, type QueryTableField, type QueryTableSchema } from '../queryTableSchema';
-import { bindField, normalize, sourceQualifier, wildcardDependencies, wildcardSources } from './resolveQueryFields';
+import { bindField, normalize, prepareRoot, sourceQualifier, wildcardDependencies, wildcardSources } from './resolveQueryFields';
 import { findColumnDetail } from '../values/queryColumnIndex';
 import type { NameProblem, PossibleSourceIds, Source, Visibility } from './resolveQueryFields';
 import type { QuerySemanticFact, QueryTempTableState } from '../semanticTypes';
@@ -82,7 +82,6 @@ class SelectResolver {
 	readonly nameProblems = new Map<string, QueryNameProblem>();
 	readonly uncertainFields = new Set<QueryName>();
 	memberAccessesIncomplete = false;
-	private readonly tableFields = createWeakCache(tableFields);
 	private readonly analyzedSubqueries = new Set<QuerySelect>();
 	private readonly fieldProofs = new WeakMap<QueryExpression, QueryPathProof>();
 	private readonly projectionDependencies = new WeakMap<QueryExpression, PossibleSourceIds>();
@@ -218,7 +217,7 @@ class SelectResolver {
 		let columns = state?.columns;
 		let metadataFields: ReadonlyMap<string, QueryTableField | null> | undefined;
 		if (schema) {
-			metadataFields = this.tableFields.getOrCompute(schema.fields);
+			metadataFields = indexes.getOrCompute(this.metadata!.directBindings).getOrCompute(schema.fields);
 			columns = new TableColumns(schema, source.range);
 		}
 		if (source.kind === 'subquery') {
@@ -289,7 +288,21 @@ class SelectResolver {
 		const details: QueryColumnDetail[] = [];
 		const assigned = new Set<string>();
 		const repeatedAliases = new Set<string>();
-		for (const { alias } of branch.fields) {
+		const select = { ...visible, section: 'select' } as const;
+		const batches = new Map<QueryName, { first: QueryTypeInput; inputs: QueryTypeInput[] }>();
+		let inputs: QueryTypeInput[] | undefined;
+		for (const { alias, expression } of branch.fields) {
+			if (metadata?.prepareTypes && expression.kind === 'name') {
+				this.checkCancellation();
+				const root = prepareRoot(expression, select, metadata);
+				if (!root) { inputs = undefined; }
+				else if (expression.segments.length > root.width + 1 && root.proof.schema && root.proof.field) {
+					inputs ??= [];
+					const first = { schema: root.proof.schema, field: root.proof.field };
+					inputs.push(first);
+					batches.set(expression, { first, inputs });
+				}
+			} else { inputs = undefined; }
 			if (!alias) { continue; }
 			const key = normalize(alias);
 			if (assigned.has(key)) { repeatedAliases.add(key); }
@@ -324,7 +337,10 @@ class SelectResolver {
 			return name;
 		};
 		for (const { expression, alias } of branch.fields) {
-			const { resolved, possibleSourceIds } = await this.resolvedExpression(expression, { ...visible, section: 'select' }, bindings);
+			// Start at the first miss: a preceding hit can still read a later root in its own tail.
+			const batch = expression.kind === 'name' && batches.get(expression);
+			if (batch) { metadata?.prepareTypes?.(batch.first, batch.inputs); }
+			const { resolved, possibleSourceIds } = await this.resolvedExpression(expression, select, bindings);
 			this.projectionDependencies.set(expression, possibleSourceIds);
 			dependencies.push(possibleSourceIds);
 			const proof = this.fieldProofs.get(expression);
@@ -500,7 +516,7 @@ class SelectResolver {
 			let local: Visibility = { ...noSources, branch: visible.branch, section: visible.section, nested: true, uncertainSources: true };
 			if (source && proof?.nested) {
 				if (!problem) { this.fieldProofs.set(expression, proof); }
-				const fields = this.tableFields.getOrCompute(proof.nested.fields);
+				const fields = indexes.getOrCompute(this.metadata.directBindings).getOrCompute(proof.nested.fields);
 				const pathPrefix = this.values?.bindings.get(expression.table)?.path ?? [proof.nested.name.split('.').at(-1)!];
 				const nested: Source = { ...source, qualifier: [], nestedSchema: proof.nested, pathPrefix, metadataFields: fields,
 					columnNames: fields, columns: { names: [], complete: proof.nested.complete } };
@@ -759,6 +775,8 @@ function selectColumns(branches: readonly QueryScope[], metadata?: QueryMetadata
 	const [first, ...rest] = branches.map(branch => branch.projection.columns);
 	return mergeQueryColumnTypes(first, rest, false, metadata?.columns);
 }
+
+const indexes = createWeakCache((_: QueryMetadata['directBindings']) => createWeakCache(tableFields));
 
 function tableFields(fields: readonly QueryTableField[]): ReadonlyMap<string, QueryTableField | null> {
 	const result = new Map<string, QueryTableField | null>();

@@ -139,7 +139,8 @@ export function validRequest(request: SourceRequest): boolean {
 			if (Object.keys(request).length !== 2 || !Array.isArray(items) || !items.length) { return false; }
 			for (const item of items) {
 				if (!item || item.kind !== items[0].kind ||
-					!(item.kind === 'readMetadataMembers' || item.kind === 'readQueryTable' && Object.keys(item).length === 2) ||
+					!(item.kind === 'readMetadataMembers' || item.kind === 'readQueryType' && Object.keys(item).length === 3 ||
+						item.kind === 'readQueryTable' && Object.keys(item).length === 2) ||
 					!validRequest(item)) { return false; }
 			}
 			return true;

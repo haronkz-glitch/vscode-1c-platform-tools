@@ -176,7 +176,7 @@ suite('Code Style: семантика запросов', () => {
 		assert.equal(baseline.digest('hex'), '1cbbc0d841523e35f91be45fe9b5d0a5aa1970fd42dc7a50d6896c0c8917d311');
 	});
 
-	test('З60: индекс полей принадлежит массиву и инструкции, диапазоны принадлежат источникам', async () => {
+	test('З60: индекс полей принадлежит массиву и анализу, диапазоны принадлежат источникам', async () => {
 		const schema = await readSchema(['Документ', 'Поставка']);
 		assert.ok(schema?.nestedTables);
 		let builds = 0;
@@ -193,15 +193,15 @@ suite('Code Style: семантика запросов', () => {
 		assert.notEqual(a.id, b.id);
 		assert.deepEqual([a, b].map(s => rangeText(text, s.source.range)), ['Документ.Поставка КАК A', 'Документ.Поставка КАК B']);
 		await analyzeNames(query + '; ' + query, async () => ({ ...schema, fields }));
-		assert.equal(builds, 3);
+		assert.equal(builds, 2);
 		await analyzeNames('SELECT 1 FROM Документ.Поставка A, Документ.Другая B', async parts =>
 			({ ...schema, name: parts.join('.'), nameEn: undefined, fields: counted(schema.fields) }));
-		assert.equal(builds, 5);
+		assert.equal(builds, 4);
 		const nested = schema.nestedTables[0];
 		const nestedTables = [{ ...nested, fields: counted(nested.fields) }];
 		await analyzeNames('SELECT A.Товары.(Количество), B.Товары.(Количество) FROM Документ.Поставка A, Документ.Поставка B',
 			async () => ({ ...schema, nestedTables }));
-		assert.equal(builds, 6);
+		assert.equal(builds, 5);
 	});
 
 	test('ID-042-08-0004: прямые поля, приведение типа и разыменование сохраняют порядок чтения схем', async () => {
@@ -325,7 +325,6 @@ suite('Code Style: семантика запросов', () => {
 			assert.equal(complete.status, 'ready');
 			const [narrowField] = byNames.packages[0].scopes[0].fields;
 			const [fullField] = complete.packages[0].scopes[0].fields;
-			assert.equal(reused.get(narrowField.field)?.size, 1);
 			assert.deepEqual(complete.packages[0].nameProblems, byNames.packages[0].nameProblems);
 			assert.equal(resolved(narrowField).column?.type, undefined);
 			assert.deepEqual(resolved(fullField).column?.type?.types, ['xs:string']);

@@ -1,6 +1,7 @@
 import type { MetadataMember, MetadataTypedAlternative, MetadataValueType } from '../../analysis/metadata/valueTypes';
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
 import { queryTableMatches } from '../../analysis/sdbl/queryTableSchema';
+import { validMetadataRef, validTypeDescription } from './metadataRequest';
 import { SourceDataError } from '../sourceError';
 import type { KnownBatchResult, KnownReadItem, KnownReadValue, RequestSource, Resource, SourceValue } from './targetData';
 
@@ -39,6 +40,39 @@ function validFact(fact: MetadataTypedAlternative, typed: boolean): boolean {
 	return typed && fact.state === 'present' ? !!fact.member && validMember(fact.member) : fact.member === undefined;
 }
 
+function validQueryValueType(type: MetadataValueType): boolean {
+	if (!validType(type) || typeof type.single !== 'boolean' || typeof type.composite !== 'boolean' || typeof type.mixed !== 'boolean') {
+		return false;
+	}
+	const { entries, types, typeSets, typeIds, ...qualifiers } = type.declaration;
+	return [types, typeSets, typeIds].every(names => names === undefined || dense(names, name => typeof name === 'string')) &&
+		validTypeDescription(qualifiers) && dense(entries, entry => typeof entry?.name === 'string' &&
+			typeof entry.canonicalName === 'string' && ['types', 'typeSets', 'typeIds'].includes(entry.part) &&
+			['broadReference', 'reference', 'nonReference', 'other', 'opaque', 'unrecognized'].includes(entry.kind) &&
+			(entry.definition === undefined || typeof entry.definition?.name === 'string' &&
+				['definedType', 'characteristic'].includes(entry.definition.kind))) &&
+		type.alternatives.every(({ kind, metadataKind, object, section, queryName, qualifiers }) =>
+			['reference', 'object', 'table', 'row', 'primitive', 'null', 'undefined', 'other'].includes(kind) &&
+			(metadataKind === undefined || typeof metadataKind === 'string') && (queryName === undefined || typeof queryName === 'string') &&
+			(section === undefined || typeof section === 'string') && (!(kind === 'table' || kind === 'row') || !object || !!section) &&
+			(qualifiers === undefined || dense(qualifiers, validTypeDescription)) &&
+			(object === undefined || validMetadataRef(object) && typeof object.kind === 'string' && typeof object.name === 'string' &&
+				typeof object.fullName === 'string' && typeof object.displayName === 'string' && typeof object.uri === 'string')) &&
+		(type.origins === undefined || dense(type.origins, origin => typeof origin?.name === 'string' &&
+			['declaration', 'definition', 'relation', 'expression'].includes(origin.kind)));
+}
+
+function validQueryType(value: KnownReadValue): boolean {
+	if (!('status' in value)) { return false; }
+	if (value.status === 'skipped') { return typeof value.reason === 'string' && Object.keys(value).length === 2; }
+	if (value.status !== 'ready' || !('type' in value) ||
+		!Object.keys(value).every(key => ['status', 'type', 'complete', 'incomplete'].includes(key))) { return false; }
+	const { type, complete, incomplete } = value;
+	return validQueryValueType(type) &&
+		complete === type.complete && complete === (type.incomplete.length === 0) &&
+		(incomplete === undefined || !complete && type.incomplete.some(item => item.key === incomplete?.key && item.reason === incomplete.reason));
+}
+
 function validResult(request: KnownReadItem, result: Resource<KnownReadValue>): boolean {
 	if (result?.ok === false) {
 		return typeof result.code === 'string' && !!result.code && typeof result.message === 'string' && !('value' in result);
@@ -46,6 +80,7 @@ function validResult(request: KnownReadItem, result: Resource<KnownReadValue>): 
 	if (result?.ok !== true || 'code' in result || 'message' in result) { return false; }
 	const { value } = result;
 	if (!value || typeof value !== 'object') { return false; }
+	if (request.kind === 'readQueryType') { return validQueryType(value); }
 	if (request.kind === 'readQueryTable') {
 		if (!('schema' in value) || Object.keys(value).length !== 1) { return false; }
 		const { schema } = value;
@@ -93,6 +128,10 @@ export class KnownBatch {
 	async send(source: RequestSource, ruleId: string): Promise<void> {
 		if (!this.items.length) { return; }
 		try {
+			if (this.items.length === 1 && this.items[0].kind === 'readQueryType') {
+				this.pending[0].resolve(await source(ruleId, this.items[0]) as KnownReadValue);
+				return;
+			}
 			const response = await source(ruleId, { kind: 'readKnownBatch', items: this.items });
 			if (!validResponse(this.items, response)) {
 				throw new SourceDataError('workerFailed', 'Некорректный ответ на пакет чтений.');

@@ -11,8 +11,8 @@ export class KnownReads {
 		const settledOrder: number[] = [];
 		const items: Resource<KnownReadValue>[] = [];
 		const settled = await Promise.allSettled(requests.map(async (request, i) => {
-			const table = request.kind === 'readQueryTable';
-			if (table) {
+			const limited = request.kind === 'readQueryTable' || request.kind === 'readQueryType';
+			if (limited) {
 				if (this.active < 4) { this.active++; }
 				else { await new Promise<void>(resolve => this.waiting.push(resolve)); }
 			}
@@ -21,7 +21,7 @@ export class KnownReads {
 				items[i] = await read(request);
 				settledOrder.push(i);
 			} finally {
-				if (table) {
+				if (limited) {
 					const next = this.waiting.shift();
 					if (next) { next(); } else { this.active--; }
 				}

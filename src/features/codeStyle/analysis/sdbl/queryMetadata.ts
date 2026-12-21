@@ -1,11 +1,16 @@
-import { createCache, createWeakCache } from '../../cache/cache';
+import { createCache } from '../../cache/cache';
+import { getOrCreate } from '../../cache/internal';
 import { resolveValueType, typeDescription } from '../metadata/resolveTypes';
 import type { MetadataValueType } from '../metadata/valueTypes';
 import { QueryColumnValues } from './values/queryColumnValues';
 import type { QueryDirectBindings } from './resolution/resolveQueryFields';
 import { isQueryTableObjectKind, queryTableNameKey, type QueryTableField, type QueryTableSchema, type ReadQuerySchema } from './queryTableSchema';
 
-export type ReadQueryFieldType = (schema: QueryTableSchema, field: QueryTableField) => Promise<MetadataValueType | undefined>;
+export interface QueryTypeInput { readonly schema: QueryTableSchema; readonly field: QueryTableField }
+export interface ReadQueryFieldType {
+	(schema: QueryTableSchema, field: QueryTableField): Promise<MetadataValueType | undefined>;
+	known?(first: QueryTypeInput, inputs: () => readonly QueryTypeInput[]): void;
+}
 
 export interface QueryMetadata {
 	readonly schemas: ReadonlyMap<string, QueryTableSchema | undefined>;
@@ -13,6 +18,7 @@ export interface QueryMetadata {
 	loadKnownSchemas(tables: readonly (readonly string[])[], accept?: (schema: QueryTableSchema | undefined, index: number) => void): Promise<void>;
 	readonly columns: QueryColumnValues;
 	readonly directBindings: QueryDirectBindings;
+	prepareTypes?(first: QueryTypeInput, inputs: readonly QueryTypeInput[]): void;
 	readonly fieldType: (schema: QueryTableSchema | undefined, field: QueryTableField) => Promise<MetadataValueType>;
 }
 
@@ -21,7 +27,7 @@ export function createQueryMetadata(readSchema: ReadQuerySchema, checkCancellati
 	const schemas = new Map<string, QueryTableSchema | undefined>();
 	const loading = createCache<string, Promise<QueryTableSchema | undefined>>();
 	const columns = new QueryColumnValues();
-	const types = createWeakCache<QueryTableField, Promise<MetadataValueType>>();
+	const types = new WeakMap<QueryTableField, Promise<MetadataValueType>>();
 	const remember = (schema: QueryTableSchema) => {
 		const canonical = schema.name.toLowerCase().split('.');
 		const translated = schema.nameEn?.toLowerCase().split('.');
@@ -84,8 +90,14 @@ export function createQueryMetadata(readSchema: ReadQuerySchema, checkCancellati
 	};
 	const fieldType = (schema: QueryTableSchema | undefined, field: QueryTableField): Promise<MetadataValueType> => {
 		if (field.valueType) { return Promise.resolve(field.valueType); }
-		return types.getOrCompute(field, async () => (schema && await readType?.(schema, field)) ??
+		return getOrCreate(types, field, async () => (schema && await readType?.(schema, field)) ??
 			resolveValueType(typeDescription(field.type), { checkCancellation }, schema?.typeCompositions));
 	};
-	return { schemas, loadSchema, loadKnownSchemas, fieldType, columns, directBindings };
+	const known = readType?.known;
+	const missing = ({ field }: QueryTypeInput) => !field.valueType && !types.has(field);
+	const prepareTypes = known && ((first: QueryTypeInput, inputs: readonly QueryTypeInput[]) => {
+		checkCancellation();
+		if (missing(first)) { known(first, () => inputs.filter(missing)); }
+	});
+	return { schemas, loadSchema, loadKnownSchemas, fieldType, prepareTypes, columns, directBindings };
 }
