@@ -139,6 +139,7 @@ export class ReadLanes {
 				this.waiting.splice(i, 1);
 				job.cancel?.dispose();
 				reject(new SourceDataError('cancelled', 'Операция отменена.'));
+				this.pump();
 			});
 			this.pump();
 		});
@@ -160,7 +161,12 @@ export class ReadLanes {
 				lane ??= free.find(item => item.warm && item.key !== job.key);
 			}
 			if (!lane) {
-				if (this.stopMode && !this.lanes.some(item => item.busy)) { this.rejectWaiting(); }
+				if (this.stopMode && !this.lanes.some(item => item.busy)) {
+					this.waiting.shift();
+					job.cancel?.dispose();
+					job.reject(new SourceDataError('staleSource', 'Транспорт остановлен.'));
+					continue;
+				}
 				return;
 			}
 			lane.busy = true;

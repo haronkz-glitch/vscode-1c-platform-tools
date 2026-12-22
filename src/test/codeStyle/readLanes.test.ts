@@ -156,7 +156,7 @@ suite('Code Style: Data read lanes #95', () => {
 			const newer = f.read('new'); await until(() => a.shutdown); assert.equal(f.children.length, 1);
 			a.close(); await until(() => f.children.length === 2); const b = f.children[1];
 			b.ready(); await until(() => b.commands.length); b.answer(); await newer;
-			assert.equal(b.commands.length, 1); assert.deepEqual(f.errors, []); assert.equal(f.peak, 1);
+			assert.equal(b.commands.length, 1); assert.equal(f.errors.length, 0); assert.equal(f.peak, 1);
 			b.close(); f.failSpawn();
 			await assert.rejects(f.read('failure'), /fixture spawn failed/);
 			assert.ok(f.errors.some(e => e.includes('fixture spawn failed')));
@@ -198,9 +198,10 @@ suite('Code Style: Data read lanes #95', () => {
 			const a = f.read('a'); await until(() => f.children.length === 1);
 			const child = f.children[0]; child.ready(); await until(() => child.commands.length);
 			const cancelled = assert.rejects(f.read('cancelled', undefined, source), { code: 'cancelled' });
+			const incompatible = assert.rejects(f.read('other', { ...f.runtime, autoJava: true }), { code: 'staleSource' });
 			const b = f.read('b'); source.cancel(); await cancelled;
 			f.lanes.closeAdmission('drain'); assert.throws(() => f.read('too-late'), { code: 'staleSource' });
-			child.answer(); await a; await until(() => child.commands.length === 2);
+			child.answer(); await a; await incompatible; await until(() => child.commands.length === 2);
 			assert.equal(child.commands[1].args[2], 'b'); child.answer(); await b;
 			assert.equal(f.children.length, 1);
 		} finally { source.dispose(); await f.clean(); }
