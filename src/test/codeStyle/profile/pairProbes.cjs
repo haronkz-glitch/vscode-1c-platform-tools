@@ -1,10 +1,8 @@
 'use strict';
 
 module.exports = {
-	'workers/dispatchClient': ({ replace, before }) => {
-		replace("const release = () => this.send({ type: 'release', operationId });",
-			"const release = () => { P.op('releaseSignal', operationId); this.send({ type: 'release', operationId }); };");
-		before("this.send({ type: 'release', operationId: message.operationId });", "P.op('releaseSignal', message.operationId);");
+	'workers/dispatchClient': ({ before }) => {
+		before("this.send({ type: 'release', operationId });", "P.op('releaseSignal', operationId);");
 	},
 	'workers/dispatcher': ({ replace, before }) => {
 		replace("slot.current = undefined;\n\t\t\t\tdispatch();",

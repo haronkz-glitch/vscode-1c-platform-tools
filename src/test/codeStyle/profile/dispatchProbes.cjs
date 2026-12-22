@@ -46,7 +46,7 @@ module.exports = {
 		replace('payload => dispatcher.postMessage(payload)', "payload => { dispatcher.postMessage(payload); P.op('dataPrepared', payload.operationId); }");
 		before("post({ type: 'control', id, kind", "P.count('data.control.' + kind);");
 		before("dispatcher.postMessage({ type: 'authorize'", "P.count('data.dispatcher.authorize');");
-		before("post({ type: 'receipt'", "P.count('data.compute.receipt');");
+		before("const message = { type: 'receipt' as const", "P.count('data.compute.receipt');");
 	},
 	'workers/workerPool': ({ before, replace }) => {
 		replace('const post = (msg: HostMessage) => {', 'const post = (msg: HostMessage, request?) => {');
@@ -81,7 +81,7 @@ module.exports = {
 			P.wire('sourceOutcome', msg, 'error');`);
 		before('if (this.observe && msg.timing)', "P.wire('restored', msg);");
 		before('if (outcome) { reject(outcome); }', "P.op('workerOutcome', operationId, outcome?.code ?? 'ok');");
-		before('dispatcher.send(prepared', "P.op('preparedOnHost', operationId, prepared?.target.sourceKind);");
+		before("dispatcher.send(prepared ? { ...common, type: 'ready',", "P.op('preparedOnHost', operationId, prepared?.target.sourceKind);");
 		before('post({ ...assignment, type: \'execute\'', "P.op('directAssignment', operationId);");
 	},
 	'core/scanPlanner': ({ before, replace }) => {
@@ -97,22 +97,12 @@ module.exports = {
 						}`, `if (linked.isCancellationRequested) { P.op('prepareAbort', operationId, 'cancelled'); return; }
 						if (current(target.sourceKey)) { return checkTarget(provider, target, linked, operationId, true); }
 						P.op('prepareAbort', operationId, 'stale');`);
-		replace(`const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, describedBsl);
-				if (!current(target.sourceKey)) { return []; }
-				return await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
-					...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
-				} })));`, `const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, describedBsl);
-				P.op('acceptStart', operationId);
-				let acceptOutcome = 'noCommit';
-				try {
-					if (!current(target.sourceKey)) { return []; }
-					acceptOutcome = 'error';
-					const accepted = await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
-						...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
-					} })));
-					acceptOutcome = P.commitOutcome(accepted) ?? 'noCommit';
-					return accepted;
-				} finally { P.op('acceptEnd', operationId, acceptOutcome); }`);
+	},
+	'workers/storeWorker': ({ before }) => {
+		before('sourcePlatform.dirty =', 'P.observeStore(store);');
+		before('work.committing = true;', "P.op('acceptStart', operationId);");
+		before('let ledger = drains.get(runId);', "P.op('acceptEnd', operationId, P.commitOutcome(results) ?? 'noCommit');");
+		before("dispatcher?.postMessage({ type: 'terminal', operationId", "P.op('releaseSignal', operationId);");
 	},
 	'core/issueStore': ({ before, replace }) => {
 		before('const results: CommitResult[] = [];', "let profileOutcome = 'noCommit';");
@@ -149,8 +139,7 @@ module.exports = {
 	},
 	'workers/dispatchClient': ({ before, replace }) => {
 		before("if (message.type === 'channelClosed')", "if (message.type === 'drain') P.step('drainCallback', message.attempt, null, message.revision);");
-		replace("if (message.type === 'drain' && revision === message.revision) { end(); }",
-			"if (message.type === 'drain' && revision === message.revision) { P.step('drainAccepted', attempt, null, revision); end(); }");
+		before("receivedDrain = true;", "P.step('drainAccepted', attempt, null, revision);");
 		before("this.send({ ...message, attempt });", "if (message.type === 'end' || message.type === 'abort') P.step(message.type === 'end' ? 'producerEnd' : 'producerAbort', attempt);");
 		replace('return {\n\t\t\tget failure()', 'return P.scan(attempt, {\n\t\t\tget failure()');
 		replace('this.send({ ...message, attempt });\n\t\t\t},\n\t\t};', 'this.send({ ...message, attempt });\n\t\t\t},\n\t\t});');
@@ -165,17 +154,17 @@ module.exports = {
 		});`);
 		before("waiting.add('bsl',", "P.op('incoming', operationId, profileBatch == null ? 'bslUpdate' : 'bsl', scan.id, profileBatch);");
 		before("reply({ type: 'drain'", "P.step('drainSent', scan.id, null, scan.revision);");
-		replace('const op = waiting.take(op => canAdmit(op.limit, active));', `blockedOperation = undefined;
+		replace('const op = waiting.take(op => canAdmit(op.limit, active),', `blockedOperation = undefined;
 			const op = waiting.take(op => {
 				const allowed = canAdmit(op.limit, active);
 				if (!allowed) blockedOperation = op.operationId;
 				return allowed;
-			});`);
+			},`);
 		before('active.set(operationId, op);', `P.op('admit', operationId, op.limit);
 			if (releasedBlocker === operationId) P.op('unblocked', operationId, releasedOperation);
 			releasedBlocker = releasedOperation = undefined;`);
 		before('slot.current = assignment;', "P.wire('assigned', assignment, operationId);");
-		before('slot.port.postMessage(', "P.wire('assignmentPost', assignment);");
+		before("slot.port.postMessage({ ...assignment, type: 'execute'", "P.wire('assignmentPost', assignment);");
 		replace('break;\n\t\t\t\t} catch (error) {\n\t\t\t\t\tslot.current = undefined;', `P.wire('assignmentSent', assignment);
 				break;
 			} catch (error) {
@@ -183,7 +172,7 @@ module.exports = {
 				slot.current = undefined;`);
 		replace('if (prepared.remove(operationId)) { reply', "if (prepared.remove(operationId)) { P.op('readyCancelled', operationId); reply");
 		replace("if (!rules.length || Atomics.load(state, 0)) {", "if (!rules.length || Atomics.load(state, 0)) { P.op('readyCancelled', operationId);");
-		before("const scan = attempts.get(msg.attempt)!;\n\t\t\tfor (const entry of msg.entries)", `const profileBatch = (profileBatches.get(msg.attempt) ?? 0) + 1;
+		before('for (const entry of msg.entries)', `const profileBatch = (profileBatches.get(msg.attempt) ?? 0) + 1;
 			profileBatches.set(msg.attempt, profileBatch);
 			P.step('batchCallback', msg.attempt, profileBatch, msg.entries.length);`);
 		replace('if (!entry.retained) { enqueue(scan, entry); }', 'if (!entry.retained) { enqueue(scan, entry, profileBatch); }');
@@ -192,15 +181,16 @@ module.exports = {
 			"for (const id of scan.waiting.values()) { if (waiting.remove(id)) P.op('incomingCancelled', id); }");
 		replace("case 'close': attempts.delete", "case 'close': profileBatches.delete(msg.attempt); attempts.delete");
 		before('waiting.add(msg.kind, msg.operationId, msg);', "P.op('incoming', msg.operationId, msg.kind);");
-		before('if (!op) { waiting.remove(msg.operationId); }', `if (op && blockedOperation !== undefined) { releasedBlocker = blockedOperation; releasedOperation = msg.operationId; }`);
-		replace("if (!op) { waiting.remove(msg.operationId); }\n\t\t\tactive.delete(msg.operationId);",
-			"if (!op && waiting.remove(msg.operationId)) P.op('incomingCancelled', msg.operationId);\n\t\t\tif (active.delete(msg.operationId)) P.op('release', msg.operationId);");
+		replace('if (!active.delete(operationId)) { waiting.remove(operationId); return; }',
+			`if (!active.delete(operationId)) { if (waiting.remove(operationId)) P.op('incomingCancelled', operationId); return; }
+			if (blockedOperation !== undefined) { releasedBlocker = blockedOperation; releasedOperation = operationId; }
+			P.op('release', operationId);`);
 		before('prepared.add(task.target.sourceKind', "P.op('ready', msg.operationId);");
 		before("prepared.add('metadata', operationId, { ...permit", "P.op('ready', operationId);");
 		before("const op = active.get(operationId);\n\t\tif (op && !op.closed", "P.op('dataPayloadSeen', operationId);");
 		before("op.payload = msg;", "P.op('dataPayload', operationId);");
 		before('slots.set(workerInstanceId, slot);', "P.life('registered', slot.identity);");
-		before('slot.disconnected = true;', "P.life('disconnected', slot.identity);");
+		before('slot.disconnected = true;\n\t\t\t\treply(', "P.life('disconnected', slot.identity);");
 		before('slots.delete(msg.workerInstanceId);', "if (slot) { P.life('exit', slot.identity); if (slot.current) P.wire('free', { ...slot.identity, taskId: slot.current.taskId }, 'exit'); }");
 		before('slot.current = undefined;\n\t\t\t\tdispatch();', "P.wire('free', current);");
 		before('\n\tadmit();\n});', "\n\t// A release proves a dependency only for the previously blocked head admitted by this turn.");

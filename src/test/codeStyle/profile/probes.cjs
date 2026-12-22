@@ -23,14 +23,14 @@ const files = {
 		before("prepared.add('metadata', operationId, { ...permit", 'readyAt.set(operationId, P.time());');
 		before('prepared.add(task.target.sourceKind', 'readyAt.set(msg.operationId, P.time());');
 		before('slot.current = assignment;', "P.span('queue.ready', readyAt.get(operationId)); readyAt.delete(operationId); P.msg('assign', assignment, task.target.sourceKind);");
-		before('slot.port.postMessage(', "P.msg('send', assignment);");
+		before("slot.port.postMessage({ ...assignment, type: 'execute'", "P.msg('send', assignment);");
 		before('waiting.add(msg.kind', 'requestedAt.set(msg.operationId, P.time());');
 		before("reply({ type: 'admit'", "P.span('queue.run', requestedAt.get(operationId)); requestedAt.delete(operationId);");
 		before('scan.waiting.set(', "P.peak('bsl.backlog', scan.waiting.size + 1);");
 	},
 	'workers/workerPool': ({ before }) => {
 		before('const worker = new Worker', "P.msg('spawn', identity);");
-		before('didStart = instance.ready', "P.msg('ready', identity);");
+		before('didStart = true;', "P.msg('ready', identity);");
 		before("clearTimeout(timer);\n\t\t\t\tconst reason = stopping", 'P.workerExit(identity);');
 		before('if (instance.active?.id === msg.taskId)', "P.msg(msg.type === 'sourceRequest' ? 'receive' : 'result', msg);");
 		before('post(response);', `P.msg('reply', response, response.ok ?
@@ -40,9 +40,9 @@ const files = {
 	},
 	'workers/workerTransport': ({ before }) => {
 		before('const { task, taskId } = msg;', "P.msg('begin', msg);");
-		before('if (dataPort && dataRequest', "P.msg('ask', assignment, ruleId, request.kind === 'readKnownBatch' ? [request.items[0].kind, request.items.length] : request.kind, requestId);");
+		before('const direct = dataPort && dataRequest', "P.msg('ask', assignment, ruleId, request.kind === 'readKnownBatch' ? [request.items[0].kind, request.items.length] : request.kind, requestId);");
 		before('const read = pending.get(response.requestId);', "P.msg('answer', response);");
-		before("post({ ...assignment, type: 'result'", "P.msg('return', assignment);");
+		before("const packet = { ...assignment, type: 'result'", "P.msg('return', assignment);");
 	},
 	'workers/workerBslInput': ({ before, replace }) => {
 		before('try { bytes = readFileSync', 'const reading = P.time();');

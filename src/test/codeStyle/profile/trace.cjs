@@ -14,7 +14,7 @@ const packed = pair && require('./packedRows.cjs');
 const pairProbe = pair && require('./pairTrace.cjs').recorder();
 const threadCpu = (compare || pair) && require('./comparison.cjs').cpuSampler(process.threadCpuUsage, time);
 const initiallyActive = !hot || process.env.PROFILE75_ACTIVE === '1';
-const id = isMainThread ? 0 : workerData?.role === 'data' ? -2 : workerData?.workerInstanceId ?? -1;
+const id = isMainThread ? 0 : workerData?.role === 'data' ? -2 : workerData?.role === 'store' ? -3 : workerData?.workerInstanceId ?? -1;
 const channel = new BroadcastChannel('profile-' + process.pid);
 const cpu = !compare && new Session();
 const clock = {};
@@ -99,8 +99,7 @@ if (!isMainThread) {
 	channel.unref();
 }
 
-function watchCommit(service, vscode) {
-	const store = service.store;
+function watchCommit(store, vscode) {
 	const original = store.commitGroup.bind(store);
 	let accepting = false;
 	store.commitGroup = (...args) => {
@@ -109,13 +108,13 @@ function watchCommit(service, vscode) {
 		try { return original(...args); } finally { accepting = false; }
 	};
 	const sub = store.onDidChangeBeforeCommit(pairs => count('retryPairs', pairs.length));
-	const descriptor = Object.getOwnPropertyDescriptor(vscode.workspace, 'fs');
-	const editor = { ...vscode.workspace.fs };
-	Object.defineProperty(vscode.workspace, 'fs', { ...descriptor, get: () => editor });
+	const descriptor = vscode && Object.getOwnPropertyDescriptor(vscode.workspace, 'fs');
+	const editor = vscode ? { ...vscode.workspace.fs } : {};
+	if (descriptor) Object.defineProperty(vscode.workspace, 'fs', { ...descriptor, get: () => editor });
 	restore.push(() => {
 		store.commitGroup = original;
 		sub.dispose();
-		Object.defineProperty(vscode.workspace, 'fs', descriptor);
+		if (descriptor) Object.defineProperty(vscode.workspace, 'fs', descriptor);
 	});
 	for (const api of [fs, fs.promises, editor]) {
 		for (const key of Object.keys(api)) {
@@ -163,6 +162,7 @@ function sample() {
 }
 globalThis.profile75 = {
 	...dispatchProbe,
+	observeStore(store) { if (!compare && !pair) watchCommit(store); },
 	...(pair && pairProbe.probes),
 	time, span, count,
 	analysis(label, compute) {
@@ -218,12 +218,13 @@ globalThis.profile75 = {
 			if (workers.size !== count + 1 || !service.data?.worker) throw Error('Unexpected compute or Data registration');
 		}
 		if (service.data?.worker) workers.add(-2);
+		if (service.store?.worker) workers.add(-3);
 		if (hot) {
 			reset();
 			await signal('start');
 			process.env.PROFILE75_ACTIVE = '1';
 		}
-		if (!compare && !pair) watchCommit(service, vscode);
+		if (!compare && !pair && typeof service.store?.commitGroup === 'function') watchCommit(service.store, vscode);
 		await sampling();
 		delay.enable();
 		sample();
