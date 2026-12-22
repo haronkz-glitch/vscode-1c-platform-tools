@@ -4,11 +4,12 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { CancellationToken } from 'vscode';
-import { MdSparrowResidentPool, RESIDENT_TIMING, type ResidentPoolOptions, type ResidentStopMode } from '../../../metadata/mdSparrowResident';
+import { RESIDENT_TIMING, type ResidentPoolOptions, type ResidentStopMode } from '../../../metadata/mdSparrowResident';
 import { MdSparrowOutdatedError, isMdSparrowUnknownCommandError } from '../../../metadata/mdSparrowErrors';
 import type { runMdSparrow, MdSparrowRunResult } from '../../../metadata/mdSparrowRunner';
 import { MetadataReadCache, type MetadataReadEnvironment } from './metadataReadCache';
 import { readTreeDisk, validTree, type TreeReader } from './treeDisk';
+import { ReadLanes } from './readLanes';
 import { stale } from '../freshness/inputs';
 import { checkCancellation } from '../../core/sourceError';
 
@@ -16,9 +17,11 @@ export type RuntimeDescription = Omit<MetadataReadEnvironment, 'current'> & { st
 
 const options = ['file', 'sun.jnu', 'stdout', 'stderr', 'sun.stdout', 'sun.stderr'].map(name => '-D' + name + '.encoding=UTF-8');
 
-const runOnce: ResidentPoolOptions['runOnce'] = (runtime, { args, cwd, token }) => new Promise((resolve, reject) => {
+const runOnce = (runtime: Parameters<ResidentPoolOptions['runOnce']>[0], { args, cwd, token }: Parameters<ResidentPoolOptions['runOnce']>[1],
+	observe: (child: ChildProcess) => void): Promise<MdSparrowRunResult> => new Promise((resolve, reject) => {
 	if (token) { checkCancellation(token); }
 	const child = spawn(runtime.java, [...options, '-jar', runtime.jarPath, ...args], { cwd, windowsHide: true });
+	observe(child);
 	let stdout = '', stderr = '';
 	child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
 	child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
@@ -39,21 +42,20 @@ const runOnce: ResidentPoolOptions['runOnce'] = (runtime, { args, cwd, token }) 
 export class DataReads extends MetadataReadCache {
 	private readonly environments = new Map<string, RuntimeDescription>();
 	private readonly pendingRuns = new Map<Promise<MdSparrowRunResult>, LocalCancellation>();
-	private readonly residentExits = new Set<Promise<void>>();
 	private readonly tempRoot = path.join(os.tmpdir(), 'code-style-residents');
 	private directory?: Promise<unknown>;
 	private stopping = false;
 	private interrupted?: Promise<void>;
-	private readonly pool = new MdSparrowResidentPool({
-		launch: (runtime, jar) => {
-			if (this.stopping) { stale(); }
-			return { command: runtime.java, args: [...options, '-jar', jar, 'serve'], onSpawn: child => this.observeExit(child) };
-		},
-		runOnce: (runtime, request) => this.stopping ? Promise.reject(new Error('Транспорт остановлен.')) : runOnce(runtime, request),
+	private readonly pool = new ReadLanes({
+		launch: (runtime, jar) => ({ command: runtime.java, args: [...options, '-jar', jar, 'serve'] }),
+		runOnce,
 		retryable: args => args[0] === 'read-json',
 		tempRoot: this.tempRoot,
 		log: { error: console.error, warn: console.warn, info() {}, debug() {}, trace() {} },
-	});
+	}, runtime => runtime.releaseTag ? undefined : (this.directory ??= mkdir(this.tempRoot, { recursive: true }).catch(error => {
+		this.directory = undefined;
+		throw error;
+	})));
 
 	constructor(private readonly control: (kind: 'repair' | 'watch' | 'unwatch' | 'initialize', key: string) => Promise<void>) { super(); }
 
@@ -62,12 +64,6 @@ export class DataReads extends MetadataReadCache {
 	override forgetProject(key: string) {
 		super.forgetProject(key);
 		this.environments.delete(key);
-	}
-
-	private observeExit(child: ChildProcess) {
-		const exited = new Promise<void>(resolve => child.once('close', resolve));
-		this.residentExits.add(exited);
-		void exited.then(() => this.residentExits.delete(exited));
 	}
 
 	interrupt() {
@@ -80,6 +76,7 @@ export class DataReads extends MetadataReadCache {
 	async stop(mode: ResidentStopMode) {
 		this.environments.clear();
 		this.stopping = true;
+		this.pool.closeAdmission();
 		if (mode === 'now') { this.interrupt(); }
 		const timer = mode === 'drain' ? setTimeout(() => this.interrupt(), RESIDENT_TIMING.drainMs) : undefined;
 		try { await Promise.allSettled(this.pendingRuns.keys()); }
@@ -87,8 +84,7 @@ export class DataReads extends MetadataReadCache {
 		await this.interrupted;
 		// A concurrent jarIdentity may have registered a resident after the first stop.
 		await this.pool.stopAll(mode);
-		// An unsupported resident can leave the pool before its Java process has closed.
-		await Promise.all(this.residentExits);
+		this.pool.reopen();
 		this.interrupted = undefined;
 		this.stopping = false;
 	}
@@ -98,13 +94,6 @@ export class DataReads extends MetadataReadCache {
 		const source = new LocalCancellation();
 		const subscription = options?.token?.onCancellationRequested(() => source.cancel());
 		const launch = async () => {
-			if (!runtime.releaseTag) {
-				await (this.directory ??= mkdir(this.tempRoot, { recursive: true }).catch(error => {
-					this.directory = undefined;
-					throw error;
-				}));
-			}
-			checkCancellation(source.token);
 			if (this.stopping || options?.token?.isCancellationRequested) { stale(); }
 			return this.pool.run(runtime, { args, ...options, token: source.token });
 		};
