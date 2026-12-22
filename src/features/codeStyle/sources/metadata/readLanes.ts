@@ -61,7 +61,7 @@ class Lane {
 		this.exit = { child, closed };
 	}
 
-	get live() { return this.exit !== undefined; }
+	get empty() { return !this.exit && !this.retiring; }
 	get warm() {
 		const child = this.exit?.child;
 		return !this.retiring && !!child && !child.killed && child.exitCode == null && child.signalCode == null && !!child.stdin?.writable;
@@ -88,7 +88,7 @@ class Lane {
 	async retire(mode: ResidentStopMode = 'drain') {
 		this.retiring++;
 		try { await this.pool.stopAll(mode); await this.exit?.closed; }
-		finally { this.retiring--; }
+		finally { this.retiring--; queueMicrotask(this.changed); }
 	}
 
 	async run(job: Job, prepare: (runtime: MdSparrowRuntime) => Promise<unknown> | undefined) {
@@ -151,7 +151,7 @@ export class ReadLanes {
 			const compatible = free.filter(lane => lane.key === job.key && lane.warm);
 			let lane: Lane | undefined = compatible.sort((a, b) => b.released - a.released)[0];
 			if (!this.stopMode) {
-				lane ??= free.find(item => !item.live);
+				lane ??= free.find(item => item.empty);
 				if (!lane && this.lanes.length < this.limit) {
 					lane = new Lane(this.options, () => !!this.stopMode, () => this.pump());
 					this.lanes.push(lane);
