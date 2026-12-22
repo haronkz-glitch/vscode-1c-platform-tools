@@ -1,3 +1,4 @@
+import { mergeDependency } from './mergeDependency';
 import { DataOperation } from '../workers/dataOperation';
 import { dataRequest, type Prepared, type Ref } from '../workers/dataProtocol';
 import { TargetInputs } from '../sources/freshness/inputs';
@@ -38,6 +39,7 @@ export interface EngineTargetResult {
 	readonly sourceVersion: string;
 }
 export interface WorkerExecution {
+	register?(operation: DataOperation, local: EnginePair[]): void;
 	readonly runId: string;
 	readonly bindings: ReadonlyMap<string, RuleBinding>;
 	readonly pool: WorkerPool;
@@ -189,6 +191,10 @@ export class CodeStyleEngine {
 					if (targetToken.isCancellationRequested) { throw cancelled(); }
 					const active = ready.filter(ref => keepActive(ref.id));
 					if (!active.length) { throw cancelled(); }
+					if (operation) {
+						operation.hostReads = id => sources.hostReads(id);
+						runtime.register?.(operation, pairs);
+					}
 					if (prepared) {
 						return runtime.pool.submit({ project, runId: runtime.runId, target, sourceVersion, rules: active,
 							targetUri: sources.targetUri }, targetToken, cancellationForRule, source, runtime.operationId, undefined, operation);
@@ -206,6 +212,7 @@ export class CodeStyleEngine {
 						workerRules.some(ref => ref.prefetchBslTarget));
 					return runtime.pool.execute({ ...data(), runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source, runtime.operationId, operation);
 				});
+				if (operation?.plan) { return { pairs: [], sourceVersion }; }
 				sources.acceptWorkerBslRead(result.bslRead);
 				executed = result.pairs;
 				if (runtime.pool.dispatcher && executed.length !== selected.size) {
@@ -227,15 +234,8 @@ export class CodeStyleEngine {
 					const local = operation?.localPair(pair, projections, dependencies) ?? pair;
 					if (pair.status === 'completed' || pair.status === 'skipped') {
 						for (const item of await sources.dependencies(local, projections, !!operation)) {
-							const index = operation ? dependencies.findIndex(dep => dep.uri === item.uri) : -1;
-							if (index < 0) { dependencies.push(item); continue; }
-							const previous = dependencies[index];
-							const usages = new Map([...previous.usages ?? [], ...item.usages ?? []].map(use => [JSON.stringify(use), use]));
-							if (!previous.usages?.length || !item.usages?.length) {
-								const unknown = { reason: 'all' } as const;
-								usages.set(JSON.stringify(unknown), unknown);
-							}
-							dependencies[index] = { ...previous, ...item, usages: [...usages.values()] };
+							if (operation) { mergeDependency(dependencies, item); }
+							else { dependencies.push(item); }
 						}
 						if (operation) { dependencies.sort((a, b) => compareText(a.uri, b.uri)); }
 					}
@@ -249,6 +249,7 @@ export class CodeStyleEngine {
 				} catch (error) { pairs.push(failure(pair.ruleId, sourceError(error))); }
 			}
 		} catch (error) {
+			if (operation?.plan) { throw error; }
 			const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'workerFailed';
 			let resolved = sourceError(error, code);
 			try { operation?.assertCurrent(); } catch (reason) { resolved = sourceError(reason, 'workerFailed'); }

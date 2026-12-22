@@ -1,5 +1,6 @@
 import * as inputObservations from '../../features/codeStyle/core/store/inputObservations';
 import * as proofInputs from '../../features/codeStyle/sources/freshness/inputs';
+import * as storeSignal from '../../features/codeStyle/core/store/signal';
 import * as inventoryInputs from '../../features/codeStyle/core/store/inventoryInputs';
 import * as assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -265,13 +266,14 @@ suite('Code Style: нагрузка индекса', () => {
 				}
 			}
 			const shared = { vscode, 'node:util': util, '../../../../shared/projectLayout': layout, '../identity': identity,
-				'../checkScope': checkScope, '../sourceScope': sourceScope, './contracts': contracts };
+				'../checkScope': checkScope, '../sourceScope': sourceScope, './contracts': contracts,
+				'../gitCoverage': gitCoverage, '../../sources/project/sourcePaths': projects };
 			const inputIndex = await loadSubject('core/store/inputIndex.ts', { '../sourceVersion': sourceVersion }, globals);
 			const freshness = await loadSubject('core/store/freshness.ts', { ...shared, './inventoryInputs': inventoryInputs, './inputIndex': inputIndex }, globals);
 			const owner = await loadSubject('core/store/results.ts', { ...shared, './issueIndex': { IssueIndex: MeasuredIndex },
 				'./scanSummary': scanSummary, '../gitCoverage': gitCoverage, './resultCoverage': resultCoverage }, globals);
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
-				vscode, 'node:util': util, '../sources/project/projectSource': projects,
+				vscode, 'node:util': util, '../sources/project/sourcePaths': projects, './store/signal': storeSignal,
 				'./identity': identity, './sourceVersion': sourceVersion, './gitCoverage': gitCoverage, './checkScope': checkScope,
 				'./store/freshness': freshness, './store/results': owner, './store/contracts': contracts,
 				'./store/metadataVerification': metadataVerification,

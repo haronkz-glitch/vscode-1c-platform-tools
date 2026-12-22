@@ -1,4 +1,5 @@
-import * as path from 'node:path';
+import { sourceSelection } from '../core/settingsSelection';
+export { scopeLabel, sourceGroups } from '../core/settingsSelection';
 import type { CheckMode, RepositoryGitState, SourceGitState, SourceSettingsEntry, SourceSettingsState } from '../core/types';
 import type { CodeStyleError } from '../contracts/targets';
 
@@ -36,12 +37,6 @@ export interface ScopeSection {
 	readonly enabledCount?: number;
 }
 
-export const scopeLabel = 'Область проверки';
-
-export const sourceGroups = {
-	extension: 'Расширения', processor: 'Внешние обработки', report: 'Внешние отчёты', configuration: 'Другие конфигурации',
-} as const;
-
 export function scopeMessage(projectKey: string, text: string): ScopeSection {
 	return { kind: 'scope', id: JSON.stringify(['scope', projectKey]), projectKey,
 		children: [{ kind: 'message', text }], leaves: [] };
@@ -69,7 +64,9 @@ function gitPresentation(git: SourceGitState | undefined, repositories: Readonly
 	return { state, tooltip: lines.join('\n') };
 }
 
-export function buildSourceSection(root: string, { projectKey, sources, repositories }: SourceSettingsState, mode: CheckMode | undefined): ScopeSection {
+export function buildSourceSection(root: string, state: SourceSettingsState, mode: CheckMode | undefined): ScopeSection {
+	const { projectKey, sources, repositories } = state;
+	const scope = sourceSelection(root, state);
 	const names = new Set<string>();
 	const duplicates = new Set<string>();
 	for (const { name } of sources) {
@@ -77,20 +74,17 @@ export function buildSourceSection(root: string, { projectKey, sources, reposito
 		names.add(name);
 	}
 	const byKey = new Map(repositories?.map(repo => [repo.repositoryKey, repo]));
-	const leaves: SourceLeaf[] = sources.map(source => ({
+	const leaves: SourceLeaf[] = scope.entries.map(({ source, relativePath }) => ({
 		kind: 'source', id: JSON.stringify(['source', projectKey, source.sourceKey]), projectKey, source,
-		relativePath: path.relative(root, source.root) || '.', duplicate: duplicates.has(source.name),
+		relativePath, duplicate: duplicates.has(source.name),
 		git: mode === 'changes' ? gitPresentation(source.git, byKey) : undefined,
 	}));
-	leaves.sort((a, b) => a.source.name.localeCompare(b.source.name, 'ru') || a.relativePath.localeCompare(b.relativePath, 'ru'));
+	const bySource = new Map(leaves.map(node => [node.source, node]));
 	const children: ScopeSection['children'] = leaves.filter(node => node.source.primary);
-	for (const sourceKind of Object.keys(sourceGroups) as SourceSettingsEntry['kind'][]) {
-		const group = leaves.filter(node => !node.source.primary && node.source.kind === sourceKind);
-		if (group.length) {
-			children.push({ kind: 'sourceGroup', id: JSON.stringify(['sourceGroup', projectKey, sourceKind]), projectKey,
-				sourceKind, children: group, enabledCount: group.filter(node => node.source.enabled).length });
-		}
+	for (const { sourceKind, members, enabledCount } of scope.groups) {
+		children.push({ kind: 'sourceGroup', id: JSON.stringify(['sourceGroup', projectKey, sourceKind]), projectKey,
+			sourceKind, children: members.map(({ source }) => bySource.get(source)!), enabledCount });
 	}
 	return { kind: 'scope', id: JSON.stringify(['scope', projectKey]), projectKey, children, leaves,
-		enabledCount: leaves.filter(node => node.source.enabled).length };
+		enabledCount: scope.enabledCount };
 }

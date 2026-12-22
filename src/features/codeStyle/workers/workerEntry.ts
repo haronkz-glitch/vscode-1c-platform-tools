@@ -1,3 +1,4 @@
+import { serveStore } from './storeWorker';
 import { runTarget } from '../execution/targetRunner';
 import { sourceError } from '../core/sourceError';
 import type { CompactIssue, Resource, RuleRef, WorkerBslReadReceipt, WorkerPair } from '../core/requests/targetData';
@@ -10,7 +11,8 @@ import { serveWorker } from './workerTransport';
 import { workerData } from 'node:worker_threads';
 import { serveData } from './dataWorker';
 
-if (workerData?.role === 'data') { serveData(); }
+if (workerData?.role === 'store') { serveStore(); }
+else if (workerData?.role === 'data') { serveData(); }
 else { serveCompute(); }
 
 function serveCompute() {

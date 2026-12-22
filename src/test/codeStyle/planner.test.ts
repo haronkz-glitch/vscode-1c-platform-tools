@@ -21,6 +21,8 @@ import { checkAdoptedFlags } from './adoptedFlagsFormats';
 import { issuedTicket, environment, type Environment, rule, token, deferred, effective, readClientFlags } from './helpers';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as bslProducer from '../../features/codeStyle/core/bslProducer';
+import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
+import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
@@ -64,6 +66,7 @@ suite('Code Style: Planner', () => {
 			ScanPlanner: typeof ScanPlanner;
 		}>('core/scanPlanner.ts', {
 			'./bslProducer': bslProducer,
+			'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
 			vscode, '../../../shared/logger': { logger }, './identity': identity,
 			'../sources/project/projectSource': { ...projects, projectByExplicitRoot: async (root: string) => {
 				await resolving?.();

@@ -98,9 +98,9 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 			const result = await service!.scanProject(root, rules);
 			assert.equal(result.status, 'completed', JSON.stringify({ status: result.status, errors: result.errors.slice(0, 3) }));
 		};
-		const findings = () => service!.getIssues({ ruleId: id, projectKey: project }).issues;
+		const findings = async () => (await service!.getIssues({ ruleId: id, projectKey: project })).issues;
 		const assertPublished = async (count: number, severity = vscode.DiagnosticSeverity.Warning) => {
-			const issues = findings();
+			const issues = await findings();
 			assert.equal(issues.length, count);
 			const nodes = tree!.getChildren().flatMap(group => tree!.getChildren(group));
 			const node = nodes.find(node => node.kind === 'rule' && node.ruleId === id);

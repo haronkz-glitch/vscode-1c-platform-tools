@@ -6,6 +6,10 @@ import * as vscode from 'vscode';
 import * as workspaceProjects from '../../shared/workspaceProjects';
 import * as webviewTemplate from '../../shared/webviewTemplate';
 import * as identity from '../../features/codeStyle/core/identity';
+import * as settingsSelection from '../../features/codeStyle/core/settingsSelection';
+import { ActionDispatcher } from '../../features/codeStyle/actions/dispatcher';
+import { ActionRegistry } from '../../features/codeStyle/actions/registry';
+import { settingsActions } from '../../features/codeStyle/actions/settingsActions';
 import type {
 	ProjectSettingsState, RuleDescriptor, RuleSettingsChange, SourceSettingsChange, SourceSettingsEntry,
 	SourceSettingsState,
@@ -199,7 +203,8 @@ suite('Code Style: представление настроек', () => {
 				onDidChangeProjects: (listener: () => void) => projectsChanged.event(listener),
 				onDidChangeCurrentProject: (listener: () => void) => currentChanged.event(listener),
 			},
-			'../core/identity': identity, '../sources/project/projectSource': { settingsProjectForSelection },
+			'../core/identity': identity, '../core/settingsSelection': settingsSelection,
+			'../sources/project/projectSource': { settingsProjectForSelection },
 			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: (listener: () => void) => layoutChanged.event(listener) },
 			'./settingsTreeItem': settingsTreeItem, './settingsTreeModel': settingsTreeModel, './sourceSettingsTree': sourceTree,
 		});
@@ -412,7 +417,7 @@ suite('Code Style: представление настроек', () => {
 		await commands.get('1c-platform-tools.codeStyle.groupBySettingsArea')!();
 		assert.strictEqual(sourceGroup('extension'), mixed);
 		await toggles(mixed, checked);
-		assert.deepEqual(sourceWrites[1], { root: a, changes: [first, second].map(node => ({ sourceKey: node.source.sourceKey, enabled: true })) });
+		assert.deepEqual(sourceWrites[1], { root: a, changes: [{ sourceKey: first.source.sourceKey, enabled: true }] });
 		await toggles(sourceGroup('extension'), unchecked);
 		assert.equal(provider.getTreeItem(sourceGroup('extension')).label, 'Расширения (0/2)');
 		await toggles(sourceGroup('extension').children[1], checked);
@@ -423,13 +428,50 @@ suite('Code Style: представление настроек', () => {
 		assert.equal(provider.getTreeItem(scope()).tooltip, 'Включено 0 из 7');
 		assert.equal(stateOf(scope()), unchecked);
 		assert.ok(scope().leaves.every(node => stateOf(node) === unchecked));
-		assert.deepEqual(sourceWrites.map(write => write.changes.length), [1, 2, 2, 1, 7, 7]);
+		assert.deepEqual(sourceWrites.map(write => write.changes.length), [1, 1, 2, 1, 1, 7]);
 		rejectWrite = true;
 		await toggles(scope(), checked);
 		assert.match(errors.at(-1)!, /Не удалось сохранить.*доступ запрещён/);
 		assert.equal(provider.getTreeItem(scope()).tooltip, 'Включено 0 из 7');
 		assert.deepEqual(writes, []);
 		assert.equal(provider.getTreeItem(findGroup('bsl')).label, 'Код BSL (1/2)');
+	});
+
+	test('#94 A5: галочка группы и MCP выбирают одинаковые источники при закрытой панели', async () => {
+		const original = sources.get(a)!;
+		start();
+		await Promise.resolve();
+		await toggles(sourceGroup('extension'), unchecked);
+		assert.equal(sourceWrites.length, 1);
+		const fromPanel = sourceWrites[0].changes;
+		assert.deepEqual(fromPanel.map(change => change.sourceKey),
+			original.filter(source => source.kind === 'extension').map(source => source.sourceKey));
+		assert.ok(sources.get(a)!.find(source => source.primary)?.enabled);
+		for (const sub of subscriptions) { sub.dispose(); }
+		subscriptions = [];
+		sources.set(a, original);
+		const registry = new ActionRegistry();
+		for (const action of settingsActions) { registry.register(action); }
+		const dispatcher = new ActionDispatcher(registry, (_root, _effect, run) => run({
+			projectRoot: a, projectKey: identity.projectKeyOf(a),
+			listRules: () => service.listRules(),
+			getSettingsState: () => service.getSettingsState(a),
+			getCheckModeState: () => service.getCheckModeState(a),
+			updateCheckMode: mode => service.updateCheckMode(a, mode),
+			getSourceSettingsState: () => service.getSourceSettingsState(a),
+			updateSourceSettings: changes => service.updateSourceSettings(a, changes),
+			updateRuleSettings: changes => service.updateRuleSettings(a, changes),
+			readIssueSnapshot: async () => assert.fail('Настройки не читают замечания'),
+		}), effect => effect === 'read' || effect === 'settingsWrite');
+		const inspected = await dispatcher.dispatch('getSettings', { action: 'getSettings', section: 'sources' }, a);
+		assert.ok(inspected.success, JSON.stringify(inspected.error));
+		const changed = await dispatcher.dispatch('setSources', {
+			action: 'setSources', changes: [{ group: 'extensions', enabled: false }],
+		}, a);
+		assert.ok(changed.success, JSON.stringify(changed.error));
+		assert.deepEqual(changed.data, { projectKey: identity.projectKeyOf(a), selectedCount: 2, changedCount: 2 });
+		assert.deepEqual(sourceWrites.slice(1), [{ root: a, changes: fromPanel }]);
+		assert.ok(sources.get(a)!.find(source => source.primary)?.enabled);
 	});
 
 	test('раскладка без основной конфигурации, пустые группы, изменения через сервис и ошибки чтения', async () => {
@@ -499,7 +541,7 @@ suite('Code Style: представление настроек', () => {
 		assert.equal(stateOf(group), unchecked);
 		await toggles(group, checked);
 		assert.deepEqual(writes, [{ root: a, changes: [
-			{ ruleId: builtin.id, patch: { enabled: true } }, { ruleId: user.id, patch: { enabled: true } },
+			{ ruleId: user.id, patch: { enabled: true } },
 		] }]);
 		assert.equal(stateOf(findGroup('warning')), checked);
 		await toggles(findGroup('warning'), unchecked);

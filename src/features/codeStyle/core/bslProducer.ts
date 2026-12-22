@@ -1,6 +1,7 @@
 import { CancellationTokenSource, type CancellationToken } from 'vscode';
 import type { ProjectRef, TargetDescriptor } from '../contracts/targets';
 import type { SourceInventory, SourceInventoryBatches } from '../contracts/sourceProvider';
+import type { PairResult } from './types';
 import type { CommitResult } from './store/contracts';
 import type { DispatchClient } from '../workers/dispatchClient';
 import type { Entry, Revocation, Update } from '../workers/dispatcherProtocol';
@@ -118,7 +119,7 @@ interface Producer {
 	dispatcher: DispatchClient;
 	project: ProjectRef;
 	planId: number;
-	saves: Map<string, () => void>;
+	saves: Map<string, (accepted?: readonly PairResult[]) => void>;
 	iterator: SourceInventoryBatches;
 	token: CancellationToken;
 	run: CancellationToken;
@@ -160,8 +161,9 @@ export async function produceBsl(options: Producer): Promise<SourceInventory | u
 		inputs.updated.add(target);
 		const entry: IssuedBslTarget = { target, version, generation, sequence, attempt, discovered: old.discovered };
 		issued.set(targetKey, entry);
-		saves.set(targetKey, () => {
-			const missed = ids.filter(id => !entry.results?.some(result => result.ruleId === id && result.applied &&
+		saves.set(targetKey, accepted => {
+			const committed = accepted ?? entry.results?.filter(result => result.applied);
+			const missed = ids.filter(id => !committed?.some(result => result.ruleId === id &&
 				(result.status === 'completed' || result.status === 'skipped')));
 			if (missed.length) { fallback(missed); }
 		});

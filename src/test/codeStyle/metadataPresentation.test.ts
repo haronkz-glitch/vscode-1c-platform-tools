@@ -15,6 +15,7 @@ import { getCodeStyleService, registerCodeStyleFeature } from '../../features/co
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { canonicalFileUri, keyOfPath, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { storedFieldTypeKey } from '../../features/codeStyle/core/metadata/metadataPropertyKeys';
 import { sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
@@ -31,12 +32,15 @@ import { ensureMdSparrowRuntime } from '../../features/metadata/mdSparrowBootstr
 import { runMdSparrowParamsRead } from '../../features/metadata/mdSparrowParams';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 
+const registerPresentationFixture = (context: vscode.ExtensionContext, publishToProblems?: boolean) =>
+	registerCodeStyleFeature(context, publishToProblems, new WorkerPool(fixturePath('../../../out/codeStyle/worker.js')));
+
 suite('Code Style: отображение результатов', () => {
 	test('0025: открытый объект получает первую применимую проверку без перестроения дерева', async () => {
 		const env = await environment();
 		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
 			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
-		const registration = registerCodeStyleFeature(context);
+		const registration = registerPresentationFixture(context);
 		const service = getCodeStyleService()!;
 		const tree = new MetadataTreeDataProvider(context);
 		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
@@ -85,7 +89,7 @@ suite('Code Style: отображение результатов', () => {
 		const env = await environment();
 		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
 			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
-		const registration = registerCodeStyleFeature(context, true);
+		const registration = registerPresentationFixture(context, true);
 		const service = getCodeStyleService()!;
 		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
 		const tree = new MetadataTreeDataProvider(context);
@@ -107,7 +111,7 @@ suite('Code Style: отображение результатов', () => {
 			const deferred = new MetadataTreePresentation(context, item => pending.push(item));
 			const immediate: vscode.TreeItem[] = [];
 			const sync = new MetadataTreePresentation(context, item => immediate.push(sync.decorate(item)));
-			const reads = mock.method(service, 'getIssues');
+			const reads = mock.method(service, 'metadataSlice');
 			try {
 				for (const item of pair) { assert.equal(deferred.decorate(item), item); }
 				assert.equal(reads.mock.callCount(), 1);
@@ -131,7 +135,7 @@ suite('Code Style: отображение результатов', () => {
 				assert.ok(await store.commit(ticket, [issue], [key]));
 				assert.deepEqual(pending, pair);
 				assert.equal(immediate.length, 2);
-				const refreshed = mock.method(service, 'getIssues');
+				const refreshed = mock.method(service, 'metadataSlice');
 				try {
 					const rendered = pending.map(item => deferred.decorate(item));
 					assert.equal(refreshed.mock.callCount(), 1);
@@ -240,7 +244,7 @@ suite('Code Style: отображение результатов', () => {
 			...createMockExtensionContext(env.root, extensionRoot),
 			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')),
 		};
-		const registration = publishToProblems ? registerCodeStyleFeature(context, true) : registerCodeStyleFeature(context);
+		const registration = registerPresentationFixture(context, publishToProblems);
 		const service = getCodeStyleService()!;
 		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
 		const tree = new MetadataTreeDataProvider(context);
@@ -460,7 +464,7 @@ suite('Code Style: отображение результатов', () => {
 			'<v8:AllowedLength>Variable</v8:AllowedLength></v8:StringQualifiers>';
 		const initial = '<v8:Type>xs:boolean</v8:Type><v8:TypeSet>cfg:CatalogRef</v8:TypeSet>';
 		const file = await env.write('Tasks/Поручение.xml', xml.replace(initial, qualified));
-		const registration = registerCodeStyleFeature(context);
+		const registration = registerPresentationFixture(context);
 		const owner = new MetadataLeafTreeItem('main', 'tasks', undefined, 'Task', 'Поручение',
 			path.relative(env.root, file), undefined, env.root, context.extensionUri, undefined, env.dir);
 		const item = new MetadataObjectNodeTreeItem('attribute', 'attribute', 'Основание', 'Основание', false, context.extensionUri, owner);

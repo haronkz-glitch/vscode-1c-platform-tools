@@ -32,6 +32,7 @@ import * as combineQueryFacts from '../../features/codeStyle/analysis/sdbl/combi
 import type * as runner from '../../features/codeStyle/execution/targetRunner';
 import * as inputGroups from '../../features/codeStyle/sources/freshness/inputGroups';
 import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
+import * as mergeDependency from '../../features/codeStyle/execution/mergeDependency';
 import * as util from 'node:util';
 import * as sources from '../../features/codeStyle/execution/targetSources';
 import type { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
@@ -164,6 +165,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return request.call(this, req, ...args);
 		};
 		const subject = await loadSubject<{ CodeStyleEngine: typeof CodeStyleEngine }>('execution/engine.ts', {
+			'./mergeDependency': mergeDependency,
 			'../workers/dataOperation': dataOperation, '../workers/dataProtocol': dataProtocol,
 			'../sources/freshness/inputs': inputs,
 			'../cache/cache': cache,

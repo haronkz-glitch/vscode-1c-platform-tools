@@ -70,14 +70,16 @@ export class SettingsProvider {
 	private readonly applying = new Set<string>();
 	private previousRuleSettings?: { id: string; inherited: (projectKey: string) => unknown; projects: ReadonlyMap<string, unknown> };
 	constructor(private readonly registry: RuleRegistry,
-		private readonly applyRuleSettings?: (root: string, state: ProjectSettingsState) => void) {}
+		private readonly applyRuleSettings?: (root: string, state: ProjectSettingsState) => void,
+		private readonly beginApply?: (key: string) => (() => void) | undefined) {}
 
 	isApplying(projectKey: string): boolean { return this.applying.has(projectKey); }
 
 	private async applyWrite(projectKey: string, write: () => Promise<void>): Promise<void> {
+		const release = this.beginApply?.(projectKey);
 		this.applying.add(projectKey);
 		try { await write(); }
-		finally { this.applying.delete(projectKey); }
+		finally { this.applying.delete(projectKey); release?.(); }
 	}
 
 	read(projectRoot: string): ProjectSettings {

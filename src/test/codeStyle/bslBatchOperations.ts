@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { CodeStyleService } from '../../features/codeStyle/service';
 import { fileFingerprint } from '../../features/codeStyle/sources/bsl/bslSource';
-import { deferred, rule } from './helpers';
+import { deferred, rule, within } from './helpers';
 
 /** Deliver this write to the same deduplicating handler used by the native watcher. */
 export async function saveAndObserveBsl(service: CodeStyleService, file: vscode.Uri, contents: string, create = false): Promise<void> {
@@ -37,9 +37,19 @@ export async function observeBsl(service: CodeStyleService, file: vscode.Uri, cr
 export async function verifyBslBatchOperations(service: CodeStyleService, root: string, file: vscode.Uri) {
 	const publisher = service['publisher'];
 	assert.ok(publisher, 'Проверка пакетной публикации требует включённых Problems.');
+	const scriptId = 'block-blank-lines';
+	const uri = canonicalFileUri(file.toString());
+	const diagnostics = () => vscode.languages.getDiagnostics(file).filter(diagnostic => diagnostic.code === scriptId);
 	const source = Array.from({ length: 100 }, (_, i) =>
 		[`Procedure P${i}()`, '    A();', '    B();', '    C();', '    D();', 'EndProcedure'].join('\n')).join('\n');
-	await saveAndObserveBsl(service, file, '\uFEFF' + source);
+	const cleared = deferred<void>();
+	const invalidated = vscode.languages.onDidChangeDiagnostics(event => {
+		if (event.uris.some(location => canonicalFileUri(location.toString()) === uri) && !diagnostics().length) { cleared.resolve(); }
+	});
+	try {
+		await saveAndObserveBsl(service, file, '\uFEFF' + source);
+		if (diagnostics().length) { await within(cleared.promise); }
+	} finally { invalidated.dispose(); }
 	const models = new Set<object>();
 	const probes = ['model-probe-one', 'model-probe-two'].map(id => rule(id, { check: async context => {
 		const snapshot = await context.read();
@@ -52,11 +62,11 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 		return [];
 	} }));
 	service.addUserRules(probes);
-	const scriptId = 'block-blank-lines';
-	const uri = canonicalFileUri(file.toString());
-	const events: number[] = [];
+	const events: Promise<number>[] = [];
 	const subscription = service.onDidChangeIssues(event => {
-		if (event.reason === 'commit') { events.push(service.getIssues({ ruleId: scriptId }).issues.length); }
+		if (event.reason === 'commit') {
+			events.push(service.getIssues({ ruleId: scriptId }).then(result => result.issues.length));
+		}
 	});
 	const collection = publisher['collection'];
 	const set = mock.method(collection, 'set');
@@ -84,17 +94,17 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 			const hostReads = direct ? 0 : 1;
 			assert.deepEqual(calls, { realpath: 0, stat: 1, readFile: hostReads });
 			assert.equal(decode.mock.calls.filter(call => call.arguments[1]?.uri?.fsPath && isTarget(call.arguments[1].uri.fsPath)).length, hostReads);
-			assert.deepEqual(events, index === 2 ? [] : [200]);
+			assert.deepEqual(await Promise.all(events), index === 2 ? [] : [200]);
 			assert.equal(set.mock.callCount(), direct ? 1 : 0);
 			assert.equal(models.size, hostReads);
-			assert.equal(vscode.languages.getDiagnostics(file).filter(diagnostic => diagnostic.code === scriptId).length, 200);
+			assert.equal(diagnostics().length, 200);
 		}
 		assert.equal(execute.mock.callCount(), 1);
 		const call = execute.mock.calls[0];
 		const task = call.arguments[0];
 		assert.deepEqual(task.bslInput, { kind: 'bsl-file', fsPath: file.fsPath, prefetchTarget: true });
 		assert.equal(task.prefetched.target, undefined);
-		assert.deepEqual((await call.result)?.bslRead, { state: 'read', uri: task.target.uri, version: task.sourceVersion });
+		assert.deepEqual(await call.result, { pairs: [] });
 	} finally {
 		for (const spy of [set, ...fsSpies, decode, execute]) { spy.mock.restore(); }
 		subscription.dispose();

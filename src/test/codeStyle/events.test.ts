@@ -1,4 +1,6 @@
 import { TargetInputs, sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
+import * as layoutOwnership from '../../features/codeStyle/core/store/layoutOwnership';
+import * as sourcePlatform from '../../features/codeStyle/core/sourcePlatform';
 import * as assert from 'node:assert';
 import * as fs from 'node:fs/promises';
 import syncFs from 'node:fs';
@@ -151,6 +153,7 @@ suite('Code Style: события', () => {
 				return { isFile: () => true };
 			} },
 			vscode: api, '../../../shared/projectLayout': layout, './identity': identity, '../../../shared/logger': { logger },
+			'./store/layoutOwnership': layoutOwnership, './sourcePlatform': sourcePlatform,
 			'../git/gitMarkerWatch': { watchGitTopology: () => new vscode.Disposable(() => undefined) },
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: metadata.event },
 			'../../../shared/projectLayoutWatch': {

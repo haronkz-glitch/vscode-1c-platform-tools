@@ -1,24 +1,10 @@
 import type { CheckMode, CheckModeState, ProjectSettings } from '../core/types';
-import type { RuleArea, RuleCategory, Severity } from '../contracts/diagnostics';
-import { groups } from '../presentation/rulePresentation';
-import { buildSettingsTree, groupChecked } from '../presentation/settingsTreeModel';
-import { buildSourceSection, scopeLabel, sourceGroups, type ScopeSection } from '../presentation/sourceSettingsTree';
+import { groupLabels, groupChecked, ruleGroups, scopeLabel, sourceGroupKeys, sourceGroups, sourceSelection,
+	ruleChanges, sourceChanges, type RuleCondition, type SourceCondition } from '../core/settingsSelection';
+export { SOURCE_GROUPS, type RuleCondition, type SourceCondition } from '../core/settingsSelection';
 import type { ActionContext, ActionResult, JsonObject } from './types';
 
 export type SettingsSection = 'all' | 'checkMode' | 'sources' | 'rules' | 'groups';
-
-const sourceGroupKeys = {
-	extension: 'extensions',
-	processor: 'processors',
-	report: 'reports',
-	configuration: 'otherConfigurations',
-} as const;
-export const SOURCE_GROUPS = ['all', 'primary', ...Object.values(sourceGroupKeys)] as const;
-type SourceGroup = typeof SOURCE_GROUPS[number];
-
-export type SourceCondition = { enabled: boolean } & ({ sourceKeys: string[] } | { group: SourceGroup });
-export type RuleCondition = { enabled: boolean } &
-	({ ruleIds: string[] } | { area: RuleArea } | { category: RuleCategory } | { severity: Severity } | { all: true });
 
 function success(data: JsonObject, incomplete = false): ActionResult {
 	return { success: true, incomplete, data };
@@ -35,21 +21,20 @@ function checkModeDto({ mode, modeError, gitState, reason, clean, changedTargets
 		...(changedTargetsState !== undefined && { changedTargetsState }) };
 }
 
-async function readSourceSection(context: ActionContext): Promise<ScopeSection> {
+async function readSourceSection(context: ActionContext): Promise<ReturnType<typeof sourceSelection>> {
 	const state = await context.getSourceSettingsState();
 	checkProject(context, state);
-	return buildSourceSection(context.projectRoot, state, undefined);
+	return sourceSelection(context.projectRoot, state);
 }
 
 function groupSummary(key: string, title: string, total: number, enabledCount: number): JsonObject {
 	return { key, title, total, enabledCount, checked: groupChecked(total, enabledCount) };
 }
 
-function sourceGroupSummaries(scope: ScopeSection): JsonObject[] {
-	return [groupSummary('all', scopeLabel, scope.leaves.length, scope.enabledCount!),
-		...scope.children.flatMap(node => node.kind === 'sourceGroup'
-			? [groupSummary(sourceGroupKeys[node.sourceKind], sourceGroups[node.sourceKind], node.children.length, node.enabledCount)]
-			: [])];
+function sourceGroupSummaries(scope: ReturnType<typeof sourceSelection>): JsonObject[] {
+	return [groupSummary('all', scopeLabel, scope.entries.length, scope.enabledCount!),
+		...scope.groups.map(({ sourceKind, members, enabledCount }) =>
+			groupSummary(sourceGroupKeys[sourceKind], sourceGroups[sourceKind], members.length, enabledCount))];
 }
 
 function requireRuleSettings(context: ActionContext, { settings, error }: ReturnType<ActionContext['getSettingsState']>): ProjectSettings {
@@ -84,7 +69,7 @@ export async function readSettings(context: ActionContext, section: SettingsSect
 		await read('sources', async () => {
 			const scope = await readSourceSection(context);
 			if (include('sources')) {
-				result.sources = scope.leaves.map(({ source, relativePath }) => {
+				result.sources = scope.entries.map(({ source, relativePath }) => {
 					const { sourceKey, name, kind, primary, enabled } = source;
 					return { sourceKey, name, kind, primary, enabled, relativePath };
 				});
@@ -106,8 +91,8 @@ export async function readSettings(context: ActionContext, section: SettingsSect
 			}
 			if (include('groups')) {
 				summaries.rules = Object.fromEntries((['area', 'category', 'severity'] as const).map(mode => [mode,
-					buildSettingsTree(mode, settings, descriptors).map(({ key, children, enabledCount }) =>
-						groupSummary(key, groups[key].label, children.length, enabledCount))]));
+					ruleGroups(mode, settings, descriptors).map(({ key, members, enabledCount }) =>
+						groupSummary(key, groupLabels[key], members.length, enabledCount))]));
 			}
 			for (const { id: ruleId, title } of descriptors) {
 				if (!Object.hasOwn(settings.rules, ruleId)) {
@@ -129,35 +114,9 @@ export async function setCheckMode(context: ActionContext, mode: CheckMode): Pro
 	return success({ projectKey: state.projectKey, checkMode: checkModeDto(state) });
 }
 
-function finalChanges<Change extends { enabled: boolean }>(
-	changes: readonly Change[],
-	select: (change: Change) => readonly string[],
-	currentlyEnabled: (id: string) => boolean,
-) {
-	const selected = new Map<string, boolean>();
-	for (const change of changes) {
-		for (const id of select(change)) { selected.set(id, change.enabled); }
-	}
-	return { selectedCount: selected.size,
-		changed: [...selected].filter(([id, enabled]) => currentlyEnabled(id) !== enabled) };
-}
-
 export async function setSources(context: ActionContext, conditions: readonly SourceCondition[]): Promise<ActionResult> {
 	const scope = await readSourceSection(context);
-	const sources = new Map(scope.leaves.map(({ source }) => [source.sourceKey, source.enabled]));
-	const { selectedCount, changed } = finalChanges(conditions, change => {
-		if ('sourceKeys' in change) {
-			for (const id of change.sourceKeys) {
-				if (!sources.has(id)) { throw new Error('Неизвестный источник Code Style: ' + id); }
-			}
-			return change.sourceKeys;
-		}
-		const { group } = change;
-		if (group === 'all') { return [...sources.keys()]; }
-		if (group === 'primary') { return scope.leaves.filter(leaf => leaf.source.primary).map(leaf => leaf.source.sourceKey); }
-		const node = scope.children.find(child => child.kind === 'sourceGroup' && sourceGroupKeys[child.sourceKind] === group);
-		return node?.kind === 'sourceGroup' ? node.children.map(leaf => leaf.source.sourceKey) : [];
-	}, id => sources.get(id)!);
+	const { selectedCount, changed } = sourceChanges(scope, conditions);
 	if (changed.length) {
 		await context.updateSourceSettings(changed.map(([sourceKey, enabled]) => ({ sourceKey, enabled })));
 		const state = await context.getSourceSettingsState();
@@ -175,26 +134,7 @@ export async function setSources(context: ActionContext, conditions: readonly So
 export async function setRules(context: ActionContext, conditions: readonly RuleCondition[]): Promise<ActionResult> {
 	const explicitIds = conditions.every(change => 'ruleIds' in change) ? conditions.flatMap(change => change.ruleIds) : undefined;
 	const state = context.getSettingsState(explicitIds);
-	const { rules } = requireRuleSettings(context, state);
-	const available = Object.entries(rules);
-	const { selectedCount, changed } = finalChanges(conditions, change => {
-		if ('ruleIds' in change) {
-			for (const id of change.ruleIds) {
-				if (Object.hasOwn(rules, id)) { continue; }
-				if (state.ruleErrors && Object.hasOwn(state.ruleErrors, id)) {
-					throw new Error(`Некорректные настройки правила Code Style ${id}. ${state.ruleErrors[id]}`);
-				}
-				throw new Error('Неизвестное правило Code Style: ' + id);
-			}
-			return change.ruleIds;
-		}
-		return available.filter(([, settings]) =>
-			'all' in change ||
-			('area' in change && settings.area === change.area) ||
-			('category' in change && settings.category === change.category) ||
-			('severity' in change && settings.severity === change.severity),
-		).map(([id]) => id);
-	}, id => rules[id].configuredEnabled);
+	const { selectedCount, changed } = ruleChanges(requireRuleSettings(context, state), conditions, state.ruleErrors);
 	if (changed.length) {
 		await context.updateRuleSettings(changed.map(([ruleId, enabled]) => ({ ruleId, patch: { enabled } })));
 		const updated = context.getSettingsState(changed.map(([id]) => id));

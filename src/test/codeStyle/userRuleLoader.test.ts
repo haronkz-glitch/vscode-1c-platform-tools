@@ -10,6 +10,7 @@ import { PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleCatalo
 import { runTarget } from '../../features/codeStyle/execution/targetRunner';
 import type { TargetData } from '../../features/codeStyle/core/requests/targetData';
 import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
@@ -32,7 +33,7 @@ suite('Code Style: загрузчик пользовательских скри�
 	let loader: UserRuleLoader;
 	const start = () => {
 		const context = createMockExtensionContext(root, root);
-		service = new CodeStyleService(context);
+		service = new CodeStyleService(context, new WorkerPool(fixturePath('../../../out/codeStyle/worker.js')));
 		storage = new UserRuleStorage(context.globalStorageUri);
 		loader = new UserRuleLoader(storage, service);
 	};
@@ -98,7 +99,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.deepEqual(await loader.importScript(source), { status: 'added', ruleId: 'test-script', title: 'Тест загрузчика' });
 		assert.deepEqual(events, ['added']);
 		assert.equal(service.listRules().find(item => item.id === 'test-script')?.origin, 'user');
-		assert.deepEqual(service.getScanState().scans, []);
+		assert.deepEqual((await service.getScanState()).scans, []);
 		const files = await storage.list();
 		assert.equal(files.length, 1);
 		const copy = files[0];

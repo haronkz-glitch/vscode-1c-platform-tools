@@ -1,3 +1,4 @@
+export const CANCEL_GRACE_MS = 100;
 const RUNNING = 0;
 export const RESULT_POSTED = 1;
 export const STOPPING = 2;

@@ -1,4 +1,6 @@
-import * as vscode from 'vscode';
+import { FlagToken } from './flagToken';
+import { Signal } from './store/signal';
+import type * as vscode from 'vscode';
 
 /** Snapshots are replaced atomically; an in-flight scan keeps its original generations. */
 function selection(revision: number, disabled: ReadonlySet<string> | undefined, generations: ReadonlyMap<string, number>,
@@ -17,8 +19,19 @@ const initial = selection(0, new Set(), new Map(), 0).snapshot;
 
 export class SourceScope implements vscode.Disposable {
 	private readonly projects = new Map<string, ReturnType<typeof selection>>();
-	private readonly changed = new vscode.EventEmitter<string | undefined>();
+	private readonly changed = new Signal<string | undefined>();
 	snapshot(projectKey: string): SourceSnapshot { return this.projects.get(projectKey)?.snapshot ?? initial; }
+
+	exportFacts() {
+		return [...this.projects].map(([key, { snapshot, disabled, generations, validityGeneration }]) =>
+			({ key, revision: snapshot.revision, disabled, generations, validityGeneration }));
+	}
+
+	importFacts(facts: ReturnType<SourceScope['exportFacts']>) {
+		for (const { key, revision, disabled, generations, validityGeneration } of facts) {
+			this.projects.set(key, selection(revision, disabled, generations, validityGeneration));
+		}
+	}
 
 	apply(projectKey: string, disabled: ReadonlySet<string> | undefined, knownKeys: readonly string[] = []) {
 		const previous = this.projects.get(projectKey);
@@ -57,20 +70,20 @@ export class SourceScope implements vscode.Disposable {
 
 	/** Inventory may cover several roots; targets listen only to their own source and run. */
 	watch(projectKey: string, keys: readonly string[], snapshot: SourceSnapshot, run: vscode.CancellationToken) {
-		const source = new vscode.CancellationTokenSource();
+		const token = new FlagToken(new Int32Array(1));
 		const refresh = () => {
 			const live = this.snapshot(projectKey);
 			if (run.isCancellationRequested || keys.some(key => !live.current(key, snapshot.generation(key)))) {
-				source.cancel();
+				token.cancel();
 			}
 		};
 		const selection = this.changed.event(key => {
-			if (key === undefined || (key === projectKey && !this.projects.has(key))) { source.cancel(); }
+			if (key === undefined || (key === projectKey && !this.projects.has(key))) { token.cancel(); }
 			else if (key === projectKey) { refresh(); }
 		});
-		const parent = run.onCancellationRequested(() => source.cancel());
+		const parent = run.onCancellationRequested(() => token.cancel());
 		refresh();
-		return { token: source.token, dispose() { selection.dispose(); parent.dispose(); source.dispose(); } };
+		return { token, dispose() { selection.dispose(); parent.dispose(); token.clear(); } };
 	}
 
 	removeProject(key: string): void { this.projects.delete(key); }

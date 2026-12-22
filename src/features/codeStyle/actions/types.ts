@@ -19,6 +19,7 @@ export interface ActionResult {
 export interface ActionContext {
 	readonly projectRoot: string;
 	readonly projectKey: string;
+	readIssuePage?(query: import('./issuesOperations').PageQuery): Promise<ActionResult>;
 	readIssueSnapshot(expectedRevision?: string): Promise<IssueReadResult>;
 	listRules(): readonly RuleDescriptor[];
 	getSettingsState(ruleIds?: readonly string[]): ProjectSettingsState;

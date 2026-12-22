@@ -9,13 +9,15 @@ import { pathToFileURL } from 'node:url';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { once } from 'node:events';
 import type { CancellationToken } from 'vscode';
-import { allowed, ISSUED, OPEN, REVOKED, UPDATING, type Direct, type Payload } from '../../features/codeStyle/workers/dataProtocol';
+import { allowed, ISSUED, OPEN, REVOKED, UPDATING, usage, type Direct, type Payload } from '../../features/codeStyle/workers/dataProtocol';
 import type { Prepared, Receipt } from '../../features/codeStyle/workers/dataProtocol';
 import { DataSession, failure } from '../../features/codeStyle/workers/dataSession';
 import { DataOperation } from '../../features/codeStyle/workers/dataOperation';
 import type { DataClient } from '../../features/codeStyle/workers/dataClient';
 import type { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
+import { IssueStore } from '../../features/codeStyle/core/issueStore';
+import type { Assigned, FailedReceipt, Packet, ReceiptMessage, Register, StorePeer, StoreRead, StoreUpdate } from '../../features/codeStyle/workers/storeProtocol';
 import { ScanWorkQueue } from '../../features/codeStyle/core/scanWorkQueue';
 import type { DispatchMessage } from '../../features/codeStyle/workers/dispatcherProtocol';
 import { KnownBatch } from '../../features/codeStyle/core/requests/knownBatch';
@@ -105,6 +107,187 @@ function dispatchedPool(t: TestContext, count: number, entry = workerEntry) {
 }
 
 const localTask = { ...task, prefetched: { target: { ok: true as const, value: snapshot } } };
+
+test('#94 A2/A3: Store ждёт факты по разным портам и скрывает устаревший результат до применения ревизии',
+	{ timeout: 15_000 }, async t => {
+	const storeGeneration = 1;
+	const thread = new Worker(workerEntry, { workerData: { role: 'store', storeGeneration } });
+	t.after(() => thread.terminate());
+	const local = new IssueStore();
+	t.after(() => local.dispose());
+	const inStorage: Array<{ type: string; operationId?: number; id?: number; peer?: StorePeer; value?: unknown; error?: string }> = [];
+	thread.on('message', msg => inStorage.push(msg));
+	function receive(match: (msg: typeof inStorage[number]) => boolean) {
+		const buffered = inStorage.find(match);
+		if (buffered) { return Promise.resolve(buffered); }
+		return new Promise<typeof inStorage[number]>((resolve, reject) => {
+			const cleanup = () => {
+				thread.off('message', message);
+				t.signal.removeEventListener('abort', cancelled);
+			};
+			const message = (msg: typeof inStorage[number]) => {
+				if (match(msg)) { cleanup(); resolve(msg); }
+			};
+			const cancelled = () => { cleanup(); reject(t.signal.reason); };
+			thread.on('message', message);
+			t.signal.addEventListener('abort', cancelled, { once: true });
+		});
+	}
+	const send = (msg: object, transfers: MessageChannel['port1'][] = []) => thread.postMessage({ storeGeneration, ...msg }, transfers);
+	const wire = (peer: StorePeer) => {
+		const { port1, port2 } = new MessageChannel();
+		t.after(() => port1.close());
+		send({ type: 'connect', peer, port: port2 }, [port2]);
+		return { port: port1, async pass(message: object) {
+			const offset = inStorage.length;
+			port1.postMessage(message);
+			port1.postMessage({ type: 'connected', storeGeneration });
+			await receive(msg => msg.type === 'connected' && msg.peer === peer && inStorage.indexOf(msg) >= offset);
+		} };
+	};
+	const compute = wire(1), data = wire('data'), dispatcher = wire('dispatcher');
+	const terminals: number[] = [];
+	dispatcher.port.on('message', ({ type, operationId }) => { if (type === 'terminal') { terminals.push(operationId); } });
+	const key = task.project.key;
+	const neighbor = { ...ref, id: 'other-rule' };
+	const revisions = { [ref.id]: settings.revision, [neighbor.id]: settings.revision };
+	local.setRuleRevisions(key, revisions);
+	send({ type: 'initial', directories: [], facts: local['freshness'].exportFacts() });
+	await receive(msg => msg.type === 'ready');
+	const clock = new Int32Array(new SharedArrayBuffer(4));
+	const fact = (method: StoreUpdate, ...args: unknown[]) =>
+		send({ type: 'fact', key, method, args, clock, revision: Atomics.load(clock, 0) });
+	send({ type: 'fact', key: '', method: 'registry', args: [1, new Map([ref, neighbor].map(rule => [rule.id, rule.definitionRevision]))] });
+	fact('setRuleRevisions', key, revisions);
+	let request = 0;
+	const read = (method: StoreRead = 'getIssues', projectKey = key) => {
+		const id = ++request;
+		send({ type: 'read', id, key: projectKey, method, args: [{ projectKey, status: 'current' }] });
+		return receive(msg => msg.type === 'response' && msg.id === id);
+	};
+	const assignment = { generation: 1, workerInstanceId: 1 };
+	function operation(operationId: number, sourceVersion: string) {
+		const { project, runId, target, targetUri, rules } = task;
+		const ticket = local.ticket({
+			project, runId, target, projectKey: key, sequence: operationId, ruleId: ref.id, ruleDefinitionRevision: ref.definitionRevision,
+			area: settings.area, category: settings.category, severity: settings.severity,
+			settingsRevision: settings.revision, cancellation: never, sourceVersion, dependencies: [],
+		});
+		const { cancellation: _cancellation, inputProof: _inputProof, ...facts } = ticket;
+		const registration: Register = { type: 'register', operationId, storeGeneration,
+			task: { project, runId, target, targetUri, rules, sourceVersion },
+			tickets: [{ ...facts, index: 1 }], local: [], flags: new SharedArrayBuffer(8), prefetched: [],
+			inputs: { targetUri: canonicalFileUri(targetUri), ready: true, files: new Map([
+				[canonicalFileUri(targetUri), { value: sourceVersion, generation: local.fileGeneration(targetUri) }],
+			]) },
+		};
+		const identity = { ...assignment, taskId: operationId };
+		const scope = { operationId, storeGeneration, runId, projectKey: key, targetKey: target.targetKey };
+		const assigned: Assigned = { type: 'assigned', ...identity, ...scope, rules: [allowed(ref)] };
+		const pair: Packet['pairs'][number] = {
+			ruleId: ref.id, definitionRevision: ref.definitionRevision, settingsRevision: settings.revision,
+			status: 'completed', sourceVersion, usedInputs: [], usedRelatedUris: [], issues: [{
+				id: 'result', ruleId: ref.id, message: sourceVersion, location: {
+					uri: targetUri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+				},
+			}],
+		};
+		const packet: Packet = { type: 'result', ...identity, ...scope, dataReads: true, hostReads: 0,
+			sourceKey: target.sourceKey, pairs: [pair] };
+		const receipt: ReceiptMessage = { type: 'receipt', storeGeneration, receipt: {
+			assignment: identity, operationId, runId, targetKey: target.targetKey,
+			proofs: [{ usage: usage(pair), dependencies: [], projections: [], retryInputs: [] }],
+		} };
+		return { registration, assigned, packet, receipt };
+	}
+	const settled = (operationId: number) => receive(msg => msg.type === 'settled' && msg.operationId === operationId);
+	const visible = async () => (await read()).value as readonly { message: string }[];
+	const first = operation(1, '10');
+	await compute.pass(first.packet);
+	assert.deepEqual(await visible(), []);
+	await dispatcher.pass(first.assigned);
+	send(first.registration);
+	assert.deepEqual(await visible(), []);
+	assert.deepEqual(terminals, []);
+	await data.pass(first.receipt);
+	assert.equal((await settled(1)).error, undefined);
+	assert.deepEqual((await visible()).map(issue => issue.message), ['10']);
+
+	// The host has already observed the new revision, but delivery of its fact is held here.
+	Atomics.add(clock, 0, 1);
+	const old = operation(2, '10');
+	send(old.registration);
+	await dispatcher.pass(old.assigned);
+	await data.pass(old.receipt);
+	await compute.pass(old.packet);
+	const oldRead = ++request;
+	send({ type: 'read', id: oldRead, key, method: 'getIssues', args: [{ projectKey: key, status: 'current' }] });
+	await read('getIssues', 'another-project');
+	const premature = inStorage.find(msg => msg.type === 'response' && msg.id === oldRead);
+	assert.ok(!premature || premature.error || Array.isArray(premature.value) && !premature.value.length);
+	assert.ok(!inStorage.some(msg => msg.type === 'settled' && msg.operationId === 2));
+	local.invalidateUri(task.targetUri);
+	fact('invalidateUri', task.targetUri);
+	await settled(2);
+	assert.deepEqual(await visible(), []);
+
+	const rejected = operation(3, '11');
+	send(rejected.registration);
+	await dispatcher.pass(rejected.assigned);
+	await compute.pass(rejected.packet);
+	const foreign = { ...rejected.receipt, receipt: { ...rejected.receipt.receipt, runId: 'another-run' } };
+	await data.pass(foreign);
+	assert.match((await settled(3)).error ?? '', /не подтверждены входы/iu);
+	assert.deepEqual(await visible(), []);
+
+	const current = operation(4, '11');
+	send(current.registration);
+	await dispatcher.pass(current.assigned);
+	await compute.pass(current.packet);
+	await data.pass(current.receipt);
+	assert.equal((await settled(4)).error, undefined);
+	assert.deepEqual((await visible()).map(issue => issue.message), ['11']);
+	await compute.pass(current.packet);
+	await dispatcher.pass(current.assigned);
+	await data.pass(current.receipt);
+	send(current.registration);
+	assert.deepEqual((await visible()).map(issue => issue.message), ['11']);
+	assert.deepEqual(inStorage.filter(msg => msg.type === 'settled').map(msg => msg.operationId), [1, 2, 3, 4]);
+
+	for (const [operationId, sourceKind] of [[5, 'metadata'], [6, 'bsl']] as const) {
+		const mixed = operation(operationId, '11');
+		const target = { ...mixed.registration.task.target, sourceKind, targetKey: sourceKind + '-target' };
+		mixed.registration.task = { ...mixed.registration.task, rules: [ref, neighbor], target };
+		const [ticket] = mixed.registration.tickets;
+		mixed.registration.tickets = [{ ...ticket, target }, { ...ticket, target, index: 2, ruleId: neighbor.id }];
+		mixed.registration.flags = new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT);
+		const [firstPair] = mixed.packet.pairs;
+		const otherPair = {
+			...firstPair, ruleId: neighbor.id,
+			issues: [{ ...firstPair.issues[0], id: sourceKind, ruleId: neighbor.id, message: sourceKind }],
+		};
+		const dataError = { code: 'sourceReadFailed', message: 'Вход недоступен' };
+		const dataPair = sourceKind === 'bsl' ? { ...firstPair, usedCommonModuleFlags: true } as const : firstPair;
+		send(mixed.registration);
+		await dispatcher.pass({ ...mixed.assigned, targetKey: target.targetKey, rules: [allowed(ref), allowed(neighbor)] });
+		await compute.pass({ ...mixed.packet, targetKey: target.targetKey, pairs: [dataPair, otherPair] });
+		if (sourceKind === 'metadata') {
+			await data.pass({ ...mixed.receipt, receipt: { ...mixed.receipt.receipt, targetKey: target.targetKey, proofs: [
+				{ ...mixed.receipt.receipt.proofs[0], error: dataError },
+				{ usage: usage(otherPair), dependencies: [], projections: [], retryInputs: [] },
+			] } });
+		} else {
+			await data.pass({ ...mixed.receipt.receipt.assignment!, operationId, storeGeneration,
+				type: 'failedReceipt', error: dataError } satisfies FailedReceipt);
+		}
+		assert.equal((await settled(operationId)).error, undefined);
+		const messages = (await visible()).map(issue => issue.message);
+		assert.ok(messages.includes(sourceKind), `Ожидалось замечание соседа для ${sourceKind}: ${messages.join(', ')}`);
+		const states = (await read('getPairStates')).value as { targetKey: string; ruleId: string; status: string }[];
+		assert.deepEqual(states.filter(state => state.targetKey === target.targetKey)
+			.map(state => [state.ruleId, state.status]).sort(), [[neighbor.id, 'completed'], [ref.id, 'error']]);
+	}
+	});
 
 for (const payloadFirst of [true, false]) {
 	test('#84: реальный диспетчер ждёт обе части операции, payloadFirst=' + payloadFirst, { timeout: 10_000 }, async t => {

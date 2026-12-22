@@ -1,3 +1,6 @@
+import { applyCoverage, collect, scanOutcome, type ScanFence } from './store/scanLedger';
+import type { StoreClient } from '../workers/storeClient';
+import { assignmentFlags } from '../workers/assignmentLifecycle';
 import { produceBsl, runSavedBsl, type AcceptUpdate, type IssuedBslTarget, type SavedBslFiles } from './bslProducer';
 import type { DispatchClient } from '../workers/dispatchClient';
 import type { Revocation, ScanPlan } from '../workers/dispatcherProtocol';
@@ -5,7 +8,7 @@ import * as vscode from 'vscode';
 import { logger } from '../../../shared/logger';
 import { createCache } from '../cache/cache';
 import { canonicalFileUri, compareText, projectKeyOf, targetCompare } from './identity';
-import { filePath, fileUri, projectByExplicitRoot } from '../sources/project/projectSource';
+import { filePath, projectByExplicitRoot } from '../sources/project/projectSource';
 import { sourceInputs, TargetInputs } from '../sources/freshness/inputs';
 import { prepareRuleSelection, resolveScanSelection, scanFileKind } from './scanSelection';
 import { gitCoverage } from './gitCoverage';
@@ -32,40 +35,6 @@ function matchesSelectors(scope: ScanScope, kind: SourceKind): boolean {
 	}
 	return true;
 }
-function scanOutcome(pairs: readonly PairResult[], errors: readonly CodeStyleError[], facts: {
-	cancelled: boolean; enumerateComplete: boolean; inventoryCurrent: boolean; missing: number;
-	gitStatus?: 'partial' | 'error'; unsupported: boolean; inventoryCount: number; checkedTargets: number;
-}): Pick<ScanResult, 'status' | 'complete'> {
-	const { cancelled, enumerateComplete, inventoryCurrent, missing, gitStatus, unsupported, inventoryCount, checkedTargets } = facts;
-	const pairSuccessful = pairs.every((pair) => (pair.status === 'completed' || pair.status === 'skipped') && !pair.unchecked?.length);
-	const allSkipped = pairs.every((pair) => pair.status === 'skipped');
-	const finished = !cancelled && enumerateComplete && inventoryCurrent && missing === 0 &&
-		errors.length === 0 && pairSuccessful;
-	const staleOnly = !cancelled &&
-		(!inventoryCurrent || pairs.some((pair) => pair.status === 'stale')) &&
-		pairs.every((pair) => pair.status === 'stale' || pair.status === 'skipped') &&
-		errors.every((error) => ['staleInventory', 'staleSource', 'dirtySource', 'staleSettings'].includes(error.code));
-	let status: ScanResult['status'];
-	if (cancelled) { status = 'cancelled'; }
-	else if (staleOnly) { status = 'stale'; }
-	else if (gitStatus) { status = gitStatus; }
-	else if (unsupported && inventoryCount === 0) { status = 'unsupported'; }
-	else if (missing > 0 && checkedTargets === 0) { status = 'unsupported'; }
-	else if (finished && allSkipped) { status = 'noApplicableRules'; }
-	else if (pairs.some((pair) => pair.status === 'unsupported') &&
-		pairs.every((pair) => pair.status === 'unsupported' || pair.status === 'skipped')) {
-		status = 'unsupported';
-	}
-	else if (finished) { status = 'completed'; }
-	else if (pairs.length && pairs.every((pair) => pair.status === 'cancelled' || pair.status === 'skipped')) {
-		status = 'cancelled';
-	}
-	else if (checkedTargets > 0) { status = 'partial'; }
-	else if (pairs.some((pair) => pair.status === 'stale')) { status = 'stale'; }
-	else { status = 'error'; }
-	return { status, complete: finished };
-}
-
 /** Maps a scope to descriptors once, runs independent targets, and delegates commit to Store. */
 export class ScanPlanner {
 	private readonly work: ScanWorkQueue;
@@ -96,7 +65,7 @@ export class ScanPlanner {
 		private readonly sources: SourceRegistry,
 		private readonly settings: SettingsProvider,
 		private readonly engine: CodeStyleEngine,
-		private readonly store: Pick<IssueStore, 'applySourceScope' | 'commitTarget' | 'commitMetadata' | 'checkScope' | 'currentScan' | 'sourceScope' |
+		private readonly store: StoreClient | Pick<IssueStore, 'applySourceScope' | 'commitTarget' | 'commitMetadata' | 'checkScope' | 'currentScan' | 'sourceScope' |
 			'setRuleRevisions' | 'ruleGeneration' | 'inventoryRevision' | 'projectGeneration' | 'resultRevision' |
 			'confirmCoverageResolution' | 'fileGeneration' | 'ticket' | 'reconcileFull' | 'applyCoverageInventory' |
 			'watchMetadataTargets' | 'retainInput' | 'invalidateBslRetryInput' | 'currentBslResult'>,
@@ -110,6 +79,7 @@ export class ScanPlanner {
 	dispose(): void { this.work.dispose(); }
 
 	private async commitResults(target: TargetDescriptor, entries: readonly CommitEntry[]): Promise<CommitResult[]> {
+		if (!('commitTarget' in this.store)) { throw new Error('Не зарегистрировано назначение Store.'); }
 		if (target.sourceKind === 'bsl') {
 			return this.store.commitTarget(entries.map(entry => entry.status === 'skipped' && !entry.ticket.sourceVersion && target.sourceVersion
 				? { ...entry, ticket: { ...entry.ticket, sourceVersion: target.sourceVersion } } : entry));
@@ -120,6 +90,9 @@ export class ScanPlanner {
 	async scan(requested: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken,
 		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token,
 		onStart?: () => void, savedBsl?: SavedBslFiles): Promise<ScanResult> {
+		const remote = this.pool?.storeClient;
+		await remote?.ready();
+		const storeGeneration = remote?.storeGeneration;
 		let scope = requested;
 		const key = projectKeyOf(scope.projectRoot);
 		const check = this.store.checkScope(key);
@@ -184,7 +157,7 @@ export class ScanPlanner {
 		}
 		const inventoryEpoch = this.store.inventoryRevision(key);
 		const projectEpoch = this.store.projectGeneration(key);
-		const observedAt = this.store.resultRevision(key);
+		const observedAt = 'resultRevision' in this.store ? this.store.resultRevision(key) : await this.store.read(key, 'resultRevision', key);
 
 		let resolvedProject: Awaited<ReturnType<typeof projectByExplicitRoot>>;
 		try { resolvedProject = await projectByExplicitRoot(scope.projectRoot); }
@@ -210,6 +183,7 @@ export class ScanPlanner {
 		}
 		this.store.confirmCoverageResolution(key, projectEpoch, sequence);
 		const project = resolvedProject;
+		remote?.project(project);
 		sourceInputs(project).changed = this.eventVersions?.();
 		const selection = resolveScanSelection(project, requested, changed);
 		if (selection.unknown.length) {
@@ -252,23 +226,26 @@ export class ScanPlanner {
 		const sourceCompleteness: Partial<Record<SourceKind, boolean>> = {};
 		const pairs: PairResult[] = [];
 		const checkedTargets = new Set<string>();
-		let acceptedCount = 0, inventoryTargetCount = 0;
+		const totals = { issues: 0, errors, pairs, checkedTargets };
+		const included = new Set<string>(), retain = new Map<string, string | undefined>();
+		const coverageFacts: ScanFence['coverage'] = [], reconciliation: ScanFence['reconcile'] = [];
+		let inventoryTargetCount = 0;
 		let unsupported = false, cancelled = false, started = false;
 		const configurations = createConfigurationCache();
 		let hostTargets = 0;
 		const markStarted = () => { if (!started) { started = true; onStart?.(); } };
-		const runWork = <T>(kind: SourceKind, workToken: vscode.CancellationToken, callback: (operationId?: number) => Promise<T>): Promise<T> =>
+		const runWork = <T>(kind: SourceKind, workToken: vscode.CancellationToken, callback: (operationId?: number) => Promise<T>, target = false): Promise<T> =>
 			this.work.run(runId, kind, effective.maxConcurrency, workToken, async operationId => {
 				markStarted();
 				if (workToken.isCancellationRequested) { throw workCancelled; }
 				return callback(operationId);
-			});
+			}, target ? storeGeneration : undefined);
 
 		const executeTarget = async (provider: SourceProvider, target: TargetDescriptor,
-			rules: readonly RuleDefinition[], targetToken: vscode.CancellationToken, inputs: TargetInputs, operationId?: number, describedBsl = false): Promise<readonly EnginePair[]> => {
+			rules: readonly RuleDefinition[], targetToken: vscode.CancellationToken, inputs: TargetInputs, register: WorkerExecution['register'], operationId?: number, describedBsl = false): Promise<readonly EnginePair[]> => {
 			try {
 				const execution: WorkerExecution | undefined = this.pool && {
-					runId, bindings, operationId, pool: this.pool,
+					runId, bindings, operationId, pool: this.pool, register,
 					describedBsl,
 					dispatch: (targetToken, execute) => this.work.ready(target.sourceKind, targetToken, execute),
 					onHostExecution: () => { hostTargets++; },
@@ -276,6 +253,7 @@ export class ScanPlanner {
 				return (await this.engine.checkTarget(project, target, provider, rules,
 					effective.rules, targetToken, inputs, cancellationForRule, configurations, execution)).pairs;
 			} catch (error) {
+				if (remote) { throw error; }
 				const technical: CodeStyleError = {
 					code: 'targetCheckFailed', sourceKind: target.sourceKind, message: String(error),
 					projectKey: key, targetKey: target.targetKey,
@@ -307,7 +285,35 @@ export class ScanPlanner {
 						sourceVersion: '', cancellation: cancellationForRule(rule.id),
 					}));
 				}
-				const executed = await executeTarget(provider, target, rules, targetToken, inputs, operationId, describedBsl);
+				let transferred = false;
+				const serialize = (indexFor: (id: string) => number) => [...tickets.values()].map(({ inputProof, cancellation, ...ticket }) =>
+					({ ...ticket, index: indexFor(ticket.ruleId) }));
+				const register: WorkerExecution['register'] = remote && ((operation, local) => {
+					transferred = true;
+					operation.plan = { storeGeneration: storeGeneration!, tickets: serialize(id => operation.index(id) ?? 0), local };
+				});
+				const executed = await executeTarget(provider, target, rules, targetToken, inputs, register, operationId, describedBsl);
+				if (transferred) { return []; }
+				if (remote && operationId !== undefined) {
+					const flags = assignmentFlags(rules.length, true);
+					const refresh = () => {
+						if (targetToken.isCancellationRequested) { Atomics.store(flags, 0, 1); }
+						rules.forEach(({ id }, index) => {
+							if (cancellationForRule(id).isCancellationRequested) { Atomics.store(flags, index + 1, 1); }
+						});
+					};
+					const subs = [...new Set([targetToken, ...rules.map(rule => cancellationForRule(rule.id))])]
+						.map(token => token.onCancellationRequested(refresh));
+					refresh();
+					try {
+						await remote.register({ type: 'register', operationId, storeGeneration: storeGeneration!,
+							task: { project, target, runId, sourceVersion: '', targetUri: inputs.targetUri, rules: [] },
+							local: [...executed], tickets: serialize(id => rules.findIndex(rule => rule.id === id) + 1),
+							flags: flags.buffer, prefetched: [], inputs: { targetUri: inputs.targetUri, configuration: inputs.configuration,
+								ready: inputs.ready, files: new Map([...inputs.files].map(([uri, { generation, value }]) => [uri, { generation, value }])) } });
+						return [];
+					} finally { for (const sub of subs) { sub.dispose(); } }
+				}
 				if (!current(target.sourceKey)) { return []; }
 				return await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
 					...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
@@ -316,31 +322,22 @@ export class ScanPlanner {
 		};
 		const recordTargetResults = (target: TargetDescriptor, results: readonly CommitResult[], applicable: Set<string>,
 			rejected: Map<string, Set<string>>, batched = false): void => {
-			for (const result of results) {
-				const id = IssueStore.pairId(key, result.ruleId, target.targetKey);
-				const { applied, ...pair } = batched ? this.store.currentBslResult(id, sequence, result) : result;
-				pairs.push({ ...pair, sourceKey: target.sourceKey });
-				if (target.sourceKind === 'bsl' || pair.status !== 'skipped') { applicable.add(id); }
-				if (applied && pair.status === 'completed') {
-					checkedTargets.add(target.targetKey);
-					acceptedCount += pair.issues;
-				}
-				if (!applied && pair.status !== 'cancelled') {
-					const files = rejected.get(pair.ruleId) ?? new Set<string>();
-					files.add(canonicalFileUri(target.uri));
-					rejected.set(pair.ruleId, files);
-				}
-				if (pair.error) { errors.push({ ...pair.error, sourceKey: target.sourceKey, sourceKind: target.sourceKind }); }
-			}
+			if ('currentBslResult' in this.store) {
+				collect(this.store, target, results, applicable, rejected, totals, sequence, batched);
+			} else { included.add(target.targetKey); }
 		};
 
 		const isInventoryCurrent = () => this.store.projectGeneration(key) === projectEpoch &&
 			(scope.mode === 'partial' || this.store.inventoryRevision(key) === inventoryEpoch);
 		let reconciled = true;
-		const reconcile = (kind: SourceKind, sourceKeys: readonly string[], applicablePairs: ReadonlySet<string>): boolean =>
-			this.store.reconcileFull({ projectKey: key, projectGeneration: projectEpoch, inventoryGeneration: inventoryEpoch, sequence,
+		const reconcile = (kind: SourceKind, sourceKeys: readonly string[], applicablePairs: ReadonlySet<string>): boolean => {
+			const input = { projectKey: key, projectGeneration: projectEpoch, inventoryGeneration: inventoryEpoch, sequence,
 				ruleIds: selected.filter(rule => !cancellationForRule(rule.id).isCancellationRequested).map(rule => rule.id),
-				ruleEpochs, ruleDefinitionRevisions, applicablePairs, kinds: [kind], sourceKeys: sourceKeys.filter(key => allowed.has(key) && current(key)) });
+				ruleEpochs, ruleDefinitionRevisions, kinds: [kind], sourceKeys: sourceKeys.filter(key => allowed.has(key) && current(key)) };
+			if (remote) { reconciliation.push(input); return true; }
+			if (!('reconcileFull' in this.store)) { throw new Error('Отсутствует маршрут Store.'); }
+			return this.store.reconcileFull({ ...input, applicablePairs });
+		};
 		const routeError = (kind: SourceKind, code: string, error: unknown, target?: TargetDescriptor): CodeStyleError | undefined => {
 			sourceCompleteness[kind] = false;
 			if (error === workCancelled) { cancelled = true; return; }
@@ -352,53 +349,15 @@ export class ScanPlanner {
 		const recordCoverage = (kind: SourceKind, route: ReturnType<typeof selection.select>, targets: readonly TargetDescriptor[],
 			failures: readonly CodeStyleError[], inventoryComplete: boolean, reconciled: boolean,
 			rejected = new Map<string, Set<string>>()): void => {
-			const bySource = new Map<string, TargetDescriptor[]>();
-			for (const target of targets) {
-				const group = bySource.get(target.sourceKey) ?? [];
-				group.push(target);
-				bySource.set(target.sourceKey, group);
-			}
-			const coverageSelectors = selection.coverageSelectors(kind, route);
-			for (const sourceKey of route.sourceKeys) {
-				if (!current(sourceKey)) { continue; }
-				const sourceTargets = bySource.get(sourceKey) ?? [];
-				const files = new Set(sourceTargets.map(target => canonicalFileUri(target.uri)));
-				const selectors = coverageSelectors?.get(sourceKey);
-				for (const rule of selected) {
-					if (!rule.sourceKinds.includes(kind) || cancellationForRule(rule.id).isCancellationRequested) { continue; }
-					const coverage = { projectKey: key, projectGeneration: projectEpoch, inventoryGeneration: inventoryEpoch,
-						sourceGeneration: snapshot.generation(sourceKey), sourceKey, kind, ruleId: rule.id,
-						ruleEpoch: ruleEpochs[rule.id], ruleDefinitionRevision: ruleDefinitionRevisions[rule.id],
-						ruleRevision: ruleRevisions[rule.id], sequence, observedAt };
-					const applicable = failures.filter(error => (!error.sourceKey || error.sourceKey === sourceKey) && (!error.ruleId || error.ruleId === rule.id));
-					for (const uri of rejected.get(rule.id) ?? []) {
-						if (files.has(uri)) { this.store.applyCoverageInventory(coverage, false, files,
-							{ code: 'staleSource', projectKey: key, sourceKey, sourceKind: kind, message: 'Версия цели изменилась во время проверки.' }, uri); }
-					}
-					if (route.scope.mode === 'full') {
-						let unlocated: CodeStyleError | undefined;
-						for (const failure of applicable) {
-							const file = failure.targetKey ? selection.scanTarget(failure.targetKey)?.file : failure.path;
-							const error = { ...failure, sourceKey, sourceKind: kind };
-							if (file) { this.store.applyCoverageInventory(coverage, false, files, error, fileUri(file)); }
-							else { unlocated ??= error; }
-						}
-						this.store.applyCoverageInventory(coverage, inventoryComplete && reconciled, files, unlocated);
-						continue;
-					}
-					for (const [uri, ruleIds] of selectors ?? []) {
-						if (ruleIds && !ruleIds.has(rule.id)) { continue; }
-						const failure = applicable.find(error => {
-							const file = error.targetKey ? selection.scanTarget(error.targetKey)?.file : error.path;
-							return !file || canonicalFileUri(fileUri(file)) === uri;
-						});
-						if (failure || (kind === 'metadata' && inventoryComplete && !files.has(uri))) {
-							this.store.applyCoverageInventory(coverage, false, files, failure &&
-								{ ...failure, sourceKey, sourceKind: kind }, uri);
-						}
-					}
-				}
-			}
+			const input = { key, kind, projectEpoch, inventoryEpoch, observedAt, sequence, ruleEpochs, ruleRevisions,
+				ruleDefinitionRevisions, selected: selectedRules, full: route.scope.mode === 'full', inventoryComplete, reconciled,
+				sourceKeys: route.sourceKeys.filter(current), generations: Object.fromEntries(route.sourceKeys.map(key => [key, snapshot.generation(key)])),
+				targets: targets.map(({ sourceKey, uri }) => ({ sourceKey, uri })), failures,
+				cancelled: new Set(selected.filter(rule => cancellationForRule(rule.id).isCancellationRequested).map(rule => rule.id)),
+				coverageSelectors: selection.coverageSelectors(kind, route),
+				paths: new Map(failures.flatMap(({ targetKey }) => targetKey ? [[targetKey, selection.scanTarget(targetKey)?.file] as const] : [])) };
+			if (remote) { coverageFacts.push(input); }
+			else { applyCoverage(this.store, input, rejected); }
 		};
 		const sourceTokens = createCache((sourceKey: string) => sourceScope.watch(key, [sourceKey], snapshot, token));
 		let metadataTargets: vscode.Disposable | undefined;
@@ -421,7 +380,7 @@ export class ScanPlanner {
 				staleByTarget.set(target.targetKey, bslError('staleSource', 'Версия цели изменилась во время обхода.', target));
 			}
 		};
-		const saves = new Map<string, () => void>();
+		const saves = new Map<string, (accepted?: readonly PairResult[]) => void>();
 		let planId: number | undefined;
 		const bslPlan = (dispatcher: DispatchClient): number => {
 			if (planId !== undefined) { return planId; }
@@ -432,7 +391,7 @@ export class ScanPlanner {
 					...(rule.prefetch?.includes('target') && { prefetchBslTarget: true as const }) }];
 			});
 			planId = dispatcher.nextId();
-			dispatcher.send({ type: 'plan', id: planId, plan: { project, runId, rules, limit: effective.maxConcurrency } });
+			dispatcher.send({ type: 'plan', id: planId, plan: { project, runId, rules, limit: effective.maxConcurrency, storeGeneration } });
 			return planId;
 		};
 		const runBslBatches = async (provider: SourceProvider, iterator: SourceInventoryBatches,
@@ -645,6 +604,7 @@ export class ScanPlanner {
 					errors.push(error);
 				};
 				const retainErrors = ({ target, results }: IssuedBslTarget) => {
+					if (remote) { retain.set(target.targetKey, current(target.sourceKey) ? target.sourceKey : undefined); }
 					for (const result of results ?? []) {
 						if (!result.error) { continue; }
 						// Keep the rule diagnostic in the run even when currentScan drops the revoked source.
@@ -752,13 +712,15 @@ export class ScanPlanner {
 					},
 				}) : undefined;
 				let next = 0;
-				const local = Array.from({ length: Math.min(effective.maxConcurrency, remainingTargets.length) }, async () => {
+				// Keep one request waiting at Dispatcher so a Store terminal can admit it before Host handles settlement.
+				const consumersCount = Math.min(effective.maxConcurrency + (remote ? 1 : 0), remainingTargets.length);
+				const local = Array.from({ length: consumersCount }, async () => {
 					while (!token.isCancellationRequested && !cancelled && next < remainingTargets.length) {
 						const target = remainingTargets[next++];
 						if (!current(target.sourceKey)) { continue; }
 						const linked = targetToken(target.sourceKey);
 						try {
-							await runWork(kind, linked, operationId => accept(target, linked, operationId));
+							await runWork(kind, linked, operationId => accept(target, linked, operationId), true);
 						} catch (error) {
 							if (failTarget(error, target)) { return; }
 						}
@@ -798,7 +760,7 @@ export class ScanPlanner {
 			});
 		}));
 		if (planId !== undefined) { this.pool!.dispatcher!.send({ type: 'forget', id: planId }); }
-		for (const fallback of saves.values()) { fallback(); }
+		if (!remote) { for (const fallback of saves.values()) { fallback(); } }
 		metadataTargets?.dispose();
 		for (const linked of sourceTokens.values()) { linked.dispose(); }
 		for (const [index, outcome] of routes.entries()) {
@@ -828,6 +790,23 @@ export class ScanPlanner {
 		}
 		cancelled ||= token.isCancellationRequested;
 		if (!cancelled) { for (const update of coverageUpdates) { update(); } }
+		if (remote) {
+			const scan = { runId, projectKey: key, requested, registryRevision, ruleDefinitionRevisions, checkMode, checkScopeRevision,
+				inventoryTargetCount, selectedRules, ruleRevisions, ruleEpochs, sourceCompleteness,
+				sourceScopeRevision, sourceGenerations: Object.fromEntries(inventorySources.map(key => [key, snapshot.generation(key)])),
+				inventoryCurrent, inventoryEpoch, inventorySources, allTargetKinds, inventoryRevision, pairs, errors };
+			try {
+				if (remote.available && storeGeneration === remote.storeGeneration) {
+					const finished = await remote.fence({ scan, included, retain, coverage: coverageFacts, reconcile: reconciliation,
+						outcome: { cancelled, enumerateComplete, inventoryCurrent, missing: missing.length, gitStatus, unsupported,
+							inventoryCount: inventories.size } }, sequence);
+					for (const [targetKey, fallback] of saves) { fallback(finished.pairs.filter(pair => pair.targetKey === targetKey)); }
+					return finished;
+				}
+			} catch (error) { log.error(String(error)); }
+			return { ...scan, status: 'error', complete: false, inventoryCurrent: false, issues: 0, actualTargets: [],
+					errors: [...errors, { code: 'workerFailed', projectKey: key, message: 'Хранилище Code Style недоступно.' }] };
+		}
 		const { status, complete } = scanOutcome(pairs, errors, {
 			cancelled, enumerateComplete, inventoryCurrent, missing: missing.length,
 			gitStatus, unsupported, inventoryCount: inventories.size, checkedTargets: checkedTargets.size,
@@ -838,6 +817,6 @@ export class ScanPlanner {
 			sourceScopeRevision, sourceGenerations: Object.fromEntries(inventorySources.map(key => [key, snapshot.generation(key)])),
 			inventoryCurrent, inventoryEpoch, inventorySources, allTargetKinds,
 			actualTargets: [...new Set(pairs.map((pair) => pair.targetKey))].sort(compareText), pairs,
-			inventoryRevision, complete, status, issues: acceptedCount, errors });
+			inventoryRevision, complete, status, issues: totals.issues, errors });
 	}
 }

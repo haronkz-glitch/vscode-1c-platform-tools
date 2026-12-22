@@ -41,7 +41,7 @@ export class ChangedTargets {
 	readonly pathCount: number;
 	private readonly sources = new Map<string, SourceChanges>();
 
-	constructor(project: ProjectRef, changes: Iterable<{ path: string; exists: boolean }>,
+	constructor(private readonly project: ProjectRef, changes: Iterable<{ path: string; exists: boolean }>,
 		private readonly admission?: { readonly facts?: GitAdmission; readonly key: string; readonly sourceKeys?: ReadonlyMap<string, string>; allows(fileKey: string): boolean },
 		private readonly paths = sourceInputs(project).paths) {
 		let count = 0;
@@ -70,6 +70,18 @@ export class ChangedTargets {
 			}
 		}
 		this.pathCount = count;
+	}
+
+	exportFacts() {
+		const changes = [...this.sources.values()].flatMap(group => [
+			...[...group.bsl.values()].map(path => ({ path, exists: true })),
+			...[...group.metadata].map(([path, exists]) => ({ path, exists })),
+		]);
+		return { project: this.project, changes, admission: this.admission?.facts, sourceKeys: this.admission?.sourceKeys };
+	}
+
+	static fromFacts({ project, changes, admission, sourceKeys }: ReturnType<ChangedTargets['exportFacts']>) {
+		return new ChangedTargets(project, changes, admission && { ...gitAdmission(admission), sourceKeys });
 	}
 
 	sourceForFile(file: string): SourceRef | undefined {

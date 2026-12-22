@@ -1,6 +1,6 @@
 import { isMetadataFile, roleRightsOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
-import { filePath, fileUri, type ResolvedSourcePath } from '../sources/project/projectSource';
+import { filePath, fileUri, type ResolvedSourcePath } from '../sources/project/sourcePaths';
 import { sourceInputs } from '../sources/freshness/inputs';
 import { canonicalFileUri, keyOfPath, originalBslUris } from './identity';
 import type { ChangedTargets } from './checkScope';

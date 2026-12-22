@@ -11,6 +11,8 @@ import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as bslProducer from '../../features/codeStyle/core/bslProducer';
+import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
+import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
 import * as workQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -100,6 +102,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		settings.safeRead = () => ({ settings: { ...effective, maxConcurrency: 8 } });
 		const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
 			'./bslProducer': bslProducer,
+			'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
 			'./sourceVersion': sourceVersion,
 			vscode, '../../../shared/logger': { logger }, './identity': identity, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
 			'./gitCoverage': gitCoverage,

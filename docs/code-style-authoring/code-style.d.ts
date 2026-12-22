@@ -138,8 +138,8 @@ export interface RoleRightsData {
 export type RoleRightsReadResult =
 	| { readonly status: 'skipped'; readonly reason: string }
 	| (RoleRightsData & {
-		effectiveRights(rightName: string): Iterable<EffectiveRoleRight>;
-		/** Последняя строка перечисления с тем же ключом объекта и права. */
+		effectiveRights(rightName: string, options?: { readonly includeDenied?: boolean }): Iterable<EffectiveRoleRight>;
+		/** Последняя строка перечисления без отбора с тем же ключом объекта и права. */
 		effectiveRight(fullName: string, rightName: string): EffectiveRoleRight | undefined;
 	});
 

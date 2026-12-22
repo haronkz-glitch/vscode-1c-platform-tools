@@ -1,3 +1,4 @@
+import { ruleChanges, sourceChanges, sourceGroupKeys, sourceSelection, type RuleCondition, type SourceCondition } from '../core/settingsSelection';
 import * as vscode from 'vscode';
 import { onDidChangeProjectLayout } from '../../../shared/projectLayoutWatch';
 import {
@@ -199,25 +200,27 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 	async setCheckboxes(items: readonly (readonly [SettingsTreeEntry, vscode.TreeItemCheckboxState])[]): Promise<void> {
 		const project = this.project;
 		if (!project || !this.service) { return; }
-		const changes = new Map<string, RuleSettingsChange>();
-		const sources = new Map<string, SourceSettingsChange>();
+		const rules: RuleCondition[] = [];
+		const sources: SourceCondition[] = [];
 		for (const [node, state] of items) {
 			if (!this.isCurrent(node)) { continue; }
 			const enabled = state === vscode.TreeItemCheckboxState.Checked;
-			if (node.kind === 'group' || node.kind === 'rule') {
-				for (const child of node.kind === 'group' ? node.children : [node]) {
-					changes.set(child.rule.id, { ruleId: child.rule.id, patch: { enabled } });
-				}
-			} else if (node.kind === 'scope' || node.kind === 'sourceGroup' || node.kind === 'source') {
-				const leaves = node.kind === 'scope' ? node.leaves : node.kind === 'sourceGroup' ? node.children : [node];
-				for (const { source } of leaves) {
-					sources.set(source.sourceKey, { sourceKey: source.sourceKey, enabled });
-				}
+			switch (node.kind) {
+				case 'rule': rules.push({ enabled, ruleIds: [node.rule.id] }); break;
+				case 'group': rules.push({ enabled, [this.mode]: node.key } as RuleCondition); break;
+				case 'scope': sources.push({ enabled, group: 'all' }); break;
+				case 'sourceGroup': sources.push({ enabled, group: sourceGroupKeys[node.sourceKind] }); break;
+				case 'source': sources.push({ enabled, sourceKeys: [node.source.sourceKey] }); break;
 			}
 		}
-		if (!changes.size && !sources.size) { return; }
+		if (!rules.length && !sources.length) { return; }
 		try {
-			await this.save(project.key, [...changes.values()], [...sources.values()]);
+			const state = rules.length && this.service.getSettingsState(project.root);
+			const changes = state && state.settings ? ruleChanges(state.settings, rules, state.ruleErrors).changed : [];
+			const selected = sources.length ? sourceChanges(sourceSelection(project.root,
+				await this.service.getSourceSettingsState(project.root)), sources).changed : [];
+			await this.save(project.key, changes.map(([ruleId, enabled]) => ({ ruleId, patch: { enabled } })),
+				selected.map(([sourceKey, enabled]) => ({ sourceKey, enabled })));
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
 			void vscode.window.showErrorMessage(`Не удалось сохранить настройки Code Style. ${reason}`);

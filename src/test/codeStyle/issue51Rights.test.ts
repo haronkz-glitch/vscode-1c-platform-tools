@@ -6,12 +6,13 @@ import { serialize } from 'node:v8';
 import type { Worker } from 'node:worker_threads';
 import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
-import type { RoleRightsObject } from '../../features/codeStyle/core/metadata/roleRights';
+import type { RoleRightsData, RoleRightsObject } from '../../features/codeStyle/core/metadata/roleRights';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { MetadataObjectIdentity } from '../../features/codeStyle/contracts/targets';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
+import { roleRightsResult } from '../../features/codeStyle/ruleApi/roleRightsResult';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
@@ -23,6 +24,75 @@ const file = fixturePath('..', '..', '..', 'user-rules', 'right-related-role-con
 const rule = requireFile(file) as RuleDefinition;
 
 suite('Code Style #51: непроверенность прав', () => {
+	test('#93: правило отбирает права младшей роли и сохраняет результат со старым API', async () => {
+		const junior = { name: 'ReadGoods', sourceKey: 'configuration' };
+		const senior = { name: 'EditGoods', sourceKey: junior.sourceKey };
+		const goods = { fullName: 'Catalog.Goods', name: 'Goods', kind: 'Catalog', displayName: 'Справочник.Товары' };
+		const issueLocation = { uri: 'file:///senior-rights.xml', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } } };
+		const catalog: RoleRightsData = {
+			status: 'ready', roleName: senior.name, rightsUri: issueLocation.uri,
+			rightsByKind: { Catalog: ['Read'] }, setForNewObjects: false, complete: true,
+			objects: [goods, { ...goods, fullName: 'Catalog.Other' }], records: [],
+		};
+		const explicit = { fullName: goods.fullName, name: 'Read', value: true, restricted: false };
+		const incomplete = { key: 'role-rights-source-unverified', reason: 'Нет подтверждения полноты прав.' };
+		for (const scenario of ['difference', 'match', 'incomplete'] as const) {
+			const younger = roleRightsResult({ ...catalog, roleName: junior.name, records: [explicit] }, () => {});
+			const older = roleRightsResult({
+				...catalog, records: scenario === 'match' ? [explicit] : [],
+				...(scenario === 'incomplete' && { complete: false, incomplete }),
+			}, () => {});
+			assert.ok(younger.status === 'ready' && older.status === 'ready');
+			const youngerRights = younger.effectiveRights;
+			const olderRights = older.effectiveRights, olderRight = older.effectiveRight;
+			const calls: unknown[][] = [];
+			async function check(legacy: boolean) {
+				return rule.check({
+					target: senior,
+					checkCancellation() {},
+					metadata: {
+						list: async () => ({ status: 'ready', complete: true, objects: [junior] }),
+						roleRights: async (role?: typeof junior) => {
+							calls.push(['roleRights', role]);
+							if (role) {
+								return { ...younger, effectiveRights: (...args: Parameters<typeof youngerRights>) => {
+									calls.push(['junior', ...args]);
+									return legacy ? youngerRights(args[0]) : youngerRights(...args);
+								} };
+							}
+							return {
+								...older,
+								effectiveRight: legacy ? undefined : (...args: Parameters<typeof olderRight>) => {
+									calls.push(['senior.point', ...args]);
+									return olderRight(...args);
+								},
+								effectiveRights: (...args: Parameters<typeof olderRights>) => {
+									calls.push(['senior.enumerate', ...args]);
+									return olderRights(args[0]);
+								},
+							};
+						},
+					},
+				} as unknown as Parameters<typeof rule.check>[0]);
+			}
+			const selection = [['roleRights', undefined], ['roleRights', junior], ['junior', 'Read', { includeDenied: false }]];
+			const current = await check(false);
+			assert.deepEqual(calls.splice(0), [...selection, ['senior.point', goods.fullName, 'Read']]);
+			assert.deepEqual(await check(true), current);
+			assert.deepEqual(calls, [...selection, ['senior.enumerate', 'Read']]);
+			assert.ok('issues' in current);
+			assert.equal(current.issues?.length, scenario === 'difference' ? 1 : 0);
+			if (scenario === 'difference') {
+				assert.deepEqual(current.issues?.[0], {
+					anchor: 'catalog.goods:read', location: issueLocation,
+					message: 'Роль „EditGoods“ не содержит право „Read“ объекта „Справочник.Товары“, предоставленное связанной роли „ReadGoods“. Проверьте согласованность прав связанных ролей.',
+				});
+			}
+			assert.deepEqual(current.unchecked, scenario === 'incomplete' ? [{ code: incomplete.key, reason: incomplete.reason }] : []);
+			assert.deepEqual(current.unverifiedPropertyKeys, []);
+		}
+	});
+
 	test('#47 переносит одну общую причину для 1 и 200 объектов, явное замечание остаётся', async function () {
 		this.timeout(30_000);
 		const e = await environment();

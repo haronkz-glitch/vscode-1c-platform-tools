@@ -37,33 +37,35 @@ export function roleRightsResult(snapshot: RoleRightsSnapshot, check: () => void
 		return name;
 	}
 
-	function effectiveRow(object: RoleRightsObject, name: string, expectedKey?: string): EffectiveRoleRight | undefined {
+	function effectiveRow(object: RoleRightsObject, name: string, expectedKey?: string, omitDenied = false): EffectiveRoleRight | undefined {
 		const rights = supported!.get(object.kind);
 		if (rights && !rights.has(name)) { return undefined; }
-		const key = rightKey(object.fullName, name);
+		const key = entries.size || expectedKey !== undefined ? rightKey(object.fullName, name) : undefined;
 		if (expectedKey !== undefined && key !== expectedKey) { return undefined; }
-		const row = { ...object, key, location };
-		const entry = entries.get(key);
+		const entry = key === undefined ? undefined : entries.get(key);
 		if (!rights) {
-			return { ...row, value: 'unknown', origin: 'unknown', reason: 'Неизвестна применимость права к виду объекта.' };
+			return { ...object, key: key ?? rightKey(object.fullName, name), location, value: 'unknown', origin: 'unknown', reason: 'Неизвестна применимость права к виду объекта.' };
 		} else if (entry) {
-			return { ...row, value: entry.value, origin: 'explicit', restricted: entry.restricted };
+			if (omitDenied && entry.value === false) { return undefined; }
+			return { ...object, key: key ?? rightKey(object.fullName, name), location, value: entry.value, origin: 'explicit', restricted: entry.restricted };
 		} else if (data.incomplete?.key === 'role-rights-source-unverified') {
-			return { ...row, value: 'unknown', origin: 'unknown', code: data.incomplete.key, reason: data.incomplete.reason };
+			return { ...object, key: key ?? rightKey(object.fullName, name), location, value: 'unknown', origin: 'unknown', code: data.incomplete.key, reason: data.incomplete.reason };
 		} else if (!extension && (data.complete || data.incomplete?.key === 'role-rights-definitions') && data.setForNewObjects !== undefined) {
-			return { ...row, value: data.setForNewObjects, origin: 'default' };
+			if (omitDenied && data.setForNewObjects === false) { return undefined; }
+			return { ...object, key: key ?? rightKey(object.fullName, name), location, value: data.setForNewObjects, origin: 'default' };
 		} else if (extension?.nativeDefaultRole && adopted.has(object.fullName)) {
-			return { ...row, value: false, origin: 'default' };
+			if (omitDenied) { return undefined; }
+			return { ...object, key: key ?? rightKey(object.fullName, name), location, value: false, origin: 'default' };
 		} else {
-			return { ...row, value: 'unknown', origin: 'unknown', reason: 'Не подтверждено наследование права в расширении.' };
+			return { ...object, key: key ?? rightKey(object.fullName, name), location, value: 'unknown', origin: 'unknown', reason: 'Не подтверждено наследование права в расширении.' };
 		}
 	}
 
-	function *effectiveRights(rightName: string): Iterable<EffectiveRoleRight> {
+	function *effectiveRights(rightName: string, options?: { readonly includeDenied?: boolean }): Iterable<EffectiveRoleRight> {
 		const name = requestedRight(rightName);
 		for (const object of data.objects) {
 			check();
-			const row = effectiveRow(object, name);
+			const row = effectiveRow(object, name, undefined, options?.includeDenied === false);
 			if (row) { yield row; }
 		}
 	}

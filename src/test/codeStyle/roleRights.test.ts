@@ -491,14 +491,27 @@ suite('Code Style: metadata.roleRights', () => {
 		function verify(input: Parameters<typeof roleRightsResult>[0], expected: unknown[], name = fullName) {
 			const result = roleRightsResult(input, () => {});
 			assert.equal(result.status, 'ready');
-			assert.deepEqual([...result.effectiveRights('Read')], expected);
+			const rows = [...result.effectiveRights('Read')];
+			assert.deepEqual(rows, expected);
+			assert.deepEqual([...result.effectiveRights('Read', undefined)], rows);
+			assert.deepEqual([...result.effectiveRights('Read', { includeDenied: true })], rows);
+			assert.deepEqual([...result.effectiveRights('Read', { includeDenied: false })], rows.filter(row => row.value !== false));
 			assert.deepEqual(result.effectiveRight(name, 'rEad'), expected.at(-1));
 		}
 		verify(snapshot, [fallback]);
 		verify({ ...snapshot, records }, [{ ...row, value: true, origin: 'explicit', restricted: true }]);
+		verify({ ...snapshot, records: [...records, { ...records[0], value: false, restricted: false }] },
+			[{ ...row, value: false, origin: 'explicit', restricted: false }]);
+		verify({ ...snapshot, setForNewObjects: true }, [{ ...row, value: true, origin: 'default' }]);
+		verify({ ...snapshot, setForNewObjects: undefined }, [
+			{ ...row, value: 'unknown', origin: 'unknown', reason: 'Не подтверждено наследование права в расширении.' },
+		]);
 		verify({ ...snapshot, records, rightsByKind: {} }, [{ ...row, ...unknown }]);
 		verify({ ...snapshot, rightsByKind: { Catalog: [] } }, []);
 		verify({ ...snapshot, extension, setForNewObjects: true }, [fallback]);
+		verify({ ...snapshot, extension: { ...extension, adopted: [] } }, [
+			{ ...row, value: 'unknown', origin: 'unknown', reason: 'Не подтверждено наследование права в расширении.' },
+		]);
 		verify({ ...snapshot, extension: { ...extension, nativeDefaultRole: false } }, [
 			{ ...row, value: 'unknown', origin: 'unknown', reason: 'Не подтверждено наследование права в расширении.' },
 		]);
@@ -506,11 +519,46 @@ suite('Code Style: metadata.roleRights', () => {
 			{ ...row, value: 'unknown', origin: 'unknown', code: incomplete.key, reason: incomplete.reason },
 		]);
 		verify({ ...snapshot, objects: [upper] }, [first], lower.fullName);
+		verify({ ...snapshot, objects: [upper], records: [{ ...records[0], fullName: lower.fullName }] },
+			[{ ...first, value: true, origin: 'explicit', restricted: true }], lower.fullName);
 		verify({ ...snapshot, objects: [upper, lower] }, [first, last], upper.fullName);
 		verify({ ...snapshot, objects: [upper, { ...lower, kind: 'Role' }] }, [first], lower.fullName);
 		verify({ ...snapshot, objects: [upper, { ...lower, kind: 'Other' }] }, [
 			first, { ...lower, kind: 'Other', location, key: 'catalog.aσ:read', ...unknown },
 		], lower.fullName);
+		const skipped = { status: 'skipped', reason: 'Нет прав роли.' } as const;
+		assert.equal(roleRightsResult(skipped, () => assert.fail('Пропуск не требует обхода прав')), skipped);
+	});
+
+	test('#93: подтверждённый запрет отсекается до сборки строки, обход остаётся отменяемым', () => {
+		let keys = 0, rows = 0, checksUntilCancel = Infinity;
+		const objects = Array.from({ length: 32 }, (_, i) => ({
+			kind: 'Catalog', name: String(i),
+			get fullName() { keys++; return 'Catalog.' + i; },
+			get displayName() { rows++; return String(i); },
+		}));
+		const snapshot = { ...data, records: [], selectedRights: ['read'], rightsByKind: { Catalog: ['Read'] }, objects };
+		const read = (input: RoleRightsData) => {
+			const result = roleRightsResult(input, () => { if (--checksUntilCancel === 0) { throw Error('Отмена'); } });
+			assert.equal(result.status, 'ready');
+			return result;
+		};
+		const options = { includeDenied: false };
+		const result = read(snapshot);
+		assert.throws(() => [...result.effectiveRights('Post', options)], /не было запрошено/u);
+		assert.deepEqual([...result.effectiveRights('Read', options)], []);
+		assert.deepEqual([keys, rows], [0, 0]);
+		const explicit = read({ ...snapshot, records: [{ fullName: 'Catalog.0', name: 'Read', value: false, restricted: false }] });
+		assert.deepEqual([...explicit.effectiveRights('Read', options)], []);
+		assert.equal(rows, 0);
+		keys = 0;
+		const ordinary = [...result.effectiveRights('Read')];
+		assert.equal(ordinary.length, objects.length);
+		assert.deepEqual([ordinary[0].fullName, ordinary[0].displayName, ordinary[0].value], ['Catalog.0', '0', false]);
+		assert.ok(keys > 0);
+		assert.equal(rows, objects.length);
+		checksUntilCancel = 16;
+		assert.throws(() => [...result.effectiveRights('Read', options)], /Отмена/u);
 	});
 
 	test('#78: один индекс старшей роли на снимок, одна строка на проверку, отмена и отбор', () => {
@@ -554,6 +602,7 @@ suite('Code Style: metadata.roleRights', () => {
 			assert.deepEqual(result.incomplete, result.complete ? undefined : incomplete);
 			if (!names || names.includes('Delete')) {
 				assert.deepEqual([...result.effectiveRights('Delete')].map(row => [row.value, row.origin]), [[false, 'default']]);
+				assert.deepEqual([...result.effectiveRights('Delete', { includeDenied: false })], []);
 			}
 		}
 		const unknown = selectRoleRights({ ...partial, rightsByKind: data.rightsByKind }, ['Delete']);

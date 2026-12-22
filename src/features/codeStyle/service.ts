@@ -1,5 +1,7 @@
+import { StoreClient } from './workers/storeClient';
+import { failure, readFailure, type PageQuery } from './actions/issuesOperations';
 import * as vscode from 'vscode';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { logger } from '../../shared/logger';
 import { isWorkspaceTrusted, WORKSPACE_TRUST_REQUIRED } from '../../shared/workspaceTrust';
 import type { ModuleBinding, RuleBinding } from './core/requests/targetData';
@@ -10,8 +12,8 @@ import { WorkerPool } from './workers/workerPool';
 import { SettingsProvider, type SettingsWriter } from './core/settings';
 import { CodeStyleEngine } from './execution/engine';
 import { IssueStore } from './core/issueStore';
-import { inspectIssueResults } from './core/issueReadState';
-import { ResultsReadiness, type IssueReadResult } from './core/resultsReadiness';
+import { collectReadFacts, inspectIssueResults } from './core/issueReadState';
+import { ISSUE_READ_TIMEOUT_MS, ResultsReadiness, type IssueReadMarker, type IssueReadResult } from './core/resultsReadiness';
 import { projectKeyOf } from './core/identity';
 import { ScanPlanner } from './core/scanPlanner';
 import { ScanScheduler } from './core/scheduler';
@@ -63,8 +65,8 @@ export class CodeStyleService implements vscode.Disposable {
 	private readonly sources = new SourceRegistry();
 	private readonly settings: SettingsProvider;
 	private readonly engine = new CodeStyleEngine();
-	private readonly store = new IssueStore((id, target) => this.rules.supportsTarget(id, target),
-		id => this.rules.revisionOf(id), () => this.rules.registryRevision);
+	private readonly store: IssueStore | StoreClient;
+	private readonly cursorKey = randomBytes(32);
 	private readonly data?: DataClient;
 	private readonly planner: ScanPlanner;
 	private readonly scheduler: ScanScheduler;
@@ -82,7 +84,9 @@ export class CodeStyleService implements vscode.Disposable {
 	private changingRules = false;
 	private disposed = false;
 
-	readonly onDidChangeIssues = this.store.onDidChange;
+	get onDidChangeIssues() { return this.store.onDidChange; }
+	get onStoreAvailability() { return this.pool.storeClient?.onAvailability; }
+	get storeAvailable() { return this.pool.storeClient?.available ?? true; }
 	readonly onDidChangeSettings = this.settingsEmitter.event;
 	readonly onDidChangeRules = this.rulesEmitter.event;
 
@@ -94,14 +98,23 @@ export class CodeStyleService implements vscode.Disposable {
 		git: CheckModeGit = new GitStatusProvider(),
 	) {
 		registerRules(this.rules);
-		registerActions(this.actions);
-		this.settings = new SettingsProvider(this.rules, (root, state) => this.events.applyRuleSettings(root, state));
+		registerActions(this.actions, this.cursorKey);
+		this.store = pool.dispatcher
+			? pool.storeClient = new StoreClient(pool.entryPath, pool.dispatcher, this.rules, this.cursorKey)
+			: new IssueStore((id, target) => this.rules.supportsTarget(id, target),
+				id => this.rules.revisionOf(id), () => this.rules.registryRevision);
+		this.settings = new SettingsProvider(this.rules, (root, state) => this.events.applyRuleSettings(root, state),
+			key => pool.storeClient?.hold(new Set([key])));
 		this.store.setRevisionResolver((root, ruleId) => this.settings.revisionFor(root, ruleId),
 			root => this.settings.revisionsFor(root));
 		const inventoryRevision = (key: string) => this.store.inventoryRevision(key);
 		const data = this.data = pool.dispatcher ? new DataClient(context, pool.entryPath, pool.dispatcher, this.store) : undefined;
 		pool.data = data;
-		if (data) { this.store.publishInputChanges(change => data.changed(change)); }
+		if (data && pool.storeClient) {
+			this.store.publishInputChanges(change => data.changed(change));
+			pool.storeClient.connect('data', message => { data.start(); data.send(message); });
+			void pool.storeClient.ready().catch(() => this.issueReadiness.notify());
+		}
 		const local = data ? undefined : new MetadataSourceProvider(context, inventoryRevision);
 		const reads = data ?? local!.reads;
 		this.sources.register(new BslSourceProvider(local, local?.queryMetadata));
@@ -258,6 +271,7 @@ export class CodeStyleService implements vscode.Disposable {
 			try { operation(); }
 			catch (error) { log.error(`Обработка изменения правил ${ruleIds.join(', ')}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); }
 		};
+		this.pool.storeClient?.registry();
 		this.withRuleChange(() => {
 			if (kind !== 'added') {
 				notify(() => this.scheduler.cancelRules(undefined, ruleIds));
@@ -328,8 +342,12 @@ export class CodeStyleService implements vscode.Disposable {
 		});
 	}
 	/** Reuse the engine's verified descriptor, including for rules that have yet to finish. */
-	applicableMetadataRules(pair: PairState): readonly Pick<RuleDefinition, 'id' | 'showSuccessBadge'>[] {
-		const descriptor = this.store.getTarget(pair);
+	metadataSlice(filter: IssueFilter) {
+		const current = { ...filter, status: 'current' as const };
+		return this.store instanceof StoreClient ? this.store.read(filter.projectKey!, 'metadataSlice', current) :
+			this.store.metadataSlice(current);
+	}
+	applicableMetadataRules(pair: PairState, descriptor: ReturnType<IssueStore['getTarget']>): readonly Pick<RuleDefinition, 'id' | 'showSuccessBadge'>[] {
 		const settings = this.getSettings(pair.projectKey);
 		const scope = this.store.checkScope(pair.projectKey);
 		if (!settings?.enabled || descriptor?.sourceKind !== 'metadata' || (scope.mode !== 'all' && !scope.changed?.allows(descriptor)) ||
@@ -341,24 +359,30 @@ export class CodeStyleService implements vscode.Disposable {
 	getIssueTreeFiles(branch: IssueTreeBranch, withContext?: boolean) { return this.store.getIssueTreeFiles(branch, withContext); }
 	getIssueTreeFile(key: IssueTreeFileKey, withContext?: boolean) { return this.store.getIssueTreeFile(key, withContext); }
 	getIssueTreeIssues(key: IssueTreeFileKey) { return this.store.getIssueTreeIssues(key); }
-	getIssues(filter?: IssueFilter): IssueQueryResult;
-	getIssues(filter: IssueFilter, options: { includeScans: false }): Pick<IssueQueryResult, 'issues' | 'pairStates'>;
-	getIssues(filter?: IssueFilter, options?: { includeScans: false }): Pick<IssueQueryResult, 'issues' | 'pairStates'> {
+	getIssues(filter?: IssueFilter): Promise<IssueQueryResult>;
+	getIssues(filter: IssueFilter, options: { includeScans: false }): Promise<Pick<IssueQueryResult, 'issues' | 'pairStates'>>;
+	async getIssues(filter?: IssueFilter, options?: { includeScans: false }): Promise<Pick<IssueQueryResult, 'issues' | 'pairStates'>> {
 		const current: IssueFilter = { ...filter, status: filter?.status ?? 'current' };
 		if (options?.includeScans === false) {
-			return { issues: this.store.getIssues(current), pairStates: this.store.getPairStates(current) };
+			const [issues, pairStates] = await Promise.all([this.store.getIssues(current), this.store.getPairStates(current)]);
+			return { issues, pairStates };
 		}
 		return this.store.query(current);
 	}
-	getScanState(filter?: IssueFilter): IssueQueryResult { return this.store.query(filter); }
+	async getScanState(filter?: IssueFilter): Promise<IssueQueryResult> { return this.store.query(filter); }
 	getIssueProjectContext(projectRoot: string): { projectKey: string; checkMode?: CheckMode } | undefined {
 		const project = knownSettingsProject(projectRoot);
 		if (!project) { return undefined; }
 		const projectKey = projectKeyOf(project.root);
 		return { projectKey, checkMode: this.modes.readiness(projectKey).mode };
 	}
-	readIssueSnapshot(projectKey: string, expectedRevision?: string): Promise<IssueReadResult> {
+	readIssueSnapshot(projectKey: string, expectedRevision?: string): Promise<IssueReadMarker> {
+		return this.store instanceof StoreClient ? this.readRemote(this.store, projectKey, expectedRevision) :
+			this.readLocalIssueSnapshot(projectKey, expectedRevision);
+	}
+	readLocalIssueSnapshot(projectKey: string, expectedRevision?: string): Promise<IssueReadResult> {
 		const { instance, events, modes, rules, scheduler, settings, store } = this;
+		if (store instanceof StoreClient) { throw new Error('Снимок доступен только локальному хранилищу.'); }
 		const inspect = () => inspectIssueResults(projectKey, {
 			instance, events, modes, rules, scheduler, settings, store, listRules: () => this.listRules(),
 			isUpdatingRule: id => [...this.ruleUpdates].some(work => work.id === id &&
@@ -366,6 +390,37 @@ export class CodeStyleService implements vscode.Disposable {
 		}, expectedRevision !== undefined);
 		return this.issueReadiness.read(inspect, expectedRevision, projectKey);
 	}
+	private async readRemote(store: StoreClient, key: string, revision?: string, page?: PageQuery):
+		Promise<IssueReadMarker & { answer?: ActionResult }> {
+		const deadline = performance.now() + ISSUE_READ_TIMEOUT_MS;
+		const error = (stale = false): IssueReadResult => ({ status: 'error', code: stale ? 'staleCursor' : 'resultsUnavailable',
+			message: stale ? 'Результаты изменились. Начните выдачу без cursor.' : 'Актуальные результаты Code Style недоступны.' });
+		if (!this.disposed && !store.available && store.storeGeneration === 1) {
+			try { await store.ready(); } catch { return error(!!revision); }
+		}
+		while (!this.disposed && store.available) {
+			const version = store.version(key);
+			const facts = collectReadFacts(key, { instance: this.instance + store.storeGeneration, events: this.events,
+				modes: this.modes, rules: this.rules, scheduler: this.scheduler, settings: this.settings, listRules: () => this.listRules(),
+				isUpdatingRule: id => [...this.ruleUpdates].some(work => work.id === id && (!work.projects || work.projects.has(key))) });
+			try {
+				const result = await store.inspect(key, facts, revision, page, Math.max(1, deadline - performance.now()));
+				if (revision && result.revision && result.revision !== revision) { return error(true); }
+				if (store.available && version === store.version(key) && (result.status !== 'pending' || performance.now() >= deadline)) {
+					if (result.status === 'ready' && !page) {
+						return { ...result, isCurrent: () => store.available && version === store.version(key) &&
+							!this.events.isRefreshing(key) && !this.events.isReadingFile(key) && !this.scheduler.hasWork(key) &&
+							!this.settings.isApplying(key) && !this.modes.readiness(key).working };
+					}
+					return result;
+				}
+			} catch { if (version === store.version(key)) { return error(!!revision); } }
+			if (performance.now() >= deadline) { break; }
+			await this.issueReadiness.wait(Math.min(50, deadline - performance.now()), key);
+		}
+		return error(!!revision);
+	}
+
 	scan(scope: ScanScope): Promise<ScanResult> { return this.modes.scan(scope); }
 	scanProject(projectRoot: string, ruleIds?: readonly string[]): Promise<ScanResult> {
 		return this.scan({ projectRoot, mode: 'full', ruleIds });
@@ -393,7 +448,12 @@ export class CodeStyleService implements vscode.Disposable {
 				getSourceSettingsState: () => this.getSourceSettingsState(project.root),
 				updateSourceSettings: changes => this.updateSourceSettings(project.root, changes, writer),
 				updateRuleSettings: changes => this.updateRuleSettings(project.root, changes, writer),
-				readIssueSnapshot: revision => this.readIssueSnapshot(project.key, revision),
+				readIssuePage: this.pool.storeClient && (async query => {
+					const result = await this.readRemote(this.pool.storeClient!, project.key, query.marker?.revision, query);
+					return result.status !== 'ready' ? readFailure(project.key, result) :
+						result.answer ?? failure(project.key, undefined, 'resultsUnavailable', 'Результаты недоступны.');
+				}),
+				readIssueSnapshot: revision => this.readLocalIssueSnapshot(project.key, revision),
 			});
 		};
 		return effect === 'settingsWrite' ? this.settings.withWrite(invoke) : invoke(this.settings);

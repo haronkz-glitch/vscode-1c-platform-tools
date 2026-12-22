@@ -8,7 +8,7 @@ import type { IssueReadState } from './resultsReadiness';
 import type { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import type { ScanScheduler } from './scheduler';
 import type { SettingsProvider } from './settings';
-import type { CodeStyleError, TargetDescriptor } from '../contracts/targets';
+import type { CodeStyleError, SourceRef, TargetDescriptor } from '../contracts/targets';
 import type { Issue } from '../contracts/diagnostics';
 import type { RuleDescriptor } from './types';
 
@@ -25,20 +25,42 @@ interface IssueReadContext {
 	isUpdatingRule(id: string): boolean;
 }
 
-export function inspectIssueResults(key: string, context: IssueReadContext, withCursor: boolean): IssueReadState {
-	const { instance, events, modes, rules, scheduler, settings, store } = context;
+export function collectReadFacts(key: string, context: Omit<IssueReadContext, 'store'>) {
+	const { events, modes, scheduler, settings, rules, instance } = context;
 	const known = events.knownProject(key);
+	const current = known && settings.safeRead(known.project.root);
+	const selected = current?.settings ? rules.select(current.settings).map(({ id, sourceKinds }) => ({ id, sourceKinds })) : [];
+	return { instance, current, mode: modes.readiness(key), selected, descriptors: context.listRules(),
+		definitions: new Map(rules.list().map(({ id }) => [id, rules.revisionOf(id)])),
+		known: known && { project: known.project, signature: known.signature, unconfirmed: known.unconfirmed,
+			directoryErrors: known.directoryErrors, settings: known.settings, paths: { roots: known.paths.roots as readonly SourceRef[] } },
+		refreshing: events.isRefreshing(key), reading: events.isReadingFile(key), readingLayout: events.isReadingFile(key, true),
+		applying: settings.isApplying(key), projectError: events.projectError(key), working: scheduler.hasWork(key),
+		updating: selected.some(rule => context.isUpdatingRule(rule.id)) };
+}
+
+export type ReadFacts = ReturnType<typeof collectReadFacts>;
+
+export function inspectIssueResults(key: string, context: IssueReadContext, withCursor: boolean): IssueReadState {
+	return inspect(key, context.store, withCursor, context);
+}
+
+export function inspect(key: string, store: IssueReadContext['store'], withCursor: boolean, context: IssueReadContext | ReadFacts): IssueReadState {
+	const { instance } = context;
+	const local = 'events' in context ? context : undefined;
+	const facts = 'definitions' in context ? context : undefined;
+	const known = facts?.known ?? local?.events.knownProject(key);
 	const project = known?.project;
-	const current = project && settings.safeRead(project.root);
+	const current = facts?.current ?? (project && local?.settings.safeRead(project.root));
 	const source = store.sourceScope.snapshot(key);
 	const check = store.checkScope(key);
-	const mode = modes.readiness(key);
+	const mode = facts?.mode ?? local!.modes.readiness(key);
 	const checkMode = current ? current.checkMode : mode.mode;
 	function calculateRevision(): string {
 		const appliedSettings = known?.settings;
-		const catalogue = rules.list().map(rule => {
+		const catalogue = (facts?.descriptors ?? local!.rules.list()).map(rule => {
 			const applied = appliedSettings?.rules[rule.id];
-			return [rule.id, applied?.enabled ? [rules.revisionOf(rule.id), applied.revision] : undefined];
+			return [rule.id, applied?.enabled ? [(facts ? facts.definitions.get(rule.id) : local!.rules.revisionOf(rule.id)), applied.revision] : undefined];
 		});
 		return stableHash(instance, key, JSON.stringify([
 			store.projectGeneration(key), store.resultRevision(key), check.revision, catalogue,
@@ -57,11 +79,11 @@ export function inspectIssueResults(key: string, context: IssueReadContext, with
 		'Актуальные результаты Code Style недоступны. Сохраните изменения или выполните штатную проверку проекта.');
 	const errors = (details: readonly CodeStyleError[]): IssueReadState => failed(details[0].code, details[0].message, details);
 
-	if (events.isRefreshing(key) || events.isReadingFile(key, true)) {
+	if (facts ? facts.refreshing || facts.readingLayout : local!.events.isRefreshing(key) || local!.events.isReadingFile(key, true)) {
 		return pending('Code Style уточняет состав проекта и источников.');
 	}
-	if (settings.isApplying(key)) { return pending('Code Style применяет настройки проекта.'); }
-	const projectError = events.projectError(key);
+	if (facts?.applying ?? local!.settings.isApplying(key)) { return pending('Code Style применяет настройки проекта.'); }
+	const projectError = facts ? facts.projectError : local!.events.projectError(key);
 	if (projectError) { return errors([projectError]); }
 	if (!known || !project || !current) { return unavailable(); }
 	if (current.checkModeError || current.sourceError || current.error || !current.settings || !checkMode) {
@@ -80,14 +102,14 @@ export function inspectIssueResults(key: string, context: IssueReadContext, with
 	const applied = current.settings;
 	if (!isDeepStrictEqual(known.settings, applied) || !source.valid || mode.mode !== checkMode || check.mode !== checkMode ||
 		known.paths.roots.some(root => source.enabled(root.key) === disabled.has(root.key))) { return unavailable(); }
-	const selected = rules.select(applied);
+	const selected = facts?.selected ?? local!.rules.select(applied);
 	const sources = known.paths.roots.filter(root => source.enabled(root.key));
 	let empty = !selected.length || !sources.length;
 	if (!empty) {
-		if (selected.some(rule => context.isUpdatingRule(rule.id))) { return pending('Code Style обновляет правила проекта.'); }
-		if (events.isReadingFile(key)) { return pending('Code Style уточняет сохранённые версии файлов.'); }
+		if (facts?.updating ?? selected.some(rule => local!.isUpdatingRule(rule.id))) { return pending('Code Style обновляет правила проекта.'); }
+		if (facts?.reading ?? local!.events.isReadingFile(key)) { return pending('Code Style уточняет сохранённые версии файлов.'); }
 		if (mode.working) { return pending('Code Style применяет текущую область проверки Git.'); }
-		if (scheduler.hasWork(key)) { return pending('Code Style выполняет запланированную проверку.'); }
+		if (facts?.working ?? local!.scheduler.hasWork(key)) { return pending('Code Style выполняет запланированную проверку.'); }
 		if (checkMode === 'changes') {
 			if (mode.error) { return errors([mode.error]); }
 			const git = gitCoverage(check, sourceKey => source.enabled(sourceKey));
@@ -127,6 +149,6 @@ export function inspectIssueResults(key: string, context: IssueReadContext, with
 			return !!target && !!check.changed?.allows(target);
 		});
 		return { revision, project: structuredClone(project), checkMode, settings: applied, issues, targets, unchecked,
-			sourceKeys: known.paths.roots.map(root => root.key), rules: context.listRules() };
+			sourceKeys: known.paths.roots.map(root => root.key), rules: facts?.descriptors ?? local!.listRules() };
 	} };
 }

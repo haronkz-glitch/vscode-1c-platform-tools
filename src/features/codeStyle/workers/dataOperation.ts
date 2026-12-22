@@ -10,7 +10,27 @@ import type { DataClient } from './dataClient';
 import type { Assignment } from './workerProtocol';
 import { allowed, usage, OPEN, REVOKED, UPDATING, type Operation, type Prepared, type Receipt, type Ref } from './dataProtocol';
 
+export function collectDataInputs(pair: WorkerPair, receipt: Receipt | undefined, admitted: boolean,
+	prefetched: readonly string[] | undefined, projections: ListProjection[], dependencies: Dependency[],
+	confirm: (dep: Dependency) => void) {
+	const proof = receipt?.proofs.find(item => item.usage.ruleId === pair.ruleId);
+	if (proof) {
+		if (!isDeepStrictEqual(proof.usage, usage(pair))) { throw new Error('Не совпадают использованные входы правила.'); }
+		if (proof.error) { throw new SourceDataError(proof.error.code, proof.error.message); }
+		for (const dep of proof.dependencies) {
+			confirm(dep);
+			dependencies.push(dep);
+		}
+		projections.push(...proof.projections);
+	} else if (receipt || pair.usedMetadataReads?.length || pair.usedQueryReads?.length || pair.usedRoleUris?.length ||
+		pair.usedCommonModuleFlags || admitted && pair.usedInputs.some(input => !prefetched?.includes(input))) {
+		throw new SourceDataError('workerFailed', 'Не подтверждены входы правила.');
+	}
+}
+
 export class DataOperation {
+	hostReads?: (id: string) => ReturnType<import('../execution/targetSources').TargetSources['hostReads']>;
+	plan?: Pick<import('./storeProtocol').Register, 'storeGeneration' | 'tickets' | 'local'>;
 	readonly context: Operation;
 	readonly flags: Int32Array<SharedArrayBuffer>;
 	readonly gate?: Int32Array<SharedArrayBuffer>;
@@ -46,6 +66,13 @@ export class DataOperation {
 		if (token.isCancellationRequested || rules.some(rule => ruleToken(rule.id).isCancellationRequested)) { this.refresh(); }
 	}
 
+	inputFacts() {
+		const { targetUri, configuration, ready, files } = this.facts;
+		return { targetUri, configuration, ready,
+			files: new Map([...files].map(([key, { generation, value }]) => [key, { generation, value }])) };
+	}
+
+	prefetchKeys() { return this.prepared?.prefetched ?? []; }
 	permittedRules() { return this.prepared!.rules; }
 	index(id: string) { return this.ids.get(id)!; }
 
@@ -155,19 +182,8 @@ export class DataOperation {
 
 	localPair(pair: WorkerPair, projections: ListProjection[], dependencies: Dependency[]) {
 		this.assertCurrent();
-		const proof = this.receipt?.proofs.find(item => item.usage.ruleId === pair.ruleId);
-		if (proof) {
-			if (!isDeepStrictEqual(proof.usage, usage(pair))) { throw new Error('Не совпадают использованные входы правила.'); }
-			if (proof.error) { throw new SourceDataError(proof.error.code, proof.error.message); }
-			for (const dep of proof.dependencies) {
-				this.facts.confirm(dep);
-				dependencies.push(dep);
-			}
-			projections.push(...proof.projections);
-		} else if (this.receipt || pair.usedMetadataReads?.length || pair.usedQueryReads?.length || pair.usedRoleUris?.length ||
-			pair.usedCommonModuleFlags || this.admitted && pair.usedInputs.some(input => !this.prepared?.prefetched.includes(input))) {
-			throw new SourceDataError('workerFailed', 'Не подтверждены входы правила.');
-		}
+		collectDataInputs(pair, this.receipt, this.admitted, this.prepared?.prefetched, projections, dependencies,
+			dep => this.facts.confirm(dep));
 		return { ...pair, usedCommonModuleFlags: undefined, usedMetadataReads: undefined, usedQueryReads: undefined,
 			usedRoleUris: undefined, usedInputs: this.admitted || this.context.target.sourceKind === 'metadata' ? [] : pair.usedInputs };
 	}

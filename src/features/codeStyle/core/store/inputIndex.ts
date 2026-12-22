@@ -74,13 +74,21 @@ export class InputIndex {
 	private readonly skippedObservations = new Map<string, Set<string>>();
 	private readonly known = new Map<string, Observation>();
 
+	changed?: (uri: string) => void;
+
 	update(id: string, skip: boolean, before?: Basis, after?: Basis): void {
 		const reverse = skip ? this.skippedByUri : this.byUri;
 		for (const uri of before?.uris.indexed ?? []) {
-			if (!after?.uris.indexed.has(uri)) { link(reverse, uri, id, false); }
+			if (!after?.uris.indexed.has(uri)) {
+				link(reverse, uri, id, false);
+				if (!reverse.has(uri)) { this.changed?.(uri); }
+			}
 		}
 		for (const uri of after?.uris.indexed ?? []) {
-			if (!before?.uris.indexed.has(uri)) { link(reverse, uri, id, true); }
+			if (!before?.uris.indexed.has(uri)) {
+				if (!reverse.has(uri)) { this.changed?.(uri); }
+				link(reverse, uri, id, true);
+			}
 		}
 		const observations = skip ? this.skippedObservations : this.observations;
 		if (before?.ticket.dependencies !== after?.ticket.dependencies) {
@@ -97,6 +105,7 @@ export class InputIndex {
 			const confirmed = Number(!!after?.confirmed && now !== undefined && now !== '') -
 				Number(!!before?.confirmed && was !== undefined && was !== '');
 			if (was !== now || confirmed) {
+				const previous = this.changed && this.knownSourceVersion(uri);
 				let observation = this.known.get(uri);
 				if (!observation) { this.known.set(uri, observation = { counts: new Map(), current: 0 }); }
 				if (was !== now) {
@@ -105,6 +114,7 @@ export class InputIndex {
 				}
 				observation.current += confirmed;
 				if (!observation.counts.size) { this.known.delete(uri); }
+				if (this.changed && previous !== this.knownSourceVersion(uri)) { this.changed(uri); }
 			}
 
 			const prior = before?.stale ? undefined : old;

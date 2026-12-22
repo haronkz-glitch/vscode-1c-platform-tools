@@ -1,4 +1,4 @@
-import * as vscode from 'vscode';
+import { filePath } from '../../sources/project/sourcePaths';
 import { isDeepStrictEqual } from 'node:util';
 import { sameOrUnder } from '../../../../shared/projectLayout';
 import { canonicalFileUri, compareText, keyOfPath } from '../identity';
@@ -435,7 +435,7 @@ export class Results {
 		const selector = filter.sourceKey ?? filter.targetKey;
 		let uriOwner: string | undefined;
 		if (uri && failures.size) {
-			const file = vscode.Uri.parse(uri).fsPath;
+			const file = filePath(uri)!;
 			const projects = new Set([...Array.from(this.context.scopes(), ([key]) => key), ...scopedStates.map(pair => pair.projectKey),
 				...scans.map(scan => scan.projectKey)]);
 			for (const key of projects) {
@@ -474,7 +474,7 @@ export class Results {
 		return { ...summary, errors, complete: summary.complete && !errors.length &&
 			![...this.context.scopes()].some(([key, scope]) => scope.gitPending &&
 				(!filter.projectKey || filter.projectKey === key) && (!selector || selector.startsWith(key + '|')) &&
-				(!uri || sameOrUnder(vscode.Uri.parse(uri).fsPath, key))),
+				(!uri || sameOrUnder(filePath(uri)!, key))),
 			issues: this.issuesForFilter(filter, uri), pairStates };
 	}
 

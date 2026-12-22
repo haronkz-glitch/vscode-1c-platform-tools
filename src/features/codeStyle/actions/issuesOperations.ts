@@ -7,7 +7,7 @@ import { compareText, stableHash } from '../core/stableIdentity';
 import type { CheckMode, RuleDescriptor } from '../core/types';
 import type { CodeStyleError, TargetDescriptor } from '../contracts/targets';
 import type { Issue, IssueLocation } from '../contracts/diagnostics';
-import { filePath } from '../sources/project/projectSource';
+import { filePath } from '../sources/project/sourcePaths';
 import { createIssueCursor } from './issueCursor';
 import { actionData, boundedIssueCauses, ISSUE_DATA_LIMIT } from './issuesResponse';
 import type { ActionContext, ActionResult, JsonObject } from './types';
@@ -22,7 +22,9 @@ export type IssueRequest = { readonly limit: number; readonly cursor?: string } 
 	{ readonly action: 'getIssueDetails'; readonly detail: 'full'; readonly issueIds: readonly string[] }
 );
 
-function failure(projectKey: string, checkMode: CheckMode | undefined, code: string, message: string,
+export type PageQuery = { request: IssueRequest; marker?: { position: number; revision: string }; project: string; fingerprint: string };
+
+export function failure(projectKey: string, checkMode: CheckMode | undefined, code: string, message: string,
 	extra: JsonObject = {}): ActionResult {
 	return {
 		success: false, incomplete: false, error: { code, message },
@@ -201,7 +203,7 @@ function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: r
 	return { success: true, incomplete: unchecked.length > 0, data: result };
 }
 
-function readyPage(snapshot: IssueReadSnapshot, request: IssueRequest, offset: number,
+export function readyPage(snapshot: IssueReadSnapshot, request: IssueRequest, offset: number,
 	cursorAt: (position: number) => string): ActionResult {
 	const { project, settings, rules, checkMode } = snapshot;
 	const descriptors = new Map(rules.map(rule => [rule.id, rule]));
@@ -250,8 +252,8 @@ function readyPage(snapshot: IssueReadSnapshot, request: IssueRequest, offset: n
 	return buildPage(snapshot, request, selected.sort(compareIssue), descriptors, [...(missing ?? [])], unchecked, offset, cursorAt);
 }
 
-export function createIssueReader() {
-	const cursors = createIssueCursor();
+export function createIssueReader(key?: Uint8Array) {
+	const cursors = createIssueCursor(key);
 	return async (context: ActionContext, request: IssueRequest): Promise<ActionResult> => {
 		const { cursor, ...normalized } = request;
 		const project = stableHash(context.projectKey);
@@ -264,6 +266,9 @@ export function createIssueReader() {
 			return failure(context.projectKey, undefined, 'cursorMismatch', 'Курсор относится к другому проекту или запросу. Начните новую выдачу без cursor.');
 		}
 
+		if (context.readIssuePage) {
+			return context.readIssuePage({ request, marker, project, fingerprint });
+		}
 		let read = await context.readIssueSnapshot(marker?.revision);
 		while (read.status === 'ready') {
 			const { snapshot } = read;
@@ -288,12 +293,16 @@ export function createIssueReader() {
 			}
 			read = await read.retry();
 		}
-		const { status, code, message, checkMode, errors } = read;
-		if (status === 'pending') {
-			return { success: true, incomplete: true,
-				data: { status, projectKey: context.projectKey, message, ...(checkMode !== undefined && { checkMode }) } };
-		}
-		const causes = errors && boundedIssueCauses(errors, technicalReason);
-		return failure(context.projectKey, checkMode, code, message, causes?.length ? { errors: causes } : undefined);
+		return readFailure(context.projectKey, read);
 	};
+}
+
+export function readFailure(projectKey: string, read: Exclude<import('../core/resultsReadiness').IssueReadResult, { status: 'ready' }>) {
+	const { status, code, message, checkMode, errors } = read;
+	if (status === 'pending') {
+		return { success: true, incomplete: true,
+			data: { status, projectKey: projectKey, message, ...(checkMode !== undefined && { checkMode }) } };
+	}
+	const causes = errors && boundedIssueCauses(errors, technicalReason);
+	return failure(projectKey, checkMode, code, message, causes?.length ? { errors: causes } : undefined);
 }

@@ -1,3 +1,5 @@
+import { layoutOwnership } from './store/layoutOwnership';
+import { sourcePlatform } from './sourcePlatform';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
@@ -42,11 +44,6 @@ async function markerMayExist(source: SourceRef): Promise<boolean> {
 		const code = (error as NodeJS.ErrnoException).code;
 		return code !== 'ENOENT' && code !== 'ENOTDIR';
 	}
-}
-
-function ownerOf(sources: readonly SourceRef[]): (file: string) => string | undefined {
-	const sorted = [...sources].sort((a, b) => b.root.length - a.root.length);
-	return file => sorted.find(source => sameOrUnder(file, source.root))?.key;
 }
 
 function layoutSignature({ project, paths, bindings, layoutOptions }: Pick<KnownProject, 'project' | 'paths' | 'bindings' | 'layoutOptions'>) {
@@ -275,7 +272,8 @@ export class EventProjects implements vscode.Disposable {
 				if (pair.projectKey === project.key) { recheck.add(pair.sourceKey); }
 			}
 		}
-		this.store.invalidateLayout(project.key, target => !affected.has(target.sourceKey) || !bindings.owners.has(target.sourceKey), true, [...affected]);
+		const layout = { rebound: new Set([...affected].filter(key => bindings.owners.has(key))) };
+		this.store.invalidateLayout(project.key, layoutOwnership(layout), true, [...affected], layout);
 		this.scheduler.cancelProject(project.key);
 		if (this.modes?.isChanges(project.key)) {
 			this.modes.configure(project, this.settings.safeRead(project.root), false, true, paths);
@@ -396,8 +394,6 @@ export class EventProjects implements vscode.Disposable {
 		this.watch(known, !!(old?.watchers || old?.gitMarkers));
 		if (old) {
 			const rebound = changedBindings(paths, old.bindings, bindings);
-			const previousOwner = ownerOf(previous);
-			const currentOwner = ownerOf([...sources, ...unconfirmed]);
 			// Новый источник ещё не мог попасть в зависимости прежнего снимка.
 			const reordered = sources.filter(source => old.paths.roots.some(root => root.key === source.key)).map(root => root.key);
 			const previousOrder = old.paths.roots.filter(root => reordered.includes(root.key)).map(root => root.key);
@@ -408,17 +404,9 @@ export class EventProjects implements vscode.Disposable {
 					this.store.invalidateInventory(vscode.Uri.file(root.entry).toString());
 				}
 			}
-			const owns = (file: string, key: string | undefined): boolean => key !== undefined &&
-				!project.excludedRoots.some(root => sameOrUnder(file, root)) && currentOwner(file) === key;
-			this.store.invalidateLayout(project.key, (target, dependencies) => {
-				const file = vscode.Uri.parse(target.uri).fsPath;
-				return !(rebound.has(target.sourceKey) && bindings.owners.has(target.sourceKey)) && owns(file, target.sourceKey) &&
-					(target.sourceKind !== 'bsl' || !paths.excludedDirectory(path.dirname(file))) &&
-					dependencies.every(uri => {
-						const dependency = vscode.Uri.parse(uri).fsPath;
-						return owns(dependency, previousOwner(dependency));
-					});
-			}, true, affectedSources && [...affectedSources, ...rebound]);
+			const layout = { previous, current: [...sources, ...unconfirmed], project, directories: sourcePlatform.directories(project),
+				rebound: new Set([...rebound].filter(key => bindings.owners.has(key))) };
+			this.store.invalidateLayout(project.key, layoutOwnership(layout), true, affectedSources && [...affectedSources, ...rebound], layout);
 			this.scheduler.cancelProject(project.key);
 		}
 		if (schedule && state.checkMode !== 'changes' && this.auto(known)) { this.scheduler.schedule(project.root); }

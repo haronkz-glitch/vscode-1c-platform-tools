@@ -1,4 +1,5 @@
 import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
+import * as mergeDependency from '../../features/codeStyle/execution/mergeDependency';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import * as vscode from 'vscode';
 import { logger } from '../../shared/logger';
@@ -214,6 +215,7 @@ suite('Code Style #51: измерения', () => {
 			let reverse = false, sequence = 0;
 			// Меняем порядок назначения в одном месте для обоих исполнителей.
 			const subject = await loadSubject<typeof import('../../features/codeStyle/execution/engine')>('execution/engine.ts', {
+				'./mergeDependency': mergeDependency,
 				'../workers/dataOperation': dataOperation, '../workers/dataProtocol': dataProtocol,
 			'../sources/freshness/inputs': inputs,
 				vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,

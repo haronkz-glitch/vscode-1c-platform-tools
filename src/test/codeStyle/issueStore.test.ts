@@ -1,5 +1,5 @@
 import { TargetSources, createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
-import { confirmedInputs } from '../../features/codeStyle/sources/freshness/inputs';
+import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import syncFs from 'node:fs';
 import type { Usage, ListProjection } from '../../features/codeStyle/contracts/inputs';
@@ -32,10 +32,16 @@ suite('Code Style: хранилище', () => {
 			const dependencies = [{ uri: fileUri(path.join(e.dir, 'Absent.json')), version: null, generation: 0 },
 				{ uri: fileUri(configurationFile), version: configurationVersion, generation: 0 }];
 			const base = await e.ticket();
-			const ticket = withFacts({ ...base, target, dependencies, sourceVersion: kind === 'bsl' ? base.sourceVersion : targetVersion });
+			const input = { ...base, target, dependencies, sourceVersion: kind === 'bsl' ? base.sourceVersion : targetVersion };
+			const sourceTarget = { ...target, sourceVersion: input.sourceVersion };
+			const inputs = new TargetInputs(input.project, sourceTarget, () => 0);
+			inputs.initialFacts();
+			inputs.known(sourceTarget.uri, input.sourceVersion);
+			for (const dependency of dependencies) { inputs.known(dependency.uri, dependency.version); }
+			const ticket = { ...input, target: sourceTarget, inputProof: inputs.proof(input) };
 			const accept = kind === 'bsl' ? store.commitTarget.bind(store) : store.commitMetadata.bind(store);
 			const sources = new TargetSources(ticket.project, ticket.target, new BslSourceProvider(),
-				confirmedInputs(ticket, canonicalFileUri)!, createConfigurationCache());
+				inputs, createConfigurationCache());
 			const spies = [];
 			const workspaceFs = { ...vscode.workspace.fs };
 			const getter = mock.getter(vscode.workspace, 'fs', () => workspaceFs);

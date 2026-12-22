@@ -1,3 +1,5 @@
+import { CANCEL_GRACE_MS, claimAssignment, STOPPING } from './assignmentLifecycle';
+import { StoreLink } from './storeProtocol';
 import { parentPort, type MessagePort } from 'node:worker_threads';
 import { KindQueues, canAdmit } from '../core/kindQueues';
 import type { ExecuteTarget } from '../core/requests/targetData';
@@ -20,6 +22,7 @@ interface Attempt {
 	revokedRules: Set<string>;
 }
 interface Operation {
+	storeGeneration?: number;
 	operationId: number;
 	limit: number;
 	payload?: Payload;
@@ -33,7 +36,7 @@ interface Slot {
 	disconnected?: boolean;
 	current?: DispatchedAssignment;
 }
-type Ready = { task: ExecuteTarget; operationId: number; flags: SharedArrayBuffer; measure: boolean; gate?: SharedArrayBuffer; indices?: number[]; scope?: AssignmentScope };
+type Ready = { storeGeneration?: number; task: ExecuteTarget; operationId: number; flags: SharedArrayBuffer; measure: boolean; gate?: SharedArrayBuffer; indices?: number[]; scope?: AssignmentScope };
 type AssignmentScope = { facts: ProjectScope; sent?: boolean };
 const scopes = new Map<string, AssignmentScope>();
 const plans = new Map<number, ScanPlan>();
@@ -45,20 +48,82 @@ const slots = new Map<number, Slot>();
 // A worker can finish several assignments before the host has processed their results.
 const issued = new Map<number, DispatchedAssignment & { context: DataOperation; project: ExecuteTarget['project']; scope?: AssignmentScope }>();
 let nextBsl = 0, nextTask = 0;
+const store = new StoreLink();
+let generation = 0;
+
+function release(operationId: number) {
+	issued.delete(operationId);
+	prepared.remove(operationId);
+	const op = active.get(operationId);
+	if (!active.delete(operationId)) { waiting.remove(operationId); return; }
+	if (op?.bsl) {
+		const { scan } = op.bsl;
+		scan.active--;
+		drained(scan);
+	}
+}
+
+function cancelIssued(operationId: number, force = false) {
+	const assignment = issued.get(operationId);
+	if (!assignment) { return; }
+	const { taskId, generation, workerInstanceId, context } = assignment;
+	const slot = slots.get(workerInstanceId);
+	if (slot?.current?.taskId !== taskId) { return; }
+	const flags = new Int32Array(context.flags);
+	if (force) { Atomics.store(flags, 0, 1); }
+	slot.port.postMessage({ type: 'cancel', taskId, generation, workerInstanceId });
+	if (!Atomics.load(flags, 0)) { return; }
+	setTimeout(() => {
+		if (slot.current?.taskId === taskId && claimAssignment(flags, STOPPING)) {
+			slot.disconnected = true;
+			reply({ type: 'terminate', workerInstanceId });
+		}
+	}, CANCEL_GRACE_MS);
+}
+
+function lost(id: number) {
+	if (generation !== id) { return; }
+	generation = 0;
+	for (const scan of attempts.values()) {
+		if (scan.plan.storeGeneration !== id) { continue; }
+		for (const operationId of scan.waiting.values()) { waiting.remove(operationId); }
+		scan.waiting.clear();
+		attempts.delete(scan.id);
+		reply({ type: 'attemptFailed', attempt: scan.id });
+	}
+	waiting.removeWhere(op => {
+		if (op.storeGeneration !== id) { return false; }
+		if (!op.bsl) { reply({ type: 'reject', operationId: op.operationId, error: 'Store недоступен.' }); }
+		return true;
+	});
+	for (const [operationId, op] of active) {
+		if (op.storeGeneration !== id) { continue; }
+		cancelIssued(operationId, true);
+		release(operationId);
+	}
+	admit();
+}
+
 
 function enqueue(scan: Attempt, entry: Entry) {
 	const operationId = --nextBsl;
 	scan.waiting.set(entry.target.targetKey, operationId);
-	waiting.add('bsl', operationId, { operationId, limit: scan.plan.limit, bsl: { scan, entry } });
+	waiting.add('bsl', operationId, { operationId, limit: scan.plan.limit, storeGeneration: scan.plan.storeGeneration, bsl: { scan, entry } });
 }
 function drained(scan: Attempt) {
-	if (scan.ended && !scan.waiting.size && !scan.active) {
+	if (attempts.has(scan.id) && scan.ended && !scan.waiting.size && !scan.active) {
 		reply({ type: 'drain', attempt: scan.id, revision: scan.revision });
 	}
 }
 function admit() {
 	for (;;) {
-		const op = waiting.take(op => canAdmit(op.limit, active));
+		const op = waiting.take(op => canAdmit(op.limit, active), queued => {
+			if (queued.storeGeneration === undefined || queued.storeGeneration === generation) { return false; }
+			const { operationId, bsl } = queued;
+			if (bsl) { bsl.scan.waiting.delete(bsl.entry.target.targetKey); drained(bsl.scan); }
+			else { reply({ type: 'reject', operationId, error: 'Store недоступен.' }); }
+			return true;
+		});
 		if (!op) { return; }
 		const { operationId, bsl } = op;
 		active.set(operationId, op);
@@ -140,10 +205,14 @@ function dispatch() {
 				const assignment = { ...slot.identity, operationId, taskId: ++nextTask };
 				slot.current = assignment;
 				try {
-					slot.port.postMessage({ ...assignment, type: 'execute', flags, indices, measure,
+					slot.port.postMessage({ ...assignment, type: 'execute', flags, indices, measure, storeGeneration: work.storeGeneration,
 						task: { ...task, rules, bslInput } } satisfies HostMessage);
 					issued.set(operationId, { ...assignment, project: task.project, scope: work.scope, context: { operationId, runId: task.runId, projectKey: task.project.key,
 						target: task.target, rules: rules.map(allowed), indices, flags } });
+					if (work.storeGeneration !== undefined) {
+						store.send({ type: 'assigned', ...assignment, storeGeneration: work.storeGeneration,
+							runId: task.runId, projectKey: task.project.key, targetKey: task.target.targetKey, rules: rules.map(allowed) });
+					}
 					break;
 				} catch (error) {
 					slot.current = undefined;
@@ -160,7 +229,36 @@ function cancel(operationId: number) {
 }
 
 host.on('message', (msg: DispatchMessage) => {
+	if ((msg.type === 'permit' || msg.type === 'ready' || msg.type === 'bind') &&
+		msg.storeGeneration !== undefined) {
+		const op = active.get(msg.operationId);
+		if (!op || generation !== msg.storeGeneration) {
+			reply({ type: 'reject', operationId: msg.operationId, error: 'Store недоступен.' });
+			return;
+		}
+		op.storeGeneration = generation;
+	}
 	switch (msg.type) {
+		case 'installStore': {
+			const id = generation = msg.storeGeneration;
+			msg.port.on('message', message => {
+				if (id !== generation || message.storeGeneration !== id || message.type !== 'terminal' ||
+					active.get(message.operationId)?.storeGeneration !== id) { return; }
+				release(message.operationId);
+				admit();
+			});
+			msg.port.once('close', () => lost(id));
+			store.install(msg);
+			return;
+		}
+		case 'storeLost': lost(msg.storeGeneration); return;
+		case 'authorizeHost': {
+			const item = issued.get(msg.operationId);
+			const ok = !!item && item.taskId === msg.taskId && item.workerInstanceId === msg.workerInstanceId &&
+				item.generation === msg.generation && item.context.rules.some(rule => rule.id === msg.ruleId);
+			reply({ type: 'authorized', operationId: msg.operationId, requestId: msg.requestId, ok });
+			return;
+		}
 		case 'scope':
 			if (msg.scope) { scopes.set(msg.key, { facts: msg.scope }); }
 			else { scopes.delete(msg.key); }
@@ -177,12 +275,19 @@ host.on('message', (msg: DispatchMessage) => {
 		}
 		case 'plan': plans.set(msg.id, msg.plan); return;
 		case 'forget': plans.delete(msg.id); return;
-		case 'open':
-			attempts.set(msg.attempt, { id: msg.attempt, plan: plans.get(msg.id)!, entries: new Map(), waiting: new Map(),
+		case 'open': {
+			const plan = plans.get(msg.id);
+			if (!plan || plan.storeGeneration !== undefined && plan.storeGeneration !== generation) {
+				reply({ type: 'attemptFailed', attempt: msg.attempt });
+				return;
+			}
+			attempts.set(msg.attempt, { id: msg.attempt, plan, entries: new Map(), waiting: new Map(),
 				active: 0, ended: false, revision: 0, revokedRules: new Set() });
 			return;
+		}
 		case 'batch': {
 			const scan = attempts.get(msg.attempt)!;
+			if (!scan || scan.plan.storeGeneration !== undefined && scan.plan.storeGeneration !== generation) { return; }
 			for (const entry of msg.entries) {
 				scan.entries.set(entry.target.targetKey, entry);
 				if (!entry.retained) { enqueue(scan, entry); }
@@ -190,10 +295,11 @@ host.on('message', (msg: DispatchMessage) => {
 			break;
 		}
 		case 'update': {
-			const scan = attempts.get(msg.attempt)!;
-			const { targetKey, sequence, version, sourceKey, generation } = msg.update;
+			const scan = attempts.get(msg.attempt);
+			if (!scan || scan.plan.storeGeneration !== undefined && scan.plan.storeGeneration !== generation) { return; }
+			const { targetKey, sequence, version, sourceKey, generation: sourceGeneration } = msg.update;
 			const entry = scan.entries.get(targetKey);
-			if (!entry || sequence <= entry.sequence || entry.generation !== generation || entry.target.sourceKey !== sourceKey) { return; }
+			if (!entry || sequence <= entry.sequence || entry.generation !== sourceGeneration || entry.target.sourceKey !== sourceKey) { return; }
 			scan.revision = Math.max(scan.revision, sequence);
 			entry.sequence = sequence;
 			entry.target = { ...entry.target, sourceVersion: version };
@@ -209,7 +315,8 @@ host.on('message', (msg: DispatchMessage) => {
 			break;
 		}
 		case 'revoke': {
-			const scan = attempts.get(msg.attempt)!;
+			const scan = attempts.get(msg.attempt);
+			if (!scan || scan.plan.storeGeneration !== undefined && scan.plan.storeGeneration !== generation) { return; }
 			const { change } = msg;
 			if (change.kind === 'rules') {
 				for (const id of change.ids) { scan.revokedRules.add(id); }
@@ -234,7 +341,8 @@ host.on('message', (msg: DispatchMessage) => {
 		}
 		case 'abort':
 		case 'end': {
-			const scan = attempts.get(msg.attempt)!;
+			const scan = attempts.get(msg.attempt);
+			if (!scan) { return; }
 			if (msg.type === 'abort') {
 				for (const id of scan.waiting.values()) { waiting.remove(id); }
 				scan.waiting.clear();
@@ -245,19 +353,7 @@ host.on('message', (msg: DispatchMessage) => {
 		}
 		case 'close': attempts.delete(msg.attempt); return;
 		case 'request': waiting.add(msg.kind, msg.operationId, msg); break;
-		case 'release': {
-			issued.delete(msg.operationId);
-			prepared.remove(msg.operationId);
-			const op = active.get(msg.operationId);
-			if (!op) { waiting.remove(msg.operationId); }
-			active.delete(msg.operationId);
-			if (op?.bsl) {
-				const { scan } = op.bsl;
-				scan.active--;
-				drained(scan);
-			}
-			break;
-		}
+		case 'release': release(msg.operationId); break;
 		case 'ready':
 		case 'bind': {
 			const bsl = active.get(msg.operationId)?.bsl;
@@ -282,7 +378,7 @@ host.on('message', (msg: DispatchMessage) => {
 			dispatch();
 			return;
 		}
-		case 'cancel': cancel(msg.operationId); return;
+		case 'cancel': cancel(msg.operationId); cancelIssued(msg.operationId); return;
 		case 'worker': {
 			const { workerInstanceId } = msg.identity;
 			const slot: Slot = msg;
@@ -310,7 +406,7 @@ host.on('message', (msg: DispatchMessage) => {
 			slots.delete(msg.workerInstanceId);
 			slot?.port.close();
 			for (const [operationId, assignment] of issued) {
-				if (assignment.workerInstanceId !== msg.workerInstanceId) { continue; }
+				if (assignment.workerInstanceId !== msg.workerInstanceId || active.get(operationId)?.storeGeneration !== undefined) { continue; }
 				issued.delete(operationId);
 				reply({ type: 'reject', operationId, error: 'Worker завершился.' });
 			}

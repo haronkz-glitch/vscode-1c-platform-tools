@@ -60,22 +60,66 @@ export function metadataPresentationTarget(projectRoot: string, uri: vscode.Uri 
 	return target;
 }
 
+const ready = new vscode.EventEmitter<PresentationTarget>();
+let cache = new WeakMap<PresentationTarget, { value: MetadataPresentation }>();
+const visible = new Map<string, Set<WeakRef<PresentationTarget>>>();
+function invalidate(uri: string, projects?: readonly string[]) {
+	const targets = visible.get(uri);
+	if (!targets) { return; }
+	for (const ref of targets) {
+		const target = ref.deref();
+		if (target && projects && !projects.includes(currentMetadataPresentationTarget(target).projectKey)) { continue; }
+		if (target) { cache.delete(target); }
+		targets.delete(ref);
+	}
+	if (!targets.size) { visible.delete(uri); }
+}
+
+type Service = NonNullable<ReturnType<typeof getCodeStyleService>>;
+let owner: WeakRef<Service> | undefined;
+function track(service: Service) {
+	if (owner?.deref() === service) { return; }
+	owner = new WeakRef(service);
+	const reset = () => { cache = new WeakMap(); visible.clear(); };
+	reset();
+	service.onDidChangeIssues(event => {
+		for (const uri of event.uris) { invalidate(uri, event.projectKeys); }
+	});
+	service.onDidChangeRules(reset);
+	service.onStoreAvailability?.(reset);
+}
+
 export function metadataPresentation(target: PresentationTarget): MetadataPresentation {
 	const service = getCodeStyleService();
-	if (!service) { return neutral; }
-	try {
-		if (target.objectType && !service.mayCheckMetadataObject(target.objectType)) { return neutral; }
-		const { pairStates, issues } = service.getIssues({ ...currentMetadataPresentationTarget(target), status: 'current' }, { includeScans: false });
-		const pairs = pairStates.filter(pair => pair.uri === target.uri);
-		const [owner] = pairs;
+	if (!service || !service.storeAvailable || target.objectType && !service.mayCheckMetadataObject(target.objectType)) { return neutral; }
+	track(service);
+	const existing = cache.get(target);
+	if (existing) { return existing.value; }
+	const current = currentMetadataPresentationTarget(target);
+	const result = service.metadataSlice(current);
+	const render = ({ pairStates, issues, target: descriptor }: Awaited<typeof result>) => {
+		const [owner] = pairStates;
 		if (!owner) { return neutral; }
-		const rules = service.applicableMetadataRules(owner);
-		const status = aggregateMetadataStatus(rules.map(rule => rule.id), pairs, issues);
+		const rules = service.applicableMetadataRules(owner, descriptor);
+		const status = aggregateMetadataStatus(rules.map(rule => rule.id), pairStates, issues);
 		return { ...status, showSuccessBadge: rules.some(rule => rule.showSuccessBadge) };
-	} catch (error) {
+	};
+	if (!(result instanceof Promise)) { return render(result); }
+	const entry = { value: neutral };
+	cache.set(target, entry);
+	let targets = visible.get(target.uri);
+	if (!targets) { visible.set(target.uri, targets = new Set()); }
+	targets.add(new WeakRef(target));
+	void result.then(value => {
+		if (cache.get(target) !== entry || getCodeStyleService() !== service ||
+			currentMetadataPresentationTarget(target).targetKey !== current.targetKey) { return; }
+		entry.value = render(value);
+		ready.fire(target);
+	}).catch(error => {
+		if (cache.get(target) === entry) { cache.delete(target); }
 		logger.warn(`Не удалось получить результат Code Style: ${String(error)}`);
-		return neutral;
-	}
+	});
+	return neutral;
 }
 
 /** A webview may still show an earlier save while its file watcher is re-reading the DTO. */
@@ -91,10 +135,14 @@ export function affectsPropertyDiagnostics(target: PresentationTarget, uris?: Re
 export function onMetadataPresentationChange(listener: (uris?: ReadonlySet<string>, projects?: readonly string[]) => void): vscode.Disposable {
 	const service = getCodeStyleService();
 	if (!service) { return new vscode.Disposable(() => undefined); }
+	track(service);
+	const reset = () => listener();
 	return vscode.Disposable.from(
+		ready.event(target => listener(new Set([target.uri]), [currentMetadataPresentationTarget(target).projectKey])),
+		...(service.onStoreAvailability ? [service.onStoreAvailability(reset)] : []),
 		service.onDidChangeIssues(event => listener(new Set(event.uris), event.projectKeys)),
-		service.onDidChangeRules(() => listener()),
-		onDidChangeProjects(() => listener()),
+		service.onDidChangeRules(reset),
+		onDidChangeProjects(() => { cache = new WeakMap(); visible.clear(); listener(); }),
 	);
 }
 
@@ -121,6 +169,7 @@ export class MetadataTreePresentation {
 	}
 
 	clearRenderedItems(): void {
+		for (const uri of this.rendered.keys()) { invalidate(uri); }
 		this.rendered.clear();
 		this.cache.clear();
 	}

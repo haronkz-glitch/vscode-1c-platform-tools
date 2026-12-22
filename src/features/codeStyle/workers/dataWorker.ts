@@ -1,3 +1,4 @@
+import { StoreLink } from './storeProtocol';
 import { BslMetadata } from '../sources/bsl/bslMetadata';
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
 import type { CancellationToken } from 'vscode';
@@ -17,6 +18,7 @@ import type { HostMessage, WorkerIdentity } from './workerProtocol';
 
 export function serveData() {
 	const host = parentPort!;
+	const store = new StoreLink();
 	const post = (msg: Reply) => host.postMessage(msg);
 	const controls = new Map<number, { resolve(): void; reject(error: Error): void }>();
 	let sequence = 0;
@@ -124,9 +126,14 @@ export function serveData() {
 						const session = await reader.session;
 						if (!session) { throw new SourceDataError('cancelled', 'Назначение отозвано.'); }
 						const receipt = await session.finish(msg.pairs);
-						post({ type: 'receipt', receipt: { ...receipt, assignment: { ...identity, taskId } } });
+						const message = { type: 'receipt' as const, receipt: { ...receipt, assignment: { ...identity, taskId } } };
+						if (msg.storeGeneration !== undefined) { store.send({ ...message, storeGeneration: msg.storeGeneration }); }
+						else { post(message); }
 					} catch (error) {
-						post({ type: 'failed', operationId, error: failure(error, 'workerFailed') });
+						const cause = failure(error, 'workerFailed');
+						if (msg.storeGeneration !== undefined) {
+							store.send({ type: 'failedReceipt', ...identity, taskId, operationId, storeGeneration: msg.storeGeneration, error: cause });
+						} else { post({ type: 'failed', operationId, error: cause }); }
 					} finally {
 						readers.delete(operationId);
 						close(operationId);
@@ -208,6 +215,7 @@ export function serveData() {
 					for (const id of authorizations.keys()) { close(id); }
 				});
 				break;
+			case 'installStore': store.install(msg); break;
 			case 'compute': connect(msg.port, msg.identity); break;
 			case 'project': install(msg); break;
 			case 'remove': {

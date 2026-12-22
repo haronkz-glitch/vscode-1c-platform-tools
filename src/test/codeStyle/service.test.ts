@@ -7,15 +7,17 @@ import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadat
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
-import type { IssueStore } from '../../features/codeStyle/core/issueStore';
+import { IssueStore } from '../../features/codeStyle/core/issueStore';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
 import type { RuleDescriptor } from '../../features/codeStyle/core/types';
 import { withFacts, issuedTicket, deferred, environment, rule, type Environment } from './helpers';
 suite('Code Style: сервис', () => {
 	let e: Environment;
 	let service: CodeStyleService;
-	const open = (publishToProblems = false) => {
+	const open = (publishToProblems = false, local = false) => {
 		const context = createMockExtensionContext(e.root);
-		service = publishToProblems ? new CodeStyleService(context, undefined, true) : new CodeStyleService(context);
+		service = new CodeStyleService(context, local ? new WorkerPool(fixturePath('../../../out/codeStyle/worker.js')) : undefined, publishToProblems);
 	};
 	setup(async () => { e = await environment(); });
 	teardown(async () => { await service?.dispose(); await e.cleanup(); });
@@ -37,7 +39,7 @@ suite('Code Style: сервис', () => {
 		try {
 			syntax.set(uri, [control]);
 			for (const invalidate of [true, false]) {
-				open(publishToProblems);
+				open(publishToProblems, true);
 				assert.strictEqual(Boolean(service['publisher']), publishToProblems);
 				assert.ok(service['editorDecorations']);
 				const component = service['editorDecorations'];
@@ -50,6 +52,7 @@ suite('Code Style: сервис', () => {
 				verifyCleared();
 				service.addUserRule(rule(ruleId));
 				const store = service['store'];
+				assert.ok(store instanceof IssueStore);
 				const settingsRevision = service.getSettings(e.root)!.rules[ruleId].revision;
 				store.setRuleRevisions(e.project.key, { [ruleId]: settingsRevision });
 				const ticket = issuedTicket(store, { ...await e.ticket(1, ruleId), settingsRevision,
@@ -57,14 +60,14 @@ suite('Code Style: сервис', () => {
 				assert.ok(await store.commit(ticket, [issue]));
 				assert.equal(rendered.length, 1);
 				assert.ok((rendered[0].hoverMessage as vscode.MarkdownString[])[0].value.includes('publication-probe'));
-				assert.deepStrictEqual(service.getIssues({ ruleId }).issues.map(item =>
+				assert.deepStrictEqual((await service.getIssues({ ruleId })).issues.map(item =>
 					[item.ruleId, item.message, item.severity, item.location]), [[ruleId, message, severity, location]]);
 				assert.deepStrictEqual(diagnostics('1C Code Style').map(item => [item.code, item.message, item.severity, item.range]),
 					publishToProblems ? [[ruleId, message, vscode.DiagnosticSeverity.Warning, range]] : []);
 				assert.deepStrictEqual(diagnostics(controlSource), [control]);
 				if (invalidate) {
 					store.invalidateUri(location.uri);
-					assert.deepStrictEqual(service.getIssues({ ruleId }).issues, []);
+					assert.deepStrictEqual((await service.getIssues({ ruleId })).issues, []);
 					verifyCleared();
 				}
 				await service.dispose();
@@ -92,7 +95,7 @@ suite('Code Style: сервис', () => {
 			['db-object-anyref-type', [{ ...composedTypeStandard, points: ['2.1', '2.2 (оговорки)'] }]],
 			['db-object-ref-non-ref-type', [{ ...composedTypeStandard, points: ['1.1', '1.3 (исключение)'] }]],
 		]);
-		assert.deepStrictEqual(service.getIssues().issues, []);
+		assert.deepStrictEqual((await service.getIssues()).issues, []);
 		assert.deepStrictEqual(service.listActions().map(({ id }) => id).sort(),
 			['getIssueDetails', 'getSettings', 'listIssues', 'setCheckMode', 'setRules', 'setSources']);
 		assert.strictEqual((await service.dispatch('missing', {}, e.root)).error?.code, 'unknownAction');
@@ -141,21 +144,22 @@ suite('Code Style: сервис', () => {
 		assert.notStrictEqual(descriptor.options!.mode.choices, options.mode.choices);
 	});
 	test('Ошибки повторной проверки скрывают прежние замечания по умолчанию и сохраняют историю', async () => {
-		open();
+		open(false, true);
 		const store = (service as unknown as { store: IssueStore }).store;
 		const id = 'common-module-type', revision = service.getSettings(e.root)!.rules[id].revision;
 		store.setRuleRevisions(e.project.key, { [id]: revision });
 		const ticket = { ...await e.ticket(), ruleId: id, settingsRevision: revision };
 		assert.ok(await store.commit(ticket, [e.issue('old', id)], ['flag']));
 		assert.ok(store.fail(withFacts({ ...ticket, sequence: 2 }), 'error'));
-		assert.deepStrictEqual(service.getIssues().issues, []);
-		assert.deepStrictEqual(service.getIssues({}, { includeScans: false }).issues, []);
-		assert.deepStrictEqual(service.getIssues({ status: 'all' }).issues.map(issue => issue.id), ['old']);
-		assert.strictEqual(service.getScanState().pairStates[0].status, 'error');
+		assert.deepStrictEqual((await service.getIssues()).issues, []);
+		assert.deepStrictEqual((await service.getIssues({}, { includeScans: false })).issues, []);
+		assert.deepStrictEqual((await service.getIssues({ status: 'all' })).issues.map(issue => issue.id), ['old']);
+		assert.strictEqual((await service.getScanState()).pairStates[0].status, 'error');
 	});
 	test('012-06-0010: локальные DTO независимы, порядок учитывает начало, конец и id', async () => {
-		open();
+		open(false, true);
 		const store = service['store'], ruleId = 'common-module-type';
+		assert.ok(store instanceof IssueStore);
 		const revision = service.getSettings(e.root)!.rules[ruleId].revision;
 		store.setRuleRevisions(e.project.key, { [ruleId]: revision });
 		const ticket = { ...await e.ticket(), ruleId, settingsRevision: revision };
@@ -167,25 +171,25 @@ suite('Code Style: сервис', () => {
 		const input = [issue('a', 2, 2), issue('b', 0, 2), issue('y', 0, 1, 1), issue('z', 0, 1), issue('c', 0, 1)];
 		assert.ok(await store.commit(ticket, input));
 		input[0].location.range.start.line++;
-		const summary = service.getIssueTreeSummary('severity');
+		const summary = await service.getIssueTreeSummary('severity');
 		const group = summary.groups.find(group => group.count > 0)!;
 		const branch = { grouping: 'severity', groupKey: group.key, ruleId } as const;
-		const [file] = service.getIssueTreeFiles(branch);
+		const [file] = await service.getIssueTreeFiles(branch);
 		const key = { ...file };
 		Object.assign(group.rules[0], { count: 0 });
 		Object.assign(group, { key: 'error', count: 0 });
 		Object.assign(file, { uri: 'changed' });
-		Object.assign(service.getIssueTreeFile(key)!, { count: 0 });
-		const issues = service.getIssueTreeIssues(key);
+		Object.assign((await service.getIssueTreeFile(key))!, { count: 0 });
+		const issues = await service.getIssueTreeIssues(key);
 		assert.deepStrictEqual(issues.map(item => item.id), ['c', 'z', 'y', 'b', 'a']);
 		Object.assign(issues[0].location.range.end, { line: 5 });
-		const fresh = service.getIssueTreeSummary('severity').groups.find(item => item.key === 'warning')!;
+		const fresh = (await service.getIssueTreeSummary('severity')).groups.find(item => item.key === 'warning')!;
 		assert.strictEqual(fresh.count, 5);
 		assert.strictEqual(fresh.rules[0].count, 5);
-		assert.deepStrictEqual(service.getIssueTreeFiles(branch), [key]);
-		assert.deepStrictEqual(service.getIssueTreeFile(key), key);
-		assert.deepStrictEqual(service.getIssueTreeIssues(key).map(item => item.location.range.end.line), [1, 1, 1, 2, 2]);
-		assert.strictEqual(service.getIssueTreeIssues(key)[4].location.range.start.line, 0);
+		assert.deepStrictEqual(await service.getIssueTreeFiles(branch), [key]);
+		assert.deepStrictEqual(await service.getIssueTreeFile(key), key);
+		assert.deepStrictEqual((await service.getIssueTreeIssues(key)).map(item => item.location.range.end.line), [1, 1, 1, 2, 2]);
+		assert.strictEqual((await service.getIssueTreeIssues(key))[4].location.range.start.line, 0);
 	});
 	test('0063: Явный scope, результаты и события фасада', async () => {
 		open();
@@ -204,14 +208,14 @@ suite('Code Style: сервис', () => {
 				assert.strictEqual(result.requested.projectRoot, e.root);
 			}
 			assert.deepStrictEqual(states, Array(3).fill(['queued', 'noApplicableRules']).flat());
-			assert.ok(service.getScanState().scans.length > 0);
+			assert.ok((await service.getScanState()).scans.length > 0);
 		}
 		finally {
 			subscription.dispose();
 		}
 	});
 	test('0063: очередь и выполняемые проверки доступны до завершения, dispose отклоняет поздний результат', async () => {
-		open();
+		open(false, true);
 		const components = service as unknown as { rules: RuleRegistry; planner: ScanPlanner };
 		components.rules.register(rule());
 		const finish = deferred<void>();
@@ -223,11 +227,11 @@ suite('Code Style: сервис', () => {
 				pairs: [], complete: true, issues: 0, errors: [] };
 		};
 		const states: string[] = [];
-		const queryStates: string[] = [];
+		const queries: Promise<string | undefined>[] = [];
 		const subscription = service.onDidChangeScanState(event => {
 			states.push(event.status);
-			const scan = service.getScanState({ projectKey: e.project.key }).scans.find(item => item.runId === event.runId);
-			if (scan) { queryStates.push(scan.status); }
+			queries.push(service.getScanState({ projectKey: e.project.key }).then(result =>
+				result.scans.find(item => item.runId === event.runId)?.status));
 		});
 		const pending = [service.scanProject(e.root), service.scanFiles(e.root, [e.target.uri]),
 			service.scan({ projectRoot: e.root, mode: 'partial', targetKeys: [e.target.targetKey], ruleIds: undefined })];
@@ -235,15 +239,15 @@ suite('Code Style: сервис', () => {
 			assert.deepStrictEqual(states, ['queued', 'queued', 'queued']);
 			admit[0]();
 			assert.deepStrictEqual(states, ['queued', 'queued', 'queued', 'running']);
-			assert.deepStrictEqual(queryStates, states);
-			const active = service.getScanState({ projectKey: e.project.key }).scans.map(scan => scan.status);
+			assert.deepStrictEqual(await Promise.all(queries), states);
+			const active = (await service.getScanState({ projectKey: e.project.key })).scans.map(scan => scan.status);
 			assert.ok(active.includes('queued') && active.includes('running'));
 			const before = states.length;
 			service.dispose();
 			finish.resolve();
 			assert.deepStrictEqual((await Promise.all(pending)).map(item => item.status), ['cancelled', 'cancelled', 'cancelled']);
 			assert.strictEqual(states.length, before);
-			assert.deepStrictEqual(service.getScanState().scans, []);
+			assert.deepStrictEqual((await service.getScanState()).scans, []);
 		} finally {
 			service.dispose();
 			finish.resolve();
@@ -268,7 +272,7 @@ suite('Code Style: сервис', () => {
 			assert.strictEqual((await service.scanProject(e.root, [])).status, 'noApplicableRules');
 			assert.strictEqual(sourceCalls, 0);
 			assert.deepStrictEqual((await vscode.commands.getCommands(true)).filter(id => id.startsWith('1c-platform-tools.')).sort(), before.filter(id => id.startsWith('1c-platform-tools.')).sort());
-			assert.deepStrictEqual(service.getIssues().issues, []);
+			assert.deepStrictEqual((await service.getIssues()).issues, []);
 		}
 		finally {
 			BslSourceProvider.prototype.enumerate = bslEnumerate;

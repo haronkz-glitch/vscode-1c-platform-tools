@@ -381,6 +381,13 @@ export class TargetSources {
 		});
 	}
 
+	hostReads(ruleId: string) {
+		return {
+			missing: [...this.missingRelated.peek(ruleId) ?? []],
+			requested: [...this.requested.peek(ruleId) ?? []].map(uri => ({ uri, generation: this.inputs.generation(uri) })),
+		};
+	}
+
 	retryInputs(pair: WorkerPair): RetryInput[] {
 		const used = this.usedInputs(pair, true);
 		for (const uri of this.requested.peek(pair.ruleId) ?? []) { used.add(uri); }

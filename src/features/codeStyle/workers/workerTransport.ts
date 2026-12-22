@@ -1,3 +1,4 @@
+import { StoreLink, type InstallStore } from './storeProtocol';
 import { parentPort, threadId, workerData } from 'node:worker_threads';
 import { dataRequest, usage, type Direct } from './dataProtocol';
 import { FlagToken } from '../core/flagToken';
@@ -10,6 +11,7 @@ import { isDecodedBslTarget, validBslInput, type Assignment, type Execute, type 
 
 export function serveWorker(execute: Execute, invalidate: (id: string, revision: number) => void): void {
 	const port = parentPort!;
+	const store = new StoreLink();
 	const { dataPort, dispatchPort, generation, workerInstanceId } = workerData;
 	const identity: WorkerIdentity = { generation, workerInstanceId };
 	const post = (message: WorkerMessage) => port.postMessage(message);
@@ -21,16 +23,17 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 		const { task, taskId } = msg;
 		if (!validBslInput(task)) { throw new Error('Некорректный план чтения BSL.'); }
 		const assignment: Assignment = { ...identity, taskId };
-		if (dispatchPort) {
+		if (dispatchPort && msg.storeGeneration === undefined) {
 			post({ ...assignment, type: 'started', operationId: msg.operationId!,
 				rules: task.rules.map(({ id, definitionRevision, settings }) => ({ id, definitionRevision, settingsRevision: settings.revision })) });
 		}
 		const flags = new Int32Array(msg.flags);
 		const targetToken = new FlagToken(flags);
 		const tokens = new Map(task.rules.map((rule, index) => [rule.id, new FlagToken(flags, msg.indices?.[index] ?? index + 1)]));
-		const pending = new Map<number, { decode: boolean; resolve(value: SourceValue): void; reject(error: Error): void }>();
+		const pending = new Map<number, { host: boolean; decode: boolean; resolve(value: SourceValue): void; reject(error: Error): void }>();
 		const reads = new Set<Promise<SourceValue>>();
-		let participated = false;
+		const dataRules = new Set<string>();
+		let hostReads = 0;
 		let seq = 0;
 		let sourceMs = 0;
 		const started = msg.measure ? performance.now() : 0;
@@ -40,7 +43,7 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			pending.clear();
 		};
 		const cancel = () => {
-			if (participated) {
+			if (dataRules.size) {
 				dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'refresh' } satisfies Direct);
 			}
 			targetToken.refresh();
@@ -56,6 +59,7 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			if (read.decode && (response.ok === true ? !isDecodedBslTarget(response.value) :
 				response.ok !== false || typeof response.error?.code !== 'string' || !response.error.code ||
 				typeof response.error.message !== 'string')) { throw new Error('Некорректный ответ декодирования BSL.'); }
+			if (read.host) { hostReads++; }
 			pending.delete(response.requestId);
 			if (response.ok) { read.resolve(response.value); }
 			else { read.reject(new SourceDataError(response.error.code, response.error.message)); }
@@ -65,13 +69,16 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			const read = new Promise<SourceValue>((resolve, reject) => {
 				if (current?.id !== taskId || targetToken.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 				const requestId = ++seq;
-				pending.set(requestId, { decode: request.kind === 'decodeBslTarget', resolve, reject });
+				const direct = dataPort && dataRequest(task.target.sourceKind, request);
+				pending.set(requestId, { host: !direct, decode: request.kind === 'decodeBslTarget', resolve, reject });
 				try {
-					if (dataPort && dataRequest(task.target.sourceKind, request)) {
+					if (direct) {
 						dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'sourceRequest',
 							requestId, ruleId, request } satisfies Direct);
-						participated = true;
-					} else { post({ ...assignment, type: 'sourceRequest', requestId, ruleId, request }); }
+						dataRules.add(ruleId);
+					} else {
+						post({ ...assignment, type: 'sourceRequest', operationId: msg.operationId, requestId, ruleId, request });
+					}
 				}
 				catch (error) { pending.delete(requestId); throw error; }
 			});
@@ -90,12 +97,15 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 				heapUsed: process.memoryUsage().heapUsed, threadId } : undefined;
 			current = undefined;
 			for (const { id, revision } of invalidations.splice(0)) { invalidate(id, revision); }
-			if (participated) {
-				dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'endReads',
+			if (dataRules.size) {
+				dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'endReads', storeGeneration: msg.storeGeneration,
 					pairs: result.pairs.map(usage) } satisfies Direct);
 			}
-			post({ ...assignment, type: 'result', ...(participated ? { dataReads: true as const } : {}), projectKey: task.project.key, sourceKey: task.target.sourceKey,
-				targetKey: task.target.targetKey, ...result, timing });
+			const packet = { ...assignment, type: 'result' as const, ...(dataRules.size ? { dataReads: true as const } : {}), projectKey: task.project.key, sourceKey: task.target.sourceKey,
+				targetKey: task.target.targetKey, ...result, timing };
+			if (msg.storeGeneration !== undefined) {
+				store.send({ ...packet, storeGeneration: msg.storeGeneration, operationId: msg.operationId!, hostReads, runId: task.runId, dataRules: [...dataRules] });
+			} else { post(packet); }
 		} finally {
 			current = undefined;
 			clearPending();
@@ -106,7 +116,8 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			dispatchPort.postMessage({ ...assignment, type: 'finishedAssignment', operationId: msg.operationId! } satisfies FinishedAssignment);
 		}
 	};
-	const receive = (msg: HostMessage) => {
+	const receive = (msg: HostMessage | InstallStore) => {
+		if (msg?.type === 'installStore') { store.install(msg); return; }
 		if (!msg || msg.generation !== identity.generation || msg.workerInstanceId !== identity.workerInstanceId) {
 			throw new Error('Неверный идентификатор Worker.');
 		}

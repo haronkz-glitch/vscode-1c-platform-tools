@@ -1,22 +1,23 @@
+import { groupLabels } from '../core/settingsSelection';
 import * as vscode from 'vscode';
 import type { RuleDescriptor } from '../core/types';
 import type { GroupKey } from './issuesTreeModel';
 
 export const groups: Record<GroupKey, { label: string; valueLabel?: string; icon: string; color?: string }> = {
-	style: { label: 'Стиль', icon: 'text-size' },
-	metadata: { label: 'Метаданные', icon: 'configuration.svg' },
-	performance: { label: 'Производительность', icon: 'dashboard' },
-	security: { label: 'Безопасность', icon: 'shield' },
-	reliability: { label: 'Надёжность', icon: 'pass' },
-	compatibility: { label: 'Совместимость', icon: 'extension.svg' },
-	bsl: { label: 'Код BSL', icon: 'code' },
-	forms: { label: 'Формы', icon: 'form.svg' },
-	queries: { label: 'Запросы', icon: 'externalDataSource.svg' },
-	rights: { label: 'Роли и права', icon: 'role.svg' },
-	error: { label: 'Ошибки', valueLabel: 'Ошибка', icon: 'error', color: 'list.errorForeground' },
-	warning: { label: 'Предупреждения', valueLabel: 'Предупреждение', icon: 'warning', color: 'list.warningForeground' },
-	information: { label: 'Информация', icon: 'info', color: 'editorInfo.foreground' },
-	hint: { label: 'Подсказки', valueLabel: 'Подсказка', icon: 'lightbulb', color: 'descriptionForeground' },
+	style: { label: groupLabels.style, icon: 'text-size' },
+	metadata: { label: groupLabels.metadata, icon: 'configuration.svg' },
+	performance: { label: groupLabels.performance, icon: 'dashboard' },
+	security: { label: groupLabels.security, icon: 'shield' },
+	reliability: { label: groupLabels.reliability, icon: 'pass' },
+	compatibility: { label: groupLabels.compatibility, icon: 'extension.svg' },
+	bsl: { label: groupLabels.bsl, icon: 'code' },
+	forms: { label: groupLabels.forms, icon: 'form.svg' },
+	queries: { label: groupLabels.queries, icon: 'externalDataSource.svg' },
+	rights: { label: groupLabels.rights, icon: 'role.svg' },
+	error: { label: groupLabels.error, valueLabel: 'Ошибка', icon: 'error', color: 'list.errorForeground' },
+	warning: { label: groupLabels.warning, valueLabel: 'Предупреждение', icon: 'warning', color: 'list.warningForeground' },
+	information: { label: groupLabels.information, icon: 'info', color: 'editorInfo.foreground' },
+	hint: { label: groupLabels.hint, valueLabel: 'Подсказка', icon: 'lightbulb', color: 'descriptionForeground' },
 };
 
 export function classificationLabel(key: GroupKey): string {

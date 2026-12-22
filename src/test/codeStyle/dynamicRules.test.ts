@@ -1,6 +1,6 @@
 import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
@@ -12,6 +12,8 @@ import { CheckModeProjects } from '../../features/codeStyle/core/checkModeProjec
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { DataClient } from '../../features/codeStyle/workers/dataClient';
+import { StoreClient } from '../../features/codeStyle/workers/storeClient';
+import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
 import type { WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
 import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
@@ -19,6 +21,9 @@ import { EventProjects } from '../../features/codeStyle/core/eventProjects';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
+import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
+import * as layoutOwnership from '../../features/codeStyle/core/store/layoutOwnership';
+import * as sourcePlatform from '../../features/codeStyle/core/sourcePlatform';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as issueReadState from '../../features/codeStyle/core/issueReadState';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
@@ -38,6 +43,7 @@ import type { RuleCheckResult } from '../../features/codeStyle/contracts/diagnos
 import { ActionRegistry } from '../../features/codeStyle/actions/registry';
 import { ActionDispatcher } from '../../features/codeStyle/actions/dispatcher';
 import { registerActions } from '../../features/codeStyle/actions/registerActions';
+import * as issuesOperations from '../../features/codeStyle/actions/issuesOperations';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bsl/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
@@ -52,6 +58,7 @@ import * as trust from '../../shared/workspaceTrust';
 import * as validateRule from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import * as layout from '../../shared/projectLayout';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { withFacts, deferred, environment, rule, type Environment } from './helpers';
 import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
@@ -86,9 +93,11 @@ suite('Code Style: динамическое управление правила�
 	const checker = (message: string) => rule(id, { check: ctx => [finding(ctx.target.uri, message)] });
 	const problems = (uri: string) => vscode.languages.getDiagnostics(vscode.Uri.parse(uri))
 		.filter(d => d.source === '1C Code Style').map(d => d.message);
-	const open = async (...initial: RuleDefinition[]) => {
+	const openFixture = async (remote: boolean, ...initial: RuleDefinition[]) => {
 		builtins = initial;
-		service = new Service(createMockExtensionContext(a.root), undefined, true);
+		const entry = fixturePath('../../../out/codeStyle/worker.js');
+		const pool = new WorkerPool(entry, undefined, undefined, remote ? fixturePath('../../../out/codeStyle/dispatcher.js') : undefined);
+		service = new Service(createMockExtensionContext(a.root), pool, true);
 		const components = service as unknown as { rules: RuleRegistry; store: IssueStore; events: { projects: EventProjects } };
 		registry = components.rules;
 		store = components.store;
@@ -96,6 +105,7 @@ suite('Code Style: динамическое управление правила�
 		service['recheckUserRule'] = () => {};
 		await projects.ready;
 	};
+	const open = (...initial: RuleDefinition[]) => openFixture(false, ...initial);
 	suiteSetup(async () => {
 		// Use the real service graph with controllable workspace discovery, saves and configuration.
 		const noEvent = () => new vscode.Disposable(() => undefined);
@@ -113,6 +123,7 @@ suite('Code Style: динамическое управление правила�
 			return knownB ? [a.project, b.project] : [a.project];
 		};
 		const deps = { vscode: { ...vscode, workspace }, '../../../shared/logger': { logger }, './identity': identity,
+			'./store/layoutOwnership': layoutOwnership, './sourcePlatform': sourcePlatform,
 			'../sources/project/edtBindings': edtBindings,
 			'../sources/project/metadataFilePaths': metadataFilePaths,
 			'../git/gitMarkerWatch': { watchGitTopology: () => new vscode.Disposable(() => undefined) },
@@ -135,6 +146,7 @@ suite('Code Style: динамическое управление правила�
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
 			'./bslProducer': bslProducer,
+			'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
 			'./sourceVersion': sourceVersion,
 			...deps, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
 		});
@@ -149,7 +161,8 @@ suite('Code Style: динамическое управление правила�
 				}) },
 		});
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
-			'node:crypto': { randomUUID }, './core/identity': identity,
+			'node:crypto': { randomBytes, randomUUID }, './core/identity': identity,
+			'./workers/storeClient': { StoreClient }, './actions/issuesOperations': issuesOperations,
 			'./core/issueReadState': issueReadState, './core/resultsReadiness': resultsReadiness,
 			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
@@ -428,7 +441,7 @@ suite('Code Style: динамическое управление правила�
 		const check = async (message: string) => {
 			const scan = await service.scanFiles(a.root, [a.target.uri], [def.id]);
 			assert.equal(scan.status, 'completed', JSON.stringify(scan.errors));
-			assert.deepEqual(service.getIssues().issues.map(issue => issue.message), [message]);
+			assert.deepEqual((await service.getIssues()).issues.map(issue => issue.message), [message]);
 		};
 		service.addUserRule(def, await write('v1'));
 		const first = registry.revisionOf(def.id)!;
@@ -438,7 +451,7 @@ suite('Code Style: динамическое управление правила�
 		await check('v2');
 		assert.ok(service.removeUserRule(def.id));
 		assert.deepEqual(invalidations, [first, second]);
-		assert.deepEqual(service.getIssues().issues, []);
+		assert.deepEqual((await service.getIssues()).issues, []);
 		await service.dispose();
 	});
 
@@ -446,7 +459,7 @@ suite('Code Style: динамическое управление правила�
 		'update-rule', 'remove-add-rule', 'remove-project', 'new-partial'] as const) {
 		test((change === 'update-rule' ? 'ID-020-08-0012 ' : '') + 'ID-013-08-0011: поздний пакет занятого Worker после ' + change, async () => {
 			knownB = true;
-			await open(rule('resident'));
+			await openFixture(true, rule('resident'));
 			const target = vscode.Uri.parse(b.target.uri), config = vscode.Uri.file(path.join(b.dir, 'Configuration.xml'));
 			await fs.writeFile(target.fsPath, '\uFEFF' + await fs.readFile(target.fsPath, 'utf8'));
 			const def = rule('worker-freshness', { requires: ['read', 'readRelated'], check: () => assert.fail('Ожидалось назначение Worker') });
@@ -465,7 +478,7 @@ suite('Code Style: динамическое управление правила�
 			const pool = service['pool'], submit = pool.submit.bind(pool);
 			const entered = deferred<void>(), release = deferred<void>();
 			let hold = true;
-			pool.submit = (task, token, ruleToken, read, operation, prepared) => submit(task, token, ruleToken, async (id, input) => {
+			pool.submit = (task, token, ruleToken, read, operation, prepared, data) => submit(task, token, ruleToken, async (id, input) => {
 				assert.ok(task.bslInput);
 				const result = await read(id, input);
 				if (hold && input.kind === 'readRelated') {
@@ -474,7 +487,7 @@ suite('Code Style: динамическое управление правила�
 					await release.promise;
 				}
 				return result;
-			}, operation, prepared);
+			}, operation, prepared, data);
 			const old = full();
 			let document: vscode.TextDocument | undefined, lateCommits = 0;
 			let commits: vscode.Disposable | undefined;
@@ -530,7 +543,7 @@ suite('Code Style: динамическое управление правила�
 				if (change === 'save') {
 					assert.equal(result.status, 'completed', JSON.stringify(result));
 					assert.equal(lateCommits, 1);
-					const issues = service.getIssues({ ruleId: def.id }).issues;
+					const issues = (await service.getIssues({ ruleId: def.id })).issues;
 					assert.equal(issues.length, 1);
 					assert.equal(issues[0].sourceVersion, await sourceVersion.persistedVersion(target.toString()));
 					assert.equal(problems(b.target.uri).length, 1);
@@ -538,7 +551,7 @@ suite('Code Style: динамическое управление правила�
 				}
 				assert.ok(['stale', 'cancelled'].includes(result.status), JSON.stringify(result));
 				assert.equal(lateCommits, 0);
-				assert.equal(service.getIssues({ ruleId: def.id }).issues.length, change === 'new-partial' ? 1 : 0);
+				assert.equal((await service.getIssues({ ruleId: def.id })).issues.length, change === 'new-partial' ? 1 : 0);
 				assert.equal(problems(b.target.uri).length, change === 'new-partial' ? 1 : 0);
 			} finally {
 				release.resolve(); commits?.dispose(); await old;
@@ -559,10 +572,10 @@ suite('Code Style: динамическое управление правила�
 		const definitions = ids.map(id => rule(id, { area: 'metadata', category: 'security', options,
 			check: () => { executions++; return []; }, fix: () => executions++, supportsMetadataObjectType: () => { executions++; return true; },
 			supportsTarget: () => { executions++; return true; } }));
-		const changed: { kind: string; ruleIds: readonly string[]; cached: string[]; pairs: number }[] = [];
+		const changed: { kind: string; ruleIds: readonly string[]; cached: string[]; pairs: Promise<number> }[] = [];
 		service.onDidChangeRules(event => changed.push({ ...event,
 			cached: Object.keys(projects.known.get(a.project.key)!.settings!.rules),
-			pairs: service.getIssues({ ruleId: ids[0] }).pairStates.length }));
+			pairs: service.getIssues({ ruleId: ids[0] }).then(result => result.pairStates.length) }));
 		let refreshes = 0;
 		const sync = projects.rulesChanged.bind(projects);
 		projects.rulesChanged = (...args) => { refreshes++; sync(...args); };
@@ -620,12 +633,12 @@ suite('Code Style: динамическое управление правила�
 		assert.equal(executions, checked);
 		assert.equal(registry.revisionOf(ids[0]), revision + 1);
 		assert.equal(registry.revisionOf(ids[1]), 3);
-		assert.equal(changed[1].pairs, 0);
+		assert.equal(await changed[1].pairs, 0);
 		assert.ok(changed[1].cached.includes(ids[0]));
 		assert.ok(service.removeUserRule(ids[0]));
 		assert.ok(!changed[2].cached.includes(ids[0]));
 		assert.deepEqual(changed.slice(1).map(({kind, ruleIds}) => [kind, ruleIds]), [['updated', [ids[0]]], ['removed', [ids[0]]]]);
-		assert.equal(service.getIssues().pairStates.length, ids.length);
+		assert.equal((await service.getIssues()).pairStates.length, ids.length);
 		assert.deepEqual(problems(a.target.uri), ['Встроенное']);
 		configs.set(a.project.key, { [builtin.id]: { enabled: false } });
 		assert.equal((await service.scanProject(a.root, [builtin.id])).status, 'noApplicableRules');
@@ -661,7 +674,7 @@ suite('Code Style: динамическое управление правила�
 		assert.equal((await service.scanProject(b.root)).status, 'completed');
 		assert.deepEqual(seen.at(-1), [b.project.key, 'hint', 3]);
 		await service.updateUserRule(def);
-		assert.deepEqual(service.getScanState({ projectKey: a.project.key }).errors, []);
+		assert.deepEqual((await service.getScanState({ projectKey: a.project.key })).errors, []);
 		assert.equal(service.getSettings(a.root)?.rules[id].options.limit, options.limit.default);
 	});
 
@@ -691,7 +704,7 @@ suite('Code Style: динамическое управление правила�
 		} }));
 		assert.deepEqual(known.kinds, ['bsl']);
 		assert.equal(sourceCalls, 0);
-		assert.deepEqual(service.getScanState().scans, []);
+		assert.deepEqual((await service.getScanState()).scans, []);
 		const committed = deferred<void>();
 		const sub = service.onDidChangeScanState(s => { if (s.status === 'completed') { committed.resolve(); } });
 		const save = () => saved.fire({ uri: vscode.Uri.parse(a.target.uri) } as vscode.TextDocument);
@@ -778,7 +791,7 @@ suite('Code Style: динамическое управление правила�
 						await assert.rejects(service.updateUserRule({ ...definition, title: '' }), new RegExp(id));
 					} finally { subscription.dispose(); }
 					assert.equal(changes, 0);
-					assert.deepEqual(service.getIssues({ ruleId: id }).issues.map(i => i.message), ['Сохранённое']);
+					assert.deepEqual((await service.getIssues({ ruleId: id })).issues.map(i => i.message), ['Сохранённое']);
 					assert.deepEqual(problems(b.target.uri), ['Сохранённое']);
 					assert.equal(oldToken!.isCancellationRequested, false);
 					assert.equal(registry.revisionOf(id), oldRevision);
@@ -797,8 +810,8 @@ suite('Code Style: динамическое управление правила�
 				assert.equal(result.ruleDefinitionRevisions![id], oldRevision);
 				assert.equal(result.status, alone ? 'cancelled' : 'stale');
 				assert.equal(result.complete, false);
-				assert.deepEqual(service.getIssues({ ruleId: id }).issues.map(x => x.message), ['Новое']);
-				assert.deepEqual(service.getIssues().errors, []);
+				assert.deepEqual((await service.getIssues({ ruleId: id })).issues.map(x => x.message), ['Новое']);
+				assert.deepEqual((await service.getIssues()).errors, []);
 				assert.deepEqual(problems(b.target.uri).sort(), alone ? ['Новое'] : ['Новое', 'Соседнее']);
 			} finally { finish.resolve(); await old; }
 		});
@@ -818,7 +831,7 @@ suite('Code Style: динамическое управление правила�
 			for (const env of [a, b]) {
 				const run = await service.scanProject(env.root);
 				assert.equal(run.status, 'completed', JSON.stringify(run.errors));
-				assert.deepEqual(service.getIssues({ ruleId: id, projectKey: env.project.key }).pairStates[0].checkedPropertyKeys, ['field']);
+				assert.deepEqual((await service.getIssues({ ruleId: id, projectKey: env.project.key })).pairStates[0].checkedPropertyKeys, ['field']);
 				assert.deepEqual(problems(related.get(env.project.key)!), ['Связанное']);
 			}
 			let notified: readonly string[] = [];
@@ -833,7 +846,7 @@ suite('Code Style: динамическое управление правила�
 				assert.ok(notifiedUris.includes(identity.canonicalFileUri(uri)) && notifiedUris.includes(identity.canonicalFileUri(env.target.uri)));
 				assert.deepEqual(problems(env.target.uri), ['Соседнее']);
 			}
-			assert.deepEqual(service.getIssues({ ruleId: id, status: 'all' }).pairStates, []);
+			assert.deepEqual((await service.getIssues({ ruleId: id, status: 'all' })).pairStates, []);
 		}
 	});
 	test('Worker: необязательное чтение отличает отсутствие от выхода за границы проекта', async () => {
@@ -867,7 +880,7 @@ suite('Code Style: динамическое управление правила�
 	});
 
 	test('#84: первое задание BSL открывает Data-контекст только при чтении метаданных', async () => {
-		await open();
+		await openFixture(true);
 		const data = service['data']!;
 		const controls: string[] = [];
 		const send = data.send.bind(data);
@@ -896,14 +909,13 @@ suite('Code Style: динамическое управление правила�
 		assert.deepEqual(result.pairs.map(pair => [pair.ruleId, pair.status, pair.error?.message]), [
 			['query-flags', 'completed', undefined], ['shared-flags', 'completed', undefined],
 		]);
-		assert.equal(receipts.length, 1);
-		assert.deepEqual(receipts[0].receipt!.proofs.map(proof => proof.usage.ruleId), ['query-flags', 'shared-flags']);
+		assert.deepEqual(receipts, []);
 		assert.ok(!controls.some(kind => ['project', 'call'].includes(kind)), JSON.stringify(controls));
 	});
 
 	for (const disabled of [false, true]) {
 		test('#89: несохранённый XML при запуске Data, источник отключён=' + disabled, async () => {
-			await open();
+			await openFixture(true);
 			const ruleId = 'dirty-xml';
 			const definition = rule(ruleId, { minPlatformToolsVersion: '0.9.40-rev9',
 				requires: ['readCommonModuleFlags'], check: () => assert.fail('Ожидалось назначение вычислителю') });
@@ -924,7 +936,7 @@ suite('Code Style: динамическое управление правила�
 			try {
 				assert.ok(await editor.edit(edit => edit.insert(new vscode.Position(0, 0), '\n')));
 				assert.ok(document.isDirty);
-				assert.equal(service['data']!['worker'], undefined);
+				assert.ok(service['pool'].storeClient);
 				const pool = service['pool'];
 				await pool.start();
 				const replies: string[] = [];
@@ -941,7 +953,7 @@ suite('Code Style: динамическое управление правила�
 				} else {
 					const dirty = await scan();
 					assert.deepEqual(dirty.pairs.map(pair => pair.status), ['stale']);
-					assert.deepEqual(replies, ['dirtySource']);
+					assert.deepEqual(replies, []);
 				}
 				const worker = service['data']!['worker'];
 				assert.ok(worker);
@@ -966,16 +978,16 @@ suite('Code Style: динамическое управление правила�
 			if (mode === 'empty') { return []; }
 			return [finding(mode === 'first' ? other : ctx.target.uri, mode === 'malformed' ? '' : mode)];
 		} }), rule('neighbor', { check: ctx => [finding(ctx.target.uri, 'Соседнее')] })]);
-		const changes: string[][] = [], observed: string[][] = [];
+		const changes: string[][] = [], observed: Promise<string[]>[] = [];
 		service.onDidChangeIssues(event => {
 			changes.push([...event.uris].sort());
-			observed.push(service.getIssues().issues.map(issue => issue.message).sort());
+			observed.push(service.getIssues().then(result => result.issues.map(issue => issue.message).sort()));
 		});
 		const run = (...ruleIds: string[]) => service.scanFiles(a.root, [a.target.uri], ruleIds);
 		const bothUris = [other, a.target.uri].map(identity.canonicalFileUri).sort();
 		assert.equal((await run(id, 'neighbor')).issues, 2);
 		assert.deepEqual(changes, [bothUris]);
-		assert.deepEqual(observed, [['first', 'Соседнее']]);
+		assert.deepEqual(await Promise.all(observed), [['first', 'Соседнее']]);
 		assert.deepEqual(problems(other), ['first']);
 		mode = 'moved';
 		assert.equal((await run(id)).issues, 1);
@@ -991,7 +1003,7 @@ suite('Code Style: динамическое управление правила�
 		assert.equal(partial.status, 'partial');
 		assert.equal(partial.issues, 1);
 		assert.deepEqual(partial.pairs.map(pair => [pair.status, pair.issues]), [['error', 0], ['completed', 1]]);
-		assert.equal(service.getScanState({ ruleId: id }).pairStates[0].status, 'error');
+		assert.equal((await service.getScanState({ ruleId: id })).pairStates[0].status, 'error');
 		mode = 'moved';
 		await run(id);
 		mode = 'skipped';
@@ -1080,7 +1092,7 @@ suite('Code Style: динамическое управление правила�
 				inventoryGeneration: old.inventoryEpoch!, sequence: ticket.sequence, ruleIds: [id, 'neighbor'],
 				ruleEpochs: old.ruleEpochs, ruleDefinitionRevisions: old.ruleDefinitionRevisions, kinds: ['bsl'],
 				applicablePairs: new Set() }));
-			assert.deepEqual(service.getIssues().issues.map(i => i.message), ['Новое']);
+			assert.deepEqual((await service.getIssues()).issues.map(i => i.message), ['Новое']);
 			assert.deepEqual(problems(a.target.uri), ['Новое']);
 		} finally { cancelled.dispose(); }
 	});
@@ -1147,17 +1159,17 @@ suite('Code Style: динамическое управление правила�
 		const run = await service.scanProject(a.root);
 		assert.deepEqual(run.errors.map(e => e.code), ['unsupportedSourceKind']);
 		await service.updateUserRule(checker('BSL'));
-		assert.deepEqual(service.getIssues().errors.map(e => e.code), ['unsupportedSourceKind']);
+		assert.deepEqual((await service.getIssues()).errors.map(e => e.code), ['unsupportedSourceKind']);
 		service.removeUserRule('neighbor');
-		assert.deepEqual(service.getIssues().errors, []);
-		assert.deepEqual(service.getScanState().scans[0].errors, []);
+		assert.deepEqual((await service.getIssues()).errors, []);
+		assert.deepEqual((await service.getScanState()).scans[0].errors, []);
 	});
 	for (const outcome of ['успех', 'ошибка', 'отмена']) {
 		test('0020: новое правило делает сводку неполной — ' + outcome, async () => {
 			await open(checker('Актуальное'));
 			const full = await service.scanProject(a.root);
 			assert.ok(full.complete);
-			assert.ok(service.getIssues().complete);
+			assert.ok((await service.getIssues()).complete);
 			const started = deferred<void>(), finish = deferred<void>();
 			service.addUserRule(rule('pending', { check: async () => {
 				started.resolve();
@@ -1165,9 +1177,9 @@ suite('Code Style: динамическое управление правила�
 				if (outcome === 'ошибка') { throw new Error('Ошибка действующего правила'); }
 				return [];
 			} }));
-			assert.equal(service.getIssues().complete, false);
-			assert.equal(service.getScanState().scans[0].status, 'stale');
-			assert.deepEqual(service.getIssues().issues.map(i => i.message), ['Актуальное']);
+			assert.equal((await service.getIssues()).complete, false);
+			assert.equal((await service.getScanState()).scans[0].status, 'stale');
+			assert.deepEqual((await service.getIssues()).issues.map(i => i.message), ['Актуальное']);
 			const run = service.scanProject(a.root, ['pending']);
 			try {
 				await started.promise;
@@ -1177,7 +1189,7 @@ suite('Code Style: динамическое управление правила�
 				const late = await run;
 				assert.equal(late.complete, false);
 				assert.equal(late.status, outcome === 'успех' ? 'stale' : outcome === 'отмена' ? 'cancelled' : 'error');
-				assert.equal(service.getIssues().complete, false);
+				assert.equal((await service.getIssues()).complete, false);
 				assert.deepEqual(problems(a.target.uri), ['Актуальное']);
 			} finally { finish.resolve(); await run; }
 		});

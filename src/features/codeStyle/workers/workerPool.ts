@@ -1,7 +1,8 @@
 import type { DataOperation } from './dataOperation';
 import type { DataClient } from './dataClient';
 import { AsyncResource } from 'node:async_hooks';
-import { assignmentFlags, claimAssignment, STOPPING } from './assignmentLifecycle';
+import type { StoreClient } from './storeClient';
+import { CANCEL_GRACE_MS, assignmentFlags, claimAssignment, STOPPING } from './assignmentLifecycle';
 import { DispatchClient } from './dispatchClient';
 import { Worker, MessageChannel } from 'node:worker_threads';
 import type { CancellationToken, Disposable } from 'vscode';
@@ -10,7 +11,6 @@ import type { ExpectedTarget, Assignment, HostMessage, WorkerIdentity, WorkerMes
 import { restoreResult, validBslRead, validRequest, validResultPairs } from './workerProtocol';
 
 export const WORKER_COUNT = 4;
-const CANCEL_GRACE_MS = 100;
 const WORKER_START_TIMEOUT_MS = 10_000;
 let nextGeneration = 0;
 
@@ -59,15 +59,30 @@ export class WorkerPool {
 	private closing?: Promise<void>;
 
 	data?: DataClient;
+	private client?: StoreClient;
+	get storeClient() { return this.client; }
+	set storeClient(client: StoreClient | undefined) {
+		this.client = client;
+		if (client) {
+			client.recovered = id => {
+				const slot = this.slots.find(item => item.instance?.identity.workerInstanceId === id);
+				if (slot) { slot.retried = false; }
+			};
+		}
+	}
+	private readonly sources = new Map<number, (worker: Worker, msg: Extract<WorkerMessage, { type: 'sourceRequest' }>) => void>();
 
 	constructor(readonly entryPath: string, count = WORKER_COUNT,
 		private readonly observe?: (sample: WorkerMeasurement) => void, dispatcherPath?: string) {
 		if (dispatcherPath) {
 			this.dispatcher = new DispatchClient(dispatcherPath, error => this.disable(error),
-				(id, error) => this.pending.get(id)?.reject(error), id => {
+				(id, error) => { if (!this.storeClient?.reject(id, error)) { this.pending.get(id)?.reject(error); } }, id => {
 					const slot = this.slots.find(slot => slot.instance?.identity.workerInstanceId === id);
 					slot?.instance?.channelClosed();
 				});
+			this.dispatcher.terminate = id => {
+				this.slots.find(slot => slot.instance?.identity.workerInstanceId === id)?.instance?.stop(cancelled());
+			};
 		}
 		if (!Number.isSafeInteger(count) || count < 1) { throw new RangeError('Некорректный размер пула Worker.'); }
 		this.slots = Array.from({ length: count }, () => ({ retried: false }));
@@ -134,6 +149,7 @@ export class WorkerPool {
 			};
 			const instance: Instance = { worker, identity, closed, stop, channelClosed, ready: false, lastTaskId: 0 };
 			slot.instance = instance;
+			this.storeClient?.connect(identity.workerInstanceId, msg => worker.postMessage(msg, [msg.port]));
 			worker.on('message', (msg: WorkerMessage) => {
 				if (stopping || this.unavailable) { return; }
 				try {
@@ -142,10 +158,18 @@ export class WorkerPool {
 					}
 					if (msg.type === 'ready' && !didStart) {
 						clearTimeout(timer);
-						didStart = instance.ready = true;
-						if (channel) { this.dispatcher!.send({ type: 'worker', identity, port: channel.port2 }); }
+						didStart = true;
 						resolve();
-						this.changed();
+						const ready = () => {
+							if (stopping || draining || slot.instance !== instance) { return; }
+							instance.ready = true;
+							if (channel) { this.dispatcher!.send({ type: 'worker', identity, port: channel.port2 }); }
+							this.changed();
+						};
+						if (this.storeClient) { this.storeClient.whenConnected(identity.workerInstanceId, ready); }
+						else { ready(); }
+					} else if (this.storeClient && msg.type === 'sourceRequest' && msg.operationId !== undefined) {
+						this.sources.get(msg.operationId)?.(worker, msg);
 					} else if (msg.type === 'started') {
 						const bind = this.pending.get(msg.operationId)?.bind;
 						if (!bind || !didStart || instance.active || !Number.isSafeInteger(msg.taskId) || msg.taskId <= instance.lastTaskId) {
@@ -169,6 +193,7 @@ export class WorkerPool {
 				instance.active?.stop(reason);
 				this.dispatcher?.send({ type: 'exit', workerInstanceId: identity.workerInstanceId });
 				if (!didStart) { reject(reason); }
+				this.storeClient?.disconnect(identity.workerInstanceId);
 				slot.instance = undefined;
 				close();
 				if (this.unavailable) { return; }
@@ -193,9 +218,73 @@ export class WorkerPool {
 			token, ruleToken, source, admittedOperation, task, data);
 	}
 
+	private async dispatchTarget(task: ExpectedTarget, token: CancellationToken, source: RequestSource,
+		data: DataOperation, prepared?: ExecuteTarget): Promise<WorkerResult> {
+		const store = this.storeClient!, dispatcher = this.dispatcher!;
+		const { operationId } = data.context;
+		const { flags, plan } = data;
+		const { storeGeneration } = plan!;
+		const seen = new Set<number>();
+		let decoded = false;
+		const sendCancel = () => dispatcher.send({ type: 'cancel', operationId });
+		const cancel = token.onCancellationRequested(sendCancel);
+		this.sources.set(operationId, (worker, msg) => {
+			const { taskId, generation, workerInstanceId, ruleId, requestId, request } = msg;
+			const assignment = { generation, workerInstanceId, taskId, operationId, requestId };
+			const decode = request.kind === 'decodeBslTarget';
+			if (seen.has(requestId) || !Number.isSafeInteger(requestId) || requestId < 1 || !validRequest(request) ||
+				decode && (!task.bslInput || decoded) || task.bslInput && request.kind === 'readTarget') {
+				store.reject(operationId, 'Некорректный запрос Worker.');
+				return;
+			}
+			seen.add(requestId);
+			if (decode) { decoded = true; }
+			void dispatcher.authorize({ ...assignment, type: 'authorizeHost', ruleId }).then(async ok => {
+				if (!ok || !this.sources.has(operationId) || Atomics.load(flags, 0)) { return; }
+				let response: Extract<HostMessage, { type: 'sourceResponse' }>;
+				try {
+					const value = await source(ruleId, request);
+					response = { ...assignment, type: 'sourceResponse', ok: true, value };
+				} catch (e) {
+					const code = e instanceof Error && 'code' in e && typeof e.code === 'string' ? e.code : 'sourceReadFailed';
+					response = { ...assignment, type: 'sourceResponse', ok: false, error: { code, message: e instanceof Error ? e.message : String(e) } };
+				}
+				if (!this.sources.has(operationId) || Atomics.load(flags, 0)) { return; }
+				store.hostFact({ ...assignment, type: 'hostFact', storeGeneration, ruleId, kind: request.kind, ok: response.ok,
+					related: decode ? undefined : data.hostReads?.(ruleId), inputs: decode ? undefined : data.inputFacts() });
+				worker.postMessage(response);
+			}).catch(error => store.reject(operationId, String(error)));
+		});
+		try {
+			void this.start().catch(error => this.disable(error));
+			data.assertCurrent();
+			const done = store.register({ ...plan!, type: 'register', operationId, task, flags: flags.buffer,
+				inputs: data.inputFacts(), prefetched: [...data.prefetchKeys(), ...Object.keys(prepared?.prefetched ?? {})] });
+			const common = { operationId, storeGeneration, flags: flags.buffer, measure: !!this.observe };
+			if (task.target.sourceKind === 'metadata') {
+				dispatcher.send({ ...common, type: 'permit', rules: data.permittedRules(), gate: data.gate!.buffer,
+					runId: task.runId, targetKey: task.target.targetKey });
+			} else {
+				const indices = task.rules.map(rule => data.index(rule.id));
+				dispatcher.send(prepared ? { ...common, type: 'ready', task: prepared, indices } :
+					{ ...common, type: 'bind', ids: task.rules.map(rule => rule.id), indices });
+			}
+			await done;
+			return { pairs: [] };
+		} finally {
+			cancel.dispose();
+			this.sources.delete(operationId);
+			dispatcher.clearRequests(operationId);
+		}
+	}
+
 	submit(task: ExpectedTarget, token: CancellationToken, ruleToken: (id: string) => CancellationToken,
 		source: RequestSource, admittedOperation?: number, prepared?: ExecuteTarget, data?: DataOperation): Promise<WorkerResult> {
 		if (this.unavailable) { return Promise.reject(this.unavailable); }
+		if (this.storeClient) {
+			if (!data?.plan) { return Promise.reject(failed('Не зарегистрирована операция Store.')); }
+			return this.dispatchTarget(task, token, source, data, prepared);
+		}
 		const dispatcher = this.dispatcher;
 		const operationId = admittedOperation ?? dispatcher?.nextId();
 		let instance!: Instance, assignment!: Assignment;

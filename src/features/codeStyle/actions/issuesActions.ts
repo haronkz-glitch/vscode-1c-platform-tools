@@ -87,8 +87,8 @@ function idsSchema(description: string, values?: readonly string[]): JsonObject 
 		items: { type: 'string', minLength: 1, ...(values && { enum: values }) } };
 }
 
-export function createIssuesActions(): readonly ActionDefinition[] {
-	const read = createIssueReader();
+export function createIssuesActions(key?: Uint8Array): readonly ActionDefinition[] {
+	const read = createIssueReader(key);
 	const handle: ActionDefinition['handle'] = (context, input) => read(context, input as IssueRequest);
 	return [
 		{

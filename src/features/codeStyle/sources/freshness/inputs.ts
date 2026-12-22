@@ -95,9 +95,18 @@ export type InputFile = {
 
 type Run = Pick<CommitTicket, 'project' | 'sequence' | 'runId'>;
 export type InputProof = { readonly token: unique symbol };
+export type VerifiedInputs = Pick<TargetInputs, 'ready' | 'targetUri' | 'configuration'> & {
+	readonly files: ReadonlyMap<string, Pick<InputFile, 'generation' | 'value'>>;
+};
 const proofs = new WeakMap<InputProof, Run & {
-	targetKey: string; sourceKey: string; kind: TargetDescriptor['sourceKind']; inputs: TargetInputs;
+	targetKey: string; sourceKey: string; kind: TargetDescriptor['sourceKind']; inputs: VerifiedInputs;
 }>();
+
+export function recordInputs(run: Run, target: TargetDescriptor, inputs: VerifiedInputs): InputProof {
+	const token = {} as InputProof;
+	proofs.set(token, { ...run, targetKey: target.targetKey, sourceKey: target.sourceKey, kind: target.sourceKind, inputs });
+	return token;
+}
 
 export function confirmedInputs(ticket: CommitTicket, keyFor: (uri: string) => string) {
 	const proof = ticket.inputProof && proofs.get(ticket.inputProof);
@@ -128,12 +137,8 @@ export class TargetInputs {
 	}
 
 	proof({ project, runId, sequence }: Run): InputProof {
-		const token = {} as InputProof;
-		const { targetKey, sourceKey, sourceKind: kind } = this.target;
-		if (project.key === this.project.key) {
-			proofs.set(token, { project, runId, sequence, targetKey, sourceKey, kind, inputs: this });
-		}
-		return token;
+		return project.key === this.project.key
+			? recordInputs({ project, runId, sequence }, this.target, this) : {} as InputProof;
 	}
 
 	dispose(): void {

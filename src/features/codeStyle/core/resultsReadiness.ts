@@ -30,6 +30,12 @@ export type IssueReadResult = IssueReadFailure | {
 	readonly retry?: () => Promise<IssueReadResult>;
 };
 
+export type IssueReadMarker = IssueReadFailure | {
+	readonly status: 'ready';
+	readonly snapshot: Pick<IssueReadSnapshot, 'revision' | 'checkMode'>;
+	readonly isCurrent?: () => boolean;
+};
+
 export type IssueReadState = (IssueReadFailure & { readonly revision?: string }) | {
 	readonly status: 'ready';
 	readonly checkMode: CheckMode;
@@ -82,7 +88,7 @@ export class ResultsReadiness {
 		return read(false);
 	}
 
-	private wait(ms: number, projectKey?: string): Promise<void> {
+	wait(ms: number, projectKey?: string): Promise<void> {
 		return new Promise(resolve => {
 			const wake = () => {
 				clearTimeout(timer);

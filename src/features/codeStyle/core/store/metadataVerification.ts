@@ -1,8 +1,8 @@
-import { fileUri } from '../../sources/project/projectSource';
-import type { TargetInputs } from '../../sources/freshness/inputs';
+import { fileUri } from '../../sources/project/sourcePaths';
+import type { VerifiedInputs } from '../../sources/freshness/inputs';
 import type { CommitTicket } from './contracts';
 
-export function consistentMetadata(ticket: CommitTicket, inputs: TargetInputs, keyFor: (uri: string) => string): boolean {
+export function consistentMetadata(ticket: CommitTicket, inputs: VerifiedInputs, keyFor: (uri: string) => string): boolean {
 	const { target, sourceVersion, projectKey } = ticket;
 	if (ticket.project.key !== projectKey || target.projectKey !== projectKey ||
 		!sourceVersion || inputs.files.get(inputs.targetUri)?.value !== sourceVersion) { return false; }

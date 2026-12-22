@@ -52,10 +52,10 @@ export class ScanWorkQueue implements vscode.Disposable {
 	}
 
 	run<T>(_runId: string, kind: SourceKind, limit: number, token: vscode.CancellationToken,
-		callback: (operationId?: number) => Promise<T>): Promise<T> {
+		callback: (operationId?: number) => Promise<T>, storeGeneration?: number): Promise<T> {
 		if (this.pool?.dispatcher) {
 			if (this.disposed || token.isCancellationRequested) { return Promise.reject(workCancelled); }
-			return this.pool.dispatcher.run(kind, limit, token, workCancelled, callback);
+			return this.pool.dispatcher.run(kind, limit, token, workCancelled, callback, storeGeneration);
 		}
 		return this.enqueue(this.waiting, kind, token, callback, limit);
 	}

@@ -10,6 +10,11 @@ export class KindQueues<K, T> {
 		for (const queue of this.queues.values()) { if (queue.delete(id)) { return true; } }
 		return false;
 	}
+	removeWhere(test: (value: T) => boolean) {
+		for (const queue of this.queues.values()) {
+			for (const [id, item] of queue) { if (test(item)) { queue.delete(id); } }
+		}
+	}
 	hasWork() { return [...this.queues.values()].some(queue => queue.size); }
 	take(allowed: (value: T) => boolean, skip?: (value: T) => boolean) {
 		for (let i = 0; i < SOURCE_KINDS.length; i++) {

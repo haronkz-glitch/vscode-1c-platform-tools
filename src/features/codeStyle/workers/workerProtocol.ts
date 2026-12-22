@@ -28,9 +28,9 @@ export type Execute = (task: ExecuteTarget, token: CancellationToken,
 	ruleToken: (id: string) => CancellationToken, source: RequestSource, bslTiming?: WorkerBslTiming) => Promise<CompactResult>;
 
 export type HostMessage =
-	| (Assignment & { type: 'execute'; operationId?: number; indices?: number[]; task: ExecuteTarget; flags: SharedArrayBuffer; measure: boolean })
+	| (Assignment & { type: 'execute'; storeGeneration?: number; operationId?: number; indices?: number[]; task: ExecuteTarget; flags: SharedArrayBuffer; measure: boolean })
 	| (Assignment & { type: 'cancel' })
-	| (Assignment & { type: 'sourceResponse'; requestId: number } & (
+	| (Assignment & { type: 'sourceResponse'; operationId?: number; requestId: number } & (
 		{ ok: true; value: SourceValue } | { ok: false; error: { code: string; message: string } }))
 	| (WorkerIdentity & { type: 'invalidateRules'; id: string; revision: number });
 
@@ -53,7 +53,7 @@ export interface WorkerTiming extends Readonly<WorkerBslTiming> {
 export type WorkerMessage =
 	| (Assignment & { type: 'started'; operationId: number; rules: { id: string; definitionRevision: number; settingsRevision: string }[] })
 	| (WorkerIdentity & { type: 'ready' })
-	| (Assignment & { type: 'sourceRequest'; ruleId: string; requestId: number; request: SourceRequest })
+	| (Assignment & { type: 'sourceRequest'; operationId?: number; ruleId: string; requestId: number; request: SourceRequest })
 	| (Assignment & CompactResult & { type: 'result'; dataReads?: true; targetKey: string; projectKey: string; sourceKey: string;
 		timing?: WorkerTiming });
 

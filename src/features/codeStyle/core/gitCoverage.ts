@@ -1,5 +1,4 @@
-import { filePath, sameOrUnderPathKey } from '../sources/project/projectSource';
-import { repositoryOwner } from '../git/gitRepositories';
+import { filePath, sameOrUnderPathKey, repositoryOwner } from '../sources/project/sourcePaths';
 import type { CheckScope } from './checkScope';
 import { keyOfPath } from './identity';
 import { scanFileKind, scanTargetPath } from './scanSelection';

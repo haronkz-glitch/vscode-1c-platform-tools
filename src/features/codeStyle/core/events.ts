@@ -44,7 +44,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 	constructor(
 		private readonly rules: RuleRegistry,
 		settings: SettingsProvider,
-		private readonly store: EventProjectStore & Pick<IssueStore, 'onDidChangeBeforeCommit' | 'tracksUri' | 'sourceScope' | 'invalidateUri' | 'invalidateFileCoverage' |
+		private readonly store: import('../workers/storeClient').StoreClient | EventProjectStore & Pick<IssueStore, 'onDidChangeBeforeCommit' | 'tracksUri' | 'sourceScope' | 'invalidateUri' | 'invalidateFileCoverage' |
 			'applyFileChange' | 'inventoryRevision' | 'invalidateDescriptor' | 'beginSourceRead' | 'setDirtyKind' | 'setDirtyFile' | 'isDirtyFile' | 'rootConfirmation' | 'needsInventory' |
 			'trackedProjects' | 'invalidateInventory' | 'knownSourceVersion' | 'bumpInventory' | 'invalidateSourceCoverage' |
 			'invalidateMetadataFile' | 'checkScope' | 'removeUri' | 'removeDirectory'>,
@@ -140,6 +140,11 @@ export class CodeStyleEvents implements vscode.Disposable {
 		return known.paths.excludedDirectory(path.dirname(file)) ? undefined : { source, kind: 'bsl' };
 	}
 	private markDirty(id: string, known: KnownProject | undefined, file: string, roles: ReturnType<CodeStyleEvents['fileRoles']>): void {
+		const release = 'hold' in this.store && this.store.hold(new Set(known ? [known.project.key] : this.store.trackedProjects(id)));
+		try { this.invalidateDirty(id, known, file, roles); }
+		finally { if (release) { release(); } }
+	}
+	private invalidateDirty(id: string, known: KnownProject | undefined, file: string, roles: ReturnType<CodeStyleEvents['fileRoles']>): void {
 		const { data: source, target } = roles;
 		const change = source && inventoryChange(source, file);
 		if (this.dirty.has(id)) {
@@ -228,8 +233,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 		}
 		const work = { uri: id, path: uri.fsPath, projects, layout, unresolved: !known && !!this.projects.ready && !this.projects.known.size };
 		this.fileWork.add(work);
+		const release = 'hold' in this.store && this.store.hold(projects);
 		try { await this.readChangedFile(uri, id, created, written, roles); }
-		finally { this.fileWork.delete(work); }
+		finally { this.fileWork.delete(work); if (release) { release(); } }
 	}
 	private async readChangedFile(uri: vscode.Uri, id: string, created: boolean, written: boolean,
 		roles: ReturnType<CodeStyleEvents['fileRoles']>): Promise<void> {
@@ -314,9 +320,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (data && known && root && this.refine) {
 				const revision = this.store.inventoryRevision(known.project.key);
 				if (!reverted && !created && root === id && active) {
-					confirm = this.store.rootConfirmation(root, known.project.key);
+					confirm = await this.store.rootConfirmation(root, known.project.key);
 				}
-				if (confirm || change && this.store.needsInventory(change)) {
+				if (confirm || change && await this.store.needsInventory(change)) {
 					try {
 						slice = await this.refine(known.project, data, revision, root === id ? version : undefined, confirm?.kinds);
 						if (await fileFingerprint(uri.fsPath) !== version || revision !== this.store.inventoryRevision(known.project.key) ||
@@ -416,6 +422,13 @@ export class CodeStyleEvents implements vscode.Disposable {
 	}
 	private async deleted(uri: vscode.Uri): Promise<void> {
 		if (this.disposed || uri.scheme !== 'file') { return; }
+		const known = this.projects.owner(uri.fsPath);
+		const release = 'hold' in this.store && this.store.hold(new Set(known ? [known.project.key] : []));
+		try { await this.applyDeletion(uri); }
+		finally { if (release) { release(); } }
+	}
+	private async applyDeletion(uri: vscode.Uri): Promise<void> {
+		if (this.disposed || uri.scheme !== 'file') { return; }
 		this.readInputChanged?.(uri.fsPath, true);
 		const id = canonicalFileUri(uri.toString());
 		if (!this.rules.list().length) { this.clearDirty(id); return; }
@@ -442,7 +455,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 				this.store.bumpInventory(known.project.key);
 			}
 			let outdated = false;
-			if (known && data && change && this.refine && this.store.needsInventory(change)) {
+			if (known && data && change && this.refine && await this.store.needsInventory(change)) {
 				const key = known.project.key;
 				const generation = this.store.sourceScope.snapshot(key).generation(data.key);
 				const revision = this.store.inventoryRevision(key);

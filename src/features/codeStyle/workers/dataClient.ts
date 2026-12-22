@@ -39,12 +39,12 @@ export class DataClient implements SourceProvider {
 	private repair?: Promise<void>;
 
 	constructor(private readonly context: vscode.ExtensionContext, private readonly path: string,
-		private readonly dispatcher: DispatchClient, private readonly store: IssueStore) {
+		private readonly dispatcher: DispatchClient, private readonly store: Pick<IssueStore, 'inventoryRevision' | 'retainInput' | 'fileGeneration' | 'isDirtyFile'>) {
 		this.environment = new MetadataEnvironment(context, () => { void this.stop('drain').catch(error => this.fail(error)); });
 		this.stopHook = registerMdSparrowReaderStop(mode => this.stop(mode));
 	}
 
-	private start() {
+	start() {
 		if (this.failure) { throw this.failure; }
 		if (this.worker) { return; }
 		const dirty = vscode.workspace.textDocuments.filter(item => item.isDirty && item.uri.scheme === 'file')

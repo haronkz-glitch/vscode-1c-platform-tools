@@ -136,7 +136,7 @@ async function check(context) {
 		context.checkCancellation();
 		/** @type {Map<string, import('../docs/code-style-authoring/code-style').EffectiveRoleRight> | undefined} */
 		let byKey;
-		for (const row of junior.effectiveRights(right)) {
+		for (const row of junior.effectiveRights(right, { includeDenied: false })) {
 			context.checkCancellation();
 			if (row.value === false) { continue; }
 			let other;

@@ -11,11 +11,11 @@ const log = logger.scope('code-style');
 let active: CodeStyleService | undefined;
 
 /** The feature owns one service per activation; independent failures do not abort bootstrap. */
-export function registerCodeStyleFeature(context: vscode.ExtensionContext, publishToProblems?: boolean): vscode.Disposable {
+export function registerCodeStyleFeature(context: vscode.ExtensionContext, publishToProblems?: boolean, pool?: import('./workers/workerPool').WorkerPool): vscode.Disposable {
 	if (active) { return new vscode.Disposable(() => undefined); }
 	let service: CodeStyleService;
 	try {
-		service = new CodeStyleService(context, undefined, publishToProblems);
+		service = new CodeStyleService(context, pool, publishToProblems);
 	} catch (error) {
 		log.error(`Code Style не инициализирован: ${error instanceof Error ? error.stack ?? error.message : error}`);
 		return new vscode.Disposable(() => undefined);
