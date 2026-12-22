@@ -197,6 +197,53 @@ suite('Code Style: Data read lanes #95', () => {
 		} finally { await f.clean(); }
 	});
 
+	test('A2: a child cancelled before ready does not take a read from a warm child', async () => {
+		const f = await fixture(2), source = new LocalCancellation();
+		try {
+			const first = f.read('first');
+			await until(() => f.children.length === 1);
+			const warm = f.children[0];
+			warm.ready(); await until(() => warm.commands.length === 1);
+
+			const cancelled = f.read('cancel-before-ready', undefined, source);
+			await until(() => f.children.length === 2);
+			const starting = f.children[1];
+			warm.answer(); await first;
+			source.cancel();
+			assert.equal((await cancelled).exitCode, 130);
+			assert.equal(starting.commands.length, 0);
+
+			const answerWarm = async () => {
+				await until(() => warm.commands.at(-1)?.args[2] === 'next');
+				warm.answer();
+			};
+			const [next] = await Promise.all([f.read('next'), answerWarm()]);
+			assert.equal(next.stdout, 'next');
+			assert.equal(starting.commands.length, 0);
+		} finally { source.dispose(); await f.clean(); }
+	});
+
+	test('A5: a queued read wakes at ready during drain without starting a new child', async () => {
+		const f = await fixture(1), source = new LocalCancellation();
+		try {
+			const cancelled = f.read('cancel-before-ready', undefined, source);
+			await until(() => f.children.length === 1);
+			const child = f.children[0];
+			source.cancel(); assert.equal((await cancelled).exitCode, 130);
+
+			const queued = f.read('queued');
+			f.lanes.closeAdmission('drain');
+			child.ready();
+			const answer = async () => {
+				await until(() => child.commands.length === 1);
+				child.answer();
+			};
+			const [result] = await Promise.all([queued, answer()]);
+			assert.equal(result.stdout, 'queued');
+			assert.equal(f.children.length, 1);
+		} finally { source.dispose(); await f.clean(); }
+	});
+
 	test('A2: a warm child that acknowledges active cancellation becomes MRU', async () => {
 		const f = await fixture(2), source = new LocalCancellation();
 		try {

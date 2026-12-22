@@ -6,7 +6,7 @@ import { checkCancellation, SourceDataError } from '../../core/sourceError';
 import { stale } from '../freshness/inputs';
 
 type Result = MdSparrowRunResult;
-type Exit = { child: ChildProcess; closed: Promise<void>; closing?: boolean };
+type Exit = { child: ChildProcess; closed: Promise<void>; ready: boolean; closing?: boolean };
 type Job = { runtime: MdSparrowRuntime; key: string; request: ResidentRequest; resolve(value: Result): void; reject(error: unknown): void; cancel?: { dispose(): void } };
 type Transport = Omit<ResidentPoolOptions, 'runOnce'> & {
 	runOnce(runtime: MdSparrowRuntime, request: ResidentRequest, observe: (child: ChildProcess) => void): Promise<Result>;
@@ -32,9 +32,15 @@ class Lane {
 			...options,
 			log: {
 				...options.log,
-				// shortcut: the resident reports a pending exit through its logger, use a lifecycle callback once it exposes one
+				// The resident reports readiness and pending exit through its scoped logger.
 				info: (message, ...args) => {
-					if (this.exit && message === 'резидент md-sparrow простаивает, останавливаем') { this.exit.closing = true; }
+					const exit = this.exit;
+					if (exit && !exit.ready && message.startsWith('резидент md-sparrow') &&
+						message.includes(' запущен за ') && message.includes(` мс, pid ${exit.child.pid}: `)) {
+						exit.ready = true;
+						if (!this.busy) { queueMicrotask(this.changed); }
+					}
+					if (exit && message === 'резидент md-sparrow простаивает, останавливаем') { exit.closing = true; }
 					options.log.info(message, ...args);
 				},
 				warn: (message, ...args) => {
@@ -70,11 +76,12 @@ class Lane {
 			queueMicrotask(this.changed);
 			resolve();
 		}));
-		this.exit = { child, closed };
+		this.exit = { child, closed, ready: false };
 	}
 
 	get empty() { return !this.exit && !this.retiring; }
-	get warm() {
+	get warm() { return !!this.exit?.ready && this.running; }
+	get running() {
 		const child = this.exit?.child;
 		return !this.retiring && !this.exit?.closing && !!child && !child.killed && child.exitCode == null && child.signalCode == null && !!child.stdin?.writable;
 	}
@@ -173,7 +180,7 @@ export class ReadLanes {
 				lane ??= free.find(item => item.warm && item.key !== job.key);
 			}
 			if (!lane) {
-				if (this.stopMode && !this.lanes.some(item => item.busy)) {
+				if (this.stopMode && !this.lanes.some(item => item.busy || (item.key === job.key && item.running))) {
 					this.waiting.shift();
 					job.cancel?.dispose();
 					job.reject(new SourceDataError('staleSource', 'Транспорт остановлен.'));
