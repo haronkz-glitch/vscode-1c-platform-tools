@@ -9,6 +9,7 @@ import type { ChildProcess } from 'node:child_process';
 import type { MdSparrowRuntime } from '../../features/metadata/mdSparrowBootstrap';
 import { RESIDENT_TIMING } from '../../features/metadata/mdSparrowResident';
 import { LocalCancellation } from '../../features/codeStyle/cache/hostCache';
+import { DataReads } from '../../features/codeStyle/sources/metadata/dataReads';
 import { ReadLanes } from '../../features/codeStyle/sources/metadata/readLanes';
 
 // Only the OS child is controlled. Production queue, resident protocol,
@@ -128,6 +129,55 @@ suite('Code Style: Data read lanes #95', () => {
 			f.children[1].ready(); await until(() => f.children[1].commands.length);
 			f.children[1].answer(); await r; assert.equal(f.peak, 1);
 		} finally { mock.timers.reset(); await f.clean(); }
+	});
+
+	test('A3: shared cached load survives one cancellation; stale answer never enters current cache', async () => {
+		const f = await fixture(), reads = new DataReads(async () => assert.fail('Unexpected Host request'));
+		const consumer = new LocalCancellation(), other = new LocalCancellation();
+		const file = path.join(path.dirname(f.runtime.jarPath), 'Catalog.xml');
+		const root = path.dirname(file), params = { op: 'cf-md-object-get', objectXml: file } as const;
+		const request = (caller: LocalCancellation) => {
+			const facts = reads.files([file]);
+			const env = { runtime: f.runtime, stamp: 1, support: true, current: facts.current };
+			return reads.cached(['object', file], [facts.stamp], [], caller.token, facts.current,
+				token => reads.read(env, root, params, token), answer => answer.exitCode === 0);
+		};
+		try {
+			const one = assert.rejects(request(consumer), { code: 'cancelled' }), two = request(other);
+			await until(() => f.children.length === 1);
+			const c = f.children[0]; c.ready(); await until(() => c.commands.length === 1);
+			const paramsFile = c.commands[0].args[2]; assert.deepEqual(JSON.parse(await fs.readFile(paramsFile,'utf8')), params);
+			consumer.cancel(); await one; c.answer();
+			assert.equal((await two).stdout, paramsFile);
+			await assert.rejects(fs.stat(paramsFile), { code: 'ENOENT' });
+			assert.equal((await request(other)).stdout, paramsFile); assert.equal(c.commands.length, 1);
+			reads.fileChanged(file, false);
+			const old = assert.rejects(request(other), { code: 'staleSource' });
+			await until(() => c.commands.length === 2); reads.fileChanged(file, false); c.answer(); await old;
+			const fresh = request(other); await until(() => c.commands.length === 3); c.answer();
+			assert.equal((await fresh).stdout, c.commands[2].args[2]); assert.equal(f.peak, 1);
+		} finally {
+			for (const c of f.children) { c.close(); }
+			await reads.stop('now'); reads.dispose(); consumer.dispose(); other.dispose(); await f.clean();
+		}
+	});
+
+	test('A5: cancellation before spawn or during detached close never starts delayed work', async () => {
+		let release!: () => void;
+		const gate = new Promise<void>(resolve => { release = resolve; });
+		const f = await fixture(1, () => gate), early = new LocalCancellation(), late = new LocalCancellation();
+		try {
+			const before = assert.rejects(f.read('before', undefined, early), { code: 'cancelled' });
+			early.cancel(); release(); await before; assert.equal(f.children.length, 0);
+			const during = assert.rejects(f.read('during', undefined, late), { code: 'cancelled' });
+			await until(() => f.children.length === 1); const c = f.children[0];
+			c.stdout.write('unsupported\n'); await until(() => c.killed);
+			late.cancel(); await during;
+			f.lanes.closeAdmission('now');
+			let stopped = false; const stopping = f.lanes.stopAll('now').then(() => { stopped = true; });
+			await turn(); assert.equal(stopped, false); assert.equal(f.fallback, 0);
+			c.close(); await stopping; assert.equal(f.fallback, 0);
+		} finally { release(); early.dispose(); late.dispose(); await f.clean(); }
 	});
 
 	test('A4: unsupported waits for actual close; one fallback; three independent children stay alive', async () => {

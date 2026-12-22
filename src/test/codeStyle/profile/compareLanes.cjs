@@ -6,6 +6,14 @@ const read = dir => JSON.parse(fs.readFileSync(path.join(dir, 'profile.json'), '
 
 function compare(one, four) {
 	for (const [data, limit] of [[one, 1], [four, 4]]) {
+		assert(['completed', 'partial'].includes(data.result.status) && data.result.checkMode === 'all', 'Expected a complete full-project attempt');
+		assert(data.result.targets > 0 && data.result.pairs.count > 0 && Number.isFinite(data.elapsedMs) && data.elapsedMs > 0, 'Empty or invalid scan');
+		assert(/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(data.revision), 'Missing revision');
+		for (const key of ['bench','bundleSha256','jarSha256','settingsSha256','rulesSha256','corpusSha256']) {
+			assert(/^[0-9a-f]{64}$/.test(data[key]), 'Missing fingerprint: ' + key);
+		}
+		assert(data.environment && data.parameters && data.parameters.workers === 4 && data.parameters.window === 12 &&
+			data.parameters.batch === 16 && data.parameters.cache === 10000, 'Unexpected bench inputs');
 		assert.equal(data.javaLanes, limit); assert.equal(data.mode, 'simple'); assert.equal(data.hot, false);
 		assert(data.java.activePeak > 0 && data.java.activePeak <= data.java.physicalPeak && data.java.physicalPeak <= limit);
 	}
