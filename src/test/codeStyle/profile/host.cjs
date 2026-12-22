@@ -27,7 +27,7 @@ function digest(name, rows) {
 		const file = name + pass + '-' + i + '.json';
 		if (cfg.exports74 && (!files.delete(file) || !bytes.equals(fs.readFileSync(path.join(cfg.exports74, file))))) identical = false;
 	}
-	const canonicalSha256 = meta.mode === 'compare' || meta.mode === 'pair'
+	const canonicalSha256 = meta.javaLanes || meta.mode === 'compare' || meta.mode === 'pair'
 		? require('./comparison.cjs').canonicalDigest(rows) : undefined;
 	return { canonicalSha256, count: rows.length, sha256: sha.digest('hex'), identical: files.size ? false : identical };
 }
@@ -42,12 +42,12 @@ async function measurePair(service, project, probe, firstCommit, resetCommit) {
 			firstMs: firstCommit() ? Number(firstCommit() - start) / 1e6 : null, scan };
 	};
 	const cold = await capture();
-	const results = service.store.results;
-	// Copy pair references at the boundary. Sort and hash the retained issues after both timers.
-	const coldResults = Object.assign(Object.create(Object.getPrototypeOf(results)), results, { pairs: new Map(results.pairs) });
+	const issues = async () => (await service.getIssues({ projectKey: project.key }, { includeScans: false })).issues;
+	const coldIssues = await issues();
 	resetCommit();
 	const hot = await capture();
 	const diagnostics = await probe.stop();
+	const hotIssues = await issues();
 	return {
 		diagnostics,
 		passes: [cold, hot].map(({ scan, ...bounds }, index) => ({
@@ -57,7 +57,7 @@ async function measurePair(service, project, probe, firstCommit, resetCommit) {
 				errorCodes: [...new Set(scan.errors.map(error => error.code))],
 				unchecked: scan.pairs.filter(pair => pair.unchecked?.length).length,
 				pairs: digest('allPairs', scan.pairs),
-				issues: digest('issues', (index ? results : coldResults).getIssues({ projectKey: project.key, status: 'current' })),
+				issues: digest('issues', index ? hotIssues : coldIssues),
 				rules: scan.selectedRules.length, sources: scan.inventorySources.length, checkMode: scan.checkMode
 			}
 		}))
@@ -82,7 +82,7 @@ exports.run = async () => {
 		return matches[0];
 	});
 	const fingerprint = () => require('./comparison.cjs').corpusDigest(selected.map(source => source.root));
-	if (meta.mode === 'compare' || meta.mode === 'pair') meta.corpusSha256 = fingerprint();
+	if (meta.javaLanes || meta.mode === 'compare' || meta.mode === 'pair') meta.corpusSha256 = fingerprint();
 	const storage = vscode.Uri.file(path.join(dir, 'storage'));
 	fs.mkdirSync(storage.fsPath);
 	assert.deepEqual(fs.readdirSync(storage.fsPath), []);
@@ -152,7 +152,7 @@ exports.run = async () => {
 			meta.warmup = { status: warm.status, targets: warm.actualTargets.length,
 				elapsedMs, errors: warm.errors.length, unchecked: warm.pairs.filter(pair => pair.unchecked?.length).length,
 				pairs: digest('allPairs', warm.pairs),
-				issues: digest('issues', service.getIssues({ projectKey: project.key }, { includeScans: false }).issues) };
+				issues: digest('issues', (await service.getIssues({ projectKey: project.key }, { includeScans: false })).issues) };
 			first = undefined;
 		}
 		if (probe) await probe.start(service, vscode, workers);
@@ -160,7 +160,7 @@ exports.run = async () => {
 		const scan = await service.scanProject(project.root);
 		end = now();
 		if (probe) meta.diagnostics = await probe.stop();
-		const issues = service.getIssues({ projectKey: project.key }, { includeScans: false }).issues;
+		const issues = (await service.getIssues({ projectKey: project.key }, { includeScans: false })).issues;
 		const uncheckedDetails = scan.pairs.filter(pair => pair.unchecked?.length);
 		const result = {
 			status: scan.status, errors: scan.errors.length, targets: scan.actualTargets.length,
@@ -168,7 +168,7 @@ exports.run = async () => {
 			pairs: digest('allPairs', scan.pairs), issues: digest('issues', issues),
 			rules: scan.selectedRules.length, sources: scan.inventorySources.length, checkMode: scan.checkMode
 		};
-		if (meta.mode === 'compare') assert.equal(fingerprint(), meta.corpusSha256, 'Corpus changed during measurement');
+		if (meta.javaLanes || meta.mode === 'compare') assert.equal(fingerprint(), meta.corpusSha256, 'Corpus changed during measurement');
 		fs.writeFileSync(path.join(dir, 'scan.json'), JSON.stringify({ ...meta, result, uncheckedDetails,
 			start: String(start), end: String(end), elapsedMs: Number(end - start) / 1e6,
 			firstMs: first && first <= end ? Number(first - start) / 1e6 : null }));

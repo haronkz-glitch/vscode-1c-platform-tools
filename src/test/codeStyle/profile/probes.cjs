@@ -87,7 +87,8 @@ const files = {
 	},
 	'sources/metadata/dataReads': ({ before, replace }) => {
 		before('const child = spawn(runtime.java', "P.count('data.java.oneShotLaunch');");
-		before("return { command: runtime.java, args: [...options, '-jar', jar, 'serve']", "P.count('data.java.residentLaunch');");
+		replace("launch: (runtime, jar) => ({ command: runtime.java, args: [...options, '-jar', jar, 'serve'] })",
+			"launch: (runtime, jar) => { P.count('data.java.residentLaunch'); return { command: runtime.java, args: [...options, '-jar', jar, 'serve'] }; }");
 	},
 	'sources/metadata/metadataInventory': ({ before }) => {
 		before('const result = await cache.getOrCompute', "P.count('inventory.lookup');");

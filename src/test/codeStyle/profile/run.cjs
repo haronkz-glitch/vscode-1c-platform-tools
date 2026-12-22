@@ -11,10 +11,10 @@ const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
 const sha = data => createHash('sha256').update(data).digest('hex');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const inputs = ['src/features', 'src/shared', 'package.json', 'package-lock.json', 'src/test/fixtures'];
-const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed|compare|pair --config <local.json> --out <new-directory> [--workers 4|8] [--worktree-sha256 <sha>]';
+const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed|compare|pair --config <local.json> --out <new-directory> [--workers 4|8] [--java-lanes 1|4 (simple cold only)] [--worktree-sha256 <sha>]';
 
 function options(args) {
-	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out', 'worktree-sha256', 'workers']
+	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out', 'worktree-sha256', 'workers', 'java-lanes']
 		.map(k => [k, { type: 'string', multiple: true }])) });
 	for (const k of ['mode', 'config', 'out']) assert(values[k]?.length === 1 && values[k][0], usage);
 	const mode = values.mode[0];
@@ -23,7 +23,9 @@ function options(args) {
 	if (expected) assert(expected.length === 1 && /^[0-9a-f]{64}$/.test(expected[0]), usage);
 	const count = values.workers ?? ['4'];
 	assert(count.length === 1 && ['4', '8'].includes(count[0]) && (!values.workers || mode === 'compare'), usage);
-	return { mode, workers: Number(count[0]), config: path.resolve(values.config[0]), dir: path.resolve(values.out[0]), worktree: expected?.[0] };
+	const lanes = values['java-lanes'];
+	if (lanes) assert(mode === 'simple' && lanes.length === 1 && ['1','4'].includes(lanes[0]), usage);
+	return { mode, javaLanes: lanes && Number(lanes[0]), workers: Number(count[0]), config: path.resolve(values.config[0]), dir: path.resolve(values.out[0]), worktree: expected?.[0] };
 }
 
 function analysisFingerprint() {
@@ -50,7 +52,7 @@ function settings({ java, jar }) {
 	};
 }
 
-async function bundle(dir, mode) {
+async function bundle(dir, mode, laneBench = false) {
 	const out = path.join(dir, 'out');
 	const assets = path.join(out, 'codeStyle/sdbl');
 	fs.mkdirSync(assets, { recursive: true });
@@ -60,6 +62,7 @@ async function bundle(dir, mode) {
 		fs.copyFileSync(file, path.join(assets, path.basename(file)));
 	}
 	const traced = mode !== 'simple';
+	const laneProbe = laneBench && require('./laneProbe.cjs').plugin();
 	const probes = traced && require('./probes.cjs').probes(mode);
 	const worker = path.join(out, 'worker.cjs'), host = path.join(out, 'host.cjs'), dispatcher = path.join(out, 'dispatcher.cjs');
 	const esbuild = require('esbuild');
@@ -74,11 +77,12 @@ async function bundle(dir, mode) {
 			absWorkingDir: root, outfile, bundle: true, platform: 'node',
 			target: 'node20', format: 'cjs', external: ['vscode'], alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
 			...(mode === 'pair' && { sourcemap: 'external', sourcesContent: false }),
-			plugins: traced ? [probes.plugin] : [],
+			plugins: traced ? [probes.plugin] : laneProbe ? [laneProbe.plugin] : [],
 			banner: traced ? { js: `require(${JSON.stringify(require.resolve('./trace.cjs'))});` } : {}
 		});
 	}
 	if (traced) probes.verify();
+	if (laneProbe) laneProbe.verify();
 	if (mode === 'pair') fs.writeFileSync(path.join(out, 'source-lines.json'), JSON.stringify(probes.sourceLines));
 	const code = read(host);
 	for (const pattern of [/\b(MEMORY_LIMIT\w*) = 1e4;[\s\S]*?this\.ready\.size === \1\b/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
@@ -86,9 +90,10 @@ async function bundle(dir, mode) {
 	return { worker, host, dispatcher };
 }
 
-async function main({ config, mode, dir, worktree, workers }) {
+async function main({ config, mode, dir, worktree, workers, javaLanes }) {
 	assert.equal(process.cwd(), root, 'Run from the checkout root');
 	const cfg = JSON.parse(read(config));
+	if (javaLanes) assert(!cfg.hot && !cfg.exports74, 'A6 requires a cold configuration, without hot or exports74');
 	assert(mode !== 'pair' || !cfg.exports74, 'Pair uses independent checksums');
 	assert(mode !== 'compare' || cfg.hot === true, 'Compare requires a full warm-up');
 	assert(cfg.hot === undefined || typeof cfg.hot === 'boolean', 'Expected boolean hot');
@@ -113,16 +118,16 @@ async function main({ config, mode, dir, worktree, workers }) {
 	const meta = {
 		format: mode === 'simple' ? 1 : 2, mode, hot: mode !== 'pair' && !!cfg.hot, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
 		...(mode === 'pair' && { productRevision: git('log', '-1', '--format=%H', '--', ...inputs) }),
-		worktreeSha256: worktree,
-		bench: sha(JSON.stringify(fs.readdirSync(__dirname).filter(f => f.endsWith('.cjs')).sort()
+		worktreeSha256: worktree, ...(javaLanes && { javaLanes, jarSha256: sha(fs.readFileSync(cfg.jar)) }),
+		bench: sha(JSON.stringify(fs.readdirSync(__dirname).filter(f => f.endsWith('.cjs') || f.endsWith('.ps1')).sort()
 			.map(f => [f, sha(fs.readFileSync(path.join(__dirname, f)))]))),
 		rulesSha256: sha(JSON.stringify(hashes)), date: new Date().toISOString(),
 		environment: { platform: os.platform(), release: os.release(), cpu: os.cpus()[0].model, threads: os.cpus().length, availableThreads: os.availableParallelism(),
 			ram: os.totalmem(), java, sparrow, node: process.version, esbuild: require('esbuild').version }
 	};
 	fs.mkdirSync(dir);
-	const { worker, host, dispatcher } = await bundle(dir, mode);
-	if (mode !== 'simple') meta.bundleSha256 = sha(JSON.stringify([worker, host, dispatcher].map(file => sha(read(file)))));
+	const { worker, host, dispatcher } = await bundle(dir, mode, !!javaLanes);
+	if (mode !== 'simple' || javaLanes) meta.bundleSha256 = sha(JSON.stringify([worker, host, dispatcher].map(file => sha(read(file)))));
 	const profile = path.join(dir, 'profile');
 	const values = settings(cfg);
 	fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
@@ -136,14 +141,18 @@ async function main({ config, mode, dir, worktree, workers }) {
 		assert(!fs.existsSync(path.join(dir, sub)), sub);
 	}
 	const { runTests } = require('@vscode/test-electron');
-	await runTests({ vscodeExecutablePath: cfg.code, extensionDevelopmentPath: dir, extensionTestsPath: host,
+	const sampling = javaLanes && require('./laneProbe.cjs').startSampling(dir);
+	try { await runTests({ vscodeExecutablePath: cfg.code, extensionDevelopmentPath: dir, extensionTestsPath: host,
 		launchArgs: [cfg.project, '--disable-workspace-trust', '--disable-updates', '--skip-welcome', '--disable-extensions',
 			'--extensions-dir=' + path.join(dir, 'extensions'), '--user-data-dir=' + profile],
-		extensionTestsEnv: { PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root, workers }) } });
+		extensionTestsEnv: { ...(javaLanes && { PROFILE_JAVA_LANES: String(javaLanes) }), PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root, workers }) } }); } finally { if (sampling) await sampling(); }
 	assert.equal(git('rev-parse', 'HEAD'), meta.revision, 'HEAD changed during measurement');
 	assert.equal(analysisFingerprint(), worktree, 'Analysis sources changed during measurement');
 	if (mode === 'pair') require('./pairReport.cjs').report(dir);
-	else summarize(dir);
+	else {
+		if (javaLanes) require('./laneProbe.cjs').attachStats(dir, javaLanes);
+		summarize(dir);
+	}
 }
 
 function summarize(dir) {
