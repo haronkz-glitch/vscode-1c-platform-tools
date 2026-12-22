@@ -68,6 +68,7 @@ export class DataReads extends MetadataReadCache {
 
 	interrupt() {
 		if (!this.stopping || this.interrupted) { return; }
+		this.pool.closeAdmission('now');
 		for (const source of this.pendingRuns.values()) { source.cancel(); }
 		this.interrupted = this.pool.stopAll('now');
 		void this.interrupted.catch(() => {});
@@ -76,7 +77,7 @@ export class DataReads extends MetadataReadCache {
 	async stop(mode: ResidentStopMode) {
 		this.environments.clear();
 		this.stopping = true;
-		this.pool.closeAdmission();
+		this.pool.closeAdmission(mode);
 		if (mode === 'now') { this.interrupt(); }
 		const timer = mode === 'drain' ? setTimeout(() => this.interrupt(), RESIDENT_TIMING.drainMs) : undefined;
 		try { await Promise.allSettled(this.pendingRuns.keys()); }

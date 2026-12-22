@@ -24,9 +24,10 @@ class Lane {
 	key?: string;
 	private exit?: Exit;
 	private active?: ResidentRequest;
+	private retiring = 0;
 	private blockedLaunch?: WaitForOldChild;
 
-	constructor(options: Transport, private readonly stopping: () => boolean) {
+	constructor(options: Transport, private readonly stopping: () => boolean, private readonly changed: () => void) {
 		this.pool = new MdSparrowResidentPool({
 			...options,
 			log: { ...options.log, error: (message, ...args) => {
@@ -54,6 +55,7 @@ class Lane {
 	private observe(child: ChildProcess) {
 		const closed = new Promise<void>(resolve => child.once('close', () => {
 			if (this.exit?.child === child) { this.exit = undefined; }
+			queueMicrotask(this.changed);
 			resolve();
 		}));
 		this.exit = { child, closed };
@@ -62,7 +64,7 @@ class Lane {
 	get live() { return this.exit !== undefined; }
 	get warm() {
 		const child = this.exit?.child;
-		return !!child && !child.killed && child.exitCode == null && child.signalCode == null && !!child.stdin?.writable;
+		return !this.retiring && !!child && !child.killed && child.exitCode == null && child.signalCode == null && !!child.stdin?.writable;
 	}
 
 	private checkStart() {
@@ -84,8 +86,9 @@ class Lane {
 	}
 
 	async retire(mode: ResidentStopMode = 'drain') {
-		await this.pool.stopAll(mode);
-		await this.exit?.closed;
+		this.retiring++;
+		try { await this.pool.stopAll(mode); await this.exit?.closed; }
+		finally { this.retiring--; }
 	}
 
 	async run(job: Job, prepare: (runtime: MdSparrowRuntime) => Promise<unknown> | undefined) {
@@ -96,7 +99,9 @@ class Lane {
 			const preparing = prepare(job.runtime);
 			if (preparing) { await preparing; }
 			for (;;) {
-				this.checkStart();
+				if (job.request.token) { checkCancellation(job.request.token); }
+				// Drain may finish work on a warm resident; every physical start is still guarded.
+				if (this.stopping() && !this.warm) { throw new Error('Транспорт остановлен.'); }
 				try { return await this.pool.run(job.runtime, job.request); }
 				catch (error) {
 					if (!(error instanceof WaitForOldChild) || error !== this.blockedLaunch) { throw error; }
@@ -114,7 +119,7 @@ export class ReadLanes {
 	private readonly lanes: Lane[] = [];
 	private readonly waiting: Job[] = [];
 	private sequence = 0;
-	private stopping = false;
+	private stopMode?: ResidentStopMode;
 
 	constructor(private readonly options: Transport, private readonly prepare: (runtime: MdSparrowRuntime) => Promise<unknown> | undefined,
 		private readonly limit = MAX_READ_LANES) {
@@ -122,7 +127,7 @@ export class ReadLanes {
 	}
 
 	run(runtime: MdSparrowRuntime, request: ResidentRequest): Promise<Result> {
-		if (this.stopping) { stale(); }
+		if (this.stopMode) { stale(); }
 		if (request.token) { checkCancellation(request.token); }
 		const key = JSON.stringify([runtime.java, runtime.jarPath, !!runtime.autoJava, runtime.releaseTag !== undefined]);
 		return new Promise((resolve, reject) => {
@@ -140,30 +145,44 @@ export class ReadLanes {
 	}
 
 	private pump() {
-		while (!this.stopping && this.waiting.length) {
+		while (this.stopMode !== 'now' && this.waiting.length) {
 			const job = this.waiting[0];
 			const free = this.lanes.filter(lane => !lane.busy);
 			const compatible = free.filter(lane => lane.key === job.key && lane.warm);
-			let lane = compatible.sort((a, b) => b.released - a.released)[0] ?? free.find(item => !item.live);
-			if (!lane && this.lanes.length < this.limit) {
-				lane = new Lane(this.options, () => this.stopping);
-				this.lanes.push(lane);
+			let lane: Lane | undefined = compatible.sort((a, b) => b.released - a.released)[0];
+			if (!this.stopMode) {
+				lane ??= free.find(item => !item.live);
+				if (!lane && this.lanes.length < this.limit) {
+					lane = new Lane(this.options, () => !!this.stopMode, () => this.pump());
+					this.lanes.push(lane);
+				}
+				// Don't bind the FIFO head to a dying child. Another warm lane may finish first.
+				lane ??= free.find(item => item.warm && item.key !== job.key);
 			}
-			lane ??= free[0];
-			if (!lane) { return; }
+			if (!lane) {
+				if (this.stopMode && !this.lanes.some(item => item.busy)) { this.rejectWaiting(); }
+				return;
+			}
 			lane.busy = true;
 			this.waiting.shift();
 			job.cancel?.dispose();
 			const assigned = lane;
+			const release = () => { assigned.busy = false; this.pump(); };
 			void lane.run(job, this.prepare).then(value => {
-				if (value.exitCode === 0) { assigned.released = ++this.sequence; }
+				if (assigned.warm && !job.request.token?.isCancellationRequested) { assigned.released = ++this.sequence; }
+				release();
 				job.resolve(value);
-			}, job.reject).finally(() => { assigned.busy = false; this.pump(); });
+			}, error => { release(); job.reject(error); });
 		}
 	}
 
-	closeAdmission() {
-		this.stopping = true;
+	closeAdmission(mode: ResidentStopMode) {
+		if (this.stopMode !== 'now') { this.stopMode = mode; }
+		if (mode === 'now') { this.rejectWaiting(); }
+		else { this.pump(); }
+	}
+
+	private rejectWaiting() {
 		for (const job of this.waiting.splice(0)) {
 			job.cancel?.dispose();
 			job.reject(new SourceDataError('staleSource', 'Транспорт остановлен.'));
@@ -172,5 +191,5 @@ export class ReadLanes {
 
 	stopAll(mode: ResidentStopMode) { return Promise.all(this.lanes.map(lane => lane.retire(mode))).then(() => {}); }
 
-	reopen() { this.lanes.length = 0; this.stopping = false; }
+	reopen() { this.lanes.length = 0; this.stopMode = undefined; }
 }
