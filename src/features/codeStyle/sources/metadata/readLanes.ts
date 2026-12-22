@@ -6,7 +6,7 @@ import { checkCancellation, SourceDataError } from '../../core/sourceError';
 import { stale } from '../freshness/inputs';
 
 type Result = MdSparrowRunResult;
-type Exit = { child: ChildProcess; closed: Promise<void> };
+type Exit = { child: ChildProcess; closed: Promise<void>; closing?: boolean };
 type Job = { runtime: MdSparrowRuntime; key: string; request: ResidentRequest; resolve(value: Result): void; reject(error: unknown): void; cancel?: { dispose(): void } };
 type Transport = Omit<ResidentPoolOptions, 'runOnce'> & {
 	runOnce(runtime: MdSparrowRuntime, request: ResidentRequest, observe: (child: ChildProcess) => void): Promise<Result>;
@@ -30,10 +30,22 @@ class Lane {
 	constructor(options: Transport, private readonly stopping: () => boolean, private readonly changed: () => void) {
 		this.pool = new MdSparrowResidentPool({
 			...options,
-			log: { ...options.log, error: (message, ...args) => {
-				if (this.blockedLaunch && message === 'не удалось запустить процесс: ' + this.blockedLaunch.message) { return; }
-				options.log.error(message, ...args);
-			} },
+			log: {
+				...options.log,
+				// shortcut: the resident reports a pending exit through its logger, use a lifecycle callback once it exposes one
+				info: (message, ...args) => {
+					if (this.exit && message === 'резидент md-sparrow простаивает, останавливаем') { this.exit.closing = true; }
+					options.log.info(message, ...args);
+				},
+				warn: (message, ...args) => {
+					if (this.exit && message === `резидент md-sparrow завершается после сбоя, pid ${this.exit.child.pid}`) { this.exit.closing = true; }
+					options.log.warn(message, ...args);
+				},
+				error: (message, ...args) => {
+					if (this.blockedLaunch && message === 'не удалось запустить процесс: ' + this.blockedLaunch.message) { return; }
+					options.log.error(message, ...args);
+				},
+			},
 			launch: (runtime, jar) => {
 				this.checkStart();
 				if (this.exit) { throw this.blockedLaunch = new WaitForOldChild(this.exit); }
@@ -64,7 +76,7 @@ class Lane {
 	get empty() { return !this.exit && !this.retiring; }
 	get warm() {
 		const child = this.exit?.child;
-		return !this.retiring && !!child && !child.killed && child.exitCode == null && child.signalCode == null && !!child.stdin?.writable;
+		return !this.retiring && !this.exit?.closing && !!child && !child.killed && child.exitCode == null && child.signalCode == null && !!child.stdin?.writable;
 	}
 
 	private checkStart() {
@@ -175,7 +187,7 @@ export class ReadLanes {
 			const assigned = lane;
 			const release = () => { assigned.busy = false; this.pump(); };
 			void lane.run(job, this.prepare).then(value => {
-				if (assigned.warm && !job.request.token?.isCancellationRequested) { assigned.released = ++this.sequence; }
+				if (assigned.warm) { assigned.released = ++this.sequence; }
 				release();
 				job.resolve(value);
 			}, error => { release(); job.reject(error); });

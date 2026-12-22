@@ -65,7 +65,7 @@ async function measurePair(service, project, probe, firstCommit, resetCommit) {
 }
 
 exports.run = async () => {
-	if (meta.mode === 'pair') {
+	if (PROFILE_DETAILED && meta.mode === 'pair') {
 		await globalThis.profile75.preflight();
 		if (process.report) {
 			process.report.directory = dir;
