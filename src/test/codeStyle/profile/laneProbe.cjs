@@ -7,7 +7,7 @@ const { spawn } = require('node:child_process');
 function plugin() {
 	const patches = {
 		'readLanes.ts': [
-			['const MAX_READ_LANES = 4;', "const MAX_READ_LANES = Number(process.env.PROFILE_JAVA_LANES);"],
+			['const MAX_READ_LANES = 2;', "const MAX_READ_LANES = Number(process.env.PROFILE_JAVA_LANES);"],
 			['const closed = new Promise<void>', 'L95.observe(child); const closed = new Promise<void>']
 		],
 		'dataReads.ts': [['observe(child);', 'observe(child); L95.begin(child);']],

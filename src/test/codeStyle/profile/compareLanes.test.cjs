@@ -11,9 +11,10 @@ function run(javaLanes) {
 			issues: { canonicalSha256: hash, count: 2 }, pairs: { canonicalSha256: hash, count: 10 } } };
 }
 test('accept comparable completed/partial full scans and reject cancelled scans, missing hashes or settings', () => {
-	assert.equal(compare(run(1), run(4)).parity, true);
+	assert.equal(compare(run(1), run(2)).two.physicalPeak, 2);
+	assert.equal(compare(run(1), run(4)).four.physicalPeak, 4); // Archived #95 report.
 	for (const change of [r => { r.result.status = 'cancelled'; }, r => { delete r.jarSha256; }, r => { r.result.targets = 0; },
 		r => { r.parameters.workers = 8; }, r => { r.result.errors = 1; }]) {
-		const one = run(1), four = run(4); change(one); change(four); assert.throws(() => compare(one, four));
+		const one = run(1), two = run(2); change(one); change(two); assert.throws(() => compare(one, two));
 	}
 });

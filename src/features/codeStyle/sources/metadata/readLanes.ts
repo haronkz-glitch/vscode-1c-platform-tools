@@ -132,7 +132,7 @@ class Lane {
 	}
 }
 
-const MAX_READ_LANES = 4;
+const MAX_READ_LANES = 2;
 
 export class ReadLanes {
 	private readonly lanes: Lane[] = [];

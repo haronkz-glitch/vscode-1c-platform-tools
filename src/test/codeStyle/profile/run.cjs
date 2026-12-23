@@ -11,7 +11,7 @@ const read = file => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
 const sha = data => createHash('sha256').update(data).digest('hex');
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
 const inputs = ['src/features', 'src/shared', 'package.json', 'package-lock.json', 'src/test/fixtures'];
-const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed|compare|pair --config <local.json> --out <new-directory> [--workers 4|8] [--java-lanes 1|4 (simple cold only)] [--worktree-sha256 <sha>]';
+const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed|compare|pair --config <local.json> --out <new-directory> [--workers 4|8] [--java-lanes 1|2 (simple cold only)] [--worktree-sha256 <sha>]';
 
 function options(args) {
 	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out', 'worktree-sha256', 'workers', 'java-lanes']
@@ -24,7 +24,7 @@ function options(args) {
 	const count = values.workers ?? ['4'];
 	assert(count.length === 1 && ['4', '8'].includes(count[0]) && (!values.workers || mode === 'compare'), usage);
 	const lanes = values['java-lanes'];
-	if (lanes) assert(mode === 'simple' && lanes.length === 1 && ['1','4'].includes(lanes[0]), usage);
+	if (lanes) assert(mode === 'simple' && lanes.length === 1 && ['1','2'].includes(lanes[0]), usage);
 	return { mode, javaLanes: lanes && Number(lanes[0]), workers: Number(count[0]), config: path.resolve(values.config[0]), dir: path.resolve(values.out[0]), worktree: expected?.[0] };
 }
 

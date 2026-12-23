@@ -150,14 +150,14 @@ Java включает выполнение команды и доставку о
 в этой границе не выделено. В таблице состояний потока категории распределены
 по приоритету GC, приёмка, открытый запрос, остальное исполнение, остаток.
 
-### #95: два холодных запуска Data (1 и 4 Java-процесса)
+### #95: два холодных запуска Data (1 и 2 Java-процесса)
 
 На одном неизменном checkout и снимке УТ подготовьте локальный config по примеру. Для этой пары удалите `exports74`, оставьте `hot: false` (или не указывайте hot). До запусков убедитесь, что каталоги результатов не существуют и лежат вне проекта и checkout. В PowerShell из корня репозитория:
 
 ```powershell
 node src/test/codeStyle/profile/run.cjs --mode simple --java-lanes 1 --config D:/Bench/ut95.json --out D:/Bench/results95-one
-node src/test/codeStyle/profile/run.cjs --mode simple --java-lanes 4 --config D:/Bench/ut95.json --out D:/Bench/results95-four
-node src/test/codeStyle/profile/compareLanes.cjs D:/Bench/results95-one D:/Bench/results95-four
+node src/test/codeStyle/profile/run.cjs --mode simple --java-lanes 2 --config D:/Bench/ut95.json --out D:/Bench/results95-two
+node src/test/codeStyle/profile/compareLanes.cjs D:/Bench/results95-one D:/Bench/results95-two
 ```
 
 Последняя команда только сравнивает два JSON; УТ не запускает. В обоих запусках одна тестовая сборка, четыре Compute, окно 12, порция 16, кэш 10 000. Отличается только ёмкость линий Data. Холодные пользовательские профили и хранилище создаются отдельно, файловый кэш Windows не очищается. Таймер охватывает только scanProject; чтение результатов Store и подсчёт отпечатков идут после него. Сопоставьте канонический состав (с дублями), причины непроверенных пар, статус и 0 технических ошибок, а не только итоговый счёт. Числа #91 (574 522 / 4 489 / 0) служат ориентиром лишь на сопоставимом корпусе.

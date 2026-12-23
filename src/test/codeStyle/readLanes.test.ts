@@ -49,7 +49,7 @@ async function until(check: () => unknown) {
 	while (!check()) { if (Date.now() >= deadline) { assert.fail('Expected child event'); } await turn(); }
 }
 
-async function fixture(limit = 4, prepare = () : Promise<void> | undefined => undefined) {
+async function fixture(limit?: number, prepare = () : Promise<void> | undefined => undefined) {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-style-read-lanes-'));
 	const jar = path.join(dir, 'fixture.jar');
 	await fs.writeFile(jar, 'jar');
@@ -100,43 +100,44 @@ suite('Code Style: Data read lanes #95', () => {
 	test('A1/A2: reserves before preparation, FIFO completion, warm MRU even after a failed read', async () => {
 		let preparations = 0, release!: () => void;
 		const gate = new Promise<void>(resolve => { release = resolve; });
-		const f = await fixture(4, () => { preparations++; return gate; });
+		const f = await fixture(undefined, () => { preparations++; return gate; });
 		try {
 			assert.equal(f.children.length, 0);
-			const jobs = ['a','b','c','d','e','f'].map(k => f.read(k));
-			assert.equal(preparations, 4); assert.equal(f.children.length, 0);
+			const jobs = ['a','b','c','d'].map(k => f.read(k));
+			assert.equal(preparations, 2); assert.equal(f.children.length, 0);
 			release();
-			await until(() => f.children.length === 4);
+			await until(() => f.children.length === 2);
 			for (const c of f.children) { c.ready(); }
 			await until(() => f.children.every(c => c.commands.length));
 			const by = (key: string) => f.children.find(c => c.commands[0].args[2] === key)!;
-			by('c').answer(); assert.equal((await jobs[2]).stdout, 'c');
-			await until(() => by('c').commands.length === 2); assert.equal(by('c').commands[1].args[2], 'e');
-			by('d').answer(); await until(() => by('d').commands.length === 2);
-			assert.equal(by('d').commands[1].args[2], 'f');
-			for (const key of ['a','c','d','b']) { by(key).answer(key === 'b' ? 2 : 0); await turn(); }
+			by('a').answer(); assert.equal((await jobs[0]).stdout, 'a');
+			await until(() => by('a').commands.length === 2); assert.equal(by('a').commands[1].args[2], 'c');
+			by('b').answer(); await until(() => by('b').commands.length === 2);
+			assert.equal(by('b').commands[1].args[2], 'd');
+			by('a').answer(); assert.equal((await jobs[2]).stdout, 'c');
+			by('b').answer(2); assert.equal((await jobs[3]).exitCode, 2);
 			await Promise.all(jobs);
 			for (const key of ['g','h']) {
 				const run = f.read(key); await until(() => by('b').commands.at(-1)?.args[2] === key);
 				by('b').answer(); assert.equal((await run).stdout, key);
 			}
-			assert.equal(f.peak, 4);
+			assert.equal(f.peak, 2);
 		} finally { release(); await f.clean(); }
 	});
 
-	test('A2: MRU keeps one child warm while the other three and eventually the last shut down on idle', async () => {
+	test('A2: MRU keeps one child warm while the other child and eventually the last shut down on idle', async () => {
 		const f = await fixture();
 		try {
-			const labels = ['one', 'two', 'three', 'four'];
+			const labels = ['one', 'two'];
 			const first = f.read(labels[0]);
 			await until(() => f.children.length === 1);
 			const jobs = [first, ...labels.slice(1).map(label => f.read(label))];
-			await until(() => f.children.length === 4);
+			await until(() => f.children.length === 2);
 			for (const child of f.children) { child.ready(); }
 			await until(() => f.children.every(child => child.commands.length));
 			const byLabel = labels.map(label => f.children.find(child => child.commands[0].args[2] === label)!);
-			const older = byLabel.slice(0, 3);
-			const last = byLabel[3];
+			const older = byLabel.slice(0, 1);
+			const last = byLabel[1];
 
 			mock.timers.enable({ apis: ['setTimeout'] });
 			for (const [index, child] of byLabel.entries()) {
@@ -148,7 +149,7 @@ suite('Code Style: Data read lanes #95', () => {
 				await until(() => last.commands.at(-1)?.args[2] === label);
 				last.answer();
 				assert.equal((await read).stdout, label);
-				assert.equal(f.children.length, 4);
+				assert.equal(f.children.length, 2);
 			};
 			mock.timers.tick(RESIDENT_TIMING.idleMs / 2);
 			await readOnLast('keep-last-busy');
@@ -162,8 +163,8 @@ suite('Code Style: Data read lanes #95', () => {
 			assert.ok(last.shutdown);
 			last.close();
 			const r = f.read('after-idle');
-			await until(() => f.children.length === 5);
-			const replacement = f.children[4];
+			await until(() => f.children.length === 3);
+			const replacement = f.children[2];
 			replacement.ready();
 			await until(() => replacement.commands.length);
 			replacement.answer();
@@ -320,35 +321,35 @@ suite('Code Style: Data read lanes #95', () => {
 		} finally { release(); early.dispose(); late.dispose(); await f.clean(); }
 	});
 
-	test('A4: unsupported waits for actual close; one fallback; three independent children stay alive', async () => {
+	test('A4: unsupported waits for actual close; one fallback; the other child stays alive', async () => {
 		const f = await fixture();
 		try {
-			const runs = ['a','b','c','d'].map(k => f.read(k));
-			await until(() => f.children.length === 4);
-			for (const c of f.children.slice(0, 3)) { c.ready(); }
-			const rejectedServe = f.children[3];
+			const runs = ['a','b'].map(k => f.read(k));
+			await until(() => f.children.length === 2);
+			for (const c of f.children.slice(0, 1)) { c.ready(); }
+			const rejectedServe = f.children[1];
 			rejectedServe.stdout.write('unsupported\n');
 			await until(() => rejectedServe.killed); await turn();
 			assert.equal(f.fallback, 0);
 			rejectedServe.close(1); await until(() => f.fallback === 1);
-			f.children[4].close();
-			for (const c of f.children.slice(0, 3)) { c.answer(); }
-			assert.deepEqual((await Promise.all(runs)).map(r => r.stdout), ['a','b','c','d']); assert.equal(f.peak, 4);
+			f.children[2].close();
+			for (const c of f.children.slice(0, 1)) { c.answer(); }
+			assert.deepEqual((await Promise.all(runs)).map(r => r.stdout), ['a','b']); assert.equal(f.peak, 2);
 		} finally { await f.clean(); }
 	});
 
 	test('A4: same path/new size waits before replacement without a false error; real failures logged', async () => {
 		const f = await fixture();
 		try {
-			const { runs: [first, ...held], children: [a, ...busy] } = await holdReads(f, ['first', 'a', 'b', 'c']);
+			const { runs: [first, ...held], children: [a, ...busy] } = await holdReads(f, ['first', 'a']);
 			a.answer(); await first;
 			await fs.appendFile(f.runtime.jarPath, 'more bytes');
 			const newer = f.read('new');
 			await until(() => a.shutdown);
 			await turn();
-			assert.equal(f.children.length, 4);
+			assert.equal(f.children.length, 2);
 			assert.ok(busy.every(child => !child.shutdown && child.commands.length === 1));
-			a.close(); await until(() => f.children.length === 5); const b = f.children[4];
+			a.close(); await until(() => f.children.length === 3); const b = f.children[2];
 			b.ready(); await until(() => b.commands.length); b.answer();
 			assert.equal((await newer).stdout, 'new');
 			assert.equal(b.commands.length, 1); assert.equal(f.errors.length, 0);
@@ -356,8 +357,8 @@ suite('Code Style: Data read lanes #95', () => {
 			await assert.rejects(f.read('failure'), /fixture spawn failed/);
 			assert.ok(f.errors.some(e => e.includes('fixture spawn failed')));
 			for (const child of busy) { child.answer(); }
-			assert.deepEqual((await Promise.all(held)).map(result => result.stdout), ['a', 'b', 'c']);
-			assert.equal(f.peak, 4);
+			assert.deepEqual((await Promise.all(held)).map(result => result.stdout), ['a']);
+			assert.equal(f.peak, 2);
 		} finally { await f.clean(); }
 	});
 
@@ -365,14 +366,14 @@ suite('Code Style: Data read lanes #95', () => {
 		const f = await fixture();
 		try {
 			const automatic = { ...f.runtime, autoJava: true };
-			const { runs: [first, ...held], children: [a, ...busy] } = await holdReads(f, ['initial', 'a', 'b', 'c'], automatic);
+			const { runs: [first, ...held], children: [a, ...busy] } = await holdReads(f, ['initial', 'a'], automatic);
 			a.answer(); await first;
 
 			const switched = f.read('explicit', { ...f.runtime, autoJava: false });
 			await until(() => a.shutdown);
 			await turn();
-			assert.equal(f.children.length, 4);
-			a.close(); await until(() => f.children.length === 5); const b = f.children[4];
+			assert.equal(f.children.length, 2);
+			a.close(); await until(() => f.children.length === 3); const b = f.children[2];
 			b.ready(); await until(() => b.commands.length); b.answer(); assert.equal((await switched).stdout, 'explicit');
 
 			await fs.unlink(f.runtime.jarPath);
@@ -380,13 +381,13 @@ suite('Code Style: Data read lanes #95', () => {
 			await until(() => b.shutdown);
 			await turn();
 			assert.equal(f.fallback, 0);
-			assert.equal(f.children.length, 5);
+			assert.equal(f.children.length, 3);
 			assert.ok(busy.every(child => !child.shutdown && child.commands.length === 1));
-			b.close(); await until(() => f.fallback === 1); f.children[5].close();
+			b.close(); await until(() => f.fallback === 1); f.children[3].close();
 			assert.equal((await missing).stdout, 'missing');
 			for (const child of busy) { child.answer(); }
-			assert.deepEqual((await Promise.all(held)).map(result => result.stdout), ['a', 'b', 'c']);
-			assert.equal(f.peak, 4);
+			assert.deepEqual((await Promise.all(held)).map(result => result.stdout), ['a']);
+			assert.equal(f.peak, 2);
 		} finally { await f.clean(); }
 	});
 
