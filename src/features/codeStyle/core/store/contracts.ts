@@ -9,6 +9,9 @@ export type RetryInput = Pick<Dependency, 'uri' | 'generation' | 'inventory' | '
 
 export interface CommitTicket {
 	readonly inputProof?: InputProof;
+	/** Configuration observation at assignment; advanced only on actual external input changes. */
+	readonly environmentStamp?: number;
+	readonly metadataRead?: boolean;
 	readonly runId: string;
 	readonly sequence: number;
 	readonly projectKey: string;
@@ -82,6 +85,8 @@ export interface Basis {
 	readonly projections?: readonly ListProjection[];
 	readonly uris: PairUris;
 	stale: boolean;
+	/** OFF hides the public result but is not a change in the checked inputs. */
+	hidden?: boolean;
 	observed: boolean;
 	superseded?: ReadonlySet<string>;
 	confirmed: boolean;

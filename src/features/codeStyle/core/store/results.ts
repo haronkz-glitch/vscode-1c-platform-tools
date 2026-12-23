@@ -81,7 +81,8 @@ export class Changes {
 	}
 }
 
-const visible = (pair?: StoredPair) => pair?.status === 'completed' && !pair.basis.stale;
+const inactive = (pair: StoredPair) => pair.basis.stale || !!pair.basis.hidden;
+const visible = (pair?: StoredPair) => pair?.status === 'completed' && !inactive(pair);
 const empty: readonly Issue[] = [];
 
 function locationsOf(issues: readonly Issue[], retained?: readonly Issue[]) {
@@ -297,6 +298,19 @@ export class Results {
 		this.issueIndex.include(id, changes.order ??= new Map());
 	}
 
+	visibility(id: string, basis: Basis, hidden: boolean, changes: Changes): void {
+		if (!!basis.hidden === hidden) { return; }
+		const p = this.pairs.get(id);
+		const before = p && p.basis === basis ? { ...p, basis: { ...basis } } : undefined;
+		basis.hidden = hidden;
+		if (before) { changes.include(basis); this.update(id, changes, before, p); }
+	}
+	reused(id: string, basis: Basis) {
+		const p = this.pairs.get(id);
+		if (p?.basis !== basis || p.status !== 'completed') { return; }
+		return { issues: p.issues.length, unchecked: p.unchecked };
+	}
+
 	hide(id: string, changes: Changes): void {
 		const previous = this.pairs.get(id)!;
 		changes.include(previous.basis);
@@ -374,9 +388,9 @@ export class Results {
 		const found: Issue[] = [];
 		for (const pair of this.pairsForUriKey(uri, filter.status === 'current')) {
 			if (filter.status === 'current' && pair.status !== 'completed') { continue; }
-			if (filter.status !== 'all' && filter.status !== 'stale' && pair.basis.stale) { continue; }
+			if (filter.status !== 'all' && filter.status !== 'stale' && inactive(pair)) { continue; }
 			if (!matchesTicket(pair.basis.ticket, filter)) { continue; }
-			const current = filter.status !== 'stale' || pair.basis.stale ? pair.issues : [];
+			const current = filter.status !== 'stale' || inactive(pair) ? pair.issues : [];
 			const retained = filter.status === 'all' || filter.status === 'stale' ? pair.uncheckedIssues : undefined;
 			for (const issue of retained?.length ? [...current, ...retained] : current) {
 				if ((uri && pair.basis.uris.keys.get(issue.location.uri) !== uri) ||
@@ -402,17 +416,17 @@ export class Results {
 	}
 	private pairStatesForFilter(filter: IssueFilter, uri: string | undefined): readonly PairState[] {
 		return [...this.pairsForUriKey(uri)].filter((pair) =>
-			matchesTicket(pair.basis.ticket, filter) && matchesStatus(filter.status, pair.basis.stale)
+			matchesTicket(pair.basis.ticket, filter) && matchesStatus(filter.status, inactive(pair))
 		).map((pair) => ({
 			projectKey: pair.basis.ticket.projectKey, ruleId: pair.basis.ticket.ruleId,
 			targetKey: pair.basis.ticket.target.targetKey, sourceKey: pair.basis.ticket.target.sourceKey,
 			area: pair.basis.ticket.area, category: pair.basis.ticket.category, severity: pair.basis.ticket.severity,
-			status: pair.status, stale: pair.basis.stale,
+			status: pair.status, stale: inactive(pair),
 			uri: pair.basis.uris.target,
 			sourceVersion: pair.basis.ticket.sourceVersion,
-			checkedPropertyKeys: pair.status === 'completed' && !pair.basis.stale && pair.checkedPropertyKeys ? [...pair.checkedPropertyKeys] : undefined,
-			unverifiedPropertyKeys: pair.status === 'completed' && !pair.basis.stale && pair.unverifiedPropertyKeys ? [...pair.unverifiedPropertyKeys] : undefined,
-			...(pair.status === 'completed' && !pair.basis.stale && pair.unchecked && { unchecked: copyUnchecked(pair.unchecked) }),
+			checkedPropertyKeys: pair.status === 'completed' && !inactive(pair) && pair.checkedPropertyKeys ? [...pair.checkedPropertyKeys] : undefined,
+			unverifiedPropertyKeys: pair.status === 'completed' && !inactive(pair) && pair.unverifiedPropertyKeys ? [...pair.unverifiedPropertyKeys] : undefined,
+			...(pair.status === 'completed' && !inactive(pair) && pair.unchecked && { unchecked: copyUnchecked(pair.unchecked) }),
 			error: pair.error ? { ...pair.error } : undefined,
 		})).sort((a, b) => compareText(a.projectKey, b.projectKey) ||
 			compareText(a.targetKey, b.targetKey) || compareText(a.ruleId, b.ruleId));

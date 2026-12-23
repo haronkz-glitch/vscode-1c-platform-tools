@@ -14,6 +14,7 @@ import { SourceScope } from '../sourceScope';
 import { pairKey, type AffectedPair, type Basis, type BasisTicket, type CommitTicket, type CommitEntry, type CoverageRoute,
 	type RetryInput, type RuleRevisionReader, type PairUris } from './contracts';
 import { affectedBy, compareLists, localLists } from './inventoryInputs';
+import { ReuseEnvironment, type RuleEvidenceSetting } from './reuseEnvironment';
 import { InputIndex, link } from './inputIndex';
 
 type InputTicket = Pick<CommitTicket, 'projectKey' | 'inventoryGeneration'> & { dependencies: readonly RetryInput[] };
@@ -51,7 +52,7 @@ function basis(ticket: CommitTicket, locations: ReadonlyMap<string, boolean>, ke
 	const { sequence, projectKey, project, ruleId, ruleDefinitionRevision, area, category, severity, target,
 		settingsRevision, settingsGeneration, sourceVersion, sourceGeneration, sourceScopeGeneration,
 		projectGeneration, inventoryGeneration, dependencies } = ticket;
-	const facts = { projectKey, project, ruleId, ruleDefinitionRevision, area, category, severity, target,
+	const facts = { environmentStamp: ticket.environmentStamp, metadataRead: ticket.metadataRead, projectKey, project, ruleId, ruleDefinitionRevision, area, category, severity, target,
 		settingsRevision, settingsGeneration, sourceVersion, sourceGeneration, sourceScopeGeneration,
 		projectGeneration, inventoryGeneration, dependencies };
 	const equal = previous && isDeepStrictEqual(previous.ticket, facts);
@@ -59,7 +60,7 @@ function basis(ticket: CommitTicket, locations: ReadonlyMap<string, boolean>, ke
 	const uris = equal && previous.uris.locations === locations ? previous.uris : prepareUris(stored, locations, keyFor);
 	if (equal && previous.projections?.length === ticket.projections?.length &&
 		!ticket.projections?.some((projection, i) => previous.projections?.[i] !== projection) &&
-		previous.uris === uris && !previous.stale && previous.observed && previous.confirmed === confirmed) { return previous; }
+		previous.uris === uris && !previous.hidden && !previous.stale && previous.observed && previous.confirmed === confirmed) { return previous; }
 	return { ticket: stored, projections: ticket.projections?.slice(), uris, lastSequence: sequence, stale: false, observed: true, confirmed, order: 0 };
 }
 
@@ -87,6 +88,9 @@ export class Freshness {
 	private readonly bases = new Map<string, Basis>();
 	private readonly removedAt = new Map<string, number>();
 	private readonly skipped = new Map<string, Basis>();
+	private readonly completedRoutes = new Map<string, Set<string>>();
+	readonly environment = new ReuseEnvironment();
+	private readonly evidence = new Map<string, RuleEvidenceSetting>();
 	private readonly routes = new Map<string, Set<string>>();
 	private order = 0;
 	private readonly generation = new Map<string, number>();
@@ -161,13 +165,14 @@ export class Freshness {
 	exportFacts() {
 		const { generation, preservedTargetGeneration, projectEpoch, inventoryEpoch, settings, settingsEpoch,
 			dirtyKinds, pendingSources, dirtyFiles } = this;
-		return { generation, preservedTargetGeneration, projectEpoch, inventoryEpoch, settings, settingsEpoch,
+		return { environmentFacts: this.environment.exportFacts(), evidence: this.evidence, generation, preservedTargetGeneration, projectEpoch, inventoryEpoch, settings, settingsEpoch,
 			dirtyKinds, pendingSources, dirtyFiles, sources: this.sources.exportFacts(),
 			scopes: [...this.checkScopes].map(([key, { changed, ...scope }]) => ({ key, scope, changed: changed?.exportFacts() })) };
 	}
 
-	importFacts({ sources, scopes, ...state }: ReturnType<Freshness['exportFacts']>) {
+	importFacts({ sources, scopes, environmentFacts, ...state }: ReturnType<Freshness['exportFacts']>) {
 		Object.assign(this, state);
+		this.environment.importFacts(environmentFacts);
 		this.sources.importFacts(sources);
 		for (const { key, scope, changed } of scopes) {
 			this.checkScopes.set(key, { ...scope, changed: changed && ChangedTargets.fromFacts(changed) });
@@ -212,7 +217,7 @@ export class Freshness {
 	ticket(input: Omit<CommitTicket, 'sourceGeneration' | 'sourceScopeGeneration' | 'projectGeneration' | 'settingsGeneration' | 'dependencies'>
 		& Partial<Pick<CommitTicket, 'sourceScopeGeneration' | 'projectGeneration' | 'settingsGeneration' | 'dependencies'>>): CommitTicket {
 		return {
-			...input, sourceGeneration: this.targetGenerationForKey(canonicalFileUri(input.target.uri)),
+			...input, environmentStamp: this.environment.stamp, sourceGeneration: this.targetGenerationForKey(canonicalFileUri(input.target.uri)),
 			inventoryGeneration: input.inventoryGeneration ?? this.inventoryRevision(input.projectKey),
 			sourceScopeGeneration: input.sourceScopeGeneration ?? this.sources.snapshot(input.projectKey).generation(input.target.sourceKey),
 			projectGeneration: input.projectGeneration ?? this.projectGeneration(input.projectKey),
@@ -242,7 +247,7 @@ export class Freshness {
 		const scope = this.checkScopes.get(ticket.projectKey);
 		const targetUri = keyFor(ticket.target.uri);
 		if (ticket.projectKey !== ticket.project.key || ticket.target.projectKey !== ticket.projectKey ||
-			this.disposed || (!allowCancelled && ticket.cancellation.isCancellationRequested) ||
+			this.disposed || !this.environment.current(ticket) || (!allowCancelled && ticket.cancellation.isCancellationRequested) ||
 			(scope && (scope.error || (scope.mode !== 'all' && !scope.changed?.allows(ticket.target)))) ||
 			!this.sources.snapshot(ticket.projectKey).current(ticket.target.sourceKey, ticket.sourceScopeGeneration) ||
 			!this.definitionCurrent(ticket.ruleId, ticket.ruleDefinitionRevision) ||
@@ -373,6 +378,10 @@ export class Freshness {
 			if (next !== previous) {
 				this.inputs.update(id, false, previous, next);
 				this.bases.set(id, next);
+				if (!previous || routeKey(previous.ticket) !== routeKey(next.ticket)) {
+					if (previous) { link(this.completedRoutes, routeKey(previous.ticket), id, false); }
+					link(this.completedRoutes, routeKey(next.ticket), id, true);
+				}
 			}
 			if (!previous || next.confirmed) { next.order = ++this.order; }
 			next.lastSequence = sequence;
@@ -400,6 +409,7 @@ export class Freshness {
 		if (input) {
 			this.inputs.update(id, false, input);
 			this.bases.delete(id);
+			link(this.completedRoutes, routeKey(input.ticket), id, false);
 		}
 		if (sequence !== undefined) { this.removedAt.set(id, sequence); }
 	}
@@ -436,8 +446,40 @@ export class Freshness {
 	}
 
 	get(id: string, skip = false) { return (skip ? this.skipped : this.bases).get(id); }
+	routePairs(key: string, source: string, kind: string, rule: string): Iterable<string> {
+		const route = JSON.stringify([key, source, kind, rule]);
+		return new Set([...(this.completedRoutes.get(route) ?? []), ...(this.routes.get(route) ?? [])]);
+	}
+	/** Visit the rule routes being toggled; unrelated BSL results are never walked on a checkbox click. */
+	*settingsEntries(key: string, rules: ReadonlySet<string>, otherMetadata = false, skip = false): IterableIterator<[string, Basis]> {
+		const routes = skip ? this.routes : this.completedRoutes;
+		const table = skip ? this.skipped : this.bases;
+		for (const [route, ids] of routes) {
+			const [project, , kind, rule] = JSON.parse(route) as string[];
+			if (project !== key || !rules.has(rule) && !(otherMetadata && kind === 'metadata')) { continue; }
+			for (const id of ids) { yield [id, table.get(id)!]; }
+		}
+	}
+	setEvidence(key: string, id: string, next?: RuleEvidenceSetting) {
+		const name = configKey(key, id), old = this.evidence.get(name);
+		if (next) { this.evidence.set(name, next); }
+		return old;
+	}
+	evidenceFor(key: string, id: string) { return this.evidence.get(configKey(key, id)); }
+	mayReuse(b: Basis): boolean {
+		const t = b.ticket, enabled = this.evidenceFor(t.projectKey, t.ruleId);
+		const scope = this.checkScope(t.projectKey);
+		return !!enabled?.enabled && enabled.reusable && b.confirmed && !b.stale && b.observed && !!t.sourceVersion &&
+			this.environment.current(t) && this.definitionCurrent(t.ruleId, t.ruleDefinitionRevision) &&
+			t.projectGeneration === this.projectGeneration(t.projectKey) &&
+			this.sources.snapshot(t.projectKey).current(t.target.sourceKey, t.sourceScopeGeneration) &&
+			!scope.error && (scope.mode === 'all' || !!scope.changed?.allows(t.target)) &&
+			!this.isDirtyFile(b.uris.target) && this.targetGenerationForKey(b.uris.target) === t.sourceGeneration &&
+			!this.dependenciesChanged(t, canonicalFileUri) &&
+			!t.dependencies.some(dep => dep.inventory && this.pendingSources.has(canonicalFileUri(dep.uri)));
+	}
 	hasSkip(id: string) { return this.skipped.has(id); }
-	currentSkip(id: string) { return this.skipped.get(id)?.stale === false; }
+	currentSkip(id: string) { const b = this.skipped.get(id); return !!b && !b.stale && !b.hidden; }
 	entries() { return this.bases.entries(); }
 	skips() { return this.skipped.entries(); }
 	scopes() { return this.checkScopes.entries(); }
@@ -590,6 +632,8 @@ export class Freshness {
 
 	removeProject(key: string): void {
 		this.bumpProject(key);
+		for (const id of this.evidence.keys()) { if (JSON.parse(id)[0] === key) { this.evidence.delete(id); } }
+		this.environment.forget(key);
 		this.publish?.({ type: 'remove', key, project: true });
 		for (const [uri, projects] of this.active) {
 			projects.delete(key);
@@ -617,14 +661,14 @@ export class Freshness {
 		for (const key of this.settings.keys()) {
 			if (JSON.parse(key)[1] !== ruleId) { continue; }
 			this.settingsEpoch.set(key, (this.settingsEpoch.get(key) ?? 0) + 1);
-			if (removed) { this.settings.delete(key); }
+			if (removed) { this.settings.delete(key); this.evidence.delete(key); }
 		}
 	}
 
 	dispose(): void {
 		this.disposed = true;
 		this.inputs.clear();
-		this.bases.clear(); this.skipped.clear(); this.routes.clear();
+		this.evidence.clear(); this.completedRoutes.clear(); this.bases.clear(); this.skipped.clear(); this.routes.clear();
 		this.generation.clear(); this.preservedTargetGeneration.clear(); this.projectEpoch.clear();
 		this.active.clear(); this.dirtyFiles.clear();
 		this.pendingSources.clear(); this.dirtyKinds.clear(); this.deferred.clear();

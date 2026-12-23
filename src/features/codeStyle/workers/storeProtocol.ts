@@ -45,9 +45,9 @@ export class StoreLink {
 	}
 }
 
-export type StoreRead = 'scanPairsCurrent' | 'metadataSlice' | 'getIssueTreeSummary' | 'getIssueTreeFiles' | 'getIssueTreeFile' | 'getIssueTreeIssues' |
+export type StoreRead = 'planSettingsRoutes' | 'selectMissingBatch' | 'shouldKeepWatch' | 'scanPairsCurrent' | 'metadataSlice' | 'getIssueTreeSummary' | 'getIssueTreeFiles' | 'getIssueTreeFile' | 'getIssueTreeIssues' |
 	'getIssues' | 'getPairStates' | 'getTarget' | 'query' | 'changedVersionUris' | 'resultRevision' | 'coverageErrors';
-export type StoreUpdate = 'applySourceScope' | 'setRuleRevisions' | 'removeRule' | 'removeProject' | 'bumpInventory' |
+export type StoreUpdate = 'invalidateReuseInputs' | 'forgetReusedTarget' | 'applySourceScope' | 'setRuleRevisions' | 'removeRule' | 'removeProject' | 'bumpInventory' |
 	'setDirtyKind' | 'setDirtyFile' | 'invalidateDescriptor' | 'invalidateUri' | 'invalidateInventory' | 'removeUri' |
 	'removeDirectory' | 'invalidateFileCoverage' | 'invalidateSourceCoverage' | 'invalidateMetadataFile' |
 	'applyCoverageInventory' | 'confirmCoverageResolution' | 'reconcileFull' | 'invalidateBslRetryInput' | 'recordScan';

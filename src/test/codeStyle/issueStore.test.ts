@@ -112,6 +112,65 @@ suite('Code Style: хранилище', () => {
 		});
 	}
 
+	test('#96: OFF/ON восстанавливает только подтверждённые пары, не создавая нового выполнения', async () => {
+		const { store, project: { key } } = e;
+		const evidence = (enabled: boolean) => ({ enabled, semanticRevision: 'same-options', reusable: true });
+		const set = (enabled: boolean) => store.setRuleRevisions(key, { 'test-a': enabled ? 'r1' : 'off' }, false, { 'test-a': evidence(enabled) });
+		set(true);
+		const t = await e.ticket();
+		assert.ok(await store.commit(t, []));
+		set(false);
+		assert.equal(store.getPairStates({ status: 'current' }).length, 0);
+		assert.ok(store.shouldKeepWatch(key));
+		set(true);
+		assert.equal(await store.commit(t, []), false, 'An old ON ticket is never revived');
+		const target = { target: t.target, ruleIds: ['test-a', 'test-b'], observable: true };
+		assert.deepStrictEqual(store.selectMissingBatch(key, 'next', [target]), [['test-b']]);
+		assert.deepStrictEqual(store.getPairStates({ status: 'current' }).map(p => p.ruleId), ['test-a']);
+		const pair = { ruleId: 'test-a', targetKey: t.target.targetKey, status: 'completed' as const };
+		assert.equal(store.scanPairsCurrent(key, t.sequence + 1, [pair]), false, 'No fake commit');
+		assert.equal(store.scanPairsCurrent(key, t.sequence + 1, [pair], 'next'), true);
+		store.invalidateUri(t.target.uri);
+		assert.equal(store.scanPairsCurrent(key, t.sequence + 1, [pair], 'next'), false);
+		store.releaseReuse('next');
+	});
+
+	test('#96: подтверждённый пустой маршрут не требует обхода; смена среды отзывает именно маршрут', () => {
+		const { project: { key }, store, target: { sourceKey } } = e;
+		const ruleId = 'test-a', kind = 'metadata' as const;
+		const set = (enabled: boolean) => store.setRuleRevisions(key, { [ruleId]: enabled ? 'r1' : 'off' }, false,
+			{ [ruleId]: { enabled, reusable: true, semanticRevision: 'same-options' } });
+		set(true);
+		store.applyCoverageInventory({ projectKey: key, sourceKey, kind, ruleId, projectGeneration: 0, inventoryGeneration: 0,
+			sourceGeneration: 0, ruleEpoch: 0, ruleDefinitionRevision: 1, ruleRevision: 'r1', sequence: 1,
+			observedAt: store.resultRevision(key) }, true, new Set());
+		set(false);
+		assert.equal(store.shouldKeepWatch(key), true);
+		set(true);
+		const routes = [{ sourceKey, ruleId, kind, observable: true }];
+		assert.deepStrictEqual(store.planSettingsRoutes(key, 'toggle', routes), [true]);
+		assert.deepStrictEqual(store.getPairStates(), [], 'No fake completed pair in an empty route');
+		store.invalidateReuseInputs(key, 'metadataEnvironment');
+		assert.equal(store.scanPairsCurrent(key, 2, [], 'toggle'), false);
+		assert.deepStrictEqual(store.planSettingsRoutes(key, 'later', routes), [false]);
+	});
+
+	test('#96: смена MD-Sparrow не отзывает BSL-правило, не читавшее метаданные', async () => {
+		const { store, project: { key } } = e;
+		const ruleIds = ['test-a', 'test-b'];
+		const evidence = Object.fromEntries(ruleIds.map(id => [id, { enabled: true, semanticRevision: 'same', reusable: true }]));
+		store.setRuleRevisions(key, { 'test-a': 'r1', 'test-b': 'r1' }, false, evidence);
+		const a = await e.ticket(), b = await e.ticket(1, 'test-b');
+		assert.ok(await store.commit({ ...a, metadataRead: false }, []));
+		assert.ok(await store.commit({ ...b, metadataRead: true }, [e.issue('one', 'test-b')]));
+		store.invalidateReuseInputs(key, 'metadataEnvironment');
+		assert.deepStrictEqual(store.getPairStates({ status: 'current' }).map(p => p.ruleId), ['test-a']);
+		assert.deepStrictEqual(store.selectMissingBatch(key, 'after-jar', [{ target: a.target, ruleIds, observable: true }]), [['test-b']]);
+		assert.equal(await store.commit({ ...b, metadataRead: true }, []), false);
+		store.invalidateReuseInputs(key, 'encoding', [e.dir]);
+		assert.deepStrictEqual(store.selectMissingBatch(key, 'after-encoding', [{ target: a.target, ruleIds, observable: true }]), [ruleIds]);
+	});
+
 	async function observed() {
 		const { store, project, target } = e;
 		const source = sourceRoots(project)[0];

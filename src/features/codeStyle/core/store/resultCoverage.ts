@@ -14,6 +14,7 @@ interface CoverageUnit {
 	readonly ruleId: string;
 	readonly files: Map<string, FileGap>;
 	full?: CoverageProof;
+	routeChange?: number;
 	blockedAt: number;
 	inventoryError?: { readonly sequence: number; readonly error: CodeStyleError };
 }
@@ -24,7 +25,7 @@ interface ProjectCoverage {
 	resolution?: { readonly sequence: number; readonly error?: CodeStyleError };
 }
 
-type CoverageProof = Pick<CoverageRoute, 'sourceGeneration' | 'ruleEpoch' | 'ruleDefinitionRevision' | 'sequence'>;
+type CoverageProof = Pick<CoverageRoute, 'sourceGeneration' | 'ruleEpoch' | 'ruleDefinitionRevision' | 'sequence'> & { targets: number };
 
 const unitKey = (sourceKey: string, kind: SourceKind, ruleId: string): string => JSON.stringify([sourceKey, kind, ruleId]);
 
@@ -49,6 +50,28 @@ export class ResultCoverage {
 	}
 	revision(key: string): number { return this.projects.get(key)?.revision ?? 0; }
 	touch(key: string): number { return ++this.project(key).revision; }
+	proof(key: string, sourceKey: string, kind: SourceKind, ruleId: string) {
+		const unit = this.projects.get(key)?.units.get(unitKey(sourceKey, kind, ruleId));
+		return unit && !unit.files.size && !unit.inventoryError ? unit.full : undefined;
+	}
+	stamp(key: string, sourceKey: string, kind: SourceKind, ruleId: string) {
+		return this.projects.get(key)?.units.get(unitKey(sourceKey, kind, ruleId))?.routeChange ?? 0;
+	}
+	rulesFor(key: string, sourceKey: string, kind: SourceKind) {
+		return [...this.projects.get(key)?.units.values() ?? []]
+			.filter(u => u.sourceKey === sourceKey && u.kind === kind).map(u => u.ruleId);
+	}
+	projectKeys() { return this.projects.keys(); }
+	hasFull(key: string) { return [...this.projects.get(key)?.units.values() ?? []].some(u => !!u.full && !u.files.size && !u.inventoryError); }
+	admit(key: string, sourceKey: string, kind: SourceKind, ruleId: string, epoch: number) {
+		const proof = this.proof(key, sourceKey, kind, ruleId);
+		if (proof && proof.ruleEpoch !== epoch) {
+			const unit = this.projects.get(key)!.units.get(unitKey(sourceKey, kind, ruleId))!;
+			unit.full = { ...proof, ruleEpoch: epoch };
+			return true;
+		}
+		return false;
+	}
 	resolutionError(key: string): CodeStyleError | undefined { return this.projects.get(key)?.resolution?.error; }
 	confirmResolution(key: string, sequence: number, error?: CodeStyleError): void {
 		const project = this.project(key);
@@ -94,7 +117,7 @@ export class ResultCoverage {
 		let blockedAt: number | undefined;
 		for (const unit of project.units.values()) {
 			if (affected(unit)) {
-				unit.blockedAt = blockedAt ??= this.touch(key);
+				unit.routeChange = unit.blockedAt = blockedAt ??= this.touch(key);
 				unit.full = undefined;
 				if (error) { unit.inventoryError = { sequence: 0, error: { ...error, sourceKey: unit.sourceKey, sourceKind: unit.kind } }; }
 			}
@@ -104,6 +127,7 @@ export class ResultCoverage {
 		for (const unit of this.project(key).units.values()) {
 			if (unit.sourceKey === sourceKey && unit.kind === kind) {
 				unit.files.delete(uri);
+				unit.routeChange = this.revision(key) + 1;
 			}
 		}
 		this.touch(key);
@@ -113,7 +137,7 @@ export class ResultCoverage {
 		const unit = this.unit(key, sourceKey, kind, ruleId);
 		const previous = unit.files.get(uri);
 		if (previous && preserveError) { return; }
-		unit.files.set(uri, { changedAt: this.touch(key), error });
+		unit.files.set(uri, { changedAt: unit.routeChange = this.touch(key), error });
 	}
 	pairSequence(key: string, sourceKey: string, kind: SourceKind, ruleId: string, uri: string): number {
 		const unit = this.projects.get(key)?.units.get(unitKey(sourceKey, kind, ruleId));
@@ -149,7 +173,7 @@ export class ResultCoverage {
 		const { sourceGeneration, ruleEpoch, ruleDefinitionRevision } = route;
 		let changed = unit.full === undefined || unit.full.sourceGeneration !== sourceGeneration ||
 			unit.full.ruleEpoch !== ruleEpoch || unit.full.ruleDefinitionRevision !== ruleDefinitionRevision || unit.inventoryError !== undefined;
-		unit.full = { sourceGeneration, ruleEpoch, ruleDefinitionRevision, sequence };
+		unit.full = { sourceGeneration, ruleEpoch, ruleDefinitionRevision, sequence, targets: targets.size };
 		unit.inventoryError = undefined;
 		for (const [uri, gap] of unit.files) {
 			if (!targets.has(uri) && gap.changedAt <= observedAt && (gap.sequence ?? 0) <= sequence) {

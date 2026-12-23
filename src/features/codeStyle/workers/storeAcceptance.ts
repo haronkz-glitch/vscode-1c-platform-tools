@@ -35,6 +35,7 @@ export function accept(store: IssueStore, pending: Pending): Promise<CommitResul
 	const { project, target, runId } = task;
 	const files = new Map(inputs.files);
 	const pairs = [...local];
+	const metadataReaders = new Map<string, boolean>();
 	if (task.rules.length) {
 		requireFact(assigned && packet);
 		const { generation, workerInstanceId, taskId } = assigned;
@@ -72,6 +73,8 @@ export function accept(store: IssueStore, pending: Pending): Promise<CommitResul
 		for (const pair of result.pairs) {
 			const projections: ListProjection[] = [], dependencies: Dependency[] = [];
 			const { ruleId, status, sourceVersion, issues, checkedPropertyKeys, unchecked, unverifiedPropertyKeys, error } = pair;
+			metadataReaders.set(ruleId, target.sourceKind === 'metadata' || !!(pair.usedCommonModuleFlags ||
+				pair.usedMetadataReads?.length || pair.usedQueryReads?.length || pair.usedRoleUris?.length || packet.dataRules?.includes(ruleId)));
 			try {
 				if (pending.failed && (packet.dataRules?.includes(ruleId) || pair.usedCommonModuleFlags ||
 					pair.usedMetadataReads?.length || pair.usedQueryReads?.length || pair.usedRoleUris?.length ||
@@ -134,7 +137,7 @@ export function accept(store: IssueStore, pending: Pending): Promise<CommitResul
 		const inputProof = recordInputs({ project, runId, sequence: ticket.sequence }, target, { ...inputs, files });
 		const sourceVersion = pair?.sourceVersion || (pair?.status === 'skipped' && target.sourceKind === 'bsl' ? target.sourceVersion : '') || '';
 		return { ...pair, status: pair?.status ?? 'cancelled', issues: pair?.issues ?? [],
-			ticket: { ...ticket, target, project, inputProof, cancellation, sourceVersion,
+			ticket: { ...ticket, target, project, inputProof, cancellation, sourceVersion, metadataRead: metadataReaders.get(ticket.ruleId),
 				dependencies: pair?.dependencies ?? [], projections: pair?.projections } };
 	});
 	return target.sourceKind === 'bsl' ? store.commitTarget(entries) : store.commitMetadata(entries);

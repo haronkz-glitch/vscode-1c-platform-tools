@@ -152,11 +152,12 @@ export function finishScan(store: IssueStore, ledger: ScanLedger, fence: ScanFen
 			collect(store, target, results, applicable, rejected, totals, sequence, target.sourceKind === 'bsl');
 		}
 	}
-	let inventoryCurrent = outcome.inventoryCurrent;
-	for (const input of reconcile) {
+	const heldCurrent = store.collectReused(scan.projectKey, scan.runId, applicable, rejected, totals);
+	let inventoryCurrent = outcome.inventoryCurrent && heldCurrent;
+	for (const input of heldCurrent ? reconcile : []) {
 		if (!store.reconcileFull({ ...input, applicablePairs: applicable })) { inventoryCurrent = false; }
 	}
-	for (const input of coverage) { applyCoverage(store, input, rejected); }
+	for (const input of coverage) { applyCoverage(store, heldCurrent ? input : { ...input, reconciled: false }, rejected); }
 	const { pairs, errors, checkedTargets, issues } = totals;
 	pairs.sort((a, b) => compareText(a.targetKey, b.targetKey) || compareText(a.ruleId, b.ruleId));
 	const status = scanOutcome(pairs, errors, { ...outcome, inventoryCurrent, checkedTargets: checkedTargets.size });

@@ -151,6 +151,7 @@ export function serveStore() {
 			}
 			switch (type) {
 				case 'connect': connect(msg.peer, msg.port); return;
+				case 'releaseReuse': store.releaseReuse(msg.runId); return;
 				case 'initial':
 					for (const [key, dirs] of msg.directories) { directories.set(key, dirs); }
 					for (const [key, clock] of msg.clocks ?? []) { barriers.set(key, { clock, applied: msg.applied?.get(key) ?? 0 }); }
@@ -166,7 +167,7 @@ export function serveStore() {
 				case 'fence': {
 					const { runId } = msg.input.scan;
 					const scan = finishScan(store, drains.get(runId) ?? new Map(), msg.input);
-					value = { scan, revision: store.resultRevision(key) };
+					value = { scan, revision: store.resultRevision(key), reuse: store.hasReuse(runId) };
 					drains.delete(runId);
 					break;
 				}

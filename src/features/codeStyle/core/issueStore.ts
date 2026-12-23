@@ -1,6 +1,7 @@
 import { Signal } from './store/signal';
 import type * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
+import { sameOrUnder } from '../../../shared/projectLayout';
 import { filePath } from '../sources/project/sourcePaths';
 import { canonicalFileUri, compareText, originalBslUris, targetKeyOfPathKey, keyOfPath } from './identity';
 import { freezeSnapshot } from './sourceVersion';
@@ -11,6 +12,8 @@ import { pairKey, type AffectedPair, type Basis, type CommitEntry, type CommitRe
 import { confirmedInputs } from '../sources/freshness/inputs';
 import { InputObservations } from './store/inputObservations';
 import { Freshness, type Observe, readProjectSnapshot, registerProjectSnapshot } from './store/freshness';
+import { PairReuse, type ReuseRoute, type ReuseTarget, type RuleEvidenceSetting, type ReuseInputChange } from './store/pairReuse';
+import type { Totals } from './store/scanLedger';
 import { Results, Changes, copyUnchecked } from './store/results';
 import { gitCoverage, isGitError } from './gitCoverage';
 import { gitBranch, type CheckScope } from './checkScope';
@@ -37,6 +40,7 @@ function affectedPair({ projectKey, ruleId, target }: Pick<CommitTicket, 'projec
 export class IssueStore implements vscode.Disposable {
 	private readonly freshness: Freshness;
 	private readonly results: Results;
+	private readonly reuse: PairReuse;
 	private readonly emitter = new Signal<StoreChange>();
 	private readonly dependencyChanged = new Signal<readonly AffectedPair[]>();
 	private readonly problems = new Signal<readonly string[]>();
@@ -70,6 +74,51 @@ export class IssueStore implements vscode.Disposable {
 			ruleCurrent: (scan, id) => scan.ruleEpochs?.[id] === fresh.ruleGeneration(scan.projectKey, id) &&
 				fresh.revisionCurrent(scan.projectKey, id, scan.ruleRevisions?.[id]),
 		});
+		this.reuse = new PairReuse(fresh, this.results, changes => {
+			if (!changes.projects.size) { return; }
+			for (const key of changes.projects) { this.coverage.touch(key); this.notify(this.readiness, key); }
+			this.publish('settings', changes);
+		});
+	}
+
+	planSettingsRoutes(key: string, runId: string, routes: readonly ReuseRoute[]) { return this.reuse.routes(key, runId, routes); }
+	selectMissingBatch(key: string, runId: string, batch: readonly ReuseTarget[]) { return this.reuse.batch(key, runId, batch); }
+	forgetReusedTarget(key: string, runId: string, targetKey: string) { this.reuse.forgetTarget(key, runId, targetKey); }
+	releaseReuse(runId: string) { this.reuse.release(runId); }
+	hasReuse(runId: string) { return this.reuse.has(runId); }
+	collectReused(key: string, runId: string, applicable: Set<string>, rejected: Map<string, Set<string>>, totals: Totals) {
+		return this.reuse.collect(key, runId, applicable, rejected, totals);
+	}
+	shouldKeepWatch(key: string) {
+		if (this.coverage.hasFull(key)) { return true; }
+		for (const all of [this.freshness.entries(), this.freshness.skips()]) {
+			for (const [, b] of all) {
+				if (b.ticket.projectKey === key && b.confirmed && !b.stale && this.freshness.evidenceFor(key, b.ticket.ruleId)?.reusable) { return true; }
+			}
+		}
+		return false;
+	}
+	invalidateReuseInputs(key: string, reason: ReuseInputChange, roots?: readonly string[]) {
+		const fresh = this.freshness, changes = new Changes();
+		fresh.environment.change(key, reason, roots);
+		for (const skip of [false, true]) {
+			for (const [id, b] of skip ? fresh.skips() : fresh.entries()) {
+				if (!b.stale && (!key || key === b.ticket.projectKey) && !fresh.environment.current(b.ticket)) {
+					changes.include(b);
+					this.markStale(id, b, changes, skip);
+				}
+			}
+		}
+		// Empty inventories have no pairs to revoke: their route still depends on the source environment.
+		for (const project of key ? [key] : this.coverage.projectKeys()) {
+			const before = this.resultRevision(project);
+			this.coverage.blockUnits(project, u => {
+				if (reason === 'metadataEnvironment' && u.kind !== 'metadata' || reason === 'encoding' && u.kind !== 'bsl') { return false; }
+				return !roots || roots.some(root => sameOrUnder(u.sourceKey.slice(u.sourceKey.lastIndexOf('|') + 1), root));
+			});
+			this.coverageChanged(project, before);
+		}
+		if (changes.projects.size) { this.publish('invalidate', changes); }
 	}
 
 	importFacts(state: ReturnType<Freshness['exportFacts']>) { this.freshness.importFacts(state); }
@@ -190,7 +239,9 @@ export class IssueStore implements vscode.Disposable {
 	}
 	invalidateFileCoverage(projectKey: string, sourceKey: string, kind: SourceKind, uri: string,
 		change: 'changed' | 'deleted' | 'dirty', error?: CodeStyleError, ruleIds: readonly string[] = []): void {
-		if (this.disposed || !ruleIds.length) { return; }
+		if (this.disposed) { return; }
+		ruleIds = [...new Set([...ruleIds, ...this.coverage.rulesFor(projectKey, sourceKey, kind)])];
+		if (!ruleIds.length) { return; }
 		uri = canonicalFileUri(uri);
 		if (change === 'deleted') {
 			this.coverage.forgetFiles(projectKey, sourceKey, kind, uri);
@@ -357,11 +408,13 @@ export class IssueStore implements vscode.Disposable {
 		else { this.coverageChanged(projectKey, before); }
 	}
 
-	scanPairsCurrent(key: string, sequence: number, pairs: Pick<ScanResult['pairs'][number], 'targetKey' | 'ruleId' | 'status'>[]) {
+	scanPairsCurrent(key: string, sequence: number, pairs: Pick<ScanResult['pairs'][number], 'targetKey' | 'ruleId' | 'status'>[], runId?: string) {
+		if (runId && !this.reuse.routesCurrent(key, runId)) { return false; }
 		return pairs.every(({ targetKey, ruleId, status }) => {
 			if (status !== 'completed' && status !== 'skipped') { return true; }
 			const basis = this.freshness.get(pairKey(key, ruleId, targetKey), status === 'skipped');
-			return basis?.lastSequence === sequence && basis.confirmed && !basis.stale;
+			return (basis?.lastSequence === sequence && basis.confirmed && !basis.stale && !basis.hidden) ||
+				this.reuse.pairCurrent(runId, pairKey(key, ruleId, targetKey));
 		});
 	}
 
@@ -561,27 +614,42 @@ export class IssueStore implements vscode.Disposable {
 		this.freshness.remove(id, sequence);
 	}
 
-	setRuleRevisions(projectKey: string, revisions: Readonly<Record<string, string | undefined>>, refreshBadges = true): readonly string[] {
+	setRuleRevisions(projectKey: string, revisions: Readonly<Record<string, string | undefined>>, refreshBadges = true,
+		evidence?: Readonly<Record<string, RuleEvidenceSetting>>): readonly string[] {
 		if (this.disposed) { return []; }
-		const { rules, apply } = this.freshness.prepareSettings(projectKey, revisions);
+		const { rules, accepted, apply } = this.freshness.prepareSettings(projectKey, revisions);
+		const toggles = new Set<string>();
+		for (const [id] of accepted) {
+			const next = evidence?.[id], old = this.freshness.setEvidence(projectKey, id, next);
+			if (old && next && old.reusable && next.reusable && old.semanticRevision === next.semanticRevision && old.enabled !== next.enabled) {
+				toggles.add(id);
+			}
+		}
 		if (!rules.size) { apply(); return []; }
 		const changes = new Changes();
 		const changed = [...rules];
 		const selected: [string, Basis][] = [];
-		for (const [id, pair] of this.freshness.entries()) {
+		for (const [id, pair] of this.freshness.settingsEntries(projectKey, rules, refreshBadges && !!this.appliesToTarget)) {
 			if (pair.ticket.projectKey !== projectKey || pair.stale) { continue; }
 			if (rules.has(pair.ticket.ruleId)) {
 				selected.push([id, pair]);
-				changes.include(pair);
 			} else if (refreshBadges && pair.ticket.target.sourceKind === 'metadata' && !changes.uris.has(pair.uris.target) &&
 				changed.some(id => this.appliesToTarget?.(id, pair.ticket.target))) {
 				changes.uris.add(pair.uris.target);
 			}
 		}
 		apply();
-		for (const [id, pair] of selected) { this.markStale(id, pair, changes); }
-		this.coverage.removeUnits(projectKey, unit => rules.has(unit.ruleId));
-		this.freshness.removeSkipped(({ ticket }) => ticket.projectKey === projectKey && rules.has(ticket.ruleId));
+		for (const [id, pair] of selected) {
+			const ruleId = pair.ticket.ruleId;
+			if (!toggles.has(ruleId)) { this.markStale(id, pair, changes); }
+			else if (!evidence![ruleId].enabled) { this.results.visibility(id, pair, true, changes); }
+		}
+		for (const [id, b] of this.freshness.settingsEntries(projectKey, rules, false, true)) {
+			if (!toggles.has(b.ticket.ruleId)) { this.freshness.forgetSkip(id); }
+			else if (!evidence![b.ticket.ruleId].enabled) { b.hidden = true; }
+		}
+		this.coverage.removeUnits(projectKey, unit => rules.has(unit.ruleId) && !toggles.has(unit.ruleId));
+		if (toggles.size) { this.coverage.touch(projectKey); }
 		if (changes.uris.size) {
 			changes.projects.add(projectKey);
 			changes.rules.clear();
@@ -827,6 +895,7 @@ export class IssueStore implements vscode.Disposable {
 	dispose(): void {
 		if (this.disposed) { return; }
 		this.disposed = true;
+		this.reuse.dispose();
 		this.results.dispose();
 		this.freshness.dispose();
 		this.emitter.dispose();

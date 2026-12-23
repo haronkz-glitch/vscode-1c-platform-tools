@@ -247,16 +247,25 @@ export class StoreClient {
 			revision?: string; answer?: import('../actions/types').ActionResult;
 		}>({ type: 'inspect', key, facts, revision, page }, timeout);
 	}
+	planSettingsRoutes(...args: Parameters<IssueStore['planSettingsRoutes']>) { return this.read(args[0], 'planSettingsRoutes', ...args); }
+	selectMissingBatch(...args: Parameters<IssueStore['selectMissingBatch']>) { return this.read(args[0], 'selectMissingBatch', ...args); }
+	shouldKeepWatch(key: string) { return this.read(key, 'shouldKeepWatch', key); }
+	invalidateReuseInputs(...args: Parameters<IssueStore['invalidateReuseInputs']>) {
+		this.facts.environment.change(...args);
+		this.fact(args[0], 'invalidateReuseInputs', ...args);
+	}
+	forgetReusedTarget(...args: Parameters<IssueStore['forgetReusedTarget']>) { this.fact(args[0], 'forgetReusedTarget', ...args); }
+	releaseReuse(runId: string) { if (this.available) { this.post({ type: 'releaseReuse', runId }); } }
 	async fence(input: import('../core/store/scanLedger').ScanFence, sequence: number) {
 		const key = input.scan.projectKey, generation = this.storeGeneration;
 		const version = this.version(key);
-		const { scan, revision } = await this.request<{ scan: ScanResult; revision: number }>({ type: 'fence', key, input });
+		const { scan, revision, reuse } = await this.request<{ scan: ScanResult; revision: number; reuse: boolean }>({ type: 'fence', key, input });
 		if (generation !== this.storeGeneration) { throw unavailable(); }
 		if (version === this.version(key)) { return scan; }
 		// An unrelated notification can race the reply without changing the applied result.
-		const unchanged = await this.read(key, 'resultRevision', key) === revision ||
+		const unchanged = !reuse && await this.read(key, 'resultRevision', key) === revision ||
 			await this.read(key, 'scanPairsCurrent', key, sequence,
-				scan.pairs.map(({ targetKey, ruleId, status }) => ({ targetKey, ruleId, status })));
+				scan.pairs.map(({ targetKey, ruleId, status }) => ({ targetKey, ruleId, status })), input.scan.runId);
 		if (generation !== this.storeGeneration) { throw unavailable(); }
 		const inventoryCurrent = scan.requested.mode === 'partial' || scan.inventoryEpoch === this.inventoryRevision(key);
 		return unchanged && inventoryCurrent ? this.currentScan(scan) :
@@ -324,10 +333,11 @@ export class StoreClient {
 		return delta;
 	}
 	setRuleRevisions(...args: Parameters<IssueStore['setRuleRevisions']>) {
-		const [key, revisions, refresh] = args;
+		const [key, revisions, refresh, evidence] = args;
 		const { accepted, rules, apply } = this.facts.prepareSettings(key, revisions);
 		apply();
-		this.fact(key, 'setRuleRevisions', key, Object.fromEntries(accepted), refresh);
+		for (const [id] of accepted) { this.facts.setEvidence(key, id, evidence?.[id]); }
+		this.fact(key, 'setRuleRevisions', key, Object.fromEntries(accepted), refresh, evidence);
 		if (rules.size) { this.invalidated.fire({ projectKey: key, ruleIds: rules }); }
 		return [...rules];
 	}
