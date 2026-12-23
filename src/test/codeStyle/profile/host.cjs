@@ -16,6 +16,7 @@ const { cfg, rules, meta, worker, dispatcher, root, workers: cfgWorkers } = JSON
 const now = () => process.hrtime.bigint();
 const hash = () => createHash('sha256');
 const pass = meta.hot ? 2 : 1;
+const hashInput = meta.javaLanes && path.join(dir, 'hash-input');
 
 function digest(name, rows) {
 	const sha = hash();
@@ -25,9 +26,10 @@ function digest(name, rows) {
 		const bytes = Buffer.from(JSON.stringify(rows.slice(i, i + 5000)));
 		sha.update(bytes);
 		const file = name + pass + '-' + i + '.json';
-		if (cfg.exports74 && (!files.delete(file) || !bytes.equals(fs.readFileSync(path.join(cfg.exports74, file))))) identical = false;
+		if (cfg.exports74 && (!files.delete(file) || !bytes.equals(fs.readFileSync(path.join(cfg.exports74, file))))) { identical = false; }
+		if (hashInput) { fs.writeFileSync(path.join(hashInput, file), bytes); }
 	}
-	const canonicalSha256 = meta.javaLanes || meta.mode === 'compare' || meta.mode === 'pair'
+	const canonicalSha256 = meta.mode === 'compare' || meta.mode === 'pair'
 		? require('./comparison.cjs').canonicalDigest(rows) : undefined;
 	return { canonicalSha256, count: rows.length, sha256: sha.digest('hex'), identical: files.size ? false : identical };
 }
@@ -82,7 +84,7 @@ exports.run = async () => {
 		return matches[0];
 	});
 	const fingerprint = () => require('./comparison.cjs').corpusDigest(selected.map(source => source.root));
-	if (meta.javaLanes || meta.mode === 'compare' || meta.mode === 'pair') meta.corpusSha256 = fingerprint();
+	if (meta.javaLanes || meta.mode === 'compare' || meta.mode === 'pair') { meta.corpusSha256 = fingerprint(); }
 	const storage = vscode.Uri.file(path.join(dir, 'storage'));
 	fs.mkdirSync(storage.fsPath);
 	assert.deepEqual(fs.readdirSync(storage.fsPath), []);
@@ -103,7 +105,7 @@ exports.run = async () => {
 	assert.equal(pool.slots.length, workers);
 	let start, first, end;
 	const subscription = service.onDidChangeIssues(event => {
-		if (!first && event.reason === 'commit' && event.issueBuckets.length) first = now();
+		if (!first && event.reason === 'commit' && event.issueBuckets.length) { first = now(); }
 	});
 	try {
 		const loader = new UserRuleLoader(new UserRuleStorage(storage), service);
@@ -155,23 +157,31 @@ exports.run = async () => {
 				issues: digest('issues', (await service.getIssues({ projectKey: project.key }, { includeScans: false })).issues) };
 			first = undefined;
 		}
-		if (probe) await probe.start(service, vscode, workers);
+		if (probe) { await probe.start(service, vscode, workers); }
+		console.log('Profile: starting scanProject');
 		start = now();
 		const scan = await service.scanProject(project.root);
 		end = now();
-		if (probe) meta.diagnostics = await probe.stop();
-		const issues = (await service.getIssues({ projectKey: project.key }, { includeScans: false })).issues;
+		console.log(`Profile: scanProject returned ${scan.status} (${scan.pairs.length} pairs)`);
+		if (probe) { meta.diagnostics = await probe.stop(); }
+		const issues = await service.store.getIssues({ projectKey: project.key, status: 'current' });
+		console.log(`Profile: read ${issues.length} issues from Store`);
 		const uncheckedDetails = scan.pairs.filter(pair => pair.unchecked?.length);
+		if (hashInput) { fs.mkdirSync(hashInput); }
 		const result = {
 			status: scan.status, errors: scan.errors.length, targets: scan.actualTargets.length,
 			unchecked: uncheckedDetails.length, errorDetails: scan.errors,
 			pairs: digest('allPairs', scan.pairs), issues: digest('issues', issues),
 			rules: scan.selectedRules.length, sources: scan.inventorySources.length, checkMode: scan.checkMode
 		};
-		if (meta.javaLanes || meta.mode === 'compare') assert.equal(fingerprint(), meta.corpusSha256, 'Corpus changed during measurement');
+		console.log('Profile: result data recorded');
+		if (meta.javaLanes || meta.mode === 'compare') { assert.equal(fingerprint(), meta.corpusSha256, 'Corpus changed during measurement'); }
 		fs.writeFileSync(path.join(dir, 'scan.json'), JSON.stringify({ ...meta, result, uncheckedDetails,
 			start: String(start), end: String(end), elapsedMs: Number(end - start) / 1e6,
 			firstMs: first && first <= end ? Number(first - start) / 1e6 : null }));
+	} catch (error) {
+		console.error('Profile failed:', error);
+		throw error;
 	} finally {
 		subscription.dispose();
 		probe?.dispose();

@@ -13,7 +13,7 @@ function observeHost() {
 	const timerWindows = [], events = [];
 	let observer, timer;
 	const append = entries => {
-		for (const entry of entries) events.push([entry.startTime, entry.duration, entry.detail?.kind ?? null]);
+		for (const entry of entries) { events.push([entry.startTime, entry.duration, entry.detail?.kind ?? null]); }
 	};
 	if (PerformanceObserver.supportedEntryTypes?.includes('gc')) {
 		try {
@@ -53,7 +53,7 @@ function observeHost() {
 }
 
 function phaseDiagnostics(raw, start, end) {
-	if (!raw) return { timer: null, gc: null };
+	if (!raw) { return { timer: null, gc: null }; }
 	const clip = ([a, b]) => [Math.max(start, a), Math.min(end, b)];
 	const samples = raw.timerWindows.filter(([due, at]) => due < end && (due >= start || at > start));
 	const windows = samples.map(([due, at]) => clip([due, Math.max(due, at)]));
@@ -66,8 +66,8 @@ function phaseDiagnostics(raw, start, end) {
 	let started = 0;
 	const gc = raw.gc?.flatMap(([relative, duration, kind]) => {
 		const begin = raw.clock.offsetMs + relative, finish = begin + duration;
-		if (begin >= end || finish <= start) return [];
-		if (begin >= start) started++;
+		if (begin >= end || finish <= start) { return []; }
+		if (begin >= start) { started++; }
 		const key = kind ?? 'unknown';
 		byKind[key] = (byKind[key] ?? 0) + 1;
 		return [clip([begin, finish])];

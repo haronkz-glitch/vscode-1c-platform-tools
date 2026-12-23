@@ -297,23 +297,28 @@ suite('Code Style: представление настроек', () => {
 		};
 	});
 
-	test('096 A1: последний клик учитывается после задержанной записи', async () => {
-		start();
-		const node = findRule('user');
-		const pending = deferred<void>();
-		const original = service.updateRuleSettings;
-		let n = 0;
-		service.updateRuleSettings = async (root, changes) => {
-			if (++n === 1) { await pending.promise; }
-			return original(root, changes);
-		};
-		const first = toggles(node, vscode.TreeItemCheckboxState.Checked);
-		const last = toggles(node, vscode.TreeItemCheckboxState.Unchecked);
-		pending.resolve();
-		await Promise.all([first, last]);
-		assert.deepEqual(writes.map(write => write.changes[0].patch.enabled), [true, false]);
-		assert.equal(states.get(a)?.settings?.rules.user.configuredEnabled, false);
-	});
+	for (const initial of [false, true]) {
+		test('096 A1: последний клик после задержанной записи, исходно ' + initial, async () => {
+			const state = states.get(a)!;
+			states.set(a, { ...state, settings: { ...state.settings!, rules: { ...state.settings!.rules,
+				user: { ...state.settings!.rules.user, ...enabled(initial) } } } });
+			start();
+			const node = findRule('user');
+			const pending = deferred<void>();
+			const original = service.updateRuleSettings;
+			let n = 0;
+			service.updateRuleSettings = async (root, changes) => {
+				if (++n === 1) { await pending.promise; }
+				return original(root, changes);
+			};
+			const first = toggles(node, initial ? vscode.TreeItemCheckboxState.Unchecked : vscode.TreeItemCheckboxState.Checked);
+			const last = toggles(node, initial ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked);
+			pending.resolve();
+			await Promise.all([first, last]);
+			assert.deepEqual(writes.map(write => write.changes[0].patch.enabled), [!initial, initial]);
+			assert.equal(states.get(a)?.settings?.rules.user.configuredEnabled, initial);
+		});
+	}
 
 	teardown(() => {
 		for (const disposable of [...subscriptions, projectsChanged, layoutChanged, currentChanged, settingsChanged, rulesChanged]) {

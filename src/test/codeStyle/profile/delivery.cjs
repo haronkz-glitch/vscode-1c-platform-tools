@@ -3,10 +3,10 @@ const { merge, overlap, stats } = require('./intervals.cjs');
 function stageCollector(windows = {}) {
 	const stages = new Map();
 	function add(name, a, b, reason = 'missingBoundary') {
-		if (!stages.has(name)) stages.set(name, { rows: [], incomplete: {} });
+		if (!stages.has(name)) { stages.set(name, { rows: [], incomplete: {} }); }
 		const { rows, incomplete } = stages.get(name);
-		if (a == null || b == null || b < a) {
-			const key = a != null && b != null ? 'invertedBoundary' : reason;
+		if ((a ?? null) === null || (b ?? null) === null || b < a) {
+			const key = (a ?? null) !== null && (b ?? null) !== null ? 'invertedBoundary' : reason;
 			incomplete[key] = (incomplete[key] ?? 0) + 1;
 		} else { rows.push([a, b]); }
 	}
@@ -29,7 +29,7 @@ function stageCollector(windows = {}) {
 }
 
 function messageStages({ send, sent, sendError, callback }) {
-	const complete = sent != null && callback != null;
+	const complete = (sent ?? null) !== null && (callback ?? null) !== null;
 	return {
 		post: [send, sent ?? sendError],
 		delivery: complete ? [sent, Math.max(sent, callback)] : [sent, callback],
@@ -39,17 +39,17 @@ function messageStages({ send, sent, sendError, callback }) {
 }
 
 function addMessage(add, name, message, reason) {
-	for (const [key, [a, b]] of Object.entries(messageStages(message))) add(name + '.' + key, a, b, reason);
+	for (const [key, [a, b]] of Object.entries(messageStages(message))) { add(name + '.' + key, a, b, reason); }
 }
 
 function requestStages(add, request) {
 	const { request: incoming = {}, response = {}, label } = request;
-	const outcome = request.duplicate ? 'ambiguous' : request.abandoned != null ? 'cancelled' :
-		incoming.sendError != null || response.sendError != null ? 'error' :
+	const outcome = request.duplicate ? 'ambiguous' : (request.abandoned ?? null) !== null ? 'cancelled' :
+		(incoming.sendError ?? null) !== null || (response.sendError ?? null) !== null ? 'error' :
 		request.settleDetail ?? request.suppressedDetail ?? response.sendDetail ?? 'unknown';
 	const reason = request.duplicate ? 'ambiguousIdentity' : outcome === 'cancelled' ? 'cancelled' :
-		incoming.sendError != null || response.sendError != null ? 'postMessageThrew' :
-		request.suppressed != null ? 'responseSuppressed' : 'missingBoundary';
+		(incoming.sendError ?? null) !== null || (response.sendError ?? null) !== null ? 'postMessageThrew' :
+		(request.suppressed ?? null) !== null ? 'responseSuppressed' : 'missingBoundary';
 	if (request.metadata) {
 		const [a, b] = messageStages(incoming).delivery;
 		add('source.metadata.request.delivery', request.duplicate ? null : a, request.duplicate ? null : b, reason);
@@ -65,7 +65,7 @@ function requestStages(add, request) {
 			['awaitOutcome', request.sourceReturn ?? request.sourceThrow, request.sourceOutcome],
 			['outcomeToSend', request.sourceOutcome, response.send],
 			['callbackToSettle', response.callback, request.settle]
-		]) capture(prefix + '.' + key, a, b);
+		]) { capture(prefix + '.' + key, a, b); }
 	}
 	return outcome;
 }

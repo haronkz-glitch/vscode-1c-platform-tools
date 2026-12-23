@@ -222,7 +222,7 @@ export class EventProjects implements vscode.Disposable {
 	}
 	private watch(known: KnownProject, wasWatching = !!(known.watchers || known.gitMarkers)): void {
 		const request = known.watchRequest = (known.watchRequest ?? 0) + 1;
-		known.uncertainRoots ??= uncertainWatchRoots(known.project);
+		known.uncertainRoots ??= uncertainWatchRoots(known.project.root, known.paths);
 		known.decodeSettings ??= new Map(known.paths.roots.map(({ root }) => [root, decoderSettings(root)]));
 		known.kinds = known.settings ? [...new Set(this.rules.select(known.settings).flatMap(rule => rule.sourceKinds))] : [];
 		this.watchDirty?.(known);
@@ -495,7 +495,7 @@ export class EventProjects implements vscode.Disposable {
 					if (affected.length) { this.store.invalidateReuseInputs(known.project.key, 'encoding', affected); }
 				}
 				if (excludesChanged) {
-					const next = uncertainWatchRoots(known.project), before = known.uncertainRoots ?? [];
+					const next = uncertainWatchRoots(known.project.root, known.paths), before = known.uncertainRoots ?? [];
 					const diff = [...new Set([...before.filter(r => !next.includes(r)), ...next.filter(r => !before.includes(r))])];
 					if (diff.length) { this.store.invalidateReuseInputs(known.project.key, 'watch', diff); }
 					known.uncertainRoots = next;

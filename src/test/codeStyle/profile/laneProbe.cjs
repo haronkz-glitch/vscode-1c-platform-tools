@@ -33,7 +33,7 @@ function plugin() {
 
 let state;
 function counters() {
-	if (state) return state;
+	if (state) { return state; }
 	const live = new Set(), active = new Set();
 	let physicalPeak = 0, activePeak = 0;
 	const dir = process.env.PROFILE_DIR;
@@ -41,7 +41,7 @@ function counters() {
 	const end = child => active.delete(child);
 	return state = {
 		observe(child) {
-			if (!child.pid) return;
+			if (!child.pid) { return; }
 			live.add(child);
 			const marker = path.join(dir, 'java-live', String(child.pid));
 			fs.writeFileSync(marker, '');
@@ -49,7 +49,7 @@ function counters() {
 			child.once('close', () => { live.delete(child); end(child); fs.unlinkSync(marker); });
 		},
 		begin(child) {
-			if (!live.has(child)) return; // Never include the upstream panel's residents.
+			if (!live.has(child)) { return; } // Never include the upstream panel's residents.
 			active.add(child);
 			if (active.size > activePeak) { activePeak = active.size; record(); }
 		}, end
@@ -58,7 +58,7 @@ function counters() {
 
 function startSampling(dir) {
 	fs.mkdirSync(path.join(dir, 'java-live'));
-	if (process.platform !== 'win32') return async () => {};
+	if (process.platform !== 'win32') { return async () => {}; }
 	const child = spawn('powershell.exe', ['-NoProfile','-NonInteractive','-File',path.join(__dirname,'laneMemory.ps1'),dir],
 		{ windowsHide: true, stdio: 'ignore' });
 	const done = new Promise(resolve => { child.once('close', resolve); child.once('error', resolve); });

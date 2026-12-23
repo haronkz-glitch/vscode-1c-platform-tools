@@ -269,7 +269,7 @@ export class TargetInputs {
 		}, error => {
 			if (error.code === 'ENOENT') {
 				if (this.sources.roots.has(uri)) { throw new SourceDataError('sourceReadFailed', 'Недоступен корень источника.'); }
-				if (changed != null || file.expected !== undefined && file.expected !== null) { stale(); }
+				if ((changed ?? null) !== null || file.expected !== undefined && file.expected !== null) { stale(); }
 				file.value = null;
 			}
 			throw error;

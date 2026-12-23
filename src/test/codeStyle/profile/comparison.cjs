@@ -6,12 +6,22 @@ const { createHash } = require('node:crypto');
 const { merge, overlap, stats, sum } = require('./intervals.cjs');
 
 function canonicalDigest(rows) {
-	const sorted = rows.map(row => JSON.stringify(row, (_, value) => {
-		if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-		return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
-	})).sort();
+	return canonicalDigestBatches([rows]);
+}
+
+function canonicalDigestBatches(batches) {
+	const sorted = [];
+	for (const rows of batches) {
+		for (const row of rows) {
+			sorted.push(JSON.stringify(row, (_, value) => {
+				if (!value || typeof value !== 'object' || Array.isArray(value)) { return value; }
+				return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+			}));
+		}
+	}
+	sorted.sort();
 	const hash = createHash('sha256');
-	for (const row of sorted) hash.update(row).update('\n');
+	for (const row of sorted) { hash.update(row).update('\n'); }
 	return hash.digest('hex');
 }
 
@@ -21,9 +31,9 @@ function corpusDigest(roots) {
 		for (const entry of fs.readdirSync(path.join(root, relative), { withFileTypes: true }).sort((a, b) =>
 			a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
 			const name = path.join(relative, entry.name);
-			if (entry.isDirectory()) visit(root, name);
+			if (entry.isDirectory()) { visit(root, name); }
 			else {
-				if (!entry.isFile()) throw Error('Unexpected entry in corpus');
+				if (!entry.isFile()) { throw Error('Unexpected entry in corpus'); }
 				hash.update(JSON.stringify(name)).update(createHash('sha256').update(fs.readFileSync(path.join(root, name))).digest());
 			}
 		}
@@ -40,7 +50,7 @@ function cpuSampler(read, time) {
 			const { user, system } = read();
 			const previous = data.samples.at(-1);
 			if (!Number.isFinite(user) || !Number.isFinite(system) || user < (previous?.[1] ?? 0) ||
-				system < (previous?.[2] ?? 0)) throw Error('Invalid counter');
+				system < (previous?.[2] ?? 0)) { throw Error('Invalid counter'); }
 			data.samples.push([time(), user, system]);
 		} catch {
 			data.status = 'unavailable';
@@ -51,11 +61,11 @@ function cpuSampler(read, time) {
 		data,
 		start() {
 			sample();
-			if (data.status === 'available') timer = setInterval(sample, 350).unref();
+			if (data.status === 'available') { timer = setInterval(sample, 350).unref(); }
 		},
 		stop() {
 			clearInterval(timer);
-			if (data.status === 'available') sample();
+			if (data.status === 'available') { sample(); }
 		}
 	};
 }
@@ -95,32 +105,32 @@ function analyze(dir, data) {
 			const key = [generation, worker, task, request].join('/');
 			if (id === -1 && (name === 'life.initial' || name === 'life.registered')) {
 				observed.add(worker);
-				if (name === 'life.initial') initial.add(worker);
+				if (name === 'life.initial') { initial.add(worker); }
 			}
 			if (name === 'wire.send' && type === 'sourceRequest') {
 				sent.set(key, [at, route]);
-				if (route === 'data') direct.sent++;
+				if (route === 'data') { direct.sent++; }
 			}
-			if (name === 'wire.callback' && type === 'sourceRequest' && route === 'data') direct.received++;
+			if (name === 'wire.callback' && type === 'sourceRequest' && route === 'data') { direct.received++; }
 			if (name === 'wire.settle' && sent.has(key)) {
 				const [from, destination] = sent.get(key);
 				sent.delete(key);
 				open.push([from, at]);
-				if (destination === 'data') direct.settled++;
+				if (destination === 'data') { direct.settled++; }
 			}
 		}
-		for (const [from] of sent.values()) open.push([from, Math.max(from, end)]);
+		for (const [from] of sent.values()) { open.push([from, Math.max(from, end)]); }
 		const requests = merge(open), shared = merge(raw.spans.filter(([name]) => name.startsWith('analysis.'))
 			.map(([, a, b]) => [a, b]));
 		const sharedRequests = intersect(requests, shared);
 		for (const [name, a, b, kind, targetClass] of raw.spans) {
 			if (name.startsWith('analysis.')) {
-				if (!analyses.has(name)) analyses.set(name, []);
+				if (!analyses.has(name)) { analyses.set(name, []); }
 				analyses.get(name).push([a, b]);
 			}
-			if (!name.startsWith('rule.')) continue;
+			if (!name.startsWith('rule.')) { continue; }
 			const label = [name, kind, targetClass].filter(Boolean).join('/');
-			if (!rules.has(label)) rules.set(label, { rows: [], requestMs: 0, sharedMs: 0, sharedWithRequestMs: 0 });
+			if (!rules.has(label)) { rules.set(label, { rows: [], requestMs: 0, sharedMs: 0, sharedWithRequestMs: 0 }); }
 			const entry = rules.get(label), row = [[a, b]];
 			entry.rows.push([a, b]);
 			const requested = within(row, requests), common = within(row, shared);
@@ -151,10 +161,10 @@ function within(row, intervals) {
 	let lo = 0, hi = intervals.length;
 	while (lo < hi) {
 		const mid = (lo + hi) >>> 1;
-		if (intervals[mid][1] <= start) lo = mid + 1; else hi = mid;
+		if (intervals[mid][1] <= start) { lo = mid + 1; } else { hi = mid; }
 	}
 	let last = lo;
-	while (last < intervals.length && intervals[last][0] < end) last++;
+	while (last < intervals.length && intervals[last][0] < end) { last++; }
 	return overlap(row, intervals.slice(lo, last));
 }
 
@@ -163,10 +173,10 @@ function intersect(left, right) {
 	let i = 0, j = 0;
 	while (i < left.length && j < right.length) {
 		const [a, b] = left[i], [c, d] = right[j];
-		if (Math.max(a, c) < Math.min(b, d)) rows.push([Math.max(a, c), Math.min(b, d)]);
-		if (b <= d) i++; else j++;
+		if (Math.max(a, c) < Math.min(b, d)) { rows.push([Math.max(a, c), Math.min(b, d)]); }
+		if (b <= d) { i++; } else { j++; }
 	}
 	return rows;
 }
 
-module.exports = { analyze, canonicalDigest, corpusDigest, cpuSampler, cpuSummary, intersect };
+module.exports = { analyze, canonicalDigest, canonicalDigestBatches, corpusDigest, cpuSampler, cpuSummary, intersect };

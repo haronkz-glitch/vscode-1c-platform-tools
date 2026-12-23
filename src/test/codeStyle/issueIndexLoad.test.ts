@@ -1,5 +1,7 @@
 import * as inputObservations from '../../features/codeStyle/core/store/inputObservations';
 import * as proofInputs from '../../features/codeStyle/sources/freshness/inputs';
+import * as reuseEnvironment from '../../features/codeStyle/core/store/reuseEnvironment';
+import * as pairReuse from '../../features/codeStyle/core/store/pairReuse';
 import * as storeSignal from '../../features/codeStyle/core/store/signal';
 import * as inventoryInputs from '../../features/codeStyle/core/store/inventoryInputs';
 import * as assert from 'node:assert/strict';
@@ -269,13 +271,14 @@ suite('Code Style: нагрузка индекса', () => {
 				'../checkScope': checkScope, '../sourceScope': sourceScope, './contracts': contracts,
 				'../gitCoverage': gitCoverage, '../../sources/project/sourcePaths': projects };
 			const inputIndex = await loadSubject('core/store/inputIndex.ts', { '../sourceVersion': sourceVersion }, globals);
-			const freshness = await loadSubject('core/store/freshness.ts', { ...shared, './inventoryInputs': inventoryInputs, './inputIndex': inputIndex }, globals);
+			const freshness = await loadSubject('core/store/freshness.ts', { ...shared, './inventoryInputs': inventoryInputs, './inputIndex': inputIndex, './reuseEnvironment': reuseEnvironment }, globals);
 			const owner = await loadSubject('core/store/results.ts', { ...shared, './issueIndex': { IssueIndex: MeasuredIndex },
 				'./scanSummary': scanSummary, '../gitCoverage': gitCoverage, './resultCoverage': resultCoverage }, globals);
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
-				vscode, 'node:util': util, '../sources/project/sourcePaths': projects, './store/signal': storeSignal,
+				vscode, 'node:util': util, '../../../shared/projectLayout': layout, '../sources/project/sourcePaths': projects, './store/signal': storeSignal,
 				'./identity': identity, './sourceVersion': sourceVersion, './gitCoverage': gitCoverage, './checkScope': checkScope,
 				'./store/freshness': freshness, './store/results': owner, './store/contracts': contracts,
+				'./store/pairReuse': pairReuse,
 				'./store/metadataVerification': metadataVerification,
 				'./store/bslBatch': bslBatch, './store/inputObservations': inputObservations,
 				'../sources/freshness/inputs': proofInputs,

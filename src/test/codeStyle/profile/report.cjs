@@ -1,16 +1,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { dispatchReport } = require('./dispatchReport.cjs');
-const ms = n => n == null ? '—' : n.toFixed(3);
+const ms = n => (n ?? null) === null ? '—' : n.toFixed(3);
 const seconds = n => ms(n / 1000) + ' с';
 
 function markdown(data) {
-	if (![1, 2].includes(data.format) || !['simple', 'detailed', 'compare'].includes(data.mode)) throw Error('Unknown profile format or mode');
+	if (![1, 2].includes(data.format) || !['simple', 'detailed', 'compare'].includes(data.mode)) { throw Error('Unknown profile format or mode'); }
 	const { mode, result: r, operations: op, counters: c, parameters: p, environment: env } = data;
 	const compare = mode === 'compare';
 	const detailed = mode === 'detailed';
 	const lines = ['# ' + (data.hot ? 'Горячий' : 'Холодный') + ' профиль УТ · ' + mode, '',
-		'Полный анализ — **' + seconds(data.elapsedMs) + '**. ' + (data.firstMs == null ?
+		'Полный анализ — **' + seconds(data.elapsedMs) + '**. ' + ((data.firstMs ?? null) === null ?
 			'События commit с непустыми issueBuckets не было.' : 'Первое замечание — ' + ms(data.firstMs) + ' мс.'),
 		(data.hot ? '54,756' : '94,952') + ' с в #74 — ориентир. По этим двум запускам нельзя измерить накладные расходы датчиков.', ''];
 	if (data.hot) {
@@ -20,7 +20,7 @@ function markdown(data) {
 	}
 	const table = (headers, rows) => {
 		lines.push('| ' + headers.join(' | ') + ' |', '|' + '---|'.repeat(headers.length));
-		for (const row of rows) lines.push('| ' + row.join(' | ') + ' |');
+		for (const row of rows) { lines.push('| ' + row.join(' | ') + ' |'); }
 		lines.push('');
 	};
 	if (detailed && !data.dispatchProfile) {
@@ -30,7 +30,7 @@ function markdown(data) {
 		const seen = new Set();
 		for (const [name, stats] of candidates.sort((a, b) => b[1].union - a[1].union)) {
 			const area = name.split('.')[0];
-			if (seen.has(area)) continue;
+			if (seen.has(area)) { continue; }
 			seen.add(area);
 			const idea = ({
 				members: 'Проверить повторную подготовку полей одной группы при разных выборках.',
@@ -44,11 +44,11 @@ function markdown(data) {
 				request: 'Проверить задержку обработчика и размер передаваемых ответов.'
 			})[area];
 			const intersections = [];
-			if (area !== 'external') intersections.push('с внешними вызовами ' + seconds(stats.external));
-			if (area !== 'enumerate') intersections.push('с перечислением ' + seconds(stats.enumeration));
+			if (area !== 'external') { intersections.push('с внешними вызовами ' + seconds(stats.external)); }
+			if (area !== 'enumerate') { intersections.push('с перечислением ' + seconds(stats.enumeration)); }
 			lines.push('- **' + name + '** — ' + stats.count + ' вызовов, объединение ' + seconds(stats.union) +
 				'. Пересечение ' + intersections.join(', ') + '. ' + idea);
-			if (seen.size === 3) break;
+			if (seen.size === 3) { break; }
 		}
 		lines.push('', 'Ранжирование по времени с хотя бы одним открытым вызовом в каждой группе. Это не CPU и не потенциальная экономия. Предложения выше — гипотезы.', '');
 	}
@@ -56,9 +56,9 @@ function markdown(data) {
 	const checks = { targets: [18891, r.targets], pairs: [168430, r.pairs.count], issues: [574522, r.issues.count],
 		status: ['partial', r.status], unchecked: [4489, r.unchecked], errors: [0, r.errors],
 		rules: [18, r.rules], sources: [3, r.sources], checkMode: ['all', r.checkMode] };
-	if (detailed) for (const k of ['groups', 'retryPairs', 'inventoryRetry', 'acceptIO']) checks[k] = [k === 'groups' ? 18891 : 0, c[k]];
+	if (detailed) { for (const k of ['groups', 'retryPairs', 'inventoryRetry', 'acceptIO']) { checks[k] = [k === 'groups' ? 18891 : 0, c[k]]; } }
 	table(['Показатель', '#74', 'Сейчас', 'Сверка'], Object.entries(checks).map(([k, [a, b]]) => [k, a, b, a === b ? 'совпало' : '**расхождение**']));
-	if (r.errorDetails) lines.push('Состав ошибок и непроверенных пар сохранён в `exceptions.json`.', '');
+	if (r.errorDetails) { lines.push('Состав ошибок и непроверенных пар сохранён в `exceptions.json`.', ''); }
 	for (const [title, value] of [['Пары', r.pairs], ['Замечания', r.issues]]) {
 		lines.push(title + ' — ' + (value.identical === null ? 'только счётчики, идентичность не доказана' :
 			value.identical ? 'побайтное совпадение с #74' : '**расхождение с #74**') + '. SHA-256 · `' + value.sha256 + '`', '');
@@ -66,8 +66,8 @@ function markdown(data) {
 	lines.push('## Условия', '', data.date + ' · ' + data.corpus + ' · SHA `' + data.revision + '`',
 		'', 'Стенд `' + data.bench + '`', '', 'Правила `' + data.rulesSha256 + '`', '', 'Настройки `' + data.settingsSha256 + '`', '');
 	table(['Параметр', 'Значение'], Object.entries({ ...p, ...env }));
-	if (data.bundleSha256) lines.push('Отпечаток диагностической сборки `' + data.bundleSha256 + '`.', '');
-	if (data.worktreeSha256) lines.push('Отпечаток продуктовых изменений рабочей копии `' + data.worktreeSha256 + '`.', '');
+	if (data.bundleSha256) { lines.push('Отпечаток диагностической сборки `' + data.bundleSha256 + '`.', ''); }
+	if (data.worktreeSha256) { lines.push('Отпечаток продуктовых изменений рабочей копии `' + data.worktreeSha256 + '`.', ''); }
 	if (compare) {
 		dispatchReport(data, lines, table, ms);
 		const { cpu, rules, analyses, heavy } = data.comparison;
@@ -100,7 +100,7 @@ function markdown(data) {
 			' мс, их пересечение — ' + ms(data.concurrentMs) + ' мс. Ожидание шага перечисления включает другую работу и не равно времени диска.', '',
 			'## Операции, мс', '', 'Сумма включает параллельные вызовы. Объединение учитывает каждый момент один раз в строке. Строки и столбцы пересечений не складываются.', '');
 		for (const byRule of [false, true]) {
-			if (byRule) lines.push('### Запросы по правилам и видам', '');
+			if (byRule) { lines.push('### Запросы по правилам и видам', ''); }
 			table(['Участок', 'Вызовы', 'Сумма', 'p95', 'Макс.', 'Объединение', '∩ внешние', '∩ перечисление'],
 				Object.entries(op).filter(([k]) => k.startsWith('byRule.') === byRule).map(([k, v]) =>
 					[k.replace(/^byRule\./, ''), v.count, ...[v.sum, v.p95, v.max, v.union, v.external, v.enumeration].map(ms)]));
@@ -136,5 +136,5 @@ function report(file) {
 	const data = JSON.parse(fs.readFileSync(file, 'utf8'));
 	fs.writeFileSync(path.join(path.dirname(file), 'report.md'), markdown(data));
 }
-if (require.main === module) report(process.argv[2]);
+if (require.main === module) { report(process.argv[2]); }
 module.exports = { report, markdown };

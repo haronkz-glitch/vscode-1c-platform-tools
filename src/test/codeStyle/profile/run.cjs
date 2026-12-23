@@ -16,15 +16,15 @@ const usage = 'node src/test/codeStyle/profile/run.cjs --mode simple|detailed|co
 function options(args) {
 	const { values } = parseArgs({ args, options: Object.fromEntries(['mode', 'config', 'out', 'worktree-sha256', 'workers', 'java-lanes']
 		.map(k => [k, { type: 'string', multiple: true }])) });
-	for (const k of ['mode', 'config', 'out']) assert(values[k]?.length === 1 && values[k][0], usage);
+	for (const k of ['mode', 'config', 'out']) { assert(values[k]?.length === 1 && values[k][0], usage); }
 	const mode = values.mode[0];
 	assert(['simple', 'detailed', 'compare', 'pair'].includes(mode), usage);
 	const expected = values['worktree-sha256'];
-	if (expected) assert(expected.length === 1 && /^[0-9a-f]{64}$/.test(expected[0]), usage);
+	if (expected) { assert(expected.length === 1 && /^[0-9a-f]{64}$/.test(expected[0]), usage); }
 	const count = values.workers ?? ['4'];
 	assert(count.length === 1 && ['4', '8'].includes(count[0]) && (!values.workers || mode === 'compare'), usage);
 	const lanes = values['java-lanes'];
-	if (lanes) assert(mode === 'simple' && lanes.length === 1 && ['1','2'].includes(lanes[0]), usage);
+	if (lanes) { assert(mode === 'simple' && lanes.length === 1 && ['1','2'].includes(lanes[0]), usage); }
 	return { mode, javaLanes: lanes && Number(lanes[0]), workers: Number(count[0]), config: path.resolve(values.config[0]), dir: path.resolve(values.out[0]), worktree: expected?.[0] };
 }
 
@@ -81,26 +81,26 @@ async function bundle(dir, mode, laneBench = false) {
 			banner: traced ? { js: `require(${JSON.stringify(require.resolve('./trace.cjs'))});` } : {}
 		});
 	}
-	if (traced) probes.verify();
-	if (laneProbe) laneProbe.verify();
-	if (mode === 'pair') fs.writeFileSync(path.join(out, 'source-lines.json'), JSON.stringify(probes.sourceLines));
+	if (traced) { probes.verify(); }
+	if (laneProbe) { laneProbe.verify(); }
+	if (mode === 'pair') { fs.writeFileSync(path.join(out, 'source-lines.json'), JSON.stringify(probes.sourceLines)); }
 	const code = read(host);
 	for (const pattern of [/\b(MEMORY_LIMIT\w*) = 1e4;[\s\S]*?this\.ready\.size === \1\b/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
-		/batch.length === BSL_ENUMERATION_BATCH_SIZE/]) assert(pattern.test(code), String(pattern));
+		/batch.length === BSL_ENUMERATION_BATCH_SIZE/]) { assert(pattern.test(code), String(pattern)); }
 	return { worker, host, dispatcher };
 }
 
 async function main({ config, mode, dir, worktree, workers, javaLanes }) {
 	assert.equal(process.cwd(), root, 'Run from the checkout root');
 	const cfg = JSON.parse(read(config));
-	if (javaLanes) assert(!cfg.hot && !cfg.exports74, 'A6 requires a cold configuration, without hot or exports74');
+	if (javaLanes) { assert(!cfg.hot && !cfg.exports74, 'A6 requires a cold configuration, without hot or exports74'); }
 	assert(mode !== 'pair' || !cfg.exports74, 'Pair uses independent checksums');
 	assert(mode !== 'compare' || cfg.hot === true, 'Compare requires a full warm-up');
 	assert(cfg.hot === undefined || typeof cfg.hot === 'boolean', 'Expected boolean hot');
 	assert(cfg.sourceNames === undefined || Array.isArray(cfg.sourceNames) && cfg.sourceNames.length > 0 &&
 		cfg.sourceNames.every(name => typeof name === 'string' && name), 'Expected an explicit source name list');
 	for (const key of ['project', 'rules', 'code', 'java', 'jar', 'exports74']) {
-		if (key === 'exports74' && !cfg[key]) continue;
+		if (key === 'exports74' && !cfg[key]) { continue; }
 		cfg[key] = path.resolve(path.dirname(config), cfg[key]);
 		assert(fs.existsSync(cfg[key]), key);
 	}
@@ -127,7 +127,7 @@ async function main({ config, mode, dir, worktree, workers, javaLanes }) {
 	};
 	fs.mkdirSync(dir);
 	const { worker, host, dispatcher } = await bundle(dir, mode, !!javaLanes);
-	if (mode !== 'simple' || javaLanes) meta.bundleSha256 = sha(JSON.stringify([worker, host, dispatcher].map(file => sha(read(file)))));
+	if (mode !== 'simple' || javaLanes) { meta.bundleSha256 = sha(JSON.stringify([worker, host, dispatcher].map(file => sha(read(file))))); }
 	const profile = path.join(dir, 'profile');
 	const values = settings(cfg);
 	fs.mkdirSync(path.join(profile, 'User'), { recursive: true });
@@ -145,25 +145,39 @@ async function main({ config, mode, dir, worktree, workers, javaLanes }) {
 	try { await runTests({ vscodeExecutablePath: cfg.code, extensionDevelopmentPath: dir, extensionTestsPath: host,
 		launchArgs: [cfg.project, '--disable-workspace-trust', '--disable-updates', '--skip-welcome', '--disable-extensions',
 			'--extensions-dir=' + path.join(dir, 'extensions'), '--user-data-dir=' + profile],
-		extensionTestsEnv: { ...(javaLanes && { PROFILE_JAVA_LANES: String(javaLanes) }), PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root, workers }) } }); } finally { if (sampling) await sampling(); }
+		extensionTestsEnv: { ...(javaLanes && { PROFILE_JAVA_LANES: String(javaLanes) }), PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root, workers }) } }); } finally { if (sampling) { await sampling(); } }
 	assert.equal(git('rev-parse', 'HEAD'), meta.revision, 'HEAD changed during measurement');
 	assert.equal(analysisFingerprint(), worktree, 'Analysis sources changed during measurement');
-	if (mode === 'pair') require('./pairReport.cjs').report(dir);
+	if (mode === 'pair') { require('./pairReport.cjs').report(dir); }
 	else {
-		if (javaLanes) require('./laneProbe.cjs').attachStats(dir, javaLanes);
+		if (javaLanes) { require('./laneProbe.cjs').attachStats(dir, javaLanes); }
 		summarize(dir);
 	}
 }
 
 function summarize(dir) {
 	const data = JSON.parse(read(path.join(dir, 'scan.json')));
+	if (data.javaLanes) {
+		const { canonicalDigestBatches } = require('./comparison.cjs');
+		const hashInput = path.join(dir, 'hash-input');
+		const files = fs.readdirSync(hashInput);
+		function* batches(name) {
+			for (const file of files.filter(file => file.startsWith(name + '1-'))) {
+				yield JSON.parse(read(path.join(hashInput, file)));
+			}
+		}
+		data.result.pairs.canonicalSha256 = canonicalDigestBatches(batches('allPairs'));
+		data.result.issues.canonicalSha256 = canonicalDigestBatches(batches('issues'));
+		for (const file of files) { fs.unlinkSync(path.join(hashInput, file)); }
+		fs.rmdirSync(hashInput);
+	}
 	if (data.uncheckedDetails) {
 		fs.writeFileSync(path.join(dir, 'exceptions.json'), JSON.stringify({ unchecked: data.uncheckedDetails, errors: data.result.errorDetails }));
 		delete data.uncheckedDetails;
 	}
-	if (data.mode !== 'simple') Object.assign(data, require('./aggregate.cjs').aggregate(dir, data));
-	if (data.mode === 'compare') data.comparison = require('./comparison.cjs').analyze(dir, data);
-	if (data.diagnostics) delete data.diagnostics.hostTimeline;
+	if (data.mode !== 'simple') { Object.assign(data, require('./aggregate.cjs').aggregate(dir, data)); }
+	if (data.mode === 'compare') { data.comparison = require('./comparison.cjs').analyze(dir, data); }
+	if (data.diagnostics) { delete data.diagnostics.hostTimeline; }
 	delete data.start;
 	delete data.end;
 	const file = path.join(dir, 'profile.json');

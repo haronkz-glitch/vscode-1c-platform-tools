@@ -51,7 +51,7 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 				assert.equal((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0].type, 'drain');
 			}
 		}
-		for (let i = 1; i <= 4; i++) assert(JSON.parse(fs.readFileSync(path.join(dir, 'thread-' + i + '.json'))).profile);
+		for (let i = 1; i <= 4; i++) { assert(JSON.parse(fs.readFileSync(path.join(dir, 'thread-' + i + '.json'))).profile); }
 		assert(JSON.parse(fs.readFileSync(path.join(dir, 'thread--2.json'))).profile);
 		const trace = JSON.parse(fs.readFileSync(path.join(dir, 'thread--1.json'), 'utf8'));
 		assert(trace.profile);
@@ -183,8 +183,9 @@ function checkReleases() {
 }
 
 function checkComparison(dir) {
-	const { analyze, canonicalDigest, cpuSampler, cpuSummary } = require('./comparison.cjs');
+	const { analyze, canonicalDigest, canonicalDigestBatches, cpuSampler, cpuSummary } = require('./comparison.cjs');
 	assert.equal(canonicalDigest([{ a: 1, b: 2 }, 3]), canonicalDigest([3, { b: 2, a: 1 }]));
+	assert.equal(canonicalDigestBatches([[3], [{ b: 2, a: 1 }, 3]]), canonicalDigest([{ a: 1, b: 2 }, 3, 3]));
 	assert.notEqual(canonicalDigest([3]), canonicalDigest([3, 3]));
 	assert.notEqual(canonicalDigest([{ a: [1, 2] }]), canonicalDigest([{ a: [2, 1] }]));
 	const unavailable = cpuSampler(() => { throw Error('unavailable'); }, () => 1);
@@ -204,7 +205,7 @@ function checkComparison(dir) {
 		], spans: [['analysis.bsl', 4, 7], ['analysis.queries', 6, 8], ['rule.example', 1, 9, 'bsl']] }
 	];
 	fs.mkdirSync(dir);
-	for (const [i, trace] of traces.entries()) fs.writeFileSync(path.join(dir, 'thread-' + (i - 2) + '.json'), JSON.stringify(trace));
+	for (const [i, trace] of traces.entries()) { fs.writeFileSync(path.join(dir, 'thread-' + (i - 2) + '.json'), JSON.stringify(trace)); }
 	const result = analyze(dir, { start: '1000000', end: '10000000', parameters: { workers: 1 } });
 	const rule = result.rules['rule.example/bsl'];
 	assert.deepEqual([rule.sum, rule.requestMs, rule.sharedMs, rule.sharedWithRequestMs, rule.outsideSharedAndRequestMs],
@@ -255,7 +256,7 @@ async function test() {
 	assert.match(legacy, /Нет данных о новых границах/);
 	const detailed = markdown({ ...detailedData, format: 2, elapsedMs: 51, dispatchProfile });
 	for (const marker of ['callbackBeforeReturn', 'awaitOutcome', 'callbackToSettle', 'postMessageThrew',
-		'| acceptEnd | 45.000 |', '| release | 47.000 |', '| scanReturned | 51.000 |']) assert(detailed.includes(marker), marker);
+		'| acceptEnd | 45.000 |', '| release | 47.000 |', '| scanReturned | 51.000 |']) { assert(detailed.includes(marker), marker); }
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-check-'));
 	try {
 		const errors = [{ code: 'sourceEnumerateFailed', message: 'test', projectKey: 'project',
@@ -269,7 +270,7 @@ async function test() {
 		for (const mode of ['simple', 'detailed']) {
 			assert.equal(options([...args, '--mode', mode]).mode, mode);
 			const { worker, host, dispatcher } = await bundle(path.join(tmp, mode), mode);
-			if (mode === 'detailed') await checkHotWorkers(worker, dispatcher, tmp);
+			if (mode === 'detailed') { await checkHotWorkers(worker, dispatcher, tmp); }
 			for (const [file, marker] of [[host, 'probe.observe'], [worker, '.msg("ask"'], [dispatcher, '.op("admit"']]) {
 				const code = fs.readFileSync(file, 'utf8');
 				for (const probe of ['trace.cjs', 'globalThis.profile75', marker]) {

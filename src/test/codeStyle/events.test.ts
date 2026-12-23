@@ -914,7 +914,7 @@ suite('Code Style: события', () => {
 		assert.deepStrictEqual(scopes, []);
 		auto = true;
 		configuration.fire({ affectsConfiguration: () => true });
-		assert.deepStrictEqual(scopes, [[e.root]]);
+		assert.deepStrictEqual(scopes, [[e.root, undefined, ['test-a', 'test-b']]]);
 	});
 	test('0057: dirty немедленно скрывает замечания, save и watcher одной версии объединяются', async () => {
 		await e.store.commit(await e.ticket(), [e.issue()]);

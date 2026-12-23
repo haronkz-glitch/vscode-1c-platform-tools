@@ -35,7 +35,7 @@ class PackedRows {
 				at = this.page.writeUInt32LE(id, at);
 			} else if (typeof value === 'boolean') {
 				this.page[at++] = value ? 3 : 4;
-			} else if (value == null) {
+			} else if ((value ?? null) === null) {
 				this.page[at++] = 0;
 			} else {
 				throw Error('Unsupported diagnostic row value');
@@ -87,7 +87,7 @@ function writeTrace(file, value) {
 			append('{');
 			let separator = '';
 			for (const [name, child] of Object.entries(item)) {
-				if (child === undefined) continue;
+				if (child === undefined) { continue; }
 				append(separator + JSON.stringify(name) + ':');
 				write(child);
 				separator = ',';

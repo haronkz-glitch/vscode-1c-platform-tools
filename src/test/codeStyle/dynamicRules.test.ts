@@ -68,6 +68,8 @@ import { loadSubject } from './loadSubject';
 
 const options = { mode: { type: 'enum', default: 'a', choices: ['a', 'b'] },
 	limit: { type: 'number', default: 2, min: 1, max: 8 } } satisfies Record<string, RuleOptionDefinition>;
+const defaultWatcherExcludes = { '.git/objects/**': true, '.git/subtree-cache/**': true,
+	'.hg/store/**': true, '*/.git/objects/**': true, '*/.git/subtree-cache/**': true, '*/.hg/store/**': true };
 
 suite('Code Style: динамическое управление правилами', () => {
 	let a: Environment, b: Environment;
@@ -388,6 +390,207 @@ suite('Code Style: динамическое управление правила�
 		assert.deepEqual(outcome.data, { projectKey: a.project.key, selectedCount: 1, changedCount: 0 });
 		assert.equal(writes, 1);
 		assert.equal(read(a.root).settings?.rules[id].configuredEnabled, false);
+	});
+
+	test('#96 A7: серия настроек и ручная проверка дают одинаковые пары и замечания', async function () {
+		this.timeout(15_000);
+		automatic = true;
+		const diagnostic = rule('finding', { check: ctx => [finding(ctx.target.uri, 'Замечание')] });
+		const empty = rule('empty', { check: () => [] });
+		await open(diagnostic, empty);
+		const initial = await service.scanProject(a.root);
+		assert.equal(initial.status, 'completed', JSON.stringify(initial.errors));
+		const automaticRuns: import('../../features/codeStyle/core/types').ScanResult[] = [];
+		const subscription = service.onDidChangeScanState(result => automaticRuns.push(result));
+		for (const enabled of [false, true]) {
+			await service.updateRuleSelection(a.root, [{ ruleIds: ['finding'], enabled }]);
+		}
+		const deadline = Date.now() + 10_000;
+		while (service['scheduler'].hasWork(a.project.key) && Date.now() < deadline) {
+			await new Promise(resolve => setTimeout(resolve, 20));
+		}
+		assert.equal(service['scheduler'].hasWork(a.project.key), false, 'Настройки не завершили проверку');
+		subscription.dispose();
+		const last = automaticRuns.at(-1);
+		assert.ok(last, 'Нет результата автоматической проверки');
+		assert.equal(last.status, 'completed', JSON.stringify(last.errors));
+		assert.deepEqual(last.errors, []);
+		assert.deepEqual(last.requested.ruleIds, ['finding']);
+		assert.deepEqual(last.pairs.map(pair => [pair.ruleId, pair.status]), [['finding', 'completed']]);
+		const snapshot = async () => {
+			const result = await service.getIssues({ projectKey: a.project.key, status: 'current' });
+			return {
+				issues: result.issues.map(issue => [issue.ruleId, issue.targetKey, issue.message, issue.location.range]).sort(),
+				pairs: result.pairStates.map(pair => [pair.ruleId, pair.targetKey, pair.status, pair.unchecked]).sort(),
+			};
+		};
+		const toggled = await snapshot();
+		assert.equal(toggled.issues.length, 1);
+		assert.equal(toggled.pairs.length, 2);
+		const control = await service.scanProject(a.root);
+		assert.equal(control.status, 'completed', JSON.stringify(control.errors));
+		assert.deepEqual(control.errors, []);
+		assert.deepEqual(await snapshot(), toggled);
+	});
+
+	test('#96 A2: настройки объединяют A и B и не запускают независимое C', async function () {
+		this.timeout(15_000);
+		automatic = true;
+		projectRules = { [a.project.key]: { 'rule-a': { enabled: false }, 'rule-b': { enabled: false } } };
+		const calls: string[] = [];
+		const definitions = ['rule-a', 'rule-b', 'rule-c'].map(id => rule(id, { check: () => { calls.push(id); return []; } }));
+		await open(...definitions);
+		const wait = async () => {
+			const deadline = Date.now() + 5000;
+			while (service['scheduler'].hasWork(a.project.key) && Date.now() < deadline) {
+				await new Promise(resolve => setTimeout(resolve, 20));
+			}
+			assert.equal(service['scheduler'].hasWork(a.project.key), false);
+		};
+		await wait();
+		calls.length = 0;
+		const inventory = mock.method(BslSourceProvider.prototype, 'enumerateBatches');
+		try {
+			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-a'], enabled: true }]);
+			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-b'], enabled: true }]);
+			await wait();
+			assert.deepEqual(calls.sort(), ['rule-a', 'rule-b']);
+			assert.equal(inventory.mock.callCount(), 1);
+			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-a', 'rule-b'], enabled: false }]);
+			await wait();
+			calls.length = 0;
+			inventory.mock.resetCalls();
+			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-a'], enabled: true }]);
+			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-a'], enabled: false }]);
+			await wait();
+			assert.deepEqual(calls, []);
+			assert.equal(inventory.mock.callCount(), 0);
+		} finally { inventory.mock.restore(); }
+	});
+
+	test('#96 A6: Dispatcher получает только недостающее worker-правило', async function () {
+		this.timeout(20_000);
+		automatic = true;
+		projectRules = { [a.project.key]: { 'worker-b': { enabled: false } } };
+		const getConfiguration = vscode.workspace.getConfiguration;
+		vscode.workspace.getConfiguration = (section, scope) => {
+			const config = getConfiguration(section, scope);
+			return section === 'files' ? { ...config, get: (key: string, fallback?: unknown) =>
+				key === 'watcherExclude' ? defaultWatcherExcludes : config.get(key, fallback) } as vscode.WorkspaceConfiguration : config;
+		};
+		await openFixture(true);
+		const log = path.join(a.root, 'worker-calls.log');
+		const definitions = ['worker-a', 'worker-b'].map(id => rule(id));
+		const bindings = new Map<string, { kind: 'module'; path: string; fingerprint: string }>();
+		for (const definition of definitions) {
+			const script = `module.exports = { ...${JSON.stringify(definition)}, check() {
+				require('node:fs').appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(definition.id + '\n')}); return [];
+			} };`;
+			const file = await a.write(definition.id + '.cjs', script);
+			bindings.set(definition.id, { kind: 'module', path: file, fingerprint: createHash('sha256').update(script).digest('hex') });
+		}
+		service.addUserRules(definitions, bindings);
+		await projects.ready;
+		assert.ok(projects.known.get(a.project.key)?.watchers, 'Нет наблюдения за исходной проверкой');
+		assert.ok(settingsObservation.settingsObservation(a.project, true).target(a.target.uri), 'Цель исключена из наблюдения');
+		const wait = async () => {
+			const deadline = Date.now() + 10_000;
+			while (service['scheduler'].hasWork(a.project.key) && Date.now() < deadline) {
+				await new Promise(resolve => setTimeout(resolve, 20));
+			}
+			assert.equal(service['scheduler'].hasWork(a.project.key), false);
+		};
+		await wait();
+		const initial = await service.scanProject(a.root);
+		assert.equal(initial.status, 'completed', JSON.stringify(initial.errors));
+		await service.updateRuleSelection(a.root, [{ ruleIds: ['worker-a'], enabled: false }]);
+		await wait();
+		assert.ok(projects.known.get(a.project.key)?.watchers, 'Наблюдение утрачено при OFF');
+		await fs.writeFile(log, '');
+		const dispatcher = service['pool'].dispatcher!;
+		const send = mock.method(dispatcher, 'send');
+		try {
+			await service.updateRuleSelection(a.root, [{ ruleIds: ['worker-a', 'worker-b'], enabled: true }]);
+			await wait();
+			assert.deepEqual((await fs.readFile(log, 'utf8')).trim().split('\n'), ['worker-b']);
+			const bindings = send.mock.calls.map(call => call.arguments[0]).filter(message => message.type === 'bind');
+			assert.deepEqual(bindings.flatMap(message => message.type === 'bind' ? message.ids : []), ['worker-b']);
+		} finally { send.mock.restore(); }
+	});
+
+	test('#96 A4: стандартные исключения Git не скрывают BSL, исключение CommonModules скрывает', async () => {
+		await open();
+		const original = vscode.workspace.getConfiguration;
+		let excludes: Record<string, boolean> = defaultWatcherExcludes;
+		vscode.workspace.getConfiguration = (section, scope) => {
+			const config = original(section, scope);
+			return section === 'files' ? { ...config, get: (key: string, fallback?: unknown) =>
+				key === 'watcherExclude' ? excludes : config.get(key, fallback) } as vscode.WorkspaceConfiguration : config;
+		};
+		try {
+			let observation = settingsObservation.settingsObservation(a.project, true);
+			assert.equal(observation.target(a.target.uri), true);
+			assert.equal(observation.route(a.target.sourceKey), true);
+			excludes = { '**/CommonModules/**': true };
+			observation = settingsObservation.settingsObservation(a.project, true);
+			assert.equal(observation.target(a.target.uri), false);
+			assert.equal(observation.route(a.target.sourceKey), false);
+		} finally { vscode.workspace.getConfiguration = original; }
+	});
+
+	test('#96 A3: из 100 BSL Worker повторно исполняет только 40 незавершённых', async function () {
+		this.timeout(30_000);
+		const getConfiguration = vscode.workspace.getConfiguration;
+		vscode.workspace.getConfiguration = (section, scope) => {
+			const config = getConfiguration(section, scope);
+			return section === 'files' ? { ...config, get: (key: string, fallback?: unknown) =>
+				key === 'watcherExclude' ? defaultWatcherExcludes : config.get(key, fallback) } as vscode.WorkspaceConfiguration : config;
+		};
+		const files = [a.target.uri];
+		for (let i = 1; i < 100; i++) {
+			files.push(vscode.Uri.file(await a.write(`CommonModules/Module${i}/Ext/Module.bsl`, 'A = 1;')).toString());
+		}
+		await openFixture(true);
+		const log = path.join(a.root, 'worker-calls-100.log');
+		const definition = rule('worker-count');
+		const script = `module.exports = { ...${JSON.stringify(definition)}, check({ target }) {
+			require('node:fs').appendFileSync(${JSON.stringify(log)}, target.uri + '\\n'); return [];
+		} };`;
+		const file = await a.write('worker-count.cjs', script);
+		service.addUserRule(definition, { kind: 'module', path: file, fingerprint: createHash('sha256').update(script).digest('hex') });
+		await projects.ready;
+		assert.ok(projects.known.get(a.project.key)?.watchers);
+		const seed = await service.scanFiles(a.root, files.slice(0, 60), [definition.id]);
+		assert.equal(seed.status, 'completed', JSON.stringify(seed.errors));
+		assert.equal(seed.pairs.length, 60);
+		assert.equal((await fs.readFile(log, 'utf8')).trim().split('\n').length, 60);
+		await service.updateRuleSelection(a.root, [{ ruleIds: [definition.id], enabled: false }]);
+		automatic = true;
+		await fs.writeFile(log, '');
+		await service.updateRuleSelection(a.root, [{ ruleIds: [definition.id], enabled: true }]);
+		const wait = async () => {
+			const deadline = Date.now() + 20_000;
+			while (service['scheduler'].hasWork(a.project.key) && Date.now() < deadline) {
+				await new Promise(resolve => setTimeout(resolve, 20));
+			}
+			assert.equal(service['scheduler'].hasWork(a.project.key), false);
+		};
+		await wait();
+		const calls = (await fs.readFile(log, 'utf8')).trim().split('\n');
+		assert.equal(calls.length, 40);
+		assert.deepEqual(new Set(calls.map(identity.canonicalFileUri)), new Set(files.slice(60).map(identity.canonicalFileUri)));
+		assert.equal((await service.getIssues({ projectKey: a.project.key, status: 'current' })).pairStates.length, 100);
+		await service.updateRuleSelection(a.root, [{ ruleIds: [definition.id], enabled: false }]);
+		await wait();
+		await fs.writeFile(log, '');
+		const inventory = mock.method(BslSourceProvider.prototype, 'enumerateBatches');
+		try {
+			await service.updateRuleSelection(a.root, [{ ruleIds: [definition.id], enabled: true }]);
+			await wait();
+			assert.equal(await fs.readFile(log, 'utf8'), '');
+			assert.equal(inventory.mock.callCount(), 0);
+			assert.equal((await service.getIssues({ projectKey: a.project.key, status: 'current' })).pairStates.length, 100);
+		} finally { inventory.mock.restore(); }
 	});
 
 	test('ID-038-01-0001: освобождение при выборе проекта прерывает действие до чтения настроек', async () => {

@@ -9,7 +9,7 @@ const metadataRequestKinds = new Set(['readConfiguration', 'readCommonModuleFlag
 function payloadRoutes(events, operations) {
 	const counts = new Map();
 	for (const [name, , operationId] of events) {
-		if (name !== 'op.dataPrepared' && name !== 'op.dataPayloadSeen') continue;
+		if (name !== 'op.dataPrepared' && name !== 'op.dataPayloadSeen') { continue; }
 		const count = get(counts, operationId);
 		const key = name === 'op.dataPrepared' ? 'sent' : 'received';
 		count[key] = (count[key] ?? 0) + 1;
@@ -21,24 +21,24 @@ function payloadRoutes(events, operations) {
 		totals.received += received;
 		totals.duplicateSends += Math.max(0, sent - 1);
 		totals.duplicateReceives += Math.max(0, received - 1);
-		if (operation?.dataPayload != null) {
+		if ((operation?.dataPayload ?? null) !== null) {
 			totals.accepted++;
-			if (operation.assigned != null) totals.assigned++;
+			if ((operation.assigned ?? null) !== null) { totals.assigned++; }
 		}
 	}
 	return totals;
 }
 
 function mark(table, event, time, detail) {
-	if (table[event] != null) table.duplicate = true;
+	if ((table[event] ?? null) !== null) { table.duplicate = true; }
 	else {
 		table[event] = time;
-		if (detail != null) table[event + 'Detail'] = detail;
+		if ((detail ?? null) !== null) { table[event + 'Detail'] = detail; }
 	}
 }
 
 function get(map, key) {
-	if (!map.has(key)) map.set(key, {});
+	if (!map.has(key)) { map.set(key, {}); }
 	return map.get(key);
 }
 
@@ -64,7 +64,7 @@ function correlate(events) {
 		const task = get(tasks, taskKey);
 		task.worker = a + '/' + b;
 		task.taskId = c;
-		if (d != null) {
+		if ((d ?? null) !== null) {
 			const request = get(requests, taskKey + '/' + d);
 			request.task = taskKey;
 			const isMessage = ['send', 'sent', 'sendError', 'callback'].includes(event);
@@ -72,22 +72,22 @@ function correlate(events) {
 				const route = type === 'sourceResponse' ? 'response' : 'request';
 				const envelope = request[route] ??= {};
 				mark(envelope, event, t, detail);
-				if (envelope.duplicate) request.duplicate = true;
-				if (rule != null) {
+				if (envelope.duplicate) { request.duplicate = true; }
+				if ((rule ?? null) !== null) {
 					request.kind = kind;
-					request.label = rule + '/' + (batchSize != null ? 'batch.' : 'scalar.') + kind;
-					request.batch = batchSize != null;
+					request.label = rule + '/' + ((batchSize ?? null) !== null ? 'batch.' : 'scalar.') + kind;
+					request.batch = (batchSize ?? null) !== null;
 				}
 			} else { mark(request, event, t, detail); }
 			continue;
 		}
-		if (type === 'result') mark(task.result ??= {}, event, t, detail);
-		else mark(task, event, t, detail);
+		if (type === 'result') { mark(task.result ??= {}, event, t, detail); }
+		else { mark(task, event, t, detail); }
 	}
 	for (const task of tasks.values()) {
-		if (task.assignedDetail == null) continue;
+		if ((task.assignedDetail ?? null) === null) { continue; }
 		const op = get(operations, task.assignedDetail);
-		if (op.task) op.duplicate = true;
+		if (op.task) { op.duplicate = true; }
 		else { op.task = task; op.assigned = task.assigned; }
 	}
 	return { tasks, operations, steps, requests, life };
@@ -96,20 +96,20 @@ function correlate(events) {
 function stateTimeline(operations, tasks, life, steps, { start, end, window }) {
 	const changes = [];
 	function interval(name, a, b) {
-		if (a == null || b == null || b <= a || a >= end || b <= start) return;
+		if ((a ?? null) === null || (b ?? null) === null || b <= a || a >= end || b <= start) { return; }
 		changes.push([Math.max(start, a), name, 1], [Math.min(end, b), name, -1]);
 	}
 	const slots = new Map();
 	const total = { occupied: 0, active: 0, reserved: 0, usable: 0, ready: 0, incoming: 0, discovering: 0 };
 	const initialWorkers = life.filter(([event]) => event === 'initial').length;
 	for (const [event, t, key] of life.sort((a, b) => a[1] - b[1])) {
-		if (event === 'registered' || event === 'initial') slots.set(key, t);
+		if (event === 'registered' || event === 'initial') { slots.set(key, t); }
 		else if (slots.has(key)) {
 			interval('usable', slots.get(key), t);
 			slots.delete(key);
 		}
 	}
-	for (const at of slots.values()) interval('usable', at, end);
+	for (const at of slots.values()) { interval('usable', at, end); }
 	for (const op of operations.values()) {
 		interval('incoming', op.incoming, op.admit ?? op.incomingCancelled ?? end);
 		interval('occupied', op.admit, op.release ?? end);
@@ -119,12 +119,12 @@ function stateTimeline(operations, tasks, life, steps, { start, end, window }) {
 		interval('reserved', t.assigned, t.free ?? end);
 		interval('active', t.execute, t.executionEnd ?? t.executionExit ?? t.free ?? end);
 	}
-	for (const step of steps.values()) interval('discovering', step.nextReturn, step.discovered ?? step.inventoryDone ?? step.nextError ?? end);
+	for (const step of steps.values()) { interval('discovering', step.nextReturn, step.discovered ?? step.inventoryDone ?? step.nextError ?? end); }
 	const states = new Map();
 	let cursor = start, discoveryWithSpace = 0, discoveryNoBacklogWithSpace = 0;
 	let peakWindow = 0, peakWorkers = total.usable;
 	for (const [at, name, delta] of [...changes, [end, 'occupied', 0]].sort((a, b) => a[0] - b[0])) {
-		if (at > end) break;
+		if (at > end) { break; }
 		if (at > cursor) {
 			const free = Math.max(0, total.usable - total.reserved);
 			const key = [total.active, free, total.occupied, total.occupied >= window, total.ready > 0, total.incoming > 0].join('/');
@@ -133,7 +133,7 @@ function stateTimeline(operations, tasks, life, steps, { start, end, window }) {
 			peakWorkers = Math.max(peakWorkers, total.usable);
 			if (total.discovering && total.occupied < window) {
 				discoveryWithSpace += at - cursor;
-				if (!total.incoming && !total.ready) discoveryNoBacklogWithSpace += at - cursor;
+				if (!total.incoming && !total.ready) { discoveryNoBacklogWithSpace += at - cursor; }
 			}
 		}
 		total[name] += delta;
@@ -145,8 +145,8 @@ function stateTimeline(operations, tasks, life, steps, { start, end, window }) {
 function operationStages(add, op) {
 	const task = op.task;
 	const reason = op.duplicate || task?.duplicate ? 'ambiguousIdentity' : op.workerOutcomeDetail === 'cancelled' ||
-		op.acceptEndDetail === 'cancelled' || op.prepareAbortDetail === 'cancelled' || op.readyCancelled != null ||
-		op.incomingCancelled != null ? 'cancelled' : op.prepareAbortDetail ?? (op.hostExecution != null ? 'hostExecution' : 'missingBoundary');
+		op.acceptEndDetail === 'cancelled' || op.prepareAbortDetail === 'cancelled' || (op.readyCancelled ?? null) !== null ||
+		(op.incomingCancelled ?? null) !== null ? 'cancelled' : op.prepareAbortDetail ?? ((op.hostExecution ?? null) !== null ? 'hostExecution' : 'missingBoundary');
 	const lifetime = [
 		['admitToPreparation', op.admit, op.prepareStart],
 		['preparation', op.prepareStart, op.preparedOnHost],
@@ -164,29 +164,29 @@ function operationStages(add, op) {
 		['computeEndToWorkerFree', task?.executionEnd, task?.free]
 	];
 	const validIdentity = reason !== 'ambiguousIdentity';
-	for (const [name, a, b] of stages) add('operation.' + name, validIdentity ? a : null, validIdentity ? b : null, reason);
-	if (validIdentity && op.admit != null && op.release != null && op.admit <= op.release) {
+	for (const [name, a, b] of stages) { add('operation.' + name, validIdentity ? a : null, validIdentity ? b : null, reason); }
+	if (validIdentity && (op.admit ?? null) !== null && (op.release ?? null) !== null && op.admit <= op.release) {
 		const covered = merge(lifetime.flatMap(([, a, b]) =>
-			a != null && b != null && a >= op.admit && b <= op.release && b >= a ? [[a, b]] : []));
+			(a ?? null) !== null && (b ?? null) !== null && a >= op.admit && b <= op.release && b >= a ? [[a, b]] : []));
 		let cursor = op.admit;
 		for (const [a, b] of covered) {
-			if (a > cursor) add('operation.reservationUnmeasured', cursor, a);
+			if (a > cursor) { add('operation.reservationUnmeasured', cursor, a); }
 			cursor = b;
 		}
-		if (op.release > cursor) add('operation.reservationUnmeasured', cursor, op.release);
-	} else if (!validIdentity || op.admit != null || op.release != null) {
-		add('operation.reservationUnmeasured', null, null, validIdentity && op.admit != null && op.release != null ? 'invertedBoundary' : reason);
+		if (op.release > cursor) { add('operation.reservationUnmeasured', cursor, op.release); }
+	} else if (!validIdentity || (op.admit ?? null) !== null || (op.release ?? null) !== null) {
+		add('operation.reservationUnmeasured', null, null, validIdentity && (op.admit ?? null) !== null && (op.release ?? null) !== null ? 'invertedBoundary' : reason);
 	}
 }
 
 function lateChains(operations, steps, requests, start, end) {
 	const latest = new Map();
 	for (const request of requests.values()) {
-		if (request.duplicate || request.request?.send == null || request.settle == null) continue;
-		if (request.settle > (latest.get(request.task)?.settle ?? -Infinity)) latest.set(request.task, request);
+		if (request.duplicate || (request.request?.send ?? null) === null || (request.settle ?? null) === null) { continue; }
+		if (request.settle > (latest.get(request.task)?.settle ?? -Infinity)) { latest.set(request.task, request); }
 	}
 	return [...operations].filter(([, op]) => !op.duplicate && !op.task?.duplicate && !op.task?.result?.duplicate &&
-		op.admit != null && op.release != null && op.task?.result?.callback != null && op.acceptEnd != null)
+		(op.admit ?? null) !== null && (op.release ?? null) !== null && (op.task?.result?.callback ?? null) !== null && (op.acceptEnd ?? null) !== null)
 		.sort(([, a], [, b]) => b.release - a.release).slice(0, 5)
 		.map(([id, op]) => {
 			const task = op.task;
@@ -195,9 +195,9 @@ function lateChains(operations, steps, requests, start, end) {
 			const batch = steps.get([op.attempt, 'batch', op.batch].join('/'));
 			const discovered = batch && steps.get([op.attempt, 'step', batch.batchSendDetail].join('/'))?.discovered;
 			const barrier = steps.get([op.attempt, 'step', null].join('/'));
-			const finishDependency = barrier?.producerDrained != null && op.release <= barrier.drainAccepted ? 'bslDrain' : 'unproven';
+			const finishDependency = (barrier?.producerDrained ?? null) !== null && op.release <= barrier.drainAccepted ? 'bslDrain' : 'unproven';
 			const points = [
-				...(op.attempt != null ? [
+				...((op.attempt ?? null) !== null ? [
 					['discovered', discovered], ['batchSend', batch?.batchSend], ['batchCallback', batch?.batchCallback]
 				] : []), ['incoming', op.incoming],
 				['admit', op.admit], ['prepareStart', op.prepareStart], ['preparedOnHost', op.preparedOnHost], ['ready', op.ready],
@@ -211,8 +211,8 @@ function lateChains(operations, steps, requests, start, end) {
 			let lastEnd = start;
 			for (let i = 1; i < points.length; i++) {
 				const [from, a] = points[i - 1], [to, b] = points[i];
-				if (a == null || b == null) missing.push({ from, to, reason: 'missingBoundary' });
-				else if (b < a || a < lastEnd) missing.push({ from, to, reason: 'outOfOrder' });
+				if ((a ?? null) === null || (b ?? null) === null) { missing.push({ from, to, reason: 'missingBoundary' }); }
+				else if (b < a || a < lastEnd) { missing.push({ from, to, reason: 'outOfOrder' }); }
 				else {
 					segments.push({ from, to, ms: b - a });
 					lastEnd = b;
@@ -220,8 +220,8 @@ function lateChains(operations, steps, requests, start, end) {
 			}
 			const finalRelease = [...operations].find(([, next]) => next.unblockedDetail === id);
 			const routesSettled = steps.get('/step/')?.routesSettled;
-			return { operation: id, points: Object.fromEntries(points.map(([k, t]) => [k, t == null ? null : t - start])),
-				segments, missing, sharedFinish: { routesSettled: routesSettled == null ? null : routesSettled - start, scanReturned: end - start },
+			return { operation: id, points: Object.fromEntries(points.map(([k, t]) => [k, (t ?? null) === null ? null : t - start])),
+				segments, missing, sharedFinish: { routesSettled: (routesSettled ?? null) === null ? null : routesSettled - start, scanReturned: end - start },
 				provenUnblock: finalRelease?.[0] ?? null, requestOnTask: request?.label ?? null,
 				finishDependency };
 		});
@@ -241,17 +241,17 @@ function dispatchAnalysis(events, phase, rawHost) {
 		request.metadata = metadataRequestKinds.has(request.kind) ||
 			request.kind === 'readTarget' && tasks.get(request.task).executeDetail === 'metadata';
 		const outcome = requestStages(add, request);
-		const counts = requestOutcomes[request.batch == null ? 'unknown' : request.batch ? 'batch' : 'scalar'];
+		const counts = requestOutcomes[(request.batch ?? null) === null ? 'unknown' : request.batch ? 'batch' : 'scalar'];
 		counts[outcome] = (counts[outcome] ?? 0) + 1;
 	}
 	for (const task of tasks.values()) {
-		if (!task.result && task.assigned == null) continue;
+		if (!task.result && (task.assigned ?? null) === null) { continue; }
 		const r = task.result ?? {};
 		const opOutcome = operations.get(task.assignedDetail)?.workerOutcomeDetail;
-		const outcome = r.duplicate || task.duplicate ? 'ambiguous' : r.sendError != null ? 'postMessageThrew' :
-			opOutcome ?? task.executionExitDetail ?? (r.restored != null ? 'ok' : 'unobserved');
+		const outcome = r.duplicate || task.duplicate ? 'ambiguous' : (r.sendError ?? null) !== null ? 'postMessageThrew' :
+			opOutcome ?? task.executionExitDetail ?? ((r.restored ?? null) !== null ? 'ok' : 'unobserved');
 		resultOutcomes[outcome] = (resultOutcomes[outcome] ?? 0) + 1;
-		const reason = r.duplicate ? 'ambiguousIdentity' : r.sendError != null ? 'postMessageThrew' :
+		const reason = r.duplicate ? 'ambiguousIdentity' : (r.sendError ?? null) !== null ? 'postMessageThrew' :
 			outcome === 'unobserved' || outcome === 'ok' ? 'missingBoundary' : outcome;
 		const capture = (name, a, b) => add(name, r.duplicate ? null : a, r.duplicate ? null : b, reason);
 		addMessage(capture, 'result', r, reason);
@@ -262,21 +262,21 @@ function dispatchAnalysis(events, phase, rawHost) {
 	for (const op of operations.values()) {
 		operationStages(add, op);
 		const outcome = op.acceptEndDetail ?? op.workerOutcomeDetail ?? op.prepareAbortDetail ??
-			(op.incomingCancelled != null || op.readyCancelled != null ? 'cancelled' : 'unobserved');
+			((op.incomingCancelled ?? null) !== null || (op.readyCancelled ?? null) !== null ? 'cancelled' : 'unobserved');
 		outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
 	}
 	for (const step of steps.values()) {
-		if (step.nextCall != null) {
+		if ((step.nextCall ?? null) !== null) {
 			add('discovery.nextCall', step.nextCall, step.nextReturn ?? step.nextError);
 			add('discovery.nextWait', step.nextReturn, step.discovered ?? step.inventoryDone ?? step.nextError,
-				step.nextError != null ? 'error' : 'missingBoundary');
+				(step.nextError ?? null) !== null ? 'error' : 'missingBoundary');
 		}
-		if (step.batchSend != null || step.batchCallback != null) add('discovery.batchDelivery', step.batchSend, step.batchCallback);
+		if ((step.batchSend ?? null) !== null || (step.batchCallback ?? null) !== null) { add('discovery.batchDelivery', step.batchSend, step.batchCallback); }
 	}
 	const last = (key, records) => {
 		let at;
-		for (const record of records) if (record?.[key] != null) at = Math.max(at ?? start, record[key]);
-		return at == null ? null : at - start;
+		for (const record of records) { if ((record?.[key] ?? null) !== null) { at = Math.max(at ?? start, record[key]); } }
+		return (at ?? null) === null ? null : at - start;
 	};
 	const marks = {
 		inventoryDone: last('inventoryDone', steps.values()), producerEnd: last('producerEnd', steps.values()),
@@ -288,16 +288,16 @@ function dispatchAnalysis(events, phase, rawHost) {
 	const lateReleases = new Set();
 	marks.releaseObserved = marks.release;
 	for (const [name, at, id] of events) {
-		if (name !== 'op.release' || at <= end) continue;
+		if (name !== 'op.release' || at <= end) { continue; }
 		const op = operations.get(id);
-		if (op?.admit != null && op.release == null) {
+		if ((op?.admit ?? null) !== null && (op.release ?? null) === null) {
 			lateReleases.add(id);
 			marks.releaseObserved = Math.max(marks.releaseObserved ?? 0, at - start);
 		}
 	}
-	if (raw.timer) for (const [a, b] of raw.timer.windows) add('host.timerDelay', a, b);
-	if (raw.gc) for (const [a, b] of raw.gc.windows) add('host.gc', a, b);
-	const physical = x => x?.send != null && x?.sent != null && x?.callback != null && !x.duplicate;
+	if (raw.timer) { for (const [a, b] of raw.timer.windows) { add('host.timerDelay', a, b); } }
+	if (raw.gc) { for (const [a, b] of raw.gc.windows) { add('host.gc', a, b); } }
+	const physical = x => (x?.send ?? null) !== null && (x?.sent ?? null) !== null && (x?.callback ?? null) !== null && !x.duplicate;
 	const sourceRequests = [...requests.values()].filter(r => !r.duplicate && physical(r.request)).length;
 	const sourceResponse = r => !r.duplicate && physical(r.response) && ['host', 'data'].includes(r.response.callbackDetail);
 	const sourceResponses = [...requests.values()].filter(sourceResponse).length;
@@ -312,10 +312,10 @@ function dispatchAnalysis(events, phase, rawHost) {
 		metadataPreparedOnHost: [...operations.values()].filter(op => op.preparedOnHostDetail === 'metadata').length,
 		metadataDirectAssignments: metadataPayloads.sent || metadataPayloads.received ? metadataPayloads.assigned : null,
 		metadataPayloads,
-		dispatcherAssignments: [...tasks.values()].filter(t => t.assigned != null && t.execute != null).length,
+		dispatcherAssignments: [...tasks.values()].filter(t => (t.assigned ?? null) !== null && (t.execute ?? null) !== null).length,
 		directAssignments: events.filter(([name]) => name === 'op.directAssignment').length,
-		bslBatches: [...steps.values()].filter(step => step.batchCallback != null).length,
-		admissionLimits: [...new Set([...operations.values()].filter(op => op.admit != null).map(op => op.admitDetail))],
+		bslBatches: [...steps.values()].filter(step => (step.batchCallback ?? null) !== null).length,
+		admissionLimits: [...new Set([...operations.values()].filter(op => (op.admit ?? null) !== null).map(op => op.admitDetail))],
 		sourceRequests, sourceResponses, sourceRoundTrips, results,
 		requestData: sourceRoundTrips ? [...new Set([...requests.values()].filter(sourceResponse)
 			.map(r => r.response.callbackDetail === 'data' ? 'Worker↔Data' : 'Worker↔Host'))].join(', ') : null,
@@ -327,7 +327,7 @@ function dispatchAnalysis(events, phase, rawHost) {
 		version: 1, route, stages: collector.summarize(), marks, requestOutcomes, resultOutcomes, outcomes,
 		releases: {
 			afterReturn: lateReleases.size,
-			unobserved: [...operations].filter(([id, op]) => op.admit != null && op.release == null && !lateReleases.has(id)).length
+			unobserved: [...operations].filter(([id, op]) => (op.admit ?? null) !== null && (op.release ?? null) === null && !lateReleases.has(id)).length
 		},
 		window: stateTimeline(operations, tasks, life, steps, phase),
 		timer: raw.timer && { resolutionMs: raw.timer.resolutionMs, missed: raw.timer.missed, samples: raw.timer.windows.length,

@@ -66,8 +66,8 @@ async function pass(enabled) {
 			probe?.commitResult(committed, 'commit');
 			probe?.op('acceptEnd', id, probe.commitOutcome(committed));
 			probe?.op('release', id);
-			if (n < operations) probe?.op('unblocked', id - 1, id);
-			if (n % 512 === 0) await new Promise(resolve => setImmediate(resolve));
+			if (n < operations) { probe?.op('unblocked', id - 1, id); }
+			if (n % 512 === 0) { await new Promise(resolve => setImmediate(resolve)); }
 		}
 		probe?.step('inventoryDone', attempt, operations + 1);
 		probe?.step('producerEnd', attempt);
@@ -101,9 +101,9 @@ async function measure() {
 	};
 }
 
-if (require.main === module) measure().then(data => console.log(JSON.stringify(data, null, 2))).catch(error => {
+if (require.main === module) { measure().then(data => console.log(JSON.stringify(data, null, 2))).catch(error => {
 	console.error(error);
 	process.exitCode = 1;
-});
+}); }
 
 module.exports = { measure };

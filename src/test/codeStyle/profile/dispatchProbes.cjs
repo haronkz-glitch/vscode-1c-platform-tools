@@ -86,17 +86,16 @@ module.exports = {
 	},
 	'core/scanPlanner': ({ before, replace }) => {
 		before("if (planId !== undefined) { this.pool!.dispatcher!", "P.step('routesSettled', null);");
-		replace('if (!current(target.sourceKey)) { return []; }\n\t\t\tconst rules = rulesForTarget(target);\n\t\t\tif (rules.length === 0) { return []; }',
+		replace('if (!current(target.sourceKey)) { return []; }\n\t\t\tconst rules =',
 			`P.op('prepareStart', operationId, target.sourceKind);
 			if (!current(target.sourceKey)) { P.op('prepareAbort', operationId, 'stale'); return []; }
-			const rules = rulesForTarget(target);
-			if (rules.length === 0) { P.op('prepareAbort', operationId, 'noRules'); return []; }`);
+			const rules =`);
+		replace('if (rules.length === 0) { return []; }', "if (rules.length === 0) { P.op('prepareAbort', operationId, 'noRules'); return []; }");
 		replace('onHostExecution: () => { hostTargets++; }', "onHostExecution: () => { P.op('hostExecution', operationId); hostTargets++; }");
-		replace(`if (!linked.isCancellationRequested && current(target.sourceKey)) {
-							return checkTarget(provider, target, linked, operationId, true);
-						}`, `if (linked.isCancellationRequested) { P.op('prepareAbort', operationId, 'cancelled'); return; }
-						if (current(target.sourceKey)) { return checkTarget(provider, target, linked, operationId, true); }
-						P.op('prepareAbort', operationId, 'stale');`);
+		replace('return checkTarget(provider, target, linked, operationId, true);\n\t\t\t\t\t\t}',
+			`return checkTarget(provider, target, linked, operationId, true);
+						}
+						P.op('prepareAbort', operationId, linked.isCancellationRequested ? 'cancelled' : 'stale');`);
 	},
 	'workers/storeWorker': ({ before }) => {
 		before('sourcePlatform.dirty =', 'P.observeStore(store);');

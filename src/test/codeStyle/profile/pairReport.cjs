@@ -12,7 +12,7 @@ const { cpuSummary, intersect } = require('./comparison.cjs');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const json = (file, data) => fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n');
-const format = ms => ms == null ? 'нет данных' : (ms / 1000).toFixed(3) + ' с';
+const format = ms => (ms ?? null) === null ? 'нет данных' : (ms / 1000).toFixed(3) + ' с';
 
 function stateCoverage(life, states) {
 	const covered = [];
@@ -29,10 +29,10 @@ function stateCoverage(life, states) {
 function cpuProfile(raw, start, end) {
 	const { profile, pair } = raw;
 	const clock = pair.v8Clock;
-	if (!clock || !profile.samples?.length) return { clock, coverageMs: null, weights: null, functions: null };
+	if (!clock || !profile.samples?.length) { return { clock, coverageMs: null, weights: null, functions: null }; }
 	const table = new Map(profile.nodes.map(node => [node.id, node.callFrame]));
 	const parents = new Map();
-	for (const node of profile.nodes) for (const child of node.children ?? []) parents.set(child, node.id);
+	for (const node of profile.nodes) { for (const child of node.children ?? []) { parents.set(child, node.id); } }
 	const weights = {}, functions = new Map(), stackWeights = {};
 	const ruleWindows = raw.spans.filter(([name]) => name.startsWith('rule.')).sort((a, b) => a[1] - b[1]);
 	let index = 0;
@@ -42,7 +42,7 @@ function cpuProfile(raw, start, end) {
 		const from = at;
 		at += profile.timeDeltas[i] / 1000;
 		const duration = Math.min(end, at) - Math.max(start, from);
-		if (duration <= 0) continue;
+		if (duration <= 0) { continue; }
 		coverageMs += duration;
 		const frame = table.get(id);
 		for (let node = id; node; node = parents.get(node)) {
@@ -52,7 +52,7 @@ function cpuProfile(raw, start, end) {
 				break;
 			}
 		}
-		while (ruleWindows[index]?.[2] < at) index++;
+		while (ruleWindows[index]?.[2] < at) { index++; }
 		const rule = ruleWindows[index]?.[1] <= at ? ruleWindows[index][0].slice(5) : undefined;
 		const file = frame.source ?? frame.url;
 		const name = frame.functionName;
@@ -84,19 +84,19 @@ function analyze(pass, rawThreads, parameters) {
 		const cpu = cpuSummary(raw.threadCpu, lifeStart, end);
 		const observed = [];
 		for (const mark of raw.dispatch) {
-			if (mark[1] <= end + 100) events.push(mark);
-			if (inPhase(mark[1])) observed.push(mark);
+			if (mark[1] <= end + 100) { events.push(mark); }
+			if (inPhase(mark[1])) { observed.push(mark); }
 		}
-		for (const row of raw.pair.rows) if (inPhase(row[1])) rows.push(row);
+		for (const row of raw.pair.rows) { if (inPhase(row[1])) { rows.push(row); } }
 		const local = correlate(observed);
-		const executing = [...local.tasks.values()].flatMap(task => task.execute != null && task.executionExit >= task.execute ?
+		const executing = [...local.tasks.values()].flatMap(task => (task.execute ?? null) !== null && task.executionExit >= task.execute ?
 			[[task.execute, task.executionExit]] : []);
-		const waiting = [...local.requests.values()].flatMap(request => request.request?.send != null && request.settle >= request.request.send ?
+		const waiting = [...local.requests.values()].flatMap(request => (request.request?.send ?? null) !== null && request.settle >= request.request.send ?
 			[[request.request.send, request.settle]] : []);
 		const accepted = [...local.operations.values()].flatMap(op =>
-			op.acceptStart != null && op.acceptEnd >= op.acceptStart ? [[op.acceptStart, op.acceptEnd]] : []);
+			(op.acceptStart ?? null) !== null && op.acceptEnd >= op.acceptStart ? [[op.acceptStart, op.acceptEnd]] : []);
 		const dataRequests = [...local.requests.values()].flatMap(request =>
-			request.sourceCall != null && request.sourceOutcome >= request.sourceCall ? [[request.sourceCall, request.sourceOutcome]] : []);
+			(request.sourceCall ?? null) !== null && request.sourceOutcome >= request.sourceCall ? [[request.sourceCall, request.sourceOutcome]] : []);
 		for (const [name, a, b] of raw.spans) {
 			if (inPhase(a) && inPhase(b) && b >= a) {
 				const aggregate = counters[name] ??= { executions: 0, wallSumMs: 0 };
@@ -123,30 +123,30 @@ function analyze(pass, rawThreads, parameters) {
 	const before = events.filter(([name, at]) => name.startsWith('life.') && at < start).sort((a, b) => a[1] - b[1]);
 	const live = new Map();
 	for (const [name, , generation, id] of before) {
-		if (name === 'life.registered') live.set(id, generation);
-		else live.delete(id);
+		if (name === 'life.registered') { live.set(id, generation); }
+		else { live.delete(id); }
 	}
 	const phaseEvents = events.filter(([, at]) => inPhase(at));
-	for (const [id, generation] of live) phaseEvents.push(['life.initial', start, generation, id]);
-	for (const mark of events) if (mark[0] === 'op.release' && mark[1] > end) phaseEvents.push(mark);
+	for (const [id, generation] of live) { phaseEvents.push(['life.initial', start, generation, id]); }
+	for (const mark of events) { if (mark[0] === 'op.release' && mark[1] > end) { phaseEvents.push(mark); } }
 	const dispatch = dispatchAnalysis(phaseEvents, { start, end, window: parameters.window }, rawThreads.get(0)?.pair.timeline);
 	const linked = correlate(phaseEvents.filter(([, at]) => at <= end));
 	const known = new Set([-2, -1, 0, ...live.keys()]);
-	for (const [name, , , id] of phaseEvents) if (name === 'life.registered') known.add(id);
+	for (const [name, , , id] of phaseEvents) { if (name === 'life.registered') { known.add(id); } }
 	const missingThreads = [...known].filter(id => !rawThreads.has(id));
 	const exits = phaseEvents.filter(([name]) => name === 'life.exit' || name === 'life.disconnected');
-	const startup = Math.min(end, ...[...linked.tasks.values()].flatMap(task => task.execute == null ? [] : [task.execute]));
+	const startup = Math.min(end, ...[...linked.tasks.values()].flatMap(task => (task.execute ?? null) === null ? [] : [task.execute]));
 	const last = dispatch.marks.release ?? dispatch.marks.resultCallback;
-	const tailStart = last == null ? null : start + last;
+	const tailStart = (last ?? null) === null ? null : start + last;
 	const causal = dependencies(linked, rows, start, end);
 	for (const example of causal.stages.resultDelivery?.examples ?? []) {
 		const host = rawThreads.get(0);
-		if (host) example.hostSamples = cpuProfile(host, start + example.fromMs, start + example.toMs);
+		if (host) { example.hostSamples = cpuProfile(host, start + example.fromMs, start + example.toMs); }
 	}
 	for (const name of ['readQueryTable', 'readQueryType', 'readMetadataMembers', 'readRoleRights']) {
 		for (const example of causal.stages['dataSource.' + name]?.examples ?? []) {
 			const data = rawThreads.get(-2);
-			if (data) example.dataSamples = cpuProfile(data, start + example.fromMs, start + example.toMs);
+			if (data) { example.dataSamples = cpuProfile(data, start + example.fromMs, start + example.toMs); }
 		}
 	}
 	const maxBatch = Math.max(0, ...phaseEvents.filter(([name]) => name === 'step.batchCallback').map(row => row[4]));
@@ -159,14 +159,14 @@ function analyze(pass, rawThreads, parameters) {
 	const fullWithReadyAndBusy = windowStates.filter(([state]) => state.startsWith('4/0/12/true/true/'))
 		.reduce((total, [, ms]) => total + ms, 0);
 	return { ...pass, missingThreads, exits, threads, dispatch, causal, spans: counters, routeVerified, maxBatch, maxCacheSize, fullWithReadyAndBusy,
-		segments: { startupMs: startup - start, mainMs: tailStart == null ? null : tailStart - startup,
-			tailMs: tailStart == null ? null : end - tailStart } };
+		segments: { startupMs: startup - start, mainMs: (tailStart ?? null) === null ? null : tailStart - startup,
+			tailMs: (tailStart ?? null) === null ? null : end - tailStart } };
 }
 
 function cpuInside(samples, start, end) {
 	const inside = samples.filter(([at]) => at >= start && at <= end);
 	const first = inside[0], last = inside.at(-1);
-	if (inside.length < 2) return null;
+	if (inside.length < 2) { return null; }
 	return { fromMs: first[0] - start, toMs: last[0] - start,
 		userMs: (last[1] - first[1]) / 1000, systemMs: (last[2] - first[2]) / 1000 };
 }
@@ -174,16 +174,16 @@ function cpuInside(samples, start, end) {
 function dependencies({ operations, tasks, requests }, rows, start, end) {
 	const groups = new Map();
 	const add = (kind, a, b, id, dependency) => {
-		if (!(a >= start && b <= end && b >= a)) return;
-		if (!groups.has(kind)) groups.set(kind, { ranges: [], examples: [] });
+		if (!(a >= start && b <= end && b >= a)) { return; }
+		if (!groups.has(kind)) { groups.set(kind, { ranges: [], examples: [] }); }
 		const group = groups.get(kind);
 		group.ranges.push([a, b]);
 		group.examples.push({ id, dependency, fromMs: a - start, toMs: b - start, durationMs: b - a });
 	};
 	for (const [id, op] of operations) {
-		if (op.duplicate || op.task?.duplicate || op.task?.result?.duplicate) continue;
+		if (op.duplicate || op.task?.duplicate || op.task?.result?.duplicate) { continue; }
 		const predecessor = operations.get(op.unblockedDetail);
-		if (op.unblocked != null && !predecessor?.duplicate && predecessor?.release <= op.admit) {
+		if ((op.unblocked ?? null) !== null && !predecessor?.duplicate && predecessor?.release <= op.admit) {
 			add('admission', Math.max(op.incoming, predecessor.admit), op.admit, id, op.unblockedDetail);
 			const blockedFrom = Math.max(op.incoming, predecessor.admit);
 			const blockerTask = predecessor.task;
@@ -207,17 +207,17 @@ function dependencies({ operations, tasks, requests }, rows, start, end) {
 	for (const [name, at, id, detail, extra, previous] of rows.sort((a, b) => a[1] - b[1])) {
 		if (name === 'worker.unblocked') {
 			const op = operations.get(id), prior = tasks.get(extra);
-			if (op && prior?.free <= at) add('waitingForWorker', Math.max(op.ready, prior.assigned), prior.free, id, extra);
+			if (op && prior?.free <= at) { add('waitingForWorker', Math.max(op.ready, prior.assigned), prior.free, id, extra); }
 		}
 		if (name === 'resume') {
-			if (!resume.has(id)) resume.set(id, []);
+			if (!resume.has(id)) { resume.set(id, []); }
 			resume.get(id).push([at, detail, extra]);
 		}
-		if (name.startsWith('data.')) sourceSteps[name] = (sourceSteps[name] ?? 0) + 1;
-		if (name === 'java.call') javaCalls.set(id, detail);
-		if (name === 'java.enqueue') jobs.set(id, { queued: at, call: detail, predecessor: previous });
-		if (name === 'java.write' && jobs.has(id)) jobs.get(id).sent = at;
-		if (name === 'java.response' && jobs.has(id)) jobs.get(id).response = at;
+		if (name.startsWith('data.')) { sourceSteps[name] = (sourceSteps[name] ?? 0) + 1; }
+		if (name === 'java.call') { javaCalls.set(id, detail); }
+		if (name === 'java.enqueue') { jobs.set(id, { queued: at, call: detail, predecessor: previous }); }
+		if (name === 'java.write' && jobs.has(id)) { jobs.get(id).sent = at; }
+		if (name === 'java.response' && jobs.has(id)) { jobs.get(id).response = at; }
 	}
 	const javaForRequest = new Map();
 	for (const [id, job] of jobs) {
@@ -228,7 +228,7 @@ function dependencies({ operations, tasks, requests }, rows, start, end) {
 		}
 		add('javaResponse', job.sent, job.response, id, parent ?? 'outsideSourceRequest');
 		if (parent && job.response >= job.sent) {
-			if (!javaForRequest.has(parent)) javaForRequest.set(parent, []);
+			if (!javaForRequest.has(parent)) { javaForRequest.set(parent, []); }
 			javaForRequest.get(parent).push([job.sent, job.response, id]);
 		}
 	}
@@ -237,21 +237,21 @@ function dependencies({ operations, tasks, requests }, rows, start, end) {
 		const label = req.kind ?? 'unknown';
 		const kind = requestKinds[label] ??= { scalar: 0, batch: 0, duplicate: 0, settled: 0, consumerResume: 0, sourceOutcome: 0, linkedJava: 0 };
 		kind[req.batch ? 'batch' : 'scalar']++;
-		if (req.duplicate) kind.duplicate++;
-		if (req.settle != null) kind.settled++;
-		if (req.sourceOutcome != null) kind.sourceOutcome++;
+		if (req.duplicate) { kind.duplicate++; }
+		if ((req.settle ?? null) !== null) { kind.settled++; }
+		if ((req.sourceOutcome ?? null) !== null) { kind.sourceOutcome++; }
 		const continuation = resume.get(id);
-		if (continuation?.length) kind.consumerResume++;
-		if (req.duplicate) continue;
+		if (continuation?.length) { kind.consumerResume++; }
+		if (req.duplicate) { continue; }
 		const boundary = continuation?.[0];
 		add('sourceRoundTrip.' + label, req.request?.send, boundary?.[0] ?? req.settle, id, boundary?.[1] ?? 'settled');
 		add('dataSource.' + label, req.sourceCall, req.sourceOutcome, id, req.sourceOutcomeDetail);
-		if (boundary) add('settleToConsumer.' + label, req.settle, boundary[0], id, boundary[1]);
+		if (boundary) { add('settleToConsumer.' + label, req.settle, boundary[0], id, boundary[1]); }
 		const java = javaForRequest.get(id);
 		if (java?.length) {
 			kind.linkedJava++;
 			for (const [from, to, job] of java) {
-				if (req.sourceCall <= from && to <= req.sourceOutcome) add('sourceJava.' + label, from, to, id, job);
+				if (req.sourceCall <= from && to <= req.sourceOutcome) { add('sourceJava.' + label, from, to, id, job); }
 			}
 		}
 	}
@@ -268,7 +268,7 @@ function dependencies({ operations, tasks, requests }, rows, start, end) {
 					resultSent: task?.result?.sent, hostCallback: task?.result?.callback, acceptStart: blocker.acceptStart,
 					acceptEnd: blocker.acceptEnd, releaseSignal: blocker.releaseSignal,
 					release: blocker.release, nextAdmit: operations.get(sample.id).admit
-				}).filter(([, at]) => at != null).map(([label, at]) => [label, at - start]));
+				}).filter(([, at]) => (at ?? null) !== null).map(([label, at]) => [label, at - start]));
 			}
 		}
 		return [name, { count: ranges.length, wallUnionMs: sum(merge(ranges)), examples: selected }];
@@ -287,8 +287,8 @@ function render(data, findings) {
 	}
 	const [cold, hot] = data.passes;
 	lines.push('', `Разница горячего и холодного проходов ${format(hot.elapsedMs - cold.elapsedMs)}. Канонические SHA-256 пар ${cold.result.pairs.canonicalSha256 === hot.result.pairs.canonicalSha256 ? 'совпали' : 'различаются'}, замечаний ${cold.result.issues.canonicalSha256 === hot.result.issues.canonicalSha256 ? 'совпали' : 'различаются'}.`);
-	if (data.recordingIssues.length) lines.push('', 'Проблемы записи', '', ...data.recordingIssues.map(issue => '- ' + issue));
-	if (findings) lines.push('', findings.trimEnd());
+	if (data.recordingIssues.length) { lines.push('', 'Проблемы записи', '', ...data.recordingIssues.map(issue => '- ' + issue)); }
+	if (findings) { lines.push('', findings.trimEnd()); }
 	for (const phase of data.passes) {
 		const { startupMs, mainMs, tailMs } = phase.segments;
 		lines.push('', '## ' + phase.id, '',
@@ -323,7 +323,7 @@ function replay(dir) {
 		const bytes = fs.readFileSync(path.join(dir, file));
 		assert.equal(sha(bytes), expected, file);
 		const thread = /^thread-(-?\d+)\.json\.gz$/.exec(file);
-		if (thread) raw.set(Number(thread[1]), JSON.parse(gunzipSync(bytes)));
+		if (thread) { raw.set(Number(thread[1]), JSON.parse(gunzipSync(bytes))); }
 	}
 	const data = read(path.join(dir, 'pair.json'));
 	data.passes = data.passes.map(pass => analyze(pass, raw, data.parameters));
@@ -369,4 +369,4 @@ function report(dir) {
 }
 
 module.exports = { report, replay };
-if (require.main === module) replay(path.resolve(process.argv[2]));
+if (require.main === module) { replay(path.resolve(process.argv[2])); }

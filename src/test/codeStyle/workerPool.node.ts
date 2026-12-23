@@ -173,7 +173,8 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 			area: settings.area, category: settings.category, severity: settings.severity,
 			settingsRevision: settings.revision, cancellation: never, sourceVersion, dependencies: [],
 		});
-		const { cancellation: _cancellation, inputProof: _inputProof, ...facts } = ticket;
+		// eslint-disable-next-line @typescript-eslint/no-unused-vars -- Keep the Store wire ticket free of Host-only fields.
+		const { cancellation, inputProof, ...facts } = ticket;
 		const registration: Register = { type: 'register', operationId, storeGeneration,
 			task: { project, runId, target, targetUri, rules, sourceVersion },
 			tickets: [{ ...facts, index: 1 }], local: [], flags: new SharedArrayBuffer(8), prefetched: [],
@@ -629,7 +630,7 @@ test('#83: replay of finishedAssignment(A) cannot release B', { timeout: 15_000 
 	const pool = dispatchedPool(t, 1, file);
 	await pool.start();
 	const started: number[] = [];
-	pool['slots'][0].instance!.worker.on('message', msg => { if (msg.type === 'started') started.push(msg.taskId); });
+	pool['slots'][0].instance!.worker.on('message', msg => { if (msg.type === 'started') {started.push(msg.taskId);} });
 	let resume!: (value: typeof snapshot) => void;
 	const blocked = new Promise<typeof snapshot>(resolve => { resume = resolve; });
 	const jobs = ['A', 'B', 'C'].map(runId => pool.execute({ ...(runId === 'B' ? task : localTask), runId },

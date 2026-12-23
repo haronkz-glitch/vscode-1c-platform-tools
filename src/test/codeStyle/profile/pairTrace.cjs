@@ -13,11 +13,11 @@ const { PackedRows } = require('./packedRows.cjs');
 function command(session, name, params = {}) {
 	let result, completed = false;
 	session.post('Profiler.' + name, params, (error, data) => {
-		if (error) throw error;
+		if (error) { throw error; }
 		result = data;
 		completed = true;
 	});
-	if (!completed) throw Error('Profiler command was asynchronous: ' + name);
+	if (!completed) { throw Error('Profiler command was asynchronous: ' + name); }
 	return result;
 }
 
@@ -98,7 +98,7 @@ function recorder() {
 		probes: {
 			preflight() {
 				const usage = process.threadCpuUsage();
-				if (process.platform !== 'win32' || !Number.isFinite(usage.user + usage.system)) throw Error('Thread CPU unavailable');
+				if (process.platform !== 'win32' || !Number.isFinite(usage.user + usage.system)) { throw Error('Thread CPU unavailable'); }
 				const session = new Session(), bounds = {};
 				session.connect();
 				try {
@@ -106,7 +106,7 @@ function recorder() {
 					bounds.stopBefore = time();
 					const { profile } = command(session, 'stop');
 					bounds.stopAfter = time();
-					if (!clockBounds(bounds, profile)) throw Error('Profiler clock anchors disagree');
+					if (!clockBounds(bounds, profile)) { throw Error('Profiler clock anchors disagree'); }
 					for (const file of ['host.cjs.map', 'worker.cjs.map', 'dispatcher.cjs.map', 'source-lines.json']) {
 						JSON.parse(fs.readFileSync(path.join(process.env.PROFILE_DIR, 'out', file), 'utf8'));
 					}
@@ -114,7 +114,7 @@ function recorder() {
 			},
 			beginAssignment(msg, operation) { assignment = requestKey(msg).slice(0, -1); add('assignment', assignment, operation); },
 			afterFree(current, saturated, dispatch) {
-				if (saturated) freed = current;
+				if (saturated) { freed = current; }
 				try { return dispatch(); } finally { freed = undefined; }
 			},
 			nextAssignment(next) {
@@ -123,20 +123,20 @@ function recorder() {
 					freed = undefined;
 				}
 			},
-			bindRequest(promise, msg, request) { if (request != null) promises.set(promise, [requestKey(msg, request)]); },
+			bindRequest(promise, msg, request) { if ((request ?? null) !== null) { promises.set(promise, [requestKey(msg, request)]); } },
 			batchItem(batch, promise, position) {
-				if (!batchItems.has(batch)) batchItems.set(batch, []);
+				if (!batchItems.has(batch)) { batchItems.set(batch, []); }
 				batchItems.get(batch).push([promise, position]);
 			},
 			bindBatch(batch, transport) {
 				const wire = promises.get(transport);
-				if (wire) for (const [promise, position] of batchItems.get(batch) ?? []) {
+				if (wire) { for (const [promise, position] of batchItems.get(batch) ?? []) {
 					promises.set(promise, [wire[0], position]);
-				}
+				} }
 			},
 			resume(promise, stage) {
 				const wire = promises.get(promise);
-				if (wire) add('resume', wire[0], stage, wire[1]);
+				if (wire) { add('resume', wire[0], stage, wire[1]); }
 			},
 			ruleStep(stage, rule) { add('rule.' + stage, assignment, rule); },
 			inRequest(msg, run) { return context.run({ request: requestKey(msg), operation: msg.operationId }, run); },

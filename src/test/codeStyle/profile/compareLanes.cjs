@@ -27,7 +27,7 @@ function compare(one, parallel) {
 		assert.equal(one.result[key].canonicalSha256, parallel.result[key].canonicalSha256, key + ' changed');
 		assert.equal(one.result[key].count, parallel.result[key].count);
 	}
-	for (const key of ['status','unchecked','errors','targets','checkMode']) assert.equal(one.result[key], parallel.result[key], key);
+	for (const key of ['status','unchecked','errors','targets','checkMode']) { assert.equal(one.result[key], parallel.result[key], key); }
 	assert.equal(one.result.errors, 0, 'Technical errors in the run');
 	const row = data => ({ ms: data.elapsedMs, ...data.java });
 	return { parity: true, one: row(one), [parallel.javaLanes === 2 ? 'two' : 'four']: row(parallel), savedMs: one.elapsedMs - parallel.elapsedMs,

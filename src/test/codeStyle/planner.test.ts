@@ -25,6 +25,8 @@ import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
 import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
+import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
+import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -66,6 +68,8 @@ suite('Code Style: Planner', () => {
 			ScanPlanner: typeof ScanPlanner;
 		}>('core/scanPlanner.ts', {
 			'./bslProducer': bslProducer,
+			'./settingsScanWork': settingsScanWork,
+			'./settingsObservation': settingsObservation,
 			'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
 			vscode, '../../../shared/logger': { logger }, './identity': identity,
 			'../sources/project/projectSource': { ...projects, projectByExplicitRoot: async (root: string) => {
@@ -563,11 +567,14 @@ suite('Code Style: Planner', () => {
 		}]]));
 		return path;
 	}
-	function workerPlanner(maxConcurrency?: number, full = false, dispatched = false) {
+	function workerPlanner(maxConcurrency?: number, full = false, dispatched = false, scanOnSave?: boolean) {
 		const pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'), dispatched ? 4 : 1, undefined,
 			dispatched ? fixturePath('../../../out/codeStyle/dispatcher.js') : undefined);
 		const settings = new SettingsProvider(rules);
-		if (maxConcurrency !== undefined) { settings.safeRead = root => ({ settings: { ...settings.read(root), maxConcurrency } }); }
+		if (maxConcurrency !== undefined || scanOnSave !== undefined) {
+			settings.safeRead = root => ({ settings: { ...settings.read(root),
+				...(maxConcurrency !== undefined && { maxConcurrency }), ...(scanOnSave !== undefined && { scanOnSave }) } });
+		}
 		const subject = new (planner.constructor as typeof ScanPlanner)(rules, sources, settings, new CodeStyleEngine(), e.store, pool);
 		const scan = (ruleIds: string[], forRule = (_id: string) => token) => subject.scan(
 			full ? { projectRoot: e.root, mode: 'full', ruleIds } :
@@ -683,7 +690,7 @@ suite('Code Style: Planner', () => {
 		const range = e.issue().location.range;
 		await workerRule('reader', `const { text } = await ctx.read();
 			return [{message: text, location: {uri: ctx.target.uri, range: ${JSON.stringify(range)}}}];`, ['target']);
-		const { subject, pool, dispose } = workerPlanner(3, true, true);
+		const { subject, pool, dispose } = workerPlanner(3, true, true, true);
 		const scheduler = new ScanScheduler(subject, rules, e.store);
 		const messages = recordDispatch(pool);
 		const coverage = mock.method(e.store, 'applyCoverageInventory');
@@ -773,7 +780,7 @@ suite('Code Style: Planner', () => {
 			const neighbor = reason === 'file' ? (await bsl().enumerate(e.project,
 				{ files: [projects.fileUri(await e.write('Neighbor.bsl'))] }, token)).targets[0] : await nestedModule();
 			await workerRule('saved', 'return [];');
-			const { subject, pool, dispose } = workerPlanner(1, false, true);
+			const { subject, pool, dispose } = workerPlanner(1, false, true, true);
 			const scheduler = new ScanScheduler(subject, rules, e.store);
 			const queue = new scanWorkQueue.ScanWorkQueue(pool);
 			const client = pool.dispatcher!, messages = recordDispatch(pool), send = client.send.bind(client);
@@ -855,7 +862,7 @@ suite('Code Style: Planner', () => {
 			const range = e.issue().location.range;
 			await workerRule('saved', `const { text } = await ctx.read();
 				return [{message: text, location: {uri: ctx.target.uri, range: ${JSON.stringify(range)}}}];`);
-			const { subject, pool, dispose } = workerPlanner(2, false, true);
+			const { subject, pool, dispose } = workerPlanner(2, false, true, true);
 			const scheduler = new ScanScheduler(subject, rules, e.store);
 			const messages = recordDispatch(pool);
 			const held = deferred<void>(), release = deferred<void>(), committed = deferred<void>();

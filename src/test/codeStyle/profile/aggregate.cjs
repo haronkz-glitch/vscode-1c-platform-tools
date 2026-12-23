@@ -9,7 +9,7 @@ const { dispatchAnalysis } = require('./dispatchAnalysis.cjs');
 function timeline(start, end, size, intervals) {
 	const changes = [];
 	for (const [kind, rows] of Object.entries(intervals)) {
-		for (const [a, b] of rows) changes.push([a, kind, 1], [b, kind, -1]);
+		for (const [a, b] of rows) { changes.push([a, kind, 1], [b, kind, -1]); }
 	}
 	changes.push([end, 'end', 0]);
 	const active = { busy: 0, live: 0, ready: 0, requests: 0, external: 0, enumeration: 0 };
@@ -21,15 +21,15 @@ function timeline(start, end, size, intervals) {
 		if (dt) {
 			const current = times[active.busy];
 			current.ms += dt;
-			if (active.external) current.external += dt;
-			if (active.enumeration) current.enumeration += dt;
+			if (active.external) { current.external += dt; }
+			if (active.enumeration) { current.enumeration += dt; }
 			if (active.requests === size) { current.allRequest += dt; allRequest += dt; }
 			if (active.live > active.busy) {
-				if (active.ready) freeReady += dt;
-				else freeEmpty += dt;
+				if (active.ready) { freeReady += dt; }
+				else { freeEmpty += dt; }
 			}
 		}
-		if (delta) active[kind] += delta;
+		if (delta) { active[kind] += delta; }
 		cursor = t;
 	}
 	assert(Math.abs(times.reduce((s, v) => s + v.ms, 0) - (end - start)) < .001);
@@ -43,7 +43,7 @@ function cpuSummary(profile, bundle) {
 	for (const id of profile.samples) {
 		const { url, functionName, lineNumber } = nodes.get(id);
 		if (/[\\/](trace|dispatchTrace|diagnostics)\.cjs$/.test(url)) { probes++; continue; }
-		if (!url.endsWith(bundle.name) || !bundle.modules[lineNumber]) continue;
+		if (!url.endsWith(bundle.name) || !bundle.modules[lineNumber]) { continue; }
 		const label = bundle.modules[lineNumber] + ':' + (functionName || '<anonymous>') + '@' + (lineNumber + 1);
 		functions.set(label, (functions.get(label) ?? 0) + 1);
 		own++;
@@ -55,7 +55,7 @@ function cpuSummary(profile, bundle) {
 function modules(dir, name) {
 	let current;
 	const modules = fs.readFileSync(path.join(dir, 'out', name), 'utf8').split('\n').map(line => {
-		if (line.startsWith('// ')) current = line.match(/^\/\/ src\/features\/codeStyle\/(.+)\.ts\s*$/)?.[1];
+		if (line.startsWith('// ')) { current = line.match(/^\/\/ src\/features\/codeStyle\/(.+)\.ts\s*$/)?.[1]; }
 		return current;
 	});
 	return { name, modules };
@@ -69,7 +69,7 @@ function batchStats(requests, counters) {
 			max: 0, errors: 0, cancelled: 0, openMs: 0 };
 	}
 	for (const r of requests) {
-		if (!r.batch) continue;
+		if (!r.batch) { continue; }
 		const [kind, size] = r.batch;
 		const row = result[kind];
 		row.sent++;
@@ -77,10 +77,10 @@ function batchStats(requests, counters) {
 		row.hits -= size;
 		row[size === 1 ? 'one' : size === 2 ? 'two' : 'many']++;
 		row.max = Math.max(row.max, size);
-		if (r.reply != null) row.replies++;
-		if (r.answer != null) row.openMs += r.answer - r.ask;
+		if ((r.reply ?? null) !== null) { row.replies++; }
+		if ((r.answer ?? null) !== null) { row.openMs += r.answer - r.ask; }
 		if (Array.isArray(r.failures)) {
-			for (const cancelled of r.failures) row[cancelled ? 'cancelled' : 'errors']++;
+			for (const cancelled of r.failures) { row[cancelled ? 'cancelled' : 'errors']++; }
 		} else {
 			row[r.failures === false ? 'errors' : 'cancelled'] += size;
 		}
@@ -101,8 +101,8 @@ function aggregate(dir, data) {
 	const dispatch = [], currentTrace = new Set(), unavailableThreads = [];
 	const bundle = modules(dir, 'worker.cjs');
 	function add(name, a, b) {
-		if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) return;
-		if (!ops.has(name)) ops.set(name, []);
+		if (!Number.isFinite(a) || !Number.isFinite(b) || b < a) { return; }
+		if (!ops.has(name)) { ops.set(name, []); }
 		ops.get(name).push([a, b]);
 	}
 	function frequency(map, key) {
@@ -113,52 +113,52 @@ function aggregate(dir, data) {
 	const threads = new Set(Array.from({ length: size + 2 }, (_, i) => i - 1));
 	for (const file of fs.readdirSync(dir)) {
 		const match = /^thread-(-2|[1-9]\d*)\.json$/.exec(file);
-		if (match) threads.add(Number(match[1]));
+		if (match) { threads.add(Number(match[1])); }
 	}
 	for (const i of threads) {
 		const file = path.join(dir, 'thread-' + i + '.json');
 		const name = i === -2 ? 'Data' : i === -1 ? 'Dispatcher' : i ? 'Worker' + i : 'Host';
 		if (!fs.existsSync(file)) { unavailableThreads.push(name); continue; }
 		const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
-		if (raw.profile?.samples?.length) cpu[name] = cpuSummary(raw.profile, i === -1 ? modules(dir, 'dispatcher.cjs') : i ? bundle : modules(dir, 'host.cjs'));
+		if (raw.profile?.samples?.length) { cpu[name] = cpuSummary(raw.profile, i === -1 ? modules(dir, 'dispatcher.cjs') : i ? bundle : modules(dir, 'host.cjs')); }
 		if (raw.traceVersion === 1) {
 			currentTrace.add(i);
-			for (const row of raw.dispatch) dispatch.push(row);
+			for (const row of raw.dispatch) { dispatch.push(row); }
 		}
-		for (const [k, v] of Object.entries(raw.counters)) counters[k] = (counters[k] ?? 0) + v;
+		for (const [k, v] of Object.entries(raw.counters)) { counters[k] = (counters[k] ?? 0) + v; }
 		for (const [version, section, n, m] of raw.groups) {
 			frequency(memberGroups, [version, section?.toLowerCase()]);
 			prepared += n;
 			returned += m;
 		}
-		for (const layers of raw.layers) frequency(compositions, layers);
-		for (const [name, a, b] of raw.spans) add(name, a, b);
+		for (const layers of raw.layers) { frequency(compositions, layers); }
+		for (const [name, a, b] of raw.spans) { add(name, a, b); }
 		for (const [name, t, worker, task, request, rule, kind] of raw.events) {
 			if (name === 'batch' || name === 'inventory') { marks[name] ??= t - start; continue; }
-			const map = request != null ? requests : task != null ? tasks : workers;
+			const map = (request ?? null) !== null ? requests : (task ?? null) !== null ? tasks : workers;
 			const key = [worker, task, request].join('/');
-			if (!map.has(key)) map.set(key, { worker });
+			if (!map.has(key)) { map.set(key, { worker }); }
 			const record = map.get(key);
 			assert(!Object.hasOwn(record, name), 'Duplicate event: ' + name);
 			record[name] = t;
-			if (name === 'assign' && rule === 'bsl') marks.assignment ??= t - start;
+			if (name === 'assign' && rule === 'bsl') { marks.assignment ??= t - start; }
 			if (name === 'ask') {
-				if (Array.isArray(kind)) record.batch = kind;
+				if (Array.isArray(kind)) { record.batch = kind; }
 				record.label = rule + '/' + (record.batch ? 'readKnownBatch.' + kind[0] : kind);
 			}
-			if (name === 'reply') record.failures = rule;
-			if (name === 'receive') record.route = rule;
+			if (name === 'reply') { record.failures = rule; }
+			if (name === 'receive') { record.route = rule; }
 		}
 		// The next assignment can start before Host finishes processing the previous result.
 		if (i === -1 && raw.traceVersion === 1) {
 			for (const [event, at, , worker, task] of raw.dispatch) {
-				if (event !== 'wire.free') continue;
+				if (event !== 'wire.free') { continue; }
 				const assignment = tasks.get([worker, task, null].join('/'));
-				if (assignment) assignment.free = at;
+				if (assignment) { assignment.free = at; }
 			}
 		}
 	}
-	for (const w of workers.values()) add('worker.start', w.spawn, w.ready);
+	for (const w of workers.values()) { add('worker.start', w.spawn, w.ready); }
 	for (const t of tasks.values()) {
 		add('worker.assigned', t.assign, t.free ?? t.done);
 		add('worker.dispatch', t.assign, t.send);
@@ -166,11 +166,11 @@ function aggregate(dir, data) {
 		add('worker.execute', t.begin, t.return);
 		add('worker.result', t.return, t.result);
 		add('worker.restore', t.result, t.done);
-		if (t.result != null) marks.lastResult = Math.max(marks.lastResult ?? 0, t.result - start);
+		if ((t.result ?? null) !== null) { marks.lastResult = Math.max(marks.lastResult ?? 0, t.result - start); }
 	}
 	for (const r of requests.values()) {
-		if (r.ask == null || r.answer == null) continue;
-		if (!open[r.worker - 1]) open[r.worker - 1] = [];
+		if ((r.ask ?? null) === null || (r.answer ?? null) === null) { continue; }
+		if (!open[r.worker - 1]) { open[r.worker - 1] = []; }
 		open[r.worker - 1].push([r.ask, r.answer]);
 		for (const [stage, a, b] of [[r.route === 'data' ? 'toData' : 'toHost', r.ask, r.receive], [r.route ?? 'host', r.receive, r.reply],
 			['toWorker', r.reply, r.answer], ['open', r.ask, r.answer]]) {
@@ -178,15 +178,15 @@ function aggregate(dir, data) {
 			add('byRule.' + r.label + '/' + stage, a, b);
 		}
 	}
-	marks.tail = marks.lastResult == null ? null : data.elapsedMs - marks.lastResult;
-	if (!data.hot && workers.size && [...workers.values()].every(w => w.spawn != null && w.ready != null)) {
+	marks.tail = (marks.lastResult ?? null) === null ? null : data.elapsedMs - marks.lastResult;
+	if (!data.hot && workers.size && [...workers.values()].every(w => (w.spawn ?? null) !== null && (w.ready ?? null) !== null)) {
 		marks.poolStart = Math.min(...[...workers.values()].map(w => w.spawn)) - start;
 		marks.poolReady = Math.max(...[...workers.values()].map(w => w.ready)) - start;
 	}
 	const collect = prefix => merge([...ops].filter(([k]) => k.startsWith(prefix)).flatMap(([, rows]) => rows));
 	const external = collect('external.'), enumeration = collect('enumerate.');
 	const intervals = {
-		busy: ops.get('worker.assigned') ?? [], live: data.hot ? Array(size).fill([start, end]) : [...workers.values()].filter(w => w.ready != null).map(w => [w.ready, end]),
+		busy: ops.get('worker.assigned') ?? [], live: data.hot ? Array(size).fill([start, end]) : [...workers.values()].filter(w => (w.ready ?? null) !== null).map(w => [w.ready, end]),
 		ready: ops.get('queue.ready') ?? [], requests: open.flatMap(merge), external, enumeration
 	};
 	const occupancy = timeline(start, end, size, intervals);
@@ -200,7 +200,7 @@ function aggregate(dir, data) {
 	}
 	const repeats = map => {
 		const histogram = {};
-		for (const n of map.values()) histogram[n] = (histogram[n] ?? 0) + 1;
+		for (const n of map.values()) { histogram[n] = (histogram[n] ?? 0) + 1; }
 		return { distinct: map.size, histogram };
 	};
 	const dispatchProfile = currentTrace.has(0) && currentTrace.has(-1) ?

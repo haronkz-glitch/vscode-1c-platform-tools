@@ -6,8 +6,8 @@ function merge(rows) {
 	for (const [a, b] of rows.sort((x, y) => x[0] - y[0])) {
 		assert(Number.isFinite(a) && b >= a, 'Invalid interval');
 		const last = merged.at(-1);
-		if (last && a <= last[1]) last[1] = Math.max(last[1], b);
-		else merged.push([a, b]);
+		if (last && a <= last[1]) { last[1] = Math.max(last[1], b); }
+		else { merged.push([a, b]); }
 	}
 	return merged;
 }
@@ -16,7 +16,7 @@ function overlap(left, right) {
 	while (i < left.length && j < right.length) {
 		const [a, b] = left[i], [c, d] = right[j];
 		ms += Math.max(0, Math.min(b, d) - Math.max(a, c));
-		if (b <= d) i++; else j++;
+		if (b <= d) { i++; } else { j++; }
 	}
 	return ms;
 }

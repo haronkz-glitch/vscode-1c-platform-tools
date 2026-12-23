@@ -119,7 +119,7 @@ const files = {
 
 	},
 	'sources/metadata/rights/roleRightsSource': ({ method, before, replace, promise }) => {
-		for (const name of ['read', 'compose', 'extensionObjects']) method(name, "'rights." + name + "'");
+		for (const name of ['read', 'compose', 'extensionObjects']) { method(name, "'rights." + name + "'"); }
 		promise('this.reads.read', 'external.rights');
 		before("const data = await this.reads.cached(['rights-dto'", 'const cachedAt = P.time(); let loaded = false;');
 		before('const { json } = await this.readJson(environment, params', 'loaded = true;');
@@ -135,7 +135,7 @@ const files = {
 		}`);
 	},
 	'core/issueStore': ({ method, before }) => {
-		for (const name of ['commitTarget', 'commitMetadata', 'assessInputs', 'reconcileFull']) method(name, "'store." + name + "'");
+		for (const name of ['commitTarget', 'commitMetadata', 'assessInputs', 'reconcileFull']) { method(name, "'store." + name + "'"); }
 		before('const before = this.resultRevision(first.projectKey);', 'const applying = P.time();');
 		before("if (!bsl && invalidated.rules.size)", "P.span('store.apply', applying); const publishing = P.time();");
 		before('const affected = retry.flatMap', "P.span('store.publish', publishing);");
@@ -156,16 +156,16 @@ function transform(file, source, mode = 'detailed', lineMap) {
 		if (origins) {
 			const previous = code.slice(start, end);
 			let front = 0, back = 0;
-			while (front < previous.length && previous[front] === next[front]) front++;
+			while (front < previous.length && previous[front] === next[front]) { front++; }
 			while (back < previous.length - front && back < next.length - front &&
-				previous[previous.length - 1 - back] === next[next.length - 1 - back]) back++;
+				previous[previous.length - 1 - back] === next[next.length - 1 - back]) { back++; }
 			origins = origins.slice(0, start + front).concat(
 				Array(next.length - front - back).fill(origins[start + front] ?? 0), origins.slice(end - back));
 		}
 		code = code.slice(0, start) + next + code.slice(end);
 	}
 	const replace = (needle, next) => {
-		if (code.split(needle).length !== 2) throw Error(file + ': missing or ambiguous: ' + needle);
+		if (code.split(needle).length !== 2) { throw Error(file + ': missing or ambiguous: ' + needle); }
 		const at = code.indexOf(needle);
 		edit(at, at + needle.length, next);
 	};
@@ -174,11 +174,11 @@ function transform(file, source, mode = 'detailed', lineMap) {
 		const tree = ts.createSourceFile(file + '.ts', code, ts.ScriptTarget.Latest, true);
 		const found = [];
 		function visit(node) {
-			if (predicate(node)) found.push(node);
+			if (predicate(node)) { found.push(node); }
 			ts.forEachChild(node, visit);
 		}
 		visit(tree);
-		if (found.length !== 1) throw Error(file + ': ' + name + ' matched ' + found.length);
+		if (found.length !== 1) { throw Error(file + ': ' + name + ' matched ' + found.length); }
 		return found[0];
 	}
 	function method(name, label) {
@@ -192,13 +192,13 @@ function transform(file, source, mode = 'detailed', lineMap) {
 		edit(call.getStart(), call.getStart(), `P.wait('${label}', P.time(), `);
 	}
 	const edits = { replace, before, method, promise };
-	if (mode !== 'compare' || light.has(file)) files[file]?.(edits);
+	if (mode !== 'compare' || light.has(file)) { files[file]?.(edits); }
 	dispatchProbes[file]?.(edits);
-	if (mode === 'compare' || mode === 'pair') require('./comparisonProbes.cjs')[file]?.(edits);
-	if (mode === 'pair') pairProbes[file]?.(edits);
+	if (mode === 'compare' || mode === 'pair') { require('./comparisonProbes.cjs')[file]?.(edits); }
+	if (mode === 'pair') { pairProbes[file]?.(edits); }
 	if (origins) {
 		lineMap.push(0, origins[0]);
-		for (let i = 0; i < code.length - 1; i++) if (code[i] === '\n') lineMap.push(origins[i + 1]);
+		for (let i = 0; i < code.length - 1; i++) { if (code[i] === '\n') { lineMap.push(origins[i + 1]); } }
 	}
 	return 'const P = globalThis.profile75;\n' + code;
 }
@@ -206,22 +206,22 @@ function transform(file, source, mode = 'detailed', lineMap) {
 function probes(mode = 'detailed') {
 	const required = new Set([...Object.keys(dispatchProbes), ...(mode === 'detailed' ? Object.keys(files) :
 		[...light, ...Object.keys(require('./comparisonProbes.cjs'))])]);
-	if (mode === 'pair') for (const key of Object.keys(pairProbes)) required.add(key);
-	if (mode === 'pair') for (const key of Object.keys(files)) required.add(key);
+	if (mode === 'pair') { for (const key of Object.keys(pairProbes)) { required.add(key); } }
+	if (mode === 'pair') { for (const key of Object.keys(files)) { required.add(key); } }
 	const sourceLines = {};
 	const missing = new Set(required);
 	const plugin = { name: 'profile', setup(build) {
 		build.onLoad({ filter: /[\\/]features[\\/](codeStyle[\\/].*|metadata[\\/]mdSparrowResident)\.ts$/ }, ({ path: filename }) => {
 			const key = path.relative(path.resolve(__dirname, '../../../features/codeStyle'), filename).replaceAll('\\', '/').slice(0, -3);
-			if (!required.has(key)) return;
+			if (!required.has(key)) { return; }
 			const lines = mode === 'pair' ? [] : undefined;
 			const contents = transform(key, fs.readFileSync(filename, 'utf8'), mode, lines);
-			if (lines) sourceLines[key] = lines;
+			if (lines) { sourceLines[key] = lines; }
 			missing.delete(key);
 			return { contents, loader: 'ts' };
 		});
 	} };
-	return { plugin, sourceLines, verify() { if (missing.size) throw Error('Missing probes: ' + [...missing]); } };
+	return { plugin, sourceLines, verify() { if (missing.size) { throw Error('Missing probes: ' + [...missing]); } } };
 }
 
 module.exports = { probes, transform };

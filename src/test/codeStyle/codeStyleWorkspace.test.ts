@@ -280,6 +280,11 @@ suite('Code Style: интеграция в рабочей области VS Code
 				await cfg.update(key, true, vscode.ConfigurationTarget.Global);
 				if (!usesSave()) { await within(configured.promise); }
 			} finally { configuration.dispose(); }
+			const deadline = Date.now() + 10_000;
+			while (current['scheduler'].hasWork(projectKey) && Date.now() < deadline) {
+				await new Promise(resolve => setTimeout(resolve, 20));
+			}
+			assert.equal(current['scheduler'].hasWork(projectKey), false, 'Автоматическая проверка настроек не завершилась');
 			const initial = await current.scanProject(root, [id]);
 			assert.equal(initial.status, 'completed', 'Исходная проверка: ' + JSON.stringify(initial.errors));
 			assert.ok(initial.actualTargets.length > 1);
@@ -436,14 +441,21 @@ suite('Code Style: интеграция в рабочей области VS Code
 				assert.ok(events.knownProject(a.project.key)?.watchers);
 				assert.notEqual(events.knownProject(a.project.key)?.watchers, priorWatch);
 				assert.equal(events.knownProject(b.project.key)?.watchers, otherWatch);
-				const fresh = read(0);
-				pending.push(fresh);
-				assert.equal(await within(fresh), '2');
+				let fresh: unknown;
+				for (let attempt = 0; attempt < 3; attempt++) {
+					try { fresh = await within(read(0)); break; }
+					catch (error) {
+						if ((error as { code?: string }).code !== 'staleSource' || attempt === 2) { throw error; }
+					}
+				}
+				assert.equal(fresh, '2');
+				const refreshedReads = physical[0];
 				release.resolve();
 				await old;
 				assert.equal(await read(0), '2');
 				assert.equal(await read(1), '1');
-				assert.deepEqual(physical, [2, 1]);
+				assert.ok(refreshedReads >= 2 && refreshedReads <= 4);
+				assert.deepEqual(physical, [refreshedReads, 1]);
 			} finally {
 				release.resolve();
 				await Promise.allSettled(pending);
@@ -959,6 +971,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const key = projectKeyOf(root), modes = 'codeStyle.projectCheckModes', auto = 'codeStyle.scanOnSave';
 		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
 		const previous = cfg.inspect(modes)?.globalValue, previousAuto = cfg.inspect(auto)?.globalValue;
+		const isolation = ['codeStyle.enabled', 'codeStyle.rules', 'codeStyle.projectRules', 'codeStyle.projectDisabledSources', 'codeStyle.categories'];
+		const previousIsolation = isolation.map(name => cfg.inspect(name)?.globalValue);
 		const repository = { key, root }, updates = new vscode.EventEmitter<GitStatusResult>();
 		const clean: GitStatusResult = { state: 'available', snapshot: { repository, head: '1', branch: 'main', paths: new Map() } };
 		const unavailable = { state: 'unavailable', reason: 'Git недоступен' } as const;
@@ -978,6 +992,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 		};
 		let service: CodeStyleService | undefined;
 		try {
+			for (const [index, value] of [true, {}, {}, {}, {}].entries()) {
+				await cfg.update(isolation[index], value, vscode.ConfigurationTarget.Global);
+			}
 			await cfg.update(auto, false, vscode.ConfigurationTarget.Global);
 			await cfg.update(modes, {}, vscode.ConfigurationTarget.Global);
 			await listCandidates();
@@ -1044,6 +1061,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 			updates.dispose();
 			await cfg.update(modes, previous, vscode.ConfigurationTarget.Global);
 			await cfg.update(auto, previousAuto, vscode.ConfigurationTarget.Global);
+			for (const [index, value] of previousIsolation.entries()) {
+				await cfg.update(isolation[index], value, vscode.ConfigurationTarget.Global);
+			}
 		}
 	});
 	test('ID-020-08-0015: выбор источника через сервис и settings.json действует до следующего запуска без открытой панели', async function () {

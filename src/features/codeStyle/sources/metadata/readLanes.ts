@@ -83,7 +83,8 @@ class Lane {
 	get warm() { return !!this.exit?.ready && this.running; }
 	get running() {
 		const child = this.exit?.child;
-		return !this.retiring && !this.exit?.closing && !!child && !child.killed && child.exitCode == null && child.signalCode == null && !!child.stdin?.writable;
+		return !this.retiring && !this.exit?.closing && !!child && !child.killed &&
+			(child.exitCode ?? null) === null && (child.signalCode ?? null) === null && !!child.stdin?.writable;
 	}
 
 	private checkStart() {

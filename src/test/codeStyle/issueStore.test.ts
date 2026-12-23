@@ -135,6 +135,30 @@ suite('Code Style: хранилище', () => {
 		store.releaseReuse('next');
 	});
 
+	test('#96 A3: из 100 целей Store возвращает только 40 без подтверждённого результата', async () => {
+		const { store, project } = e;
+		const set = (enabled: boolean) => store.setRuleRevisions(project.key, { 'test-a': enabled ? 'r1' : 'off' }, false,
+			{ 'test-a': { enabled, semanticRevision: 'same-options', reusable: true } });
+		set(true);
+		const base = await e.ticket();
+		const targets = Array.from({ length: 100 }, (_, index) => {
+			const uri = base.target.uri + '-' + index;
+			return { ...base.target, uri, targetKey: uri };
+		});
+		for (const target of targets.slice(0, 60)) {
+			const ticket = issuedTicket(store, { ...base, target });
+			assert.ok(await store.commit(ticket, []));
+		}
+		set(false);
+		set(true);
+		const missing = store.selectMissingBatch(project.key, 'resume', targets.map(target => ({
+			target, ruleIds: ['test-a'], observable: true,
+		})));
+		assert.deepStrictEqual(missing, targets.map((_, index) => index < 60 ? [] : ['test-a']));
+		assert.equal(store.getPairStates({ status: 'current' }).length, 60);
+		store.releaseReuse('resume');
+	});
+
 	for (const reason of ['metadataEnvironment', 'watch'] as const) {
 		test('#96: подтверждённый пустой маршрут не требует обхода; адресный отзыв: ' + reason, () => {
 			const { project: { key }, store, target: { sourceKey } } = e;

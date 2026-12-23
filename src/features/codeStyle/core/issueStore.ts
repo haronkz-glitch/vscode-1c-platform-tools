@@ -3,7 +3,7 @@ import type * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
 import { sameOrUnder } from '../../../shared/projectLayout';
 import { filePath } from '../sources/project/sourcePaths';
-import { canonicalFileUri, compareText, originalBslUris, targetKeyOfPathKey, keyOfPath } from './identity';
+import { canonicalFileUri, originalBslUris, targetKeyOfPathKey, keyOfPath } from './identity';
 import { freezeSnapshot } from './sourceVersion';
 import { bslBatchUriResolver, requiresBslVersion, validateBslBatch } from './store/bslBatch';
 import { consistentMetadata } from './store/metadataVerification';
@@ -15,7 +15,6 @@ import { Freshness, type Observe, readProjectSnapshot, registerProjectSnapshot }
 import { PairReuse, type ReuseRoute, type ReuseTarget, type RuleEvidenceSetting, type ReuseInputChange } from './store/pairReuse';
 import type { Totals } from './store/scanLedger';
 import { Results, Changes, copyUnchecked } from './store/results';
-import { gitCoverage, isGitError } from './gitCoverage';
 import { gitBranch, type CheckScope } from './checkScope';
 import type { InventoryChange, InventorySlice } from '../contracts/inputs';
 import type { CodeStyleError, SourceKind, ProjectRef, TargetDescriptor, SourceRef } from '../contracts/targets';
@@ -304,7 +303,7 @@ export class IssueStore implements vscode.Disposable {
 
 	applyCheckScope(key: string, next: Omit<CheckScope, 'revision'>): boolean {
 		if (this.disposed) { return false; }
-		const { previous, changed, modeChanged, branchChanged, isEnabled } = this.freshness.applyScope(key, next);
+		const { previous, changed, modeChanged, branchChanged } = this.freshness.applyScope(key, next);
 		if (!changed) { return false; }
 		const before = previous.changed, after = next.changed;
 		const changedSources = new Map<string, boolean>();
