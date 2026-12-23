@@ -181,9 +181,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 	private invalidateFileCoverage(known: KnownProject, source: SourceRef, kind: SourceKind, uri: string,
 		change: 'changed' | 'deleted' | 'dirty', error?: CodeStyleError): void {
 		const rules = known.settings && this.rules.select(known.settings, { kinds: [kind] });
-		if (rules?.length) {
-			this.store.invalidateFileCoverage(known.project.key, source.key, kind, uri, change, error, rules.map(rule => rule.id));
-		}
+		// The Store also knows formerly enabled rules with hidden inventory, including empty routes.
+		this.store.invalidateFileCoverage(known.project.key, source.key, kind, uri, change, error, rules?.map(rule => rule.id) ?? []);
 	}
 	private rescheduleAffected(affected: readonly AffectedPair[], confirmedKey?: string): void {
 		const groups = new Map<string, AffectedPair[]>();
@@ -228,7 +227,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		const directory = created && !!known && !known.paths.excludedDirectory(uri.fsPath) &&
 			((!isBsl(uri.fsPath) && !isMetadata(uri.fsPath)) || this.modes?.isChanges(known.project.key) === true);
 		const layout = directory && !source;
-		if (known && (data || (target && known.kinds.includes(target.kind)) || directory)) {
+		if (known && (data || target || directory)) {
 			projects.add(known.project.key);
 		}
 		const work = { uri: id, path: uri.fsPath, projects, layout, unresolved: !known && !!this.projects.ready && !this.projects.known.size };
@@ -316,8 +315,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (inInventory && (active || data) && !read.inventoryBumped && (read.created || wasDeleted || kind === 'metadata')) {
 				this.store.bumpInventory(known.project.key);
 			}
-			if (change && !this.refine && (addedDescriptor || !recorded)) { change = { ...change, uncertain: true }; }
-			if (data && known && root && this.refine) {
+			if (change && (!known?.kinds.length || !this.refine && (addedDescriptor || !recorded))) { change = { ...change, uncertain: true }; }
+			if (data && known?.kinds.length && root && this.refine) {
 				const revision = this.store.inventoryRevision(known.project.key);
 				if (!reverted && !created && root === id && active) {
 					confirm = await this.store.rootConfirmation(root, known.project.key);
@@ -455,7 +454,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 				this.store.bumpInventory(known.project.key);
 			}
 			let outdated = false;
-			if (known && data && change && this.refine && await this.store.needsInventory(change)) {
+			if (known?.kinds.length && data && change && this.refine && await this.store.needsInventory(change)) {
 				const key = known.project.key;
 				const generation = this.store.sourceScope.snapshot(key).generation(data.key);
 				const revision = this.store.inventoryRevision(key);

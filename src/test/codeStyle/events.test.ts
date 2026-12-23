@@ -1,5 +1,7 @@
 import { TargetInputs, sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import * as layoutOwnership from '../../features/codeStyle/core/store/layoutOwnership';
+import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
+import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
 import * as sourcePlatform from '../../features/codeStyle/core/sourcePlatform';
 import * as assert from 'node:assert';
 import * as fs from 'node:fs/promises';
@@ -21,7 +23,7 @@ import { withFacts, issuedTicket, deferred, environment, type Environment, rule,
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
+import { ScanScheduler, SETTINGS_GIT_SLOT } from '../../features/codeStyle/core/scheduler';
 import { CheckModeProjects, type CheckModeGit } from '../../features/codeStyle/core/checkModeProjects';
 import type { GitStatusResult } from '../../features/codeStyle/git/gitStatus';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
@@ -126,6 +128,10 @@ suite('Code Style: события', () => {
 				pendingSources.push(keys); scopes.push([root, keys]);
 			},
 			cancelRules: (_root: string, ids: string[]) => cancelledRules.push(ids),
+			replaceSettings: (root: string, ids: readonly string[], enabled: ReadonlySet<string>, after: (enqueue: () => void) => void) => {
+				const requested = ids.filter(id => enabled.has(id));
+				if (requested.length) { after(() => scopes.push([root, undefined, requested])); }
+			},
 			scheduleBslFile: (...args: Parameters<ScanScheduler['scheduleBslFile']>) => {
 				bslFiles.push(args);
 				const [root, uri, ids, sourceKey] = args;
@@ -164,7 +170,7 @@ suite('Code Style: события', () => {
 			'./sourceError': sourceError,
 			'../../../shared/workspaceProjects': { onDidChangeProjects: noEvent,
 				projectsSnapshot: () => ({ projects: projectsNow, candidates: [], complete }) },
-			'./ruleCatalog/ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider }, './issueStore': { IssueStore }, './scheduler': { ScanScheduler },
+			'./ruleCatalog/ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider }, './issueStore': { IssueStore }, './scheduler': { ScanScheduler, SETTINGS_GIT_SLOT }, './settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation,
 			'../sources/project/projectSource': { ...projects,
 				projectsForWorkspace: async () => { resolutions++; return projectsNow; },
 				workspaceProjectResolutions: async () => {

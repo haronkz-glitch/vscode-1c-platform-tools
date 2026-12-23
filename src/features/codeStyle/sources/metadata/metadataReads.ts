@@ -109,9 +109,9 @@ export class MetadataReads extends MetadataReadCache {
 	private readonly host: MetadataEnvironment;
 	protected readonly run = runMdSparrow;
 
-	constructor(context: vscode.ExtensionContext) {
+	constructor(context: vscode.ExtensionContext, environmentChanged?: () => void) {
 		super();
-		this.host = new MetadataEnvironment(context);
+		this.host = new MetadataEnvironment(context, environmentChanged);
 	}
 
 	environment(project: ProjectRef, token: Token) { return this.host.environment(project, token); }

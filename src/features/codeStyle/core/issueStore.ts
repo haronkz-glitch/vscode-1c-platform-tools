@@ -114,7 +114,8 @@ export class IssueStore implements vscode.Disposable {
 			const before = this.resultRevision(project);
 			this.coverage.blockUnits(project, u => {
 				if (reason === 'metadataEnvironment' && u.kind !== 'metadata' || reason === 'encoding' && u.kind !== 'bsl') { return false; }
-				return !roots || roots.some(root => sameOrUnder(u.sourceKey.slice(u.sourceKey.lastIndexOf('|') + 1), root));
+				const source = u.sourceKey.slice(u.sourceKey.lastIndexOf('|') + 1);
+				return !roots || roots.some(root => sameOrUnder(source, root) || (reason === 'watch' && sameOrUnder(root, source)));
 			});
 			this.coverageChanged(project, before);
 		}

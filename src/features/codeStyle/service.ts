@@ -9,6 +9,7 @@ import { RuleRegistry } from './core/ruleCatalog/ruleRegistry';
 import { validateRule } from './core/ruleCatalog/validateRule';
 import { DataClient } from './workers/dataClient';
 import { WorkerPool } from './workers/workerPool';
+import { applyRuleSelection, type RuleCondition } from './core/settingsSelection';
 import { SettingsProvider, type SettingsWriter } from './core/settings';
 import { CodeStyleEngine } from './execution/engine';
 import { IssueStore } from './core/issueStore';
@@ -108,19 +109,21 @@ export class CodeStyleService implements vscode.Disposable {
 		this.store.setRevisionResolver((root, ruleId) => this.settings.revisionFor(root, ruleId),
 			root => this.settings.revisionsFor(root));
 		const inventoryRevision = (key: string) => this.store.inventoryRevision(key);
-		const data = this.data = pool.dispatcher ? new DataClient(context, pool.entryPath, pool.dispatcher, this.store) : undefined;
+		const environmentChanged = () => this.store.invalidateReuseInputs('', 'metadataEnvironment');
+		const data = this.data = pool.dispatcher ? new DataClient(context, pool.entryPath, pool.dispatcher, this.store, environmentChanged) : undefined;
 		pool.data = data;
 		if (data && pool.storeClient) {
 			this.store.publishInputChanges(change => data.changed(change));
 			pool.storeClient.connect('data', message => { data.start(); data.send(message); });
 			void pool.storeClient.ready().catch(() => this.issueReadiness.notify());
 		}
-		const local = data ? undefined : new MetadataSourceProvider(context, inventoryRevision);
+		const local = data ? undefined : new MetadataSourceProvider(context, inventoryRevision, environmentChanged);
 		const reads = data ?? local!.reads;
 		this.sources.register(new BslSourceProvider(local, local?.queryMetadata));
 		this.sources.register(data ?? local!);
 		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool,
-			(key, state) => this.events.applySourceSettings(key, state), () => this.events.versionsAfterStart());
+			(key, state) => this.events.applySourceSettings(key, state), () => this.events.versionsAfterStart(),
+			key => { const p = this.events.knownProject(key); return !!(p?.watchers || p?.gitMarkers); });
 		this.scheduler = new ScanScheduler(this.planner, this.rules, this.store, scope => this.modes.waitForBackground(scope));
 		this.modes = new CheckModeProjects(git, this.settings, this.store, this.scheduler,
 			projectKey => this.settingsEmitter.fire({ projectKey }));
@@ -287,6 +290,12 @@ export class CodeStyleService implements vscode.Disposable {
 	}
 	getSettings(projectRoot: string): ProjectSettings | undefined {
 		return this.getSettingsState(projectRoot).settings;
+	}
+	async updateRuleSelection(projectRoot: string, conditions: readonly RuleCondition[]): Promise<void> {
+		this.ensureActive();
+		await this.settings.withWrite(writer => applyRuleSelection(projectKeyOf(projectRoot), conditions,
+			ids => this.getSettingsState(projectRoot, { ruleIds: ids }),
+			changes => this.updateRuleSettings(projectRoot, changes, writer)));
 	}
 	async updateRuleSettings(projectRoot: string, changes: readonly RuleSettingsChange[], writer: SettingsWriter = this.settings): Promise<void> {
 		if (this.disposed) { throw new Error('Сервис Code Style завершил работу.'); }

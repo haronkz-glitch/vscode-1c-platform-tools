@@ -135,25 +135,29 @@ suite('Code Style: хранилище', () => {
 		store.releaseReuse('next');
 	});
 
-	test('#96: подтверждённый пустой маршрут не требует обхода; смена среды отзывает именно маршрут', () => {
-		const { project: { key }, store, target: { sourceKey } } = e;
-		const ruleId = 'test-a', kind = 'metadata' as const;
-		const set = (enabled: boolean) => store.setRuleRevisions(key, { [ruleId]: enabled ? 'r1' : 'off' }, false,
-			{ [ruleId]: { enabled, reusable: true, semanticRevision: 'same-options' } });
-		set(true);
-		store.applyCoverageInventory({ projectKey: key, sourceKey, kind, ruleId, projectGeneration: 0, inventoryGeneration: 0,
-			sourceGeneration: 0, ruleEpoch: 0, ruleDefinitionRevision: 1, ruleRevision: 'r1', sequence: 1,
-			observedAt: store.resultRevision(key) }, true, new Set());
-		set(false);
-		assert.equal(store.shouldKeepWatch(key), true);
-		set(true);
-		const routes = [{ sourceKey, ruleId, kind, observable: true }];
-		assert.deepStrictEqual(store.planSettingsRoutes(key, 'toggle', routes), [true]);
-		assert.deepStrictEqual(store.getPairStates(), [], 'No fake completed pair in an empty route');
-		store.invalidateReuseInputs(key, 'metadataEnvironment');
-		assert.equal(store.scanPairsCurrent(key, 2, [], 'toggle'), false);
-		assert.deepStrictEqual(store.planSettingsRoutes(key, 'later', routes), [false]);
-	});
+	for (const reason of ['metadataEnvironment', 'watch'] as const) {
+		test('#96: подтверждённый пустой маршрут не требует обхода; адресный отзыв: ' + reason, () => {
+			const { project: { key }, store, target: { sourceKey } } = e;
+			const ruleId = 'test-a', kind = 'metadata' as const;
+			const set = (enabled: boolean) => store.setRuleRevisions(key, { [ruleId]: enabled ? 'r1' : 'off' }, false,
+				{ [ruleId]: { enabled, reusable: true, semanticRevision: 'same-options' } });
+			set(true);
+			store.applyCoverageInventory({ projectKey: key, sourceKey, kind, ruleId, projectGeneration: 0, inventoryGeneration: 0,
+				sourceGeneration: 0, ruleEpoch: 0, ruleDefinitionRevision: 1, ruleRevision: 'r1', sequence: 1,
+				observedAt: store.resultRevision(key) }, true, new Set());
+			set(false);
+			assert.equal(store.shouldKeepWatch(key), true);
+			set(true);
+			const routes = [{ sourceKey, ruleId, kind, observable: true }];
+			assert.deepStrictEqual(store.planSettingsRoutes(key, 'toggle', routes), [true]);
+			assert.deepStrictEqual(store.getPairStates(), [], 'No fake completed pair in an empty route');
+			store.invalidateReuseInputs(key, 'watch', [path.join(e.target.sourceRoot, '..', 'OtherSource')]);
+			assert.deepStrictEqual(store.planSettingsRoutes(key, 'neighbor', routes), [true]);
+			store.invalidateReuseInputs(key, reason, reason === 'watch' ? [path.join(e.target.sourceRoot, 'CommonModules')] : undefined);
+			assert.equal(store.scanPairsCurrent(key, 2, [], 'toggle'), false);
+			assert.deepStrictEqual(store.planSettingsRoutes(key, 'later', routes), [false]);
+		});
+	}
 
 	test('#96: смена MD-Sparrow не отзывает BSL-правило, не читавшее метаданные', async () => {
 		const { store, project: { key } } = e;

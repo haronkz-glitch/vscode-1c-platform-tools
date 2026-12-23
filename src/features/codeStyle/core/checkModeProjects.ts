@@ -11,7 +11,7 @@ import { ChangedTargets, gitAdmission, gitBranch, type CheckScope } from './chec
 import { gitCoverage } from './gitCoverage';
 import { compareText, keyOfPath, projectKeyOf, retryPair } from './identity';
 import type { AffectedPair, IssueStore } from './issueStore';
-import type { ScanScheduler } from './scheduler';
+import { SETTINGS_GIT_SLOT, type ScanScheduler } from './scheduler';
 import type { SettingsProvider } from './settings';
 import type { CheckMode, CheckModeState, ProjectGitSnapshot, ProjectSettingsState, RepositoryGitState, ScanResult, ScanScope } from './types';
 import type { CodeStyleError, ProjectRef } from '../contracts/targets';
@@ -309,6 +309,7 @@ export class CheckModeProjects {
 		entry.error = { code: 'gitStatusFailed', message, projectKey: entry.project.key };
 		entry.headSources.clear();
 		entry.selectionChanged = entry.forceScan = false;
+		if (entry.afterStatus.has(SETTINGS_GIT_SLOT)) { this.scheduler.cancelSettings(entry.project.key); }
 		entry.afterStatus.clear();
 	}
 	private async settle(entry: Entry, key: string, root: string): Promise<void> {
@@ -351,6 +352,7 @@ export class CheckModeProjects {
 		const scope = this.store.checkScope(key);
 		const enabled = (sourceKey: string) => this.store.sourceScope.snapshot(key).enabled(sourceKey);
 		const empty = !scope.changed?.hasCandidates(enabled);
+		const settingsDeferred = entry.afterStatus.has(SETTINGS_GIT_SLOT);
 		const pending = [...entry.afterStatus.values()];
 		entry.afterStatus.clear();
 		const force = entry.forceScan;
@@ -358,9 +360,11 @@ export class CheckModeProjects {
 		const full = force || entry.selectionChanged;
 		entry.selectionChanged = false;
 		if (full && !entry.explicit && empty && !state.sourceError && !state.error) {
+			if (settingsDeferred) { this.scheduler.cancelSettings(key); }
 			const coverage = gitCoverage(scope, enabled);
 			this.scheduler.scopeResult(root, coverage.errors, coverage.available);
 		} else if (full && !entry.explicit && this.runnable(state) && (force || state.settings!.scanOnSave)) {
+			if (settingsDeferred) { this.scheduler.cancelSettings(key); }
 			this.scheduler.schedule(root);
 		} else { for (const schedule of pending) { schedule(); } }
 	}

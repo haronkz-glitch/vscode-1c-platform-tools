@@ -1,4 +1,4 @@
-import { ruleChanges, sourceChanges, sourceGroupKeys, sourceSelection, type RuleCondition, type SourceCondition } from '../core/settingsSelection';
+import { sourceChanges, sourceGroupKeys, sourceSelection, type RuleCondition, type SourceCondition } from '../core/settingsSelection';
 import * as vscode from 'vscode';
 import { onDidChangeProjectLayout } from '../../../shared/projectLayoutWatch';
 import {
@@ -13,7 +13,7 @@ import { settingsTreeItem } from './settingsTreeItem';
 import { buildSettingsTree, checkModeGitDetails, type CheckModeNode, type RulesSection, type SettingsTreeNode } from './settingsTreeModel';
 import { buildSourceSection, scopeMessage, type ScopeSection, type SettingsMessage, type SourceLeaf } from './sourceSettingsTree';
 
-export type SettingsService = Pick<CodeStyleService, 'getSettingsState' | 'listRules' | 'updateRuleSettings' |
+export type SettingsService = Pick<CodeStyleService, 'getSettingsState' | 'listRules' | 'updateRuleSettings' | 'updateRuleSelection' |
 	'getSourceSettingsState' | 'updateSourceSettings' | 'getCheckModeState' | 'updateCheckMode' |
 	'onDidChangeSettings' | 'onDidChangeRules'>;
 interface SelectedProject { readonly root: string; readonly key: string; readonly name: string }
@@ -215,15 +215,17 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 		}
 		if (!rules.length && !sources.length) { return; }
 		try {
-			const state = rules.length && this.service.getSettingsState(project.root);
-			const changes = state && state.settings ? ruleChanges(state.settings, rules, state.ruleErrors).changed : [];
+			if (rules.length) { await this.service.updateRuleSelection(project.root, rules); }
 			const selected = sources.length ? sourceChanges(sourceSelection(project.root,
 				await this.service.getSourceSettingsState(project.root)), sources).changed : [];
-			await this.save(project.key, changes.map(([ruleId, enabled]) => ({ ruleId, patch: { enabled } })),
-				selected.map(([sourceKey, enabled]) => ({ sourceKey, enabled })));
+			if (selected.length) {
+				await this.service.updateSourceSettings(project.root, selected.map(([sourceKey, enabled]) => ({ sourceKey, enabled })));
+			}
 		} catch (error) {
 			const reason = error instanceof Error ? error.message : String(error);
 			void vscode.window.showErrorMessage(`Не удалось сохранить настройки Code Style. ${reason}`);
+		} finally {
+			if (this.project === project) { this.refresh(); }
 		}
 	}
 

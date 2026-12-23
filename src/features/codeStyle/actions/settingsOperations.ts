@@ -1,6 +1,6 @@
 import type { CheckMode, CheckModeState, ProjectSettings } from '../core/types';
 import { groupLabels, groupChecked, ruleGroups, scopeLabel, sourceGroupKeys, sourceGroups, sourceSelection,
-	ruleChanges, sourceChanges, type RuleCondition, type SourceCondition } from '../core/settingsSelection';
+	applyRuleSelection, sourceChanges, type RuleCondition, type SourceCondition } from '../core/settingsSelection';
 export { SOURCE_GROUPS, type RuleCondition, type SourceCondition } from '../core/settingsSelection';
 import type { ActionContext, ActionResult, JsonObject } from './types';
 
@@ -132,19 +132,7 @@ export async function setSources(context: ActionContext, conditions: readonly So
 }
 
 export async function setRules(context: ActionContext, conditions: readonly RuleCondition[]): Promise<ActionResult> {
-	const explicitIds = conditions.every(change => 'ruleIds' in change) ? conditions.flatMap(change => change.ruleIds) : undefined;
-	const state = context.getSettingsState(explicitIds);
-	const { selectedCount, changed } = ruleChanges(requireRuleSettings(context, state), conditions, state.ruleErrors);
-	if (changed.length) {
-		await context.updateRuleSettings(changed.map(([ruleId, enabled]) => ({ ruleId, patch: { enabled } })));
-		const updated = context.getSettingsState(changed.map(([id]) => id));
-		const confirmed = requireRuleSettings(context, updated).rules;
-		for (const [ruleId, enabled] of changed) {
-			if (!Object.hasOwn(confirmed, ruleId) || confirmed[ruleId].configuredEnabled !== enabled) {
-				const reason = updated.ruleErrors?.[ruleId];
-				throw new Error(`Не удалось подтвердить сохранение правила Code Style: ${ruleId}.${reason ? ' ' + reason : ''}`);
-			}
-		}
-	}
-	return success({ projectKey: context.projectKey, selectedCount, changedCount: changed.length });
+	const counts = await applyRuleSelection(context.projectKey, conditions, ids => context.getSettingsState(ids),
+		changes => context.updateRuleSettings(changes));
+	return success({ projectKey: context.projectKey, ...counts });
 }

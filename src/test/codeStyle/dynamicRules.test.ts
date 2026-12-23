@@ -19,6 +19,9 @@ import { CodeStyleEngine, createConfigurationCache } from '../../features/codeSt
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { EventProjects } from '../../features/codeStyle/core/eventProjects';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
+import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
+import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
+import * as settingsSelection from '../../features/codeStyle/core/settingsSelection';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
 import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
@@ -35,7 +38,7 @@ import * as ruleSettingsLayers from '../../features/codeStyle/core/ruleSettingsL
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as bslProducer from '../../features/codeStyle/core/bslProducer';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
-import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
+import { ScanScheduler, SETTINGS_GIT_SLOT } from '../../features/codeStyle/core/scheduler';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
 import type { RuleDefinition, RuleOptionDefinition } from '../../features/codeStyle/contracts/rule';
@@ -142,10 +145,12 @@ suite('Code Style: динамическое управление правила�
 			'./sourceError': sourceError,
 			'../sources/bsl/bslSource': { fileFingerprint },
 			'node:path': path, 'node:fs/promises': fs, './issueStore': { IssueStore } };
-		const eventProjects = await loadSubject('core/eventProjects.ts', deps);
+		const eventProjects = await loadSubject('core/eventProjects.ts', { ...deps, './scheduler': { ScanScheduler, SETTINGS_GIT_SLOT },
+			'./settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation });
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
 		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
 			'./bslProducer': bslProducer,
+			'./settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation,
 			'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
 			'./sourceVersion': sourceVersion,
 			...deps, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
@@ -163,7 +168,7 @@ suite('Code Style: динамическое управление правила�
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
 			'node:crypto': { randomBytes, randomUUID }, './core/identity': identity,
 			'./workers/storeClient': { StoreClient }, './actions/issuesOperations': issuesOperations,
-			'./core/issueReadState': issueReadState, './core/resultsReadiness': resultsReadiness,
+			'./core/settingsSelection': settingsSelection, './core/issueReadState': issueReadState, './core/resultsReadiness': resultsReadiness,
 			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
 			'./workers/dataClient': { DataClient },

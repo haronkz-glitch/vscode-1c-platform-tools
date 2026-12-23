@@ -11,15 +11,19 @@ import { IssueStore } from './issueStore';
 
 const log = logger.scope('code-style');
 const MAX_EXPLICIT_RUNS = 16;
+// Private scheduler metadata is stripped before publishing the public ScanScope.
+const settingsIntent = Symbol('settings reconciliation');
+export const SETTINGS_GIT_SLOT = 'code-style:latest-settings';
 const bslFile = Symbol('automatic BSL file check');
 type BslObservation = SavedBslVersion & { readonly written: boolean };
-type ScheduledScope = ScanScope & { [bslFile]?: ReadonlyMap<string, BslObservation> };
+type ScheduledScope = ScanScope & { [settingsIntent]?: number; [bslFile]?: ReadonlyMap<string, BslObservation> };
 interface Job {
 	readonly scope: ScanScope;
 	remainingScope?: ScanScope;
 	readonly sequence: number;
 	readonly runId: string;
 	readonly background: boolean;
+	readonly settingsIntent?: number;
 	readonly projectGeneration: number;
 	readonly checkScopeRevision: number;
 	readonly ruleSources: ReturnType<typeof createCache<string, vscode.CancellationTokenSource>>;
@@ -35,7 +39,7 @@ type ScanPreparation = (start: () => Promise<ScanResult>) => Promise<ScanResult>
 
 function domain(scope: ScheduledScope): string {
 	const sorted = (values: readonly string[] | undefined) => values && [...new Set(values)].sort();
-	return JSON.stringify([scope.mode, sorted(scope.sourceKeys), sorted(scope.sourceKinds), sorted(scope.ruleIds)]);
+	return JSON.stringify([scope[settingsIntent], scope.mode, sorted(scope.sourceKeys), sorted(scope.sourceKinds), sorted(scope.ruleIds)]);
 }
 /** Merge only scopes with the same rule/kind/source restrictions. */
 function mergeScopes(scopes: ScheduledScope[]): ScheduledScope {
@@ -71,6 +75,8 @@ function pendingTargetId(scope: ScanScope): string {
 }
 /** Registers runs while the planner limits their shared operations. */
 export class ScanScheduler implements vscode.Disposable {
+	private settingsSerial = 0;
+	private readonly settingsPlans = new Map<string, { id: number; rules: readonly string[] }>();
 	private readonly jobs = new Set<Job>();
 	private readonly pending = new Map<string, Pending>();
 	private readonly waitingForGit = new Map<ScheduledScope, ScheduledScope>();
@@ -89,7 +95,7 @@ export class ScanScheduler implements vscode.Disposable {
 		private readonly waitForBackground?: (scope: ScanScope) => Promise<boolean> | undefined,
 	) {}
 	hasWork(key: string): boolean {
-		return this.pending.has(key) ||
+		return this.settingsPlans.has(key) || this.pending.has(key) ||
 			[...this.waitingForGit.values()].some(scope => projectKeyOf(scope.projectRoot) === key) ||
 			[...this.preparing].some(run => run.key === key && run.current()) ||
 			[...this.jobs].some(job => projectKeyOf(job.scope.projectRoot) === key && !job.source.token.isCancellationRequested);
@@ -159,12 +165,15 @@ export class ScanScheduler implements vscode.Disposable {
 			ruleDefinitionRevisions: Object.fromEntries(this.registry.list().map(rule => [rule.id, this.registry.revisionOf(rule.id)!])) });
 	}
 	private start(scheduled: ScheduledScope, background: boolean): Promise<ScanResult> {
-		const { [bslFile]: automatic, ...request } = scheduled;
-		const scope = bslFile in scheduled ? request : scheduled;
+		const { [bslFile]: automatic, [settingsIntent]: intent, ...request } = scheduled;
+		const scope = automatic || intent !== undefined ? request : scheduled;
+		if (intent !== undefined && this.settingsPlans.get(projectKeyOf(scope.projectRoot))?.id !== intent) {
+			return Promise.resolve(this.cancelled(scope));
+		}
 		const saved = automatic && new Map([...automatic].filter(([, observation]) => observation.written));
 		if (this.disposed) { return Promise.resolve(this.shortResult(scope, 'cancelled')); }
 		const sequence = ++this.sequence;
-		const job: Job = { scope, sequence, runId: 'code-style-' + sequence, background,
+		const job: Job = { scope, sequence, settingsIntent: intent, runId: 'code-style-' + sequence, background,
 			projectGeneration: this.store.projectGeneration(projectKeyOf(scope.projectRoot)),
 			checkScopeRevision: this.store.checkScope(projectKeyOf(scope.projectRoot)).revision,
 			ruleSources: createCache<string, vscode.CancellationTokenSource>(() => new vscode.CancellationTokenSource()),
@@ -191,7 +200,7 @@ export class ScanScheduler implements vscode.Disposable {
 				terminal = this.store.currentScan(await this.planner.scan(execution, job.runId, job.sequence, token, id => {
 					if (token.isCancellationRequested) { return token; }
 					return job.ruleSources.getOrCompute(id).token;
-				}, () => this.publish(this.shortResult(job.scope, 'running', job.runId), job.projectGeneration), job.savedBsl));
+				}, () => this.publish(this.shortResult(job.scope, 'running', job.runId), job.projectGeneration), job.savedBsl, job.settingsIntent !== undefined));
 			}
 		} catch (error) {
 			log.error('Планирование: ' + (error instanceof Error ? error.stack ?? error.message : error));
@@ -203,6 +212,14 @@ export class ScanScheduler implements vscode.Disposable {
 			cancelRules.dispose();
 			for (const source of job.ruleSources.values()) { source.dispose(); }
 			job.source.dispose();
+		}
+		const settingsKey = projectKeyOf(job.scope.projectRoot);
+		const currentPlan = this.settingsPlans.get(settingsKey);
+		if (currentPlan && currentPlan.id === job.settingsIntent) {
+			if (job.background && !token.isCancellationRequested &&
+				terminal.errors.some(error => error.code === 'sourceInventoryChanged')) {
+				this.scheduleScope({ ...job.scope, [settingsIntent]: currentPlan.id });
+			} else { this.settingsPlans.delete(settingsKey); }
 		}
 		if (execution !== job.scope) {
 			terminal = { ...terminal, requested: job.scope, complete: false,
@@ -218,7 +235,7 @@ export class ScanScheduler implements vscode.Disposable {
 			return cancelled;
 		}
 		// Terminal subscribers may cancel the queued background retry.
-		if (job.background && !token.isCancellationRequested &&
+		if (job.background && job.settingsIntent === undefined && !token.isCancellationRequested &&
 			terminal.errors.some(error => error.code === 'sourceInventoryChanged')) {
 			this.retry(job);
 		}
@@ -260,12 +277,52 @@ export class ScanScheduler implements vscode.Disposable {
 		void waiting.then(ready => {
 			const current = takeCurrent();
 			if (current && ready) { void this.start(current, true); }
+			else if (current) { this.dropSettingsWait(current); }
 		}, error => {
 			const current = takeCurrent();
 			if (!current) { return; }
+			this.dropSettingsWait(current);
 			this.publish({ ...this.shortResult(current, 'error'),
 				errors: [{ code: 'gitStatusUnavailable', projectKey: projectKeyOf(current.projectRoot), message: String(error) }] });
 		});
+	}
+	private dropSettingsWait(scope: ScheduledScope): void {
+		const key = projectKeyOf(scope.projectRoot);
+		if (scope[settingsIntent] !== undefined && this.settingsPlans.get(key)?.id === scope[settingsIntent]) {
+			this.settingsPlans.delete(key);
+		}
+	}
+
+	/** Only the settings lane is replaced. File saves, explicit scans and other projects keep their slots. */
+	replaceSettings(root: string, added: readonly string[], enabled: ReadonlySet<string>,
+		afterStatus: (enqueue: () => void) => void): void {
+		const key = projectKeyOf(root), previous = this.settingsPlans.get(key);
+		const rules = [...new Set([...(previous?.rules ?? []), ...added])].filter(id => enabled.has(id));
+		this.cancelSettings(key);
+		if (!rules.length || this.disposed) { return; }
+		const plan = { id: ++this.settingsSerial, rules };
+		this.settingsPlans.set(key, plan);
+		afterStatus(() => {
+			if (this.settingsPlans.get(key) !== plan) { return; }
+			this.scheduleScope({ projectRoot: root, mode: 'full', ruleIds: rules, [settingsIntent]: plan.id });
+		});
+	}
+	cancelSettings(key: string): void {
+		if (!this.settingsPlans.delete(key)) { return; }
+		const pending = this.pending.get(key);
+		if (pending) {
+			for (const [targetId, target] of pending.targets) {
+				for (const [id, scope] of target.scopes) { if (scope[settingsIntent] !== undefined) { target.scopes.delete(id); } }
+				if (!target.scopes.size) { pending.targets.delete(targetId); }
+			}
+			if (!pending.targets.size) { clearTimeout(pending.timer); this.pending.delete(key); }
+		}
+		for (const scope of this.waitingForGit.keys()) {
+			if (scope[settingsIntent] !== undefined && projectKeyOf(scope.projectRoot) === key) { this.waitingForGit.delete(scope); }
+		}
+		for (const job of this.jobs) {
+			if (job.settingsIntent !== undefined && projectKeyOf(job.scope.projectRoot) === key) { job.source.cancel(); }
+		}
 	}
 	private retry(job: Job): void {
 		const scope = job.remainingScope ?? job.scope;
@@ -410,6 +467,7 @@ export class ScanScheduler implements vscode.Disposable {
 	cancelProject(projectKey: string, backgroundOnly: boolean | 'oldScope' = false): void {
 		// Requests waiting for a new Git selection have not entered the old scope.
 		if (backgroundOnly !== 'oldScope') {
+			this.cancelSettings(projectKey);
 			clearTimeout(this.pending.get(projectKey)?.timer);
 			this.pending.delete(projectKey);
 			for (const scope of this.waitingForGit.keys()) {
@@ -420,7 +478,13 @@ export class ScanScheduler implements vscode.Disposable {
 		for (const job of [...this.jobs]) {
 			if (!matches(job) || job.source.token.isCancellationRequested) { continue; }
 			job.source.cancel();
-			if (backgroundOnly === 'oldScope') { this.retry(job); }
+			if (backgroundOnly === 'oldScope') {
+				const plan = this.settingsPlans.get(projectKey);
+				if (job.settingsIntent === undefined) { this.retry(job); }
+				else if (plan?.id === job.settingsIntent) {
+					this.replaceSettings(job.scope.projectRoot, plan.rules, new Set(plan.rules), enqueue => enqueue());
+				}
+			}
 		}
 	}
 	dispose(): void {
@@ -430,6 +494,7 @@ export class ScanScheduler implements vscode.Disposable {
 		for (const pending of this.pending.values()) {
 			if (pending.timer) { clearTimeout(pending.timer); }
 		}
+		this.settingsPlans.clear();
 		this.pending.clear();
 		this.waitingForGit.clear();
 		this.preparing.clear();

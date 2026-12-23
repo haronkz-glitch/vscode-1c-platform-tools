@@ -15,6 +15,8 @@ import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as bslProducer from '../../features/codeStyle/core/bslProducer';
+import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
+import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
 import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
 import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
 import * as workQueue from '../../features/codeStyle/core/scanWorkQueue';
@@ -51,6 +53,7 @@ suite('Task14 benchmark', () => {
 async function plannerFor(project: ProjectRef) {
 	const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
 		'./bslProducer': bslProducer,
+		'./settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation,
 		'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
 		'./sourceVersion': sourceVersion,
 		vscode, '../../../shared/logger': { logger }, './identity': identity, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,

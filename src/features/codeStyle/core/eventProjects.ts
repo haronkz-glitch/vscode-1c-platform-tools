@@ -15,7 +15,9 @@ import { projectKeyOf } from './identity';
 import type { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import type { SettingsProvider } from './settings';
 import type { IssueStore } from './issueStore';
-import type { ScanScheduler } from './scheduler';
+import { SETTINGS_GIT_SLOT, type ScanScheduler } from './scheduler';
+import { settingsRuleEvidence } from './settingsScanWork';
+import { uncertainWatchRoots } from './settingsObservation';
 import type { CheckModeProjects } from './checkModeProjects';
 import type { CodeStyleError, ProjectRef, SourceKind, SourceRef } from '../contracts/targets';
 import type { ProjectSettings, ProjectSettingsState } from './types';
@@ -33,9 +35,18 @@ export interface KnownProject {
 	kinds: readonly SourceKind[];
 	watchers?: vscode.Disposable;
 	gitMarkers?: vscode.Disposable;
+	watchRequest?: number;
+	uncertainRoots?: readonly string[];
+	decodeSettings?: Map<string, string>;
 }
 
 export interface SettingsChangedEvent { readonly projectKey: string }
+
+function decoderSettings(root: string): string {
+	const cfg = vscode.workspace.getConfiguration('files', vscode.Uri.file(root));
+	const guess = cfg.get<boolean>('autoGuessEncoding', false);
+	return JSON.stringify([cfg.get<string>('encoding', 'utf8'), guess, guess && cfg.get('candidateGuessEncodings', [])]);
+}
 
 /** Layout discovery can omit a source when its marker is temporarily unreadable. */
 async function markerMayExist(source: SourceRef): Promise<boolean> {
@@ -69,7 +80,7 @@ function affectedLayoutSources(old: KnownProject, next: KnownProject): readonly 
 
 /** Keeps resolved workspace boundaries and owns the watchers for their source roots. */
 export type EventProjectStore = Pick<IssueStore, 'sourceScope' | 'applySourceScope' | 'invalidateInventory' | 'invalidateLayout' | 'setRuleRevisions' |
-			'removeProject'>;
+			'removeProject' | 'invalidateReuseInputs'> & { shouldKeepWatch(key: string): boolean | Promise<boolean> };
 
 function affectsProjectLayout(files: Iterable<string> | undefined, root: string): boolean {
 	if (!files) { return true; }
@@ -210,6 +221,9 @@ export class EventProjects implements vscode.Disposable {
 		return true;
 	}
 	private watch(known: KnownProject, wasWatching = !!(known.watchers || known.gitMarkers)): void {
+		const request = known.watchRequest = (known.watchRequest ?? 0) + 1;
+		known.uncertainRoots ??= uncertainWatchRoots(known.project);
+		known.decodeSettings ??= new Map(known.paths.roots.map(({ root }) => [root, decoderSettings(root)]));
 		known.kinds = known.settings ? [...new Set(this.rules.select(known.settings).flatMap(rule => rule.sourceKinds))] : [];
 		this.watchDirty?.(known);
 		const changes = this.modes?.isChanges(known.project.key);
@@ -233,10 +247,21 @@ export class EventProjects implements vscode.Disposable {
 				}));
 		} else if (!changes) { known.gitMarkers?.dispose(); known.gitMarkers = undefined; }
 		if (!known.kinds.length || changes) {
-			known.watchers?.dispose();
-			known.watchers = undefined;
-			const watching = !!known.gitMarkers;
-			if (watching !== wasWatching) { this.sourceWatchChanged?.(known.project.key, watching); }
+			const drop = () => {
+				known.watchers?.dispose(); known.watchers = undefined;
+				const watching = !!known.gitMarkers;
+				if (watching !== wasWatching) {
+					if (!watching) { this.store.invalidateReuseInputs(known.project.key, 'watch'); }
+					this.sourceWatchChanged?.(known.project.key, watching);
+				}
+			};
+			if (!changes && known.watchers && !known.kinds.length) {
+				const keep = this.store.shouldKeepWatch(known.project.key);
+				if (typeof keep === 'boolean') { if (!keep) { drop(); } }
+				else { void keep.then(needed => {
+					if (!needed && !this.disposed && this.known.get(known.project.key) === known && known.watchRequest === request) { drop(); }
+				}, () => { /* Keep the existing watcher while the Store recovers. */ }); }
+			} else { drop(); }
 			return;
 		}
 		if (known.watchers) { return; }
@@ -299,7 +324,7 @@ export class EventProjects implements vscode.Disposable {
 			this.applySourceSettings(known.project.key, state);
 			const settings = state.settings;
 			known.settings = settings;
-			this.store.setRuleRevisions(known.project.key, Object.fromEntries(registered.map(id => [id, settings?.rules[id]?.revision])), false);
+			this.store.setRuleRevisions(known.project.key, Object.fromEntries(registered.map(id => [id, settings?.rules[id]?.revision])), false, settingsRuleEvidence(this.rules, settings));
 			this.watch(known);
 		}
 		if (first) { this.ready = this.refreshProjects(false); }
@@ -418,8 +443,9 @@ export class EventProjects implements vscode.Disposable {
 			if (this.rules.list().length) {
 				const settings = state.settings;
 				const revisions = Object.fromEntries(this.rules.list().map(rule => [rule.id, settings?.rules[rule.id]?.revision]));
-				const changed = new Set(this.store.setRuleRevisions(key, revisions));
+				const changed = new Set(this.store.setRuleRevisions(key, revisions, true, settingsRuleEvidence(this.rules, settings)));
 				const wasAutomatic = known && this.auto(known);
+				const wasEnabled = known?.settings?.enabled && known.settings.scanOnSave;
 				if (known) {
 					for (const [id, revision] of Object.entries(revisions)) {
 						if (known.settings?.rules[id]?.revision !== revision) { changed.add(id); }
@@ -432,16 +458,11 @@ export class EventProjects implements vscode.Disposable {
 					if (changed.size) { this.scheduler.cancelRules(key, [...changed]); }
 					if (!settings.scanOnSave) {
 						if (wasAutomatic) { this.scheduler.cancelProject(key, true); }
-					} else if (known && this.auto(known)) {
-						const enabled = wasAutomatic ? [...changed].filter(id => settings.rules[id]?.enabled) : undefined;
-						if (!enabled || enabled.length) {
-							this.afterStatus(key, JSON.stringify(['rules', enabled]), () => {
-								if (this.auto(known)) {
-									if (enabled) { this.scheduler.schedule(known.project.root, undefined, enabled); }
-									else { this.scheduler.schedule(known.project.root); }
-								}
-							});
-						}
+					} else if (known && (changed.size || !wasEnabled)) {
+						const enabled = new Set(this.rules.select(settings).map(rule => rule.id));
+						const added = wasEnabled ? [...changed].filter(id => enabled.has(id)) : [...enabled];
+						this.scheduler.replaceSettings(known.project.root, added, enabled,
+							enqueue => this.afterStatus(key, SETTINGS_GIT_SLOT, enqueue));
 					}
 				}
 			}
@@ -456,6 +477,31 @@ export class EventProjects implements vscode.Disposable {
 	private configurationChanged(event: vscode.ConfigurationChangeEvent): void {
 		const section = '1c-platform-tools.codeStyle';
 		if (this.disposed) { return; }
+		// Resource-specific decode and watcher facts are relevant even when Code Style settings did not change.
+		const encoding = ['files.encoding', 'files.autoGuessEncoding', 'files.candidateGuessEncodings'];
+		const decodeChanged = encoding.some(name => event.affectsConfiguration(name));
+		const excludesChanged = event.affectsConfiguration('files.watcherExclude');
+		if (decodeChanged || excludesChanged) {
+			for (const known of this.known.values()) {
+				if (decodeChanged) {
+					const affected = known.paths.roots.filter(source => {
+						const resource = vscode.Uri.file(source.root);
+						if (!encoding.some(name => event.affectsConfiguration(name, resource))) { return false; }
+						const value = decoderSettings(source.root);
+						const old = known.decodeSettings?.get(source.root);
+						(known.decodeSettings ??= new Map()).set(source.root, value);
+						return old !== value;
+					}).map(source => source.root);
+					if (affected.length) { this.store.invalidateReuseInputs(known.project.key, 'encoding', affected); }
+				}
+				if (excludesChanged) {
+					const next = uncertainWatchRoots(known.project), before = known.uncertainRoots ?? [];
+					const diff = [...new Set([...before.filter(r => !next.includes(r)), ...next.filter(r => !before.includes(r))])];
+					if (diff.length) { this.store.invalidateReuseInputs(known.project.key, 'watch', diff); }
+					known.uncertainRoots = next;
+				}
+			}
+		}
 		if (event.affectsConfiguration('git.path')) { this.modes?.recheck(); }
 		if (!event.affectsConfiguration(section)) { return; }
 		const roots = codeStyleProjectRoots(projectsSnapshot()).map(project => projectKeyOf(project.root));

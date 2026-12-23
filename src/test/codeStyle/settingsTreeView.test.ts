@@ -260,7 +260,14 @@ suite('Code Style: представление настроек', () => {
 			categories: { style: true, metadata: true, performance: true, security: true, reliability: true, compatibility: true },
 			rules: { builtin: effective, user: { ...effective, ...enabled(root === b) } },
 		} }]));
+		let ruleWrites = Promise.resolve();
 		service = {
+			updateRuleSelection: (root, conditions) => {
+				const operation = ruleWrites.then(() => settingsSelection.applyRuleSelection(identity.projectKeyOf(root), conditions,
+					() => service.getSettingsState(root), changes => service.updateRuleSettings(root, changes))).then(() => {});
+				ruleWrites = operation.catch(() => {});
+				return operation;
+			},
 			getCheckModeState: async root => ({ projectKey: identity.projectKeyOf(root), mode: states.get(root)?.checkMode ?? 'all',
 				gitState: 'available', repositories: [], sources: [], errors: [] }),
 			updateCheckMode: async (root, mode) => { states.set(root, { ...states.get(root), checkMode: mode }); },
@@ -288,6 +295,24 @@ suite('Code Style: представление настроек', () => {
 				states.set(root, { ...state, settings: next });
 			},
 		};
+	});
+
+	test('096 A1: последний клик учитывается после задержанной записи', async () => {
+		start();
+		const node = findRule('user');
+		const pending = deferred<void>();
+		const original = service.updateRuleSettings;
+		let n = 0;
+		service.updateRuleSettings = async (root, changes) => {
+			if (++n === 1) { await pending.promise; }
+			return original(root, changes);
+		};
+		const first = toggles(node, vscode.TreeItemCheckboxState.Checked);
+		const last = toggles(node, vscode.TreeItemCheckboxState.Unchecked);
+		pending.resolve();
+		await Promise.all([first, last]);
+		assert.deepEqual(writes.map(write => write.changes[0].patch.enabled), [true, false]);
+		assert.equal(states.get(a)?.settings?.rules.user.configuredEnabled, false);
 	});
 
 	teardown(() => {

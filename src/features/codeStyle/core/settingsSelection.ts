@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type RuleArea, type RuleCategory, type Severity } from '../contracts/diagnostics';
-import type { IssueGrouping, IssueGroupKey, ProjectSettings, SourceSettingsState, SourceSettingsEntry } from './types';
+import type { IssueGrouping, IssueGroupKey, ProjectSettings, ProjectSettingsState, RuleSettingsChange, SourceSettingsState, SourceSettingsEntry } from './types';
 
 export const GROUPS = { category: RULE_CATEGORIES, area: RULE_AREAS, severity: SEVERITIES };
 export const groupLabels: Record<IssueGroupKey, string> = {
@@ -109,4 +109,29 @@ export function ruleChanges(settings: ProjectSettings, conditions: readonly Rule
 			'category' in change ? ['category', change.category] as const : ['severity', change.severity] as const;
 		return ruleGroups(mode, settings, available).find(group => group.key === key)!.members.map(rule => rule.id);
 	}, id => rules[id].configuredEnabled);
+}
+
+/** Called inside the existing SettingsProvider writer slot by both the panel and MCP. */
+export async function applyRuleSelection(projectKey: string, conditions: readonly RuleCondition[],
+	read: (ids?: readonly string[]) => ProjectSettingsState, write: (changes: readonly RuleSettingsChange[]) => Promise<void>) {
+	const checked = (ids?: readonly string[]) => {
+		const state = read(ids);
+		if (!state.settings) { throw new Error(state.error ?? 'Настройки правил Code Style недоступны.'); }
+		if (state.settings.projectKey !== projectKey) { throw new Error('Получены настройки другого проекта.'); }
+		return { settings: state.settings, errors: state.ruleErrors };
+	};
+	const ids = conditions.every(change => 'ruleIds' in change) ? conditions.flatMap(change => change.ruleIds) : undefined;
+	const current = checked(ids);
+	const { selectedCount, changed } = ruleChanges(current.settings, conditions, current.errors);
+	if (changed.length) {
+		await write(changed.map(([ruleId, enabled]) => ({ ruleId, patch: { enabled } })));
+		const after = checked(changed.map(([id]) => id));
+		for (const [id, enabled] of changed) {
+			if (!Object.hasOwn(after.settings.rules, id) || after.settings.rules[id].configuredEnabled !== enabled) {
+				const reason = after.errors?.[id];
+				throw new Error('Не удалось подтвердить сохранение правила Code Style: ' + id + '.' + (reason ? ' ' + reason : ''));
+			}
+		}
+	}
+	return { selectedCount, changedCount: changed.length };
 }
