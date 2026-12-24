@@ -34,6 +34,9 @@ const lower = (t: BslToken) => t.text.toLowerCase();
 const name = (t?: BslToken) => t?.kind === 'word' && !t.keyword && /^[\p{L}_]/u.test(t.text);
 const mask = (context?: Context) => context === 'client' ? client : context === 'server' ? server : both;
 const dangling = (t: BslToken) => /^(?:[+*/%=<>.?-]|and|or|not|new|и|или|не|новый)$/iu.test(t.text);
+const binaryWord = /^(?:and|or|и|или)$/iu;
+const prefixWord = /^(?:not|new|await|не|новый|ждать)$/iu;
+const valueToken = (t: BslToken) => t.kind === 'word' || t.kind === 'string' || t.kind === 'date';
 const directive = (t: BslToken) => /^[#&]\s*([\p{L}\p{M}\p{N}_]+)/u.exec(t.text)?.[1].toLowerCase();
 
 /** Only a complete expression can prove its type. Paired brackets also distinguish a constructor from a chained call. */
@@ -42,8 +45,18 @@ function expression(tokens: readonly BslToken[], start: number, end: number, che
 	if (start >= end) { return { valid: false }; }
 	for (let i = start; i < end; i++) {
 		check();
-		const text = tokens[i].text;
-		if (i > start && (text === ',' || text === ')' || text === ']') && dangling(tokens[i - 1])) { return { valid: false }; }
+		const token = tokens[i], { text } = token;
+		if (i > start) {
+			const previous = tokens[i - 1];
+			if ((text === ',' || text === ')' || text === ']') && dangling(previous)) { return { valid: false }; }
+			// Adjacent values need a separator even in a balanced constructor argument list.
+			if (valueToken(token) && !binaryWord.test(text) &&
+				(valueToken(previous) || previous.text === ')' || previous.text === ']') &&
+				!binaryWord.test(previous.text) && !prefixWord.test(previous.text) &&
+				!(previous.kind === 'string' && token.kind === 'string' && text.startsWith('|'))) {
+				return { valid: false };
+			}
+		}
 		if (text === '(' || text === '[') { stack.push(i); }
 		if (text === ')' || text === ']') {
 			const open = stack.pop();

@@ -76,4 +76,13 @@ suite('Code Style: общие факты присваивания BSL (#100)', (
 		assert.throws(() => assignmentFacts(analyze('Procedure F()\nX = True;\nEndProcedure'),
 			() => { if (++calls > 2) { throw new Error('cancel'); } }), /cancel/);
 	});
+	test('balanced constructor arguments with a missing separator do not prove an assignment', () => {
+		const r = facts('Procedure F()', 'ChoiceParameters = New Array(1 2);',
+			'ChoiceParameters = New Array(Get(1) Get(2));', 'Parameters = Get("one" "two");',
+			'A = New Array(1, 2); B = New FixedStructure(New Structure("A", Not False Or True));',
+			'C = New Array(Get(1) + 2);', 'EndProcedure');
+		assert.equal(r.complete, false);
+		assert.deepEqual(r.assignments.map(f => [f.name, f.rhsType]),
+			[['A', 'Array'], ['B', 'FixedStructure'], ['C', 'Array']]);
+	});
 });
