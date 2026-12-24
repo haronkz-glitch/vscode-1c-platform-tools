@@ -16,6 +16,24 @@ import { sameOrUnderPathKey } from '../project/sourcePaths';
 const MEMORY_LIMIT = 10_000;
 type Token = vscode.CancellationToken;
 export type MetadataReadEnvironment = { runtime: MdSparrowRuntime; stamp: number; support: boolean; current(): void };
+export type QueryTablesParams = Pick<MdSparrowParams, 'schemaVersion' | 'lang' | 'ignoreSupport'> &
+	{ op: 'cf-md-query-tables'; objectXml: string };
+export type QueryTablesBatchParams = Omit<QueryTablesParams, 'op' | 'objectXml'> &
+	{ op: 'cf-md-query-tables-batch'; objectXmls: readonly string[] };
+
+/** Keep the UTF-8 request alive until the physical command (including its resident retry) is terminal. */
+export async function withReadParams<T>(payload: MdSparrowParams | QueryTablesBatchParams, invoke: (file: string) => Promise<T>): Promise<T> {
+	const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'code-style-read-'));
+	const file = path.join(directory, 'params.json');
+	try {
+		await fs.writeFile(file, JSON.stringify(payload), 'utf8');
+		return await invoke(file);
+	} finally {
+		await fs.unlink(file).catch(() => undefined);
+		await fs.rmdir(directory).catch(() => undefined);
+	}
+}
+
 export abstract class MetadataReadCache implements vscode.Disposable {
 	abstract environment(project: ProjectRef, token: Token): Promise<MetadataReadEnvironment>;
 	protected abstract run: typeof runMdSparrow;
@@ -148,10 +166,7 @@ export abstract class MetadataReadCache implements vscode.Disposable {
 		checkCancellation(token);
 		environment.current();
 		const payload = environment.support ? params : { ...params, ignoreSupport: true };
-		const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'code-style-read-'));
-		const file = path.join(directory, 'params.json');
-		try {
-			await fs.writeFile(file, JSON.stringify(payload), 'utf8');
+		return withReadParams(payload, async file => {
 			checkCancellation(token);
 			environment.current();
 			const result = await this.run(environment.runtime, ['read-json', '--params', file], {
@@ -160,10 +175,11 @@ export abstract class MetadataReadCache implements vscode.Disposable {
 			checkCancellation(token);
 			environment.current();
 			return result;
-		} finally {
-			await fs.unlink(file).catch(() => undefined);
-			await fs.rmdir(directory).catch(() => undefined);
-		}
+		});
+	}
+
+	readQueryTables(environment: MetadataReadEnvironment, root: string, params: QueryTablesParams, token: Token) {
+		return this.read(environment, root, params, token);
 	}
 
 	dispose(): void {

@@ -1,10 +1,8 @@
 import * as assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { mock } from 'node:test';
-import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import type { MdSparrowRuntime } from '../../features/metadata/mdSparrowBootstrap';
 import { RESIDENT_TIMING } from '../../features/metadata/mdSparrowResident';
@@ -12,42 +10,7 @@ import { LocalCancellation } from '../../features/codeStyle/cache/hostCache';
 import { DataReads } from '../../features/codeStyle/sources/metadata/dataReads';
 import { ReadLanes } from '../../features/codeStyle/sources/metadata/readLanes';
 
-// Only the OS child is controlled. Production queue, resident protocol,
-// crash retries, jarIdentity and stop/idle are all exercised unchanged.
-class Child extends EventEmitter {
-	readonly stdout = new PassThrough();
-	readonly stderr = new PassThrough();
-	readonly stdin = new PassThrough();
-	readonly commands: { id: number; args: string[] }[] = [];
-	readonly cancelledIds: number[] = [];
-	killed = false;
-	shutdown = false;
-	closed = false;
-	constructor(readonly pid: number) {
-		super();
-		this.stdin.on('data', data => {
-			const row = JSON.parse(String(data));
-			if (row.args) { this.commands.push(row); }
-			if (row.cancel) { this.cancelledIds.push(row.id); }
-			if (row.shutdown) { this.shutdown = true; }
-		});
-	}
-	kill() { this.killed = true; return true; }
-	ready() { this.stdout.write('{"ready":true,"protocol":1}\n'); }
-	answer(code = 0, closing = false) {
-		const row = this.commands.at(-1)!;
-		this.stdout.write(JSON.stringify({ id: row.id, exitCode: code, stdout: row.args[2], closing }) + '\n');
-	}
-	close(code = 0) {
-		if (!this.closed) { this.closed = true; this.emit('close', code, null); }
-	}
-}
-
-function turn() { return new Promise<void>(resolve => setImmediate(resolve)); }
-async function until(check: () => unknown) {
-	const deadline = Date.now() + 4000;
-	while (!check()) { if (Date.now() >= deadline) { assert.fail('Expected child event'); } await turn(); }
-}
+import { Child, schemaTransport, turn, until } from './readLanesFixture';
 
 async function fixture(limit?: number, prepare = () : Promise<void> | undefined => undefined) {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'code-style-read-lanes-'));
@@ -417,5 +380,176 @@ suite('Code Style: Data read lanes #95', () => {
 			assert.equal(child.commands[1].args[2], 'b'); child.answer(); await b;
 			assert.equal(f.children.length, 1);
 		} finally { source.dispose(); await f.clean(); }
+	});
+});
+
+type SchemaFixture = Awaited<ReturnType<typeof schemaTransport>>;
+type SchemaEnvironment = Parameters<DataReads['readQueryTables']>[0];
+
+function schemaReads(f: SchemaFixture) {
+	const env: SchemaEnvironment = { runtime: f.runtime, stamp: 1, support: true, current() {} };
+	const caller = new LocalCancellation();
+	const read = (objectXml: string, environment = env, source = caller) => {
+		const pending = f.reads.readQueryTables(environment, f.dir, {
+			op: 'cf-md-query-tables', objectXml, schemaVersion: 'V2_20', lang: 'ru',
+		}, source.token);
+		// A failing assertion still stops the fixture, possibly rejecting other outstanding jobs.
+		void pending.catch(() => {});
+		return pending;
+	};
+	return { env, read, caller };
+}
+const singleOp = 'cf-md-query-tables';
+const batchOp = 'cf-md-query-tables-batch';
+const unsupported = 'неизвестный read op: cf-md-query-tables-batch';
+const okItems = (names: readonly string[]) => JSON.stringify({ results: names.map(name => ({ ok: true, result: { name, optional: null } })) });
+
+suite('Code Style: Data schema batches #98', function () {
+	this.timeout(15000);
+	test('A3: continuous compatible FIFO prefix, maximum 16, two lanes progress independently', async () => {
+		const f = await schemaTransport(), { env, read, caller } = schemaReads(f);
+		try {
+			const initial = [read('hold0'), read('hold1')];
+			const one = await f.next(0), two = await f.next(1);
+			assert.notEqual(one.child, two.child);
+			assert.ok([one, two].every(c => c.payload.op === singleOp));
+
+			const names = Array.from({ length: 17 }, (_, n) => 'object' + n);
+			const jobs = names.map(name => read(name));
+			const other = { ...env, support: false };
+			const tail = [read('different0', other), read('different1', other), read('last')];
+			one.reply('{}');
+			const large = await f.next(2);
+			assert.deepEqual(large.payload, { op: batchOp, objectXmls: names.slice(0, 16), schemaVersion: 'V2_20', lang: 'ru' });
+
+			two.reply('{}');
+			const leftover = await f.next(3);
+			assert.notEqual(large.child, leftover.child);
+			assert.equal(leftover.payload.op, singleOp); assert.equal(leftover.payload.objectXml, names[16]);
+			leftover.reply(JSON.stringify({ name: names[16], optional: null }));
+			const different = await f.next(4); // the other lane is still working on its 16 objects
+			assert.deepEqual(different.payload, { op: batchOp, objectXmls: ['different0', 'different1'], schemaVersion: 'V2_20', lang: 'ru', ignoreSupport: true });
+			different.reply(okItems(['different0', 'different1']));
+			const last = await f.next(5);
+			assert.equal(last.payload.op, singleOp); assert.equal(last.payload.objectXml, 'last');
+			last.reply('{"name":"last","optional":null}');
+			large.reply(okItems(names.slice(0, 16)));
+			const result = await Promise.all(jobs);
+			assert.deepEqual(result.map(r => JSON.parse(r.stdout)), names.map(name => ({ name, optional: null })));
+			assert.deepEqual((await Promise.all(tail)).map(r => JSON.parse(r.stdout).name), ['different0', 'different1', 'last']);
+			await Promise.all(initial);
+			assert.equal(f.children.length, 2); assert.equal(f.commands.length, 6);
+		} finally { caller.dispose(); await f.clean(); }
+	});
+
+	test('A5: queued and assigned slots cancel independently; now retires before terminal and waits for cleanup', async () => {
+		const f = await schemaTransport(), { env, read, caller } = schemaReads(f);
+		const first = new LocalCancellation(), second = new LocalCancellation(), skipped = new LocalCancellation();
+		let release!: () => void;
+		const gate = new Promise<void>(resolve => { release = resolve; });
+		let unlinkMock: { mock: { restore(): void } } | undefined;
+		try {
+			const holders = [read('hold0'), read('hold1')];
+			const head = await f.next(0), occupied = await f.next(1);
+			const b = assert.rejects(read('B', env, first), { code: 'cancelled' });
+			const never = assert.rejects(read('cancel-in-queue', env, skipped), { code: 'cancelled' });
+			const c = assert.rejects(read('C', env, second), { code: 'cancelled' });
+			skipped.cancel(); await never;
+			head.reply('{}');
+			const batch = await f.next(2);
+			assert.deepEqual(batch.payload.objectXmls, ['B','C']);
+			first.cancel(); await b; assert.equal(batch.child.cancelledIds.length, 0);
+			second.cancel(); await c; await until(() => batch.child.cancelledIds.length === 1);
+
+			const files: typeof fs = require('node:fs/promises');
+			const unlink = files.unlink;
+			let cleaning = false;
+			unlinkMock = mock.method(files, 'unlink', async (file: Parameters<typeof unlink>[0]) => {
+				if (file === batch.file) { cleaning = true; await gate; }
+				await unlink(file);
+			});
+			occupied.reply('{}');
+			await Promise.all(holders);
+			let stopped = false;
+			const stop = f.reads.stop('now').then(() => { stopped = true; });
+			await until(() => batch.child.shutdown || batch.child.killed);
+			assert.equal(stopped, false); // physically retiring before any explicit command terminal
+			batch.reply('', '', 130);
+			for (const child of f.children) { child.close(); }
+			await until(() => cleaning);
+			await turn(); assert.equal(stopped, false);
+			await fs.access(batch.file);
+			release(); await stop;
+			await assert.rejects(fs.access(batch.file), { code: 'ENOENT' });
+			assert.equal(f.children.length, 2); assert.equal(f.commands.length, 3);
+			const later = read('new-generation'); const command = await f.next(3);
+			assert.equal(command.payload.objectXml, 'new-generation'); command.reply('{}'); await later;
+		} finally {
+			release(); unlinkMock?.mock.restore();
+			caller.dispose(); first.dispose(); second.dispose(); skipped.dispose(); await f.clean();
+		}
+	});
+
+	test('A6: only exact old-JAR error falls back, cancelled slot skipped; future singletons use both lanes', async () => {
+		const f = await schemaTransport(), { env, read, caller } = schemaReads(f), removed = new LocalCancellation();
+		try {
+			const holds = [read('hold0'), read('hold1')];
+			const left = await f.next(0), right = await f.next(1);
+			const cancelled = assert.rejects(read('cancelled', env, removed), { code: 'cancelled' });
+			const broken = read('broken'), good = read('good');
+			left.reply('{}');
+			const batch = await f.next(2);
+			assert.deepEqual(batch.payload.objectXmls, ['cancelled','broken','good']);
+			removed.cancel(); await cancelled;
+			batch.reply('', unsupported, 2);
+			const old1 = await f.next(3); assert.equal(old1.payload.objectXml, 'broken'); old1.reply('', 'object not found', 2);
+			const old2 = await f.next(4); assert.equal(old2.payload.objectXml, 'good');
+			assert.equal((await broken).exitCode, 2); // completed sibling does not wait for this reply
+
+			// Queue two requests while both lanes are busy AFTER the unsupported verdict.
+			const singles = [read('S1'), read('S2')];
+			old2.reply('{"value":1}'); assert.deepEqual(JSON.parse((await good).stdout), { value: 1 });
+			right.reply('{}'); await Promise.all(holds);
+			const s1 = await f.next(5), s2 = await f.next(6);
+			assert.notEqual(s1.child, s2.child);
+			assert.deepEqual([s1.payload.objectXml, s2.payload.objectXml].sort(), ['S1','S2']);
+			assert.ok([s1, s2].every(cmd => cmd.payload.op === singleOp));
+			const newEnv = { ...env, stamp: env.stamp + 1 };
+			const retry = [read('new0', newEnv), read('new1', newEnv)];
+			s1.reply('{}');
+			const again = await f.next(7); assert.deepEqual(again.payload.objectXmls, ['new0','new1']);
+			again.reply(okItems(['new0','new1'])); s2.reply('{}');
+			await Promise.all([...singles, ...retry]);
+			assert.equal(f.children.length, 2); assert.equal(f.commands.length, 8);
+		} finally { removed.dispose(); caller.dispose(); await f.clean(); }
+	});
+
+	test('A6: similar stderr, wrong exit code, item errors and malformed envelopes never retry', async () => {
+		const f = await schemaTransport(), { read, caller } = schemaReads(f);
+		try {
+			const variants: [number, string, string][] = [
+				[2, unsupported + '!', ''], [1, unsupported, ''],
+				[0, '', JSON.stringify({ results: [{ ok: false, error: unsupported }, { ok: true, result: { ok: 2 } }] })],
+				[0, '', JSON.stringify({ results: [{ ok: true, result: {} }] })],
+				[0, '', JSON.stringify({ results: [{ ok: true, result: null }, { ok: false, error: '' }] })],
+			];
+			for (const [i, [code, err, stdout]] of variants.entries()) {
+				const at = f.commands.length;
+				const holds = [read('hold0'), read('hold1')];
+				const left = await f.next(at), right = await f.next(at + 1);
+				const batchResults = Promise.allSettled([read('A'), read('B')]);
+				left.reply('{}');
+				const batch = await f.next(at + 2); assert.deepEqual(batch.payload.objectXmls, ['A','B']);
+				batch.reply(stdout, err, code);
+				right.reply('{}');
+				const results = await batchResults; await Promise.all(holds);
+				if (i === 2) {
+					assert.deepEqual(results.map(x => x.status === 'fulfilled' && x.value.exitCode), [2, 0]);
+				} else {
+					assert.ok(results.every(x => x.status === 'rejected' || x.value.exitCode !== 0));
+				}
+				assert.equal(f.commands.length, at + 3);
+			}
+		} finally { caller.dispose(); await f.clean(); }
 	});
 });

@@ -4,7 +4,7 @@
  */
 
 /** Репозиторий GitHub Releases, откуда тянется JAR (не настраивается). */
-export const MD_SPARROW_DEFAULT_REPO = 'yellow-hammer/md-sparrow';
+export const MD_SPARROW_DEFAULT_REPO = 'haronkz-glitch/md-sparrow';
 
 /** Паттерн имени fat-JAR в релизе GitHub */
 export const MD_SPARROW_JAR_REGEX = /md-sparrow-.*-all\.jar$/i;

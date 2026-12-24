@@ -2,12 +2,16 @@ import type { ChildProcess } from 'node:child_process';
 import type { MdSparrowRuntime } from '../../../metadata/mdSparrowBootstrap';
 import { MdSparrowResidentPool, type ResidentPoolOptions, type ResidentRequest, type ResidentStopMode } from '../../../metadata/mdSparrowResident';
 import type { MdSparrowRunResult } from '../../../metadata/mdSparrowRunner';
+import { QueryTablesBatches, sameQueryTables, type QueryTablesRead } from './queryTablesBatch';
 import { checkCancellation, SourceDataError } from '../../core/sourceError';
 import { stale } from '../freshness/inputs';
 
 type Result = MdSparrowRunResult;
 type Exit = { child: ChildProcess; closed: Promise<void>; ready: boolean; closing?: boolean };
-type Job = { runtime: MdSparrowRuntime; key: string; request: ResidentRequest; resolve(value: Result): void; reject(error: unknown): void; cancel?: { dispose(): void } };
+type PhysicalJob = { runtime: MdSparrowRuntime; key: string; request: ResidentRequest };
+type Work = { kind: 'opaque'; request: ResidentRequest } | { kind: 'schema'; read: QueryTablesRead };
+type Job = Work & { runtime: MdSparrowRuntime; key: string; resolve(value: Result): void; reject(error: unknown): void; cancel?: { dispose(): void } };
+type SchemaJob = Extract<Job, { kind: 'schema' }>;
 type Transport = Omit<ResidentPoolOptions, 'runOnce'> & {
 	runOnce(runtime: MdSparrowRuntime, request: ResidentRequest, observe: (child: ChildProcess) => void): Promise<Result>;
 };
@@ -111,7 +115,7 @@ class Lane {
 		finally { this.retiring--; queueMicrotask(this.changed); }
 	}
 
-	async run(job: Job, prepare: (runtime: MdSparrowRuntime) => Promise<unknown> | undefined) {
+	async run(job: PhysicalJob, prepare: (runtime: MdSparrowRuntime) => Promise<unknown> | undefined) {
 		this.active = job.request;
 		try {
 			if (this.key !== undefined && this.key !== job.key) { await this.beforeStart(this.retire()); }
@@ -134,10 +138,13 @@ class Lane {
 }
 
 const MAX_READ_LANES = 2;
+const MAX_QUERY_TABLES = 16;
 
 export class ReadLanes {
 	private readonly lanes: Lane[] = [];
 	private readonly waiting: Job[] = [];
+	private readonly batches = new QueryTablesBatches();
+	private readonly active = new Set<Promise<void>>();
 	private sequence = 0;
 	private stopMode?: ResidentStopMode;
 
@@ -147,13 +154,21 @@ export class ReadLanes {
 	}
 
 	run(runtime: MdSparrowRuntime, request: ResidentRequest): Promise<Result> {
+		return this.enqueue({ kind: 'opaque', request }, runtime, request.token);
+	}
+
+	runQueryTables(read: QueryTablesRead): Promise<Result> {
+		return this.enqueue({ kind: 'schema', read }, read.environment.runtime, read.token);
+	}
+
+	private enqueue(work: Work, runtime: MdSparrowRuntime, token: ResidentRequest['token']): Promise<Result> {
 		if (this.stopMode) { stale(); }
-		if (request.token) { checkCancellation(request.token); }
+		if (token) { checkCancellation(token); }
 		const key = JSON.stringify([runtime.java, runtime.jarPath, !!runtime.autoJava, runtime.releaseTag !== undefined]);
 		return new Promise((resolve, reject) => {
-			const job: Job = { runtime, key, request, resolve, reject };
+			const job: Job = { ...work, runtime, key, resolve, reject };
 			this.waiting.push(job);
-			job.cancel = request.token?.onCancellationRequested(() => {
+			job.cancel = token?.onCancellationRequested(() => {
 				const i = this.waiting.indexOf(job);
 				if (i < 0) { return; }
 				this.waiting.splice(i, 1);
@@ -165,9 +180,33 @@ export class ReadLanes {
 		});
 	}
 
+	// Invalid entries leave the FIFO without cancelling or consuming a neighbour's slot.
+	private current(job: SchemaJob) {
+		try { checkCancellation(job.read.token); job.read.environment.current(); return true; }
+		catch (error) { job.reject(error); return false; }
+	}
+
+	private takeSchemaPrefix(first: SchemaJob) {
+		const group = [first];
+		if (!this.batches.supported(first.read)) { return group; }
+		while (group.length < MAX_QUERY_TABLES && this.waiting.length) {
+			const next = this.waiting[0];
+			if (next.kind !== 'schema' || next.key !== first.key || !sameQueryTables(first.read, next.read)) { break; }
+			this.waiting.shift();
+			next.cancel?.dispose();
+			if (this.current(next)) { group.push(next); }
+		}
+		return group;
+	}
+
 	private pump() {
 		while (this.stopMode !== 'now' && this.waiting.length) {
 			const job = this.waiting[0];
+			if (job.kind === 'schema' && !this.current(job)) {
+				this.waiting.shift();
+				job.cancel?.dispose();
+				continue;
+			}
 			const free = this.lanes.filter(lane => !lane.busy);
 			const compatible = free.filter(lane => lane.key === job.key && lane.warm);
 			let lane: Lane | undefined = compatible.sort((a, b) => b.released - a.released)[0];
@@ -192,13 +231,38 @@ export class ReadLanes {
 			lane.busy = true;
 			this.waiting.shift();
 			job.cancel?.dispose();
-			const assigned = lane;
-			const release = () => { assigned.busy = false; this.pump(); };
-			void lane.run(job, this.prepare).then(value => {
-				if (assigned.warm) { assigned.released = ++this.sequence; }
-				release();
-				job.resolve(value);
-			}, error => { release(); job.reject(error); });
+			const execution = this.execute(lane, job);
+			this.active.add(execution);
+			void execution.finally(() => this.active.delete(execution));
+		}
+	}
+
+	private async execute(lane: Lane, job: Job) {
+		const invoke = (request: ResidentRequest) => lane.run({ runtime: job.runtime, key: job.key, request }, this.prepare);
+		const group = job.kind === 'schema' ? this.takeSchemaPrefix(job) : [];
+		let singleton: Result | undefined;
+		try {
+			if (job.kind === 'opaque') {
+				singleton = await invoke(job.request);
+			} else {
+				await this.batches.execute(group.map(item => ({
+					...item.read,
+					resolve: (value: Result) => {
+						if (group.length === 1) { singleton = value; }
+						else { item.resolve(value); } // A slow legacy fallback neighbour must not hold a finished item.
+					},
+					reject: item.reject,
+				})), invoke);
+			}
+			if (lane.warm) { lane.released = ++this.sequence; }
+		} catch (error) {
+			if (job.kind === 'opaque') { job.reject(error); }
+			else { for (const item of group) { item.reject(error); } }
+		} finally {
+			// Release before returning success: a sequential consumer must see the warm lane.
+			lane.busy = false;
+			this.pump();
+			if (singleton) { job.resolve(singleton); }
 		}
 	}
 
@@ -215,7 +279,12 @@ export class ReadLanes {
 		}
 	}
 
-	stopAll(mode: ResidentStopMode) { return Promise.all(this.lanes.map(lane => lane.retire(mode))).then(() => {}); }
+	async stopAll(mode: ResidentStopMode) {
+		// Start retiring first: an in-flight command may need the child's close to finish.
+		const retiring = this.lanes.map(lane => lane.retire(mode));
+		const terminals = await Promise.allSettled([...retiring, ...this.active]);
+		for (const terminal of terminals) { if (terminal.status === 'rejected') { throw terminal.reason; } }
+	}
 
 	reopen() { this.lanes.length = 0; this.stopMode = undefined; }
 }
