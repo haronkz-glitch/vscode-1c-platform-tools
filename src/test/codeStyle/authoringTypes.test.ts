@@ -115,6 +115,21 @@ const check = async (context) => {
 	if (namesOnly.status === 'ready') { namesOnly.packages[0].nameProblems.map(problem => problem.kind); }
 	// @ts-expect-error неизвестный набор фактов
 	await context.analyzeQuerySemantics({ facts: ['all'] });
+	const form = await context.analyzeForm({select: [
+		{section: 'items', fields: ['commandRef'], filter: {names: ['Отмена']}},
+		{section: 'bindings', filter: {kinds: ['event']}},
+	]});
+	for (const part of form.parts) {
+		if (part.section === 'bindings') {
+			part.records.map(binding => binding.status.toLowerCase());
+			// @ts-expect-error read-only результат
+			part.records.pop();
+		}
+	}
+	// @ts-expect-error поле параметра не существует у команды
+	await context.analyzeForm({select:[{section:'commands', fields:['keyParameter']}]});
+	// @ts-expect-error формы не принимают произвольные предикаты
+	await context.analyzeForm({select:[{section:'items', filter:{predicate:()=>true}}]});
 	const roles = await context.metadata.list('Role');
 	if (roles.status === 'ready') {
 		await context.metadata.roleRights(roles.objects[0]);

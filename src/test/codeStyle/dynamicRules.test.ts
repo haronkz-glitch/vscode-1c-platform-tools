@@ -1,3 +1,4 @@
+import * as formPaths from '../../features/codeStyle/sources/forms/formPaths';
 import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -131,6 +132,7 @@ suite('Code Style: динамическое управление правила�
 			'./store/layoutOwnership': layoutOwnership, './sourcePlatform': sourcePlatform,
 			'../sources/project/edtBindings': edtBindings,
 			'../sources/project/metadataFilePaths': metadataFilePaths,
+			'../sources/forms/formPaths': formPaths,
 			'../git/gitMarkerWatch': { watchGitTopology: () => new vscode.Disposable(() => undefined) },
 			'../sources/project/projectSource': { ...projectSource, projectsForWorkspace: resolveProjects,
 				workspaceProjectResolutions: async () => (await resolveProjects()).map(project => ({

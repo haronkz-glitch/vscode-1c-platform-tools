@@ -1,3 +1,4 @@
+import * as formPaths from '../../features/codeStyle/sources/forms/formPaths';
 import { TargetInputs, sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import * as layoutOwnership from '../../features/codeStyle/core/store/layoutOwnership';
 import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
@@ -153,8 +154,9 @@ suite('Code Style: события', () => {
 		const dependencies = {
 			'../sources/project/edtBindings': edtBindings,
 			'../sources/project/metadataFilePaths': metadataFilePaths,
+			'../sources/forms/formPaths': formPaths,
 			'node:path': path,
-			'node:fs/promises': { constants: { R_OK: 4 }, access: async () => {}, stat: async () => {
+			'node:fs/promises': { lstat: fs.lstat, constants: { R_OK: 4 }, access: async () => {}, stat: async () => {
 				if (markerError) { throw Object.assign(new Error(markerError), { code: markerError }); }
 				return { isFile: () => true };
 			} },
@@ -915,6 +917,27 @@ suite('Code Style: события', () => {
 		auto = true;
 		configuration.fire({ affectsConfiguration: () => true });
 		assert.deepStrictEqual(scopes, [[e.root, undefined, ['test-a', 'test-b']]]);
+	});
+	test('#97: сохранение только Module.bsl запускает BSL и ровно одну родственную форму', async () => {
+		rules.register(rule('new-form-rule', { sourceKinds: ['form'], area: 'forms' }));
+		events.applyRuleSettings(e.root, settings.safeRead(e.root));
+		await settle();
+		scopes.length = 0;
+		const content = await e.write('Documents/Test/Forms/Main/Ext/Form.xml');
+		const module = await e.write('Documents/Test/Forms/Main/Ext/Form/Module.bsl');
+		// A real saved-document event, including the asynchronous sibling-file admission.
+		const form = identity.canonicalFileUri(projects.fileUri(content));
+		const scheduled = new Promise<void>(resolve => {
+			const old = queue.schedule.bind(queue);
+			queue.schedule = (...args) => { old(...args); if (args[1] === form) { resolve(); } };
+		});
+		const document = { uri: vscode.Uri.file(module), isDirty: false } as vscode.TextDocument;
+		saved.fire(document);
+		await scheduled;
+		await settle();
+		assert.equal(scopes.filter(args => args[1] === form).length, 1);
+		assert.equal(bslFiles.filter(args => args[1] === identity.canonicalFileUri(projects.fileUri(module))).length, 1);
+		assert.equal(scopes.some(args => args[1] === form && (args[3] as string[]).includes('metadata')), false);
 	});
 	test('0057: dirty немедленно скрывает замечания, save и watcher одной версии объединяются', async () => {
 		await e.store.commit(await e.ticket(), [e.issue()]);

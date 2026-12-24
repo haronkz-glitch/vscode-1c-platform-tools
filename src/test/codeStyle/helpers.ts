@@ -22,7 +22,7 @@ function unexpectedContextCall(): never {
 	throw new Error('Неожиданный вызов метода контекста');
 }
 export const unusedContextMethods = {
-	checkCancellation: unexpectedContextCall,
+	checkCancellation: unexpectedContextCall, analyzeForm: unexpectedContextCall,
 	metadata: {
 		list: unexpectedContextCall, roleRights: unexpectedContextCall,
 		properties: unexpectedContextCall, relations: unexpectedContextCall,

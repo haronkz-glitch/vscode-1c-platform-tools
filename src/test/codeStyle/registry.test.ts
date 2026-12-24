@@ -71,10 +71,11 @@ suite('Code Style: реестры', () => {
 		}
 		assert.strictEqual(exportedRule(rule('equal', { minPlatformToolsVersion: PLATFORM_TOOLS_VERSION })).rule.id, 'equal');
 	});
-	test('ID-039-07-0001: три встроенных определения доступны реестру и Worker', () => {
+	test('ID-039-07-0001: встроенные определения, включая обе проверки форм, доступны реестру и Worker', () => {
 		const registry = new RuleRegistry(), worker = new WorkerRules();
 		registerRules(registry);
-		assert.strictEqual(builtinRules.length, 3);
+		assert.deepEqual(builtinRules.filter(definition => definition.sourceKinds.includes('form')).map(d => d.id).sort(),
+			['form-command-handler-binding', 'form-data-path-missing-member']);
 		for (const definition of builtinRules) {
 			const binding = registry.bindingOf(definition.id);
 			assert.ok(binding?.kind === 'builtin');
