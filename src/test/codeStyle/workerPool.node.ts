@@ -738,8 +738,9 @@ test('ID-039-06-0002: standalone author template uses each project’s UTF-16 li
 	await pool.start();
 	const file = path.join(await tempDir(t), 'template.js');
 	await fs.copyFile(path.resolve(__dirname, '../../../docs/code-style-authoring/template.js'), file);
+	const moduleId = require.resolve(file); // require.cache uses real paths, including macOS temporary directories.
 	const { rule, execution } = exportedRule(require(file));
-	t.after(() => { delete require.cache[file]; });
+	t.after(() => { delete require.cache[moduleId]; });
 	assert.equal(execution, 'worker');
 	assert.deepEqual([rule.id, rule.defaultEnabled, rule.defaultSeverity, rule.requires],
 		['sample-long-comment', false, 'hint', ['analyzeBsl', 'checkCancellation']]);
@@ -765,7 +766,7 @@ test('ID-039-06-0002: standalone author template uses each project’s UTF-16 li
 		results.push({ assignment, pair });
 	}
 	await fs.appendFile(file, "\nmodule.exports.execution = 'host';");
-	delete require.cache[file];
+	delete require.cache[moduleId];
 	const host = exportedRule(require(file));
 	assert.equal(host.execution, 'host');
 	for (const { assignment, pair } of results) {
