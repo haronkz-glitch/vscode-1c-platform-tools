@@ -166,7 +166,6 @@ module.exports = {
 				if (fact.kind !== 'iterator') { continue; }
 				const key = bindingKey(fact.scopeKey, fact.name);
 				if (fact.interceptedParameter || intercepted.has(key)) { continue; }
-				if (!common && !explicit.has(key)) { continue; }
 				if ([...fact.name].length <= 2) { shortIterators.add(key); }
 				if (!explicit.has(key)) { remember(implicit, key, fact); }
 			}

@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import { collectVariableNameFacts } from '../../features/codeStyle/analysis/bsl/assignmentFacts';
+import { assignmentFacts, collectVariableNameFacts } from '../../features/codeStyle/analysis/bsl/assignmentFacts';
 import type { BslVariableNamesSelection } from '../../features/codeStyle/contracts/bslNames';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 
@@ -70,4 +70,26 @@ suite('Task104: пользовательские имена переменных
 		const form = await run(lines,{},'form');
 		assert.deepEqual(form.issues,[]);
 	});
+	test('B2: legacy form side mask unchanged but new lexical facts see ThinClient assignments', async () => {
+		const lines = ['Процедура P()', 'Перем МассивТоваров;',
+			'#Если ТонкийКлиент Тогда', 'МассивТоваров = Новый Структура;', '#КонецЕсли',
+			'ПараметрыВыбора = Новый Массив;', 'КонецПроцедуры'];
+		const analysis = analyzeBsl({uri, version:'1', text:lines.join('\n')}, {isCancellationRequested:false});
+		const old = assignmentFacts(analysis);
+		assert.equal(old.complete,true);
+		assert.deepEqual(old.assignments.map(f => [f.name,f.context,f.explicitBinding,f.rhsType,f.rhsCertain]),
+			[['ПараметрыВыбора','server','none','Array',true]]);
+		assert.deepEqual((await run(lines,{...off,checkRhsNameContract:true})).issues.map(x=>x.location.range.start.line), [3]);
+		assert.deepEqual(assignmentFacts(analysis),old);
+	});
+	test('B1: proven loop headers remain candidates in forms and object modules, bare targets do not', async () => {
+		const lines = ['Процедура P()', 'Для Каждого _контрагент Из Контрагенты Цикл',
+			'КонецЦикла;', 'Для i = 1 По 2 Цикл', 'КонецЦикла;', 'параметры = Новый Структура;', 'КонецПроцедуры'];
+		for (const kind of ['form','other']) {
+			const {issues} = await run(lines,{},kind);
+			assert.deepEqual(issues.map(x=>x.location.range.start.line),[1]);
+			assert.match(issues[0].message,/подчёркивания/);
+		}
+	});
+
 });
