@@ -215,7 +215,7 @@ export class QueryMetadataSource {
 			current();
 			// The response can identify dependencies that were unknown before the read.
 			const unchangedSinceRead = this.reads.inputCheckpoint();
-			const result = await this.reads.read(environment, project.root, params, active);
+			const result = await this.reads.readQueryTables(environment, project.root, params, active);
 			current();
 			if (result.exitCode !== 0) {
 				throw new SourceDataError('sourceReadFailed', `cf-md-query-tables: ${result.stderr.trim() || result.stdout.trim()}`);

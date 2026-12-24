@@ -4,10 +4,10 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { CancellationToken } from 'vscode';
-import { RESIDENT_TIMING, type ResidentPoolOptions, type ResidentStopMode } from '../../../metadata/mdSparrowResident';
+import { RESIDENT_TIMING, type ResidentCancellation, type ResidentPoolOptions, type ResidentStopMode } from '../../../metadata/mdSparrowResident';
 import { MdSparrowOutdatedError, isMdSparrowUnknownCommandError } from '../../../metadata/mdSparrowErrors';
 import type { runMdSparrow, MdSparrowRunResult } from '../../../metadata/mdSparrowRunner';
-import { MetadataReadCache, type MetadataReadEnvironment } from './metadataReadCache';
+import { MetadataReadCache, type MetadataReadEnvironment, type QueryTablesParams } from './metadataReadCache';
 import { readTreeDisk, validTree, type TreeReader } from './treeDisk';
 import { ReadLanes } from './readLanes';
 import { stale } from '../freshness/inputs';
@@ -92,17 +92,30 @@ export class DataReads extends MetadataReadCache {
 
 	protected readonly run: typeof runMdSparrow = async (runtime, args, options) => {
 		if (args[0] !== 'read-json' || args[1] !== '--params' || args.length !== 3) { throw new Error('Ожидалось чтение метаданных.'); }
+		return this.tracked(options?.token, token => this.pool.run(runtime, { args, ...options, token }));
+	};
+
+	override async readQueryTables(environment: MetadataReadEnvironment, root: string, params: QueryTablesParams, token: CancellationToken) {
+		checkCancellation(token);
+		environment.current();
+		const result = await this.tracked(token, active => this.pool.runQueryTables({ environment, root, params, token: active }));
+		checkCancellation(token);
+		environment.current();
+		return result;
+	}
+
+	private async tracked(token: ResidentCancellation | undefined, run: (active: CancellationToken) => Promise<MdSparrowRunResult>) {
 		const source = new LocalCancellation();
-		const subscription = options?.token?.onCancellationRequested(() => source.cancel());
+		const subscription = token?.onCancellationRequested(() => source.cancel());
 		const launch = async () => {
-			if (this.stopping || options?.token?.isCancellationRequested) { stale(); }
-			return this.pool.run(runtime, { args, ...options, token: source.token });
+			if (this.stopping || token?.isCancellationRequested) { stale(); }
+			return run(source.token);
 		};
 		const pending = launch();
 		this.pendingRuns.set(pending, source);
 		try { return await pending; }
 		finally { this.pendingRuns.delete(pending); subscription?.dispose(); source.dispose(); }
-	};
+	}
 
 	private readonly watches = new Map<string, Promise<void>>();
 	protected watchSupport(directory: string) {
