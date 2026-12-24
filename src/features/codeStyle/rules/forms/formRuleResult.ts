@@ -1,18 +1,18 @@
-import type { RuleCheckResult, RuleIssue, UncheckedReason } from '../../contracts/diagnostics';
+import type { IssueLocation, RuleCheckResult, RuleIssue, UncheckedReason } from '../../contracts/diagnostics';
 import type { FormCoverage, FormFactState } from '../../contracts/form';
 
-type Outcome = { key: string; state: FormFactState; reason?: string; message?: string };
+export type FormOutcome = { key: string; state: FormFactState; reason?: string; message?: string; location?: IssueLocation };
 export function formRuleResult(
 	uri: string,
 	coverage: FormCoverage,
-	outcomes: readonly Outcome[],
+	outcomes: readonly FormOutcome[],
 ): RuleCheckResult {
 	const issues: RuleIssue[] = [],
 		checkedPropertyKeys: string[] = [],
 		unverifiedPropertyKeys: string[] = [];
 	const reasons = new Map<string, string[]>();
-	const location = { uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } };
-	for (const { key, state, reason, message } of outcomes) {
+	const formLocation = { uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } };
+	for (const { key, state, reason, message, location = formLocation } of outcomes) {
 		if (state === 'ignored') {
 			continue;
 		}
