@@ -69,19 +69,20 @@ export function accept(store: IssueStore, pending: Pending): Promise<CommitResul
 			}
 			for (const [uri, file] of read.inputs?.files ?? []) { files.set(uri, file); }
 		}
+		const preparedOnData = target.sourceKind === 'metadata' || target.sourceKind === 'form';
 		const result = restoreResult(task, packet, ids);
 		for (const pair of result.pairs) {
 			const projections: ListProjection[] = [], dependencies: Dependency[] = [];
 			const { ruleId, status, sourceVersion, issues, checkedPropertyKeys, unchecked, unverifiedPropertyKeys, error } = pair;
-			metadataReaders.set(ruleId, target.sourceKind === 'metadata' || !!(pair.usedCommonModuleFlags ||
+			metadataReaders.set(ruleId, preparedOnData || !!(pair.usedCommonModuleFlags ||
 				pair.usedMetadataReads?.length || pair.usedQueryReads?.length || pair.usedRoleUris?.length || packet.dataRules?.includes(ruleId)));
 			try {
 				if (pending.failed && (packet.dataRules?.includes(ruleId) || pair.usedCommonModuleFlags ||
 					pair.usedMetadataReads?.length || pair.usedQueryReads?.length || pair.usedRoleUris?.length ||
-					target.sourceKind === 'metadata' && pair.usedInputs.some(input => !prefetched.includes(input)))) {
+					preparedOnData && pair.usedInputs.some(input => !prefetched.includes(input)))) {
 					throw new SourceDataError(pending.failed.error.code, pending.failed.error.message);
 				}
-				collectDataInputs(pair, receipt, target.sourceKind === 'metadata', prefetched, projections, dependencies, dep => {
+				collectDataInputs(pair, receipt, preparedOnData, prefetched, projections, dependencies, dep => {
 					const file = files.get(dep.uri);
 					if (file && (file.generation !== dep.generation || file.value !== dep.version)) {
 						throw new SourceDataError('staleSource', 'Зависимость изменилась во время проверки.');

@@ -32,7 +32,7 @@ function matchesSelectors(scope: ScanScope, kind: SourceKind): boolean {
 	if (scope.mode !== 'partial' || scope.targetKeys?.length) { return true; }
 	if (scope.pairs?.some((pair) => pair.targetKey.includes('|' + kind + '|'))) { return true; }
 	if (!scope.files?.length) { return !scope.pairs?.length; }
-	if (kind === 'bsl' || kind === 'metadata') {
+	if (kind === 'bsl' || kind === 'metadata' || kind === 'form') {
 		return scope.files.some(uri => scanFileKind(filePath(uri) ?? '') === kind);
 	}
 	return true;
@@ -586,7 +586,8 @@ export class ScanPlanner {
 					const { files, targetKeys, pairs, mode } = remaining.scope;
 					const direct = [...new Set([...(targetKeys ?? []), ...(pairs ?? []).map(pair => pair.targetKey)])];
 					const sourceSelection: SourceSelection = {
-						files: mode === 'partial' ? files : kind === 'bsl' ? changed?.bslFiles(remaining.sourceKeys) : undefined,
+						files: mode === 'partial' ? files : kind === 'bsl' ? changed?.bslFiles(remaining.sourceKeys) :
+							kind === 'form' ? changed?.formFiles(remaining.sourceKeys) : undefined,
 						targetKeys: mode === 'partial' && direct.length ? direct : undefined,
 						sourceKeys: remaining.sourceKeys,
 						resolved: selection.resolved,

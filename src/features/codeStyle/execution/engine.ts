@@ -112,7 +112,7 @@ export class CodeStyleEngine {
 			return { pairs, sourceVersion };
 		}
 		const client = runtime?.operationId !== undefined ? runtime.pool.data : undefined;
-		const direct = client && target.sourceKind === 'metadata';
+		const direct = client && (target.sourceKind === 'metadata' || target.sourceKind === 'form');
 		for (const rule of candidates) {
 			const id = rule.id;
 			try {

@@ -112,7 +112,7 @@ export class IssueStore implements vscode.Disposable {
 		for (const project of key ? [key] : this.coverage.projectKeys()) {
 			const before = this.resultRevision(project);
 			this.coverage.blockUnits(project, u => {
-				if (reason === 'metadataEnvironment' && u.kind !== 'metadata' || reason === 'encoding' && u.kind !== 'bsl') { return false; }
+				if (reason === 'metadataEnvironment' && u.kind !== 'metadata' && u.kind !== 'form' || reason === 'encoding' && u.kind !== 'bsl') { return false; }
 				const source = u.sourceKey.slice(u.sourceKey.lastIndexOf('|') + 1);
 				return !roots || roots.some(root => sameOrUnder(source, root) || (reason === 'watch' && sameOrUnder(root, source)));
 			});
@@ -370,7 +370,7 @@ export class IssueStore implements vscode.Disposable {
 		const before = this.resultRevision(plan.projectKey);
 		const changes = new Changes();
 		this.applyEntry(plan, changes);
-		if (changes.rules.size && (entry.status === 'completed' || plan.inputs.previous || plan.kind === 'metadata')) {
+		if (changes.rules.size && (entry.status === 'completed' || plan.inputs.previous || plan.kind === 'metadata' || plan.kind === 'form')) {
 			this.publish(entry.status === 'completed' ? 'commit' : 'invalidate', changes);
 		} else { this.coverageChanged(plan.projectKey, before); }
 		return true;

@@ -120,7 +120,7 @@ export function applyCoverage(store: Pick<IssueStore, 'applyCoverageInventory' |
 					const file = error.targetKey ? paths.get(error.targetKey) : error.path;
 					return !file || canonicalFileUri(fileUri(file)) === uri;
 				});
-				if (failure || (kind === 'metadata' && inventoryComplete && !files.has(uri))) {
+				if (failure || ((kind === 'metadata' || kind === 'form') && inventoryComplete && !files.has(uri))) {
 					store.applyCoverageInventory(coverage, false, files, failure &&
 						{ ...failure, sourceKey, sourceKind: kind }, uri);
 				}
