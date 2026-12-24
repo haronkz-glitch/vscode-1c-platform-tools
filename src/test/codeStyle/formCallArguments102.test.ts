@@ -54,12 +54,12 @@ function services() {
 	return {metadata, batches};
 }
 async function inspect(text: string, filters: readonly FormCallFilter[] = [baseFilter], opts: {
-	metadata?: MetadataApi; own?: boolean; dynamic?: boolean; attrs?: typeof attrs;
+	metadata?: MetadataApi; own?: boolean; targetOwn?: boolean; dynamic?: boolean; attrs?: typeof attrs;
 	readMethods?: Parameters<typeof createCommonLookup>[1];
 } = {}) {
 	const select = filters.map((filter):FormPartSelection => ({section:'callArguments', filter}));
 	let parses=0;
-	const plan = await planCalls(normalizeFormSelection({select}), async () => { parses++; return callFacts(analyze(text)); }, check, opts.own);
+	const plan = await planCalls(normalizeFormSelection({select}), async () => { parses++; return callFacts(analyze(text)); }, check, opts.targetOwn ?? opts.own);
 	const model = createFormModel({attributes:opts.attrs ?? attrs, events:[], items:[], commands:[], parameters:[]}, opts.own ?? true);
 	const formRead = selectionNeedsRead(plan.selection), data = formRead ? selectFormParts(model,plan.selection,check) : emptyFormParts(plan.selection);
 	const metadata = opts.metadata ?? services().metadata, common = createCommonLookup(metadata,opts.readMethods ?? (async()=>undefined));
@@ -125,6 +125,10 @@ suite('Task 102: общие факты фактических аргументо
 		assert.ok(variants[0].reason); assert.deepEqual(variants[0].typeNames,['FormDataCollection','String']);
 		assert.deepEqual(variants[1].typeNames,['FormDataCollection','FormDataTree']); assert.equal(variants[1].reason,undefined);
 		assert.ok(variants[2].reason);
+		const ownedExtension=await inspect(moduleText('Save(New SpreadsheetDocument);'),[baseFilter],{targetOwn:false,own:true});
+		assert.equal(ownedExtension.formRead,true); assert.equal(ownedExtension.records[0].transfer,'client-to-server-no-context');
+		const borrowedInline=await inspect(moduleText('Save(New SpreadsheetDocument);'),[baseFilter],{targetOwn:false,own:false});
+		assert.equal(borrowedInline.formRead,true); assert.equal(borrowedInline.records[0].transfer,'unknown');
 		const borrowed=await inspect(moduleText('Save(Rows);'),[baseFilter],{own:false});
 		assert.equal(borrowed.records[0].transfer,'unknown'); assert.equal(borrowed.records[0].typesComplete,false);
 	});

@@ -138,6 +138,9 @@ module.exports = {
 			}
 			if (visibility) {
 				for (const f of fs) {
+					for (const key of f.unresolvedColumnKeys ?? []) {
+						const anchor=key+':userVisibility'; if(!done.has(anchor)){done.add(anchor);outcome(anchor, undefined, 'Не подтверждён путь колонки.');}
+					}
 					for (const col of f.columns ?? []) {
 						const v = col.propertyFacts?.find((p) => p.name === 'UserVisible'),
 							obj = v?.state === 'present' ? v.value : undefined;

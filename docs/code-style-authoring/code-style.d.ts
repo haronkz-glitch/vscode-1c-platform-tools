@@ -137,6 +137,8 @@ export type FormPropertyFact =
 export interface FormDynamicListFieldFact {
 	readonly name:string;
 	readonly columnsState?:'present'|'missing'|'unknown';
+	/** Known items whose path cannot be resolved to this field. */
+	readonly unresolvedColumnKeys?:readonly string[];
 	readonly columns?: readonly {readonly key:string;readonly name?:string;readonly propertyFacts?:readonly FormPropertyFact[]}[];
 	readonly dataProperties?:readonly FormPropertyFact[];
 }

@@ -29,7 +29,7 @@ function local(c: CallSite, defs: readonly CallMethod[] | undefined): Destinatio
 	return { calleeKind, transfer: same ? 'same-side' : 'unknown' };
 }
 interface CallCandidate { site: CallSite; destination: Destination; args: CallSite['args'] }
-interface Group { filter?: FormCallFilter; complete: boolean; candidates: CallCandidate[] }
+interface Group { filter?: FormCallFilter; complete: boolean; ownKnown: boolean; candidates: CallCandidate[] }
 export async function planCalls(selection: FormSelection, load: () => Promise<CallFacts>, check: () => void, own = true) {
 	const selected = new Map<number, Group>();
 	const facts = selection.select.some(p => p.section === 'callArguments' && partNeedsRead(p)) ? await load() : undefined;
@@ -42,8 +42,8 @@ export async function planCalls(selection: FormSelection, load: () => Promise<Ca
 				check();
 				if (!match(f?.callerMethods, site.method) || !match(f?.calleeNames, site.callee) ||
 					!match(f?.receiverNames, site.receiver) || site.side !== 'unknown' && site.side !== 'both' && !match(f?.callerSides, site.side)) { continue; }
-				const destination = own ? local(site, facts.methods.get(site.callee.toLowerCase())) : uncertain;
-				if (!matchesRoute(f, destination)) { continue; }
+				const destination = local(site, facts.methods.get(site.callee.toLowerCase()));
+				if (own && !matchesRoute(f, destination)) { continue; }
 				const args = site.args.filter(a => a.expression.type !== 'value' || match(f?.typeNames, a.expression.name));
 				if (!args.length) { continue; }
 				for (const a of args) { if (a.expression.type === 'path') { names.add(a.expression.root); } }
@@ -51,9 +51,13 @@ export async function planCalls(selection: FormSelection, load: () => Promise<Ca
 				candidates.push({ site, destination, args });
 			}
 		}
-		selected.set(i, { filter: f, complete: !partNeedsRead(p) || (facts?.complete ?? true), candidates });
+		selected.set(i, { filter: f, ownKnown: own, complete: !partNeedsRead(p) || (facts?.complete ?? true), candidates });
 		needsContext ||= names.size > 0;
 		// "names" is the internal Data projection only; public filters are validated before this transformation.
+		// CFE may own this form. With inline values only, ask Data for ownership but zero attribute rows.
+		if (!own && !names.size && candidates.some(c => c.destination.calleeKind === 'formMethod')) {
+			return { section: 'callArguments' };
+		}
 		return { section: 'callArguments', filter: { names: [...names] } } as FormPartSelection;
 	});
 	return { selection: { select }, selected, needsContext };
@@ -98,6 +102,8 @@ export async function callPart(group: Group, projection: Projection | undefined,
 	const f = group.filter;
 	const groups = await Promise.all(group.candidates.map(async ({ site, args, destination }) => {
 		check();
+		const localRoute = group.ownKnown || projection?.own ? destination : uncertain;
+		if (!matchesRoute(f,localRoute)) { return []; }
 		// Resolve the argument first: scalar-only calls must not trigger a common-module lookup.
 		const typed = (await Promise.all(args.map(async a => ({ a, t: await argumentType(a.expression, projection, dynamic, reads) }))))
 			.filter(({t}) => !t.complete || !f?.typeNames || t.names.some(n => match(f.typeNames, n)));
@@ -105,7 +111,7 @@ export async function callPart(group: Group, projection: Projection | undefined,
 		const knownReceiver = site.receiver && !site.computed && !site.shadowed && projection?.own && projection.rootsComplete &&
 			!(dynamic && dynamicBareNamesPossible(projection.compatibilityMode)) &&
 			!projection.attributes.some(r => r.name.toLowerCase() === site.receiver!.toLowerCase());
-		const d = knownReceiver ? await common(site) : destination;
+		const d = knownReceiver ? await common(site) : localRoute;
 		if (!matchesRoute(f, d)) { return []; }
 		check();
 		return typed.map(({a, t}): FormCallArgumentFact => {
