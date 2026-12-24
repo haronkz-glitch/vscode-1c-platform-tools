@@ -5,7 +5,7 @@
 module.exports = {
 	apiVersion: 2,
 	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev17',
+	minPlatformToolsVersion: '0.9.40-rev18',
 	execution: 'worker',
 	id: 'procedure-name-action',
 	title: 'Имя вспомогательной процедуры должно обозначать действие',

@@ -314,7 +314,7 @@ async function check(context) {
 
 ### Готовые факты имён BSL и слов
 
-Новые методы API 2 требуют обязательных capabilities `analyzeBslNames` и `analyzeWords`. В сборке разработки 0.9.40-rev17 с Task104 они присутствуют, а ранее опубликованный rev17 без этих методов отклонит импорт по `requires`. При выпуске указывайте действительную первую версию с этими API.
+Методы API 2 `analyzeBslNames` и `analyzeWords` доступны с 0.9.40-rev18. Укажите используемые методы в `requires` и задайте `minPlatformToolsVersion` не ниже `0.9.40-rev18`.
 
 `analyzeBslNames(selection)` для целей BSL использует общую неизменяемую модель сохранённого модуля. Две допустимые секции:
 

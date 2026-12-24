@@ -93,7 +93,7 @@ const toggle = title => /** @type {const} */ ({ type: 'boolean', default: true, 
 module.exports = {
 	apiVersion: 2,
 	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev17',
+	minPlatformToolsVersion: '0.9.40-rev18',
 	execution: 'worker',
 	id: 'variable-parameter-naming',
 	title: 'Имена переменных и параметров',
