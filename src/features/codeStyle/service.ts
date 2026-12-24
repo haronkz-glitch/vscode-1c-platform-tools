@@ -1,3 +1,4 @@
+import { FormSourceProvider } from './sources/forms/formSource';
 import { StoreClient } from './workers/storeClient';
 import { failure, readFailure, type PageQuery } from './actions/issuesOperations';
 import * as vscode from 'vscode';
@@ -121,6 +122,7 @@ export class CodeStyleService implements vscode.Disposable {
 		const reads = data ?? local!.reads;
 		this.sources.register(new BslSourceProvider(local, local?.queryMetadata));
 		this.sources.register(data ?? local!);
+		this.sources.register(data?.formProvider ?? new FormSourceProvider(local!, local!.reads));
 		this.planner = new ScanPlanner(this.rules, this.sources, this.settings, this.engine, this.store, pool,
 			(key, state) => this.events.applySourceSettings(key, state), () => this.events.versionsAfterStart(),
 			key => { const p = this.events.knownProject(key); return !!(p?.watchers || p?.gitMarkers); });

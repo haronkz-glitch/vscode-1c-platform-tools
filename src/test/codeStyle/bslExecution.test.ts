@@ -5,6 +5,10 @@ import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
+import * as selection from '../../features/codeStyle/analysis/forms/selection';
+import * as formSelection from '../../features/codeStyle/analysis/forms/formSelection';
+import * as analyzeForm from '../../features/codeStyle/analysis/forms/analyzeForm';
+import * as moduleFacts from '../../features/codeStyle/analysis/forms/moduleFacts';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type * as branchTracker from '../../features/codeStyle/analysis/bsl/branchTracker';
@@ -119,6 +123,10 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/requests/querySourceProjection': querySourceProjection, '../core/freezeSnapshot': versions,
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
+			'../analysis/forms/selection': selection,
+			'../analysis/forms/formSelection': formSelection,
+			'../analysis/forms/analyzeForm': analyzeForm,
+			'../analysis/forms/moduleFacts': moduleFacts,
 			'../cache/cache': cache,
 			'../analysis/bsl/branchTracker': trackers, '../analysis/bsl/moduleInfo': moduleInfo,
 			'../analysis/sdbl/syntax/queryExpressions': queryExpressions,
@@ -142,6 +150,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return path;
 		});
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
+			'../analysis/forms/formSelection': formSelection,
 			'../core/sourcePlatform': { sourcePlatform },
 			'../sources/freshness/inputGroups': inputGroups, '../sources/freshness/inputs': inputs, 'node:util': util,
 			'../cache/cache': cache,

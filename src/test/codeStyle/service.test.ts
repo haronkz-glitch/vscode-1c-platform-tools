@@ -80,7 +80,7 @@ suite('Code Style: сервис', () => {
 	};
 	test('Сервис по умолчанию хранит замечания без Problems и сохраняет стороннюю диагностику', () => verifyProblemsLifecycle());
 	test('Явно включённая публикация передаёт замечания в Problems и очищает их при dispose', () => verifyProblemsLifecycle(true));
-	test('0062: Сервис регистрирует три правила метаданных и действия настройки', async () => {
+	test('0062: Сервис регистрирует правила метаданных, форм и действия настройки', async () => {
 		open();
 		const composedTypeStandard = {
 			title: '№ 728 — Ограничения на использование реквизитов составного типа',
@@ -94,6 +94,11 @@ suite('Code Style: сервис', () => {
 			}]],
 			['db-object-anyref-type', [{ ...composedTypeStandard, points: ['2.1', '2.2 (оговорки)'] }]],
 			['db-object-ref-non-ref-type', [{ ...composedTypeStandard, points: ['1.1', '1.3 (исключение)'] }]],
+			['form-command-handler-binding', undefined],
+			['form-data-path-missing-member', [{
+				title: '1С EDT: Путь к данным элемента формы',
+				url: 'https://github.com/1C-Company/dt-project-checks/blob/master/bundles/com.e1c.dt.check.form/markdown/ru/form-data-path.md',
+			}]],
 		]);
 		assert.deepStrictEqual((await service.getIssues()).issues, []);
 		assert.deepStrictEqual(service.listActions().map(({ id }) => id).sort(),

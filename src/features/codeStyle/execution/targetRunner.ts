@@ -1,3 +1,8 @@
+import type { FormPartsReply } from '../contracts/form';
+import { normalizeFormSelection, selectionNeedsRead } from '../analysis/forms/selection';
+import { emptyFormParts } from '../analysis/forms/formSelection';
+import { analyzeFormParts } from '../analysis/forms/analyzeForm';
+import { formModuleFacts, type FormModuleFacts } from '../analysis/forms/moduleFacts';
 import type * as vscode from 'vscode';
 import { analyzeBsl } from '../analysis/bsl/analyzeBsl';
 import { createBranchTracker } from '../analysis/bsl/branchTracker';
@@ -73,6 +78,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let detail: Promise<TargetSnapshot> | undefined;
 	let configuration: Promise<ConfigurationProperties> | undefined;
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
+	let formModule: FormModuleFacts | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
 	const querySemantics = targetQuerySemantics(token, source);
 	const { moduleInfo } = createModuleInfo(project, target);
@@ -158,6 +164,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			assertActive();
 			const rule = load(ref);
 			const revision9 = (comparePlatformToolsVersions(rule.minPlatformToolsVersion, '0.9.40-rev9') ?? -1) >= 0;
+			const ruleMetadata = metadata.forRule(ruleId, usedMetadataReads, usedRoleUris, assertActive, track, revision9);
 			const context: RuleContext = {
 				project, target, sourceVersion, settings: freezeSnapshot(settings), cancellation,
 				checkCancellation, moduleInfo, createBranchTracker, unwrapQueryGroups,
@@ -174,10 +181,30 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					return flags;
 				})()),
 				read: () => track(read()),
+				analyzeForm: options => track((async () => {
+					assertActive();
+					if (target.sourceKind !== 'form' || !target.form) {
+						throw new SourceDataError('unsupportedSource', 'Анализ формы доступен только для цели form.');
+					}
+					const selection = normalizeFormSelection(options);
+					const needsRead = selectionNeedsRead(selection);
+					if (needsRead) { usedInputs.add('target'); }
+					const facts = needsRead ? await source(ruleId, { kind: 'readFormParts', selection }) as FormPartsReply : emptyFormParts(selection);
+					assertActive();
+					return freezeSnapshot(await analyzeFormParts(facts, { sourceKey: target.sourceKey, targetKey: target.targetKey,
+						uri: targetUri, version: sourceVersion, format: target.format }, {
+						check: assertActive, metadata: ruleMetadata, moduleFacts: async () => {
+							// Register the dependency for this rule even if another rule already built the index.
+							const module = await readRelated(target.form!.moduleUri, { optional: true });
+							assertActive();
+							return formModule ??= formModuleFacts(module ? analyzeBsl(module, token) : undefined, assertActive);
+						},
+					}));
+				})()),
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
 				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
 				analyzeQuerySemantics: semantics,
-				metadata: metadata.forRule(ruleId, usedMetadataReads, usedRoleUris, assertActive, track, revision9),
+				metadata: ruleMetadata,
 				readRelated,
 				readConfiguration: () => {
 					usedInputs.add('configuration');

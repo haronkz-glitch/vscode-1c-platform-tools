@@ -1,3 +1,4 @@
+import { isFormContentPath } from '../sources/forms/formPaths';
 import { isMetadataFile, roleRightsOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
 import { filePath, fileUri, type ResolvedSourcePath } from '../sources/project/sourcePaths';
@@ -10,6 +11,7 @@ import type { ScanScope } from './types';
 
 export function scanFileKind(file: string) {
 	if (/\.bsl$/i.test(file)) { return 'bsl'; }
+	if (isFormContentPath(file)) { return 'form'; }
 	if (isMetadataFile(file)) { return 'metadata'; }
 	return undefined;
 }

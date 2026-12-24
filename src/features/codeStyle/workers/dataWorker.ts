@@ -1,3 +1,4 @@
+import { FormSourceProvider } from '../sources/forms/formSource';
 import { StoreLink } from './storeProtocol';
 import { BslMetadata } from '../sources/bsl/bslMetadata';
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
@@ -37,6 +38,7 @@ export function serveData() {
 	sourcePlatform.dirty = uri => dirty.has(uri);
 	const reads = new DataReads(control);
 	const provider = new MetadataSourceProvider(reads, reads.tree, key => revisions.get(key) ?? 0);
+	const forms = new FormSourceProvider(provider, reads);
 	const bsl = new BslMetadata(provider, provider.queryMetadata);
 	const rules = new WorkerRules();
 	const calls = new Map<number, LocalCancellation>();
@@ -60,13 +62,21 @@ export function serveData() {
 		const project = projects.get(op.projectKey) ?? stale();
 		if (run !== op.runId) { run = op.runId; configurations = createConfigurationCache(); }
 		const metadata = op.target.sourceKind === 'metadata';
-		if (!metadata) {
+		if (op.target.sourceKind === 'form') {
+			// Structured clone loses the WeakMap key. Reattach the path confirmed during enumeration.
+			const inputs = sourceInputs(project);
+			const candidate = inputs.admitted.get(op.target.uri);
+			if (candidate) {
+				candidate.admit(op.target.sourceKey);
+				inputs.accept(op.target, candidate);
+			}
+		} else if (!metadata) {
 			const paths = sourceInputs(project).paths;
 			const candidate = paths.resolve(sourcePlatform.filePath(op.target.uri, true) ?? stale());
 			candidate.admit(op.target.sourceKey);
 			sourceInputs(project).accept(op.target, candidate);
 		}
-		const session = new DataSession(op, project, metadata ? provider : bsl, configurations, uri => generations.get(uri) ?? 0, uri => {
+		const session = new DataSession(op, project, op.target.sourceKind === 'form' ? forms : metadata ? provider : bsl, configurations, uri => generations.get(uri) ?? 0, uri => {
 			let inputs = observed.get(project.key);
 			if (!inputs) { observed.set(project.key, inputs = new Map()); }
 			let ready = inputs.get(uri);
@@ -173,7 +183,8 @@ export function serveData() {
 				const project = projects.get(msg.key) ?? stale();
 				const changes = msg.changes && new ChangedTargets(project, msg.changes.paths,
 					msg.changes.admission && gitAdmission(msg.changes.admission));
-				const inventory = await provider.enumerate(project, { ...msg.selection,
+				const source = msg.sourceKind === 'form' ? forms : provider;
+				const inventory = await source.enumerate(project, { ...msg.selection, changes: msg.changes,
 					allowsTarget: changes && (target => changes.allows(target)) }, token);
 				const { targets, revision, complete, errors, unsupportedSourceKeys } = inventory;
 				return { targets, revision, complete, errors, unsupportedSourceKeys };

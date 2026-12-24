@@ -48,6 +48,13 @@ export interface TargetDescriptor {
 	readonly objectBelonging?: string;
 	readonly name?: string;
 	readonly isSourceRoot?: boolean;
+	readonly form?: {
+		readonly descriptorUri: string;
+		readonly moduleUri: string;
+		readonly ownerUri?: string;
+		readonly ownerFullName?: string;
+		readonly own: boolean;
+	};
 	readonly metadata?: {
 		readonly configurationFile: string;
 		readonly objectFile: string;

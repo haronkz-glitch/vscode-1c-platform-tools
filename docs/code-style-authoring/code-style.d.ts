@@ -7,7 +7,7 @@ export type Severity = 'error' | 'warning' | 'information' | 'hint';
 export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
 	| 'metadata.list' | 'metadata.properties' | 'metadata.relations' | 'metadata.owner'
 	| 'metadata.members' | 'metadata.resolveType' | 'metadata.resolveMember' | 'metadata.resolveMembers'
-	| 'analyzeBsl' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'metadata.roleRights' | 'checkCancellation'
+	| 'analyzeBsl' | 'analyzeForm' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'metadata.roleRights' | 'checkCancellation'
 	| 'moduleInfo' | 'readCommonModuleFlags' | 'createBranchTracker' | 'unwrapQueryGroups';
 
 export interface RuleReference {
@@ -76,6 +76,8 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	checkCancellation(): void;
 	read(): Promise<TargetSnapshot>;
 	analyzeBsl(): Promise<BslAnalysisResult>;
+	/** Select facts from one saved managed form; [] requests no data. */
+	analyzeForm(selection?: FormSelection): Promise<FormAnalysisResult>;
 	moduleInfo(): BslModuleInfo;
 	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
 	createBranchTracker(all: number, resolveFlag: (lowerName: string) => readonly [number, number] | undefined): (directive: BslToken) => number;
@@ -90,6 +92,120 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	readRelated(uri: string): Promise<DependencySnapshot>;
 	/** Returns undefined when the file is absent at the start of reading. */
 	readRelated(uri: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
+}
+
+/** Секции, поля и отборы analyzeForm. Не являются импортами расширения во время исполнения. */
+declare const formFields: {
+	readonly items: readonly ['title','dataPath','commandRef','attached','additionSource','properties','structuredProperties'];
+	readonly attributes: readonly ['title','types','main','savedData','dynamicList'];
+	readonly commands: readonly ['title','toolTip','action'];
+	readonly parameters: readonly ['types','keyParameter'];
+	readonly events: readonly ['handler','callType'];
+	readonly formProperties: readonly ['title','properties','structuredProperties','excludedCommands','commandInterface'];
+	readonly bindings: readonly [];
+	readonly dataPaths: readonly [];
+};
+declare const formFilters: {
+	readonly items: readonly ['keys','names','types','parentKeys','propertyNames'];
+	readonly attributes: readonly ['keys','names','parentKeys','types'];
+	readonly commands: readonly ['keys','names'];
+	readonly parameters: readonly ['keys','names'];
+	readonly events: readonly ['keys','names','ownerKeys'];
+	readonly formProperties: readonly ['propertyNames'];
+	readonly bindings: readonly ['keys','ownerKeys','ownerNames','kinds','eventNames'];
+	readonly dataPaths: readonly ['keys','names','types'];
+};
+export type FormSection = keyof typeof formFields;
+export type FormPartSelection = {
+	[S in FormSection]: {
+		readonly section: S;
+		readonly fields?: readonly (typeof formFields)[S][number][];
+		readonly filter?: Readonly<Partial<Record<(typeof formFilters)[S][number], readonly string[]>>>;
+	};
+}[FormSection];
+export interface FormSelection {
+	readonly select: readonly FormPartSelection[];
+}
+export interface FormIdentity {
+	readonly sourceKey: string;
+	readonly targetKey: string;
+	readonly uri: string;
+	readonly format: string;
+	readonly version: string;
+}
+export type FormFactState = 'present' | 'missing' | 'unknown' | 'ignored';
+export interface FormCoverage {
+	readonly complete: boolean;
+	readonly status: 'ready' | 'partial';
+	readonly scope: 'full' | 'filtered';
+	readonly reasons: readonly string[];
+	readonly requested?: readonly {
+		readonly by: 'keys' | 'names';
+		readonly value: string;
+		readonly status: 'present' | 'absent' | 'unknown';
+	}[];
+}
+export interface FormRecord {
+	readonly key: string;
+	readonly name?: string;
+	readonly id?: string;
+	readonly type?: string;
+	readonly parentKey?: string;
+	readonly ownerKey?: string;
+	readonly ownerKind?: 'form' | 'command' | 'item';
+	readonly ownerName?: string;
+	readonly eventName?: string;
+	readonly title?: string;
+	readonly dataPath?: string;
+	readonly commandRef?: string;
+	readonly attached?: boolean;
+	readonly additionSource?: string;
+	readonly properties?: Readonly<Record<string,string>>;
+	readonly structuredProperties?: Readonly<Record<string,unknown>>;
+	readonly types?: MetadataTypeDescription;
+	readonly main?: boolean;
+	readonly savedData?: boolean;
+	readonly dynamicList?: Readonly<Record<string,unknown>>;
+	readonly action?: string;
+	readonly toolTip?: string;
+	readonly handler?: string;
+	readonly callType?: string;
+	readonly keyParameter?: boolean;
+	readonly excludedCommands?: readonly string[];
+	readonly commandInterface?: readonly Readonly<Record<string,unknown>>[];
+}
+export interface FormBindingFact extends FormRecord {
+	readonly bindingKey: string;
+	readonly bindingKind: 'localCommand' | 'action' | 'event';
+	readonly ownerKey: string;
+	readonly ownerKind: 'form' | 'command' | 'item';
+	readonly ownerName?: string;
+	readonly eventName?: string;
+	readonly reference: string;
+	readonly status: FormFactState;
+	readonly reason?: string;
+}
+export interface FormDataPathFact extends FormRecord {
+	readonly itemKey: string;
+	readonly itemName?: string;
+	readonly rawPath: string;
+	readonly state: FormFactState;
+	readonly missingSegment?: string;
+	readonly reason?: string;
+}
+export type FormPart<S extends FormSection = FormSection> = {
+	readonly section: S;
+	readonly status: 'ready' | 'partial';
+	readonly coverage: FormCoverage;
+	readonly records: readonly (S extends 'bindings'
+		? FormBindingFact
+		: S extends 'dataPaths'
+			? FormDataPathFact
+			: FormRecord)[];
+};
+export type FormPublicPart = { [S in FormSection]: FormPart<S> }[FormSection];
+export interface FormAnalysisResult extends FormIdentity {
+	readonly parts: readonly FormPublicPart[];
 }
 
 export interface RoleRightRecord {
@@ -243,6 +359,13 @@ export interface TargetDescriptor {
 	readonly objectBelonging?: string;
 	readonly name?: string;
 	readonly isSourceRoot?: boolean;
+	readonly form?: {
+		readonly descriptorUri: string;
+		readonly moduleUri: string;
+		readonly ownerUri?: string;
+		readonly ownerFullName?: string;
+		readonly own: boolean;
+	};
 	readonly metadata?: {
 		readonly configurationFile: string;
 		readonly objectFile: string;

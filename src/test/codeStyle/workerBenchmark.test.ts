@@ -24,7 +24,7 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import type { MetadataProperties, ProjectRef, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { registerRules } from '../../features/codeStyle/rules/registerRules';
+import { builtinRules } from '../../features/codeStyle/rules/registerRules';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
@@ -284,7 +284,7 @@ suite('Task13 metadata', () => {
 			});
 			const Planner = await plannerFor(e.project);
 			const rules = new RuleRegistry();
-			registerRules(rules);
+			rules.registerBuiltins(builtinRules.filter(rule => rule.sourceKinds.includes('metadata')));
 			let expected;
 			for (const workers of [0, 1, 4]) {
 				const store = new IssueStore();

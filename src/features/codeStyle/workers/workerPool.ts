@@ -261,7 +261,7 @@ export class WorkerPool {
 			const done = store.register({ ...plan!, type: 'register', operationId, task, flags: flags.buffer,
 				inputs: data.inputFacts(), prefetched: [...data.prefetchKeys(), ...Object.keys(prepared?.prefetched ?? {})] });
 			const common = { operationId, storeGeneration, flags: flags.buffer, measure: !!this.observe };
-			if (task.target.sourceKind === 'metadata') {
+			if (task.target.sourceKind === 'metadata' || task.target.sourceKind === 'form') {
 				dispatcher.send({ ...common, type: 'permit', rules: data.permittedRules(), gate: data.gate!.buffer,
 					runId: task.runId, targetKey: task.target.targetKey });
 			} else {
@@ -295,7 +295,7 @@ export class WorkerPool {
 			assignment = { ...instance.identity, taskId: ++this.nextTask };
 			instance.lastTaskId = assignment.taskId;
 		} else { void this.start().catch(error => this.disable(error)); }
-		const metadata = data && task.target.sourceKind === 'metadata' ? data : undefined;
+		const metadata = data && (task.target.sourceKind === 'metadata' || task.target.sourceKind === 'form') ? data : undefined;
 		const flags = data?.flags ?? assignmentFlags(task.rules.length, !!dispatcher);
 		const tokens = task.rules.map(rule => ruleToken(rule.id));
 		const ids = new Map(task.rules.map(rule => [rule.id, rule]));

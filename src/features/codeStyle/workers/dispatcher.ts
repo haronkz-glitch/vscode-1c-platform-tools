@@ -147,7 +147,7 @@ function join(op: Operation) {
 		reply({ type: 'reject', operationId, error: 'Подготовлено другое задание.' });
 		return;
 	}
-	prepared.add('metadata', operationId, { ...permit, task, indices });
+	prepared.add(task.target.sourceKind, operationId, { ...permit, task, indices });
 	dispatch();
 }
 
@@ -221,7 +221,7 @@ function dispatch() {
 			}
 		}
 	} finally {
-		for (const item of deferred) { prepared.add('metadata', item.operationId, item); }
+		for (const item of deferred) { prepared.add(item.task.target.sourceKind, item.operationId, item); }
 	}
 }
 function cancel(operationId: number) {

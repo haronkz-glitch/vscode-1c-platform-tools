@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<form:Form xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:form="http://g5.1c.ru/v8/dt/form">
+  <items xsi:type="form:Button"><name>Save</name><id>1</id><commandName>Form.Command.SaveDocument</commandName></items>
+  <items xsi:type="form:FormField"><name>TitleInput</name><id>2</id><type>InputField</type><dataPath><segments>Title</segments></dataPath></items>
+  <items xsi:type="form:FormField"><name>MissingColumn</name><id>3</id><type>InputField</type><dataPath><segments>Rows</segments><segments>Missing</segments></dataPath></items>
+  <items xsi:type="form:FormField"><name>MissingListField</name><id>4</id><type>InputField</type><dataPath><segments>List</segments><segments>Missing</segments></dataPath></items>
+  <handlers><event>OnOpen</event><name>WhenOpened</name></handlers>
+  <attributes><name>Title</name><valueType><types>String</types></valueType></attributes>
+  <attributes><name>Rows</name><valueType><types>ValueTable</types></valueType><columns><name>Number</name><valueType><types>Number</types></valueType></columns></attributes>
+  <attributes><name>List</name><valueType><types>DynamicList</types></valueType><extInfo xsi:type="form:DynamicListExtInfo"><mainTable>Catalog.Goods</mainTable></extInfo></attributes>
+  <formCommands><name>SaveDocument</name><action><handler><name>DoSave</name></handler></action></formCommands>
+</form:Form>

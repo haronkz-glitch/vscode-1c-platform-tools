@@ -1,3 +1,5 @@
+import { lstat } from 'node:fs/promises';
+import { formAt, contentName } from '../sources/forms/formPaths';
 import type { InventoryChange, InventorySlice } from '../contracts/inputs';
 import { inventoryChange, visibleInput, isInventoryDirectory, isInventoryDescriptor, isMetadataFile as isMetadata, roleRightsOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
@@ -61,7 +63,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 				for (const { uri, isDirty } of vscode.workspace.textDocuments) {
 					if (isDirty && uri.scheme === 'file') {
 						const roles = this.fileRoles(known, uri.fsPath);
-						if (roles.data) { this.markDirty(canonicalFileUri(uri.toString()), known, uri.fsPath, roles); }
+						if (roles.data || roles.target?.kind === 'form') { this.markDirty(canonicalFileUri(uri.toString()), known, uri.fsPath, roles); }
 					}
 				}
 			}, sourceWatchChanged);
@@ -130,14 +132,40 @@ export class CodeStyleEvents implements vscode.Disposable {
 			known.kinds.length && visibleInput(known.project, known.paths, source, selection.enabled)) { return source; }
 	}
 	private fileTarget(known: KnownProject | undefined, file: string, source: SourceRef | undefined): { source: SourceRef; kind: SourceKind; role?: string } | undefined {
-		if (!known || (!isBsl(file) && !isMetadata(file))) { return undefined; }
+		if (!known || (!isBsl(file) && !isMetadata(file) && !contentName(file))) { return undefined; }
 		if (!source || !this.store.sourceScope.snapshot(known.project.key).enabled(source.key)) { return undefined; }
+		if (contentName(file)) {
+			const form = formAt(source, file);
+			if (form?.role === 'content') {
+				return known.paths.excludedDirectory(path.dirname(file)) ? undefined : { source, kind: 'form' };
+			}
+			if (!isMetadata(file)) { return undefined; }
+		}
 		if (isMetadata(file)) {
 			const role = roleRightsOwner(source, file);
 			if (/\.rights$/i.test(file) && !role) { return undefined; }
 			return { source, kind: 'metadata', role: role && canonicalFileUri(vscode.Uri.file(role).toString()) };
 		}
 		return known.paths.excludedDirectory(path.dirname(file)) ? undefined : { source, kind: 'bsl' };
+	}
+	/** Resolve only this module's sibling; no project walk or second watcher on the Host. */
+	private async formForModule(known: KnownProject | undefined, source: SourceRef | undefined, file: string) {
+		if (!known || !source || !this.projects.auto(known, 'form') || !/Module\.bsl$/i.test(file)) { return; }
+		const location = formAt(source, file);
+		if (location?.role !== 'module') { return; }
+		const content = known.paths.resolve(location.content);
+		if (content.source?.key !== source.key || content.excluded) { return; }
+		try { if ((await lstat(content.file)).isFile()) { return content; } }
+		catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { log.warn(String(error)); } }
+	}
+
+	private scheduleLinkedForm(known: KnownProject | undefined, owner: SourceRef | undefined,
+		form: Awaited<ReturnType<CodeStyleEvents['formForModule']>>, affected: readonly AffectedPair[]) {
+		if (!known || !owner || !form || !this.projects.auto(known, 'form')) { return affected; }
+		const scope = this.store.checkScope(known.project.key);
+		if (scope.mode !== 'all' && !scope.changed?.allowsFile(owner, 'form', form.file)) { return affected; }
+		this.scheduler.schedule(known.project.root, form.uri, undefined, ['form'], [owner.key]);
+		return affected.filter(pair => !(pair.sourceKey === owner.key && pair.sourceKind === 'form' && pair.targetUri === form.uri));
 	}
 	private markDirty(id: string, known: KnownProject | undefined, file: string, roles: ReturnType<CodeStyleEvents['fileRoles']>): void {
 		const release = 'hold' in this.store && this.store.hold(new Set(known ? [known.project.key] : this.store.trackedProjects(id)));
@@ -298,7 +326,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			written: written || previous?.written === true };
 		this.reads.set(id, read);
 		try {
-			const version = await fileFingerprint(uri.fsPath);
+			const [version, linkedForm] = await Promise.all([fileFingerprint(uri.fsPath), this.formForModule(known, owner, uri.fsPath)]);
 			if (this.disposed || this.reads.get(id) !== read) { return; }
 			let active = stillActive();
 			if (!active && !data && !this.store.tracksUri(id)) { return; }
@@ -363,6 +391,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 					}
 				}) : undefined;
 			const schedule = () => {
+				if (stillActive() && this.versions.get(id)?.sequence === sequence) {
+					dependents = [...this.scheduleLinkedForm(known, owner, linkedForm, dependents)];
+				}
 				if (!(known && kind && owner && stillActive() && this.projects.auto(known, kind))) {
 					this.rescheduleAffected(dependents, known?.project.key); return;
 				}
@@ -468,7 +499,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 				outdated = this.projects.owner(uri.fsPath) !== known || this.store.sourceScope.snapshot(key).generation(data.key) !== generation;
 				if (outdated || revision !== this.store.inventoryRevision(key)) { current = undefined; }
 			}
-			const affected = this.store.applyFileChange(() => {
+			const linkedForm = await this.formForModule(known, source, uri.fsPath);
+			if (this.disposed || this.existence.get(id) !== false) { return; }
+			let affected = this.store.applyFileChange(() => {
 				if (known && kind && source && !outdated) {
 					this.invalidateFileCoverage(known, source, kind, role ?? id, role ? 'changed' : 'deleted');
 					if (kind === 'metadata' && !role) { this.store.invalidateSourceCoverage(known.project.key, [source.key], [kind]); }
@@ -482,6 +515,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 				return [...waiting, ...affected];
 			});
 			const schedule = () => {
+				if (!outdated && known && source && this.store.sourceScope.snapshot(known.project.key).enabled(source.key) &&
+					this.existence.get(id) === false) { affected = [...this.scheduleLinkedForm(known, source, linkedForm, affected)]; }
 				if (!outdated && known && source && kind === 'metadata' && this.projects.auto(known, kind) &&
 					this.store.sourceScope.snapshot(known.project.key).enabled(source.key)) {
 					if (role) {

@@ -1,3 +1,4 @@
+import { formAt } from '../../forms/formPaths';
 import type { FileVersion, Usage } from '../../../contracts/inputs';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
@@ -148,13 +149,17 @@ export class MetadataComposition {
 		const source = bslSource(project, target);
 		const file = source && filePath(target.uri);
 		if (!source || !file) { return unavailable; }
-		const module = moduleOwner(source, file);
+		const form = target.sourceKind === 'form' ? formAt(source, file) : undefined;
+		const module = target.sourceKind === 'form'
+			? form?.role === 'content' && form.ownerFullName ? { fullName: form.ownerFullName, moduleKind: undefined } : undefined
+			: moduleOwner(source, file);
 		if (!module) { return unavailable; }
 		const composition = await this.snapshot(project, target, fileVersion, token, consumer);
 		if (!composition) { return unavailable; }
 		lookup(composition, fileVersion, module.fullName);
 		const candidates = composition.layers.get(module.fullName.toLowerCase()) ?? [];
-		const matches = candidates.filter(item => item.object.sourceKey === source.key);
+		const matches = candidates.filter(item => item.object.sourceKey === source.key &&
+			(!form?.ownerFile || sameFile(form.ownerFile, filePath(item.object.uri) ?? '')));
 		if (matches.length !== 1) { return unavailable; }
 		const [local] = matches;
 		const group = !composition.complete || composition.unconfirmedSources.size || requiresGroup(composition, local)

@@ -1,3 +1,4 @@
+import { builtinRules } from '../../features/codeStyle/rules/registerRules';
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
@@ -97,6 +98,145 @@ suite('Code Style: интеграция в рабочей области VS Code
 		if (!jar) { this.skip(); }
 		this.timeout(120_000);
 		await verifyCompositeRuleWorkspace(jar);
+	});
+
+	test('#97 A2/A5: настоящее назначение form проходит Data → Dispatcher → Compute → Store без BSL bind', async function () {
+		this.timeout(25_000);
+		const folder = folderUri('standalone'), root = folder.fsPath, id = 'form-permit-probe';
+		const name = 'Probe' + randomUUID().replace(/-/g, '');
+		const formDir = path.join(root, 'CommonForms', name);
+		const file = vscode.Uri.file(path.join(formDir, 'Ext', 'Form.xml'));
+		const temporary = await createTestWorkspace({ template: 'empty-project' });
+		const storage = vscode.Uri.file(temporary), cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const key = 'codeStyle.scanOnSave', previous = cfg.inspect(key)?.globalValue;
+		const context = { ...contextFor(root), globalStorageUri: storage, globalStoragePath: temporary };
+		const pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'), 1, undefined,
+			fixturePath('../../../out/codeStyle/dispatcher.js'));
+		let service: CodeStyleService | undefined, loader: UserRuleLoader | undefined;
+		try {
+			await cfg.update(key, false, vscode.ConfigurationTarget.Global);
+			await fs.mkdir(path.dirname(file.fsPath), { recursive: true });
+			await fs.copyFile(fixturePath('codeStyle/task97/designer/Form.xml'), file.fsPath);
+			await listCandidates();
+			service = new CodeStyleService(context, pool);
+			await service['events']['projects'].ready;
+			loader = new UserRuleLoader(new UserRuleStorage(storage), service);
+			assert.equal((await loader.importScript(vscode.Uri.file(fixturePath('codeStyle/task97/form-permit-probe.cjs')))).status, 'added');
+			await pool.start();
+			await pool.storeClient!.ready();
+			const compute = pool['slots'][0].instance?.worker;
+			assert.ok(compute && pool.dispatcher && pool.data, 'Проверяем штатную рабочую схему, не один локальный runner.');
+			const toHost: string[] = [];
+			compute.on('message', msg => toHost.push(msg.type));
+			const scan = await service.scanFiles(root, [file.toString()], [id]);
+			assert.equal(scan.status, 'completed', JSON.stringify(scan.errors));
+			const published = await service.getIssues({ uri: file.toString(), ruleId: id });
+			assert.deepEqual(published.issues.map(i => [i.ruleId, i.sourceKind, i.message]), [[id, 'form', 'form accepted']]);
+			assert.ok(!toHost.some(type => type === 'result' || type === 'started'), 'Результат не проходит через Host.');
+		} finally {
+			loader?.dispose();
+			if (service) { await service.dispose(); } else { await pool.dispose(); }
+			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
+			await fs.rm(formDir, { recursive: true, force: true });
+			await cleanupTestWorkspace(temporary);
+		}
+	});
+
+	test('#97 A1/A5/A6: оба встроенных правила обновляют замечания после сохранения формы и модуля', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		if (!jar) { this.skip(); return; }
+		this.timeout(30_000);
+		const root = await createTestWorkspace({ template: 'empty-project' });
+		const folder = vscode.Uri.file(root);
+		const index = vscode.workspace.workspaceFolders!.length;
+		const key = projectKeyOf(root);
+		const dir = path.join(root, 'CommonForms', 'Editor');
+		const form = vscode.Uri.file(path.join(dir, 'Ext', 'Form.xml'));
+		const module = vscode.Uri.file(path.join(dir, 'Ext', 'Form', 'Module.bsl'));
+		const bindingId = 'form-command-handler-binding';
+		const pathId = 'form-data-path-missing-member';
+		const ids = [bindingId, pathId];
+		const config = vscode.workspace.getConfiguration('1c-platform-tools');
+		const scanOnSave = 'codeStyle.scanOnSave';
+		const projectRules = 'codeStyle.projectRules';
+		const previous = config.inspect(scanOnSave)?.globalValue;
+		const previousRules = config.inspect(projectRules)?.globalValue;
+		const runtime = metadataRuntime(root, jar);
+		let added = false, service: CodeStyleService | undefined;
+		try {
+			await config.update(scanOnSave, true, vscode.ConfigurationTarget.Global);
+			await fs.mkdir(path.dirname(module.fsPath), { recursive: true });
+			const header = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21">';
+			await fs.writeFile(path.join(root, 'Configuration.xml'), header +
+				'<Configuration><Properties><Name>Forms97</Name></Properties><ChildObjects><CommonForm>Editor</CommonForm>' +
+				'</ChildObjects></Configuration></MetaDataObject>');
+			await fs.writeFile(dir + '.xml', header + '<CommonForm uuid="' + randomUUID() +
+				'"><Properties><Name>Editor</Name><FormType>Managed</FormType></Properties></CommonForm></MetaDataObject>');
+			const good = await fs.readFile(fixturePath('codeStyle', 'task97', 'designer', 'Form.xml'), 'utf8');
+			const bad = good.replace('<DataPath>Title</DataPath>', '<DataPath>DeletedTitle</DataPath>');
+			await fs.writeFile(form.fsPath, bad);
+			await setTestFolders(index, 0, { uri: folder });
+			added = true;
+			await refreshProjects();
+			const current = service = new CodeStyleService(contextFor(root));
+			await current['events']['projects'].ready;
+			const read = async (expected: readonly string[]) => {
+				const snapshot = await current.readIssueSnapshot(key);
+				assert.equal(snapshot.status, 'ready', JSON.stringify(snapshot));
+				const result = await current.getIssues({ uri: form.toString() });
+				assert.ok(result.issues.every(issue => issue.sourceKind === 'form' &&
+					canonicalFileUri(issue.location.uri) === canonicalFileUri(form.toString())), JSON.stringify(result.issues));
+				assert.deepEqual(result.issues.map(issue => issue.ruleId).sort(), [...expected].sort(), JSON.stringify(result.issues));
+				return result;
+			};
+			for (const selected of [[bindingId], [pathId], ids]) {
+				const scan = await current.scanProject(root, selected);
+				const includesPaths = selected.includes(pathId);
+				assert.equal(scan.status, includesPaths ? 'partial' : 'completed', JSON.stringify(scan));
+				assert.deepEqual(scan.errors, []);
+				assert.deepEqual(scan.pairs.map(pair => pair.ruleId).sort(), [...selected].sort(), JSON.stringify(scan));
+				if (includesPaths) {
+					const unchecked = scan.pairs.find(pair => pair.ruleId === pathId)?.unchecked;
+					assert.deepEqual(unchecked?.map(reason => reason.code), ['form-fact-unknown', 'form-fact-unknown']);
+				}
+			}
+			await read([bindingId, bindingId, pathId]);
+			const save = async (file: vscode.Uri, contents: string, created = false) => {
+				await fs.writeFile(file.fsPath, contents);
+				await current['events']['changedFile'](file, created, true);
+			};
+			await save(form, good);
+			await read([bindingId, bindingId]);
+			await save(form, bad);
+			await read([bindingId, bindingId, pathId]);
+			const handlers = 'Procedure WhenOpened()\nEndProcedure\nProcedure DoSave()\nEndProcedure\n';
+			await save(module, handlers, true);
+			await read([pathId]);
+			for (const enabled of [false, true, false, true]) {
+				await current.updateRuleSelection(root, [{ ruleIds: ids, enabled }]);
+			}
+			await current.updateRuleSelection(root, [{ ruleIds: [bindingId], enabled: false }]);
+			const rules = current.getSettings(root)?.rules;
+			assert.deepEqual(ids.map(id => rules?.[id]?.enabled), [false, true]);
+			await read([pathId]);
+			await save(module, handlers + 'ИзменитьРеквизиты(Новый Массив);\n');
+			const dynamic = await read([]);
+			assert.deepEqual(dynamic.pairStates.map(pair => pair.ruleId), [pathId]);
+			assert.ok(dynamic.pairStates[0]?.unchecked?.some(reason => reason.code === 'form-fact-unknown' &&
+				reason.propertyKeys?.some(property => property.endsWith(':DeletedTitle'))));
+			await save(module, handlers);
+			await read([pathId]);
+			await fs.unlink(form.fsPath);
+			await current['events']['deleted'](form);
+			await read([]);
+		} finally {
+			await service?.dispose();
+			if (added) { await setTestFolders(index, 1); }
+			runtime.mock.restore();
+			await config.update(projectRules, previousRules, vscode.ConfigurationTarget.Global);
+			await config.update(scanOnSave, previous, vscode.ConfigurationTarget.Global);
+			await cleanupTestWorkspace(root);
+		}
 	});
 
 	test('#94 A1: вычислитель декодирует следующую цель через Host, пока Store ждёт предыдущую', async function () {
@@ -669,8 +809,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const previous = sections.map(section => config.inspect(section)?.globalValue);
 		const save = (index: number, value: unknown) => config.update(sections[index], value, vscode.ConfigurationTarget.Global);
 		const id = 'task23-snapshot-probe';
-		const overrides = Object.fromEntries(['common-module-type', 'db-object-anyref-type', 'db-object-ref-non-ref-type']
-			.map(ruleId => [ruleId, { enabled: false }]));
+		const overrides = Object.fromEntries(builtinRules.map(rule => [rule.id, { enabled: false }]));
 		let gate: { entered: ReturnType<typeof deferred<void>>; continue: ReturnType<typeof deferred<void>> } | undefined;
 		let failure = false, skipApplicable = false;
 		let service: CodeStyleService | undefined;
@@ -868,8 +1007,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			try {
 				await cfg.update(auto, scanOnSave, vscode.ConfigurationTarget.Global);
 				await cfg.update(rules, { [key]: {
-					'common-module-type': { enabled: false }, 'db-object-anyref-type': { enabled: false },
-					'db-object-ref-non-ref-type': { enabled: false }, [ids[1]]: { severity: 'hint' },
+					...Object.fromEntries(builtinRules.map(rule => [rule.id, { enabled: false }])),
+					[ids[1]]: { severity: 'hint' },
 				} }, vscode.ConfigurationTarget.Global);
 				await listCandidates();
 				service = new CodeStyleService(context, localMetadataPool());
@@ -1649,8 +1788,12 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const service = publishToProblems ? new CodeStyleService(context, undefined, true) : new CodeStyleService(context);
 		const tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
 		const id = 'workspace-dynamic';
-		const definition = (message: string) => rule(id, { check: ctx => [{ message, location: { uri: ctx.target.uri,
-			range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }] });
+		const definition = (message: string) => rule(id, { check: async ctx => {
+			// Store reads are asynchronous. Observe the rule change before publishing the next result.
+			await events.at(-1);
+			return [{ message, location: { uri: ctx.target.uri,
+				range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }];
+		} });
 		const problems = () => vscode.languages.getDiagnostics(file).filter(d => d.source === '1C Code Style');
 		const events: Promise<unknown>[] = [];
 		service.onDidChangeRules(event => {
@@ -1685,6 +1828,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		try {
 			await verify([]);
 			service.addUserRule(definition('До замены'));
+			await events.at(-1);
 			const first = await service.scanFiles(root, [file.toString()], [id]);
 			assert.equal(first.status, 'completed', JSON.stringify(first.errors));
 			await verify(['До замены']);

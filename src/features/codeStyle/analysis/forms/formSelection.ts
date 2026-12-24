@@ -1,0 +1,182 @@
+import {
+	formFields,
+	type FormCoverage,
+	type FormPartSelection,
+	type FormRecord,
+	type FormPartsReply,
+	type FormSelection,
+} from '../../contracts/form';
+import { typeDescription } from '../metadata/resolveTypes';
+import type { FormContentModel } from './formModel';
+import { objectMap, partNeedsRead } from './selection';
+
+function pass(
+	selection: FormPartSelection,
+	values: Readonly<Record<string, string | readonly string[] | undefined>>,
+): boolean {
+	for (const [field, wanted] of Object.entries(selection.filter ?? {}) as [string, readonly string[]][]) {
+		if (field === 'propertyNames') {
+			continue;
+		}
+		const raw = values[field],
+			actual = typeof raw === 'string' ? [raw] : (raw ?? []);
+		const exact = field === 'keys' || field === 'parentKeys' || field === 'ownerKeys';
+		if (!wanted.some((w) => actual.some((a) => (exact ? a === w : a.toLowerCase() === w.toLowerCase())))) {
+			return false;
+		}
+	}
+	return true;
+}
+function coverage(
+	selection: FormPartSelection,
+	complete: boolean,
+	ids: readonly { readonly key: string; readonly name?: string }[],
+): FormCoverage {
+	const f = selection.filter as Readonly<Record<string, readonly string[]>> | undefined;
+	const requested: { by: 'keys' | 'names'; value: string; status: 'present' | 'absent' | 'unknown' }[] = [];
+	for (const by of ['keys', 'names'] as const) {
+		for (const value of f?.[by] ?? []) {
+			const present = ids.some((r) =>
+				by === 'keys' ? r.key === value : r.name?.toLowerCase() === value.toLowerCase(),
+			);
+			requested.push({
+				by,
+				value,
+				status: present
+					? 'present'
+					: complete &&
+						  partNeedsRead(selection) &&
+						  Object.keys(f ?? {}).every((k) => k === by || k === 'propertyNames')
+						? 'absent'
+						: 'unknown',
+			});
+		}
+	}
+	return {
+		complete,
+		status: complete ? 'ready' : 'partial',
+		scope: f && Object.keys(f).length ? 'filtered' : 'full',
+		reasons: complete ? [] : ['Неполный состав формы или неизвестная базовая форма.'],
+		...(requested.length && { requested }),
+	};
+}
+function projectProperties(v: unknown, wanted?: readonly string[]): unknown {
+	if (!objectMap(v) || !wanted) {
+		return v;
+	}
+	return Object.fromEntries(
+		Object.entries(v).filter(([k]) => wanted.some((n) => n.toLowerCase() === k.toLowerCase())),
+	);
+}
+export function emptyFormParts(selection: FormSelection): FormPartsReply {
+	return {
+		parts: selection.select.map((p) => ({
+			section: p.section,
+			records: [],
+			coverage: coverage(p, true, []),
+		})) as FormPartsReply['parts'],
+	};
+}
+export function selectFormParts(
+	model: FormContentModel,
+	selection: FormSelection,
+	check: () => void,
+): FormPartsReply {
+	return {
+		parts: selection.select.map((p) => {
+			check();
+			if (!partNeedsRead(p)) {
+				return { section: p.section, records: [], coverage: coverage(p, true, []) };
+			}
+			if (p.section === 'bindings') {
+				const kinds = p.filter?.kinds;
+				const selected = (kind: string) => kinds === undefined || kinds.includes(kind);
+				const records = [...model.bindingCandidates(check, kinds)].filter((r) =>
+					pass(p, {
+						keys: r.key,
+						ownerKeys: r.ownerKey,
+						ownerNames: r.ownerName,
+						kinds: r.bindingKind,
+						eventNames: r.eventName,
+					}),
+				);
+				return {
+					section: p.section,
+					records,
+					coverage: coverage(
+						p,
+						(!selected('localCommand') || (model.complete('items') && model.complete('commands'))) &&
+							(!selected('action') || model.complete('commands')) &&
+							(!selected('event') || (model.complete('events') && model.complete('items'))),
+						records,
+					),
+				};
+			}
+			if (p.section === 'dataPaths') {
+				const records = model
+					.records('items')
+					.filter(
+						(r) =>
+							typeof r.source.dataPath === 'string' &&
+							pass(p, { keys: r.key, names: r.name, types: typeof r.type === 'string' ? r.type : undefined }),
+					)
+					.map((r) => {
+						check();
+						return model.pathEvidence(r);
+					});
+				return {
+					section: p.section,
+					records,
+					coverage: coverage(
+						p,
+						model.complete('items'),
+						records.map((r) => ({ key: r.key, name: r.itemName })),
+					),
+				};
+			}
+			const records: FormRecord[] = [];
+			for (const row of model.records(p.section)) {
+				check();
+				const { source, ...identity } = row;
+				const type = p.section === 'attributes' && p.filter?.types ? typeDescription(source.type) : undefined;
+				if (
+					!pass(p, {
+						keys: row.key,
+						names: row.name,
+						types: type
+							? [...(type.types ?? []), ...(type.typeSets ?? [])]
+							: typeof row.type === 'string'
+								? row.type
+								: undefined,
+						parentKeys: typeof row.parentKey === 'string' ? row.parentKey : undefined,
+						ownerKeys: typeof row.ownerKey === 'string' ? row.ownerKey : undefined,
+					})
+				) {
+					continue;
+				}
+				const out: { key: string } & Record<string, unknown> = { ...identity };
+				for (const field of p.fields ?? formFields[p.section]) {
+					let v: unknown = source[field];
+					if (field === 'types') {
+						v = source.type === undefined ? undefined : (type ?? typeDescription(source.type));
+					} else if (field === 'commandRef') {
+						v = objectMap(source.properties) ? source.properties.CommandName : undefined;
+					} else if (field === 'keyParameter') {
+						v = source.key;
+					} else if (field === 'properties' || field === 'structuredProperties') {
+						v = projectProperties(
+							v,
+							p.filter && 'propertyNames' in p.filter ? p.filter.propertyNames : undefined,
+						);
+					}
+					if (v !== undefined && v !== null) {
+						out[field] = v;
+					}
+				}
+				records.push(out);
+			}
+			const closed = model.complete(p.section) && p.section !== 'attributes'; // Java can omit additional columns, never prove their absence.
+			return { section: p.section, records, coverage: coverage(p, closed, records) };
+		}) as FormPartsReply['parts'],
+	};
+}

@@ -22,6 +22,9 @@ export function scanOutcome(pairs: readonly PairResult[], errors: readonly CodeS
 	else if (staleOnly) { status = 'stale'; }
 	else if (gitStatus) { status = gitStatus; }
 	else if (unsupported && inventoryCount === 0) { status = 'unsupported'; }
+	else if (!pairs.length && errors.length && errors.every(error => error.sourceKind === 'form' && error.code === 'unsupportedSource')) {
+		status = 'unsupported';
+	}
 	else if (missing > 0 && checkedTargets === 0) { status = 'unsupported'; }
 	else if (finished && allSkipped) { status = 'noApplicableRules'; }
 	else if (pairs.some((pair) => pair.status === 'unsupported') &&
@@ -120,7 +123,7 @@ export function applyCoverage(store: Pick<IssueStore, 'applyCoverageInventory' |
 					const file = error.targetKey ? paths.get(error.targetKey) : error.path;
 					return !file || canonicalFileUri(fileUri(file)) === uri;
 				});
-				if (failure || (kind === 'metadata' && inventoryComplete && !files.has(uri))) {
+				if (failure || ((kind === 'metadata' || kind === 'form') && inventoryComplete && !files.has(uri))) {
 					store.applyCoverageInventory(coverage, false, files, failure &&
 						{ ...failure, sourceKey, sourceKind: kind }, uri);
 				}

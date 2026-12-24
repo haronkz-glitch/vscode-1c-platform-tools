@@ -39,6 +39,8 @@ import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { logger } from '../../shared/logger';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { FormSourceProvider } from '../../features/codeStyle/sources/forms/formSource';
+import { formDataPathMissingMemberRule } from '../../features/codeStyle/rules/forms/form-data-path-missing-member.check';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
@@ -85,6 +87,31 @@ suite('Code Style: Planner', () => {
 		planner = new subject.ScanPlanner(rules, sources, settings, new CodeStyleEngine(), e.store);
 	});
 	teardown(async () => { planner.dispose(); await e.cleanup(); });
+
+	for (const kind of ['processor', 'report'] as const) {
+		test(`#97: полный проход правила форм по ${kind === 'processor' ? 'EPF' : 'ERF'} сообщает unsupported`, async () => {
+			const name = 'External';
+			const group = kind === 'processor' ? 'ExternalDataProcessor' : 'ExternalReport';
+			const entry = await e.write(`${name}/${name}.xml`,
+				`<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21"><${group}/></MetaDataObject>`);
+			await e.write(`${name}/Forms/Main/Ext/Form.xml`, '<Form/>');
+			const external = { dir: path.dirname(entry), kind, format: 'designer' as const, name, file: name };
+			e.project.layout.configuration = undefined;
+			e.project.layout[kind === 'processor' ? 'processors' : 'reports'] = [external];
+			const metadata = { readCommonModuleFlags() {}, schemaVersion: () => assert.fail('Формы EPF/ERF не читаются') };
+			sources.register(new FormSourceProvider(metadata as unknown as ConstructorParameters<typeof FormSourceProvider>[0],
+				{} as ConstructorParameters<typeof FormSourceProvider>[1]));
+			rules.register(formDataPathMissingMemberRule);
+			const scan = await planner.scan({ projectRoot: e.root, mode: 'full', ruleIds: [formDataPathMissingMemberRule.id] },
+				'external-forms', 1, token);
+			assert.strictEqual(scan.status, 'unsupported', JSON.stringify(scan));
+			assert.strictEqual(scan.complete, false);
+			assert.deepStrictEqual(scan.actualTargets, []);
+			assert.deepStrictEqual(scan.pairs, []);
+			assert.deepStrictEqual(scan.errors.map(error => [error.code, error.sourceKind, error.path]),
+				[['unsupportedSource', 'form', entry]]);
+		});
+	}
 
 	for (const format of ['designer', 'edt'] as const) {
 		test('ID-043: адресные проверки прав, Git и md-sparrow, ' + format, async function () {

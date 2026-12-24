@@ -1,3 +1,4 @@
+import type { FormSelection, FormPartsReply } from '../../contracts/form';
 import type { RoleRightsSnapshot } from '../metadata/roleRights';
 import type {
 	MetadataDirection, MetadataObjectListResult, MetadataPropertiesReadResult, MetadataPropertiesSelection,
@@ -36,7 +37,7 @@ export type KnownBatchResult = {
 	readonly settledOrder: readonly number[];
 };
 
-export type SourceRequest = { kind: 'readKnownBatch'; items: readonly KnownReadItem[] } | { kind: 'readTarget' } | { kind: 'readConfiguration' } |
+export type SourceRequest = { kind: 'readFormParts'; selection: FormSelection } | { kind: 'readKnownBatch'; items: readonly KnownReadItem[] } | { kind: 'readTarget' } | { kind: 'readConfiguration' } |
 	{ kind: 'readCommonModuleFlags' } |
 	{ kind: 'listMetadata'; objectType: string; view?: 'composed' } |
 	{ kind: 'readRoleRights'; object?: MetadataObjectRef; selection?: import('../metadata/roleRights').RoleRightsSelection;
@@ -60,7 +61,7 @@ export type RoleRightsResponse = RoleRightsRead | {
 	readonly uris: readonly string[];
 };
 export type CommonModuleFlagsRead = { readonly flags?: CommonModuleFlags; readonly uris: readonly string[] };
-export type SourceValue = KnownBatchResult | TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
+export type SourceValue = FormPartsReply | KnownBatchResult | TargetSnapshot | ConfigurationProperties | DependencySnapshot | readonly [string, string][] |
 	DecodedBslTarget | RoleRightsResponse | CommonModuleFlagsRead | QueryTableRead | MetadataObjectListResult | MetadataPropertiesReadResult | MetadataRelationsReadResult |
 	MetadataMembersReadResult | MetadataResolvedTypeResult | Awaited<ReturnType<MetadataApi['owner']>>;
 export type RequestSource = (ruleId: string, request: SourceRequest) => Promise<SourceValue>;

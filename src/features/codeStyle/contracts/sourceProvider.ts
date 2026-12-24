@@ -1,3 +1,4 @@
+import type { FormContentModel } from '../analysis/forms/formModel';
 import type { FileVersion } from './inputs';
 import type * as vscode from 'vscode';
 import type { MetadataDeclaredType, MetadataTypeDescription } from '../analysis/metadata/valueTypes';
@@ -69,6 +70,7 @@ export interface SourceProvider {
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory>;
 	enumerateBatches?(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): SourceInventoryBatches;
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
+	readFormModel?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<FormContentModel>;
 	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
 	readMetadataOwner?(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion,

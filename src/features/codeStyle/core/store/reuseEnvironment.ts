@@ -22,7 +22,7 @@ export class ReuseEnvironment {
 		if ((t.environmentStamp ?? 0) >= this.stamp) { return true; }
 		for (const { key, reason, root, stamp } of this.changes.values()) {
 			if (stamp <= (t.environmentStamp ?? 0) || (key && t.projectKey !== key)) { continue; }
-			if (reason === 'metadataEnvironment' && !(t.target.sourceKind === 'metadata' || t.metadataRead ||
+			if (reason === 'metadataEnvironment' && !(t.target.sourceKind === 'metadata' || t.target.sourceKind === 'form' || t.metadataRead ||
 				(t.metadataRead === undefined && t.dependencies.some(dep => dep.inventory || dep.usages?.some(u => u.reason !== 'direct'))))) { continue; }
 			const targetAffected = reason !== 'encoding' || t.target.sourceKind === 'bsl';
 			const matches = (uri: string) => { const file = filePath(uri); return !root || !!file && sameOrUnder(file, root); };

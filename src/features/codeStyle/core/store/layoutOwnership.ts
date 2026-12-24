@@ -27,7 +27,7 @@ export function layoutOwnership(facts?: LayoutFacts) {
 		if (!project) { return true; }
 		const file = filePath(target.uri)!;
 		return owns(file, target.sourceKey) &&
-			(target.sourceKind !== 'bsl' || !excludedDirectory(project.root, path.dirname(file), facts!.directories!)) &&
+			((target.sourceKind !== 'bsl' && target.sourceKind !== 'form') || !excludedDirectory(project.root, path.dirname(file), facts!.directories!)) &&
 			dependencies.every(uri => {
 				const dependency = filePath(uri)!;
 				return owns(dependency, previousOwner(dependency));
