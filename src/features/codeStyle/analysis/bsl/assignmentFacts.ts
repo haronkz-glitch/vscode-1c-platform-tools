@@ -22,7 +22,7 @@ export interface BslAssignmentFacts {
 const client = 1, server = 2, both = client | server;
 const aliases = new Map<string, Context>([
 	['наклиенте', 'client'], ['atclient', 'client'], ['насервере', 'server'], ['atserver', 'server'],
-	['наклиентенасервере', 'client-server-context'], ['atclientatserver', 'client-server-context'],
+	// AtClientAtServer is valid in a command module, not in a managed form (§4.8.1.3).
 	['наклиентенасерверебезконтекста', 'no-context'], ['atclientatservernocontext', 'no-context'],
 	['насерверебезконтекста', 'no-context'], ['atservernocontext', 'no-context'],
 ]);
@@ -107,7 +107,7 @@ interface Pending {
 function explicit(p: Pending, module: Scope): Binding {
 	const key = lower(p.lhs);
 	if (p.scope.params.has(key)) { return 'parameter'; }
-	for (const s of p.scope === module ? [module] : [p.scope, module]) {
+	for (const s of p.scope === module || p.context === 'no-context' ? [p.scope] : [p.scope, module]) {
 		const declarations = s.variables.get(key)?.filter(d => d.sides & p.sides);
 		if (declarations?.length) {
 			return declarations.some(d => !d.uncertain && (p.sides & d.sides) === p.sides)
@@ -201,4 +201,3 @@ export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: 
 			methodName: p.scope.methodName, context: p.context, explicitBinding, rhsType: p.rhsType, rhsCertain: !!p.rhsType };
 	}) };
 }
-

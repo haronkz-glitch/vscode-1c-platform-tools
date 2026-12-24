@@ -30,15 +30,22 @@ suite('Code Style: общие факты присваивания BSL (#100)', (
 		assert.ok(r.assignments.every(f => f.rhsCertain === (f.rhsType !== undefined)));
 	});
 	test('parameter/module/local lookup is exact, independent of case and local to its method', () => {
-		const r = facts('Var A, Б Export;', '&AtClientAtServer', 'Function One(Val Name=Get(1,2), Второй=0)',
+		const r = facts('Var A, Б Export;', '&AtClient', 'Function One(Val Name=Get(1,2), Второй=0)',
 			'Var Лок, X;', 'nAmE = New Array; ВТОРОЙ = 1; x = 2; б = 3; У = 4;', 'EndFunction',
 			'Procedure Two()', 'Name = New Array; x = 1; a = 1;', 'EndProcedure',
 			'&НаСервереБезКонтекста', 'Процедура Три()', 'Имя = 0;', 'КонецПроцедуры', 'Вне = 0;');
 		assert.deepEqual(r.assignments.map(f => f.explicitBinding),
 			['parameter', 'parameter', 'local-variable', 'module-variable', 'none', 'none', 'none', 'module-variable', 'none', 'unknown']);
-		assert.deepEqual(r.assignments.map(f => f.context), [...Array(5).fill('client-server-context'),
+		assert.deepEqual(r.assignments.map(f => f.context), [...Array(5).fill('client'),
 			'server', 'server', 'server', 'no-context', 'unknown']);
 		assert.equal(r.assignments.at(-1)?.methodName, undefined);
+	});
+	test('command-only combined annotation is unknown in a form; no-context cannot see module variables', () => {
+		const r = facts('Var ModuleSlot;', '&AtClientAtServer', 'Procedure A()', 'Parameters = New Array;', 'EndProcedure',
+			'&НаКлиентеНаСервереБезКонтекста', 'Процедура Б(Параметр)', 'Перем Своя;',
+			'ModuleSlot = 1; Своя = 1; Параметр = 1;', 'КонецПроцедуры');
+		assert.deepEqual(r.assignments.map(f => [f.context, f.explicitBinding]),
+			[['unknown', 'unknown'], ['no-context', 'none'], ['no-context', 'local-variable'], ['no-context', 'parameter']]);
 	});
 	test('conditional/unsupported declarations are not definite; unaffected targets still resolve', () => {
 		const r = facts('#If FeatureFlag Then', 'Var A;', '#EndIf',
@@ -61,4 +68,3 @@ suite('Code Style: общие факты присваивания BSL (#100)', (
 			() => { if (++calls > 2) { throw new Error('cancel'); } }), /cancel/);
 	});
 });
-

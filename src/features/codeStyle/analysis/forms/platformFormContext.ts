@@ -35,8 +35,9 @@ export const needsFormCompatibility = (names: readonly string[]) =>
 
 /** Positive infinity = DontUse on a supported contemporary platform, not its product version. */
 function compatibilityPatch(mode?: string): number | undefined {
-	if (mode === 'DontUse') { return Infinity; }
-	const m = /^Version(\d+)_(\d+)(?:_(\d+))?$/u.exec(mode ?? '');
+	// MD-Sparrow rev.1 can use the schema spelling or the Java enum constant spelling.
+	if (mode === 'DontUse' || mode === 'DONT_USE') { return Infinity; }
+	const m = /^(?:Version|VERSION_)(\d+)_(\d+)(?:_(\d+))?$/u.exec(mode ?? '');
 	if (!m) { return undefined; }
 	const [, major, minor, patch] = m;
 	if (+major !== 8 || +minor !== 3) { return +major > 8 || (+major === 8 && +minor > 3) ? Infinity : -1; }
@@ -62,7 +63,7 @@ export function platformFormMember(
 		return 'unknown';
 	}
 	const mainType = typeName(description.types[0]).canonicalName;
-	if (/^(?:v8:)?(?:DynamicList|ДинамическийСписок)$/iu.test(mainType)) { return undefined; }
+	if (/^(?:(?:v8|cfg):)?(?:DynamicList|ДинамическийСписок)$/iu.test(mainType)) { return undefined; }
 	const family = /^cfg:([A-Za-z]+Object)\.[^.\s]+$/u.exec(mainType)?.[1];
 	if (!family || !member.objectFamilies.includes(family) || patch === undefined) { return 'unknown'; }
 	return member;

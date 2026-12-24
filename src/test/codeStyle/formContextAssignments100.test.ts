@@ -37,12 +37,16 @@ suite('Task 100: context binding and assignment compatibility', () => {
 	test('Extension depends on actual main type and compatibility, not on owner or lexical name', async () => {
 		const resolve = createContextAssignmentResolver(noMetadata);
 		const check = (extra: Partial<FormContextProjection>) => resolve(candidate('ChoiceParameters'), moduleUri, { ...documentForm, ...extra });
-		assert.equal((await check({ compatibilityMode: 'DontUse' })).compatibility, 'incompatible');
+		for (const mode of ['DontUse', 'DONT_USE', 'VERSION_8_3_27']) {
+			assert.equal((await check({ compatibilityMode: mode })).compatibility, 'incompatible', mode);
+		}
+		assert.equal((await check({ compatibilityMode: 'VERSION_8_3_5' })).binding, 'not-resolved');
+		assert.equal((await check({ compatibilityMode: 'VERSION_OTHER' })).binding, 'unknown');
 		assert.equal((await check({ compatibilityMode: 'Version8_3_5' })).binding, 'not-resolved');
 		assert.equal((await check({ compatibilityMode: undefined })).binding, 'unknown');
 		assert.equal((await check({ mainCertain: false })).binding, 'unknown');
 		assert.equal((await check({ main: undefined })).binding, 'not-resolved');
-		assert.equal((await check({ main: { key: 'list', name: 'Список', types: { types: ['DynamicList'] } } })).binding, 'not-resolved');
+		assert.equal((await check({ main: { key: 'list', name: 'Список', types: { types: ['cfg:DynamicList'] } } })).binding, 'not-resolved');
 		assert.equal((await check({ own: false })).binding, 'unknown');
 		assert.equal((await check({ rootsComplete: false })).binding, 'unknown');
 		assert.equal((await check({ attributes: [{ key: 'other', name: 'ChoiceParameters' }] })).binding, 'unknown');
