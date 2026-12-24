@@ -236,7 +236,8 @@ suite('Code Style: совместное чтение схем запросов',
 				expected.push(await source.dependencies({ ...pair, usedQueryReads }));
 				assert.deepStrictEqual(await source.dependencies({ ...pair, ruleId: 'copy', usedQueryReads }), expected[0]);
 			}
-			assert.ok(expected[0].some(dep => dep.version === null && dep.uri.endsWith('/chartsofaccounts/test.xml')));
+			const chartUri = identity.canonicalFileUri(projects.fileUri(path.join(e.dir, 'ChartsOfAccounts', 'Test.xml')));
+			assert.ok(expected[0].some(dep => dep.version === null && dep.uri === chartUri));
 			assert.ok('types' in (await source.request({ ...request(main.name), full: true, typesOnly: true }, token, token))!);
 			assert.deepStrictEqual(operations(), [1, 1, 1]);
 			await assert.rejects(source.dependencies({ ...pair, usedQueryReads: ['group:AccountingRegister.test'] }), { code: 'workerFailed' });
