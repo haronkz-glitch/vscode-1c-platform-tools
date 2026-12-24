@@ -10,6 +10,7 @@ import { diskVersion, sourceInputs, stale } from '../freshness/inputs';
 import type { MetadataReadCache } from '../metadata/metadataReadCache';
 import type { MetadataSourceProvider } from '../metadata/metadataProvider';
 import { filePath, sameFile } from '../project/sourcePaths';
+import { formSupplement } from './formPropertyRead';
 import { formAt } from './formPaths';
 
 /** One compact public header; the normalized document stays in the existing Data read cache. */
@@ -18,6 +19,9 @@ export class FormsReader extends BslMetadata {
 		super(metadataProvider, metadataProvider.queryMetadata);
 	}
 
+	readFormIdentities(project:ProjectRef,target:TargetDescriptor,names:readonly string[],version:import('../../contracts/inputs').FileVersion,token:CancellationToken,consumer?:object){
+		return this.metadataProvider.composition.identities(project,target,names,version,token,consumer);
+	}
 	readConfiguration(project: ProjectRef, target: TargetDescriptor, token: CancellationToken) {
 		return this.metadataProvider.readConfiguration(project, target, token);
 	}
@@ -93,7 +97,7 @@ export class FormsReader extends BslMetadata {
 				if (result.exitCode !== 0) { throw new SourceDataError('sourceReadFailed', result.stderr.trim() || 'MD-Sparrow не прочитал форму.'); }
 				const own = source.kind === 'configuration' || origin !== null &&
 					await this.descriptorOwnership(environment, project, target, location.descriptor, schemaVersion, active);
-				const model = createFormModel(JSON.parse(result.stdout) as unknown, own);
+				const model = createFormModel(JSON.parse(result.stdout) as unknown, own, formSupplement(file, source.format, version, assertVersion));
 				await assertVersion();
 				return model;
 			}, () => observed.reusable);

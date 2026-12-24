@@ -37,7 +37,12 @@ function strings(x: unknown, allowed?: readonly string[], fold = false): string[
 	});
 }
 const defaultSections = ['items', 'attributes', 'commands', 'parameters', 'events', 'formProperties', 'bindings', 'dataPaths'] as const;
+export const projections:Readonly<Record<string,string>> = {
+	columnPropertyNames:'columnProperties',attributePropertyNames:'attributeProperties',dataPropertyNames:'dataProperties',
+};
 const enums: Readonly<Record<string, readonly string[] | undefined>> = {
+	callerSides:['client','server','both','unknown'],calleeKinds:['formMethod','commonModule','other','unknown'],
+	transfers:['client-to-server-no-context','client-to-server-context','same-side','unknown'],
 	kinds: ['localCommand', 'action', 'event'],
 	contexts: ['client', 'server', 'client-server-context', 'no-context', 'unknown'],
 	bindings: ['form-attribute', 'platform-property', 'local', 'not-resolved', 'unknown'],
@@ -72,7 +77,7 @@ export function normalizeFormSelection(x: unknown): FormSelection {
 						key === 'propertyNames' &&
 						fields &&
 						!fields.includes('properties') &&
-						!fields.includes('structuredProperties')
+						!fields.includes('structuredProperties') && !fields.includes('propertyFacts')
 					) {
 						return bad();
 					}
@@ -83,13 +88,17 @@ export function normalizeFormSelection(x: unknown): FormSelection {
 					);
 				}
 			}
+			if (fields?.includes('propertyFacts') && filter?.propertyNames === undefined) { return bad(); }
+			if (section === 'attributes' && filter?.propertyNames !== undefined && !fields?.includes('propertyFacts')) { return bad(); }
+			if (section === 'dynamicListFields' && Object.entries(projections).some(([names, field]) =>
+				Boolean(fields?.includes(field)) !== (filter?.[names] !== undefined))) { return bad(); }
 			return { section, ...(fields && { fields }), ...(filter && { filter }) } as FormPartSelection;
 		}),
 	};
 }
 export function partNeedsRead(part: FormPartSelection): boolean {
 	return !Object.entries(part.filter ?? {}).some(
-		([k, v]) => k !== 'propertyNames' && (v as readonly string[]).length === 0,
+		([k, v]) => k !== 'propertyNames' && !Object.hasOwn(projections,k) && (v as readonly string[]).length === 0,
 	);
 }
 export function selectionNeedsRead(s: FormSelection): boolean {

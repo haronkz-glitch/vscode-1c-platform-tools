@@ -7,6 +7,10 @@ import {
 	type FormPartsReply,
 	type FormSelection,
 } from '../../contracts/form';
+import { dynamicListPart } from './dynamicListFields';
+import { noPropertySources,getFormProperty,itemIdentity,attributeIdentity,unknownFact,type PropertySources } from './formProperties';
+import type { CancellationToken } from 'vscode';
+import { checkCancellation } from '../../core/sourceError';
 import { typeDescription } from '../metadata/resolveTypes';
 import type { FormContentModel } from './formModel';
 import { objectMap, partNeedsRead } from './selection';
@@ -82,6 +86,7 @@ export function selectFormParts(
 	model: FormContentModel,
 	selection: FormSelection,
 	check: () => void,
+	sources:PropertySources=noPropertySources,
 ): FormPartsReply {
 	return {
 		parts: selection.select.map((p) => {
@@ -89,21 +94,22 @@ export function selectFormParts(
 			if (!partNeedsRead(p)) {
 				return { section: p.section, records: [], coverage: coverage(p, true, []) };
 			}
-			if (p.section === 'contextAssignments') {
+			if(p.section==='dynamicListFields'){return dynamicListPart(model,p,sources,check);}
+			if (p.section === 'contextAssignments' || p.section==='callArguments') {
 				// The form remains in Data. Only selected roots and the independently selected main cross the port.
-				const wanted = new Set((p.filter?.names ?? []).map(n => n.toLowerCase()));
+				const wanted = new Set(((p.filter as {names?:readonly string[]}|undefined)?.names ?? []).map(n => n.toLowerCase()));
 				const attributes: FormRootAttribute[] = [], mains: FormRootAttribute[] = [];
 				for (const r of model.records('attributes')) {
 					check();
 					if (r.parentKey !== undefined || !r.name) { continue; }
-					const match = wanted.has(r.name.toLowerCase()), main = r.source.main === true;
+					const match = wanted.has(r.name.toLowerCase()), main = p.section==='contextAssignments' && r.source.main === true;
 					if (!match && !main) { continue; }
 					const item = { key: r.key, name: r.name, types: typeDescription(r.source.type) };
 					if (match) { attributes.push(item); }
 					if (main) { mains.push(item); }
 				}
 				const rootsComplete = model.complete('attributes');
-				const projection = { attributes, main: mains.length === 1 ? mains[0] : undefined,
+				const projection = p.section==='callArguments'?{attributes,rootsComplete,own:model.own}:{ attributes, main: mains.length === 1 ? mains[0] : undefined,
 					mainCertain: rootsComplete && mains.length <= 1, rootsComplete, own: model.own };
 				// Internal names restrict the transfer, not the coverage of resolved assignment facts.
 				return { section: p.section, projection, coverage: coverage({ section: p.section }, rootsComplete, []) };
@@ -175,9 +181,11 @@ export function selectFormParts(
 					continue;
 				}
 				const out: { key: string } & Record<string, unknown> = { ...identity };
-				for (const field of p.fields ?? formFields[p.section]) {
+				for (const field of p.fields ?? formFields[p.section].filter(s=>s!=='propertyFacts')) {
 					let v: unknown = source[field];
-					if (field === 'types') {
+					if(field==='propertyFacts' && (p.section==='items'||p.section==='attributes')){
+					v=(p.filter?.propertyNames??[]).map(n=>getFormProperty(p.section==='items'?'item':'attribute',row,n,sources));
+					} else if (field === 'types') {
 						v = source.type === undefined ? undefined : (type ?? typeDescription(source.type));
 					} else if (field === 'commandRef') {
 						v = objectMap(source.properties) ? source.properties.CommandName : undefined;
@@ -199,4 +207,20 @@ export function selectFormParts(
 			return { section: p.section, records, coverage: coverage(p, closed, records) };
 		}) as FormPartsReply['parts'],
 	};
+}
+
+/** Plan from matched records, not the raw list of requested field names. No Java or XML on an MD-only projection. */
+export async function readSelectedFormParts(model:FormContentModel,selection:FormSelection,token:CancellationToken,
+	confirm:(names:readonly string[])=>Promise<ReadonlyMap<string,'present'|'absent'|'unknown'>>) {
+	const check=()=>checkCancellation(token), names=new Set<string>();let needsOverlay=false;
+	const planned=selectFormParts(model,selection,check,{reference:n=>{names.add(n);return 'unknown';},
+		supplement:(_s,_r,n)=>{needsOverlay=true;return unknownFact(n);}});
+	if(!names.size && (!needsOverlay||!model.supplement)){return planned;}
+	const [refs,overlay]=await Promise.all([names.size?confirm([...names]):undefined,needsOverlay?model.supplement?.(token):undefined]);check();
+	const ids=new Map<string,string>(); if(overlay){for(const row of model.records('items')){
+		if(row.name && (!row.parentKey || ids.has(row.parentKey))){ids.set(row.key,itemIdentity(row.parentKey?ids.get(row.parentKey)!:'',row.name,row.id));}
+	}}
+	return selectFormParts(model,selection,check,{reference:n=>refs?.get(n)==='present'?'present':'unknown',
+		supplement:(scope,row,n)=>{const key=scope==='item'?ids.get(row.key):row.name && attributeIdentity(row.name);
+			const fact=key&&overlay?.[scope].get(key);return model.own&&fact?fact:unknownFact(n);}});
 }

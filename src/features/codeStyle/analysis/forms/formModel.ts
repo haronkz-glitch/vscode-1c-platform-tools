@@ -3,8 +3,9 @@ import type { FormRecord, FormSection, FormBindingEvidence, FormPathEvidence } f
 import { objectMap } from './selection';
 
 type Obj = Record<string, unknown>;
+export type FormRow = Row;
 type Row = FormRecord & { readonly source: Obj; readonly ownerKind?: 'form' | 'item' | 'command' };
-export type StructSection = Exclude<FormSection, 'bindings' | 'dataPaths' | 'contextAssignments'>;
+export type StructSection = Exclude<FormSection, 'bindings' | 'dataPaths' | 'contextAssignments' | 'callArguments' | 'dynamicListFields'>;
 const names = (v: unknown) => (typeof v === 'string' ? v : undefined);
 const obj = (v: unknown): Obj => (objectMap(v) ? v : {});
 const lower = (v: unknown) => (names(v) ?? '').toLowerCase();
@@ -31,13 +32,14 @@ function index(rows: readonly Row[]): Map<string, readonly Row[]> {
 }
 export interface FormContentModel {
 	readonly own: boolean;
+	readonly supplement?: import('./formProperties').SupplementReader;
 	records(section: StructSection): readonly Row[];
 	complete(section: StructSection): boolean;
 	bindingCandidates(check: () => void, kinds?: readonly string[]): Iterable<FormBindingEvidence>;
 	pathEvidence(item: Row): FormPathEvidence;
 }
 /** Raw Java model stays in Data. Section indexes are private, lazy and scoped to this one snapshot. */
-export function createFormModel(raw: unknown, own: boolean): FormContentModel {
+export function createFormModel(raw: unknown, own: boolean, supplement?:FormContentModel['supplement']): FormContentModel {
 	if (
 		!objectMap(raw) ||
 		!['items', 'attributes', 'commands', 'parameters', 'events'].every((k) => Array.isArray(raw[k]))
@@ -251,5 +253,5 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 			}),
 		};
 	}
-	return { own, records, complete, bindingCandidates, pathEvidence };
+	return { supplement, own, records, complete, bindingCandidates, pathEvidence };
 }

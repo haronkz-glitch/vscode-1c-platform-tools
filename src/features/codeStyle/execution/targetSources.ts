@@ -1,5 +1,5 @@
 import { needsFormCompatibility } from '../analysis/forms/platformFormContext';
-import { selectFormParts } from '../analysis/forms/formSelection';
+import { readSelectedFormParts } from '../analysis/forms/formSelection';
 import type { FormContentModel } from '../analysis/forms/formModel';
 import { checkCancellation } from '../core/sourceError';
 import { KnownReads } from './knownReads';
@@ -316,13 +316,17 @@ export class TargetSources {
 						this.read(runToken),
 					]);
 					checkCancellation(token);
-					const reply = selectFormParts(model, req.selection, () => checkCancellation(token));
-					const needsMode = req.selection.select.some((p) => p.section === 'contextAssignments' &&
+					const reply = await readSelectedFormParts(model, req.selection, token, async names=>{
+						const dep=this.metadataConsumer();let entries=this.metadataDependencies.get(ruleId);
+						if(!entries){this.metadataDependencies.set(ruleId,entries=new Set());}entries.add(dep.group);
+						return await this.provider.readFormIdentities?.(this.project,this.target,names,dep.fileVersion,token,this)??new Map();
+					});
+					const needsMode = req.selection.select.some((p) => p.section==='callArguments' && req.dynamicContext===true || p.section === 'contextAssignments' &&
 						!!p.filter?.names?.length && (req.dynamicContext === true || needsFormCompatibility(p.filter.names)));
 					if (!needsMode || !this.provider.readConfiguration) { return reply; }
 					const { compatibilityMode } = await this.readConfiguration(runToken);
 					checkCancellation(token);
-					return { parts: reply.parts.map((p) => p.section === 'contextAssignments' && p.projection
+					return { parts: reply.parts.map((p) => (p.section==='callArguments'||p.section === 'contextAssignments') && p.projection
 						? { ...p, projection: { ...p.projection, compatibilityMode } } : p) };
 				}
 				case 'readTarget': return await this.read(token);
