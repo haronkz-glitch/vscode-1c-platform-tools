@@ -96,8 +96,8 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 
 /** Секции, поля и отборы analyzeForm. Не являются импортами расширения во время исполнения. */
 declare const formFields: {
-	readonly items: readonly ['title','dataPath','commandRef','attached','additionSource','properties','structuredProperties'];
-	readonly attributes: readonly ['title','types','main','savedData','dynamicList'];
+	readonly items: readonly ['title','dataPath','commandRef','attached','additionSource','properties','structuredProperties','propertyFacts'];
+	readonly attributes: readonly ['title','types','main','savedData','dynamicList','propertyFacts'];
 	readonly commands: readonly ['title','toolTip','action'];
 	readonly parameters: readonly ['types','keyParameter'];
 	readonly events: readonly ['handler','callType'];
@@ -105,19 +105,59 @@ declare const formFields: {
 	readonly bindings: readonly [];
 	readonly dataPaths: readonly [];
 	readonly contextAssignments: readonly [];
+	readonly callArguments:readonly [];
+	readonly dynamicListFields:readonly ['mainTableReference','columns','columnProperties','attributeProperties','dataProperties'];
 };
 declare const formFilters: {
 	readonly items: readonly ['keys','names','types','parentKeys','propertyNames'];
-	readonly attributes: readonly ['keys','names','parentKeys','types'];
+	readonly attributes: readonly ['keys','names','parentKeys','types','propertyNames'];
 	readonly commands: readonly ['keys','names'];
 	readonly parameters: readonly ['keys','names'];
 	readonly events: readonly ['keys','names','ownerKeys'];
 	readonly formProperties: readonly ['propertyNames'];
 	readonly bindings: readonly ['keys','ownerKeys','ownerNames','kinds','eventNames'];
 	readonly dataPaths: readonly ['keys','names','types'];
+	readonly callArguments:readonly ['callerMethods','calleeNames','receiverNames','callerSides','calleeKinds','transfers','typeNames'];
+	readonly dynamicListFields:readonly ['attributeNames','tableNames','fieldNames','mainTableKinds','columnPropertyNames','attributePropertyNames','dataPropertyNames'];
 	readonly contextAssignments: readonly ['names','methodNames','contexts','bindings','accessModes','compatibilities'];
 };
 export type FormSection = keyof typeof formFields;
+export interface FormCallFilter {
+	readonly callerMethods?: readonly string[];
+	readonly calleeNames?: readonly string[];
+	readonly receiverNames?: readonly string[];
+	readonly callerSides?: readonly FormCallArgumentFact['callerSide'][];
+	readonly calleeKinds?: readonly FormCallArgumentFact['calleeKind'][];
+	readonly transfers?: readonly FormCallArgumentFact['transfer'][];
+	readonly typeNames?: readonly string[];
+}
+export type FormPropertyFact =
+	| { readonly name:string; readonly state:'present'; readonly value:string|number|boolean|readonly string[]|{readonly common:boolean|'unknown';readonly hasOverrides:boolean|'unknown'} }
+	| { readonly name:string; readonly state:'absent'|'unknown'; readonly reason?:string };
+export interface FormDynamicListFieldFact {
+	readonly name:string;
+	readonly columnsState?:'present'|'missing'|'unknown';
+	/** Known items whose path cannot be resolved to this field. */
+	readonly unresolvedColumnKeys?:readonly string[];
+	readonly columns?: readonly {readonly key:string;readonly name?:string;readonly propertyFacts?:readonly FormPropertyFact[]}[];
+	readonly dataProperties?:readonly FormPropertyFact[];
+}
+export interface FormDynamicListFact extends FormRecord {
+	readonly tableKey?:string; readonly tableName?:string;
+	readonly attributeKey:string; readonly attributeName:string;
+	readonly mainTable?:string;readonly mainTableKind?:string;readonly mainTableReference?:'present'|'absent'|'unknown';
+	readonly customQuery?:boolean; readonly attributeProperties?: readonly FormPropertyFact[];
+	readonly fields:readonly FormDynamicListFieldFact[];
+}
+export interface FormCallArgumentFact extends FormRecord {
+	readonly callKey:string;readonly callerMethod?:string;
+	readonly callerSide:'client'|'server'|'both'|'unknown';
+	readonly calleeName:string;readonly receiverName?:string;
+	readonly calleeKind:'formMethod'|'commonModule'|'other'|'unknown';
+	readonly transfer:'client-to-server-no-context'|'client-to-server-context'|'same-side'|'unknown';
+	readonly argumentIndex:number;readonly location:{readonly uri:string;readonly range:RangeDto};
+	readonly typeNames:readonly string[];readonly typesComplete:boolean;readonly reason?:string;
+}
 export interface FormAssignmentFilter {
 	readonly names?: readonly string[];
 	readonly methodNames?: readonly string[];
@@ -130,7 +170,7 @@ export type FormPartSelection = {
 	[S in FormSection]: {
 		readonly section: S;
 		readonly fields?: readonly (typeof formFields)[S][number][];
-		readonly filter?: S extends 'contextAssignments' ? FormAssignmentFilter : Readonly<Partial<Record<(typeof formFilters)[S][number], readonly string[]>>>;
+		readonly filter?: S extends 'contextAssignments' ? FormAssignmentFilter : S extends 'callArguments' ? FormCallFilter : Readonly<Partial<Record<(typeof formFilters)[S][number], readonly string[]>>>;
 	};
 }[FormSection];
 export interface FormSelection {
@@ -149,6 +189,9 @@ export interface FormCoverage {
 	readonly status: 'ready' | 'partial';
 	readonly scope: 'full' | 'filtered';
 	readonly reasons: readonly string[];
+	readonly unscopedReasons?:readonly string[];
+	/** Known visual identities that could not be associated with a list. */
+	readonly unresolvedItems?:readonly {readonly kind:'table'|'column';readonly key:string}[];
 	readonly requested?: readonly {
 		readonly by: 'keys' | 'names';
 		readonly value: string;
@@ -170,19 +213,20 @@ export interface FormRecord {
 	readonly commandRef?: string;
 	readonly attached?: boolean;
 	readonly additionSource?: string;
-	readonly properties?: Readonly<Record<string,string>>;
-	readonly structuredProperties?: Readonly<Record<string,unknown>>;
+	readonly propertyFacts?:readonly FormPropertyFact[];
+	readonly properties?: Readonly<Record<string, string>>;
+	readonly structuredProperties?: Readonly<Record<string, unknown>>;
 	readonly types?: MetadataTypeDescription;
 	readonly main?: boolean;
 	readonly savedData?: boolean;
-	readonly dynamicList?: Readonly<Record<string,unknown>>;
+	readonly dynamicList?: Readonly<Record<string, unknown>>;
 	readonly action?: string;
 	readonly toolTip?: string;
 	readonly handler?: string;
 	readonly callType?: string;
 	readonly keyParameter?: boolean;
 	readonly excludedCommands?: readonly string[];
-	readonly commandInterface?: readonly Readonly<Record<string,unknown>>[];
+	readonly commandInterface?: readonly Readonly<Record<string, unknown>>[];
 }
 export interface FormContextAssignmentFact extends FormRecord {
 	readonly name: string;
@@ -225,7 +269,7 @@ export type FormPart<S extends FormSection = FormSection> = {
 		? FormBindingFact
 		: S extends 'dataPaths'
 			? FormDataPathFact
-			: S extends 'contextAssignments' ? FormContextAssignmentFact : FormRecord)[];
+			: S extends 'contextAssignments' ? FormContextAssignmentFact : S extends 'callArguments' ? FormCallArgumentFact : S extends 'dynamicListFields' ? FormDynamicListFact : FormRecord)[];
 };
 export type FormPublicPart = { [S in FormSection]: FormPart<S> }[FormSection];
 export interface FormAnalysisResult extends FormIdentity {

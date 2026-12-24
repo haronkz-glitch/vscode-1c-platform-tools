@@ -138,10 +138,10 @@ export function validRequest(request: SourceRequest): boolean {
 		case 'readFormParts':
 			try {
 				if (!request.selection) { return false; }
-				const selection = normalizeFormSelection(request.selection);
+				const selection = normalizeFormSelection(request.selection,true);
 				return selectionNeedsRead(selection) && (Object.keys(request).length === 2 ||
 					Object.keys(request).length === 3 && request.dynamicContext === true &&
-					selection.select.some(p => p.section === 'contextAssignments' && p.filter?.names?.length));
+					selection.select.some(p => (p.section==='contextAssignments'||p.section==='callArguments') && (p.filter as {names?:readonly string[]}|undefined)?.names?.length));
 			}
 			catch { return false; }
 		case 'readKnownBatch': {

@@ -1,3 +1,5 @@
+import { callFacts, commonMethodIndex } from '../analysis/bsl/callFacts';
+import { createCommonLookup, planCalls } from '../analysis/forms/callArguments';
 import { assignmentFacts } from '../analysis/bsl/assignmentFacts';
 import { planAssignments } from '../analysis/forms/assignmentSelection';
 import type { FormPartsReply } from '../contracts/form';
@@ -82,6 +84,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
 	let formModule: FormModuleFacts | undefined;
 	let formBsl: BslAnalysisResult | undefined;
+	let formCalls: ReturnType<typeof callFacts> | undefined;
+	const providerMethods = new Map<string, ReturnType<typeof commonMethodIndex>>();
 	let formAssignments: ReturnType<typeof assignmentFacts> | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
 	const querySemantics = targetQuerySemantics(token, source);
@@ -205,15 +209,31 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 						const analysis = await moduleAnalysis();
 						return formAssignments ??= assignmentFacts(analysis, assertActive);
 					}, assertActive);
-					const dynamic = plan.needsContext && (await getModuleFacts()).dynamicAttributes === true;
-					const needsRead = selectionNeedsRead(plan.selection);
+					const calls = await planCalls(plan.selection, async () => {
+						const analysis = await moduleAnalysis();
+						return formCalls ??= callFacts(analysis, assertActive);
+					}, assertActive, target.form.own);
+					const common = createCommonLookup(ruleMetadata, async uri => {
+						// Always register this consumer's related-file dependency, even on an index hit.
+						const module = await readRelated(uri, { optional: true });
+						assertActive();
+						if (!module) { return undefined; }
+						const key = JSON.stringify([module.uri, module.version]);
+						if (!providerMethods.has(key)) {
+							providerMethods.set(key, commonMethodIndex(analyzeBsl(module, token), assertActive));
+						}
+						return providerMethods.get(key);
+					});
+					const dynamic = (calls.needsContext || plan.needsContext) && (await getModuleFacts()).dynamicAttributes === true;
+					const needsRead = selectionNeedsRead(calls.selection);
 					if (needsRead) { usedInputs.add('target'); }
-					const facts = needsRead ? await source(ruleId, { kind: 'readFormParts', selection: plan.selection, ...(dynamic && { dynamicContext: true }) }) as FormPartsReply : emptyFormParts(plan.selection);
+					const facts = needsRead ? await source(ruleId, { kind: 'readFormParts', selection: calls.selection, ...(dynamic && { dynamicContext: true }) }) as FormPartsReply : emptyFormParts(calls.selection);
 					assertActive();
 					return freezeSnapshot(await analyzeFormParts(facts, { sourceKey: target.sourceKey, targetKey: target.targetKey,
 						uri: targetUri, version: sourceVersion, format: target.format }, {
 						check: assertActive, metadata: ruleMetadata, moduleFacts: getModuleFacts,
 						assignments: { plan, moduleUri, dynamicAttributes: dynamic },
+						calls: { plan: calls, moduleUri, dynamic, common },
 					}));
 				})()),
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),

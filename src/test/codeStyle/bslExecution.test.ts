@@ -5,6 +5,8 @@ import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
+import * as callFacts from '../../features/codeStyle/analysis/bsl/callFacts';
+import * as callArguments from '../../features/codeStyle/analysis/forms/callArguments';
 import * as assignmentFacts from '../../features/codeStyle/analysis/bsl/assignmentFacts';
 import * as assignmentSelection from '../../features/codeStyle/analysis/forms/assignmentSelection';
 import * as platformFormContext from '../../features/codeStyle/analysis/forms/platformFormContext';
@@ -126,6 +128,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/requests/querySourceProjection': querySourceProjection, '../core/freezeSnapshot': versions,
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
+			'../analysis/bsl/callFacts': callFacts, '../analysis/forms/callArguments': callArguments,
 			'../analysis/bsl/assignmentFacts': assignmentFacts, '../analysis/forms/assignmentSelection': assignmentSelection,
 			'../analysis/forms/selection': selection,
 			'../analysis/forms/formSelection': formSelection,

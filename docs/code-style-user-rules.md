@@ -508,3 +508,20 @@ async function check(context) {
 При недоступных данных возвращайте `issues` с подтверждёнными замечаниями и `unchecked` с причинами. `code` стабилен и состоит из строчных латинских букв, цифр и дефисов, начиная с буквы. `reason` объясняет причину. Для локального случая укажите `propertyKeys`. Одну общую причину источника возвращайте один раз без перечня ключей. Она появится в сводке для пары правило–цель и в `codeStyle_getIssues` рядом с подтверждёнными замечаниями. `skipped` обозначает неприменимость.
 
 В `0.9.40-rev9` неизвестные флаги `readCommonModuleFlags()` остаются `undefined`. При анализе клиента учитывайте возможные серверный и внешний контексты. Проверки, зависящие от этих флагов или полноты прав, требуют `minPlatformToolsVersion: '0.9.40-rev9'`. Если старая копия запрашивает изменившийся контракт, она получает инструкцию обновить скрипт. Повторный импорт с прежним ID сохраняет настройки проекта.
+
+### Выборочные сведения о форме (с 0.9.40-rev18)
+
+Новые секции не включены в получение формы без параметров. Оба примера ниже обращаются к сохранённой форме и возвращают только запрошенные поля.
+
+```js
+await context.analyzeForm({select:[{section:'items', fields:['propertyFacts'],
+  filter:{names:['Организация'],propertyNames:['Width','Title','Visible','UserVisible']}}]});
+await context.analyzeForm({select:[{section:'dynamicListFields',
+  fields:['columns','columnProperties','dataProperties','attributeProperties'],
+  filter:{attributeNames:['Список'],fieldNames:['Ref','Ссылка'],columnPropertyNames:['Width','Title','UserVisible'],
+    dataPropertyNames:['UseAlways'],attributePropertyNames:['Title']}}]});
+```
+
+`propertyFacts` отличает известное значение (`present`), подтверждённое отсутствие (`absent`) и отсутствие доказательств (`unknown`). Обычный Visible не заменяет ролевой UserVisible; UseAlways относится к полю данных, а не к колонке. Для `callArguments` доступны фильтры по вызывающему методу, имени вызываемого метода, сторонам исполнения, получателю и типам аргументов. Диапазон указывает на выражение аргумента в Module.bsl.
+
+Два JS устанавливаются отдельно штатным импортом пользовательских правил: `user-rules/form-data-by-value-to-server.js` и `user-rules/form-dynamic-list-ref.js`. Встроенные правила формы не заменяются.

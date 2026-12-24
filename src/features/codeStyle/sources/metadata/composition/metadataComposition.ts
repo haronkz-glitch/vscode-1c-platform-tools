@@ -109,6 +109,15 @@ export class MetadataComposition {
 	constructor(private readonly metadata: MetadataSourceProvider,
 		private readonly revision: (projectKey: string) => number) {}
 
+	async identities(project:ProjectRef,target:TargetDescriptor,names:readonly string[],fileVersion:FileVersion,token:Token,consumer?:object){
+		const view=await this.snapshot(project,target,fileVersion,token,consumer), values=new Map<string,'present'|'absent'|'unknown'>();
+		for(const name of names){checkCancellation(token);
+			const item=view && lookup(view,fileVersion,name);
+			values.set(name,view && item && confirmed(view,item) && !requiresGroup(view,item) && item.object.fullName.toLowerCase()===name.toLowerCase()
+				?'present':view && !item && view.complete && !view.unconfirmedSources.size?'absent':'unknown');
+		}
+		return values;
+	}
 	async list(project: ProjectRef, target: TargetDescriptor, kind: string, fileVersion: FileVersion, token: Token,
 		view?: 'composed'): Promise<MetadataObjectListResult> {
 		if (!view) { return this.metadata.inventory.list(project, target, kind, fileVersion, token); }

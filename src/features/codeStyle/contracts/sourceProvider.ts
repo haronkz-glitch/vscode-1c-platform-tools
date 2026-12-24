@@ -70,6 +70,7 @@ export interface SourceProvider {
 	enumerate(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): Promise<SourceInventory>;
 	enumerateBatches?(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): SourceInventoryBatches;
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
+	readFormIdentities?(project:ProjectRef,target:TargetDescriptor,names:readonly string[],version:FileVersion,token:vscode.CancellationToken,consumer?:object):Promise<ReadonlyMap<string,'present'|'absent'|'unknown'>>;
 	readFormModel?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<FormContentModel>;
 	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
