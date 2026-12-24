@@ -89,9 +89,9 @@ export function selectFormParts(
 				return { section: p.section, records: [], coverage: coverage(p, true, []) };
 			}
 			if (p.section === 'bindings') {
-				const kinds=p.filter?.kinds;
-				const selected=(kind:string)=>kinds===undefined||kinds.includes(kind);
-				const records = [...model.bindingCandidates(check,kinds)].filter((r) =>
+				const kinds = p.filter?.kinds;
+				const selected = (kind: string) => kinds === undefined || kinds.includes(kind);
+				const records = [...model.bindingCandidates(check, kinds)].filter((r) =>
 					pass(p, {
 						keys: r.key,
 						ownerKeys: r.ownerKey,
@@ -105,9 +105,9 @@ export function selectFormParts(
 					records,
 					coverage: coverage(
 						p,
-						(!selected('localCommand') || model.complete('items') && model.complete('commands')) &&
-						(!selected('action') || model.complete('commands')) &&
-						(!selected('event') || model.complete('events') && model.complete('items')),
+						(!selected('localCommand') || (model.complete('items') && model.complete('commands'))) &&
+							(!selected('action') || model.complete('commands')) &&
+							(!selected('event') || (model.complete('events') && model.complete('items'))),
 						records,
 					),
 				};
@@ -154,7 +154,7 @@ export function selectFormParts(
 				) {
 					continue;
 				}
-				const out: {key:string} & Record<string, unknown> = { ...identity };
+				const out: { key: string } & Record<string, unknown> = { ...identity };
 				for (const field of p.fields ?? formFields[p.section]) {
 					let v: unknown = source[field];
 					if (field === 'types') {

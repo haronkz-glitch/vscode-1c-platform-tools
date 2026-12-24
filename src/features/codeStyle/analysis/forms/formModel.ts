@@ -138,7 +138,7 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 		return own && !invalid.has(section);
 	};
 	function* bindingCandidates(check: () => void, kinds?: readonly string[]): Iterable<FormBindingEvidence> {
-		const selected=(kind:string)=>kinds===undefined||kinds.includes(kind);
+		const selected = (kind: string) => kinds === undefined || kinds.includes(kind);
 		for (const item of selected('localCommand') ? records('items') : []) {
 			check();
 			const value = obj(item.source.properties).CommandName;
@@ -168,7 +168,10 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 		for (const cmd of selected('action') ? records('commands') : []) {
 			check();
 			const action = names(cmd.source.action);
-			if (!action && (cmd.source.action === undefined || cmd.source.action === null || cmd.source.action === '')) {
+			if (
+				!action &&
+				(cmd.source.action === undefined || cmd.source.action === null || cmd.source.action === '')
+			) {
 				continue;
 			}
 			const key = cmd.key + ':action';
@@ -187,7 +190,10 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 		for (const event of selected('event') ? records('events') : []) {
 			check();
 			const ref = names(event.source.handler);
-			if (!ref && (event.source.handler === undefined || event.source.handler === null || event.source.handler === '')) {
+			if (
+				!ref &&
+				(event.source.handler === undefined || event.source.handler === null || event.source.handler === '')
+			) {
 				continue;
 			}
 			yield {
