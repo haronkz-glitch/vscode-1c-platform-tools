@@ -208,6 +208,32 @@ suite('Task 102: проекции формы и два пользователь�
 		assert.equal(result.unverifiedPropertyKeys.length, 1);
 		assert.ok(result.unchecked.every((reason: { propertyKeys?: string[] }) => reason.propertyKeys?.length));
 	});
+	test('B5: после исправления A неполная видимость B сохраняет только ключ B', async () => {
+		const table = dto.items[0];
+		const columns = ['A', 'B'].map((name, i) => ({ ...table.items![0], name, id: String(i + 2) }));
+		const raw = { ...dto, items: [{ ...table, items: columns }] };
+		const script = userRule('form-dynamic-list-ref');
+		async function run(a: string, b: string) {
+			const xml = `<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"><ChildItems>
+				<Table name="Products" id="1"><ChildItems>
+					<InputField name="A" id="2"><UserVisible><Common>${a}</Common></UserVisible></InputField>
+					<InputField name="B" id="3"><UserVisible><Common>${b}</Common></UserVisible></InputField>
+				</ChildItems></Table></ChildItems></Form>`;
+			const model = createFormModel(raw, true, async () => readFormPropertySnapshot(xml, 'designer'));
+			return script.check({
+				settings: { options: { checkUserVisibility: true } },
+				checkCancellation() {},
+				analyzeForm: (s: FormSelection) => readSelectedFormParts(model, s, new LocalCancellation().token, noLookup),
+			});
+		}
+		const previous = await run('true', 'true');
+		assert.equal(previous.issues.length, 2);
+		const current = await run('false', 'unknown');
+		assert.equal(current.issues.length, 0);
+		assert.deepEqual(current.checkedPropertyKeys, [previous.issues[0].anchor]);
+		assert.equal(current.unchecked.length, 1);
+		assert.deepEqual(current.unchecked[0].propertyKeys, [previous.issues[1].anchor]);
+	});
 	test('B4: malformed, ambiguous, EDT empty visibility versus unconfirmed missing property', () => {
 		const wrap = (content: string) =>
 			'<f:Form xmlns:f="http://g5.1c.ru/v8/dt/form" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">' +

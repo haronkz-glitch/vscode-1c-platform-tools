@@ -91,7 +91,9 @@ export function createCommonLookup(metadata: Readonly<MetadataApi>, readMethods:
 		if (resolved.kind === 'client' && site.side === 'client') { return { calleeKind, transfer: 'same-side' }; }
 		if (resolved.kind === 'local') { return { calleeKind, transfer: 'unknown', cannotCross: true }; }
 		const defs = resolved.methods?.get(site.callee.toLowerCase());
-		if (resolved.kind !== 'server' || defs?.length !== 1 || !defs[0].exported || defs[0].conditional || defs[0].side === 'unknown') { return { calleeKind, transfer: 'unknown' }; }
+		if (resolved.kind !== 'server' || defs?.length !== 1 || !defs[0].exported || defs[0].conditional || defs[0].side !== 'server') {
+			return { calleeKind, transfer: 'unknown' };
+		}
 		return { calleeKind, transfer: site.side === 'client' ? 'client-to-server-no-context' : site.side === 'server' ? 'same-side' : 'unknown' };
 	};
 }

@@ -107,6 +107,14 @@ suite('Task 102: общие факты фактических аргументо
 			assert.equal(shadow.records.at(-1)?.transfer,'unknown'); assert.deepEqual([props,loads],[1,1]);
 			const gone = await inspect(moduleText('Tools.Save(Rows);'),[baseFilter],{metadata,readMethods:async()=>new Map()});
 			assert.equal(gone.records[0].transfer,'unknown');
+			for (const declaration of ['&AtClient\nProcedure Save(A) Export', 'Procedure Save(A)', '&Unknown\nProcedure Save(A) Export']) {
+				const result = await inspect(moduleText('Tools.Save(Rows);'), [baseFilter], {
+					metadata,
+					readMethods: async () => commonMethodIndex(analyze(declaration + '\nEndProcedure'), check),
+				});
+				assert.equal(result.records[0].transfer, 'unknown');
+				assert.equal(result.parts[0].coverage.status, 'partial');
+			}
 		}
 	});
 	test('A4: локальные имена, reassign/escape, mixed/unknown, не собственная форма', async () => {
@@ -153,6 +161,12 @@ suite('Task 102: общие факты фактических аргументо
 		});
 	}
 	test('A5: пустой фильтр без чтения; известная identity при partial; независимость вызовов', async () => {
+		const { parts, records } = await inspect(moduleText('Save(GetData());\nSave(GetData());'));
+		const script = require(path.resolve(fixturePath(), '..', '..', '..', 'user-rules', 'form-data-by-value-to-server.js'));
+		const result = await script.check({ checkCancellation: check, analyzeForm: async () => ({ parts }) });
+		assert.equal(result.issues.length, 0);
+		assert.equal(result.unchecked.length, 1);
+		assert.deepEqual(result.unchecked[0].propertyKeys, records.map(r => r.callKey));
 		const zero = await inspect(moduleText('Save(Rows);'),[{calleeNames:[]}]); assert.equal(zero.parses,0); assert.equal(zero.formRead,false);
 		const many = await inspect(moduleText('Save(1);\nSave(GetData());'),[baseFilter,{callerMethods:['Click']}]);
 		assert.equal(many.parses,1); assert.equal(many.records.length,1); assert.equal(many.records[0].argumentIndex,0);

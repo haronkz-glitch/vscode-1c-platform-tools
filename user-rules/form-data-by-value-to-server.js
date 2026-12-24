@@ -86,6 +86,8 @@ module.exports = {
 			code: 'form-source-partial',
 			reason,
 		}));
+		/** @type {Map<string, string[]>} */
+		const keysByReason = new Map();
 		for (const [key, group] of groups) {
 			ctx.checkCancellation();
 			if (group.heavy) {
@@ -101,10 +103,15 @@ module.exports = {
 				});
 			} else if (group.reason) {
 				unverifiedPropertyKeys.push(key);
-				unchecked.push({ code: 'form-call-unknown', reason: group.reason, propertyKeys: [key] });
+				const keys = keysByReason.get(group.reason) ?? [];
+				keys.push(key);
+				keysByReason.set(group.reason, keys);
 				continue;
 			}
 			checkedPropertyKeys.push(key);
+		}
+		for (const [reason, propertyKeys] of keysByReason) {
+			unchecked.push({ code: 'form-call-unknown', reason, propertyKeys });
 		}
 		return { issues, checkedPropertyKeys, unverifiedPropertyKeys, unchecked };
 	},
