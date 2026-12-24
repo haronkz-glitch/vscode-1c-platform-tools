@@ -26,7 +26,7 @@ type Services = {
 	readonly check: () => void;
 };
 /** A single consumer can reuse identical type/member prefixes. Both maps die with the current analysis. */
-export function createDataPathResolver({ moduleFacts, metadata, check }: Services) {
+export function createFormTypeReads({ metadata, check }: Pick<Services, 'metadata' | 'check'>) {
 	const descriptions = new Map<string, Promise<MetadataResolvedTypeResult>>();
 	const members = new WeakMap<MetadataValueType, Map<string, Promise<MetadataResolvedMemberResult>>>();
 	function resolveType(d: MetadataTypeDescription) {
@@ -87,6 +87,10 @@ export function createDataPathResolver({ moduleFacts, metadata, check }: Service
 			}),
 		);
 	}
+	return { resolveType, resolveStep };
+}
+export function createDataPathResolver(services: Services, reads = createFormTypeReads(services)) {
+	const { check, moduleFacts } = services, { resolveType, resolveStep } = reads;
 	return async (e: FormPathEvidence): Promise<FormDataPathFact> => {
 		const result = (state: FormFactState, reason?: string, missingSegment?: string): FormDataPathFact => ({
 			key: e.key,

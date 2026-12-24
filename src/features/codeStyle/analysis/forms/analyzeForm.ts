@@ -10,7 +10,8 @@ import type {
 import type { MetadataApi } from '../../contracts/metadata';
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import { resolveBinding } from './bindings';
-import { createDataPathResolver } from './dataPaths';
+import { callPart, type CallPlan, type createCommonLookup } from './callArguments';
+import { createDataPathResolver, createFormTypeReads } from './dataPaths';
 import type { FormModuleFacts } from './moduleFacts';
 
 function semanticCoverage(input: FormCoverage, reasons: readonly (string | undefined)[]): FormCoverage {
@@ -31,18 +32,24 @@ export async function analyzeFormParts(
 		readonly moduleFacts: () => Promise<FormModuleFacts>;
 		readonly metadata: Readonly<MetadataApi>;
 		readonly check: () => void;
+		readonly calls?: { plan: CallPlan; moduleUri: string; dynamic: boolean; common: ReturnType<typeof createCommonLookup> };
 		readonly assignments?: { plan: AssignmentPlan; moduleUri: string; dynamicAttributes: boolean };
 	},
 ): Promise<FormAnalysisResult> {
 	const { check } = services;
 	let moduleRead: Promise<FormModuleFacts> | undefined;
 	const moduleFacts = () => (moduleRead ??= services.moduleFacts());
-	const resolvePath = createDataPathResolver({ ...services, moduleFacts });
+	const reads = createFormTypeReads(services);
+	const resolvePath = createDataPathResolver({ ...services, moduleFacts }, reads);
 	const parts: FormPublicPart[] = [];
 	const resolveAssignment = createContextAssignmentResolver(services.metadata);
 	for (const [index, p] of reply.parts.entries()) {
 		check();
-		if (p.section === 'contextAssignments') {
+		if (p.section === 'callArguments') {
+			const context = services.calls, group = context?.plan.selected.get(index);
+			if (!context || !group) { throw new Error('Нет исходного отбора аргументов вызовов.'); }
+			parts.push(await callPart(group, p.projection, context.moduleUri, context.dynamic, reads, context.common, check));
+		} else if (p.section === 'contextAssignments') {
 			const context = services.assignments, group = context?.plan.selected.get(index);
 			if (!context || !group) { throw new Error('Нет исходного отбора присваиваний формы.'); }
 			parts.push(await assignmentPart(group, p.projection, context.moduleUri, context.dynamicAttributes, resolveAssignment, check));
