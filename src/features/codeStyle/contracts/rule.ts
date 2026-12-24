@@ -1,3 +1,4 @@
+import type { BslNamesSelection, BslNamesResult, WordsAnalysisResult } from './bslNames';
 import type { FormSelection, FormAnalysisResult } from './form';
 import type * as vscode from 'vscode';
 import type { BslAnalysisResult, BslModuleInfo, BslToken, CommonModuleFlags } from '../analysis/bsl/types';
@@ -40,6 +41,8 @@ export interface RuleContext {
 	read(): Promise<TargetSnapshot>;
 	analyzeForm(selection?: FormSelection): Promise<FormAnalysisResult>;
 	analyzeBsl(): Promise<BslAnalysisResult>;
+	analyzeBslNames(selection: BslNamesSelection): Promise<BslNamesResult>;
+	analyzeWords(words: readonly string[]): Promise<WordsAnalysisResult>;
 	moduleInfo(): BslModuleInfo;
 	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
 	createBranchTracker(all: number, resolveFlag: (lowerName: string) => readonly [number, number] | undefined): (directive: BslToken) => number;
@@ -62,7 +65,7 @@ export interface RuleReference {
 }
 export type RuleInput = 'target' | 'configuration';
 export const RULE_CONTEXT_METHODS = [
-	'read', 'readConfiguration', 'readRelated', 'analyzeForm', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics',
+	'read', 'readConfiguration', 'readRelated', 'analyzeForm', 'analyzeBsl', 'analyzeBslNames', 'analyzeWords', 'analyzeQueries', 'analyzeQuerySemantics',
 	'metadata.list', 'metadata.properties', 'metadata.relations', 'metadata.owner', 'metadata.members', 'metadata.resolveType', 'metadata.resolveMember', 'metadata.resolveMembers',
 	'metadata.roleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
 ] as const satisfies readonly (Exclude<keyof RuleContext, 'metadata'> | `metadata.${keyof MetadataApi}`)[];

@@ -1,3 +1,4 @@
+import { normalizeBslNamesSelection, normalizeWords, requiresWorker, emptyNames, targetNamingAnalysis, targetWords } from '../ruleApi/targetNamingAnalysis';
 import { callFacts, commonMethodIndex } from '../analysis/bsl/callFacts';
 import { createCommonLookup, planCalls } from '../analysis/forms/callArguments';
 import { assignmentFacts } from '../analysis/bsl/assignmentFacts';
@@ -89,6 +90,10 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let formAssignments: ReturnType<typeof assignmentFacts> | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
 	const querySemantics = targetQuerySemantics(token, source);
+	let namingAnalysis: ReturnType<typeof targetNamingAnalysis> | undefined;
+	const assertTargetActive = () => {
+		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
+	};
 	const { moduleInfo } = createModuleInfo(project, target);
 	let commonModuleFlags: Promise<CommonModuleFlagsRead> | undefined;
 	const metadata = new TargetMetadata(target, source);
@@ -237,6 +242,36 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					}));
 				})()),
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
+				analyzeBslNames: options => track((async () => {
+					assertActive();
+					const selection = normalizeBslNamesSelection(options);
+					if (target.sourceKind !== 'bsl') {
+						throw new SourceDataError('unsupportedSource', 'Анализ BSL доступен только для модуля.');
+					}
+					if (requiresWorker(ref.kind === 'host')) {
+						return freezeSnapshot({ status:'skipped' as const, section:selection.section, reason:'worker-required' });
+					}
+					const empty = emptyNames(selection);
+					if (empty) { return empty; }
+					const result = await trackAnalysis('Анализ BSL доступен только для модуля.', async () => {
+						const analysis = await getBslAnalysis();
+						assertActive();
+						namingAnalysis ??= targetNamingAnalysis(assertTargetActive);
+						return namingAnalysis(analysis, selection);
+					});
+					assertActive();
+					return result;
+				})()),
+				analyzeWords: words => track((async () => {
+					assertActive();
+					const input = normalizeWords(words);
+					if (requiresWorker(ref.kind === 'host')) {
+						return freezeSnapshot({ status:'skipped' as const, reason:'worker-required' });
+					}
+					const result = await targetWords(input, assertActive);
+					assertActive();
+					return result;
+				})()),
 				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
 				analyzeQuerySemantics: semantics,
 				metadata: ruleMetadata,

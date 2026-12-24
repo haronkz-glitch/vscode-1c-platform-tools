@@ -58,6 +58,8 @@ function context(
 		},
 		settings: effective, ...ruleCancellation(token), sourceVersion: '1',
 		analyzeBsl: async () => assert.fail('Запрошен анализ BSL для метаданных'),
+		analyzeBslNames: async () => assert.fail('Не запрошен анализ имён'),
+		analyzeWords: async () => assert.fail('Не запрошен словарь'),
 		analyzeQueries: async () => assert.fail('Запрошен анализ запросов для метаданных'),
 		analyzeQuerySemantics: async () => assert.fail('Запрошен семантический анализ запросов для метаданных'),
 		read: async () => ({ kind: 'metadata', uri, version: '1', dto: { kind: 'commonModule', internalName: name, commonModule: module } }),
