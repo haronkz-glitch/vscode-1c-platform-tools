@@ -33,6 +33,7 @@ const constructors = new Map([
 const lower = (t: BslToken) => t.text.toLowerCase();
 const name = (t?: BslToken) => t?.kind === 'word' && !t.keyword && /^[\p{L}_]/u.test(t.text);
 const mask = (context?: Context) => context === 'client' ? client : context === 'server' ? server : both;
+const dangling = (t: BslToken) => /^(?:[+*/%=<>.?-]|and|or|not|new|и|или|не|новый)$/iu.test(t.text);
 const directive = (t: BslToken) => /^[#&]\s*([\p{L}\p{M}\p{N}_]+)/u.exec(t.text)?.[1].toLowerCase();
 
 /** Only a complete expression can prove its type. Paired brackets also distinguish a constructor from a chained call. */
@@ -42,6 +43,7 @@ function expression(tokens: readonly BslToken[], start: number, end: number, che
 	for (let i = start; i < end; i++) {
 		check();
 		const text = tokens[i].text;
+		if (i > start && (text === ',' || text === ')' || text === ']') && dangling(tokens[i - 1])) { return { valid: false }; }
 		if (text === '(' || text === '[') { stack.push(i); }
 		if (text === ')' || text === ']') {
 			const open = stack.pop();
@@ -53,7 +55,7 @@ function expression(tokens: readonly BslToken[], start: number, end: number, che
 	// The enclosing method may close without a semicolon, but a dangling operator is not an assignment.
 	const last = tokens[end - 1];
 	if (stack.length || (last.kind === 'symbol' && last.text !== ')' && last.text !== ']')
-		|| /^(?:and|or|not|new|и|или|не|новый)$/iu.test(last.text)) { return { valid: false }; }
+		|| dangling(last)) { return { valid: false }; }
 	while (tokens[start]?.text === '(' && pairs.get(start) === end - 1) { start++; end--; }
 	if (start >= end) { return { valid: false }; }
 	const first = tokens[start];
@@ -135,7 +137,8 @@ export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: 
 		const first = ts[start];
 		if (interrupted || end <= start || !first || !active) { return; }
 		if (/^(?:перем|var)$/iu.test(first.text)) {
-			const sides = active & mask(annotation || current.context);
+			// Form module variables without a compilation directive are server variables.
+			const sides = active & mask(annotation ?? (current === module ? 'server' : current.context));
 			for (let i = start + 1; i < end; i++) {
 				check();
 				if ((i === start + 1 || ts[i - 1].text === ',') && name(ts[i])) {

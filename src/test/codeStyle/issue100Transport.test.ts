@@ -5,10 +5,10 @@ import type { runMdSparrow } from '../../features/metadata/mdSparrowRunner';
 import { MetadataReadCache } from '../../features/codeStyle/sources/metadata/metadataReadCache';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataProvider';
 import { FormSourceProvider } from '../../features/codeStyle/sources/forms/formSource';
-import { createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
+import { createConfigurationCache, TargetSources } from '../../features/codeStyle/execution/targetSources';
 import { runTarget } from '../../features/codeStyle/execution/targetRunner';
 import { DataSession } from '../../features/codeStyle/workers/dataSession';
-import { allowed, usage, type Payload, type Ref } from '../../features/codeStyle/workers/dataProtocol';
+import { allowed, dataRequest, usage, type Payload, type Ref } from '../../features/codeStyle/workers/dataProtocol';
 import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
@@ -150,6 +150,7 @@ module.exports = {
 				rules: refs.map(allowed), indices: refs.map((_, i) => i + 1),
 				flags: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * (1 + refs.length)),
 			};
+			const host = new TargetSources(e.project, target, provider, uri => e.store.fileGeneration(uri), configCache);
 			const data = new DataSession(operation, e.project, provider, configCache, uri => e.store.fileGeneration(uri), async () => {});
 			try {
 				let delivered: Payload | undefined;
@@ -159,15 +160,24 @@ module.exports = {
 				assert.ok(delivered);
 				assert.equal(delivered.task.prefetched.target, undefined);
 				const pairs = await runTarget(delivered.task, refs, r => loader.load(r), token, () => token, async (id, request) => {
-					const reply = structuredClone(await data.request(id, request));
+					const reply = structuredClone(await (dataRequest(target.sourceKind, request)
+						? data.request(id, request) : host.request(request, token, token, id)));
 					const selection = request.kind === 'readFormParts' ? request.selection.select : [];
 					calls.push({ rule: id, kind: request.kind, sections: selection.map(part => part.section),
 						names: selection.flatMap(part => 'names' in (part.filter ?? {}) ? (part.filter as {names?: readonly string[]}).names ?? [] : []),
 						wire: JSON.stringify(reply) ?? '' });
 					return reply;
 				});
-				const receipt = await data.finish(pairs.map(usage));
-				assert.deepEqual(receipt.proofs.map(p => p.error), refs.map(() => undefined));
+				const dataReceipt = await data.finish(pairs.map(usage));
+				assert.deepEqual(dataReceipt.proofs.map(p => p.error), refs.map(() => undefined));
+				// As in DataOperation.localPair, Data confirms its own inputs, while the
+				// host TargetSources contributes related-file locations/versions separately.
+				const receipt = { ...dataReceipt, proofs: await Promise.all(dataReceipt.proofs.map(async (proof, i) => {
+					const local = { ...pairs[i], usedInputs: [], usedMetadataReads: undefined, usedQueryReads: undefined,
+						usedRoleUris: undefined, usedCommonModuleFlags: undefined };
+					const related = await host.dependencies(local, [], true);
+					return { ...proof, dependencies: [...proof.dependencies, ...related] };
+				})) };
 				for (const [i, pair] of pairs.entries()) {
 					assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
 					const proof = receipt.proofs[i];

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<form:Form xmlns:form="http://g5.1c.ru/v8/dt/form">
+  <attributes><name>Объект</name><valueType><types>DocumentObject.Order</types></valueType><main>true</main></attributes>
+</form:Form>

@@ -35,10 +35,15 @@ suite('Code Style: общие факты присваивания BSL (#100)', (
 			'Procedure Two()', 'Name = New Array; x = 1; a = 1;', 'EndProcedure',
 			'&НаСервереБезКонтекста', 'Процедура Три()', 'Имя = 0;', 'КонецПроцедуры', 'Вне = 0;');
 		assert.deepEqual(r.assignments.map(f => f.explicitBinding),
-			['parameter', 'parameter', 'local-variable', 'module-variable', 'none', 'none', 'none', 'module-variable', 'none', 'unknown']);
+			['parameter', 'parameter', 'local-variable', 'none', 'none', 'none', 'none', 'module-variable', 'none', 'unknown']);
 		assert.deepEqual(r.assignments.map(f => f.context), [...Array(5).fill('client'),
 			'server', 'server', 'server', 'no-context', 'unknown']);
 		assert.equal(r.assignments.at(-1)?.methodName, undefined);
+	});
+	test('module variables without a directive belong to the server; client declarations do not shadow on the server', () => {
+		const r = facts('Var ChoiceParameters;', '&AtClient', 'Var ClientSlot;', '&AtClient', 'Procedure A()',
+			'ChoiceParameters = New Array; ClientSlot = 1;', 'EndProcedure', 'Procedure B()', 'ChoiceParameters = 1; ClientSlot = 1;', 'EndProcedure');
+		assert.deepEqual(r.assignments.map(f => f.explicitBinding), ['none', 'module-variable', 'module-variable', 'none']);
 	});
 	test('command-only combined annotation is unknown in a form; no-context cannot see module variables', () => {
 		const r = facts('Var ModuleSlot;', '&AtClientAtServer', 'Procedure A()', 'Parameters = New Array;', 'EndProcedure',
@@ -59,6 +64,10 @@ suite('Code Style: общие факты присваивания BSL (#100)', (
 		assert.equal(r.complete, false);
 		assert.deepEqual(r.assignments.map(f => f.name), ['E']);
 		const brokenCall = facts('Procedure F()', 'Call(0; Parameters = 1;); Safe = 2;', 'EndProcedure');
+		const danglingArguments = facts('Procedure F()', 'ChoiceParameters = New Array(1 +); Parameters = Get(A +);',
+			'Parameters = Get(A and, B); Good = New Array(1);', 'EndProcedure');
+		assert.equal(danglingArguments.complete, false);
+		assert.deepEqual(danglingArguments.assignments.map(f => f.name), ['Good']);
 		assert.equal(brokenCall.complete, false);
 		assert.deepEqual(brokenCall.assignments.map(f => f.name), ['Safe']);
 		assert.deepEqual(assignmentFacts(undefined), { complete: true, assignments: [] });
