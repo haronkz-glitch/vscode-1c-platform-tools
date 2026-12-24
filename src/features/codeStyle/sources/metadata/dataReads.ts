@@ -15,7 +15,7 @@ import { checkCancellation } from '../../core/sourceError';
 
 export type RuntimeDescription = Omit<MetadataReadEnvironment, 'current'> & { storage: string };
 
-const options = ['file', 'sun.jnu', 'stdout', 'stderr', 'sun.stdout', 'sun.stderr'].map(name => '-D' + name + '.encoding=UTF-8');
+const options = ['file', 'sun.jnu', 'stdout', 'stderr', 'sun.stdout', 'sun.stderr'].map(name => '-D' + name + '.encoding=UTF-8').concat('-Xmx1g');
 
 const runOnce = (runtime: Parameters<ResidentPoolOptions['runOnce']>[0], { args, cwd, token }: Parameters<ResidentPoolOptions['runOnce']>[1],
 	observe: (child: ChildProcess) => void): Promise<MdSparrowRunResult> => new Promise((resolve, reject) => {
