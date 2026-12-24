@@ -18,6 +18,10 @@ export class FormsReader extends BslMetadata {
 		super(metadataProvider, metadataProvider.queryMetadata);
 	}
 
+	readConfiguration(project: ProjectRef, target: TargetDescriptor, token: CancellationToken) {
+		return this.metadataProvider.readConfiguration(project, target, token);
+	}
+
 	private admitted(project: ProjectRef, target: TargetDescriptor) {
 		const metadata = target.metadata, form = target.form, file = filePath(target.uri, true);
 		if (target.sourceKind !== 'form' || project.key !== target.projectKey || !file || !form ||

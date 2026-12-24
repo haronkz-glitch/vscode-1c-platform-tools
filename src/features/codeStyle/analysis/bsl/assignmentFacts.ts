@@ -122,13 +122,11 @@ export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: 
 	check();
 	if (!analysis || analysis.status !== 'ready') { return { complete: !analysis, assignments: [] }; }
 	const { codeTokens: ts, bodies } = analysis.model;
-	const index = new Map<BslToken, number>();
-	for (let i = 0; i < ts.length; i++) { check(); index.set(ts[i], i); }
 	const headers = new Map<BslToken, BslBody>(), ends = new Set<BslToken>();
 	for (const b of bodies) { check(); headers.set(b.headerStart, b); ends.add(b.boundary); }
 	const module = scope('unknown'), pending: Pending[] = [];
 	let current = module, start = 0, conditionDepth = 0, active = both, complete = true;
-	let annotation: Context | undefined, interrupted = false;
+	let annotation: Context | undefined, interrupted = false, depth = 0;
 	// In file mode several compiler flags can be set together. Do not infer exclusivity from "Client"/"Server".
 	const track = createBranchTracker(both, flag =>
 		/^(?:тонкийклиент|thinclient|вебклиент|webclient)$/u.test(flag) ? [client, both] : undefined);
@@ -162,10 +160,15 @@ export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: 
 	for (let i = 0; i <= ts.length; i++) {
 		check();
 		const t = ts[i], header = headers.get(t);
+		if (t?.text === ';' && depth > 0) {
+			// A separator in an unfinished call is not a new statement. Resume at the next reliable boundary.
+			interrupted = true; complete = false; continue;
+		}
 		if (!t || header || ends.has(t) || t.text === ';') {
-			consume(i); interrupted = false;
+			consume(i); interrupted = false; depth = 0;
 			if (header) {
-				const end = index.get(header.headerEnd)!;
+				let end = i;
+				while (ts[end] !== header.headerEnd) { check(); end++; }
 				if (header.kind === 'procedure' || header.kind === 'function') {
 					current = scope(annotation ?? 'server', header.name.text);
 					methodParameters(current, ts, i + 3, ts[end].keyword === 'export' ? end - 1 : end, check);
@@ -188,7 +191,8 @@ export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: 
 			start = i + 1;
 		} else if (i === start && (t.keyword === 'async' || (t.text === '~' && name(ts[i + 1]) && ts[i + 2]?.text === ':'))) {
 			i += t.keyword === 'async' ? 0 : 2; start = i + 1;
-		}
+		} else if (t.text === '(' || t.text === '[') { depth++; }
+		else if (t.text === ')' || t.text === ']') { depth = Math.max(depth - 1, 0); }
 	}
 	return { complete, assignments: pending.map(p => {
 		check();

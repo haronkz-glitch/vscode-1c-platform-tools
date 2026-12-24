@@ -37,7 +37,7 @@ export type KnownBatchResult = {
 	readonly settledOrder: readonly number[];
 };
 
-export type SourceRequest = { kind: 'readFormParts'; selection: FormSelection } | { kind: 'readKnownBatch'; items: readonly KnownReadItem[] } | { kind: 'readTarget' } | { kind: 'readConfiguration' } |
+export type SourceRequest = { kind: 'readFormParts'; selection: FormSelection; dynamicContext?: true } | { kind: 'readKnownBatch'; items: readonly KnownReadItem[] } | { kind: 'readTarget' } | { kind: 'readConfiguration' } |
 	{ kind: 'readCommonModuleFlags' } |
 	{ kind: 'listMetadata'; objectType: string; view?: 'composed' } |
 	{ kind: 'readRoleRights'; object?: MetadataObjectRef; selection?: import('../metadata/roleRights').RoleRightsSelection;

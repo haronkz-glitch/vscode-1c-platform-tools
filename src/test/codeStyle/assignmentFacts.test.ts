@@ -51,6 +51,9 @@ suite('Code Style: общие факты присваивания BSL (#100)', (
 		const r = facts('Procedure F()', 'X = ; Y = (Z]; A = Obj.; B, C = 1; D = 1 +; E = 1;', 'EndProcedure');
 		assert.equal(r.complete, false);
 		assert.deepEqual(r.assignments.map(f => f.name), ['E']);
+		const brokenCall = facts('Procedure F()', 'Call(0; Parameters = 1;); Safe = 2;', 'EndProcedure');
+		assert.equal(brokenCall.complete, false);
+		assert.deepEqual(brokenCall.assignments.map(f => f.name), ['Safe']);
 		assert.deepEqual(assignmentFacts(undefined), { complete: true, assignments: [] });
 		assert.deepEqual(facts('Procedure Broken()'), { complete: false, assignments: [] });
 		let calls = 0;

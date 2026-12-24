@@ -104,6 +104,7 @@ declare const formFields: {
 	readonly formProperties: readonly ['title','properties','structuredProperties','excludedCommands','commandInterface'];
 	readonly bindings: readonly [];
 	readonly dataPaths: readonly [];
+	readonly contextAssignments: readonly [];
 };
 declare const formFilters: {
 	readonly items: readonly ['keys','names','types','parentKeys','propertyNames'];
@@ -114,13 +115,22 @@ declare const formFilters: {
 	readonly formProperties: readonly ['propertyNames'];
 	readonly bindings: readonly ['keys','ownerKeys','ownerNames','kinds','eventNames'];
 	readonly dataPaths: readonly ['keys','names','types'];
+	readonly contextAssignments: readonly ['names','methodNames','contexts','bindings','accessModes','compatibilities'];
 };
 export type FormSection = keyof typeof formFields;
+export interface FormAssignmentFilter {
+	readonly names?: readonly string[];
+	readonly methodNames?: readonly string[];
+	readonly contexts?: readonly FormContextAssignmentFact['context'][];
+	readonly bindings?: readonly FormContextAssignmentFact['binding'][];
+	readonly accessModes?: readonly FormContextAssignmentFact['access'][];
+	readonly compatibilities?: readonly FormContextAssignmentFact['compatibility'][];
+}
 export type FormPartSelection = {
 	[S in FormSection]: {
 		readonly section: S;
 		readonly fields?: readonly (typeof formFields)[S][number][];
-		readonly filter?: Readonly<Partial<Record<(typeof formFilters)[S][number], readonly string[]>>>;
+		readonly filter?: S extends 'contextAssignments' ? FormAssignmentFilter : Readonly<Partial<Record<(typeof formFilters)[S][number], readonly string[]>>>;
 	};
 }[FormSection];
 export interface FormSelection {
@@ -174,6 +184,20 @@ export interface FormRecord {
 	readonly excludedCommands?: readonly string[];
 	readonly commandInterface?: readonly Readonly<Record<string,unknown>>[];
 }
+export interface FormContextAssignmentFact extends FormRecord {
+	readonly name: string;
+	readonly location: { readonly uri: string; readonly range: RangeDto };
+	readonly methodName?: string;
+	readonly context: 'client' | 'server' | 'client-server-context' | 'no-context' | 'unknown';
+	readonly explicitBinding: 'parameter' | 'module-variable' | 'local-variable' | 'none' | 'unknown';
+	readonly binding: 'form-attribute' | 'platform-property' | 'local' | 'not-resolved' | 'unknown';
+	readonly expectedTypes?: readonly string[];
+	readonly actualType?: string;
+	readonly access: 'read-only' | 'read-write' | 'unknown';
+	readonly compatibility: 'compatible' | 'incompatible' | 'unknown';
+	readonly memberId?: string;
+	readonly reason?: string;
+}
 export interface FormBindingFact extends FormRecord {
 	readonly bindingKey: string;
 	readonly bindingKind: 'localCommand' | 'action' | 'event';
@@ -201,7 +225,7 @@ export type FormPart<S extends FormSection = FormSection> = {
 		? FormBindingFact
 		: S extends 'dataPaths'
 			? FormDataPathFact
-			: FormRecord)[];
+			: S extends 'contextAssignments' ? FormContextAssignmentFact : FormRecord)[];
 };
 export type FormPublicPart = { [S in FormSection]: FormPart<S> }[FormSection];
 export interface FormAnalysisResult extends FormIdentity {
@@ -526,6 +550,7 @@ export interface DependencySnapshot {
 
 export interface ConfigurationProperties {
 	readonly usePurposes: readonly string[];
+	readonly compatibilityMode?: string;
 	readonly scriptVariant?: string;
 }
 

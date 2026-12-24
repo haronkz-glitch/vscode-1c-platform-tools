@@ -55,14 +55,14 @@ export function createContextAssignmentResolver(metadata: Pick<MetadataApi, 'res
 		const unknown = (reason: string): FormContextAssignmentFact => ({ ...base, binding: 'unknown', reason });
 		if (explicitBinding !== 'none' && explicitBinding !== 'unknown') { return { ...base, binding: 'local' }; }
 		if (context === 'no-context') { return { ...base, binding: 'not-resolved' }; }
-		if (context === 'unknown' || explicitBinding === 'unknown') { return unknown('assignment-scope-unknown'); }
-		if (!projection?.own || !projection.rootsComplete) { return unknown('form-context-incomplete'); }
+		if (context === 'unknown' || explicitBinding === 'unknown') { return unknown('Не удалось определить область видимости присваивания.'); }
+		if (!projection?.own || !projection.rootsComplete) { return unknown('Не подтверждён полный состав реквизитов формы.'); }
 		const roots = rootsOf(projection, name);
 		const member = platformFormMember(name, context, projection.compatibilityMode, projection.mainCertain, projection.main);
-		if (roots.length > 1 || (roots.length && member)) { return unknown('form-context-ambiguous'); }
-		if (member === 'unknown') { return unknown('platform-member-applicability-unknown'); }
+		if (roots.length > 1 || (roots.length && member)) { return unknown('Имени соответствуют несколько возможных целей присваивания.'); }
+		if (member === 'unknown') { return unknown('Не подтверждена применимость свойства платформы в этой форме и режиме совместимости.'); }
 		if (dynamicAttributes && dynamicBareNamesPossible(projection.compatibilityMode)) {
-			return unknown('dynamic-form-context-unknown');
+			return unknown('В этом режиме совместимости состав реквизитов мог измениться программно.');
 		}
 		if (!member && !roots.length) { return { ...base, binding: 'not-resolved' }; }
 		const binding = member ? 'platform-property' : 'form-attribute';
@@ -72,7 +72,7 @@ export function createContextAssignmentResolver(metadata: Pick<MetadataApi, 'res
 		return {
 			...base, binding, access, compatibility, memberId: member?.id ?? roots[0].key,
 			...(expected && { expectedTypes: expected }),
-			...(compatibility === 'unknown' && access !== 'read-only' && { reason: 'assignment-type-unknown' }),
+			...(compatibility === 'unknown' && access !== 'read-only' && { reason: 'Не подтверждён тип значения или допустимость его преобразования при записи.' }),
 		};
 	};
 }

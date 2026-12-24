@@ -1,3 +1,4 @@
+import { needsFormCompatibility } from '../analysis/forms/platformFormContext';
 import { selectFormParts } from '../analysis/forms/formSelection';
 import type { FormContentModel } from '../analysis/forms/formModel';
 import { checkCancellation } from '../core/sourceError';
@@ -315,7 +316,14 @@ export class TargetSources {
 						this.read(runToken),
 					]);
 					checkCancellation(token);
-					return selectFormParts(model, req.selection, () => checkCancellation(token));
+					const reply = selectFormParts(model, req.selection, () => checkCancellation(token));
+					const needsMode = req.selection.select.some((p) => p.section === 'contextAssignments' &&
+						!!p.filter?.names?.length && (req.dynamicContext === true || needsFormCompatibility(p.filter.names)));
+					if (!needsMode || !this.provider.readConfiguration) { return reply; }
+					const { compatibilityMode } = await this.readConfiguration(runToken);
+					checkCancellation(token);
+					return { parts: reply.parts.map((p) => p.section === 'contextAssignments' && p.projection
+						? { ...p, projection: { ...p.projection, compatibilityMode } } : p) };
 				}
 				case 'readTarget': return await this.read(token);
 				case 'readCommonModuleFlags': return await (this.commonModuleFlags ??= this.readCommonModuleFlags(token));

@@ -1,3 +1,5 @@
+import { assignmentFacts } from '../analysis/bsl/assignmentFacts';
+import { planAssignments } from '../analysis/forms/assignmentSelection';
 import type { FormPartsReply } from '../contracts/form';
 import { normalizeFormSelection, selectionNeedsRead } from '../analysis/forms/selection';
 import { emptyFormParts } from '../analysis/forms/formSelection';
@@ -79,6 +81,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let configuration: Promise<ConfigurationProperties> | undefined;
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
 	let formModule: FormModuleFacts | undefined;
+	let formBsl: BslAnalysisResult | undefined;
+	let formAssignments: ReturnType<typeof assignmentFacts> | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
 	const querySemantics = targetQuerySemantics(token, source);
 	const { moduleInfo } = createModuleInfo(project, target);
@@ -187,18 +191,29 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 						throw new SourceDataError('unsupportedSource', 'Анализ формы доступен только для цели form.');
 					}
 					const selection = normalizeFormSelection(options);
-					const needsRead = selectionNeedsRead(selection);
+					const moduleUri = target.form.moduleUri;
+					const moduleAnalysis = async () => {
+						const module = await readRelated(moduleUri, { optional: true });
+						assertActive();
+						return module ? formBsl ??= analyzeBsl(module, token) : undefined;
+					};
+					const getModuleFacts = async () => {
+						const analysis = await moduleAnalysis();
+						return formModule ??= formModuleFacts(analysis, assertActive);
+					};
+					const plan = await planAssignments(selection, async () => {
+						const analysis = await moduleAnalysis();
+						return formAssignments ??= assignmentFacts(analysis, assertActive);
+					}, assertActive);
+					const dynamic = plan.needsContext && (await getModuleFacts()).dynamicAttributes === true;
+					const needsRead = selectionNeedsRead(plan.selection);
 					if (needsRead) { usedInputs.add('target'); }
-					const facts = needsRead ? await source(ruleId, { kind: 'readFormParts', selection }) as FormPartsReply : emptyFormParts(selection);
+					const facts = needsRead ? await source(ruleId, { kind: 'readFormParts', selection: plan.selection, ...(dynamic && { dynamicContext: true }) }) as FormPartsReply : emptyFormParts(plan.selection);
 					assertActive();
 					return freezeSnapshot(await analyzeFormParts(facts, { sourceKey: target.sourceKey, targetKey: target.targetKey,
 						uri: targetUri, version: sourceVersion, format: target.format }, {
-						check: assertActive, metadata: ruleMetadata, moduleFacts: async () => {
-							// Register the dependency for this rule even if another rule already built the index.
-							const module = await readRelated(target.form!.moduleUri, { optional: true });
-							assertActive();
-							return formModule ??= formModuleFacts(module ? analyzeBsl(module, token) : undefined, assertActive);
-						},
+						check: assertActive, metadata: ruleMetadata, moduleFacts: getModuleFacts,
+						assignments: { plan, moduleUri, dynamicAttributes: dynamic },
 					}));
 				})()),
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),

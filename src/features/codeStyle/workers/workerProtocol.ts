@@ -136,7 +136,13 @@ function compactRef(value: unknown): boolean {
 export function validRequest(request: SourceRequest): boolean {
 	switch (request?.kind) {
 		case 'readFormParts':
-			try { return Object.keys(request).length === 2 && !!request.selection && selectionNeedsRead(normalizeFormSelection(request.selection)); }
+			try {
+				if (!request.selection) { return false; }
+				const selection = normalizeFormSelection(request.selection);
+				return selectionNeedsRead(selection) && (Object.keys(request).length === 2 ||
+					Object.keys(request).length === 3 && request.dynamicContext === true &&
+					selection.select.some(p => p.section === 'contextAssignments' && p.filter?.names?.length));
+			}
 			catch { return false; }
 		case 'readKnownBatch': {
 			const { items } = request;

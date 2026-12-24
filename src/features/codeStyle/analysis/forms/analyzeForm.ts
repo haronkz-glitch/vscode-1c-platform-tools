@@ -1,3 +1,5 @@
+import { assignmentPart, type AssignmentPlan } from './assignmentSelection';
+import { createContextAssignmentResolver } from './contextAssignments';
 import type {
 	FormAnalysisResult,
 	FormCoverage,
@@ -29,6 +31,7 @@ export async function analyzeFormParts(
 		readonly moduleFacts: () => Promise<FormModuleFacts>;
 		readonly metadata: Readonly<MetadataApi>;
 		readonly check: () => void;
+		readonly assignments?: { plan: AssignmentPlan; moduleUri: string; dynamicAttributes: boolean };
 	},
 ): Promise<FormAnalysisResult> {
 	const { check } = services;
@@ -36,9 +39,14 @@ export async function analyzeFormParts(
 	const moduleFacts = () => (moduleRead ??= services.moduleFacts());
 	const resolvePath = createDataPathResolver({ ...services, moduleFacts });
 	const parts: FormPublicPart[] = [];
-	for (const p of reply.parts) {
+	const resolveAssignment = createContextAssignmentResolver(services.metadata);
+	for (const [index, p] of reply.parts.entries()) {
 		check();
-		if (p.section === 'bindings') {
+		if (p.section === 'contextAssignments') {
+			const context = services.assignments, group = context?.plan.selected.get(index);
+			if (!context || !group) { throw new Error('Нет исходного отбора присваиваний формы.'); }
+			parts.push(await assignmentPart(group, p.projection, context.moduleUri, context.dynamicAttributes, resolveAssignment, check));
+		} else if (p.section === 'bindings') {
 			const records = [];
 			for (const fact of p.records) {
 				check();
