@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" version="2.21">
+  <ChildItems>
+    <Table name="Products" id="1"><DataPath>List</DataPath><ChildItems>
+      <InputField name="Link" id="2"><DataPath>List.Ref</DataPath><Width>12</Width><Visible>false</Visible><UserVisible><xr:Common>false</xr:Common><xr:Value name="Operator">true</xr:Value></UserVisible></InputField>
+    </ChildItems></Table>
+    <InputField name="Организация" id="3"><Width>14</Width><Visible>true</Visible></InputField>
+  </ChildItems>
+  <Attributes>
+    <Attribute name="List" id="1"><Type><v8:Type>cfg:DynamicList</v8:Type></Type><UseAlways><Field>List.Ref</Field></UseAlways>
+      <Settings xsi:type="DynamicList"><MainTable>Catalog.Goods</MainTable></Settings>
+    </Attribute>
+    <Attribute name="OtherList" id="2"><Type><v8:Type>cfg:DynamicList</v8:Type></Type>
+      <Settings xsi:type="DynamicList"><MainTable>Catalog.Goods</MainTable></Settings>
+    </Attribute>
+  </Attributes>
+</Form>

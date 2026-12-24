@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<f:Form xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:f="http://g5.1c.ru/v8/dt/form">
+  <items xsi:type="f:Table"><name>Products</name><id>1</id><dataPath><segments>List</segments></dataPath>
+    <items xsi:type="f:FormField"><name>Link</name><id>2</id><type>InputField</type><dataPath><segments>List</segments><segments>Ref</segments></dataPath><width>12</width><visible>false</visible><userVisible/></items>
+  </items>
+  <items xsi:type="f:FormField"><name>Организация</name><id>3</id><type>InputField</type><width>14</width><visible>true</visible><userVisible><common>true</common></userVisible></items>
+  <attributes><name>List</name><valueType><types>DynamicList</types></valueType><extInfo xsi:type="f:DynamicListExtInfo"><mainTable>Catalog.Goods</mainTable></extInfo>
+    <notDefaultUseAlwaysAttributes xsi:type="f:DataPath"><segments>List</segments><segments>Ref</segments></notDefaultUseAlwaysAttributes></attributes>
+  <attributes><name>OtherList</name><valueType><types>DynamicList</types></valueType><extInfo xsi:type="f:DynamicListExtInfo"><mainTable>Catalog.Goods</mainTable></extInfo></attributes>
+</f:Form>

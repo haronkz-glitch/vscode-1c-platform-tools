@@ -319,15 +319,18 @@ export class TargetSources {
 					const reply = await readSelectedFormParts(model, req.selection, token, async names=>{
 						const dep=this.metadataConsumer();let entries=this.metadataDependencies.get(ruleId);
 						if(!entries){this.metadataDependencies.set(ruleId,entries=new Set());}entries.add(dep.group);
-						return await this.provider.readFormIdentities?.(this.project,this.target,names,dep.fileVersion,token,this)??new Map();
+						return await this.provider.readFormIdentities?.(this.project,this.target,names,dep.fileVersion,runToken,this)??new Map();
 					});
 					const needsMode = req.selection.select.some((p) => p.section==='callArguments' && req.dynamicContext===true || p.section === 'contextAssignments' &&
 						!!p.filter?.names?.length && (req.dynamicContext === true || needsFormCompatibility(p.filter.names)));
 					if (!needsMode || !this.provider.readConfiguration) { return reply; }
 					const { compatibilityMode } = await this.readConfiguration(runToken);
 					checkCancellation(token);
-					return { parts: reply.parts.map((p) => (p.section==='callArguments'||p.section === 'contextAssignments') && p.projection
-						? { ...p, projection: { ...p.projection, compatibilityMode } } : p) };
+					return {parts:reply.parts.map(p=>{
+						if(p.section==='callArguments' && p.projection){return {...p,projection:{...p.projection,compatibilityMode}};}
+						if(p.section==='contextAssignments' && p.projection){return {...p,projection:{...p.projection,compatibilityMode}};}
+						return p;
+					})};
 				}
 				case 'readTarget': return await this.read(token);
 				case 'readCommonModuleFlags': return await (this.commonModuleFlags ??= this.readCommonModuleFlags(token));

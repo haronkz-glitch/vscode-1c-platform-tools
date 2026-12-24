@@ -8,7 +8,7 @@ import {
 	type FormSelection,
 } from '../../contracts/form';
 import { dynamicListPart } from './dynamicListFields';
-import { noPropertySources,getFormProperty,itemIdentity,attributeIdentity,unknownFact,type PropertySources } from './formProperties';
+import { noPropertySources,partialFact,getFormProperty,itemIdentity,attributeIdentity,unknownFact,type PropertySources } from './formProperties';
 import type { CancellationToken } from 'vscode';
 import { checkCancellation } from '../../core/sourceError';
 import { typeDescription } from '../metadata/resolveTypes';
@@ -78,7 +78,7 @@ export function emptyFormParts(selection: FormSelection): FormPartsReply {
 		parts: selection.select.map((p) => ({
 			section: p.section,
 			records: [],
-			coverage: coverage(p, true, []),
+			coverage: { ...coverage(p,true,[]),...((p.section==='callArguments'||p.section==='dynamicListFields')&&{unscopedReasons:[]}) },
 		})) as FormPartsReply['parts'],
 	};
 }
@@ -92,7 +92,7 @@ export function selectFormParts(
 		parts: selection.select.map((p) => {
 			check();
 			if (!partNeedsRead(p)) {
-				return { section: p.section, records: [], coverage: coverage(p, true, []) };
+				return { section: p.section, records: [], coverage: {...coverage(p,true,[]),...((p.section==='callArguments'||p.section==='dynamicListFields')&&{unscopedReasons:[]})} };
 			}
 			if(p.section==='dynamicListFields'){return dynamicListPart(model,p,sources,check);}
 			if (p.section === 'contextAssignments' || p.section==='callArguments') {
@@ -204,7 +204,12 @@ export function selectFormParts(
 				records.push(out);
 			}
 			const closed = model.complete(p.section) && p.section !== 'attributes'; // Java can omit additional columns, never prove their absence.
-			return { section: p.section, records, coverage: coverage(p, closed, records) };
+			const shape=coverage(p,closed,records);
+			if((p.section==='items'||p.section==='attributes') && p.fields?.includes('propertyFacts') && records.some(r=>r.propertyFacts?.some(partialFact))){
+				return {section:p.section,records,coverage:{...shape,status:'partial',complete:false,
+					unscopedReasons:shape.reasons,reasons:[...shape.reasons,'Не подтверждены запрошенные свойства.']}};
+			}
+			return { section: p.section, records, coverage: shape };
 		}) as FormPartsReply['parts'],
 	};
 }
@@ -217,10 +222,10 @@ export async function readSelectedFormParts(model:FormContentModel,selection:For
 		supplement:(_s,_r,n)=>{needsOverlay=true;return unknownFact(n);}});
 	if(!names.size && (!needsOverlay||!model.supplement)){return planned;}
 	const [refs,overlay]=await Promise.all([names.size?confirm([...names]):undefined,needsOverlay?model.supplement?.(token):undefined]);check();
-	const ids=new Map<string,string>(); if(overlay){for(const row of model.records('items')){
-		if(row.name && (!row.parentKey || ids.has(row.parentKey))){ids.set(row.key,itemIdentity(row.parentKey?ids.get(row.parentKey)!:'',row.name,row.id));}
-	}}
+	const ids=new Map<string,string>(),counts=new Map<string,number>(); const count=(k:string)=>counts.set(k,(counts.get(k)??0)+1); if(overlay){for(const row of model.records('items')){
+		if(row.name && (!row.parentKey || ids.has(row.parentKey))){const k=itemIdentity(row.parentKey?ids.get(row.parentKey)!:'',row.name,row.id);ids.set(row.key,k);count(k);}
+	}for(const row of model.records('attributes')){if(!row.parentKey&&row.name){count(attributeIdentity(row.name));}}}
 	return selectFormParts(model,selection,check,{reference:n=>refs?.get(n)==='present'?'present':'unknown',
 		supplement:(scope,row,n)=>{const key=scope==='item'?ids.get(row.key):row.name && attributeIdentity(row.name);
-			const fact=key&&overlay?.[scope].get(key);return model.own&&fact?fact:unknownFact(n);}});
+			const fact=key&&counts.get(key)===1&&overlay?.[scope].get(key)?.get(n);return model.own&&fact?fact:unknownFact(n);}});
 }

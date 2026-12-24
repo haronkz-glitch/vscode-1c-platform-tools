@@ -49,7 +49,7 @@ const enums: Readonly<Record<string, readonly string[] | undefined>> = {
 	accessModes: ['read-only', 'read-write', 'unknown'],
 	compatibilities: ['compatible', 'incompatible', 'unknown'],
 };
-export function normalizeFormSelection(x: unknown): FormSelection {
+export function normalizeFormSelection(x: unknown,internal=false): FormSelection {
 	if (x === undefined) {
 		return { select: defaultSections.map((section) => ({ section })) };
 	}
@@ -70,7 +70,7 @@ export function normalizeFormSelection(x: unknown): FormSelection {
 				if (!objectMap(part.filter)) {
 					return bad();
 				}
-				keys(part.filter, formFilters[section]);
+				keys(part.filter,internal && section==='callArguments'?[...formFilters.callArguments,'names']:formFilters[section]);
 				filter = {};
 				for (const [key, value] of Object.entries(part.filter)) {
 					if (

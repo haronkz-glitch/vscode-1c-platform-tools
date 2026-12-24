@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 23534)
+Total output lines: 527
+
 # Пользовательские правила Code Style
 
 ## Комплект автора API 2
@@ -257,54 +260,7 @@ if (links.status === 'ready' && links.complete) {
 | `document` | `numberLength`, `numberType`, `posting`, `postInPrivilegedMode`, `unpostInPrivilegedMode` |
 | `register` для регистра сведений | `writeMode`, `informationRegisterPeriodicity` |
 | `commonModule` | `clientManagedApplication`, `clientOrdinaryApplication`, `server`, `serverCall`, `externalConnection`, `global`, `privileged`, `returnValuesReuse` |
-| `scalars` для вида без специальной группы | Одно точное имя из описания поставщика, например `UseOneCommand` у подсистемы |
-
-```js
-const goods = await context.metadata.properties('Catalog.Товары', {
-    select: ['catalog.codeLength', 'catalog.codeType'],
-});
-context.checkCancellation();
-if (goods.status === 'ready') {
-    const length = goods.properties?.catalog?.codeLength;
-    const type = goods.properties?.catalog?.codeType;
-    // Значение длины может быть строкой цифр. Проверяйте length !== undefined.
-}
-
-const part = await context.metadata.properties('Subsystem.Продажи', {
-    select: ['scalars.IncludeHelpInContents', 'scalars.UseOneCommand'],
-});
-context.checkCancellation();
-if (part.status === 'ready' && part.complete) {
-    const oneCommand = part.properties?.scalars?.UseOneCommand;
-}
-```
-
-Ответ содержит идентификаторы объекта, выбранные значения и относящиеся к ним ключи `propertyOrigins`. Перестановки и повторы путей равнозначны. При `complete: false` используйте подтверждённую часть и передавайте причину непроверенности из `incomplete`. Неверный путь или формат запроса даёт `skipped`. В `scalars` важен регистр имени. Вложенные пути, служебные идентификаторы принадлежности, `prototype`, `constructor` и `__proto__` запрещены. Для каждого значения проверяется описание в его источнике. Допустимы строки, булевы значения, конечные числа и значения перечисления из списка поставщика. Значения `false`, `0` и пустая строка сохраняются, когда подтверждены.
-
-Пути `document.numberLength` и `document.numberType` возвращают настройки самого документа. Для итогового типа номера с учётом нумератора используйте `metadata.members(ref, { select: 'types', names: ['Number'] })`. В SDBL итоговый тип выбранной колонки доступен в `selects[].columns.details[].valueType`. Описание поля `schema.fields[].type` относится к исходной схеме таблицы.
-
-Для контекста выполнения заимствованного общего модуля используйте `readCommonModuleFlags()`. Выборка конкретного свойства `commonModule` с `view: 'local'` описывает только локальную выгрузку.
-
-Для `outgoing` платформа читает группу выбранного документа и описания конечных регистров. Для `incoming` и восстановления типа регистратора по связям нужен обратный индекс по `document.registerRecords` всех документов независимо от прав роли и фильтра Git. В Designer и EDT методы используют одни и те же снимки свойств. Для регистров сведений md-sparrow 0.8.0 возвращает `register.writeMode` со значениями `RECORDER_SUBORDINATE` и `INDEPENDENT`. Значения `document.postInPrivilegedMode` и `document.unpostInPrivilegedMode` могут быть `false`, в том числе если поставщик применил умолчание.
-
-В состав движений документа входят его исходные связи и дополнения подтверждённых расширений. Один регистр учитывается один раз, даже если он упомянут в нескольких выгрузках. Обратная связь используется и для определения типа регистратора в запросе. Для локальной проверки передайте идентичность с `view: 'local'`. Тогда обе стороны связи ищутся в одном источнике. Если нельзя определить движения документа, список входящих связей может быть неполным.
-
-### Модули BSL
-
-Для BSL-цели `await context.analyzeBsl()` разбирает текст сохранённого файла. Несохранённые изменения редактора в снимок не входят. В одном запуске все правила этого модуля получают один неизменяемый результат. Разбор выполняется при первом запросе, а следующий запуск строит модель заново.
-
-```js
-async function check(context) {
-    const result = await context.analyzeBsl();
-    context.checkCancellation();
-    if (result.status === 'skipped') { return { status: 'skipped' }; }
-    return checkBodies(result.model.bodies, result.model.nonBlankPrefix, result.model.uri);
-}
-```
-
-В примере `checkBodies` — функция самого правила. При `ready` в `model` доступны исходный текст, физические строки, токены с диапазонами и тела с заголовками, границами и связями вложенности. Число непустых строк в интервале `[a, b)` равно `nonBlankPrefix[b] - nonBlankPrefix[a]`. Анализатор распознаёт структуру блоков без проверки типов, выражений и запросов.
-
-Массив `tokens` содержит все токены. В `codeTokens` сохранены ссылки на те же объекты в том же порядке, исключены только комментарии. Для тел `procedure` и `function` поле `name` указывает на токен имени.
+| `scal…1534 tokens truncated…токены. В `codeTokens` сохранены ссылки на те же объекты в том же порядке, исключены только комментарии. Для тел `procedure` и `function` поле `name` указывает на токен имени.
 
 - `context.moduleInfo()` синхронно определяет вид модуля без чтения файлов. Возможны `common`, `managedApplication`, `ordinaryApplication`, `session`, `form`, `command`, `service` и `other`. Для общего модуля доступны `name` и `isBase`. Последнее означает принадлежность к корню основной или другой конфигурации проекта, без расширений.
 - `await context.readCommonModuleFlags()` по запросу возвращает `clientManagedApplication`, `clientOrdinaryApplication`, `server` и `externalConnection`. Для общего модуля основной конфигурации и собственного модуля расширения используются местные свойства. Для заимствованного модуля (`Adopted`) платформа читает одноимённый общий модуль связанной основной конфигурации. Локальные флаги расширения в этом случае игнорируются. При неоднозначной связи, конфликте данных о принадлежности, отсутствии описания или блока свойств, а также для других видов BSL-модулей результат — `undefined`. Недоступный отдельный флаг тоже равен `undefined`. Ошибка чтения прерывает проверку. Для целей вне BSL методы `moduleInfo` и `readCommonModuleFlags` сообщают об ошибке `unsupportedSource`.
@@ -508,3 +464,20 @@ async function check(context) {
 При недоступных данных возвращайте `issues` с подтверждёнными замечаниями и `unchecked` с причинами. `code` стабилен и состоит из строчных латинских букв, цифр и дефисов, начиная с буквы. `reason` объясняет причину. Для локального случая укажите `propertyKeys`. Одну общую причину источника возвращайте один раз без перечня ключей. Она появится в сводке для пары правило–цель и в `codeStyle_getIssues` рядом с подтверждёнными замечаниями. `skipped` обозначает неприменимость.
 
 В `0.9.40-rev9` неизвестные флаги `readCommonModuleFlags()` остаются `undefined`. При анализе клиента учитывайте возможные серверный и внешний контексты. Проверки, зависящие от этих флагов или полноты прав, требуют `minPlatformToolsVersion: '0.9.40-rev9'`. Если старая копия запрашивает изменившийся контракт, она получает инструкцию обновить скрипт. Повторный импорт с прежним ID сохраняет настройки проекта.
+
+### Выборочные сведения о форме (с 0.9.40-rev18)
+
+Новые секции не включены в получение формы без параметров. Оба примера ниже обращаются к сохранённой форме и возвращают только запрошенные поля.
+
+```js
+await context.analyzeForm({select:[{section:'items', fields:['propertyFacts'],
+  filter:{names:['Организация'],propertyNames:['Width','Title','Visible','UserVisible']}}]});
+await context.analyzeForm({select:[{section:'dynamicListFields',
+  fields:['columns','columnProperties','dataProperties','attributeProperties'],
+  filter:{attributeNames:['Список'],fieldNames:['Ref','Ссылка'],columnPropertyNames:['Width','Title','UserVisible'],
+    dataPropertyNames:['UseAlways'],attributePropertyNames:['Title']}}]});
+```
+
+`propertyFacts` отличает известное значение (`present`), подтверждённое отсутствие (`absent`) и отсутствие доказательств (`unknown`). Обычный Visible не заменяет ролевой UserVisible; UseAlways относится к полю данных, а не к колонке. Для `callArguments` доступны фильтры по вызывающему методу, имени вызываемого метода, сторонам исполнения, получателю и типам аргументов. Диапазон указывает на выражение аргумента в Module.bsl.
+
+Два JS устанавливаются отдельно штатным импортом пользовательских правил: `user-rules/form-data-by-value-to-server.js` и `user-rules/form-dynamic-list-ref.js`. Встроенные правила формы не заменяются.
