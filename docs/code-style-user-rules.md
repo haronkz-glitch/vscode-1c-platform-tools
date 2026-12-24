@@ -312,6 +312,38 @@ async function check(context) {
 
 При `skipped` поле `reason` содержит `incomplete` для незавершённого ввода, `ambiguous-structure` для несовместимых границ или `unsupported-preprocessor` для директив вставки и удаления. Правило может вернуть `{ status: 'skipped' }`, как в примере. Ошибка чтения и отмена прерывают запрос.
 
+### Готовые факты имён BSL и слов
+
+Новые методы API 2 требуют обязательных capabilities `analyzeBslNames` и `analyzeWords`. В сборке разработки 0.9.40-rev17 с Task104 они присутствуют, а ранее опубликованный rev17 без этих методов отклонит импорт по `requires`. При выпуске указывайте действительную первую версию с этими API.
+
+`analyzeBslNames(selection)` для целей BSL использует общую неизменяемую модель сохранённого модуля. Две допустимые секции:
+
+- `{section:'methods', kinds?, regions?, exported?}`: kinds — массив из procedure/function, regions — public/internal/private/other, exported — boolean. AND между фильтрами, OR внутри массивов. Без фильтров — все верхнеуровневые объявления; пустой массив — пустой ответ без чтения. Ready содержит section:'methods' и records: name, range, kind, exported, region, conditional, hasAnnotations, hasLocalNameLiteral, firstWord (очевидное первое русское слово или null).
+- `{section:'variables', names:boolean, rhs:boolean}`: оба флага обязательны. Ready содержит section:'variables', declarations (только при names) и assignments. Декларации: scopeKey, name, range, kind (parameter/module-variable/local-variable/iterator), interceptedParameter. Присваивания: scopeKey, name, range, interceptedParameter, explicitBinding (parameter/module-variable/local-variable/none/unknown). При rhs добавляются optional rhsForm и nameWords (лексические сегменты или null); rhsForm — constructor или terminalProperty с name, либо terminalCall с name, hasArguments и возможным directReceiverPath из двух имён. Это форма выражения, а не тип значения. При rhs:false поля rhsForm/nameWords отсутствуют. Оба false — пустой ответ без чтения.
+
+```js
+const methods = await context.analyzeBslNames({
+    section: 'methods', kinds: ['procedure'], regions: ['private'], exported: false,
+});
+if (methods.status === 'skipped') { return { status: 'skipped' }; }
+if (methods.section !== 'methods') { throw new Error('Не получены факты методов'); }
+const words = [...new Set(methods.records.flatMap(f => f.firstWord === null ? [] : [f.firstWord]))];
+const facts = await context.analyzeWords(words);
+if (facts.status === 'skipped') { return { status: 'skipped' }; }
+// facts.records — словарные факты; условия проверки определяет правило.
+```
+
+`analyzeWords(words)` принимает массив строк, сохраняет порядок, оригинальный регистр и дубли. Факт содержит word, status (known/unknown/ambiguous), уникальные отсортированные partsOfSpeech (коды OpenCorpora) и hasSpecialNounReading. Неизвестное или некириллическое слово не исправляется. Пустой список не инициализирует словарь. Метод не читает проект и не ограничен BSL-целями.
+
+```js
+const variables = await context.analyzeBslNames({section:'variables', names:true, rhs:false});
+if (variables.status === 'skipped') { return { status: 'skipped' }; }
+if (variables.section !== 'variables') { throw new Error('Не получены факты переменных'); }
+// variables.declarations и variables.assignments — готовые факты.
+```
+
+Оба метода возвращают глубоко неизменяемые DTO без текста и AST. Неизвестные поля, типы и значения фильтров или дырявые массивы дают TypeError; analyzeBslNames для иной цели — unsupportedSource. При фактическом исполнении на Host, в том числе смешанной группе правил с host-правилом, возвращается skipped с reason worker-required до чтения BSL, построения фактов или загрузки словаря. Ответ analyzeBslNames содержит section и при skipped; анализ может быть пропущен также из-за неполной структуры. Следующий обычный явный проход возобновит проверку, если она действительно попадёт в Compute. Не интерпретируйте skipped как чистый результат. Техническая ошибка прерывает правило; отказ словаря не означает unknown. Запросы одной цели переиспользуют BSL-разбор и нужные проекции; зависимости фиксируются для каждого правила. Словарь Az с данными OpenCorpora работает локально, без сети.
+
 ### Типы и члены метаданных в API 2
 
 С версии Platform Tools 0.9.40-rev8 `context.metadata` доступен для целей метаданных и модулей BSL с установленной принадлежностью к источнику проекта. `list` возвращает локальный список одного источника. `properties`, `members` и `resolveType` учитывают подтверждённый состав основной конфигурации и связанных расширений. Объекты в разных источниках имеют разные идентичности. Для вызова можно использовать полученную идентичность или имя формата `Document.Поставка`. Права ролей по-прежнему запрашиваются из цели метаданных.
