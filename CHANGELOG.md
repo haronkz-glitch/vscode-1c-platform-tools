@@ -5,6 +5,50 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 и этот проект придерживается [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.9.40-rev18] - 2026-12-24
+
+
+### Новые возможности
+
+- **code-style:** Project selected form properties and dynamic-list fields in Data
+
+- **code-style:** Resolve form call arguments once per module and retain source dependencies
+
+- **code-style:** Deliver two importable form checks and verify saved Designer/EDT forms
+
+- **code-style:** Collect neutral BSL naming facts
+
+- **code-style:** Bundle lazy dictionary-only Russian morphology
+
+- **code-style:** Expose worker-only shared naming APIs
+
+- **code-style:** Add two independent importable naming rules
+
+
+### Исправления
+
+- **code-style:** Preserve guide content and handle local argument bindings
+
+- **code-style:** Isolate unresolved field checks and confirm native extension form context
+
+- **code-style:** Restrict form-data conversions to actual form attributes
+
+- **code-style:** Require server exports and scope unresolved form calls (#102)
+
+- **code-style:** Recognize loop declarations across BSL module kinds
+
+
+### Тестирование
+
+- **code-style:** Exercise real rule imports and keep unknown visual bindings scoped
+
+- **code-style:** Isolate active rules and wait for startup scans (#87, #94, #96, #97)
+
+- **code-style:** Exercise native import and actual Compute/Host boundaries
+
+- **code-style:** Align built-in rules with simulated releases in import tests
+
+
 ## [0.9.40-rev17] - 2026-12-24
 
 
