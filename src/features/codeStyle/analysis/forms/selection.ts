@@ -7,19 +7,23 @@ import {
 } from '../../contracts/form';
 
 export function objectMap(x: unknown): x is Record<string, unknown> {
-	return !!x && typeof x === 'object' && !Array.isArray(x);
+	if (!x || typeof x !== 'object' || Array.isArray(x)) {
+		return false;
+	}
+	const proto = Object.getPrototypeOf(x);
+	return proto === null || Object.getPrototypeOf(proto) === null;
 }
 const own = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
 const bad = (): never => {
 	throw new TypeError('Недопустимый отбор сведений формы.');
 };
 function keys(x: Record<string, unknown>, allowed: readonly string[]): void {
-	if (Object.keys(x).some((k) => !allowed.includes(k))) {
+	if (Reflect.ownKeys(x).some((k) => typeof k !== 'string' || !allowed.includes(k))) {
 		bad();
 	}
 }
 function strings(x: unknown, allowed?: readonly string[], fold = false): string[] {
-	if (!Array.isArray(x) || x.some((s) => typeof s !== 'string' || (allowed && !allowed.includes(s)))) {
+	if (!Array.isArray(x) || [...x].some((s) => typeof s !== 'string' || (allowed && !allowed.includes(s)))) {
 		return bad();
 	}
 	const seen = new Set<string>();
@@ -41,7 +45,7 @@ export function normalizeFormSelection(x: unknown): FormSelection {
 	}
 	keys(x, ['select']);
 	return {
-		select: x.select.map((part: unknown): FormPartSelection => {
+		select: [...x.select].map((part: unknown): FormPartSelection => {
 			if (!objectMap(part) || typeof part.section !== 'string' || !own(formFields, part.section)) {
 				return bad();
 			}

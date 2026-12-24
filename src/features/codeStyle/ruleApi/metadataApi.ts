@@ -66,7 +66,7 @@ export class TargetMetadata {
 			if (!batch) { usedMetadataReads.add(key); }
 			return metadataReads.getOrCompute(key, () => observe(metadataTransport(id, request, batch).then(freezeSnapshot)));
 		};
-		const supported = target.sourceKind === 'bsl' || target.sourceKind === 'metadata';
+		const supported = target.sourceKind === 'bsl' || target.sourceKind === 'metadata' || target.sourceKind === 'form';
 		const read = <T>(promise: Promise<T>): Promise<T> => promise.then(result => {
 			assertActive();
 			const snapshot = freezeSnapshot(result);
@@ -124,7 +124,7 @@ export class TargetMetadata {
 			})()),
 			owner: () => track((async () => {
 				assertActive();
-				return target.sourceKind === 'bsl'
+				return target.sourceKind === 'bsl' || target.sourceKind === 'form'
 					? await read(metadataSource(ruleId, { kind: 'readMetadataOwner' }) as ReturnType<MetadataApi['owner']>) : skipped;
 			})()),
 			resolveType: (description, selection?: MetadataAlternativeSelection) => track((async (): Promise<MetadataResolvedTypeResult> => {

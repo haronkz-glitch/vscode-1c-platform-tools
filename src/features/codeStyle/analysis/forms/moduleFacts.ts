@@ -98,7 +98,8 @@ export function formModuleFacts(analysis: BslAnalysisResult | undefined, check =
 				attributes.add();
 			}
 			// An entire form/collection escapes into a call. Reading Items.X does not escape Items.
-			if (['(', ','].includes(s(i - 1)) && [',', ')'].includes(next)) {
+			const argumentStart = collection && s(i - 1) === '.' && collections.form.has(word(i - 2)) ? i - 2 : i;
+			if (['(', ','].includes(s(argumentStart - 1)) && [',', ')'].includes(next)) {
 				if (collections.form.has(w)) {
 					opaqueForm = true;
 				} else {

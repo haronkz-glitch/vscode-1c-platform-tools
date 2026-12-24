@@ -15,7 +15,6 @@ const specialRoots = new Set([
 	'параметры',
 	'commands',
 	'команды',
-	'этaформа',
 	'этаформа',
 	'thisform',
 ]);
@@ -40,23 +39,53 @@ export function createDataPathResolver({ moduleFacts, metadata, check }: Service
 		}
 		return p;
 	}
+	// Coalesce independently selected sibling paths at the same depth into the existing metadata RPC.
+	type MemberJob = {
+		type: MetadataValueType;
+		name: string;
+		resolve: (r: MetadataResolvedMemberResult) => void;
+		reject: (error: unknown) => void;
+	};
+	let pending: MemberJob[] = [];
+	function flush() {
+		const batch = pending;
+		pending = [];
+		try {
+			check();
+			const jobs =
+				metadata.resolveMembers?.(batch.map(({ type, name }) => ({ type, name }))) ??
+				batch.map(({ type, name }) => metadata.resolveMember(type, name));
+			batch.forEach(({ resolve, reject }, i) => {
+				jobs[i].then(resolve, reject);
+			});
+		} catch (error) {
+			for (const job of batch) {
+				job.reject(error);
+			}
+		}
+	}
 	function resolveStep(types: readonly MetadataValueType[], name: string) {
 		const key = name.toLowerCase();
-		const missing = types.filter((type) => !members.get(type)?.has(key));
-		if (missing.length) {
-			const jobs =
-				metadata.resolveMembers?.(missing.map((type) => ({ type, name }))) ??
-				missing.map((type) => metadata.resolveMember(type, name));
-			for (const [i, type] of missing.entries()) {
+		return Promise.all(
+			types.map((type) => {
 				let row = members.get(type);
 				if (!row) {
 					row = new Map();
 					members.set(type, row);
 				}
-				row.set(key, jobs[i]);
-			}
-		}
-		return Promise.all(types.map((t) => members.get(t)!.get(key)!));
+				let promise = row.get(key);
+				if (!promise) {
+					promise = new Promise<MetadataResolvedMemberResult>((resolve, reject) => {
+						if (!pending.length) {
+							queueMicrotask(flush);
+						}
+						pending.push({ type, name, resolve, reject });
+					});
+					row.set(key, promise);
+				}
+				return promise;
+			}),
+		);
 	}
 	return async (e: FormPathEvidence): Promise<FormDataPathFact> => {
 		const result = (state: FormFactState, reason?: string, missingSegment?: string): FormDataPathFact => ({

@@ -62,7 +62,15 @@ export function serveData() {
 		const project = projects.get(op.projectKey) ?? stale();
 		if (run !== op.runId) { run = op.runId; configurations = createConfigurationCache(); }
 		const metadata = op.target.sourceKind === 'metadata';
-		if (!metadata) {
+		if (op.target.sourceKind === 'form') {
+			// Structured clone loses the WeakMap key. Reattach the path confirmed during enumeration.
+			const inputs = sourceInputs(project);
+			const candidate = inputs.admitted.get(op.target.uri);
+			if (candidate) {
+				candidate.admit(op.target.sourceKey);
+				inputs.accept(op.target, candidate);
+			}
+		} else if (!metadata) {
 			const paths = sourceInputs(project).paths;
 			const candidate = paths.resolve(sourcePlatform.filePath(op.target.uri, true) ?? stale());
 			candidate.admit(op.target.sourceKey);

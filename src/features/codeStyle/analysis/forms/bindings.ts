@@ -19,6 +19,9 @@ export async function resolveBinding(
 		status,
 		...(reason && { reason }),
 	});
+	if (e.referenceUnknown) {
+		return result('unknown', 'Парсер не вернул скалярное имя записанной связи.');
+	}
 	const ref = e.reference;
 	if (e.bindingKind === 'localCommand') {
 		const local = /^Form\.Command\.([^.]+)$/iu.exec(ref);

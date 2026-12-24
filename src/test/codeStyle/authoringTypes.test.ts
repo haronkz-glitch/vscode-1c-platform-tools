@@ -120,6 +120,9 @@ const check = async (context) => {
 		{section: 'bindings', filter: {kinds: ['event']}},
 	]});
 	for (const part of form.parts) {
+		if (part.section === 'attributes') {
+			part.records.map(row => row.types?.types?.map(name => name.toLowerCase()));
+		}
 		if (part.section === 'bindings') {
 			part.records.map(binding => binding.status.toLowerCase());
 			// @ts-expect-error read-only результат

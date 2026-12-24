@@ -98,7 +98,15 @@ export function selectFormParts(
 						eventNames: r.eventName,
 					}),
 				);
-				return { section: p.section, records, coverage: coverage(p, model.own, records) };
+				return {
+					section: p.section,
+					records,
+					coverage: coverage(
+						p,
+						model.complete('items') && model.complete('commands') && model.complete('events'),
+						records,
+					),
+				};
 			}
 			if (p.section === 'dataPaths') {
 				const records = model

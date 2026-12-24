@@ -62,7 +62,31 @@ export interface FormCoverage {
 export interface FormRecord {
 	readonly key: string;
 	readonly name?: string;
-	readonly [field: string]: unknown;
+	readonly id?: string;
+	readonly type?: string;
+	readonly parentKey?: string;
+	readonly ownerKey?: string;
+	readonly ownerKind?: 'form' | 'command' | 'item';
+	readonly ownerName?: string;
+	readonly eventName?: string;
+	readonly title?: string;
+	readonly dataPath?: string;
+	readonly commandRef?: string;
+	readonly attached?: boolean;
+	readonly additionSource?: string;
+	readonly properties?: Readonly<Record<string, string>>;
+	readonly structuredProperties?: Readonly<Record<string, unknown>>;
+	readonly types?: MetadataTypeDescription;
+	readonly main?: boolean;
+	readonly savedData?: boolean;
+	readonly dynamicList?: Readonly<Record<string, unknown>>;
+	readonly action?: string;
+	readonly toolTip?: string;
+	readonly handler?: string;
+	readonly callType?: string;
+	readonly keyParameter?: boolean;
+	readonly excludedCommands?: readonly string[];
+	readonly commandInterface?: readonly Readonly<Record<string, unknown>>[];
 }
 export interface FormBindingFact extends FormRecord {
 	readonly bindingKey: string;
@@ -99,7 +123,7 @@ export interface FormAnalysisResult extends FormIdentity {
 }
 
 // Internal Data -> Compute projection. Never expose unresolved evidence in user scripts.
-export interface FormBindingEvidence extends Omit<FormBindingFact, 'status' | 'reason'> {
+export interface FormBindingEvidence {
 	readonly key: string;
 	readonly bindingKey: string;
 	readonly bindingKind: 'localCommand' | 'action' | 'event';
@@ -108,6 +132,7 @@ export interface FormBindingEvidence extends Omit<FormBindingFact, 'status' | 'r
 	readonly ownerName?: string;
 	readonly eventName?: string;
 	readonly reference: string;
+	readonly referenceUnknown?: boolean;
 	readonly targetPresent?: boolean;
 	readonly closed: boolean;
 }

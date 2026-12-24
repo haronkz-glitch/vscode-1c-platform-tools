@@ -50,11 +50,12 @@ export async function analyzeFormParts(
 			);
 			parts.push({ section: p.section, status: coverage.status, records, coverage });
 		} else if (p.section === 'dataPaths') {
-			const records = [];
-			for (const fact of p.records) {
-				check();
-				records.push(await resolvePath(fact));
-			}
+			const records = await Promise.all(
+				p.records.map((fact) => {
+					check();
+					return resolvePath(fact);
+				}),
+			);
 			const coverage = semanticCoverage(
 				p.coverage,
 				records.map((r) => r.reason),

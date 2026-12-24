@@ -3,7 +3,7 @@ import { ownership } from '../metadata/composition/metadataLayers';
 import type { CancellationToken } from 'vscode';
 import type { ProjectRef, TargetDescriptor, TargetSnapshot } from '../../contracts/targets';
 import { checkCancellation, SourceDataError } from '../../core/sourceError';
-import { assertSavedCanonical } from '../../core/sourceVersion';
+import { assertSaved } from '../../core/sourceVersion';
 import { createFormModel, type FormContentModel } from '../../analysis/forms/formModel';
 import { BslMetadata } from '../bsl/bslMetadata';
 import { diskVersion, sourceInputs, stale } from '../freshness/inputs';
@@ -35,7 +35,7 @@ export class FormsReader extends BslMetadata {
 	async read(project: ProjectRef, target: TargetDescriptor, token: CancellationToken): Promise<TargetSnapshot> {
 		checkCancellation(token);
 		const { version } = this.admitted(project, target);
-		assertSavedCanonical(target.uri);
+		assertSaved(target.uri);
 		return { kind: 'form', uri: target.uri, version };
 	}
 
@@ -64,7 +64,7 @@ export class FormsReader extends BslMetadata {
 		const environment = await this.reads.environment(project, token);
 		const observed = this.reads.propertyFiles(project.key, file, source.entry, source.root);
 		const descriptor = this.reads.files([location.descriptor]);
-		const current = () => { environment.current(); observed.current(); descriptor.current(); assertSavedCanonical(target.uri); };
+		const current = () => { environment.current(); observed.current(); descriptor.current(); assertSaved(target.uri); };
 		const paths = sourceInputs(project).paths.ownedUris();
 		// In EDT an embedded object's form has no independent descriptor; its owner's flag is not form evidence.
 		const hasCfeDescriptor = source.kind === 'extension' && (!location.ownerFile || !sameFile(location.descriptor, location.ownerFile));

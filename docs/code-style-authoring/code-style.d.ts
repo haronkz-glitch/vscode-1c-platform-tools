@@ -116,39 +116,97 @@ declare const formFilters: {
 	readonly dataPaths: readonly ['keys','names','types'];
 };
 export type FormSection = keyof typeof formFields;
-export type FormPartSelection = { [S in FormSection]: {
-	readonly section: S;
-	readonly fields?: readonly (typeof formFields[S][number])[];
-	readonly filter?: Readonly<Partial<Record<typeof formFilters[S][number],readonly string[]>>>;
-} }[FormSection];
-export interface FormSelection { readonly select: readonly FormPartSelection[] }
+export type FormPartSelection = {
+	[S in FormSection]: {
+		readonly section: S;
+		readonly fields?: readonly (typeof formFields)[S][number][];
+		readonly filter?: Readonly<Partial<Record<(typeof formFilters)[S][number], readonly string[]>>>;
+	};
+}[FormSection];
+export interface FormSelection {
+	readonly select: readonly FormPartSelection[];
+}
 export interface FormIdentity {
-	readonly sourceKey:string; readonly targetKey:string; readonly uri:string; readonly format:string; readonly version:string;
+	readonly sourceKey: string;
+	readonly targetKey: string;
+	readonly uri: string;
+	readonly format: string;
+	readonly version: string;
 }
-export type FormFactState='present'|'missing'|'unknown'|'ignored';
+export type FormFactState = 'present' | 'missing' | 'unknown' | 'ignored';
 export interface FormCoverage {
-	readonly complete:boolean;
-	readonly status:'ready'|'partial';
-	readonly scope:'full'|'filtered';
-	readonly reasons:readonly string[];
-	readonly requested?:readonly { readonly by:'keys'|'names'; readonly value:string; readonly status:'present'|'absent'|'unknown' }[];
+	readonly complete: boolean;
+	readonly status: 'ready' | 'partial';
+	readonly scope: 'full' | 'filtered';
+	readonly reasons: readonly string[];
+	readonly requested?: readonly {
+		readonly by: 'keys' | 'names';
+		readonly value: string;
+		readonly status: 'present' | 'absent' | 'unknown';
+	}[];
 }
-export interface FormRecord { readonly key:string; readonly name?:string; readonly [field:string]:unknown }
+export interface FormRecord {
+	readonly key: string;
+	readonly name?: string;
+	readonly id?: string;
+	readonly type?: string;
+	readonly parentKey?: string;
+	readonly ownerKey?: string;
+	readonly ownerKind?: 'form' | 'command' | 'item';
+	readonly ownerName?: string;
+	readonly eventName?: string;
+	readonly title?: string;
+	readonly dataPath?: string;
+	readonly commandRef?: string;
+	readonly attached?: boolean;
+	readonly additionSource?: string;
+	readonly properties?: Readonly<Record<string,string>>;
+	readonly structuredProperties?: Readonly<Record<string,unknown>>;
+	readonly types?: MetadataTypeDescription;
+	readonly main?: boolean;
+	readonly savedData?: boolean;
+	readonly dynamicList?: Readonly<Record<string,unknown>>;
+	readonly action?: string;
+	readonly toolTip?: string;
+	readonly handler?: string;
+	readonly callType?: string;
+	readonly keyParameter?: boolean;
+	readonly excludedCommands?: readonly string[];
+	readonly commandInterface?: readonly Readonly<Record<string,unknown>>[];
+}
 export interface FormBindingFact extends FormRecord {
-	readonly bindingKey:string; readonly bindingKind:'localCommand'|'action'|'event'; readonly ownerKey:string;
-	readonly ownerKind:'form'|'command'|'item'; readonly ownerName?:string; readonly eventName?:string; readonly reference:string;
-	readonly status:FormFactState; readonly reason?:string;
+	readonly bindingKey: string;
+	readonly bindingKind: 'localCommand' | 'action' | 'event';
+	readonly ownerKey: string;
+	readonly ownerKind: 'form' | 'command' | 'item';
+	readonly ownerName?: string;
+	readonly eventName?: string;
+	readonly reference: string;
+	readonly status: FormFactState;
+	readonly reason?: string;
 }
 export interface FormDataPathFact extends FormRecord {
-	readonly itemKey:string; readonly itemName?:string; readonly rawPath:string; readonly state:FormFactState;
-	readonly missingSegment?:string; readonly reason?:string;
+	readonly itemKey: string;
+	readonly itemName?: string;
+	readonly rawPath: string;
+	readonly state: FormFactState;
+	readonly missingSegment?: string;
+	readonly reason?: string;
 }
-export type FormPart<S extends FormSection=FormSection> = {
-	readonly section:S; readonly status:'ready'|'partial'; readonly coverage:FormCoverage;
-	readonly records: readonly (S extends 'bindings'?FormBindingFact:S extends 'dataPaths'?FormDataPathFact:FormRecord)[];
+export type FormPart<S extends FormSection = FormSection> = {
+	readonly section: S;
+	readonly status: 'ready' | 'partial';
+	readonly coverage: FormCoverage;
+	readonly records: readonly (S extends 'bindings'
+		? FormBindingFact
+		: S extends 'dataPaths'
+			? FormDataPathFact
+			: FormRecord)[];
 };
-export type FormPublicPart={ [S in FormSection]:FormPart<S> }[FormSection];
-export interface FormAnalysisResult extends FormIdentity { readonly parts:readonly FormPublicPart[] }
+export type FormPublicPart = { [S in FormSection]: FormPart<S> }[FormSection];
+export interface FormAnalysisResult extends FormIdentity {
+	readonly parts: readonly FormPublicPart[];
+}
 
 export interface RoleRightRecord {
 	readonly fullName: string;

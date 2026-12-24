@@ -141,11 +141,16 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 		commandIndex ??= index(records('commands'));
 		for (const item of records('items')) {
 			check();
-			const ref = names(obj(item.source.properties).CommandName);
-			if (!ref) {
+			const value = obj(item.source.properties).CommandName;
+			const ref = names(value);
+			const unknown =
+				(value != null && ref === undefined) ||
+				Object.hasOwn(obj(item.source.structuredProperties), 'CommandName') ||
+				(!objectMap(item.source.properties) && lower(item.type) === 'button');
+			if (!ref && !unknown) {
 				continue;
 			}
-			const m = /^Form\.Command\.([^.]+)$/iu.exec(ref);
+			const m = ref && /^Form\.Command\.([^.]+)$/iu.exec(ref);
 			const key = item.key + ':command';
 			yield {
 				key,
@@ -154,7 +159,8 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 				ownerName: item.name,
 				ownerKey: item.key,
 				bindingKind: 'localCommand',
-				reference: ref,
+				reference: ref ?? '',
+				...(unknown && !ref && { referenceUnknown: true }),
 				closed: complete('commands'),
 				...(m && { targetPresent: commandIndex.has(lower(m[1])) }),
 			};
@@ -162,7 +168,7 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 		for (const cmd of records('commands')) {
 			check();
 			const action = names(cmd.source.action);
-			if (!action) {
+			if (!action && (cmd.source.action == null || cmd.source.action === '')) {
 				continue;
 			}
 			const key = cmd.key + ':action';
@@ -173,14 +179,15 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 				ownerKey: cmd.key,
 				ownerName: cmd.name,
 				bindingKind: 'action',
-				reference: action,
+				reference: action ?? '',
+				...(!action && { referenceUnknown: true }),
 				closed: own,
 			};
 		}
 		for (const event of records('events')) {
 			check();
 			const ref = names(event.source.handler);
-			if (!ref) {
+			if (!ref && (event.source.handler == null || event.source.handler === '')) {
 				continue;
 			}
 			yield {
@@ -191,7 +198,8 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 				ownerName: names(event.ownerName),
 				eventName: names(event.eventName),
 				bindingKind: 'event',
-				reference: ref,
+				reference: ref ?? '',
+				...(!ref && { referenceUnknown: true }),
 				closed: own,
 			};
 		}

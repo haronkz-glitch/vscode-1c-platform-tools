@@ -1,3 +1,5 @@
+import { formAt } from '../forms/formPaths';
+import { targetKeyOf } from '../../core/identity';
 import { sourceInputs } from '../freshness/inputs';
 import { createCache, createWeakCache } from '../../cache/cache';
 import { readFileSync } from 'node:fs';
@@ -12,8 +14,13 @@ export function bslSource(project: ProjectRef, target: TargetDescriptor, paths =
 	if (accepted) { return accepted.source; }
 	const file = filePath(target.uri);
 	const source = file && paths.sourceForFile(file);
-	return target.sourceKind === 'bsl' && target.projectKey === project.key && source && source.key === target.sourceKey &&
-		sameFile(target.sourceRoot, source.root) ? source : undefined;
+	if (!file || !source || source.key !== target.sourceKey || target.projectKey !== project.key || !sameFile(target.sourceRoot, source.root)) {
+		return undefined;
+	}
+	if (target.sourceKind === 'bsl') { return source; }
+	if (target.sourceKind !== 'form' || !target.form || !target.metadata || target.targetKey !== targetKeyOf(source, 'form', file) ||
+		!sameFile(target.metadata.configurationFile, source.entry) || !sameFile(target.metadata.objectFile, file)) { return undefined; }
+	return formAt(source, file)?.role === 'content' ? source : undefined;
 }
 
 export function edtProjectDirectory(project: ProjectRef, source: SourceRef): string | undefined {

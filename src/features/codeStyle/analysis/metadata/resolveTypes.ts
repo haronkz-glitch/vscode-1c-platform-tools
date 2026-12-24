@@ -12,6 +12,11 @@ const referenceFamilies = [
 ];
 const referenceKinds = new Map(referenceFamilies.map(kind => [kind.toLowerCase() + 'ref', kind]));
 const objectKinds = new Map([...referenceFamilies, 'DataProcessor', 'Report'].map(kind => [kind.toLowerCase() + 'object', kind]));
+// An independent information register exposes a record manager, not a generated "...Object" type.
+const recordManagerKind = 'InformationRegister';
+const recordManagerFamily = recordManagerKind + 'RecordManager';
+const objectFamily = (kind: string) => kind === recordManagerKind ? recordManagerFamily : kind + 'Object';
+const objectKindFor = (family: string) => family === recordManagerFamily.toLowerCase() ? recordManagerKind : objectKinds.get(family);
 const otherKinds = new Set([
 	...referenceFamilies.map(kind => kind.toLowerCase() + 'manager'),
 	...['Information', 'Accumulation', 'Accounting', 'Calculation'].map(kind => kind.toLowerCase() + 'registerrecordset'),
@@ -87,8 +92,8 @@ export function typeName(name: string): { canonicalName: string; kind: MetadataD
 		return { canonicalName: `cfg:${ref}Ref${parts.length ? '.' + parts.join('.') : ''}`, kind:
 			ref === 'Enum' || ref === 'DocumentJournal' ? 'other' : parts.length ? 'reference' : 'broadReference' };
 	}
-	const object = objectKinds.get(lower);
-	if (object) { return { canonicalName: `cfg:${object}Object${parts.length ? '.' + parts.join('.') : ''}`, kind: 'other' }; }
+	const object = objectKindFor(lower);
+	if (object) { return { canonicalName: `cfg:${objectFamily(object)}${parts.length ? '.' + parts.join('.') : ''}`, kind: 'other' }; }
 	const definition = definitionKinds.get(lower);
 	if (definition && parts.length) {
 		const name = parts.join('.');
@@ -143,7 +148,7 @@ export function unionTypes(types: readonly MetadataValueType[], extra: readonly 
 
 export function objectType(kind: 'reference' | 'object' | 'table' | 'row', object: MetadataObjectIdentity, section?: string): MetadataTypeAlternative {
 	const name = kind === 'reference' ? `cfg:${object.kind}Ref.${object.name}` : kind === 'object' ?
-		`cfg:${object.kind}Object.${object.name}` : `${object.fullName}.${section}`;
+		`cfg:${objectFamily(object.kind)}.${object.name}` : `${object.fullName}.${section}`;
 	return { key: `${kind}:${object.targetKey}${object.view ? ':' + object.view : ''}${section ? ':' + section.toLowerCase() : ''}`, kind, name, object,
 		metadataKind: object.kind, ...(kind === 'reference' && { queryName: object.displayName }), ...(section && { section }) };
 }
@@ -195,7 +200,7 @@ export async function resolveValueType(
 			active.add(identity);
 			const [family, ...parts] = name.replace(/^cfg:/iu, '').split('.');
 			const lower = family.toLowerCase();
-			const ref = referenceKinds.get(lower), object = objectKinds.get(lower);
+			const ref = referenceKinds.get(lower), object = objectKindFor(lower);
 			const objectName = parts.join('.');
 			if (entry.kind === 'opaque') {
 				let definitions: readonly MetadataTypeDescription[] = entry.definition || id && uuid.test(key) ? local.get(key) ?? nested?.get(key) ?? [] : [];
