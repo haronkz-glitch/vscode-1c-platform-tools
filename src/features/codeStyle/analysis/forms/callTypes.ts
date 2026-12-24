@@ -24,14 +24,15 @@ function directly(name: string): string | undefined {
 	const ordinary = assignmentType(name);
 	return converted.get(name.toLowerCase()) ?? (primitives.has(ordinary) ? ordinary : undefined);
 }
-function runtime(value: MetadataValueType): Types {
+function runtime(value: MetadataValueType, formAttribute: boolean): Types {
 	const alternatives = value.alternatives.map(a => {
-		if (a.kind === 'object' && a.object && ['Catalog', 'Document'].includes(a.object.kind)) { return known('FormDataStructure'); }
+		if (formAttribute && a.kind === 'object' && a.object && ['Catalog', 'Document'].includes(a.object.kind)) { return known('FormDataStructure'); }
 		if (a.kind === 'reference' && a.object || a.kind === 'primitive' || a.kind === 'null' || a.kind === 'undefined') {
 			return known(assignmentType(a.name));
 		}
 		const mapped = directly(a.name);
-		return mapped ? known(mapped) : unknown;
+		// Conversion into FormData* is a property of form attributes, not any member returned by metadata.
+		return mapped && (formAttribute || mapped === 'SpreadsheetDocument' || primitives.has(mapped)) ? known(mapped) : unknown;
 	});
 	const result = merge(alternatives);
 	return { ...result, complete: value.complete && result.complete };
@@ -44,7 +45,7 @@ async function rootTypes(desc: MetadataTypeDescription, reads: Reads): Promise<T
 	}
 	if (rest.length || desc.typeIds?.length || desc.typeSets?.length) {
 		const r = await reads.resolveType({ ...desc, types: rest });
-		const t = r.status === 'ready' ? runtime(r.type) : unknown;
+		const t = r.status === 'ready' ? runtime(r.type, true) : unknown;
 		results.push({ names: t.names, complete: r.status === 'ready' && r.complete && t.complete });
 	}
 	return merge(results);
@@ -90,7 +91,7 @@ export async function argumentType(expr: CallExpression, projection: Projection 
 					else if (indexed && m.rowType) { next.add(m.rowType); complete &&= m.rowType.complete; }
 					else { complete = false; }
 				} else if (indexed) { complete = false; }
-				else if (last) { terminal.push(runtime(m.type)); }
+				else if (last) { terminal.push(runtime(m.type, false)); }
 				else { next.add(m.type); complete &&= m.type.complete; }
 			}
 		}
