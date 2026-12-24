@@ -233,18 +233,19 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 			root = candidates?.length === 1 ? candidates[0] : undefined;
 		const colCandidates = root ? columns?.get(root.key)?.get(lower(seg[1])) : undefined;
 		const column = colCandidates?.length === 1 ? colCandidates[0] : undefined;
+		const type = root && typeDescription(root.source.type);
 		return {
 			key: item.key,
 			itemName: item.name,
 			rawPath,
 			rootsClosed: complete('attributes') && (!candidates || !!root),
 			rootFound: !!candidates,
-			...(root && {
-				type: typeDescription(root.source.type),
+			...(root && type && {
+				type,
 				dynamicList:
 					!!root.source.dynamicList ||
 					!!root.source.mainTable ||
-					typeDescription(root.source.type).types?.some((t) => /(?:^|:)DynamicList$/iu.test(t)) === true,
+					type.types?.some((t) => /(?:^|:)DynamicList$/iu.test(t)) === true,
 				columnFound: !!colCandidates,
 				...(column && { columnType: typeDescription(column.source.type) }),
 			}),

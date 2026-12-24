@@ -4,6 +4,8 @@
   <ChildItems>
     <Button name="Save" id="1"><Type>UsualButton</Type><CommandName>Form.Command.SaveDocument</CommandName></Button>
     <InputField name="TitleInput" id="2"><DataPath>Title</DataPath></InputField>
+    <InputField name="MissingColumn" id="3"><DataPath>Rows.Missing</DataPath></InputField>
+    <InputField name="MissingListField" id="4"><DataPath>List.Missing</DataPath></InputField>
   </ChildItems>
   <Attributes>
     <Attribute name="Title" id="1"><Type><v8:Type>xs:string</v8:Type></Type></Attribute>

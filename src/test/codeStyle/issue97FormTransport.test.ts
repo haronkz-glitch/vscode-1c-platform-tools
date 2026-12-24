@@ -1,17 +1,21 @@
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import type { runMdSparrow } from '../../features/metadata/mdSparrowRunner';
+import type { TargetDescriptor } from '../../features/codeStyle/contracts/targets';
+import { DataReads } from '../../features/codeStyle/sources/metadata/dataReads';
 import { MetadataReadCache } from '../../features/codeStyle/sources/metadata/metadataReadCache';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataProvider';
 import { FormSourceProvider } from '../../features/codeStyle/sources/forms/formSource';
-import { createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
+import { createConfigurationCache, TargetSources } from '../../features/codeStyle/execution/targetSources';
 import { runTarget } from '../../features/codeStyle/execution/targetRunner';
 import { DataSession } from '../../features/codeStyle/workers/dataSession';
-import { allowed, usage, type Payload, type Ref } from '../../features/codeStyle/workers/dataProtocol';
+import { allowed, dataRequest, usage, type Payload, type Ref } from '../../features/codeStyle/workers/dataProtocol';
 import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
 import {objectType,valueType} from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
+import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { fileUri } from '../../features/codeStyle/sources/project/sourcePaths';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { metadataWriter } from './roleRightsFormats';
@@ -131,8 +135,8 @@ suite('Task 97: реальные DataSession, Compute runner и Store (Java на
                         assert.equal(pair.status,'completed',JSON.stringify(pair.error));
                         const proof=receipt.proofs[i];
                         if(pair.ruleId==='form-data-path-missing-member') {
-                            assert.ok(proof.dependencies.some(d=>d.uri===owner.uri),'Store needs proof of the owner metadata file');
-                        } else { assert.ok(!proof.dependencies.some(d=>d.uri===owner.uri),'another rule did not read owner metadata'); }
+                            assert.ok(proof.dependencies.some(d=>d.uri===canonicalFileUri(owner.uri)),JSON.stringify(proof.dependencies));
+                        } else { assert.ok(!proof.dependencies.some(d=>d.uri===canonicalFileUri(owner.uri)),'another rule did not read owner metadata'); }
                         const ticket=withFacts({...e.store.ticket({runId:operation.runId,sequence,project:e.project,projectKey:e.project.key,
                             ruleId:pair.ruleId,ruleDefinitionRevision:1,area:settings.area,category:settings.category,severity:settings.severity,
                             target,settingsRevision:settings.revision,sourceVersion:pair.sourceVersion,cancellation:token}),
@@ -223,4 +227,97 @@ suite('Task 97: реальные DataSession, Compute runner и Store (Java на
             } finally {finish.resolve(); b.dispose();}
         } finally {reads.dispose();await e.cleanup();}
     });
+});
+
+suite('Task 97: реальный MD-Sparrow на пути Data', () => {
+	test('два встроенных правила делят чтение CFE и учитывают принадлежность из дескриптора', async function () {
+		const jarPath = process.env.MD_SPARROW_JAR;
+		if (!jarPath) { this.skip(); return; }
+		this.timeout(30_000);
+		const e = await environment();
+		const reads = new class extends DataReads {
+			readonly calls: string[] = [];
+			readonly belonging: string[] = [];
+			override async read(...args: Parameters<DataReads['read']>) {
+				const result = await super.read(...args);
+				const { op } = args[2];
+				assert.equal(result.exitCode, 0, result.stderr);
+				this.calls.push(op);
+				if (op === 'cf-md-object-get') {
+					this.belonging.push(JSON.parse(result.stdout).objectBelonging);
+				}
+				return result;
+			}
+		}(async () => {});
+		try {
+			const dir = path.join(e.dir, 'extension');
+			e.project.layout.extensions = [{ dir, name: 'Forms97', format: 'designer', isExtension: true }];
+			const write = metadataWriter((file, text) => e.write('extension/' + file, text), 'designer');
+			await write('Configuration', 'Configuration', 1, '<CommonForm>OwnForm</CommonForm><CommonForm>AdoptedForm</CommonForm>',
+				'<ObjectBelonging>Adopted</ObjectBelonging>');
+			reads.set(e.project.key, { runtime: { java: process.env.MD_SPARROW_JAVA ?? 'java', javaVersion: 25, jarPath },
+				stamp: 1, support: true, storage: e.root });
+			const metadata = new MetadataSourceProvider(reads, async () => { throw Error('Форма не требует чтения дерева метаданных'); });
+			const provider = new FormSourceProvider(metadata, reads);
+			const body = (await fs.readFile(fixturePath('codeStyle', 'task97', 'designer', 'Form.xml'), 'utf8'))
+				.replace('<DataPath>Title</DataPath>', '<DataPath>DeletedTitle</DataPath>');
+			const settings = { ...effective, area: 'forms' as const, category: 'reliability' as const };
+			const refs: Ref[] = ['form-command-handler-binding', 'form-data-path-missing-member']
+				.map(id => ({ id, kind: 'builtin', definitionRevision: 1, settings }));
+			const loader = new WorkerRules();
+			let sequence = 0;
+			async function run(target: TargetDescriptor) {
+				const operation = { operationId: ++sequence, runId: 'real-form-' + sequence, projectKey: e.project.key, target,
+					rules: refs.map(allowed), indices: [1, 2], flags: new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT) };
+				const configurations = createConfigurationCache();
+				const host = new TargetSources(e.project, target, provider, () => 0, configurations);
+				const session = new DataSession(operation, e.project, provider, configurations, () => 0, async () => {});
+				try {
+					let payload: Payload | undefined;
+					const prepared = await session.prepare({ type: 'prepare', operation, refs, hostIndices: [] }, loader, value => {
+						payload = structuredClone(value);
+					});
+					assert.deepEqual(prepared.excluded, []);
+					assert.ok(payload);
+					const sections: string[] = [];
+					const pairs = await runTarget(payload.task, refs, ref => loader.load(ref), token, () => token, async (id, request) => {
+						if (request.kind === 'readFormParts') { sections.push(...request.selection.select.map(part => part.section)); }
+						return structuredClone(await (dataRequest(target.sourceKind, request)
+							? session.request(id, request) : host.request(request, token, token, id)));
+					});
+					assert.deepEqual(sections.sort(), ['bindings', 'dataPaths']);
+					const receipt = await session.finish(pairs.map(usage));
+					assert.deepEqual(receipt.proofs.map(proof => proof.error), [undefined, undefined]);
+					for (const pair of pairs) {
+						assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+						assert.ok(pair.usedInputs.includes('target'));
+					}
+					return pairs;
+				} finally { session.dispose(); }
+			}
+			for (const [index, belonging] of ['Own', 'Adopted'].entries()) {
+				const name = belonging + 'Form';
+				await write('CommonForm', name, index + 2, '', `<FormType>Managed</FormType><ObjectBelonging>${belonging}</ObjectBelonging>`);
+				const file = await e.write(`extension/CommonForms/${name}/Ext/Form.xml`, body);
+				const { targets, errors } = await provider.enumerate(e.project, { files: [fileUri(file)] }, token);
+				assert.deepEqual(errors, []);
+				assert.equal(targets.length, 1);
+				const callsBefore = reads.calls.length;
+				const pairs = await run(targets[0]);
+				assert.deepEqual(reads.calls.slice(callsBefore), ['cf-form-content-get', 'cf-md-object-get']);
+				assert.equal(reads.belonging.at(-1), belonging);
+				assert.deepEqual(pairs.map(pair => pair.issues.length), belonging === 'Own' ? [2, 1] : [0, 0]);
+				if (belonging === 'Adopted') {
+					assert.ok(pairs.every(pair => pair.unchecked?.some(reason => reason.code === 'form-fact-unknown')));
+				}
+				const repeated = await run(targets[0]);
+				assert.deepEqual(repeated.map(pair => [pair.issues, pair.unchecked]), pairs.map(pair => [pair.issues, pair.unchecked]));
+				assert.equal(reads.calls.length, callsBefore + 2, 'Новая операция на том же входе использует общий кэш');
+			}
+		} finally {
+			await reads.stop('now');
+			reads.dispose();
+			await e.cleanup();
+		}
+	});
 });

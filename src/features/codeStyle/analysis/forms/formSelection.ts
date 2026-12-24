@@ -138,7 +138,7 @@ export function selectFormParts(
 			for (const row of model.records(p.section)) {
 				check();
 				const { source, ...identity } = row;
-				const type = p.section === 'attributes' ? typeDescription(source.type) : undefined;
+				const type = p.section === 'attributes' && p.filter?.types ? typeDescription(source.type) : undefined;
 				if (
 					!pass(p, {
 						keys: row.key,
@@ -158,7 +158,7 @@ export function selectFormParts(
 				for (const field of p.fields ?? formFields[p.section]) {
 					let v: unknown = source[field];
 					if (field === 'types') {
-						v = source.type === undefined ? undefined : typeDescription(source.type);
+						v = source.type === undefined ? undefined : (type ?? typeDescription(source.type));
 					} else if (field === 'commandRef') {
 						v = objectMap(source.properties) ? source.properties.CommandName : undefined;
 					} else if (field === 'keyParameter') {

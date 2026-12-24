@@ -40,7 +40,7 @@ export async function resolveBinding(
 			? result('unknown', 'Команда или привязка может изменяться программно.')
 			: result('missing');
 	}
-	if (guid.test(ref)) {
+	if (guid.test(ref) || (e.bindingKind === 'event' && guid.test(e.eventName ?? ''))) {
 		return result('ignored');
 	}
 	if (!staticName.test(ref)) {

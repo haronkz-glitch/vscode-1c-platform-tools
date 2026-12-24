@@ -144,6 +144,14 @@ suite('Task 97: общие факты форм и два встроенных п
 		assert.ok(part.section === 'bindings');
 		assert.deepEqual(part.records.map((fact) => fact.status), ['ignored', 'unknown']);
 	});
+	test('GUID в имени события не доказывает, что обработчик должен быть в модуле', async () => {
+		const ctx = consumer(model({
+			events: [{ name: 'A0EB2081-DCEE-49A9-9884-8CBB264C672D', handler: 'НеизвестнаяПроцедура' }],
+		}));
+		const result = await checkRule(formCommandHandlerBindingRule, ctx);
+		assert.equal(result.issues.length, 0);
+		assert.equal(ctx.modules, 0);
+	});
 	test('Непредставимое имя связи не считается пустым корректным значением', async () => {
 		const ctx = consumer(
 			model({

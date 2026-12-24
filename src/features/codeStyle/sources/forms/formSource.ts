@@ -33,9 +33,16 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 		const fail = (source: SourceRef, file: string, error: unknown) => {
 			errors.push({ code: 'formEnumerate', projectKey: project.key, sourceKey: source.key, path: file, message: String(error) });
 		};
+		const unsupported = (source: SourceRef) => {
+			if (unsupportedSourceKeys.includes(source.key)) { return; }
+			unsupportedSourceKeys.push(source.key);
+			errors.push({ code: 'unsupportedSource', projectKey: project.key, sourceKey: source.key,
+				path: source.entry, message: 'Проверка форм внешних обработок и отчётов не поддерживается.' });
+		};
 		const add = async (file: string, requested?: string) => {
 			const ref = paths.resolve(file), source = ref.source;
 			if (!source || filter && !filter.has(source.key) || ref.excluded || token.isCancellationRequested) { return; }
+			if (!formEnabledRoot(source)) { unsupported(source); return; }
 			const location = formAt(source, file);
 			if (location?.role !== 'content') { return; }
 			const targetKey = targetKeyOfPathKey(source, this.kind, ref.key);
@@ -79,9 +86,6 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 				}
 			} catch (error) { fail(source, directory, error); }
 		}
-		for (const source of roots) {
-			if (!formEnabledRoot(source)) { unsupportedSourceKeys.push(source.key); }
-		}
 		if (partial) {
 			for (const uri of selection.files ?? []) {
 				const file = selection.resolved?.get(uri)?.file ?? filePath(uri, true);
@@ -94,7 +98,8 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 		} else {
 			for (const source of roots) {
 				const root = paths.resolve(source.root);
-				if (!formEnabledRoot(source) || root.excluded || root.source?.key !== source.key || token.isCancellationRequested) { continue; }
+				if (root.excluded || root.source?.key !== source.key || token.isCancellationRequested) { continue; }
+				if (!formEnabledRoot(source)) { unsupported(source); continue; }
 				try { await configurationVersion(source); }
 				catch (error) { fail(source, source.entry, error); continue; }
 				await walk(source, source.root, []);

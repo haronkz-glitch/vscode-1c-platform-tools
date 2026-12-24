@@ -5,8 +5,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { analyzeFormParts } from '../../features/codeStyle/analysis/forms/analyzeForm';
 import { createFormModel } from '../../features/codeStyle/analysis/forms/formModel';
 import type { StructuralReply } from '../../features/codeStyle/contracts/form';
+import type { MetadataApi } from '../../features/codeStyle/contracts/metadata';
 import { selectFormParts } from '../../features/codeStyle/analysis/forms/formSelection';
 import { normalizeFormSelection } from '../../features/codeStyle/analysis/forms/selection';
 
@@ -25,9 +27,10 @@ suite('Task 97: сохранённые Designer/EDT файлы и настоящ
 					...(format === 'designer' && {schemaVersion: 'V2_21'})}));
 				const { stdout } = await exec(process.env.MD_SPARROW_JAVA || 'java', ['-jar', jar, 'read-json', '--params', paramsPath]);
 				const model = createFormModel(JSON.parse(stdout), true);
-				const sections = selectFormParts(model, normalizeFormSelection({select:[
+				const parts = selectFormParts(model, normalizeFormSelection({select:[
 					{section:'items'}, {section:'attributes'}, {section:'commands'}, {section:'events'}, {section:'dataPaths'},
-				]}), () => {}).parts;
+				]}), () => {});
+				const sections = parts.parts;
 				const items = sections.find((p): p is StructuralReply => p.section==='items');
 				const attributes = sections.find((p): p is StructuralReply => p.section==='attributes');
 				const commands = sections.find((p): p is StructuralReply => p.section==='commands');
@@ -42,6 +45,16 @@ suite('Task 97: сохранённые Designer/EDT файлы и настоящ
 				const list = attributes?.records.find(r=>r.name==='List');
 				assert.ok(list?.dynamicList, 'Не обещать dynamicList, если версия Java его не поставляет');
 				assert.ok(paths?.records.some(r=>r.rawPath==='Title' && r.rootFound));
+				const analysis = await analyzeFormParts(parts, { uri: formXml, sourceKey: format, targetKey: format,
+					version: 'fixture', format }, {
+					check: () => {}, metadata: {} as MetadataApi,
+					moduleFacts: async () => { throw new Error('Неполные колонки не требуют чтения модуля'); },
+				});
+				const reportedPaths = analysis.parts.find(p => p.section === 'dataPaths');
+				assert.equal(reportedPaths?.coverage.complete, false);
+				assert.deepEqual(reportedPaths?.records.filter(record => record.rawPath).map(record => [record.rawPath, record.state]), [
+					['Title', 'present'], ['Rows.Missing', 'unknown'], ['List.Missing', 'unknown'],
+				]);
 			} finally { await fs.rm(directory, {recursive:true,force:true}); }
 		});
 	}

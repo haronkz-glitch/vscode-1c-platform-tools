@@ -20,6 +20,7 @@ import * as inventory from '../../features/codeStyle/sources/metadata/metadataIn
 import * as host from '../../features/codeStyle/cache/hostCache';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import * as projection from '../../features/codeStyle/sources/metadata/composition/metadataMemberProjection';
+import * as formPaths from '../../features/codeStyle/sources/forms/formPaths';
 import * as layers from '../../features/codeStyle/sources/metadata/composition/metadataLayers';
 import * as rights from '../../features/codeStyle/sources/metadata/rights/roleRightsDto';
 import * as composition from '../../features/codeStyle/sources/metadata/composition/metadataComposition';
@@ -80,6 +81,7 @@ async function compositionSource(e: Environment, observe: typeof host | ReturnTy
 	const { MetadataComposition } = await loadSubject<typeof composition>('sources/metadata/composition/metadataComposition.ts', {
 		...dependencies, '../../../cache/hostCache': observe, '../../../../metadata/metadataObjectSectionProfiles': profiles,
 		'../queries/queryObjectKinds': kinds, '../../project/metadataObjectTypes': objectTypes,
+		'../../forms/formPaths': formPaths,
 		'./metadataMemberProjection': projection, './metadataLayers': layers,
 	});
 	let revision = 1, reads = 0;

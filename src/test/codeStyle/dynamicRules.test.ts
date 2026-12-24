@@ -1,3 +1,4 @@
+import * as formSource from '../../features/codeStyle/sources/forms/formSource';
 import * as formPaths from '../../features/codeStyle/sources/forms/formPaths';
 import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
@@ -187,6 +188,7 @@ suite('Code Style: динамическое управление правила�
 			vscode, './core/events': events, './core/ruleCatalog/ruleRegistry': { RuleRegistry }, './core/settings': settingsModule,
 			'./core/scanPlanner': planner, './execution/engine': { CodeStyleEngine }, './core/scheduler': { ScanScheduler },
 			'./core/issueStore': { IssueStore }, './sources/sourceRegistry': { SourceRegistry },
+			'./sources/forms/formSource': formSource,
 			'./sources/bsl/bslSource': { BslSourceProvider }, './sources/metadata/metadataSource': { MetadataSourceProvider },
 			'./sources/metadata/queries/queryMetadataSource': { QueryMetadataSource },
 			'./presentation/problemsPublisher': { CodeStyleProblemsPublisher }, './actions/registry': { ActionRegistry },
@@ -1364,8 +1366,8 @@ suite('Code Style: динамическое управление правила�
 	});
 	test('0014: ошибка поставщика устаревает вместе с последним правилом его вида', async () => {
 		await open();
-		const form = rule(id, { sourceKinds: ['form'] });
-		service.addUserRules([form, { ...form, id: 'neighbor' }]);
+		const query = rule(id, { sourceKinds: ['query'] });
+		service.addUserRules([query, { ...query, id: 'neighbor' }]);
 		const run = await service.scanProject(a.root);
 		assert.deepEqual(run.errors.map(e => e.code), ['unsupportedSourceKind']);
 		await service.updateUserRule(checker('BSL'));

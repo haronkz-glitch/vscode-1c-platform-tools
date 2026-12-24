@@ -22,6 +22,9 @@ export function scanOutcome(pairs: readonly PairResult[], errors: readonly CodeS
 	else if (staleOnly) { status = 'stale'; }
 	else if (gitStatus) { status = gitStatus; }
 	else if (unsupported && inventoryCount === 0) { status = 'unsupported'; }
+	else if (!pairs.length && errors.length && errors.every(error => error.sourceKind === 'form' && error.code === 'unsupportedSource')) {
+		status = 'unsupported';
+	}
 	else if (missing > 0 && checkedTargets === 0) { status = 'unsupported'; }
 	else if (finished && allSkipped) { status = 'noApplicableRules'; }
 	else if (pairs.some((pair) => pair.status === 'unsupported') &&
