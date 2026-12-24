@@ -119,7 +119,7 @@ export class DataSession {
 				throw new SourceDataError('workerFailed', 'Не подтверждена версия правила.');
 			}
 			const pair: WorkerPair = { ...usage, issues: [], sourceVersion: '', usedRelatedUris: [],
-				usedInputs: target.sourceKind === 'metadata' ? usage.usedInputs : [] };
+				usedInputs: (target.sourceKind === 'metadata' || target.sourceKind === 'form') ? usage.usedInputs : [] };
 			const proof: Proof = { usage, dependencies: [], projections: [], retryInputs: [] };
 			try {
 				if (usage.status === 'completed' || usage.status === 'skipped') {

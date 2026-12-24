@@ -1,3 +1,6 @@
+import { selectFormParts } from '../analysis/forms/formSelection';
+import type { FormContentModel } from '../analysis/forms/formModel';
+import { checkCancellation } from '../core/sourceError';
 import { KnownReads } from './knownReads';
 import type { RetryInput } from '../core/store/contracts';
 import type { QueryTableSchema } from '../analysis/sdbl/queryTableSchema';
@@ -53,6 +56,9 @@ export class TargetSources {
 	private readonly inputs: TargetInputs;
 	private configurationRead?: ConfigurationRead;
 	private detail?: Promise<TargetSnapshot>;
+	private formModel?: Promise<FormContentModel>;
+	private formStructure?: { readonly inputs: InputGroup; readonly ready: Promise<void> };
+	private readonly formUsers = new Set<string>();
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
 	private readonly rights = createCache<string, { group: InputGroup; result: Promise<RoleRightsRead> }>();
 	private readonly requested = createCache<string, Set<string>>(() => new Set());
@@ -290,6 +296,27 @@ export class TargetSources {
 				case 'readKnownBatch':
 					return await (this.knownReads ??= new KnownReads()).run(req.items, token,
 						item => resource(() => this.request(item, token, runToken, ruleId) as Promise<KnownReadValue>));
+				case 'readFormParts': {
+					const form = this.target.form;
+					if (this.target.sourceKind !== 'form' || !form || !this.provider.readFormModel || !ruleId) {
+						throw new SourceDataError('unsupportedSource', 'Нет источника содержимого формы.');
+					}
+					this.formUsers.add(ruleId);
+					if (!this.formStructure) {
+						const inputs = new InputGroup(this.inputs), version = inputs.reader();
+						const ready = version(form.descriptorUri, { reason: 'direct' }).then(() => undefined, err => {
+							if ((err as NodeJS.ErrnoException).code !== 'ENOENT') { throw err; }
+						});
+						this.formStructure = { inputs, ready };
+					}
+					await this.formStructure.ready;
+					const [model] = await Promise.all([
+						this.formModel ??= this.provider.readFormModel(this.project, this.target, runToken),
+						this.read(runToken),
+					]);
+					checkCancellation(token);
+					return selectFormParts(model, req.selection, () => checkCancellation(token));
+				}
 				case 'readTarget': return await this.read(token);
 				case 'readCommonModuleFlags': return await (this.commonModuleFlags ??= this.readCommonModuleFlags(token));
 				case 'decodeBslTarget': {
@@ -404,6 +431,7 @@ export class TargetSources {
 		for (const uri of pair.usedRelatedUris) { used.add(uri, { reason: 'direct' }); }
 		for (const uri of this.missingRelated.peek(pair.ruleId) ?? []) { used.add(uri); }
 		const groups = new Set(this.metadataDependencies.get(pair.ruleId));
+		if (this.formStructure && this.formUsers.has(pair.ruleId)) { groups.add(this.formStructure.inputs); }
 		if (pair.usedCommonModuleFlags) {
 			if (!retry && !this.commonModuleFlags) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос флагов модуля.'); }
 			groups.add(this.flagInputs);

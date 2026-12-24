@@ -54,7 +54,7 @@ export class DataOperation {
 		rules.forEach((rule, i) => this.ids.set(rule.id, i + 1));
 		this.context = { operationId, runId, target, projectKey: project.key, flags: this.flags.buffer, rules, indices: [...this.ids.values()] };
 		client.register(this);
-		if (target.sourceKind === 'metadata') {
+		if (target.sourceKind === 'metadata' || target.sourceKind === 'form') {
 			this.gate = new Int32Array(new SharedArrayBuffer(4));
 			const shared = [...this.ids.keys()];
 			this.watched.set(facts.targetUri, shared);
@@ -185,7 +185,7 @@ export class DataOperation {
 		collectDataInputs(pair, this.receipt, this.admitted, this.prepared?.prefetched, projections, dependencies,
 			dep => this.facts.confirm(dep));
 		return { ...pair, usedCommonModuleFlags: undefined, usedMetadataReads: undefined, usedQueryReads: undefined,
-			usedRoleUris: undefined, usedInputs: this.admitted || this.context.target.sourceKind === 'metadata' ? [] : pair.usedInputs };
+			usedRoleUris: undefined, usedInputs: this.admitted || (this.context.target.sourceKind === 'metadata' || this.context.target.sourceKind === 'form') ? [] : pair.usedInputs };
 	}
 
 	retry(id: string) { return this.receipt?.proofs.find(item => item.usage.ruleId === id)?.retryInputs ?? []; }

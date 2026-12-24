@@ -35,7 +35,7 @@ export type Direct = (DispatchedAssignment & { type: 'refresh' }) |
 export type Slice = { version: string; complete: boolean; lists: Map<string, ListProjection | undefined>;
 	names: Map<string, readonly string[]>; keys: Map<string, readonly string[]> };
 export type Command =
-	| { type: 'enumerate'; key: string; selection: Omit<SourceSelection, 'resolved' | 'allowsTarget'>; changes?: SourceSelection['changes'] }
+	| { type: 'enumerate'; key: string; sourceKind?: 'metadata' | 'form'; selection: Omit<SourceSelection, 'resolved' | 'allowsTarget'>; changes?: SourceSelection['changes'] }
 	| { type: 'slice'; key: string; sourceKey: string; revision: number; version?: string; kinds?: readonly string[] }
 	| { type: 'prepare'; operation: Operation; refs: Ref[]; hostIndices: number[] }
 	| { type: 'hostRead'; operation: Operation; ruleId: string; request: SourceRequest }
@@ -70,5 +70,6 @@ export type Reply =
 	| { type: 'failed'; operationId: number; error: ErrorInfo };
 export function dataRequest(kind: string, request: SourceRequest) {
 	return request.kind !== 'decodeBslTarget' && request.kind !== 'resolveLocations' && request.kind !== 'readRelated' &&
-		(request.kind !== 'readTarget' || kind === 'metadata');
+		(request.kind !== 'readFormParts' || kind === 'form') &&
+		(request.kind !== 'readTarget' || kind === 'metadata' || kind === 'form');
 }

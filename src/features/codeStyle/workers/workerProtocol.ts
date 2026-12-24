@@ -1,3 +1,4 @@
+import { normalizeFormSelection, selectionNeedsRead } from '../analysis/forms/selection';
 import { isAbsolute } from 'node:path';
 import { completeIssue, validIssueLocation } from '../execution/completeIssue';
 import { validUnchecked } from '../execution/normalizeIssues';
@@ -134,6 +135,9 @@ function compactRef(value: unknown): boolean {
 
 export function validRequest(request: SourceRequest): boolean {
 	switch (request?.kind) {
+		case 'readFormParts':
+			try { return Object.keys(request).length === 2 && !!request.selection && selectionNeedsRead(normalizeFormSelection(request.selection)); }
+			catch { return false; }
 		case 'readKnownBatch': {
 			const { items } = request;
 			if (Object.keys(request).length !== 2 || !Array.isArray(items) || !items.length) { return false; }

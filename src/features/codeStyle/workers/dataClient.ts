@@ -265,10 +265,16 @@ export class DataClient implements SourceProvider {
 		this.send(message);
 	}
 
-	async enumerate(project: ProjectRef, selection: SourceSelection, token: Token) {
+	readonly formProvider: SourceProvider = {
+		kind: 'form',
+		enumerate: (project, selection, token) => this.enumerate(project, selection, token, 'form'),
+		read: () => this.read(),
+	};
+
+	async enumerate(project: ProjectRef, selection: SourceSelection, token: Token, sourceKind: 'metadata' | 'form' = 'metadata') {
 		this.project(project);
 		const { files, targetKeys, sourceKeys, changes } = selection;
-		const result = await this.call<SourceInventory>({ type: 'enumerate', key: project.key,
+		const result = await this.call<SourceInventory>({ type: 'enumerate', key: project.key, sourceKind,
 			selection: { files, targetKeys, sourceKeys }, changes }, token);
 		const inputs = sourceInputs(project);
 		for (const target of result.targets) {
