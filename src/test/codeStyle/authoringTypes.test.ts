@@ -158,6 +158,23 @@ const check = async (context) => {
 	const related = await context.readRelated('file:///x', { optional: true });
 	// @ts-expect-error файл может отсутствовать
 	related.text;
+	const naming = await context.analyzeBslNames({section:'variables', names:true, rhs:false});
+	if (naming.status === 'ready' && naming.section === 'variables') {
+		naming.declarations.map(d => d.kind);
+		// @ts-expect-error readonly
+		naming.assignments.pop();
+	}
+	await context.analyzeBslNames({section:'methods', kinds:['procedure'], regions:['private']});
+	const words = await context.analyzeWords(['Загрузка']);
+	if (words.status === 'ready') { words.records[0].partsOfSpeech.map(p => p.toLowerCase()); }
+	// @ts-expect-error invalid section
+	await context.analyzeBslNames({section:'all'});
+	// @ts-expect-error unknown region
+	await context.analyzeBslNames({section:'methods', regions:['unknown']});
+	// @ts-expect-error required flags
+	await context.analyzeBslNames({section:'variables', names:true});
+	// @ts-expect-error invalid member
+	await context.analyzeWords([123]);
 	const result = await context.analyzeBsl();
 	// @ts-expect-error модель доступна только после ready
 	result.model.tokens;

@@ -1,3 +1,4 @@
+import * as namingAnalysis from '../../features/codeStyle/ruleApi/targetNamingAnalysis';
 import { sourceCalls } from './sourceCalls';
 import { createHash } from 'node:crypto';
 import { completeIssue } from '../../features/codeStyle/execution/completeIssue';
@@ -129,7 +130,7 @@ suite('Code Style: общий контекст BSL', () => {
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
 			'../analysis/bsl/callFacts': callFacts, '../analysis/forms/callArguments': callArguments,
-			'../analysis/bsl/assignmentFacts': assignmentFacts, '../analysis/forms/assignmentSelection': assignmentSelection,
+			'../analysis/bsl/assignmentFacts': assignmentFacts, '../ruleApi/targetNamingAnalysis': namingAnalysis, '../analysis/forms/assignmentSelection': assignmentSelection,
 			'../analysis/forms/selection': selection,
 			'../analysis/forms/formSelection': formSelection,
 			'../analysis/forms/analyzeForm': analyzeForm,

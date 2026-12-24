@@ -123,6 +123,8 @@ suite('Code Style: пользовательское правило read-attribut
 			settings: { ...effective, category: 'performance', severity: 'error' },
 			read: async () => snapshot,
 			analyzeBsl: async () => analyzeBsl(snapshot, token),
+			analyzeBslNames: async () => assert.fail('Не запрошен анализ имён'),
+			analyzeWords: async () => assert.fail('Не запрошен словарь'),
 			analyzeQueries: async () => assert.fail('Правило запросило анализ запросов'),
 			analyzeQuerySemantics: async () => assert.fail('Правило запросило семантический анализ запросов'),
 			readConfiguration: async () => assert.fail('Тест предоставляет сведения через metadata'),

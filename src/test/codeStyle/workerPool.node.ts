@@ -1798,3 +1798,108 @@ test('a receipt cannot contradict the completed fallback response', { timeout: 1
 		await pool.dispose();
 	}
 });
+
+test('Task 104: real Compute worker, independent user scripts and packed Az dictionaries', { timeout: 30_000 }, async t => {
+	const pool = open(t, 1);
+	await pool.start();
+	const folder = await tempDir(t);
+	const ids = ['procedure-name-action','variable-parameter-naming'] as const;
+	const definitions: import('../../features/codeStyle/contracts/rule').RuleDefinition[] = [];
+	const bindings: ExecuteTarget['rules'][number][] = [];
+	// Derive script path from the worker distribution. The same test runs against an extracted VSIX.
+	const rulesRoot = path.resolve(path.dirname(workerEntry),'../../user-rules');
+	for (const id of ids) {
+		const script = path.join(folder,id+'.js');
+		await fs.copyFile(path.join(rulesRoot,id+'.js'),script);
+		const definition = exportedRule(require(script)).rule;
+		definitions.push(definition);
+		bindings.push({ ...ref,id,path:script,fingerprint:fingerprint(script),
+			settings:{...settings,options:Object.fromEntries(Object.entries(definition.options??{}).map(([key,o])=>[key,o.default]))} });
+	}
+	const readUri = pathToFileURL(path.join(folder,'CommonModules','Test','Ext','Module.bsl')).href;
+	const text = '#Region Private\nProcedure ЗагрузкаОстатков()\nПерем суммаДокумента;\nEndProcedure\n#EndRegion';
+	const assignment: ExecuteTarget = {
+		...task, targetUri:readUri, target:{...task.target,uri:readUri,sourceRoot:folder},
+		prefetched:{},rules:bindings,
+	};
+	for (const selected of [bindings.slice(0,1),bindings.slice(1),bindings]) {
+		let reads=0;
+		const result=await pool.execute({...assignment,rules:selected},never,()=>never,async (_,request)=>{
+			assert.equal(request.kind,'readTarget');
+			reads++;
+			return {...snapshot,uri:readUri,text};
+		});
+		completed(result,selected.map(()=>['target']));
+		assert.equal(reads,1);
+		assert.deepEqual(result.pairs.map(p=>[p.ruleId,p.issues.length]),selected.map(b=>[b.id,1]));
+		for(const pair of result.pairs) {
+			assert.equal(pair.issues[0].location.range.start.line,pair.ruleId===ids[0]?1:2);
+		}
+	}
+	const [variable] = (await pool.execute({...assignment,rules:[{...bindings[1],settings:{...bindings[1].settings,
+		options:{...bindings[1].settings.options,checkInitialCapital:false}}}]},never,()=>never,
+		async ()=>({...snapshot,uri:readUri,text}))).pairs;
+	assert.equal(variable.status,'completed',variable.error?.message ?? 'variable rule');
+	assert.deepEqual(variable.issues,[]);
+	const hostResult = await runTarget(assignment,bindings, binding => definitions.find(d=>d.id===binding.id)!,never,()=>never,unexpectedSource);
+	assert.deepEqual(hostResult.map(p=>[p.status,p.usedInputs]),[['skipped',[]],['skipped',[]]]);
+});
+
+test('Task 104: public naming API empty requests, strict arguments and shared filtered facts in Compute', { timeout: 30_000 }, async t => {
+	const pool=open(t,1);
+	await pool.start();
+	const folder=await tempDir(t);
+	const create=async (id:string, body:string) => {
+		const script=path.join(folder,id+'.cjs');
+		await fs.writeFile(script,
+			`const assert=require('node:assert/strict'); module.exports={...require(${JSON.stringify(fixture)}), id:'${id}',
+			requires:['analyzeBslNames','analyzeWords'], async check(ctx){${body}; return [];}};`);
+		return {...ref,id,path:script,fingerprint:fingerprint(script)};
+	};
+	const empty=await create('naming-empty',`
+		assert.deepEqual(await ctx.analyzeBslNames({section:'methods',kinds:[]}),{status:'ready',section:'methods',records:[]});
+		assert.deepEqual(await ctx.analyzeBslNames({section:'variables',names:false,rhs:false}),
+			{status:'ready',section:'variables',declarations:[],assignments:[]});
+		assert.deepEqual(await ctx.analyzeWords([]),{status:'ready',records:[]});`);
+	completed(await pool.execute({...task,rules:[empty]},never,()=>never,unexpectedSource),[[]]);
+	for(const [index,body] of [
+		"await ctx.analyzeBslNames({section:'unknown'})",
+		"await ctx.analyzeBslNames({section:'variables',names:true})",
+		"await ctx.analyzeBslNames({section:'methods',regions:['bad']})",
+		"await ctx.analyzeBslNames({section:'methods',kinds:[,]})",
+		"await ctx.analyzeBslNames({section:'methods',extra:true})",
+		"await ctx.analyzeWords([,])",
+		"await ctx.analyzeWords([42])",
+	].entries()){
+		const invalid=await create('naming-invalid-'+index,body);
+		const [pair]=(await pool.execute({...task,rules:[invalid]},never,()=>never,unexpectedSource)).pairs;
+		assert.equal(pair.status,'error');
+		assert.equal(pair.error?.code,'ruleCheckFailed');
+		assert.deepEqual(pair.usedInputs,[]);
+	}
+	const filtered=await create('naming-filtered',`
+		const a=await ctx.analyzeBslNames({section:'methods',regions:['private']});
+		const b=await ctx.analyzeBslNames({section:'methods',kinds:['procedure','procedure'],exported:false});
+		assert.equal(a.status,'ready'); assert.equal(a.records.length,1);
+		assert.strictEqual(a.records[0],b.records[0]); assert.ok(Object.isFrozen(a.records)); assert.ok(Object.isFrozen(a.records[0]));
+		assert.equal(a.records[0].firstWord,'Загрузка');
+		const v=await ctx.analyzeBslNames({section:'variables',names:true,rhs:true});
+		const onlyNames=await ctx.analyzeBslNames({section:'variables',names:true,rhs:false});
+		const onlyRhs=await ctx.analyzeBslNames({section:'variables',names:false,rhs:true});
+		assert.ok(v.assignments.length); assert.equal(onlyNames.assignments[0].rhsForm,undefined);
+		assert.equal(onlyNames.assignments[0].nameWords,undefined); assert.deepEqual(onlyRhs.declarations,[]);
+		assert.deepEqual(v.assignments[0].rhsForm,{kind:'constructor',name:'Массив'});
+		assert.strictEqual((await ctx.analyzeBslNames({section:'variables',names:true,rhs:true})).assignments,v.assignments);
+		const words=await ctx.analyzeWords(['Загрузка','загрузка','English']);
+		assert.equal(words.records[0].partsOfSpeech[0],'NOUN');
+		assert.equal(words.records[1].word,'загрузка'); assert.equal(words.records[2].status,'unknown');
+	`);
+	const neighbor=await create('naming-consumer',`const result=await ctx.analyzeBsl(); assert.equal(result.status,'ready');`);
+	const text='#Region Private\nProcedure ЗагрузкаОстатков()\nПерем Выборка;\nВыборка = Новый Массив;\nEndProcedure\n#EndRegion';
+	let reads=0;
+	const result=await pool.execute({...task,rules:[filtered,neighbor]},never,()=>never,async (_,req)=>{
+		assert.equal(req.kind,'readTarget'); reads++; return {...snapshot,text};
+	});
+	completed(result,[['target'],['target']]);
+	assert.equal(reads,1);
+});

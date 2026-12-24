@@ -23,6 +23,16 @@ fs.copyFileSync(path.join(path.dirname(treeSitterWasm), 'LICENSE'), path.join(sd
 fs.copyFileSync(path.join(sdblGrammar, 'tree-sitter-sdbl.wasm'), path.join(sdblResources, 'tree-sitter-sdbl.wasm'));
 fs.copyFileSync(path.join(sdblGrammar, 'LICENSE'), path.join(sdblResources, 'tree-sitter-sdbl.LICENSE'));
 
+const morphologySource = path.join(__dirname, 'src', 'features', 'codeStyle', 'analysis', 'morphology');
+const morphologyResources = path.join(__dirname, 'out', 'codeStyle', 'morphology');
+const azRoot = path.dirname(require.resolve('az/package.json'));
+fs.mkdirSync(morphologyResources, { recursive: true });
+fs.cpSync(path.join(azRoot, 'dicts'), path.join(morphologyResources, 'dicts'), { recursive: true });
+for (const notice of ['THIRD_PARTY_NOTICES.md', 'AZ-LICENSE', 'CC-BY-SA-3.0']) {
+	fs.copyFileSync(path.join(morphologySource, notice), path.join(morphologyResources, notice));
+}
+
+
 const srcTestDir = path.join(__dirname, 'src', 'test');
 const testEntryPoints = fs.existsSync(srcTestDir)
 	? fs.readdirSync(srcTestDir, { recursive: true })

@@ -1,3 +1,5 @@
+import type { AssignmentRhsForm, VariableAssignmentNameFact, VariableBinding, VariableDeclarationFact } from '../../contracts/bslNames';
+import { identifierWords } from './identifierWords';
 import type { RangeDto } from '../../contracts/diagnostics';
 import { createBranchTracker } from './branchTracker';
 import type { BslAnalysisResult, BslBody, BslToken } from './types';
@@ -40,7 +42,49 @@ const valueToken = (t: BslToken) => t.kind === 'word' || t.kind === 'string' || 
 const directive = (t: BslToken) => /^[#&]\s*([\p{L}\p{M}\p{N}_]+)/u.exec(t.text)?.[1].toLowerCase();
 
 /** Only a complete expression can prove its type. Paired brackets also distinguish a constructor from a chained call. */
-function expression(tokens: readonly BslToken[], start: number, end: number, check: () => void) {
+interface ExpressionFact {
+	readonly valid: boolean;
+	readonly type?: string;
+	readonly form?: AssignmentRhsForm;
+}
+
+/** Consume a complete ordinary access chain using the same balanced pairs as expression(). */
+function terminalForm(tokens: readonly BslToken[], start: number, end: number, pairs: ReadonlyMap<number, number>, check: () => void): AssignmentRhsForm | undefined {
+	if (!name(tokens[start]) || /^(?:новый|new|не|not|ждать|await)$/iu.test(tokens[start].text)) { return; }
+	let i = start + 1;
+	let plainPath: string[] | undefined = [tokens[start].text];
+	let form: AssignmentRhsForm | undefined;
+	if (tokens[i]?.text === '(') {
+		const close = pairs.get(i);
+		if (close === undefined) { return; }
+		i = close + 1; plainPath = undefined;
+	}
+	while (i < end) {
+		check();
+		if (tokens[i].text === '[') {
+			const close = pairs.get(i);
+			if (close === undefined || close === i + 1) { return; }
+			i = close + 1; plainPath = undefined; form = undefined;
+			continue;
+		}
+		if (tokens[i].text !== '.' || !name(tokens[i + 1])) { return; }
+		const member = tokens[i + 1].text;
+		i += 2;
+		if (tokens[i]?.text === '(') {
+			const close = pairs.get(i);
+			if (close === undefined) { return; }
+			form = { kind: 'terminalCall', name: member, hasArguments: close > i + 1,
+				...(plainPath?.length === 2 ? { directReceiverPath: [plainPath[0], plainPath[1]] as const } : {}) };
+			i = close + 1; plainPath = undefined;
+		} else {
+			form = { kind: 'terminalProperty', name: member };
+			plainPath?.push(member);
+		}
+	}
+	return i === end ? form : undefined;
+}
+
+function expression(tokens: readonly BslToken[], start: number, end: number, check: () => void, rhsForm = false, legacyTypes = true): ExpressionFact {
 	const pairs = new Map<number, number>(), stack: number[] = [];
 	if (start >= end) { return { valid: false }; }
 	for (let i = start; i < end; i++) {
@@ -72,24 +116,26 @@ function expression(tokens: readonly BslToken[], start: number, end: number, che
 	while (tokens[start]?.text === '(' && pairs.get(start) === end - 1) { start++; end--; }
 	if (start >= end) { return { valid: false }; }
 	const first = tokens[start];
-	if (end === start + 1) {
+	if (!legacyTypes && !rhsForm) { return { valid: true }; }
+	if (legacyTypes && end === start + 1) {
 		if (/^(?:истина|ложь|true|false)$/iu.test(first.text)) { return { valid: true, type: 'Boolean' }; }
 		if (first.kind === 'date' && /^'\d{4}(?:\d{2}){2,5}'$/u.test(first.text)) { return { valid: true, type: 'Date' }; }
 	}
-	if (first.kind === 'string' && tokens[end - 1].text.endsWith('"')
+	if (legacyTypes && first.kind === 'string' && tokens[end - 1].text.endsWith('"')
 		&& tokens.slice(start + 1, end).every(t => t.kind === 'string' && t.text.startsWith('|'))) {
 		return { valid: true, type: 'String' };
 	}
 	const n = start + Number(first.text === '-' || first.text === '+');
-	if (n < end && /^\d+$/u.test(tokens[n].text) && (end === n + 1 ||
+	if (legacyTypes && n < end && /^\d+$/u.test(tokens[n].text) && (end === n + 1 ||
 		(end === n + 3 && tokens[n + 1].text === '.' && /^\d+$/u.test(tokens[n + 2].text)))) {
 		return { valid: true, type: 'Number' };
 	}
 	if (/^(?:новый|new)$/iu.test(first.text) && name(tokens[start + 1])
 		&& (end === start + 2 || (tokens[start + 2]?.text === '(' && pairs.get(start + 2) === end - 1))) {
-		return { valid: true, type: constructors.get(lower(tokens[start + 1])) };
+		return { valid: true, ...(legacyTypes ? { type: constructors.get(lower(tokens[start + 1])) } : {}),
+			...(rhsForm ? { form: { kind: 'constructor', name: tokens[start + 1].text } as const } : {}) };
 	}
-	return { valid: true };
+	return { valid: true, ...(rhsForm ? { form: terminalForm(tokens, start, end, pairs, check) } : {}) };
 }
 
 interface Declaration { sides: number; uncertain: boolean }
@@ -102,14 +148,14 @@ interface Scope {
 function scope(context: Context, methodName?: string): Scope {
 	return { context, methodName, params: new Set(), variables: new Map() };
 }
-function methodParameters(s: Scope, ts: readonly BslToken[], start: number, end: number, check: () => void) {
+function methodParameters(s: Scope, ts: readonly BslToken[], start: number, end: number, check: () => void, observe?: (t: BslToken) => void) {
 	// Header already balanced by analyzeBsl. Commas inside a parameter's default expression are not delimiters.
 	let depth = 0, expectName = true;
 	for (let i = start; i < end; i++) {
 		check();
 		const t = ts[i];
 		if (!depth && expectName && name(t) && !/^(?:знач|val)$/iu.test(t.text)) {
-			s.params.add(lower(t)); expectName = false;
+			s.params.add(lower(t)); observe?.(t); expectName = false;
 		}
 		if (t.text === '(' || t.text === '[') { depth++; }
 		if (t.text === ')' || t.text === ']') { depth--; }
@@ -132,39 +178,117 @@ function explicit(p: Pending, module: Scope): Binding {
 	return p.context === 'unknown' ? 'unknown' : 'none';
 }
 
+interface NamingSelection { readonly names: boolean; readonly rhs: boolean }
+export type VariableNameFactsResult =
+	| { readonly status: 'ready'; readonly declarations: readonly VariableDeclarationFact[]; readonly assignments: readonly VariableAssignmentNameFact[] }
+	| { readonly status: 'skipped'; readonly reason: string };
+interface NamingScope {
+	key: string;
+	baseDepth: number;
+	noContext: boolean;
+	intercepted: boolean;
+	parameters: Set<string>;
+	variables: Map<string, boolean[]>;
+}
+function namingScope(key: string, baseDepth = 0, noContext = false, intercepted = false): NamingScope {
+	return { key, baseDepth, noContext, intercepted, parameters: new Set(), variables: new Map() };
+}
+interface NamingPending {
+	scope: NamingScope; token: BslToken; form?: AssignmentRhsForm;
+}
+const regularAnnotations = new Set([
+	...aliases.keys(), 'наклиентенасервере', 'atclientatserver',
+]);
+function binding(p: NamingPending, module: NamingScope): { owner: NamingScope; kind: VariableBinding } {
+	const k = lower(p.token);
+	if (p.scope.parameters.has(k)) { return { owner: p.scope, kind: 'parameter' }; }
+	for (const owner of p.scope === module ? [module] : [p.scope, module]) {
+		const defs = owner.variables.get(k);
+		if (!defs?.length) { continue; }
+		if (defs.length !== 1 || defs[0] || (owner === module && p.scope.noContext)) {
+			return { owner: p.scope, kind: 'unknown' };
+		}
+		return { owner, kind: owner === module ? 'module-variable' : 'local-variable' };
+	}
+	return { owner: p.scope, kind: 'none' };
+}
+function byPosition(a: { range: RangeDto }, b: { range: RangeDto }): number {
+	return a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character;
+}
+
 /** Lexical BSL facts, independent of the caller's rule. No file reads, form data, or new parse. */
 export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: () => void = () => {}): BslAssignmentFacts {
 	check();
 	if (!analysis || analysis.status !== 'ready') { return { complete: !analysis, assignments: [] }; }
+	return scanAssignments(analysis, check).legacy;
+}
+
+export function collectVariableNameFacts(analysis: BslAnalysisResult, selection: NamingSelection, check: () => void): VariableNameFactsResult {
+	check();
+	if (!selection.names && !selection.rhs) { return { status: 'ready', declarations: [], assignments: [] }; }
+	if (analysis.status !== 'ready') { return { status: 'skipped', reason: analysis.reason }; }
+	return scanAssignments(analysis, check, selection).naming!;
+}
+
+/** The two projections share statement boundaries, declarations and expression validation.
+ * The legacy form projection keeps its original side masks and its independent completeness status. */
+function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' }>, check: () => void, selection?: NamingSelection):
+	{ legacy: BslAssignmentFacts; naming?: VariableNameFactsResult } {
 	const { codeTokens: ts, bodies } = analysis.model;
 	const headers = new Map<BslToken, BslBody>(), ends = new Set<BslToken>();
 	for (const b of bodies) { check(); headers.set(b.headerStart, b); ends.add(b.boundary); }
 	const module = scope('unknown'), pending: Pending[] = [];
 	let current = module, start = 0, conditionDepth = 0, active = both, complete = true;
 	let annotation: Context | undefined, interrupted = false, depth = 0;
+	const nm = selection && namingScope('module'), namedPending: NamingPending[] = [], iterations: NamingPending[] = [];
+	const declarations: VariableDeclarationFact[] = [];
+	let lexical = nm, namingComplete = true, intercepted = false, noContext = false;
+	function observeDeclaration(t: BslToken, kind: VariableDeclarationFact['kind']) {
+		if (!lexical) { return; }
+		const k = lower(t);
+		if (kind === 'parameter') { lexical.parameters.add(k); }
+		else {
+			const defs = lexical.variables.get(k) ?? [];
+			defs.push(conditionDepth !== lexical.baseDepth);
+			lexical.variables.set(k, defs);
+		}
+		if (selection?.names) {
+			declarations.push({ scopeKey: lexical.key, name: t.text, range: t.range, kind,
+				interceptedParameter: kind === 'parameter' && lexical.intercepted });
+		}
+	}
 	// In file mode several compiler flags can be set together. Do not infer exclusivity from "Client"/"Server".
 	const track = createBranchTracker(both, flag =>
 		/^(?:тонкийклиент|thinclient|вебклиент|webclient)$/u.test(flag) ? [client, both] : undefined);
 	function consume(end: number) {
 		check();
 		const first = ts[start];
-		if (interrupted || end <= start || !first || !active) { return; }
+		if (interrupted || end <= start || !first || (!active && !selection)) { return; }
 		if (/^(?:перем|var)$/iu.test(first.text)) {
 			// Form module variables without a compilation directive are server variables.
 			const sides = active & mask(annotation ?? (current === module ? 'server' : current.context));
 			for (let i = start + 1; i < end; i++) {
 				check();
 				if ((i === start + 1 || ts[i - 1].text === ',') && name(ts[i])) {
-					const k = lower(ts[i]), defs = current.variables.get(k) ?? [];
-					defs.push({ sides, uncertain: !!conditionDepth || annotation === 'unknown' });
-					current.variables.set(k, defs);
+					observeDeclaration(ts[i], current === module ? 'module-variable' : 'local-variable');
+					if (active && !selection) {
+						const k = lower(ts[i]), defs = current.variables.get(k) ?? [];
+						defs.push({ sides, uncertain: !!conditionDepth || annotation === 'unknown' });
+						current.variables.set(k, defs);
+					}
 				}
 			}
 			return;
 		}
 		if (!name(first) || ts[start + 1]?.text !== '=') { return; }
-		const rhs = expression(ts, start + 2, end, check);
-		if (!rhs.valid) { complete = false; return; }
+		const rhs = expression(ts, start + 2, end, check, selection?.rhs, !selection);
+		if (!rhs.valid) {
+			if (active && !selection) { complete = false; }
+			if (selection) { namingComplete = false; }
+			return;
+		}
+		if (lexical) { namedPending.push({ scope: lexical, token: first, form: rhs.form }); }
+		if (selection || !active) { return; }
 		const sides = active & mask(current.context);
 		if (!sides) { return; }
 		let context = current.context;
@@ -178,7 +302,7 @@ export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: 
 		const t = ts[i], header = headers.get(t);
 		if (t?.text === ';' && depth > 0) {
 			// A separator in an unfinished call is not a new statement. Resume at the next reliable boundary.
-			interrupted = true; complete = false; continue;
+			interrupted = true; complete = false; namingComplete = false; continue;
 		}
 		if (!t || header || ends.has(t) || t.text === ';') {
 			consume(i); interrupted = false; depth = 0;
@@ -187,21 +311,34 @@ export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: 
 				while (ts[end] !== header.headerEnd) { check(); end++; }
 				if (header.kind === 'procedure' || header.kind === 'function') {
 					current = scope(annotation ?? 'server', header.name.text);
-					methodParameters(current, ts, i + 3, ts[end].keyword === 'export' ? end - 1 : end, check);
+					if (nm) {
+						const point = header.headerStart.range.start;
+						lexical = namingScope('method:' + point.line + ':' + point.character, conditionDepth, noContext, intercepted);
+					}
+					methodParameters(current, ts, i + 3, ts[end].keyword === 'export' ? end - 1 : end, check,
+						nm ? t => observeDeclaration(t, 'parameter') : undefined);
+				} else if (selection?.names && lexical && header.kind === 'for') {
+					const each = /^(?:каждого|each)$/iu.test(ts[i + 1]?.text ?? '');
+					const at = i + (each ? 2 : 1), candidate = ts[at];
+					if (name(candidate) && (each ? /^(?:из|in)$/iu.test(ts[at + 1]?.text ?? '') : ts[at + 1]?.text === '=')) {
+						iterations.push({ scope: lexical, token: candidate });
+					}
 				}
 				i = end; // header comparisons, loop variables, defaults never become assignments
-			} else if (t?.keyword === 'endprocedure' || t?.keyword === 'endfunction') { current = module; }
-			annotation = undefined; start = i + 1;
+			} else if (t?.keyword === 'endprocedure' || t?.keyword === 'endfunction') { current = module; lexical = nm; }
+			annotation = undefined; intercepted = false; noContext = false; start = i + 1;
 		} else if (t.kind === 'preprocessor' || t.kind === 'annotation') {
-			if (i !== start) { interrupted = true; complete = false; } // directive splits an expression, not a new statement
+			if (i !== start) { interrupted = true; complete = false; namingComplete = false; } // directive splits an expression, not a new statement
 			if (t.kind === 'preprocessor') {
 				const word = directive(t);
 				if (word === 'если' || word === 'if') { conditionDepth++; }
 				if (word === 'конецесли' || word === 'endif') { conditionDepth--; }
-				active = track(t);
+				if (!selection) { active = track(t); }
 				if (annotation !== undefined) { annotation = 'unknown'; }
 			} else {
-				const next = aliases.get(directive(t) ?? '') ?? 'unknown';
+				const tag = directive(t) ?? '';
+				const next = aliases.get(tag) ?? 'unknown';
+				if (selection) { intercepted ||= !regularAnnotations.has(tag); noContext ||= next === 'no-context'; }
 				annotation = annotation !== undefined && annotation !== next ? 'unknown' : next;
 			}
 			start = i + 1;
@@ -210,10 +347,31 @@ export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: 
 		} else if (t.text === '(' || t.text === '[') { depth++; }
 		else if (t.text === ')' || t.text === ']') { depth = Math.max(depth - 1, 0); }
 	}
-	return { complete, assignments: pending.map(p => {
+	const legacy = { complete, assignments: pending.map(p => {
 		check();
 		const { range, text } = p.lhs, explicitBinding = explicit(p, module);
 		return { key: 'assign:' + range.start.line + ':' + range.start.character, name: text, range,
 			methodName: p.scope.methodName, context: p.context, explicitBinding, rhsType: p.rhsType, rhsCertain: !!p.rhsType };
 	}) };
+	if (!nm || !selection) { return { legacy }; }
+	if (!namingComplete) { return { legacy, naming: { status: 'skipped', reason: 'incomplete' } }; }
+	// Bind after all declarations have been observed (including subsequent explicit declarations).
+	for (const p of iterations) {
+		check();
+		const { owner, kind } = binding(p, nm);
+		if (kind === 'unknown') { continue; }
+		declarations.push({ scopeKey: owner.key, name: p.token.text, range: p.token.range, kind:'iterator',
+			interceptedParameter: kind === 'parameter' && owner.intercepted });
+	}
+	declarations.sort(byPosition);
+	const assignments: VariableAssignmentNameFact[] = namedPending.map(p => {
+		check();
+		const { owner, kind } = binding(p, nm);
+		return {
+			scopeKey: owner.key, name: p.token.text, range: p.token.range, explicitBinding: kind,
+			interceptedParameter: kind === 'parameter' && owner.intercepted,
+			...(selection.rhs ? { nameWords: identifierWords(p.token.text), ...(p.form ? { rhsForm: p.form } : {}) } : {}),
+		};
+	});
+	return { legacy, naming: { status:'ready', declarations, assignments } };
 }
