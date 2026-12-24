@@ -32,8 +32,10 @@ import * as log from '../../shared/logger';
 import * as trust from '../../shared/workspaceTrust';
 import { effective, environment, token } from './helpers';
 
-/** Unchanged production import/worker classes, with just the tested release substituted in their shared validator. */
+/** Built-ins and the validator both use the version of the simulated release. */
 async function runtime(release: string) {
+	const registerRules = (registry: registries.RuleRegistry) =>
+		registry.registerBuiltins(builtin.builtinRules.map(rule => ({ ...rule, minPlatformToolsVersion: release })));
 	const validation = await loadSubject<typeof validator>('core/ruleCatalog/validateRule.ts', {
 		'../../contracts/diagnostics':diagnostics, '../../contracts/rule':contracts, '../../contracts/targets':targets,
 		'./ruleVersions':{...versions, PLATFORM_TOOLS_VERSION:release},
@@ -52,9 +54,9 @@ async function runtime(release: string) {
 	},{__filename});
 	const compute = await loadSubject<typeof workers>('workers/workerRules.ts', {
 		'node:module':nodeModule,'../core/ruleCatalog/ruleRegistry':catalog,'../core/sourceError':sourceError,
-		'../rules/registerRules':builtin,'../userRules/ruleModule':moduleBoundary,
+		'../rules/registerRules':{ registerRules },'../userRules/ruleModule':moduleBoundary,
 	},{__filename});
-	return {catalog,imports,compute};
+	return {catalog,imports,compute,registerRules};
 }
 const ids = ['form-data-by-value-to-server','form-dynamic-list-ref'] as const;
 suite('Task 102 A6: независимый импорт реальных пользовательских JS и допуск в Compute',()=>{
@@ -67,7 +69,7 @@ suite('Task 102 A6: независимый импорт реальных пол�
 				for (const id of ids) {
 					const directory=await fs.mkdtemp(path.join(os.tmpdir(),'task102-import-'));
 					const storage=new UserRuleStorage(vscode.Uri.file(directory));
-					const registry=new impl.catalog.RuleRegistry(); builtin.registerRules(registry);
+					const registry=new impl.catalog.RuleRegistry(); impl.registerRules(registry);
 					const worker=new impl.compute.WorkerRules();
 					const service = {
 						userRuleImportTarget:(name:string)=>registry.get(name),
