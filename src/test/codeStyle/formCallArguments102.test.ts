@@ -37,6 +37,7 @@ function services() {
 	const table = valueType(undefined, [{key:'table',name:'Sale.Lines',kind:'table',object:obj}]);
 	const metadata = {
 		resolveType: async d => {
+			if ('alternatives' in d || 'representation' in d) { throw Error('Ожидалось описание типа реквизита формы'); }
 			const type = await resolveValueType(d, lookup);
 			return { status:'ready', complete:type.complete, type };
 		},
@@ -116,6 +117,10 @@ suite('Task 102: общие факты фактических аргументо
 			const loop = await inspect(moduleText(header+'\nSave(Object);\nEndDo;'));
 			assert.equal(loop.records[0].typesComplete,false);
 		}
+		const repeated = await inspect(moduleText('D = New SpreadsheetDocument;\nSave(D);\nSave(D);'));
+		assert.deepEqual(repeated.records.map(r=>r.typesComplete),[true,true], 'Знач не заменяет переменную вызывающего');
+		const escaped = await inspect(moduleText('D = New SpreadsheetDocument;\nSave(Change(D), D);'),[{...baseFilter,calleeNames:['Save']}]);
+		assert.deepEqual(escaped.records.map(r=>r.typesComplete),[false,false], 'Предыдущий аргумент может изменить D по ссылке');
 		const variants = (await inspect(moduleText('Save(Mixed);\nSave(Both);\nSave(Opaque);'))).records;
 		assert.ok(variants[0].reason); assert.deepEqual(variants[0].typeNames,['FormDataCollection','String']);
 		assert.deepEqual(variants[1].typeNames,['FormDataCollection','FormDataTree']); assert.equal(variants[1].reason,undefined);

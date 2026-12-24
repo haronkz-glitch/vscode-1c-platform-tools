@@ -4,7 +4,7 @@ import type { BslAnalysisResult, BslBody, BslModel, BslToken } from './types';
 
 type Method = Extract<BslBody, { name: BslToken }>;
 export type Side = 'client' | 'server' | 'both' | 'unknown';
-export interface CallMethod { name: string; side: Side; noContext: boolean; exported: boolean; conditional: boolean }
+export interface CallMethod { name: string; side: Side; noContext: boolean; exported: boolean; conditional: boolean; byValue: ReadonlySet<number> }
 export type CallExpression = { type: 'unknown' } | { type: 'value'; name: string }
 	| { type: 'path'; root: string; steps: readonly ({ field: string } | { index: true })[] };
 export interface CallSite {
@@ -99,10 +99,12 @@ type Index = ReturnType<typeof indexModel>;
 function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	const { ts, pos, pairs, parent } = ix, from = pos.get(m.headerStart)!, head = pos.get(m.headerEnd)!, end = pos.get(m.boundary)!;
 	const declared = new Set<string>(), params = new Set<string>();
-	let nextName = true;
+	const byValue = new Set<number>();
+	let nextName = true, arg = 0;
 	for (let i = from + 3; i < head; i++) {
 		if (parent[i] !== from + 2) { continue; }
-		if (ts[i].text === ',') { nextName = true; }
+		if (ts[i].text === ',') { nextName = true; arg++; }
+		else if (nextName && /^(?:знач|val)$/iu.test(ts[i].text)) { byValue.add(arg); }
 		else if (nextName && identifier(ts[i]) && !/^(?:знач|val)$/iu.test(ts[i].text)) { params.add(lower(ts[i])); nextName = false; }
 	}
 	for (let i = head + 1; !signatureOnly && i < end; i++) {
@@ -116,7 +118,7 @@ function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	}
 	const [directive = ''] = annotations;
 	const mode = compileSide(annotations.length <= 1 ? directive : '?');
-	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: ix.condition[from] };
+	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: ix.condition[from], byValue };
 	return { method, params, declared, head, end, pairs };
 }
 const statementBoundary = (t?: BslToken) => !t || t.text === ';' || t.kind === 'preprocessor' || t.kind === 'annotation' ||
@@ -156,10 +158,12 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 	}
 	for (let i = 1; i < ts.length; i++) { nesting[i] += nesting[i - 1]; }
 	let complete = ix.complete;
-	for (const s of scopes) {
-		const { method, params, declared, head, end } = s;
+	for (const {method} of scopes) {
 		const key = method.name.toLowerCase(), defs = methods.get(key) ?? [];
 		defs.push(method); methods.set(key, defs);
+	}
+	for (const s of scopes) {
+		const { method, params, declared, head, end } = s;
 		const moduleNames = method.noContext ? noNames : moduleVars;
 		const writes = new Set<string>(), aliases = new Map<string, CallExpression>();
 		const invalidate = new Map<number, Set<string>>();
@@ -199,20 +203,25 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 			const shadowed = !!root && (writes.has(root) || params.has(root) || declared.has(root) || moduleNames.has(root));
 			const mode: Side = method.conditional || ix.condition[i] && (ix.active[i] === 3 || !(sideMask(method.side) & ix.active[i])) ? 'unknown'
 				: method.side === 'both' && ix.condition[i] ? (ix.active[i] === 1 ? 'client' : 'server') : method.side;
+			const target = dotted ? undefined : methods.get(lower(t));
+			const byValue = target?.length === 1 && !target[0].conditional ? target[0].byValue : undefined;
 			const args: CallSite['args'][number][] = [];
+			let earlierCall = false, currentHasCall = false;
 			let start = open + 1, index = 0;
 			for (let at = start; at <= close; at++) {
 				check();
-				if (at !== close && (ts[at].text !== ',' || parent[at] !== open)) { at = pairs.get(at) ?? at; continue; }
+				if (at !== close && (ts[at].text !== ',' || parent[at] !== open)) { if (ts[at].text === '(' && !newWord(ts[at - 1])) { currentHasCall = true; }
+					at = pairs.get(at) ?? at; continue; }
 				if (at > start) {
 					const raw = expression(ts, pairs, start, at);
-					args.push({ index, range: { start: ts[start].range.start, end: ts[at - 1].range.end }, expression: bound(raw) });
-					if (raw.type === 'path' && !raw.steps.length && aliases.has(raw.root.toLowerCase())) {
+					args.push({ index, range: { start: ts[start].range.start, end: ts[at - 1].range.end }, expression:
+						earlierCall && raw.type === 'path' && aliases.has(raw.root.toLowerCase()) ? unknown : bound(raw) });
+					if (raw.type === 'path' && !raw.steps.length && aliases.has(raw.root.toLowerCase()) && !byValue?.has(index)) {
 						const escapes = invalidate.get(close + 1) ?? new Set<string>();
 						escapes.add(raw.root.toLowerCase()); invalidate.set(close + 1, escapes);
 					}
 				}
-				index++; start = at + 1;
+				index++; start = at + 1; earlierCall ||= currentHasCall; currentHasCall = false;
 			}
 			if (args.length) {
 				const anchor = (receiver ?? t).range.start;

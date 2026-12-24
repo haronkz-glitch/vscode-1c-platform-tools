@@ -40,6 +40,7 @@ module.exports = {
 	documentation:
 		'Проверки относятся к сохранённой форме динамического списка. Поле данных проверяется и без визуальной таблицы. Проверка пользовательской видимости относится к общему значению, а не к правам конкретной роли. Наличие/работа печати не анализируются.',
 	changes: '1.0.0: независимые настройки проверок по секции dynamicListFields.',
+	/** @param {import('../docs/code-style-authoring/code-style').RuleContext<typeof options>} ctx */
 	async check(ctx) {
 		const {
 			checkPresence: presence,

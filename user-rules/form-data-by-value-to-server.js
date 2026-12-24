@@ -34,6 +34,7 @@ module.exports = {
 	documentation:
 		'Проверяется сохранённый модуль формы. Один вызов даёт не более одного замечания, на первом аргументе с подтверждённым типом данных формы. Скалярные значения и вызовы с контекстом не отмечаются.',
 	changes: '1.0.0: проверка по общей секции callArguments.',
+	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} ctx */
 	async check(ctx) {
 		ctx.checkCancellation();
 		const result = await ctx.analyzeForm({
