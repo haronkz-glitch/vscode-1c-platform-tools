@@ -112,11 +112,37 @@ suite('Task 97: общие факты форм и два встроенных п
 			return p.records.map((f) => f.status);
 		};
 		assert.deepEqual(await run('Команды.Добавить("Печать");'), ['unknown', 'missing', 'missing']);
-		assert.deepEqual(await run('Сервис.Настроить(Команды);'), ['unknown', 'unknown', 'missing']);
-		assert.deepEqual(await run('Сервис.Настроить(ЭтаФорма.Команды);'), ['unknown', 'unknown', 'missing']);
+		assert.deepEqual(await run('Сервис.Настроить(Команды);'), ['unknown', 'unknown', 'unknown']);
+		assert.deepEqual(await run('Сервис.Настроить(ЭтаФорма.Команды);'), ['unknown', 'unknown', 'unknown']);
 		assert.deepEqual(await run('Сервис.Настроить(ЭтаФорма);'), ['unknown', 'unknown', 'unknown']);
 		assert.deepEqual(await run('Function Отсутствует()\nEndFunction'), ['missing', 'missing', 'missing']);
 		assert.deepEqual(await run('Процедура Обрыв('), ['unknown', 'unknown', 'unknown']);
+	});
+	test('Передача коллекции команд не делает события элемента и самой формы неизвестными', async () => {
+		const form = model({
+			items: [{ name: 'D', type: 'InputField', events: [{ name: 'OnChange', handler: 'НетСобытия' }] }],
+			commands: [{ name: 'D', action: 'Отсутствует' }],
+			events: [{ name: 'BeforeOpen', handler: 'НетСобытияФормы' }],
+		});
+		const run = async (code: string) => {
+			const r = await consumer(form, code).analyzeForm({ select: [{ section: 'bindings' }] });
+			const part = r.parts[0];
+			assert.ok(part.section === 'bindings');
+			return Object.fromEntries(part.records.map((fact) => [fact.ownerKind, fact.status]));
+		};
+		assert.deepEqual(await run('Сервис.Настроить(ЭтаФорма.Команды);'), { command: 'unknown', item: 'missing', form: 'missing' });
+		assert.deepEqual(await run('Команды.D.Действие = "НовоеИмя";'), { command: 'unknown', item: 'missing', form: 'missing' });
+		assert.deepEqual(await run('Сервис.Настроить(Элементы);'), { command: 'missing', item: 'unknown', form: 'missing' });
+	});
+	test('Стандартные команды элемента не превращаются в неизвестные локальные привязки', async () => {
+		const form = model({ items: [
+			item('Штатная', 'Form.Item.КомпоновщикНастроекНастройкиОтбор.StandardCommand.AddFilterItem'),
+			item('Неизвестная', 'Form.Item.Нестандартное.НеподдерживаемоеИмя'),
+		] });
+		const r = await consumer(form).analyzeForm({ select: [{ section: 'bindings' }] });
+		const part = r.parts[0];
+		assert.ok(part.section === 'bindings');
+		assert.deepEqual(part.records.map((fact) => fact.status), ['ignored', 'unknown']);
 	});
 	test('Непредставимое имя связи не считается пустым корректным значением', async () => {
 		const ctx = consumer(

@@ -26,7 +26,7 @@ export async function resolveBinding(
 	if (e.bindingKind === 'localCommand') {
 		const local = /^Form\.Command\.([^.]+)$/iu.exec(ref);
 		if (!local || !staticName.test(local[1])) {
-			return /^(?:Form\.StandardCommand|StandardCommand|Object\.StandardCommand|CommonCommand)\./iu.test(ref)
+			return /^(?:Form\.StandardCommand|Form\.Item\.[^.]+\.StandardCommand|StandardCommand|Object\.StandardCommand|CommonCommand)\./iu.test(ref)
 				? result('ignored')
 				: result('unknown', 'Пространство имён команды не подтверждено.');
 		}
@@ -50,7 +50,7 @@ export async function resolveBinding(
 	if (m.hasProcedure(ref)) {
 		return result('present');
 	}
-	if (!e.closed || m.handlerCanChange(e.ownerName)) {
+	if (!e.closed || m.handlerCanChange(e.ownerKind, e.ownerName)) {
 		return result('unknown', 'Не исключён унаследованный или программный обработчик.');
 	}
 	return result('missing');

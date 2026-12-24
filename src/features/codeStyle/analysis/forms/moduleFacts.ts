@@ -1,3 +1,4 @@
+import type { FormBindingEvidence } from '../../contracts/form';
 import type { BslAnalysisResult, BslToken } from '../bsl/types';
 
 class AffectedNames {
@@ -18,7 +19,7 @@ export interface FormModuleFacts {
 	readonly complete: boolean;
 	hasProcedure(name: string): boolean;
 	commandCanChange(command: string, owner?: string): boolean;
-	handlerCanChange(owner?: string): boolean;
+	handlerCanChange(kind: FormBindingEvidence['ownerKind'], owner?: string): boolean;
 	pathCanChange(root: string, item?: string, rootMissing?: boolean): boolean;
 }
 const collections = {
@@ -48,6 +49,8 @@ export function formModuleFacts(analysis: BslAnalysisResult | undefined, check =
 		changesPath = new AffectedNames();
 	const commandLinks = new AffectedNames(),
 		handlers = new AffectedNames(),
+		commandHandlers = new AffectedNames(),
+		itemHandlers = new AffectedNames(),
 		attributes = new AffectedNames();
 	let opaqueForm = false;
 	const procedures = new Set<string>();
@@ -80,6 +83,11 @@ export function formModuleFacts(analysis: BslAnalysisResult | undefined, check =
 				(collections.items.has(word(i - 4)) || collections.commands.has(word(i - 4)))
 					? word(i - 2)
 					: undefined;
+			const affectedHandlers = owner && collections.commands.has(word(i - 4))
+				? commandHandlers
+				: owner && collections.items.has(word(i - 4))
+					? itemHandlers
+					: handlers;
 			if (next === '=') {
 				if (w === 'путькданным' || w === 'datapath') {
 					changesPath.add(owner);
@@ -88,11 +96,11 @@ export function formModuleFacts(analysis: BslAnalysisResult | undefined, check =
 					commandLinks.add(owner);
 				}
 				if (w === 'действие' || w === 'action') {
-					handlers.add(owner);
+					affectedHandlers.add(owner);
 				}
 			}
 			if ((w === 'установитьдействие' || w === 'setaction') && next === '(') {
-				handlers.add(owner);
+				affectedHandlers.add(owner);
 			}
 			if ((w === 'изменитьреквизиты' || w === 'changeattributes') && next === '(') {
 				attributes.add();
@@ -114,7 +122,12 @@ export function formModuleFacts(analysis: BslAnalysisResult | undefined, check =
 		hasProcedure: (name) => procedures.has(name.toLowerCase()),
 		commandCanChange: (name, owner) =>
 			!complete || opaqueForm || commands.has(name) || commandLinks.has(owner) || items.has(owner),
-		handlerCanChange: (owner) => !complete || opaqueForm || handlers.has(owner) || items.has(owner),
+		handlerCanChange: (kind, owner) =>
+			!complete ||
+			opaqueForm ||
+			handlers.has(owner) ||
+			(kind === 'command' && (commands.has(owner) || commandHandlers.has(owner))) ||
+			(kind === 'item' && (items.has(owner) || itemHandlers.has(owner))),
 		// Changing the form's attribute list can introduce a missing root, but cannot invent a member on a known metadata object.
 		pathCanChange: (root, item, rootMissing = true) =>
 			!complete ||
