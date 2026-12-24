@@ -142,7 +142,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		}
 	});
 
-	test('#97 A1/A5/A6: оба встроенных правила обновляют замечания после сохранения формы и модуля', async function () {
+	test('#97 A1/A5/A6: привязки и пути данных обновляются после сохранения формы и модуля', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); return; }
 		this.timeout(30_000);
@@ -180,6 +180,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await refreshProjects();
 			const current = service = new CodeStyleService(contextFor(root));
 			await current['events']['projects'].ready;
+			await current.updateRuleSelection(root, [{
+				ruleIds: builtinRules.map(rule => rule.id).filter(id => !ids.includes(id)), enabled: false,
+			}]);
 			const read = async (expected: readonly string[]) => {
 				const snapshot = await current.readIssueSnapshot(key);
 				assert.equal(snapshot.status, 'ready', JSON.stringify(snapshot));
@@ -410,6 +413,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			loader = new UserRuleLoader(new UserRuleStorage(globalStorageUri), current);
 			const script = vscode.Uri.file(fixturePath('../../../user-rules', id + '.js'));
 			assert.equal((await loader.importScript(script)).status, 'added');
+			// Включение scanOnSave запускает все активные правила проекта до проверки перезапуска Store.
+			await current.updateRuleSelection(root, [{ ruleIds: builtinRules.map(rule => rule.id), enabled: false }]);
 			await current.updateRuleSettings(root, [{ ruleId: id, patch: { severity: 'hint' } }]);
 			const configured = deferred<void>();
 			const usesSave = () => current['events'].knownProject(projectKey)?.settings?.scanOnSave;
@@ -667,6 +672,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 				const result = await service.readIssueSnapshot(key);
 				assert.equal(result.status, 'ready', JSON.stringify(result));
 			};
+			// При scanOnSave регистрация проекта уже запускает начальную проверку.
+			await service['events']['projects'].ready;
+			await read();
 			const baseline = await service.scanProject(root);
 			assert.equal(baseline.status, 'completed', JSON.stringify(baseline));
 			assert.equal(await state('valid'), 'valid');

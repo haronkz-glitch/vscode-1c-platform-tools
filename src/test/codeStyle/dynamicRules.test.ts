@@ -396,12 +396,22 @@ suite('Code Style: динамическое управление правила�
 		assert.equal(read(a.root).settings?.rules[id].configuredEnabled, false);
 	});
 
+	async function waitForScans(timeout: number) {
+		const deadline = Date.now() + timeout;
+		while (service['scheduler'].hasWork(a.project.key) && Date.now() < deadline) {
+			await new Promise(resolve => setTimeout(resolve, 20));
+		}
+		assert.equal(service['scheduler'].hasWork(a.project.key), false, 'Настройки не завершили проверку');
+	}
+
 	test('#96 A7: серия настроек и ручная проверка дают одинаковые пары и замечания', async function () {
 		this.timeout(15_000);
 		automatic = true;
 		const diagnostic = rule('finding', { check: ctx => [finding(ctx.target.uri, 'Замечание')] });
 		const empty = rule('empty', { check: () => [] });
 		await open(diagnostic, empty);
+		// Стартовый проход может завершиться позже проверки, вызванной переключением правила.
+		await waitForScans(10_000);
 		const initial = await service.scanProject(a.root);
 		assert.equal(initial.status, 'completed', JSON.stringify(initial.errors));
 		const automaticRuns: import('../../features/codeStyle/core/types').ScanResult[] = [];
@@ -409,11 +419,7 @@ suite('Code Style: динамическое управление правила�
 		for (const enabled of [false, true]) {
 			await service.updateRuleSelection(a.root, [{ ruleIds: ['finding'], enabled }]);
 		}
-		const deadline = Date.now() + 10_000;
-		while (service['scheduler'].hasWork(a.project.key) && Date.now() < deadline) {
-			await new Promise(resolve => setTimeout(resolve, 20));
-		}
-		assert.equal(service['scheduler'].hasWork(a.project.key), false, 'Настройки не завершили проверку');
+		await waitForScans(10_000);
 		subscription.dispose();
 		const last = automaticRuns.at(-1);
 		assert.ok(last, 'Нет результата автоматической проверки');
@@ -444,29 +450,22 @@ suite('Code Style: динамическое управление правила�
 		const calls: string[] = [];
 		const definitions = ['rule-a', 'rule-b', 'rule-c'].map(id => rule(id, { check: () => { calls.push(id); return []; } }));
 		await open(...definitions);
-		const wait = async () => {
-			const deadline = Date.now() + 5000;
-			while (service['scheduler'].hasWork(a.project.key) && Date.now() < deadline) {
-				await new Promise(resolve => setTimeout(resolve, 20));
-			}
-			assert.equal(service['scheduler'].hasWork(a.project.key), false);
-		};
-		await wait();
+		await waitForScans(5000);
 		calls.length = 0;
 		const inventory = mock.method(BslSourceProvider.prototype, 'enumerateBatches');
 		try {
 			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-a'], enabled: true }]);
 			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-b'], enabled: true }]);
-			await wait();
+			await waitForScans(5000);
 			assert.deepEqual(calls.sort(), ['rule-a', 'rule-b']);
 			assert.equal(inventory.mock.callCount(), 1);
 			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-a', 'rule-b'], enabled: false }]);
-			await wait();
+			await waitForScans(5000);
 			calls.length = 0;
 			inventory.mock.resetCalls();
 			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-a'], enabled: true }]);
 			await service.updateRuleSelection(a.root, [{ ruleIds: ['rule-a'], enabled: false }]);
-			await wait();
+			await waitForScans(5000);
 			assert.deepEqual(calls, []);
 			assert.equal(inventory.mock.callCount(), 0);
 		} finally { inventory.mock.restore(); }
@@ -497,25 +496,18 @@ suite('Code Style: динамическое управление правила�
 		await projects.ready;
 		assert.ok(projects.known.get(a.project.key)?.watchers, 'Нет наблюдения за исходной проверкой');
 		assert.ok(settingsObservation.settingsObservation(a.project, true).target(a.target.uri), 'Цель исключена из наблюдения');
-		const wait = async () => {
-			const deadline = Date.now() + 10_000;
-			while (service['scheduler'].hasWork(a.project.key) && Date.now() < deadline) {
-				await new Promise(resolve => setTimeout(resolve, 20));
-			}
-			assert.equal(service['scheduler'].hasWork(a.project.key), false);
-		};
-		await wait();
+		await waitForScans(10_000);
 		const initial = await service.scanProject(a.root);
 		assert.equal(initial.status, 'completed', JSON.stringify(initial.errors));
 		await service.updateRuleSelection(a.root, [{ ruleIds: ['worker-a'], enabled: false }]);
-		await wait();
+		await waitForScans(10_000);
 		assert.ok(projects.known.get(a.project.key)?.watchers, 'Наблюдение утрачено при OFF');
 		await fs.writeFile(log, '');
 		const dispatcher = service['pool'].dispatcher!;
 		const send = mock.method(dispatcher, 'send');
 		try {
 			await service.updateRuleSelection(a.root, [{ ruleIds: ['worker-a', 'worker-b'], enabled: true }]);
-			await wait();
+			await waitForScans(10_000);
 			assert.deepEqual((await fs.readFile(log, 'utf8')).trim().split('\n'), ['worker-b']);
 			const bindings = send.mock.calls.map(call => call.arguments[0]).filter(message => message.type === 'bind');
 			assert.deepEqual(bindings.flatMap(message => message.type === 'bind' ? message.ids : []), ['worker-b']);
@@ -572,25 +564,18 @@ suite('Code Style: динамическое управление правила�
 		automatic = true;
 		await fs.writeFile(log, '');
 		await service.updateRuleSelection(a.root, [{ ruleIds: [definition.id], enabled: true }]);
-		const wait = async () => {
-			const deadline = Date.now() + 20_000;
-			while (service['scheduler'].hasWork(a.project.key) && Date.now() < deadline) {
-				await new Promise(resolve => setTimeout(resolve, 20));
-			}
-			assert.equal(service['scheduler'].hasWork(a.project.key), false);
-		};
-		await wait();
+		await waitForScans(20_000);
 		const calls = (await fs.readFile(log, 'utf8')).trim().split('\n');
 		assert.equal(calls.length, 40);
 		assert.deepEqual(new Set(calls.map(identity.canonicalFileUri)), new Set(files.slice(60).map(identity.canonicalFileUri)));
 		assert.equal((await service.getIssues({ projectKey: a.project.key, status: 'current' })).pairStates.length, 100);
 		await service.updateRuleSelection(a.root, [{ ruleIds: [definition.id], enabled: false }]);
-		await wait();
+		await waitForScans(20_000);
 		await fs.writeFile(log, '');
 		const inventory = mock.method(BslSourceProvider.prototype, 'enumerateBatches');
 		try {
 			await service.updateRuleSelection(a.root, [{ ruleIds: [definition.id], enabled: true }]);
-			await wait();
+			await waitForScans(20_000);
 			assert.equal(await fs.readFile(log, 'utf8'), '');
 			assert.equal(inventory.mock.callCount(), 0);
 			assert.equal((await service.getIssues({ projectKey: a.project.key, status: 'current' })).pairStates.length, 100);
