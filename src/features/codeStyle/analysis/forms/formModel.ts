@@ -33,7 +33,7 @@ export interface FormContentModel {
 	readonly own: boolean;
 	records(section: StructSection): readonly Row[];
 	complete(section: StructSection): boolean;
-	bindingCandidates(check: () => void): Iterable<FormBindingEvidence>;
+	bindingCandidates(check: () => void, kinds?: readonly string[]): Iterable<FormBindingEvidence>;
 	pathEvidence(item: Row): FormPathEvidence;
 }
 /** Raw Java model stays in Data. Section indexes are private, lazy and scoped to this one snapshot. */
@@ -137,14 +137,14 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 		records(section);
 		return own && !invalid.has(section);
 	};
-	function* bindingCandidates(check: () => void): Iterable<FormBindingEvidence> {
-		commandIndex ??= index(records('commands'));
-		for (const item of records('items')) {
+	function* bindingCandidates(check: () => void, kinds?: readonly string[]): Iterable<FormBindingEvidence> {
+		const selected=(kind:string)=>kinds===undefined||kinds.includes(kind);
+		for (const item of selected('localCommand') ? records('items') : []) {
 			check();
 			const value = obj(item.source.properties).CommandName;
 			const ref = names(value);
 			const unknown =
-				(value != null && ref === undefined) ||
+				(value !== null && value !== undefined && ref === undefined) ||
 				Object.hasOwn(obj(item.source.structuredProperties), 'CommandName') ||
 				(!objectMap(item.source.properties) && lower(item.type) === 'button');
 			if (!ref && !unknown) {
@@ -162,13 +162,13 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 				reference: ref ?? '',
 				...(unknown && !ref && { referenceUnknown: true }),
 				closed: complete('commands'),
-				...(m && { targetPresent: commandIndex.has(lower(m[1])) }),
+				...(m && { targetPresent: (commandIndex ??= index(records('commands'))).has(lower(m[1])) }),
 			};
 		}
-		for (const cmd of records('commands')) {
+		for (const cmd of selected('action') ? records('commands') : []) {
 			check();
 			const action = names(cmd.source.action);
-			if (!action && (cmd.source.action == null || cmd.source.action === '')) {
+			if (!action && (cmd.source.action === undefined || cmd.source.action === null || cmd.source.action === '')) {
 				continue;
 			}
 			const key = cmd.key + ':action';
@@ -184,10 +184,10 @@ export function createFormModel(raw: unknown, own: boolean): FormContentModel {
 				closed: own,
 			};
 		}
-		for (const event of records('events')) {
+		for (const event of selected('event') ? records('events') : []) {
 			check();
 			const ref = names(event.source.handler);
-			if (!ref && (event.source.handler == null || event.source.handler === '')) {
+			if (!ref && (event.source.handler === undefined || event.source.handler === null || event.source.handler === '')) {
 				continue;
 			}
 			yield {

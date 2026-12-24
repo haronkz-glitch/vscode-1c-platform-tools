@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 26431)
-Total output lines: 1811
-
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
@@ -764,7 +761,319 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal(initial.error?.code, 'resultsUnavailable');
 			assert.equal(states.length, 0);
 			// The service starts after creation; also deliver the reader's first dependency before the baseline.
-			const release = service['sto…4431 tokens truncated…(scope)).complete, true);
+			const release = service['store'].retainInput(key, canonicalFileUri(related.toString()));
+			try { await Promise.all([file, skip, related].map(uri => observeBsl(service!, uri, true))); }
+			finally { release(); }
+			const partial = await service.scanFiles(root, [file.toString()]);
+			assert.equal(partial.status, 'completed', JSON.stringify(partial));
+			assert.equal(await code(), 'resultsUnavailable');
+			const full = await service.scanProject(root);
+			assert.equal(full.status, 'completed', JSON.stringify(full));
+			const baseline = await ready();
+			assert.equal(baseline.issues.length, 1);
+			await service['events']['changedFile'](skip, true);
+			assert.equal((await ready()).revision, baseline.revision);
+			assert.equal((await service.scanProject(other)).status, 'noApplicableRules');
+			assert.equal((await ready(otherKey)).issues.length, 0);
+			assert.equal((await ready()).revision, baseline.revision);
+
+			for (let index = 0; index < 102; index++) {
+				const processed = await service.scanFiles(root, [file.toString()], [id]);
+				assert.equal(processed.status, 'completed');
+			}
+			assert.ok(!(await service.getScanState({ projectKey: key })).scans.some(scan => scan.requested.mode === 'full'));
+			assert.deepEqual((await ready()).issues.map(issue => issue.id), baseline.issues.map(issue => issue.id));
+
+			await save(0, true);
+			const current = await ready();
+			await ready(otherKey);
+			const before = states.length;
+			const unchanged = { action: 'setRules', changes: [{ ruleIds: [id], enabled: true }] };
+			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
+			const observed = await ready();
+			await service['events']['changedFile'](file);
+			notifyProjectLayoutChanged({ projects: false }, [file.fsPath]);
+			assert.equal((await ready()).revision, observed.revision);
+			assert.equal(states.length, before);
+			assert.equal(current.revision, observed.revision);
+
+			const dependency = await vscode.workspace.openTextDocument(related);
+			const editRelated = new vscode.WorkspaceEdit();
+			editRelated.insert(related, new vscode.Position(0, 0), 'apply\n');
+			assert.ok(await vscode.workspace.applyEdit(editRelated));
+			assert.equal(dependency.isDirty, true);
+			assert.equal((await read()).status, 'error');
+			assert.ok(await dependency.save());
+			await service['events']['changedFile'](related);
+			assert.equal((await ready()).issues.length, 2);
+
+			await save(1, { [key]: { ...overrides, [id]: { severity: 'hint' } }, [otherKey]: overrides });
+			assert.equal((await ready()).issues[0].severity, 'hint');
+			assert.equal((await service.dispatch('setRules', { action: 'setRules',
+				changes: [{ ruleIds: [id], enabled: false }] }, root)).success, true);
+			const disabledRule = await ready();
+			assert.deepEqual(disabledRule.issues, []);
+			gate = { entered: deferred(), continue: deferred() };
+			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
+			let finished = false;
+			const waiting = ready().then(result => { finished = true; return result; });
+			await gate.entered.promise;
+			const page = service.dispatch('listIssues', { action: 'listIssues', limit: 1 }, root);
+			assert.equal(await code(key, disabledRule.revision), 'staleCursor');
+			assert.equal(finished, false);
+			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
+			gate.continue.resolve();
+			const updated = await waiting;
+			assert.equal(updated.issues[0].severity, 'hint');
+			const answer = await page;
+			assert.equal(answer.success, true, JSON.stringify(answer.error));
+			assert.equal(answer.incomplete, false);
+			assert.equal((answer.data as { total: number }).total, updated.issues.length);
+			gate = undefined;
+			const refreshed = await ready();
+
+			failure = true;
+			await saveAndObserveBsl(service, skip, 'Procedure Changed()\nEndProcedure\n');
+			const errored = await read();
+			assert.equal(errored.status, 'error', JSON.stringify(errored));
+			assert.match(errored.message, /ошибка необслуженной цели/);
+			assert.equal(await code(key, refreshed.revision), 'staleCursor');
+			assert.equal((await service.scanFiles(root, [file.toString()], [id])).status, 'completed');
+			assert.equal((await read()).status, 'error');
+			failure = false;
+			skipApplicable = true;
+			await saveAndObserveBsl(service, skip, 'Procedure Recovered()\nEndProcedure\n');
+			assert.equal((await ready()).issues.length, 2);
+
+			await service['events']['changedFile'](missing);
+			assert.equal(await code(), 'sourceReadFailed');
+			await saveAndObserveBsl(service, missing, 'Procedure Created()\nEndProcedure\n', true);
+			assert.equal((await ready()).issues.length, 2);
+
+			const document = await vscode.workspace.openTextDocument(file);
+			const dirty = new vscode.WorkspaceEdit();
+			dirty.insert(file, new vscode.Position(0, 0), '// Изменение\n');
+			assert.ok(await vscode.workspace.applyEdit(dirty));
+			assert.equal(document.isDirty, true);
+			const unsaved = await read();
+			assert.equal(unsaved.status, 'error', JSON.stringify(unsaved));
+			assert.match(unsaved.message, /сохран/i);
+			assert.ok(await document.save());
+			await service['events']['changedFile'](file);
+			assert.equal((await ready()).issues.length, 2);
+
+			const edit = new vscode.WorkspaceEdit();
+			edit.deleteFile(skip);
+			assert.ok(await vscode.workspace.applyEdit(edit));
+			await service['events']['deleted'](skip);
+			const deleted = await ready();
+			assert.equal(deleted.issues.length, 1);
+			const { sources } = await service.getSourceSettingsState(root);
+			const sourceChanges = { action: 'setSources', changes: sources.map(source => ({ sourceKeys: [source.sourceKey], enabled: false })) };
+			assert.equal((await service.dispatch('setSources', sourceChanges, root)).success, true);
+			assert.deepEqual((await ready()).issues, []);
+			assert.equal(await code(key, deleted.revision), 'staleCursor');
+			await save(1, { [key]: { [id]: { severity: 'invalid-severity' } }, [otherKey]: overrides });
+			assert.equal(await code(), 'invalidSettings');
+			await save(1, { [key]: overrides, [otherKey]: overrides });
+			await save(4, false);
+			assert.deepEqual((await ready()).issues, []);
+			const disabled = (await ready()).revision;
+			await service.dispose();
+			service = new CodeStyleService(context);
+			assert.equal(await code(key, disabled), 'staleCursor');
+		} finally {
+			gate?.continue.resolve();
+			scans?.dispose();
+			await service?.dispose();
+			for (const [index, value] of previous.entries()) { await save(index, value); }
+			await Promise.all([file, skip, missing, related].map(uri => fs.rm(uri.fsPath, { force: true })));
+		}
+	});
+
+	for (const scanOnSave of [false, true]) {
+		test('ID-042-03-0001/10-0002: появление XML для двух правил БСП в панели и MCP, scanOnSave=' + scanOnSave, async function () {
+			this.timeout(15_000);
+			const folder = folderUri('standalone'), root = folder.fsPath, key = projectKeyOf(root);
+			const name = 'Late' + randomUUID().replaceAll('-', '');
+			const moduleDir = vscode.Uri.joinPath(folder, 'CommonModules', name);
+			const file = vscode.Uri.joinPath(moduleDir, 'Ext', 'Module.bsl');
+			const xml = vscode.Uri.joinPath(folder, 'CommonModules', name + '.xml');
+			const neighbor = vscode.Uri.joinPath(folder, name + '.bsl');
+			const ids = ['bsp-user-messages', 'bsp-predefined-values'];
+			const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+			const rules = 'codeStyle.projectRules', auto = 'codeStyle.scanOnSave';
+			const previous = cfg.inspect(rules)?.globalValue, previousAuto = cfg.inspect(auto)?.globalValue;
+			const storage = await createTestWorkspace({ template: 'empty-project' });
+			const context = contextFor(root);
+			let service: CodeStyleService | undefined, loader: UserRuleLoader | undefined, tree: IssuesTreeProvider | undefined;
+			try {
+				await cfg.update(auto, scanOnSave, vscode.ConfigurationTarget.Global);
+				await cfg.update(rules, { [key]: {
+					'common-module-type': { enabled: false }, 'db-object-anyref-type': { enabled: false },
+					'db-object-ref-non-ref-type': { enabled: false }, [ids[1]]: { severity: 'hint' },
+				} }, vscode.ConfigurationTarget.Global);
+				await listCandidates();
+				service = new CodeStyleService(context, localMetadataPool());
+				service['sources'].get('bsl')!.readCommonModuleFlags = readClientFlags;
+				loader = new UserRuleLoader(new UserRuleStorage(vscode.Uri.file(storage)), service);
+				for (const id of ids) {
+					const script = vscode.Uri.file(fixturePath('../../../user-rules', id + '.js'));
+					assert.equal((await loader.importScript(script)).status, 'added');
+				}
+				await service['events']['projects'].ready;
+				// Deliver creation explicitly so delayed native events from other tests cannot invalidate the full scan.
+				service['events'].knownProject(key)!.watchers?.dispose();
+				await fs.mkdir(path.dirname(file.fsPath), { recursive: true });
+				await fs.writeFile(file.fsPath, 'Message("😀"); Message("hello");\nPredefinedValue("Catalog.X.Default");');
+				await fs.writeFile(neighbor.fsPath, 'Message("neighbor");');
+				const full = await service.scanProject(root);
+				assert.equal(full.status, 'partial', JSON.stringify(full.errors));
+				assert.equal(full.pairs.filter(pair => pair.unchecked?.length).length, 2);
+				const initial = (await service.getIssues({ projectKey: key })).issues;
+				assert.equal(initial.length, 3);
+				const other = initial.find(issue => canonicalFileUri(issue.location.uri) === canonicalFileUri(neighbor.toString()));
+				assert.ok(other);
+				const targetKey = initial.find(issue => issue !== other)!.targetKey;
+				const page = (cursor?: string) => service!.dispatch('listIssues', {
+					action: 'listIssues', detail: 'full', filters: { ruleIds: ids }, limit: 1, ...(cursor && { cursor }),
+				}, root);
+				const first = await page();
+				assert.equal(first.success, true, JSON.stringify(first.error));
+				const { nextCursor } = first.data as { nextCursor: string };
+				assert.ok(nextCursor);
+				tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
+				const panel = () => tree!.getChildren().flatMap(group => tree!.getChildren(group))
+					.flatMap(rule => tree!.getChildren(rule)).flatMap(file => childrenOfKind(tree!, 'issue', file)).map(node => node.issue);
+				assert.equal(panel().length, initial.length);
+				const runs = new Map<string, ScanResult>();
+				service.onDidChangeScanState(scan => { if (scan.projectKey === key) { runs.set(scan.runId, scan); } });
+				await saveAndObserveBsl(service, xml,
+					'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><CommonModule uuid="' + randomUUID() + '">' +
+						'<Properties><Name>' + name + '</Name><ClientManagedApplication>true</ClientManagedApplication>' +
+						'<Server>false</Server><ExternalConnection>false</ExternalConnection><ClientOrdinaryApplication>false</ClientOrdinaryApplication>' +
+						'</Properties></CommonModule></MetaDataObject>', true);
+				assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
+				if (!scanOnSave) {
+					assert.deepEqual(panel(), [other]);
+					assert.equal((await page()).error?.code, 'resultsUnavailable');
+					assert.equal(runs.size, 0);
+					const repeat = await service.scan({ projectRoot: root, mode: 'partial', targetKeys: [targetKey], ruleIds: ids });
+					assert.equal(repeat.status, 'completed', JSON.stringify(repeat.errors));
+				}
+				const snapshot = await service.readLocalIssueSnapshot(key);
+				assert.equal(snapshot.status, 'ready', JSON.stringify(snapshot));
+				assert.equal(snapshot.snapshot.targets.size, 2);
+				const current = snapshot.snapshot.issues;
+				assert.deepEqual(current.filter(issue => issue.id === other.id), [other]);
+				assert.deepEqual(current.filter(issue => issue.ruleId === ids[1]).map(issue => issue.severity), ['hint']);
+				assert.equal(current.length, 4);
+				const visible = panel();
+				assert.equal(visible.length, current.length);
+				assert.deepEqual(new Set(visible), new Set(current));
+				const expected = current.filter(issue => issue.targetKey === targetKey).sort((a, b) =>
+					a.location.range.start.line - b.location.range.start.line || a.location.range.start.character - b.location.range.start.character);
+				assert.deepEqual(expected.map(issue => issue.ruleId), [ids[0], ids[0], ids[1]]);
+				assert.equal(expected[1].location.range.start.character, 'Message("😀"); '.length);
+				let cursor: string | undefined;
+				for (const issue of [...expected, other]) {
+					const result = await page(cursor);
+					assert.equal(result.success, true, JSON.stringify(result.error));
+					const { items, nextCursor } = result.data as {
+						items: { issueId: string; message: string; range: { start: { column: number } } }[];
+						nextCursor?: string;
+					};
+					assert.deepEqual(items.map(item => [item.issueId, item.message, item.range.start.column]),
+						[[issue.id, issue.message, issue.location.range.start.character + 1]]);
+					cursor = nextCursor;
+				}
+				assert.equal(cursor, undefined);
+				assert.equal(runs.size, 1);
+				const [run] = runs.values();
+				assert.equal(run.requested.mode, 'partial');
+				assert.deepEqual(run.pairs.map(pair => [pair.targetKey, pair.ruleId, pair.status]),
+					[[targetKey, ids[1], 'completed'], [targetKey, ids[0], 'completed']]);
+			} finally {
+				tree?.dispose();
+				loader?.dispose();
+				await service?.dispose();
+				await cfg.update(rules, previous, vscode.ConfigurationTarget.Global);
+				await cfg.update(auto, previousAuto, vscode.ConfigurationTarget.Global);
+				await fs.rm(moduleDir.fsPath, { recursive: true, force: true });
+				await fs.rm(xml.fsPath, { force: true });
+				await fs.rm(neighbor.fsPath, { force: true });
+				await cleanupTestWorkspace(storage);
+			}
+		});
+	}
+
+	test('ID-023-04-0008/0010: режим Git без панели обрабатывает переход, ошибку, восстановление и commit', async function () {
+		this.timeout(30_000);
+		const root = folderUri('standalone').fsPath, other = folderUri('minimal-1c-project').fsPath;
+		const key = projectKeyOf(root), modes = 'codeStyle.projectCheckModes', auto = 'codeStyle.scanOnSave';
+		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
+		const previous = cfg.inspect(modes)?.globalValue, previousAuto = cfg.inspect(auto)?.globalValue;
+		const isolation = ['codeStyle.enabled', 'codeStyle.rules', 'codeStyle.projectRules', 'codeStyle.projectDisabledSources', 'codeStyle.categories'];
+		const previousIsolation = isolation.map(name => cfg.inspect(name)?.globalValue);
+		const repository = { key, root }, updates = new vscode.EventEmitter<GitStatusResult>();
+		const clean: GitStatusResult = { state: 'available', snapshot: { repository, head: '1', branch: 'main', paths: new Map() } };
+		const unavailable = { state: 'unavailable', reason: 'Git недоступен' } as const;
+		let status: GitStatusResult = clean, available = false, reads = 0;
+		const gate = deferred<void>();
+		let pauseStatus = true;
+		const git: CheckModeGit = {
+			discover: async () => ({ repositories: available ? [repository] : [],
+				failures: available ? [] : [{ path: root, reason: unavailable.reason }] }),
+			status: async () => {
+				reads++;
+				if (pauseStatus) { await gate.promise; }
+				updates.fire(status);
+				return status;
+			},
+			watch: (_repo, listener) => updates.event(listener), pending: () => false, invalidate() {}, dispose() {},
+		};
+		let service: CodeStyleService | undefined;
+		try {
+			for (const [index, value] of [true, {}, {}, {}, {}].entries()) {
+				await cfg.update(isolation[index], value, vscode.ConfigurationTarget.Global);
+			}
+			await cfg.update(auto, false, vscode.ConfigurationTarget.Global);
+			await cfg.update(modes, {}, vscode.ConfigurationTarget.Global);
+			await listCandidates();
+			service = new CodeStyleService(contextFor(root), undefined, undefined, git);
+			assert.equal((await service.getCheckModeState(root)).mode, 'all');
+			await service.updateCheckMode(root, 'changes');
+			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
+			assert.equal((await service.getCheckModeState(root)).reason, unavailable.reason);
+			assert.equal(reads, 0);
+			const unavailableRead = await service.readIssueSnapshot(key);
+			assert.equal(unavailableRead.status, 'error');
+			assert.match(unavailableRead.message, /Git недоступен/);
+			await service.updateCheckMode(root, 'all');
+			available = true;
+			await service.updateCheckMode(root, 'changes');
+			let settled = false;
+			const read = service.readIssueSnapshot(key).then(answer => { settled = true; return answer; });
+			await new Promise(resolve => setTimeout(resolve, 70));
+			assert.equal(settled, false);
+			pauseStatus = false;
+			gate.resolve();
+			const confirmed = await read;
+			assert.equal(confirmed.status, 'ready', JSON.stringify(confirmed));
+			assert.deepEqual((await service.getIssues({ projectKey: key })).issues, []);
+			await service['modes'].waitForBackground({ projectRoot: root, mode: 'full' });
+			assert.equal((await service.getCheckModeState(root)).clean, true);
+			const before = reads;
+			await service.updateCheckMode(root, 'changes');
+			assert.equal(reads, before);
+			assert.equal((await service.readIssueSnapshot(key, confirmed.snapshot.revision)).status, 'ready');
+			status = { state: 'available', snapshot: { ...clean.snapshot, branch: 'feature', head: '2' } };
+			updates.fire(status);
+			const stale = await service.readIssueSnapshot(key, confirmed.snapshot.revision);
+			assert.equal(stale.status, 'error', JSON.stringify(stale));
+			assert.equal(stale.code, 'staleCursor');
+			const scope = { projectKey: key };
+			assert.equal((await service.getScanState(scope)).complete, true);
 			status = { state: 'error', reason: 'тайм-аут Git' };
 			updates.fire(status);
 			assert.equal((await service.getScanState(scope)).complete, false);

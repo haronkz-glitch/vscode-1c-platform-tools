@@ -89,7 +89,9 @@ export function selectFormParts(
 				return { section: p.section, records: [], coverage: coverage(p, true, []) };
 			}
 			if (p.section === 'bindings') {
-				const records = [...model.bindingCandidates(check)].filter((r) =>
+				const kinds=p.filter?.kinds;
+				const selected=(kind:string)=>kinds===undefined||kinds.includes(kind);
+				const records = [...model.bindingCandidates(check,kinds)].filter((r) =>
 					pass(p, {
 						keys: r.key,
 						ownerKeys: r.ownerKey,
@@ -103,7 +105,9 @@ export function selectFormParts(
 					records,
 					coverage: coverage(
 						p,
-						model.complete('items') && model.complete('commands') && model.complete('events'),
+						(!selected('localCommand') || model.complete('items') && model.complete('commands')) &&
+						(!selected('action') || model.complete('commands')) &&
+						(!selected('event') || model.complete('events') && model.complete('items')),
 						records,
 					),
 				};
