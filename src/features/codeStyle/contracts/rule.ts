@@ -1,3 +1,4 @@
+import type { FormSelection, FormAnalysisResult } from './form';
 import type * as vscode from 'vscode';
 import type { BslAnalysisResult, BslModuleInfo, BslToken, CommonModuleFlags } from '../analysis/bsl/types';
 import type {
@@ -37,6 +38,7 @@ export interface RuleContext {
 	readonly sourceVersion: string;
 	checkCancellation(): void;
 	read(): Promise<TargetSnapshot>;
+	analyzeForm(selection?: FormSelection): Promise<FormAnalysisResult>;
 	analyzeBsl(): Promise<BslAnalysisResult>;
 	moduleInfo(): BslModuleInfo;
 	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
@@ -60,7 +62,7 @@ export interface RuleReference {
 }
 export type RuleInput = 'target' | 'configuration';
 export const RULE_CONTEXT_METHODS = [
-	'read', 'readConfiguration', 'readRelated', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics',
+	'read', 'readConfiguration', 'readRelated', 'analyzeForm', 'analyzeBsl', 'analyzeQueries', 'analyzeQuerySemantics',
 	'metadata.list', 'metadata.properties', 'metadata.relations', 'metadata.owner', 'metadata.members', 'metadata.resolveType', 'metadata.resolveMember', 'metadata.resolveMembers',
 	'metadata.roleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
 ] as const satisfies readonly (Exclude<keyof RuleContext, 'metadata'> | `metadata.${keyof MetadataApi}`)[];

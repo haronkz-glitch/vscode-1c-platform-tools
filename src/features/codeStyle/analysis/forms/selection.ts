@@ -1,0 +1,85 @@
+import {
+	formFields,
+	formFilters,
+	type FormPartSelection,
+	type FormSection,
+	type FormSelection,
+} from '../../contracts/form';
+
+export function objectMap(x: unknown): x is Record<string, unknown> {
+	return !!x && typeof x === 'object' && !Array.isArray(x);
+}
+const own = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
+const bad = (): never => {
+	throw new TypeError('Недопустимый отбор сведений формы.');
+};
+function keys(x: Record<string, unknown>, allowed: readonly string[]): void {
+	if (Object.keys(x).some((k) => !allowed.includes(k))) {
+		bad();
+	}
+}
+function strings(x: unknown, allowed?: readonly string[], fold = false): string[] {
+	if (!Array.isArray(x) || x.some((s) => typeof s !== 'string' || (allowed && !allowed.includes(s)))) {
+		return bad();
+	}
+	const seen = new Set<string>();
+	return x.filter((s) => {
+		const k = fold ? s.toLowerCase() : s;
+		if (seen.has(k)) {
+			return false;
+		}
+		seen.add(k);
+		return true;
+	});
+}
+export function normalizeFormSelection(x: unknown): FormSelection {
+	if (x === undefined) {
+		return { select: (Object.keys(formFields) as FormSection[]).map((section) => ({ section })) };
+	}
+	if (!objectMap(x) || !Array.isArray(x.select)) {
+		return bad();
+	}
+	keys(x, ['select']);
+	return {
+		select: x.select.map((part: unknown): FormPartSelection => {
+			if (!objectMap(part) || typeof part.section !== 'string' || !own(formFields, part.section)) {
+				return bad();
+			}
+			keys(part, ['section', 'fields', 'filter']);
+			const section = part.section as FormSection;
+			const fields = part.fields === undefined ? undefined : strings(part.fields, formFields[section]);
+			let filter: Record<string, readonly string[]> | undefined;
+			if (part.filter !== undefined) {
+				if (!objectMap(part.filter)) {
+					return bad();
+				}
+				keys(part.filter, formFilters[section]);
+				filter = {};
+				for (const [key, value] of Object.entries(part.filter)) {
+					if (
+						key === 'propertyNames' &&
+						fields &&
+						!fields.includes('properties') &&
+						!fields.includes('structuredProperties')
+					) {
+						return bad();
+					}
+					filter[key] = strings(
+						value,
+						key === 'kinds' ? ['localCommand', 'action', 'event'] : undefined,
+						!['keys', 'ownerKeys', 'parentKeys', 'kinds'].includes(key),
+					);
+				}
+			}
+			return { section, ...(fields && { fields }), ...(filter && { filter }) } as FormPartSelection;
+		}),
+	};
+}
+export function partNeedsRead(part: FormPartSelection): boolean {
+	return !Object.entries(part.filter ?? {}).some(
+		([k, v]) => k !== 'propertyNames' && (v as readonly string[]).length === 0,
+	);
+}
+export function selectionNeedsRead(s: FormSelection): boolean {
+	return s.select.some(partNeedsRead);
+}

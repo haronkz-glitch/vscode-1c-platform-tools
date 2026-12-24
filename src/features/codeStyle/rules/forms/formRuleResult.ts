@@ -1,0 +1,45 @@
+import type { RuleCheckResult, RuleIssue, UncheckedReason } from '../../contracts/diagnostics';
+import type { FormCoverage, FormFactState } from '../../contracts/form';
+
+type Outcome = { key: string; state: FormFactState; reason?: string; message?: string };
+export function formRuleResult(
+	uri: string,
+	coverage: FormCoverage,
+	outcomes: readonly Outcome[],
+): RuleCheckResult {
+	const issues: RuleIssue[] = [],
+		checkedPropertyKeys: string[] = [],
+		unverifiedPropertyKeys: string[] = [];
+	const reasons = new Map<string, string[]>();
+	const location = { uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } };
+	for (const { key, state, reason, message } of outcomes) {
+		if (state === 'ignored') {
+			continue;
+		}
+		if (state === 'unknown') {
+			unverifiedPropertyKeys.push(key);
+			const why = reason ?? 'Недостаточно сведений о форме.';
+			const group = reasons.get(why);
+			if (group) {
+				group.push(key);
+			} else {
+				reasons.set(why, [key]);
+			}
+			continue;
+		}
+		checkedPropertyKeys.push(key);
+		if (state === 'missing' && message) {
+			issues.push({ anchor: key, location, message, propertyFindings: [{ propertyKey: key, message }] });
+		}
+	}
+	const unchecked: UncheckedReason[] = [];
+	for (const [reason, propertyKeys] of reasons) {
+		unchecked.push({ code: 'form-fact-unknown', reason, propertyKeys });
+	}
+	for (const reason of coverage.reasons) {
+		if (!reasons.has(reason)) {
+			unchecked.push({ code: 'form-source-partial', reason });
+		}
+	}
+	return { issues, checkedPropertyKeys, unverifiedPropertyKeys, ...(unchecked.length > 0 && { unchecked }) };
+}
