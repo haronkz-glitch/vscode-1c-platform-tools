@@ -154,7 +154,7 @@ export function selectFormParts(
 				) {
 					continue;
 				}
-				const out: Record<string, unknown> = { ...identity };
+				const out: {key:string} & Record<string, unknown> = { ...identity };
 				for (const field of p.fields ?? formFields[p.section]) {
 					let v: unknown = source[field];
 					if (field === 'types') {
@@ -173,7 +173,7 @@ export function selectFormParts(
 						out[field] = v;
 					}
 				}
-				records.push(out as FormRecord);
+				records.push(out);
 			}
 			const closed = model.complete(p.section) && p.section !== 'attributes'; // Java can omit additional columns, never prove their absence.
 			return { section: p.section, records, coverage: coverage(p, closed, records) };
