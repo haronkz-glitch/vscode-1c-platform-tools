@@ -170,19 +170,43 @@ suite('Task 102: проекции формы и два пользователь�
 		version++;
 		await assert.rejects(readSelectedFormParts(model, items('UserVisible'), b.token, noLookup));
 	});
-	test('B2: неизвестный путь/свойство не превращается в окончательный пустой результат',async()=>{
-		const token=new LocalCancellation().token;
-		const request=(raw:unknown,sel:FormSelection)=>readSelectedFormParts(createFormModel(raw,true),sel,token,noLookup);
-		const orphan=listPart(await request({...dto,items:[]},fields({dataPropertyNames:['UseAlways']},['dataProperties'])));
-		assert.equal(orphan.coverage.status,'partial');assert.deepEqual(orphan.coverage.unscopedReasons,[]);
-		const products=dto.items[0];
-		const brokenTable=listPart(await request({...dto,items:[{...products,dataPath:'~List'}]},fields({tableNames:['Products']},['columns'])));
-		assert.equal(brokenTable.coverage.status,'partial');
-		const vis={...dto,items:[{...products,items:[{...products.items![0],dataPath:'~List.Ref'}]}]};
-		const script=userRule('form-dynamic-list-ref'),result=await script.check({settings:{options:{checkUserVisibility:true}},checkCancellation(){},
-			analyzeForm:async(s:FormSelection)=>({uri:'form',parts:[listPart(await request(vis,s))]})});
-		assert.equal(result.issues.length,0);assert.equal(result.unverifiedPropertyKeys.length,1);
-		assert.ok(result.unchecked.every((reason:{propertyKeys?:string[]})=>reason.propertyKeys?.length));
+	test('B2: неизвестный путь/свойство не превращается в окончательный пустой результат', async () => {
+		const token = new LocalCancellation().token;
+		const request = (raw: unknown, sel: FormSelection) =>
+			readSelectedFormParts(createFormModel(raw, true), sel, token, noLookup);
+		const orphan = listPart(
+			await request({ ...dto, items: [] }, fields({ dataPropertyNames: ['UseAlways'] }, ['dataProperties'])),
+		);
+		assert.equal(orphan.coverage.status, 'partial');
+		assert.deepEqual(orphan.coverage.unscopedReasons, []);
+		const products = dto.items[0];
+		const brokenTable = listPart(
+			await request(
+				{ ...dto, items: [{ ...products, dataPath: '~List' }] },
+				fields({ tableNames: ['Products'] }, ['columns']),
+			),
+		);
+		assert.equal(brokenTable.coverage.status, 'partial');
+		assert.deepEqual(brokenTable.coverage.unscopedReasons, []);
+		assert.ok(brokenTable.coverage.unresolvedItems?.some((x) => x.kind === 'table'));
+		const onlyData = listPart(
+			await request(
+				{ ...dto, items: [{ ...products, dataPath: '' }] },
+				fields({ dataPropertyNames: [] }, ['dataProperties']),
+			),
+		);
+		assert.equal(onlyData.coverage.status, 'ready');
+		assert.equal(onlyData.coverage.unresolvedItems, undefined);
+		const vis = { ...dto, items: [{ ...products, items: [{ ...products.items![0], dataPath: '~List.Ref' }] }] };
+		const script = userRule('form-dynamic-list-ref'),
+			result = await script.check({
+				settings: { options: { checkUserVisibility: true } },
+				checkCancellation() {},
+				analyzeForm: async (s: FormSelection) => ({ uri: 'form', parts: [listPart(await request(vis, s))] }),
+			});
+		assert.equal(result.issues.length, 0);
+		assert.equal(result.unverifiedPropertyKeys.length, 1);
+		assert.ok(result.unchecked.every((reason: { propertyKeys?: string[] }) => reason.propertyKeys?.length));
 	});
 	test('B4: malformed, ambiguous, EDT empty visibility versus unconfirmed missing property', () => {
 		const wrap = (content: string) =>

@@ -106,6 +106,8 @@ export interface FormCoverage {
 	readonly scope: 'full' | 'filtered';
 	readonly reasons: readonly string[];
 	readonly unscopedReasons?:readonly string[];
+	/** Known visual identities that could not be associated with a list. */
+	readonly unresolvedItems?:readonly {readonly kind:'table'|'column';readonly key:string}[];
 	readonly requested?: readonly {
 		readonly by: 'keys' | 'names';
 		readonly value: string;

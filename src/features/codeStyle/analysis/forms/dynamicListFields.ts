@@ -70,7 +70,11 @@ export function dynamicListPart(model: FormContentModel, p: Selection, sources: 
 			children.set(r.parentKey, a);
 		}
 		const path = dataPath(r);
-		if (['table','formtable'].includes(itemKind(r.type)) && !r.source.attached && (!path || path.includes('~'))) {
+		if (
+			['table', 'formtable'].includes(itemKind(r.type)) &&
+			!r.source.attached &&
+			(!path || path.includes('~'))
+		) {
 			unresolvedTables.push(r);
 		}
 		if (['table', 'formtable'].includes(itemKind(r.type)) && path && ident.test(path) && !r.source.attached) {
@@ -83,9 +87,32 @@ export function dynamicListPart(model: FormContentModel, p: Selection, sources: 
 	const records: FormDynamicListFact[] = [],
 		scoped = new Set<string>(),
 		unscoped = new Set<string>();
-	if (unresolvedTables.some(t=>fits(f.tableNames,t.name))) {
-		// The table is known, but its data source (and therefore the list/column association) is not.
-		unscoped.add('Не подтверждена связь таблицы формы с реквизитом списка.');
+	const unresolvedItems: Array<{ kind: 'table' | 'column'; key: string }> = [];
+	if (
+		(show('columns') || show('columnProperties') || f.tableNames) &&
+		roots.some((r) => dynamicListRoot(r) && fits(f.attributeNames, r.name))
+	) {
+		for (const table of unresolvedTables.filter((t) => fits(f.tableNames, t.name))) {
+			scoped.add('Не подтверждена связь таблицы формы с реквизитом списка.');
+			unresolvedItems.push({ kind: 'table', key: table.key });
+			const pending = [...(children.get(table.key) ?? [])];
+			while (pending.length) {
+				check();
+				const col = pending.pop()!;
+				if (col.source.attached) {
+					continue;
+				}
+				if (group(col.type)) {
+					pending.push(...(children.get(col.key) ?? []));
+					continue;
+				}
+				const path = dataPath(col);
+				const field = path?.split('.').at(-1);
+				if (fieldType(col.type) && (!path || path.includes('~') || fits(f.fieldNames, field))) {
+					unresolvedItems.push({ kind: 'column', key: col.key });
+				}
+			}
+		}
 	}
 	if (!model.complete('attributes')) {
 		unscoped.add('Не подтверждён полный набор реквизитов формы.');
@@ -161,7 +188,9 @@ export function dynamicListPart(model: FormContentModel, p: Selection, sources: 
 				paths?.state === 'present' && Array.isArray(paths.value)
 					? (paths.value as readonly string[])
 					: undefined;
-			if (wantPaths && !list) { scoped.add('Не подтверждены настройки полей реквизита списка.'); }
+			if (wantPaths && !list) {
+				scoped.add('Не подтверждены настройки полей реквизита списка.');
+			}
 			const referenced =
 				list
 					?.filter((s) => s.split('.').length === 2 && fits([attr], s.split('.')[0]))
@@ -170,10 +199,12 @@ export function dynamicListPart(model: FormContentModel, p: Selection, sources: 
 				(name): FormDynamicListFieldFact => {
 					const candidates = byField.get(lower(name)) ?? [];
 					const cols = same ? candidates : [];
-					const unresolved = [...new Set([...unresolvedColumnKeys, ...(!same ? candidates.map(c=>c.key):[])])];
+					const unresolved = [
+						...new Set([...unresolvedColumnKeys, ...(!same ? candidates.map((c) => c.key) : [])]),
+					];
 					return {
 						name,
-						...(wantCols && unresolved.length && { unresolvedColumnKeys:unresolved }),
+						...(wantCols && unresolved.length && { unresolvedColumnKeys: unresolved }),
 						...(wantCols && {
 							columnsState: cols.length ? 'present' : closed ? 'missing' : 'unknown',
 							columns: cols.map((r) => ({
@@ -241,6 +272,7 @@ export function dynamicListPart(model: FormContentModel, p: Selection, sources: 
 		scope: p.filter ? 'filtered' : 'full',
 		reasons,
 		unscopedReasons: [...unscoped],
+		...(unresolvedItems.length && { unresolvedItems }),
 	};
 	return { section: p.section, records, coverage };
 }

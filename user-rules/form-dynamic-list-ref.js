@@ -118,6 +118,16 @@ module.exports = {
 			}
 		}
 		const done = new Set();
+		for (const item of part.coverage.unresolvedItems ?? []) {
+			if (presence && item.kind === 'table') {
+				outcome(item.key + ':missingRef', undefined, 'Не подтверждена таблица списка.');
+			}
+			if (visibility && item.kind === 'column') {
+				const anchor = item.key + ':userVisibility';
+				done.add(anchor);
+				outcome(anchor, undefined, 'Не подтверждена таблица колонки.');
+			}
+		}
 		for (const row of part.records) {
 			ctx.checkCancellation();
 			const reference = row.mainTableReference,
@@ -139,7 +149,11 @@ module.exports = {
 			if (visibility) {
 				for (const f of fs) {
 					for (const key of f.unresolvedColumnKeys ?? []) {
-						const anchor=key+':userVisibility'; if(!done.has(anchor)){done.add(anchor);outcome(anchor, undefined, 'Не подтверждён путь колонки.');}
+						const anchor = key + ':userVisibility';
+						if (!done.has(anchor)) {
+							done.add(anchor);
+							outcome(anchor, undefined, 'Не подтверждён путь колонки.');
+						}
 					}
 					for (const col of f.columns ?? []) {
 						const v = col.propertyFacts?.find((p) => p.name === 'UserVisible'),
