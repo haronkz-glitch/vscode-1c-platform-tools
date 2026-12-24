@@ -36,9 +36,17 @@ function strings(x: unknown, allowed?: readonly string[], fold = false): string[
 		return true;
 	});
 }
+const defaultSections = ['items', 'attributes', 'commands', 'parameters', 'events', 'formProperties', 'bindings', 'dataPaths'] as const;
+const enums: Readonly<Record<string, readonly string[] | undefined>> = {
+	kinds: ['localCommand', 'action', 'event'],
+	contexts: ['client', 'server', 'client-server-context', 'no-context', 'unknown'],
+	bindings: ['form-attribute', 'platform-property', 'local', 'not-resolved', 'unknown'],
+	accessModes: ['read-only', 'read-write', 'unknown'],
+	compatibilities: ['compatible', 'incompatible', 'unknown'],
+};
 export function normalizeFormSelection(x: unknown): FormSelection {
 	if (x === undefined) {
-		return { select: (Object.keys(formFields) as FormSection[]).map((section) => ({ section })) };
+		return { select: defaultSections.map((section) => ({ section })) };
 	}
 	if (!objectMap(x) || !Array.isArray(x.select)) {
 		return bad();
@@ -70,7 +78,7 @@ export function normalizeFormSelection(x: unknown): FormSelection {
 					}
 					filter[key] = strings(
 						value,
-						key === 'kinds' ? ['localCommand', 'action', 'event'] : undefined,
+						enums[key],
 						!['keys', 'ownerKeys', 'parentKeys', 'kinds'].includes(key),
 					);
 				}

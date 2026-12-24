@@ -1,6 +1,7 @@
 import {
 	formFields,
 	type FormCoverage,
+	type FormRootAttribute,
 	type FormPartSelection,
 	type FormRecord,
 	type FormPartsReply,
@@ -87,6 +88,25 @@ export function selectFormParts(
 			check();
 			if (!partNeedsRead(p)) {
 				return { section: p.section, records: [], coverage: coverage(p, true, []) };
+			}
+			if (p.section === 'contextAssignments') {
+				// The form remains in Data. Only selected roots and the independently selected main cross the port.
+				const wanted = new Set((p.filter?.names ?? []).map(n => n.toLowerCase()));
+				const attributes: FormRootAttribute[] = [], mains: FormRootAttribute[] = [];
+				for (const r of model.records('attributes')) {
+					check();
+					if (r.parentKey !== undefined || !r.name) { continue; }
+					const match = wanted.has(r.name.toLowerCase()), main = r.source.main === true;
+					if (!match && !main) { continue; }
+					const item = { key: r.key, name: r.name, types: typeDescription(r.source.type) };
+					if (match) { attributes.push(item); }
+					if (main) { mains.push(item); }
+				}
+				const rootsComplete = model.complete('attributes');
+				const projection = { attributes, main: mains.length === 1 ? mains[0] : undefined,
+					mainCertain: rootsComplete && mains.length <= 1, rootsComplete, own: model.own };
+				// Internal names restrict the transfer, not the coverage of resolved assignment facts.
+				return { section: p.section, projection, coverage: coverage({ section: p.section }, rootsComplete, []) };
 			}
 			if (p.section === 'bindings') {
 				const kinds = p.filter?.kinds;

@@ -17,6 +17,7 @@ class AffectedNames {
 }
 export interface FormModuleFacts {
 	readonly complete: boolean;
+	readonly dynamicAttributes?: boolean;
 	hasProcedure(name: string): boolean;
 	commandCanChange(command: string, owner?: string): boolean;
 	handlerCanChange(kind: FormBindingEvidence['ownerKind'], owner?: string): boolean;
@@ -119,6 +120,7 @@ export function formModuleFacts(analysis: BslAnalysisResult | undefined, check =
 	const complete = analysis?.status !== 'skipped';
 	return {
 		complete,
+		dynamicAttributes: opaqueForm || attributes.has(),
 		hasProcedure: (name) => procedures.has(name.toLowerCase()),
 		commandCanChange: (name, owner) =>
 			!complete || opaqueForm || commands.has(name) || commandLinks.has(owner) || items.has(owner),

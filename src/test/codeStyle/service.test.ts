@@ -95,6 +95,10 @@ suite('Code Style: сервис', () => {
 			['db-object-anyref-type', [{ ...composedTypeStandard, points: ['2.1', '2.2 (оговорки)'] }]],
 			['db-object-ref-non-ref-type', [{ ...composedTypeStandard, points: ['1.1', '1.3 (исключение)'] }]],
 			['form-command-handler-binding', undefined],
+			['form-context-assignment-conflict', [{
+				title: '1С: разрешение имён переменных в управляемой форме',
+				url: 'https://1c-dn.com/library/v8update_461169075_changes_that_require_modification_of_configuration_and_administrative_settings/',
+			}]],
 			['form-data-path-missing-member', [{
 				title: '1С EDT: Путь к данным элемента формы',
 				url: 'https://github.com/1C-Company/dt-project-checks/blob/master/bundles/com.e1c.dt.check.form/markdown/ru/form-data-path.md',

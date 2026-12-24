@@ -138,5 +138,6 @@ export interface DependencySnapshot {
 }
 export interface ConfigurationProperties {
 	readonly usePurposes: readonly string[];
+	readonly compatibilityMode?: string;
 	readonly scriptVariant?: string;
 }

@@ -1,4 +1,5 @@
 /** API 2: selection for one saved managed form. Keys are stable and scoped to that form. */
+import type { RangeDto } from './diagnostics';
 import type { MetadataTypeDescription } from '../analysis/metadata/valueTypes';
 
 export const formFields = {
@@ -18,6 +19,7 @@ export const formFields = {
 	formProperties: ['title', 'properties', 'structuredProperties', 'excludedCommands', 'commandInterface'],
 	bindings: [],
 	dataPaths: [],
+	contextAssignments: [],
 } as const;
 export const formFilters = {
 	items: ['keys', 'names', 'types', 'parentKeys', 'propertyNames'],
@@ -28,13 +30,22 @@ export const formFilters = {
 	formProperties: ['propertyNames'],
 	bindings: ['keys', 'ownerKeys', 'ownerNames', 'kinds', 'eventNames'],
 	dataPaths: ['keys', 'names', 'types'],
+	contextAssignments: ['names', 'methodNames', 'contexts', 'bindings', 'accessModes', 'compatibilities'],
 } as const;
 export type FormSection = keyof typeof formFields;
+export interface FormAssignmentFilter {
+	readonly names?: readonly string[];
+	readonly methodNames?: readonly string[];
+	readonly contexts?: readonly FormContextAssignmentFact['context'][];
+	readonly bindings?: readonly FormContextAssignmentFact['binding'][];
+	readonly accessModes?: readonly FormContextAssignmentFact['access'][];
+	readonly compatibilities?: readonly FormContextAssignmentFact['compatibility'][];
+}
 export type FormPartSelection = {
 	[S in FormSection]: {
 		readonly section: S;
 		readonly fields?: readonly (typeof formFields)[S][number][];
-		readonly filter?: Readonly<Partial<Record<(typeof formFilters)[S][number], readonly string[]>>>;
+		readonly filter?: S extends 'contextAssignments' ? FormAssignmentFilter : Readonly<Partial<Record<(typeof formFilters)[S][number], readonly string[]>>>;
 	};
 }[FormSection];
 export interface FormSelection {
@@ -88,6 +99,20 @@ export interface FormRecord {
 	readonly excludedCommands?: readonly string[];
 	readonly commandInterface?: readonly Readonly<Record<string, unknown>>[];
 }
+export interface FormContextAssignmentFact extends FormRecord {
+	readonly name: string;
+	readonly location: { readonly uri: string; readonly range: RangeDto };
+	readonly methodName?: string;
+	readonly context: 'client' | 'server' | 'client-server-context' | 'no-context' | 'unknown';
+	readonly explicitBinding: 'parameter' | 'module-variable' | 'local-variable' | 'none' | 'unknown';
+	readonly binding: 'form-attribute' | 'platform-property' | 'local' | 'not-resolved' | 'unknown';
+	readonly expectedTypes?: readonly string[];
+	readonly actualType?: string;
+	readonly access: 'read-only' | 'read-write' | 'unknown';
+	readonly compatibility: 'compatible' | 'incompatible' | 'unknown';
+	readonly memberId?: string;
+	readonly reason?: string;
+}
 export interface FormBindingFact extends FormRecord {
 	readonly bindingKey: string;
 	readonly bindingKind: 'localCommand' | 'action' | 'event';
@@ -115,7 +140,7 @@ export type FormPart<S extends FormSection = FormSection> = {
 		? FormBindingFact
 		: S extends 'dataPaths'
 			? FormDataPathFact
-			: FormRecord)[];
+			: S extends 'contextAssignments' ? FormContextAssignmentFact : FormRecord)[];
 };
 export type FormPublicPart = { [S in FormSection]: FormPart<S> }[FormSection];
 export interface FormAnalysisResult extends FormIdentity {
@@ -147,14 +172,25 @@ export interface FormPathEvidence {
 	readonly columnType?: MetadataTypeDescription;
 	readonly dynamicList?: boolean;
 }
+export interface FormRootAttribute { readonly key: string; readonly name: string; readonly types?: MetadataTypeDescription }
+export interface FormContextProjection {
+	readonly attributes: readonly FormRootAttribute[];
+	readonly main?: FormRootAttribute;
+	readonly rootsComplete: boolean;
+	readonly mainCertain: boolean;
+	readonly own: boolean;
+	readonly compatibilityMode?: string;
+}
+
 export interface StructuralReply {
-	readonly section: Exclude<FormSection, 'bindings' | 'dataPaths'>;
+	readonly section: Exclude<FormSection, 'bindings' | 'dataPaths' | 'contextAssignments'>;
 	readonly records: readonly FormRecord[];
 	readonly coverage: FormCoverage;
 }
 export interface FormPartsReply {
 	readonly parts: readonly (
 		| StructuralReply
+		| { readonly section: 'contextAssignments'; readonly projection?: FormContextProjection; readonly coverage: FormCoverage }
 		| {
 				readonly section: 'bindings';
 				readonly records: readonly FormBindingEvidence[];

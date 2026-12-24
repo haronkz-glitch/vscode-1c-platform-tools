@@ -535,6 +535,8 @@ export class MetadataSourceProvider implements SourceProvider {
 			(variant !== undefined && variant !== null && typeof variant !== 'string')) {
 			throw new SourceDataError('sourceReadFailed', 'Некорректные свойства конфигурационного корня в ответе md-sparrow.');
 		}
-		return freezeSnapshot({ usePurposes: [...purposes] as string[], scriptVariant: variant ?? undefined });
+		return freezeSnapshot({ usePurposes: [...purposes] as string[], scriptVariant: variant ?? undefined,
+			...(source.kind === 'configuration' && typeof dto?.compatibilityMode === 'string' && { compatibilityMode: dto.compatibilityMode }),
+		});
 	}
 }

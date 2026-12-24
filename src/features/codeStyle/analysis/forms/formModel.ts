@@ -4,7 +4,7 @@ import { objectMap } from './selection';
 
 type Obj = Record<string, unknown>;
 type Row = FormRecord & { readonly source: Obj; readonly ownerKind?: 'form' | 'item' | 'command' };
-export type StructSection = Exclude<FormSection, 'bindings' | 'dataPaths'>;
+export type StructSection = Exclude<FormSection, 'bindings' | 'dataPaths' | 'contextAssignments'>;
 const names = (v: unknown) => (typeof v === 'string' ? v : undefined);
 const obj = (v: unknown): Obj => (objectMap(v) ? v : {});
 const lower = (v: unknown) => (names(v) ?? '').toLowerCase();

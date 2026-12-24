@@ -5,6 +5,9 @@ import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
+import * as assignmentFacts from '../../features/codeStyle/analysis/bsl/assignmentFacts';
+import * as assignmentSelection from '../../features/codeStyle/analysis/forms/assignmentSelection';
+import * as platformFormContext from '../../features/codeStyle/analysis/forms/platformFormContext';
 import * as selection from '../../features/codeStyle/analysis/forms/selection';
 import * as formSelection from '../../features/codeStyle/analysis/forms/formSelection';
 import * as analyzeForm from '../../features/codeStyle/analysis/forms/analyzeForm';
@@ -123,6 +126,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/requests/querySourceProjection': querySourceProjection, '../core/freezeSnapshot': versions,
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
+			'../analysis/bsl/assignmentFacts': assignmentFacts, '../analysis/forms/assignmentSelection': assignmentSelection,
 			'../analysis/forms/selection': selection,
 			'../analysis/forms/formSelection': formSelection,
 			'../analysis/forms/analyzeForm': analyzeForm,
@@ -150,6 +154,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return path;
 		});
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
+			'../analysis/forms/platformFormContext': platformFormContext,
 			'../analysis/forms/formSelection': formSelection,
 			'../core/sourcePlatform': { sourcePlatform },
 			'../sources/freshness/inputGroups': inputGroups, '../sources/freshness/inputs': inputs, 'node:util': util,
