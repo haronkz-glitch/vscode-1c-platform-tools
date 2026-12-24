@@ -5,14 +5,110 @@
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.0.0/),
 и этот проект придерживается [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [0.9.40-rev17] - 2026-12-24
+
+
+### Новые возможности
+
+- **code-style:** Resolve typed assignments in managed form context
+
+- **code-style:** Expose filtered assignment facts from one form snapshot
+
+- **code-style:** Ship predefined form assignment rule with transport coverage
+
+
+### Исправления
+
+- **code-style:** Respect form compilation contexts and formatter compatibility tokens
+
+- **code-style:** Skip assignments with missing argument separators
+
+- **code-style:** Limit each MD-Sparrow JVM heap to 1 GiB
+
+
+### Тестирование
+
+- **code-style:** Verify real Designer and EDT inputs and incomplete BSL writes
+
+- **code-style:** Register assignment dependencies in the isolated BSL runner harness
+
+
+## [0.9.40-rev16] - 2026-12-24
+
+
+### Новые возможности
+
+- **code-style:** Define reusable managed-form facts and two built-in checks (#97)
+
+- **code-style:** Cache one form in Data and project selected facts to Compute (#97)
+
+- **code-style:** Route form scans and refresh results on Git and file changes (#97)
+
+- **code-style:** Batch ready query schema misses on the two existing Data lanes (#98)
+
+
+### Исправления
+
+- **code-style:** Preserve precise form ownership and finish the direct worker route (#97)
+
+- **code-style:** Finalize filtered projections and verify complete reference files (#97)
+
+- **code-style:** Retain the typed identity of projected form records (#97)
+
+- **code-style:** Distinguish dynamic action and standard form commands (#97)
+
+- **code-style:** Finalize managed form diagnostics and acceptance tests (#97)
+
+
+### Стиль
+
+- **code-style:** Format final form projection and model (#97)
+
+
+### Тестирование
+
+- **code-style:** Cover form selections, both source formats, routing and unchanged results (#97)
+
+- **code-style:** Verify real queued schema batches, independent results and fallback (#98)
+
+- **code-style:** Assert the canonical chart dependency URI on all platforms (#98)
+
+- **code-style:** Clear the resolved module cache in the template test (#98)
+
+
+### Обслуживание
+
+- **metadata:** Download the MD-Sparrow release from our fork (#98)
+
+
+## [0.9.40-rev15] - 2026-12-23
+
+
+### Исправления
+
+- **code-style:** Cap the MD-Sparrow read pool at two Java processes
+
+- **code-style:** Verify settings reconciliation and the UT profile (#96)
+
+
 ## [0.9.40-rev12] - 2026-12-15
 
-### Производительность Code Style
 
-- Увеличили кэш ответов MD-Sparrow со 100 до 1 500 записей.
-- Сократили повторную обработку полей запросов и обновление неизменившихся замечаний (#65, #66).
-- Вернули повторное использование схем запросов с определяемыми типами и характеристиками. При изменениях обновляются зависимые результаты (#67, #68).
-- Объединили проверки путей и версий файлов. Для группы файлов корни проекта подготавливаются один раз (#69).
+### Документация
+
+- Уточнить правило «это вопрос» для текущей работы
+
+- Вынести режимы вопроса и обсуждения в навык conversation-modes
+
+
+### Производительность
+
+- **code-style:** Отбирать зависимости один раз на состав метаданных (#65 M1)
+
+- **code-style:** Переиспользовать состояние SHA-256 для замечаний одной цели (#65 W1)
+
+- **code-style:** Раскрывать поля SDBL по требованию для каждого источника (#65 Q1)
+
 
 ## [0.9.40-rev11] - 2026-12-14
 
