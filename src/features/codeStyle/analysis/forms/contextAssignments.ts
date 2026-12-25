@@ -1,15 +1,71 @@
 import type { FormContextAssignmentFact, FormContextProjection } from '../../contracts/form';
-import type { MetadataApi } from '../../contracts/metadata';
+import type { MetadataApi, MetadataPropertiesReadResult } from '../../contracts/metadata';
 import type { BslAssignmentFact } from '../bsl/assignmentFacts';
-import { declareType } from '../metadata/resolveTypes';
+import { declareType, typeDescription, typeRecord } from '../metadata/resolveTypes';
 import type { MetadataTypeDescription } from '../metadata/valueTypes';
 import { assignmentType, dynamicBareNamesPossible, platformFormMember, writeCompatibility } from './platformFormContext';
+
+import { metadataIdentifier, validSelectedTypeDescription } from '../../core/metadata/metadataPropertySelection';
+
+const optionPrimitiveTypes = new Set(['Boolean', 'String', 'Number', 'Date']);
 
 const simpleTypes = new Set(['Array', 'Structure', 'FixedStructure', 'Boolean', 'String', 'Number', 'Date']);
 
 /** Per consumer: resolvers register type dependencies in its own rule and reuse equal descriptions within that call. */
-export function createContextAssignmentResolver(metadata: Pick<MetadataApi, 'resolveType'>) {
+export function createContextAssignmentResolver(metadata: Pick<MetadataApi, 'resolveType' | 'properties'>) {
 	const typeCache = new Map<string, Promise<readonly string[] | undefined>>();
+	const optionTypes = new Map<string, Promise<{ type?: string; reason?: string }>>();
+	const propertyReads = new Map<string, Promise<MetadataPropertiesReadResult>>();
+	function properties(kind: string, name: string, path: 'scalars.Location' | 'constant.type') {
+		const key = (kind + '.' + name).toLowerCase();
+		let promise = propertyReads.get(key);
+		if (!promise) {
+			promise = metadata.properties(kind + '.' + name, { select: [path] });
+			propertyReads.set(key, promise);
+		}
+		return promise;
+	}
+	function confirmed(r: MetadataPropertiesReadResult, kind: string, name: string) {
+		if (r.status !== 'ready' || !r.complete || r.object.kind.toLowerCase() !== kind.toLowerCase() ||
+			r.object.name.toLowerCase() !== name.toLowerCase()) { return false; }
+		const provenance = r.provenance ?? r.object.provenance;
+		// A complete composed projection may have several UUID-matched sources.
+		// A name-only adopted layer is not sufficient evidence of the storage identity.
+		return !provenance || provenance.scope === 'sources' && provenance.sources.length > 0 &&
+			!provenance.issues.length && !provenance.matchedByName?.length;
+	}
+	async function readOption(name: string): Promise<{ type?: string; reason?: string }> {
+		if (!metadataIdentifier.test(name)) { return { reason: 'Не подтверждено имя функциональной опции.' }; }
+		const option = await properties('FunctionalOption', name, 'scalars.Location');
+		if (!confirmed(option, 'FunctionalOption', name) || option.status !== 'ready') {
+			return { reason: 'Не подтверждена функциональная опция или её хранилище (Location).' };
+		}
+		const location = option.properties?.scalars?.Location;
+		const parts = typeof location === 'string' ? location.split('.') : [];
+		if (parts.length !== 2 || parts[0].toLowerCase() !== 'constant' || !metadataIdentifier.test(parts[1])) {
+			return { reason: 'Не подтверждено однозначное хранилище функциональной опции в константе (Location).' };
+		}
+		const storage = await properties('Constant', parts[1], 'constant.type');
+		if (!confirmed(storage, 'Constant', parts[1]) || storage.status !== 'ready') {
+			return { reason: 'Не подтверждена константа-хранилище функциональной опции.' };
+		}
+		const raw = typeRecord(storage.properties?.constant).type;
+		const description = typeDescription(raw);
+		const entries = declareType(description).entries;
+		if (!validSelectedTypeDescription(raw) || description.types?.length !== 1 || description.typeIds?.length ||
+			description.typeSets?.length || entries.length !== 1 || entries[0].kind !== 'nonReference' ||
+			!optionPrimitiveTypes.has(assignmentType(entries[0].canonicalName))) {
+			return { reason: 'Не подтверждён одиночный поддерживаемый примитивный тип константы-хранилища.' };
+		}
+		// declareType has already proved the one primitive; no metadata enumeration or type lookup is needed.
+		return { type: assignmentType(entries[0].canonicalName) };
+	}
+	function optionType(name: string) {
+		const key = name.toLowerCase();
+		let promise = optionTypes.get(key);
+		if (!promise) { promise = readOption(name); optionTypes.set(key, promise); }
+		return promise;
+	}
 	const rootIndexes = new WeakMap<FormContextProjection, Map<string, FormContextProjection['attributes']>>();
 	function rootsOf(projection: FormContextProjection, name: string) {
 		let index = rootIndexes.get(projection);
@@ -68,11 +124,14 @@ export function createContextAssignmentResolver(metadata: Pick<MetadataApi, 'res
 		const binding = member ? 'platform-property' : 'form-attribute';
 		const expected = member ? [member.type] : await expectedTypes(roots[0].types);
 		const access = member?.access ?? (expected?.every(t => simpleTypes.has(t)) ? 'read-write' : 'unknown');
-		const compatibility = writeCompatibility(binding, expected, actualType);
+		const option = candidate.rhsFunctionalOption && context === 'server' && !actualType && access !== 'read-only'
+			? await optionType(candidate.rhsFunctionalOption) : undefined;
+		const resolvedType = actualType ?? option?.type;
+		const compatibility = writeCompatibility(binding, expected, resolvedType);
 		return {
-			...base, binding, access, compatibility, memberId: member?.id ?? roots[0].key,
+			...base, ...(resolvedType && { actualType: resolvedType }), binding, access, compatibility, memberId: member?.id ?? roots[0].key,
 			...(expected && { expectedTypes: expected }),
-			...(compatibility === 'unknown' && access !== 'read-only' && { reason: 'Не подтверждён тип значения или допустимость его преобразования при записи.' }),
+			...(compatibility === 'unknown' && access !== 'read-only' && { reason: option?.reason ?? 'Не подтверждён тип значения или допустимость его преобразования при записи.' }),
 		};
 	};
 }

@@ -1,4 +1,6 @@
 import type { AssignmentRhsForm, VariableAssignmentNameFact, VariableBinding, VariableDeclarationFact } from '../../contracts/bslNames';
+import { callFacts, type CallFacts } from './callFacts';
+import { platformMethod } from './platformCalls';
 import { identifierWords } from './identifierWords';
 import type { RangeDto } from '../../contracts/diagnostics';
 import { createBranchTracker } from './branchTracker';
@@ -15,6 +17,7 @@ export interface BslAssignmentFact {
 	readonly explicitBinding: Binding;
 	readonly rhsType?: string;
 	readonly rhsCertain: boolean;
+	readonly rhsFunctionalOption?: string;
 }
 export interface BslAssignmentFacts {
 	readonly complete: boolean;
@@ -46,6 +49,7 @@ interface ExpressionFact {
 	readonly valid: boolean;
 	readonly type?: string;
 	readonly form?: AssignmentRhsForm;
+	readonly bareCallKey?: string;
 }
 
 /** Consume a complete ordinary access chain using the same balanced pairs as expression(). */
@@ -135,6 +139,11 @@ function expression(tokens: readonly BslToken[], start: number, end: number, che
 		return { valid: true, ...(legacyTypes ? { type: constructors.get(lower(tokens[start + 1])) } : {}),
 			...(rhsForm ? { form: { kind: 'constructor', name: tokens[start + 1].text } as const } : {}) };
 	}
+	if (legacyTypes && name(first) && platformMethod(first.text)?.kind === 'functionalOption' &&
+		tokens[start + 1]?.text === '(' && pairs.get(start + 1) === end - 1) {
+		const { line, character } = first.range.start;
+		return { valid: true, bareCallKey: 'call:' + line + ':' + character };
+	}
 	return { valid: true, ...(rhsForm ? { form: terminalForm(tokens, start, end, pairs, check) } : {}) };
 }
 
@@ -163,7 +172,7 @@ function methodParameters(s: Scope, ts: readonly BslToken[], start: number, end:
 	}
 }
 interface Pending {
-	scope: Scope; sides: number; context: Context; lhs: BslToken; rhsType?: string;
+	scope: Scope; sides: number; context: Context; lhs: BslToken; rhsType?: string; bareCallKey?: string;
 }
 function explicit(p: Pending, module: Scope): Binding {
 	const key = lower(p.lhs);
@@ -217,10 +226,10 @@ function byPosition(a: { range: RangeDto }, b: { range: RangeDto }): number {
 }
 
 /** Lexical BSL facts, independent of the caller's rule. No file reads, form data, or new parse. */
-export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: () => void = () => {}): BslAssignmentFacts {
+export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: () => void = () => {}, getCalls?: () => CallFacts): BslAssignmentFacts {
 	check();
 	if (!analysis || analysis.status !== 'ready') { return { complete: !analysis, assignments: [] }; }
-	return scanAssignments(analysis, check).legacy;
+	return scanAssignments(analysis, check, undefined, getCalls).legacy;
 }
 
 export function collectVariableNameFacts(analysis: BslAnalysisResult, selection: NamingSelection, check: () => void): VariableNameFactsResult {
@@ -232,7 +241,7 @@ export function collectVariableNameFacts(analysis: BslAnalysisResult, selection:
 
 /** The two projections share statement boundaries, declarations and expression validation.
  * The legacy form projection keeps its original side masks and its independent completeness status. */
-function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' }>, check: () => void, selection?: NamingSelection):
+function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' }>, check: () => void, selection?: NamingSelection, getCalls?: () => CallFacts):
 	{ legacy: BslAssignmentFacts; naming?: VariableNameFactsResult } {
 	const { codeTokens: ts, bodies } = analysis.model;
 	const headers = new Map<BslToken, BslBody>(), ends = new Set<BslToken>();
@@ -295,7 +304,7 @@ function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' 
 		if (current !== module && context !== 'unknown' && context !== 'no-context' && conditionDepth) {
 			context = active === client ? 'client' : active === server ? 'server' : 'unknown';
 		}
-		pending.push({ scope: current, lhs: first, context, sides, rhsType: rhs.type });
+		pending.push({ scope: current, lhs: first, context, sides, rhsType: rhs.type, bareCallKey: rhs.bareCallKey });
 	}
 	for (let i = 0; i <= ts.length; i++) {
 		check();
@@ -347,11 +356,25 @@ function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' 
 		} else if (t.text === '(' || t.text === '[') { depth++; }
 		else if (t.text === ')' || t.text === ']') { depth = Math.max(depth - 1, 0); }
 	}
+	const optionCalls = new Map<string, string>();
+	if (complete && pending.some(p => p.bareCallKey)) {
+		const facts = getCalls ? getCalls() : callFacts(analysis, check);
+		if (facts.complete) {
+			for (const site of facts.calls) {
+				check();
+				if (site.platform?.kind === 'functionalOption' && site.platform.optionName) {
+					optionCalls.set(site.key, site.platform.optionName);
+				}
+			}
+		}
+	}
 	const legacy = { complete, assignments: pending.map(p => {
 		check();
 		const { range, text } = p.lhs, explicitBinding = explicit(p, module);
+		const rhsFunctionalOption = p.context === 'server' && p.bareCallKey ? optionCalls.get(p.bareCallKey) : undefined;
 		return { key: 'assign:' + range.start.line + ':' + range.start.character, name: text, range,
-			methodName: p.scope.methodName, context: p.context, explicitBinding, rhsType: p.rhsType, rhsCertain: !!p.rhsType };
+			methodName: p.scope.methodName, context: p.context, explicitBinding, rhsType: p.rhsType, rhsCertain: !!p.rhsType,
+			...(rhsFunctionalOption && { rhsFunctionalOption }) };
 	}) };
 	if (!nm || !selection) { return { legacy }; }
 	if (!namingComplete) { return { legacy, naming: { status: 'skipped', reason: 'incomplete' } }; }

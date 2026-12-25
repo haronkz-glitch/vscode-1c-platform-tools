@@ -1,4 +1,5 @@
 import type { RangeDto } from '../../contracts/diagnostics';
+import { metadataNameLiteral, platformMethod, type PlatformCall } from './platformCalls';
 import { createBranchTracker } from './branchTracker';
 import type { BslAnalysisResult, BslBody, BslModel, BslToken } from './types';
 
@@ -9,6 +10,7 @@ export type CallExpression = { type: 'unknown' } | { type: 'value'; name: string
 	| { type: 'path'; root: string; steps: readonly ({ field: string } | { index: true })[] };
 export interface CallSite {
 	key: string; method: string; side: Side; callee: string; receiver?: string; shadowed: boolean; computed: boolean;
+	platform?: PlatformCall;
 	args: readonly { index: number; range: RangeDto; expression: CallExpression }[];
 }
 export interface CallFacts {
@@ -98,7 +100,7 @@ function variableNames(ts: readonly BslToken[], index: number, names: Set<string
 type Index = ReturnType<typeof indexModel>;
 function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	const { ts, pos, pairs, parent } = ix, from = pos.get(m.headerStart)!, head = pos.get(m.headerEnd)!, end = pos.get(m.boundary)!;
-	const declared = new Set<string>(), params = new Set<string>();
+	const declared = new Set<string>(), params = new Set<string>(), bareWrites = new Set<string>();
 	const byValue = new Set<number>();
 	let nextName = true, arg = 0;
 	for (let i = from + 3; i < head; i++) {
@@ -108,7 +110,18 @@ function methodScope(m: Method, ix: Index, signatureOnly = false) {
 		else if (nextName && identifier(ts[i]) && !/^(?:знач|val)$/iu.test(ts[i].text)) { params.add(lower(ts[i])); nextName = false; }
 	}
 	for (let i = head + 1; !signatureOnly && i < end; i++) {
-		if (/^(?:перем|var)$/iu.test(ts[i].text)) { variableNames(ts, i, declared); }
+		const t = ts[i];
+		if (/^(?:перем|var)$/iu.test(t.text)) { variableNames(ts, i, declared); }
+		// A later assignment/loop declaration can also shadow a bare global method.
+		if ((i === head + 1 || statementBoundary(ts[i - 1]) ||
+			(ts[i - 1]?.text === ':' && identifier(ts[i - 2]) && ts[i - 3]?.text === '~')) &&
+			identifier(t) && ts[i + 1]?.text === '=') {
+			if (platformMethod(t.text)) { bareWrites.add(lower(t)); }
+		}
+		if (t.keyword === 'for') {
+			const v = /^(?:each|каждого)$/iu.test(ts[i + 1]?.text ?? '') ? ts[i + 2] : ts[i + 1];
+			if (identifier(v) && platformMethod(v.text)) { bareWrites.add(lower(v)); }
+		}
 	}
 	let i = from - 1;
 	if (ts[i]?.keyword === 'async') { i--; }
@@ -119,7 +132,7 @@ function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	const [directive = ''] = annotations;
 	const mode = compileSide(annotations.length <= 1 ? directive : '?');
 	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: ix.condition[from], byValue };
-	return { method, params, declared, head, end, pairs };
+	return { method, params, declared, bareWrites, head, end, pairs };
 }
 const statementBoundary = (t?: BslToken) => !t || t.text === ';' || t.kind === 'preprocessor' || t.kind === 'annotation' ||
 	!!t.keyword && ['then', 'else', 'do', 'try', 'except', 'endif', 'enddo', 'endtry'].includes(t.keyword);
@@ -163,7 +176,7 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 		defs.push(method); methods.set(key, defs);
 	}
 	for (const s of scopes) {
-		const { method, params, declared, head, end } = s;
+		const { method, params, declared, bareWrites, head, end } = s;
 		const moduleNames = method.noContext ? noNames : moduleVars;
 		const writes = new Set<string>(), aliases = new Map<string, CallExpression>();
 		const invalidate = new Map<number, Set<string>>();
@@ -204,6 +217,13 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 			const mode: Side = method.conditional || ix.condition[i] && (ix.active[i] === 3 || !(sideMask(method.side) & ix.active[i])) ? 'unknown'
 				: method.side === 'both' && ix.condition[i] ? (ix.active[i] === 1 ? 'client' : 'server') : method.side;
 			const target = dotted ? undefined : methods.get(lower(t));
+			const global = !dotted && !target?.length && !ix.condition[i] && !method.conditional &&
+				!declared.has(lower(t)) && !params.has(lower(t)) && !moduleNames.has(lower(t)) && !bareWrites.has(lower(t)) &&
+				!['.', '['].includes(ts[close + 1]?.text) ? platformMethod(t.text) : undefined;
+			const platform: PlatformCall | undefined = global?.side === mode
+				? global.kind === 'queryBox' ? { kind: 'queryBox' } : { kind: 'functionalOption',
+					...(close === open + 2 && { optionName: metadataNameLiteral(ts[open + 1]) }) }
+				: undefined;
 			const byValue = target?.length === 1 && !target[0].conditional ? target[0].byValue : undefined;
 			const args: CallSite['args'][number][] = [];
 			let earlierCall = false, currentHasCall = false;
@@ -226,9 +246,10 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 			if (args.length) {
 				const anchor = (receiver ?? t).range.start;
 				calls.push({ key: 'call:' + anchor.line + ':' + anchor.character, method: method.name, side: mode, callee: t.text,
-					receiver: receiver?.text, computed, shadowed, args });
+					receiver: receiver?.text, computed, shadowed, args, ...(platform && { platform }) });
 			}
 		}
 	}
+	if (!complete) { for (const call of calls) { check(); delete call.platform; } }
 	return { complete, calls, methods };
 }

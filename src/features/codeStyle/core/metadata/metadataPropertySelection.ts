@@ -1,10 +1,19 @@
+import { validTypeDescription } from './metadataTypeValidation';
+
 const boolean = (value: unknown) => typeof value === 'boolean';
 const oneOf = (...values: string[]) => (value: unknown) => typeof value === 'string' && values.includes(value);
 const codeType = oneOf('STRING', 'NUMBER');
 export const validLength = (value: unknown) => (typeof value === 'string' && /^\d+$/u.test(value) || typeof value === 'number') &&
 	Number.isSafeInteger(Number(value)) && Number(value) >= 0;
 
+// Unlike a general resolveType request, a selected declaration must establish at least one alternative.
+export function validSelectedTypeDescription(value: unknown): boolean {
+	return validTypeDescription(value) &&
+		!!(value.types?.length || value.typeIds?.length || value.typeSets?.length);
+}
+
 export const propertyChecks = {
+	'constant.type': validSelectedTypeDescription,
 	'catalog.codeLength': validLength,
 	'catalog.codeType': codeType,
 	'catalog.descriptionLength': validLength,

@@ -14,7 +14,7 @@ const documentForm: FormContextProjection = {
 	own: true, rootsComplete: true, mainCertain: true, compatibilityMode: 'Version8_3_27', attributes: [],
 	main: { key: 'attributes/object', name: 'Объект', types: { types: ['cfg:DocumentObject.Заказ'] } },
 };
-const noMetadata = { resolveType: async (): Promise<never> => { throw new Error('unneeded metadata read'); } };
+const noMetadata = { properties: async (): Promise<never> => { throw Error("unneeded properties read"); }, resolveType: async (): Promise<never> => { throw new Error('unneeded metadata read'); } };
 suite('Task 100: context binding and assignment compatibility', () => {
 	test('ChoiceParameters (property, not opening parameter): name, context, source, RHS', async () => {
 		const resolve = createContextAssignmentResolver(noMetadata);
@@ -66,7 +66,7 @@ suite('Task 100: context binding and assignment compatibility', () => {
 	});
 	test('Complete alternatives, uncertain conversions, a distinct cache per consumer for type definitions', async () => {
 		let reads = 0;
-		const definition = { resolveType: async () => {
+		const definition = { properties: noMetadata.properties, resolveType: async () => {
 			reads++;
 			return { status: 'ready' as const, complete: true, type: await resolveValueType({ types: ['xs:boolean'] }) };
 		} };

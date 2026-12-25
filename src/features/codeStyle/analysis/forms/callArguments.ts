@@ -18,7 +18,9 @@ function matchesRoute(f: FormCallFilter | undefined, d: Destination) {
 		(d.transfer === 'unknown' || match(f?.transfers, d.transfer));
 }
 function local(c: CallSite, defs: readonly CallMethod[] | undefined): Destination {
-	if (!defs?.length || c.receiver || c.computed) { return uncertain; }
+	if (!defs?.length || c.receiver || c.computed) {
+		return c.platform?.kind === 'queryBox' ? { calleeKind: 'other', transfer: 'same-side' } : uncertain;
+	}
 	const calleeKind = 'formMethod';
 	if (defs.length !== 1 || defs[0].conditional) { return { calleeKind, transfer: 'unknown' }; }
 	const method = defs[0];
@@ -55,7 +57,7 @@ export async function planCalls(selection: FormSelection, load: () => Promise<Ca
 		needsContext ||= names.size > 0;
 		// "names" is the internal Data projection only; public filters are validated before this transformation.
 		// CFE may own this form. With inline values only, ask Data for ownership but zero attribute rows.
-		if (!own && !names.size && candidates.some(c => c.destination.calleeKind === 'formMethod')) {
+		if (!own && !names.size && candidates.some(c => (c.destination.calleeKind === 'formMethod' || c.site.platform?.kind === 'queryBox'))) {
 			return { section: 'callArguments' };
 		}
 		return { section: 'callArguments', filter: { names: [...names] } } as FormPartSelection;

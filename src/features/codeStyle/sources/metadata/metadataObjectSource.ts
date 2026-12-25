@@ -1,6 +1,6 @@
 import type { FileVersion } from '../../contracts/inputs';
 import type * as vscode from 'vscode';
-import { declaredMembers, type DeclaredMember } from '../../analysis/metadata/metadataMembers';
+import { declaredMembers, memberNodes, type DeclaredMember } from '../../analysis/metadata/metadataMembers';
 import { declareType, objectType, resolveValueType, supportsObjectRepresentation, typeCompositions, typeDescription, typeRecord, valueType, type MetadataTypeLookup } from '../../analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
@@ -15,7 +15,7 @@ import type {
 	MetadataResolvedTypeResult, MetadataTypeAddress,
 } from '../../contracts/metadata';
 import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, TargetDescriptor } from '../../contracts/targets';
-import { bslStandardAttributes } from './bslStandardAttributes';
+import { bslStandardAttributes, bslTableRowStandards } from './bslStandardAttributes';
 import { numberingType } from './composition/standardNumbering';
 import { queryTableObjectKind } from './queries/queryObjectKinds';
 import { metadataCompositionIncomplete as incomplete, projectMembers } from './composition/metadataMemberProjection';
@@ -24,6 +24,7 @@ import { order, resolve, stale, type Item } from './metadataInventory';
 import { checkCancellation } from '../../core/sourceError';
 import type { MetadataSourceProvider } from './metadataSource';
 import { commonAttributeUse, effectiveProperties, identityConflict, memberTypeConflict, publicProperties, withTypeConflict } from './composition/metadataEffectiveProperties';
+import { matchesOriginal, ownership } from './composition/metadataLayers';
 import { projectProperties } from './composition/metadataPropertyProjection';
 import { confirmed, lookup, observeRoots, requiresGroup, type Composition } from './composition/metadataComposition';
 
@@ -92,7 +93,34 @@ export class MetadataObjectSource {
 			return member && member.section === section?.toLowerCase() ? [member.name] : [];
 		});
 		let complete = combined.complete && (!adopted || !!view) && local.complete;
-		if (section) { complete &&= !identityConflict(conflicts, tabularSectionPath(section)); }
+		if (section !== undefined) {
+			const path = tabularSectionPath(section);
+			complete &&= !identityConflict(conflicts, path) && !conflicts.has(path);
+			const evidence = local.sectionNode && ownership(local.sectionNode);
+			const base = layers[0];
+			const ownerEvidence = ownership(base.properties, owner.kind,
+				base.item.target.metadata?.targetVersion === base.version ? base.item.target.objectBelonging : undefined);
+			// Matching borrowed section names alone cannot prove the identity of the original row.
+			const origin = origins.get(path) ?? owner;
+			const borrowedConfirmed = layers.every(layer => {
+				if (layer.item.object.targetKey === origin.targetKey) { return true; }
+				const matching = memberNodes(layer.properties.tabularSections, typeRecord, true).filter(node =>
+					typeof node.name === 'string' && node.name.toLowerCase() === section.toLowerCase());
+				if (!matching.length) { return true; }
+				const borrowed = ownership(matching[0]);
+				return matching.length === 1 && borrowed.adopted && !!evidence?.uuids.length && !!borrowed.references.length &&
+					matchesOriginal(evidence.uuids, borrowed.references) && matchesOriginal(borrowed.uuids, []);
+			});
+			const sectionKnown = combined.ownerStatus === 'known' && !combined.provenance.matchedByName?.length && !adopted && !view && complete &&
+				ownerEvidence.own && matchesOriginal(ownerEvidence.uuids, []) && evidence?.own && matchesOriginal(evidence.uuids, []) &&
+				borrowedConfirmed;
+			// Preserve unrelated member presence/absence: only the standard member is uncertain
+			// if a local view or the section identity cannot establish its effective applicability.
+			if (sectionKnown || complete) {
+				declared.unshift(...bslTableRowStandards(owner.kind).map(field => ({ ...field,
+					originObject: origin, ...(!sectionKnown && { availability: 'unknown' as const }) })));
+			}
+		}
 		if (section === undefined) {
 			const group = owner.kind[0].toLowerCase() + owner.kind.slice(1);
 			let standardProperties: Readonly<Record<string, unknown>> = { ...typeRecord(properties[group]), ...properties.register };

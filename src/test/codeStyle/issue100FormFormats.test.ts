@@ -45,7 +45,7 @@ suite('Task 100: настоящий MD-Sparrow, основной реквизи�
 				const facts = assignmentFacts(analyzeBsl({ uri, version: '1',
 					text: '&AtServer\nProcedure Open()\nChoiceParameters = New Array;\nEndProcedure' }, { isCancellationRequested: false }));
 				assert.equal(facts.assignments.length, 1);
-				const resolve = createContextAssignmentResolver({ resolveType: async () => { throw Error('Не нужен обход метаданных'); } });
+				const resolve = createContextAssignmentResolver({ properties: async () => { throw Error("Не нужны свойства метаданных"); }, resolveType: async () => { throw Error('Не нужен обход метаданных'); } });
 				const answer = await resolve(facts.assignments[0], uri, { ...part.projection, compatibilityMode });
 				assert.deepEqual([answer.binding, answer.expectedTypes, answer.actualType, answer.compatibility],
 					['platform-property', ['FixedStructure'], 'Array', 'incompatible'], 'Режим из JAR: ' + compatibilityMode);

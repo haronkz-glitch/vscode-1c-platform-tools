@@ -103,12 +103,13 @@ suite('Task 102 A6: независимый импорт реальных пол�
 						const [pair]=await runTarget(data,[{...binding,settings}],()=>rule,token,()=>token,async (_id,request)=>{
 							if(request.kind==='resolveLocations'){return request.uris.map(u=>[u,u] as [string,string]);}
 							if(request.kind==='readRelated'){return {uri:moduleUri,version:'1',text:
-								'&AtClient\nProcedure Click()\nSave(New SpreadsheetDocument);\nEndProcedure\n&AtServerNoContext\nProcedure Save(X)\nEndProcedure'};}
+								'&AtClient\nProcedure Click()\nShowQueryBox(New SpreadsheetDocument);\nSave(New SpreadsheetDocument);\nEndProcedure\n&AtServerNoContext\nProcedure Save(X)\nEndProcedure'};}
 							if(request.kind==='readFormParts'){return selectFormParts(createFormModel({attributes:[],items:[],parameters:[],commands:[],events:[]},true),request.selection,()=>{});}
 							throw Error('Неожиданное чтение '+request.kind);
 						});
 						assert.equal(pair.status,'completed',JSON.stringify(pair.error));
 						assert.equal(pair.issues.length,id===ids[0]?1:0);
+						assert.equal(pair.unchecked?.length ?? 0,0);
 						worker.invalidate(id,binding.definitionRevision);
 					} finally {loader.dispose(); await fs.rm(directory,{recursive:true,force:true});}
 				}
