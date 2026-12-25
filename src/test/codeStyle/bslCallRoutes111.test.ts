@@ -1,11 +1,14 @@
 import * as assert from 'node:assert/strict';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
 import type { MetadataApi } from '../../features/codeStyle/contracts/metadata';
 import type { BslCallsSelection } from '../../features/codeStyle/contracts/bslCalls';
 import { projectBslCalls, type BslCallRouteServices } from '../../features/codeStyle/ruleApi/targetBslCalls';
 
-const uri = 'file:///cf/CommonModules/Caller/Ext/Module.bsl';
+const modules = path.resolve('cf', 'CommonModules');
+const uri = pathToFileURL(path.join(modules, 'Caller', 'Ext', 'Module.bsl')).href;
 const source = (text: string) => analyzeBsl({ uri, text, version:'1' }, { isCancellationRequested:false });
 const caller = (body: string, directive = '') => directive + '\nProcedure Test()\n' + body + '\nEndProcedure';
 const loop = 'For Each Item In Items Do\n Common.ObjectAttributeValue(Item, "BIN");\nEndDo;';
@@ -14,7 +17,7 @@ const functions = 'Function ObjectAttributeValue(Item, Field, Rights=False) Expo
 const onlyServer = { server:true, clientManagedApplication:false, clientOrdinaryApplication:false, externalConnection:false };
 const bspFlags = { ...onlyServer, clientOrdinaryApplication:true, externalConnection:true, serverCall:false, global:false };
 const id = { sourceKey:'cf',targetKey:'common',kind:'CommonModule',name:'Common',fullName:'CommonModule.Common',displayName:'Common',
-	uri:'file:///cf/CommonModules/Common.xml' };
+	uri: pathToFileURL(path.join(modules, 'Common.xml')).href };
 const query: BslCallsSelection = { resolve:'direct', filter:{ callerSides:['server'], calleeKinds:['commonModule'],
 	transfers:['same-side'], loopKinds:['for','while'], receiverNames:['common'], calleeNames:['objectattributevalue'] },
 	providerExports:[{receiverName:'Common',methodNames:['ObjectsAttributeValue','ObjectAttributeValue']}] };

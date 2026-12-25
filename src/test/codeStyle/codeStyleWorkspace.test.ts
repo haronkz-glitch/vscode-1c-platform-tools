@@ -122,6 +122,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await listCandidates();
 			service = new CodeStyleService(context, pool);
 			await service['events']['projects'].ready;
+			// A delayed create event for the fixture can invalidate the explicit scan after publication.
+			service['events'].knownProject(projectKeyOf(root))!.watchers?.dispose();
 			loader = new UserRuleLoader(new UserRuleStorage(storage), service);
 			assert.equal((await loader.importScript(vscode.Uri.file(fixturePath('codeStyle/task97/form-permit-probe.cjs')))).status, 'added');
 			await pool.start();

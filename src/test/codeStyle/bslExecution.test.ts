@@ -651,7 +651,7 @@ suite('Code Style: общий контекст BSL', () => {
 		computeLayout = true;
 		const refs = ['bsp-single-read-in-loop', 'independent-consumer'].map(id => ({kind: 'builtin' as const, id, definitionRevision: 1, settings: effective}));
 		const script: RuleDefinition = require(fixturePath('../../../user-rules/bsp-single-read-in-loop.js'));
-		const uri = vscode.Uri.file(path.join(e.dir, 'CommonModules/Common/Ext/Module.bsl')).toString();
+		const uri = identity.canonicalFileUri(projects.fileUri(path.join(e.dir, 'CommonModules/Common/Ext/Module.bsl')));
 		const provider = {sourceKey: e.target.sourceKey, targetKey: 'CommonModule.Common', kind: 'CommonModule', name: 'Common',
 			displayName: 'Common', fullName: 'CommonModule.Common', uri: vscode.Uri.file(path.join(e.dir, 'CommonModules/Common.xml')).toString()};
 		const text = ['Procedure Run(Rows)', 'For Each Row In Rows Do',
@@ -678,7 +678,7 @@ suite('Code Style: общий контекст BSL', () => {
 								return {status: 'ready', complete: true, object: provider, properties: {commonModule: {
 									...flags, server: available, serverCall: false, clientOrdinaryApplication: true, externalConnection: true, global: false,
 								}}};
-							case 'resolveLocations': return req.uris.map(ref => [ref, ref] as [string,string]);
+							case 'resolveLocations': return req.uris.map(ref => [ref, identity.canonicalFileUri(ref)] as [string,string]);
 							case 'readRelated':
 								assert.equal(req.uri, uri);
 								if (cancelAt === 'related' && _id === refs[0].id) {
@@ -714,7 +714,7 @@ suite('Code Style: общий контекст BSL', () => {
 
 	test('#111 D3: a qualified self-call in a common module reuses that target’s parse and declaration index', async () => {
 		computeLayout = true;
-		const caller = vscode.Uri.file(path.join(e.dir, 'CommonModules', 'Common', 'Ext', 'Module.bsl')).toString();
+		const caller = identity.canonicalFileUri(projects.fileUri(path.join(e.dir, 'CommonModules', 'Common', 'Ext', 'Module.bsl')));
 		const target = { ...e.target, uri: caller }, sourceVersion = 'v1';
 		const script: RuleDefinition = require(fixturePath('../../../user-rules/bsp-single-read-in-loop.js'));
 		const text = ['Procedure Run(Rows)', 'For Each Row In Rows Do', 'Result = Common.ObjectAttributeValue(Row, "Code");',
@@ -730,7 +730,7 @@ suite('Code Style: общий контекст BSL', () => {
 						object:{sourceKey:target.sourceKey,targetKey:'CommonModule.Common',kind:'CommonModule',name:'Common',displayName:'Common',
 							fullName:'CommonModule.Common',uri:vscode.Uri.file(path.join(e.dir,'CommonModules','Common.xml')).toString()},
 						properties:{commonModule:{...flags,global:false,serverCall:false}}};
-					case 'resolveLocations': return req.uris.map(uri => [uri,uri] as [string,string]);
+					case 'resolveLocations': return req.uris.map(uri => [uri, identity.canonicalFileUri(uri)] as [string,string]);
 					default: return assert.fail('A call to the same saved module cannot need '+req.kind);
 				}
 			});
