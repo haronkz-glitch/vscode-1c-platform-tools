@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as ts from 'typescript';
+import type * as layout from '../../features/codeStyle/contracts/bslLayout';
 import type * as author from '../../../docs/code-style-authoring/code-style';
 import type { RuleDefinition, RuleContext, RuleContextMethod } from '../../features/codeStyle/contracts/rule';
 import type { MetadataPropertiesSelection } from '../../features/codeStyle/contracts/metadata';
@@ -22,6 +23,8 @@ export type AuthoringContract = [
 	Assert<Same<Pick<Context, author.RuleContextMethod & keyof Context>,
 		Pick<RuleContext, RuleContextMethod & keyof RuleContext>>>,
 	Assert<Same<keyof Context['metadata'], keyof RuleContext['metadata']>>,
+	Assert<Same<author.BslLayoutSelection, layout.BslLayoutSelection>>,
+	Assert<Same<author.BslLayoutResult, layout.BslLayoutResult>>,
 	Assert<Same<author.MetadataPropertiesSelection, MetadataPropertiesSelection>>,
 	Assert<Same<author.MetadataProperties, MetadataProperties>>,
 	Assert<Same<Context['metadata'], RuleContext['metadata']>>,
@@ -158,6 +161,18 @@ const check = async (context) => {
 	const related = await context.readRelated('file:///x', { optional: true });
 	// @ts-expect-error файл может отсутствовать
 	related.text;
+	const blocks = await context.analyzeBslLayout({section:'blocks'});
+	if (blocks.status === 'ready') {
+		blocks.records.map(row => row.ordinaryCount);
+		// @ts-expect-error immutable block children
+		blocks.records[0].childIds.pop();
+	}
+	const queriesLayout = await context.analyzeBslLayout({section:'queries'});
+	if (queriesLayout.status === 'ready') { queriesLayout.records.map(row => row.sourceCount); }
+	// @ts-expect-error unsupported section
+	await context.analyzeBslLayout({section:'all'});
+	// @ts-expect-error no raw-output switch
+	await context.analyzeBslLayout({section:'queries', raw:true});
 	const naming = await context.analyzeBslNames({section:'variables', names:true, rhs:false});
 	if (naming.status === 'ready' && naming.section === 'variables') {
 		naming.declarations.map(d => d.kind);

@@ -1,3 +1,7 @@
+import * as layoutApi from '../../features/codeStyle/ruleApi/targetBslLayout';
+import * as statements from '../../features/codeStyle/analysis/bsl/statementLayout';
+import * as syntaxNodes from '../../features/codeStyle/analysis/sdbl/syntax/querySyntaxNodes';
+import treeSitter = require('web-tree-sitter');
 import * as namingAnalysis from '../../features/codeStyle/ruleApi/targetNamingAnalysis';
 import { sourceCalls } from './sourceCalls';
 import { createHash } from 'node:crypto';
@@ -86,6 +90,8 @@ suite('Code Style: общий контекст BSL', () => {
 	let ownershipChecks: string[];
 	let failAnalysis: boolean;
 	let failRelatedRead: boolean;
+	let computeLayout = false;
+	let layoutBoundary = layoutApi;
 	let queryAnalyses: number;
 	let semanticAnalyses: number;
 	let flagsDto: CommonModuleFlags | undefined;
@@ -104,6 +110,8 @@ suite('Code Style: общий контекст BSL', () => {
 	});
 	setup(async () => {
 		e = await environment();
+		computeLayout = false;
+		layoutBoundary = layoutApi;
 		analyses = 0;
 		lexed = 0;
 		queryAnalyses = 0;
@@ -130,7 +138,14 @@ suite('Code Style: общий контекст BSL', () => {
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
 			'../analysis/bsl/callFacts': callFacts, '../analysis/forms/callArguments': callArguments,
-			'../analysis/bsl/assignmentFacts': assignmentFacts, '../ruleApi/targetNamingAnalysis': namingAnalysis, '../analysis/forms/assignmentSelection': assignmentSelection,
+			'../analysis/bsl/assignmentFacts': assignmentFacts,
+			'../ruleApi/targetBslLayout': {
+				...layoutApi,
+				normalizeBslLayoutSelection: (v: unknown) => layoutBoundary.normalizeBslLayoutSelection(v),
+				targetBslLayout: (...args: Parameters<typeof layoutApi.targetBslLayout>) => layoutBoundary.targetBslLayout(...args),
+			},
+			'../ruleApi/targetNamingAnalysis': { ...namingAnalysis,
+				requiresWorker: (host: boolean) => computeLayout ? host : namingAnalysis.requiresWorker(host) }, '../analysis/forms/assignmentSelection': assignmentSelection,
 			'../analysis/forms/selection': selection,
 			'../analysis/forms/formSelection': formSelection,
 			'../analysis/forms/analyzeForm': analyzeForm,
@@ -621,6 +636,116 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.deepEqual(relatedReads, []);
 		assert.deepEqual(ownershipChecks, []);
 	});
+
+	for (const [blocks, queries] of [[false, false], [true, false], [false, true], [true, true]]) {
+		test(`#109 D2: ленивые секции, memo, зависимости; blocks=${blocks}, queries=${queries}`, async () => {
+			// Isolate the Compute path here to count calls; D1 runs the unmodified guard in an actual worker.
+			computeLayout = true;
+			let builds = 0, blockProjections = 0, visits = 0, selections = 0;
+			layoutBoundary = await loadSubject<typeof layoutApi>('ruleApi/targetBslLayout.ts', {
+				'../analysis/bsl/statementLayout': { buildStatementLayout: (...args: Parameters<typeof statements.buildStatementLayout>) => {
+					builds++;
+					const index = statements.buildStatementLayout(...args);
+					return { ...index, blocks: () => { blockProjections++; return index.blocks(); } };
+				} },
+				'../analysis/sdbl/syntax/querySyntaxNodes': { querySyntaxNodes: (...args: Parameters<typeof syntaxNodes.querySyntaxNodes>) => {
+					visits++; return syntaxNodes.querySyntaxNodes(...args);
+				} },
+				'../core/freezeSnapshot': versions,
+			});
+			const boundary = layoutBoundary;
+			layoutBoundary = { ...boundary, normalizeBslLayoutSelection: options => {
+				selections++; return boundary.normalizeBslLayoutSelection(options);
+			} };
+			const script: RuleDefinition = require(fixturePath('../../../user-rules/complex-block-comments.js'));
+			const options = {checkBlocks: blocks, checkQueries: queries, minBlockStatements: 6, minQuerySources: 5, maxWrapperStatements: 3};
+			const active = [script];
+			const both = blocks && queries;
+			if (both) {
+				active.push(rule('second-layout', { check: async ctx => {
+					for (const section of ['blocks', 'queries'] as const) {
+						const result = await ctx.analyzeBslLayout({section});
+						assert.equal(result.status, 'ready');
+						assert.equal(result, await ctx.analyzeBslLayout({section}));
+						assert.ok(Object.isFrozen(result) && Object.isFrozen(result.records) && Object.isFrozen(result.records[0]));
+						assert.equal(result.records.length, section === 'blocks' ? 1 : 2);
+					}
+					return [];
+				} }), rule('ordinary-query', {check: async ctx => {
+					const result = await ctx.analyzeQueries();
+					assert.equal(result.status, 'ready');
+					assert.equal(result.model.packages.length, 2);
+					return [];
+				} }));
+			}
+			const requests: string[] = [];
+			const parse = mock.method(treeSitter.Parser.prototype, 'parse');
+			try {
+				const text = 'Procedure Run()\nIf True Then\nQ = "SELECT 1"; R = "SELECT 2";\nEndIf;\nEndProcedure';
+				const data = {project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: 'v', prefetched: {}};
+				const refs = active.map(({id}) => ({kind: 'builtin' as const, id, definitionRevision: 1, settings: {...effective, options}}));
+				const pairs = await targetRunner.runTarget(data, refs, ref => active.find(r => r.id === ref.id)!, token, () => token, async (_id, req) => {
+					requests.push(req.kind);
+					assert.equal(req.kind, 'readTarget');
+					return {kind:'bsl', uri:e.target.uri, version:'v', text};
+				});
+				assert.deepEqual(pairs.map(p => p.error), active.map(() => undefined));
+				assert.deepEqual(pairs.map(p => p.usedInputs), active.map(() => blocks || queries ? ['target'] : []));
+				assert.equal(selections, Number(blocks) + Number(queries) + (both ? 4 : 0));
+				assert.deepEqual([analyses, queryAnalyses, semanticAnalyses, builds, blockProjections, visits, parse.mock.callCount()],
+					[Number(blocks || queries), Number(queries), 0, Number(blocks || queries), Number(blocks), queries ? 2 : 0, queries ? 2 : 0]);
+				assert.deepEqual(requests, blocks || queries ? ['readTarget'] : []);
+			} finally { parse.mock.restore(); }
+		});
+	}
+
+	test('#109 A6: Host/main thread, unsupported source and invalid selections do not read files', async () => {
+		const data = {project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: 'v', prefetched: {}};
+		const noRead = async (): Promise<never> => assert.fail('layout guard must precede reads');
+		const refs = (['host', 'builtin'] as const).map(kind => ({kind, id: kind, definitionRevision: 1, settings: effective}));
+		const pairs = await targetRunner.runTarget(data, refs, ref => rule(ref.id, {check: async ctx => {
+			const skipped = await ctx.analyzeBslLayout({section:'blocks'});
+			assert.deepEqual(skipped, {status:'skipped', section:'blocks', reason:'worker-required'});
+			assert.ok(Object.isFrozen(skipped)); return [];
+		}}), token, () => token, noRead);
+		assert.deepEqual(pairs.map(p => [p.error, p.usedInputs]), [[undefined, []], [undefined, []]]);
+		const [unsupported] = await targetRunner.runTarget({...data, target:{...e.target, sourceKind:'form'}}, refs.slice(0,1),
+			ref => rule(ref.id, {check: async ctx => { await ctx.analyzeBslLayout({section:'queries'}); return []; }}), token, () => token, noRead);
+		assert.equal(unsupported.error?.code, 'unsupportedSource');
+		for (const selection of [null, {section:'all'}, {section:'queries', extra: true}]) {
+			const [invalid] = await targetRunner.runTarget(data, refs.slice(0,1), ref => rule(ref.id, {check: async ctx => {
+				await assert.rejects(ctx.analyzeBslLayout(selection as never), TypeError);
+				return [];
+			}}), token, () => token, noRead);
+			// runTarget tracks and rejects failed async API calls even when an individual rule catches them.
+			assert.equal(invalid.error?.code, 'ruleCheckFailed');
+			assert.match(invalid.error.message, /section|секци/iu);
+		}
+		assert.deepEqual([analyses, queryAnalyses, semanticAnalyses], [0, 0, 0]);
+	});
+
+	for (const wholeTarget of [false, true]) {
+		test(`#109 D2: отмена первого потребителя во время чтения, wholeTarget=${wholeTarget}`, async () => {
+			computeLayout = true;
+			const cancel = new vscode.CancellationTokenSource();
+			let returned = 0, reads = 0;
+			const data = {project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: 'v', prefetched: {}};
+			const refs = ['first', 'next'].map(id => ({id, kind:'builtin' as const, definitionRevision:1, settings: effective}));
+			try {
+				const pairs = await targetRunner.runTarget(data, refs, ref => rule(ref.id, {check: async ctx => {
+					const layout = await ctx.analyzeBslLayout({section:'blocks'});
+					assert.equal(layout.status, 'ready'); returned++; return [];
+				}}), wholeTarget ? cancel.token : token, id => id === 'first' ? cancel.token : token, async (_id, req) => {
+					assert.equal(req.kind, 'readTarget'); reads++; cancel.cancel();
+					return {kind:'bsl', uri:e.target.uri, version:'v', text:'Procedure P()\nEndProcedure'};
+				});
+				assert.deepEqual(pairs.map(p => p.error?.code), wholeTarget ? ['cancelled', 'cancelled'] : ['cancelled', undefined]);
+				assert.equal(reads, 1);
+				assert.equal(returned, wholeTarget ? 0 : 1);
+				if (!wholeTarget) { assert.deepEqual(pairs[1].usedInputs, ['target']); }
+			} finally { cancel.dispose(); }
+		});
+	}
 
 	test('ID-038-05-0001: обращение к общему анализу отмечает вход у каждого правила', async () => {
 		const data = { project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: '1', prefetched: {} };
