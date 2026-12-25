@@ -212,7 +212,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					};
 					const plan = await planAssignments(selection, async () => {
 						const analysis = await moduleAnalysis();
-						return formAssignments ??= assignmentFacts(analysis, assertActive);
+						return formAssignments ??= assignmentFacts(analysis, assertActive, () => formCalls ??= callFacts(analysis, assertActive));
 					}, assertActive);
 					const calls = await planCalls(plan.selection, async () => {
 						const analysis = await moduleAnalysis();

@@ -7,6 +7,7 @@ import * as os from 'node:os';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { pathToFileURL } from 'node:url';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { assignmentFacts } from '../../features/codeStyle/analysis/bsl/assignmentFacts';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
 import { planCalls, callPart, createCommonLookup } from '../../features/codeStyle/analysis/forms/callArguments';
 import { createFormTypeReads } from '../../features/codeStyle/analysis/forms/dataPaths';
@@ -70,6 +71,75 @@ async function inspect(text: string, filters: readonly FormCallFilter[] = [baseF
 	return { records:parts[0].records, parts, formRead, parses };
 }
 suite('Task 102: общие факты фактических аргументов формы', () => {
+	test('Task107 A1/A2: exact functional-option literal and shared local call index', () => {
+		const bsl = (rhs:string, extra='', directive='&НаСервере') =>
+			directive+'\nПроцедура Обновить()\nПоле = '+rhs+';\nКонецПроцедуры\n'+extra;
+		for (const rhs of ['ПолучитьФункциональнуюОпцию("Опция")', '(gEtFuNcTiOnAlOpTiOn(\n"Опция"))']) {
+			const input = analyze(bsl(rhs));
+			let count = 0;
+			const facts = assignmentFacts(input,check,()=>{count++;return callFacts(input);});
+			assert.equal(count,1);
+			assert.equal(facts.assignments[0].rhsFunctionalOption,'Опция');
+			assert.equal(facts.assignments[0].rhsCertain,false);
+			assert.equal(facts.assignments[0].key,'assign:2:0');
+		}
+		for (const [rhs,extra,directive] of [
+			['GetFunctionalOption(Name)','','&AtServer'],
+			['GetFunctionalOption("Name"+"Other")','','&AtServer'],
+			['GetFunctionalOption("Name",X)','','&AtServer'],
+			['GetFunctionalOption("Name",)','','&AtServer'],
+			['GetFunctionalOption("Name").Result','','&AtServer'],
+			['X.GetFunctionalOption("Name")','','&AtServer'],
+			['New GetFunctionalOption("Name")','','&AtServer'],
+			['GetFunctionalOption("Name")','&AtServer\nFunction GetFunctionalOption(X)\nEndFunction','&AtServer'],
+			['GetFunctionalOption("Name")','','&AtClient'],
+			['GetFunctionalOption("Name.Path")','','&AtServer'],
+		]) {
+			assert.equal(assignmentFacts(analyze(bsl(rhs,extra,directive))).assignments[0]?.rhsFunctionalOption,undefined,rhs);
+		}
+	});
+	test('Task107 B1: callback dialog is same-side before argument typing; holes preserved', async () => {
+		const code = '&НаКлиенте\nПроцедура ЗаполнитьГрафики(Команда)\n'+
+			'Оповещение = Новый ОписаниеОповещения("После", ЭтотОбъект);\n'+
+			"Текст = НСтр(\"ru = 'Заполнить?'\");\n"+
+			'ПоказатьВопрос(Оповещение, Текст, РежимДиалогаВопрос.ДаНет, , КодВозвратаДиалога.Нет);\n'+
+			'КонецПроцедуры\n&НаКлиенте\nПроцедура После(Ответ, ДополнительныеПараметры) Экспорт\n'+
+			'ЗаполнитьНаСервере();\nКонецПроцедуры\n&НаСервере\nПроцедура ЗаполнитьНаСервере()\nКонецПроцедуры';
+		const filter = {...baseFilter,calleeNames:['ПоказатьВопрос']};
+		const {metadata} = services();
+		metadata.resolveType = async()=>{throw Error('No argument type reads for proven same-side route');};
+		const safe = await inspect(code,[filter],{metadata});
+		assert.equal(safe.formRead,false); assert.equal(safe.records.length,0);
+		const all = await inspect(code,[{calleeNames:['ПоказатьВопрос']}]);
+		assert.deepEqual(all.records.map(x=>x.argumentIndex),[0,1,2,4]);
+		assert.ok(all.records.every(x=>x.transfer==='same-side' && x.calleeKind==='other'));
+		const english = moduleText('sHoWqUeRyBoX(New SpreadsheetDocument);');
+		const owned = await inspect(english,[baseFilter],{targetOwn:false,own:true,metadata});
+		assert.equal(owned.formRead,true); assert.equal(owned.records.length,0);
+		const borrowed = await inspect(english,[baseFilter],{targetOwn:false,own:false,metadata});
+		assert.equal(borrowed.formRead,true); assert.equal(borrowed.records[0].transfer,'unknown');
+	});
+	test('Task107 B2/B3: no name-only platform route for shadowed/qualified/unknown destinations', async () => {
+		const real = moduleText('ShowQueryBox(New SpreadsheetDocument);')+
+			'&AtServerNoContext\nProcedure ShowQueryBox(Val A)\nEndProcedure';
+		const realResult = await inspect(real);
+		assert.equal(realResult.records[0].transfer,'client-to-server-no-context');
+		for (const code of [
+			moduleText('ShowQueryBox(New SpreadsheetDocument);','ShowQueryBox'),
+			moduleText('ShowQueryBox(New SpreadsheetDocument);\nShowQueryBox = 1;'),
+			moduleText('Receiver.ShowQueryBox(New SpreadsheetDocument);'),
+			moduleText('GetReceiver().ShowQueryBox(New SpreadsheetDocument);'),
+			moduleText('Unknown(New SpreadsheetDocument);'),
+			moduleText('ShowQueryBox(New SpreadsheetDocument);')+
+				'#If Server Then\n&AtServerNoContext\nProcedure ShowQueryBox(X)\nEndProcedure\n#EndIf',
+		]) {
+			const {metadata} = services();
+			metadata.properties = async()=>({status:'skipped',reason:'unknown receiver'});
+			const result = await inspect(code,[baseFilter],{metadata});
+			assert.ok(result.records.some(r=>r.transfer==='unknown') || result.parts[0].coverage.unscopedReasons?.length,code);
+		}
+	});
+
 	test('A1/A2: пять типов, безопасная строка и ссылка поля, пакетный общий префикс', async () => {
 		const {metadata,batches} = services();
 		const code = moduleText('Save(Object, Object.Lines, Tree, Records, Sheet);\nSave(Object.Lines[0], Object.Lines[0].Product, 35, New Array, NumberField);');
