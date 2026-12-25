@@ -59,6 +59,7 @@ function context(
 		settings: effective, ...ruleCancellation(token), sourceVersion: '1',
 		analyzeBsl: async () => assert.fail('Запрошен анализ BSL для метаданных'),
 		analyzeBslNames: async () => assert.fail('Не запрошен анализ имён'),
+		analyzeBslCalls: async () => assert.fail('Неожиданный запрос вызовов BSL'),
 		analyzeBslLayout: async () => assert.fail('Неожиданный запрос разметки BSL'),
 		analyzeWords: async () => assert.fail('Не запрошен словарь'),
 		analyzeQueries: async () => assert.fail('Запрошен анализ запросов для метаданных'),

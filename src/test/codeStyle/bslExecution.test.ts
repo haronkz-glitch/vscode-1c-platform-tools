@@ -1,3 +1,5 @@
+import * as callsApi from '../../features/codeStyle/ruleApi/targetBslCalls';
+import * as callsSelection from '../../features/codeStyle/ruleApi/bslCallsSelection';
 import * as layoutApi from '../../features/codeStyle/ruleApi/targetBslLayout';
 import * as statements from '../../features/codeStyle/analysis/bsl/statementLayout';
 import * as syntaxNodes from '../../features/codeStyle/analysis/sdbl/syntax/querySyntaxNodes';
@@ -139,6 +141,7 @@ suite('Code Style: общий контекст BSL', () => {
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
 			'../analysis/bsl/callFacts': callFacts, '../analysis/forms/callArguments': callArguments,
 			'../analysis/bsl/assignmentFacts': assignmentFacts,
+			'../ruleApi/targetBslCalls': callsApi, '../ruleApi/bslCallsSelection': callsSelection,
 			'../ruleApi/targetBslLayout': {
 				...layoutApi,
 				normalizeBslLayoutSelection: (v: unknown) => layoutBoundary.normalizeBslLayoutSelection(v),

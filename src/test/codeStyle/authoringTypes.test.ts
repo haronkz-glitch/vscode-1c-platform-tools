@@ -161,6 +161,14 @@ const check = async (context) => {
 	const related = await context.readRelated('file:///x', { optional: true });
 	// @ts-expect-error файл может отсутствовать
 	related.text;
+	const calls = await context.analyzeBslCalls({ resolve: 'direct', filter: { loopKinds: ['while'] }, argumentIndexes: [0] });
+	if (calls.status === 'ready') {
+		calls.records.map(site => site.location.range);
+		// @ts-expect-error read-only call fact array
+		calls.records.pop();
+	}
+	// @ts-expect-error full source is not exposed by the calls API
+	await context.analyzeBslCalls({ resolve: 'none', source: true });
 	const blocks = await context.analyzeBslLayout({section:'blocks'});
 	if (blocks.status === 'ready') {
 		blocks.records.map(row => row.ordinaryCount);

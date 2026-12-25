@@ -1,3 +1,5 @@
+import { emptyBslCallsSelection, normalizeBslCallsSelection } from '../ruleApi/bslCallsSelection';
+import { projectBslCalls } from '../ruleApi/targetBslCalls';
 import type { BslLayoutBlocksResult, BslLayoutQueriesResult, BslLayoutResult, BslLayoutSelection } from '../contracts/bslLayout';
 import { normalizeBslLayoutSelection, targetBslLayout } from '../ruleApi/targetBslLayout';
 import { normalizeBslNamesSelection, normalizeWords, requiresWorker, emptyNames, targetNamingAnalysis, targetWords } from '../ruleApi/targetNamingAnalysis';
@@ -5,7 +7,7 @@ import { callFacts, commonMethodIndex } from '../analysis/bsl/callFacts';
 import { createCommonLookup, planCalls } from '../analysis/forms/callArguments';
 import { assignmentFacts } from '../analysis/bsl/assignmentFacts';
 import { planAssignments } from '../analysis/forms/assignmentSelection';
-import type { FormPartsReply } from '../contracts/form';
+import type { FormPartsReply, FormPartSelection } from '../contracts/form';
 import { normalizeFormSelection, selectionNeedsRead } from '../analysis/forms/selection';
 import { emptyFormParts } from '../analysis/forms/formSelection';
 import { analyzeFormParts } from '../analysis/forms/analyzeForm';
@@ -87,7 +89,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let bslAnalysis: Promise<BslAnalysisResult> | undefined;
 	let formModule: FormModuleFacts | undefined;
 	let formBsl: BslAnalysisResult | undefined;
-	let formCalls: ReturnType<typeof callFacts> | undefined;
+	let moduleCalls: ReturnType<typeof callFacts> | undefined;
 	const providerMethods = new Map<string, ReturnType<typeof commonMethodIndex>>();
 	let formAssignments: ReturnType<typeof assignmentFacts> | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
@@ -190,6 +192,26 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					(source(ruleId, { kind: 'readRelated', uri }) as Promise<DependencySnapshot>).then(freezeSnapshot));
 			})());
 		}
+		const moduleAnalysis = async (moduleUri: string) => {
+			const module = await readRelated(moduleUri, { optional: true });
+			assertActive();
+			return module ? formBsl ??= analyzeBsl(module, token) : undefined;
+		};
+		const getModuleFacts = async (moduleUri: string) => {
+			const analysis = await moduleAnalysis(moduleUri);
+			return formModule ??= formModuleFacts(analysis, assertTargetActive);
+		};
+		const readMethods = async (uri: string) => {
+			// Always register this consumer's related-file dependency, even on an index hit.
+			const module = await readRelated(uri, { optional: true });
+			assertActive();
+			if (!module) { return undefined; }
+			const key = JSON.stringify([module.uri, module.version]);
+			if (!providerMethods.has(key)) {
+				providerMethods.set(key, commonMethodIndex(analyzeBsl(module, token), assertTargetActive));
+			}
+			return providerMethods.get(key);
+		};
 		const used = () => ({
 			usedInputs: [...usedInputs], usedRelatedUris: [...usedRelatedUris],
 			...(usedQueryReads.size && { usedQueryReads: [...usedQueryReads] }),
@@ -202,21 +224,22 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			const rule = load(ref);
 			const revision9 = (comparePlatformToolsVersions(rule.minPlatformToolsVersion, '0.9.40-rev9') ?? -1) >= 0;
 			const ruleMetadata = metadata.forRule(ruleId, usedMetadataReads, usedRoleUris, assertActive, track, revision9);
+			const readCommonFlags = () => track((async () => {
+				assertActive();
+				if (moduleInfo().kind !== 'common') { return undefined; }
+				usedCommonModuleFlags = true;
+				commonModuleFlags ??= (source(ruleId, { kind: 'readCommonModuleFlags' }) as Promise<CommonModuleFlagsRead>).then(freezeSnapshot);
+				const { flags } = await commonModuleFlags;
+				if (!revision9 && (!flags || [flags.clientManagedApplication, flags.clientOrdinaryApplication, flags.server,
+					flags.externalConnection].includes(undefined))) {
+					throw new SourceDataError('ruleApiMigrationRequired', 'Обновите скрипт правила для работы с неполными флагами общего модуля в 0.9.40-rev9.');
+				}
+				return flags;
+			})());
 			const context: RuleContext = {
 				project, target, sourceVersion, settings: freezeSnapshot(settings), cancellation,
 				checkCancellation, moduleInfo, createBranchTracker, unwrapQueryGroups,
-				readCommonModuleFlags: () => track((async () => {
-					assertActive();
-					if (moduleInfo().kind !== 'common') { return undefined; }
-					usedCommonModuleFlags = true;
-					commonModuleFlags ??= (source(ruleId, { kind: 'readCommonModuleFlags' }) as Promise<CommonModuleFlagsRead>).then(freezeSnapshot);
-					const { flags } = await commonModuleFlags;
-					if (!revision9 && (!flags || [flags.clientManagedApplication, flags.clientOrdinaryApplication, flags.server,
-						flags.externalConnection].includes(undefined))) {
-						throw new SourceDataError('ruleApiMigrationRequired', 'Обновите скрипт правила для работы с неполными флагами общего модуля в 0.9.40-rev9.');
-					}
-					return flags;
-				})()),
+				readCommonModuleFlags: readCommonFlags,
 				read: () => track(read()),
 				analyzeForm: options => track((async () => {
 					assertActive();
@@ -225,47 +248,64 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					}
 					const selection = normalizeFormSelection(options);
 					const moduleUri = target.form.moduleUri;
-					const moduleAnalysis = async () => {
-						const module = await readRelated(moduleUri, { optional: true });
-						assertActive();
-						return module ? formBsl ??= analyzeBsl(module, token) : undefined;
-					};
-					const getModuleFacts = async () => {
-						const analysis = await moduleAnalysis();
-						return formModule ??= formModuleFacts(analysis, assertActive);
-					};
 					const plan = await planAssignments(selection, async () => {
-						const analysis = await moduleAnalysis();
-						return formAssignments ??= assignmentFacts(analysis, assertActive, () => formCalls ??= callFacts(analysis, assertActive));
+						const analysis = await moduleAnalysis(moduleUri);
+						return formAssignments ??= assignmentFacts(analysis, assertActive, () => moduleCalls ??= callFacts(analysis, assertTargetActive));
 					}, assertActive);
 					const calls = await planCalls(plan.selection, async () => {
-						const analysis = await moduleAnalysis();
-						return formCalls ??= callFacts(analysis, assertActive);
+						const analysis = await moduleAnalysis(moduleUri);
+						return moduleCalls ??= callFacts(analysis, assertTargetActive);
 					}, assertActive, target.form.own);
-					const common = createCommonLookup(ruleMetadata, async uri => {
-						// Always register this consumer's related-file dependency, even on an index hit.
-						const module = await readRelated(uri, { optional: true });
-						assertActive();
-						if (!module) { return undefined; }
-						const key = JSON.stringify([module.uri, module.version]);
-						if (!providerMethods.has(key)) {
-							providerMethods.set(key, commonMethodIndex(analyzeBsl(module, token), assertActive));
-						}
-						return providerMethods.get(key);
-					});
-					const dynamic = (calls.needsContext || plan.needsContext) && (await getModuleFacts()).dynamicAttributes === true;
+					const common = createCommonLookup(ruleMetadata, readMethods);
+					const dynamic = (calls.needsContext || plan.needsContext) && (await getModuleFacts(moduleUri)).dynamicAttributes === true;
 					const needsRead = selectionNeedsRead(calls.selection);
 					if (needsRead) { usedInputs.add('target'); }
 					const facts = needsRead ? await source(ruleId, { kind: 'readFormParts', selection: calls.selection, ...(dynamic && { dynamicContext: true }) }) as FormPartsReply : emptyFormParts(calls.selection);
 					assertActive();
 					return freezeSnapshot(await analyzeFormParts(facts, { sourceKey: target.sourceKey, targetKey: target.targetKey,
 						uri: targetUri, version: sourceVersion, format: target.format }, {
-						check: assertActive, metadata: ruleMetadata, moduleFacts: getModuleFacts,
+						check: assertActive, metadata: ruleMetadata, moduleFacts: () => getModuleFacts(moduleUri),
 						assignments: { plan, moduleUri, dynamicAttributes: dynamic },
 						calls: { plan: calls, moduleUri, dynamic, common },
 					}));
 				})()),
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
+				analyzeBslCalls: options => track((async () => {
+					assertActive();
+					const selection = normalizeBslCallsSelection(options);
+					if (target.sourceKind !== 'bsl' && target.sourceKind !== 'form') {
+						throw new SourceDataError('unsupportedSource', 'Анализ вызовов доступен только для формы или модуля BSL.');
+					}
+					if (requiresWorker(ref.kind === 'host')) { return freezeSnapshot({ status: 'skipped', reason: 'worker-required' } as const); }
+					const form = target.form;
+					if (target.sourceKind === 'bsl' ? moduleInfo().kind === 'form' : !form) {
+						return freezeSnapshot({ status: 'skipped', reason: 'not-applicable' } as const);
+					}
+					if (emptyBslCallsSelection(selection)) { return freezeSnapshot({ status: 'ready', complete: true, records: [], providers: [] } as const); }
+					const uri = form?.moduleUri ?? targetUri;
+					if (!form) { usedInputs.add('target'); }
+					const analysis = form ? await moduleAnalysis(uri) : await getBslAnalysis();
+					assertActive();
+					if (!analysis) { return freezeSnapshot({ status: 'skipped', reason: 'incomplete' } as const); }
+					if (analysis.status === 'skipped') { return analysis; }
+					const facts = moduleCalls ??= callFacts(analysis, assertTargetActive);
+					const result = await projectBslCalls(selection, facts, {
+						scope: form ? { kind: 'form', own: form.own } : { kind: 'bsl', module: moduleInfo() },
+						uri, metadata: ruleMetadata, readCommonFlags, readMethods, check: assertActive,
+						readFormContext: async names => {
+							usedInputs.add('target');
+							const dynamic = (await getModuleFacts(uri)).dynamicAttributes === true;
+							assertActive();
+							const reply = await source(ruleId, { kind: 'readFormParts', selection: {
+								select: [{ section: 'callArguments', filter: { names } } as FormPartSelection],
+							}, ...(dynamic && { dynamicContext: true }) }) as FormPartsReply;
+							assertActive();
+							return { projection: reply.parts.find(p => p.section === 'callArguments')?.projection, dynamic };
+						},
+					});
+					assertActive();
+					return freezeSnapshot(result);
+				})()),
 				analyzeBslLayout,
 				analyzeBslNames: options => track((async () => {
 					assertActive();
