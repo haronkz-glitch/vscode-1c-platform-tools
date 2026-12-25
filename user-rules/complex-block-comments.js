@@ -160,17 +160,25 @@ function checkBlocks(records, uri, minimum, allowance, issues, long, cancel) {
 /** @param {readonly Query[]} records @param {string} uri @param {number} minimum
  * @param {Issue[]} issues @param {Map<string,LongComment>} long @param {()=>void} cancel */
 function checkQueries(records, uri, minimum, issues, long, cancel) {
-	/** @type {Map<string, Query>} */
+	/** @type {Map<string, {query: Query, candidates: Run[]}>} */
 	const byStatement = new Map();
 	for (const record of records) {
 		cancel();
 		if (record.sourceCount < minimum) { continue; }
-		const key = rangeKey(record.statementRange), previous = byStatement.get(key);
-		if (!previous || record.sourceCount > previous.sourceCount) { byStatement.set(key, record); }
+		const key = rangeKey(record.statementRange);
+		let group = byStatement.get(key);
+		if (!group) {
+			group = { query: record, candidates: [] };
+			byStatement.set(key, group);
+		} else if (record.sourceCount > group.query.sourceCount) {
+			group.query = record;
+		}
+		// The maximum controls the message, but a comment may belong to any qualifying package.
+		for (const run of record.comments) { cancel(); group.candidates.push(run); }
 	}
-	for (const query of byStatement.values()) {
+	for (const { query, candidates } of byStatement.values()) {
 		cancel();
-		const run = choose([...query.comments].sort((a, b) => priority[a.placement] - priority[b.placement]), cancel);
+		const run = choose(candidates.sort((a, b) => priority[a.placement] - priority[b.placement]), cancel);
 		if (!run) {
 			issues.push(missing(uri, 'query', query.statementAnchor, `В запросе источников данных: ${query.sourceCount} (порог ${minimum}). ` +
 				'Добавьте короткое пояснение к заданию текста запроса.'));

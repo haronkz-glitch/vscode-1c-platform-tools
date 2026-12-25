@@ -88,6 +88,9 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 			if (first >= 0) {
 				const t = ts[last];
 				if (t.kind === 'symbol' && t.text !== ')' && t.text !== ']') { return false; }
+				// An unfinished logical expression is not a completed ordinary operator.
+				if (t.kind === 'word' && /^(?:and|or|not|и|или|не)$/iu.test(t.text)
+					&& ts[last - 1]?.text !== '.') { return false; }
 				if (!isVar(ts[first])) {
 					statements.push({ first: ts[first], last: ts[last + Number(semicolon)], leading: label ?? ts[first], inlineScope });
 					stack[stack.length - 1].ordinaryCount++;

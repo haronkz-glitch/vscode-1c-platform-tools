@@ -113,6 +113,20 @@ suite('Code Style: подтверждённая разметка BSL внутр�
 		assert.deepEqual(analyze('#Вставка'), { status: 'skipped', reason: 'unsupported-preprocessor' });
 	});
 
+	test('A4: незаконченный логический оператор не образует шестую команду; имена свойств допустимы', () => {
+		for (const op of ['And', 'Or', 'Not', 'И', 'Или', 'Не']) {
+			for (const semicolon of [';', '']) {
+				const subject = layout(['Procedure Broken()', 'If B Then', 'F(); F(); F(); F(); F();',
+					'A = B ' + op + semicolon, 'EndIf;', 'EndProcedure', 'Procedure Valid()', 'If X Then',
+					'Y = Data.' + op + semicolon, 'EndIf;', 'EndProcedure']);
+				assert.deepEqual(subject.blocks().map(b => [b.keywordRange.start.line, b.ordinaryCount]), [[7, 1]]);
+			}
+		}
+		const valid = layout(['Procedure Valid()', 'If B Then', 'A = X And Not Y;', 'A = X Or Y;', 'А = Б И Не В;',
+			'А = Б Или В;', 'A = Data.And;', 'A = F()', 'EndIf;', 'EndProcedure']);
+		assert.equal(valid.blocks()[0].ordinaryCount, 6);
+	});
+
 	test('Отмена прерывает индексирование, проекцию блоков и поиск оператора', () => {
 		const { model } = layout(['Procedure X()', 'If X Then F(); EndIf;', 'EndProcedure']);
 		let left = 3;

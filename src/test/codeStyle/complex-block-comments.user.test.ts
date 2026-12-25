@@ -178,6 +178,20 @@ suite('Task109: пользовательские пояснения к блок�
 			`query:1:${textFor(sql(5)).length + 1}:missing-comment`]);
 	});
 
+	test('C3: комментарий к любому подходящему пакету оператора, не только к максимальному', async () => {
+		const args = (a: number, b: number, comment = true) =>
+			`Use(${queryLiteral(sql(a))}, ${queryLiteral(sql(b))}, ${comment ? note : ''}\n0);`;
+		for (const [a, b] of [[5, 5], [5, 6], [6, 5], [4, 6]]) {
+			assert.deepEqual(await queries(args(a, b)), [], `${a}+${b}`);
+		}
+		// A comment scoped to a subthreshold argument must not explain its qualifying neighbour.
+		for (const body of [args(6, 4), args(5, 6, false), args(6, 5, false)]) {
+			const issues = await queries(body);
+			assert.deepEqual(anchors(issues), ['query:1:0:missing-comment']);
+			assert.match(issues[0].message, /6.*порог 5/u);
+		}
+	});
+
 	test('C4: динамические/неразобранные литералы не подавляют соседнюю находку', async () => {
 		const body = [textFor(sql(6)), textFor(sql(5)), 'Q = ' + queryLiteral(sql(6)) + ' + Extra;',
 			'Q = "SELECT FROM (";', 'Если Check(' + queryLiteral(sql(6)) + ') Тогда', 'КонецЕсли;'].join('\n');
