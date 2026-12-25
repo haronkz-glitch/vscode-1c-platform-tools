@@ -24,6 +24,7 @@ export function context(dto: MetadataProperties, targetPatch: Partial<TargetDesc
 		project: {} as RuleContext['project'], target, settings: effective, ...ruleCancellation(token), sourceVersion: '1',
 		analyzeBsl: async () => assert.fail('Запрошен анализ BSL для метаданных'),
 		analyzeBslNames: async () => assert.fail('Не запрошен анализ имён'),
+		analyzeBslLayout: async () => assert.fail('Неожиданный запрос разметки BSL'),
 		analyzeWords: async () => assert.fail('Не запрошен словарь'),
 		analyzeQueries: async () => assert.fail('Запрошен анализ запросов для метаданных'),
 		analyzeQuerySemantics: async () => assert.fail('Запрошен семантический анализ запросов для метаданных'),

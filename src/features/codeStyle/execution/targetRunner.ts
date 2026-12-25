@@ -1,3 +1,5 @@
+import type { BslLayoutBlocksResult, BslLayoutQueriesResult, BslLayoutResult, BslLayoutSelection } from '../contracts/bslLayout';
+import { normalizeBslLayoutSelection, targetBslLayout } from '../ruleApi/targetBslLayout';
 import { normalizeBslNamesSelection, normalizeWords, requiresWorker, emptyNames, targetNamingAnalysis, targetWords } from '../ruleApi/targetNamingAnalysis';
 import { callFacts, commonMethodIndex } from '../analysis/bsl/callFacts';
 import { createCommonLookup, planCalls } from '../analysis/forms/callArguments';
@@ -90,6 +92,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let formAssignments: ReturnType<typeof assignmentFacts> | undefined;
 	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
 	const querySemantics = targetQuerySemantics(token, source);
+	let layoutAnalysis: ReturnType<typeof targetBslLayout> | undefined;
 	let namingAnalysis: ReturnType<typeof targetNamingAnalysis> | undefined;
 	const assertTargetActive = () => {
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
@@ -139,6 +142,27 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		const checkCancellation = (): void => {
 			if (cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		};
+		function analyzeBslLayout(selection: { readonly section: 'blocks' }): Promise<BslLayoutBlocksResult>;
+		function analyzeBslLayout(selection: { readonly section: 'queries' }): Promise<BslLayoutQueriesResult>;
+		function analyzeBslLayout(selection: BslLayoutSelection): Promise<BslLayoutResult>;
+		function analyzeBslLayout(input: BslLayoutSelection): Promise<BslLayoutResult> {
+			return track((async () => {
+				assertActive();
+				const selection = normalizeBslLayoutSelection(input);
+				if (target.sourceKind !== 'bsl') {
+					throw new SourceDataError('unsupportedSource', 'Анализ BSL доступен только для модуля.');
+				}
+				if (requiresWorker(ref.kind === 'host')) {
+					return freezeSnapshot({ status: 'skipped' as const, section: selection.section, reason: 'worker-required' as const });
+				}
+				layoutAnalysis ??= targetBslLayout(assertTargetActive);
+				const analyze = layoutAnalysis;
+				const result = await trackAnalysis('Анализ BSL доступен только для модуля.',
+					() => analyze(selection, getBslAnalysis, getQueryAnalysis));
+				assertActive();
+				return result;
+			})());
+		}
 		function unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
 		function unwrapQueryGroups(expression: QueryExpression | null | undefined) {
 			return expression === null || expression === undefined ? expression : unwrapGroups(expression, checkCancellation);
@@ -242,6 +266,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					}));
 				})()),
 				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
+				analyzeBslLayout,
 				analyzeBslNames: options => track((async () => {
 					assertActive();
 					const selection = normalizeBslNamesSelection(options);

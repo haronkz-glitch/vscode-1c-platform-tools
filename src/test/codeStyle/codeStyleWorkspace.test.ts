@@ -20,6 +20,7 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
 import { childrenOfKind } from './issuesTreeHarness';
+import { verifyComplexBlockCommentsImport } from './complexBlockComments109Import.test';
 import { verifyCompositeRuleWorkspace } from './issue50Workspace';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
@@ -1918,4 +1919,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 			}
 		});
 	}
+
+	test('#109 D1: импорт скрипта, Compute, Store и listIssues после обновлений', async function () {
+		this.timeout(35_000);
+		await verifyComplexBlockCommentsImport(folderUri('standalone'));
+	});
 });
