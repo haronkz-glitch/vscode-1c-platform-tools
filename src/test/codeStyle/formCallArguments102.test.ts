@@ -83,6 +83,8 @@ suite('Task 102: общие факты фактических аргументо
 			assert.equal(facts.assignments[0].rhsCertain,false);
 			assert.equal(facts.assignments[0].key,'assign:2:0');
 		}
+		const decomposed = 'Опции\u0306';
+		assert.equal(assignmentFacts(analyze(bsl('GetFunctionalOption(\"'+decomposed+'\")'))).assignments[0].rhsFunctionalOption,decomposed);
 		for (const [rhs,extra,directive] of [
 			['GetFunctionalOption(Name)','','&AtServer'],
 			['GetFunctionalOption("Name"+"Other")','','&AtServer'],
@@ -127,6 +129,7 @@ suite('Task 102: общие факты фактических аргументо
 		for (const code of [
 			moduleText('ShowQueryBox(New SpreadsheetDocument);','ShowQueryBox'),
 			moduleText('ShowQueryBox(New SpreadsheetDocument);\nShowQueryBox = 1;'),
+			'&НаКлиенте\nПроцедура Кнопка()\n~Метка: ПоказатьВопрос = 1;\nПоказатьВопрос(Новый ТабличныйДокумент);\nКонецПроцедуры',
 			moduleText('Receiver.ShowQueryBox(New SpreadsheetDocument);'),
 			moduleText('GetReceiver().ShowQueryBox(New SpreadsheetDocument);'),
 			moduleText('Unknown(New SpreadsheetDocument);'),

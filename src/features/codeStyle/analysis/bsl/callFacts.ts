@@ -113,7 +113,9 @@ function methodScope(m: Method, ix: Index, signatureOnly = false) {
 		const t = ts[i];
 		if (/^(?:перем|var)$/iu.test(t.text)) { variableNames(ts, i, declared); }
 		// A later assignment/loop declaration can also shadow a bare global method.
-		if ((i === head + 1 || statementBoundary(ts[i - 1])) && identifier(t) && ts[i + 1]?.text === '=') {
+		if ((i === head + 1 || statementBoundary(ts[i - 1]) ||
+			(ts[i - 1]?.text === ':' && identifier(ts[i - 2]) && ts[i - 3]?.text === '~')) &&
+			identifier(t) && ts[i + 1]?.text === '=') {
 			if (platformMethod(t.text)) { bareWrites.add(lower(t)); }
 		}
 		if (t.keyword === 'for') {

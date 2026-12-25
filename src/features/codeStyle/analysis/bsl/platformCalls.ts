@@ -1,3 +1,4 @@
+import { metadataIdentifier } from '../../core/metadata/metadataPropertySelection';
 import type { BslToken } from './types';
 
 /** Small managed-form global context profile. The call index must separately prove target and side. */
@@ -18,5 +19,5 @@ export function platformMethod(name: string) { return methods.get(name.toLowerCa
 export function metadataNameLiteral(token?: BslToken): string | undefined {
 	if (token?.kind !== 'string' || !/^"(?:[^"]|"")*"$/u.test(token.text)) { return; }
 	const value = token.text.slice(1, -1).replaceAll('""', '"');
-	return /^[\p{L}_][\p{L}\p{N}_]*$/u.test(value) ? value : undefined;
+	return metadataIdentifier.test(value) ? value : undefined;
 }
