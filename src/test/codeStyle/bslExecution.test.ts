@@ -1,3 +1,6 @@
+import * as flowSelection from '../../features/codeStyle/ruleApi/bslFlowSelection';
+import * as flowApi from '../../features/codeStyle/ruleApi/targetBslFlow';
+import * as flowIndexApi from '../../features/codeStyle/analysis/bsl/flowIndex';
 import * as callsApi from '../../features/codeStyle/ruleApi/targetBslCalls';
 import * as callsSelection from '../../features/codeStyle/ruleApi/bslCallsSelection';
 import * as layoutApi from '../../features/codeStyle/ruleApi/targetBslLayout';
@@ -147,6 +150,7 @@ suite('Code Style: общий контекст BSL', () => {
 				commonMethodIndex: (...args: Parameters<typeof callFacts.commonMethodIndex>) => { exportBuilds++; return callFacts.commonMethodIndex(...args); },
 			}, '../analysis/forms/callArguments': callArguments,
 			'../analysis/bsl/assignmentFacts': assignmentFacts,
+			'../ruleApi/bslFlowSelection': flowSelection, '../ruleApi/targetBslFlow': flowApi, '../analysis/bsl/flowIndex': flowIndexApi,
 			'../ruleApi/targetBslCalls': callsApi, '../ruleApi/bslCallsSelection': callsSelection,
 			'../ruleApi/targetBslLayout': {
 				...layoutApi,
@@ -831,6 +835,26 @@ suite('Code Style: общий контекст BSL', () => {
 			assert.deepEqual(pair.usedRelatedUris,[moduleUri]);
 			assert.deepEqual(pair.usedInputs,formReads ? ['target'] : []);
 		}
+	});
+
+	test('#113 F8: cancelled source read is retried by a sibling, successful reads and indexes are shared', async () => {
+		computeLayout = true;
+		const cancel = new vscode.CancellationTokenSource(), data = {project:e.project,target:e.target,targetUri:e.target.uri,sourceVersion:'v',prefetched:{}};
+		const refs = ['first','next','last'].map(id => ({kind:'builtin' as const,id,definitionRevision:1,settings:effective}));
+		const reads:string[]=[];
+		try {
+			const pairs = await targetRunner.runTarget(data,refs,ref=>rule(ref.id,{check:async ctx=>{
+				const result=await ctx.analyzeBslFlow({section:'controlFlow',kinds:['if']});
+				assert.equal(result.status,'ready'); assert.equal(result.records.length,1); assert.ok(Object.isFrozen(result)); return [];
+			}}),token,id=>id==='first'?cancel.token:token,async(id,req)=>{
+				assert.equal(req.kind,'readTarget'); reads.push(id);
+				if(id==='first'){cancel.cancel();throw new errors.SourceDataError('cancelled','Отмена чтения');}
+				return {kind:'bsl',uri:e.target.uri,version:'v',text:'Procedure M()\nIf True Then\nX=1;\nEndIf;\nEndProcedure'};
+			});
+			assert.deepEqual(reads,['first','next']); assert.equal(pairs[0].error?.code,'cancelled');
+			assert.deepEqual(pairs.slice(1).map(p=>[p.error,p.usedInputs]),[[undefined,['target']],[undefined,['target']]]);
+			assert.equal(analyses,1);
+		} finally { cancel.dispose(); }
 	});
 
 	for (const [blocks, queries] of [[false, false], [true, false], [false, true], [true, true]]) {

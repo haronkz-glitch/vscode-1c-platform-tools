@@ -1,3 +1,4 @@
+import type { BslFlowResult, BslFlowSelection } from './bslFlow';
 import type { BslCallsResult, BslCallsSelection } from './bslCalls';
 import type { BslLayoutBlocksResult, BslLayoutQueriesResult, BslLayoutResult, BslLayoutSelection } from './bslLayout';
 import type { BslNamesSelection, BslNamesResult, WordsAnalysisResult } from './bslNames';
@@ -43,6 +44,7 @@ export interface RuleContext {
 	read(): Promise<TargetSnapshot>;
 	analyzeForm(selection?: FormSelection): Promise<FormAnalysisResult>;
 	analyzeBsl(): Promise<BslAnalysisResult>;
+	analyzeBslFlow(selection: BslFlowSelection): Promise<BslFlowResult>;
 	analyzeBslCalls(selection: BslCallsSelection): Promise<BslCallsResult>;
 	analyzeBslLayout(selection: { readonly section: 'blocks' }): Promise<BslLayoutBlocksResult>;
 	analyzeBslLayout(selection: { readonly section: 'queries' }): Promise<BslLayoutQueriesResult>;
@@ -71,7 +73,7 @@ export interface RuleReference {
 }
 export type RuleInput = 'target' | 'configuration';
 export const RULE_CONTEXT_METHODS = [
-	'read', 'readConfiguration', 'readRelated', 'analyzeForm', 'analyzeBsl', 'analyzeBslCalls', 'analyzeBslNames', 'analyzeBslLayout', 'analyzeWords', 'analyzeQueries', 'analyzeQuerySemantics',
+	'read', 'readConfiguration', 'readRelated', 'analyzeForm', 'analyzeBsl', 'analyzeBslCalls', 'analyzeBslNames', 'analyzeBslLayout', 'analyzeBslFlow', 'analyzeWords', 'analyzeQueries', 'analyzeQuerySemantics',
 	'metadata.list', 'metadata.properties', 'metadata.relations', 'metadata.owner', 'metadata.members', 'metadata.resolveType', 'metadata.resolveMember', 'metadata.resolveMembers',
 	'metadata.roleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
 ] as const satisfies readonly (Exclude<keyof RuleContext, 'metadata'> | `metadata.${keyof MetadataApi}`)[];

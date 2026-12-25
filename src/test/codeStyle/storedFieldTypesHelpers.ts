@@ -25,6 +25,7 @@ export function context(dto: MetadataProperties, targetPatch: Partial<TargetDesc
 		analyzeBsl: async () => assert.fail('Запрошен анализ BSL для метаданных'),
 		analyzeBslNames: async () => assert.fail('Не запрошен анализ имён'),
 		analyzeBslCalls: async () => assert.fail('Неожиданный запрос вызовов BSL'),
+		analyzeBslFlow: async () => assert.fail('Неожиданный запрос BSL flow'),
 		analyzeBslLayout: async () => assert.fail('Неожиданный запрос разметки BSL'),
 		analyzeWords: async () => assert.fail('Не запрошен словарь'),
 		analyzeQueries: async () => assert.fail('Запрошен анализ запросов для метаданных'),

@@ -71,7 +71,7 @@ async function objectContext(services: BslCallRouteServices, receivers: readonly
 const providerFlags = ['commonModule.server', 'commonModule.serverCall', 'commonModule.clientManagedApplication',
 	'commonModule.clientOrdinaryApplication', 'commonModule.externalConnection', 'commonModule.global'] as const;
 
-function providerLookup(services: BslCallRouteServices, opted: boolean) {
+function providerLookup(services: BslCallRouteServices, opted: boolean, formals: boolean) {
 	async function load(name: string) {
 		const descriptor = await commonDescriptor(services.metadata, name, providerFlags);
 		services.check();
@@ -102,7 +102,7 @@ function providerLookup(services: BslCallRouteServices, opted: boolean) {
 			for (const name of requests.get(k) ?? []) {
 				services.check();
 				const def = uniqueExport(index, name, 'server', true, opted);
-				if (def?.signature) { exports.push({ name: def.name, ...def.signature, ...(def.availabilityGuard && {availabilityGuard:def.availabilityGuard}) }); }
+				if (def?.signature) { exports.push({ name: def.name, ...def.signature, ...(formals && {parameters:def.parameters?.()}), ...(def.availabilityGuard && {availabilityGuard:def.availabilityGuard}) }); }
 			}
 			return exports.sort((a, b) => compare(a.name,b.name));
 		} };
@@ -110,7 +110,7 @@ function providerLookup(services: BslCallRouteServices, opted: boolean) {
 }
 const compare = (a: string, b: string) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0;
 
-export async function projectBslCalls(selection: BslCallsSelection, facts: CallFacts, services: BslCallRouteServices): Promise<BslCallsResult> {
+export async function projectBslCalls(selection: BslCallsSelection, facts: CallFacts, services: BslCallRouteServices, formals = false): Promise<BslCallsResult> {
 	const { scope, check } = services, { filter: f } = selection, direct = selection.resolve === 'direct';
 	const opted = direct && selection.includeSimpleConditionalExports === true;
 	const receiverNames = names(f?.receiverNames), callerNames = names(f?.callerMethods), calleeNames = names(f?.calleeNames);
@@ -153,7 +153,7 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 		flags.clientOrdinaryApplication === false && flags.externalConnection === false;
 	const owner = direct && methodInfo?.kind === 'other' && candidates.some(c => c.side === 'server') ?
 		await objectContext(services, receivers) : undefined;
-	const lookup = providerLookup(services, opted);
+	const lookup = providerLookup(services, opted, formals);
 	const exportRequests = new Map(selection.providerExports?.map(p => [key(p.receiverName), p.methodNames]));
 	const selectedProviders = new Map<string,{ name: string; exports: BslExportFact[] }>();
 	const records: BslCallFact[] = [];

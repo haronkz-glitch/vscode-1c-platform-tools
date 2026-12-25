@@ -20,18 +20,20 @@ type QueryReader = () => Promise<QueryAnalysisResult>;
 
 /** The readers, index and results belong to one target assignment, never to an individual rule. */
 export function targetBslLayout(check: () => void) {
+	let sharedIndex: ReturnType<typeof buildStatementLayout> | undefined;
+	const indexFor = (model: import('../analysis/bsl/types').BslModel) => sharedIndex ??= buildStatementLayout(model,check);
 	const prepare = async (read: BslReader) => {
 		const bsl = await read();
 		check();
 		if (bsl.status === 'skipped') { return bsl; }
 		const { uri, sourceVersion } = bsl.model;
-		return { status: 'ready' as const, uri, sourceVersion, index: buildStatementLayout(bsl.model, check) };
+		return { status: 'ready' as const, uri, sourceVersion, index: indexFor(bsl.model) };
 	};
 	let prepared: ReturnType<typeof prepare> | undefined;
 	let blocks: Promise<BslLayoutBlocksResult> | undefined;
 	let queries: Promise<BslLayoutQueriesResult> | undefined;
 
-	return (selection: BslLayoutSelection, readBsl: BslReader, readQueries: QueryReader): Promise<BslLayoutResult> => {
+	const project = (selection: BslLayoutSelection, readBsl: BslReader, readQueries: QueryReader): Promise<BslLayoutResult> => {
 		check();
 		prepared ??= prepare(readBsl);
 		if (selection.section === 'blocks') {
@@ -65,4 +67,5 @@ export function targetBslLayout(check: () => void) {
 			return freezeSnapshot({ status: 'ready', section: 'queries', uri: layout.uri, sourceVersion: layout.sourceVersion, records });
 		});
 	};
+	return Object.assign(project,{indexFor});
 }

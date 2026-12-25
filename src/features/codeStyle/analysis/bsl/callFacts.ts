@@ -1,3 +1,4 @@
+import type { FlowProviderExport } from '../../contracts/bslFlow';
 import type { BslCallFact, BslCallSide, BslExportFact } from '../../contracts/bslCalls';
 import type { RangeDto } from '../../contracts/diagnostics';
 import { metadataNameLiteral, platformMethod, type PlatformCall } from './platformCalls';
@@ -7,7 +8,7 @@ import type { BslAnalysisResult, BslBody, BslModel, BslToken } from './types';
 type Method = Extract<BslBody, { name: BslToken }>;
 export type Side = BslCallSide;
 export interface CallMethod { name: string; side: Side; noContext: boolean; exported: boolean; conditional: boolean; byValue: ReadonlySet<number>;
-	signature?: Omit<BslExportFact, 'name'>; explicitSide?: Side; availabilityGuard?: AvailabilityGuard }
+	parameters?: () => FlowProviderExport['parameters']; signature?: Omit<BslExportFact, 'name'>; explicitSide?: Side; availabilityGuard?: AvailabilityGuard }
 export type CallExpression = { type: 'unknown' } | { type: 'value'; name: string }
 	| { type: 'path'; root: string; steps: readonly ({ field: string } | { index: true })[] };
 export interface CallSite {
@@ -148,17 +149,22 @@ function variableNames(ts: readonly BslToken[], index: number, names: Set<string
 type Index = ReturnType<typeof indexModel>;
 // The binding is structural: count top-level positional slots, never evaluate a default or infer its type.
 // Ill-formed, duplicate or unrecognised parameters are not evidence of a compatible interface.
-function signature(m: Method, ix: Index, open: number): CallMethod['signature'] {
+function signature(m: Method, ix: Pick<Index,'ts'|'pairs'>, open: number, formals?: NonNullable<FlowProviderExport['parameters']>[number][]): CallMethod['signature'] {
 	const { ts, pairs } = ix, close = pairs.get(open);
 	if (close === undefined) { return; }
 	const names = new Set<string>();
 	let parameterCount = 0, requiredParameterCount = 0;
 	for (let i = open + 1; i < close;) {
-		if (/^(?:знач|val)$/iu.test(ts[i].text)) { i++; }
+		const byValue = /^(?:знач|val)$/iu.test(ts[i].text);
+		if (byValue) { i++; }
 		if (i >= close || !identifier(ts[i]) || names.has(lower(ts[i]))) { return; }
 		names.add(lower(ts[i++])); parameterCount++;
+		let defaultValue: NonNullable<FlowProviderExport['parameters']>[number]['defaultValue'];
 		if (ts[i]?.text === '=') {
 			i++;
+			if (formals) {
+				const t=ts[i]; defaultValue=t?.kind==='string' && /^"(?:[^"]|"")*"$/u.test(t.text) ? {kind:'string',value:t.text.slice(1,-1).replaceAll('""','"')} : /^(?:true|false|истина|ложь)$/iu.test(t?.text??'') ? {kind:'boolean',value:/^(?:true|истина)$/iu.test(t.text)} : /^(?:undefined|неопределено)$/iu.test(t?.text??'') ? {kind:'undefined'} : {kind:'unknown'};
+			}
 			// BSL formal defaults are literal values. Reject a missing/malformed expression rather than guess.
 			if (/^[+-]$/u.test(ts[i]?.text ?? '') && /^\d+$/u.test(ts[i + 1]?.text ?? '')) { i++; }
 			if (/^\d+$/u.test(ts[i]?.text ?? '')) {
@@ -168,6 +174,7 @@ function signature(m: Method, ix: Index, open: number): CallMethod['signature'] 
 				|| /^(?:истина|ложь|true|false|неопределено|undefined|null)$/iu.test(ts[i]?.text ?? '')) { i++; }
 			else { return; }
 		} else { requiredParameterCount = parameterCount; }
+		formals?.push({index:parameterCount-1,byValue,...(defaultValue && {defaultValue})});
 		if (i !== close && (ts[i++].text !== ',' || i === close)) { return; }
 	}
 	return { kind: m.kind, parameterCount, requiredParameterCount };
@@ -209,6 +216,12 @@ function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: ix.condition[from], byValue,
 		signature: signature(m, ix, from + 2), ...(annotations.length && { explicitSide: mode.side }),
 		...(ix.complete && availabilityPath(ix.availability[from]) === 'non-mobile' && { availabilityGuard: nonMobileGuard }) };
+	if (method.signature) {
+		const start=from+2, finish=pairs.get(start)!;
+		const header=ts.slice(start,finish+1);
+		method.parameters=() => { const out:NonNullable<FlowProviderExport['parameters']>[number][]=[];
+			signature(m,{ts:header,pairs:new Map([[0,header.length-1]])},0,out); return out; };
+	}
 	return { method, params, declared, bareWrites, head, end, pairs };
 }
 const statementBoundary = (t?: BslToken) => !t || t.text === ';' || t.kind === 'preprocessor' || t.kind === 'annotation' ||
