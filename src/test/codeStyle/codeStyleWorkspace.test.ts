@@ -20,6 +20,7 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
 import { childrenOfKind } from './issuesTreeHarness';
+import { verifyCallLoopImports } from './callLoopRules111Import.test';
 import { verifyComplexBlockCommentsImport } from './complexBlockComments109Import.test';
 import { verifyCompositeRuleWorkspace } from './issue50Workspace';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -1923,5 +1924,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 	test('#109 D1: импорт скрипта, Compute, Store и listIssues после обновлений', async function () {
 		this.timeout(35_000);
 		await verifyComplexBlockCommentsImport(folderUri('standalone'));
+	});
+	test('#111 D1: два пользовательских правила отдельно и вместе, Compute → Store → listIssues', async function () {
+		this.timeout(90_000);
+		await verifyCallLoopImports(setTestFolders);
 	});
 });

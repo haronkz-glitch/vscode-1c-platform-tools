@@ -93,6 +93,7 @@ suite('Code Style: общий контекст BSL', () => {
 	let failAnalysis: boolean;
 	let failRelatedRead: boolean;
 	let computeLayout = false;
+	let callBuilds = 0, exportBuilds = 0;
 	let layoutBoundary = layoutApi;
 	let queryAnalyses: number;
 	let semanticAnalyses: number;
@@ -113,6 +114,7 @@ suite('Code Style: общий контекст BSL', () => {
 	setup(async () => {
 		e = await environment();
 		computeLayout = false;
+		callBuilds = exportBuilds = 0;
 		layoutBoundary = layoutApi;
 		analyses = 0;
 		lexed = 0;
@@ -139,7 +141,10 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/requests/querySourceProjection': querySourceProjection, '../core/freezeSnapshot': versions,
 		});
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
-			'../analysis/bsl/callFacts': callFacts, '../analysis/forms/callArguments': callArguments,
+			'../analysis/bsl/callFacts': { ...callFacts,
+				callFacts: (...args: Parameters<typeof callFacts.callFacts>) => { callBuilds++; return callFacts.callFacts(...args); },
+				commonMethodIndex: (...args: Parameters<typeof callFacts.commonMethodIndex>) => { exportBuilds++; return callFacts.commonMethodIndex(...args); },
+			}, '../analysis/forms/callArguments': callArguments,
 			'../analysis/bsl/assignmentFacts': assignmentFacts,
 			'../ruleApi/targetBslCalls': callsApi, '../ruleApi/bslCallsSelection': callsSelection,
 			'../ruleApi/targetBslLayout': {
@@ -638,6 +643,80 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.notStrictEqual(models[0], models[2]);
 		assert.deepEqual(relatedReads, []);
 		assert.deepEqual(ownershipChecks, []);
+	});
+
+	// Count at the syntax boundaries of the real runner; D1 exercises the unmodified main-thread guard.
+	test('#111 D3: two consumers share one parse/index and independently register flags, metadata and module dependencies', async () => {
+		computeLayout = true;
+		const refs = ['bsp-single-read-in-loop', 'independent-consumer'].map(id => ({kind: 'builtin' as const, id, definitionRevision: 1, settings: effective}));
+		const script: RuleDefinition = require(fixturePath('../../../user-rules/bsp-single-read-in-loop.js'));
+		const uri = vscode.Uri.file(path.join(e.dir, 'CommonModules/Common/Ext/Module.bsl')).toString();
+		const provider = {sourceKey: e.target.sourceKey, targetKey: 'CommonModule.Common', kind: 'CommonModule', name: 'Common',
+			displayName: 'Common', fullName: 'CommonModule.Common', uri: vscode.Uri.file(path.join(e.dir, 'CommonModules/Common.xml')).toString()};
+		const text = ['Procedure Run(Rows)', 'For Each Row In Rows Do',
+			...Array.from({length: 100}, () => '    Value = Common.ObjectAttributeValue(Row, "Code");'), 'EndDo;', 'EndProcedure'].join('\n');
+		const single = 'Function ObjectAttributeValue(Ref, Name) Export\nEndFunction';
+		const batch = '\nFunction ObjectsAttributeValue(Refs, Name) Export\nEndFunction';
+		const flags = {clientManagedApplication: false, clientOrdinaryApplication: false, externalConnection: false, server: true};
+		const data = {project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: 'v1', prefetched: {}};
+		async function inspect(providerText: string, available: boolean, cancelFirst = false) {
+			const cancel = new vscode.CancellationTokenSource(), reads: string[] = [];
+			try {
+				const pairs = await targetRunner.runTarget(data, refs, ref => ({...script, id: ref.id}), token,
+					id => id === refs[0].id ? cancel.token : token, async (_id, req) => {
+						reads.push(req.kind);
+						switch (req.kind) {
+							case 'readTarget': return {kind: 'bsl', uri: e.target.uri, version: 'v1', text};
+							case 'readCommonModuleFlags': return {flags, uris: []};
+							case 'readMetadataProperties':
+								assert.equal(String(req.object).toLowerCase(), 'commonmodule.common');
+								return {status: 'ready', complete: true, object: provider, properties: {commonModule: {
+									...flags, server: available, serverCall: false, clientOrdinaryApplication: true, externalConnection: true, global: false,
+								}}};
+							case 'resolveLocations': return req.uris.map(ref => [ref, ref] as [string,string]);
+							case 'readRelated':
+								assert.equal(req.uri, uri);
+								if (cancelFirst) { cancel.cancel(); }
+								return {uri, text: providerText, version: available && providerText === single + batch ? 'p1' : 'p2'};
+							default: return assert.fail('Unexpected '+req.kind);
+						}
+					});
+				return {pairs, reads};
+			} finally { cancel.dispose(); }
+		}
+		const both = await inspect(single + batch, true);
+		assert.deepEqual(both.pairs.map(p => p.error), [undefined, undefined]);
+		assert.deepEqual(both.pairs.map(p => p.issues.length), [100, 100]);
+		for (const p of both.pairs) {
+			assert.deepEqual(p.usedInputs, ['target']); assert.deepEqual(p.usedRelatedUris, [uri]);
+			assert.equal(p.usedCommonModuleFlags, true); assert.equal(p.usedMetadataReads?.length, 1);
+		}
+		assert.deepEqual(both.pairs[0].usedMetadataReads, both.pairs[1].usedMetadataReads);
+		for (const key of ['readMetadataProperties', 'readCommonModuleFlags', 'readTarget', 'readRelated']) {
+			assert.equal(both.reads.filter(k => k === key).length, 1, key);
+		}
+		assert.deepEqual([analyses, callBuilds, exportBuilds, queryAnalyses, semanticAnalyses], [2, 1, 1, 0, 0]);
+		for (const other of [await inspect(single, true), await inspect(single + batch, false)]) {
+			assert.deepEqual(other.pairs.map(p => [p.status,p.issues.length]), [['completed',0],['completed',0]]);
+		}
+		const partial = await inspect(single + batch, true, true);
+		assert.deepEqual(partial.pairs.map(p => [p.status,p.issues.length]), [['cancelled',0],['completed',100]]);
+	});
+
+	test('#111 A2: actual Host rejects work without I/O, invalid selections and unsupported source cannot execute', async () => {
+		const refs = (['host','builtin'] as const).map(kind => ({kind,id:kind,definitionRevision:1,settings:effective}));
+		const data = {project:e.project,target:e.target,targetUri:e.target.uri,sourceVersion:'v1',prefetched:{}};
+		const noRead = async (): Promise<never> => assert.fail('worker-only guard must precede reading');
+		const pairs = await targetRunner.runTarget(data,refs,r => rule(r.id,{check:async ctx => {
+			const result = await ctx.analyzeBslCalls({resolve:'none'});
+			assert.deepEqual(result,{status:'skipped',reason:'worker-required'}); assert.ok(Object.isFrozen(result));
+			return [];
+		}}),token,() => token,noRead);
+		assert.deepEqual(pairs.map(p => [p.error,p.usedInputs]),[[undefined,[]],[undefined,[]]]);
+		const [other] = await targetRunner.runTarget({...data,target:{...e.target,sourceKind:'metadata'}},refs.slice(0,1),
+			r => rule(r.id,{check:async ctx => { await ctx.analyzeBslCalls({resolve:'none'}); return []; }}),token,() => token,noRead);
+		assert.equal(other.error?.code,'unsupportedSource');
+		assert.equal(analyses,0);
 	});
 
 	for (const [blocks, queries] of [[false, false], [true, false], [false, true], [true, true]]) {
