@@ -82,7 +82,7 @@ suite('Task 111: проверяемые стороны и прямой марш�
 		assert.deepEqual(record.reads,{flags:0,properties:1,form:0,methods:1,owner:1,members:1});
 		for (const state of ['present','unknown','not-applicable'] as const) {
 			record.metadata.members=(async()=>({status:'ready',complete:true,select:'presence',fields:[{name:'Common',
-				complete:true,alternatives:[{state}]}]})) as MetadataApi['members'];
+				complete:true,alternatives:[{state}]}]})) as unknown as MetadataApi['members'];
 			assert.equal((await record.run(guarded)).records.length,0);
 		}
 		const session=fixture({kind:'bsl',module:{kind:'session'}});
@@ -97,6 +97,8 @@ suite('Task 111: проверяемые стороны и прямой марш�
 		assert.deepEqual(r.providers[0].exports.map(e=>[e.name,e.kind,e.parameterCount,e.requiredParameterCount]),
 			[['ObjectAttributeValue','function',3,2],['ObjectsAttributeValue','function',3,2]]);
 		assert.ok(Object.isFrozen(r.records[0]));
+		const rejected = await f.run(caller(loop), { ...query, filter: { ...query.filter, calleeKinds: ['unknown'] } });
+		assert.deepEqual(rejected.records, []); assert.deepEqual(rejected.providers, []);
 		const partial = fixture(common,{},functions.replace('Function ObjectsAttributeValue','Function Internal'));
 		assert.equal((await partial.run(caller(loop))).providers[0].exports.length,1);
 		for (const invalid of [functions.replace('Rights=False) Export','Rights=False)'),functions+'\n'+functions,

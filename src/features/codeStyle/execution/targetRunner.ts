@@ -206,6 +206,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			const module = await readRelated(uri, { optional: true });
 			assertActive();
 			if (!module) { return undefined; }
+			if (target.sourceKind === 'bsl' && moduleCalls && canonical(uri) === targetUri) { return moduleCalls.methods; }
 			const key = JSON.stringify([module.uri, module.version]);
 			if (!providerMethods.has(key)) {
 				providerMethods.set(key, commonMethodIndex(analyzeBsl(module, token), assertTargetActive));
@@ -294,10 +295,11 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 						uri, metadata: ruleMetadata, readCommonFlags, readMethods, check: assertActive,
 						readFormContext: async names => {
 							usedInputs.add('target');
-							const dynamic = (await getModuleFacts(uri)).dynamicAttributes === true;
+							const dynamic = names.length > 0 && (await getModuleFacts(uri)).dynamicAttributes === true;
 							assertActive();
 							const reply = await source(ruleId, { kind: 'readFormParts', selection: {
-								select: [{ section: 'callArguments', filter: { names } } as FormPartSelection],
+								// No selected receivers: read only ownership (an empty names filter skips the entire section).
+								select: [names.length ? { section: 'callArguments', filter: { names } } as FormPartSelection : { section: 'callArguments' }],
 							}, ...(dynamic && { dynamicContext: true }) }) as FormPartsReply;
 							assertActive();
 							return { projection: reply.parts.find(p => p.section === 'callArguments')?.projection, dynamic };

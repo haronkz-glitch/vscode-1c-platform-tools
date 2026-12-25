@@ -167,7 +167,7 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 			if (provider) {
 				route = provider.route;
 				const name = route.providerName!, k = key(name);
-				if (exportRequests.has(k) && !selectedProviders.has(k) && accepts(f?.transfers, route.transfer)) {
+				if (exportRequests.has(k) && !selectedProviders.has(k) && accepts(f?.calleeKinds, route.calleeKind) && accepts(f?.transfers, route.transfer)) {
 					selectedProviders.set(k, { name, exports: provider.exports() });
 				}
 			}

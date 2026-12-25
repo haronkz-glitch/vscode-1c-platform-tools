@@ -716,6 +716,19 @@ suite('Code Style: общий контекст BSL', () => {
 		const [other] = await targetRunner.runTarget({...data,target:{...e.target,sourceKind:'metadata'}},refs.slice(0,1),
 			r => rule(r.id,{check:async ctx => { await ctx.analyzeBslCalls({resolve:'none'}); return []; }}),token,() => token,noRead);
 		assert.equal(other.error?.code,'unsupportedSource');
+		computeLayout = true;
+		for (const bad of [{resolve:'none', providerExports:[]}, {resolve:'direct',filter:{typo:[]}}]) {
+			const [rejected] = await targetRunner.runTarget(data,refs.slice(1),r => rule(r.id,{check:async ctx => {
+				await ctx.analyzeBslCalls(bad as never); return [];
+			}}),token,() => token,noRead);
+			assert.equal(rejected.error?.code,'ruleCheckFailed');
+			assert.doesNotMatch(rejected.error.message,/guard must precede/);
+		}
+		const [empty] = await targetRunner.runTarget(data,refs.slice(1),r => rule(r.id,{check:async ctx => {
+			const result = await ctx.analyzeBslCalls({resolve:'direct',filter:{calleeNames:[]}});
+			assert.deepEqual(result,{status:'ready',complete:true,records:[],providers:[]}); return [];
+		}}),token,() => token,noRead);
+		assert.equal(empty.status,'completed',JSON.stringify(empty.error));
 		assert.equal(analyses,0);
 	});
 
