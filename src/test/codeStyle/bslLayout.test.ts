@@ -97,7 +97,7 @@ suite('Code Style: подтверждённая разметка BSL внутр�
 	test('A4: неполные методы целиком исключены, соседний метод и условные полные команды сохранены', () => {
 		for (const bad of [
 			['Call(1', 'Other();'], ['Call(1; 2);'], ['Call([1)];'], ['A(); B]);'], ['A = ', '#Region Split', '1;', '#EndRegion'],
-			['Call(', '&AtClient', '1);'], ['X =', 'If Z Then EndIf;'],
+			['Call(', '&AtClient', '1);'], ['X =', 'If Z Then EndIf;'], ['One()', 'Two();'], ['X = Old', 'Y.Text = "other";'],
 		]) {
 			const subject = layout(['Procedure Bad()', 'If B Then', 'A = "bad";', ...bad, 'EndIf;', 'EndProcedure',
 				'#Если Клиент Тогда', 'Процедура Хороший()', 'Если В Тогда', '#If Test Then', 'X = "good";',
@@ -106,6 +106,9 @@ suite('Code Style: подтверждённая разметка BSL внутр�
 			assert.equal(subject.forToken('"bad"'), undefined);
 			assert.ok(subject.forToken('"good"'));
 		}
+		const continued = layout(['Procedure X()', 'If Y Then', 'X = New', 'Object();', 'B = F()', 'And (Ready());',
+			'Return G();', 'EndIf;', 'EndProcedure']);
+		assert.equal(continued.blocks()[0].ordinaryCount, 3);
 		assert.deepEqual(analyze('Procedure X()\nIf X Then'), { status: 'skipped', reason: 'incomplete' });
 		assert.deepEqual(analyze('#Вставка'), { status: 'skipped', reason: 'unsupported-preprocessor' });
 	});

@@ -19,6 +19,17 @@ const compare = (a: PositionDto, b: PositionDto) => a.line - b.line || a.charact
 const isVar = (t: BslToken) => t.kind === 'word' && /^(?:перем|var)$/iu.test(t.text);
 const isConditional = (t: BslToken) => /^#\s*(?:если|иначеесли|иначе|конецесли|if|elsif|else|endif)(?![\p{L}\p{M}\p{N}_])/iu.test(t.text);
 
+// Two adjacent values cannot introduce a second call/assignment without a separator.
+// Do not try to recover a missing semicolon or parse the expressions on either side.
+function ambiguousStart(tokens: readonly BslToken[], first: number, i: number): boolean {
+	const word = tokens[i], previous = tokens[i - 1], next = tokens[i + 1];
+	if (word.kind !== 'word' || next?.kind !== 'symbol' || !['.', '[', '(', '='].includes(next.text)
+		|| /^(?:и|или|and|or)$/iu.test(word.text)) { return false; }
+	return previous.kind === 'string' || previous.kind === 'date' || previous.text === ')' || previous.text === ']'
+		|| (previous.kind === 'word' && previous !== tokens[first]
+			&& !/^(?:и|или|не|новый|ждать|and|or|not|new|await)$/iu.test(previous.text));
+}
+
 /** Index physical groups between code tokens. Blank lines separate runs, never join them. */
 function indexTokens(model: BslModel, check: () => void) {
 	const index = new Map<BslToken, number>(), before = new Map<BslToken, Run>(), following = new Map<BslToken, Run>();
@@ -114,6 +125,7 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 				label = ts[i + 1]?.range.start.line === t.range.start.line ? t : undefined;
 			} else {
 				if (first < 0) { first = i; inlineAfter = comments.inline.get(t.range.start.line)?.after; }
+				else if (!pairs.length && ambiguousStart(ts, first, i)) { return false; }
 				const pair = pairs.at(-1);
 				const close = t.kind === 'symbol' && (t.text === ')' || t.text === ']');
 				const open = t.kind === 'symbol' && (t.text === '(' || t.text === '[');
