@@ -1,4 +1,4 @@
-import { normalizeMetadataObjectType } from '../../../metadata/metadataObjectSectionProfiles';
+import { METADATA_OBJECT_SECTION_SOURCES_BY_TYPE, normalizeMetadataObjectType } from '../../../metadata/metadataObjectSectionProfiles';
 import type { DeclaredMember } from '../../analysis/metadata/metadataMembers';
 import type { MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import { numberingType, standardLength } from './composition/standardNumbering';
@@ -83,4 +83,12 @@ export function bslStandardAttributes(kind: string, name: string, properties: Re
 			...(available === undefined && { availability: 'unknown' as const }) }];
 	});
 	return { fields, complete: register === undefined };
+}
+
+/** Ordinary metadata tabular section rows always have a line number. The caller
+ * must first establish that the particular section exists in the effective object. */
+export function bslTableRowStandards(kind: string): readonly DeclaredMember[] {
+	return METADATA_OBJECT_SECTION_SOURCES_BY_TYPE[kind]?.includes('tabularSections')
+		? [{ name: 'НомерСтроки', aliases: ['LineNumber'], kind: 'standardAttribute', description: () => ({ types: ['xs:decimal'] }) }]
+		: [];
 }

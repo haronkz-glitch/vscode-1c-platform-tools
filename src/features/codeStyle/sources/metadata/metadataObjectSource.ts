@@ -15,7 +15,7 @@ import type {
 	MetadataResolvedTypeResult, MetadataTypeAddress,
 } from '../../contracts/metadata';
 import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, TargetDescriptor } from '../../contracts/targets';
-import { bslStandardAttributes } from './bslStandardAttributes';
+import { bslStandardAttributes, bslTableRowStandards } from './bslStandardAttributes';
 import { numberingType } from './composition/standardNumbering';
 import { queryTableObjectKind } from './queries/queryObjectKinds';
 import { metadataCompositionIncomplete as incomplete, projectMembers } from './composition/metadataMemberProjection';
@@ -24,6 +24,7 @@ import { order, resolve, stale, type Item } from './metadataInventory';
 import { checkCancellation } from '../../core/sourceError';
 import type { MetadataSourceProvider } from './metadataSource';
 import { commonAttributeUse, effectiveProperties, identityConflict, memberTypeConflict, publicProperties, withTypeConflict } from './composition/metadataEffectiveProperties';
+import { matchesOriginal, ownership } from './composition/metadataLayers';
 import { projectProperties } from './composition/metadataPropertyProjection';
 import { confirmed, lookup, observeRoots, requiresGroup, type Composition } from './composition/metadataComposition';
 
@@ -92,7 +93,22 @@ export class MetadataObjectSource {
 			return member && member.section === section?.toLowerCase() ? [member.name] : [];
 		});
 		let complete = combined.complete && (!adopted || !!view) && local.complete;
-		if (section) { complete &&= !identityConflict(conflicts, tabularSectionPath(section)); }
+		if (section !== undefined) {
+			const path = tabularSectionPath(section);
+			complete &&= !identityConflict(conflicts, path) && !conflicts.has(path);
+			const evidence = local.sectionNode && ownership(local.sectionNode);
+			const base = layers[0];
+			const ownerEvidence = ownership(base.properties, owner.kind,
+				base.item.target.metadata?.targetVersion === base.version ? base.item.target.objectBelonging : undefined);
+			const sectionKnown = combined.ownerStatus === 'known' && !adopted && !view && complete &&
+				ownerEvidence.own && matchesOriginal(ownerEvidence.uuids, []) && evidence?.own && matchesOriginal(evidence.uuids, []);
+			// Preserve unrelated member presence/absence: only the standard member is uncertain
+			// if a local view or the section identity cannot establish its effective applicability.
+			if (sectionKnown || complete) {
+				declared.unshift(...bslTableRowStandards(owner.kind).map(field => ({ ...field,
+					originObject: origins.get(path) ?? owner, ...(!sectionKnown && { availability: 'unknown' as const }) })));
+			}
+		}
 		if (section === undefined) {
 			const group = owner.kind[0].toLowerCase() + owner.kind.slice(1);
 			let standardProperties: Readonly<Record<string, unknown>> = { ...typeRecord(properties[group]), ...properties.register };

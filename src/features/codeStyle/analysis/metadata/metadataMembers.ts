@@ -51,7 +51,7 @@ export function ownMember(node: Readonly<Record<string, unknown>>): boolean {
 }
 
 export function declaredMembers(value: unknown, section?: string, scope?: 'own' | 'local'):
-	{ readonly fields: DeclaredMember[]; readonly complete: boolean } {
+	{ readonly fields: DeclaredMember[]; readonly complete: boolean; readonly sectionNode?: Readonly<Record<string, unknown>> } {
 	const dto = typeRecord(value);
 	const structural = (value: unknown): boolean => value === undefined || Array.isArray(value) && value.every(entry => {
 		const name = typeRecord(entry).name;
@@ -64,7 +64,9 @@ export function declaredMembers(value: unknown, section?: string, scope?: 'own' 
 			typeof table.name === 'string' && table.name.toLowerCase() === section.toLowerCase());
 		if (tables.length !== 1) { return { fields: [], complete: false }; }
 		const [table] = tables;
-		return { fields: members(table.attributes, 'tableField', reader.accept && ownMember(table) ? { ...reader, accept: undefined } : reader),
+		const matching = memberNodes(dto.tabularSections, typeRecord, true).filter(node =>
+			typeof node.name === 'string' && node.name.toLowerCase() === section.toLowerCase());
+		return { ...(matching.length === 1 && { sectionNode: table }), fields: members(table.attributes, 'tableField', reader.accept && ownMember(table) ? { ...reader, accept: undefined } : reader),
 			complete: structural(dto.tabularSections) && structural(table.attributes) };
 	}
 	const collections = Object.keys(memberCollections) as (keyof typeof memberCollections)[];
