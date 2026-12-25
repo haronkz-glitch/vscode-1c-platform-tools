@@ -18,6 +18,7 @@ import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadat
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { environment, token } from './helpers';
+import { fixture as compositionFixture } from './composition53Fixture';
 import { metadataRuntime, roleFixture } from './roleRightsFormats';
 
 const uri = 'file:///Module.bsl';
@@ -113,6 +114,40 @@ suite('Task107: functional option assignment facts', () => {
 		assert.equal((await resolve(a, uri, { ...form, own: false })).binding, 'unknown');
 		assert.deepEqual(metadata.calls, []);
 		assert.equal(validPropertyPath('constant.type'), true);
+	});
+
+
+	test('A2: UUID-confirmed CFE composition accepted; name-only or conflicting adopted layers stay unknown', async () => {
+		const e = await environment();
+		try {
+			for (const mode of ['joined', 'name-only', 'conflict'] as const) {
+				const { provider, add, version } = await compositionFixture(e);
+				try {
+					await add('FunctionalOption.Feature', { uuid: 'optionUuid',
+						scalars: { Location: 'Constant.Storage' }, scalarMeta: { Location: { type: 'string' } } });
+					await add('Constant.Storage', { uuid: 'constUuid', constant: { type: { types: ['xs:boolean'] } } });
+					await add('FunctionalOption.Feature', { extendedConfigurationObject: 'optionUuid' }, 'x');
+					await add('Constant.Storage', mode === 'name-only' ? {} :
+						{ extendedConfigurationObject: mode === 'conflict' ? 'otherUuid' : 'constUuid' }, 'x');
+					const metadata: Pick<MetadataApi, 'properties' | 'resolveType'> = {
+						properties: (ref, selection) => provider.readMetadataProperties(e.project, e.target, ref, version, token, undefined, selection),
+						resolveType: async () => assert.fail('Unexpected type lookup'),
+					};
+					const storage = await metadata.properties('Constant.Storage', { select: ['constant.type'] });
+					if (mode === 'joined') {
+						assert.ok(storage.status === 'ready' && storage.complete, JSON.stringify(storage));
+						assert.equal(storage.provenance?.sources.length, 2);
+						assert.deepEqual(storage.provenance?.issues, []);
+						assert.ok(!storage.provenance?.matchedByName?.length);
+						const option = await metadata.properties('FunctionalOption.Feature', { select: ['scalars.Location'] });
+						assert.ok(option.status === 'ready' && option.complete && option.provenance?.sources.length === 2, JSON.stringify(option));
+					}
+					const result = await createContextAssignmentResolver(metadata)(facts('GetFunctionalOption("Feature")'), uri, form);
+					assert.equal(result.actualType, mode === 'joined' ? 'Boolean' : undefined, JSON.stringify({ mode, storage, result }));
+					assert.equal(result.compatibility, mode === 'joined' ? 'compatible' : 'unknown');
+				} finally { provider.reads.dispose(); }
+			}
+		} finally { await e.cleanup(); }
 	});
 
 	for (const format of ['designer', 'edt'] as const) {

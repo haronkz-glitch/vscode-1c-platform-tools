@@ -29,7 +29,10 @@ export function createContextAssignmentResolver(metadata: Pick<MetadataApi, 'res
 		if (r.status !== 'ready' || !r.complete || r.object.kind.toLowerCase() !== kind.toLowerCase() ||
 			r.object.name.toLowerCase() !== name.toLowerCase()) { return false; }
 		const provenance = r.provenance ?? r.object.provenance;
-		return !provenance || !provenance.issues.length && provenance.sources.length === 1;
+		// A complete composed projection may have several UUID-matched sources.
+		// A name-only adopted layer is not sufficient evidence of the storage identity.
+		return !provenance || provenance.scope === 'sources' && provenance.sources.length > 0 &&
+			!provenance.issues.length && !provenance.matchedByName?.length;
 	}
 	async function readOption(name: string): Promise<{ type?: string; reason?: string }> {
 		if (!metadataIdentifier.test(name)) { return { reason: 'Не подтверждено имя функциональной опции.' }; }
