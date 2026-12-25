@@ -11,14 +11,16 @@ const set=(s:readonly string[])=>new Set(s.map(lower));
 export function mutations(ix:FlowIndex,s:Selection<'mutations'>, methods:CallFacts['methods'],check:()=>void): Fact[] {
 	const accepted=set(s.methodNames), called=s.methodCalledNames && set(s.methodCalledNames), sources=set(s.rowSourceMethodNames??[]);
 	const result:Fact[]=[], {ts}=ix;
-	for (const [bodyId,items] of ix.byBody) {
+	const inherited=new Map<number,Map<string,Row>>();
+	const bodyIds=new Map(ix.bodies.map((b,i)=>[b,i]));
+	for (const [bodyId,items] of [...ix.byBody].sort((a,b)=>a[0]-b[0])) {
 		check(); const b=ix.bodies[bodyId], method=ix.owners[bodyId];
 		if (!ix.usable(method) || !accepted.has(lower(method.name.text))) { continue; }
 		const key='method:'+method.headerStart.range.start.line+':'+method.headerStart.range.start.character;
 		const def=methods.get(lower(method.name.text))?.[0];
 		if (!def?.signature || def.conditional || def.explicitSide || method.headerEnd.keyword==='export') { continue; }
 		const bind=(t:BslToken)=>ix.binding(key,t);
-		const aliases = new Map<string,Row>();
+		const aliases = inherited.get(bodyId)??new Map<string,Row>();
 		function root(i:number) {
 			if (!identifier(ts[i])) { return; }
 			const explicit=self(ts[i]);
@@ -42,7 +44,22 @@ export function mutations(ix:FlowIndex,s:Selection<'mutations'>, methods:CallFac
 			}
 		}
 		for (const item of items) {
-			check(); if (!('from' in item)) { aliases.clear(); continue; }
+			check(); if (!('from' in item)) {
+				// An enclosing row binding survives entry into an ordinary IF with a read-only header.
+				// Do not propagate back across branches, alias rebindings or prospective ByRef calls.
+				const bs=ix.branches.get(item.construct)??[];
+				if (bs[0]?.kind==='if') {
+					const incoming=new Map(aliases);
+					for (const branch of bs) {
+						const z=ix.pos.get(branch.headerEnd)!;
+						for(let i=ix.pos.get(branch.headerStart)!;i<=z;i++) {
+							check();const t=ts[i];if(identifier(t)&&ts[i+1]?.text!=='.') { incoming.delete(lower(t.text)); }
+						}
+						inherited.set(bodyIds.get(branch)!,new Map(incoming));
+					}
+				}
+				aliases.clear(); continue;
+			}
 			const {from,end}=item, first=ts[from]; const skipped=new Set<number>();
 			function emit(t:BslToken,target:Fact['target'],operation:Fact['operation'],methodCalled?:string) {
 				result.push({methodKey:key,methodName:method.name.text,methodKind:method.kind,...{parameterCount:def!.signature!.parameterCount,
@@ -52,16 +69,21 @@ export function mutations(ix:FlowIndex,s:Selection<'mutations'>, methods:CallFac
 			let equals=-1;
 			for (let i=from;i<end;i++) { check(); if (ts[i].text==='=') { equals=i; break; } i=ix.closing.get(i)??i; }
 			// A direct self-assignment is a proven no-op; indirect equal-looking expressions are not.
-			const identical=equals>from && equals-from===end-equals-1 &&
+			const rhs=equals>=0?root(equals+1):undefined;
+			const sameMember=r && rhs && equals===r.next && rhs.next===end && lower(r.member.text)===lower(rhs.member.text)
+				&& r.binding==='none' && rhs.binding==='none';
+			const identical=sameMember || equals>from && equals-from===end-equals-1 &&
 				ts.slice(from,equals).every((t,j)=>lower(t.text)===lower(ts[equals+1+j].text) && (identifier(t)||t.text==='.'));
 			if (r && equals===r.next && !identical) {
 				emit(r.member,{rootKind:r.explicit?'self':'bare',rootName:r.member.text,binding:r.binding},'assign');
 			} else if (r && equals>=r.next+2 && ts[equals-2]?.text==='.' && identifier(ts[equals-1]) && !identical) {
-				const owner = equals===from+3 ? aliases.get(lower(first.text)) : source(from,equals-2);
+				const alias = equals===from+3;
+				const owner = alias ? aliases.get(lower(first.text)) : source(from,equals-2);
 				if (owner) {
 					const m=owner.sourceMethodName, chain=equals>from+3 && !!m;
 					if (chain) { skipped.add(r.next+1); }
-					emit(ts[equals-1],{rootKind:'row',rootName:first.text,binding:bind(first),memberName:ts[equals-1].text,rowOwner:owner},'assign',
+					emit(ts[equals-1],{rootKind:'row',rootName:alias?first.text:owner.name,
+						binding:alias && lower(first.text)===lower(owner.name) && bind(first)==='none'?'unknown':alias?bind(first):'none',memberName:ts[equals-1].text,rowOwner:owner},'assign',
 						chain && (!called||called.has(lower(m!))) ? m : undefined);
 				}
 			}

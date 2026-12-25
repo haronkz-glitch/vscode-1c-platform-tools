@@ -20,6 +20,7 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
 import { childrenOfKind } from './issuesTreeHarness';
+import { verifyFlowImports } from './flowRules113Import.test';
 import { verifyCallLoopImports } from './callLoopRules111Import.test';
 import { verifyComplexBlockCommentsImport } from './complexBlockComments109Import.test';
 import { verifyCompositeRuleWorkspace } from './issue50Workspace';
@@ -1931,6 +1932,12 @@ suite('Code Style: интеграция в рабочей области VS Code
 		test('#111 D1 ' + format + ': импорт → Compute → Store → listIssues, без дублей BSL формы', async function () {
 			this.timeout(90_000);
 			await verifyCallLoopImports(setTestFolders, format);
+		});
+	}
+	for (const format of ['designer', 'edt'] as const) {
+		test('#113 D1 ' + format + ': импорт трёх правил → Compute/Data → Store → listIssues', async function () {
+			this.timeout(180_000);
+			await verifyFlowImports(setTestFolders, format);
 		});
 	}
 });

@@ -13,9 +13,9 @@ type Entry = FlowStatement | {construct:number; ordinal:number};
 /** One lazy set of lexical scopes and one body/statement topology per target. */
 export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatementLayout>, check:()=>void) {
 	const ts = model.codeTokens, bodies = model.bodies, pos = layout.tokenIndex;
-	const methods = new Map<string,Method>(), owners:Method[] = [], counts = new Map<string,number>();
+	const owners:Method[] = [], counts = new Map<string,number>();
 	const byBody = new Map<number,Entry[]>(), branches = new Map<number,BslBody[]>(), totals = new Map<number,number>();
-	const tokenAt = new Map<string,number>(), startStatement = new Map<number,FlowStatement>(), headers = new Map<number,BslBody>();
+	const tokenAt = new Map<string,number>(), startStatement = new Map<number,FlowStatement>();
 	const inLoop:boolean[] = [], inTry:boolean[] = [], bodyByToken = new Int32Array(ts.length).fill(-1);
 	const closing = new Map<number,number>(), delimiters:number[] = [];
 	const add = (id:number,e:Entry) => { const a=byBody.get(id)??[]; a.push(e); byBody.set(id,a); };
@@ -27,14 +27,13 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 	for (const [i,b] of bodies.entries()) {
 		check(); const parent = b.parentIndex;
 		if (b.kind==='procedure' || b.kind==='function') {
-			const n=b.name.text.toLowerCase(); counts.set(n,(counts.get(n)??0)+1); methods.set(methodKey(b),b);
+			const n=b.name.text.toLowerCase(); counts.set(n,(counts.get(n)??0)+1);
 			owners[i]=b;
 		} else if (parent!==null) {
 			owners[i]=owners[parent];
 			const list=branches.get(b.constructIndex)??[];
 			if (!list.length) { add(parent,{construct:b.constructIndex,ordinal:layout.starts.get(b.constructIndex)??-1}); }
 			list.push(b); branches.set(b.constructIndex,list);
-			headers.set(pos.get(b.headerStart)!,b);
 		}
 		inLoop[i]=b.kind==='for'||b.kind==='while'||(parent!==null && inLoop[parent]);
 		inTry[i]=b.kind==='try'||(parent!==null && inTry[parent]);
@@ -54,8 +53,8 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 		totals.set(parent,(totals.get(parent)??0)+1+(totals.get(id)??0));
 	}
 	const binding = flowBindings(model,check);
-	const usable = (m:Method|undefined) => !!m && layout.valid.has(methodKey(m)) && !layout.unsafe.has(methodKey(m)) && counts.get(m.name.text.toLowerCase())===1;
-	return {model,ts,bodies,layout,pos,methods,owners,byBody,branches,totals,startStatement,tokenAt,closing,bodyByToken,inLoop,inTry,binding,usable};
+	const usable = (m:Method|undefined, serverGuard=false) => !!m && layout.valid.has(methodKey(m)) && !(serverGuard?layout.jumps:layout.unsafe).has(methodKey(m)) && counts.get(m.name.text.toLowerCase())===1;
+	return {model,ts,bodies,layout,pos,owners,byBody,branches,totals,startStatement,tokenAt,closing,bodyByToken,inLoop,inTry,binding,usable};
 }
 export type FlowIndex = ReturnType<typeof flowIndex>;
 

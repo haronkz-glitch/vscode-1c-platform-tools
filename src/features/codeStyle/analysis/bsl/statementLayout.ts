@@ -10,7 +10,7 @@ interface BodyFacts {
 	hasDirectConditionalBoundary: boolean;
 }
 export interface FlowStatement {
-	readonly from:number; readonly end:number; readonly bodyId:number; readonly ordinal:number; readonly methodKey:string;
+	readonly segment:number; readonly from:number; readonly end:number; readonly bodyId:number; readonly ordinal:number; readonly methodKey:string;
 }
 interface Statement extends FlowStatement {
 	readonly first: BslToken;
@@ -75,7 +75,7 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 	const { codeTokens: ts, bodies } = model, comments = indexTokens(model, check);
 	const bodyIds = new Map(bodies.map((b,i) => [b,i]));
 	const valid = new Set<string>();
-	const unsafe = new Set<string>();
+	const unsafe = new Set<string>(), jumps = new Set<string>();
 	const starts = new Map<number,number>();
 	const opens = new Map<BslToken, BslBody>();
 	const statements: Statement[] = [], controls: BodyFacts[] = [];
@@ -91,6 +91,7 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 		const pairs: { close: string; argument: number }[] = [];
 		let partial: { depth: number; wholeList: boolean; start: PositionDto } | undefined;
 		let inlineScope: RangeDto | undefined;
+		let segment = 0;
 		let first = -1, label: BslToken | undefined, inlineAfter: BslToken | undefined;
 
 		function finish(last: number, semicolon: boolean): boolean {
@@ -103,7 +104,7 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 					&& ts[last - 1]?.text !== '.') { return false; }
 				if (!isVar(ts[first])) {
 					const frame = stack[stack.length - 1];
-					statements.push({ from:first, end:last+1, bodyId:bodyIds.get(frame.body)!, ordinal:frame.ordinal++, methodKey, first: ts[first], last: ts[last + Number(semicolon)], leading: label ?? ts[first], inlineScope });
+					statements.push({ segment, from:first, end:last+1, bodyId:bodyIds.get(frame.body)!, ordinal:frame.ordinal++, methodKey, first: ts[first], last: ts[last + Number(semicolon)], leading: label ?? ts[first], inlineScope });
 					stack[stack.length - 1].ordinaryCount++;
 				}
 			}
@@ -129,17 +130,17 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 				}
 			} else if (t.kind === 'preprocessor' || t.kind === 'annotation') {
 				if (first >= 0) { return false; }
-				if (t.kind === 'preprocessor' && isConditional(t)) { current.hasDirectConditionalBoundary = true; unsafe.add(methodKey); }
+				if (t.kind === 'preprocessor' && isConditional(t)) { current.hasDirectConditionalBoundary = true; unsafe.add(methodKey); segment++; }
 				label = undefined;
 			} else if (t.kind === 'symbol' && t.text === ';') {
 				if (!finish(i - 1, true)) { return false; }
 			} else if (first < 0 && t.text === '~') {
 				if (ts[i + 1]?.kind !== 'word' || ts[i + 2]?.text !== ':') { return false; }
-				unsafe.add(methodKey); i += 2;
+				unsafe.add(methodKey); jumps.add(methodKey); i += 2;
 				// A leading label on the same line may carry a before comment for its own command.
 				label = ts[i + 1]?.range.start.line === t.range.start.line ? t : undefined;
 			} else {
-				if (first < 0 && /^(?:goto|перейти)$/iu.test(t.text)) { unsafe.add(methodKey); }
+				if (first < 0 && /^(?:goto|перейти)$/iu.test(t.text)) { unsafe.add(methodKey); jumps.add(methodKey); }
 				if (first < 0) { first = i; inlineAfter = comments.inline.get(t.range.start.line)?.after; }
 				else if (!pairs.length && ambiguousStart(ts, first, i)) { return false; }
 				const pair = pairs.at(-1);
@@ -227,5 +228,5 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 		return { anchor: s.first.range, range: { start: s.first.range.start, end: s.last.range.end }, comments: result };
 	}
 
-	return { blocks, statementFor, statements: statements as readonly FlowStatement[], valid, unsafe, starts, tokenIndex: comments.index };
+	return { blocks, statementFor, statements: statements as readonly FlowStatement[], valid, unsafe, jumps, starts, tokenIndex: comments.index };
 }

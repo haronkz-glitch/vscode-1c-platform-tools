@@ -1,7 +1,7 @@
 import type { FlowCall, BslFlowResult } from '../contracts/bslFlow';
 import type { BslToken } from '../analysis/bsl/types';
 import type { CallFacts,CallSite } from '../analysis/bsl/callFacts';
-import {identifier,self,methodKey,type FlowIndex,type Selection} from '../analysis/bsl/flowIndex';
+import {identifier,self,type FlowIndex,type Selection} from '../analysis/bsl/flowIndex';
 import type {FlowStatement} from '../analysis/bsl/statementLayout';
 import {dynamicBareNamesPossible, platformFormMember} from '../analysis/forms/platformFormContext';
 import {projectBslCalls,type BslCallRouteServices} from './targetBslCalls';
@@ -47,7 +47,7 @@ function candidates(ix:FlowIndex,s:Selection<'calls'>,facts:CallFacts,check:()=>
 		check(); if (site.neutralExcluded || callees && !callees.has(lower(site.callee)) || callers && !callers.has(lower(site.method)) ||
 			receivers && (!site.receiver || !receivers.has(lower(site.receiver)))) { continue; }
 		const i=ix.tokenAt.get(loc(site.calleeRange.start)); if (i===undefined) { continue; }
-		const b=ix.bodyByToken[i]; if (b<0 || !ix.usable(ix.owners[b]) || s.excludeLoops && ix.inLoop[b] || s.excludeProtectedTryBody && ix.inTry[b]) { continue; }
+		const b=ix.bodyByToken[i]; if (b<0 || !ix.usable(ix.owners[b],site.availabilityPath==='server') || s.excludeLoops && ix.inLoop[b] || s.excludeProtectedTryBody && ix.inTry[b]) { continue; }
 		const from=i-(site.receiver?2:0)-2, st=ix.startStatement.get(from);
 		const whole=st && identifier(ix.ts[from]) && ix.ts[from+1].text==='=' && !site.computed && ix.closing.get(i+1)===st.end-1 ? st : undefined;
 		const c:Candidate={site,from,st:whole}; if (!run) { out.push(c); continue; }
@@ -56,7 +56,7 @@ function candidates(ix:FlowIndex,s:Selection<'calls'>,facts:CallFacts,check:()=>
 		if (run.referenceArgumentIndex!==undefined) { const p=argument(ix,site,run.referenceArgumentIndex);
 			if (!p || !identifier(p[0]) || !(p.length===1 || p.length===3 && p[1].text==='.' && identifier(p[2]))) { continue; } c.path=p; }
 		const prev=group.at(-1);
-		if (prev && (prev.st!.bodyId!==whole.bodyId || prev.st!.ordinal+1!==whole.ordinal || lower(prev.site.callee)!==lower(site.callee) ||
+		if (prev && (prev.st!.segment!==whole.segment || prev.st!.bodyId!==whole.bodyId || prev.st!.ordinal+1!==whole.ordinal || lower(prev.site.callee)!==lower(site.callee) ||
 			lower(prev.site.receiver??'')!==lower(site.receiver??'') || prev.path?.map(t=>lower(t.text)).join('.')!==c.path?.map(t=>lower(t.text)).join('.'))) { finish(); }
 		group.push(c);
 	}
@@ -69,7 +69,7 @@ function origin(ix:FlowIndex,c:Candidate):Origin|undefined {
 	if (path.length===3) { return {path,st}; }
 	const items=ix.byBody.get(st.bodyId)!;
 	for (let n=st.ordinal-1;n>=0;n--) {
-		const p=items[n]; if (!p || !('from' in p)) { break; }
+		const p=items[n]; if (!p || !('from' in p) || p.segment!==st.segment) { break; }
 		const t=ix.ts[p.from]; if (identifier(t) && ix.ts[p.from+1]?.text==='=' && lower(t.text)===lower(path[0].text)) {
 			return {path:ix.ts.slice(p.from+2,p.end),st,init:p,variable:t};
 		}
@@ -94,7 +94,7 @@ export async function flowCalls(ix:FlowIndex,s:Selection<'calls'>,facts:CallFact
 	}
 	const names=[...roots].sort(), form=names.length && scope.kind==='form' ? await services.readFormContext(names) : undefined;
 	const owner=names.length && scope.kind==='bsl' && scope.module.kind==='other' ? await metadata.owner() : undefined;
-	const obj=owner && owner.status==='ready' && owner.complete && owner.moduleKind==='object' && originObject(owner.object) ? owner.object : undefined;
+	const obj=owner && owner.status==='ready' && owner.complete && (owner.moduleKind==='object'||owner.moduleKind==='manager') && originObject(owner.object) ? owner.object : undefined;
 	const fields=obj ? await metadata.members(obj,{select:'types',names}) : undefined;
 	const members=new Map(fields?.status==='ready'?fields.fields.map(f=>[lower(f.name),f]):[]);
 	const formAbsent=(name:string)=>{
@@ -120,9 +120,10 @@ export async function flowCalls(ix:FlowIndex,s:Selection<'calls'>,facts:CallFact
 			if (!task) { task=metadata.resolveType({object:{kind:mgr.kind,name:p[2].text},representation:'reference'}); resolved.set(id,task); }
 			const r=await task; check(); const a=r.status==='ready' && r.complete && r.type.complete && r.type.alternatives.length===1 ? r.type.alternatives[0]:undefined;
 			if (a?.kind==='reference' && a.object?.kind===mgr.kind && lower(a.object.name)===lower(p[2].text) && originObject(a.object)) { key=a.object.targetKey; }
-		} else if (obj && (p.length===1 || p.length===3 && self(first) && p[1].text==='.') && ix.binding(k,first)==='none') {
+		} else if (obj && owner && owner.status==='ready' && owner.moduleKind==='object' && (p.length===1 || p.length===3 && self(first) && p[1].text==='.') && ix.binding(k,first)==='none') {
 			const member=p.at(-1)!, f=members.get(lower(member.text));
-			if (f?.complete && f.alternatives.length && f.alternatives.every(a=>a.state==='present' && a.member && a.member.type.complete &&
+			if (f?.complete && f.alternatives.length && f.alternatives.every(a=>a.state==='present' && a.member && a.member.owner?.sourceKey===obj.sourceKey && a.member.owner.targetKey===obj.targetKey &&
+				(!a.member.originObject || a.member.originObject.sourceKey===obj.sourceKey && a.member.originObject.targetKey===obj.targetKey) && a.member.type.complete &&
 				['attribute','standardAttribute'].includes(a.member.kind) && a.member.type.alternatives.length && a.member.type.alternatives.every(t=>t.kind==='reference'))) {
 				key=obj.sourceKey+':'+obj.targetKey+':'+lower(member.text);
 			}
