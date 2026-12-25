@@ -9,7 +9,7 @@ import { ruleCancellation } from './ruleCancellation';
 
 const uri = 'file:///workspace/Module.bsl';
 const scope = { publicInterface: false, internalInterface: false, privateMethods: false, exportedMethods: false };
-const content = { purpose: false, minimumPurposeLength: false, parameters: false, returnValue: false, formatting: false };
+const content = { purpose: false, minimumPurposeLength: false, parameters: false, returnValue: false, aggregateFields: false, formatting: false };
 type Options = Partial<Record<keyof typeof scope | keyof typeof content, boolean> & { maxShortProcedureLines: number }>;
 type Context = Pick<RuleContext, 'analyzeBsl' | 'checkCancellation'> & {
 	target: Pick<RuleContext['target'], 'uri'>;
@@ -66,7 +66,8 @@ suite('Пользовательское правило «Описание про
 		assert.equal(validated.execution, 'worker');
 		assert.equal(validated.rule, rule);
 		assert.equal(rule.apiVersion, 2);
-		assert.equal(rule.version, '1.0.0');
+		assert.equal(rule.version, '1.1.0');
+		assert.equal(rule.options?.aggregateFields.title, 'Описание свойств структур и колонок таблиц значений');
 		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev2');
 		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation']);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultEnabled, rule.defaultSeverity],
@@ -157,6 +158,14 @@ suite('Пользовательское правило «Описание про
 		assertMessages(await issuesFor(text), [short, absent]);
 		assertMessages(await issuesFor(text, { minimumPurposeLength: false }), [absent]);
 		assert.deepEqual(await issuesFor(text, { purpose: false }), []);
+		const malformed = [
+			'// see: Wrong.Path', 'Procedure First() Export', 'EndProcedure',
+			'// Описывает назначение.', '// см Модуль.Метод', 'Procedure Second() Export', 'EndProcedure',
+		].join('\n');
+		const links = await issuesFor(malformed);
+		assert.deepEqual(links.map(issue => issue.location.range.start.line), [0, 4]);
+		assert.match(links[0].message, /«see: Wrong.Path».*«см. Модуль.Метод».*«see Module.Method»/u);
+		assert.match(links[1].message, /«см Модуль.Метод».*«см. Модуль.Метод».*«see Module.Method»/u);
 	});
 
 	test('Длина назначения учитывает символы Unicode, замечания в одной позиции сохраняют порядок', async () => {
@@ -187,7 +196,7 @@ suite('Пользовательское правило «Описание про
 			'// Applies the entered values.', '// Parameters:', '//Value - Number? - Text',
 			'Procedure Malformed(Value) Export', 'EndProcedure',
 		].join('\n');
-		const parameters = [/Missing/iu, /Surplus/iu, /тип.*First|First.*тип/iu, /поряд.*параметр|параметр.*поряд/iu];
+		const parameters = [/Missing/iu, /Surplus/iu, /тип.*First|First.*тип/iu, /порядок описаний параметров.*«Second» описан вместо «First».*порядке объявления/iu];
 		const returns = [/тип.*(?:возвращ|результат)/iu, /(?:секци|раздел).*процедур|процедур.*(?:секци|раздел)/iu,
 			/(?:отсутств|укажите|нет).*возвращаем/iu];
 		const baseline = await issuesFor(text, { formatting: false });
@@ -203,6 +212,22 @@ suite('Пользовательское правило «Описание про
 		assert.ok(format.some(issue => /(?:тип|синтаксис)/iu.test(issue.message)), JSON.stringify(format));
 		assert.equal(all.length, baseline.length + format.length, JSON.stringify(all));
 		assert.deepEqual(await issuesFor(text, content), []);
+		assert.deepEqual(format.filter(issue => /порядок секций/u.test(issue.message)).map(issue => issue.location.range.start.line), [3]);
+		assert.match(format.find(issue => issue.location.range.start.line === 3 && /порядок секций/u.test(issue.message))!.message,
+			/«Parameters».*Параметры, Возвращаемое значение, Пример, Варианты вызова/u);
+
+		const headings = [
+			'// Documents the call.', '// Parameters:', '// Parametres:', '// Call options:',
+			'//   Run(String?, Number) - a sample call.', 'Procedure Run() Export', 'EndProcedure',
+		].join('\n');
+		const headingsIssues = await issuesFor(headings);
+		assert.deepEqual(headingsIssues.map(issue => issue.location.range.start.line), [2, 2, 4]);
+		assert.match(headingsIssues[0].message, /«Parametres».*«parameters:»/u);
+		assert.match(headingsIssues[1].message, /Повторён заголовок секции «Parametres».*объедините/u);
+		assert.match(headingsIssues[2].message, /«String\?, Number».*через запятую/u);
+		const duplicate = await issuesFor(headings.replace('Parametres:', 'Parameters:'));
+		assert.deepEqual(duplicate.map(issue => issue.location.range.start.line), [2, 4]);
+		assert.match(duplicate[0].message, /Повторён заголовок секции «Parameters».*объедините/u);
 	});
 
 	test('Ссылки, варианты типов и вложенные свойства проверяются без разрешения имён и анализа реализации', async () => {
@@ -221,16 +246,74 @@ suite('Пользовательское правило «Описание про
 			'// Варианты вызова:', '//  ПостроитьНабор(Структура, СтрокаТаблицыЗначений, Строка) - обычный режим.',
 			'Функция ПостроитьНабор(Настройки, СтрокаДанных, Текст) Экспорт', '  Возврат 1;', 'КонецФункции',
 		].join('\n');
-		assert.deepEqual(await issuesFor(text), []);
+		for (const aggregateFields of [true, false]) {
+			assert.deepEqual(await issuesFor(text, { aggregateFields }), []);
+			assert.deepEqual(await issuesFor(text.replace('СтрокаТаблицыЗначений: см.', 'Структура: см.'), { aggregateFields }), []);
+		}
 		const withoutStar = text.replace('//    * Строки -', '//    Строки -');
-		assertMessages(await issuesFor(withoutStar), [/зв[её]здочк/iu]);
+		for (const aggregateFields of [true, false]) {
+			const star = await issuesFor(withoutStar, { aggregateFields });
+			assert.deepEqual(star.map(issue => issue.location.range.start.line), [19]);
+			assert.match(star[0].message, /«Строки».*1 звёздочка.*«\*»/u);
+		}
 		assert.deepEqual(await issuesFor(withoutStar, { formatting: false }), []);
 		const incomplete = [
 			'// Возвращает данные. См. Модуль.Метод', '// Параметры:', '//  Данные - Структура:', '//    * БезТипа -',
 			'// Возвращаемое значение:', '//  ДеревоЗначений:',
 			'Функция ПолучитьДанные(Данные, Дополнение) Экспорт', 'КонецФункции',
 		].join('\n');
-		assertMessages(await issuesFor(incomplete), [/БезТипа/iu, /Дополнение/iu, /(?:свойств|колон|пол[ея])/iu]);
+		const all = await issuesFor(incomplete);
+		assertMessages(all, [/БезТипа/iu, /Дополнение/iu, /(?:свойств|колон|пол[ея])/iu]);
+		assert.deepEqual(await issuesFor(incomplete, { aggregateFields: false }), [all[0], all[2]]);
+		assert.match(all[0].message, /вложенное свойство «Данные.БезТипа».*Укажите тип либо ссылку/u);
+		const malformed = [
+			'// Получает данные.', '// Параметры:', '//  Опции - Структура:', '//    * Ветка - Структура:',
+			'//      Поле - Строка', '//        *** Лист - Строка', '//     ** Сбой - Строка',
+			'//     * Неверный - Bad?', 'Функция Пример(Опции, Пропущен) Экспорт', 'КонецФункции',
+		].join('\n');
+		const written = await issuesFor(malformed, { aggregateFields: false });
+		assert.deepEqual(written.map(issue => issue.location.range.start.line), [4, 5, 7, 8, 8]);
+		assertMessages(written, [/«Поле».*2.*«\*\*»/u, /«Лист».*скалярному типу «Строка»/u,
+			/«Bad\?».*«Опции.Неверный».*см\. Модуль.Метод/u, /«Пропущен»/u, /Отсутствует секция/u]);
+		const badIndent = await issuesFor(malformed.replace('     ** Сбой', '    ** Сбой'), { aggregateFields: false });
+		assertMessages(badIndent.filter(issue => issue.location.range.start.line === 6), [/«Сбой».*отступ.*звёздочек/u]);
+	});
+
+	test('Состав параметров, вариантов, вложений и результата: только обязательность зависит от галочки', async () => {
+		const lines = [
+			'// Возвращает параметры.', '// Параметры:', '//  ПараметрыВыполнения - Структура',
+			'//  Настройки - Структура:', '//    * Условия - ДеревоЗначений', '//  Аргумент - String',
+			'//    - Array of Structure', '//    - ValueTable:', '//      * Rows - Массив из Структура',
+			'// Возвращаемое значение:', '//  ТаблицаЗначений',
+			'Функция Пример(ПараметрыВыполнения, Настройки, Аргумент) Экспорт', 'КонецФункции',
+		];
+		const text = lines.join('\n');
+		const expected = [
+			[2, 'параметр «ПараметрыВыполнения»', 'Структура'], [4, 'вложенное свойство «Настройки.Условия»', 'ДеревоЗначений'],
+			[6, 'вариант типа параметра «Аргумент»', 'Array of Structure'],
+			[8, 'вложенное свойство «Аргумент.Rows»', 'Массив из Структура'], [10, 'возвращаемое значение', 'ТаблицаЗначений'],
+		] as const;
+		const issues = await issuesFor(text);
+		assert.equal(issues.length, expected.length);
+		for (const [index, [line, subject, type]] of expected.entries()) {
+			assert.deepEqual(issues[index].location, { uri, range: { start: { line, character: lines[line].search(/[^ /]/u) },
+				end: { line, character: lines[line].length } } });
+			assert.ok(issues[index].message.includes(`${subject}, тип «${type}»`), issues[index].message);
+			assert.match(issues[index].message, /«\* Имя - Тип».*либо ссылку.*«см\. Модуль.Метод»/u);
+			assert.doesNotMatch(issues[index].message, /undefined/u);
+		}
+		assert.deepEqual(await issuesFor(text, { aggregateFields: false }), []);
+		assert.deepEqual(await issuesFor(text, { parameters: false }), issues.slice(-1));
+		assert.deepEqual(await issuesFor(text, { returnValue: false }), issues.slice(0, -1));
+		assert.deepEqual(await issuesFor(text, { parameters: false, returnValue: false }), []);
+
+		const variants = await issuesFor([
+			'// Describes variants.', '// Parameters:', '//  Value - String', '//    -', '// Returns:', '//  -', '//  - Number',
+			'Function Variants(Value) Export', 'EndFunction',
+		].join('\n'));
+		assert.deepEqual(variants.map(issue => issue.location.range.start.line), [3, 5]);
+		assert.match(variants[0].message, /вариант типа параметра «Value».*Укажите тип либо ссылку/u);
+		assert.match(variants[1].message, /возвращаемое значение.*Укажите тип либо ссылку/u);
 	});
 
 	test('Штатный пропуск анализа и отмена до и во время его вызова', async () => {

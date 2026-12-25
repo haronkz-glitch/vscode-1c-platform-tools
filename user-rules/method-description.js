@@ -5,7 +5,7 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2,
-	version: '1.0.0',
+	version: '1.1.0',
 	minPlatformToolsVersion: '0.9.40-rev2',
 	requires: ['analyzeBsl', 'checkCancellation'],
 	id: 'method-description',
@@ -38,7 +38,7 @@ const manifest = {
 
 //#region Документация
 const documentation = `Правило проверяет комментарии к процедурам и функциям модулей BSL.
-Все девять переключателей включены по умолчанию. Достаточно одного из четырёх
+Все десять переключателей включены по умолчанию. Достаточно одного из четырёх
 условий применимости. При совпадении нескольких условий метод проверяется один раз.
 
 - **publicInterface** — область ПрограммныйИнтерфейс или Public.
@@ -67,12 +67,20 @@ const documentation = `Правило проверяет комментарии 
   Параметры или Parameters. Регистр имён не учитывается.
 - **returnValue** требует секцию Возвращаемое значение или Returns с типом
   результата у функции и запрещает эту секцию у процедуры.
+- **aggregateFields** требует описать состав у параметров (при включённом parameters)
+  и результата (при включённом returnValue). Если выключить, достаточно объявить тип;
+  уже написанные вложенные строки по-прежнему проверяются на тип и оформление
+  соответствующими настройками.
 - **formatting** проверяет положение комментария перед директивами, заголовки
   и порядок секций, относительные отступы, разделители, синтаксис типов и ссылок.
   Пример (Example) и Варианты вызова (Call options) необязательны.
 
-Проверки параметров и результата требуют описаний свойств и колонок структур,
-таблиц и деревьев значений либо ссылки на них. Вложенность обозначают звёздочки.
+Состав — свойства Структура/Structure и колонки ТаблицаЗначений/ValueTable,
+ДеревоЗначений/ValueTree, в том числе во вложениях, вариантах и элементах коллекций.
+Например, при пустом составе параметра правило пояснит: «Не описан состав свойств
+или колонок: параметр „Настройки“, тип „Структура“». Добавьте вложенные строки
+«* Имя - Тип» либо ссылку «см. Модуль.Метод». Это шаблоны, а не найденные поля.
+Например, при неверном порядке описаний правило укажет фактическое и ожидаемое имена.
 Ссылка вида «см. Модуль.Метод» или «see Module.Method» вместо всего описания
 освобождает от отдельных секций. Имена по ссылкам, фактические типы и смысл
 текста не проверяются. При отключении всех проверок содержания и оформления
@@ -81,7 +89,9 @@ const documentation = `Правило проверяет комментарии 
 //#endregion
 
 //#region Изменения
-const changes = `1.0.0 — первый нумерованный выпуск. Правило перешло на API 2 и штатную отмену.
+const changes = `1.1.0 — добавлен переключатель описания состава структур и колонок (по умолчанию включён).
+Уточнены замечания: они называют проблемный параметр, вложенное свойство, тип или строку и подсказывают исправление.
+1.0.0 — первый нумерованный выпуск. Правило перешло на API 2 и штатную отмену.
 Имя метода берётся из общей модели BSL. Сохранены настройки, исключение для коротких
 процедур, порядок замечаний и ссылки на стандарты.`;
 //#endregion
@@ -102,6 +112,7 @@ const options = {
 	minimumPurposeLength: toggle('Минимальная длина описания'),
 	parameters: toggle('Описание параметров'),
 	returnValue: toggle('Описание возвращаемого значения'),
+	aggregateFields: toggle('Описание свойств структур и колонок таблиц значений'),
 	formatting: toggle('Корректность оформления комментария'),
 	maxShortProcedureLines: {
 		type: 'number',
@@ -360,10 +371,14 @@ function splitSections(rows, formatting, report, checkCancellation) {
 		const order = SECTION_ORDER.indexOf(kind);
 		if (formatting) {
 			const title = heading[1].trim();
-			if (corrected) { report(`Неверное название секции «${title}»`, row); }
+			if (corrected) { report(`Неверное название секции «${title}». Используйте «${corrected}:»`, row); }
 			else if (heading[2] !== ':') { report(`После заголовка «${title}» требуется двоеточие`, row); }
 			else if (inline) { report(`Содержимое секции «${title}» должно начинаться с новой строки`, row); }
-			if (order <= previous) { report(`Нарушен порядок секций или повторён заголовок «${title}»`, row); }
+			if (order <= previous) {
+				report(sections.some(section => section.kind === kind)
+					? `Повторён заголовок секции «${title}». Оставьте одну секцию и объедините её содержимое`
+					: `Нарушен порядок секций: «${title}» расположена не на своём месте. Размещайте секции по порядку: Параметры, Возвращаемое значение, Пример, Варианты вызова (необязательные можно пропускать)`, row);
+			}
 		}
 		sections.push({ kind, heading: row, rows: inline ? [{ ...row, text: inline }] : [] });
 		previous = Math.max(order, previous);
@@ -443,7 +458,8 @@ function checkSectionIndent(section, row, report) {
 
 /**
  * @typedef {{ row: Row, name?: string, type: string, hasExplanation: boolean, scalar: boolean, multiple: boolean,
- *   needsFields: boolean, nested: boolean, bullet: boolean, alternate: boolean, children: boolean }} Entry
+ *   needsFields: boolean, nested: boolean, bullet: boolean, alternate: boolean, children: boolean,
+ *   subject: { text: string, path?: string } }} Entry
  */
 
 /**
@@ -499,17 +515,37 @@ function readEntries(section, formalNames, formatting, report, checkCancellation
 		}
 		const level = Math.min(depth, levels.length);
 		const parent = levels[level - 1];
-		const entry = { row, name: fields.name, type: fields.type, hasExplanation: fields.hasExplanation,
+		// Путь нужен только для пояснения. Не связываем имена при нарушенной вложенности.
+		/** @type {Entry['subject']} */
+		let subject;
+		if (depth) {
+			const parentPath = parent?.subject.path;
+			const path = fields.name && depth === level && parentPath !== undefined
+				&& !parent.scalar && row.indent > parent.row.indent
+				? (parentPath ? `${parentPath}.${fields.name}` : fields.name) : undefined;
+			const local = fields.name ? ` «${fields.name}»` : '';
+			subject = { path, text: path ? `вложенное свойство «${path}»`
+				: `колонка или вложенное свойство${local} (секция «${parameters ? 'Параметры' : 'Возвращаемое значение'}»)` };
+		} else if (parameters) {
+			const name = alternate ? parameter?.name : fields.name;
+			subject = { path: alternate && row.indent <= parameterIndent ? undefined : name, text: alternate ? (name ? `вариант типа параметра «${name}»` : 'вариант типа параметра')
+				: (name ? `параметр «${name}»` : 'параметр без имени') };
+		} else {
+			subject = { path: '', text: 'возвращаемое значение' };
+		}
+		const entry = { row, subject, name: fields.name, type: fields.type, hasExplanation: fields.hasExplanation,
 			scalar: type.scalar, multiple: type.multiple, needsFields: type.needsFields,
 			nested: depth > 0, bullet, alternate, children: false };
 		if (parent && fields.name) { parent.children = true; }
 		if (formatting) {
 			if (depth && !stars) {
-				report('Перед именем вложенного свойства или колонки требуется звёздочка', row);
+				const plural = new Intl.PluralRules('ru').select(depth);
+				const unit = plural === 'one' ? 'звёздочка' : plural === 'few' ? 'звёздочки' : 'звёздочек';
+				report(`Перед именем вложенного свойства или колонки «${fields.name}» требуется ${depth} ${unit}. Добавьте «${'*'.repeat(depth)}» перед именем`, row);
 			} else if (depth && (!levels[depth - 1] || (indented && row.indent <= parent.row.indent))) {
-				report('Нарушена вложенность описания свойства или колонки', row);
+				report(`Нарушена вложенность описания: ${subject.text}. Проверьте отступ и число звёздочек относительно родителя`, row);
 			} else if (depth && parent.scalar) {
-				report('Вложенное описание свойства или колонки не относится к скалярному типу', row);
+				report(`Вложенный список (${subject.text}) не относится к скалярному типу «${parent.type}». Проверьте отступ и число звёздочек относительно родителя`, row);
 			} else if (alternate && !parameter) {
 				report('Дополнительный тип должен следовать за описанием параметра', row);
 			} else if (alternate && indented && row.indent <= parameterIndent) {
@@ -519,7 +555,7 @@ function readEntries(section, formalNames, formatting, report, checkCancellation
 			} else if (named && (!fields.name || (fields.type && !DASH.test(fields.separator ?? '')))) {
 				report('Между именем и типом требуется дефис или тире', row);
 			} else if (fields.type && !type.valid) {
-				report('Неверный синтаксис описания типа или ссылки', row);
+				report(`Неверный синтаксис описания типа или ссылки «${fields.type}» (${subject.text}). Укажите имя типа либо «см. Модуль.Метод»`, row);
 			} else if (fields.type && fields.badExplanation) {
 				report('После разделителя требуется текст пояснения к типу', row);
 			}
@@ -536,15 +572,16 @@ function readEntries(section, formalNames, formatting, report, checkCancellation
 
 /**
  * @param {Entry[]} entries
+ * @param {boolean} aggregateFields
  * @param {Report} report
  */
-function checkTypes(entries, report) {
+function checkTypes(entries, aggregateFields, report) {
 	for (const entry of entries) {
 		if (!entry.type) {
-			const subject = entry.name ? `«${entry.name}»` : 'в описании варианта типа';
-			report(`Не указан тип ${subject}`, entry.row);
-		} else if (entry.needsFields && !entry.children) {
-			report('Отсутствует описание свойств или колонок либо ссылка на их описание', entry.row);
+			report(entry.name && !entry.nested ? `Не указан тип «${entry.name}»`
+				: `Не указан тип: ${entry.subject.text}. Укажите тип либо ссылку «см. Модуль.Метод»`, entry.row);
+		} else if (aggregateFields && entry.needsFields && !entry.children) {
+			report(`Не описан состав свойств или колонок: ${entry.subject.text}, тип «${entry.type}». Добавьте вложенные строки «* Имя - Тип» с отступом (для вложенного уровня — соответствующее число звёздочек) либо ссылку на существующее описание «см. Модуль.Метод»`, entry.row);
 		}
 	}
 }
@@ -555,9 +592,10 @@ function checkTypes(entries, report) {
  * @param {Entry[]} entries
  * @param {string[]} parameters
  * @param {Set<string>} names
+ * @param {boolean} aggregateFields
  * @param {Report} report
  */
-function checkParameters(entries, parameters, names, report) {
+function checkParameters(entries, parameters, names, aggregateFields, report) {
 	/** @type {Set<string>} */
 	const described = new Set();
 	let mismatch;
@@ -572,7 +610,9 @@ function checkParameters(entries, parameters, names, report) {
 			report(`Описание параметра «${entry.name}» повторяется`, entry.row);
 			sameNames = false;
 		}
-		if (!mismatch && key !== parameters[described.size]?.toLowerCase()) { mismatch = entry; }
+		if (!mismatch && key !== parameters[described.size]?.toLowerCase()) {
+			mismatch = { name: entry.name, row: entry.row, expected: parameters[described.size] };
+		}
 		described.add(key);
 	}
 	for (const name of parameters) {
@@ -581,21 +621,24 @@ function checkParameters(entries, parameters, names, report) {
 			sameNames = false;
 		}
 	}
-	if (sameNames && mismatch) { report('Порядок описаний параметров не совпадает с объявлением метода', mismatch.row); }
-	checkTypes(entries, report);
+	if (sameNames && mismatch) {
+		report(`Порядок описаний параметров не совпадает с объявлением метода: «${mismatch.name}» описан вместо «${mismatch.expected}». Расположите описания в порядке объявления`, mismatch.row);
+	}
+	checkTypes(entries, aggregateFields, report);
 }
 
 /**
  * @param {Entry[]} entries
+ * @param {boolean} aggregateFields
  * @param {Report} report
  */
-function checkReturns(entries, report) {
+function checkReturns(entries, aggregateFields, report) {
 	const types = entries.filter(entry => !entry.nested);
 	if (types.length === 0 || (types.length === 1 && !types[0].type)) {
 		report('Отсутствует тип возвращаемого значения', types[0]?.row);
 		return;
 	}
-	checkTypes(entries, report);
+	checkTypes(entries, aggregateFields, report);
 }
 
 /**
@@ -612,7 +655,9 @@ function checkCallOptions(section, report, checkCancellation) {
 		const indented = checkSectionIndent(section, row, report);
 		if (match) {
 			const types = match[1].trim();
-			if (types && !parseType(types).valid) { report('Неверный синтаксис типов в варианте вызова', row); }
+			if (types && !parseType(types).valid) {
+				report(`Неверный синтаксис типов в варианте вызова: «${types}». Перечислите типы через запятую в скобках, например (Строка, Число)`, row);
+			}
 			first = row;
 			continuation = undefined;
 		} else if (first && row.indent > first.indent && !/^[^\s(]+\s*\(/u.test(row.text)) {
@@ -641,7 +686,7 @@ function checkPurpose(purpose, options, report, checkCancellation) {
 		checkCancellation();
 		if (DECORATIVE.test(row.text)) { continue; }
 		if (LINK_PATH.test(row.text)) {
-			if (formatting && !LINK.test(row.text)) { report('Неверное оформление ссылки', row); }
+			if (formatting && !LINK.test(row.text)) { report(`Неверное оформление ссылки «${row.text}». Используйте «см. Модуль.Метод» или «see Module.Method»`, row); }
 			continue;
 		}
 		if (DASH.test(row.text[0])) { listIndent = row.indent; }
@@ -681,7 +726,7 @@ function checkComment(comment, kind, parameters, options, report, checkCancellat
 		const link = LINK_PATH.exec(comment.first.text);
 		const path = link?.[1].split(/\s*\.+\s*/u);
 		if (path && !path.slice(2, -1).some(part => PROPERTY_LINK_PART.test(part))) {
-			if (formatting && !LINK.test(comment.first.text)) { report('Неверное оформление ссылки на описание метода', comment.first); }
+			if (formatting && !LINK.test(comment.first.text)) { report(`Неверное оформление ссылки на описание метода «${comment.first.text}». Используйте «см. Модуль.Метод» или «see Module.Method»`, comment.first); }
 			return;
 		}
 	}
@@ -712,12 +757,12 @@ function checkComment(comment, kind, parameters, options, report, checkCancellat
 			for (const row of section.rows) { checkSectionIndent(section, row, report); }
 		}
 	}
-	if (options.parameters) { checkParameters(parameterEntries, parameters, formalNames, report); }
+	if (options.parameters) { checkParameters(parameterEntries, parameters, formalNames, options.aggregateFields, report); }
 	if (options.returnValue) {
 		const header = sections.find(section => section.kind === 'returnValue')?.heading;
 		if (kind === 'function') {
 			if (!header) { report('Отсутствует секция «Возвращаемое значение»'); }
-			else { checkReturns(returns, (message, row) => report(message, row ?? header)); }
+			else { checkReturns(returns, options.aggregateFields, (message, row) => report(message, row ?? header)); }
 		} else if (header) {
 			report('У процедуры не должно быть секции «Возвращаемое значение»', header);
 		}
