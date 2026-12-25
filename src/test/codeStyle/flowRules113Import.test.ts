@@ -130,7 +130,7 @@ export async function verifyFlowImports(moveFolder: (i:number, remove:number,...
 		assert.ok(pool.storeClient!.worker && pool.dispatcher && pool.data && pool['slots'][0].instance!.worker.threadId > 0);
 		const scan = async () => {
 			const result = await current.scanProject(root);
-			assert.equal(result.status,'completed',JSON.stringify(result.errors));
+			assert.equal(result.status,'completed',JSON.stringify({errors: result.errors, incomplete: result.pairs.filter(p => p.status !== 'completed')}));
 			const page = await current.dispatch('listIssues',{action:'listIssues',detail:'full',filters:{ruleIds:ids}},root,'codeStyle_getIssues');
 			assert.equal(page.success,true,JSON.stringify(page.error));
 			const data = page.data as unknown as {status:string;items:Item[];rules:Record<string,{severity:string}>;hasMore:boolean};

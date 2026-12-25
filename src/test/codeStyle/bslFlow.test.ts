@@ -1,4 +1,6 @@
 import * as assert from 'node:assert/strict';
+import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
 import { buildStatementLayout } from '../../features/codeStyle/analysis/bsl/statementLayout';
@@ -10,13 +12,14 @@ import type { BslFlowSelection } from '../../features/codeStyle/contracts/bslFlo
 import type { RuleContext } from '../../features/codeStyle/contracts/rule';
 import { load } from './callLoopRuleFixture';
 
-const uri='file:///cf/CommonModules/Caller/Ext/Module.bsl', check=()=>{};
+const fixtureUri = (file: string) => pathToFileURL(path.resolve('cf', file)).href;
+const uri=fixtureUri('CommonModules/Caller/Ext/Module.bsl'), check=()=>{};
 const snapshot=(text:string)=>analyzeBsl({uri,version:'v',text},{isCancellationRequested:false});
 const common={kind:'bsl' as const,module:{kind:'common' as const,name:'Caller',isBase:true}};
 const def='Function ObjectAttributeValue(R,F,Right=False,Lang=Undefined) Export\nEndFunction\n'+
 	'Function ObjectAttributesValues(R,Val F,Right=False,Val Lang=Undefined) Export\nEndFunction';
 const obj={kind:'Catalog',name:'Countries',sourceKey:'cf',targetKey:'Countries',fullName:'Catalog.Countries',
-	displayName:'Countries',uri:'file:///cf/Catalogs/Countries.xml'};
+	displayName:'Countries',uri:fixtureUri('Catalogs/Countries.xml')};
 const noReads=()=>assert.fail('unexpected metadata read');
 function harness(text:string, provider=def) {
 	const analysis=snapshot(text); assert.equal(analysis.status,'ready');
@@ -26,7 +29,7 @@ function harness(text:string, provider=def) {
 		readCommonFlags:async()=>{flags++;return {server:true,clientManagedApplication:false,clientOrdinaryApplication:false,externalConnection:false};},
 		readMethods:async()=>{methods++;return commonMethodIndex(snapshot(provider),check);},
 		metadata:{properties:async (ref:string)=>{properties++;const name=ref.split('.').at(-1)!;return {status:'ready',complete:true,
-			object:{...obj,name,kind:'CommonModule',uri:'file:///cf/CommonModules/'+name+'.xml'},
+			object:{...obj,name,kind:'CommonModule',uri:fixtureUri('CommonModules/'+name+'.xml')},
 			properties:{kind:'CommonModule',internalName:name,commonModule:{server:true,global:false,serverCall:false,clientManagedApplication:false,clientOrdinaryApplication:true,externalConnection:true}}};},
 			resolveType:async()=>{refs++;return {status:'ready',complete:true,type:{complete:true,alternatives:[{kind:'reference',object:obj}]}};},
 			owner:noReads,members:noReads} as unknown as BslCallRouteServices['metadata']};
