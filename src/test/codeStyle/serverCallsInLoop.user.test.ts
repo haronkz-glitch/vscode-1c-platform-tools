@@ -39,6 +39,13 @@ suite('Task111 №487: пользовательский JS поверх синт
 		assert.deepEqual(await checkModule(rule,form('Update();\nFor Each Row In Rows Do\nLocal();\nEndDo;')),[]);
 		assert.deepEqual(await checkModule(rule,form('For Each Row In Rows Do\nUpdate();\nEndDo;','&AtServer')),[]);
 	});
+	test('B4: Not Server in a managed client form keeps its proven client side, in RU and EN', async () => {
+		for (const guard of ['#If Not Server Then','#Если НЕ Сервер Тогда']) {
+			const close = guard.startsWith('#If') ? '#EndIf' : '#КонецЕсли';
+			assert.deepEqual((await checkModule(rule,form('While Ready Do\n'+guard+'\nUpdate();\n'+close+'\nEndDo;')))
+				.map(i=>i.source),['Update']);
+		}
+	});
 	test('B3: zero-arg qualified RPC, фактический экспорт, serverCall и затенение',async () => {
 		const text = form('For Each Row In Rows Do\nPricing.Refresh();\nEndDo;');
 		const provider = {name:'Pricing',body:'Procedure Refresh() Export\nEndProcedure',serverCall:true};

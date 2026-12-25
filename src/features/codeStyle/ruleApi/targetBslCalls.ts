@@ -31,12 +31,12 @@ function syntaxSide(scope: Scope, s: CallSite, methods: CallFacts['methods'], op
 	// Drop only that condition; a server-only caller must still be proven separately.
 	const recognized = opted && (s.availabilityPath === 'server' || s.availabilityPath === 'non-mobile');
 	const guard = recognized ? s.availabilityPath === 'server' ? 'server' : undefined : s.guardSide;
-	if (method.conditional && !recognized || guard === 'unknown') { return 'unknown'; }
+	if (method.conditional && !recognized) { return 'unknown'; }
 	if (scope.kind === 'form') {
 		if (!recognized) { return s.side; }
 		return guard === 'server' ? (method.side === 'both' || method.side === 'server' ? 'server' : 'unknown') : method.side;
 	}
-	if (method.explicitSide === 'unknown' || guard && method.explicitSide &&
+	if (guard === 'unknown' || method.explicitSide === 'unknown' || guard && method.explicitSide &&
 		method.explicitSide !== 'both' && guard !== method.explicitSide) { return 'unknown'; }
 	switch (scope.module.kind) {
 		case 'service': return guard === 'client' || method.explicitSide === 'client' ? 'unknown' : 'server';
