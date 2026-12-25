@@ -20,10 +20,9 @@ import { loadSubject } from './loadSubject';
 import { metadataRuntime } from './roleRightsFormats';
 
 const client = 'form-server-call-in-loop', server = 'bsp-single-read-in-loop', legacy = 'form-data-by-value-to-server';
-const formFile = 'CommonForms/Editor/Ext/Form/Module.bsl', serviceFile = 'HTTPServices/ReadService/Ext/Module.bsl';
-const formText = [
+const formLines = (withMetadata: boolean) => [
 	'&AtClient', 'Procedure Click(Rows)', '    For Each Row In Rows Do',
-	'        RefreshPrice(1);', '        RefreshTotals();', '    EndDo;',
+	'        RefreshPrice(1);', '        RefreshTotals();', ...(withMetadata ? ['        ServerTools.RefreshRemote();'] : []), '    EndDo;',
 	'    SaveSheet(New SpreadsheetDocument);', 'EndProcedure',
 	'&AtServerNoContext', 'Procedure RefreshPrice(Val Row)', 'EndProcedure',
 	'&AtServer', 'Procedure RefreshTotals()', 'EndProcedure',
@@ -33,10 +32,53 @@ const serviceText = ['Procedure ReadRows(Rows)', '    For Each Row In Rows Do',
 	'        Code = Common.ObjectAttributeValue(Row, "Code");', '    EndDo;', 'EndProcedure'];
 const moduleText = ['Function ObjectAttributeValue(Ref, Name) Export', 'EndFunction',
 	'Function ObjectsAttributeValue(Refs, Name) Export', 'EndFunction'];
-const md = (kind: string, name: string, id: number, properties: string, children = '') =>
-	'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21"><' + kind +
-	' uuid="00000000-0000-4000-8000-' + String(id).padStart(12, '0') + '"><Properties><Name>' +
-	name + '</Name>' + properties + '</Properties><ChildObjects>' + children + '</ChildObjects></' + kind + '></MetaDataObject>';
+interface LoopFixture {
+	files: Record<string,string>; formFile: string; serviceFile: string; formText: string[];
+}
+function loopFixture(format: 'designer' | 'edt', withMetadata: boolean): LoopFixture {
+	const designer = format === 'designer', formText = formLines(withMetadata);
+	const files: Record<string,string> = {};
+	const descriptor = (kind: string, name: string, n: number, props: Record<string,string> = {}, children: [string,string][] = []) => {
+		const uuid = '00000000-0000-4000-8000-' + String(n).padStart(12,'0');
+		const lower = (k: string) => k === 'HTTPService' ? 'httpService' : k[0].toLowerCase() + k.slice(1);
+		const tags = Object.entries({ Name:name, ...props }).map(([k,v]) => {
+			const tag = designer ? k : lower(k); return '<'+tag+'>'+v+'</'+tag+'>';
+		}).join('');
+		const nested = children.map(([k,v]) => designer ? '<'+k+'>'+v+'</'+k+'>' :
+			'<'+lower(k)+'s>'+k+'.'+v+'</'+lower(k)+'s>').join('');
+		const group = kind === 'Configuration' ? '' : kind+'s/';
+		if (designer) {
+			files[group+(kind === 'Configuration' ? 'Configuration' : name)+'.xml'] =
+				'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21"><'+kind+' uuid="'+uuid+
+				'"><Properties>'+tags+'</Properties><ChildObjects>'+nested+'</ChildObjects></'+kind+'></MetaDataObject>';
+		} else {
+			const filename = kind === 'Configuration' ? 'Configuration' : name;
+			files['src/'+group+filename+'/'+filename+'.mdo'] = '<mdclass:'+kind+' xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="'+
+				uuid+'">'+tags+nested+'</mdclass:'+kind+'>';
+		}
+	};
+	const modulePath = (group: string, name: string) => (designer ? '' : 'src/')+group+'/'+name+'/' +
+		(designer ? group==='CommonForms' ? 'Ext/Form/' : 'Ext/' : '') + 'Module.bsl';
+	const formFile = modulePath('CommonForms','Editor'), serviceFile = modulePath('HTTPServices','ReadService');
+	const children: [string,string][] = [['CommonForm','Editor']];
+	if (withMetadata) {
+		children.push(['HTTPService','ReadService'],['CommonModule','Common'],['CommonModule','ServerTools']);
+		descriptor('HTTPService','ReadService',3);
+		const flags = {Global:'false',Server:'true',ServerCall:'false',ClientManagedApplication:'false',
+			ClientOrdinaryApplication:'true',ExternalConnection:'true'};
+		descriptor('CommonModule','Common',4,flags);
+		descriptor('CommonModule','ServerTools',5,{...flags,ServerCall:'true',ClientOrdinaryApplication:'false',ExternalConnection:'false'});
+		files[serviceFile] = '\uFEFF'+serviceText.join('\n');
+		files[modulePath('CommonModules','Common')] = '\uFEFF'+moduleText.join('\n');
+		files[modulePath('CommonModules','ServerTools')] = '\uFEFFProcedure RefreshRemote() Export\nEndProcedure';
+	}
+	descriptor('Configuration','Loops',1,{},children);
+	descriptor('CommonForm','Editor',2,{FormType:'Managed'});
+	if (designer) { files['CommonForms/Editor/Ext/Form.xml'] = '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.21"><Attributes/></Form>'; }
+	else { files['src/CommonForms/Editor/Form.form'] = '<form:Form xmlns:form="http://g5.1c.ru/v8/dt/form"/>'; }
+	files[formFile] = '\uFEFF'+formText.join('\n');
+	return {files,formFile,serviceFile,formText};
+}
 
 interface Item {
 	ruleId: string; file: string; sourceKind: string;
@@ -45,22 +87,11 @@ interface Item {
 const script = (id: string) => vscode.Uri.file(fixturePath('../../../user-rules', id + '.js'));
 
 /** A private workspace: file watchers from unrelated integration cases never see this fixture. */
-export async function verifyCallLoopImports(moveFolder: (index: number, remove: number, ...added: { uri: vscode.Uri }[]) => Promise<void>) {
+export async function verifyCallLoopImports(moveFolder: (index: number, remove: number, ...added: { uri: vscode.Uri }[]) => Promise<void>,
+	format: 'designer' | 'edt') {
 	const jar = process.env.MD_SPARROW_JAR;
-	const root = await createTestWorkspace({ template: 'empty-project', customFiles: {
-		'Configuration.xml': md('Configuration', 'Loops', 1, '', '<CommonForm>Editor</CommonForm>' +
-			(jar ? '<CommonModule>Common</CommonModule><HTTPService>ReadService</HTTPService>' : '')),
-		'CommonForms/Editor.xml': md('CommonForm', 'Editor', 2, '<FormType>Managed</FormType>'),
-		'CommonForms/Editor/Ext/Form.xml': '<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.21"><Attributes/></Form>',
-		[formFile]: '\uFEFF' + formText.join('\n'),
-		...(jar && {
-			'HTTPServices/ReadService.xml': md('HTTPService', 'ReadService', 3, ''),
-			[serviceFile]: '\uFEFF' + serviceText.join('\n'),
-			'CommonModules/Common.xml': md('CommonModule', 'Common', 4, '<Global>false</Global><Server>true</Server><ServerCall>false</ServerCall>' +
-				'<ClientManagedApplication>false</ClientManagedApplication><ClientOrdinaryApplication>true</ClientOrdinaryApplication><ExternalConnection>true</ExternalConnection>'),
-			'CommonModules/Common/Ext/Module.bsl': '\uFEFF' + moduleText.join('\n'),
-		}),
-	} });
+	const {files,formFile,serviceFile,formText} = loopFixture(format,!!jar);
+	const root = await createTestWorkspace({ template:'empty-project', customFiles:files });
 	const storage = await createTestWorkspace({ template: 'empty-project' }), globalStorageUri = vscode.Uri.file(storage);
 	const context = { ...createMockExtensionContext(root, fixturePath('../../..')), globalStorageUri, globalStoragePath: storage };
 	const cfg = vscode.workspace.getConfiguration('1c-platform-tools'), auto = 'codeStyle.scanOnSave', rules = 'codeStyle.projectRules';
@@ -93,7 +124,7 @@ export async function verifyCallLoopImports(moveFolder: (index: number, remove: 
 		assert.deepEqual(current.listRules().filter(r => [client, server, legacy].includes(r.id)).map(r => r.origin), ['user','user','user']);
 		await pool.start(); await pool.storeClient!.ready();
 		assert.ok(pool.storeClient!.worker && pool.dispatcher && pool.data && pool['slots'][0].instance!.worker.threadId > 0);
-		for (const selected of [[client], [server], [client, server, legacy]]) {
+		for (const selected of format === 'designer' ? [[client], [server], [client, server, legacy]] : [[client, server, legacy]]) {
 			await current.updateRuleSelection(root, [client, server, legacy].map(id => ({ruleIds: [id], enabled: selected.includes(id)})));
 			const scanned = await current.scanProject(root);
 			assert.equal(scanned.status, 'completed', JSON.stringify(scanned.errors));
@@ -112,6 +143,7 @@ export async function verifyCallLoopImports(moveFolder: (index: number, remove: 
 			}).sort();
 			assert.deepEqual(projected, [
 				...(selected.includes(client) ? [client + ':RefreshPrice', client + ':RefreshTotals'] : []),
+				...(selected.includes(client) && jar ? [client + ':RefreshRemote'] : []),
 				...(selected.includes(server) && jar ? [server + ':ObjectAttributeValue'] : []),
 				...(selected.includes(legacy) ? [legacy + ':New SpreadsheetDocument'] : []),
 			].sort());

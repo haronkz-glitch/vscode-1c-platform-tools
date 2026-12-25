@@ -108,6 +108,7 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 	let complete = facts.complete;
 	for (const site of facts.calls) {
 		check();
+		if (site.neutralExcluded) { continue; }
 		if (!allows(receiverNames, site.receiver) || !allows(calleeNames, site.callee) || !allows(callerNames, site.method) ||
 			f?.loopKinds && (!site.loop || !f.loopKinds.includes(site.loop.kind))) { continue; }
 		const side = syntaxSide(scope, site, facts.methods);

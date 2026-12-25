@@ -1925,8 +1925,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 		this.timeout(35_000);
 		await verifyComplexBlockCommentsImport(folderUri('standalone'));
 	});
-	test('#111 D1: два пользовательских правила отдельно и вместе, Compute → Store → listIssues', async function () {
-		this.timeout(90_000);
-		await verifyCallLoopImports(setTestFolders);
-	});
+	for (const format of ['designer', 'edt'] as const) {
+		test('#111 D1 ' + format + ': импорт → Compute → Store → listIssues, без дублей BSL формы', async function () {
+			this.timeout(90_000);
+			await verifyCallLoopImports(setTestFolders, format);
+		});
+	}
 });

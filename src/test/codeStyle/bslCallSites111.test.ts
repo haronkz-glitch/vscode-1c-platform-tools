@@ -2,6 +2,8 @@ import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
 import { emptyBslCallsSelection, normalizeBslCallsSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
+import { projectBslCalls } from '../../features/codeStyle/ruleApi/targetBslCalls';
+import type { MetadataApi } from '../../features/codeStyle/contracts/metadata';
 
 const analyze = (...lines: string[]) => analyzeBsl({ uri: 'file:///Ext/Module.bsl', version: 'test', text: lines.join('\n') }, { isCancellationRequested: false });
 suite('Code Style: нейтральные места вызовов BSL (#111)', () => {
@@ -32,12 +34,47 @@ suite('Code Style: нейтральные места вызовов BSL (#111)',
 		]);
 		assert.equal(callFacts(analyze('Procedure Go()', 'For Each A In B Do', 'MissingEnd();', 'EndProcedure')).complete, false);
 	});
+	test('A5: экспорт предыдущей модульной переменной не скрывает последующее объявление', () => {
+		for (const declaration of ['Var First Export, Common;', 'Перем Первый Экспорт, Common Экспорт;']) {
+			const { calls } = callFacts(analyze(declaration,'Procedure Run()','Common.Get();','Other.Get();','EndProcedure'));
+			assert.deepEqual(calls.map(c => [c.receiver,c.receiverShadowed]), [['Common',true],['Other',false]]);
+		}
+	});
 	test('A4/A7: неопределённая платформа не означает серверный контекст', () => {
 		const { calls } = callFacts(analyze('Procedure Run()', 'Outside();', '#If Server Then', 'AtProvider();', '#EndIf',
-			'#If SomeFlag Then', 'Uncertain();', '#EndIf', 'EndProcedure'));
+			'#If SomeFlag Then', 'Uncertain();', '#EndIf',
+			'#If Not Client Then', 'NotClient();', '#EndIf',
+			'#If ExternalConnection And Not Client Then', 'External();', '#EndIf',
+			'#Если Сервер Тогда', 'НаСервере();', '#КонецЕсли',
+			'#If Server And ExternalConnection Then', 'Contradiction();', '#EndIf',
+			'#If Server Then', '#If Not Client Then', 'Nested();', '#EndIf', '#EndIf',
+			'EndProcedure'));
 		assert.deepEqual(calls.map(c => [c.callee, c.guardSide]), [
 			['Outside', undefined], ['AtProvider', 'server'], ['Uncertain', 'unknown'],
+			['NotClient','unknown'], ['External','unknown'], ['НаСервере','server'],
+			['Contradiction','unknown'], ['Nested','server'],
 		]);
+	});
+	test('A4: синтаксические операторы не являются нейтральными местами вызова', async () => {
+		const facts = callFacts(analyze('Процедура Проверить()', 'Для каждого Элемент Из (Коллекция()) Цикл',
+			'Для И = 1 По (Граница()) Цикл', 'Выполнить("НеизвестнаяПроцедура()");', 'Запрос.Выполнить();', 'КонецЦикла;', 'КонецЦикла;',
+			'For Each Row In (Rows()) Do', 'For I = 0 To (Limit()) Do', 'Execute("Unknown()");',
+			'Query.Execute();', 'Send(Compute());', 'EndDo;', 'EndDo;', 'КонецПроцедуры'));
+		assert.ok(facts.complete);
+		assert.deepEqual(facts.calls.filter(c => !c.neutralExcluded).map(c => [c.receiver,c.callee]), [
+			[undefined,'Коллекция'],[undefined,'Граница'],['Запрос','Выполнить'],
+			[undefined,'Rows'],[undefined,'Limit'],['Query','Execute'],[undefined,'Send'],[undefined,'Compute'],
+		]);
+		assert.deepEqual(facts.calls.filter(c => c.neutralExcluded).map(c => c.callee),
+			['Из','По','Выполнить','In','To','Execute']);
+		const noRead = async (): Promise<never> => assert.fail('Resolve none must not read metadata or files');
+		const projection = await projectBslCalls({resolve:'none'}, facts, {
+			scope:{kind:'bsl',module:{kind:'service'}}, uri:'file:///Ext/Module.bsl', metadata:{} as MetadataApi,
+			readCommonFlags:noRead, readMethods:noRead, readFormContext:noRead, check:() => {},
+		});
+		assert.equal(projection.status,'ready');
+		assert.deepEqual(projection.records.map(c => [c.receiverName,c.calleeName]),
+			facts.calls.filter(c => !c.neutralExcluded).map(c => [c.receiver,c.callee]));
 	});
 	test('A8: сигнатура учитывает последнюю обязательную позицию и не принимает неполное объявление', () => {
 		const methods = commonMethodIndex(analyze('Function Foo(Val X = 0, Y, Z = False) Export', 'EndFunction',
