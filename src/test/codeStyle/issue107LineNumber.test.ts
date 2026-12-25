@@ -67,14 +67,27 @@ suite('Task107: standard line number of a confirmed tabular section', () => {
 			assert.equal(typo.state, 'missing');
 			// An effective borrowed section matched only by name lacks original UUID proof.
 			const layered = await fixture(e);
-			await layered.add(doc, { tabularSections: [{ name: 'SharedRows' }] });
-			await layered.add(doc, { tabularSections: [{ name: 'SharedRows', objectBelonging: 'Adopted', extendedConfigurationObject: 'X' }] }, 'x');
-			const unconfirmed = await layered.provider.readMetadataMembers(e.project, e.target, doc, 'SharedRows', layered.version, token, undefined,
-				{ select: 'presence', names: ['LineNumber', 'НомерСтроки'] });
-			assert.ok(unconfirmed.status === 'ready' && 'fields' in unconfirmed);
-			assert.deepEqual(unconfirmed.fields.map(f => f.alternatives[0].state), ['unknown', 'unknown']);
-			const full = await layered.provider.readMetadataMembers(e.project, e.target, doc, 'SharedRows', layered.version, token);
-			assert.ok(full.status === 'ready' && 'members' in full && !full.members.some(m => m.aliases.includes('LineNumber')));
+			await layered.add(doc, { uuid: 'O', tabularSections: [{ name: 'SharedRows' }, { name: 'MissingReference', uuid: 'Y' }, { name: 'ConfirmedRows', uuid: 'Z' }] });
+			await layered.add(doc, { extendedConfigurationObject: 'O', tabularSections: [{ name: 'SharedRows', objectBelonging: 'Adopted', extendedConfigurationObject: 'X' },
+				{ name: 'MissingReference', objectBelonging: 'Adopted' },
+				{ name: 'ConfirmedRows', objectBelonging: 'Adopted', extendedConfigurationObject: 'Z' }] }, 'x');
+			for (const [section, state] of [['SharedRows', 'unknown'], ['MissingReference', 'unknown'], ['ConfirmedRows', 'present']]) {
+				const result = await layered.provider.readMetadataMembers(e.project, e.target, doc, section, layered.version, token, undefined,
+					{ select: 'presence', names: ['LineNumber', 'НомерСтроки'] });
+				assert.ok(result.status === 'ready' && 'fields' in result);
+				assert.deepEqual(result.fields.map(f => f.alternatives[0].state), [state, state]);
+				const full = await layered.provider.readMetadataMembers(e.project, e.target, doc, section, layered.version, token);
+				assert.ok(full.status === 'ready' && 'members' in full);
+				assert.equal(full.members.some(m => m.aliases.includes('LineNumber')), state === 'present');
+			}
+			// A confirmed row reference is insufficient if the containing borrowed object is name-only.
+			const ownerOnly = await fixture(e);
+			await ownerOnly.add(doc, { uuid: 'O', tabularSections: [{ name: 'Rows', uuid: 'X' }] });
+			await ownerOnly.add(doc, { tabularSections: [{ name: 'Rows', objectBelonging: 'Adopted', extendedConfigurationObject: 'X' }] }, 'x');
+			const ownerUnknown = await ownerOnly.provider.readMetadataMembers(e.project, e.target, doc, 'Rows', ownerOnly.version, token, undefined,
+				{ select: 'presence', names: ['LineNumber'] });
+			assert.ok(ownerUnknown.status === 'ready' && 'fields' in ownerUnknown);
+			assert.equal(ownerUnknown.fields[0].alternatives[0].state, 'unknown');
 
 		} finally { await e.cleanup(); }
 	});

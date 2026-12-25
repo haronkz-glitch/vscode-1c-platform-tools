@@ -102,12 +102,18 @@ export class MetadataObjectSource {
 				base.item.target.metadata?.targetVersion === base.version ? base.item.target.objectBelonging : undefined);
 			// Matching borrowed section names alone cannot prove the identity of the original row.
 			const origin = origins.get(path) ?? owner;
-			const sharedSection = layers.some(layer => layer.item.object.targetKey !== origin.targetKey &&
-				memberNodes(layer.properties.tabularSections, typeRecord, true).some(node =>
-					typeof node.name === 'string' && node.name.toLowerCase() === section.toLowerCase()));
-			const sectionKnown = combined.ownerStatus === 'known' && !adopted && !view && complete &&
+			const borrowedConfirmed = layers.every(layer => {
+				if (layer.item.object.targetKey === origin.targetKey) { return true; }
+				const matching = memberNodes(layer.properties.tabularSections, typeRecord, true).filter(node =>
+					typeof node.name === 'string' && node.name.toLowerCase() === section.toLowerCase());
+				if (!matching.length) { return true; }
+				const borrowed = ownership(matching[0]);
+				return matching.length === 1 && borrowed.adopted && !!evidence?.uuids.length && !!borrowed.references.length &&
+					matchesOriginal(evidence.uuids, borrowed.references) && matchesOriginal(borrowed.uuids, []);
+			});
+			const sectionKnown = combined.ownerStatus === 'known' && !combined.provenance.matchedByName?.length && !adopted && !view && complete &&
 				ownerEvidence.own && matchesOriginal(ownerEvidence.uuids, []) && evidence?.own && matchesOriginal(evidence.uuids, []) &&
-				(!sharedSection || evidence.uuids.length > 0);
+				borrowedConfirmed;
 			// Preserve unrelated member presence/absence: only the standard member is uncertain
 			// if a local view or the section identity cannot establish its effective applicability.
 			if (sectionKnown || complete) {
