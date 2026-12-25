@@ -65,6 +65,17 @@ suite('Task107: standard line number of a confirmed tabular section', () => {
 			}
 			const typo = await paths(e, provider, '').resolve('Объект.LineNumber');
 			assert.equal(typo.state, 'missing');
+			// An effective borrowed section matched only by name lacks original UUID proof.
+			const layered = await fixture(e);
+			await layered.add(doc, { tabularSections: [{ name: 'SharedRows' }] });
+			await layered.add(doc, { tabularSections: [{ name: 'SharedRows', objectBelonging: 'Adopted', extendedConfigurationObject: 'X' }] }, 'x');
+			const unconfirmed = await layered.provider.readMetadataMembers(e.project, e.target, doc, 'SharedRows', layered.version, token, undefined,
+				{ select: 'presence', names: ['LineNumber', 'НомерСтроки'] });
+			assert.ok(unconfirmed.status === 'ready' && 'fields' in unconfirmed);
+			assert.deepEqual(unconfirmed.fields.map(f => f.alternatives[0].state), ['unknown', 'unknown']);
+			const full = await layered.provider.readMetadataMembers(e.project, e.target, doc, 'SharedRows', layered.version, token);
+			assert.ok(full.status === 'ready' && 'members' in full && !full.members.some(m => m.aliases.includes('LineNumber')));
+
 		} finally { await e.cleanup(); }
 	});
 	test('C1/C3: real MD-Sparrow, old export, empty sections, selection via transport and changed owner file', async function () {

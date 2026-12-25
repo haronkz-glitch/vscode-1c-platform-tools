@@ -1,6 +1,6 @@
 import type { FileVersion } from '../../contracts/inputs';
 import type * as vscode from 'vscode';
-import { declaredMembers, type DeclaredMember } from '../../analysis/metadata/metadataMembers';
+import { declaredMembers, memberNodes, type DeclaredMember } from '../../analysis/metadata/metadataMembers';
 import { declareType, objectType, resolveValueType, supportsObjectRepresentation, typeCompositions, typeDescription, typeRecord, valueType, type MetadataTypeLookup } from '../../analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
@@ -100,13 +100,19 @@ export class MetadataObjectSource {
 			const base = layers[0];
 			const ownerEvidence = ownership(base.properties, owner.kind,
 				base.item.target.metadata?.targetVersion === base.version ? base.item.target.objectBelonging : undefined);
+			// Matching borrowed section names alone cannot prove the identity of the original row.
+			const origin = origins.get(path) ?? owner;
+			const sharedSection = layers.some(layer => layer.item.object.targetKey !== origin.targetKey &&
+				memberNodes(layer.properties.tabularSections, typeRecord, true).some(node =>
+					typeof node.name === 'string' && node.name.toLowerCase() === section.toLowerCase()));
 			const sectionKnown = combined.ownerStatus === 'known' && !adopted && !view && complete &&
-				ownerEvidence.own && matchesOriginal(ownerEvidence.uuids, []) && evidence?.own && matchesOriginal(evidence.uuids, []);
+				ownerEvidence.own && matchesOriginal(ownerEvidence.uuids, []) && evidence?.own && matchesOriginal(evidence.uuids, []) &&
+				(!sharedSection || evidence.uuids.length > 0);
 			// Preserve unrelated member presence/absence: only the standard member is uncertain
 			// if a local view or the section identity cannot establish its effective applicability.
 			if (sectionKnown || complete) {
 				declared.unshift(...bslTableRowStandards(owner.kind).map(field => ({ ...field,
-					originObject: origins.get(path) ?? owner, ...(!sectionKnown && { availability: 'unknown' as const }) })));
+					originObject: origin, ...(!sectionKnown && { availability: 'unknown' as const }) })));
 			}
 		}
 		if (section === undefined) {
