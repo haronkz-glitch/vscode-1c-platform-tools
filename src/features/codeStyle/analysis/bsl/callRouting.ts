@@ -29,7 +29,7 @@ export async function commonDescriptor(metadata: Readonly<MetadataApi>, name: st
 	if (p && (p.issues.length || p.sources.length !== 1) ||
 		r.object.kind.toLowerCase() !== 'commonmodule' || r.object.name.toLowerCase() !== name.toLowerCase() ||
 		r.properties.commonModule.global !== false) { return; }
-	return { name: r.object.name, flags: r.properties.commonModule, object: r.object };
+	return { name: r.object.name, flags: r.properties.commonModule, object: r.object, provenance:p };
 }
 
 export function providerModuleUri(uri: string) { return pathToFileURL(moduleFileOf(fileURLToPath(uri), 'module')).href; }

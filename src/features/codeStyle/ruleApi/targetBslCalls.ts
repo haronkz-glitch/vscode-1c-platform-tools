@@ -27,8 +27,10 @@ function syntaxSide(scope: Scope, s: CallSite, methods: CallFacts['methods']): S
 	const defs = methods.get(key(s.method));
 	if (defs?.length !== 1 || defs[0].conditional || s.guardSide === 'unknown') { return 'unknown'; }
 	if (scope.kind === 'form') { return s.side; }
+	if (defs[0].explicitSide === 'unknown' || s.guardSide && defs[0].explicitSide &&
+		defs[0].explicitSide !== 'both' && s.guardSide !== defs[0].explicitSide) { return 'unknown'; }
 	switch (scope.module.kind) {
-		case 'service': return s.guardSide === 'client' ? 'unknown' : 'server';
+		case 'service': return s.guardSide === 'client' || defs[0].explicitSide === 'client' ? 'unknown' : 'server';
 		case 'common': case 'session': case 'other': return s.guardSide ?? 'unknown';
 		default: return 'unknown';
 	}
@@ -41,7 +43,8 @@ async function objectContext(services: BslCallRouteServices, receivers: readonly
 	services.check();
 	if (owner.status !== 'ready' || !owner.complete || !owner.moduleKind || !['object','manager','recordSet'].includes(owner.moduleKind)) { return; }
 	const p = owner.object.provenance;
-	if (p && (p.issues.length || p.sources.length !== 1)) { return; }
+	if (p && (p.issues.length || p.sources.length !== 1 ||
+		p.sources[0].sourceKey !== owner.object.sourceKey || p.sources[0].targetKey !== owner.object.targetKey)) { return; }
 	if (receivers.length) {
 		const r = await services.metadata.members(owner.object, { select: 'presence', names: receivers });
 		services.check();
@@ -64,6 +67,8 @@ function providerLookup(services: BslCallRouteServices) {
 		const descriptor = await commonDescriptor(services.metadata, name, providerFlags);
 		services.check();
 		if (!descriptor) { return; }
+		const origin = descriptor.provenance?.sources[0];
+		if (origin && (origin.sourceKey !== descriptor.object.sourceKey || origin.targetKey !== descriptor.object.targetKey)) { return; }
 		let index: ReturnType<MethodReader> | undefined;
 		return { ...descriptor, methods: () => index ??= services.readMethods(providerModuleUri(descriptor.object.uri)) };
 	}
@@ -100,16 +105,22 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 	const methodInfo = scope.kind === 'bsl' ? scope.module : undefined;
 	const candidates: { site: CallSite; side: Side; refinable: boolean; common: boolean }[] = [];
 	const receiverSet = new Map<string,string>();
+	let complete = facts.complete;
 	for (const site of facts.calls) {
 		check();
 		if (!allows(receiverNames, site.receiver) || !allows(calleeNames, site.callee) || !allows(callerNames, site.method) ||
 			f?.loopKinds && (!site.loop || !f.loopKinds.includes(site.loop.kind))) { continue; }
 		const side = syntaxSide(scope, site, facts.methods);
 		const defs = facts.methods.get(key(site.method));
-		const refinable = direct && methodInfo?.kind === 'common' && site.guardSide === undefined && defs?.length === 1 && !defs[0].conditional;
-		if (!accepts(f?.callerSides, side) && !(refinable && accepts(f?.callerSides, 'server'))) { continue; }
+		const refinable = direct && methodInfo?.kind === 'common' && site.guardSide === undefined && defs?.length === 1 &&
+			!defs[0].conditional && defs[0].explicitSide !== 'client' && defs[0].explicitSide !== 'unknown';
+		if (!accepts(f?.callerSides, side) && !(refinable && accepts(f?.callerSides, 'server'))) {
+			if (direct && side === 'unknown') { complete = false; }
+			continue;
+		}
+		if (direct && f?.transfers && !f.transfers.includes('unknown') && side === 'server' && !f.transfers.includes('same-side')) { continue; }
 		const common = direct && !!site.receiver && !site.computed && !site.receiverShadowed &&
-			accepts(f?.calleeKinds, 'commonModule') && (side === 'server' || side === 'client' && scope.kind === 'form' || refinable);
+			(accepts(f?.calleeKinds, 'commonModule') || accepts(f?.calleeKinds, 'unknown')) && (side === 'server' || side === 'client' && scope.kind === 'form' || refinable);
 		if (common) { receiverSet.set(key(site.receiver!), site.receiver!); }
 		candidates.push({ site, side, refinable, common });
 	}
@@ -133,7 +144,6 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 	const exportRequests = new Map(selection.providerExports?.map(p => [key(p.receiverName), p.methodNames]));
 	const selectedProviders = new Map<string,{ name: string; exports: BslExportFact[] }>();
 	const records: BslCallFact[] = [];
-	let complete = facts.complete;
 	for (const { site, side: syntax, refinable, common } of candidates) {
 		check();
 		let side = syntax;
@@ -142,7 +152,10 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 			else if (side === 'server' && flags?.server !== true) { side = 'unknown'; }
 		}
 		if (direct && methodInfo?.kind === 'other' && !owner) { side = 'unknown'; }
-		if (!accepts(f?.callerSides, side)) { continue; }
+		if (!accepts(f?.callerSides, side)) {
+			if (direct && side === 'unknown') { complete = false; }
+			continue;
+		}
 		let route: Route = unresolvedRoute;
 		if (direct && facts.complete && scope.kind === 'form' && formOwn && side !== 'unknown' && !site.receiver && !site.computed) {
 			route = localFormRoute(site, facts.methods.get(key(site.callee)));
