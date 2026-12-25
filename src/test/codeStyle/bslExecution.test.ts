@@ -19,6 +19,7 @@ import * as assignmentSelection from '../../features/codeStyle/analysis/forms/as
 import * as platformFormContext from '../../features/codeStyle/analysis/forms/platformFormContext';
 import * as selection from '../../features/codeStyle/analysis/forms/selection';
 import * as formSelection from '../../features/codeStyle/analysis/forms/formSelection';
+import { createFormModel } from '../../features/codeStyle/analysis/forms/formModel';
 import * as analyzeForm from '../../features/codeStyle/analysis/forms/analyzeForm';
 import * as moduleFacts from '../../features/codeStyle/analysis/forms/moduleFacts';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
@@ -703,6 +704,34 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.deepEqual(partial.pairs.map(p => [p.status,p.issues.length]), [['cancelled',0],['completed',100]]);
 	});
 
+	test('#111 D3: a qualified self-call in a common module reuses that target’s parse and declaration index', async () => {
+		computeLayout = true;
+		const caller = vscode.Uri.file(path.join(e.dir, 'CommonModules', 'Common', 'Ext', 'Module.bsl')).toString();
+		const target = { ...e.target, uri: caller }, sourceVersion = 'v1';
+		const script: RuleDefinition = require(fixturePath('../../../user-rules/bsp-single-read-in-loop.js'));
+		const text = ['Procedure Run(Rows)', 'For Each Row In Rows Do', 'Result = Common.ObjectAttributeValue(Row, "Code");',
+			'EndDo;', 'EndProcedure', 'Function ObjectAttributeValue(Ref, Name) Export', 'EndFunction',
+			'Function ObjectsAttributeValue(Refs, Name) Export', 'EndFunction'].join('\n');
+		const flags = {server:true, clientManagedApplication:false, clientOrdinaryApplication:false, externalConnection:false};
+		const [pair] = await targetRunner.runTarget({project:e.project,target,targetUri:caller,sourceVersion,prefetched:{}},
+			[{kind:'builtin',id:script.id,definitionRevision:1,settings:effective}], () => script, token, () => token, async (_id,req) => {
+				switch (req.kind) {
+					case 'readTarget': return {kind:'bsl',uri:caller,version:sourceVersion,text};
+					case 'readCommonModuleFlags': return {flags,uris:[]};
+					case 'readMetadataProperties': return {status:'ready',complete:true,
+						object:{sourceKey:target.sourceKey,targetKey:'CommonModule.Common',kind:'CommonModule',name:'Common',displayName:'Common',
+							fullName:'CommonModule.Common',uri:vscode.Uri.file(path.join(e.dir,'CommonModules','Common.xml')).toString()},
+						properties:{commonModule:{...flags,global:false,serverCall:false}}};
+					case 'resolveLocations': return req.uris.map(uri => [uri,uri] as [string,string]);
+					default: return assert.fail('A call to the same saved module cannot need '+req.kind);
+				}
+			});
+		assert.equal(pair.status,'completed',JSON.stringify(pair.error)); assert.equal(pair.issues.length,1);
+		assert.deepEqual([analyses,callBuilds,exportBuilds],[1,1,0]);
+		assert.deepEqual(pair.usedInputs,['target']); assert.deepEqual(pair.usedRelatedUris,[]);
+		assert.equal(pair.usedCommonModuleFlags,true); assert.equal(pair.usedMetadataReads?.length,1);
+	});
+
 	test('#111 A2: actual Host rejects work without I/O, invalid selections and unsupported source cannot execute', async () => {
 		const refs = (['host','builtin'] as const).map(kind => ({kind,id:kind,definitionRevision:1,settings:effective}));
 		const data = {project:e.project,target:e.target,targetUri:e.target.uri,sourceVersion:'v1',prefetched:{}};
@@ -730,6 +759,70 @@ suite('Code Style: общий контекст BSL', () => {
 		}}),token,() => token,noRead);
 		assert.equal(empty.status,'completed',JSON.stringify(empty.error));
 		assert.equal(analyses,0);
+	});
+
+	test('#111 A6: форма расширения получает ownership без реквизитов, qualified-вызов сохраняет точный отбор', async () => {
+		computeLayout = true;
+		const targetUri = vscode.Uri.file(path.join(e.dir, 'Form.xml')).toString();
+		const moduleUri = vscode.Uri.file(path.join(e.dir, 'Module.bsl')).toString();
+		const text = ['&AtClient', 'Procedure Run()', 'For Each Row In Rows Do', '  Save();', '  Common.Save();', '  Unselected.Save();',
+			'EndDo;', 'EndProcedure', '&AtServerNoContext', 'Procedure Save()', 'EndProcedure'].join('\n');
+		const script: RuleDefinition = require(fixturePath('../../../user-rules/form-server-call-in-loop.js'));
+		const refs = [{id:script.id, kind:'builtin' as const, definitionRevision:1, settings:effective}];
+		const attrs = ['Common','Unselected','Unrelated'].map(name => ({ name, type:{types:['xs:string']} }));
+		for (const [descriptorOwn, actualOwn, qualified] of [
+			[false, true, false], [false, false, false], [true, true, false], [false,true,true],
+		] as const) {
+			const target = {...e.target, sourceKind:'form' as const, uri:targetUri,
+				form:{own:descriptorOwn, descriptorUri:targetUri, moduleUri}};
+			const data = {project:e.project, target, targetUri, sourceVersion:'v1', prefetched:{}};
+			const model = createFormModel({attributes:attrs,items:[],commands:[],parameters:[],events:[]},actualOwn);
+			let formReads = 0;
+			const [pair] = await targetRunner.runTarget(data,refs,() => ({
+				...script,
+				check: async ctx => {
+					const facts = await ctx.analyzeBslCalls({
+						resolve:'direct', filter:{
+							callerSides:['client'], loopKinds:['for'], transfers:['client-to-server-no-context'],
+							...(qualified ? { calleeKinds:['commonModule'], receiverNames:['Common'] } : { calleeKinds:['formMethod'] }),
+						},
+					});
+					assert.equal(facts.status,'ready');
+					return facts.records.map(f => ({message:'Server call',anchor:f.key,location:f.location}));
+				},
+			}),token,() => token,async (_id, request) => {
+				switch (request.kind) {
+					case 'resolveLocations': return request.uris.map(u => [u,u] as [string,string]);
+					case 'readRelated':
+						assert.equal(request.uri,moduleUri);
+						return {uri:moduleUri,version:'v1',text};
+					case 'readFormParts': {
+						formReads++;
+						assert.deepEqual(request.selection.select, qualified
+							? [{section:'callArguments',filter:{names:['Common']}}] : [{section:'callArguments'}]);
+						// Use the production Data-side normalization and projection rather than returning invented ownership.
+						const selected = selection.normalizeFormSelection(request.selection,true);
+						const response = formSelection.selectFormParts(model,selected,() => {});
+						const part = response.parts[0];
+						assert.equal(part.section,'callArguments');
+						assert.ok(part.projection);
+						assert.equal(part.projection.own,actualOwn);
+						assert.deepEqual(part.projection.attributes.map(a => a.name),qualified ? ['Common'] : []);
+						return response;
+					}
+					default: return assert.fail('Неожиданный запрос '+request.kind);
+				}
+			});
+			assert.equal(pair.status,'completed',JSON.stringify(pair.error));
+			assert.equal(pair.issues.length,actualOwn && !qualified ? 1 : 0);
+			if (pair.issues.length) {
+				assert.equal(pair.issues[0].location.uri,moduleUri);
+				assert.equal(pair.issues[0].anchor,'call:3:2');
+			}
+			assert.equal(formReads,descriptorOwn && !qualified ? 0 : 1);
+			assert.deepEqual(pair.usedRelatedUris,[moduleUri]);
+			assert.deepEqual(pair.usedInputs,formReads ? ['target'] : []);
+		}
 	});
 
 	for (const [blocks, queries] of [[false, false], [true, false], [false, true], [true, true]]) {

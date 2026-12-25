@@ -11,7 +11,7 @@ const pairs = [
 const receiverNames = pairs.map(p => p.module);
 const calleeNames = pairs.map(p => p.single);
 const providerExports = pairs.map(p => ({ receiverName: p.module, methodNames: [p.single, p.batch] }));
-const fieldName = /^[\p{L}_][\p{L}\p{Nd}_]*$/u;
+const fieldName = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {

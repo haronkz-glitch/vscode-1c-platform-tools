@@ -86,6 +86,7 @@ suite('Task111 №436: реальные тексты вызывающего и �
 		const provider = {name,body:one+'\n'+many,serverCall:false};
 		const line = 'БИН = '+name+'.'+single+'(Counterparty, "БИН");';
 		assert.deepEqual((await checkModule(rule,body(line),{scope:server,provider})).map(i=>i.source),[single]);
+		assert.equal((await checkModule(rule,body(line.replace('"БИН"','"И\u0306дентификатор"')),{scope:server,provider})).length,1);
 		const zero = 'Map = '+name+'.'+plural+'(Counterparties, "БИН");\nFor Each Row In Counterparties Do\nValue = Map.Get(Row);\nEndDo;';
 		assert.deepEqual(await checkModule(rule,'Procedure Update()\n'+zero+'\nEndProcedure',{scope:server,provider}),[]);
 		for (const lines of [line.replace('"БИН"','Field'),line.replace('"БИН"','"Поле.БИН"'),
