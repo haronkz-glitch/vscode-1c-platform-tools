@@ -1,5 +1,5 @@
 import * as assert from 'node:assert/strict';
-import { check, load, site, span } from './callLoopRuleFixture';
+import { check, checkModule, load, site, span } from './callLoopRuleFixture';
 
 const rule = load('form-server-call-in-loop');
 suite('Task111 №487: повтор серверного вызова из клиентской формы', () => {
@@ -23,5 +23,28 @@ suite('Task111 №487: повтор серверного вызова из кл�
 		assert.deepEqual((await check(rule,{status:'skipped',reason:'ambiguous-structure'})).issues,[]);
 		const call = site({loop:{id:3,kind:'while',phase:'condition',keywordRange:span}});
 		assert.equal((await check(rule,{status:'ready',complete:true,records:[call],providers:[]})).issues.length,1);
+	});
+});
+
+suite('Task111 №487: пользовательский JS поверх синтаксиса и реальных маршрутов', () => {
+	const declarations = '&AtServerNoContext\nFunction Price(Val Item)\nReturn 1;\nEndFunction\n'
+		+ '&AtServer\nProcedure Update()\nEndProcedure\n&AtClient\nProcedure Local()\nEndProcedure';
+	const form = (body: string, directive = '&AtClient') => directive + '\nProcedure Click()\n' + body + '\nEndProcedure\n' + declarations;
+	test('B1/B2/B4/B5: два вызова с разными маршрутами, condition против FOR header; большой аргумент не меняет №487', async () => {
+		const text = form('For Each Row In Rows Do\nRow.Amount = Price(Row.Item); Update(); Local();\nEndDo;\n'
+			+ 'Price(New SpreadsheetDocument);\nFor Each Row In Price(1) Do\nLocal();\nEndDo;\nWhile Price(1) Do\nLocal();\nEndDo;');
+		const findings = await checkModule(rule,text);
+		assert.deepEqual(findings.map(f=>f.source),['Price','Update','Price']);
+		assert.equal(new Set(findings.map(f=>f.anchor)).size,3);
+		assert.deepEqual(await checkModule(rule,form('Update();\nFor Each Row In Rows Do\nLocal();\nEndDo;')),[]);
+		assert.deepEqual(await checkModule(rule,form('For Each Row In Rows Do\nUpdate();\nEndDo;','&AtServer')),[]);
+	});
+	test('B3: zero-arg qualified RPC, фактический экспорт, serverCall и затенение',async () => {
+		const text = form('For Each Row In Rows Do\nPricing.Refresh();\nEndDo;');
+		const provider = {name:'Pricing',body:'Procedure Refresh() Export\nEndProcedure',serverCall:true};
+		assert.deepEqual((await checkModule(rule,text,{provider})).map(i=>i.source),['Refresh']);
+		assert.deepEqual(await checkModule(rule,text,{provider:{...provider,serverCall:false}}),[]);
+		assert.deepEqual(await checkModule(rule,text,{provider:{...provider,body:'Procedure Refresh()\nEndProcedure'}}),[]);
+		assert.deepEqual(await checkModule(rule,form('While Ready Do\nPricing.Refresh();\nEndDo;\nPricing = Local();'),{provider}),[]);
 	});
 });

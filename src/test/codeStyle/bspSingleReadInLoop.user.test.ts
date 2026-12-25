@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict';
 import type { BslCallFact, BslExportFact } from '../../features/codeStyle/contracts/bslCalls';
-import { check, load, site, span } from './callLoopRuleFixture';
+import { check, checkModule, load, site, span } from './callLoopRuleFixture';
 
 const rule = load('bsp-single-read-in-loop');
 const attr = ['ОбщегоНазначения','ЗначениеРеквизитаОбъекта','ЗначениеРеквизитаОбъектов'];
@@ -72,5 +72,37 @@ suite('Task111 №436: узкая рекомендация пакетного ч
 			read(english,{transfer:'client-to-server-no-context'})];
 		assert.deepEqual((await inspect(english,[one,many],records)).issues,[]);
 		assert.deepEqual((await check(rule,{status:'skipped',reason:'not-applicable'})).issues,[]);
+	});
+});
+
+suite('Task111 №436: реальные тексты вызывающего и поставщика', () => {
+	const server = {kind:'bsl',module:{kind:'common',name:'Caller',isBase:true}} as const;
+	const body = (line: string) => 'Procedure Update()\nFor Each Counterparty In Counterparties Do\n'
+		+ line + '\nEndDo;\nEndProcedure';
+	const declaration = (name:string,params:string) => 'Function '+name+'('+params+') Export\nReturn Undefined;\nEndFunction';
+	test('C1/C3/C4: пример БИН, звенья/переменные/вне цикла/дубликаты и условные экспорты',async () => {
+		const name = attr[0], single = attr[1], plural = attr[2], params = 'Val Ref, Field, Allowed=False';
+		const one = declaration(single,params), many = declaration(plural,params);
+		const provider = {name,body:one+'\n'+many,serverCall:false};
+		const line = 'БИН = '+name+'.'+single+'(Counterparty, "БИН");';
+		assert.deepEqual((await checkModule(rule,body(line),{scope:server,provider})).map(i=>i.source),[single]);
+		const zero = 'Map = '+name+'.'+plural+'(Counterparties, "БИН");\nFor Each Row In Counterparties Do\nValue = Map.Get(Row);\nEndDo;';
+		assert.deepEqual(await checkModule(rule,'Procedure Update()\n'+zero+'\nEndProcedure',{scope:server,provider}),[]);
+		for (const lines of [line.replace('"БИН"','Field'),line.replace('"БИН"','"Поле.БИН"'),
+			line.replace('Counterparty,','"Predefined.Ref",'),line.replace(name,name+'.Proxy'),
+			line+'\n'+name+' = New Structure;',line.replace(single,plural)]) {
+			assert.deepEqual(await checkModule(rule,body(lines),{scope:server,provider}),[]);
+		}
+		for (const batchDef of ['',many+'\n'+many,'#If Server Then\n'+many+'\n#EndIf',many.replace(' Export','')]) {
+			assert.deepEqual(await checkModule(rule,body(line),{scope:server,provider:{...provider,body:one+'\n'+batchDef}}),[]);
+		}
+	});
+	test('C2: пакет контактов имеет другой результат, четыре позиции принимаются без требования литерала вида', async () => {
+		const [name,single,many] = contactsEn;
+		const provider = {name,serverCall:false,body:declaration(single,'Owner, Kind=Undefined, DateOf=Undefined, AsText=True')+'\n'
+			+declaration(many,'Owners, Types=Undefined, Kinds=Undefined, DateOf=Undefined')};
+		const issues = await checkModule(rule,body('X = '+name+'.'+single+'(Counterparty, Kind, DateOf, False);'),{scope:server,provider});
+		assert.deepEqual(issues.map(i=>i.source),[single]);
+		assert.match(issues[0].message,/сгруппируйте.*даты и представления/u);
 	});
 });
