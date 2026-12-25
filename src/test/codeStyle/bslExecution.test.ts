@@ -660,7 +660,7 @@ suite('Code Style: общий контекст BSL', () => {
 		const batch = '\nFunction ObjectsAttributeValue(Refs, Name) Export\nEndFunction';
 		const flags = {clientManagedApplication: false, clientOrdinaryApplication: false, externalConnection: false, server: true};
 		const data = {project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: 'v1', prefetched: {}};
-		async function inspect(providerText: string, available: boolean, cancelFirst = false) {
+		async function inspect(providerText: string, available: boolean, cancelAt?: 'flags' | 'related') {
 			const cancel = new vscode.CancellationTokenSource(), reads: string[] = [];
 			try {
 				const pairs = await targetRunner.runTarget(data, refs, ref => ({...script, id: ref.id}), token,
@@ -668,7 +668,11 @@ suite('Code Style: общий контекст BSL', () => {
 						reads.push(req.kind);
 						switch (req.kind) {
 							case 'readTarget': return {kind: 'bsl', uri: e.target.uri, version: 'v1', text};
-							case 'readCommonModuleFlags': return {flags, uris: []};
+							case 'readCommonModuleFlags':
+								if (cancelAt === 'flags' && _id === refs[0].id) {
+									cancel.cancel(); throw new errors.SourceDataError('cancelled','A cancelled');
+								}
+								return {flags, uris: []};
 							case 'readMetadataProperties':
 								assert.equal(String(req.object).toLowerCase(), 'commonmodule.common');
 								return {status: 'ready', complete: true, object: provider, properties: {commonModule: {
@@ -677,7 +681,9 @@ suite('Code Style: общий контекст BSL', () => {
 							case 'resolveLocations': return req.uris.map(ref => [ref, ref] as [string,string]);
 							case 'readRelated':
 								assert.equal(req.uri, uri);
-								if (cancelFirst) { cancel.cancel(); }
+								if (cancelAt === 'related' && _id === refs[0].id) {
+									cancel.cancel(); throw new errors.SourceDataError('cancelled','A cancelled');
+								}
 								return {uri, text: providerText, version: available && providerText === single + batch ? 'p1' : 'p2'};
 							default: return assert.fail('Unexpected '+req.kind);
 						}
@@ -700,8 +706,10 @@ suite('Code Style: общий контекст BSL', () => {
 		for (const other of [await inspect(single, true), await inspect(single + batch, false)]) {
 			assert.deepEqual(other.pairs.map(p => [p.status,p.issues.length]), [['completed',0],['completed',0]]);
 		}
-		const partial = await inspect(single + batch, true, true);
-		assert.deepEqual(partial.pairs.map(p => [p.status,p.issues.length]), [['cancelled',0],['completed',100]]);
+		for (const cancelAt of ['flags','related'] as const) {
+			const partial = await inspect(single + batch, true, cancelAt);
+			assert.deepEqual(partial.pairs.map(p => [p.status,p.issues.length]), [['cancelled',0],['completed',100]]);
+		}
 	});
 
 	test('#111 D3: a qualified self-call in a common module reuses that target’s parse and declaration index', async () => {

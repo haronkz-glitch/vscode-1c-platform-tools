@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
+import { normalizeBslCallsSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
 import { projectBslCalls, type BslCallRouteServices } from '../../features/codeStyle/ruleApi/targetBslCalls';
 import type { MetadataApi } from '../../features/codeStyle/contracts/metadata';
 import { rangeText } from './queryNameFixture';
@@ -29,7 +30,7 @@ export async function check(rule: RuleDefinition, answer: BslCallsResult) {
 }
 
 /** The rule selects its own facts; route detection and function signatures come from actual BSL. */
-export async function checkModule(rule: RuleDefinition, text: string,
+export function moduleProjection(text: string,
 	settings: { scope?: BslCallRouteServices['scope']; provider?: { name:string; body:string; serverCall:boolean } } = {}) {
 	const { provider } = settings, uri = 'file:///fixture/Module.bsl', cancel = () => {};
 	const analyze = (source: string) => analyzeBsl({uri,version:'1',text:source},{isCancellationRequested:false});
@@ -45,12 +46,16 @@ export async function checkModule(rule: RuleDefinition, text: string,
 				uri:pathToFileURL(path.resolve('fixture','CommonModules',provider.name + '.xml')).href},
 			properties:{kind:'CommonModule',internalName:provider.name,commonModule:providerFlags}};
 	} } as unknown as MetadataApi;
-	const result = await rule.check({checkCancellation:cancel,analyzeBslCalls:async (selection: BslCallsSelection) =>
-		projectBslCalls(selection,facts,{uri,scope:settings.scope ?? {kind:'form',own:true},metadata,
+	return async (selection: BslCallsSelection) =>
+		projectBslCalls(normalizeBslCallsSelection(selection),facts,{uri,scope:settings.scope ?? {kind:'form',own:true},metadata,
 			readFormContext:async () => ({projection:{own:true,attributes:[],rootsComplete:true},dynamic:false}),
 			readCommonFlags:async () => ({server:true,clientManagedApplication:false,clientOrdinaryApplication:false,externalConnection:false}),
 			readMethods:async () => provider ? commonMethodIndex(analyze(provider.body),cancel) : undefined,
-			check:cancel})} as RuleContext);
+			check:cancel});
+}
+
+export async function checkModule(rule: RuleDefinition, text: string, settings: Parameters<typeof moduleProjection>[1] = {}) {
+	const result = await rule.check({checkCancellation:() => {},analyzeBslCalls:moduleProjection(text,settings)} as RuleContext);
 	assert.ok(Array.isArray(result));
 	return result.map(issue=>({anchor:issue.anchor as string, source:rangeText(text,issue.location.range), message:issue.message as string}));
 }

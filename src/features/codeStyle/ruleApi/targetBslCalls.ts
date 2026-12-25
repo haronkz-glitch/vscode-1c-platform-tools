@@ -17,21 +17,30 @@ export interface BslCallRouteServices {
 	readonly readFormContext: (names: readonly string[]) => Promise<{ projection?: Projection; dynamic: boolean }>;
 	readonly check: () => void;
 }
-type Route = Pick<BslCallFact, 'calleeKind' | 'transfer' | 'providerName'>;
+type Route = Pick<BslCallFact, 'calleeKind' | 'transfer' | 'providerName' | 'availabilityGuard'>;
 const key = (s: string) => s.toLowerCase();
 const accepts = <T>(values: readonly T[] | undefined, value: T) => !values || values.includes(value);
 const names = (values?: readonly string[]) => values && new Set(values.map(key));
 const allows = (set: Set<string> | undefined, name?: string) => !set || name !== undefined && set.has(key(name));
 
-function syntaxSide(scope: Scope, s: CallSite, methods: CallFacts['methods']): Side {
+function syntaxSide(scope: Scope, s: CallSite, methods: CallFacts['methods'], opted: boolean): Side {
 	const defs = methods.get(key(s.method));
-	if (defs?.length !== 1 || defs[0].conditional || s.guardSide === 'unknown') { return 'unknown'; }
-	if (scope.kind === 'form') { return s.side; }
-	if (defs[0].explicitSide === 'unknown' || s.guardSide && defs[0].explicitSide &&
-		defs[0].explicitSide !== 'both' && s.guardSide !== defs[0].explicitSide) { return 'unknown'; }
+	if (defs?.length !== 1) { return 'unknown'; }
+	const method = defs[0];
+	// An availability condition is not evidence of the caller's execution side.
+	// Drop only that condition; a server-only caller must still be proven separately.
+	const recognized = opted && (s.availabilityPath === 'server' || s.availabilityPath === 'non-mobile');
+	const guard = recognized ? s.availabilityPath === 'server' ? 'server' : undefined : s.guardSide;
+	if (method.conditional && !recognized || guard === 'unknown') { return 'unknown'; }
+	if (scope.kind === 'form') {
+		if (!recognized) { return s.side; }
+		return guard === 'server' ? (method.side === 'both' || method.side === 'server' ? 'server' : 'unknown') : method.side;
+	}
+	if (method.explicitSide === 'unknown' || guard && method.explicitSide &&
+		method.explicitSide !== 'both' && guard !== method.explicitSide) { return 'unknown'; }
 	switch (scope.module.kind) {
-		case 'service': return s.guardSide === 'client' || defs[0].explicitSide === 'client' ? 'unknown' : 'server';
-		case 'common': case 'session': case 'other': return s.guardSide ?? 'unknown';
+		case 'service': return guard === 'client' || method.explicitSide === 'client' ? 'unknown' : 'server';
+		case 'common': case 'session': case 'other': return guard ?? 'unknown';
 		default: return 'unknown';
 	}
 }
@@ -62,7 +71,7 @@ async function objectContext(services: BslCallRouteServices, receivers: readonly
 const providerFlags = ['commonModule.server', 'commonModule.serverCall', 'commonModule.clientManagedApplication',
 	'commonModule.clientOrdinaryApplication', 'commonModule.externalConnection', 'commonModule.global'] as const;
 
-function providerLookup(services: BslCallRouteServices) {
+function providerLookup(services: BslCallRouteServices, opted: boolean) {
 	async function load(name: string) {
 		const descriptor = await commonDescriptor(services.metadata, name, providerFlags);
 		services.check();
@@ -83,15 +92,17 @@ function providerLookup(services: BslCallRouteServices) {
 			provider.flags.serverCall === true && provider.flags.clientManagedApplication === false)) { return; }
 		const index = await provider.methods();
 		services.check();
-		if (!uniqueExport(index, site.callee, 'server', true)?.signature) { return; }
+		const allowed = opted && side === 'server' && site.availabilityPath !== 'other';
+		const target = uniqueExport(index, site.callee, 'server', true, allowed);
+		if (!target?.signature) { return; }
 		const route: Route = { calleeKind: 'commonModule', transfer: side === 'server' ? 'same-side' : 'client-to-server-no-context',
-			providerName: provider.name };
+			providerName: provider.name, ...(target.availabilityGuard && {availabilityGuard:target.availabilityGuard}) };
 		return { route, exports: () => {
 			const exports: BslExportFact[] = [];
 			for (const name of requests.get(k) ?? []) {
 				services.check();
-				const def = uniqueExport(index, name, 'server', true);
-				if (def?.signature) { exports.push({ name: def.name, ...def.signature }); }
+				const def = uniqueExport(index, name, 'server', true, opted);
+				if (def?.signature) { exports.push({ name: def.name, ...def.signature, ...(def.availabilityGuard && {availabilityGuard:def.availabilityGuard}) }); }
 			}
 			return exports.sort((a, b) => compare(a.name,b.name));
 		} };
@@ -101,6 +112,7 @@ const compare = (a: string, b: string) => key(a) < key(b) ? -1 : key(a) > key(b)
 
 export async function projectBslCalls(selection: BslCallsSelection, facts: CallFacts, services: BslCallRouteServices): Promise<BslCallsResult> {
 	const { scope, check } = services, { filter: f } = selection, direct = selection.resolve === 'direct';
+	const opted = direct && selection.includeSimpleConditionalExports === true;
 	const receiverNames = names(f?.receiverNames), callerNames = names(f?.callerMethods), calleeNames = names(f?.calleeNames);
 	const methodInfo = scope.kind === 'bsl' ? scope.module : undefined;
 	const candidates: { site: CallSite; side: Side; refinable: boolean; common: boolean }[] = [];
@@ -111,10 +123,10 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 		if (site.neutralExcluded) { continue; }
 		if (!allows(receiverNames, site.receiver) || !allows(calleeNames, site.callee) || !allows(callerNames, site.method) ||
 			f?.loopKinds && (!site.loop || !f.loopKinds.includes(site.loop.kind))) { continue; }
-		const side = syntaxSide(scope, site, facts.methods);
+		const side = syntaxSide(scope, site, facts.methods, opted);
 		const defs = facts.methods.get(key(site.method));
-		const refinable = direct && methodInfo?.kind === 'common' && site.guardSide === undefined && defs?.length === 1 &&
-			!defs[0].conditional && defs[0].explicitSide !== 'client' && defs[0].explicitSide !== 'unknown';
+		const refinable = direct && methodInfo?.kind === 'common' && defs?.length === 1 &&
+			(site.guardSide === undefined && !defs[0].conditional || opted && site.availabilityPath === 'non-mobile') && defs[0].explicitSide !== 'client' && defs[0].explicitSide !== 'unknown';
 		if (!accepts(f?.callerSides, side) && !(refinable && accepts(f?.callerSides, 'server'))) {
 			if (direct && side === 'unknown') { complete = false; }
 			continue;
@@ -134,14 +146,14 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 	const roots = form?.projection;
 	const formClean = !!roots?.own && roots.rootsComplete && !(form?.dynamic && dynamicBareNamesPossible(roots.compatibilityMode));
 	const formNames = new Set(roots?.attributes.map(a => key(a.name)));
-	const needsFlags = direct && methodInfo?.kind === 'common' && candidates.some(c => c.refinable || c.site.guardSide === 'server');
+	const needsFlags = direct && methodInfo?.kind === 'common' && candidates.some(c => c.refinable || c.side === 'server');
 	const flags = needsFlags ? await services.readCommonFlags() : undefined;
 	check();
 	const onlyServer = flags?.server === true && flags.clientManagedApplication === false &&
 		flags.clientOrdinaryApplication === false && flags.externalConnection === false;
 	const owner = direct && methodInfo?.kind === 'other' && candidates.some(c => c.side === 'server') ?
 		await objectContext(services, receivers) : undefined;
-	const lookup = providerLookup(services);
+	const lookup = providerLookup(services, opted);
 	const exportRequests = new Map(selection.providerExports?.map(p => [key(p.receiverName), p.methodNames]));
 	const selectedProviders = new Map<string,{ name: string; exports: BslExportFact[] }>();
 	const records: BslCallFact[] = [];

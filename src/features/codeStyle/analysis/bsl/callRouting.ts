@@ -36,7 +36,7 @@ export function providerModuleUri(uri: string) { return pathToFileURL(moduleFile
 
 export type MethodReader = (uri: string) => Promise<CallFacts['methods'] | undefined>;
 
-export function uniqueExport(methods: CallFacts['methods'] | undefined, name: string, side: Side, allowBoth = false) {
+export function uniqueExport(methods: CallFacts['methods'] | undefined, name: string, side: Side, allowBoth = false, allowGuard = false) {
 	const defs = methods?.get(name.toLowerCase()), method = defs?.length === 1 ? defs[0] : undefined;
-	return method?.exported && !method.conditional && (method.side === side || allowBoth && method.side === 'both') ? method : undefined;
+	return method?.exported && (!method.conditional || allowGuard && !!method.availabilityGuard) && (method.side === side || allowBoth && method.side === 'both') ? method : undefined;
 }

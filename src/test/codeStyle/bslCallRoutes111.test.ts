@@ -109,6 +109,33 @@ suite('Task 111: проверяемые стороны и прямой марш�
 		assert.equal((await both.run(caller(loop))).records.length,0);
 		assert.equal((await both.run(caller('#If Server Then\n'+loop+'\n#EndIf'))).records.length,1);
 	});
+	test('C6: only explicit opt-in exposes a conditional route and the two marked exports; caller side is proved independently', async () => {
+		const guarded = '#If Not MobileStandaloneServer Then\n' + functions + '\n#EndIf';
+		const f = fixture(common,{},guarded), opted = {...query,includeSimpleConditionalExports:true as const};
+		const guard = {symbol:'mobile-standalone-server',negated:true};
+		const legacy = await f.run(caller(loop));
+		assert.deepEqual(legacy.records,[]); assert.deepEqual(legacy.providers,[]);
+		for (const code of [caller(loop), caller('#If Server Then\n'+loop+'\n#EndIf'),
+			caller('#Если НЕ МобильныйАвтономныйСервер Тогда\n'+loop+'\n#КонецЕсли'),
+			'#If Server Then\n'+caller(loop)+'\n#EndIf',
+			'#If Not MobileStandaloneServer Then\n'+caller(loop)+'\n#EndIf']) {
+			const r = await f.run(code,opted);
+			assert.deepEqual(r.records.map(x=>x.availabilityGuard),[guard],code);
+			assert.deepEqual(r.providers[0].exports.map(x=>x.availabilityGuard),[guard,guard]);
+		}
+		for (const body of ['#If MobileStandaloneServer Then\n'+loop+'\n#EndIf',
+			'#If Not MobileStandaloneServer And Server Then\n'+loop+'\n#EndIf',
+			'#If Server Then\n#If Not MobileStandaloneServer Then\n'+loop+'\n#EndIf\n#EndIf',
+			'#If Not MobileStandaloneServer Then\n'+loop+'\n#Else\n#EndIf']) {
+			assert.deepEqual((await f.run(caller(body),opted)).records,[],body);
+		}
+		assert.deepEqual((await f.run(caller(loop+'\n#If MobileStandaloneServer Then\n'+loop+'\n#EndIf'),opted))
+			.records.map(x=>x.availabilityGuard),[guard]);
+		const mixed = fixture(common,{readCommonFlags:async()=>bspFlags},guarded);
+		assert.deepEqual((await mixed.run(caller('#If Not MobileStandaloneServer Then\n'+loop+'\n#EndIf'),opted)).records,[]);
+		const session = fixture({kind:'bsl',module:{kind:'session'}},{},guarded);
+		assert.deepEqual((await session.run(caller('#If Not MobileStandaloneServer Then\n'+loop+'\n#EndIf'),opted)).records,[]);
+	});
 	test('A9: noncandidates cause no reads and no declaration index',async()=>{
 		const a=fixture(common);
 		assert.equal((await a.run(caller('Common.ObjectAttributeValue(Item,"BIN");\n'.repeat(1000)))).records.length,0);

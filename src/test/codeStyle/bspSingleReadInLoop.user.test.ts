@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import type { BslCallFact, BslExportFact } from '../../features/codeStyle/contracts/bslCalls';
-import { check, checkModule, load, site, span } from './callLoopRuleFixture';
+import { normalizeBslCallsSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
+import { check, checkModule, load, moduleProjection, site, span } from './callLoopRuleFixture';
 
 const rule = load('bsp-single-read-in-loop');
 const attr = ['ОбщегоНазначения','ЗначениеРеквизитаОбъекта','ЗначениеРеквизитаОбъектов'];
@@ -31,6 +32,7 @@ suite('Task111 №436: узкая рекомендация пакетного ч
 				assert.ok(issues[0].message?.includes(names[0]+'.'+names[2]));
 				assert.match(issues[0].message!,/Если читаемые данные не меняются/u);
 				assert.deepEqual(selection.argumentIndexes,[0,1]);
+				assert.equal(selection.includeSimpleConditionalExports,true);
 				assert.deepEqual(selection.filter?.receiverNames,[attr[0],english[0],contact[0],contactsEn[0]]);
 				assert.deepEqual(selection.filter?.calleeNames,[attr[1],english[1],contact[1],contactsEn[1]]);
 				assert.deepEqual(selection.providerExports?.find(p=>p.receiverName===names[0])?.methodNames,names.slice(1));
@@ -105,5 +107,97 @@ suite('Task111 №436: реальные тексты вызывающего и �
 		const issues = await checkModule(rule,body('X = '+name+'.'+single+'(Counterparty, Kind, DateOf, False);'),{scope:server,provider});
 		assert.deepEqual(issues.map(i=>i.source),[single]);
 		assert.match(issues[0].message,/сгруппируйте.*даты и представления/u);
+		assert.doesNotMatch(issues[0].message,/мобильного автономного сервера/u);
+	});
+});
+
+suite('Task111 C6: условная доступность реальных функций БСП', () => {
+	const guard = {symbol:'mobile-standalone-server',negated:true};
+	const prefix = 'При выполнении вне мобильного автономного сервера, где доступны обе функции, ';
+	const serverScope = {kind:'bsl',module:{kind:'common',name:'Caller',isBase:true}} as const;
+	const formScope = {kind:'form',own:true} as const;
+	const loop = (line: string) => 'For Each Item In Items Do\n'+line+'\nEndDo;';
+	const caller = (body: string) => 'Procedure Update()\n'+body+'\nEndProcedure';
+	const when = (expression: string, code: string) => '#If '+expression+' Then\n'+code+'\n#EndIf';
+	const call = (names: string[]) => 'X = '+names[0]+'.'+names[1]+'(Item, "БИН");';
+	const declarations4 = (names: string[]) => names.slice(1).map(name =>
+		'Function '+name+'(Ref, Field, Allowed=False, Language=Undefined) Export\nReturn Undefined;\nEndFunction');
+	const providerFor = (names: string[],body: string) => ({name:names[0],serverCall:false,body});
+	const selectionFor = async () => (await check(rule,{status:'skipped',reason:'incomplete'})).selection;
+	test('Сравниваются три независимых guard, включая отсутствие и неуникальность provider/exports', async () => {
+		const [one,many] = declarations(attr,4,2), tagged = [{...one,availabilityGuard:guard},{...many,availabilityGuard:guard}];
+		const proven = read(attr,{availabilityGuard:guard});
+		const unsupported = read(attr,{key:'call:7:12'});
+		const wrong = {...proven,availabilityGuard:{symbol:'mobile-standalone-server',negated:false}};
+		const result = await inspect(attr,tagged,[unsupported,proven,wrong]);
+		assert.equal(result.issues.length,1); assert.ok(result.issues[0].message.startsWith(prefix));
+		assert.equal(result.issues[0].anchor,proven.key);
+		for (const defs of [[one,tagged[1]],[tagged[0],many],[one,many],[...tagged,tagged[1]],
+			[tagged[0],{...many,availabilityGuard:{symbol:'mobile-standalone-server',negated:false}}],
+			tagged.map(e=>({...e,availabilityGuard:{symbol:'server',negated:true}}))]) {
+			assert.deepEqual((await inspect(attr,defs,[proven])).issues,[]);
+		}
+		const provider = {name:attr[0],exports:tagged};
+		assert.deepEqual((await check(rule,{status:'ready',complete:false,records:[proven],providers:[provider,provider]})).issues,[]);
+	});
+	test('Opt-in открывает только помеченные совместимые маршруты и сигнатуры: RU / EN; старая выборка неизменна', async () => {
+		const selection = await selectionFor();
+		assert.equal(selection.includeSimpleConditionalExports,true);
+		assert.throws(()=>normalizeBslCallsSelection({resolve:'none',includeSimpleConditionalExports:true}),TypeError);
+		assert.throws(()=>normalizeBslCallsSelection({resolve:'direct',includeSimpleConditionalExports:false}),TypeError);
+		const legacy = {resolve:selection.resolve,filter:selection.filter,
+			argumentIndexes:selection.argumentIndexes,providerExports:selection.providerExports};
+		for (const names of [attr,english]) {
+			const code = declarations4(names).join('\n');
+			const body = names === attr
+				? '#Если НЕ МобильныйАвтономныйСервер Тогда\n'+code+'\n#КонецЕсли'
+				: when('Not MobileStandaloneServer',code);
+			const text = caller(loop(call(names)));
+			const options = {scope:serverScope,provider:providerFor(names,body)};
+			const analyze = moduleProjection(text,options);
+			const old = await analyze(legacy);
+			assert.equal(old.status,'ready'); assert.equal(old.records.length,0);
+			assert.ok(old.providers.every(p=>p.exports.every(e=>!e.availabilityGuard)));
+			const current = await analyze(selection);
+			assert.equal(current.status,'ready');
+			assert.equal(current.records.length,1); assert.deepEqual(current.records[0].availabilityGuard,guard);
+			assert.equal(current.providers.length,1);
+			assert.equal(current.providers[0].exports.length,2);
+			assert.ok(current.providers[0].exports.every(e=>e.parameterCount===4&&e.requiredParameterCount===2));
+			assert.deepEqual(current.providers[0].exports.map(e=>e.availabilityGuard),[guard,guard]);
+			const one = await checkModule(rule,text,options);
+			assert.deepEqual(one.map(i=>i.source),[names[1]]);
+			assert.ok(one[0].message.startsWith(prefix));
+		}
+	});
+	test('Получить guarded route может только отдельно доказанный серверный caller в одном поддержанном условии', async () => {
+		const expression = 'Not MobileStandaloneServer', site = loop(call(english));
+		const provider = providerFor(english,when(expression,declarations4(english).join('\n')));
+		const options = {scope:serverScope,provider};
+		for (const text of [caller(site),caller(loop(when('Server',call(english)))),caller(loop(when(expression,call(english))))]) {
+			const findings = await checkModule(rule,text,options);
+			assert.equal(findings.length,1,text); assert.ok(findings[0].message.startsWith(prefix));
+		}
+		for (const body of [when('MobileStandaloneServer',site),when('Client',site),when('Server And Not MobileStandaloneServer',site),
+			when('Server',when(expression,site)), '#If Server Then\nLocal();\n#Else\n'+site+'\n#EndIf']) {
+			assert.deepEqual(await checkModule(rule,caller(body),options),[],body);
+		}
+		assert.deepEqual(await checkModule(rule,'&AtClient\n'+caller(site),{scope:formScope,provider}),[]);
+		const two = await checkModule(rule,caller(site+'\n'+when('MobileStandaloneServer',site)),options);
+		assert.equal(two.length,1); assert.ok(two[0].message.startsWith(prefix));
+	});
+	test('Условие только на одном экспорте, противоречивое или неединственное объявление не доказывают пару',async () => {
+		const [one,many] = declarations4(english), both = one+'\n'+many, expression = 'Not MobileStandaloneServer';
+		const testBodies = [
+			when(expression,one)+'\n'+many, one+'\n'+when(expression,many),
+			when('MobileStandaloneServer',both), when('Server',both), when('Server And '+expression,both),
+			when('Server',when(expression,both)),
+			'#If '+expression+' Then\n'+both+'\n#Else\n'+caller('Return;')+'\n#EndIf',
+			'#If '+expression+' Then\n'+both,
+			when(expression,both+'\n'+one), when(expression,one),when(expression,many),
+		];
+		for (const body of testBodies) {
+			assert.deepEqual(await checkModule(rule,caller(loop(call(english))),{scope:serverScope,provider:providerFor(english,body)}),[],body);
+		}
 	});
 });

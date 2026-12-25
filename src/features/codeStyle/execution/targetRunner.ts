@@ -22,7 +22,7 @@ import { targetQuerySemantics } from '../ruleApi/targetQuerySemantics';
 import { unwrapGroups } from '../analysis/sdbl/syntax/queryExpressions';
 import type { QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact, QuerySemanticOptions } from '../analysis/sdbl/semanticTypes';
 import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/syntax/types';
-import { createCache } from '../cache/cache';
+import { createSourceCache } from '../cache/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { TargetMetadata } from '../ruleApi/metadataApi';
 import type { ConfigurationProperties, DependencySnapshot, TargetSnapshot } from '../contracts/targets';
@@ -100,9 +100,10 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 	};
 	const { moduleInfo } = createModuleInfo(project, target);
-	let commonModuleFlags: Promise<CommonModuleFlagsRead> | undefined;
+	const retryCancelled = (e: unknown) => e instanceof SourceDataError && e.code === 'cancelled';
+	const commonModuleFlags = createSourceCache<'flags', Promise<CommonModuleFlagsRead>>(retryCancelled);
 	const metadata = new TargetMetadata(target, source);
-	const related = createCache<string, Promise<DependencySnapshot>>();
+	const related = createSourceCache<string, Promise<DependencySnapshot>>(retryCancelled);
 	for (const ref of rules) {
 		const { id: ruleId, definitionRevision, settings } = ref;
 		const cancellation = ruleToken(ruleId);
@@ -229,8 +230,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				assertActive();
 				if (moduleInfo().kind !== 'common') { return undefined; }
 				usedCommonModuleFlags = true;
-				commonModuleFlags ??= (source(ruleId, { kind: 'readCommonModuleFlags' }) as Promise<CommonModuleFlagsRead>).then(freezeSnapshot);
-				const { flags } = await commonModuleFlags;
+				const { flags } = await commonModuleFlags.getOrCompute('flags', () =>
+					(source(ruleId, { kind: 'readCommonModuleFlags' }) as Promise<CommonModuleFlagsRead>).then(freezeSnapshot));
 				if (!revision9 && (!flags || [flags.clientManagedApplication, flags.clientOrdinaryApplication, flags.server,
 					flags.externalConnection].includes(undefined))) {
 					throw new SourceDataError('ruleApiMigrationRequired', 'Обновите скрипт правила для работы с неполными флагами общего модуля в 0.9.40-rev9.');

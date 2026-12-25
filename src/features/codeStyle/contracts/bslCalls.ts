@@ -14,19 +14,23 @@ export interface BslCallFilter {
 	readonly transfers?: readonly BslCallTransfer[];
 	readonly calleeKinds?: readonly BslCallKind[];
 }
+export interface BslAvailabilityGuard { readonly symbol: string; readonly negated: boolean }
 export interface BslCallsSelection {
+	readonly includeSimpleConditionalExports?: true;
 	readonly resolve: 'none' | 'direct';
 	readonly filter?: BslCallFilter;
 	readonly argumentIndexes?: readonly number[];
 	readonly providerExports?: readonly { readonly receiverName: string; readonly methodNames: readonly string[] }[];
 }
 export interface BslExportFact {
+	readonly availabilityGuard?: BslAvailabilityGuard;
 	readonly name: string;
 	readonly kind: 'function' | 'procedure';
 	readonly parameterCount: number;
 	readonly requiredParameterCount: number;
 }
 export interface BslCallFact {
+	readonly availabilityGuard?: BslAvailabilityGuard;
 	readonly key: string;
 	readonly callerMethod: string;
 	readonly callerSide: BslCallSide;

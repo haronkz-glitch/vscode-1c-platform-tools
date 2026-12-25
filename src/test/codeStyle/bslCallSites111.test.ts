@@ -83,6 +83,61 @@ suite('Code Style: нейтральные места вызовов BSL (#111)',
 		assert.deepEqual(methods?.get('ноль')?.[0].signature, { kind: 'procedure', parameterCount: 0, requiredParameterCount: 0 });
 		assert.equal(methods?.get('ambiguous')?.[0].signature, undefined);
 	});
+	test('C6: exact closed negative mobile frame guards declarations and simple sites in RU and EN', () => {
+		for (const [guard, close] of [
+			['#Если  НЕ МобильныйАвтономныйСервер Тогда // desktop',' #КонецЕсли // done'],
+			['#iF NoT   mobileStandaloneServer tHeN // desktop','#eNDiF // done'],
+		]) {
+			const model = analyze(guard, 'Function ReadOne(Ref, Name, X = True, Y = False) Export',
+				'First();', '#If OtherCondition Then', 'Inside();', '#EndIf', 'After();', 'EndFunction',
+				'Function ReadMany(Refs, Name, X = True, Y = False) Export', 'EndFunction', close,
+				'Procedure Outside()', 'Normal();', '#If Server Then // eligible', 'ServerOnly();', '#EndIf', 'EndProcedure');
+			const methods = commonMethodIndex(model, () => {});
+			const one = methods?.get('readone')?.[0], many = methods?.get('readmany')?.[0];
+			assert.ok(one?.availabilityGuard);
+			assert.deepEqual(one.availabilityGuard, {symbol:'mobile-standalone-server',negated:true});
+			assert.strictEqual(many?.availabilityGuard,one.availabilityGuard);
+			assert.ok(Object.isFrozen(one.availabilityGuard));
+			assert.equal(one.conditional,true); // Old callArguments still treats it as conditional.
+			assert.equal(methods?.get('outside')?.[0].availabilityGuard,undefined);
+			const facts = callFacts(model);
+			assert.strictEqual(facts.methods.get('readone')?.[0].availabilityGuard,one.availabilityGuard);
+			assert.deepEqual(facts.calls.map(c=>[c.callee,c.availabilityPath]),[
+				['First','non-mobile'],['Inside','other'],['After','non-mobile'],['Normal',undefined],['ServerOnly','server'],
+			]);
+		}
+	});
+	test('C6: a compound, nested, positive, malformed or alternative outer frame proves no availability', () => {
+		const method = ['Function Read(Ref) Export','Inside();','EndFunction'];
+		for (const [before, after] of [
+			[['#If MobileStandaloneServer Then'],['#EndIf']],
+			[['#If Not MobileStandaloneServer Or Server Then'],['#EndIf']],
+			[['#If (Not MobileStandaloneServer) Then'],['#EndIf']],
+			[['#If Other Then','#If Not MobileStandaloneServer Then'],['#EndIf','#EndIf']],
+			[['#If Not MobileStandaloneServer Then'],['#ElseIf Server Then','#EndIf']],
+			[['#If Not MobileStandaloneServer Then'],['#Else','#EndIf']],
+			[['#If Not MobileStandaloneServer Then broken'],['#EndIf']],
+			[['#If Not MobileStandaloneServer Then'],['#EndIf broken']],
+			[['#If UnknownSymbol Then'],['#EndIf']],
+			[['#If Server Then'],['#Else','#EndIf']],
+		] as const) {
+			const model = analyze(...before,...method,...after);
+			const facts = callFacts(model);
+			assert.equal(facts.methods.get('read')?.[0]?.availabilityGuard,undefined);
+			assert.deepEqual(facts.calls.map(c=>c.availabilityPath),['other'],before.join(' ')+' '+after.join(' '));
+		}
+		const unclosed = analyze('#If Not MobileStandaloneServer Then',...method);
+		assert.equal(unclosed.status,'skipped');
+		assert.equal(commonMethodIndex(unclosed,()=>{}),undefined);
+	});
+	test('C6: conditional caller path is invalidated retroactively by a later Else/ElseIf', () => {
+		const facts = callFacts(analyze('Procedure Run()', '#Если Сервер Тогда // ordinary guard','Before();',
+			'#Иначе','After();','#КонецЕсли', '#If Not MobileStandaloneServer Then','First();',
+			'#ElseIf Client Then','Second();','#EndIf','EndProcedure'));
+		assert.deepEqual(facts.calls.map(c=>[c.callee,c.availabilityPath]),[
+			['Before','other'],['After','other'],['First','other'],['Second','other'],
+		]);
+	});
 	test('A2: строгий отбор, нормализация имён и отсутствие ограничения при пустой проекции', () => {
 		const s = normalizeBslCallsSelection({ resolve: 'direct', filter: { receiverNames: ['БСП', 'бсп'] }, argumentIndexes: [1, 1, 0],
 			providerExports: [{ receiverName: 'A', methodNames: ['Go'] }, { receiverName: 'a', methodNames: ['go', 'Another'] }] });
@@ -92,7 +147,8 @@ suite('Code Style: нейтральные места вызовов BSL (#111)',
 		assert.equal(emptyBslCallsSelection(normalizeBslCallsSelection({ resolve: 'none', filter: { loopKinds: [] } })), true);
 		assert.equal(emptyBslCallsSelection(normalizeBslCallsSelection({ resolve: 'direct', argumentIndexes: [], providerExports: [] })), false);
 		for (const invalid of [null, {}, [], { resolve: 'none', providerExports: [] }, { resolve: 'none', filter: { transfers: [] } },
-			{ resolve: 'foo' }, { resolve: 'direct', unknown: 0 }, { resolve: 'direct', [Symbol()]: 1 },
+			{ resolve: 'foo' }, { resolve: 'direct', unknown: 0 }, { resolve: 'none', includeSimpleConditionalExports: true },
+			{ resolve: 'direct', includeSimpleConditionalExports: false }, { resolve: 'direct', includeSimpleConditionalExports: 'true' }, { resolve: 'direct', [Symbol()]: 1 },
 			{ resolve: 'direct', filter: { unknown: [] } }, { resolve: 'direct', filter: { callerSides: ['Server'] } },
 			{ resolve: 'direct', filter: { calleeNames: [''] } }, { resolve: 'direct', argumentIndexes: [-1] },
 			{ resolve: 'direct', argumentIndexes: [0.5] }, { resolve: 'direct', providerExports: [{ receiverName: 'x' }] }]) {

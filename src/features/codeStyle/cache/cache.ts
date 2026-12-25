@@ -42,7 +42,7 @@ function resultOf(entry: SourceEntry) {
 	return 'result' in entry ? entry.result : entry;
 }
 
-export function createSourceCache<K extends string, V extends SourceEntry>() {
+export function createSourceCache<K extends string, V extends SourceEntry>(retryOn: (error: unknown) => boolean = error => !isStaleSource(error)) {
 	const cache = new Map<K, V>();
 	return {
 		peek: (key: K) => cache.get(key),
@@ -54,7 +54,7 @@ export function createSourceCache<K extends string, V extends SourceEntry>() {
 			return getOrCreate(cache, key, () => {
 				const entry = compute(key);
 				void resultOf(entry).catch(error => {
-					if (!isStaleSource(error)) { deleteIfCurrent(cache, key, entry); }
+					if (retryOn(error)) { deleteIfCurrent(cache, key, entry); }
 				});
 				return entry;
 			});

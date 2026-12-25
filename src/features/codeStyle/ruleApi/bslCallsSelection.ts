@@ -22,8 +22,10 @@ function names(value: unknown, options?: readonly string[]): string[] {
 	return [...result.values()];
 }
 export function normalizeBslCallsSelection(value: unknown): BslCallsSelection {
-	const x = object(value, ['resolve', 'filter', 'argumentIndexes', 'providerExports']);
+	const x = object(value, ['resolve', 'filter', 'argumentIndexes', 'providerExports', 'includeSimpleConditionalExports']);
 	if (!Object.hasOwn(x, 'resolve') || (x.resolve !== 'none' && x.resolve !== 'direct')) { return bad(); }
+	const withGuard = Object.hasOwn(x, 'includeSimpleConditionalExports');
+	if (withGuard && (x.resolve !== 'direct' || x.includeSimpleConditionalExports !== true)) { return bad(); }
 	let filter: BslCallFilter | undefined;
 	if (Object.hasOwn(x, 'filter')) {
 		const f = object(x.filter, ['callerMethods', 'calleeNames', 'receiverNames', ...Object.keys(enums)]);
@@ -48,7 +50,7 @@ export function normalizeBslCallsSelection(value: unknown): BslCallsSelection {
 		}
 		providerExports = [...grouped.values()].map(p => ({ receiverName: p.receiverName, methodNames: [...p.methods.values()] }));
 	}
-	return { resolve: x.resolve, ...(filter && { filter }), ...(argumentIndexes && { argumentIndexes }), ...(providerExports && { providerExports }) };
+	return { resolve: x.resolve, ...(withGuard && { includeSimpleConditionalExports: true }), ...(filter && { filter }), ...(argumentIndexes && { argumentIndexes }), ...(providerExports && { providerExports }) };
 }
 // Only the AND filters limit sites; empty optional projections suppress fields, not the call itself.
 export function emptyBslCallsSelection(selection: BslCallsSelection): boolean {
