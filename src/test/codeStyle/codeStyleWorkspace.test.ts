@@ -94,11 +94,6 @@ suite('Code Style: интеграция в рабочей области VS Code
 		}
 	});
 
-	test('#109 D1: импорт скрипта, Compute, Store и listIssues после обновлений', async function () {
-		this.timeout(35_000);
-		await verifyComplexBlockCommentsImport(folderUri('standalone'));
-	});
-
 	test('ID-050-05-0002: BSL, метаданные, установленное правило, дерево, MCP и Problems', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); }
@@ -1924,4 +1919,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 			}
 		});
 	}
+
+	test('#109 D1: импорт скрипта, Compute, Store и listIssues после обновлений', async function () {
+		this.timeout(35_000);
+		await verifyComplexBlockCommentsImport(folderUri('standalone'));
+	});
 });
