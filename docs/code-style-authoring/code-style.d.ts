@@ -7,7 +7,7 @@ export type Severity = 'error' | 'warning' | 'information' | 'hint';
 export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
 	| 'metadata.list' | 'metadata.properties' | 'metadata.relations' | 'metadata.owner'
 	| 'metadata.members' | 'metadata.resolveType' | 'metadata.resolveMember' | 'metadata.resolveMembers'
-	| 'analyzeBsl' | 'analyzeBslNames' | 'analyzeWords' | 'analyzeForm' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'metadata.roleRights' | 'checkCancellation'
+	| 'analyzeBsl' | 'analyzeBslNames' | 'analyzeBslLayout' | 'analyzeWords' | 'analyzeForm' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'metadata.roleRights' | 'checkCancellation'
 	| 'moduleInfo' | 'readCommonModuleFlags' | 'createBranchTracker' | 'unwrapQueryGroups';
 
 export interface RuleReference {
@@ -76,6 +76,9 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	checkCancellation(): void;
 	read(): Promise<TargetSnapshot>;
 	analyzeBsl(): Promise<BslAnalysisResult>;
+	analyzeBslLayout(selection: { readonly section: 'blocks' }): Promise<BslLayoutBlocksResult>;
+	analyzeBslLayout(selection: { readonly section: 'queries' }): Promise<BslLayoutQueriesResult>;
+	analyzeBslLayout(selection: BslLayoutSelection): Promise<BslLayoutResult>;
 	analyzeBslNames(selection: BslNamesSelection): Promise<BslNamesResult>;
 	analyzeWords(words: readonly string[]): Promise<WordsAnalysisResult>;
 	/** Select facts from one saved managed form; [] requests no data. */
@@ -1373,6 +1376,46 @@ export type BslVariableNamesSelection = {
 	readonly names: boolean;
 	readonly rhs: boolean;
 };
+export type BslLayoutSelection = { readonly section: 'blocks' } | { readonly section: 'queries' };
+
+export interface CommentRun {
+	readonly range: RangeDto;
+	readonly lineCount: number;
+	readonly hasText: boolean;
+	readonly placement: 'before' | 'inline' | 'bodyStart';
+}
+
+export interface BslLayoutBlock {
+	readonly id: number;
+	readonly parentId: number | null;
+	readonly kind: 'if' | 'for' | 'while' | 'try';
+	readonly keywordRange: RangeDto;
+	readonly ordinaryCount: number;
+	readonly branchCount: number;
+	readonly childIds: readonly number[];
+	readonly hasDirectConditionalBoundary: boolean;
+	readonly comments: readonly CommentRun[];
+}
+
+export interface BslLayoutQuery {
+	readonly literalRange: RangeDto;
+	readonly statementRange: RangeDto;
+	readonly statementAnchor: RangeDto;
+	readonly sourceCount: number;
+	readonly comments: readonly CommentRun[];
+}
+
+export type BslLayoutSkipReason = 'incomplete' | 'ambiguous-structure' | 'unsupported-preprocessor' | 'worker-required';
+export type BslLayoutBlocksResult =
+	| { readonly status: 'ready'; readonly section: 'blocks'; readonly uri: string; readonly sourceVersion: string;
+		readonly records: readonly BslLayoutBlock[] }
+	| { readonly status: 'skipped'; readonly section: 'blocks'; readonly reason: BslLayoutSkipReason };
+export type BslLayoutQueriesResult =
+	| { readonly status: 'ready'; readonly section: 'queries'; readonly uri: string; readonly sourceVersion: string;
+		readonly records: readonly BslLayoutQuery[] }
+	| { readonly status: 'skipped'; readonly section: 'queries'; readonly reason: BslLayoutSkipReason };
+export type BslLayoutResult = BslLayoutBlocksResult | BslLayoutQueriesResult;
+
 export type BslNamesSelection = BslMethodNamesSelection | BslVariableNamesSelection;
 export type BslNamesResult =
 	| { readonly status: 'ready'; readonly section: 'methods'; readonly records: readonly MethodDeclarationFact[] }
