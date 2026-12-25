@@ -6,6 +6,7 @@ import { createContextAssignmentResolver } from '../../features/codeStyle/analys
 import type { FormContextProjection } from '../../features/codeStyle/contracts/form';
 import type { MetadataApi } from '../../features/codeStyle/contracts/metadata';
 import type { MetadataObjectIdentity } from '../../features/codeStyle/contracts/targets';
+import { validTypeDescription } from '../../features/codeStyle/core/requests/metadataRequest';
 import { validPropertyPath } from '../../features/codeStyle/core/metadata/metadataPropertySelection';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
@@ -120,12 +121,13 @@ suite('Task107: functional option assignment facts', () => {
 	test('A2: UUID-confirmed CFE composition accepted; name-only or conflicting adopted layers stay unknown', async () => {
 		const e = await environment();
 		try {
-			for (const mode of ['joined', 'name-only', 'conflict'] as const) {
+			for (const mode of ['joined', 'name-only', 'conflict', 'invalid-type', 'empty-type'] as const) {
 				const { provider, add, version } = await compositionFixture(e);
 				try {
 					await add('FunctionalOption.Feature', { uuid: 'optionUuid',
 						scalars: { Location: 'Constant.Storage' }, scalarMeta: { Location: { type: 'string' } } });
-					await add('Constant.Storage', { uuid: 'constUuid', constant: { type: { types: ['xs:boolean'] } } });
+					const types = mode === 'invalid-type' ? ['xs:boolean', 'not a type'] : mode === 'empty-type' ? [] : ['xs:boolean'];
+					await add('Constant.Storage', { uuid: 'constUuid', constant: { type: { types } } });
 					await add('FunctionalOption.Feature', { extendedConfigurationObject: 'optionUuid' }, 'x');
 					await add('Constant.Storage', mode === 'name-only' ? {} :
 						{ extendedConfigurationObject: mode === 'conflict' ? 'otherUuid' : 'constUuid' }, 'x');
@@ -141,6 +143,11 @@ suite('Task107: functional option assignment facts', () => {
 						assert.ok(!storage.provenance?.matchedByName?.length);
 						const option = await metadata.properties('FunctionalOption.Feature', { select: ['scalars.Location'] });
 						assert.ok(option.status === 'ready' && option.complete && option.provenance?.sources.length === 2, JSON.stringify(option));
+					}
+					if (mode === 'invalid-type' || mode === 'empty-type') {
+						assert.ok(storage.status === 'ready' && !storage.complete, JSON.stringify(storage));
+						assert.equal(storage.properties?.constant, undefined, 'Invalid declaration must not reach consumers as selected property');
+						assert.equal(validTypeDescription({ types }), mode === 'empty-type', 'general request still accepts empty descriptions');
 					}
 					const result = await createContextAssignmentResolver(metadata)(facts('GetFunctionalOption("Feature")'), uri, form);
 					assert.equal(result.actualType, mode === 'joined' ? 'Boolean' : undefined, JSON.stringify({ mode, storage, result }));

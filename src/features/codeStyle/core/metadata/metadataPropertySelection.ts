@@ -1,26 +1,19 @@
+import { validTypeDescription } from './metadataTypeValidation';
+
 const boolean = (value: unknown) => typeof value === 'boolean';
 const oneOf = (...values: string[]) => (value: unknown) => typeof value === 'string' && values.includes(value);
 const codeType = oneOf('STRING', 'NUMBER');
 export const validLength = (value: unknown) => (typeof value === 'string' && /^\d+$/u.test(value) || typeof value === 'number') &&
 	Number.isSafeInteger(Number(value)) && Number(value) >= 0;
 
-/** Validate the declaration before any normalization can discard malformed alternatives. */
-export function validTypeDescription(value: unknown): boolean {
-	if (!value || typeof value !== 'object' || Array.isArray(value)) { return false; }
-	const raw = value as Record<string, unknown>;
-	const parts = ['types', 'typeIds', 'typeSets'];
-	const qualifiers = ['stringQualifiers', 'numberQualifiers', 'dateQualifiers'];
-	return Object.entries(raw).every(([key, entry]) => entry === undefined ||
-		parts.includes(key) && Array.isArray(entry) &&
-			[...entry].every(name => typeof name === 'string' && !!name.trim()) ||
-		qualifiers.includes(key) && !!entry && typeof entry === 'object' && !Array.isArray(entry) &&
-			Object.values(entry).every(value => value === undefined || typeof value === 'string' ||
-				typeof value === 'number' && Number.isFinite(value))) &&
-		parts.some(part => Array.isArray(raw[part]) && raw[part].length > 0);
+// Unlike a general resolveType request, a selected declaration must establish at least one alternative.
+export function validSelectedTypeDescription(value: unknown): boolean {
+	return validTypeDescription(value) &&
+		!!(value.types?.length || value.typeIds?.length || value.typeSets?.length);
 }
 
 export const propertyChecks = {
-	'constant.type': validTypeDescription,
+	'constant.type': validSelectedTypeDescription,
 	'catalog.codeLength': validLength,
 	'catalog.codeType': codeType,
 	'catalog.descriptionLength': validLength,

@@ -5,7 +5,7 @@ import { declareType, typeDescription, typeRecord } from '../metadata/resolveTyp
 import type { MetadataTypeDescription } from '../metadata/valueTypes';
 import { assignmentType, dynamicBareNamesPossible, platformFormMember, writeCompatibility } from './platformFormContext';
 
-import { metadataIdentifier, validTypeDescription } from '../../core/metadata/metadataPropertySelection';
+import { metadataIdentifier, validSelectedTypeDescription } from '../../core/metadata/metadataPropertySelection';
 
 const optionPrimitiveTypes = new Set(['Boolean', 'String', 'Number', 'Date']);
 
@@ -52,7 +52,7 @@ export function createContextAssignmentResolver(metadata: Pick<MetadataApi, 'res
 		const raw = typeRecord(storage.properties?.constant).type;
 		const description = typeDescription(raw);
 		const entries = declareType(description).entries;
-		if (!validTypeDescription(raw) || description.types?.length !== 1 || description.typeIds?.length ||
+		if (!validSelectedTypeDescription(raw) || description.types?.length !== 1 || description.typeIds?.length ||
 			description.typeSets?.length || entries.length !== 1 || entries[0].kind !== 'nonReference' ||
 			!optionPrimitiveTypes.has(assignmentType(entries[0].canonicalName))) {
 			return { reason: 'Не подтверждён одиночный поддерживаемый примитивный тип константы-хранилища.' };
