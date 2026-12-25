@@ -18,7 +18,7 @@ export function mutations(ix:FlowIndex,s:Selection<'mutations'>, methods:CallFac
 		if (!ix.usable(method) || !accepted.has(lower(method.name.text))) { continue; }
 		const key='method:'+method.headerStart.range.start.line+':'+method.headerStart.range.start.character;
 		const def=methods.get(lower(method.name.text))?.[0];
-		if (!def?.signature || def.conditional || def.explicitSide || method.headerEnd.keyword==='export') { continue; }
+		if (!def?.signature || def.conditional) { continue; }
 		const bind=(t:BslToken)=>ix.binding(key,t);
 		const aliases = inherited.get(bodyId)??new Map<string,Row>();
 		function root(i:number) {
@@ -63,7 +63,8 @@ export function mutations(ix:FlowIndex,s:Selection<'mutations'>, methods:CallFac
 			const {from,end}=item, first=ts[from]; const skipped=new Set<number>();
 			function emit(t:BslToken,target:Fact['target'],operation:Fact['operation'],methodCalled?:string) {
 				result.push({methodKey:key,methodName:method.name.text,methodKind:method.kind,...{parameterCount:def!.signature!.parameterCount,
-					requiredParameterCount:def!.signature!.requiredParameterCount},location:{uri:ix.model.uri,range:t.range},target,operation,...(methodCalled && {methodCalled})});
+					requiredParameterCount:def!.signature!.requiredParameterCount},...(def!.explicitSide && {methodAnnotated:true as const}),
+					...(def!.exported && {methodExported:true as const}),location:{uri:ix.model.uri,range:t.range},target,operation,...(methodCalled && {methodCalled})});
 			}
 			const r=root(from);
 			let equals=-1;

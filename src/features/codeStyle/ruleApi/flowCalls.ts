@@ -113,7 +113,7 @@ export async function flowCalls(ix:FlowIndex,s:Selection<'calls'>,facts:CallFact
 		const p=o.path,k=o.st.methodKey, first=p[0]; if (!first || !identifier(first) || o.variable && binding(o.st,o.variable)!=='local') { return; }
 		const norm=lower(first.text); let key:string|undefined;
 		if (o.init && p.length>=7 && p[1].text==='.' && identifier(p[2]) && p[3].text==='.' && identifier(p[4]) && p[5].text==='(' &&
-			ix.closing.get(o.init.from+2+5)===o.init.end-1 && ix.binding(k,first)==='none' && absent(first.text)) {
+			ix.closing.get(o.init.from+2+5)===o.init.end-1 && ix.binding(k,first)==='none' && !ix.assigned.get(k)?.has(norm) && absent(first.text)) {
 			const mgr=managerOps.find(m=>m.root.test(norm)&&m.op.test(p[4].text));
 			if (!mgr) { return; }
 			const id=mgr.kind+':'+lower(p[2].text); let task=resolved.get(id);

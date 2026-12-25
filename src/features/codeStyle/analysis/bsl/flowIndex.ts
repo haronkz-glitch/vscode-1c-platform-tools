@@ -15,6 +15,9 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 	const ts = model.codeTokens, bodies = model.bodies, pos = layout.tokenIndex;
 	const owners:Method[] = [], counts = new Map<string,number>();
 	const byBody = new Map<number,Entry[]>(), branches = new Map<number,BslBody[]>(), totals = new Map<number,number>();
+	const assigned=new Map<string,Set<string>>();
+	function remember(m:Method|undefined,t:BslToken|undefined) { if (!m || !t || !identifier(t)) { return; }
+		const key=methodKey(m), list=assigned.get(key)??new Set<string>(); list.add(t.text.toLowerCase()); assigned.set(key,list); }
 	const tokenAt = new Map<string,number>(), startStatement = new Map<number,FlowStatement>();
 	const inLoop:boolean[] = [], inTry:boolean[] = [], bodyByToken = new Int32Array(ts.length).fill(-1);
 	const closing = new Map<number,number>(), delimiters:number[] = [];
@@ -31,6 +34,8 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 			owners[i]=b;
 		} else if (parent!==null) {
 			owners[i]=owners[parent];
+			if (b.kind==='for') { const start=pos.get(b.headerStart)!;
+				remember(owners[i],ts[start+(/^(?:each|каждого)$/iu.test(ts[start+1]?.text??'')?2:1)]); }
 			const list=branches.get(b.constructIndex)??[];
 			if (!list.length) { add(parent,{construct:b.constructIndex,ordinal:layout.starts.get(b.constructIndex)??-1}); }
 			list.push(b); branches.set(b.constructIndex,list);
@@ -46,6 +51,7 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 		bodyByToken[i]=stack.at(-1)??-1;
 	}
 	for (const st of layout.statements) { check(); startStatement.set(st.from,st); add(st.bodyId,st);
+		if (ts[st.from+1]?.text==='=') { remember(owners[st.bodyId],ts[st.from]); }
 		const c=bodies[st.bodyId].constructIndex; totals.set(c,(totals.get(c)??0)+1); }
 	for (const entries of byBody.values()) { entries.sort((a,b)=>a.ordinal-b.ordinal); }
 	for (const [id,bs] of [...branches].reverse()) {
@@ -54,7 +60,7 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 	}
 	const binding = flowBindings(model,check);
 	const usable = (m:Method|undefined, serverGuard=false) => !!m && layout.valid.has(methodKey(m)) && !(serverGuard?layout.jumps:layout.unsafe).has(methodKey(m)) && counts.get(m.name.text.toLowerCase())===1;
-	return {model,ts,bodies,layout,pos,owners,byBody,branches,totals,startStatement,tokenAt,closing,bodyByToken,inLoop,inTry,binding,usable};
+	return {model,ts,bodies,layout,pos,owners,assigned,byBody,branches,totals,startStatement,tokenAt,closing,bodyByToken,inLoop,inTry,binding,usable};
 }
 export type FlowIndex = ReturnType<typeof flowIndex>;
 

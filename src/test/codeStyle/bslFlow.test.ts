@@ -86,6 +86,7 @@ suite('Task 113: адресные факты и реальные пользов�
 		];
 		for(const [body,n] of cases){const out=await harness(method(init+body)).script(a);assert.equal(out.length,n,body);
 			if(out.length){assert.match(out[0].anchor!,/^bspRepeated:call:/u);assert.match(out[0].message,/Common\.ObjectAttributesValues/u);}}
+		const shadow=harness(method('For Each Catalogs In Items Do\nWork();\nEndDo;\n'+init+two));assert.equal((await shadow.script(a)).length,0);
 		const guarded=harness(method(init+two),def.replace('Val F,Right=False','Val F,Right=True'));assert.equal((await guarded.script(a)).length,0);
 		const counts=harness(method(init+Array.from({length:100},(_,i)=>call(i%2?'A':'B',i%2?'Code':'Name')).join('\n')));
 		await counts.script(a);assert.deepEqual(counts.counts(),[1,1,1,1]);
@@ -101,6 +102,11 @@ suite('Task 113: адресные факты и реальные пользов�
 		assert.deepEqual(filtered.records.map(f=>[f.operation,f.target.rootKind,f.target.memberName]),[
 			['assign','bare',undefined],['assign','row','Field'],['assign','row','Field']]);
 		assert.deepEqual(h.counts(),[0,0,0,0]);
+		for(const header of ['Procedure Work(Cancel) Export','&AtServer\nProcedure Work(Cancel)']) {
+			const result=await harness(method('Table.Total();',header)).flow(base);
+			assert.ok(result.status==='ready' && result.section==='mutations');assert.equal(result.records[0].methodCalled,'Total');
+			assert.ok(result.records[0].methodExported || result.records[0].methodAnnotated);
+		}
 	});
 	test('C1–6: thresholds, nested count, tail and preserved result; no metadata',async()=>{
 		const six='A();B();C();D();E();F();', guard=(x:string)=>'If Flag Then\n'+x+'\nEndIf;';

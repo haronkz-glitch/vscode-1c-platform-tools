@@ -327,6 +327,14 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					if (!form) { usedInputs.add('target'); }
 					const analysis=form ? await moduleAnalysis(uri) : await getBslAnalysis(); assertActive();
 					if (!analysis || analysis.status==='skipped') { return freezeSnapshot({status:'skipped',section,reason:analysis?.reason??'incomplete'} as const); }
+					if (s.section === 'mutations') {
+						// No selected declaration: don't prepare scopes, calls or the statement index for this rule.
+						const methods = new Set(s.methodNames.map(n => n.toLowerCase()));
+						const found = analysis.model.bodies.some(body => {
+							assertActive(); return 'name' in body && methods.has(body.name.text.toLowerCase());
+						});
+						if (!found) { return freezeSnapshot({status:'ready',section:s.section,uri,sourceVersion:analysis.model.sourceVersion,records:[]} as const); }
+					}
 					layoutAnalysis ??= targetBslLayout(assertTargetActive);
 					flow ??= flowIndex(analysis.model,layoutAnalysis.indexFor(analysis.model),assertTargetActive);
 					const result=await projectFlow(s,flow,()=>moduleCalls??=callFacts(analysis,assertTargetActive),routes(uri,form));

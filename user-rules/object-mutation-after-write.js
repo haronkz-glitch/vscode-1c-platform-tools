@@ -36,7 +36,7 @@ module.exports = {
 		ctx.checkCancellation();
 		const r=await ctx.analyzeBslFlow({section:'mutations',methodNames:['ПриЗаписи','OnWrite'],methodCalledNames:tableMethods,rowSourceMethodNames:rowMethods});
 		if(r.status!=='ready'||r.section!=='mutations') { return []; }
-		const candidates=r.records.filter(f=>f.methodKind==='procedure' && f.parameterCount===1 && f.requiredParameterCount===1 &&
+		const candidates=r.records.filter(f=>f.methodKind==='procedure' && !f.methodAnnotated && !f.methodExported && f.parameterCount===1 && f.requiredParameterCount===1 &&
 			(f.target.rootKind==='row' ? f.target.rowOwner?.binding==='none' : f.target.binding==='none'));
 		if(!candidates.length) { return []; }
 		const owner=await ctx.metadata.owner();ctx.checkCancellation();

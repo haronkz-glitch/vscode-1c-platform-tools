@@ -845,11 +845,11 @@ suite('Code Style: общий контекст BSL', () => {
 		try {
 			const pairs = await targetRunner.runTarget(data,refs,ref=>rule(ref.id,{check:async ctx=>{
 				const result=await ctx.analyzeBslFlow({section:'controlFlow',kinds:['if']});
-				assert.equal(result.status,'ready'); assert.ok(Object.isFrozen(result)); return [];
+				assert.equal(result.status,'ready'); assert.equal(result.records.length,1); assert.ok(Object.isFrozen(result)); return [];
 			}}),token,id=>id==='first'?cancel.token:token,async(id,req)=>{
 				assert.equal(req.kind,'readTarget'); reads.push(id);
 				if(id==='first'){cancel.cancel();throw new errors.SourceDataError('cancelled','Отмена чтения');}
-				return {kind:'bsl',uri:e.target.uri,version:'v',text:'Procedure M()\\nIf True Then\\nX=1;\\nEndIf;\\nEndProcedure'};
+				return {kind:'bsl',uri:e.target.uri,version:'v',text:'Procedure M()\nIf True Then\nX=1;\nEndIf;\nEndProcedure'};
 			});
 			assert.deepEqual(reads,['first','next']); assert.equal(pairs[0].error?.code,'cancelled');
 			assert.deepEqual(pairs.slice(1).map(p=>[p.error,p.usedInputs]),[[undefined,['target']],[undefined,['target']]]);

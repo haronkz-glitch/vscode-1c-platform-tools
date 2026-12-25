@@ -41,6 +41,7 @@ export interface FlowProviderExport extends BslExportFact {
 }
 
 export interface BslMutationFact {
+    readonly methodAnnotated?:true; readonly methodExported?:true;
     readonly methodKey:string; readonly methodName:string; readonly methodKind:'procedure'|'function';
     readonly parameterCount:number; readonly requiredParameterCount:number; readonly location:IssueLocation;
     readonly target:{
