@@ -7,7 +7,7 @@ export type Severity = 'error' | 'warning' | 'information' | 'hint';
 export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
 	| 'metadata.list' | 'metadata.properties' | 'metadata.relations' | 'metadata.owner'
 	| 'metadata.members' | 'metadata.resolveType' | 'metadata.resolveMember' | 'metadata.resolveMembers'
-	| 'analyzeBsl' | 'analyzeBslNames' | 'analyzeBslLayout' | 'analyzeWords' | 'analyzeForm' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'metadata.roleRights' | 'checkCancellation'
+	| 'analyzeBsl' | 'analyzeBslCalls' | 'analyzeBslNames' | 'analyzeBslLayout' | 'analyzeWords' | 'analyzeForm' | 'analyzeQueries' | 'analyzeQuerySemantics' | 'metadata.roleRights' | 'checkCancellation'
 	| 'moduleInfo' | 'readCommonModuleFlags' | 'createBranchTracker' | 'unwrapQueryGroups';
 
 export interface RuleReference {
@@ -76,6 +76,7 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	checkCancellation(): void;
 	read(): Promise<TargetSnapshot>;
 	analyzeBsl(): Promise<BslAnalysisResult>;
+	analyzeBslCalls(selection: BslCallsSelection): Promise<BslCallsResult>;
 	analyzeBslLayout(selection: { readonly section: 'blocks' }): Promise<BslLayoutBlocksResult>;
 	analyzeBslLayout(selection: { readonly section: 'queries' }): Promise<BslLayoutQueriesResult>;
 	analyzeBslLayout(selection: BslLayoutSelection): Promise<BslLayoutResult>;
@@ -1432,3 +1433,53 @@ export interface WordFacts {
 export type WordsAnalysisResult =
 	| { readonly status: 'ready'; readonly records: readonly WordFacts[] }
 	| { readonly status: 'skipped'; readonly reason: string };
+
+export type BslCallSide = 'client' | 'server' | 'both' | 'unknown';
+export type BslCallTransfer = 'client-to-server-context' | 'client-to-server-no-context' | 'same-side' | 'unknown';
+export type BslCallKind = 'formMethod' | 'commonModule' | 'other' | 'unknown';
+export type BslLoopKind = 'for' | 'while';
+
+export interface BslCallFilter {
+	readonly callerMethods?: readonly string[];
+	readonly calleeNames?: readonly string[];
+	readonly receiverNames?: readonly string[];
+	readonly callerSides?: readonly BslCallSide[];
+	readonly loopKinds?: readonly BslLoopKind[];
+	readonly transfers?: readonly BslCallTransfer[];
+	readonly calleeKinds?: readonly BslCallKind[];
+}
+export interface BslAvailabilityGuard { readonly symbol: string; readonly negated: boolean }
+export interface BslCallsSelection {
+	readonly includeSimpleConditionalExports?: true;
+	readonly resolve: 'none' | 'direct';
+	readonly filter?: BslCallFilter;
+	readonly argumentIndexes?: readonly number[];
+	readonly providerExports?: readonly { readonly receiverName: string; readonly methodNames: readonly string[] }[];
+}
+export interface BslExportFact {
+	readonly availabilityGuard?: BslAvailabilityGuard;
+	readonly name: string;
+	readonly kind: 'function' | 'procedure';
+	readonly parameterCount: number;
+	readonly requiredParameterCount: number;
+}
+export interface BslCallFact {
+	readonly availabilityGuard?: BslAvailabilityGuard;
+	readonly key: string;
+	readonly callerMethod: string;
+	readonly callerSide: BslCallSide;
+	readonly calleeName: string;
+	readonly receiverName?: string;
+	readonly calleeKind: BslCallKind;
+	readonly transfer: BslCallTransfer;
+	readonly location: { readonly uri: string; readonly range: RangeDto };
+	readonly loop?: { readonly id: number; readonly kind: BslLoopKind; readonly keywordRange: RangeDto; readonly phase: 'body' | 'condition' };
+	readonly argumentCount: number;
+	readonly arguments?: readonly { readonly index: number; readonly range: RangeDto; readonly literalString?: string }[];
+	readonly providerName?: string;
+}
+export type BslCallsResult =
+	| { readonly status: 'ready'; readonly complete: boolean; readonly records: readonly BslCallFact[];
+		readonly providers: readonly { readonly name: string; readonly exports: readonly BslExportFact[] }[] }
+	| { readonly status: 'skipped'; readonly reason: 'not-applicable' | 'incomplete' | 'ambiguous-structure'
+		| 'unsupported-preprocessor' | 'worker-required' };

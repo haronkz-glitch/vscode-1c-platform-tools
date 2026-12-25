@@ -20,6 +20,7 @@ import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
 import { childrenOfKind } from './issuesTreeHarness';
+import { verifyCallLoopImports } from './callLoopRules111Import.test';
 import { verifyComplexBlockCommentsImport } from './complexBlockComments109Import.test';
 import { verifyCompositeRuleWorkspace } from './issue50Workspace';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -121,6 +122,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await listCandidates();
 			service = new CodeStyleService(context, pool);
 			await service['events']['projects'].ready;
+			// A delayed create event for the fixture can invalidate the explicit scan after publication.
+			service['events'].knownProject(projectKeyOf(root))!.watchers?.dispose();
 			loader = new UserRuleLoader(new UserRuleStorage(storage), service);
 			assert.equal((await loader.importScript(vscode.Uri.file(fixturePath('codeStyle/task97/form-permit-probe.cjs')))).status, 'added');
 			await pool.start();
@@ -1924,4 +1927,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 		this.timeout(35_000);
 		await verifyComplexBlockCommentsImport(folderUri('standalone'));
 	});
+	for (const format of ['designer', 'edt'] as const) {
+		test('#111 D1 ' + format + ': импорт → Compute → Store → listIssues, без дублей BSL формы', async function () {
+			this.timeout(90_000);
+			await verifyCallLoopImports(setTestFolders, format);
+		});
+	}
 });

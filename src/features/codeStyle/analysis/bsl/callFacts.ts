@@ -1,17 +1,24 @@
+import type { BslCallFact, BslCallSide, BslExportFact } from '../../contracts/bslCalls';
 import type { RangeDto } from '../../contracts/diagnostics';
 import { metadataNameLiteral, platformMethod, type PlatformCall } from './platformCalls';
 import { createBranchTracker } from './branchTracker';
 import type { BslAnalysisResult, BslBody, BslModel, BslToken } from './types';
 
 type Method = Extract<BslBody, { name: BslToken }>;
-export type Side = 'client' | 'server' | 'both' | 'unknown';
-export interface CallMethod { name: string; side: Side; noContext: boolean; exported: boolean; conditional: boolean; byValue: ReadonlySet<number> }
+export type Side = BslCallSide;
+export interface CallMethod { name: string; side: Side; noContext: boolean; exported: boolean; conditional: boolean; byValue: ReadonlySet<number>;
+	signature?: Omit<BslExportFact, 'name'>; explicitSide?: Side; availabilityGuard?: AvailabilityGuard }
 export type CallExpression = { type: 'unknown' } | { type: 'value'; name: string }
 	| { type: 'path'; root: string; steps: readonly ({ field: string } | { index: true })[] };
 export interface CallSite {
 	key: string; method: string; side: Side; callee: string; receiver?: string; shadowed: boolean; computed: boolean;
+	calleeRange: RangeDto; argumentCount: number; receiverShadowed: boolean;
+	loop?: BslCallFact['loop']; guardSide?: 'client' | 'server' | 'unknown';
+	availabilityPath?: 'server' | 'non-mobile' | 'other';
+	/** Legacy argument projection keeps its prior scope; these are not neutral direct call sites. */
+	neutralExcluded?: true;
 	platform?: PlatformCall;
-	args: readonly { index: number; range: RangeDto; expression: CallExpression }[];
+	args: readonly { index: number; range: RangeDto; expression: CallExpression; literalString?: string }[];
 }
 export interface CallFacts {
 	complete: boolean;
@@ -36,25 +43,62 @@ function compileSide(text: string): { side: Side; noContext: boolean } {
 		default: return { side: 'unknown', noContext: false };
 	}
 }
+type AvailabilityGuard = Readonly<{ symbol: 'mobile-standalone-server'; negated: true }>;
+const nonMobileGuard: AvailabilityGuard = Object.freeze({ symbol: 'mobile-standalone-server', negated: true });
+type AvailabilityFrame = { path: 'server' | 'non-mobile'; closed: boolean; valid: boolean };
+type Availability = AvailabilityFrame | 'other' | undefined;
+function singleGuard(text: string): AvailabilityFrame | undefined {
+	const path = /^#\s*(?:if\s+not\s+mobilestandaloneserver\s+then|если\s+не\s+мобильныйавтономныйсервер\s+тогда)\s*(?:\/\/.*)?$/iu.test(text) ? 'non-mobile'
+		: /^#\s*(?:if\s+server\s+then|если\s+сервер\s+тогда)\s*(?:\/\/.*)?$/iu.test(text) ? 'server' : undefined;
+	return path && { path, closed: false, valid: true };
+}
+function availabilityPath(frame: Availability): CallSite['availabilityPath'] {
+	return frame === undefined ? undefined : frame !== 'other' && frame.valid && frame.closed ? frame.path : 'other';
+}
 function indexModel(model: BslModel, check: () => void) {
 	const ts = model.codeTokens, pos = new Map<BslToken, number>(), pairs = new Map<number, number>();
-	const stack: number[] = [], active: number[] = [], condition: boolean[] = [];
+	const stack: number[] = [], active: number[] = [], guardActive: number[] = [], condition: boolean[] = [];
+	const availability = new Array<Availability>(ts.length);
+	let outerGuard: AvailabilityFrame | undefined;
 	const track = createBranchTracker(3, flag => {
 		if (/^(клиент|client)$/u.test(flag)) { return [1, 2]; }
 		if (/^(сервер|server)$/u.test(flag)) { return [2, 1]; }
 		return /^(тонкийклиент|thinclient|вебклиент|webclient)$/u.test(flag) ? [1, 3] : undefined;
 	});
-	let mask = 3, depth = 0, complete = true;
+	// Legacy form analysis assumes two sides. Keep that tracker unchanged. General BSL
+	// includes external/other execution, where "not client" need not mean server.
+	const trackGuard = createBranchTracker(7, flag => {
+		if (/^(клиент|client)$/u.test(flag)) { return [1, 6]; }
+		if (/^(сервер|server)$/u.test(flag)) { return [2, 5]; }
+		if (/^(внешнеесоединение|externalconnection)$/u.test(flag)) { return [4, 7]; }
+		return /^(тонкийклиент|thinclient|вебклиент|webclient)$/u.test(flag) ? [1, 7] : undefined;
+	});
+	let mask = 3, guardMask = 7, depth = 0, complete = true;
 	const parent = new Array<number>(ts.length);
 	for (const [i, t] of ts.entries()) {
 		check(); pos.set(t, i);
 		if (t.kind === 'preprocessor') {
-			const word = t.text.match(/^#\s*([\p{L}_]+)/u)?.[1].toLowerCase();
-			if (word === 'если' || word === 'if') { depth++; }
-			if (word === 'endif' || word === 'конецесли') { depth--; }
-			mask = track(t);
+			const word = t.text.match(/^#\s*([\p{L}\p{M}\p{N}_]+)/u)?.[1].toLowerCase();
+			if (word === 'если' || word === 'if') {
+				if (depth === 0) { outerGuard = singleGuard(t.text); }
+				depth++;
+			} else if (word === 'endif' || word === 'конецесли') {
+				if (depth === 1 && outerGuard) {
+					outerGuard.closed = /^#\s*(?:endif|конецесли)\s*(?:\/\/.*)?$/iu.test(t.text);
+					outerGuard = undefined;
+				}
+				depth--;
+			} else if (depth === 1 && outerGuard && !['region','область','endregion','конецобласти'].includes(word ?? '')) {
+				// Invalidate the entire outer frame, including sites before a later Else/ElseIf.
+				// An interior frame does not affect the guard on the method declaration.
+				outerGuard.valid = false;
+			}
+			mask = track(t); guardMask = trackGuard(t);
 		}
-		active.push(mask); condition.push(depth > 0);
+		active.push(mask); guardActive.push(guardMask); condition.push(depth > 0);
+		// Store a reference to one frame per simple outer guard, not a copy per call site.
+		// Finish/alternative-branch information is available only after the complete index pass.
+		if (depth) { availability[i] = depth === 1 ? outerGuard ?? 'other' : 'other'; }
 		parent[i] = stack.at(-1) ?? -1;
 		if (t.text === '(' || t.text === '[') { stack.push(i); }
 		else if (t.text === ')' || t.text === ']') {
@@ -65,7 +109,7 @@ function indexModel(model: BslModel, check: () => void) {
 			complete = false; stack.length = 0;
 		}
 	}
-	return { ts, pos, pairs, parent, active, condition, complete: complete && !stack.length };
+	return { ts, pos, pairs, parent, active, guardActive, condition, availability, complete: complete && !stack.length };
 }
 function expression(ts: readonly BslToken[], pairs: ReadonlyMap<number, number>, start: number, end: number): CallExpression {
 	while (ts[start]?.text === '(' && pairs.get(start) === end - 1) { start++; end--; }
@@ -91,13 +135,44 @@ function expression(ts: readonly BslToken[], pairs: ReadonlyMap<number, number>,
 	return { type: 'path', root: t.text, steps };
 }
 
-function variableNames(ts: readonly BslToken[], index: number, names: Set<string>) {
+function variableNames(ts: readonly BslToken[], index: number, names: Set<string>, strictModuleNames?: Set<string>) {
+	let legacy = true;
 	for (let i = index + 1; identifier(ts[i]); i += 2) {
-		names.add(lower(ts[i]));
+		if (legacy) { names.add(lower(ts[i])); }
+		strictModuleNames?.add(lower(ts[i]));
+		// Module-level Export qualifies one declaration, not the whole list.
+		if (strictModuleNames && ts[i + 1]?.keyword === 'export') { i++; legacy = false; }
 		if (ts[i + 1]?.text !== ',') { break; }
 	}
 }
 type Index = ReturnType<typeof indexModel>;
+// The binding is structural: count top-level positional slots, never evaluate a default or infer its type.
+// Ill-formed, duplicate or unrecognised parameters are not evidence of a compatible interface.
+function signature(m: Method, ix: Index, open: number): CallMethod['signature'] {
+	const { ts, pairs } = ix, close = pairs.get(open);
+	if (close === undefined) { return; }
+	const names = new Set<string>();
+	let parameterCount = 0, requiredParameterCount = 0;
+	for (let i = open + 1; i < close;) {
+		if (/^(?:знач|val)$/iu.test(ts[i].text)) { i++; }
+		if (i >= close || !identifier(ts[i]) || names.has(lower(ts[i]))) { return; }
+		names.add(lower(ts[i++])); parameterCount++;
+		if (ts[i]?.text === '=') {
+			i++;
+			// BSL formal defaults are literal values. Reject a missing/malformed expression rather than guess.
+			if (/^[+-]$/u.test(ts[i]?.text ?? '') && /^\d+$/u.test(ts[i + 1]?.text ?? '')) { i++; }
+			if (/^\d+$/u.test(ts[i]?.text ?? '')) {
+				i++;
+				if (ts[i]?.text === '.' && /^\d+$/u.test(ts[i + 1]?.text ?? '')) { i += 2; }
+			} else if (ts[i]?.kind === 'string' || ts[i]?.kind === 'date'
+				|| /^(?:истина|ложь|true|false|неопределено|undefined|null)$/iu.test(ts[i]?.text ?? '')) { i++; }
+			else { return; }
+		} else { requiredParameterCount = parameterCount; }
+		if (i !== close && (ts[i++].text !== ',' || i === close)) { return; }
+	}
+	return { kind: m.kind, parameterCount, requiredParameterCount };
+}
+
 function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	const { ts, pos, pairs, parent } = ix, from = pos.get(m.headerStart)!, head = pos.get(m.headerEnd)!, end = pos.get(m.boundary)!;
 	const declared = new Set<string>(), params = new Set<string>(), bareWrites = new Set<string>();
@@ -116,11 +191,11 @@ function methodScope(m: Method, ix: Index, signatureOnly = false) {
 		if ((i === head + 1 || statementBoundary(ts[i - 1]) ||
 			(ts[i - 1]?.text === ':' && identifier(ts[i - 2]) && ts[i - 3]?.text === '~')) &&
 			identifier(t) && ts[i + 1]?.text === '=') {
-			if (platformMethod(t.text)) { bareWrites.add(lower(t)); }
+			bareWrites.add(lower(t));
 		}
 		if (t.keyword === 'for') {
 			const v = /^(?:each|каждого)$/iu.test(ts[i + 1]?.text ?? '') ? ts[i + 2] : ts[i + 1];
-			if (identifier(v) && platformMethod(v.text)) { bareWrites.add(lower(v)); }
+			if (identifier(v)) { bareWrites.add(lower(v)); }
 		}
 	}
 	let i = from - 1;
@@ -131,7 +206,9 @@ function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	}
 	const [directive = ''] = annotations;
 	const mode = compileSide(annotations.length <= 1 ? directive : '?');
-	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: ix.condition[from], byValue };
+	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: ix.condition[from], byValue,
+		signature: signature(m, ix, from + 2), ...(annotations.length && { explicitSide: mode.side }),
+		...(ix.complete && availabilityPath(ix.availability[from]) === 'non-mobile' && { availabilityGuard: nonMobileGuard }) };
 	return { method, params, declared, bareWrites, head, end, pairs };
 }
 const statementBoundary = (t?: BslToken) => !t || t.text === ';' || t.kind === 'preprocessor' || t.kind === 'annotation' ||
@@ -156,17 +233,26 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 	if (!analysis || analysis.status !== 'ready') { return { complete: !analysis, methods, calls }; }
 	const ix = indexModel(analysis.model, check), { ts, pos, pairs, parent } = ix;
 	const scopes = analysis.model.bodies.filter((b): b is Method => b.kind === 'function' || b.kind === 'procedure').map(b => methodScope(b, ix));
-	const moduleVars = new Set<string>(), spanEnds = new Map(scopes.map(s => [s.head, s.end]));
+	const moduleVars = new Set<string>(), strictModuleVars = new Set<string>(), spanEnds = new Map(scopes.map(s => [s.head, s.end]));
 	for (let i = 0; i < ts.length; i++) {
 		check(); if (spanEnds.has(i)) { i = spanEnds.get(i)!; continue; }
-		if (/^(?:перем|var)$/iu.test(ts[i].text)) { variableNames(ts, i, moduleVars); }
+		if (/^(?:перем|var)$/iu.test(ts[i].text)) { variableNames(ts, i, moduleVars, strictModuleVars); }
 	}
 	const nested = new Set<number>(), nesting = new Int32Array(ts.length + 1);
+	type Loop = NonNullable<CallSite['loop']>;
+	const pushLoop = new Map<number, Loop>(), whileBody = new Map<number, Loop>(), popLoop = new Set<number>();
 	// A straight-line alias is sound only outside branching/loops; invalidate after a potentially by-ref use.
 	for (const b of analysis.model.bodies) {
 		if (b.kind !== 'procedure' && b.kind !== 'function') {
 			const start = pos.get(b.headerStart)!, end = pos.get(b.boundary)!;
 			nested.add(start); nested.add(end); nesting[start]++; nesting[end]--;
+			if (b.kind === 'for' || b.kind === 'while') {
+				const body: Loop = { id: b.constructIndex, kind: b.kind, keywordRange: b.headerStart.range, phase: 'body' };
+				const headerEnd = pos.get(b.headerEnd)!;
+				if (b.kind === 'for') { pushLoop.set(headerEnd, body); }
+				else { pushLoop.set(start, { ...body, phase: 'condition' }); whileBody.set(headerEnd, body); }
+				popLoop.add(end);
+			}
 		}
 	}
 	for (let i = 1; i < ts.length; i++) { nesting[i] += nesting[i - 1]; }
@@ -180,6 +266,7 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 		const moduleNames = method.noContext ? noNames : moduleVars;
 		const writes = new Set<string>(), aliases = new Map<string, CallExpression>();
 		const invalidate = new Map<number, Set<string>>();
+		const loops: Loop[] = [];
 		function bound(x: CallExpression): CallExpression {
 			if (x.type !== 'path') { return x; }
 			const root = x.root.toLowerCase(), alias = aliases.get(root);
@@ -188,6 +275,10 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 		}
 		for (let i = head + 1; i < end; i++) {
 			check(); const t = ts[i], prev = ts[i - 1];
+			if (popLoop.has(i)) { loops.pop(); }
+			const push = pushLoop.get(i), body = whileBody.get(i);
+			if (push) { loops.push(push); }
+			if (body) { loops[loops.length - 1] = body; }
 			for (const v of invalidate.get(i) ?? []) { aliases.delete(v); }
 			if (t.kind === 'preprocessor' || nested.has(i)) { aliases.clear(); }
 			const first = i === head + 1 || statementBoundary(prev);
@@ -234,7 +325,9 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 					at = pairs.get(at) ?? at; continue; }
 				if (at > start) {
 					const raw = expression(ts, pairs, start, at);
-					args.push({ index, range: { start: ts[start].range.start, end: ts[at - 1].range.end }, expression:
+					const literal = at === start + 1 && ts[start].kind === 'string'
+						&& /^"(?:[^"]|"")*"$/u.test(ts[start].text) ? ts[start].text.slice(1, -1).replaceAll('""', '"') : undefined;
+					args.push({ index, ...(literal !== undefined && { literalString: literal }), range: { start: ts[start].range.start, end: ts[at - 1].range.end }, expression:
 						earlierCall && raw.type === 'path' && aliases.has(raw.root.toLowerCase()) ? unknown : bound(raw) });
 					if (raw.type === 'path' && !raw.steps.length && aliases.has(raw.root.toLowerCase()) && !byValue?.has(index)) {
 						const escapes = invalidate.get(close + 1) ?? new Set<string>();
@@ -243,11 +336,18 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 				}
 				index++; start = at + 1; earlierCall ||= currentHasCall; currentHasCall = false;
 			}
-			if (args.length) {
-				const anchor = (receiver ?? t).range.start;
-				calls.push({ key: 'call:' + anchor.line + ':' + anchor.character, method: method.name, side: mode, callee: t.text,
-					receiver: receiver?.text, computed, shadowed, args, ...(platform && { platform }) });
-			}
+			const anchor = (receiver ?? t).range.start;
+			const strictShadow = shadowed || !!root && (bareWrites.has(root) || strictModuleVars.has(root));
+			const guardSide = method.conditional ? 'unknown' : !ix.condition[i] ? undefined : ix.guardActive[i] === 1 ? 'client'
+				: ix.guardActive[i] === 2 ? 'server' : 'unknown';
+			// A parenthesized collection/bound expression and dynamic execution are not calls
+			// to a BSL method. Still retain nested real calls and the existing argument projection.
+			const neutralExcluded = !dotted && /^(?:из|по|in|to|выполнить|execute)$/iu.test(t.text);
+			calls.push({ key: 'call:' + anchor.line + ':' + anchor.character, method: method.name, side: mode, callee: t.text,
+				receiver: receiver?.text, computed, shadowed, args, ...(platform && { platform }), calleeRange: t.range,
+				argumentCount: close === open + 1 ? 0 : index, receiverShadowed: strictShadow, guardSide, loop: loops.at(-1),
+				...(neutralExcluded && { neutralExcluded: true as const }),
+				...(ix.condition[i] && { availabilityPath: ix.complete ? availabilityPath(ix.availability[i]) : 'other' as const }) });
 		}
 	}
 	if (!complete) { for (const call of calls) { check(); delete call.platform; } }

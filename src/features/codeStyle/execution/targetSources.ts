@@ -333,7 +333,11 @@ export class TargetSources {
 					})};
 				}
 				case 'readTarget': return await this.read(token);
-				case 'readCommonModuleFlags': return await (this.commonModuleFlags ??= this.readCommonModuleFlags(token));
+				case 'readCommonModuleFlags': {
+					const result = await (this.commonModuleFlags ??= this.readCommonModuleFlags(runToken));
+					checkCancellation(token);
+					return result;
+				}
 				case 'decodeBslTarget': {
 					if (!this.workerBsl || this.workerBsl.receipt || this.workerBsl.decodeRequested || !(req.bytes instanceof Uint8Array)) {
 						throw new SourceDataError('workerFailed', 'Worker отправил неожиданный запрос декодирования BSL.');

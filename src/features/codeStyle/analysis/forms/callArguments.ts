@@ -1,34 +1,19 @@
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { moduleFileOf } from '../../../../shared/objectPaths';
+import { commonDescriptor, localFormRoute as local, providerModuleUri, uniqueExport, unresolvedRoute as uncertain, type MethodReader } from '../bsl/callRouting';
 import type { FormCallArgumentFact, FormCallFilter, FormCoverage, FormPartSelection, FormSelection } from '../../contracts/form';
 import type { MetadataApi } from '../../contracts/metadata';
-import type { CallFacts, CallMethod, CallSite } from '../bsl/callFacts';
+import type { CallFacts, CallSite } from '../bsl/callFacts';
 import type { createFormTypeReads } from './dataPaths';
 import { argumentType, type Projection } from './callTypes';
 import { dynamicBareNamesPossible } from './platformFormContext';
 import { partNeedsRead } from './selection';
 
 type Destination = Pick<FormCallArgumentFact, 'calleeKind' | 'transfer'> & { readonly cannotCross?: boolean };
-const uncertain: Destination = { calleeKind: 'unknown', transfer: 'unknown' };
 const match = (values: readonly string[] | undefined, name?: string) =>
 	!values || !!name && values.some(v => v.toLowerCase() === name.toLowerCase());
 function matchesRoute(f: FormCallFilter | undefined, d: Destination) {
 	if (d.cannotCross && f?.transfers && f.transfers.every(t => t.startsWith('client-to-server-'))) { return false; }
 	return (d.calleeKind === 'unknown' || match(f?.calleeKinds, d.calleeKind)) &&
 		(d.transfer === 'unknown' || match(f?.transfers, d.transfer));
-}
-function local(c: CallSite, defs: readonly CallMethod[] | undefined): Destination {
-	if (!defs?.length || c.receiver || c.computed) {
-		return c.platform?.kind === 'queryBox' ? { calleeKind: 'other', transfer: 'same-side' } : uncertain;
-	}
-	const calleeKind = 'formMethod';
-	if (defs.length !== 1 || defs[0].conditional) { return { calleeKind, transfer: 'unknown' }; }
-	const method = defs[0];
-	if (c.side === 'client' && method.side === 'server') {
-		return { calleeKind, transfer: method.noContext ? 'client-to-server-no-context' : 'client-to-server-context' };
-	}
-	const same = c.side === method.side && c.side !== 'unknown' || method.side === 'both' && c.side !== 'unknown';
-	return { calleeKind, transfer: same ? 'same-side' : 'unknown' };
 }
 interface CallCandidate { site: CallSite; destination: Destination; args: CallSite['args'] }
 interface Group { filter?: FormCallFilter; complete: boolean; ownKnown: boolean; candidates: CallCandidate[] }
@@ -65,22 +50,18 @@ export async function planCalls(selection: FormSelection, load: () => Promise<Ca
 	return { selection: { select }, selected, needsContext };
 }
 export type CallPlan = Awaited<ReturnType<typeof planCalls>>;
-type MethodReader = (uri: string) => Promise<CallFacts['methods'] | undefined>;
 /** Metadata and module reads are registered per consumer. No global export index or project walk. */
 export function createCommonLookup(metadata: Readonly<MetadataApi>, readMethods: MethodReader) {
 	const providers = new Map<string, Promise<{ kind: 'client' | 'local' | 'server' | 'unknown'; methods?: CallFacts['methods'] }>>();
 	async function load(name: string) {
-		const r = await metadata.properties('CommonModule.' + name, { select: ['commonModule.server', 'commonModule.serverCall',
-			'commonModule.clientManagedApplication', 'commonModule.global'] });
-		const model = r.status === 'ready' ? r : undefined, f = model?.properties?.commonModule;
-		const p = model?.provenance ?? model?.object.provenance;
-		if (!model?.complete || !f || (p && (p.issues.length || p.sources.length !== 1)) ||
-			model.object.kind.toLowerCase() !== 'commonmodule' || model.object.name.toLowerCase() !== name.toLowerCase() ||
-			f.global !== false) { return { kind: 'unknown' } as const; }
+		const model = await commonDescriptor(metadata, name, ['commonModule.server', 'commonModule.serverCall',
+			'commonModule.clientManagedApplication', 'commonModule.global']);
+		if (!model) { return { kind: 'unknown' } as const; }
+		const f = model.flags;
 		if (f.clientManagedApplication === true && f.server !== true) { return { kind: 'client' } as const; }
 		if (f.serverCall === false || f.server === false) { return { kind: 'local' } as const; }
 		if (f.server !== true || f.serverCall !== true || f.clientManagedApplication !== false) { return { kind: 'unknown' } as const; }
-		const uri = pathToFileURL(moduleFileOf(fileURLToPath(model.object.uri), 'module')).href;
+		const uri = providerModuleUri(model.object.uri);
 		return { kind: 'server', methods: await readMethods(uri) } as const;
 	}
 	return async (site: CallSite): Promise<Destination> => {
@@ -92,8 +73,7 @@ export function createCommonLookup(metadata: Readonly<MetadataApi>, readMethods:
 		const calleeKind = 'commonModule';
 		if (resolved.kind === 'client' && site.side === 'client') { return { calleeKind, transfer: 'same-side' }; }
 		if (resolved.kind === 'local') { return { calleeKind, transfer: 'unknown', cannotCross: true }; }
-		const defs = resolved.methods?.get(site.callee.toLowerCase());
-		if (resolved.kind !== 'server' || defs?.length !== 1 || !defs[0].exported || defs[0].conditional || defs[0].side !== 'server') {
+		if (resolved.kind !== 'server' || !uniqueExport(resolved.methods, site.callee, 'server')) {
 			return { calleeKind, transfer: 'unknown' };
 		}
 		return { calleeKind, transfer: site.side === 'client' ? 'client-to-server-no-context' : site.side === 'server' ? 'same-side' : 'unknown' };
