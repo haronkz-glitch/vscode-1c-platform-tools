@@ -524,6 +524,7 @@ export interface MetadataAlternativeSelection {
 export type MetadataMembersSelection = { readonly select: 'names' } |
 	{ readonly select: 'presence' | 'types'; readonly names: readonly string[] };
 export type MetadataPropertyPath =
+	| 'constant.type'
 	| 'catalog.codeLength' | 'catalog.codeType' | 'catalog.descriptionLength' | 'catalog.hierarchical'
 	| 'catalog.hierarchyType' | 'catalog.limitLevelCount' | 'catalog.levelCount' | 'catalog.foldersOnTop'
 	| 'document.numberLength' | 'document.numberType' | 'document.posting'
