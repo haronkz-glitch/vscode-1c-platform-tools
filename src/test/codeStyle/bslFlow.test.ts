@@ -93,14 +93,14 @@ suite('Task 113: адресные факты и реальные пользов�
 	});
 	test('F4/F7/B2: directions, selected row sources, direct calls inside RHS, before/read only',async()=>{
 		const text=method('Var Local;\nLocal=Table.Total();\nTable.Add().Field=2;\nFor Each Row In Table Do\n'+
-			'If Row.Field < 10 Then\nRow.Field=10;\nEndIf;\nEscape(Row);Row.Field=0;\nEndDo;', 'Procedure Work(Cancel)');
+			'If Row.Field < 10 Then\nRow.Field=10;\nEndIf;\nRow.After=1;\nIf Flag Then\nEscape(Row);\nEndIf;\nRow.Field=0;\nEndDo;', 'Procedure Work(Cancel)');
 		const h=harness(text), base={section:'mutations',methodNames:['Work']} as const;
 		const generic=await h.flow(base);assert.ok(generic.status==='ready'&&generic.section==='mutations');
 		assert.ok(generic.records.some(f=>f.methodCalled==='Total'));
 		const filtered=await h.flow({...base,methodCalledNames:[],rowSourceMethodNames:['Add']});
 		assert.ok(filtered.status==='ready'&&filtered.section==='mutations');
 		assert.deepEqual(filtered.records.map(f=>[f.operation,f.target.rootKind,f.target.memberName]),[
-			['assign','bare',undefined],['assign','row','Field'],['assign','row','Field']]);
+			['assign','bare',undefined],['assign','row','Field'],['assign','row','Field'],['assign','row','After']]);
 		assert.deepEqual(h.counts(),[0,0,0,0]);
 		for(const header of ['Procedure Work(Cancel) Export','&AtServer\nProcedure Work(Cancel)']) {
 			const result=await harness(method('Table.Total();',header)).flow(base);

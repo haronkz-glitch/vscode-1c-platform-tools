@@ -1,16 +1,43 @@
 import type { BslMutationFact as Fact } from '../../contracts/bslFlow';
 import type { CallFacts } from './callFacts';
 import type { BslToken } from './types';
-import { identifier, self, type FlowIndex, type Selection } from './flowIndex';
+import { identifier, self, type FlowIndex, type Method, type Selection } from './flowIndex';
 
 type Row = NonNullable<Fact['target']['rowOwner']>;
 const lower=(s:string)=>s.toLowerCase();
 const set=(s:readonly string[])=>new Set(s.map(lower));
 
+// Keep a proven row after an IF only when no branch can rebind or pass the variable itself.
+// Build the lexical positions once per selected method, lazily; membership is a binary range lookup.
+function aliasRisks(ix: FlowIndex, check: () => void) {
+	const methods = new Map<Method, Map<string, number[]>>();
+	return (method: Method, name: string, from: number, end: number) => {
+		let positions = methods.get(method);
+		if (!positions) {
+			positions = new Map();
+			const boundary = ix.pos.get(method.boundary)!;
+			for (let i = ix.pos.get(method.headerEnd)! + 1; i < boundary; i++) {
+				check();
+				const t = ix.ts[i];
+				if (!identifier(t) || ix.ts[i - 1]?.text === '.' || ix.ts[i + 1]?.text === '.') { continue; }
+				const key = lower(t.text), list = positions.get(key) ?? [];
+				list.push(i); positions.set(key, list);
+			}
+			methods.set(method, positions);
+		}
+		const a = positions.get(name);
+		if (!a) { return false; }
+		let lo = 0, hi = a.length;
+		while (lo < hi) { const mid = lo + ((hi - lo) >>> 1); if (a[mid] < from) { lo = mid + 1; } else { hi = mid; } }
+		return lo < a.length && a[lo] < end;
+	};
+}
+
 /** Direct writable syntax only. Whether the receiver is a persistent table/column belongs to the consumer. */
 export function mutations(ix:FlowIndex,s:Selection<'mutations'>, methods:CallFacts['methods'],check:()=>void): Fact[] {
 	const accepted=set(s.methodNames), called=s.methodCalledNames && set(s.methodCalledNames), sources=set(s.rowSourceMethodNames??[]);
 	const result:Fact[]=[], {ts}=ix;
+	const mayLose=aliasRisks(ix,check);
 	const inherited=new Map<number,Map<string,Row>>();
 	const bodyIds=new Map(ix.bodies.map((b,i)=>[b,i]));
 	for (const [bodyId,items] of [...ix.byBody].sort((a,b)=>a[0]-b[0])) {
@@ -45,20 +72,18 @@ export function mutations(ix:FlowIndex,s:Selection<'mutations'>, methods:CallFac
 		}
 		for (const item of items) {
 			check(); if (!('from' in item)) {
-				// An enclosing row binding survives entry into an ordinary IF with a read-only header.
-				// Do not propagate back across branches, alias rebindings or prospective ByRef calls.
-				const bs=ix.branches.get(item.construct)??[];
-				if (bs[0]?.kind==='if') {
-					const incoming=new Map(aliases);
-					for (const branch of bs) {
-						const z=ix.pos.get(branch.headerEnd)!;
-						for(let i=ix.pos.get(branch.headerStart)!;i<=z;i++) {
-							check();const t=ts[i];if(identifier(t)&&ts[i+1]?.text!=='.') { incoming.delete(lower(t.text)); }
-						}
-						inherited.set(bodyIds.get(branch)!,new Map(incoming));
-					}
+				if (!aliases.size) { continue; }
+				const branches = ix.branches.get(item.construct) ?? [];
+				if (branches[0]?.kind !== 'if') { aliases.clear(); continue; }
+				const incoming = new Map(aliases);
+				for (const branch of branches) {
+					const from = ix.pos.get(branch.headerStart)!, end = ix.pos.get(branch.headerEnd)! + 1;
+					for (const name of incoming.keys()) { if (mayLose(method, name, from, end)) { incoming.delete(name); } }
+					inherited.set(bodyIds.get(branch)!, new Map(incoming));
 				}
-				aliases.clear(); continue;
+				const from = ix.pos.get(branches[0].headerStart)!, end = ix.pos.get(branches.at(-1)!.boundary)!;
+				for (const name of aliases.keys()) { if (mayLose(method, name, from, end)) { aliases.delete(name); } }
+				continue;
 			}
 			const {from,end}=item, first=ts[from]; const skipped=new Set<number>();
 			function emit(t:BslToken,target:Fact['target'],operation:Fact['operation'],methodCalled?:string) {
