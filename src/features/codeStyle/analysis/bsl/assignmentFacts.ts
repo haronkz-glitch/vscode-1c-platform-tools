@@ -241,7 +241,7 @@ export function collectVariableNameFacts(analysis: BslAnalysisResult, selection:
 
 /** The two projections share statement boundaries, declarations and expression validation.
  * The legacy form projection keeps its original side masks and its independent completeness status. */
-function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' }>, check: () => void, selection?: NamingSelection, getCalls?: () => CallFacts):
+function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' }>, check: () => void, selection?: NamingSelection, getCalls?: () => CallFacts, onScope?: (scope:NamingScope, module:NamingScope) => void):
 	{ legacy: BslAssignmentFacts; naming?: VariableNameFactsResult } {
 	const { codeTokens: ts, bodies } = analysis.model;
 	const headers = new Map<BslToken, BslBody>(), ends = new Set<BslToken>();
@@ -251,6 +251,7 @@ function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' 
 	let annotation: Context | undefined, interrupted = false, depth = 0;
 	const nm = selection && namingScope('module'), namedPending: NamingPending[] = [], iterations: NamingPending[] = [];
 	const declarations: VariableDeclarationFact[] = [];
+	if (nm) { onScope?.(nm,nm); }
 	let lexical = nm, namingComplete = true, intercepted = false, noContext = false;
 	function observeDeclaration(t: BslToken, kind: VariableDeclarationFact['kind']) {
 		if (!lexical) { return; }
@@ -323,6 +324,7 @@ function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' 
 					if (nm) {
 						const point = header.headerStart.range.start;
 						lexical = namingScope('method:' + point.line + ':' + point.character, conditionDepth, noContext, intercepted);
+						onScope?.(lexical,nm);
 					}
 					methodParameters(current, ts, i + 3, ts[end].keyword === 'export' ? end - 1 : end, check,
 						nm ? t => observeDeclaration(t, 'parameter') : undefined);
@@ -397,4 +399,18 @@ function scanAssignments(analysis: Extract<BslAnalysisResult, { status: 'ready' 
 		};
 	});
 	return { legacy, naming: { status:'ready', declarations, assignments } };
+}
+
+
+/** Flow queries need to resolve arbitrary identifiers, not just assignment targets. */
+export function flowBindings(model: import('./types').BslModel, check:()=>void) {
+	const scopes = new Map<string,NamingScope>();
+	let root: NamingScope | undefined;
+	scanAssignments({status:'ready',model},check,{names:false,rhs:false},undefined,(s,m) => { scopes.set(s.key,s); root = m; });
+	return (scopeKey:string, token:BslToken): 'local'|'module'|'parameter'|'none'|'unknown' => {
+		const scope = scopes.get(scopeKey);
+		if (!scope || !root) { return 'unknown'; }
+		const {kind} = binding({scope, token},root);
+		return kind === 'local-variable' ? 'local' : kind === 'module-variable' ? 'module' : kind;
+	};
 }

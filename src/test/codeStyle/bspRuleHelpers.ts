@@ -60,6 +60,7 @@ export function bspContext(lines: readonly string[], fixture: ModuleFixture = {}
 		analyzeBsl: async () => analyzeBsl(snapshot, token),
 		analyzeBslNames: async () => assert.fail('Не запрошен анализ имён'),
 		analyzeBslCalls: async () => assert.fail('Неожиданный запрос вызовов BSL'),
+		analyzeBslFlow: async () => assert.fail('Неожиданный запрос BSL flow'),
 		analyzeBslLayout: async () => assert.fail('Неожиданный запрос разметки BSL'),
 		analyzeWords: async () => assert.fail('Не запрошен словарь'),
 		analyzeQueries: async () => assert.fail('Правило запросило анализ запросов'),

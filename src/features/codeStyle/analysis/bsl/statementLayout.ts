@@ -6,9 +6,13 @@ type Run = Omit<CommentRun, 'placement'>;
 interface BodyFacts {
 	readonly body: BslBody;
 	ordinaryCount: number;
+	ordinal: number;
 	hasDirectConditionalBoundary: boolean;
 }
-interface Statement {
+export interface FlowStatement {
+	readonly from:number; readonly end:number; readonly bodyId:number; readonly ordinal:number; readonly methodKey:string;
+}
+interface Statement extends FlowStatement {
 	readonly first: BslToken;
 	readonly last: BslToken;
 	readonly leading: BslToken;
@@ -69,13 +73,19 @@ function candidate(out: CommentRun[], run: Run | undefined, placement: CommentRu
 export function buildStatementLayout(model: BslModel, check: () => void) {
 	check();
 	const { codeTokens: ts, bodies } = model, comments = indexTokens(model, check);
+	const bodyIds = new Map(bodies.map((b,i) => [b,i]));
+	const valid = new Set<string>();
+	const unsafe = new Set<string>();
+	const starts = new Map<number,number>();
 	const opens = new Map<BslToken, BslBody>();
 	const statements: Statement[] = [], controls: BodyFacts[] = [];
 	for (const body of bodies) { check(); opens.set(body.headerStart, body); }
 
 	function scanMethod(method: BslBody): boolean {
+		const { line,character } = method.headerStart.range.start;
+		const methodKey = 'method:'+line+':'+character;
 		const end = comments.index.get(method.boundary)!;
-		const stack: BodyFacts[] = [{ body: method, ordinaryCount: 0, hasDirectConditionalBoundary: false }];
+		const stack: BodyFacts[] = [{ body: method, ordinaryCount: 0, ordinal: 0, hasDirectConditionalBoundary: false }];
 		// Only the first physical line can have a query explanation. If its comment is inside
 		// an argument, remember that argument's extent, not the other arguments of the call.
 		const pairs: { close: string; argument: number }[] = [];
@@ -92,7 +102,8 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 				if (t.kind === 'word' && /^(?:and|or|not|и|или|не)$/iu.test(t.text)
 					&& ts[last - 1]?.text !== '.') { return false; }
 				if (!isVar(ts[first])) {
-					statements.push({ first: ts[first], last: ts[last + Number(semicolon)], leading: label ?? ts[first], inlineScope });
+					const frame = stack[stack.length - 1];
+					statements.push({ from:first, end:last+1, bodyId:bodyIds.get(frame.body)!, ordinal:frame.ordinal++, methodKey, first: ts[first], last: ts[last + Number(semicolon)], leading: label ?? ts[first], inlineScope });
 					stack[stack.length - 1].ordinaryCount++;
 				}
 			}
@@ -111,22 +122,24 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 				label = undefined;
 				if (opening) {
 					if (opening.parentIndex === null || bodies[opening.parentIndex] !== stack.at(-1)?.body) { return false; }
-					const frame = { body: opening, ordinaryCount: 0, hasDirectConditionalBoundary: false };
+					if (!['elsif','else','except'].includes(opening.kind)) { starts.set(opening.constructIndex,stack[stack.length-1].ordinal++); }
+					const frame = { body: opening, ordinaryCount: 0, ordinal: 0, hasDirectConditionalBoundary: false };
 					controls.push(frame); stack.push(frame);
 					i = comments.index.get(opening.headerEnd)!;
 				}
 			} else if (t.kind === 'preprocessor' || t.kind === 'annotation') {
 				if (first >= 0) { return false; }
-				if (t.kind === 'preprocessor' && isConditional(t)) { current.hasDirectConditionalBoundary = true; }
+				if (t.kind === 'preprocessor' && isConditional(t)) { current.hasDirectConditionalBoundary = true; unsafe.add(methodKey); }
 				label = undefined;
 			} else if (t.kind === 'symbol' && t.text === ';') {
 				if (!finish(i - 1, true)) { return false; }
 			} else if (first < 0 && t.text === '~') {
 				if (ts[i + 1]?.kind !== 'word' || ts[i + 2]?.text !== ':') { return false; }
-				i += 2;
+				unsafe.add(methodKey); i += 2;
 				// A leading label on the same line may carry a before comment for its own command.
 				label = ts[i + 1]?.range.start.line === t.range.start.line ? t : undefined;
 			} else {
+				if (first < 0 && /^(?:goto|перейти)$/iu.test(t.text)) { unsafe.add(methodKey); }
 				if (first < 0) { first = i; inlineAfter = comments.inline.get(t.range.start.line)?.after; }
 				else if (!pairs.length && ambiguousStart(ts, first, i)) { return false; }
 				const pair = pairs.at(-1);
@@ -148,6 +161,7 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 				if (comma && pair) { pair.argument = i + 1; }
 			}
 		}
+		if (stack.length === 0) { valid.add(methodKey); }
 		return stack.length === 0;
 	}
 
@@ -213,5 +227,5 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 		return { anchor: s.first.range, range: { start: s.first.range.start, end: s.last.range.end }, comments: result };
 	}
 
-	return { blocks, statementFor };
+	return { blocks, statementFor, statements: statements as readonly FlowStatement[], valid, unsafe, starts, tokenIndex: comments.index };
 }

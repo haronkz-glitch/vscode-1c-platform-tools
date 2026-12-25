@@ -1,3 +1,9 @@
+import type { BslCallRouteServices } from '../ruleApi/targetBslCalls';
+import type { BslFlowResult } from '../contracts/bslFlow';
+import { normalizeBslFlowSelection } from '../ruleApi/bslFlowSelection';
+import { emptyFlow, projectFlow } from '../ruleApi/targetBslFlow';
+import { buildStatementLayout } from '../analysis/bsl/statementLayout';
+import { flowIndex } from '../analysis/bsl/flowIndex';
 import { emptyBslCallsSelection, normalizeBslCallsSelection } from '../ruleApi/bslCallsSelection';
 import { projectBslCalls } from '../ruleApi/targetBslCalls';
 import type { BslLayoutBlocksResult, BslLayoutQueriesResult, BslLayoutResult, BslLayoutSelection } from '../contracts/bslLayout';
@@ -99,6 +105,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	const assertTargetActive = () => {
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 	};
+	let statementIndex: ReturnType<typeof buildStatementLayout> | undefined, flow: ReturnType<typeof flowIndex> | undefined;
+	const indexFor = (model: import('../analysis/bsl/types').BslModel) => statementIndex ??= buildStatementLayout(model,assertTargetActive);
 	const { moduleInfo } = createModuleInfo(project, target);
 	const retryCancelled = (e: unknown) => e instanceof SourceDataError && e.code === 'cancelled';
 	const commonModuleFlags = createSourceCache<'flags', Promise<CommonModuleFlagsRead>>(retryCancelled);
@@ -158,7 +166,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				if (requiresWorker(ref.kind === 'host')) {
 					return freezeSnapshot({ status: 'skipped' as const, section: selection.section, reason: 'worker-required' as const });
 				}
-				layoutAnalysis ??= targetBslLayout(assertTargetActive);
+				layoutAnalysis ??= targetBslLayout(assertTargetActive,indexFor);
 				const analyze = layoutAnalysis;
 				const result = await trackAnalysis('Анализ BSL доступен только для модуля.',
 					() => analyze(selection, getBslAnalysis, getQueryAnalysis));
@@ -238,6 +246,21 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				}
 				return flags;
 			})());
+			const routes = (uri:string, form: typeof target.form): BslCallRouteServices => ({
+						scope: form ? { kind: 'form', own: form.own } : { kind: 'bsl', module: moduleInfo() },
+						uri, metadata: ruleMetadata, readCommonFlags, readMethods, check: assertActive,
+						readFormContext: async names => {
+							usedInputs.add('target');
+							const dynamic = names.length > 0 && (await getModuleFacts(uri)).dynamicAttributes === true;
+							assertActive();
+							const reply = await source(ruleId, { kind: 'readFormParts', selection: {
+								// No selected receivers: read only ownership (an empty names filter skips the entire section).
+								select: [names.length ? { section: 'callArguments', filter: { names } } as FormPartSelection : { section: 'callArguments' }],
+							}, ...(dynamic && { dynamicContext: true }) }) as FormPartsReply;
+							assertActive();
+							return { projection: reply.parts.find(p => p.section === 'callArguments')?.projection, dynamic };
+						},
+			});
 			const context: RuleContext = {
 				project, target, sourceVersion, settings: freezeSnapshot(settings), cancellation,
 				checkCancellation, moduleInfo, createBranchTracker, unwrapQueryGroups,
@@ -291,23 +314,24 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					if (!analysis) { return freezeSnapshot({ status: 'skipped', reason: 'incomplete' } as const); }
 					if (analysis.status === 'skipped') { return analysis; }
 					const facts = moduleCalls ??= callFacts(analysis, assertTargetActive);
-					const result = await projectBslCalls(selection, facts, {
-						scope: form ? { kind: 'form', own: form.own } : { kind: 'bsl', module: moduleInfo() },
-						uri, metadata: ruleMetadata, readCommonFlags, readMethods, check: assertActive,
-						readFormContext: async names => {
-							usedInputs.add('target');
-							const dynamic = names.length > 0 && (await getModuleFacts(uri)).dynamicAttributes === true;
-							assertActive();
-							const reply = await source(ruleId, { kind: 'readFormParts', selection: {
-								// No selected receivers: read only ownership (an empty names filter skips the entire section).
-								select: [names.length ? { section: 'callArguments', filter: { names } } as FormPartSelection : { section: 'callArguments' }],
-							}, ...(dynamic && { dynamicContext: true }) }) as FormPartsReply;
-							assertActive();
-							return { projection: reply.parts.find(p => p.section === 'callArguments')?.projection, dynamic };
-						},
-					});
+					const result = await projectBslCalls(selection, facts, routes(uri,form));
 					assertActive();
 					return freezeSnapshot(result);
+				})()),
+				analyzeBslFlow: input => track((async ():Promise<BslFlowResult> => {
+					assertActive(); const s=normalizeBslFlowSelection(input), section=s.section, form=target.form;
+					if (requiresWorker(ref.kind === 'host')) { return {status:'skipped',section,reason:'worker-required'}; }
+					if (target.sourceKind!=='bsl' && (s.section!=='calls' || target.sourceKind!=='form' || !form) ||
+						s.section==='calls' && target.sourceKind==='bsl' && moduleInfo().kind==='form') { return {status:'skipped',section,reason:'not-applicable'}; }
+					const uri=form?.moduleUri??targetUri;
+					if (emptyFlow(s)) { const base={status:'ready' as const,uri,sourceVersion,records:[]};
+						return freezeSnapshot(section==='calls' ? {...base,section,providers:[],complete:true} : {...base,section}); }
+					if (!form) { usedInputs.add('target'); }
+					const analysis=form ? await moduleAnalysis(uri) : await getBslAnalysis(); assertActive();
+					if (!analysis || analysis.status==='skipped') { return {status:'skipped',section,reason:analysis?.reason??'incomplete'}; }
+					flow ??= flowIndex(analysis.model,indexFor(analysis.model),assertTargetActive);
+					const result=await projectFlow(s,flow,()=>moduleCalls??=callFacts(analysis,assertTargetActive),routes(uri,form));
+					assertActive(); return freezeSnapshot(result);
 				})()),
 				analyzeBslLayout,
 				analyzeBslNames: options => track((async () => {
