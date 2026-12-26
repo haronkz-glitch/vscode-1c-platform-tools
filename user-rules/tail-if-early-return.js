@@ -5,7 +5,7 @@
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition<{minimumOperators:{type:'number',default:6}}>} */
 module.exports = {
-	apiVersion:2, id:"tail-if-early-return", version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev18',
+	apiVersion:2, id:"tail-if-early-return", version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev19',
 	execution:'worker', defaultEnabled:true, showSuccessBadge:false, area:'bsl',
 	title:"Избыточный хвостовой Если",
 	description:"Предлагает ранний возврат для большого завершающего Если без альтернативной ветви.",

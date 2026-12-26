@@ -150,7 +150,7 @@ suite('Code Style #115 C: ключевые измерения регистров
 		validateRule(rule);
 		assert.deepEqual([rule.apiVersion,rule.version,rule.minPlatformToolsVersion,rule.requires,rule.execution,
 			rule.sourceKinds,rule.area,rule.category,rule.defaultSeverity,rule.defaultEnabled,rule.showSuccessBadge],
-		[2,'1.0.0','0.9.40-rev18',['metadata.storageStructure','checkCancellation'],'worker',['metadata'],'metadata','performance','warning',true,false]);
+		[2,'1.0.0','0.9.40-rev19',['metadata.storageStructure','checkCancellation'],'worker',['metadata'],'metadata','performance','warning',true,false]);
 		assert.deepEqual(defaults(),{dimensionNames:'Организация, Склад, Подразделение, СтруктурноеПодразделение',
 			checkAccumulationRegisters:true,checkInformationRegisters:true});
 		assert.ok(rule.supportsMetadataObjectType?.('AccumulationRegister'));

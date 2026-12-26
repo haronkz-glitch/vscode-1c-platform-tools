@@ -4,7 +4,7 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
 	apiVersion: 2, id: 'form-server-call-in-loop', version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev18',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	execution: 'worker', requires: ['analyzeBslCalls', 'checkCancellation'],
 	title: 'Серверные вызовы в клиентском цикле',
 	description: 'Находит прямой вызов серверного метода из повторяемой части цикла в клиентском методе управляемой формы.',

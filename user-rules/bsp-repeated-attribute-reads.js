@@ -33,7 +33,7 @@ function options(c,single,batch) {
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion:2, id:"bsp-repeated-attribute-reads", version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev18',
+	apiVersion:2, id:"bsp-repeated-attribute-reads", version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev19',
 	execution:'worker', defaultEnabled:true, showSuccessBadge:false, area:'bsl',
 	title:"Повторное чтение реквизитов одной ссылки через БСП",
 	description:"Проверяет соседние чтения разных реквизитов одной доказанной ссылки при совместимом контракте БСП.",

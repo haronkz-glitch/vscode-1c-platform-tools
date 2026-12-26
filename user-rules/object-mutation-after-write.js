@@ -23,7 +23,7 @@ function selected(r,owner) {
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion:2, id:"object-mutation-after-write", version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev18',
+	apiVersion:2, id:"object-mutation-after-write", version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev19',
 	execution:'worker', defaultEnabled:true, showSuccessBadge:false, area:'bsl',
 	title:"Изменение сохраняемых данных в ПриЗаписи",
 	description:"Находит изменение собственных сохраняемых полей и табличных частей документа или справочника после записи.",

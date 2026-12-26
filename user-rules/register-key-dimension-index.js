@@ -6,7 +6,7 @@ const manifest = {
 	apiVersion: 2,
 	id: 'register-key-dimension-index',
 	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev18',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	requires: ['metadata.storageStructure', 'checkCancellation'],
 	execution: 'worker',
 	title: 'Индексирование ключевых измерений регистров',

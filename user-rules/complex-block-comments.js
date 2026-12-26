@@ -5,7 +5,7 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 2, id: 'complex-block-comments', version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev18',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	execution: 'worker', requires: ['analyzeBslLayout', 'checkCancellation'],
 	title: 'Комментарии к сложным блокам и запросам',
 	description: 'Проверяет, что у большого управляющего блока или многотабличного запроса есть короткое пояснение.',

@@ -18,7 +18,7 @@ const fieldName = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
 	apiVersion: 2, id: 'bsp-single-read-in-loop', version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev18',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	execution: 'worker', requires: ['analyzeBslCalls', 'checkCancellation'],
 	title: 'Поштучное чтение данных БСП в цикле',
 	description: 'Ищет серверный цикл с поштучным чтением реквизита или контактной информации, когда в конфигурации есть совместимый пакетный интерфейс.',
