@@ -17,6 +17,23 @@ import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegi
 import { IssueStore, type CommitEntry } from '../../features/codeStyle/core/issueStore';
 import { registerRules } from '../../features/codeStyle/rules/registerRules';
 import type { ScanResult } from '../../features/codeStyle/core/types';
+// Observe one target without retaining a reference to the mutable event payload.
+function observeTargetChanges(store: IssueStore, targetUri: string) {
+	const changes: { reason: string; uris: string[] }[] = [];
+	const uri = canonicalFileUri(targetUri);
+	const subscription = store.onDidChange(change => changes.push({ reason: change.reason, uris: [...change.uris] }));
+	let from = 0;
+	return {
+		check(reason: string) {
+			assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === reason), [{ reason, uris: [uri] }]);
+			from = changes.length;
+		},
+		assertUris(allowEmpty = false) {
+			assert.ok(changes.every(change => allowEmpty ? change.uris.every(item => item === uri) : change.uris.includes(uri)));
+		},
+		dispose: () => subscription.dispose(),
+	};
+}
 suite('Code Style: хранилище', () => {
 	let e: Environment;
 	setup(async () => { e = await environment(); });
@@ -908,43 +925,38 @@ suite('Code Style: хранилище', () => {
 	test('Снимок проверенных полей и различий защищён от мутации и отзывается при инвалидации', async () => {
 		const keys = ['flag'], difference = { propertyKey: 'flag', actual: false, expected: true, message: 'Флаг' };
 		const unverified = ['other'], finding = { propertyKey: 'flag', message: 'Тип' };
-		const changes: { reason: string; uris: string[] }[] = [];
-		e.store.onDidChange(change => changes.push({ reason: change.reason, uris: [...change.uris] }));
-		const expected = { reason: 'commit', uris: [canonicalFileUri(e.target.uri)] };
-		const checkCommit = (from: number) => assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === 'commit'), [expected]);
 		const ticket = await e.ticket();
-		let from = changes.length;
-		await e.store.commit(ticket, [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference],
-			propertyFindings: [finding] }], keys, unverified);
-		checkCommit(from);
-		unverified.pop();
-		finding.message = '';
-		keys.push('other');
-		difference.actual = true;
-		const filter = { targetKey: ticket.target.targetKey };
-		const first = e.store.query(filter);
-		assert.deepStrictEqual(first.pairStates[0].checkedPropertyKeys, ['flag']);
-		assert.deepStrictEqual(first.pairStates[0].unverifiedPropertyKeys, ['other']);
-		assert.strictEqual(first.issues[0].propertyFindings![0].message, 'Тип');
-		(first.pairStates[0].unverifiedPropertyKeys as string[]).pop();
-		(first.issues[0].propertyFindings![0] as typeof finding).message = '';
-		assert.deepStrictEqual(e.store.query(filter).pairStates[0].unverifiedPropertyKeys, ['other']);
-		assert.strictEqual(e.store.query(filter).issues[0].propertyFindings![0].message, 'Тип');
-		assert.strictEqual(first.issues[0].propertyDifferences![0].actual, false);
-		(first.pairStates[0].checkedPropertyKeys as string[]).pop();
-		(first.issues[0].propertyDifferences![0] as typeof difference).actual = true;
-		assert.deepStrictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, ['flag']);
-		assert.strictEqual(e.store.query(filter).issues[0].propertyDifferences![0].actual, false);
-		from = changes.length;
-		await e.store.commit(await e.ticket(2), [], ['flag'], ['other']);
-		checkCommit(from);
-		from = changes.length;
-		e.store.invalidateUri(e.target.uri);
-		assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === 'invalidate'),
-			[{ reason: 'invalidate', uris: [canonicalFileUri(e.target.uri)] }]);
-		assert.strictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, undefined);
-		assert.strictEqual(e.store.query(filter).pairStates[0].unverifiedPropertyKeys, undefined);
-		assert.ok(changes.every(change => change.uris.includes(canonicalFileUri(e.target.uri))));
+		const observation = observeTargetChanges(e.store, e.target.uri);
+		try {
+			await e.store.commit(ticket, [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference],
+				propertyFindings: [finding] }], keys, unverified);
+			observation.check('commit');
+			unverified.pop();
+			finding.message = '';
+			keys.push('other');
+			difference.actual = true;
+			const filter = { targetKey: ticket.target.targetKey };
+			const first = e.store.query(filter);
+			assert.deepStrictEqual(first.pairStates[0].checkedPropertyKeys, ['flag']);
+			assert.deepStrictEqual(first.pairStates[0].unverifiedPropertyKeys, ['other']);
+			assert.strictEqual(first.issues[0].propertyFindings![0].message, 'Тип');
+			(first.pairStates[0].unverifiedPropertyKeys as string[]).pop();
+			(first.issues[0].propertyFindings![0] as typeof finding).message = '';
+			assert.deepStrictEqual(e.store.query(filter).pairStates[0].unverifiedPropertyKeys, ['other']);
+			assert.strictEqual(e.store.query(filter).issues[0].propertyFindings![0].message, 'Тип');
+			assert.strictEqual(first.issues[0].propertyDifferences![0].actual, false);
+			(first.pairStates[0].checkedPropertyKeys as string[]).pop();
+			(first.issues[0].propertyDifferences![0] as typeof difference).actual = true;
+			assert.deepStrictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, ['flag']);
+			assert.strictEqual(e.store.query(filter).issues[0].propertyDifferences![0].actual, false);
+			await e.store.commit(await e.ticket(2), [], ['flag'], ['other']);
+			observation.check('commit');
+			e.store.invalidateUri(e.target.uri);
+			observation.check('invalidate');
+			assert.strictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, undefined);
+			assert.strictEqual(e.store.query(filter).pairStates[0].unverifiedPropertyKeys, undefined);
+			observation.assertUris();
+		} finally { observation.dispose(); }
 	});
 	test('0039: Инвалидация исходника и зависимости', async () => {
 		const uri = fileUri(await e.write('Related.bsl', 'dependency'));
@@ -1185,13 +1197,10 @@ suite('Code Style: хранилище', () => {
 		} finally { await other.cleanup(); }
 	});
 	test('0044: Фильтры, копии, события и удаление', async () => {
-		const changes: { reason: string; uris: string[] }[] = [];
-		const subscription = e.store.onDidChange(change => changes.push({ reason: change.reason, uris: [...change.uris] }));
-		const uri = canonicalFileUri(e.target.uri);
+		const observation = observeTargetChanges(e.store, e.target.uri);
 		try {
-			let from = changes.length;
 			await e.store.commit(await e.ticket(), [e.issue()]);
-			assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === 'commit'), [{ reason: 'commit', uris: [uri] }]);
+			observation.check('commit');
 			const filter = { projectKey: e.project.key, sourceKey: e.target.sourceKey, targetKey: e.target.targetKey,
 				uri: e.target.uri, ruleId: 'test-a', area: 'bsl' as const, category: 'style' as const, severity: 'warning' as const, status: 'current' as const };
 			const found = e.store.getIssues(filter);
@@ -1199,17 +1208,16 @@ suite('Code Style: хранилище', () => {
 			Object.assign(found[0].location.range.start, { line: 99 });
 			assert.strictEqual(e.store.getIssues()[0].location.range.start.line, 0);
 			assert.deepStrictEqual(e.store.getIssues({ ...filter, severity: 'error' }), []);
-			from = changes.length;
 			e.store.removeUri(e.target.uri);
-			assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === 'remove'), [{ reason: 'remove', uris: [uri] }]);
+			observation.check('remove');
 			assert.deepStrictEqual(e.store.getIssues({ status: 'all' }), []);
-			assert.ok(changes.every(change => change.uris.every(item => item === uri)));
+			observation.assertUris(true);
 			await e.store.commit(await e.ticket(2), [e.issue()]);
 			e.store.removeProject(e.project.key);
 			assert.deepStrictEqual(e.store.getPairStates(), []);
 		}
 		finally {
-			subscription.dispose();
+			observation.dispose();
 		}
 	});
 });

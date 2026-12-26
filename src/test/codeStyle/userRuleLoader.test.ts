@@ -18,7 +18,7 @@ import { setWorkspaceTrustProbe } from '../../shared/workspaceTrust';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { deferred, effective, environment, rule, token } from './helpers';
+import { deferred, effective, environment, finishCleanups, rule, token } from './helpers';
 import { loadSubject } from './loadSubject';
 
 const nativeRequire = createRequire(__filename);
@@ -47,17 +47,8 @@ suite('Code Style: загрузчик пользовательских скри�
 		start();
 	});
 	teardown(async function () {
-		const errors: unknown[] = [];
-		for (const cleanup of [() => loader.dispose(), () => service.dispose(),
-			() => setWorkspaceTrustProbe(), () => cleanupTestWorkspace(root)]) {
-			try { await cleanup(); }
-			catch (error) { errors.push(error); }
-		}
-		if (errors.length) {
-			if (this.currentTest?.err) { errors.unshift(this.currentTest.err); }
-			if (errors.length === 1) { throw errors[0]; }
-			throw new AggregateError(errors);
-		}
+		await finishCleanups([], [() => loader.dispose(), () => service.dispose(),
+			() => setWorkspaceTrustProbe(), () => cleanupTestWorkspace(root)], this.currentTest?.err);
 	});
 
 	test('ID-047: отклоняет старую копию и восстанавливает пять правил без дублирования и сброса настроек', async () => {

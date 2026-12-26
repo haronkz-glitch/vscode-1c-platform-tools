@@ -20,6 +20,7 @@ import * as trust from '../../shared/workspaceTrust';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { deferred, environment } from './helpers';
+import { setTestFolders } from './workspaceFixture';
 import { configurationWithSecondDocument, issue50Register } from './issue50Fixture';
 import { childrenOfKind } from './issuesTreeHarness';
 import { loadSubject } from './loadSubject';
@@ -37,13 +38,8 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 	const setting = (key: string, value: unknown) => cfg.update(key, value, vscode.ConfigurationTarget.Global);
 	const index = vscode.workspace.workspaceFolders!.length;
 	const update = async (remove: number, ...added: { uri: vscode.Uri }[]) => {
-		const changed = deferred<void>();
-		const subscription = vscode.workspace.onDidChangeWorkspaceFolders(() => changed.resolve());
-		try {
-			assert.ok(vscode.workspace.updateWorkspaceFolders(index, remove, ...added));
-			await changed.promise;
-			await refreshProjects();
-		} finally { subscription.dispose(); }
+		await setTestFolders(index, remove, ...added);
+		await refreshProjects();
 	};
 	const id = 'query-composite-reference-field-coverage';
 	const rules = [id, 'temp-table-index', 'virtual-table-filters', 'query-ambiguous-field'];

@@ -56,7 +56,7 @@ import * as validateRule from '../../features/codeStyle/core/ruleCatalog/validat
 import * as layout from '../../shared/projectLayout';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { withFacts, deferred, environment, rule, type Environment } from './helpers';
+import { withFacts, deferred, environment, finishCleanups, rule, type Environment } from './helpers';
 import { plannerFixture } from './plannerFixture';
 import { loadSubject } from './loadSubject';
 
@@ -229,23 +229,14 @@ suite('Code Style: динамическое управление правила�
 		BslSourceProvider.prototype.read = function (...args) { sourceCalls++; return read.apply(this, args); };
 	});
 	teardown(async function () {
-		const errors: unknown[] = [];
-		for (const cleanup of [
+		await finishCleanups([], [
 			() => discovery?.resolve(), () => firstDisposal ?? service?.dispose(), () => saved.dispose(), () => projectChanges.dispose(),
 			() => { vscode.workspace.getConfiguration = configuration; },
 			() => { BslSourceProvider.prototype.enumerateBatches = batches; },
 			() => { BslSourceProvider.prototype.enumerate = enumerate; },
 			() => { BslSourceProvider.prototype.read = read; },
 			() => a.cleanup(), () => b.cleanup(),
-		]) {
-			try { await cleanup(); }
-			catch (error) { errors.push(error); }
-		}
-		if (errors.length) {
-			if (this.currentTest?.err) { errors.unshift(this.currentTest.err); }
-			if (errors.length === 1) { throw errors[0]; }
-			throw new AggregateError(errors);
-		}
+		], this.currentTest?.err);
 	});
 
 	test('#69: настройки передают один список корней при применении и описании источников', async () => {

@@ -42,7 +42,8 @@ import type { CheckModeState, RuleSettingsPatch, ScanResult } from '../../featur
 import type { Issue, RangeDto } from '../../features/codeStyle/contracts/diagnostics';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
-import { deferred, effective, environment, rule, token, readClientFlags, within } from './helpers';
+import { deferred, effective, environment, finishCleanups, rule, token, readClientFlags, within } from './helpers';
+import { changeTestFolders, globalSettings, setTestFolders } from './workspaceFixture';
 import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 import { fixtureGitProvider, git, initGit, task20Project } from './task20Fixtures';
 import { metadataRuntime } from './roleRightsFormats';
@@ -62,39 +63,6 @@ async function waitForTree<T>(tree: IssuesTreeProvider, read: () => T, matches: 
 	const sub = tree.onDidChangeTreeData(check);
 	try { check(); return await within(ready.promise); }
 	finally { sub.dispose(); }
-}
-
-async function setTestFolders(index: number, remove: number, ...folders: { uri: vscode.Uri }[]): Promise<void> {
-	const changed = deferred<void>();
-	const subscription = vscode.workspace.onDidChangeWorkspaceFolders(() => changed.resolve());
-	try {
-		assert.ok(vscode.workspace.updateWorkspaceFolders(index, remove, ...folders));
-		await changed.promise;
-	} finally { subscription.dispose(); }
-}
-
-// Preserve the test failure and attempt every cleanup independently in its original order.
-async function finishCleanups(errors: unknown[], steps: readonly (() => unknown)[]): Promise<void> {
-	for (const step of steps) {
-		try { await step(); }
-		catch (error) { errors.push(error); }
-	}
-	if (errors.length === 1) { throw errors[0]; }
-	if (errors.length > 1) { throw new AggregateError(errors); }
-}
-
-function globalSettings(keys: readonly string[]) {
-	const config = vscode.workspace.getConfiguration('1c-platform-tools');
-	const previous = keys.map(key => [key, config.inspect(key)?.globalValue] as const);
-	const write = (key: string, value: unknown) => {
-		assert.ok(keys.includes(key), key);
-		return config.update(key, value, vscode.ConfigurationTarget.Global);
-	};
-	const restore = () => finishCleanups([], previous.map(([key, value]) => async () => {
-		await write(key, value);
-		assert.deepEqual(config.inspect(key)?.globalValue, value, key);
-	}));
-	return { write, restore };
 }
 
 suite('Code Style: интеграция в рабочей области VS Code', () => {
@@ -531,13 +499,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const folders = projects.map(project => ({ uri: vscode.Uri.file(project.root) }));
 			const index = vscode.workspace.workspaceFolders!.length;
 			const updateFolders = async (remove: number, ...added: typeof folders) => {
-				const changed = deferred<void>();
-				const subscription = vscode.workspace.onDidChangeWorkspaceFolders(() => changed.resolve());
-				try {
-					assert.ok(vscode.workspace.updateWorkspaceFolders(index, remove, ...added));
-					await within(changed.promise);
-					await refreshProjects();
-				} finally { subscription.dispose(); }
+				await changeTestFolders(index, remove, added, within);
+				await refreshProjects();
 			};
 			const { write: configure, restore } = globalSettings(['codeStyle.scanOnSave', 'codeStyle.projectRules', 'codeStyle.projectCheckModes']);
 			const failures: unknown[] = [];
@@ -1322,13 +1285,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const folders = [f.parent, f.standalone].map(root => ({ uri: vscode.Uri.file(root) }));
 		const index = vscode.workspace.workspaceFolders!.length;
 		const setFolders = async (remove: number, ...added: typeof folders) => {
-			const changed = deferred<void>();
-			const sub = vscode.workspace.onDidChangeWorkspaceFolders(() => changed.resolve());
-			try {
-				assert.ok(vscode.workspace.updateWorkspaceFolders(index, remove, ...added));
-				await changed.promise;
-				await refreshProjects();
-			} finally { sub.dispose(); }
+			await setTestFolders(index, remove, ...added);
+			await refreshProjects();
 		};
 		let added = false, service: CodeStyleService | undefined, loader: UserRuleLoader | undefined;
 		const enabledChecks = async () => (await fs.readFile(runnerLog, 'utf8')).trim().split('\n').map(row => {
@@ -1524,14 +1482,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const projects = await Promise.all(encodings.map(() => environment()));
 		const folders = projects.map(project => ({ uri: vscode.Uri.file(project.root) }));
 		const index = vscode.workspace.workspaceFolders!.length;
-		const updateFolders = async (remove: number, ...added: typeof folders) => {
-			const changed = deferred<void>();
-			const subscription = vscode.workspace.onDidChangeWorkspaceFolders(() => changed.resolve());
-			try {
-				assert.ok(vscode.workspace.updateWorkspaceFolders(index, remove, ...added));
-				await changed.promise;
-			} finally { subscription.dispose(); }
-		};
+		const updateFolders = (remove: number, ...added: typeof folders) => setTestFolders(index, remove, ...added);
 		const pool = new WorkerPool(vscode.Uri.joinPath(createMockExtensionContext().extensionUri, 'out', 'codeStyle', 'worker.js').fsPath, 1);
 		const engine = new CodeStyleEngine();
 		const provider = new BslSourceProvider();
@@ -1870,7 +1821,6 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const leaves = await waitForTree(tree, () => tree.getChildren().flatMap(group => tree.getChildren(group))
 				.flatMap(node => tree.getChildren(node)).flatMap(file => childrenOfKind(tree, 'issue', file)),
 			result => tree.total === messages.length && result.length === messages.length);
-			assert.equal(tree.total, messages.length);
 			assert.deepEqual(leaves.map(leaf => leaf.issue.message), messages);
 		};
 		try {

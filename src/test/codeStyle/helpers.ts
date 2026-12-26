@@ -35,6 +35,16 @@ export const unusedContextMethods = {
 export const effective = {
 	enabled: true, configuredEnabled: true, area: 'bsl', category: 'style', severity: 'warning', options: {}, revision: 'r1',
 } as const;
+// Preserve the test failure and attempt every cleanup independently in its original order.
+export async function finishCleanups(errors: unknown[], steps: readonly (() => unknown)[], failedTest?: Error): Promise<void> {
+	for (const step of steps) {
+		try { await step(); }
+		catch (error) { errors.push(error); }
+	}
+	if (errors.length && failedTest) { errors.unshift(failedTest); }
+	if (errors.length === 1) { throw errors[0]; }
+	if (errors.length > 1) { throw new AggregateError(errors); }
+}
 export function deferred<T>() {
 	let resolve!: (value: T) => void;
 	const promise = new Promise<T>((done) => { resolve = done; });
