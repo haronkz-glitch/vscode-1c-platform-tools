@@ -7,24 +7,17 @@ import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSourc
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
-import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
-import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { effective, environment, token } from './helpers';
+import { effective, token } from './helpers';
 import { queryModule } from './queryNameFixture';
-import { metadataRuntime, roleFixture } from './roleRightsFormats';
+import { withMetadataEnvironment, roleFixture } from './roleRightsFormats';
 
 suite('Code Style #53: выборочные свойства и номер документа', () => {
 	for (const format of ['designer', 'edt'] as const) {
 		test(format + ': скаляры, типы и изменение только нумератора в Host и Worker', async function () {
-			const jar = process.env.MD_SPARROW_JAR;
-			if (!jar) { this.skip(); }
-			this.timeout(90_000);
-			const e = await environment();
-			const runtime = metadataRuntime(e.root, jar);
-			const pool = new WorkerPool(fixturePath('../../..', 'out/codeStyle/worker.js'), 1);
-			try {
+			await withMetadataEnvironment(this, 90_000, async (e, createPool) => {
+				const pool = createPool(1);
 				const edt = format === 'edt';
 				const { object } = await roleFixture(e, format, [['Document', 'Sale'], ['DocumentNumerator', 'Series'], ['Subsystem', 'Demo']]);
 				await object('Catalog', 'Goods', 2, '', edt ? '<codeLength>9</codeLength><codeType>String</codeType>' :
@@ -63,12 +56,7 @@ suite('Code Style #53: выборочные свойства и номер до�
 					assert.equal(pair.dependencies.some(dep => dep.uri === numerator), mode !== 'namesOnly');
 					assert.deepEqual(await run(true), host);
 				}
-			} finally {
-				runtime.mock.restore();
-				await pool.dispose();
-				await stopMdSparrowResidents();
-				await e.cleanup();
-			}
+			});
 		});
 	}
 });

@@ -16,11 +16,12 @@ import { GitStatusProvider } from '../../features/codeStyle/git/gitStatus';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { fileUri, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import type { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
+import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { sameProjectRoot } from '../../shared/workspaceProjects';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { effective, token, type Environment } from './helpers';
+import { effective, environment, finishCleanups, token, type Environment } from './helpers';
 
 export function rightsXml(flag: boolean, objects: Record<string, Record<string, boolean>> = {}) {
 	return `<?xml version="1.0" encoding="UTF-8"?>
@@ -326,4 +327,26 @@ export function metadataRuntime(root: string, jar: string) {
 		};
 		return { ...settings, get: (key: string, fallback?: unknown) => paths[key] ?? settings.get(key, fallback) } as vscode.WorkspaceConfiguration;
 	});
+}
+
+/** One fresh real-JAR environment per registered scenario; the caller owns local probes. */
+export async function withMetadataEnvironment(context: Mocha.Context, timeout: number,
+	body: (e: Environment, createPool: (workers: number) => WorkerPool) => Promise<void>) {
+	const jar = process.env.MD_SPARROW_JAR;
+	if (!jar) { context.skip(); }
+	context.timeout(timeout);
+	const e = await environment();
+	const pools: WorkerPool[] = [];
+	const errors: unknown[] = [];
+	let runtime: ReturnType<typeof metadataRuntime> | undefined;
+	try {
+		runtime = metadataRuntime(e.root, jar);
+		await body(e, workers => {
+			const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), workers);
+			pools.push(pool);
+			return pool;
+		});
+	} catch (error) { errors.push(error); }
+	await finishCleanups(errors, [() => runtime?.mock.restore(), ...pools.map(pool => () => pool.dispose()),
+		stopMdSparrowResidents, e.cleanup]);
 }

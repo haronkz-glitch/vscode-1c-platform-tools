@@ -8,25 +8,18 @@ import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSourc
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
-import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
-import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { effective, environment, token } from './helpers';
+import { effective, token } from './helpers';
 import { metadataFixture } from './metadataObjectsFormats';
 import { queryModule, rangeText } from './queryNameFixture';
-import { metadataRuntime, metadataWriter } from './roleRightsFormats';
+import { withMetadataEnvironment, metadataWriter } from './roleRightsFormats';
 
 suite('Code Style #53: регистратор в составе исходников', () => {
 	for (const format of ['designer', 'edt'] as const) {
 		test(format + ': изменение только движений заимствованного документа', async function () {
-			const jar = process.env.MD_SPARROW_JAR;
-			if (!jar) { this.skip(); }
-			this.timeout(90_000);
-			const e = await environment();
-			const runtime = metadataRuntime(e.root, jar);
-			const pool = new WorkerPool(fixturePath('../../..', 'out/codeStyle/worker.js'), 1);
-			try {
+			await withMetadataEnvironment(this, 90_000, async (e, createPool) => {
+				const pool = createPool(1);
 				const { project } = e;
 				const edt = format === 'edt';
 				await metadataFixture(e, format);
@@ -107,12 +100,7 @@ suite('Code Style #53: регистратор в составе исходник
 				}
 				await change(false);
 				await check(false);
-			} finally {
-				runtime.mock.restore();
-				await pool.dispose();
-				await stopMdSparrowResidents();
-				await e.cleanup();
-			}
+			});
 		});
 	}
 });

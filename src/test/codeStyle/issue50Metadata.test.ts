@@ -20,15 +20,13 @@ import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadat
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { QueryMetadataSource } from '../../features/codeStyle/sources/metadata/queries/queryMetadataSource';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
-import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
-import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { issuedTicket, effective, environment, rule, token } from './helpers';
+import { issuedTicket, effective, rule, token } from './helpers';
 import { configurationWithSecondDocument, issue50Configuration as fixture, issue50Register as register } from './issue50Fixture';
 import { metadataFixture } from './metadataObjectsFormats';
 import { items, partners, queryModule } from './queryNameFixture';
-import { metadataRuntime } from './roleRightsFormats';
+import { withMetadataEnvironment } from './roleRightsFormats';
 
 const requireFile = createRequire(__filename);
 
@@ -116,110 +114,99 @@ suite('Code Style #50: штатные метаданные', () => {
 	});
 
 	test('П4: исходный Recorder без типа и изменение единственной связи у другого документа', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(60_000);
-		const e = await environment();
-		const configuration = metadataRuntime(e.root, jar);
-		const context = createMockExtensionContext(e.root, e.root);
-		const revision = () => e.store.inventoryRevision(e.project.key);
-		const metadata = new MetadataSourceProvider(context, revision);
-		const query = new QueryMetadataSource(metadata.reads, metadata, revision);
-		const source = new BslSourceProvider(metadata, query);
-		const writes = mock.method(requireFile('node:fs/promises') as typeof fs, 'writeFile');
-		const versionChecks: string[] = [];
-		const fileVersion = (uri: string) => { versionChecks.push(uri); return persistedVersion(uri); };
-		try {
-			const { file: doc, link } = await configurationWithSecondDocument(e.dir);
-			const bsl = path.join(e.dir, 'CommonModules', 'ПроверкиЗапросов', 'Ext', 'Module.bsl');
-			const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(bsl)] }, token);
-			assert.ok(target);
-			let previousIndex: unknown;
-			let builds = 0;
-			const req = async () => {
-				const consumer = {};
-				const table = await query.read(e.project, target, register.split('.'), fileVersion, token, consumer);
-				assert.ok(table?.owner);
-				const field = table.fields.find(({ nameEn }) => nameEn === 'Recorder');
-				assert.ok(field);
-				assert.equal(field.type, null);
-				const restored = await query.fieldType(e.project, target, table, field, fileVersion, token, consumer);
-				assert.equal(restored.status, 'ready');
-				assert.equal(restored.complete, true);
-				assert.deepEqual(restored.type.origins, [{ kind: 'relation', name: 'documentPostingRegisters' }]);
-				const composition = await metadata.composition.snapshot(e.project, target, fileVersion, token, consumer);
-				const relationIndex = await composition?.relations.peekReady('documentPostingRegisters');
-				assert.ok(relationIndex);
-				if (relationIndex !== previousIndex) { builds++; }
-				previousIndex = relationIndex;
-				return restored.type.alternatives.map(alt => alt.object?.name).sort();
-			};
-			const measure = async (phase: string) => {
-				writes.mock.resetCalls();
+		await withMetadataEnvironment(this, 60_000, async e => {
+			const context = createMockExtensionContext(e.root, e.root);
+			const revision = () => e.store.inventoryRevision(e.project.key);
+			const metadata = new MetadataSourceProvider(context, revision);
+			const query = new QueryMetadataSource(metadata.reads, metadata, revision);
+			const source = new BslSourceProvider(metadata, query);
+			const writes = mock.method(requireFile('node:fs/promises') as typeof fs, 'writeFile');
+			const versionChecks: string[] = [];
+			const fileVersion = (uri: string) => { versionChecks.push(uri); return persistedVersion(uri); };
+			try {
+				const { file: doc, link } = await configurationWithSecondDocument(e.dir);
+				const bsl = path.join(e.dir, 'CommonModules', 'ПроверкиЗапросов', 'Ext', 'Module.bsl');
+				const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(bsl)] }, token);
+				assert.ok(target);
+				let previousIndex: unknown;
+				let builds = 0;
+				const req = async () => {
+					const consumer = {};
+					const table = await query.read(e.project, target, register.split('.'), fileVersion, token, consumer);
+					assert.ok(table?.owner);
+					const field = table.fields.find(({ nameEn }) => nameEn === 'Recorder');
+					assert.ok(field);
+					assert.equal(field.type, null);
+					const restored = await query.fieldType(e.project, target, table, field, fileVersion, token, consumer);
+					assert.equal(restored.status, 'ready');
+					assert.equal(restored.complete, true);
+					assert.deepEqual(restored.type.origins, [{ kind: 'relation', name: 'documentPostingRegisters' }]);
+					const composition = await metadata.composition.snapshot(e.project, target, fileVersion, token, consumer);
+					const relationIndex = await composition?.relations.peekReady('documentPostingRegisters');
+					assert.ok(relationIndex);
+					if (relationIndex !== previousIndex) { builds++; }
+					previousIndex = relationIndex;
+					return restored.type.alternatives.map(alt => alt.object?.name).sort();
+				};
+				const measure = async (phase: string) => {
+					writes.mock.resetCalls();
+					versionChecks.length = 0;
+					builds = 0;
+					const names = await req();
+					const reads = writes.mock.calls.filter(({ arguments: [file, body] }) => String(file).includes('code-style-read-') &&
+						typeof body === 'string' && /"op":"cf-md-object-get".*[\\/]Documents[\\/]/u.test(body)).length;
+					const checks = versionChecks.filter(uri => /\/Documents\//iu.test(uri)).length;
+					console.log('Issue50 recorder ' + JSON.stringify({ phase, reads, checks, builds, alternatives: names.length }));
+					return { names, reads, checks, builds };
+				};
+				const first = await measure('first');
+				const repeat = await measure('repeat');
+				assert.deepEqual(first.names, ['Поставка']);
+				assert.deepEqual(repeat.names, first.names);
+				assert.deepEqual([first.builds, repeat.builds], [1, 0]);
+				assert.ok(first.reads > 0, 'Измеритель должен видеть физическое чтение документов');
+				assert.equal(repeat.reads, 0);
+				assert.ok(repeat.checks > 0);
+				assert.ok(versionChecks.some(uri => canonicalFileUri(uri) === canonicalFileUri(fileUri(doc))));
+				await link(true);
+				e.store.bumpInventory(e.project.key);
+				assert.deepEqual((await measure('add-link')).names, ['Возврат', 'Поставка']);
+				await link(false);
+				e.store.bumpInventory(e.project.key);
+				assert.deepEqual((await measure('remove-link')).names, ['Поставка']);
+				await link(true);
+				e.store.bumpInventory(e.project.key);
+				assert.deepEqual(await req(), ['Возврат', 'Поставка']);
+				const manifestFile = path.join(e.dir, 'Configuration.xml');
+				const manifest = await fs.readFile(manifestFile, 'utf8');
+				await fs.unlink(doc);
+				await fs.writeFile(manifestFile, manifest.replace('<Document>Возврат</Document>', ''));
+				e.store.bumpInventory(e.project.key);
+				assert.deepEqual((await measure('remove-document')).names, ['Поставка']);
+				await link(true);
+				await fs.writeFile(manifestFile, manifest);
+				e.store.bumpInventory(e.project.key);
+				assert.deepEqual((await measure('add-document')).names, ['Возврат', 'Поставка']);
+				const table = await query.read(e.project, target, ['Справочник', 'Номенклатура'], fileVersion, token);
+				const field = table?.fields.find(({ name }) => name === 'СмешаннаяСсылка');
+				assert.ok(table && field);
 				versionChecks.length = 0;
-				builds = 0;
-				const names = await req();
-				const reads = writes.mock.calls.filter(({ arguments: [file, body] }) => String(file).includes('code-style-read-') &&
-					typeof body === 'string' && /"op":"cf-md-object-get".*[\\/]Documents[\\/]/u.test(body)).length;
-				const checks = versionChecks.filter(uri => /\/Documents\//iu.test(uri)).length;
-				console.log('Issue50 recorder ' + JSON.stringify({ phase, reads, checks, builds, alternatives: names.length }));
-				return { names, reads, checks, builds };
-			};
-			const first = await measure('first');
-			const repeat = await measure('repeat');
-			assert.deepEqual(first.names, ['Поставка']);
-			assert.deepEqual(repeat.names, first.names);
-			assert.deepEqual([first.builds, repeat.builds], [1, 0]);
-			assert.ok(first.reads > 0, 'Измеритель должен видеть физическое чтение документов');
-			assert.equal(repeat.reads, 0);
-			assert.ok(repeat.checks > 0);
-			assert.ok(versionChecks.some(uri => canonicalFileUri(uri) === canonicalFileUri(fileUri(doc))));
-			await link(true);
-			e.store.bumpInventory(e.project.key);
-			assert.deepEqual((await measure('add-link')).names, ['Возврат', 'Поставка']);
-			await link(false);
-			e.store.bumpInventory(e.project.key);
-			assert.deepEqual((await measure('remove-link')).names, ['Поставка']);
-			await link(true);
-			e.store.bumpInventory(e.project.key);
-			assert.deepEqual(await req(), ['Возврат', 'Поставка']);
-			const manifestFile = path.join(e.dir, 'Configuration.xml');
-			const manifest = await fs.readFile(manifestFile, 'utf8');
-			await fs.unlink(doc);
-			await fs.writeFile(manifestFile, manifest.replace('<Document>Возврат</Document>', ''));
-			e.store.bumpInventory(e.project.key);
-			assert.deepEqual((await measure('remove-document')).names, ['Поставка']);
-			await link(true);
-			await fs.writeFile(manifestFile, manifest);
-			e.store.bumpInventory(e.project.key);
-			assert.deepEqual((await measure('add-document')).names, ['Возврат', 'Поставка']);
-			const table = await query.read(e.project, target, ['Справочник', 'Номенклатура'], fileVersion, token);
-			const field = table?.fields.find(({ name }) => name === 'СмешаннаяСсылка');
-			assert.ok(table && field);
-			versionChecks.length = 0;
-			const direct = await query.fieldType(e.project, target, table, field, fileVersion, token);
-			assert.equal(direct.status, 'ready');
-			assert.equal(direct.complete, true);
-			assert.deepEqual(direct.type.alternatives.map(({ object }) => object?.name), ['Номенклатура', 'Контрагенты']);
-			assert.ok(!versionChecks.some(uri => /\/Documents\//iu.test(uri)));
-		} finally {
-			writes.mock.restore();
-			configuration.mock.restore();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+				const direct = await query.fieldType(e.project, target, table, field, fileVersion, token);
+				assert.equal(direct.status, 'ready');
+				assert.equal(direct.complete, true);
+				assert.deepEqual(direct.type.alternatives.map(({ object }) => object?.name), ['Номенклатура', 'Контрагенты']);
+				assert.ok(!versionChecks.some(uri => /\/Documents\//iu.test(uri)));
+			} finally {
+				writes.mock.restore();
+			}
+		});
 	});
 
 	test('П2–П3: владелец, строковые поля с длиной, следующий объект и строка табличной части', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(60_000);
-		const e = await environment();
-		const configuration = metadataRuntime(e.root, jar);
-		const context = createMockExtensionContext(e.root, e.root);
-		const metadata = new MetadataSourceProvider(context);
-		const source = new BslSourceProvider(metadata);
-		try {
+		await withMetadataEnvironment(this, 60_000, async e => {
+			const context = createMockExtensionContext(e.root, e.root);
+			const metadata = new MetadataSourceProvider(context);
+			const source = new BslSourceProvider(metadata);
 			await fs.cp(fixture, e.dir, { recursive: true });
 			const module = path.join(e.dir, 'Documents', 'Поставка', 'Ext', 'ObjectModule.bsl');
 			const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(module)] }, token);
@@ -273,23 +260,14 @@ suite('Code Style #50: штатные метаданные', () => {
 			const { pairs: [pair] } = await new CodeStyleEngine().checkTarget(e.project, target, source, [consumer],
 				{ [consumer.id]: effective }, token, () => 0);
 			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
-		} finally {
-			configuration.mock.restore();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+		});
 	});
 
 	test('П2–П3: EDT, смешанное поле, канонический псевдоним и раздельные типы результата', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(60_000);
-		const e = await environment();
-		const configuration = metadataRuntime(e.root, jar);
-		const context = createMockExtensionContext(e.root, e.root);
-		const metadata = new MetadataSourceProvider(context);
-		const source = new BslSourceProvider(metadata);
-		try {
+		await withMetadataEnvironment(this, 60_000, async e => {
+			const context = createMockExtensionContext(e.root, e.root);
+			const metadata = new MetadataSourceProvider(context);
+			const source = new BslSourceProvider(metadata);
 			const { object } = await metadataFixture(e, 'edt');
 			await object('Catalog', 'Goods', 2, '<attributes uuid="4470a868-819e-43f4-b830-81dc11434a01"><name>Состав</name>' +
 				'<type><types>CatalogRef.Goods</types><types>DocumentRef.Sale</types><types>String</types>' +
@@ -321,22 +299,13 @@ suite('Code Style #50: штатные метаданные', () => {
 			const { pairs: [pair] } = await new CodeStyleEngine().checkTarget(e.project, target, source, [check],
 				{ [check.id]: effective }, token, () => 0);
 			assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
-		} finally {
-			configuration.mock.restore();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+		});
 	});
 
 	test('П3: TypeId не меняет результат после другого вызова API у того же потребителя', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(60_000);
-		const e = await environment();
-		const configuration = metadataRuntime(e.root, jar);
-		const context = createMockExtensionContext(e.root, e.root);
-		const source = new BslSourceProvider(new MetadataSourceProvider(context));
-		try {
+		await withMetadataEnvironment(this, 60_000, async e => {
+			const context = createMockExtensionContext(e.root, e.root);
+			const source = new BslSourceProvider(new MetadataSourceProvider(context));
 			await fs.cp(fixture, e.dir, { recursive: true });
 			const id = 'ca937ca8-0a97-4d7f-ad3c-f1a68379e595';
 			const input = { typeIds: [id] };
@@ -362,23 +331,14 @@ suite('Code Style #50: штатные метаданные', () => {
 				results.push(pair.issues[0].message);
 			}
 			assert.equal(results[0], results[1]);
-		} finally {
-			configuration.mock.restore();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+		});
 	});
 
 	test('М3 #25: при заимствовании видна дата CF, при конфликте остаётся локальный реквизит CFE', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(60_000);
-		const e = await environment();
-		const configuration = metadataRuntime(e.root, jar);
-		const context = createMockExtensionContext(e.root, e.root);
-		const provider = new MetadataSourceProvider(context);
-		const source = new BslSourceProvider(provider);
-		try {
+		await withMetadataEnvironment(this, 60_000, async e => {
+			const context = createMockExtensionContext(e.root, e.root);
+			const provider = new MetadataSourceProvider(context);
+			const source = new BslSourceProvider(provider);
 			await fs.cp(fixture, e.dir, { recursive: true });
 			const extension = path.join(e.root, 'extension');
 			const project = { ...e.project, layout: { ...e.project.layout, extensions: [
@@ -435,139 +395,128 @@ suite('Code Style #50: штатные метаданные', () => {
 				assert.equal(result.status, 'completed', result.error?.message ?? result.ruleId);
 				assert.deepEqual(result.issues.map(issue => issue.location.range.start.line), result.ruleId === definition.id ? [1] : []);
 			}
-		} finally {
-			configuration.mock.restore();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+		});
 	});
 
 	test('П6: три независимые JS-пробы публичного API в Host и Worker', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(120_000);
-		const e = await environment();
-		const configuration = metadataRuntime(e.root, jar);
-		const context = createMockExtensionContext(e.root, e.root);
-		const revision = () => e.store.inventoryRevision(e.project.key);
-		const metadata = new MetadataSourceProvider(context, revision);
-		const query = new QueryMetadataSource(metadata.reads, metadata, revision);
-		const reads = mock.method(query, 'read');
-		const objects = mock.method(metadata.consumers, 'queryObjects');
-		const layer = query['readLayer'].bind(query);
-		let layers = 0;
-		query['readLayer'] = (...args) => { layers++; return layer(...args); };
-		const source = new BslSourceProvider(metadata, query);
-		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out', 'codeStyle', 'worker.js'), 1);
-		const engine = new CodeStyleEngine();
-		const probes = fixturePath('codeStyle', 'issue50-api-consumer.cjs');
-		try {
-			await fs.cp(fixture, e.dir, { recursive: true });
-			const stored = path.join(e.dir, 'Documents', 'Поставка', 'Ext', 'ObjectModule.bsl');
-			const projections = await e.write('CommonModules/ПроверкиЗапросов/Ext/Module.bsl', queryModule(
-				`ВЫБРАТЬ Н.Ссылка КАК Основание ПОМЕСТИТЬ ВТ ИЗ ${items} КАК Н\n` +
-				`ОБЪЕДИНИТЬ ВСЕ ВЫБРАТЬ К.Ссылка ИЗ ${partners} КАК К;\nВЫБРАТЬ ВТ.Основание.Код ИЗ ВТ`));
-			const operands = await e.write('Catalogs/Номенклатура/Ext/ObjectModule.bsl', queryModule(
-				`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н ГДЕ Н.СмешаннаяСсылка ССЫЛКА ${partners} ` +
-				'И Н.СмешаннаяСсылка = Н.Поставщик'));
-			const rules: RuleDefinition[] = [requireFile(probes)];
-			const copy = path.join(e.root, 'consumer.cjs');
-			const second = 'test-issue50-consumer-2';
-			await fs.writeFile(copy, (await fs.readFile(probes, 'utf8')).replace("id: 'test-issue50-consumer'", `id: '${second}'`));
-			rules.push(requireFile(copy));
-			const bindings = new Map<string, RuleBinding>(rules.map((definition, index) => {
-				const file = index ? copy : probes;
-				return [definition.id, { id: definition.id, kind: 'module', definitionRevision: 1, path: file, fingerprint: fingerprint(file) }];
-			}));
-			await pool.start();
-			let count = 0;
-			for (const [probe, file] of [['stored', stored], ['projections', projections], ['operands', operands]]) {
-				const settings = Object.fromEntries(rules.map(({ id }) => [id, { ...effective, options: { probe } }]));
-				const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(file)] }, token);
-				assert.ok(target);
-				let prior: EngineTargetResult | undefined;
-				for (const worker of [false, true]) {
-					const execute = async (selected: RuleDefinition[]) => {
-						reads.mock.resetCalls();
-						objects.mock.resetCalls();
-						layers = 0;
-						return engine.checkTarget(e.project, target, source, selected, settings, token, () => 0, undefined, undefined,
-							worker ? { runId: `issue50-probe-${++count}`, bindings, pool, dispatch: (_token, start) => start() } : undefined);
-					};
-					const single = await execute([rules[0]]);
-					const expected = [objects.mock.callCount(), layers];
-					const result = await execute(rules);
-					assert.deepEqual([objects.mock.callCount(), layers], expected, probe);
-					assert.deepEqual(result.pairs[0], single.pairs[0]);
-					for (const pair of result.pairs) { assert.equal(pair.status, 'completed', `${probe}: ${pair.error?.message}`); }
+		await withMetadataEnvironment(this, 120_000, async (e, createPool) => {
+			const context = createMockExtensionContext(e.root, e.root);
+			const revision = () => e.store.inventoryRevision(e.project.key);
+			const metadata = new MetadataSourceProvider(context, revision);
+			const query = new QueryMetadataSource(metadata.reads, metadata, revision);
+			const reads = mock.method(query, 'read');
+			const objects = mock.method(metadata.consumers, 'queryObjects');
+			const layer = query['readLayer'].bind(query);
+			let layers = 0;
+			query['readLayer'] = (...args) => { layers++; return layer(...args); };
+			const source = new BslSourceProvider(metadata, query);
+			const pool = createPool(1);
+			const engine = new CodeStyleEngine();
+			const probes = fixturePath('codeStyle', 'issue50-api-consumer.cjs');
+			try {
+				await fs.cp(fixture, e.dir, { recursive: true });
+				const stored = path.join(e.dir, 'Documents', 'Поставка', 'Ext', 'ObjectModule.bsl');
+				const projections = await e.write('CommonModules/ПроверкиЗапросов/Ext/Module.bsl', queryModule(
+					`ВЫБРАТЬ Н.Ссылка КАК Основание ПОМЕСТИТЬ ВТ ИЗ ${items} КАК Н\n` +
+					`ОБЪЕДИНИТЬ ВСЕ ВЫБРАТЬ К.Ссылка ИЗ ${partners} КАК К;\nВЫБРАТЬ ВТ.Основание.Код ИЗ ВТ`));
+				const operands = await e.write('Catalogs/Номенклатура/Ext/ObjectModule.bsl', queryModule(
+					`ВЫБРАТЬ Н.Код ИЗ ${items} КАК Н ГДЕ Н.СмешаннаяСсылка ССЫЛКА ${partners} ` +
+					'И Н.СмешаннаяСсылка = Н.Поставщик'));
+				const rules: RuleDefinition[] = [requireFile(probes)];
+				const copy = path.join(e.root, 'consumer.cjs');
+				const second = 'test-issue50-consumer-2';
+				await fs.writeFile(copy, (await fs.readFile(probes, 'utf8')).replace("id: 'test-issue50-consumer'", `id: '${second}'`));
+				rules.push(requireFile(copy));
+				const bindings = new Map<string, RuleBinding>(rules.map((definition, index) => {
+					const file = index ? copy : probes;
+					return [definition.id, { id: definition.id, kind: 'module', definitionRevision: 1, path: file, fingerprint: fingerprint(file) }];
+				}));
+				await pool.start();
+				let count = 0;
+				for (const [probe, file] of [['stored', stored], ['projections', projections], ['operands', operands]]) {
+					const settings = Object.fromEntries(rules.map(({ id }) => [id, { ...effective, options: { probe } }]));
+					const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(file)] }, token);
+					assert.ok(target);
+					let prior: EngineTargetResult | undefined;
+					for (const worker of [false, true]) {
+						const execute = async (selected: RuleDefinition[]) => {
+							reads.mock.resetCalls();
+							objects.mock.resetCalls();
+							layers = 0;
+							return engine.checkTarget(e.project, target, source, selected, settings, token, () => 0, undefined, undefined,
+								worker ? { runId: `issue50-probe-${++count}`, bindings, pool, dispatch: (_token, start) => start() } : undefined);
+						};
+						const single = await execute([rules[0]]);
+						const expected = [objects.mock.callCount(), layers];
+						const result = await execute(rules);
+						assert.deepEqual([objects.mock.callCount(), layers], expected, probe);
+						assert.deepEqual(result.pairs[0], single.pairs[0]);
+						for (const pair of result.pairs) { assert.equal(pair.status, 'completed', `${probe}: ${pair.error?.message}`); }
+						assert.equal(result.pairs.length, 2);
+						assert.deepEqual(result.pairs[0].dependencies, result.pairs[1].dependencies);
+						assert.ok(result.pairs[0].dependencies.some(dependency => dependency.inventory));
+						assert.ok(reads.mock.callCount() <= 2, probe);
+						if (prior) { assert.deepEqual(result, prior); }
+						prior = result;
+					}
+				}
+				const xmlFile = path.join(e.dir, 'Catalogs', 'Номенклатура.xml');
+				const xml = await fs.readFile(xmlFile, 'utf8');
+				await fs.writeFile(xmlFile, xml.replace(/(<Name>СмешаннаяСсылка<\/Name>[\s\S]+?)(<\/Type>)/u,
+					'$1<v8:TypeSet>cfg:DefinedType.Первый</v8:TypeSet><v8:TypeSet>cfg:DefinedType.Второй</v8:TypeSet>$2'));
+				const config = path.join(e.dir, 'Configuration.xml');
+				const manifest = await fs.readFile(config, 'utf8');
+				await fs.writeFile(config, manifest.replace('</ChildObjects>',
+					'<DefinedType>Первый</DefinedType><DefinedType>Второй</DefinedType></ChildObjects>'));
+				await e.write('CommonModules/ПроверкиЗапросов/Ext/Module.bsl', queryModule(
+					`ВЫБРАТЬ Н.СмешаннаяСсылка.Код ИЗ ${items} КАК Н`));
+				const first = canonicalFileUri(fileUri(path.join(e.dir, 'DefinedTypes', 'Первый.xml')));
+				const secondUri = canonicalFileUri(fileUri(path.join(e.dir, 'DefinedTypes', 'Второй.xml')));
+				const runMissing = async (worker: boolean, wasCreated: boolean) => {
+					const known = ['cfg:CatalogRef.Контрагенты', 'cfg:CatalogRef.Номенклатура'];
+					if (wasCreated) { known.push('cfg:DocumentRef.Поставка'); }
+					const expected = JSON.stringify([['Код', known, false]]);
+					const settings = Object.fromEntries(rules.map(({ id }) => [id, { ...effective, options: { probe: 'missing', expected } }]));
+					const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(projections)] }, token);
+					assert.ok(target);
+					const result = await engine.checkTarget(e.project, target, source, rules, settings, token, () => 0, undefined, undefined,
+						worker ? { runId: `issue50-probe-${++count}`, bindings, pool, dispatch: (_token, start) => start() } : undefined);
 					assert.equal(result.pairs.length, 2);
-					assert.deepEqual(result.pairs[0].dependencies, result.pairs[1].dependencies);
-					assert.ok(result.pairs[0].dependencies.some(dependency => dependency.inventory));
-					assert.ok(reads.mock.callCount() <= 2, probe);
-					if (prior) { assert.deepEqual(result, prior); }
-					prior = result;
-				}
+					for (const pair of result.pairs) {
+						assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
+						assert.equal(pair.dependencies.find(dependency => dependency.uri === first)?.version, null);
+						const second = pair.dependencies.find(dependency => dependency.uri === secondUri);
+						assert.ok(second);
+						assert.equal(second.version === null, !wasCreated);
+						assert.ok(pair.dependencies.some(dependency => dependency.inventory));
+					}
+					return { target, result };
+				};
+				e.store.bumpInventory(e.project.key);
+				await runMissing(false, false);
+				const missing = await runMissing(true, false);
+				e.store.setRuleRevisions(e.project.key, Object.fromEntries(rules.map(({ id }) => [id, effective.revision])));
+				const tickets = missing.result.pairs.map(pair => ({
+					ticket: issuedTicket(e.store, { runId: 'issue50-record', sequence: 1, project: e.project, projectKey: e.project.key,
+						ruleId: pair.ruleId, ruleDefinitionRevision: 1, settingsRevision: effective.revision, area: effective.area,
+						category: effective.category, severity: effective.severity, target: missing.target, sourceVersion: pair.sourceVersion,
+						dependencies: pair.dependencies, cancellation: token }),
+					status: 'completed' as const, issues: pair.issues,
+				}));
+				assert.ok((await e.store.commitTarget(tickets)).every(result => result.applied));
+				await e.write('DefinedTypes/Второй.xml', '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" ' +
+					'xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">' +
+					'<DefinedType uuid="83cdaab2-c9e2-4a6e-9aa0-59df38e8196f"><Properties><Name>Второй</Name>' +
+					'<Type><v8:Type>cfg:DocumentRef.Поставка</v8:Type></Type></Properties></DefinedType></MetaDataObject>');
+				e.store.bumpInventory(e.project.key);
+				assert.deepEqual(e.store.invalidateUri(secondUri).map(pair => [pair.ruleId, pair.targetKey]).sort(),
+					rules.map(rule => [rule.id, missing.target.targetKey]).sort());
+				await runMissing(false, true);
+				await runMissing(true, true);
+			} finally {
+				reads.mock.restore();
+				objects.mock.restore();
 			}
-			const xmlFile = path.join(e.dir, 'Catalogs', 'Номенклатура.xml');
-			const xml = await fs.readFile(xmlFile, 'utf8');
-			await fs.writeFile(xmlFile, xml.replace(/(<Name>СмешаннаяСсылка<\/Name>[\s\S]+?)(<\/Type>)/u,
-				'$1<v8:TypeSet>cfg:DefinedType.Первый</v8:TypeSet><v8:TypeSet>cfg:DefinedType.Второй</v8:TypeSet>$2'));
-			const config = path.join(e.dir, 'Configuration.xml');
-			const manifest = await fs.readFile(config, 'utf8');
-			await fs.writeFile(config, manifest.replace('</ChildObjects>',
-				'<DefinedType>Первый</DefinedType><DefinedType>Второй</DefinedType></ChildObjects>'));
-			await e.write('CommonModules/ПроверкиЗапросов/Ext/Module.bsl', queryModule(
-				`ВЫБРАТЬ Н.СмешаннаяСсылка.Код ИЗ ${items} КАК Н`));
-			const first = canonicalFileUri(fileUri(path.join(e.dir, 'DefinedTypes', 'Первый.xml')));
-			const secondUri = canonicalFileUri(fileUri(path.join(e.dir, 'DefinedTypes', 'Второй.xml')));
-			const runMissing = async (worker: boolean, wasCreated: boolean) => {
-				const known = ['cfg:CatalogRef.Контрагенты', 'cfg:CatalogRef.Номенклатура'];
-				if (wasCreated) { known.push('cfg:DocumentRef.Поставка'); }
-				const expected = JSON.stringify([['Код', known, false]]);
-				const settings = Object.fromEntries(rules.map(({ id }) => [id, { ...effective, options: { probe: 'missing', expected } }]));
-				const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(projections)] }, token);
-				assert.ok(target);
-				const result = await engine.checkTarget(e.project, target, source, rules, settings, token, () => 0, undefined, undefined,
-					worker ? { runId: `issue50-probe-${++count}`, bindings, pool, dispatch: (_token, start) => start() } : undefined);
-				assert.equal(result.pairs.length, 2);
-				for (const pair of result.pairs) {
-					assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
-					assert.equal(pair.dependencies.find(dependency => dependency.uri === first)?.version, null);
-					const second = pair.dependencies.find(dependency => dependency.uri === secondUri);
-					assert.ok(second);
-					assert.equal(second.version === null, !wasCreated);
-					assert.ok(pair.dependencies.some(dependency => dependency.inventory));
-				}
-				return { target, result };
-			};
-			e.store.bumpInventory(e.project.key);
-			await runMissing(false, false);
-			const missing = await runMissing(true, false);
-			e.store.setRuleRevisions(e.project.key, Object.fromEntries(rules.map(({ id }) => [id, effective.revision])));
-			const tickets = missing.result.pairs.map(pair => ({
-				ticket: issuedTicket(e.store, { runId: 'issue50-record', sequence: 1, project: e.project, projectKey: e.project.key,
-					ruleId: pair.ruleId, ruleDefinitionRevision: 1, settingsRevision: effective.revision, area: effective.area,
-					category: effective.category, severity: effective.severity, target: missing.target, sourceVersion: pair.sourceVersion,
-					dependencies: pair.dependencies, cancellation: token }),
-				status: 'completed' as const, issues: pair.issues,
-			}));
-			assert.ok((await e.store.commitTarget(tickets)).every(result => result.applied));
-			await e.write('DefinedTypes/Второй.xml', '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" ' +
-				'xmlns:v8="http://v8.1c.ru/8.1/data/core" version="2.20">' +
-				'<DefinedType uuid="83cdaab2-c9e2-4a6e-9aa0-59df38e8196f"><Properties><Name>Второй</Name>' +
-				'<Type><v8:Type>cfg:DocumentRef.Поставка</v8:Type></Type></Properties></DefinedType></MetaDataObject>');
-			e.store.bumpInventory(e.project.key);
-			assert.deepEqual(e.store.invalidateUri(secondUri).map(pair => [pair.ruleId, pair.targetKey]).sort(),
-				rules.map(rule => [rule.id, missing.target.targetKey]).sort());
-			await runMissing(false, true);
-			await runMissing(true, true);
-		} finally {
-			reads.mock.restore();
-			objects.mock.restore();
-			configuration.mock.restore();
-			await pool.dispose();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+		});
 	});
 });

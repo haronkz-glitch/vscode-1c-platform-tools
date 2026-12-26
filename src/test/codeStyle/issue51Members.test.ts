@@ -28,7 +28,7 @@ import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner'
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { effective, environment, token } from './helpers';
-import { metadataRuntime, metadataWriter } from './roleRightsFormats';
+import { metadataRuntime, metadataWriter, withMetadataEnvironment } from './roleRightsFormats';
 
 const requireFile = createRequire(__filename);
 const rulePath = fixturePath('codeStyle', 'issue51-members.cjs');
@@ -77,13 +77,8 @@ suite('Code Style #71: раскрытие DefinedType после запроса 
 		['virtual-table-filters', 'ВЫБРАТЬ О.Номенклатура ИЗ ' + balance + '() КАК О ГДЕ О.Номенклатура ССЫЛКА ' + items, 1],
 	] as const) {
 		test(id + ' в Host и Worker', async function () {
-			const jar = process.env.MD_SPARROW_JAR;
-			if (!jar) { this.skip(); }
-			this.timeout(60_000);
-			const e = await environment();
-			const config = metadataRuntime(e.root, jar);
-			const pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'), 1);
-			try {
+			await withMetadataEnvironment(this, 60_000, async (e, createPool) => {
+				const pool = createPool(1);
 				const { bsl, file, definition } = await queryDefinitionFixture(e, id === 'virtual-table-filters');
 				await fs.writeFile(file, definition.replace('</Type>', '<v8:Type>' + itemRef + '</v8:Type></Type>'));
 				const moduleFile = await e.write('CommonModules/Test/Ext/Module.bsl', queryModule(query));
@@ -103,22 +98,12 @@ suite('Code Style #71: раскрытие DefinedType после запроса 
 				const paths = pair.dependencies.map(dep => decodeURI(dep.uri).toLowerCase());
 				assert.ok(paths.some(uri => uri.endsWith('/definedtypes/отдельный1.xml')));
 				assert.ok(!paths.some(uri => uri.endsWith('/definedtypes/отдельный2.xml')));
-			} finally {
-				config.mock.restore();
-				await pool.dispose();
-				await stopMdSparrowResidents();
-				await e.cleanup();
-			}
+			});
 		});
 	}
 
 	test('Имена без определений и тип отдельного поля после повторного обследования', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(60_000);
-		const e = await environment();
-		const config = metadataRuntime(e.root, jar);
-		try {
+		await withMetadataEnvironment(this, 60_000, async e => {
 			const { provider, bsl, file, definition } = await queryDefinitionFixture(e);
 			for (const type of [partnerRef, itemRef]) {
 				if (type === itemRef) { await fs.writeFile(file, definition.replace(partnerRef, itemRef)); }
@@ -139,22 +124,13 @@ suite('Code Style #71: раскрытие DefinedType после запроса 
 				assert.deepEqual(definitions(namesOnly), []);
 				assert.deepEqual(definitions(typed), [canonicalFileUri(fileUri(file))]);
 			}
-		} finally {
-			config.mock.restore();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+		});
 	});
 });
 
 suite('Code Style #51: выборка реквизитов', () => {
 	test('S9: создание, повтор, изменение и удаление прямого определения', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(60_000);
-		const e = await environment();
-		const config = metadataRuntime(e.root, jar);
-		try {
+		await withMetadataEnvironment(this, 60_000, async e => {
 			await fs.cp(fixture, e.dir, { recursive: true });
 			await addDefinitions(e, 1, 'xs:string');
 			const catalog = path.join(e.dir, 'Catalogs/Номенклатура.xml');
@@ -204,20 +180,11 @@ suite('Code Style #51: выборка реквизитов', () => {
 			await fs.unlink(file);
 			revision++;
 			await check();
-		} finally {
-			config.mock.restore();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+		});
 	});
 
 	test('#52: переопределение в CFE заменяет встроенный состав определяемого типа', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(60_000);
-		const e = await environment();
-		const config = metadataRuntime(e.root, jar);
-		try {
+		await withMetadataEnvironment(this, 60_000, async e => {
 			await fs.cp(fixture, e.dir, { recursive: true });
 			await addDefinitions(e, 1);
 			const dir = e.dir + '.Extension';
@@ -250,21 +217,12 @@ suite('Code Style #51: выборка реквизитов', () => {
 			await fs.appendFile(file, '\n');
 			await provider.enumerate(e.project, {}, token);
 			await check();
-		} finally {
-			config.mock.restore();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+		});
 	});
 
 	test('Состав определяемого типа из схемы владельца доступен metadata.members и #25', async function () {
-		const jar = process.env.MD_SPARROW_JAR;
-		if (!jar) { this.skip(); }
-		this.timeout(60_000);
-		const e = await environment();
-		const config = metadataRuntime(e.root, jar);
-		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), 1);
-		try {
+		await withMetadataEnvironment(this, 60_000, async (e, createPool) => {
+			const pool = createPool(1);
 			await fs.cp(fixture, e.dir, { recursive: true });
 			await addDefinitions(e, 3, 'cfg:CatalogRef.Контрагенты');
 			const catalog = path.join(e.dir, 'Catalogs/Номенклатура.xml');
@@ -365,12 +323,7 @@ suite('Code Style #51: выборка реквизитов', () => {
 			await provider.enumerate(e.project, {}, token);
 			await assertType('Сосед2', 'xs:string');
 			await assertType('Сосед1', 'cfg:CatalogRef.Контрагенты');
-		} finally {
-			config.mock.restore();
-			await pool.dispose();
-			await stopMdSparrowResidents();
-			await e.cleanup();
-		}
+		});
 	});
 
 	test('Проекции не вычисляют соседние типы и различают отсутствие, конфликт и неизвестность', async () => {
