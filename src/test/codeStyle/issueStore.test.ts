@@ -24,6 +24,7 @@ function observeTargetChanges(store: IssueStore, targetUri: string) {
 	const subscription = store.onDidChange(change => changes.push({ reason: change.reason, uris: [...change.uris] }));
 	let from = 0;
 	return {
+		mark() { from = changes.length; },
 		check(reason: string) {
 			assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === reason), [{ reason, uris: [uri] }]);
 			from = changes.length;
@@ -925,9 +926,10 @@ suite('Code Style: хранилище', () => {
 	test('Снимок проверенных полей и различий защищён от мутации и отзывается при инвалидации', async () => {
 		const keys = ['flag'], difference = { propertyKey: 'flag', actual: false, expected: true, message: 'Флаг' };
 		const unverified = ['other'], finding = { propertyKey: 'flag', message: 'Тип' };
-		const ticket = await e.ticket();
 		const observation = observeTargetChanges(e.store, e.target.uri);
 		try {
+			const ticket = await e.ticket();
+			observation.mark();
 			await e.store.commit(ticket, [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference],
 				propertyFindings: [finding] }], keys, unverified);
 			observation.check('commit');

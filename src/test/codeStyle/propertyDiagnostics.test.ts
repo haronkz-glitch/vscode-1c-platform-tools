@@ -29,7 +29,7 @@ suite('Webview: отображение диагностики свойств', (
 		renderPropertyDiagnostic(control, { state: 'error', tooltip: 'Только первое замечание' });
 		assert.strictEqual(control.dataset.codeStyle, 'error');
 		assert.ok(control.title?.includes('Комментарий реквизита') && control.title.includes('Только первое замечание'));
-		assert.ok(!control.title.includes('Слишком широкая ссылка') && !control.title.includes('Смешаны ссылочные и нессылочные типы'));
+		assert.ok(control.title && !control.title.includes('Слишком широкая ссылка') && !control.title.includes('Смешаны ссылочные и нессылочные типы'));
 		renderPropertyDiagnostic(control, undefined);
 		assert.strictEqual(control.dataset.codeStyle, undefined);
 		assert.strictEqual(control.title, 'Комментарий реквизита');

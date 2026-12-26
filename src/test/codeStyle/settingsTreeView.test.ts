@@ -468,7 +468,7 @@ suite('Code Style: представление настроек', () => {
 		rejectWrite = true;
 		await toggles(scope(), checked);
 		assert.match(errors.at(-1)!, /Не удалось сохранить.*доступ запрещён/);
-		assert.equal(scope().leaves.filter(node => stateOf(node) === unchecked).length, 7);
+		assert.deepEqual(scope().leaves.map(node => [node.source.sourceKey, stateOf(node)]).sort(), initialKeys.map(key => [key, unchecked]).sort());
 		assert.deepEqual(writes, []);
 		assert.equal(findGroup('bsl').enabledCount, 1);
 	});
@@ -594,7 +594,8 @@ suite('Code Style: представление настроек', () => {
 		assert.equal(findGroup('bsl').enabledCount, 1);
 		for (const sub of subscriptions) { sub.dispose(); }
 		start();
-		assert.equal(stateOf(findRule(user.id)), checked);
+		assert.deepEqual(findGroup('bsl').children.map(node => [node.rule.id, stateOf(node)]).sort(),
+			[[builtin.id, unchecked], [user.id, checked]].sort());
 		rejectWrite = true;
 		await toggles(findRule(user.id), unchecked);
 		assert.equal(stateOf(findRule(user.id)), checked);
@@ -652,8 +653,8 @@ suite('Code Style: представление настроек', () => {
 		]);
 		states.set(a, { error: 'Ошибка чтения общих настроек' });
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
-		const [message] = ruleGroups();
-		assert.equal(message.kind, 'message');
+		const groups = ruleGroups(), [message] = groups;
+		assert.deepEqual(groups.map(node => node.kind), ['message']);
 		assert.match(String(provider.getTreeItem(message).label), /Ошибка чтения общих настроек/);
 		assert.equal(stateOf(message), undefined);
 		states.set(a, current);
