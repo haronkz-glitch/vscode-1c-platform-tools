@@ -400,6 +400,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		};
 		let service: CodeStyleService | undefined;
 		let loader: UserRuleLoader | undefined;
+		let tree: IssuesTreeProvider | undefined;
 		try {
 			await cfg.update(key, false, vscode.ConfigurationTarget.Global);
 			await fs.writeFile(file.fsPath, program, { flag: 'wx' });
@@ -443,13 +444,15 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await page('malformed')).error?.code, 'invalidCursor');
 			assert.equal((await issues()).length, 2);
 			await waitForDiagnostics(2);
+			const panel = tree = new IssuesTreeProvider(current, context.extensionUri, 'severity');
+			await waitForTree(panel, () => panel.total, total => total > 0 && total === initial.issues);
 
 			const pool = current['pool'];
 			const store = pool.storeClient;
 			const failed = store?.worker, generation = store?.storeGeneration;
 			const dispatcher = pool.dispatcher?.['thread'], data = current['data']?.['worker'];
 			const computers = pool['slots'].map(slot => slot.instance?.worker);
-			assert.ok(store && failed && dispatcher && data && computers.every(Boolean));
+			assert.ok(store && failed && dispatcher && data && computers.length && computers.every(Boolean));
 			await failed.terminate();
 			await store.ready();
 			assert.notEqual(store.worker, failed);
@@ -459,6 +462,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(pool['slots'].map(slot => slot.instance?.worker), computers);
 			assert.deepEqual(await issues(), []);
 			await waitForDiagnostics(0);
+			await waitForTree(panel, () => panel.total, total => total === 0);
 			assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
 			assert.equal((await page()).error?.code, 'resultsUnavailable');
 			const groups = (await current.getIssueTreeSummary('severity')).groups;
@@ -482,6 +486,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
 			assert.equal((await page()).error?.code, 'resultsUnavailable');
 		} finally {
+			tree?.dispose();
 			await loader?.dispose();
 			await service?.dispose();
 			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
