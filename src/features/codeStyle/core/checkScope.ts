@@ -1,5 +1,5 @@
 import { formAt } from '../sources/forms/formPaths';
-import { isMetadataFile, roleRightsOwner } from '../sources/project/metadataFilePaths';
+import { isMetadataFile, roleRightsOwner, storageIndexOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
 import { filePath, fileUri, repositoryOwner, sameOrUnderPathKey } from '../sources/project/sourcePaths';
 import { sourceInputs } from '../sources/freshness/inputs';
@@ -59,7 +59,8 @@ export class ChangedTargets {
 			if (!source || paths.excludedDirectory(file)) { continue; }
 			const form = formAt(source, file);
 			if (!form && (bsl ? !exists : !isMetadataFile(file))) { continue; }
-			if (/\.rights$/i.test(file) && !roleRightsOwner(source, file)) { continue; }
+			if (/\.rights$/i.test(file) && !roleRightsOwner(source, file) ||
+				/\.aindex$/i.test(file) && !storageIndexOwner(source, file)) { continue; }
 			let group = this.sources.get(source.key);
 			if (!group) {
 				group = { source, bsl: new Map(), forms: new Map(), formChanges: new Map(), metadata: new Map(), directories: new Set() };

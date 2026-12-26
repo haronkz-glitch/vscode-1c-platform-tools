@@ -611,3 +611,39 @@ await context.analyzeForm({select:[{section:'dynamicListFields',
 `propertyFacts` отличает известное значение (`present`), подтверждённое отсутствие (`absent`) и отсутствие доказательств (`unknown`). Обычный Visible не заменяет ролевой UserVisible; UseAlways относится к полю данных, а не к колонке. Для `callArguments` доступны фильтры по вызывающему методу, имени вызываемого метода, сторонам исполнения, получателю и типам аргументов. Диапазон указывает на выражение аргумента в Module.bsl.
 
 Два JS устанавливаются отдельно штатным импортом пользовательских правил: `user-rules/form-data-by-value-to-server.js` и `user-rules/form-dynamic-list-ref.js`. Встроенные правила формы не заменяются.
+
+### Выборочная структура хранения регистров
+
+`metadata.storageStructure(object, selection)` возвращает нейтральные факты о самостоятельном локальном
+регистре накопления или сведений. Передавайте явную identity `{sourceKey, targetKey, view: 'local'}`.
+Строковые ссылки, composed view, заимствованные/неподтверждённые объекты не поддерживаются.
+
+```js
+const facts = await context.metadata.storageStructure(
+    { sourceKey: context.target.sourceKey, targetKey: context.target.targetKey, view: 'local' },
+    {
+        dimensions: { names: ['Организация', 'Склад'], fields: ['position', 'indexing', 'master'] },
+        register: ['writeMode', 'informationRegisterPeriodicity'],
+        additionalIndexes: { leadingFields: ['Склад'] },
+    },
+);
+```
+
+Секции независимы: `dimensions.names` и `additionalIndexes.leadingFields` сопоставляют точные
+внутренние имена без учёта регистра. Номер `position` начинается с нуля и относится к полному
+порядку деклараций, не к отфильтрованному списку. `additionalIndexes: {}` возвращает все
+подтверждённые объявления в порядке их ключевых полей; включённые поля отдельно.
+Пустые названия или поля, пустой register, пустые leadingFields дают пустую секцию без её
+чтения. Если вообще нет запрошенных данных, API возвращает эти пустые секции без чтения для
+уже подтверждённой текущей локальной identity; иначе skipped. Неизвестные
+секции и поля selection не допускаются.
+
+В `ready` свойства передаются только для запрошенных секций и подтверждённых полей; `complete: false`
+и `incomplete` означают непроверенные факты, не отсутствие значения. Полнота дополнительных
+индексов отражена и в самой секции `additionalIndexes.complete`, даже после фильтрации.
+`skipped` означает неприменимость или недоступность данных. Порядок и штатные свойства берутся из
+локального metadata DTO, отсутствующий Master и дополнительные индексы — из подтверждённых
+Designer/EDT сохранённых источников. Не угадывайте физические имена таблиц, режимы и индексы
+рабочей СУБД. Запросы выполняет Data Worker с общим metadata cache и отслеживанием версий;
+скрипту не нужно читать файлы. Для импортируемого правила укажите capability
+`metadata.storageStructure` в `requires`. Прежний контракт `metadata.properties` не изменён.

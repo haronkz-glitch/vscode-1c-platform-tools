@@ -5,7 +5,7 @@ import { validUnchecked } from '../execution/normalizeIssues';
 import { validRoleRightsSelection } from '../core/metadata/roleRights';
 import { metadataIdentifier } from '../core/metadata/metadataPropertySelection';
 import {
-	validMembersSelection, validMetadataRef, validMetadataTypeAddress, validPropertiesSelection, validTypeDescription,
+	validMembersSelection, validMetadataRef, validMetadataTypeAddress, validPropertiesRequestSelection, validTypeDescription,
 } from '../core/requests/metadataRequest';
 import type { CompactIssue, DecodedBslTarget, ExecuteTarget, RequestSource, SourceRequest, SourceValue,
 	WorkerBslReadReceipt, WorkerPair, WorkerResult } from '../core/requests/targetData';
@@ -165,7 +165,8 @@ export function validRequest(request: SourceRequest): boolean {
 				'object' in request && !('selection' in request)) &&
 			Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection' || key === 'reuseCurrentRoleComposition');
 		case 'readMetadataProperties':
-			return compactRef(request.object) && (request.selection === undefined || validPropertiesSelection(request.selection)) &&
+			return compactRef(request.object) && (request.selection === undefined || validPropertiesRequestSelection(request.selection)) &&
+				(!request.selection || !('storageStructure' in request.selection) || typeof request.object !== 'string' && request.object.view === 'local') &&
 				Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection');
 		case 'readMetadataRelations': {
 			const { object } = request;

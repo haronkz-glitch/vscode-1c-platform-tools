@@ -90,7 +90,7 @@ export class MetadataSourceProvider implements SourceProvider {
 	readonly listMetadata: MetadataComposition['list'];
 	readonly resolveRole: MetadataInventory['resolveRole'];
 	readonly readRoleRights: NonNullable<SourceProvider['readRoleRights']>;
-	readonly readMetadataProperties: NonNullable<SourceProvider['readMetadataProperties']>;
+	readonly readMetadataProperties: MetadataObjectSource['properties'];
 	readonly readMetadataRelations: NonNullable<SourceProvider['readMetadataRelations']>;
 	readonly readMetadataOwner: NonNullable<SourceProvider['readMetadataOwner']>;
 	readonly readMetadataMembers: NonNullable<SourceProvider['readMetadataMembers']>;

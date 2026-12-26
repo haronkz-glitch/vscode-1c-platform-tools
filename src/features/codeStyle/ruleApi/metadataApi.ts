@@ -13,13 +13,14 @@ import {
 	isMetadataRepresentation, metadataRequestKey, roleRequestKey, validMembersSelection, validMetadataRef, validMetadataTypeAddress, propertiesSelection,
 	validTypeDescription,
 } from '../core/requests/metadataRequest';
+import { emptyStorageStructure, storageSelection, storageSelectionNeedsRead } from '../core/metadata/metadataStorageSelection';
 import { metadataIdentifier } from '../core/metadata/metadataPropertySelection';
 import type { RequestSource, RoleRightsRead, RoleRightsResponse, SourceValue } from '../core/requests/targetData';
 import type {
 	MetadataAlternativeSelection, MetadataApi, MetadataMembersReadResult, MetadataMembersSelection,
-	MetadataObjectListResult, MetadataPropertiesReadResult, MetadataRelationsReadResult, MetadataResolvedTypeResult,
+	MetadataObjectListResult, MetadataPropertiesReadResult, MetadataStorageReadResult, MetadataRelationsReadResult, MetadataResolvedTypeResult,
 } from '../contracts/metadata';
-import type { MetadataObjectRef, TargetDescriptor } from '../contracts/targets';
+import type { MetadataObjectRef, ProjectRef, TargetDescriptor } from '../contracts/targets';
 
 const skipped = { status: 'skipped', reason: 'Цель, объект или описание типа метаданных недоступны.' } as const;
 
@@ -36,7 +37,8 @@ export class TargetMetadata {
 	readonly known = new WeakSet<object>();
 	private readonly visited = new WeakSet<object>();
 
-	constructor(private readonly target: Pick<TargetDescriptor, 'sourceKind' | 'objectType' | 'isSourceRoot'>, private readonly source: RequestSource) {
+	constructor(private readonly target: Pick<TargetDescriptor, 'sourceKind' | 'objectType' | 'isSourceRoot'> & Partial<TargetDescriptor>,
+		private readonly source: RequestSource, private readonly project?: ProjectRef) {
 		this.metadataTransport = metadataMemberTransport(source);
 	}
 
@@ -115,6 +117,19 @@ export class TargetMetadata {
 				return await read(metadataSource(ruleId, { kind: 'readMetadataProperties', object: metadataReference(ref),
 					...(selected && { selection: selected }) }) as
 					Promise<MetadataPropertiesReadResult>);
+			})()),
+			storageStructure: (ref, selection) => track((async () => {
+				assertActive();
+				const selected = storageSelection(selection);
+				if (!supported || !validMetadataRef(ref) || typeof ref === 'string' || ref.view !== 'local' ||
+					!selected ||
+					target.sourceKind === 'metadata' && target.targetKey === ref.targetKey && target.sourceKey === ref.sourceKey &&
+					target.objectType !== 'AccumulationRegister' && target.objectType !== 'InformationRegister') { return skipped; }
+				if (!storageSelectionNeedsRead(selected)) {
+					return read(Promise.resolve(emptyStorageStructure(target, ref, selected, this.project) ?? skipped));
+				}
+				return await read(metadataSource(ruleId, { kind: 'readMetadataProperties', object: metadataReference(ref),
+					selection: { storageStructure: selected } }) as Promise<MetadataStorageReadResult>);
 			})()),
 			relations: (ref, relationKind, direction) => track((async () => {
 				assertActive();

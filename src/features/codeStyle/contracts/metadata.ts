@@ -17,6 +17,41 @@ export interface MetadataAlternativeSelection {
 export type MetadataMembersSelection = { readonly select: 'names' } |
 	{ readonly select: 'presence' | 'types'; readonly names: readonly string[] };
 export interface MetadataPropertiesSelection { readonly select: readonly import('../core/metadata/metadataPropertySelection').MetadataPropertyPath[] }
+export type MetadataStorageSelection = {
+	readonly dimensions?: {
+		readonly names: readonly string[];
+		readonly fields: readonly ('position' | 'indexing' | 'master')[];
+	};
+	readonly register?: readonly ('writeMode' | 'informationRegisterPeriodicity' | 'registerType')[];
+	readonly additionalIndexes?: { readonly leadingFields?: readonly string[] };
+};
+export interface MetadataDimensionStorage {
+	readonly name: string;
+	readonly position?: number;
+	readonly indexing?: 'DONT_INDEX' | 'INDEX' | 'INDEX_WITH_ADDITIONAL_ORDER';
+	readonly master?: boolean;
+}
+export interface MetadataIndexDeclaration {
+	readonly name: string;
+	readonly table: string;
+	readonly indexedFields: readonly string[];
+	readonly additionalFields: readonly string[];
+}
+export interface MetadataStorageProperties {
+	readonly kind: 'AccumulationRegister' | 'InformationRegister';
+	readonly internalName: string;
+	readonly dimensions?: readonly MetadataDimensionStorage[];
+	readonly register?: {
+		readonly writeMode?: 'INDEPENDENT' | 'RECORDER_SUBORDINATE';
+		readonly informationRegisterPeriodicity?: 'NONPERIODICAL' | 'RECORDER_POSITION' | 'SECOND' | 'DAY' | 'MONTH' | 'QUARTER' | 'YEAR';
+		readonly registerType?: string;
+	};
+	readonly additionalIndexes?: {
+		readonly declarations: readonly MetadataIndexDeclaration[];
+		readonly complete: boolean;
+	};
+}
+export type MetadataPropertiesRequestSelection = MetadataPropertiesSelection | { readonly storageStructure: MetadataStorageSelection };
 export type MetadataDirection = 'incoming' | 'outgoing';
 type MetadataSkipped = { readonly status: 'skipped'; readonly reason: string };
 export type MetadataObjectListResult = MetadataSkipped |
@@ -42,6 +77,7 @@ export interface MetadataApi {
 	resolveMembers?(items: readonly { readonly type: MetadataValueType; readonly name: string }[]):
 		readonly Promise<MetadataResolvedMemberResult>[] | undefined;
 	properties(object: MetadataObjectRef, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
+	storageStructure(object: MetadataObjectRef, selection: MetadataStorageSelection): Promise<MetadataStorageReadResult>;
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
 	readonly supportsRoleRightsObjectKinds?: true;
@@ -59,6 +95,7 @@ type MetadataReady = {
 	readonly incomplete?: { readonly key: string; readonly reason: string };
 };
 export type MetadataRelationsReadResult = MetadataSkipped | (MetadataReady & { readonly objects: readonly MetadataObjectIdentity[] });
+export type MetadataStorageReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataStorageProperties });
 export type MetadataPropertiesReadResult = MetadataSkipped | (MetadataReady & { readonly properties?: MetadataProperties;
 	readonly propertyOrigins?: Readonly<Record<string, MetadataObjectIdentity>> });
 export type MetadataMembersResult = MetadataResult<{ readonly members: readonly MetadataMember[];

@@ -9,6 +9,7 @@ import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
+import type { MetadataPropertiesReadResult } from '../../features/codeStyle/contracts/metadata';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import type { ScanPair } from '../../features/codeStyle/core/types';
 import type { TargetDescriptor } from '../../features/codeStyle/contracts/targets';
@@ -140,7 +141,7 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 		const dto = saleProperties.properties?.document;
 		assert.deepEqual([dto?.posting, dto?.postInPrivilegedMode, dto?.unpostInPrivilegedMode], ['ALLOW', true, true]);
 		for (const [register, mode] of [[info, 'RECORDER_SUBORDINATE'], ['InformationRegister.Free', 'INDEPENDENT']]) {
-			const result = await provider.readMetadataProperties(project, role, register, persistedVersion, token);
+			const result: MetadataPropertiesReadResult = await provider.readMetadataProperties(project, role, register, persistedVersion, token);
 			assert.ok(result.status === 'ready' && result.properties?.register?.writeMode === mode);
 		}
 		const initial = await scan();
