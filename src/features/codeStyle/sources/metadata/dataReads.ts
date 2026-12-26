@@ -121,7 +121,9 @@ export class DataReads extends MetadataReadCache {
 	protected watchSupport(directory: string) {
 		const watch = this.control('watch', directory);
 		this.watches.set(directory, watch);
-		void watch.then(() => this.watches.delete(directory), () => {});
+		void watch.then(() => {
+			if (this.watches.get(directory) === watch) { this.watches.delete(directory); }
+		}, () => {});
 		return { dispose: () => {
 			this.watches.delete(directory);
 			void this.control('unwatch', directory).catch(() => {});
