@@ -407,18 +407,18 @@ suite('Code Style: представление настроек', () => {
 		const api = { ...service, getCheckModeState: (root: string) => root === a ? delayed.promise : service.getCheckModeState(root),
 			updateCheckMode: async () => { throw new Error('Git недоступен'); } };
 		start(api);
-		assert.equal(modeNode().mode ?? 'all', 'all');
+		assert.deepEqual([modeNode().mode ?? 'all', modeNode().modeError], ['all', undefined]);
 		changeProject(b);
 		await Promise.resolve();
 		delayed.resolve({ projectKey: identity.projectKeyOf(a), gitState: 'error', mode: 'changes', reason: 'тайм-аут',
 			repositories: [], sources: [], errors: [] });
 		await Promise.resolve();
 		const node = modeNode();
-		assert.equal(node.mode, 'all');
+		assert.deepEqual([node.mode, node.modeError], ['all', undefined]);
 		assert.equal(node.projectKey, identity.projectKeyOf(b));
 		await commands.get('1c-platform-tools.codeStyle.toggleCheckMode')!(node);
 		assert.deepEqual(errors, ['Git недоступен']);
-		assert.equal(modeNode().mode, 'all');
+		assert.deepEqual([modeNode().mode, modeNode().modeError], ['all', undefined]);
 	});
 
 	test('ID-020-08-0015: область проверки сохраняет лист, группу и весь проект пакетно', async () => {
@@ -660,6 +660,7 @@ suite('Code Style: представление настроек', () => {
 		states.set(a, current);
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
 		assert.ok(findRule(user.id));
+		assert.equal(view.message, first);
 		rules = [builtin];
 		rulesChanged.fire({ kind: 'added', ruleIds: [builtin.id] });
 		assert.equal(findRule(user.id), undefined);
@@ -674,11 +675,14 @@ suite('Code Style: представление настроек', () => {
 		snapshot = { complete: false, projects: [], candidates: [] };
 		projectsChanged.fire();
 		assert.deepEqual(provider.getChildren(), []);
-		assert.ok(view.message);
+		const pendingMessage = view.message;
+		assert.ok(pendingMessage);
 		changeProject(undefined);
 		snapshot = { ...snapshot, complete: true };
 		projectsChanged.fire();
 		assert.deepEqual(provider.getChildren(), []);
+		assert.equal(view.description, undefined);
+		assert.ok(view.message && view.message !== pendingMessage);
 		assert.equal(writes.length, 3);
 	});
 
