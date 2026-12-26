@@ -99,6 +99,27 @@ suite('Code Style: #86 metadata read cache', () => {
 		}
 	});
 
+	test('#84: DataClient rejects late watches and retains while shutting down', async () => {
+		const key = process.cwd();
+		const client: DataClient = Object.assign(Object.create(DataClient.prototype), {
+			environment: { dispose() {} }, stopHook: { dispose() {} },
+			watches: new Map(), retained: new Map(), calls: new Map(),
+			operations: new Map([[1, { project: { key }, fail() {} }]]),
+			store: { retainInput: () => () => {} },
+		});
+		const closing = client.dispose();
+		try {
+			const replies = await Promise.allSettled((['watch', 'retain'] as const).map(kind =>
+				client['control']({ type: 'control', id: 1, kind, key, operationId: 1 })));
+			assert.equal(client['watches'].size, 0);
+			assert.equal(client['retained'].size, 0);
+			assert.deepEqual(replies.map(reply => reply.status === 'rejected' && reply.reason.code), ['cancelled', 'cancelled']);
+		} finally {
+			await closing;
+			for (const sub of client['watches'].values()) { sub.dispose(); }
+		}
+	});
+
 	test('#89 A02: the initial managed JAR installation does not invalidate its own setup', async () => {
 		const key = 'fixture';
 		const runtime = { java: 'unused', jarPath: 'test.jar', javaVersion: 25, releaseTag: 'fixture' };
