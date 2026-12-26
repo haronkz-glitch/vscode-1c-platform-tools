@@ -467,6 +467,7 @@ suite('Code Style: отображение результатов', () => {
 		const initial = '<v8:Type>xs:boolean</v8:Type><v8:TypeSet>cfg:CatalogRef</v8:TypeSet>';
 		const file = await env.write('Tasks/Поручение.xml', xml.replace(initial, qualified));
 		const registration = registerPresentationFixture(context);
+		workspace = mockWorkspace(env.root);
 		const owner = new MetadataLeafTreeItem('main', 'tasks', undefined, 'Task', 'Поручение',
 			path.relative(env.root, file), undefined, env.root, context.extensionUri, undefined, env.dir);
 		const item = new MetadataObjectNodeTreeItem('attribute', 'attribute', 'Основание', 'Основание', false, context.extensionUri, owner);
