@@ -1,9 +1,6 @@
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { LocalCancellation } from '../../features/codeStyle/cache/hostCache';
 import { SourceDataError } from '../../features/codeStyle/core/sourceError';
 import { deferred, within } from './helpers';
@@ -12,10 +9,10 @@ import { readSelectedFormParts } from '../../features/codeStyle/analysis/forms/f
 import { normalizeFormSelection } from '../../features/codeStyle/analysis/forms/selection';
 import { formSupplement, readFormPropertySnapshot } from '../../features/codeStyle/sources/forms/formPropertyRead';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { readFormFixtureJson } from './formReadFixture';
 import { validRequest } from '../../features/codeStyle/workers/workerProtocol';
 import type { FormPartsReply, FormSelection } from '../../features/codeStyle/contracts/form';
 import type { SourceRequest } from '../../features/codeStyle/core/requests/targetData';
-const exec = promisify(execFile);
 const dir = (...p: string[]) => fixturePath('codeStyle', 'task102', ...p);
 const noLookup = async () => {
 	throw Error('Лишнее чтение метаданных.');
@@ -271,72 +268,50 @@ suite('Task 102: проекции формы и два пользователь�
 				return;
 			}
 			this.timeout(90000);
-			const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'list102-'));
-			try {
-				const form = dir(fmt === 'designer' ? 'Form.xml' : 'Form.form'),
-					params = path.join(temporary, 'read.json');
-				await fs.writeFile(
-					params,
-					JSON.stringify({
-						op: 'cf-form-content-get',
-						formXml: form,
-						...(fmt === 'designer' && { schemaVersion: 'V2_21' }),
-					}),
-				);
-				const raw = JSON.parse(
-					(
-						await exec(process.env.MD_SPARROW_JAVA || 'java', [
-							'-jar',
-							jar,
-							'read-json',
-							'--params',
-							params,
-						])
-					).stdout,
-				);
-				const token = new LocalCancellation().token,
-					model = createFormModel(raw, true, formSupplement(form, fmt, '1', noCheck));
-				const part = listPart(
-					await readSelectedFormParts(model, fieldSelect, token, async (names) => {
-						assert.deepEqual(names, ['Catalog.Goods']);
-						return new Map([['Catalog.Goods', 'present']]);
-					}),
-				);
-				const list = part.records.find((r) => r.attributeName === 'List'),
-					alone = part.records.find((r) => r.attributeName === 'OtherList');
-				assert.equal(list?.tableName, 'Products');
-				assert.equal(list?.fields[0].columnsState, 'present');
-				assert.equal(alone?.tableKey, undefined);
-				assert.equal(list?.fields[1].columnsState, 'missing');
-				assert.deepEqual(list?.fields[0].dataProperties?.[0], {
-					name: 'UseAlways',
-					state: 'present',
-					value: true,
-				});
-				const column = list?.fields[0].columns?.[0].propertyFacts,
-					visible = column?.[1];
-				assert.ok(
-					visible?.state === 'present' &&
-						typeof visible.value === 'object' &&
-						'common' in visible.value &&
-						!visible.value.common,
-				);
-				const rule = userRule('form-dynamic-list-ref'),
-					ctx = {
-						checkCancellation() {},
-						settings: {
-							options: { checkPresence: true, checkUserVisibility: true, checkUseAlways: true },
-						},
-						analyzeForm: async () => ({ uri: form, parts: [part] }),
-					};
-				const out = await rule.check(ctx);
-				assert.deepEqual(
-					out.issues.map((i: { anchor: string }) => i.anchor),
-					[alone!.attributeKey + ':useAlwaysRef'],
-				);
-			} finally {
-				await fs.rm(temporary, { recursive: true, force: true });
-			}
+			const form = dir(fmt === 'designer' ? 'Form.xml' : 'Form.form');
+			const raw = await readFormFixtureJson(jar, 'cf-form-content-get', {
+				formXml: form, ...(fmt === 'designer' && { schemaVersion: 'V2_21' }),
+			});
+			const token = new LocalCancellation().token,
+				model = createFormModel(raw, true, formSupplement(form, fmt, '1', noCheck));
+			const part = listPart(
+				await readSelectedFormParts(model, fieldSelect, token, async (names) => {
+					assert.deepEqual(names, ['Catalog.Goods']);
+					return new Map([['Catalog.Goods', 'present']]);
+				}),
+			);
+			const list = part.records.find((r) => r.attributeName === 'List'),
+				alone = part.records.find((r) => r.attributeName === 'OtherList');
+			assert.equal(list?.tableName, 'Products');
+			assert.equal(list?.fields[0].columnsState, 'present');
+			assert.equal(alone?.tableKey, undefined);
+			assert.equal(list?.fields[1].columnsState, 'missing');
+			assert.deepEqual(list?.fields[0].dataProperties?.[0], {
+				name: 'UseAlways',
+				state: 'present',
+				value: true,
+			});
+			const column = list?.fields[0].columns?.[0].propertyFacts,
+				visible = column?.[1];
+			assert.ok(
+				visible?.state === 'present' &&
+					typeof visible.value === 'object' &&
+					'common' in visible.value &&
+					!visible.value.common,
+			);
+			const rule = userRule('form-dynamic-list-ref'),
+				ctx = {
+					checkCancellation() {},
+					settings: {
+						options: { checkPresence: true, checkUserVisibility: true, checkUseAlways: true },
+					},
+					analyzeForm: async () => ({ uri: form, parts: [part] }),
+				};
+			const out = await rule.check(ctx);
+			assert.deepEqual(
+				out.issues.map((i: { anchor: string }) => i.anchor),
+				[alone!.attributeKey + ':useAlwaysRef'],
+			);
 		});
 	}
 	test('A6/B1: three independent form-dynamic-list-ref settings select exact projections', async () => {

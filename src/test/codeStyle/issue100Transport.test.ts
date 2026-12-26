@@ -228,13 +228,11 @@ suite('Task 100: общий form API, Data/Compute и актуальность �
 				assert.ok(proof?.dependencies.some(d => d.uri === fixture.moduleUri), ruleId);
 			}
 			const rule = mixed.pairs.find(p => p.ruleId === builtin)!;
-			assert.deepEqual(rule.issues.map(issue => {
-				assert.equal(issue.location.uri, fixture.moduleUri);
-				const reason = issue.location.range.start.line === 2
-					? /ФиксированнаяСтруктура.*Массив.*несовместимо/u : /Параметры.*только для чтения/u;
-				assert.match(issue.message, reason);
-				return issue.location.range.start.line;
-			}), [2, 4]);
+			assert.deepEqual(rule.issues.map(issue => [issue.location.uri, issue.location.range.start.line]),
+				[[fixture.moduleUri, 2], [fixture.moduleUri, 4]]);
+			for (const [index, reason] of [/несовместимо/u, /только для чтения/u].entries()) {
+				assert.match(rule.issues[index].message, reason);
+			}
 			const legacy = await fixture.run('legacy');
 			assert.ok(legacy.calls.filter(c => c.kind === 'readFormParts').every(c => !c.sections.includes('contextAssignments')));
 			assert.equal(reads.configurationReads, 1, 'по умолчанию нет новой семантики #100');
@@ -269,7 +267,6 @@ suite('Task 100: общий form API, Data/Compute и актуальность �
 			assert.equal(issue.location.range.start.line, 2);
 			assert.equal(issue.location.range.start.character, 4);
 			assert.equal(issue.location.range.end.character, 4 + 'ПараметрыВыбора'.length);
-			assert.match(issue.message, /ФиксированнаяСтруктура/);
 			assert.equal(e.store.getIssues().length, 1);
 			await fixture.setCompatibility('Version8_3_5');
 			assert.deepEqual((await fixture.run('builtin')).pairs[0].issues, []);

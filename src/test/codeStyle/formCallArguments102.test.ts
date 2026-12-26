@@ -1,10 +1,8 @@
 import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import * as fs from 'node:fs/promises';
-import * as os from 'node:os';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { readFormFixtureJson } from './formReadFixture';
 import { pathToFileURL } from 'node:url';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { assignmentFacts } from '../../features/codeStyle/analysis/bsl/assignmentFacts';
@@ -218,19 +216,15 @@ suite('Task 102: общие факты фактических аргументо
 			const jar = process.env.MD_SPARROW_JAR;
 			if (!jar) { this.skip(); return; }
 			this.timeout(90000);
-			const dir = await fs.mkdtemp(path.join(os.tmpdir(),'call-arguments-102-'));
-			try {
-				const base = fixturePath('codeStyle','task102','callArguments');
-				const params = path.join(dir,'form.json');
-				await fs.writeFile(params,JSON.stringify({op:'cf-form-content-get',formXml:path.join(base,format==='edt'?'Form.form':'Form.xml'),
-					...(format==='designer' && {schemaVersion:'V2_21'})}));
-				const {stdout} = await promisify(execFile)(process.env.MD_SPARROW_JAVA || 'java',['-Xmx256m','-jar',jar,'read-json','--params',params]);
-				const model = JSON.parse(stdout), code = await fs.readFile(path.join(base,'Module.bsl'),'utf8');
-				const {records} = await inspect(code,[baseFilter],{attrs:model.attributes});
-				assert.equal(records.length,5);
-				assert.ok(records.every(r=>r.typesComplete), JSON.stringify(model.attributes));
-				assert.deepEqual(records.map(r=>r.typeNames[0]), ['FormDataStructure','FormDataCollection','FormDataTree','FormDataStructureAndCollection','SpreadsheetDocument']);
-			} finally { await fs.rm(dir,{recursive:true,force:true}); }
+			const base = fixturePath('codeStyle','task102','callArguments');
+			const model = await readFormFixtureJson(jar, 'cf-form-content-get', {
+				formXml:path.join(base,format==='edt'?'Form.form':'Form.xml'), ...(format==='designer' && {schemaVersion:'V2_21'}),
+			}, ['-Xmx256m']);
+			const code = await fs.readFile(path.join(base,'Module.bsl'),'utf8');
+			const {records} = await inspect(code,[baseFilter],{attrs:model.attributes});
+			assert.equal(records.length,5);
+			assert.ok(records.every(r=>r.typesComplete), JSON.stringify(model.attributes));
+			assert.deepEqual(records.map(r=>r.typeNames[0]), ['FormDataStructure','FormDataCollection','FormDataTree','FormDataStructureAndCollection','SpreadsheetDocument']);
 		});
 	}
 	test('A5: пустой фильтр без чтения; известная identity при partial; независимость вызовов', async () => {
