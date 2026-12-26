@@ -424,7 +424,6 @@ suite('Code Style #51: измерения', () => {
 								}]));
 								assert.equal(operations.bslParses[executor], role ? 0 : 1);
 								assert.equal(operations.sdblParses[executor], role || id === '25' ? 0 : 4);
-								assertPairIds(run.pairs, rules);
 								for (const side of ['host', 'worker'] as const) {
 									assert.ok(operations.cacheMisses[side] <= operations.cacheReads[side], side + ': cache misses exceed reads');
 								}
@@ -435,29 +434,29 @@ suite('Code Style #51: измерения', () => {
 								assert.ok(run.pairs.every(pair => pair.status === 'completed' || pair.status === 'skipped'),
 									JSON.stringify(run.pairs.map(pair => pair.error)));
 								const pairs = normalizedPairs(run.pairs);
-								if (id !== 'bsl') {
-									const empty = [coverage, 'right-subordinate-register-update'];
-									for (const pair of pairs) {
-										assert.equal(pair.issues.length, empty.includes(pair.rule) ? 0 : 1, pair.rule);
-									}
-								}
-								if (id === 'bsl' && currentRules) {
-									for (const pair of pairs) {
-										if (exceptions.has(pair.rule)) {
-											assert.equal(pair.status, executor === 'host' ? 'skipped' : 'completed', pair.rule);
-											if (executor === 'host' || pair.rule === 'procedure-name-action') { assert.deepEqual(pair.issues, [], pair.rule); }
-											if (executor === 'worker' && pair.rule === 'variable-parameter-naming') {
-												assert.deepEqual(pair.issues.map(issue => issue.message).sort(),
-													['А', 'Б', 'В', 'Г'].map(name => 'Имя «' + name + '» короче 3 символов.').sort(), pair.rule);
+								if (phase === 'first') {
+									assertPairIds(run.pairs, rules);
+									if (id !== 'bsl') {
+										const empty = [coverage, 'right-subordinate-register-update'];
+										for (const pair of pairs) {
+											assert.equal(pair.issues.length, empty.includes(pair.rule) ? 0 : 1, pair.rule);
+										}
+									} else if (currentRules) {
+										for (const pair of pairs) {
+											if (exceptions.has(pair.rule)) {
+												assert.equal(pair.status, executor === 'host' ? 'skipped' : 'completed', pair.rule);
+												if (executor === 'host' || pair.rule === 'procedure-name-action') { assert.deepEqual(pair.issues, [], pair.rule); }
+												if (executor === 'worker' && pair.rule === 'variable-parameter-naming') {
+													assert.deepEqual(pair.issues.map(issue => issue.message).sort(),
+														['А', 'Б', 'В', 'Г'].map(name => 'Имя «' + name + '» короче 3 символов.').sort(), pair.rule);
+												}
+												// complex-block-comments in Worker is checked against its individual run below.
+											} else if (completedEmptyBsl.includes(pair.rule)) {
+												assert.equal(pair.status, 'completed', pair.rule);
+												assert.deepEqual(pair.issues, [], pair.rule);
 											}
-											// complex-block-comments in Worker is checked against its individual run below.
-										} else if (completedEmptyBsl.includes(pair.rule)) {
-											assert.equal(pair.status, 'completed', pair.rule);
-											assert.deepEqual(pair.issues, [], pair.rule);
 										}
 									}
-								}
-								if (phase === 'first') {
 									reference = pairs;
 									if (executor === 'host') { hostReference = pairs; }
 									else {

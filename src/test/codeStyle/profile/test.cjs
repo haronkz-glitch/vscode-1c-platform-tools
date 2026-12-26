@@ -33,9 +33,13 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 		dispatch.postMessage({ type: 'worker', identity, port: port2 }, [port2]);
 		dispatch.postMessage({ type: 'data', port: data.port2 }, [data.port2]);
 		dispatch.postMessage({ type: 'plan', id: 1, plan: {} });
+		const drain = async () => {
+			const pending = response(dispatch);
+			dispatch.postMessage({ type: 'end', attempt: 1 });
+			assert.equal((await pending).type, 'drain');
+		};
 		dispatch.postMessage({ type: 'open', id: 1, attempt: 1 });
-		dispatch.postMessage({ type: 'end', attempt: 1 });
-		assert.equal((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0].type, 'drain');
+		await drain();
 		for (const command of ['start', 'stop']) {
 			const pending = new Set([-2, -1, 1, 2, 3, 4]);
 			channel.postMessage(command);
@@ -44,19 +48,15 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 				assert(pending.delete(data.id), data.error);
 			}
 			if (command === 'start') {
-				dispatch.postMessage({ type: 'request', kind: 'query', operationId: 1, limit: 1 });
-				assert.deepEqual((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0],
-					{ type: 'admit', operationId: 1 });
-				dispatch.postMessage({ type: 'request', kind: 'query', operationId: 2, limit: 1 });
-				dispatch.postMessage({ type: 'release', operationId: 1 });
-				assert.deepEqual((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0],
-					{ type: 'admit', operationId: 2 });
-				dispatch.postMessage({ type: 'release', operationId: 2 });
-				const admit = async (operationId, kind) => {
+				const admit = async (operationId, kind, limit, release) => {
 					const pending = response(dispatch);
-					dispatch.postMessage({ type: 'request', kind, operationId, limit: 2 });
+					dispatch.postMessage({ type: 'request', kind, operationId, limit });
+					if (release !== undefined) { dispatch.postMessage({ type: 'release', operationId: release }); }
 					assert.deepEqual(await pending, { type: 'admit', operationId });
 				};
+				await admit(1, 'query', 1);
+				await admit(2, 'query', 1, 1);
+				dispatch.postMessage({ type: 'release', operationId: 2 });
 				const dataBarrier = async () => {
 					const barrier = response(data.port1);
 					data.port1.postMessage({ ...identity, type: 'authorize', operationId: 0, taskId: 1 });
@@ -70,7 +70,7 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 				const flags = () => new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
 				const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 				const OPEN = 0, UPDATING = 1, ISSUED = 2;
-				await admit(3, 'metadata');
+				await admit(3, 'metadata', 2);
 				const deferred = task(3, 'metadata');
 				data.port1.postMessage({ type: 'payload', operationId: 3, task: deferred, indices: [1] });
 				await dataBarrier();
@@ -80,7 +80,7 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 					runId: deferred.runId, rules: [{ id: rule.id, definitionRevision: rule.definitionRevision, settingsRevision: rule.settings.revision }],
 					gate: gate.buffer, flags: flags(), measure: false });
 				// The same Host channel orders permit before admit(4), after the first dispatch has deferred 3.
-				await admit(4, 'query');
+				await admit(4, 'query', 2);
 				const execute4 = response(port1);
 				dispatch.postMessage({ type: 'ready', operationId: 4, task: task(4, 'bsl'), flags: flags(), measure: false });
 				const finish = (msg, operationId) => {
@@ -103,8 +103,7 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 				const issued3 = await execute3;
 				assert.equal(Atomics.load(gate, 0), ISSUED);
 				finish(issued3, 3);
-				dispatch.postMessage({ type: 'end', attempt: 1 });
-				assert.equal((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0].type, 'drain');
+				await drain();
 			}
 		}
 		for (let i = 1; i <= 4; i++) { assert(JSON.parse(fs.readFileSync(path.join(dir, 'thread-' + i + '.json'))).profile); }
