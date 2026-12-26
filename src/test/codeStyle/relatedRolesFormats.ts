@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -8,7 +9,7 @@ import type { ActionContext } from '../../features/codeStyle/actions/types';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { issuesTreeItem } from '../../features/codeStyle/presentation/issuesTreeItem';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
-import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
+import { createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
@@ -97,7 +98,7 @@ export async function checkRelatedRoles(e: Environment, format: 'designer' | 'ed
 		assert.deepEqual(await scan(undefined, ids), full);
 		assert.ok(lists.mock.callCount() > 0);
 		await pool.start();
-		const engine = new CodeStyleEngine();
+		const engine = callbackEngine();
 		const bindings = new Map([[script.id, { id: script.id, kind: 'module' as const, definitionRevision: 1,
 			path: path(script.id), fingerprint: fingerprint(path(script.id)) }]]);
 		for (const target of inventory.targets.filter(item => keys.slice(1).includes(item.targetKey))) {

@@ -60,7 +60,7 @@ function moduleText(module: number, procedures: number): string {
 
 suite('Task13 benchmark', () => {
 	for (const workload of ['findings', 'template', 'analyzer'] as const) {
-		test(workload + ' — одинаковый результат Host, одного и четырёх Worker', async function () {
+		test(workload + ' — одинаковый результат одного и четырёх Worker', async function () {
 			this.timeout(heavy ? 30 * 60_000 : 60_000);
 			const e = await environment();
 			const files = heavy ? (workload === 'findings' ? 3000 : 240) : 8;
@@ -82,14 +82,14 @@ suite('Task13 benchmark', () => {
 						e.write('Module-' + (i + offset) + '.bsl', text(i + offset))));
 				}
 				const { ScanPlanner: Planner } = await plannerFixture(async () => e.project);
-				for (const workers of [0, 1, 4]) {
+				for (const workers of [1, 4]) {
 					const store = new IssueStore();
 					const publisher = new CodeStyleProblemsPublisher(store);
 					const bsl = new BslSourceProvider(), sources = new SourceRegistry(), rules = new RuleRegistry();
 					const samples: WorkerMeasurement[] = [];
-					const pool = workers ? new WorkerPool(path.join(repoRoot, 'out/codeStyle/worker.js'), workers, sample => samples.push(sample)) : undefined;
+					const pool = new WorkerPool(path.join(repoRoot, 'out/codeStyle/worker.js'), workers, sample => samples.push(sample));
 					rules.addUserRules([workload === 'template' ? { ...rule, defaultEnabled: true } : rule],
-						workers ? new Map([[rule.id, { kind: 'module', path: installed, fingerprint }]]) : undefined);
+						new Map([[rule.id, { kind: 'module', path: installed, fingerprint }]]));
 					const settings = new SettingsProvider(rules);
 					const effective = settings.read(e.root);
 					settings.safeRead = () => ({ settings: { ...effective, maxConcurrency: 8 } });
@@ -173,9 +173,9 @@ suite('Task13 benchmark', () => {
 							assert.equal(result.status, 'completed', JSON.stringify(result.errors.slice(0, 4)));
 							assert.equal(bslBatches, files);
 							const localReads = samples.filter(sample => sample.bslRoute !== undefined).length;
-							assert.equal(reads, workload !== 'findings' && !workers ? files : 0);
-							assert.equal(localReads, workload !== 'findings' && workers ? files : 0);
-							assert.equal(samples.length, workers ? result.actualTargets.length : 0);
+							assert.equal(reads, 0);
+							assert.equal(localReads, workload !== 'findings' ? files : 0);
+							assert.equal(samples.length, result.actualTargets.length);
 							const heapByThread = new Map<number, number>();
 							let roundTrip = 0, workerMs = 0, sourceMs = 0;
 							for (const s of samples) {
@@ -220,7 +220,7 @@ suite('Task13 benchmark', () => {
 							assert.deepEqual(store.getIssues(neighbor), untouched);
 							assert.equal(store.getIssueTreeSummary('area').total, files * 100 + 1);
 						}
-					} finally { subscription.dispose(); planner.dispose(); await pool?.dispose(); publisher.dispose(); store.dispose(); }
+					} finally { subscription.dispose(); planner.dispose(); await pool.dispose(); publisher.dispose(); store.dispose(); }
 				}
 				assert.equal(fingerprints.size, 1, 'Stored issues and pair states differ across execution modes');
 			} finally { delete nativeRequire.cache[installed]; await e.cleanup(); }
@@ -260,10 +260,10 @@ suite('Task13 metadata', () => {
 			const rules = new RuleRegistry();
 			rules.registerBuiltins(builtinRules.filter(rule => rule.sourceKinds.includes('metadata')));
 			let expected;
-			for (const workers of [0, 1, 4]) {
+			for (const workers of [1, 4]) {
 				const store = new IssueStore();
 				const samples: WorkerMeasurement[] = [];
-				const pool = workers ? new WorkerPool(path.join(repoRoot, 'out/codeStyle/worker.js'), workers, s => samples.push(s)) : undefined;
+				const pool = new WorkerPool(path.join(repoRoot, 'out/codeStyle/worker.js'), workers, s => samples.push(s));
 				const planner = new Planner(rules, sources, new SettingsProvider(rules), new CodeStyleEngine(), store, pool);
 				try {
 					const result = await planner.scan({ projectRoot: e.root, mode: 'full' }, 'metadata', 1, token);
@@ -273,12 +273,12 @@ suite('Task13 metadata', () => {
 					assert.equal(unchecked.length, 4);
 					assert.ok(unchecked.every(reason => reason.code === 'metadata-declared-type' &&
 						reason.propertyKeys?.some(key => key.startsWith('addressingAttributes['))));
-					assert.equal(samples.length, workers ? targets.length : 0);
+					assert.equal(samples.length, targets.length);
 					const issues = store.getIssues();
 					assert.deepEqual(new Set(issues.map(issue => issue.ruleId)), new Set(rules.list().map(rule => rule.id)));
 					const snapshot = { issues, pairs: result.pairs, states: store.getPairStates() };
 					if (expected) { assert.deepEqual(snapshot, expected); } else { expected = snapshot; }
-				} finally { planner.dispose(); await pool?.dispose(); store.dispose(); }
+				} finally { planner.dispose(); await pool.dispose(); store.dispose(); }
 			}
 		} finally { await e.cleanup(); }
 	});

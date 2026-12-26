@@ -1,6 +1,6 @@
 import { mergeDependency } from './mergeDependency';
 import { DataOperation } from '../workers/dataOperation';
-import { dataRequest, type Prepared, type Ref } from '../workers/dataProtocol';
+import type { Prepared, Ref } from '../workers/dataProtocol';
 import { TargetInputs } from '../sources/freshness/inputs';
 import type { RetryInput } from '../core/store/contracts';
 import * as vscode from 'vscode';
@@ -10,11 +10,10 @@ import type { WorkerPool } from '../workers/workerPool';
 import { createWeakCache } from '../cache/cache';
 import { compareText } from '../core/stableIdentity';
 import { freezeSnapshot } from '../core/sourceVersion';
-import { SourceDataError, sourceError } from '../core/sourceError';
-import { errorStatus, runTarget } from './targetRunner';
+import { errorStatus, SourceDataError, sourceError } from '../core/sourceError';
 import { createConfigurationCache, TargetSources } from './targetSources';
 import type { Dependency, ListProjection } from '../contracts/inputs';
-import type { ExecuteTarget, RequestSource, RuleBinding, RuleRef, TargetData, WorkerPair } from '../core/requests/targetData';
+import type { ExecuteTarget, RequestSource, RuleBinding, TargetData } from '../core/requests/targetData';
 import type { CodeStyleError, ProjectRef, TargetDescriptor } from '../contracts/targets';
 import type { EffectiveRuleSettings, RuleDefinition } from '../contracts/rule';
 import type { Issue, PropertyCoverage } from '../contracts/diagnostics';
@@ -46,7 +45,6 @@ export interface WorkerExecution {
 	readonly operationId?: number;
 	readonly describedBsl?: boolean;
 	dispatch<T>(token: vscode.CancellationToken, execute: () => Promise<T>): Promise<T>;
-	onHostExecution?(): void;
 }
 
 function linkCancellation(token: vscode.CancellationToken, selected: ReadonlyMap<string, RuleDefinition>,
@@ -63,16 +61,6 @@ function linkCancellation(token: vscode.CancellationToken, selected: ReadonlyMap
 	const targetToken = target.token;
 	return {
 		token: targetToken,
-		// Worker flag tokens already include target cancellation. Host rules expose the same contract.
-		hostToken(id: string, single: boolean): vscode.CancellationToken {
-			const ruleToken = cancellationForRule(id);
-			if (single || targetToken.isCancellationRequested) { return targetToken; }
-			if (ruleToken.isCancellationRequested) { return ruleToken; }
-			const linked = new vscode.CancellationTokenSource();
-			subscriptions.push(linked, targetToken.onCancellationRequested(() => linked.cancel()),
-				ruleToken.onCancellationRequested(() => linked.cancel()));
-			return linked.token;
-		},
 		dispose() {
 			for (const sub of subscriptions) { sub.dispose(); }
 			target.dispose();
@@ -111,20 +99,25 @@ export class CodeStyleEngine {
 			}
 			return { pairs, sourceVersion };
 		}
+		let refs: Ref[] = [];
 		const client = runtime?.operationId !== undefined ? runtime.pool.data : undefined;
 		const direct = client && (target.sourceKind === 'metadata' || target.sourceKind === 'form');
 		for (const rule of candidates) {
 			const id = rule.id;
 			try {
 				if (token.isCancellationRequested || cancellationForRule(id).isCancellationRequested) { throw cancelled(); }
-				if (runtime?.bindings.get(id)?.kind === 'module' && !isWorkspaceTrusted()) {
+				const binding = runtime?.bindings.get(id);
+				if (!binding || binding.kind === 'unbound') {
+					throw new SourceDataError('workerFailed', 'Правило недоступно для выполнения в рабочем потоке.');
+				}
+				if (binding.kind === 'module' && !isWorkspaceTrusted()) {
 					throw new SourceDataError('workspaceTrustRequired', WORKSPACE_TRUST_REQUIRED);
 				}
-				const binding = runtime?.bindings.get(id);
-				if (!(direct && binding && binding.kind !== 'host') && rule.supportsTarget?.(descriptor) === false) {
+				if (!direct && rule.supportsTarget?.(descriptor) === false) {
 					pairs.push({ ruleId: id, target, status: 'skipped', issues: [], sourceVersion: '', dependencies: [] });
 				} else {
 					selected.set(id, rule);
+					refs.push({ ...binding, settings: settings[id] });
 				}
 			} catch (error) { pairs.push(failure(id, sourceError(error, 'supportsTargetFailed'), '')); }
 		}
@@ -143,8 +136,8 @@ export class CodeStyleEngine {
 			selected.delete(id);
 			return false;
 		};
-		for (const id of selected.keys()) { keepActive(id); }
-		if (!selected.size) { return { pairs, sourceVersion: '' }; }
+		refs = refs.filter(ref => keepActive(ref.id));
+		if (!runtime || !refs.length) { return { pairs, sourceVersion: '' }; }
 
 		const cancellation = linkCancellation(token, selected, cancellationForRule);
 		const targetToken = cancellation.token;
@@ -152,18 +145,13 @@ export class CodeStyleEngine {
 		try {
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
 			const sources = new TargetSources(project, target, provider, facts, configurations);
-			let refs = [...selected.keys()].map(id => {
-				const binding = runtime?.bindings.get(id) ?? { kind: 'host' as const, id, definitionRevision: 0 };
-				return { ...binding, settings: settings[id] };
-			});
-			if (client && runtime) {
+			if (client) {
 				operation = new DataOperation(client, project, target, runtime.operationId!, runtime.runId, facts,
 					refs.map(({ id, definitionRevision, settings }) => ({ id, definitionRevision, settingsRevision: settings.revision })),
 					targetToken, cancellationForRule);
 			}
 			if (operation && direct) {
-				prepared = await operation.prepare(refs.filter((ref): ref is Ref => ref.kind !== 'host'),
-					refs.filter(ref => ref.kind === 'host').map(ref => ref.id));
+				prepared = await operation.prepare(refs);
 				for (const { id, error } of prepared.excluded) {
 					pairs.push(error ? failure(id, new SourceDataError(error.code, error.message)) :
 						{ ruleId: id, target, status: 'skipped', issues: [], sourceVersion: '', dependencies: [] });
@@ -172,58 +160,49 @@ export class CodeStyleEngine {
 				refs = refs.filter(ref => selected.has(ref.id) && keepActive(ref.id));
 				if (!refs.length) { return { pairs: pairs.sort((a, b) => compareText(a.ruleId, b.ruleId)), sourceVersion }; }
 			}
-			sourceVersion = prepared && !prepared.host ? prepared.sourceVersion : await sources.initialVersion();
-			const plan = runtime && target.sourceKind === 'bsl' && refs.every(ref => ref.kind !== 'host')
+			sourceVersion = prepared?.sourceVersion ?? await sources.initialVersion();
+			const plan = target.sourceKind === 'bsl'
 				? provider.prepareWorkerBslRead?.(project, target) : undefined;
 			const inputs = new Set([...selected.values()].flatMap(rule => rule.prefetch ?? []));
 			if (plan) { inputs.delete('target'); }
-			const prefetched = prepared && !prepared.host || plan && !inputs.size ? {} :
-				await sources.prefetch(inputs, targetToken, token, prepared?.host ? request => operation!.request(refs[0].id, request) : undefined);
+			const prefetched = prepared || plan && !inputs.size ? {} :
+				await sources.prefetch(inputs, targetToken, token);
 			if (targetToken.isCancellationRequested) { throw cancelled(); }
 			const data = (): TargetData => ({ project: this.ruleProjects.getOrCompute(project), target: descriptor,
 				targetUri: sources.targetUri, sourceVersion, prefetched });
-			const source: RequestSource = (id, request) => operation && dataRequest(target.sourceKind, request)
-				? operation.request(id, request) : sources.request(request, targetToken, token, id);
+			const source: RequestSource = (id, request) => sources.request(request, targetToken, token, id);
 			const ready = refs.filter(ref => keepActive(ref.id));
-			let executed: readonly WorkerPair[];
-			if (runtime && !prepared?.host && ready.every((ref): ref is RuleRef & { settings: EffectiveRuleSettings } => ref.kind !== 'host')) {
-				const result = await runtime.dispatch(targetToken, () => {
-					if (targetToken.isCancellationRequested) { throw cancelled(); }
-					const active = ready.filter(ref => keepActive(ref.id));
-					if (!active.length) { throw cancelled(); }
-					if (operation) {
-						operation.hostReads = id => sources.hostReads(id);
-						runtime.register?.(operation, pairs);
-					}
-					if (prepared) {
-						return runtime.pool.submit({ project, runId: runtime.runId, target, sourceVersion, rules: active,
-							targetUri: sources.targetUri }, targetToken, cancellationForRule, source, runtime.operationId, undefined, operation);
-					}
-					const accepted = runtime.describedBsl && facts.sources.descriptors.get(target);
-					if (runtime.operationId !== undefined && plan && accepted && accepted.file === plan.fsPath && candidates.every(rule =>
-						!rule.supportsTarget && !rule.prefetch?.includes('configuration') && runtime.bindings.get(rule.id)?.kind !== 'host')) {
-						sources.markWorkerBslInput();
-						return runtime.pool.submit({ project, runId: runtime.runId, target, sourceVersion, rules: active,
-							targetUri: sources.targetUri, bslInput: plan }, targetToken, cancellationForRule, source, runtime.operationId, undefined, operation);
-					}
-					const workerRules: ExecuteTarget['rules'] = plan ? active.map(ref =>
-						selected.get(ref.id)?.prefetch?.includes('target') ? { ...ref, prefetchBslTarget: true } : ref) : active;
-					const bslInput = plan && sources.issueWorkerBslInput(plan,
-						workerRules.some(ref => ref.prefetchBslTarget));
-					return runtime.pool.execute({ ...data(), runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source, runtime.operationId, operation);
-				});
-				if (operation?.plan) { return { pairs: [], sourceVersion }; }
-				sources.acceptWorkerBslRead(result.bslRead);
-				executed = result.pairs;
-				if (runtime.pool.dispatcher && executed.length !== selected.size) {
-					const executedIds = new Set(executed.map(pair => pair.ruleId));
-					for (const id of selected.keys()) { if (!executedIds.has(id)) { keepActive(id); } }
+			const result = await runtime.dispatch(targetToken, () => {
+				if (targetToken.isCancellationRequested) { throw cancelled(); }
+				const active = ready.filter(ref => keepActive(ref.id));
+				if (!active.length) { throw cancelled(); }
+				if (operation) {
+					operation.hostReads = id => sources.hostReads(id);
+					runtime.register?.(operation, pairs);
 				}
-			} else {
-				runtime?.onHostExecution?.();
-				executed = await runTarget(data(), ready, ref => selected.get(ref.id)!, targetToken,
-					id => cancellation.hostToken(id, ready.length === 1), source);
-				await operation?.finishHost(executed);
+				if (prepared) {
+					return runtime.pool.submit({ project, runId: runtime.runId, target, sourceVersion, rules: active,
+						targetUri: sources.targetUri }, targetToken, cancellationForRule, source, runtime.operationId, undefined, operation);
+				}
+				const accepted = runtime.describedBsl && facts.sources.descriptors.get(target);
+				if (runtime.operationId !== undefined && plan && accepted && accepted.file === plan.fsPath && candidates.every(rule =>
+					!rule.supportsTarget && !rule.prefetch?.includes('configuration'))) {
+					sources.markWorkerBslInput();
+					return runtime.pool.submit({ project, runId: runtime.runId, target, sourceVersion, rules: active,
+						targetUri: sources.targetUri, bslInput: plan }, targetToken, cancellationForRule, source, runtime.operationId, undefined, operation);
+				}
+				const workerRules: ExecuteTarget['rules'] = plan ? active.map(ref =>
+					selected.get(ref.id)?.prefetch?.includes('target') ? { ...ref, prefetchBslTarget: true } : ref) : active;
+				const bslInput = plan && sources.issueWorkerBslInput(plan,
+					workerRules.some(ref => ref.prefetchBslTarget));
+				return runtime.pool.execute({ ...data(), runId: runtime.runId, rules: workerRules, bslInput }, targetToken, cancellationForRule, source, runtime.operationId, operation);
+			});
+			if (operation?.plan) { return { pairs: [], sourceVersion }; }
+			sources.acceptWorkerBslRead(result.bslRead);
+			const executed = result.pairs;
+			if (runtime.pool.dispatcher && executed.length !== selected.size) {
+				const executedIds = new Set(executed.map(pair => pair.ruleId));
+				for (const id of selected.keys()) { if (!executedIds.has(id)) { keepActive(id); } }
 			}
 			for (const pair of executed) {
 				if (stalePair(pair.ruleId)) { continue; }

@@ -7,11 +7,11 @@ import type { ProjectSettings } from './types';
 import type { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import type { RuleEvidenceSetting } from './store/reuseEnvironment';
 
-/** Effective settings other than enabled affect diagnostics. A host binding has no closed set of inputs. */
+/** Effective settings other than enabled affect diagnostics. Unbound definitions cannot produce reusable results. */
 export function settingsRuleEvidence(registry: RuleRegistry, settings?: ProjectSettings): Record<string, RuleEvidenceSetting> {
 	return Object.fromEntries(Object.entries(settings?.rules ?? {}).map(([id, rule]) => {
 		const binding = registry.bindingOf(id);
-		return [id, { enabled: rule.enabled, reusable: !!binding && binding.kind !== 'host',
+		return [id, { enabled: rule.enabled, reusable: !!binding && binding.kind !== 'unbound',
 			semanticRevision: JSON.stringify([rule.area, rule.category, rule.severity, Object.entries(rule.options).sort(([a],[b]) => a.localeCompare(b))]) }];
 	}));
 }

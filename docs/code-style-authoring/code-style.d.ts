@@ -24,7 +24,7 @@ export interface RuleManifest {
 	readonly minPlatformToolsVersion: string;
 	readonly requires: readonly RuleContextMethod[];
 	readonly platformVersion?: string;
-	readonly execution?: 'worker' | 'host';
+	readonly execution?: 'worker';
 	readonly prefetch?: readonly RuleInput[];
 	readonly id: string;
 	readonly title: string;

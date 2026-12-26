@@ -1,6 +1,6 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { ConfigurationProperties, MetadataProperties, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
@@ -221,7 +221,7 @@ suite('Code Style: common-module-type', () => {
 				readConfiguration: async () => ({ usePurposes: [] }),
 			};
 			const run = async (overrides: Partial<SourceProvider> = {}, enabled = true) =>
-				(await new CodeStyleEngine().checkTarget(project, target, { ...provider, ...overrides }, [commonModuleTypeRule],
+				(await callbackEngine().checkTarget(project, target, { ...provider, ...overrides }, [commonModuleTypeRule],
 					{ [commonModuleTypeRule.id]: { ...effective, enabled } }, cancellation.token, () => 0)).pairs;
 			const [valid] = await run();
 			assert.strictEqual(valid.status, 'completed');

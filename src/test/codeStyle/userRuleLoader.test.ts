@@ -139,7 +139,7 @@ suite('Code Style: загрузчик пользовательских скри�
 			[script() + 'module.exports.requires = [, "read"];', /requires/],
 			[script() + 'module.exports.requires = ["unknown", "constructor", "toString", "__proto__"];',
 				/requires.*unknown.*constructor.*toString.*__proto__/],
-			[script('invalid') + 'module.exports.execution = "other";', /режим исполнения/],
+			[script('invalid') + 'module.exports.execution = "other";', /execution/],
 			[script('invalid id'), /Некорректное определение/],
 			[script(builtin, 'Дубликат'), new RegExp(`Нельзя заменить встроенное правило Code Style: ${builtin}`)],
 		];
@@ -240,13 +240,15 @@ suite('Code Style: загрузчик пользовательских скри�
 		} finally { cache.invalidate(ref.id, ref.definitionRevision); await e.cleanup(); }
 	});
 
-	test('Явный режим host и программная замена регистрации', async () => {
-		await loader.importScript(await write(script('host-rule') + "module.exports.execution = 'host';"));
-		assert.equal(service['rules'].bindingOf('host-rule')?.kind, 'host');
+	test('Импорт отклоняет host до замены, программное обновление снимает привязку', async () => {
 		await loader.importScript(await write(script('module-rule')));
-		assert.equal(service['rules'].bindingOf('module-rule')?.kind, 'module');
+		const original = service['rules'].bindingOf('module-rule');
+		assert.equal(original?.kind, 'module');
+		const candidate = await write(script('module-rule') + "module.exports.execution = 'host';");
+		await assert.rejects(loader.importScript(candidate, async () => assert.fail('Не запрашивать подтверждение')), /execution.*worker/);
+		assert.strictEqual(service['rules'].bindingOf('module-rule'), original);
 		await service.updateUserRule(rule('module-rule'));
-		assert.equal(service['rules'].bindingOf('module-rule')?.kind, 'host');
+		assert.equal(service['rules'].bindingOf('module-rule')?.kind, 'unbound');
 	});
 
 	test('Ошибка чтения или записи завершает импорт до регистрации', async () => {

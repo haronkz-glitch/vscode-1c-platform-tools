@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import { sourceCalls } from './sourceCalls';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
@@ -10,7 +11,7 @@ import { validRequest } from '../../features/codeStyle/workers/workerProtocol';
 import type { RoleRightsResponse, SourceRequest } from '../../features/codeStyle/core/requests/targetData';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
+import { createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { TargetSources } from '../../features/codeStyle/execution/targetSources';
 import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
 import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
@@ -384,7 +385,7 @@ suite('Code Style: metadata.roleRights', () => {
 		} finally { await e.cleanup(); }
 	});
 
-	test('#53: полный и выборочный снимки прав в обоих порядках, Host и Worker', async function () {
+	test('#53: полный и выборочный снимки прав в обоих порядках, локальный стенд и Worker', async function () {
 		this.timeout(30_000);
 		const e = await environment();
 		const pool = new WorkerPool(path.join(root, 'out/codeStyle/worker.js'), 1);
@@ -425,7 +426,7 @@ suite('Code Style: metadata.roleRights', () => {
 					inbound.mock.resetCalls();
 					outbound.mock.resetCalls();
 					const settings = { 'read-a': { ...effective, options: { full: fullFirst } }, 'read-b': { ...effective, options: { full: !fullFirst } } };
-					const run = (worker: boolean) => new CodeStyleEngine().checkTarget(e.project, target, provider, definitions,
+					const run = (worker: boolean) => callbackEngine().checkTarget(e.project, target, provider, definitions,
 						settings, token, () => 0, undefined, undefined,
 						worker ? { runId: 'rights53', pool, bindings, dispatch: <T>(_token: typeof token, start: () => Promise<T>) => start() } : undefined);
 					const host = await run(false);
@@ -637,7 +638,7 @@ suite('Code Style: metadata.roleRights', () => {
 		assert.deepEqual([...verified.effectiveRights('InteractiveDelete')].map(row => [row.value, row.origin]), [[false, 'default']]);
 	});
 
-	test('Host и Worker делят снимок, зависимости, отмену и ошибки двух потребителей', async function () {
+	test('Локальный стенд и Worker делят снимок, зависимости, отмену и ошибки двух потребителей', async function () {
 		this.timeout(30_000);
 		const e = await environment();
 		const pool = new WorkerPool(path.join(root, 'out/codeStyle/worker.js'), 1);
@@ -676,7 +677,7 @@ suite('Code Style: metadata.roleRights', () => {
 						excludeRoleNamePattern: deleteRule.options!.excludeRoleNamePattern.default, excludeObjectNamePattern,
 					} },
 				};
-				const { pairs } = await new CodeStyleEngine().checkTarget(e.project, { ...target, name }, provider,
+				const { pairs } = await callbackEngine().checkTarget(e.project, { ...target, name }, provider,
 					[interactiveRule, deleteRule], settings, token, () => 7, () => token, createConfigurationCache(), execution(worker));
 				assert.equal(reads, 1);
 				return pairs;
@@ -708,7 +709,7 @@ suite('Code Style: metadata.roleRights', () => {
 				} };
 				const rules = mode === 'excluded' ? [interactiveRule] : [interactiveRule, consumer];
 				try {
-					const result = await new CodeStyleEngine().checkTarget(e.project, mode === 'other' ? { ...target, objectType: 'Catalog' } : target,
+					const result = await callbackEngine().checkTarget(e.project, mode === 'other' ? { ...target, objectType: 'Catalog' } : target,
 						provider, rules, Object.fromEntries(rules.map(rule => [rule.id, settings])), token, () => 7,
 						id => id === interactiveRule.id ? cancel.token : token, createConfigurationCache(), execution(worker));
 					assert.equal(reads, ['excluded', 'missing', 'disabled', 'other'].includes(mode) ? 0 : 1, JSON.stringify(result));

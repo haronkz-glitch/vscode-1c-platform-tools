@@ -100,9 +100,9 @@ export class DataClient implements SourceProvider {
 		this.operations.set(op.context.operationId, op);
 	}
 
-	refresh(operationId: number, wake: boolean) {
+	refresh(operationId: number) {
 		this.send({ type: 'refresh', operationId });
-		if (wake) { this.dispatcher.send({ type: 'wake', operationId }); }
+		this.dispatcher.send({ type: 'wake', operationId });
 	}
 
 	close(id: number, participated: boolean) {

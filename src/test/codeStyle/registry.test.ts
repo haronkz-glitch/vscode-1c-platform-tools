@@ -14,10 +14,10 @@ suite('Code Style: реестры', () => {
 		const registry = new RuleRegistry();
 		const documentation = '  # Описание\n\n**Параметр**\n', changes = '\n* Первый выпуск\n';
 		const first = rule('first', { documentation, changes, platformVersion: '8.3.20–8.5' });
-		const second = rule('second', { execution: 'host', platformVersion: '99.1+',
+		const second = rule('second', { execution: 'worker', platformVersion: '99.1+',
 			options: { flag: { type: 'boolean', default: false } } });
 		assert.deepStrictEqual(exportedRule(first), { rule: first, execution: 'worker' });
-		assert.deepStrictEqual(exportedRule(second), { rule: second, execution: 'host' });
+		assert.deepStrictEqual(exportedRule(second), { rule: second, execution: 'worker' });
 		registry.addUserRules([first, second]);
 		assert.strictEqual(registry.get(first.id)?.documentation, documentation);
 		assert.strictEqual(registry.get(first.id)?.changes, changes);
@@ -40,7 +40,7 @@ suite('Code Style: реестры', () => {
 				['metadata'], ['metadata.other'], ['metadata.list.call'], ['metadata.__proto__'],
 				['readRoleRights'], ['readMetadataProperties'], ['readMetadataRelations'], ['toString'], ['__proto__'], [Symbol('read')], ['missingA', 'missingB']],
 			platformVersion: [null, 5, '  '], documentation: [undefined, 1, ' \n'], changes: [undefined, false, '\t'],
-			execution: ['builtin', null],
+			execution: ['host', 'builtin', null],
 		})) {
 			for (const value of values) {
 				const candidate = { ...existing, [field]: value, check() { calls++; return []; } };

@@ -32,33 +32,23 @@ import { freezeSnapshot } from '../core/freezeSnapshot';
 import { TargetMetadata } from '../ruleApi/metadataApi';
 import type { ConfigurationProperties, DependencySnapshot, TargetSnapshot } from '../contracts/targets';
 import type { EffectiveRuleSettings, RuleContext, RuleDefinition, RuleInput } from '../contracts/rule';
-import type { PairStatus } from '../core/types';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
-import { SourceDataError, sourceError } from '../core/sourceError';
+import { errorStatus, SourceDataError, sourceError } from '../core/sourceError';
 import { comparePlatformToolsVersions } from '../core/ruleCatalog/ruleVersions';
-import type { CommonModuleFlagsRead, CompactIssue, RequestSource, Resource, RuleBinding, TargetData, WorkerPair } from '../core/requests/targetData';
+import type { CommonModuleFlagsRead, CompactIssue, RequestSource, Resource, RuleRef, TargetData, WorkerPair } from '../core/requests/targetData';
 
-export function errorStatus(code: string): PairStatus {
-	switch (code) {
-		case 'cancelled': return 'cancelled';
-		case 'unsupportedSource': return 'unsupported';
-		case 'dirtySource': case 'staleSource': return 'stale';
-		default: return 'error';
-	}
-}
 function input<T>(prefetched: Resource<T> | undefined, read: () => Promise<T>): Promise<T> {
 	if (!prefetched) { return read().then(freezeSnapshot); }
 	return prefetched.ok ? Promise.resolve(prefetched.value) :
 		Promise.reject(new SourceDataError(prefetched.code, prefetched.message));
 }
 
-type SelectedRule = RuleBinding & { settings: EffectiveRuleSettings };
+type SelectedRule = Pick<RuleRef, 'id' | 'definitionRevision'> & { settings: EffectiveRuleSettings };
 type TargetArgs<T extends SelectedRule> = [data: TargetData, rules: readonly T[],
 	load: (ref: T) => RuleDefinition, token: vscode.CancellationToken,
 	ruleToken: (id: string) => vscode.CancellationToken, source: RequestSource];
 const unsupportedQuery = 'Анализ запросов доступен только для модуля BSL.';
 
-/** The same ordered runner is used inside Worker isolates and for compatible host-only rules. */
 export function runTarget<T extends SelectedRule>(...args: TargetArgs<T>): Promise<WorkerPair[]>;
 export function runTarget<T extends SelectedRule>(...args: [...TargetArgs<T>, 'compact']): Promise<WorkerPair<CompactIssue>[]>;
 export async function runTarget<T extends SelectedRule>(data: TargetData, rules: readonly T[],
@@ -161,7 +151,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				if (target.sourceKind !== 'bsl') {
 					throw new SourceDataError('unsupportedSource', 'Анализ BSL доступен только для модуля.');
 				}
-				if (requiresWorker(ref.kind === 'host')) {
+				if (requiresWorker()) {
 					return freezeSnapshot({ status: 'skipped' as const, section: selection.section, reason: 'worker-required' as const });
 				}
 				layoutAnalysis ??= targetBslLayout(assertTargetActive);
@@ -299,7 +289,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					if (target.sourceKind !== 'bsl' && target.sourceKind !== 'form') {
 						throw new SourceDataError('unsupportedSource', 'Анализ вызовов доступен только для формы или модуля BSL.');
 					}
-					if (requiresWorker(ref.kind === 'host')) { return freezeSnapshot({ status: 'skipped', reason: 'worker-required' } as const); }
+					if (requiresWorker()) { return freezeSnapshot({ status: 'skipped', reason: 'worker-required' } as const); }
 					const form = target.form;
 					if (target.sourceKind === 'bsl' ? moduleInfo().kind === 'form' : !form) {
 						return freezeSnapshot({ status: 'skipped', reason: 'not-applicable' } as const);
@@ -318,7 +308,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				})()),
 				analyzeBslFlow: input => track((async ():Promise<BslFlowResult> => {
 					assertActive(); const s=normalizeBslFlowSelection(input), section=s.section, form=target.form;
-					if (requiresWorker(ref.kind === 'host')) { return freezeSnapshot({status:'skipped',section,reason:'worker-required'} as const); }
+					if (requiresWorker()) { return freezeSnapshot({status:'skipped',section,reason:'worker-required'} as const); }
 					if (target.sourceKind!=='bsl' && (s.section!=='calls' || target.sourceKind!=='form' || !form) ||
 						s.section==='calls' && target.sourceKind==='bsl' && moduleInfo().kind==='form') { return freezeSnapshot({status:'skipped',section,reason:'not-applicable'} as const); }
 					const uri=form?.moduleUri??targetUri;
@@ -347,7 +337,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					if (target.sourceKind !== 'bsl') {
 						throw new SourceDataError('unsupportedSource', 'Анализ BSL доступен только для модуля.');
 					}
-					if (requiresWorker(ref.kind === 'host')) {
+					if (requiresWorker()) {
 						return freezeSnapshot({ status:'skipped' as const, section:selection.section, reason:'worker-required' });
 					}
 					const empty = emptyNames(selection);
@@ -364,7 +354,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				analyzeWords: words => track((async () => {
 					assertActive();
 					const input = normalizeWords(words);
-					if (requiresWorker(ref.kind === 'host')) {
+					if (requiresWorker()) {
 						return freezeSnapshot({ status:'skipped' as const, reason:'worker-required' });
 					}
 					const result = await targetWords(input, assertActive);

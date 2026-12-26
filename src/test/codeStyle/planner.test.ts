@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import { sourceCalls } from './sourceCalls';
 import { inventoryChange } from '../../features/codeStyle/sources/project/metadataFilePaths';
 import * as assert from 'node:assert';
@@ -63,7 +64,7 @@ suite('Code Style: Planner', () => {
 		});
 		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);
 		settings.safeRead = root => ({ ...safeRead(root), disabledSources, checkMode: e.store.checkScope(e.project.key).mode });
-		planner = new subject.ScanPlanner(rules, sources, settings, new CodeStyleEngine(), e.store);
+		planner = new subject.ScanPlanner(rules, sources, settings, callbackEngine(), e.store);
 	});
 	teardown(async () => { planner.dispose(); await e.cleanup(); });
 
@@ -143,12 +144,12 @@ suite('Code Style: Planner', () => {
 				assert.deepEqual(facts, [true, true, false, true, true, false, true, 'default', true, 'default']);
 				return [];
 			} });
-			const { pairs: [pair] } = await new CodeStyleEngine().checkTarget(e.project, role, provider, [probe],
+			const { pairs: [pair] } = await callbackEngine().checkTarget(e.project, role, provider, [probe],
 				{ [probe.id]: { ...effective, area: 'metadata' } }, token, () => 0);
 			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
 			const { rule: deletion } = exportedRule(createRequire(__filename)(fixturePath('../../../user-rules/right-delete.js')));
 			const check = async () => {
-				const { pairs: [audit] } = await new CodeStyleEngine().checkTarget(e.project, role, provider, [deletion],
+				const { pairs: [audit] } = await callbackEngine().checkTarget(e.project, role, provider, [deletion],
 					{ [deletion.id]: { ...effective, options: { excludeRoleNamePattern: '', excludeObjectNamePattern: '' } } }, token, () => 0);
 				assert.equal(audit.status, 'completed', JSON.stringify(audit.error));
 				return audit;
@@ -556,7 +557,7 @@ suite('Code Style: Planner', () => {
 		} finally { queue.ready = ready; available.mock.restore(); execute.mock.restore(); await subject.dispose(); }
 	});
 
-	function configuredPlanner(maxConcurrency: number, engine = new CodeStyleEngine()): ScanPlanner {
+	function configuredPlanner(maxConcurrency: number, engine = callbackEngine()): ScanPlanner {
 		const settings = new SettingsProvider(rules);
 		settings.safeRead = root => ({ settings: { ...settings.read(root), maxConcurrency } });
 		return new (planner.constructor as typeof ScanPlanner)(rules, sources, settings, engine, e.store);
@@ -1058,81 +1059,77 @@ suite('Code Style: Planner', () => {
 		});
 	}
 
-	function addScript(script: string, worker: boolean) {
+	function addScript(script: string) {
 		const { rule } = exportedRule(createRequire(__filename)(script));
-		rules.addUserRules([rule], worker ? new Map([[rule.id, {
+		rules.addUserRules([rule], new Map([[rule.id, {
 			kind: 'module', path: script, fingerprint: fingerprint(script),
-		}]]) : undefined);
+		}]]));
 	}
 
 	for (const format of ['designer', 'edt'] as const) {
-		for (const worker of [false, true]) {
-			const ids = ['bsp-user-messages', 'bsp-predefined-values'];
-			const addBsp = () => ids.forEach(id => addScript(fixturePath('../../../user-rules', id + '.js'), worker));
-			test('ID-051: флаги заимствованного модуля, ' + format + (worker ? ', Worker' : ', Host'), async function () {
-				const jar = process.env.MD_SPARROW_JAR;
-				if (!jar) { this.skip(); }
-				this.timeout(60_000);
-				addBsp();
-				const probe = rule('probe', { minPlatformToolsVersion: '0.9.40-rev9', requires: ['readCommonModuleFlags'] });
-				addScript(await e.write('probe.cjs', `module.exports = { ...${JSON.stringify(probe)},
-					async check(ctx) {
-						const flags = await ctx.readCommonModuleFlags();
-						return [{ message: JSON.stringify(flags ?? null), location: { uri: ctx.target.uri, range: ${JSON.stringify(e.issue().location.range)} } }];
-					}
-				};`), worker);
-				const subject = workerPlanner();
-				try {
-					const all = [...ids, probe.id];
-					await checkAdoptedFlags(e, format, jar, sources, all, () => subject.scan(all));
-				} finally { await subject.dispose(); }
-			});
+		const ids = ['bsp-user-messages', 'bsp-predefined-values'];
+		const addBsp = () => ids.forEach(id => addScript(fixturePath('../../../user-rules', id + '.js')));
+		test('ID-051: флаги заимствованного модуля, ' + format, async function () {
+			const jar = process.env.MD_SPARROW_JAR;
+			if (!jar) { this.skip(); }
+			this.timeout(60_000);
+			addBsp();
+			const probe = rule('probe', { minPlatformToolsVersion: '0.9.40-rev9', requires: ['readCommonModuleFlags'] });
+			addScript(await e.write('probe.cjs', `module.exports = { ...${JSON.stringify(probe)},
+				async check(ctx) {
+					const flags = await ctx.readCommonModuleFlags();
+					return [{ message: JSON.stringify(flags ?? null), location: { uri: ctx.target.uri, range: ${JSON.stringify(e.issue().location.range)} } }];
+				}
+			};`));
+			const subject = workerPlanner();
+			try {
+				const all = [...ids, probe.id];
+				await checkAdoptedFlags(e, format, jar, sources, all, () => subject.scan(all));
+			} finally { await subject.dispose(); }
+		});
 
-			test('ID-041-01-0001: появление описания общего модуля, ' + format + (worker ? ', Worker' : ', Host'), async () => {
-				const edt = format === 'edt';
-				const configuration = { ...e.project.layout.configuration!, format };
-				e.project = { ...e.project, layout: { ...e.project.layout, configuration } };
-				addBsp();
-				const provider = sources.get('bsl')!;
-				provider.readCommonModuleFlags = readClientFlags;
-				const subject = workerPlanner();
-				try {
-					const calls = ['Message("hello");', 'PredefinedValue("Catalog.X.Default");'];
-					const flag = '<ClientManagedApplication>true</ClientManagedApplication>';
-					const xml = '<CommonModule>' + (edt ? flag : '<Properties>' + flag + '</Properties>') + '</CommonModule>';
-					for (const count of [0, 1, 2]) {
-						const name = 'Late' + count;
-						const base = (edt ? 'src/' : '') + 'CommonModules/' + name;
-						const file = await e.write(base + (edt ? '/Module.bsl' : '/Ext/Module.bsl'), calls.slice(0, count).join('\n') || 'X = 1;');
-						const descriptor = base + (edt ? '/' + name + '.mdo' : '.xml');
-						const uri = projects.fileUri(path.join(e.dir, descriptor));
-						e.target = { ...e.target, uri: projects.fileUri(file) };
-						const before = await subject.scan(ids);
-						assert.deepStrictEqual(before.pairs.map(pair => pair.status), ['completed', 'completed'], JSON.stringify(before.errors));
-						assert.strictEqual(e.store.getIssues().length, count ? 1 : 0);
-						assert.equal(before.pairs.filter(pair => pair.unchecked?.some(reason => reason.code === 'common-module-flags')).length, count);
-						assert.strictEqual(e.store.tracksUri(uri), count > 0);
-						assert.strictEqual(e.store.knownSourceVersion(uri), undefined);
-						await e.write(descriptor, xml);
-						assert.deepStrictEqual(e.store.invalidateUri(uri).map(pair => pair.ruleId).sort(), ids.slice(0, count).sort());
-						assert.deepStrictEqual(e.store.getIssues(), []);
-					}
-					const fresh = await subject.scan(ids);
-					assert.deepStrictEqual(fresh.pairs.map(pair => pair.issues), [1, 1], JSON.stringify(fresh.errors));
-					const issues = e.store.getIssues();
-					assert.deepEqual(issues.map(issue => issue.ruleId).sort(), ['bsp-predefined-values', 'bsp-user-messages']);
-					assert.ok(issues.every(issue => issue.message.includes('Клиент')));
-				} finally { await subject.dispose(); }
-			});
-		}
+		test('ID-041-01-0001: появление описания общего модуля, ' + format, async () => {
+			const edt = format === 'edt';
+			const configuration = { ...e.project.layout.configuration!, format };
+			e.project = { ...e.project, layout: { ...e.project.layout, configuration } };
+			addBsp();
+			const provider = sources.get('bsl')!;
+			provider.readCommonModuleFlags = readClientFlags;
+			const subject = workerPlanner();
+			try {
+				const calls = ['Message("hello");', 'PredefinedValue("Catalog.X.Default");'];
+				const flag = '<ClientManagedApplication>true</ClientManagedApplication>';
+				const xml = '<CommonModule>' + (edt ? flag : '<Properties>' + flag + '</Properties>') + '</CommonModule>';
+				for (const count of [0, 1, 2]) {
+					const name = 'Late' + count;
+					const base = (edt ? 'src/' : '') + 'CommonModules/' + name;
+					const file = await e.write(base + (edt ? '/Module.bsl' : '/Ext/Module.bsl'), calls.slice(0, count).join('\n') || 'X = 1;');
+					const descriptor = base + (edt ? '/' + name + '.mdo' : '.xml');
+					const uri = projects.fileUri(path.join(e.dir, descriptor));
+					e.target = { ...e.target, uri: projects.fileUri(file) };
+					const before = await subject.scan(ids);
+					assert.deepStrictEqual(before.pairs.map(pair => pair.status), ['completed', 'completed'], JSON.stringify(before.errors));
+					assert.strictEqual(e.store.getIssues().length, count ? 1 : 0);
+					assert.equal(before.pairs.filter(pair => pair.unchecked?.some(reason => reason.code === 'common-module-flags')).length, count);
+					assert.strictEqual(e.store.tracksUri(uri), count > 0);
+					assert.strictEqual(e.store.knownSourceVersion(uri), undefined);
+					await e.write(descriptor, xml);
+					assert.deepStrictEqual(e.store.invalidateUri(uri).map(pair => pair.ruleId).sort(), ids.slice(0, count).sort());
+					assert.deepStrictEqual(e.store.getIssues(), []);
+				}
+				const fresh = await subject.scan(ids);
+				assert.deepStrictEqual(fresh.pairs.map(pair => pair.issues), [1, 1], JSON.stringify(fresh.errors));
+				const issues = e.store.getIssues();
+				assert.deepEqual(issues.map(issue => issue.ruleId).sort(), ['bsp-predefined-values', 'bsp-user-messages']);
+				assert.ok(issues.every(issue => issue.message.includes('Клиент')));
+			} finally { await subject.dispose(); }
+		});
 	}
 
 	test('ID-013-08-0020: предикаты и отмена дают полный пакет вместе с одной worker-парой', async () => {
-		rules.addUserRules([
-			rule('skip', { prefetch: ['target'], supportsTarget: () => false }),
-			rule('broken', { prefetch: ['target'], supportsTarget: () => { throw Error('predicate'); } }),
-			rule('stopped', { prefetch: ['target'] }),
-		]);
+		await workerRule('skip', 'return [];', ['target'], () => false);
+		await workerRule('broken', 'return [];', ['target'], () => { throw Error('predicate'); });
+		await workerRule('stopped', 'return [];', ['target']);
 		let reads = 0;
 		sources.get('bsl')!.read = async () => { reads++; throw Error('unexpected read'); };
 		await workerRule('worker', "if (!require('node:worker_threads').threadId) throw Error('host'); return [];");
@@ -1167,20 +1164,21 @@ suite('Code Style: Planner', () => {
 			assert.strictEqual(decode.mock.callCount(), 1);
 		} finally { resume.resolve(); cancel.dispose(); decode.mock.restore(); await subject.dispose(); }
 	});
-	test('Отмена единственного host-правила во время prefetch оставляет соседнюю проверку в Worker', async () => {
-		rules.addUserRules([rule('host-rule')]);
+	test('Отмена одного правила во время prefetch оставляет соседнюю проверку в Worker', async () => {
+		await workerRule('first-rule', 'return [];');
 		await workerRule('worker-rule', "if (!require('node:worker_threads').threadId) throw Error('host'); return [];", ['target']);
 		const provider = sources.get('bsl')!, read = provider.read.bind(provider);
+		Object.defineProperty(provider, 'prepareWorkerBslRead', { value: undefined });
 		const entered = deferred<void>(), resume = deferred<void>(), cancel = new vscode.CancellationTokenSource();
 		provider.read = async (...args) => { entered.resolve(); await resume.promise; return read(...args); };
 		const subject = workerPlanner();
 		try {
-			const scan = subject.scan(['host-rule', 'worker-rule'], id => id === 'host-rule' ? cancel.token : token);
+			const scan = subject.scan(['first-rule', 'worker-rule'], id => id === 'first-rule' ? cancel.token : token);
 			await Promise.race([entered.promise, scan.then(result => assert.fail(JSON.stringify(result.errors)))]);
 			cancel.cancel();
 			resume.resolve();
 			assert.deepStrictEqual((await scan).pairs.map(p => [p.ruleId, p.status]),
-				[['host-rule', 'cancelled'], ['worker-rule', 'completed']]);
+				[['first-rule', 'cancelled'], ['worker-rule', 'completed']]);
 		} finally { resume.resolve(); cancel.dispose(); await subject.dispose(); }
 	});
 	test('Произвольное исключение одного скрипта сохраняет результат соседнего правила', async () => {
@@ -1485,7 +1483,7 @@ suite('Code Style: Planner', () => {
 			const targets = Array.from({ length: count }, (_, i) => ({ ...e.target, targetKey: e.target.targetKey + '-' + i }));
 			const checked: string[] = [];
 			let advances = 0, pending = 0, peak = 0, terminals = 0;
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			const metadata = deferred<void>(), started = deferred<void>();
 			const check = engine.checkTarget.bind(engine);
 			engine.checkTarget = async (...args) => {
@@ -1541,27 +1539,40 @@ suite('Code Style: Planner', () => {
 	}
 	test('BSL batch retry keeps only current source generations and versions', () => checkBatchRetry(planner));
 	test('#80: dispatched retry preserves unaffected results and rejects stale versions', async () => {
-		const { subject, dispose } = workerPlanner(8, true, true);
-		try { await checkBatchRetry(subject); }
+		const { subject, pool, dispose } = workerPlanner(8, true, true);
+		try { await checkBatchRetry(subject, pool); }
 		finally { await dispose(); }
 	});
-	async function checkBatchRetry(subject: ScanPlanner) {
+	async function checkBatchRetry(subject: ScanPlanner, pool?: WorkerPool) {
 		const nested = await nestedModule(), healthy = extraRoot('Other');
 		await e.write('Other/Module.bsl');
 		const changed = await e.write('Change.bsl'), gone = await e.write('Gone.bsl');
 		const entered = deferred<void>(), release = deferred<void>();
 		const visits: string[] = [];
-		rules.register(rule('hold', { check: async ({ target }) => {
+		const visit = async (target: typeof e.target) => {
 			visits.push(target.uri);
 			if (target.sourceKey === nested.sourceKey) { entered.resolve(); await release.promise; }
-			return [{ message: 'seen', location: { ...e.issue().location, uri: target.uri } }];
-		} }));
+		};
+		if (pool) {
+			await workerRule('hold', `return [{ message: 'seen', location: { uri: ctx.target.uri,
+				range: ${JSON.stringify(e.issue().location.range)} } }];`);
+			const submit = pool.submit.bind(pool);
+			pool.submit = async (task, ...args) => {
+				await visit(task.target);
+				return submit(task, ...args);
+			};
+		} else {
+			rules.register(rule('hold', { check: async ({ target }) => {
+				await visit(target);
+				return [{ message: 'seen', location: { ...e.issue().location, uri: target.uri } }];
+			} }));
+		}
 		const reconcile = mock.method(e.store, 'reconcileFull');
 		const batches = mock.method(bsl(), 'enumerateBatches');
 		beforeBatch(2, async () => { await release.promise; });
 		const run = subject.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['hold'] }, 'retry', 1, token);
 		try {
-			await entered.promise;
+			await Promise.race([entered.promise, run.then(result => assert.fail(JSON.stringify(result.errors)))]);
 			select([nested.sourceKey]);
 			select([]);
 			await writeFile(changed, 'v2');
@@ -1574,7 +1585,7 @@ suite('Code Style: Planner', () => {
 			assert.deepEqual(reconcile.mock.calls.map(call => call.arguments[0].sourceKeys), [[healthy]]);
 			assert.equal(e.store.getIssues({ sourceKey: nested.sourceKey }).length, 0);
 			assert.equal(visits.filter(uri => uri === e.target.uri).length, 1);
-			assert.equal(result.pairs.filter(pair => pair.targetKey === e.target.targetKey).length, 1);
+			assert.deepEqual(result.pairs.filter(pair => pair.targetKey === e.target.targetKey).map(pair => pair.status), ['completed']);
 			assert.equal(new Set(visits).size, visits.length);
 		} finally { release.resolve(); await run; }
 	}
@@ -1989,7 +2000,7 @@ suite('Code Style: Planner', () => {
 		assert.ok(single.selectedRules?.some(rule => rule.id === 'issue-metadata'));
 		assert.deepEqual(single.actualTargets, scope.targetKeys);
 		const mixed = await planner.scan({ ...scope, targetKeys: [...scope.targetKeys, xml.targetKey, 'invalid'] }, 'mixed', 2, token);
-		assert.deepEqual(new Set(mixed.actualTargets), new Set([e.target.targetKey, xml.targetKey]));
+		assert.deepEqual(mixed.actualTargets, [e.target.targetKey, xml.targetKey].sort());
 		assert.deepEqual(mixed.errors.map(item => item.code), ['unknownTarget']);
 		broken = true;
 		const failed = await planner.scan(scope, 'broken', 3, token);
@@ -2267,7 +2278,7 @@ suite('Code Style: Planner', () => {
 		const targets = Array.from({ length: 1000 }, (_, i) => ({ ...e.target, targetKey: e.target.targetKey + '-' + i }));
 		sources = new SourceRegistry();
 		sources.register({ kind: 'bsl', enumerate: async () => inventory(targets), read: async () => assert.fail() });
-		const engine = new CodeStyleEngine();
+		const engine = callbackEngine();
 		let checks = 0, checksAtYield = -1;
 		const yielded = deferred<void>();
 		engine.checkTarget = async (_project, target, _provider, rules) => {
@@ -2564,7 +2575,7 @@ suite('Code Style: Planner', () => {
 		const original = settings.read.bind(settings);
 		let concurrency = 2;
 		settings.safeRead = root => ({ settings: { ...original(root), maxConcurrency: concurrency } });
-		const controlled = new (planner.constructor as typeof ScanPlanner)(controlledRules, sources, settings, new CodeStyleEngine(), e.store);
+		const controlled = new (planner.constructor as typeof ScanPlanner)(controlledRules, sources, settings, callbackEngine(), e.store);
 		const pending = controlled.scan({ projectRoot: e.root, mode: 'full' }, 'concurrency', 1, token);
 		await twoStarted.promise;
 		assert.strictEqual(gates.size, 2);
@@ -2624,7 +2635,7 @@ suite('Code Style: Planner', () => {
 		}
 		const settings = new SettingsProvider(controlled);
 		settings.safeRead = (root) => ({ settings: { ...settings.read(root), maxConcurrency: 1 } });
-		const shared = new (planner.constructor as typeof ScanPlanner)(controlled, sources, settings, new CodeStyleEngine(), e.store);
+		const shared = new (planner.constructor as typeof ScanPlanner)(controlled, sources, settings, callbackEngine(), e.store);
 		const full = shared.scan({ projectRoot: e.root, mode: 'full', ruleIds: ['test-full'] }, 'full-1', 1, token);
 		await started.promise;
 		const partial = shared.scan({ projectRoot: e.root, mode: 'partial', files: [e.target.uri], ruleIds: ['test-file'] }, 'partial-2', 2, token);
@@ -2668,7 +2679,7 @@ suite('Code Style: Planner', () => {
 		const saved = { 'test-a': { options: { limit: null } }, 'test-b': { options: { limit: 2 } } };
 		settings.safeRead = root => read(root, { get: (key: string, fallback: unknown) =>
 			key === 'codeStyle.projectRules' ? { [e.project.key]: saved } : fallback } as vscode.WorkspaceConfiguration);
-		const controlled = new (planner.constructor as typeof ScanPlanner)(registry, sources, settings, new CodeStyleEngine(), e.store);
+		const controlled = new (planner.constructor as typeof ScanPlanner)(registry, sources, settings, callbackEngine(), e.store);
 		const all = await controlled.scan({ projectRoot: e.root, mode: 'full' }, 'settings-1', 1, token);
 		assert.strictEqual(all.status, 'partial');
 		assert.deepStrictEqual(all.errors.map((error) => [error.ruleId, error.code]), [['test-a', 'invalidSettings']]);

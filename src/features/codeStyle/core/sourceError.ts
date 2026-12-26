@@ -1,4 +1,5 @@
 import { inspect } from 'node:util';
+import type { PairStatus } from './types';
 
 /** Source read failures must not become ordinary rule failures. */
 export class SourceDataError extends Error {
@@ -22,4 +23,13 @@ export function sourceError(error: unknown, code = 'sourceReadFailed'): SourceDa
 	const message = error instanceof Error ? error.message : typeof error === 'string' ? error :
 		inspect(error, { depth: 0, customInspect: false });
 	return new SourceDataError(code, message);
+}
+
+export function errorStatus(code: string): PairStatus {
+	switch (code) {
+		case 'cancelled': return 'cancelled';
+		case 'unsupportedSource': return 'unsupported';
+		case 'dirtySource': case 'staleSource': return 'stale';
+		default: return 'error';
+	}
 }

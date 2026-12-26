@@ -101,7 +101,7 @@ suite('Task 107: quality pass through Data, Compute, Store and listIssues', () =
 			const data = new DataSession(operation, e.project, provider, config, generation, async () => {});
 			try {
 				let payload: Payload | undefined;
-				const prepared = await data.prepare({ type: 'prepare', operation, refs, hostIndices: [] }, loader, value => { payload = structuredClone(value); });
+				const prepared = await data.prepare({ type: 'prepare', operation, refs }, loader, value => { payload = structuredClone(value); });
 				assert.deepEqual(prepared.excluded, []);
 				assert.ok(payload);
 				const pairs = await runTarget(payload.task, refs, r => loader.load(r), token, () => token, async (id, request) =>

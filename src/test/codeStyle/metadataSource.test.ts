@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import { TargetSources } from '../../features/codeStyle/execution/targetSources';
 import { sourceCalls } from './sourceCalls';
@@ -118,7 +119,7 @@ suite('Code Style: метаданные', () => {
 	let h: Awaited<ReturnType<typeof isolatedProvider>>;
 	setup(async () => { e = await environment(); h = await isolatedProvider(e); await e.write('CommonModules/Test.xml', '<object/>'); });
 	teardown(async () => { h?.provider.reads.dispose(); await e.cleanup(); });
-	test('API 2: Host и Worker подтверждают отсутствие и общий список только фактическим читателям', async function () {
+	test('API 2: Локальный стенд и Worker подтверждают отсутствие и общий список только фактическим читателям', async function () {
 		this.timeout(15000);
 		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), 1);
 		const uri = identity.canonicalFileUri(projects.fileUri(path.join(e.dir, 'Catalogs', 'Cars.xml')));
@@ -148,7 +149,7 @@ suite('Code Style: метаданные', () => {
 			{ id, kind: 'module' as const, definitionRevision: 1, path: file, fingerprint: fingerprint(file) }]));
 		const settings = Object.fromEntries(scripts.map(({ id }) => [id, effective]));
 		e.store.setRuleRevisions(e.project.key, Object.fromEntries(scripts.map(({ id }) => [id, 'r1'])));
-		const engine = new CodeStyleEngine();
+		const engine = callbackEngine();
 		try {
 			await pool.start();
 			for (const worker of [false, true]) {
@@ -209,26 +210,37 @@ suite('Code Style: метаданные', () => {
 		};
 		const rules = ['mixed', 'modules', 'empty', 'copy'].map(id => rule(id, {
 			requires: ['metadata.list', 'readRelated'], minPlatformToolsVersion: '0.9.40-rev9',
-			check: async ctx => {
-				const modules = id === 'mixed' || id === 'modules';
-				const list = await ctx.metadata.list(modules ? 'CommonModule' : 'Document');
-				assert.ok(list.status === 'ready' && list.complete && list.objects.length === Number(modules));
-				if (id === 'mixed') { await ctx.readRelated(root); }
-				return [{ message: id, location: e.issue().location }];
-			},
 		}));
+		const bindings = new Map<string, import('../../features/codeStyle/core/requests/targetData').RuleBinding>();
+		for (const definition of rules) {
+			const { id } = definition;
+			const file = await e.write(id + '.cjs', `module.exports = { ...${JSON.stringify(definition)},
+				async check(ctx) {
+					const id = ${JSON.stringify(id)};
+					const modules = id === 'mixed' || id === 'modules';
+					const list = await ctx.metadata.list(modules ? 'CommonModule' : 'Document');
+					if (list.status !== 'ready' || !list.complete || list.objects.length !== Number(modules)) {
+						throw Error('Unexpected metadata list');
+					}
+					if (id === 'mixed') { await ctx.readRelated(${JSON.stringify(root)}); }
+					return [{ message: id, location: ${JSON.stringify(e.issue().location)} }];
+				}
+			};`);
+			bindings.set(id, { id, kind: 'module', definitionRevision: 1, path: file, fingerprint: fingerprint(file) });
+		}
 		const settings = Object.fromEntries(rules.map(r => [r.id, effective]));
 		store.setRuleRevisions(project.key, Object.fromEntries(rules.map(r => [r.id, 'r1'])));
 		store.publishInputChanges(change => data.changed(change));
 		const check = (operationId: number, generation = 0) => new CodeStyleEngine().checkTarget(project, target,
 			new BslSourceProvider(), rules, settings, token, uri => uri === root ? generation : 0, undefined, undefined,
-			{ runId: 'root', operationId, pool, bindings: new Map(), dispatch: (_, run) => run() });
+			{ runId: 'root', operationId, pool, bindings, dispatch: (_, run) => run() });
 		try {
 			await seed();
 			data.project(project);
 			data.send({ type: 'environment', key: project.key, value: { runtime, stamp: 1, support: true, storage: e.root } });
 			const { pairs } = await check(1);
-			assert.deepStrictEqual(pairs.map(p => p.error), rules.map(() => undefined));
+			assert.deepStrictEqual(pairs.map(p => [p.ruleId, p.status, p.error]),
+				rules.map(r => r.id).sort().map(id => [id, 'completed', undefined]));
 			for (const { ruleId, dependencies, projections, issues } of pairs) {
 				assert.strictEqual(dependencies.length, 1);
 				assert.strictEqual(dependencies[0].usages?.some(u => u.reason === 'direct'), ruleId === 'mixed');
@@ -519,7 +531,7 @@ suite('Code Style: метаданные', () => {
 			assert.ok(all.targets.find(item => item.metadata?.objectFile === second)?.metadata?.targetVersion);
 			assert.ok(all.targets.every(item => item.metadata?.configurationFile === config && item.metadata.configurationVersion));
 			const reader = rule('reader', { check: async ctx => { await ctx.readRelated(projects.fileUri(second)); return []; } });
-			const result = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(h.provider),
+			const result = await callbackEngine().checkTarget(e.project, e.target, new BslSourceProvider(h.provider),
 				[reader], { reader: effective }, token, () => 0);
 			assert.equal(result.pairs[0].status, 'completed', JSON.stringify(result));
 			assert.deepStrictEqual(result.pairs[0].dependencies.map(dep => dep.uri), [identity.canonicalFileUri(projects.fileUri(second))]);
@@ -772,7 +784,7 @@ suite('Code Style: метаданные', () => {
 	test('0027: supportsTarget и descriptor-only правило не запускают runtime', async () => {
 		const target = (await h.provider.enumerate(e.project, {}, token)).targets[0];
 		const rules = [rule('test-a', { sourceKinds: ['metadata'], supportsTarget: () => false, check: () => assert.fail('Неподходящее правило вызвано') }), rule('test-b', { sourceKinds: ['metadata'] })];
-		const result = await new CodeStyleEngine().checkTarget(e.project, target, h.provider, rules, { 'test-a': effective, 'test-b': effective }, token, () => 0);
+		const result = await callbackEngine().checkTarget(e.project, target, h.provider, rules, { 'test-a': effective, 'test-b': effective }, token, () => 0);
 		assert.deepStrictEqual(result.pairs.map(p => p.status), ['skipped', 'completed']);
 		assert.strictEqual(h.runtimeCalls(), 0);
 		assert.deepStrictEqual(h.calls, []);
@@ -783,7 +795,7 @@ suite('Code Style: метаданные', () => {
 			await ctx.analyzeBsl();
 			return [];
 		} });
-		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, target, h.provider, [definition],
+		const { pairs } = await callbackEngine().checkTarget(e.project, target, h.provider, [definition],
 			{ 'test-a': effective }, token, () => 0);
 		assert.strictEqual(pairs[0].status, 'unsupported');
 		assert.strictEqual(pairs[0].error?.code, 'unsupportedSource');
@@ -943,7 +955,7 @@ suite('Code Style: метаданные', () => {
 		assert.ok(targets.some(t => t.objectBelonging === 'Own'));
 		const configuration: ConfigurationProperties = { scriptVariant: 'Russian', usePurposes: ['PersonalComputer'] };
 		h.setRead(async () => ({ exitCode: 0, stdout: JSON.stringify({ name: 'Test', version: '', ...configuration }), stderr: '' }));
-		const engine = new CodeStyleEngine(), cache = createConfigurationCache();
+		const engine = callbackEngine(), cache = createConfigurationCache();
 		const definition = rule('test-a', { sourceKinds: ['metadata'], check: async context => {
 			const properties = await context.readConfiguration();
 			assert.deepStrictEqual(properties, configuration);
@@ -977,7 +989,7 @@ suite('Code Style: метаданные', () => {
 		const target = (await h.provider.enumerate(e.project, {}, token)).targets.find((item) => !item.isSourceRoot)!;
 		let calls = 0;
 		const definition = rule('test-a', { sourceKinds: ['metadata'], supportsTarget: () => { calls++; return false; } });
-		const engine = new CodeStyleEngine();
+		const engine = callbackEngine();
 		const result = await engine.checkTarget(e.project, target, h.provider, [definition], { 'test-a': effective }, token, () => 0);
 		assert.strictEqual(result.pairs[0].status, 'skipped');
 		assert.strictEqual(calls, 1);
@@ -994,7 +1006,7 @@ suite('Code Style: метаданные', () => {
 				if (skip) { await ctx.readRelated(related); return { status: 'skipped' }; }
 				return [{ message: 'Прежнее замечание', location: { ...e.issue().location, uri: target.uri } }];
 			} });
-			return (await new CodeStyleEngine().checkTarget(e.project, target, h.provider, [definition],
+			return (await callbackEngine().checkTarget(e.project, target, h.provider, [definition],
 				{ [ruleId]: effective }, token, uri => e.store.fileGeneration(uri))).pairs[0];
 		};
 		const previous = await check(false);
@@ -1021,7 +1033,7 @@ suite('Code Style: метаданные', () => {
 		try {
 			const rules = [rule('test-a', { sourceKinds: ['metadata'], supportsTarget: () => false }),
 				rule('test-b', { sourceKinds: ['metadata'], check: () => assert.fail('Нельзя проверять черновик') })];
-			const { pairs } = await new CodeStyleEngine().checkTarget(e.project, target, h.provider, rules,
+			const { pairs } = await callbackEngine().checkTarget(e.project, target, h.provider, rules,
 				{ 'test-a': effective, 'test-b': effective }, token, () => 0);
 			assert.deepStrictEqual(pairs.map(pair => pair.status), ['skipped', 'stale']);
 			const base = await e.ticket();

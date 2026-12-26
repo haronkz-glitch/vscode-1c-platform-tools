@@ -19,7 +19,6 @@ export function failure(reason: unknown, fallback?: string) {
 export class DataSession {
 	private readonly sources: TargetSources;
 	private readonly inputs: TargetInputs;
-	private readonly flags: Int32Array;
 	private readonly token: FlagToken;
 	private readonly tokens = new Map<string, FlagToken>();
 	private readonly pending = new Set<Promise<unknown>>();
@@ -27,10 +26,10 @@ export class DataSession {
 
 	constructor(readonly operation: Operation, private readonly project: ProjectRef, provider: Partial<SourceProvider>,
 		configurations: ConfigurationCache, generation: (uri: string) => number, observe: (uri: string) => Promise<void>) {
-		const { target, flags, rules, indices } = operation;
-		this.flags = new Int32Array(flags);
-		this.token = new FlagToken(this.flags);
-		rules.forEach(({ id }, i) => this.tokens.set(id, new FlagToken(this.flags, indices[i])));
+		const { target, rules, indices } = operation;
+		const flags = new Int32Array(operation.flags);
+		this.token = new FlagToken(flags);
+		rules.forEach(({ id }, i) => this.tokens.set(id, new FlagToken(flags, indices[i])));
 		this.inputs = new TargetInputs(project, target, generation, undefined, observe);
 		this.sources = new TargetSources(project, target, provider, this.inputs, configurations);
 	}
@@ -53,7 +52,7 @@ export class DataSession {
 	async prepare(command: Extract<Command, { type: 'prepare' }>, loader: WorkerRules, deliver: (payload: Payload) => void): Promise<Prepared> {
 		const { operationId, target, runId } = this.operation;
 		const result: Prepared = { operationId, targetKey: target.targetKey, rules: [], excluded: [],
-			sourceVersion: '', host: false, files: [], prefetched: [] };
+			sourceVersion: '', files: [], prefetched: [] };
 		const descriptor = freezeSnapshot(target);
 		const selected = new Map<Ref, readonly RuleInput[]>();
 		for (const ref of command.refs) {
@@ -74,11 +73,10 @@ export class DataSession {
 				}
 			}
 			result.rules = [...selected.keys()].map(allowed);
-			result.host = command.hostIndices.some(index => !Atomics.load(this.flags, index));
 		};
 		active();
 		for (const item of result.excluded) { this.tokens.delete(item.id); }
-		if (result.host || !selected.size) { return result; }
+		if (!selected.size) { return result; }
 		result.sourceVersion = await this.sources.initialVersion();
 		const prefetched = await this.sources.prefetch(new Set([...selected.values()].flat()), this.token, this.token);
 		active();

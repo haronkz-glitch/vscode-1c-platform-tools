@@ -1,9 +1,9 @@
+import { callbackEngine } from './callbackEngine';
 import { createHostCache } from '../../features/codeStyle/cache/hostCache';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { mock } from 'node:test';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { MetadataObjectIdentity, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
@@ -62,7 +62,7 @@ suite('Code Style #53: входящие связи на одной цели ро
 				path: files[i], fingerprint: fingerprint(files[i]) }]));
 			const options = Object.fromEntries(Object.entries(audit.options!).map(([key, option]) => [key, option.default]));
 			store.setRuleRevisions(project.key, { [audit.id]: 'r1', [probe.id]: 'r1' });
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			await pool.start();
 			let sequence = 0;
 			for (const worker of [false, true]) {

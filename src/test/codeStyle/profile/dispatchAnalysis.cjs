@@ -146,7 +146,7 @@ function operationStages(add, op) {
 	const task = op.task;
 	const reason = op.duplicate || task?.duplicate ? 'ambiguousIdentity' : op.workerOutcomeDetail === 'cancelled' ||
 		op.acceptEndDetail === 'cancelled' || op.prepareAbortDetail === 'cancelled' || (op.readyCancelled ?? null) !== null ||
-		(op.incomingCancelled ?? null) !== null ? 'cancelled' : op.prepareAbortDetail ?? ((op.hostExecution ?? null) !== null ? 'hostExecution' : 'missingBoundary');
+		(op.incomingCancelled ?? null) !== null ? 'cancelled' : op.prepareAbortDetail ?? 'missingBoundary';
 	const lifetime = [
 		['admitToPreparation', op.admit, op.prepareStart],
 		['preparation', op.prepareStart, op.preparedOnHost],

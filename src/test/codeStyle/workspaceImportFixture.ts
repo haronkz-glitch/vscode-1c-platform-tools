@@ -71,13 +71,14 @@ export async function withWorkspaceImport(project: Project, body: (session: Impo
 		const current = service = new CodeStyleService(ctx, pool, false);
 		await current['events']['projects'].ready;
 		const known = current['events'].knownProject(key)!;
-		known.watchers?.dispose();
 		const store = new UserRuleStorage(globalStorageUri), importer = loader = new UserRuleLoader(store, current);
 		assert.deepEqual(await importer.restore(), {loaded: 0, errors: []});
 		const importScripts = async (ids: string[]) => {
 			for (const id of ids) {
 				assert.equal(current.userRuleImportTarget(id), undefined);
 				assert.equal((await importer.importScript(userScript(id))).status, 'added');
+				// Registration enables native watchers. These fixtures deliver file events explicitly.
+				known.watchers?.dispose();
 			}
 			assert.deepEqual(current.listRules().filter(r => ids.includes(r.id)).map(r => r.origin), ids.map(() => 'user'));
 		};
@@ -99,7 +100,7 @@ export async function withWorkspaceImport(project: Project, body: (session: Impo
 			},
 			() => restoreRuntime?.(), () => settings?.restore(), () => hooks.afterSettings?.(),
 			() => storage ? fs.rm(storage, {recursive: true, force: true}) : undefined,
-			() => owned && root ? fs.rm(root, {recursive: true, force: true}) : undefined,
+			() => owned && root ? fs.rm(root, {recursive: true, force: true, maxRetries: 3}) : undefined,
 		]);
 	}
 }

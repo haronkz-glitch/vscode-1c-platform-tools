@@ -91,7 +91,6 @@ module.exports = {
 			if (!current(target.sourceKey)) { P.op('prepareAbort', operationId, 'stale'); return []; }
 			const rules =`);
 		replace('if (rules.length === 0) { return []; }', "if (rules.length === 0) { P.op('prepareAbort', operationId, 'noRules'); return []; }");
-		replace('onHostExecution: () => { hostTargets++; }', "onHostExecution: () => { P.op('hostExecution', operationId); hostTargets++; }");
 		replace('return checkTarget(provider, target, linked, operationId, true);\n\t\t\t\t\t\t}',
 			`return checkTarget(provider, target, linked, operationId, true);
 						}

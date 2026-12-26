@@ -2,7 +2,7 @@ import type { InstallStore } from './storeProtocol';
 import type { MessagePort } from 'node:worker_threads';
 import type { SourceInventory, SourceSelection } from '../contracts/sourceProvider';
 import type { ProjectRef, TargetDescriptor } from '../contracts/targets';
-import type { ExecuteTarget, SourceRequest, SourceValue, WorkerPair } from '../core/requests/targetData';
+import type { ExecuteTarget, SourceRequest, WorkerPair } from '../core/requests/targetData';
 import type { Dependency, ListProjection } from '../contracts/inputs';
 import type { RetryInput } from '../core/store/contracts';
 import type { RuntimeDescription } from '../sources/metadata/dataReads';
@@ -17,7 +17,7 @@ export type ErrorInfo = { code: string; message: string };
 export type Operation = { operationId: number; runId: string; projectKey: string; target: TargetDescriptor;
 	rules: Allowed[]; flags: SharedArrayBuffer; indices: number[] };
 export type Prepared = { operationId: number; targetKey: string; rules: Allowed[];
-	excluded: { id: string; error?: ErrorInfo }[]; sourceVersion: string; host: boolean;
+	excluded: { id: string; error?: ErrorInfo }[]; sourceVersion: string;
 	files: (Dependency & { ruleIds: string[] })[]; prefetched: string[] };
 export type Usage = Pick<WorkerPair, 'ruleId' | 'definitionRevision' | 'settingsRevision' | 'status' |
 	'usedInputs' | 'usedRoleUris' | 'usedQueryReads' | 'usedMetadataReads' | 'usedCommonModuleFlags'>;
@@ -37,11 +37,9 @@ export type Slice = { version: string; complete: boolean; lists: Map<string, Lis
 export type Command =
 	| { type: 'enumerate'; key: string; sourceKind?: 'metadata' | 'form'; selection: Omit<SourceSelection, 'resolved' | 'allowsTarget'>; changes?: SourceSelection['changes'] }
 	| { type: 'slice'; key: string; sourceKey: string; revision: number; version?: string; kinds?: readonly string[] }
-	| { type: 'prepare'; operation: Operation; refs: Ref[]; hostIndices: number[] }
-	| { type: 'hostRead'; operation: Operation; ruleId: string; request: SourceRequest }
-	| { type: 'hostFinish'; operationId: number; pairs: Usage[] }
+	| { type: 'prepare'; operation: Operation; refs: Ref[] }
 	| { type: 'stop'; mode: 'drain' | 'now' };
-export type Response = SourceInventory | Slice | Prepared | Receipt | SourceValue | undefined;
+export type Response = SourceInventory | Slice | Prepared | undefined;
 export type ProjectScope = { stamp: number; directories: ReadonlySet<string>; revision: number };
 export type ProjectContext = ProjectScope & { project: ProjectRef };
 

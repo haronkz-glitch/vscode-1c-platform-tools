@@ -41,7 +41,7 @@ suite('Code Style: замена скрипта', () => {
 
 	const write = async (name: string, check: string, version = '1.0.0') => {
 		const uri = vscode.Uri.file(path.join(e.root, name + '.js'));
-		const definition = rule(id, { title: name, version, execution: 'host' });
+		const definition = rule(id, { title: name, version });
 		await fsp.writeFile(uri.fsPath, `module.exports = { ...${JSON.stringify(definition)}, check() { ${check} } };`);
 		return uri;
 	};
@@ -89,8 +89,8 @@ suite('Code Style: замена скрипта', () => {
 	test('ID-039-02-0004: подмена байтов до подтверждения не меняет рабочую копию и привязку', async () => {
 		const { current, candidate, oldBinding } = await install();
 		const bytes = await fsp.readFile(current.fsPath);
-		for (const execution of ['host', 'worker']) {
-			await fsp.appendFile(candidate.fsPath, `\nmodule.exports.execution = '${execution}';`);
+		for (const explicit of [false, true]) {
+			if (explicit) { await fsp.appendFile(candidate.fsPath, "\nmodule.exports.execution = 'worker';"); }
 			await assert.rejects(loader.importScript(candidate, async () => {
 				await fsp.appendFile(await pendingPath(), '\n// изменено после загрузки');
 				return true;

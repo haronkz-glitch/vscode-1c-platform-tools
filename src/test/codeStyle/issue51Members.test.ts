@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { queryModule, items, itemRef, partnerRef, balance } from './queryNameFixture';
@@ -11,7 +12,6 @@ import { serialize } from 'node:v8';
 import type { Worker } from 'node:worker_threads';
 import type { DeclaredMember } from '../../features/codeStyle/analysis/metadata/metadataMembers';
 import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { metadataMemberTransport, omittedKnownMembers } from '../../features/codeStyle/core/requests/metadataMemberTransport';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { SourceRequest } from '../../features/codeStyle/core/requests/targetData';
@@ -76,7 +76,7 @@ suite('Code Style #71: раскрытие DefinedType после запроса 
 		['query-composite-reference-field-coverage', 'ВЫБРАТЬ Н.Сосед1.ТолькоУКонтрагента ИЗ ' + items + ' КАК Н', 1],
 		['virtual-table-filters', 'ВЫБРАТЬ О.Номенклатура ИЗ ' + balance + '() КАК О ГДЕ О.Номенклатура ССЫЛКА ' + items, 1],
 	] as const) {
-		test(id + ' в Host и Worker', async function () {
+		test(id + ' на локальном стенде и в Worker', async function () {
 			await withMetadataEnvironment(this, 60_000, async (e, createPool) => {
 				const pool = createPool(1);
 				const { bsl, file, definition } = await queryDefinitionFixture(e, id === 'virtual-table-filters');
@@ -86,7 +86,7 @@ suite('Code Style #71: раскрытие DefinedType после запроса 
 				const script = fixturePath('../../../user-rules', id + '.js');
 				const check = requireFile(script) as RuleDefinition;
 				const bindings = new Map([[id, { id, kind: 'module' as const, definitionRevision: 1, path: script, fingerprint: fingerprint(script) }]]);
-				const engine = new CodeStyleEngine();
+				const engine = callbackEngine();
 				await pool.start();
 				const run = (worker: boolean) => engine.checkTarget(e.project, target, bsl, [check], { [id]: effective },
 					token, () => 0, undefined, undefined, worker ? { runId: id, bindings, pool, dispatch: (_token, start) => start() } : undefined);
@@ -142,7 +142,7 @@ suite('Code Style #51: выборка реквизитов', () => {
 			let revision = 0;
 			const metadata = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root), () => revision);
 			const bsl = new BslSourceProvider(metadata, metadata.queryMetadata);
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			const check = async (expected?: string) => {
 				const target = { ...e.target };
 				const read = (member: boolean) => metadata.queryMetadata.read(e.project, target, ['Catalog', 'Номенклатура'],
@@ -233,7 +233,7 @@ suite('Code Style #51: выборка реквизитов', () => {
 			const bsl = new BslSourceProvider(provider);
 			const { targets: [target] } = await bsl.enumerate(e.project, { files: [fileUri(file)] }, token);
 			assert.ok(target);
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			const path25 = fixturePath('..', '..', '..', 'user-rules', 'read-attributes-by-reference.js');
 			const script = requireFile(path25) as RuleDefinition;
 			const scripts = [rule, script];
@@ -403,7 +403,7 @@ suite('Code Style #51: выборка реквизитов', () => {
 		if (!jar) { this.skip(); }
 		this.timeout(120_000);
 		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), 1);
-		const engine = new CodeStyleEngine();
+		const engine = callbackEngine();
 		const bindings = new Map([[rule.id, {
 			id: rule.id, kind: 'module' as const, definitionRevision: 1, path: rulePath, fingerprint: fingerprint(rulePath),
 		}]]);

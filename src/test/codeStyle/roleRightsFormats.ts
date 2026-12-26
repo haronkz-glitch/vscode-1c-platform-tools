@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
@@ -7,7 +8,6 @@ import { mock } from 'node:test';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri, targetKeyOf } from '../../features/codeStyle/core/identity';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
@@ -108,7 +108,7 @@ async function checkExtension(e: Environment, provider: MetadataSourceProvider, 
 	const rightsUri = await write(native, rights(true));
 	const inventory = await provider.enumerate(project, {}, token);
 	assert.ok(inventory.complete, JSON.stringify(inventory.errors));
-	const engine = new CodeStyleEngine();
+	const engine = callbackEngine();
 	for (const extension of [false, true]) {
 		const target = inventory.targets.find(item => item.isSourceRoot && (item.sourceRoot === dir) === extension);
 		assert.ok(target);

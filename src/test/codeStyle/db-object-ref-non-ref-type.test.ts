@@ -1,7 +1,7 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -201,7 +201,7 @@ suite('Code Style: db-object-ref-non-ref-type', () => {
 			const registry = new RuleRegistry();
 			registerRules(registry);
 			const settings = new SettingsProvider(registry);
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			const run = async (at: TargetDescriptor) => {
 				const current = settings.read(testEnv.root);
 				const selected = registry.select(current, { categories: ['performance'] });

@@ -25,7 +25,7 @@ interface StoredRule {
 interface PreparedRule extends StoredRule {
 	rule: RuleDefinition;
 	hash: string;
-	binding?: ModuleBinding;
+	binding: ModuleBinding;
 }
 
 interface ImportRule {
@@ -67,9 +67,9 @@ export class UserRuleLoader {
 		const moduleId = nativeRequire.resolve(file.fsPath);
 		try {
 			const hash = fingerprint(moduleId);
-			const { rule, execution } = exportedRule(nativeRequire(moduleId), (importSource ?? file).fsPath);
+			const { rule } = exportedRule(nativeRequire(moduleId), (importSource ?? file).fsPath);
 			const uri = importSource ? this.storage.activeUri(file) : file;
-			const binding = execution === 'worker' ? { kind: 'module' as const, path: uri.fsPath, fingerprint: hash } : undefined;
+			const binding: ModuleBinding = { kind: 'module', path: uri.fsPath, fingerprint: hash };
 			return { uri, moduleId, rule, hash, binding };
 		} catch (error) {
 			forgetRuleModule(moduleId);

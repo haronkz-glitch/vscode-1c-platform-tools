@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { CodeStyleService } from '../../features/codeStyle/service';
 import { fileFingerprint } from '../../features/codeStyle/sources/bsl/bslSource';
+import type { ModuleBinding } from '../../features/codeStyle/core/requests/targetData';
 import { deferred, rule, within } from './helpers';
 
 /** Deliver this write to the same deduplicating handler used by the native watcher. */
@@ -34,7 +35,8 @@ export async function observeBsl(service: CodeStyleService, file: vscode.Uri, cr
 }
 
 /** Exercise the restored script and two other rules through the workspace service. */
-export async function verifyBslBatchOperations(service: CodeStyleService, root: string, file: vscode.Uri) {
+export async function verifyBslBatchOperations(service: CodeStyleService, root: string, file: vscode.Uri,
+	bindRule: (definition: ReturnType<typeof rule>, body: string) => Promise<ModuleBinding>) {
 	const publisher = service['publisher'];
 	assert.ok(publisher, 'Проверка пакетной публикации требует включённых Problems.');
 	const scriptId = 'block-blank-lines';
@@ -50,18 +52,20 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 		await saveAndObserveBsl(service, file, '\uFEFF' + source);
 		if (diagnostics().length) { await within(cleared.promise); }
 	} finally { invalidated.dispose(); }
-	const models = new Set<object>();
-	const probes = ['model-probe-one', 'model-probe-two'].map(id => rule(id, { check: async context => {
-		const snapshot = await context.read();
-		assert.equal(await context.read(), snapshot);
-		const model = await context.analyzeBsl();
+	const probes = ['model-probe-one', 'model-probe-two'].map(id => rule(id, { requires: ['read', 'analyzeBsl'] }));
+	const bindings = await Promise.all(probes.map(async (probe, index) => [probe.id, await bindRule(probe, `
+		const assert = require('node:assert/strict');
+		const key = Symbol.for('test.bslBatch.model');
+		const snapshot = await ctx.read();
+		assert.equal(await ctx.read(), snapshot);
+		const model = await ctx.analyzeBsl();
 		assert.equal(model.status, 'ready');
-		assert.equal(await context.analyzeBsl(), model);
+		assert.equal(await ctx.analyzeBsl(), model);
 		assert.ok(Object.isFrozen(model));
-		models.add(model);
+		${index === 0 ? 'globalThis[key] = model;' : 'assert.equal(globalThis[key], model); delete globalThis[key];'}
 		return [];
-	} }));
-	service.addUserRules(probes);
+	`)] as const));
+	service.addUserRules(probes, new Map(bindings));
 	const events: Promise<number>[] = [];
 	const subscription = service.onDidChangeIssues(event => {
 		if (event.reason === 'commit') {
@@ -81,25 +85,27 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 		} })));
 	const decode = mock.method(vscode.workspace, 'decode');
 	const execute = mock.method(service['pool'], 'execute');
+	const targetDecodes = () => decode.mock.calls.filter(call => call.arguments[1]?.uri?.fsPath && isTarget(call.arguments[1].uri.fsPath)).length;
 	try {
+		const bytes = await scanning.run(true, () => fs.readFile(file.fsPath));
+		await vscode.workspace.decode(bytes, { uri: file });
+		assert.equal(calls.readFile, 1);
+		assert.equal(targetDecodes(), 1);
 		for (const [index, direct] of [true, false, false].entries()) {
-			models.clear();
 			calls.realpath = calls.stat = calls.readFile = events.length = 0;
 			decode.mock.resetCalls();
 			set.mock.resetCalls();
 			const rules = direct ? [scriptId] : [scriptId, ...probes.map(probe => probe.id)];
 			const result = await scanning.run(true, () => service.scanFiles(root, [file.toString(), file.toString()], rules));
 			assert.equal(result.status, 'completed', JSON.stringify(result.errors));
-			assert.equal(result.pairs.length, rules.length);
-			const hostReads = direct ? 0 : 1;
-			assert.deepEqual(calls, { realpath: 0, stat: 1, readFile: hostReads });
-			assert.equal(decode.mock.calls.filter(call => call.arguments[1]?.uri?.fsPath && isTarget(call.arguments[1].uri.fsPath)).length, hostReads);
+			assert.deepEqual(result.pairs.map(pair => [pair.ruleId, pair.status]), rules.map(id => [id, 'completed']));
+			assert.deepEqual(calls, { realpath: 0, stat: 1, readFile: 0 });
+			assert.equal(targetDecodes(), 0);
 			assert.deepEqual(await Promise.all(events), index === 2 ? [] : [200]);
 			assert.equal(set.mock.callCount(), direct ? 1 : 0);
-			assert.equal(models.size, hostReads);
 			assert.equal(diagnostics().length, 200);
 		}
-		assert.equal(execute.mock.callCount(), 1);
+		assert.equal(execute.mock.callCount(), 3);
 		const call = execute.mock.calls[0];
 		const task = call.arguments[0];
 		assert.deepEqual(task.bslInput, { kind: 'bsl-file', fsPath: file.fsPath, prefetchTarget: true });

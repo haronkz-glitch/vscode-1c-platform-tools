@@ -401,7 +401,7 @@ for (const assigned of [false, true]) {
 			generation: (key: string) => generations.get(key) ?? 0
 		} as unknown as TargetInputs;
 		const prepared: Prepared = { operationId: 1, targetKey: target.targetKey, rules: rules.map(allowed),
-			excluded: [], sourceVersion: '1', host: false, prefetched: [],
+			excluded: [], sourceVersion: '1', prefetched: [],
 			files: [
 				{ uri: targetUri, version: '1', generation: 0, ruleIds: rules.map(rule => rule.id) },
 				{ uri: dependency, version: '1', generation: 0, ruleIds: [ref.id] },
@@ -412,7 +412,7 @@ for (const assigned of [false, true]) {
 		} as unknown as DataClient;
 		const op = new DataOperation(client, task.project, target, 1, task.runId, facts, rules.map(allowed), never, () => never);
 		t.after(() => op.dispose());
-		await op.prepare(rules, []);
+		await op.prepare(rules);
 		if (assigned) { Atomics.store(op.gate!, 0, ISSUED); }
 		generations.set(dependency, 1);
 		op.revoke(dependency);
@@ -734,7 +734,7 @@ async function checkLostAssignment(t: TestContext, failure: string) {
 	assert.equal(pool['pending'].size, 0);
 }
 
-test('ID-039-06-0002: standalone author template uses each project’s UTF-16 limit in Worker and Host', { timeout: 10_000 }, async t => {
+test('ID-039-06-0002: standalone author template uses each project’s UTF-16 limit in Worker', { timeout: 10_000 }, async t => {
 	const pool = open(t, 1);
 	await pool.start();
 	const file = path.join(await tempDir(t), 'template.js');
@@ -749,7 +749,6 @@ test('ID-039-06-0002: standalone author template uses each project’s UTF-16 li
 	assert.deepEqual([limit?.type, limit?.default, limit?.min, limit?.integer], ['number', 80, 1, true]);
 	const text = 'Текст = "// это строковый литерал";\n//😀\n//😀а\n//😀аб';
 	const workerRule = { ...ref, id: rule.id, path: file, fingerprint: fingerprint(file) };
-	const results = [];
 	for (const [key, maxLength, expected] of [['first', 4, [2, 3]], ['second', 6, []]] as const) {
 		const project = { ...task.project, key, root: path.join(task.project.root, key) };
 		const targetUri = pathToFileURL(path.join(project.root, 'Module.bsl')).href;
@@ -764,16 +763,6 @@ test('ID-039-06-0002: standalone author template uses each project’s UTF-16 li
 		assert.deepEqual(pair.issues.map(issue => issue.location.range), expected.map(line => ({
 			start: { line, character: 0 }, end: { line, character: text.split('\n')[line].length },
 		})));
-		results.push({ assignment, pair });
-	}
-	await fs.appendFile(file, "\nmodule.exports.execution = 'host';");
-	delete require.cache[moduleId];
-	const host = exportedRule(require(file));
-	assert.equal(host.execution, 'host');
-	for (const { assignment, pair } of results) {
-		const [result] = await runTarget(assignment, [{ ...assignment.rules[0], kind: 'host' }],
-			() => host.rule, never, () => never, unexpectedSource);
-		assert.deepEqual(result, pair);
 	}
 });
 
@@ -783,6 +772,7 @@ test('ID-039-02-0001: Worker validates each new revision before check and contin
 	const file = path.join(await tempDir(t), 'validation.cjs');
 	let definitionRevision = 0;
 	for (const [patch, reason] of [
+		["execution: 'host'", 'execution'],
 		['apiVersion: 1', 'apiVersion'], ["minPlatformToolsVersion: '9007199254740991.0.0'", PLATFORM_TOOLS_VERSION],
 		["requires: ['constructor']", 'constructor'], ["requires: ['read', 'read']", 'read'],
 		['requires: [,]', 'requires'], ["requires: ['missing']", 'missing'],
@@ -827,11 +817,10 @@ test('ID-042-11-0001: invalidation waits for the active check and never removes 
 	assert.equal((await next()).pairs[0].issues[0].message, '2');
 });
 
-test('one loaded block-blank-lines module uses each project’s effective threshold in Worker and Host', { timeout: 10_000 }, async t => {
+test('one loaded block-blank-lines module uses each project’s effective threshold in Worker', { timeout: 10_000 }, async t => {
 	const pool = open(t, 1);
 	await pool.start();
 	const script = path.resolve(__dirname, '../../../user-rules/block-blank-lines.js');
-	const host = exportedRule(require(script));
 	const rule = { ...ref, id: 'block-blank-lines', path: script, fingerprint: fingerprint(script) };
 	const text = ['Procedure Example()', '    A();', '    B();', '    C();', 'EndProcedure'].join('\n');
 	for (const [key, maxCompactLines, expectedIssues] of [['first', 2, 2], ['second', 10, 0]] as const) {
@@ -850,9 +839,6 @@ test('one loaded block-blank-lines module uses each project’s effective thresh
 		assert.equal(pair.settingsRevision, key);
 		assert.equal(pair.issues.length, expectedIssues);
 		for (const issue of pair.issues) { assert.match(issue.message, /порог — 2\./u); }
-		const [result] = await runTarget(assignment, [{ ...assignment.rules[0], kind: 'host' }],
-			() => host.rule, never, () => never, unexpectedSource);
-		assert.deepEqual(result, pair);
 	}
 });
 

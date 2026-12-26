@@ -1,10 +1,11 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { mock } from 'node:test';
 import { serialize } from 'node:v8';
 import * as vscode from 'vscode';
-import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
+import { createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { TargetSources } from '../../features/codeStyle/execution/targetSources';
 import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
 import { objectType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
@@ -149,7 +150,7 @@ suite('Code Style: metadata API', () => {
 				if (id === 'b') { cancelled.cancel(); }
 				return [];
 			} }));
-			const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, provider, rules,
+			const { pairs } = await callbackEngine().checkTarget(e.project, e.target, provider, rules,
 				{ a: effective, b: effective, c: effective }, token, () => 0, id => id === 'b' ? cancelled.token : token);
 			assert.equal(reads, 1);
 			assert.deepEqual(pairs.map(pair => pair.status), ['completed', 'cancelled', 'completed']);
@@ -158,11 +159,11 @@ suite('Code Style: metadata API', () => {
 		} finally { cancelled.dispose(); await e.cleanup(); }
 	});
 	for (const format of ['designer', 'edt'] as const) {
-		test('ID-047: независимые потребители Host и Worker, ' + format, async function () {
+		test('ID-047: независимые потребители на локальном стенде и в Worker, ' + format, async function () {
 			await withMetadataEnvironment(this, 60_000, async (e, createPool) => {
 				const pool = createPool(2);
 				const provider = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root), key => e.store.inventoryRevision(key));
-				const engine = new CodeStyleEngine();
+				const engine = callbackEngine();
 				let sequence = 0;
 				const run = async (target: TargetDescriptor, probe = '') => {
 					const check = (worker: boolean) => engine.checkTarget(e.project, target, provider, [script],

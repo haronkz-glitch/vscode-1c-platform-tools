@@ -1,10 +1,10 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import { serialize } from 'node:v8';
 import type { Worker } from 'node:worker_threads';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import type { RoleRightsData, RoleRightsObject } from '../../features/codeStyle/core/metadata/roleRights';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
@@ -120,7 +120,7 @@ suite('Code Style #51: непроверенность прав', () => {
 			const roles: MetadataObjectIdentity[] = [senior, junior].map(({ sourceKey, targetKey, name, uri }) => ({
 				sourceKey, targetKey, kind: 'Role', name, fullName: 'Role.' + name, displayName: 'Роль.' + name, uri,
 			}));
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			const bindings = new Map([[rule.id, { id: rule.id, kind: 'module' as const, definitionRevision: 1, path: file, fingerprint: fingerprint(file) }]]);
 			const settings = { [rule.id]: { ...effective, area: rule.area, category: rule.category, severity: rule.defaultSeverity } };
 			const reason = { key: 'role-rights-source-unverified', reason: 'Нет подтверждения полноты прав.' };

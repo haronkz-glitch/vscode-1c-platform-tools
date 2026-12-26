@@ -11,7 +11,7 @@ export class RuleRegistry {
 	private revision = 0;
 	get registryRevision(): number { return this.revision; }
 
-	private add(definitions: readonly RuleDefinition[], origin: RuleOrigin, bindings?: ReadonlyMap<string, ModuleBinding>, defaultKind: 'builtin' | 'host' = 'host'): void {
+	private add(definitions: readonly RuleDefinition[], origin: RuleOrigin, bindings?: ReadonlyMap<string, ModuleBinding>, defaultKind: 'builtin' | 'unbound' = 'unbound'): void {
 		const ids = new Set<string>();
 		for (const definition of definitions) {
 			validateRule(definition);
@@ -25,7 +25,7 @@ export class RuleRegistry {
 			this.entries.set(definition.id, { definition, origin, binding: { ...binding, id: definition.id, definitionRevision: ++this.revision } });
 		}
 	}
-	register(definition: RuleDefinition, kind: 'builtin' | 'host' = 'host'): void { this.add([definition], 'builtin', undefined, kind); }
+	register(definition: RuleDefinition, kind: 'builtin' | 'unbound' = 'unbound'): void { this.add([definition], 'builtin', undefined, kind); }
 	registerBuiltins(definitions: readonly RuleDefinition[]): void {
 		this.add(definitions, 'builtin', undefined, 'builtin');
 	}
@@ -42,7 +42,7 @@ export class RuleRegistry {
 	updateUserRule(definition: RuleDefinition, binding?: ModuleBinding): void {
 		validateRule(definition);
 		if (!this.isUser(definition.id)) { throw new Error('Неизвестное правило Code Style: ' + definition.id); }
-		this.entries.set(definition.id, { definition, origin: 'user', binding: { ...(binding ?? { kind: 'host' }), id: definition.id, definitionRevision: ++this.revision } });
+		this.entries.set(definition.id, { definition, origin: 'user', binding: { ...(binding ?? { kind: 'unbound' }), id: definition.id, definitionRevision: ++this.revision } });
 	}
 	removeUserRule(id: string): boolean {
 		if (!this.isUser(id)) { return false; }

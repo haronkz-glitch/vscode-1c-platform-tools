@@ -261,7 +261,6 @@ export class ScanPlanner {
 		let inventoryTargetCount = 0;
 		let unsupported = false, cancelled = false, started = false;
 		const configurations = createConfigurationCache();
-		let hostTargets = 0;
 		const markStarted = () => { if (!started) { started = true; onStart?.(); } };
 		const runWork = <T>(kind: SourceKind, workToken: vscode.CancellationToken, callback: (operationId?: number) => Promise<T>, target = false): Promise<T> =>
 			this.work.run(runId, kind, effective.maxConcurrency, workToken, async operationId => {
@@ -277,7 +276,6 @@ export class ScanPlanner {
 					runId, bindings, operationId, pool: this.pool, register,
 					describedBsl,
 					dispatch: (targetToken, execute) => this.work.ready(target.sourceKind, targetToken, execute),
-					onHostExecution: () => { hostTargets++; },
 				};
 				return (await this.engine.checkTarget(project, target, provider, rules,
 					effective.rules, targetToken, inputs, cancellationForRule, configurations, execution)).pairs;
@@ -444,7 +442,7 @@ export class ScanPlanner {
 			if (planId !== undefined) { return planId; }
 			const rules: ScanPlan['rules'] = selected.flatMap(rule => {
 				const binding = bindings.get(rule.id)!;
-				if (!rule.sourceKinds.includes('bsl') || binding.kind === 'host') { return []; }
+				if (!rule.sourceKinds.includes('bsl') || binding.kind === 'unbound') { return []; }
 				return [{ ...binding, settings: effective.rules[rule.id],
 					...(rule.prefetch?.includes('target') && { prefetchBslTarget: true as const }) }];
 			});
@@ -848,7 +846,6 @@ export class ScanPlanner {
 				if (failure) { coverageUpdates.push(() => recordCoverage(kind, initial, [], [failure], false, false)); }
 			}
 		}
-		if (hostTargets) { log.debug(`Запуск ${runId}: выполнено целей в Extension Host — ${hostTargets}.`); }
 		const missing = scope.mode === 'partial' && !token.isCancellationRequested && !cancelled
 			? selection.missing(snapshot.revision === sourceScope.snapshot(key).revision ? scope : selection.select(current).scope,
 				[...inventories.values()].flatMap((entry) => entry.targets.filter(target => allowed.has(target.sourceKey) && current(target.sourceKey)))) : [];

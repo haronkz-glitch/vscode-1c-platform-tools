@@ -154,7 +154,7 @@ module.exports = {
 			const data = new DataSession(operation, e.project, provider, configCache, uri => e.store.fileGeneration(uri), async () => {});
 			try {
 				let delivered: Payload | undefined;
-				const prepared = await data.prepare({ type: 'prepare', operation, refs, hostIndices: [] }, loader, p => { delivered = structuredClone(p); });
+				const prepared = await data.prepare({ type: 'prepare', operation, refs }, loader, p => { delivered = structuredClone(p); });
 				assert.deepEqual(prepared.excluded, []);
 				assert.deepEqual(prepared.prefetched, []);
 				assert.ok(delivered);

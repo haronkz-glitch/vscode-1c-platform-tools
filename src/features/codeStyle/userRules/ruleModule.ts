@@ -13,7 +13,7 @@ export function fingerprint(path: string): string {
 	if (!isUtf8(bytes)) { throw new Error(`Скрипт должен быть в кодировке UTF-8: ${path}`); }
 	return createHash('sha256').update(bytes).digest('hex');
 }
-export function exportedRule(value: unknown, path?: string): { rule: RuleDefinition; execution: 'worker' | 'host' } {
+export function exportedRule(value: unknown, path?: string): { rule: RuleDefinition; execution: 'worker' } {
 	validateRule(value, path);
-	return { rule: value, execution: value.execution ?? 'worker' };
+	return { rule: value, execution: 'worker' };
 }

@@ -1,8 +1,8 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { ProjectRef } from '../../features/codeStyle/contracts/targets';
@@ -114,7 +114,7 @@ suite('Code Style: common-module-type с md-sparrow', () => {
 				await fs.writeFile(adoptedFile, moduleText(format, true, true));
 
 				const provider = new MetadataSourceProvider(createMockExtensionContext(root, root));
-				const engine = new CodeStyleEngine();
+				const engine = callbackEngine();
 				const settings = { ...effective, severity: 'error' as const };
 				store.setRuleRevisions(project.key, { [commonModuleTypeRule.id]: settings.revision });
 				let sequence = 0;

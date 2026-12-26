@@ -28,9 +28,8 @@ export class WorkerRules {
 		const previous = nativeRequire.cache[moduleId];
 		forgetRuleModule(moduleId);
 		try {
-			const { rule, execution } = exportedRule(nativeRequire(moduleId), moduleId);
+			const { rule } = exportedRule(nativeRequire(moduleId), moduleId);
 			if (rule.id !== ref.id) { throw new Error(`Поле id не соответствует регистрации. Ожидалось ${ref.id}, получено ${rule.id}.`); }
-			if (execution !== 'worker') { throw new Error(`Для правила ${ref.id} ожидалось execution = worker, получено ${execution}.`); }
 			if (cached && cached.moduleId !== moduleId) { this.invalidate(ref.id, cached.revision); }
 			this.modules.set(ref.id, { revision: ref.definitionRevision, path: ref.path, fingerprint: ref.fingerprint, moduleId, definition: rule });
 			return rule;

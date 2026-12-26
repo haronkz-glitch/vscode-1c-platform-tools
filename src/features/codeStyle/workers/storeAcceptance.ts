@@ -1,7 +1,6 @@
 import { mergeDependency } from '../execution/mergeDependency';
 import { InputGroup } from '../sources/freshness/inputGroups';
-import { errorStatus } from '../execution/targetRunner';
-import { sourceError, SourceDataError } from '../core/sourceError';
+import { errorStatus, sourceError, SourceDataError } from '../core/sourceError';
 import { isDeepStrictEqual } from 'node:util';
 import { FlagToken } from '../core/flagToken';
 import { canonicalFileUri, compareText } from '../core/identity';

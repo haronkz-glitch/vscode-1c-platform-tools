@@ -1,8 +1,8 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
 import type { ProjectRef } from '../../features/codeStyle/contracts/targets';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
@@ -63,7 +63,7 @@ suite('Code Style #50: чтение реальных выгрузок', () => {
 							return [];
 						},
 					});
-					const engine = new CodeStyleEngine();
+					const engine = callbackEngine();
 					const input = sample.modules.map(module => path.resolve(root, module));
 					const manifest = path.join(dir, 'Configuration.xml');
 					const tracked = [...input, manifest];

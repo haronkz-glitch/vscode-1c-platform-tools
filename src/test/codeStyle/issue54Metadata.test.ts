@@ -8,7 +8,7 @@ import { scopedMembers } from '../../features/codeStyle/ruleApi/metadataApiMembe
 import { projectMembers } from '../../features/codeStyle/sources/metadata/composition/metadataMemberProjection';
 import { deferred, effective, environment, rule, token } from './helpers';
 
-const rules = ['a', 'b', 'c'].map(id => ({ id, definitionRevision: 1, kind: 'host' as const, settings: effective }));
+const rules = ['a', 'b', 'c'].map(id => ({ id, definitionRevision: 1, settings: effective }));
 
 suite('Code Style #54: повторное чтение на одной цели', () => {
 	test('Временный отказ допускает повтор у следующего правила, устаревший снимок остаётся недоступен', async () => {

@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import * as formSource from '../../features/codeStyle/sources/forms/formSource';
 import * as formPaths from '../../features/codeStyle/sources/forms/formPaths';
 import * as assert from 'node:assert/strict';
@@ -103,6 +104,17 @@ suite('Code Style: динамическое управление правила�
 		const entry = fixturePath('../../../out/codeStyle/worker.js');
 		const pool = new WorkerPool(entry, undefined, undefined, remote ? fixturePath('../../../out/codeStyle/dispatcher.js') : undefined);
 		service = new Service(createMockExtensionContext(a.root), pool, true);
+		if (!remote) {
+			const engine = service['engine'];
+			const check = engine.checkTarget.bind(engine);
+			const callbacks = callbackEngine();
+			engine.checkTarget = (...args) => {
+				const runtime = args[9];
+				if (!runtime || args[3].some(rule => runtime.bindings.get(rule.id)?.kind !== 'unbound')) { return check(...args); }
+				args[9] = undefined;
+				return callbacks.checkTarget(...args);
+			};
+		}
 		const components = service as unknown as { rules: RuleRegistry; store: IssueStore; events: { projects: EventProjects } };
 		registry = components.rules;
 		store = components.store;

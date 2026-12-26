@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -7,7 +8,6 @@ import { canonicalFileUri, keyOfPath, projectKeyOf } from '../../features/codeSt
 import { withWorkspaceImport, type ImportIssue, type MoveFolder } from './workspaceImportFixture';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { effective, rule, token } from './helpers';
 import { saveAndObserveBsl } from './bslBatchOperations';
@@ -117,7 +117,7 @@ export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format1
 					return [];
 				}
 			});
-			const checked=await new CodeStyleEngine().checkTarget(known.project,reg,provider,[probe],{[probe.id]:effective},token,()=>0);
+			const checked=await callbackEngine().checkTarget(known.project,reg,provider,[probe],{[probe.id]:effective},token,()=>0);
 			assert.equal(checked.pairs[0].status,'completed',JSON.stringify(checked.pairs[0].error));
 			const missing=canonicalFileUri(vscode.Uri.file(path.join(root,f.pricesSide)).toString());
 			assert.ok(checked.pairs[0].dependencies.some(d=>canonicalFileUri(d.uri)===missing&&d.version===null),JSON.stringify(checked.pairs[0].dependencies));

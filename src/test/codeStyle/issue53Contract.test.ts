@@ -1,6 +1,6 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -15,7 +15,7 @@ import { withMetadataEnvironment, roleFixture } from './roleRightsFormats';
 
 suite('Code Style #53: выборочные свойства и номер документа', () => {
 	for (const format of ['designer', 'edt'] as const) {
-		test(format + ': скаляры, типы и изменение только нумератора в Host и Worker', async function () {
+		test(format + ': скаляры, типы и изменение только нумератора на локальном стенде и в Worker', async function () {
 			await withMetadataEnvironment(this, 90_000, async (e, createPool) => {
 				const pool = createPool(1);
 				const edt = format === 'edt';
@@ -40,7 +40,7 @@ suite('Code Style #53: выборочные свойства и номер до�
 				const path = fixturePath('codeStyle', 'issue53-contract.cjs');
 				const rule = createRequire(__filename)(path) as RuleDefinition;
 				const bindings = new Map([[rule.id, { id: rule.id, kind: 'module' as const, definitionRevision: 1, path, fingerprint: fingerprint(path) }]]);
-				const engine = new CodeStyleEngine();
+				const engine = callbackEngine();
 				await pool.start();
 				for (const mode of ['namesOnly', 'numeric', 'string']) {
 					if (mode === 'string') {

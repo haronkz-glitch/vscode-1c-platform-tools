@@ -1,12 +1,12 @@
 # Code Style · от правила до результата
 
 [Пользовательские правила](userRules/) загружаются из JS, [встроенные](rules/) поставляются с расширением.
-[Host](execution/engine.ts) и [вычислитель Compute](workers/workerEntry.ts) используют один [runTarget](execution/targetRunner.ts).
+[Движок на Host](execution/engine.ts) передаёт задания в пул. Только [вычислитель Compute](workers/workerEntry.ts) запускает [runTarget](execution/targetRunner.ts).
 Он собирает контекст, вызывает `rule.check`, ждёт начатые операции и [нормализует замечания](execution/normalizeIssues.ts).
 
 В [sources](sources/) ищите чтение данных проекта, в [core](core/) — общие запросы, отбор данных и публикацию результатов.
 
-В штатном режиме [Compute](workers/workerTransport.ts) запрашивает метаданные напрямую у [Data](workers/dataWorker.ts) и отправляет результаты в [Store](workers/storeWorker.ts). [Extension Host](service.ts) управляет запуском и передаёт в Store результаты правил, которые выполняет сам. Для пула без Dispatcher сервис создаёт локальный `IssueStore`.
+В штатном режиме [Compute](workers/workerTransport.ts) запрашивает метаданные напрямую у [Data](workers/dataWorker.ts) и отправляет результаты в [Store](workers/storeWorker.ts). [Extension Host](service.ts) управляет запуском. При недоступности вычислителя проверка завершается ошибкой. Для пула без Dispatcher сервис создаёт локальный `IssueStore`.
 
 ## Где подключить метод
 

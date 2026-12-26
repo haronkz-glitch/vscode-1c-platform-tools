@@ -404,11 +404,11 @@ export class TargetSources {
 	}
 
 	async prefetch(inputs: ReadonlySet<RuleInput>, token: vscode.CancellationToken,
-		runToken: vscode.CancellationToken, remote?: (request: SourceRequest) => Promise<SourceValue>): Promise<TargetData['prefetched']> {
+		runToken: vscode.CancellationToken): Promise<TargetData['prefetched']> {
 		const [target, configuration] = await Promise.all([
-			inputs.has('target') ? resource(() => remote ? remote({ kind: 'readTarget' }) as Promise<TargetSnapshot> : this.read(token)) : undefined,
+			inputs.has('target') ? resource(() => this.read(token)) : undefined,
 			inputs.has('configuration') && this.target.sourceKind === 'metadata'
-				? resource(() => remote ? remote({ kind: 'readConfiguration' }) as Promise<ConfigurationProperties> : this.readConfiguration(runToken)) : undefined,
+				? resource(() => this.readConfiguration(runToken)) : undefined,
 		]);
 		return { target, configuration };
 	}
