@@ -1,8 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { renameSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { createHash } from 'node:crypto';
 import type * as vscode from 'vscode';
 import { fileStatVersion } from '../../../../shared/fileVersion';
 import type { MdSparrowRuntime } from '../../../metadata/mdSparrowBootstrap';
@@ -72,7 +71,7 @@ export async function readTreeDisk(environment: {
 	runtime(): Promise<MdSparrowRuntime>;
 	read(runtime: MdSparrowRuntime, params: Awaited<ReturnType<typeof metadataTreeInventoryParams>>):
 		Promise<{ tree: ProjectMetadataTreeDto; runtime: MdSparrowRuntime }>;
-}, ...[project, scope, token, current]: Parameters<TreeReader>) {
+}, ...[project, scope, , current]: Parameters<TreeReader>) {
 	const root = path.normalize(path.resolve(project.root));
 	const { support, storage } = environment;
 	const check = () => { environment.check(); current?.(); };
