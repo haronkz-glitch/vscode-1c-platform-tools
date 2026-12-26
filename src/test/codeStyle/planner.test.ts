@@ -1,6 +1,5 @@
 import { sourceCalls } from './sourceCalls';
 import { inventoryChange } from '../../features/codeStyle/sources/project/metadataFilePaths';
-import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
@@ -33,6 +32,7 @@ import * as projects from '../../features/codeStyle/sources/project/projectSourc
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { FormSourceProvider } from '../../features/codeStyle/sources/forms/formSource';
 import { formDataPathMissingMemberRule } from '../../features/codeStyle/rules/forms/form-data-path-missing-member.check';
+import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';

@@ -28,8 +28,9 @@ suite('Code Style #50: чтение реальных выгрузок', () => {
 		const jar = process.env.MD_SPARROW_JAR;
 		const samples = process.env.CODE_STYLE_ISSUE50_READ_ONLY_PROJECTS;
 		if (!jar || !samples) { this.skip(); }
-		const projects = JSON.parse(samples) as readonly Sample[];
-		assert.ok(Array.isArray(projects) && projects.length > 0, 'Ожидается непустой массив проектов');
+		const parsed: unknown = JSON.parse(samples);
+		assert.ok(Array.isArray(parsed) && parsed.length > 0, 'Ожидается непустой массив проектов');
+		const projects = parsed as readonly Sample[];
 		this.timeout(360_000);
 		const e = await environment();
 		// Глобальные данные расширения и производные файлы идут в каталог тестовой среды.

@@ -1,6 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import type { EffectiveRoleRight } from '../../features/codeStyle/core/metadata/roleRights';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 
@@ -8,14 +9,15 @@ const file = fixturePath('..', '..', '..', 'user-rules', 'right-delete.js');
 const script = createRequire(__filename)(file) as RuleDefinition;
 const defaults = 'ПолныеПрава|АдминистраторСистемы|FullAccess|SystemAdministrator';
 const location = { uri: 'file:///Rights.xml', range: { start: { line: 1, character: 2 }, end: { line: 1, character: 5 } } };
-const rows = [
+type FixtureRow = Pick<EffectiveRoleRight, 'name' | 'key' | 'value'> & Partial<EffectiveRoleRight>;
+const rows: FixtureRow[] = [
 	{ name: 'AB', displayName: 'Справочник.AB', key: 'a', value: true, origin: 'explicit', restricted: true, location },
 	{ name: 'Склады', displayName: 'Справочник.Склады', key: 'b', value: true, origin: 'default', location },
 	{ name: 'Заказы', key: 'c', value: false },
 	{ name: 'Цены', key: 'd', value: 'unknown' },
 ];
 const incompleteSource = { key: 'role-rights-source-unverified', reason: 'Состав неполный' };
-const partialRows = rows.map(row => row.key === 'b'
+const partialRows = rows.map<FixtureRow>(row => row.key === 'b'
 	? { ...row, value: 'unknown', origin: 'unknown', code: incompleteSource.key, reason: incompleteSource.reason } : row);
 
 suite('Code Style: right-delete', () => {
