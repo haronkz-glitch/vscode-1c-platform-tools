@@ -48,6 +48,21 @@ export function deletionSnapshot(right: string, roleName: string, incomplete: bo
 	} });
 }
 
+export async function runSingleDeletion(script: RuleDefinition, right: string, name: string | undefined,
+	options: Record<string, string>, expectedReads: number, read: () => unknown, checkCancellation = () => {}) {
+	let reads = 0;
+	try {
+		return await script.check({
+			target: { name }, settings: { options }, checkCancellation,
+			metadata: { roleRights: async (...args: unknown[]) => {
+				assert.deepEqual(args, [{ names: [right] }]);
+				reads++;
+				return read();
+			} },
+		} as unknown as RuleContext);
+	} finally { assert.equal(reads, expectedReads, right); }
+}
+
 export function checkedDeletion(result: RuleCheckResult, incomplete: boolean, unknown: string[]) {
 	assert.ok('issues' in result);
 	assert.deepEqual(result.unverifiedPropertyKeys, unknown);

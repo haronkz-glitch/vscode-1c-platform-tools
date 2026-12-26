@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
-import { assertDeletionManifest, assertSingleDeletion, checkedDeletion, deletionRows, deletionSnapshot } from './rightDeletionFixture';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import { assertDeletionManifest, assertSingleDeletion, checkedDeletion, deletionRows, deletionSnapshot, runSingleDeletion } from './rightDeletionFixture';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 
 const file = fixturePath('..', '..', '..', 'user-rules', 'right-interactive-delete.js');
@@ -16,26 +16,14 @@ suite('Code Style: right-interactive-delete', () => {
 
 	async function run(excludeRoleNamePattern = '', excludeObjectNamePattern = '', selected = rows, incomplete = false,
 		expectedReads = 1) {
-		let reads = 0;
-		try {
-			const result = await script.check({
-				target: { name: 'ПолныеПрава' }, settings: { options: { excludeRoleNamePattern, excludeObjectNamePattern } },
-				checkCancellation() {},
-				metadata: {
-					roleRights: async (...args: unknown[]) => {
-						assert.deepEqual(args, [{ names: ['InteractiveDelete'] }]);
-						reads++;
-						return deletionSnapshot('InteractiveDelete', 'ПолныеПрава', incomplete, () => selected);
-					},
-				},
-			} as unknown as RuleContext);
-			if (!expectedReads) { assert.deepEqual(result, { status: 'skipped' }); }
-			else {
-				assert.ok('issues' in result);
-				assert.equal(result.checkedPropertyKeys, undefined);
-			}
-			return result;
-		} finally { assert.equal(reads, expectedReads); }
+		const result = await runSingleDeletion(script, 'InteractiveDelete', 'ПолныеПрава', { excludeRoleNamePattern, excludeObjectNamePattern },
+			expectedReads, () => deletionSnapshot('InteractiveDelete', 'ПолныеПрава', incomplete, () => selected));
+		if (!expectedReads) { assert.deepEqual(result, { status: 'skipped' }); }
+		else {
+			assert.ok('issues' in result);
+			assert.equal(result.checkedPropertyKeys, undefined);
+		}
+		return result;
 	}
 
 	async function check(excludeRoleNamePattern = '', excludeObjectNamePattern = '', expectedReads = 1) {

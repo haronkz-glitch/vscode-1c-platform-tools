@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
-import { assertDeletionManifest, assertSingleDeletion, deletionRows, deletionSnapshot } from './rightDeletionFixture';
+import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import { assertDeletionManifest, assertSingleDeletion, deletionRows, deletionSnapshot, runSingleDeletion } from './rightDeletionFixture';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 
 const file = fixturePath('..', '..', '..', 'user-rules', 'right-delete.js');
@@ -20,22 +20,13 @@ suite('Code Style: right-delete', () => {
 
 	async function check({ role = 'Кладовщик', excludeRoleNamePattern = defaults, excludeObjectNamePattern = '',
 		selected = rows, incomplete = false, expectedReads = 1, unnamed = false, skip = false, error = false, cancelAt = 0 } = {}) {
-		let reads = 0, checks = 0;
-		try {
-			return await script.check({
-				target: { name: unnamed ? undefined : role }, settings: { options: { excludeRoleNamePattern, excludeObjectNamePattern } },
-				checkCancellation() { if (++checks === cancelAt) { throw new Error('Отмена'); } },
-				metadata: {
-					roleRights: async (...args: unknown[]) => {
-						assert.deepEqual(args, [{ names: ['Delete'] }]);
-						reads++;
-						if (error) { throw new Error('Ошибка чтения'); }
-						if (skip) { return { status: 'skipped', reason: 'Нет файла' }; }
-						return deletionSnapshot('Delete', role, incomplete, () => selected.values());
-					},
-				},
-			} as unknown as RuleContext);
-		} finally { assert.equal(reads, expectedReads); }
+		let checks = 0;
+		return runSingleDeletion(script, 'Delete', unnamed ? undefined : role, { excludeRoleNamePattern, excludeObjectNamePattern },
+			expectedReads, () => {
+				if (error) { throw new Error('Ошибка чтения'); }
+				if (skip) { return { status: 'skipped', reason: 'Нет файла' }; }
+				return deletionSnapshot('Delete', role, incomplete, () => selected.values());
+			}, () => { if (++checks === cancelAt) { throw new Error('Отмена'); } });
 	}
 
 	test('Проверяет только Delete, сохраняет подтверждённые замечания и непроверенные ключи', async () => {
