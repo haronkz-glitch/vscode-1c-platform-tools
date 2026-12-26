@@ -21,7 +21,12 @@ export const rule = (id = 'test-a', patch: Partial<RuleDefinition> = {}): RuleDe
 function unexpectedContextCall(): never {
 	throw new Error('Неожиданный вызов метода контекста');
 }
+const unexpectedAsyncContextCall = async () => unexpectedContextCall();
 export const unusedContextMethods = {
+	analyzeBslNames: unexpectedAsyncContextCall, analyzeBslCalls: unexpectedAsyncContextCall,
+	analyzeBslFlow: unexpectedAsyncContextCall, analyzeBslLayout: unexpectedAsyncContextCall,
+	analyzeWords: unexpectedAsyncContextCall, analyzeQueries: unexpectedAsyncContextCall,
+	analyzeQuerySemantics: unexpectedAsyncContextCall, readRelated: unexpectedAsyncContextCall,
 	checkCancellation: unexpectedContextCall, analyzeForm: unexpectedContextCall,
 	metadata: {
 		list: unexpectedContextCall, roleRights: unexpectedContextCall,

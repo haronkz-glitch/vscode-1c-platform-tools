@@ -58,16 +58,8 @@ function context(
 		},
 		settings: effective, ...ruleCancellation(token), sourceVersion: '1',
 		analyzeBsl: async () => assert.fail('Запрошен анализ BSL для метаданных'),
-		analyzeBslNames: async () => assert.fail('Не запрошен анализ имён'),
-		analyzeBslCalls: async () => assert.fail('Неожиданный запрос вызовов BSL'),
-		analyzeBslFlow: async () => assert.fail('Неожиданный запрос BSL flow'),
-		analyzeBslLayout: async () => assert.fail('Неожиданный запрос разметки BSL'),
-		analyzeWords: async () => assert.fail('Не запрошен словарь'),
-		analyzeQueries: async () => assert.fail('Запрошен анализ запросов для метаданных'),
-		analyzeQuerySemantics: async () => assert.fail('Запрошен семантический анализ запросов для метаданных'),
 		read: async () => ({ kind: 'metadata', uri, version: '1', dto: { kind: 'commonModule', internalName: name, commonModule: module } }),
 		readConfiguration: async () => configuration,
-		readRelated: async () => assert.fail('Чтение постороннего файла'),
 	};
 }
 

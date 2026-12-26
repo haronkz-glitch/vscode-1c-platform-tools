@@ -58,14 +58,6 @@ export function bspContext(lines: readonly string[], fixture: ModuleFixture = {}
 		settings: { ...effective, options },
 		read: async () => snapshot,
 		analyzeBsl: async () => analyzeBsl(snapshot, token),
-		analyzeBslNames: async () => assert.fail('Не запрошен анализ имён'),
-		analyzeBslCalls: async () => assert.fail('Неожиданный запрос вызовов BSL'),
-		analyzeBslFlow: async () => assert.fail('Неожиданный запрос BSL flow'),
-		analyzeBslLayout: async () => assert.fail('Неожиданный запрос разметки BSL'),
-		analyzeWords: async () => assert.fail('Не запрошен словарь'),
-		analyzeQueries: async () => assert.fail('Правило запросило анализ запросов'),
-		analyzeQuerySemantics: async () => assert.fail('Правило запросило семантический анализ запросов'),
 		readConfiguration: async () => assert.fail('Не требуется чтение конфигурации'),
-		readRelated: async () => assert.fail('Правило не должно читать описание модуля'),
 	};
 }
