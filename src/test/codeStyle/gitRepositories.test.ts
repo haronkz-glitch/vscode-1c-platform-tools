@@ -33,10 +33,15 @@ suite('Code Style: обнаружение Git в источниках', function
 		const p = await project(f.parent, [f.nested]), roots = sources.sourceRoots(p);
 		const result = await provider.discover(p, roots, signal());
 		assert.deepStrictEqual(result.failures, []);
-		assert.deepStrictEqual(new Set(result.repositories.map(repo => repo.key)), new Set([f.primary, extension].map(keyOfPath)));
+		assert.deepStrictEqual(result.repositories.map(repo => repo.key).sort(), [f.primary, extension].map(keyOfPath).sort());
 		const statuses = await Promise.all(result.repositories.map(repo => provider.status(repo)));
-		assert.ok(statuses.every(status => status.state === 'available'));
-		assert.ok(statuses.every(status => status.state === 'available' && status.snapshot.paths.has(keyOfPath(f.module(status.snapshot.repository.root)))));
+		for (const [index, status] of statuses.entries()) {
+			const expected = result.repositories[index];
+			assert.strictEqual(status.state, 'available', expected.root);
+			assert.strictEqual(status.snapshot.repository.key, expected.key, expected.root);
+			assert.strictEqual(keyOfPath(status.snapshot.repository.root), keyOfPath(expected.root), expected.root);
+			assert.ok(status.snapshot.paths.has(keyOfPath(f.module(expected.root))), expected.root);
+		}
 		const shared = path.join(f.parent, 'src');
 		await initGit(shared);
 		const updated = await provider.discover(p, roots, signal());

@@ -994,15 +994,9 @@ test('a synchronous rule ignoring cancellation is terminated and replaced withou
 });
 
 test('malformed or incomplete response cannot be accepted as a successful empty target', { timeout: 15_000 }, async t => {
-	const dir = await tempDir(t);
-	const file = path.join(dir, 'bad-result.cjs');
-	await fs.writeFile(file, `const {parentPort, workerData:id}=require('node:worker_threads');
-parentPort.postMessage({...id,type:'ready'});
-parentPort.on('message',msg=>{parentPort.postMessage({...id,taskId:msg.taskId,type:'result',
-targetKey:msg.task.target.targetKey,projectKey:msg.task.project.key,sourceKey:msg.task.target.sourceKey,pairs:[]});});`);
-	const pool = open(t, 1, file);
-	await pool.start();
-	await assert.rejects(pool.execute(task, never, () => never, async () => snapshot), { code: 'workerFailed' });
+	const pool = await protocolProbe(t, 'answer(msg, { pairs: [] });');
+	await assert.rejects(pool.execute(task, never, () => never, unexpectedSource),
+		{ code: 'workerFailed', message: /пакет результатов Worker/ });
 });
 
 test('ready worker executes before its peer starts; disposal settles both starting and computing workers', { timeout: 15_000 }, async t => {
@@ -1120,12 +1114,22 @@ function completed(result: WorkerResult, inputs: readonly (readonly string[])[])
 }
 
 test('UTF-8 BOM helper preserves exact text and leaves ambiguous or broken data to VS Code', () => {
-	for (const text of ['', 'ASCII', 'Первая\r\n\tстрока\n😀\r', '\ufeffтекст\ufeff']) {
-		assert.equal(tryDecodeUtf8Bom(Buffer.from('\ufeff' + text)), text);
+	const bom = Buffer.from([0xef, 0xbb, 0xbf]);
+	const utf8Bom = (text: string) => Buffer.concat([bom, Buffer.from(text)]);
+	for (const text of ['', 'ASCII', 'Первая\r\n\tстрока\n😀\r', 'Перем Пример; 🙂\r\n\tПерем Ввод;\n\r',
+		'\ufeffтекст\ufeff', '\ufeffASCII', 'a\ufeffb']) {
+		assert.equal(tryDecodeUtf8Bom(utf8Bom(text)), text);
 	}
+	const offset = Buffer.concat([Buffer.from([0x00]), utf8Bom('offset'), Buffer.from([0xff])]);
+	assert.equal(tryDecodeUtf8Bom(offset.subarray(1, offset.length - 1)), 'offset');
 	for (const bytes of [[], [0xef, 0xbb], [0xef, 0xbb, 0xbf, 0], [0xef, 0xbb, 0xbf, 0xc2],
-		[0xef, 0xbb, 0xbf, 0xcf, 0xf0], [0xff, 0xfe, 50, 0], [0xfe, 0xff, 0, 50], [65, 66], [0, 255]]) {
-		assert.equal(tryDecodeUtf8Bom(Uint8Array.from(bytes)), undefined);
+		[0xef, 0xbb, 0xbf, 0xcf, 0xf0], [0xff, 0xfe, 50, 0], [0xfe, 0xff, 0, 50], [65, 66], [0, 255],
+		[0xff, 0xfe, 0x41, 0x00], [0xfe, 0xff, 0x00, 0x41], [0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2], [0, 0, 0, 0xff, 0],
+		[0xef, 0xbb, 0xbf, 0xe2, 0x82], [0xef, 0xbb, 0xbf, 0xff]]) {
+		assert.equal(tryDecodeUtf8Bom(Uint8Array.from(bytes)), undefined, Buffer.from(bytes).toString('hex'));
+	}
+	for (const bytes of [utf8Bom('a\0b'), Buffer.from('Перем Пример; 🙂\r\n\tПерем Ввод;\n\r'), Buffer.from('ASCII'), Buffer.alloc(0)]) {
+		assert.equal(tryDecodeUtf8Bom(bytes), undefined, bytes.toString('hex'));
 	}
 });
 

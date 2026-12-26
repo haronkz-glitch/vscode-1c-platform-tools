@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from 'node:assert/strict';
+import { strictEqual } from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -8,30 +8,9 @@ import { tryDecodeUtf8Bom } from '../../features/codeStyle/sources/bsl/bslDecodi
 const bom = Buffer.from([0xef, 0xbb, 0xbf]);
 const utf8Bom = (text: string): Buffer => Buffer.concat([bom, Buffer.from(text)]);
 const text = 'Перем Пример; 🙂\r\n\tПерем Ввод;\n\r';
-const samples: readonly Uint8Array[] = [
-	utf8Bom(text), bom, utf8Bom('\ufeffASCII'), utf8Bom('a\ufeffb'),
-	utf8Bom('a\0b'), Buffer.concat([bom, Buffer.from([0xe2, 0x82])]),
-	Buffer.concat([bom, Buffer.from([0xff])]), Buffer.from([0xef, 0xbb]),
-	Buffer.from(text), Buffer.from('ASCII'), Buffer.alloc(0),
-	Buffer.from([0xff, 0xfe, 0x41, 0x00]), Buffer.from([0xfe, 0xff, 0x00, 0x41]),
-	Buffer.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2]), Buffer.from([0, 0, 0, 0xff, 0]),
-];
-
-async function result(decode: () => Thenable<string> | string): Promise<unknown> {
-	try { return { text: await decode() }; }
-	catch (error) {
-		return error instanceof Error ? { name: error.name, message: error.message } : { error: String(error) };
-	}
-}
+const samples: readonly Uint8Array[] = [utf8Bom(text), bom, utf8Bom('\ufeffASCII'), utf8Bom('a\ufeffb')];
 
 suite('Code Style: BSL decoding', () => {
-	test('recognizes only complete UTF-8 BOM text without NUL', () => {
-		deepStrictEqual(samples.slice(0, 4).map(tryDecodeUtf8Bom), [text, '', '\ufeffASCII', 'a\ufeffb']);
-		deepStrictEqual(samples.slice(4).map(tryDecodeUtf8Bom), Array(samples.length - 4).fill(undefined));
-		const offset = Buffer.concat([Buffer.from([0x00]), utf8Bom('offset'), Buffer.from([0xff])]);
-		strictEqual(tryDecodeUtf8Bom(offset.subarray(1, offset.length - 1)), 'offset');
-	});
-
 	test('matches workspace.decode with encoding settings and an open saved document', async function () {
 		this.timeout(20_000);
 		const root = await fs.mkdtemp(path.join(os.tmpdir(), 'bsl-decoding-'));
@@ -43,8 +22,9 @@ suite('Code Style: BSL decoding', () => {
 		const language = vscode.workspace.getConfiguration('files', { uri: file, languageId: 'plaintext' });
 		const previousLanguageEncoding = language.inspect<string>('encoding')?.globalLanguageValue;
 		const compare = async (bytes: Uint8Array): Promise<void> => {
-			const standard = () => vscode.workspace.decode(bytes, { uri: file });
-			deepStrictEqual(await result(() => tryDecodeUtf8Bom(bytes) ?? standard()), await result(standard),
+			const decoded = tryDecodeUtf8Bom(bytes);
+			strictEqual(typeof decoded, 'string');
+			strictEqual(decoded, await vscode.workspace.decode(bytes, { uri: file }),
 				Buffer.from(bytes.subarray(0, 12)).toString('hex'));
 		};
 		try {

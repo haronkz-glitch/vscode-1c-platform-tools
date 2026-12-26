@@ -59,6 +59,22 @@ async function holdReads(f: Awaited<ReturnType<typeof fixture>>, labels: string[
 	return { runs, children };
 }
 
+async function finishReplacement(f: Awaited<ReturnType<typeof fixture>>, previous: Child, neighbor: Child) {
+	await until(() => previous.shutdown);
+	await turn();
+	assert.equal(f.children.length, 2);
+	assert.ok(!neighbor.shutdown && !neighbor.closed);
+	assert.equal(neighbor.commands.length, 1);
+	previous.close();
+	await until(() => f.children.length === 3);
+	const replacement = f.children[2];
+	replacement.ready();
+	await until(() => replacement.commands.length);
+	replacement.answer();
+	assert.equal(replacement.commands.length, 1);
+	return replacement;
+}
+
 suite('Code Style: Data read lanes #95', () => {
 	test('A1/A2: reserves before preparation, FIFO completion, warm MRU even after a failed read', async () => {
 		let preparations = 0, release!: () => void;
@@ -308,14 +324,10 @@ suite('Code Style: Data read lanes #95', () => {
 			a.answer(); await first;
 			await fs.appendFile(f.runtime.jarPath, 'more bytes');
 			const newer = f.read('new');
-			await until(() => a.shutdown);
-			await turn();
-			assert.equal(f.children.length, 2);
-			assert.ok(busy.every(child => !child.shutdown && child.commands.length === 1));
-			a.close(); await until(() => f.children.length === 3); const b = f.children[2];
-			b.ready(); await until(() => b.commands.length); b.answer();
+			assert.equal(busy.length, 1);
+			const b = await finishReplacement(f, a, busy[0]);
 			assert.equal((await newer).stdout, 'new');
-			assert.equal(b.commands.length, 1); assert.equal(f.errors.length, 0);
+			assert.equal(f.errors.length, 0);
 			b.close(); f.failSpawn();
 			await assert.rejects(f.read('failure'), /fixture spawn failed/);
 			assert.ok(f.errors.some(e => e.includes('fixture spawn failed')));
@@ -333,11 +345,9 @@ suite('Code Style: Data read lanes #95', () => {
 			a.answer(); await first;
 
 			const switched = f.read('explicit', { ...f.runtime, autoJava: false });
-			await until(() => a.shutdown);
-			await turn();
-			assert.equal(f.children.length, 2);
-			a.close(); await until(() => f.children.length === 3); const b = f.children[2];
-			b.ready(); await until(() => b.commands.length); b.answer(); assert.equal((await switched).stdout, 'explicit');
+			assert.equal(busy.length, 1);
+			const b = await finishReplacement(f, a, busy[0]);
+			assert.equal((await switched).stdout, 'explicit');
 
 			await fs.unlink(f.runtime.jarPath);
 			const missing = f.read('missing');
@@ -345,7 +355,8 @@ suite('Code Style: Data read lanes #95', () => {
 			await turn();
 			assert.equal(f.fallback, 0);
 			assert.equal(f.children.length, 3);
-			assert.ok(busy.every(child => !child.shutdown && child.commands.length === 1));
+			assert.ok(!busy[0].shutdown && !busy[0].closed);
+			assert.equal(busy[0].commands.length, 1);
 			b.close(); await until(() => f.fallback === 1); f.children[3].close();
 			assert.equal((await missing).stdout, 'missing');
 			for (const child of busy) { child.answer(); }

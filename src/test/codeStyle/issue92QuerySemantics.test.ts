@@ -8,7 +8,7 @@ import { KnownBatch } from '../../features/codeStyle/core/requests/knownBatch';
 import type { KnownBatchResult, KnownReadItem, KnownReadValue, SourceRequest } from '../../features/codeStyle/core/requests/targetData';
 import { KnownReads } from '../../features/codeStyle/execution/knownReads';
 import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
-import { deferred } from './helpers';
+import { deferred, within } from './helpers';
 import { items, partnerRef, partners, queryModule, rangeText, readSchema, scalarFixture, scalarQueryFixture, token, uri } from './queryNameFixture';
 
 suite('Code Style: #92', () => {
@@ -93,8 +93,9 @@ suite('Code Style: #92', () => {
 		const [rejected, unchanged] = submit({ ...reply, items: [failed, skipped] });
 		await assert.rejects(rejected, { code: 'staleSource', message: 'source changed' });
 		assert.deepEqual(await unchanged, skipped.value);
-		for (const malformed of [{ ...reply, items: [ready] }, { ...reply, settledOrder: [0, 0] },
+		for (const malformed of [
 			{ ...reply, items: [ready, { ...ready, value: { ...ready.value, complete: false } }] },
+			{ ...reply, items: [ready, { ...skipped, value: { ...skipped.value, type } }] },
 			...[
 				{ ...type, declaration: { entries: [null] } },
 				{ ...qualified, declaration: { ...qualified.declaration, numberQualifiers: badNumberQualifiers } },
@@ -220,16 +221,38 @@ suite('Code Style: #92', () => {
 		const waiting = { get isCancellationRequested() { return cancelled; }, onCancellationRequested: () => ({ dispose() {} }) };
 		const gate = deferred<void>();
 		const called: KnownReadItem[] = [];
-		const batch = new KnownReads().run(requests, waiting, async request => {
-			called.push(request);
-			await gate.promise;
-			return { ok: true, value: { status: 'skipped', reason: 'not applicable' } };
-		});
-		assert.deepEqual(called, requests.slice(0, 4));
-		cancelled = true;
-		gate.resolve();
-		await assert.rejects(batch, { code: 'cancelled' });
-		assert.deepEqual(called, requests.slice(0, 4));
+		const reads = new KnownReads();
+		const schemaRequest = { kind: 'readQueryTable', name: items.split('.') } as const;
+		const schema = await readSchema(items.split('.'));
+		assert.ok(schema);
+		const schemaValue = { schema };
+		const operations: Promise<unknown>[] = [];
+		try {
+			const batch = reads.run(requests, waiting, async request => {
+				called.push(request);
+				await gate.promise;
+				return { ok: true, value: { status: 'skipped', reason: 'not applicable' } };
+			});
+			operations.push(batch);
+			void batch.catch(() => {});
+			const schemas = reads.run([schemaRequest], { ...waiting, isCancellationRequested: false }, async request => {
+				called.push(request);
+				return { ok: true, value: schemaValue };
+			});
+			operations.push(schemas);
+			void schemas.catch(() => {});
+			assert.deepEqual(called, requests.slice(0, 4));
+			cancelled = true;
+			gate.resolve();
+			await within(assert.rejects(batch, { code: 'cancelled' }));
+			assert.deepEqual(await within(schemas), {
+				kind: 'knownBatchResult', items: [{ ok: true, value: schemaValue }], settledOrder: [0],
+			});
+			assert.deepEqual(called, [...requests.slice(0, 4), schemaRequest]);
+		} finally {
+			gate.resolve();
+			await within(Promise.allSettled(operations));
+		}
 	});
 });
 
