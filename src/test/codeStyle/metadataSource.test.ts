@@ -946,13 +946,59 @@ suite('Code Style: метаданные', () => {
 		assert.deepStrictEqual(snapshot.dto, JSON.parse(await fs.readFile(fixturePath('codeStyle', 'dto.json'), 'utf8')));
 		assert.ok(snapshot.version);
 	});
-	test('Параллельные проверки читают общий корень один раз и проверяют версию конфигурации', async () => {
+	async function configurationTargets() {
 		const group = h.tree.sources[0].groups[0];
 		group.items.push({ ...group.items[0], name: 'Other', objectBelonging: 'Own',
 			relativePath: 'configuration/CommonModules/Other.xml' });
 		await e.write('CommonModules/Other.xml');
 		const targets = (await h.provider.enumerate(e.project, {}, token)).targets.filter(t => !t.isSourceRoot);
 		assert.ok(targets.some(t => t.objectBelonging === 'Own'));
+		return targets;
+	}
+	for (const cancelBoth of [false, true]) {
+		test('#84: общее чтение конфигурации, отмена обеих целей=' + cancelBoth, async () => {
+			const targets = await configurationTargets();
+			const cache = createConfigurationCache(), release = deferred<void>();
+			const started = deferred<vscode.CancellationToken>();
+			const first = new vscode.CancellationTokenSource(), second = new vscode.CancellationTokenSource();
+			const configuration: ConfigurationProperties = { usePurposes: [] };
+			let reads = 0;
+			const read = async (_project: unknown, _target: unknown, active: vscode.CancellationToken) => {
+				reads++;
+				started.resolve(active);
+				await release.promise;
+				if (active.isCancellationRequested) { throw new versions.SourceDataError('cancelled', 'Cancelled'); }
+				return configuration;
+			};
+			const request = (index: number, consumer: vscode.CancellationToken) =>
+				new TargetSources(e.project, targets[index], { readConfiguration: read }, () => 0, cache)
+					.request({ kind: 'readConfiguration' }, consumer, consumer);
+			const a = request(0, first.token), b = request(1, second.token);
+			const settled = Promise.allSettled([a, b]);
+			try {
+				const active = await within(started.promise);
+				first.cancel();
+				assert.equal(active.isCancellationRequested, false);
+				await within(assert.rejects(a, { code: 'cancelled' }));
+				if (cancelBoth) {
+					second.cancel();
+					await within(assert.rejects(b, { code: 'cancelled' }));
+					assert.equal(active.isCancellationRequested, true);
+				}
+				release.resolve();
+				if (!cancelBoth) { assert.strictEqual(await b, configuration); }
+				assert.strictEqual(await request(0, token), configuration);
+				assert.equal(reads, cancelBoth ? 2 : 1);
+			} finally {
+				release.resolve();
+				await settled;
+				first.dispose();
+				second.dispose();
+			}
+		});
+	}
+	test('Параллельные проверки читают общий корень один раз и проверяют версию конфигурации', async () => {
+		const targets = await configurationTargets();
 		const configuration: ConfigurationProperties = { scriptVariant: 'Russian', usePurposes: ['PersonalComputer'] };
 		h.setRead(async () => ({ exitCode: 0, stdout: JSON.stringify({ name: 'Test', version: '', ...configuration }), stderr: '' }));
 		const engine = callbackEngine(), cache = createConfigurationCache();

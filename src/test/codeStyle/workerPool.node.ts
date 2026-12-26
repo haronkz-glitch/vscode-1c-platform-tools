@@ -38,7 +38,7 @@ import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ru
 import { queryTableFixture } from './virtualTableFiltersFixture';
 import { items, partnerRef, partners, queryModule, readSchema } from './queryNameFixture';
 import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
-import { createCache } from '../../features/codeStyle/cache/cache';
+import { createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
 
 const workerEntry = process.env.CODE_STYLE_NODE_TEST_WORKER ?? path.resolve(__dirname, '../../codeStyle/worker.js');
 const fixture = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/worker-probe.cjs');
@@ -859,7 +859,7 @@ test('DataSession keeps a shared metadata snapshot when the first rule is cancel
 		Atomics.store(flags, 1, 1);
 		checkCancellation(token);
 		return result;
-	} }, createCache(), () => 0, async () => {});
+	} }, createConfigurationCache(), () => 0, async () => {});
 	t.after(() => data.dispose());
 	const first = assert.rejects(data.request('a', { kind: 'readTarget' }), { code: 'cancelled' });
 	const second = data.request('b', { kind: 'readTarget' });
@@ -1286,7 +1286,7 @@ test('#92 A3: SELECT sends two known root types directly to Data in one request'
 				if (reverse && field.name === keys[1]) { setImmediate(release); }
 				return { status: 'ready', type, complete: type.complete };
 			}
-		}, createCache(), () => 0, async () => {});
+		}, createConfigurationCache(), () => 0, async () => {});
 		t.after(() => data.dispose());
 		return data;
 	};

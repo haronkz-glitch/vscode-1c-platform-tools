@@ -11,6 +11,7 @@ import { roleRightsFileOf } from '../sources/metadata/rights/roleRightsPath';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
 import { fileUri } from '../sources/project/sourcePaths';
 import { createCache, createSourceCache, createWeakCache } from '../cache/cache';
+import { createHostCache } from '../cache/hostCache';
 import { omittedKnownMembers } from '../core/requests/metadataMemberTransport';
 import { compactRoleRights } from '../core/requests/roleRightsTransport';
 import { freezeSnapshot, readSnapshotText } from '../core/sourceVersion';
@@ -34,12 +35,11 @@ import type { Dependency, FileVersion, ListProjection } from '../contracts/input
 import { InputGroup } from '../sources/freshness/inputGroups';
 import { TargetInputs } from '../sources/freshness/inputs';
 
-type ConfigurationRead = { data: Promise<ConfigurationProperties> };
 export type ConfigurationCache = ReturnType<typeof createConfigurationCache>;
 type MetadataReader = { group: InputGroup; fileVersion: FileVersion };
 
 export function createConfigurationCache() {
-	return createCache<string, ConfigurationRead>();
+	return createHostCache<string, Resource<ConfigurationProperties>>();
 }
 
 async function resource<T>(read: () => Promise<T>): Promise<Resource<T>> {
@@ -55,7 +55,7 @@ export class TargetSources {
 	readonly targetUri: string;
 	readonly configuration?: string;
 	private readonly inputs: TargetInputs;
-	private configurationRead?: ConfigurationRead;
+	private configurationRead?: Promise<ConfigurationProperties>;
 	private detail?: Promise<TargetSnapshot>;
 	private formModel?: Promise<FormContentModel>;
 	private formStructure?: { readonly inputs: InputGroup; readonly ready: Promise<void> };
@@ -113,10 +113,12 @@ export class TargetSources {
 		}
 		const version = this.target.metadata.configurationVersion;
 		const key = JSON.stringify([this.target.sourceKey, this.configuration, version]);
-		this.configurationRead = this.configurations.getOrCompute(key, () => ({
-			data: readConfiguration.call(this.provider, this.project, this.target, runToken).then(freezeSnapshot),
-		}));
-		return this.configurationRead.data;
+		return this.configurationRead ??= this.configurations.getOrCompute(key, version, runToken,
+			active => resource(() => readConfiguration.call(this.provider, this.project, this.target, active).then(freezeSnapshot)),
+			result => result.ok || result.code !== 'cancelled').then(result => {
+			if (!result.ok) { throw new SourceDataError(result.code, result.message); }
+			return result.value;
+		});
 	}
 
 	private metadataConsumer(group = new InputGroup(this.inputs)): MetadataReader {

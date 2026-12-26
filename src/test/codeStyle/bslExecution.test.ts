@@ -1,3 +1,4 @@
+import * as hostCache from '../../features/codeStyle/cache/hostCache';
 import { callbackEngine } from './callbackEngine';
 import * as flowSelection from '../../features/codeStyle/ruleApi/bslFlowSelection';
 import * as flowApi from '../../features/codeStyle/ruleApi/targetBslFlow';
@@ -187,6 +188,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return path;
 		});
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
+			'../cache/hostCache': hostCache,
 			'../analysis/forms/platformFormContext': platformFormContext,
 			'../analysis/forms/formSelection': formSelection,
 			'../core/sourcePlatform': { sourcePlatform },
