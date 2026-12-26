@@ -2,10 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import { listCandidates, refreshProjects } from '../../shared/workspaceProjects';
 import * as contracts from '../../features/codeStyle/contracts/rule';
-import * as targets from '../../features/codeStyle/contracts/targets';
-import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
 import * as versions from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
-import type * as validation from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
 import { builtinRules } from '../../features/codeStyle/rules/registerRules';
 import { CodeStyleService } from '../../features/codeStyle/service';
@@ -17,7 +14,7 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { finishCleanups } from './helpers';
 import { globalSettings } from './workspaceFixture';
-import { loadSubject } from './loadSubject';
+import { loadRuleValidator } from './userRuleImportFixture';
 
 export type MoveFolder = (index: number, remove: number, ...folders: {uri: vscode.Uri}[]) => Promise<void>;
 type Project = { root: string } | { files: Record<string, string>; moveFolder: MoveFolder };
@@ -35,10 +32,7 @@ type IssuePage = {status: string; items: ImportIssue[]; rules: Record<string, {s
 export const userScript = (id: string) => vscode.Uri.file(fixturePath('../../../user-rules', id + '.js'));
 
 export async function verifyMissingCapability(method: contracts.RuleContextMethod, ids: readonly string[]) {
-	const old = await loadSubject<typeof validation>('core/ruleCatalog/validateRule.ts', {
-		'../../contracts/diagnostics': diagnostics, '../../contracts/targets': targets, './ruleVersions': versions,
-		'../../contracts/rule': {...contracts, RULE_CONTEXT_METHODS: contracts.RULE_CONTEXT_METHODS.filter(name => name !== method)},
-	});
+	const old = await loadRuleValidator({...contracts, RULE_CONTEXT_METHODS: contracts.RULE_CONTEXT_METHODS.filter(name => name !== method)}, versions);
 	for (const id of ids) {
 		assert.throws(() => old.validateRule(require(userScript(id).fsPath)), new RegExp('requires.*' + method, 'u'));
 	}
@@ -47,7 +41,7 @@ export async function verifyMissingCapability(method: contracts.RuleContextMetho
 /** Each invocation owns its storage, pool and service; the existing workspace root is never removed. */
 export async function withWorkspaceImport(project: Project, body: (session: ImportSession) => Promise<void>, hooks: Hooks = {}) {
 	const errors: unknown[] = [], owned = 'files' in project;
-	let root: string | undefined, storage: string | undefined, index: number | undefined;
+	let root: string | undefined, storage: string | undefined;
 	let pool: WorkerPool | undefined, service: CodeStyleService | undefined, loader: UserRuleLoader | undefined;
 	let restoreSettings: Cleanup | undefined, restoreRuntime: void | Cleanup = undefined;
 	try {
@@ -63,8 +57,7 @@ export async function withWorkspaceImport(project: Project, body: (session: Impo
 		await settings.write(auto, false);
 		await settings.write(rules, {[key]: Object.fromEntries(builtinRules.map(r => [r.id, {enabled: false}]))});
 		if (owned) {
-			index = vscode.workspace.workspaceFolders!.length;
-			await project.moveFolder(index, 0, {uri: vscode.Uri.file(root)});
+			await project.moveFolder(vscode.workspace.workspaceFolders!.length, 0, {uri: vscode.Uri.file(root)});
 			await refreshProjects();
 		} else { await listCandidates(); }
 		service = new CodeStyleService(ctx, pool, false);
@@ -92,7 +85,7 @@ export async function withWorkspaceImport(project: Project, body: (session: Impo
 		await finishCleanups(errors, [
 			() => loader?.dispose(), () => service ? service.dispose() : pool?.dispose(), () => hooks.afterService?.(),
 			async () => {
-				if (owned && root && index !== undefined) {
+				if (owned && root) {
 					const position = vscode.workspace.workspaceFolders?.findIndex(folder => projectKeyOf(folder.uri.fsPath) === projectKeyOf(root!)) ?? -1;
 					if (position >= 0) { await project.moveFolder(position, 1); await refreshProjects(); }
 				}

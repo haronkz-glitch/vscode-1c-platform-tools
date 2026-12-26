@@ -7,7 +7,6 @@ import { userScript, verifyMissingCapability, withWorkspaceImport } from './work
 import { saveAndObserveBsl } from './bslBatchOperations';
 
 const id = 'complex-block-comments';
-const source = () => userScript(id);
 const defaults = { checkBlocks: true, checkQueries: true, minBlockStatements: 6, minQuerySources: 5, maxWrapperStatements: 3 };
 const program = [
 	'Procedure Process()', '  If True Then', '    A(); B(); C(); D(); E(); F();', '  EndIf;',
@@ -19,14 +18,14 @@ export async function verifyComplexBlockCommentsImport(folder: vscode.Uri) {
 	const file = vscode.Uri.joinPath(folder, 'complex-comments-' + randomUUID() + '.bsl');
 	await withWorkspaceImport({root: folder.fsPath}, async ({root, current, loader, store, importScripts, start, scan}) => {
 		// Simulate the missing capability, not a changed minVersion or fake JS.
-		assert.deepEqual(require(source().fsPath).requires, ['analyzeBslLayout', 'checkCancellation']);
+		assert.deepEqual(require(userScript(id).fsPath).requires, ['analyzeBslLayout', 'checkCancellation']);
 		await verifyMissingCapability('analyzeBslLayout', [id]);
 		await importScripts([id]);
 		const installed = current.listRules().find(rule => rule.id === id)!;
 		assert.equal(installed.defaultSeverity, 'warning');
 		assert.deepEqual(current.getSettings(root)!.rules[id].options, defaults);
 		const before = current.userRuleImportTarget(id)!.definitionRevision;
-		assert.equal((await loader.importScript(source(), async prompt => prompt.ruleId === id)).status, 'updated');
+		assert.equal((await loader.importScript(userScript(id), async prompt => prompt.ruleId === id)).status, 'updated');
 		assert.ok(current.userRuleImportTarget(id)!.definitionRevision > before);
 		assert.equal((await store.list()).length, 1);
 		await start();

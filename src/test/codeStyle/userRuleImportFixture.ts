@@ -19,13 +19,17 @@ import * as trust from '../../shared/workspaceTrust';
 import type * as contracts from '../../features/codeStyle/contracts/rule';
 import type * as versions from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
 
-export async function userRuleImportFixture(ruleContracts: Omit<typeof contracts, 'RULE_CONTEXT_METHODS'> & { RULE_CONTEXT_METHODS: readonly contracts.RuleContextMethod[] },
-	ruleVersions: typeof versions,
-	registerRules: (registry: registries.RuleRegistry) => void, filename: string) {
-	const validation = await loadSubject<typeof validator>('core/ruleCatalog/validateRule.ts', {
+type RuleContracts = Omit<typeof contracts, 'RULE_CONTEXT_METHODS'> & { RULE_CONTEXT_METHODS: readonly contracts.RuleContextMethod[] };
+export function loadRuleValidator(ruleContracts: RuleContracts, ruleVersions: typeof versions) {
+	return loadSubject<typeof validator>('core/ruleCatalog/validateRule.ts', {
 		'../../contracts/diagnostics':diagnostics, '../../contracts/rule':ruleContracts, '../../contracts/targets':targets,
 		'./ruleVersions':ruleVersions,
 	});
+}
+
+export async function userRuleImportFixture(ruleContracts: RuleContracts, ruleVersions: typeof versions,
+	registerRules: (registry: registries.RuleRegistry) => void, filename: string) {
+	const validation = await loadRuleValidator(ruleContracts, ruleVersions);
 	const catalog = await loadSubject<typeof registries>('core/ruleCatalog/ruleRegistry.ts', {
 		'./validateRule':validation, '../stableIdentity':identity,
 	});
