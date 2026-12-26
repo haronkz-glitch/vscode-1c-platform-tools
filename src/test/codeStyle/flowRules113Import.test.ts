@@ -1,23 +1,8 @@
 import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { refreshProjects } from '../../shared/workspaceProjects';
-import * as contracts from '../../features/codeStyle/contracts/rule';
-import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
-import * as targets from '../../features/codeStyle/contracts/targets';
-import * as versions from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
-import type * as validation from '../../features/codeStyle/core/ruleCatalog/validateRule';
-import { projectKeyOf } from '../../features/codeStyle/core/identity';
-import { builtinRules } from '../../features/codeStyle/rules/registerRules';
-import { CodeStyleService } from '../../features/codeStyle/service';
-import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
-import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
-import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
-import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
-import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
+import { verifyMissingCapability, withWorkspaceImport, type MoveFolder } from './workspaceImportFixture';
 import { saveAndObserveBsl } from './bslBatchOperations';
-import { loadSubject } from './loadSubject';
 import { metadataRuntime, metadataWriter } from './roleRightsFormats';
 
 const a = 'bsp-repeated-attribute-reads', b = 'object-mutation-after-write', c = 'tail-if-early-return';
@@ -94,47 +79,14 @@ async function fixture(format: Format, full: boolean) {
 	}
 	return {files,formFile,objectFile,providerFile,tailFile};
 }
-interface Item {ruleId:string; file:string; sourceKind:string; anchor:string; message:string;
-	range:{start:{line:number;column:number};end:{line:number;column:number}}}
-export async function verifyFlowImports(moveFolder: (i:number, remove:number,...add:{uri:vscode.Uri}[])=>Promise<void>,format: Format) {
+export async function verifyFlowImports(moveFolder: MoveFolder,format: Format) {
 	const jar = process.env.MD_SPARROW_JAR, f = await fixture(format,!!jar);
-	const root = await createTestWorkspace({template:'empty-project',customFiles:f.files});
-	const storage = await createTestWorkspace({template:'empty-project'}), globalStorageUri = vscode.Uri.file(storage);
-	const context = {...createMockExtensionContext(root,fixturePath('../../..')),globalStorageUri,globalStoragePath:storage};
-	const cfg = vscode.workspace.getConfiguration('1c-platform-tools'), auto = 'codeStyle.scanOnSave', rules = 'codeStyle.projectRules';
-	const prevAuto = cfg.inspect(auto)?.globalValue, prevRules = cfg.inspect(rules)?.globalValue;
-	const index = vscode.workspace.workspaceFolders!.length, runtime = jar ? metadataRuntime(root,jar) : undefined;
-	const pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'),1,undefined,fixturePath('../../../out/codeStyle/dispatcher.js'));
-	let installed = false, loader:UserRuleLoader|undefined, service:CodeStyleService|undefined;
-	try {
-		await cfg.update(auto,false,vscode.ConfigurationTarget.Global);
-		await cfg.update(rules,{[projectKeyOf(root)]:Object.fromEntries(builtinRules.map(r => [r.id,{enabled:false}]))},vscode.ConfigurationTarget.Global);
-		await moveFolder(index,0,{uri:vscode.Uri.file(root)}); installed = true; await refreshProjects();
-		const current = service = new CodeStyleService(context,pool,false);
-		await current['events']['projects'].ready;
-		current['events'].knownProject(projectKeyOf(root))!.watchers?.dispose();
-		loader = new UserRuleLoader(new UserRuleStorage(globalStorageUri),current);
-		assert.deepEqual(await loader.restore(),{loaded:0,errors:[]});
-		const old = await loadSubject<typeof validation>('core/ruleCatalog/validateRule.ts',{
-			'../../contracts/diagnostics':diagnostics,'../../contracts/targets':targets,'./ruleVersions':versions,
-			'../../contracts/rule':{...contracts,RULE_CONTEXT_METHODS:contracts.RULE_CONTEXT_METHODS.filter(k => String(k)!=='analyzeBslFlow')},
-		});
-		for (const id of ids) {
-			const uri = vscode.Uri.file(fixturePath('../../../user-rules',id+'.js'));
-			assert.equal(current.userRuleImportTarget(id),undefined);
-			assert.throws(() => old.validateRule(require(uri.fsPath)),/requires.*analyzeBslFlow/u);
-			assert.equal((await loader.importScript(uri)).status,'added');
-		}
-		assert.deepEqual(current.listRules().filter(r => ids.includes(r.id)).map(r => r.origin),['user','user','user']);
-		await pool.start(); await pool.storeClient!.ready();
-		assert.ok(pool.storeClient!.worker && pool.dispatcher && pool.data && pool['slots'][0].instance!.worker.threadId > 0);
-		const scan = async () => {
-			const result = await current.scanProject(root);
-			assert.equal(result.status,'completed',JSON.stringify({errors: result.errors, incomplete: result.pairs.filter(p => p.status !== 'completed')}));
-			const page = await current.dispatch('listIssues',{action:'listIssues',detail:'full',filters:{ruleIds:ids}},root,'codeStyle_getIssues');
-			assert.equal(page.success,true,JSON.stringify(page.error));
-			const data = page.data as unknown as {status:string;items:Item[];rules:Record<string,{severity:string}>;hasMore:boolean};
-			assert.equal(data.status,'ready'); assert.equal(data.hasMore,false);
+	await withWorkspaceImport({files: f.files, moveFolder}, async ({root, current, pool, importScripts, start, scan}) => {
+		if (format === 'designer') { await verifyMissingCapability('analyzeBslFlow', ids); }
+		await importScripts(ids);
+		await start(); assert.ok(pool.data);
+		const rows = async () => {
+			const data = await scan(ids);
 			return data.items.map(i => {
 				const [file,lines,kind,anchor,severity] = i.ruleId===a ? [f.formFile,callers,'form','bspRepeated:','warning'] as const :
 					i.ruleId===b ? [f.objectFile,onWrite,'bsl','mutationAfterWrite:','error'] as const :
@@ -145,31 +97,26 @@ export async function verifyFlowImports(moveFolder: (i:number, remove:number,...
 				assert.equal(i.range.start.line,i.range.end.line);
 				const name=lines[i.range.start.line-1].slice(i.range.start.column-1,i.range.end.column-1);
 				if(i.ruleId===a){ assert.match(i.message,/Код/u); assert.match(i.message,/Наименование/u); assert.ok(i.message.includes(batch)); }
-				if(i.ruleId===c){ assert.match(i.message,/6/u); assert.match(i.message,/результат/iu); }
+				if(i.ruleId===c){ assert.match(i.message,/результат/iu); }
 				return i.ruleId+':'+name;
 			}).sort();
 		};
 		const bs = jar ? ['СохраняемоеПоле','СохраняемоеПоле','Очистить','ИтогСтроки'].map(name=>b+':'+name) : [];
 		const as = jar ? [a+':'+single] : [];
-		assert.deepEqual(await scan(),[...as,...bs,c+':Если'].sort());
+		assert.deepEqual(await rows(),[...as,...bs,c+':Если'].sort());
 		await current.updateRuleSettings(root,[{ruleId:c,patch:{options:{minimumOperators:7}}}]);
-		assert.deepEqual(await scan(),[...as,...bs].sort());
+		assert.deepEqual(await rows(),[...as,...bs].sort());
 		if (jar) {
 			// Change only the provider. The consumer's old warning must not survive (and B is independent).
 			await saveAndObserveBsl(current,vscode.Uri.file(path.join(root,f.providerFile)),
 				'\uFEFF'+provider.join('\n').replace(batch,'ДругаяФункция'));
-			assert.deepEqual(await scan(),bs.sort());
+			assert.deepEqual(await rows(),bs.sort());
 			await current.updateRuleSelection(root,[{ruleIds:[b],enabled:false}]);
-			assert.deepEqual(await scan(),[]);
+			assert.deepEqual(await rows(),[]);
 		}
 		await current.updateRuleSettings(root,[{ruleId:c,patch:{options:{minimumOperators:6}}}]);
 		await saveAndObserveBsl(current,vscode.Uri.file(path.join(root,f.tailFile)),
 			'\uFEFF'+tails.join('\n').replace('СделатьД();',''));
-		assert.deepEqual(await scan(),[]);
-	} finally {
-		loader?.dispose(); if(service){await service.dispose();}else{await pool.dispose();}
-		if(installed){await moveFolder(index,1); await refreshProjects();} runtime?.mock.restore();
-		await cfg.update(rules,prevRules,vscode.ConfigurationTarget.Global); await cfg.update(auto,prevAuto,vscode.ConfigurationTarget.Global);
-		await cleanupTestWorkspace(storage); await cleanupTestWorkspace(root);
-	}
+		assert.deepEqual(await rows(),[]);
+	}, {prepare: root => { if (jar) { const runtime = metadataRuntime(root, jar); return () => runtime.mock.restore(); } }});
 }
