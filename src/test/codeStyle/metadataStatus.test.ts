@@ -70,7 +70,7 @@ suite('Code Style: сводное состояние метаданных', () =
 						assert.ok(!paths.has(dest));
 						paths.add(dest);
 						const svg = await fs.readFile(dest, 'utf8');
-						assert.ok(svg.startsWith(baseContents));
+						assert.ok(svg.startsWith(baseContents) && svg !== base);
 						const ids = [...svg.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
 						assert.equal(new Set(ids).size, ids.length);
 						assert.equal(cache.decorate(icon, level)[theme], composed[theme]);
