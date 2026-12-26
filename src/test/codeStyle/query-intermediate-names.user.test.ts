@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { validateRule } from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import { queryLiteral, queryModule } from './queryNameFixture';
-import { assertCancellation115, check115, findings115, parse115, query115, queryRule, ready115 } from './task115QueryFixture';
+import { assertCancellation115, check115, checkReady115, checkExtractor115, findings115, query115, queryRule, ready115 } from './task115QueryFixture';
 
 const rule = queryRule('query-intermediate-names');
 const both = 'SELECT X INTO Wrong FROM (SELECT X FROM T) AS Alias';
@@ -74,15 +74,7 @@ suite('Code Style #115 B: имена объявлений ВТ и ВЗ', () => {
 	});
 
 	test('B6: граница extractor/скрытые синтаксические ошибки', async () => {
-		const module = (line: string) => 'Procedure Test()\n' + line + '\nEndProcedure';
-		const literal = queryLiteral('SELECT 1 INTO InvalidName');
-		await check115(rule, module('Q = ' + literal + ' + Suffix;'), [], {}, 0);
-		await check115(rule, module('Q = StrReplace(Identity(' + literal + '), "A", "B");'), [], {}, 0);
-		await check115(rule, module('Q = Identity(' + literal + ') + Suffix;'), ['InvalidName']);
-		await check115(rule, module('A = "SELECT (";\nQ = ' + literal + ';'), ['InvalidName'], {}, 1, 1);
-		assert.deepEqual(await findings115(rule, await ready115(module('A = "SELECT (";'),0,1)), {status:'skipped'});
-		assert.deepEqual(await findings115(rule, await ready115(module(''),0)), []);
-		assert.deepEqual(await findings115(rule, await parse115('Procedure Broken()')), {status:'skipped'});
+		await checkExtractor115(rule, 'SELECT 1 INTO InvalidName', ['InvalidName']);
 	});
 
 	test('B7: UTF-16, замороженная модель, range declaration и dedup', async () => {
@@ -90,8 +82,8 @@ suite('Code Style #115 B: имена объявлений ВТ и ВЗ', () => {
 			const text = ('Procedure Test()\nS = "😀"; Q = ' +
 				queryLiteral('SELECT "😀" AS T INTO Bad\nFROM (SELECT 1) AS Bad; SELECT 2 INTO Bad') +
 				';\nEndProcedure').replaceAll('\n',nl);
-			const actual = await check115(rule,text,['Bad','Bad','Bad']);
 			const result = await ready115(text);
+			const actual = await checkReady115(rule,text,result,['Bad','Bad','Bad']);
 			const pkg = result.model.packages[0], [first,last] = pkg.instructions;
 			assert.equal(first.kind,'select'); assert.equal(last.kind,'select');
 			const source = first.first.sources[0];

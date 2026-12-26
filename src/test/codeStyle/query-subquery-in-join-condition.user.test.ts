@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import type { QuerySubquery } from '../../features/codeStyle/analysis/sdbl/syntax/types';
 import { validateRule } from '../../features/codeStyle/core/ruleCatalog/validateRule';
 import { queryLiteral, queryModule, rangeText } from './queryNameFixture';
-import { assertCancellation115, check115, findings115, parse115, query115, queryRule, ready115 } from './task115QueryFixture';
+import { assertCancellation115, check115, checkReady115, checkCommonExtractor115, checkExtractor115, findings115, query115, queryRule, ready115 } from './task115QueryFixture';
 
 const rule = queryRule('query-subquery-in-join-condition');
 const sub = '(SELECT X FROM V)';
@@ -107,19 +107,11 @@ suite('Code Style #115 A: вложенный запрос в условии со
 	});
 
 	test('A6: граница extractor, смешанные пакеты, пустой и skipped', async () => {
-		const literal = queryLiteral(join + 'T.X IN ' + sub);
-		const module = (line: string) => 'Procedure Test()\n' + line + '\nEndProcedure';
-		for (const line of [
-			'// Q = ' + literal + ';',
-			'Q = ' + literal + ' + Suffix;',
-			'Q = StrReplace(Identity(' + literal + '), "A", "B");',
-		]) { await check115(rule, module(line), [], {}, 0); }
-		await check115(rule, module('Q = Identity(' + literal + ') + Suffix;'), [sub]);
+		const query = join + 'T.X IN ' + sub;
+		await check115(rule, 'Procedure Test()\n// Q = ' + queryLiteral(query) + ';\nEndProcedure', [], {}, 0);
+		await checkExtractor115(rule, query, [sub]);
 		await query115(rule, 'SELECT "SELECT ПО" AS Text FROM V', []);
-		await check115(rule, module('A = "SELECT (";\nQ = ' + literal + ';'), [sub], {}, 1, 1);
-		assert.deepEqual(await findings115(rule, await ready115(module('A = "SELECT (";'), 0, 1)), {status: 'skipped'});
-		assert.deepEqual(await findings115(rule, await ready115(module(''), 0)), []);
-		assert.deepEqual(await findings115(rule, await parse115('Procedure Broken()')), {status: 'skipped'});
+		await checkCommonExtractor115([rule, queryRule('query-intermediate-names')]);
 	});
 
 	test('A7–A8: UTF-16, диапазон DTO, повтор объектов и отмена', async () => {
@@ -128,8 +120,8 @@ suite('Code Style #115 A: вложенный запрос в условии со
 			const text = ('Procedure Test()\nS = "😀"; Q = ' +
 				queryLiteral(join + 'T.X IN (SELECT "😀" AS Label\nFROM V) AND U.X IN ' + sub) +
 				';\nEndProcedure').replaceAll('\n', newline);
-			const actual = await check115(rule, text, [escaped, sub]);
 			const result = await ready115(text);
+			const actual = await checkReady115(rule, text, result, [escaped, sub]);
 			const instruction = result.model.packages[0].instructions[0];
 			assert.equal(instruction.kind, 'select');
 			const source = instruction.first.sources[0];

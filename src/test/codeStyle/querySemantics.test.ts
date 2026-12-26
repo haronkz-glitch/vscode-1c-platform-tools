@@ -460,20 +460,6 @@ suite('Code Style: семантика запросов', () => {
 	});
 
 	test('R35 S03: совпадение псевдонима с полем и проверка квалифицированного хвоста', async () => {
-		const query = `ВЫБРАТЬ Номенклатура.Ссылка ИЗ ${items} КАК Номенклатура\n` +
-			`ЛЕВОЕ СОЕДИНЕНИЕ ${balance}() КАК Ост ПО Номенклатура.Ссылка = Ост.Номенклатура`;
-		const { pkg } = await analyzeNames(query);
-		assert.deepEqual(conflicts(pkg).map(problem => [problem.section, problem.reason]),
-			[['select', 'qualifier-field-conflict'], ['join', 'qualifier-field-conflict']]);
-		for (const problem of conflicts(pkg)) {
-			const qualified = problem.candidates.find(candidate => candidate.interpretation === 'qualified');
-			assert.deepEqual(qualified?.qualifier, ['Номенклатура']);
-			assert.equal(qualified.qualifierKind, 'explicit-alias');
-			assert.ok(qualified.declarationRange);
-			assert.ok(problem.candidates.some(candidate => candidate.sourceLabel === 'Ост' && candidate.fieldPath[0] === 'Номенклатура'));
-		}
-		const control = await analyzeNames(query.replaceAll('КАК Номенклатура', 'КАК НомИсточник').replaceAll('Номенклатура.Ссылка', 'НомИсточник.Ссылка'));
-		assert.deepEqual(control.pkg.nameProblems, []);
 		for (const [alias, suffix, expected] of [
 			['СамТовар', 'Код', 'ambiguous'], ['Скаляр', 'Код', 'ambiguous'], ['Поставщик', 'СамТовар', 'ambiguous'],
 			['Поставщик', 'ТолькоУКонтрагента', 'not-found'], ['Поставщик', 'Несуществующее', 'not-found'],

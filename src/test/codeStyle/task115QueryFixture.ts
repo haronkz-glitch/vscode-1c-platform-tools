@@ -5,7 +5,7 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import type { QueryAnalysisResult } from '../../features/codeStyle/analysis/sdbl/syntax/types';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
-import { queryModule, rangeText, token, uri } from './queryNameFixture';
+import { queryLiteral, queryModule, rangeText, token, uri } from './queryNameFixture';
 import { ruleCancellation } from './ruleCancellation';
 
 type Options = Readonly<Record<string, string | number | boolean>>;
@@ -44,13 +44,38 @@ export async function findings115(rule: QueryRule, result: QueryAnalysisResult, 
 	return checked;
 }
 
-export async function check115(rule: QueryRule, text: string, expected: readonly string[], options?: Options, count = 1, skipped = 0) {
-	const result = await ready115(text, count, skipped);
+export async function checkReady115(rule: QueryRule, text: string, result: QueryAnalysisResult, expected: readonly string[], options?: Options) {
 	const actual = await findings115(rule, result, options);
 	assert.ok(Array.isArray(actual));
 	assert.deepEqual(actual.map(i => [i.location.uri, rangeText(text, i.location.range), i.fix]),
 		expected.map(s => [uri, s, undefined]), text);
 	return actual;
+}
+
+export async function check115(rule: QueryRule, text: string, expected: readonly string[], options?: Options, count = 1, skipped = 0) {
+	return checkReady115(rule, text, await ready115(text, count, skipped), expected, options);
+}
+
+const extractorModule = (line: string) => 'Procedure Test()\n' + line + '\nEndProcedure';
+
+export async function checkExtractor115(rule: QueryRule, query: string, expected: readonly string[]) {
+	const literal = queryLiteral(query);
+	await check115(rule, extractorModule('Q = ' + literal + ' + Suffix;'), [], {}, 0);
+	await check115(rule, extractorModule('Q = StrReplace(Identity(' + literal + '), "A", "B");'), [], {}, 0);
+	await check115(rule, extractorModule('Q = Identity(' + literal + ') + Suffix;'), expected);
+	await check115(rule, extractorModule('A = "SELECT (";\nQ = ' + literal + ';'), expected, {}, 1, 1);
+}
+
+export async function checkCommonExtractor115(rules: readonly QueryRule[]) {
+	for (const [name, result, expected] of [
+		['повреждённый литерал', await ready115(extractorModule('A = "SELECT (";'), 0, 1), { status: 'skipped' }],
+		['пустой метод', await ready115(extractorModule(''), 0), []],
+		['незакрытый метод', await parse115('Procedure Broken()'), { status: 'skipped' }],
+	] as const) {
+		for (const rule of rules) {
+			assert.deepEqual(await findings115(rule, result), expected, rule.id + ': ' + name);
+		}
+	}
 }
 
 export async function query115(rule: QueryRule, query: string, expected: readonly string[], options?: Options) {

@@ -1,10 +1,10 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import type { QueryMetadataAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
+import type { QueryMetadataAnalysisResult, QuerySemanticPackage } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { validateRule } from '../../features/codeStyle/core/ruleCatalog/validateRule';
-import { analyzeModule, balance, items, pairedSources, partners, queryLiteral, queryModule, rangeText, token, uri } from './queryNameFixture';
+import { analyzeModule, analyzeNames, conflicts, balance, items, pairedSources, partners, queryLiteral, queryModule, rangeText, token, uri } from './queryNameFixture';
 import { ruleCancellation } from './ruleCancellation';
 
 type Context = ReturnType<typeof ruleCancellation> & {
@@ -59,11 +59,20 @@ suite('Code Style: пользовательское правило query-ambiguo
 	});
 
 	test('R35 S03/S12: отдельные употребления конфликтующего квалификатора и рекомендация', async () => {
-		const text = queryModule(`ВЫБРАТЬ Номенклатура.Ссылка ИЗ ${items} КАК Номенклатура\n` +
-			`ЛЕВОЕ СОЕДИНЕНИЕ ${balance}() КАК Ост ПО Номенклатура.Ссылка = Ост.Номенклатура`);
-		const result = await analyzeModule(text);
-		assert.equal(result.status, 'ready');
-		assert.deepEqual(result.model.skippedPackages, []);
+		const query = `ВЫБРАТЬ Номенклатура.Ссылка ИЗ ${items} КАК Номенклатура\n` +
+			`ЛЕВОЕ СОЕДИНЕНИЕ ${balance}() КАК Ост ПО Номенклатура.Ссылка = Ост.Номенклатура`;
+		const { pkg, text, result } = await analyzeNames(query);
+		assert.deepEqual(conflicts(pkg).map(problem => [problem.section, problem.reason]),
+			[['select', 'qualifier-field-conflict'], ['join', 'qualifier-field-conflict']]);
+		for (const problem of conflicts(pkg)) {
+			const qualified = problem.candidates.find(candidate => candidate.interpretation === 'qualified');
+			assert.deepEqual(qualified?.qualifier, ['Номенклатура']);
+			assert.equal(qualified.qualifierKind, 'explicit-alias');
+			assert.ok(qualified.declarationRange);
+			assert.ok(problem.candidates.some(candidate => candidate.sourceLabel === 'Ост' && candidate.fieldPath[0] === 'Номенклатура'));
+		}
+		const control = await analyzeNames(query.replaceAll('КАК Номенклатура', 'КАК НомИсточник').replaceAll('Номенклатура.Ссылка', 'НомИсточник.Ссылка'));
+		assert.deepEqual(control.pkg.nameProblems, []);
 		const issues = await rule.check(contextFor(result));
 		assert.ok(Array.isArray(issues));
 		assert.deepEqual(issues.map(({ location }) => rangeText(text, location.range)), ['Номенклатура.Ссылка', 'Номенклатура.Ссылка']);
@@ -81,30 +90,25 @@ suite('Code Style: пользовательское правило query-ambiguo
 		})), issues);
 	});
 
-	test('R35 S13: отсутствующее поле, невыясненная схема, обычная ссылка и декларации', async () => {
-		const result = await analyzeModule(queryModule(`ВЫБРАТЬ Н.Несуществующее, &Параметр, 1, Н.Поставщик.Код ИЗ ${items} КАК Н;\n` +
-			'ВЫБРАТЬ 1 КАК Имя, 2 КАК Имя ИЗ Неизвестный КАК Н, Другой КАК Н; ВЫБРАТЬ Неизвестное ИЗ Источник'));
-		assert.equal(result.status, 'ready');
-		assert.deepEqual(result.model.skippedPackages, []);
-		assert.deepEqual(result.packages[0].nameProblems?.map(problem => problem.kind), ['not-found', 'indeterminate']);
-		const checked = await rule.check(contextFor(result));
-		assert.ok('issues' in checked);
-		assert.deepEqual(checked.issues, []);
-		assert.deepEqual(checked.unchecked?.map(reason => reason.code), ['query-names-incomplete']);
-	});
-
-	test('R35 S13: ошибки деклараций источников не классифицируются как неоднозначные поля', async () => {
-		const result = await analyzeModule(queryModule(`ВЫБРАТЬ Код ИЗ ${items} КАК Н, ${partners} КАК Н;\n` +
-			'ВЫБРАТЬ Код ИЗ (ВЫБРАТЬ 1 КАК Код), (ВЫБРАТЬ 2 КАК Код)'));
-		assert.equal(result.status, 'ready');
-		assert.deepEqual(result.model.skippedPackages, []);
-		assert.deepEqual(result.packages[0].scopes.filter(scope => scope.sources.length === 2).map(scope => scope.fields[0].kind),
-			['unknown', 'unknown']);
-		const checked = await rule.check(contextFor(result));
-		assert.ok('issues' in checked);
-		assert.deepEqual(checked.issues, []);
-		assert.deepEqual(checked.unchecked?.map(reason => reason.code), ['query-names-incomplete']);
-	});
+	for (const [name, query, facts, expected] of [
+		['отсутствующее поле, невыясненная схема, обычная ссылка и декларации',
+			`ВЫБРАТЬ Н.Несуществующее, &Параметр, 1, Н.Поставщик.Код ИЗ ${items} КАК Н;\n` +
+				'ВЫБРАТЬ 1 КАК Имя, 2 КАК Имя ИЗ Неизвестный КАК Н, Другой КАК Н; ВЫБРАТЬ Неизвестное ИЗ Источник',
+			(pkg: QuerySemanticPackage) => pkg.nameProblems?.map(problem => problem.kind), ['not-found', 'indeterminate']],
+		['ошибки деклараций источников не классифицируются как неоднозначные поля',
+			`ВЫБРАТЬ Код ИЗ ${items} КАК Н, ${partners} КАК Н;\n` +
+				'ВЫБРАТЬ Код ИЗ (ВЫБРАТЬ 1 КАК Код), (ВЫБРАТЬ 2 КАК Код)',
+			(pkg: QuerySemanticPackage) => pkg.scopes.filter(scope => scope.sources.length === 2).map(scope => scope.fields[0].kind), ['unknown', 'unknown']],
+	] as const) {
+		test('R35 S13: ' + name, async () => {
+			const { pkg, result } = await analyzeNames(query);
+			assert.deepEqual(facts(pkg), expected);
+			const checked = await rule.check(contextFor(result));
+			assert.ok('issues' in checked);
+			assert.deepEqual(checked.issues, []);
+			assert.deepEqual(checked.unchecked?.map(reason => reason.code), ['query-names-incomplete']);
+		});
+	}
 
 	test('R35 S12: составное обращение выделяет неоднозначное основание один раз', async () => {
 		const text = queryModule(`ВЫБРАТЬ ВЫРАЗИТЬ(Поставщик КАК Справочник.Контрагенты).Несуществующее ИЗ ${items} КАК Н, ${items} КАК М`);

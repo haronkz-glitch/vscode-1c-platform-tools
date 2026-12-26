@@ -122,7 +122,7 @@ export async function analyzeNames(query: string, read?: ReadQuerySchema) {
 	assert.equal(result.packages.length, 1, query);
 	const [pkg] = result.packages;
 	assert.ok(pkg.nameProblems);
-	return { pkg, text };
+	return { pkg, text, result };
 }
 
 export function conflicts(pkg: QuerySemanticPackage) {
