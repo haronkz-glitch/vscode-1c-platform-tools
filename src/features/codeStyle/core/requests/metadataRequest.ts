@@ -1,6 +1,7 @@
-import type { MetadataMembersSelection, MetadataPropertiesSelection, MetadataTypeAddress } from '../../contracts/metadata';
+import type { MetadataMembersSelection, MetadataPropertiesSelection, MetadataPropertiesRequestSelection, MetadataTypeAddress } from '../../contracts/metadata';
 import type { MetadataObjectRef } from '../../contracts/targets';
 import { metadataIdentifier, validPropertyPath } from '../metadata/metadataPropertySelection';
+import { storageSelection } from '../metadata/metadataStorageSelection';
 import { stableHash } from '../stableIdentity';
 import type { SourceRequest } from './targetData';
 
@@ -27,8 +28,11 @@ export function propertiesSelection(value: unknown): MetadataPropertiesSelection
 	return paths.every(validPropertyPath) ? { select: paths } : undefined;
 }
 
-export function validPropertiesSelection(value: unknown): value is MetadataPropertiesSelection {
-	return propertiesSelection(value) !== undefined;
+export function validPropertiesSelection(value: unknown): value is MetadataPropertiesRequestSelection {
+	return propertiesSelection(value) !== undefined || !!value && typeof value === 'object' && !Array.isArray(value) &&
+		Reflect.ownKeys(value).length === 1 && Object.hasOwn(value, 'storageStructure') &&
+		'value' in Object.getOwnPropertyDescriptor(value, 'storageStructure')! &&
+		'storageStructure' in value && storageSelection(value.storageStructure) !== undefined;
 }
 
 export function isMetadataRepresentation(value: unknown): value is MetadataTypeAddress['representation'] {
@@ -60,7 +64,8 @@ export function metadataRequestKey(request: SourceRequest): string | undefined {
 	switch (kind) {
 		case 'listMetadata': return stableHash(kind, request.objectType, request.view ?? 'local');
 		case 'readMetadataOwner': return stableHash(kind);
-		case 'readMetadataProperties': return stableHash(kind, JSON.stringify([ref(request.object), request.selection && unique(request.selection.select)]));
+		case 'readMetadataProperties': return stableHash(kind, JSON.stringify([ref(request.object),
+			request.selection && ('storageStructure' in request.selection ? { storageStructure: storageSelection(request.selection.storageStructure) } : unique(request.selection.select))]));
 		case 'readMetadataRelations': return stableHash(kind, JSON.stringify(ref(request.object)), request.relationKind, request.direction);
 		case 'readMetadataMembers': return stableHash(kind, JSON.stringify([ref(request.object), request.section?.toLowerCase(), request.selection?.select,
 			request.selection && 'names' in request.selection ? unique(request.selection.names.map(name => name.toLowerCase())) : undefined]));

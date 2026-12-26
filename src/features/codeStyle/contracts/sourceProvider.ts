@@ -11,7 +11,7 @@ import type {
 } from './targets';
 import type {
 	MetadataApi, MetadataDirection, MetadataMembersReadResult, MetadataMembersSelection, MetadataObjectListResult,
-	MetadataPropertiesReadResult, MetadataPropertiesSelection, MetadataRelationsReadResult, MetadataResolvedTypeResult,
+	MetadataPropertiesReadResult, MetadataStorageReadResult, MetadataPropertiesRequestSelection, MetadataRelationsReadResult, MetadataResolvedTypeResult,
 	MetadataTypeAddress,
 } from './metadata';
 
@@ -89,7 +89,7 @@ export interface SourceProvider {
 		fileVersion: FileVersion, token: vscode.CancellationToken, rights?: { uri: string; version: string }): Promise<RoleRightsSnapshot>;
 	readMetadataProperties?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef,
 		fileVersion: FileVersion, token: vscode.CancellationToken, consumer?: object,
-		selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
+		selection?: MetadataPropertiesRequestSelection): Promise<MetadataPropertiesReadResult | MetadataStorageReadResult>;
 	readMetadataRelations?(project: ProjectRef, target: TargetDescriptor, object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection, fileVersion: FileVersion, token: vscode.CancellationToken,
 		consumer?: MetadataRelationsConsumer): Promise<MetadataRelationsReadResult>;

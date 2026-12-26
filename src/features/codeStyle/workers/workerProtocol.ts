@@ -166,6 +166,7 @@ export function validRequest(request: SourceRequest): boolean {
 			Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection' || key === 'reuseCurrentRoleComposition');
 		case 'readMetadataProperties':
 			return compactRef(request.object) && (request.selection === undefined || validPropertiesSelection(request.selection)) &&
+				(!request.selection || !('storageStructure' in request.selection) || typeof request.object !== 'string' && request.object.view === 'local') &&
 				Object.keys(request).every(key => key === 'kind' || key === 'object' || key === 'selection');
 		case 'readMetadataRelations': {
 			const { object } = request;

@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { objectFile } from '../../../../shared/objectPaths';
+import { objectDirectoryOf, objectFile } from '../../../../shared/objectPaths';
 import { objectFileInDirectory } from './objectFileInDirectory';
 import { roleRightsFileOf } from '../metadata/rights/roleRightsPath';
 import { metadataTypeByDirectory } from './metadataObjectTypes';
@@ -17,8 +17,23 @@ export function roleRightsOwner(source: SourceRef, file: string): string | undef
 	return sameFile(roleRightsFileOf(description), file) ? description : undefined;
 }
 
+export function storageIndexFileOf(owner: string, format: SourceRef['format']): string {
+	const directory = objectDirectoryOf(owner);
+	return format === 'edt' ? path.join(directory, 'AdditionalIndexes.aindex') : path.join(directory, 'Ext', 'AdditionalIndexes.xml');
+}
+
+export function storageIndexOwner(source: SourceRef, file: string): string | undefined {
+	if (source.kind !== 'configuration' && source.kind !== 'extension') { return; }
+	const parts = path.relative(source.root, file).split(path.sep);
+	if (parts.length !== (source.format === 'edt' ? 3 : 4) ||
+		!['accumulationregisters', 'informationregisters'].includes(parts[0].toLowerCase()) ||
+		!parts[1]) { return; }
+	const description = path.join(source.root, objectFileInDirectory(source.format, parts[0], parts[1]));
+	return sameFile(storageIndexFileOf(description, source.format), file) ? description : undefined;
+}
+
 export function isMetadataFile(file: string): boolean {
-	return /\.(xml|mdo)$|(?:^|[\\/])Roles[\\/][^\\/]+[\\/]Rights\.rights$/i.test(file);
+	return /\.(xml|mdo)$|(?:^|[\\/])Roles[\\/][^\\/]+[\\/]Rights\.rights$|(?:^|[\\/])(?:AccumulationRegisters|InformationRegisters)[\\/][^\\/]+[\\/]AdditionalIndexes\.aindex$/i.test(file);
 }
 
 export function visibleInput(project: ProjectRef, paths: PreparedProjectSources, source: SourceRef, enabled: (key: string) => boolean) {

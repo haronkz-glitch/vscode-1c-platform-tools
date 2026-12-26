@@ -1,7 +1,7 @@
 import { lstat } from 'node:fs/promises';
 import { formAt, contentName } from '../sources/forms/formPaths';
 import type { InventoryChange, InventorySlice } from '../contracts/inputs';
-import { inventoryChange, visibleInput, isInventoryDirectory, isInventoryDescriptor, isMetadataFile as isMetadata, roleRightsOwner } from '../sources/project/metadataFilePaths';
+import { inventoryChange, visibleInput, isInventoryDirectory, isInventoryDescriptor, isMetadataFile as isMetadata, roleRightsOwner, storageIndexOwner } from '../sources/project/metadataFilePaths';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { sameOrUnder } from '../../../shared/projectLayout';
@@ -142,8 +142,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (!isMetadata(file)) { return undefined; }
 		}
 		if (isMetadata(file)) {
-			const role = roleRightsOwner(source, file);
-			if (/\.rights$/i.test(file) && !role) { return undefined; }
+			const role = roleRightsOwner(source, file) ?? storageIndexOwner(source, file);
+			if (/\.(?:rights|aindex)$/i.test(file) && !role) { return undefined; }
 			return { source, kind: 'metadata', role: role && canonicalFileUri(vscode.Uri.file(role).toString()) };
 		}
 		return known.paths.excludedDirectory(path.dirname(file)) ? undefined : { source, kind: 'bsl' };
