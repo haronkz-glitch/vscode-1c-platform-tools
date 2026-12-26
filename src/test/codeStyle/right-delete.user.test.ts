@@ -1,42 +1,21 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
-import type { EffectiveRoleRight } from '../../features/codeStyle/core/metadata/roleRights';
-import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
+import { assertDeletionManifest, assertSingleDeletion, deletionRows, deletionSnapshot } from './rightDeletionFixture';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 
 const file = fixturePath('..', '..', '..', 'user-rules', 'right-delete.js');
 const script = createRequire(__filename)(file) as RuleDefinition;
 const defaults = 'ПолныеПрава|АдминистраторСистемы|FullAccess|SystemAdministrator';
-const location = { uri: 'file:///Rights.xml', range: { start: { line: 1, character: 2 }, end: { line: 1, character: 5 } } };
-type FixtureRow = Pick<EffectiveRoleRight, 'name' | 'key' | 'value'> & Partial<EffectiveRoleRight>;
-const rows: FixtureRow[] = [
-	{ name: 'AB', displayName: 'Справочник.AB', key: 'a', value: true, origin: 'explicit', restricted: true, location },
-	{ name: 'Склады', displayName: 'Справочник.Склады', key: 'b', value: true, origin: 'default', location },
-	{ name: 'Заказы', key: 'c', value: false },
-	{ name: 'Цены', key: 'd', value: 'unknown' },
-];
-const incompleteSource = { key: 'role-rights-source-unverified', reason: 'Состав неполный' };
-const partialRows = rows.map<FixtureRow>(row => row.key === 'b'
-	? { ...row, value: 'unknown', origin: 'unknown', code: incompleteSource.key, reason: incompleteSource.reason } : row);
+const fixture = deletionRows('AB');
+const { rows } = fixture;
 
 suite('Code Style: right-delete', () => {
 	test('Манифест и настройки по умолчанию', () => {
-		assert.equal(exportedRule(script, file).execution, 'worker');
-		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion],
-			['right-delete', 'Удаление', '1.1.0', '0.9.40-rev9']);
-		assert.deepEqual(script.requires, ['metadata.roleRights', 'checkCancellation']);
-		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
-		assert.deepEqual(script.sourceKinds, ['metadata']);
+		assertDeletionManifest(script, file);
+		assert.deepEqual([script.id, script.title], ['right-delete', 'Удаление']);
 		assert.deepEqual(Object.entries(script.options!).map(([key, value]) => [key, value.type, value.default]),
 			[['excludeRoleNamePattern', 'string', defaults], ['excludeObjectNamePattern', 'string', '']]);
-		for (const objectType of ['Role', 'Catalog']) {
-			const target = { sourceKind: 'metadata', objectType } as RuleContext['target'];
-			assert.equal(script.supportsMetadataObjectType!(objectType), objectType === 'Role');
-			assert.equal(script.supportsTarget!(target), objectType === 'Role');
-			assert.equal(script.supportsTarget!({ ...target, isSourceRoot: true }), false);
-			assert.equal(script.supportsTarget!({ ...target, sourceKind: 'bsl' }), false);
-		}
 	});
 
 	async function check({ role = 'Кладовщик', excludeRoleNamePattern = defaults, excludeObjectNamePattern = '',
@@ -52,16 +31,7 @@ suite('Code Style: right-delete', () => {
 						reads++;
 						if (error) { throw new Error('Ошибка чтения'); }
 						if (skip) { return { status: 'skipped', reason: 'Нет файла' }; }
-						return new Proxy({
-							status: 'ready', roleName: role, incomplete: incomplete ? incompleteSource : undefined,
-							effectiveRights(name: string) {
-								assert.equal(name, 'Delete');
-								return selected.values();
-							},
-						}, { get(target, key) {
-							assert.ok(key === 'then' || Object.hasOwn(target, key), String(key));
-							return Reflect.get(target, key);
-						} });
+						return deletionSnapshot('Delete', role, incomplete, () => selected.values());
 					},
 				},
 			} as unknown as RuleContext);
@@ -69,24 +39,9 @@ suite('Code Style: right-delete', () => {
 	}
 
 	test('Проверяет только Delete, сохраняет подтверждённые замечания и непроверенные ключи', async () => {
-		const result = await check();
-		assert.ok('issues' in result);
-		assert.deepEqual(result.issues.map(issue => [issue.anchor, issue.location]), [['a', location], ['b', location]]);
-		assert.match(result.issues[0].message, /Кладовщик.*Справочник\.AB.*Удаление.*\(явно\).*Снимите право/u);
-		assert.match(result.issues[1].message, /Кладовщик.*Справочник\.Склады.*\(по умолчанию\)/u);
-		assert.deepEqual(result.unverifiedPropertyKeys, ['d']);
-		const unknown = { code: 'role-right-unknown', reason: 'Не подтверждено действующее право.', propertyKeys: ['d'] };
-		assert.deepEqual(result.unchecked, [unknown]);
-		const partial = await check({ selected: partialRows, incomplete: true });
-		assert.ok('issues' in partial);
-		assert.deepEqual(partial.issues.map(issue => [issue.anchor, issue.location]), [['a', location]]);
-		assert.match(partial.issues[0].message, /Кладовщик.*Справочник\.AB.*Удаление.*\(явно\).*Снимите право/u);
-		assert.deepEqual(partial.unverifiedPropertyKeys, ['d']);
-		assert.deepEqual(partial.unchecked, [{ code: incompleteSource.key, reason: incompleteSource.reason }, unknown]);
-		assert.deepEqual(await check({ selected: [], incomplete: true }), { issues: [], unverifiedPropertyKeys: [], unchecked: [{ code: incompleteSource.key, reason: incompleteSource.reason }] });
-		for (const selected of [[], [rows[2]]]) {
-			assert.deepEqual(await check({ selected }), { issues: [], unverifiedPropertyKeys: [], unchecked: [] });
-		}
+		await assertSingleDeletion((selected, incomplete) => check({ selected, incomplete }), fixture,
+			/Кладовщик.*Справочник\.AB.*Удаление.*\(явно\).*Снимите право/u, /Кладовщик.*Справочник\.Склады.*\(по умолчанию\)/u);
+		assert.deepEqual(await check({ selected: [rows[2]] }), { issues: [], unverifiedPropertyKeys: [], unchecked: [] });
 	});
 
 	test('Использует текущие исключения и полное совпадение коротких имён', async () => {

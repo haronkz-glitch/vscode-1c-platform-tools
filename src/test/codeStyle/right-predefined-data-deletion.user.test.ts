@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
-import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
+import { assertDeletionManifest } from './rightDeletionFixture';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 
 const file = fixturePath('..', '..', '..', 'user-rules', 'right-predefined-data-deletion.js');
@@ -21,21 +21,10 @@ const location = { uri: 'file:///Rights.xml', range: { start: { line: 2, charact
 
 suite('Code Style: right-predefined-data-deletion', () => {
 	test('Манифест, предикаты и шесть настроек', () => {
-		assert.equal(exportedRule(script, file).execution, 'worker');
-		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion],
-			['right-predefined-data-deletion', 'Удаление предопределённых данных', '1.1.0', '0.9.40-rev9']);
-		assert.deepEqual(script.requires, ['metadata.roleRights', 'checkCancellation']);
-		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
-		assert.deepEqual(script.sourceKinds, ['metadata']);
+		assertDeletionManifest(script, file);
+		assert.deepEqual([script.id, script.title], ['right-predefined-data-deletion', 'Удаление предопределённых данных']);
 		assert.deepEqual(defaults, { ...Object.fromEntries(checks.map(({ key }) => [key, true])),
 			excludeRoleNamePattern: '', excludeObjectNamePattern: '' });
-		for (const objectType of ['Role', 'Catalog']) {
-			const target = { sourceKind: 'metadata', objectType } as RuleContext['target'];
-			assert.equal(script.supportsMetadataObjectType!(objectType), objectType === 'Role');
-			assert.equal(script.supportsTarget!(target), objectType === 'Role');
-			assert.equal(script.supportsTarget!({ ...target, isSourceRoot: true }), false);
-			assert.equal(script.supportsTarget!({ ...target, sourceKind: 'bsl' }), false);
-		}
 	});
 
 	async function check(options: Record<string, string | boolean> = {}, { role = 'ПолныеПрава', excluded = false,
