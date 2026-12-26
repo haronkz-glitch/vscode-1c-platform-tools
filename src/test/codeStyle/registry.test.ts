@@ -44,7 +44,10 @@ suite('Code Style: реестры', () => {
 		})) {
 			for (const value of values) {
 				const candidate = { ...existing, [field]: value, check() { calls++; return []; } };
-				const expected = new RegExp(field);
+				const expected = field === 'requires' && Array.isArray(value) && value[0] === 'missingA' ?
+					/requires.*missingA.*missingB/ : field === 'requires' && Array.isArray(value) &&
+					value.length === 1 && typeof value[0] === 'string' && value[0].length > 0 ?
+					new RegExp('requires.*' + value[0].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : new RegExp(field);
 				assert.throws(() => exportedRule(candidate), expected);
 				assert.throws(() => registry.addUserRules([rule('valid'), { ...candidate, id: 'invalid' }]), expected);
 				assert.throws(() => registry.updateUserRule(candidate), expected);
@@ -54,7 +57,6 @@ suite('Code Style: реестры', () => {
 			}
 		}
 		assert.strictEqual(calls, 0);
-		assert.throws(() => exportedRule({ ...existing, requires: ['missingA', 'missingB'] }), /missingA.*missingB/);
 	});
 	test('ID-039-02-0002: числовой порядок выпусков и строгая грамматика', () => {
 		const releases = ['0.0.0', '0.9.9', '0.9.10', '0.9.40', '0.9.40-rev2', '0.9.40-rev10',
@@ -95,14 +97,16 @@ suite('Code Style: реестры', () => {
 		const r = new RuleRegistry();
 		const a = rule();
 		r.register(a);
-		assert.throws(() => r.register(rule()));
+		assert.throws(() => r.register(rule()), /уже зарегистрировано.*test-a/);
 		for (const patch of [{ category: 'invalid' }, { title: '' }, { check: null }, { sourceKinds: [] },
 			{ prefetch: 'target' }, { prefetch: ['related'] }, { prefetch: ['target', 'target'] },
 			{ id: undefined }, { id: null }, { id: false }, { id: {} }, { options: [] }, { options: new Date() },
 			{ options: { value: { type: 'boolean', default: true, min: 0 } } },
 			{ options: { value: { type: 'number', default: 0, max: Infinity } } },
 			{ options: { value: { type: 'enum', default: 'a', choices: ['a', 'a'] } } }]) {
-			assert.throws(() => r.register({ ...rule('invalid'), ...patch } as unknown as RuleDefinition));
+			const field = Object.keys(patch)[0];
+			assert.throws(() => r.register({ ...rule('invalid'), ...patch } as unknown as RuleDefinition),
+				new RegExp('Некорректное определение правила Code Style:.*\\. ' + field));
 		}
 		assert.strictEqual(r.get(a.id), a);
 		assert.strictEqual(r.list().length, 1);
@@ -120,7 +124,8 @@ suite('Code Style: реестры', () => {
 			{ type: 'enum', default: 'a', choices: ['b'] }, { type: 'enum', default: 'a', choices: ['a', ' '] },
 			{ type: 'number', default: 1, units: 'lines' },
 		]) {
-			assert.throws(() => registry.register({ ...rule(), options: { value: schema } } as unknown as RuleDefinition));
+			assert.throws(() => registry.register({ ...rule(), options: { value: schema } } as unknown as RuleDefinition),
+				/Некорректное определение правила Code Style:.*\. options\.value —/);
 		}
 		registry.register(rule('numeric-options', { options: {
 			value: { type: 'number', default: 1.5, min: 0.5, max: 1.5 },
@@ -129,13 +134,13 @@ suite('Code Style: реестры', () => {
 	});
 	test('Словарь и схема параметра допускают только перечисляемые строковые поля данных', () => {
 		const registry = new RuleRegistry(), schema = { type: 'number', default: 1 };
-		for (const options of [
-			Object.defineProperty({}, 'limit', { value: schema }),
-			{ limit: Object.defineProperty({ ...schema }, 'default', { enumerable: false }) },
-			{ limit: { ...schema, [Symbol('min')]: 0 } },
-			{ limit: Object.create({ min: 0 }, Object.getOwnPropertyDescriptors(schema)) },
-		]) {
-			assert.throws(() => registry.register({ ...rule(), options } as RuleDefinition));
+		for (const [options, expected] of [
+			[Object.defineProperty({}, 'limit', { value: schema }), /Некорректное определение правила Code Style:.*\. options —/],
+			[{ limit: Object.defineProperty({ ...schema }, 'default', { enumerable: false }) }, /Некорректное определение правила Code Style:.*\. options\.limit —/],
+			[{ limit: { ...schema, [Symbol('min')]: 0 } }, /Некорректное определение правила Code Style:.*\. options\.limit —/],
+			[{ limit: Object.create({ min: 0 }, Object.getOwnPropertyDescriptors(schema)) }, /Некорректное определение правила Code Style:.*\. options\.limit —/],
+		] as const) {
+			assert.throws(() => registry.register({ ...rule(), options } as RuleDefinition), expected);
 		}
 	});
 	test('Ссылки на стандарты проверяются при регистрации, пакетном добавлении и обновлении', () => {

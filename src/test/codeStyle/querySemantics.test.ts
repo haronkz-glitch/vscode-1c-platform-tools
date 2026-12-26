@@ -860,6 +860,22 @@ suite('Code Style: семантика запросов', () => {
 			const pkg = await analyze(`ВЫБРАТЬ Т.Код ПОМЕСТИТЬ ВТ ИЗ ${clause}`);
 			assert.equal(pkg.tempTables[0].rowUpperBound, expected, clause);
 		}
+		for (const clause of [
+			'Справочник.Товары КАК Т ГДЕ Т.Ссылка = &Ссылка ИЛИ Т.Ссылка = &Ссылка',
+			'Источник КАК Т ГДЕ Т.Код = &Код ИЛИ Т.Код = &Код СГРУППИРОВАТЬ ПО Т.Код',
+			'Справочник.Товары КАК Т ГДЕ Т.Ссылка = ЕСТЬNULL(&Ссылка, &Резерв)',
+			'Источник КАК Т ГДЕ Т.Код = ЕСТЬNULL(&Код, &Резерв) СГРУППИРОВАТЬ ПО Т.Код',
+		]) {
+			const pkg = await analyze(`ВЫБРАТЬ Т.Код ПОМЕСТИТЬ ВТ ИЗ ${clause}; ВЫБРАТЬ ВТ.Код ИЗ ВТ ГДЕ ВТ.Код = &Код`);
+			assert.equal(pkg.tempTables.length, 1, clause);
+			const [state] = pkg.tempTables;
+			assert.equal(state.rowUpperBound, 1, clause);
+			assert.deepEqual(state.indexes, [], clause);
+			assert.equal(pkg.scopes[0].where?.expression.kind, 'binary', clause);
+			const bindings = pkg.scopes.flatMap(scope => scope.sources.filter(source => source.tempTableStateId !== undefined));
+			assert.deepEqual(bindings, [pkg.scopes[1].sources[0]], clause);
+			assert.equal(bindings[0].tempTableStateId, state.id, clause);
+		}
 		const pkg = await analyze('SELECT T.Code INTO Temp FROM Document.Items AS T WHERE T.Ref = ISNULL(&Ref, &Fallback)');
 		assert.equal(pkg.tempTables[0].rowUpperBound, 1);
 	});
@@ -894,20 +910,28 @@ suite('Code Style: семантика запросов', () => {
 		assert.ok(Object.isFrozen(parameter.possibleSourceIds));
 	});
 
-	for (const [description, projection, tempCandidate] of [
-		['полная схема исключает ВТ без искомой колонки', 'S.Code', false],
-		['полная схема включает ВТ с искомой колонкой', 'S.Code, S.Other', true],
-		['неполная схема оставляет ВТ среди кандидатов', 'S.Code, S.*', true],
+	for (const [description, projection, complete, tempCandidate] of [
+		['полная схема исключает ВТ без искомой колонки', 'S.Code', true, false],
+		['полная схема включает ВТ с искомой колонкой', 'S.Code, S.Other', true, true],
+		['неполная схема оставляет ВТ среди кандидатов', 'S.Code, S.*', false, true],
 	] as const) {
 		test(`При неоднозначном поле ${description}`, async () => {
 			const pkg = await analyze(`SELECT ${projection} INTO Temp FROM Source AS S; ` +
 				'SELECT T.Code FROM Temp AS T, Source1 AS S1, Source2 AS S2 WHERE T.Code = Other');
 			const [, scope] = pkg.scopes;
 			const [t, s1, s2] = scope.sources;
+			assert.equal(pkg.tempTables.length, 1);
+			const [state] = pkg.tempTables;
+			assert.equal(state.columns.complete, complete);
+			if (projection === 'S.Code') { assert.deepEqual(state.columns.names.map(name => name.text), ['Code']); }
+			const bindings = pkg.scopes.flatMap(scope => scope.sources.filter(source => source.tempTableStateId !== undefined));
+			assert.deepEqual(bindings, [t]);
+			assert.equal(t.tempTableStateId, state.id);
 			const { where } = scope;
 			assert.ok(where);
 			assert.equal(where.expression.kind, 'binary');
-			assert.equal(resolved(where.fields[0]).sourceId, t.id);
+			assert.equal(where.fields[0].kind, 'direct');
+			assert.equal(where.fields[0].sourceId, t.id);
 			assert.equal(where.fields[1].kind, 'unknown');
 			const possible = operand(where, where.expression.right).possibleSourceIds;
 			assert.ok(possible);

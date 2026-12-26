@@ -101,7 +101,7 @@ suite('Code Style: пользовательское правило virtual-table
 		return runModule(moduleText(`Запрос.Текст = ${literal(query)};`), expected, fields);
 	}
 
-	test('R32-02: контракт поставки, штатные настройки и совместимость при загрузке', () => {
+	test('R32-02: контракт поставки и штатные настройки', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
 			['1.2.0', '0.9.40-rev9', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
@@ -110,8 +110,6 @@ suite('Code Style: пользовательское правило virtual-table
 		assert.equal(rule.options, undefined);
 		assert.ok(rule.references?.some(reference => reference.title.includes('657')));
 		assert.ok(rule.references?.some(reference => reference.title.includes('733')));
-		assert.throws(() => validateRule({ ...rule, minPlatformToolsVersion: '999.0.0' }), /minPlatformToolsVersion/u);
-		assert.throws(() => validateRule({ ...rule, requires: ['unknown'] }), /requires/u);
 	});
 
 	test('Вложенные скобки сохраняют привязки и границы условия, отмена и ошибка анализа прерывают проверку', async () => {

@@ -116,19 +116,16 @@ suite('Code Style: пользовательское правило query-ambiguo
 		assert.deepEqual(issues.map(issue => rangeText(text, issue.location.range)), ['Поставщик']);
 	});
 
-	test('R35 S14: метаданные правила, совместимость публичного API и отмена', async () => {
+	test('R35 S14: метаданные правила, готовые и пропущенные результаты, отмена', async () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
 			['1.2.0', '0.9.40-rev9', ['analyzeQuerySemantics', 'checkCancellation']]);
 		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity,
 			rule.defaultEnabled, rule.sourceKinds, rule.options],
 		[2, 'query-ambiguous-field', 'Неоднозначное поле в запросе', 'queries', 'reliability', 'error', true, ['bsl'], undefined]);
-		assert.throws(() => validateRule({ ...rule, minPlatformToolsVersion: '999.0.0' }), /minPlatformToolsVersion/u);
-		assert.throws(() => validateRule({ ...rule, requires: ['unknown'] }), /requires/u);
 		const ready = await analyzeModule(queryModule('ВЫБРАТЬ 1 КАК Результат'));
 		assert.equal(ready.status, 'ready');
 		assert.deepEqual(await rule.check(contextFor(ready)), []);
-		assert.deepEqual(await rule.check(contextFor({ ...ready, packages: [] })), []);
 		const noQueries = await analyzeModule('Процедура Тест()\nКонецПроцедуры');
 		assert.equal(noQueries.status, 'ready');
 		assert.deepEqual(noQueries.packages, []);

@@ -2,61 +2,28 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import * as nodeModule from 'node:module';
-import * as util from 'node:util';
-import * as buffer from 'node:buffer';
-import * as crypto from 'node:crypto';
-import * as syncFs from 'node:fs';
 import * as vscode from 'vscode';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { loadSubject } from './loadSubject';
 import * as contracts from '../../features/codeStyle/contracts/rule';
-import * as targets from '../../features/codeStyle/contracts/targets';
-import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
 import * as versions from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
-import type * as validator from '../../features/codeStyle/core/ruleCatalog/validateRule';
-import type * as registries from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
-import * as identity from '../../features/codeStyle/core/stableIdentity';
 import * as modules from '../../features/codeStyle/userRules/ruleModule';
 import * as builtin from '../../features/codeStyle/rules/registerRules';
-import * as sourceError from '../../features/codeStyle/core/sourceError';
-import type * as workers from '../../features/codeStyle/workers/workerRules';
-import type * as loaders from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import type { CodeStyleService } from '../../features/codeStyle/service';
 import type { ModuleBinding } from '../../features/codeStyle/core/requests/targetData';
 import { CodeStyleEngine, createConfigurationCache, type WorkerExecution } from '../../features/codeStyle/execution/engine';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
-import * as log from '../../shared/logger';
-import * as trust from '../../shared/workspaceTrust';
 import { effective, environment, token, rule } from './helpers';
+import { userRuleImportFixture } from './userRuleImportFixture';
 
 const ids = ['procedure-name-action', 'variable-parameter-naming'] as const;
 const scripts = ids.map(id => vscode.Uri.file(fixturePath('..','..','..','user-rules',id+'.js')));
 
-/** Actual loader and worker admission. For old rev17 simulate only absence of new capabilities. */
-async function runtime(old: boolean) {
-	const validation = await loadSubject<typeof validator>('core/ruleCatalog/validateRule.ts', {
-		'../../contracts/diagnostics':diagnostics, '../../contracts/rule':old ? {
-			...contracts, RULE_CONTEXT_METHODS:contracts.RULE_CONTEXT_METHODS.filter(n => !['analyzeWords','analyzeBslNames'].includes(n)),
-		} : contracts, '../../contracts/targets':targets, './ruleVersions':versions,
-	});
-	const catalog = await loadSubject<typeof registries>('core/ruleCatalog/ruleRegistry.ts', {
-		'./validateRule':validation, '../stableIdentity':identity,
-	});
-	const fileModules = await loadSubject<typeof modules>('userRules/ruleModule.ts', {
-		'node:buffer':buffer,'node:crypto':crypto,'node:fs':syncFs,'../core/ruleCatalog/validateRule':validation,
-	});
-	const moduleBoundary = {...fileModules,forgetRuleModule:modules.forgetRuleModule};
-	const imports = await loadSubject<typeof loaders>('userRules/userRuleLoader.ts', {
-		'node:module':nodeModule,'node:path':path,'node:util':util,'./ruleModule':moduleBoundary,
-		'../../../shared/logger':log,'../../../shared/workspaceTrust':trust,
-	},{__filename});
-	const compute = await loadSubject<typeof workers>('workers/workerRules.ts', {
-		'node:module':nodeModule,'../core/ruleCatalog/ruleRegistry':catalog,'../core/sourceError':sourceError,
-		'../rules/registerRules':builtin,'../userRules/ruleModule':moduleBoundary,
-	},{__filename});
-	return {catalog,imports,compute};
+/** Actual loader and worker admission. At the current version simulate only absence of capabilities. */
+function runtime(old: boolean) {
+	return userRuleImportFixture(old ? {
+		...contracts, RULE_CONTEXT_METHODS:contracts.RULE_CONTEXT_METHODS.filter(n => !['analyzeWords','analyzeBslNames'].includes(n)),
+	} : contracts, versions, builtin.registerRules, __filename);
 }
 
 suite('Task 104: независимый импорт и реальный Host fallback', () => {
@@ -64,7 +31,8 @@ suite('Task 104: независимый импорт и реальный Host fa
 		test('Отбор capabilities, старый allowlist=' + old, async function () {
 			this.timeout(60000);
 			const impl = await runtime(old);
-			for (const order of [[0,1],[1,0]]) {
+			const originalScripts = await Promise.all(scripts.map(source => fs.readFile(source.fsPath)));
+			for (const order of old ? [[0,1]] : [[0,1],[1,0]]) {
 				const directory = await fs.mkdtemp(path.join(os.tmpdir(),'task104-import-'));
 				const storage = new UserRuleStorage(vscode.Uri.file(directory));
 				const registry = new impl.catalog.RuleRegistry(); builtin.registerRules(registry);
@@ -85,6 +53,7 @@ suite('Task 104: независимый импорт и реальный Host fa
 							assert.throws(()=>worker.load({kind:'module',id,path:source.fsPath,
 								fingerprint:modules.fingerprint(source.fsPath),definitionRevision:1}), /requires.*analyzeBslNames/u);
 							assert.deepEqual(await storage.list(),[]);
+							assert.deepEqual(ids.map(n=>registry.get(n)),[undefined,undefined]);
 							continue;
 						}
 						assert.equal((await loader.importScript(source)).status,'added');
@@ -118,6 +87,7 @@ suite('Task 104: независимый импорт и реальный Host fa
 						} finally { another.dispose(); }
 					}
 				} finally { loader.dispose(); await fs.rm(directory,{recursive:true,force:true}); }
+				assert.deepEqual(await Promise.all(scripts.map(source => fs.readFile(source.fsPath))), originalScripts);
 			}
 		});
 	}

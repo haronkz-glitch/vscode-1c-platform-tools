@@ -314,10 +314,9 @@ suite('Code Style: пользовательское правило block-blank-l
 		});
 	}
 
-	test('Ошибка общего анализатора передаётся движку, несовместимость выявляется при загрузке', async () => {
+	test('Ошибка общего анализатора передаётся движку', async () => {
 		const failure = new Error('Снимок недоступен');
 		await assert.rejects(rule.check({ ...contextFor(), analyzeBsl: async () => { throw failure; } }), failure);
-		assert.throws(() => exportedRule({ ...rule, requires: ['unknownAnalyzer'] }), /unknownAnalyzer/u);
 	});
 
 	test('Отмена до анализа исключает его вызов, отмена при анализе исключает результат', async () => {

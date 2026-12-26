@@ -46,11 +46,18 @@ suite('Code Style: загрузчик пользовательских скри�
 		root = await createTestWorkspace({ template: 'empty-project' });
 		start();
 	});
-	teardown(async () => {
-		setWorkspaceTrustProbe();
-		loader.dispose();
-		service.dispose();
-		await cleanupTestWorkspace(root);
+	teardown(async function () {
+		const errors: unknown[] = [];
+		for (const cleanup of [() => loader.dispose(), () => service.dispose(),
+			() => setWorkspaceTrustProbe(), () => cleanupTestWorkspace(root)]) {
+			try { await cleanup(); }
+			catch (error) { errors.push(error); }
+		}
+		if (errors.length) {
+			if (this.currentTest?.err) { errors.unshift(this.currentTest.err); }
+			if (errors.length === 1) { throw errors[0]; }
+			throw new AggregateError(errors);
+		}
 	});
 
 	test('ID-047: отклоняет старую копию и восстанавливает пять правил без дублирования и сброса настроек', async () => {
@@ -115,7 +122,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.equal(nativeRequire.cache[nativeRequire.resolve(copy.fsPath)], undefined);
 		await fs.unlink(source.fsPath);
 		loader.dispose();
-		service.dispose();
+		await service.dispose();
 		assert.equal(nativeRequire.cache[moduleId], undefined);
 		start();
 		assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
@@ -128,6 +135,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		const previous = service.listRules();
 		const settings = service.getSettings(root);
 		const files = await storage.list();
+		const names = (await fs.readdir(storage.directory.fsPath)).sort();
 		const builtin = previous.find(item => item.origin === 'builtin')!.id;
 		const cases: [string, RegExp][] = [
 			['const =', /SyntaxError/], ['throw new Error("test-error")', /test-error/],
@@ -147,11 +155,15 @@ suite('Code Style: загрузчик пользовательских скри�
 		for (const [source, reason] of cases) {
 			await assert.rejects(loader.importScript(await write(source)), reason);
 			assert.deepEqual(await storage.list(), files);
+			assert.deepEqual((await fs.readdir(storage.directory.fsPath)).sort(), names);
 			assert.deepEqual(service.listRules(), previous);
 			assert.deepEqual(service.getSettings(root), settings);
 		}
 		await assert.rejects(loader.importScript(await write(script('wrong-extension'), 'правило.txt')), /расширением/);
 		assert.deepEqual(await storage.list(), files);
+		assert.deepEqual((await fs.readdir(storage.directory.fsPath)).sort(), names);
+		assert.deepEqual(service.listRules(), previous);
+		assert.deepEqual(service.getSettings(root), settings);
 	});
 
 	test('ID-039-02-0001: допуск зависит от выпуска расширения, справочная версия 1С не ограничивает импорт', async () => {
@@ -218,13 +230,19 @@ suite('Code Style: загрузчик пользовательских скри�
 		const ref = { kind: 'module', id: 'project-options', definitionRevision: 1, path: file.fsPath,
 			fingerprint: fingerprint(file.fsPath) } as const;
 		try {
+			let firstDefinition: ReturnType<typeof cache.load> | undefined;
 			for (const name of ['first', 'second']) {
 				const binding = { ...ref, settings: { ...effective, options: { name } } };
 				const data: TargetData = { project: { ...e.project, key: name }, target: { ...e.target, projectKey: name },
 					sourceVersion: '1', targetUri: e.target.uri, prefetched: {} };
-				const [pair] = await runTarget(data, [binding], item => cache.load(item), token, () => token, () => assert.fail());
-				assert.equal(pair.issues[0].message, name);
-				const definition = cache.load(ref);
+				let definition: ReturnType<typeof cache.load> | undefined;
+				const result = await runTarget(data, [binding], item => definition = cache.load(item), token, () => token, () => assert.fail());
+				assert.equal(result.length, 1, name);
+				assert.equal(result[0].status, 'completed', name);
+				assert.deepEqual(result[0].issues.map(issue => issue.message), [name]);
+				assert.ok(definition, name);
+				if (name === 'first') { firstDefinition = definition; }
+				else { assert.strictEqual(definition, firstDefinition); }
 				binding.path += '.changed';
 				assert.strictEqual(cache.load(ref), definition);
 			}

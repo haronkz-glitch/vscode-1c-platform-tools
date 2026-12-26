@@ -4,14 +4,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import * as ruleValidation from '../../features/codeStyle/core/ruleCatalog/validateRule';
-import * as ruleContract from '../../features/codeStyle/contracts/rule';
-import * as targetsContract from '../../features/codeStyle/contracts/targets';
-import * as diagnosticsContract from '../../features/codeStyle/contracts/diagnostics';
-import * as versions from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
-import { loadSubject } from './loadSubject';
-import { comparePlatformToolsVersions } from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
 import { LocalCancellation } from '../../features/codeStyle/cache/hostCache';
+import { SourceDataError } from '../../features/codeStyle/core/sourceError';
+import { deferred, within } from './helpers';
 import { createFormModel } from '../../features/codeStyle/analysis/forms/formModel';
 import { readSelectedFormParts } from '../../features/codeStyle/analysis/forms/formSelection';
 import { normalizeFormSelection } from '../../features/codeStyle/analysis/forms/selection';
@@ -102,19 +97,23 @@ suite('Task 102: проекции формы и два пользователь�
 			selection: { select: [{ section: 'callArguments', filter: { names: ['Объект'] } }] },
 			dynamicContext: true,
 		};
-		assert.throws(() => normalizeFormSelection(wire.selection));
+		assert.throws(() => normalizeFormSelection(wire.selection), TypeError);
 		assert.equal(validRequest(wire as unknown as SourceRequest), true);
 	});
 	test('B4: отмена одного правила не прерывает общий read, другое и warm projection используют его', async () => {
-		const a = new LocalCancellation(),
-			b = new LocalCancellation(),
-			text = await fs.readFile(dir('Form.xml'), 'utf8');
-		let reads = 0,
-			opened!: () => void,
-			resume!: () => void,
-			version = 1;
-		const entered = new Promise<void>((ok) => (opened = ok)),
-			gate = new Promise<void>((ok) => (resume = ok));
+		const text = await fs.readFile(dir('Form.xml'), 'utf8');
+		const a = new LocalCancellation(), b = new LocalCancellation();
+		let reads = 0, version = 1;
+		const entered = deferred<void>(), gate = deferred<void>(), joined = deferred<void>();
+		const stale = new SourceDataError('staleSource', 'Версия XML изменилась.');
+		const secondToken: import('vscode').CancellationToken = {
+			get isCancellationRequested() { return b.token.isCancellationRequested; },
+			onCancellationRequested: (...args: Parameters<typeof b.token.onCancellationRequested>) => {
+				const subscription = b.token.onCancellationRequested(...args);
+				joined.resolve();
+				return subscription;
+			},
+		};
 		const model = createFormModel(
 			dto,
 			true,
@@ -122,53 +121,63 @@ suite('Task 102: проекции формы и два пользователь�
 				'ignored',
 				'designer',
 				'1',
-				async () => {
-					assert.equal(version, 1);
-				},
+				async () => { if (version !== 1) { throw stale; } },
 				async () => {
 					reads++;
-					opened();
-					await gate;
+					entered.resolve();
+					await gate.promise;
 					return text;
 				},
 			),
 		);
-		const pending = readSelectedFormParts(
-			model,
-			items('Width', 'Title', 'Visible', 'UserVisible'),
-			a.token,
-			noLookup,
-		);
-		await entered;
-		const next = readSelectedFormParts(
-			model,
-			fields({ fieldNames: ['Ref'], dataPropertyNames: ['UseAlways'] }, ['dataProperties']),
-			b.token,
-			noLookup,
-		);
-		await new Promise((ok) => setImmediate(ok));
-		const cancelled = assert.rejects(pending);
-		a.cancel();
-		await cancelled;
-		resume();
-		const selected = listPart(await next);
-		assert.deepEqual(selected.records[0].fields[0].dataProperties, [
-			{ name: 'UseAlways', state: 'present', value: true },
-		]);
-		assert.equal(
-			firstItem(
-				await readSelectedFormParts(
+		const operations: Promise<unknown>[] = [];
+		function track<T>(operation: Promise<T>): Promise<T> {
+			operations.push(operation);
+			void operation.catch(() => {});
+			return operation;
+		}
+		try {
+			const pending = track(readSelectedFormParts(
+				model,
+				items('Width', 'Title', 'Visible', 'UserVisible'),
+				a.token,
+				noLookup,
+			));
+			await within(entered.promise);
+			const next = track(readSelectedFormParts(
+				model,
+				fields({ fieldNames: ['Ref'], dataPropertyNames: ['UseAlways'] }, ['dataProperties']),
+				secondToken,
+				noLookup,
+			));
+			await within(joined.promise);
+			assert.equal(reads, 1);
+			a.cancel();
+			await within(assert.rejects(pending, { code: 'cancelled' }));
+			gate.resolve();
+			const selected = listPart(await within(next));
+			assert.deepEqual(selected.records[0].fields[0].dataProperties, [
+				{ name: 'UseAlways', state: 'present', value: true },
+			]);
+			assert.equal(
+				firstItem(await within(track(readSelectedFormParts(
 					model,
 					items('Width', 'Title', 'Visible', 'UserVisible'),
 					b.token,
 					noLookup,
-				),
-			).propertyFacts?.length,
-			4,
-		);
-		assert.equal(reads, 1);
-		version++;
-		await assert.rejects(readSelectedFormParts(model, items('UserVisible'), b.token, noLookup));
+				)))).propertyFacts?.length,
+				4,
+			);
+			assert.equal(reads, 1);
+			version++;
+			const staleRead = track(readSelectedFormParts(model, items('UserVisible'), b.token, noLookup));
+			await within(assert.rejects(staleRead, error => error === stale));
+			assert.equal(reads, 1);
+		} finally {
+			gate.resolve();
+			try { await within(Promise.allSettled(operations)); }
+			finally { a.dispose(); b.dispose(); }
+		}
 	});
 	test('B2: неизвестный путь/свойство не превращается в окончательный пустой результат', async () => {
 		const token = new LocalCancellation().token;
@@ -330,24 +339,7 @@ suite('Task 102: проекции формы и два пользователь�
 			}
 		});
 	}
-	test('A6/B1: independent scripts, rev gate and three independent settings stay outside built-ins', async () => {
-		const validator = (v: string) =>
-			loadSubject<typeof ruleValidation>('core/ruleCatalog/validateRule.ts', {
-				'../../contracts/rule': ruleContract,
-				'../../contracts/targets': targetsContract,
-				'../../contracts/diagnostics': diagnosticsContract,
-				'./ruleVersions': { ...versions, PLATFORM_TOOLS_VERSION: v },
-			});
-		const [before, after] = await Promise.all([validator('0.9.40-rev17'), validator('0.9.40-rev18')]);
-		for (const id of ['form-dynamic-list-ref', 'form-data-by-value-to-server']) {
-			const def = userRule(id);
-			assert.throws(() => before.validateRule(def), /minPlatformToolsVersion/);
-			assert.doesNotThrow(() => after.validateRule(def));
-			assert.equal(def.execution, 'worker');
-			assert.deepEqual(def.sourceKinds, ['form']);
-			assert.equal(comparePlatformToolsVersions('0.9.40-rev17', def.minPlatformToolsVersion), -1);
-			assert.equal(comparePlatformToolsVersions('0.9.40-rev18', def.minPlatformToolsVersion), 0);
-		}
+	test('A6/B1: three independent form-dynamic-list-ref settings select exact projections', async () => {
 		const rule = userRule('form-dynamic-list-ref');
 		for (let flags = 0; flags < 8; flags++) {
 			let calls = 0;

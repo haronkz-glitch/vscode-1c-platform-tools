@@ -161,6 +161,7 @@ suite('Пользовательское правило «Корректное и
 	});
 
 	const selectCode = 'ВЫБРАТЬ И.Код ПОМЕСТИТЬ ВТ ИЗ';
+	const catalogRef = `${selectCode} Справочник.Склад КАК И ГДЕ И.Ссылка = &Ссылка`;
 	const bounds: readonly [string, string, number | null, number?][] = [
 		['ПЕРВЫЕ 999', create.replace('ВЫБРАТЬ', 'ВЫБРАТЬ ПЕРВЫЕ 999'), 999],
 		['ПЕРВЫЕ 1000', create.replace('ВЫБРАТЬ', 'ВЫБРАТЬ ПЕРВЫЕ 1000'), 1000],
@@ -168,7 +169,8 @@ suite('Пользовательское правило «Корректное и
 		['Порог проекта 1001', create.replace('ВЫБРАТЬ', 'ВЫБРАТЬ ПЕРВЫЕ 1000'), 1000, 1001],
 		['Константа без ИЗ', 'ВЫБРАТЬ 42 КАК Код ПОМЕСТИТЬ ВТ', 1],
 		['Параметр без ИЗ', 'ВЫБРАТЬ &Код КАК Код ПОМЕСТИТЬ ВТ', 1],
-		['Ссылка справочника', `${selectCode} Справочник.Склад КАК И ГДЕ И.Ссылка = &Ссылка`, 1],
+		['Ссылка справочника', catalogRef, 1],
+		['Ссылка справочника при пороге 1', catalogRef, 1, 1],
 		['Ref документа слева от поля', 'SELECT S.Code AS Код INTO ВТ FROM Document.Invoice AS S WHERE &Ref = S.Ref', 1],
 		['Ссылка табличной части', `${selectCode} Документ.Покупка.Товары КАК И ГДЕ И.Ссылка = &Ссылка`, null],
 		['Регистратор регистра', `${selectCode} РегистрНакопления.Запасы КАК И ГДЕ И.Регистратор = &Документ`, null],
@@ -204,6 +206,11 @@ suite('Пользовательское правило «Корректное и
 			assert.equal(state.rowUpperBound, bound);
 			assert.equal(stateBindings(pkg).at(-1), state.id);
 			assert.equal(result.issues.length, bound === null || bound >= (minRows ?? 1000) ? 1 : 0);
+			if (creation === catalogRef) {
+				assert.deepEqual(state.indexes, []);
+				assert.deepEqual(stateBindings(pkg), [state.id]);
+				if (minRows === 1) { assertIssue(result.issues[0], { required: ['Код'] }); }
+			}
 		});
 	}
 
@@ -467,65 +474,22 @@ suite('Пользовательское правило «Корректное и
 
 	test('Литерал внутри вложенного вызова StrReplace исключается до разбора', async () => {
 		const text = moduleText(`Query.Text = StrReplace(Identity(${literal(`${selectCode} Источник КАК И;\n${lookup}`)}), "ВТ", "Таблица");`);
-		const { packages, issues } = await ready(text, { packages: 0, skipped: 0 });
-		assert.deepEqual(packages, []);
+		const { issues } = await ready(text, { packages: 0, skipped: 0 });
 		assert.deepEqual(issues, []);
 	});
 
-	for (const [name, clause] of [
-		['ИЛИ с тем же значением Ссылки', 'Справочник.Товары КАК И ГДЕ И.Ссылка = &Ссылка ИЛИ И.Ссылка = &Ссылка'],
-		['ИЛИ с тем же значением поля группировки', 'Источник КАК И ГДЕ И.Код = &Код ИЛИ И.Код = &Код СГРУППИРОВАТЬ ПО И.Код'],
-		['Ссылка сравнивается с независимым вызовом ЕСТЬNULL', 'Справочник.Товары КАК И ГДЕ И.Ссылка = ЕСТЬNULL(&Ссылка, &Резерв)'],
-		['Поле группировки сравнивается с независимым вызовом ЕСТЬNULL', 'Источник КАК И ГДЕ И.Код = ЕСТЬNULL(&Код, &Резерв) СГРУППИРОВАТЬ ПО И.Код'],
-	] as const) {
-		test(`Граница ВТ в одну строку: ${name}`, async () => {
-			const { packages: [pkg], issues } = await ready(queryModule(`${selectCode} ${clause}; ${lookup}`));
-			const [state] = pkg.tempTables;
-			assert.deepEqual(stateBindings(pkg), [state.id]);
-			assert.equal(pkg.scopes[0].where?.expression.kind, 'binary');
-			assert.equal(state.rowUpperBound, 1);
-			assert.deepEqual(state.indexes, []);
-			assert.deepEqual(issues, []);
-		});
-	}
-
 	const ambiguousUsage = 'SELECT T.Code FROM Temp AS T, Source1 AS S1, Source2 AS S2 WHERE T.Code = Other';
-	test('Неоднозначное поле за пределами полной схемы ВТ даёт требование к индексу', async () => {
-		const text = queryModule(`SELECT S.Code INTO Temp FROM Source AS S;\n${ambiguousUsage}`);
-		const { packages: [pkg], issues } = await ready(text);
-		const [state] = pkg.tempTables;
-		assert.deepEqual(stateBindings(pkg), [state.id]);
-		assert.equal(state.columns.complete, true);
-		assert.deepEqual(state.columns.names.map(name => name.text), ['Code']);
-		const { where, sources: [t, s1, s2] } = pkg.scopes[1];
-		assert.ok(where);
-		const [left, right] = where.fields;
-		assert.equal(left.kind, 'direct');
-		assert.equal(left.sourceId, t.id);
-		assert.equal(right.kind, 'unknown');
-		const { expression } = where;
-		assert.equal(expression.kind, 'binary');
-		const possible = where.operands.find(operand => operand.expression === expression.right)?.possibleSourceIds;
-		assert.equal(possible?.length, 2);
-		assert.deepEqual(new Set(possible), new Set([s1.id, s2.id]));
-		assert.equal(issues.length, 1);
-		assertIssue(issues[0], { name: 'Temp', required: ['Code'] });
-		assert.deepEqual(issues[0].location, { uri, range: rangeOfName(text, 1, 'Temp', 'INTO ') });
-	});
-
-	for (const [projection, complete] of [['S.Code, S.Other', true], ['S.Code, S.*', false]] as const) {
-		test(`Возможная зависимость от ВТ с проекцией ${projection} исключает требование к индексу`, async () => {
-			const { packages: [pkg], issues } = await ready(queryModule(`SELECT ${projection} INTO Temp FROM Source AS S; ${ambiguousUsage}`));
-			const [state] = pkg.tempTables;
-			assert.equal(state.columns.complete, complete);
-			assert.deepEqual(stateBindings(pkg), [state.id]);
-			const { where, sources: [t] } = pkg.scopes[1];
-			assert.ok(where);
-			const { expression } = where;
-			assert.equal(expression.kind, 'binary');
-			const possible = where.operands.find(operand => operand.expression === expression.right)?.possibleSourceIds;
-			assert.ok(possible?.includes(t.id));
-			assert.deepEqual(issues, []);
+	for (const [projection, needsIndex] of [['S.Code', true], ['S.Code, S.Other', false], ['S.Code, S.*', false]] as const) {
+		test(`Неоднозначное поле ВТ с проекцией ${projection}: решение правила об индексе`, async () => {
+			const text = queryModule(`SELECT ${projection} INTO Temp FROM Source AS S;\n${ambiguousUsage}`);
+			const { issues } = await ready(text);
+			if (needsIndex) {
+				assert.equal(issues.length, 1);
+				assertIssue(issues[0], { name: 'Temp', required: ['Code'] });
+				assert.deepEqual(issues[0].location, { uri, range: rangeOfName(text, 1, 'Temp', 'INTO ') });
+			} else {
+				assert.deepEqual(issues, []);
+			}
 		});
 	}
 
@@ -539,16 +503,16 @@ suite('Пользовательское правило «Корректное и
 		assert.deepEqual(issues, []);
 	});
 
-	test('Контракт API 2 проверяется при загрузке, вложенные скобки снимаются при проверке запроса', async () => {
-		assert.throws(() => validateRule({ ...rule, minPlatformToolsVersion: '999.0.0' }), /minPlatformToolsVersion/u);
-		assert.throws(() => validateRule({ ...rule, requires: ['unknown'] }), /requires/u);
+	test('Вложенные скобки снимаются при проверке запроса', async () => {
 		const { packages: [pkg], issues } = await ready(queryModule(`${create}; ${read} ГДЕ ((ВТ.Код)) = &Код`));
 		const where = pkg.scopes[1].where;
 		assert.ok(where);
 		assert.equal(where.expression.kind, 'binary');
 		assert.equal(where.expression.left.kind, 'group');
 		assert.equal(where.expression.left.expression.kind, 'group');
-		assert.ok(where.operands.length);
+		const left = where.expression.left;
+		assert.deepEqual(where.operands.find(operand => operand.expression === left)?.possibleSourceIds,
+			[pkg.scopes[1].sources[0].id]);
 		assert.deepEqual(issues.map(issue => issue.message), ['Временная таблица ВТ: отсутствует индекс с необходимыми полями: Код.']);
 	});
 });
