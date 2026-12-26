@@ -52,8 +52,9 @@ suite('Task104: пользовательское имя вспомогатель
 		].join('\n');
 		const { result, requests } = await run(text);
 		assert.ok(Array.isArray(result));
-		assert.equal(result.length, 2);
-		assert.deepEqual(result.map(issue => issue.location.range.start.line), [1, 4]);
+		assert.deepEqual(result.map(issue => issue.location), [1, 4].map(line => ({
+			uri, range: { start: { line, character: 10 }, end: { line, character: 26 } },
+		})));
 		assert.equal(requests.length, 1);
 		assert.equal(requests[0].filter(word => word === 'загрузка').length, 1);
 		assert.ok(result.every(issue => issue.message.includes('существительного «Загрузка»')));

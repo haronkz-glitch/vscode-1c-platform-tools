@@ -141,25 +141,28 @@ suite('Task 107: quality pass through Data, Compute, Store and listIssues', () =
 				const result = await dispatcher.dispatch('listIssues', { action: 'listIssues', detail: 'full', limit: 100 }, e.project.root, 'codeStyle_getIssues');
 				assert.equal(result.success, true, JSON.stringify(result.error));
 				const page = result.data as unknown as { status: string; checkMode: string; total: number; hasMore: boolean; items: { ruleId: string; propertyFindings?: { propertyKey: string }[] }[];
-					unchecked: { ruleId: string; propertyKeys?: string[] }[] };
+					unchecked: { ruleId: string; code: string; propertyKeys?: string[] }[] };
 				assert.equal(page.status, 'ready');
 				assert.equal(page.checkMode, 'changes');
 				assert.equal(page.hasMore, false);
-				const unknown = page.unchecked.flatMap(r => (r.propertyKeys ?? []).map(key => [r.ruleId, key].join(':'))).sort();
-				const issues = page.items.flatMap(r => (r.propertyFindings ?? []).map(f => [r.ruleId, f.propertyKey].join(':'))).sort();
-				console.log('Task107 listIssues keys', JSON.stringify({ unknown, issues }));
-				// Exactly these five keys were unchecked on d649d7c5 (same fixture and listIssues entrypoint).
-				const baselineKeys = [
-					assignment + ':assign:2:4',
-					call + ':call:10:4',
-					...sections.map((name, i) => paths + ':items/Table:' + (i * 2 + 1) + ':' + name.toLowerCase() +
+				const assignPair = pairs.find(pair => pair.ruleId === assignment);
+				assert.ok(assignPair?.checkedPropertyKeys?.includes('assign:2:4'));
+				const pathPair = pairs.find(pair => pair.ruleId === paths);
+				assert.ok(pathPair);
+				for (const [i, name] of sections.entries()) {
+					const key = 'items/Table:' + (i * 2 + 1) + ':' + name.toLowerCase() +
 						'table/LabelField:' + (i * 2 + 2) + ':' + name.toLowerCase() + 'line:dataPath:' +
-						encodeURIComponent('Объект.' + name + '.LineNumber')),
-				];
-				const controlUnknown = [assignment + ':assign:4:4', call + ':call:12:4'];
-				assert.deepEqual(unknown, controlUnknown.sort());
+						encodeURIComponent('Объект.' + name + '.LineNumber');
+					assert.ok(pathPair.checkedPropertyKeys?.includes(key), key);
+				}
+				const issues = page.items.flatMap(r => (r.propertyFindings ?? []).map(f => [r.ruleId, f.propertyKey].join(':'))).sort();
 				assert.deepEqual(issues, [assignment + ':assign:3:4', call + ':call:11:4'].sort());
-				assert.ok(baselineKeys.every(key => !unknown.includes(key) && !issues.includes(key)));
+				const unknown = page.unchecked.map(r => ({ ruleId: r.ruleId, code: r.code, propertyKeys: r.propertyKeys ?? [] }))
+					.sort((a, b) => a.ruleId.localeCompare(b.ruleId));
+				assert.deepEqual(unknown, [
+					{ ruleId: assignment, code: 'form-fact-unknown', propertyKeys: ['assign:4:4'] },
+					{ ruleId: call, code: 'form-call-unknown', propertyKeys: ['call:12:4'] },
+				].sort((a, b) => a.ruleId.localeCompare(b.ruleId)));
 				assert.equal(page.total, 2);
 			} finally { data.dispose(); }
 		} finally { await reads.stop('now'); reads.dispose(); await e.cleanup(); }

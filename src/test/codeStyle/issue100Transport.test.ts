@@ -222,10 +222,19 @@ suite('Task 100: общий form API, Data/Compute и актуальность �
 				!c.wire.includes('UnusedParameter')), 'лишний DTO не пересылается из Data');
 			assert.equal(reads.formReads, 1);
 			assert.equal(reads.configurationReads, 1);
-			assert.ok(mixed.receipt.proofs.every(p => p.dependencies.some(d => d.uri === fixture.moduleUri)),
-				'связанный модуль зарегистрирован у каждого потребителя');
+			assert.equal(mixed.receipt.proofs.length, 2);
+			for (const ruleId of [builtin, consumer]) {
+				const proof = mixed.receipt.proofs.find(p => p.usage.ruleId === ruleId);
+				assert.ok(proof?.dependencies.some(d => d.uri === fixture.moduleUri), ruleId);
+			}
 			const rule = mixed.pairs.find(p => p.ruleId === builtin)!;
-			assert.equal(rule.issues.length, 2, 'ожидаем ровно mismatch и read-only');
+			assert.deepEqual(rule.issues.map(issue => {
+				assert.equal(issue.location.uri, fixture.moduleUri);
+				const reason = issue.location.range.start.line === 2
+					? /ФиксированнаяСтруктура.*Массив.*несовместимо/u : /Параметры.*только для чтения/u;
+				assert.match(issue.message, reason);
+				return issue.location.range.start.line;
+			}), [2, 4]);
 			const legacy = await fixture.run('legacy');
 			assert.ok(legacy.calls.filter(c => c.kind === 'readFormParts').every(c => !c.sections.includes('contextAssignments')));
 			assert.equal(reads.configurationReads, 1, 'по умолчанию нет новой семантики #100');
@@ -236,17 +245,22 @@ suite('Task 100: общий form API, Data/Compute и актуальность �
 		const e = await environment(), reads = new CountingJava();
 		try {
 			const fixture = await setup(e, reads);
-			const absent = await fixture.run('builtin');
-			assert.deepEqual(absent.pairs[0].issues, []);
-			assert.deepEqual(absent.pairs[0].usedInputs, []);
-			assert.ok(absent.receipt.proofs[0].dependencies.some(d => d.uri === fixture.moduleUri && d.version === null));
-			await fixture.writeModule('&НаСервереБезКонтекста\nПроцедура Проверка()\nПараметрыВыбора = Новый Массив;\nКонецПроцедуры\n');
-			const noContext = await fixture.run('builtin');
-			assert.deepEqual(noContext.pairs[0].issues, []);
-			assert.deepEqual(noContext.pairs[0].usedInputs, []);
-			assert.ok(noContext.receipt.proofs[0].dependencies.some(d => d.uri === fixture.moduleUri && d.version !== null));
-			assert.equal(reads.formReads, 0);
-			assert.equal(reads.configurationReads, 0);
+			for (const [name, text] of [
+				['absent', undefined],
+				['empty', ''],
+				['no-context', '&НаСервереБезКонтекста\nПроцедура Проверка()\nПараметрыВыбора = Новый Массив;\nКонецПроцедуры\n'],
+			] as const) {
+				if (text !== undefined) { await fixture.writeModule(text); }
+				const result = await fixture.run('builtin');
+				assert.deepEqual(result.pairs[0].issues, [], name);
+				assert.deepEqual(result.pairs[0].usedInputs, [], name);
+				assert.equal(reads.formReads, 0, name);
+				assert.equal(reads.configurationReads, 0, name);
+				const dependency = result.receipt.proofs[0].dependencies.find(d => d.uri === fixture.moduleUri);
+				assert.ok(dependency, name);
+				if (text === undefined) { assert.equal(dependency.version, null, name); }
+				else { assert.ok(typeof dependency.version === 'string' && dependency.version.length > 0, name); }
+			}
 			await fixture.writeModule(incident);
 			const first = await fixture.run('builtin');
 			assert.equal(first.pairs[0].issues.length, 1);

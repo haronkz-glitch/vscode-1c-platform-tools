@@ -307,11 +307,11 @@ suite('Code Style: BSL-источники', () => {
 	test('0025: Недоступный файл не создаётся', async () => {
 		const file = vscode.Uri.parse(e.target.uri).fsPath;
 		await fs.unlink(file);
-		await assert.rejects(() => provider.read(e.project, e.target, token));
+		await assert.rejects(() => provider.read(e.project, e.target, token), { code: 'ENOENT' });
 		const inventory = await provider.enumerate(e.project, { files: [e.target.uri] }, token);
 		assert.strictEqual(inventory.complete, false);
 		assert.deepStrictEqual(inventory.errors.map(err => [err.code, err.sourceKey]), [['bslFileUnavailable', e.target.sourceKey]]);
-		await assert.rejects(() => fs.stat(file));
+		await assert.rejects(() => fs.stat(file), { code: 'ENOENT' });
 	});
 	test('Скрытый файл и скрытый каталог исключены из отбора', async () => {
 		const hiddenFile = await e.write('.Module.bsl');

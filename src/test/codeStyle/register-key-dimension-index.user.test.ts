@@ -73,6 +73,13 @@ async function expect(properties:MetadataStorageProperties, expected:readonly st
 	}
 	return checked;
 }
+function coverage(result: Awaited<ReturnType<typeof rule.check>>, checked: readonly string[], unverified: readonly string[] = []) {
+	assert.ok('issues' in result);
+	assert.deepEqual(result.checkedPropertyKeys ?? [], checked.map(key));
+	assert.deepEqual(result.unverifiedPropertyKeys ?? [], unverified.map(key));
+	assert.deepEqual((result.unchecked ?? []).map(reason => [reason.code, reason.propertyKeys ?? []]),
+		unverified.length ? [['register-storage-incomplete', unverified.map(key)]] : []);
+}
 const idx = (table:string,indexedFields:readonly string[],additionalFields:readonly string[]=[]):MetadataIndexDeclaration =>
 	({table,name:'TestIndex'+indexedFields.join(''),indexedFields,additionalFields});
 
@@ -111,40 +118,38 @@ suite('Code Style #115 C: ключевые измерения регистров
 		] as const){
 			const checked=await rule.check({target:target(kind),settings:{options:{...defaults(),...options}},...ruleCancellation(token),
 				metadata:{storageStructure:async()=>assert.fail('Не должно быть чтения')}});
-			assert.deepEqual(issueList(checked),[]);
-			if(kind!=='AccountingRegister'){ assert.deepEqual(checked,[]); }
+			assert.deepEqual(checked,kind==='AccountingRegister' ? {status:'skipped'} : []);
 		}
 		const skipped=await rule.check({target:base,settings:{options:defaults()},...ruleCancellation(token),
 			metadata:{storageStructure:async()=>({status:'skipped',reason:'borrowed'})}});
-		assert.deepEqual(issueList(skipped),[]);
-		assert.ok('issues' in skipped && skipped.unchecked?.some(r=>r.code==='register-storage-incomplete' && !r.propertyKeys?.length));
+		assert.ok('issues' in skipped);
+		assert.deepEqual(skipped.issues, []);
+		assert.deepEqual(skipped.checkedPropertyKeys, []);
+		assert.deepEqual(skipped.unverifiedPropertyKeys, []);
+		assert.deepEqual(skipped.unchecked?.map(r => [r.code, r.propertyKeys ?? []]), [['register-storage-incomplete', []]]);
 	});
 	test('C5: только ведущий ключ основной таблицы, unknown virtual mapping',async()=>{
 		for(const properties of [acc([dim('Склад',1)]),inf([dim('Склад',1)])]){
 			const table=properties.kind+'.Test';
 			const withIndexes=(declarations:readonly MetadataIndexDeclaration[],complete=true) =>
 				({...properties,additionalIndexes:{declarations,complete}});
-			await expect(withIndexes([idx(table,['Склад','Товар'])]),[]);
-			await expect(withIndexes([idx(table,['Товар','Склад'],['Склад'])]),['Склад']);
-			await expect(withIndexes([idx(table,['Товар'],['Склад']),idx(table,['Склад'])]),[]);
-			await expect(withIndexes([idx(table+'.Unconfirmed',['Склад'])]),[]);
-			await expect(withIndexes([idx(table,['Склад.Номер'])],false),[],{},false);
+			coverage(await expect(withIndexes([idx(table,['Склад','Товар'])]),[]), ['Склад']);
+			coverage(await expect(withIndexes([idx(table,['Товар','Склад'],['Склад'])]),['Склад']), ['Склад']);
+			coverage(await expect(withIndexes([idx(table,['Товар'],['Склад']),idx(table,['Склад'])]),[]), ['Склад']);
+			coverage(await expect(withIndexes([idx(table+'.Unconfirmed',['Склад'])]),[]), [], ['Склад']);
+			coverage(await expect(withIndexes([idx(table,['Склад.Номер'])],false),[],{},false), [], ['Склад']);
 		}
 	});
 	test('C6: неизвестность не превращается в отсутствие; независимые findings/coverage остаются',async()=>{
 		const properties=acc([dim('Склад',0),{name:'Организация',position:1},dim('Подразделение',2,'INDEX')]);
-		const result=await expect(properties,['Склад'],{},false);
-		assert.ok('issues' in result);
-		assert.ok(result.checkedPropertyKeys?.includes(key('Склад')));
-		assert.ok(result.unverifiedPropertyKeys?.includes(key('Организация')));
-		assert.ok(result.unchecked?.some(r=>r.code==='register-storage-incomplete'));
-		await expect({...acc([dim('Склад',0,'INDEX')]),additionalIndexes:{declarations:[],complete:false}},[],{},false);
-		await expect({...acc([dim('Склад',0)]),additionalIndexes:{declarations:[],complete:false}},[],{},false);
-		await expect(acc([dim('Склад',0,'INDEX_WITH_ADDITIONAL_ORDER')]),[],{},false);
-		await expect(inf([{name:'Склад',position:1,indexing:'DONT_INDEX'}]),[],{},false);
-		await expect(inf([{name:'Склад',indexing:'DONT_INDEX',master:false}]),[],{},false);
-		await expect({...inf([dim('Склад',0)]),register:undefined,additionalIndexes:undefined},[],{},false);
-		await expect({...inf([dim('Склад',1)]),register:undefined},[],{},false);
+		coverage(await expect(properties,['Склад'],{},false), ['Склад','Подразделение'], ['Организация']);
+		coverage(await expect({...acc([dim('Склад',0,'INDEX')]),additionalIndexes:{declarations:[],complete:false}},[],{},false), ['Склад']);
+		coverage(await expect({...acc([dim('Склад',0)]),additionalIndexes:{declarations:[],complete:false}},[],{},false), [], ['Склад']);
+		coverage(await expect(acc([dim('Склад',0,'INDEX_WITH_ADDITIONAL_ORDER')]),[],{},false), [], ['Склад']);
+		coverage(await expect(inf([{name:'Склад',position:1,indexing:'DONT_INDEX'}]),[],{},false), [], ['Склад']);
+		coverage(await expect(inf([{name:'Склад',indexing:'DONT_INDEX',master:false}]),[],{},false), [], ['Склад']);
+		coverage(await expect({...inf([dim('Склад',0)]),register:undefined,additionalIndexes:undefined},[],{},false), ['Склад']);
+		coverage(await expect({...inf([dim('Склад',1)]),register:undefined},[],{},false), [], ['Склад']);
 	});
 	test('C7: независимый manifest и прерывание до/после запроса/в цикле',async()=>{
 		validateRule(rule);

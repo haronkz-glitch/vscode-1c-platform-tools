@@ -156,8 +156,9 @@ suite('Task111 C6: условная доступность реальных фу
 			const options = {scope:serverScope,provider:providerFor(names,body)};
 			const analyze = moduleProjection(text,options);
 			const old = await analyze(legacy);
-			assert.equal(old.status,'ready'); assert.equal(old.records.length,0);
-			assert.ok(old.providers.every(p=>p.exports.every(e=>!e.availabilityGuard)));
+			assert.equal(old.status,'ready');
+			assert.deepEqual(old.records, []);
+			assert.deepEqual(old.providers, []);
 			const current = await analyze(selection);
 			assert.equal(current.status,'ready');
 			assert.equal(current.records.length,1); assert.deepEqual(current.records[0].availabilityGuard,guard);

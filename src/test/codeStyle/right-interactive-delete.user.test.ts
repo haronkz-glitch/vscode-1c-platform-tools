@@ -13,6 +13,9 @@ const rows = [
 	{ name: 'Заказы', key: 'c', value: false },
 	{ name: 'Цены', key: 'd', value: 'unknown' },
 ];
+const incompleteSource = { key: 'role-rights-source-unverified', reason: 'Состав неполный' };
+const partialRows = rows.map(row => row.key === 'b'
+	? { ...row, value: 'unknown', origin: 'unknown', code: incompleteSource.key, reason: incompleteSource.reason } : row);
 
 suite('Code Style: right-interactive-delete', () => {
 	test('Манифест загружается для Worker и только для ролей', () => {
@@ -37,10 +40,11 @@ suite('Code Style: right-interactive-delete', () => {
 			target: { name: 'ПолныеПрава' }, settings: { options: { excludeRoleNamePattern, excludeObjectNamePattern } },
 			checkCancellation() {},
 			metadata: {
-				roleRights: async () => {
+				roleRights: async (...args: unknown[]) => {
+					assert.deepEqual(args, [{ names: ['InteractiveDelete'] }]);
 					reads++;
 					return new Proxy({
-						status: 'ready', roleName: 'ПолныеПрава', incomplete: incomplete ? { key: 'inventory', reason: 'Состав неполный' } : undefined,
+						status: 'ready', roleName: 'ПолныеПрава', incomplete: incomplete ? incompleteSource : undefined,
 						effectiveRights(name: string) {
 							assert.equal(name, 'InteractiveDelete');
 							return selected;
@@ -55,18 +59,24 @@ suite('Code Style: right-interactive-delete', () => {
 		assert.equal(reads, expectedReads);
 		if (!expectedReads) { assert.deepEqual(result, { status: 'skipped' }); return []; }
 		assert.ok('issues' in result);
-		const unknown = selected.filter(row => row.value === 'unknown').map(row => row.key);
-		if (incomplete) { unknown.push('inventory'); }
-		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), unknown.filter(key => key !== 'inventory').sort());
+		const unknown = selected.some(row => row.key === 'd') ? ['d'] : [];
+		assert.deepEqual(result.unverifiedPropertyKeys, unknown);
+		assert.deepEqual(result.unchecked, [
+			...(incomplete ? [{ code: incompleteSource.key, reason: incompleteSource.reason }] : []),
+			...(unknown.length ? [{ code: 'role-right-unknown', reason: 'Не подтверждено действующее право.', propertyKeys: unknown }] : []),
+		]);
 		assert.equal(result.checkedPropertyKeys, undefined);
 		return result.issues;
 	}
 
 	test('Использует только готовые строки, сохраняет локацию, происхождение и неполное покрытие', async () => {
-		const issues = await check('', '', rows, true);
+		const issues = await check();
 		assert.deepEqual(issues.map(issue => [issue.anchor, issue.location]), [['a', location], ['b', location]]);
 		assert.match(issues[0].message, /ПолныеПрава.*Справочник\.Товары.*\(явно\).*Снимите право/u);
 		assert.match(issues[1].message, /ПолныеПрава.*Справочник\.Склады.*\(по умолчанию\)/u);
+		const partial = await check('', '', partialRows, true);
+		assert.deepEqual(partial.map(issue => [issue.anchor, issue.location]), [['a', location]]);
+		assert.match(partial[0].message, /ПолныеПрава.*Справочник\.Товары.*\(явно\).*Снимите право/u);
 		assert.deepEqual(await check('', '', [], true), []);
 		assert.deepEqual(await check('', '', []), []);
 	});

@@ -14,6 +14,9 @@ const rows = [
 	{ name: 'Заказы', key: 'c', value: false },
 	{ name: 'Цены', key: 'd', value: 'unknown' },
 ];
+const incompleteSource = { key: 'role-rights-source-unverified', reason: 'Состав неполный' };
+const partialRows = rows.map(row => row.key === 'b'
+	? { ...row, value: 'unknown', origin: 'unknown', code: incompleteSource.key, reason: incompleteSource.reason } : row);
 
 suite('Code Style: right-delete', () => {
 	test('Манифест и настройки по умолчанию', () => {
@@ -42,12 +45,13 @@ suite('Code Style: right-delete', () => {
 				target: { name: unnamed ? undefined : role }, settings: { options: { excludeRoleNamePattern, excludeObjectNamePattern } },
 				checkCancellation() { if (++checks === cancelAt) { throw new Error('Отмена'); } },
 				metadata: {
-					roleRights: async () => {
+					roleRights: async (...args: unknown[]) => {
+						assert.deepEqual(args, [{ names: ['Delete'] }]);
 						reads++;
 						if (error) { throw new Error('Ошибка чтения'); }
 						if (skip) { return { status: 'skipped', reason: 'Нет файла' }; }
 						return new Proxy({
-							status: 'ready', roleName: role, incomplete: incomplete ? { key: 'inventory', reason: 'Состав неполный' } : undefined,
+							status: 'ready', roleName: role, incomplete: incomplete ? incompleteSource : undefined,
 							effectiveRights(name: string) {
 								assert.equal(name, 'Delete');
 								return selected.values();
@@ -63,13 +67,21 @@ suite('Code Style: right-delete', () => {
 	}
 
 	test('Проверяет только Delete, сохраняет подтверждённые замечания и непроверенные ключи', async () => {
-		const result = await check({ incomplete: true });
+		const result = await check();
 		assert.ok('issues' in result);
 		assert.deepEqual(result.issues.map(issue => [issue.anchor, issue.location]), [['a', location], ['b', location]]);
 		assert.match(result.issues[0].message, /Кладовщик.*Справочник\.AB.*Удаление.*\(явно\).*Снимите право/u);
 		assert.match(result.issues[1].message, /Кладовщик.*Справочник\.Склады.*\(по умолчанию\)/u);
-		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), ['d']);
-		assert.deepEqual(await check({ selected: [], incomplete: true }), { issues: [], unverifiedPropertyKeys: [], unchecked: [{ code: 'inventory', reason: 'Состав неполный' }] });
+		assert.deepEqual(result.unverifiedPropertyKeys, ['d']);
+		const unknown = { code: 'role-right-unknown', reason: 'Не подтверждено действующее право.', propertyKeys: ['d'] };
+		assert.deepEqual(result.unchecked, [unknown]);
+		const partial = await check({ selected: partialRows, incomplete: true });
+		assert.ok('issues' in partial);
+		assert.deepEqual(partial.issues.map(issue => [issue.anchor, issue.location]), [['a', location]]);
+		assert.match(partial.issues[0].message, /Кладовщик.*Справочник\.AB.*Удаление.*\(явно\).*Снимите право/u);
+		assert.deepEqual(partial.unverifiedPropertyKeys, ['d']);
+		assert.deepEqual(partial.unchecked, [{ code: incompleteSource.key, reason: incompleteSource.reason }, unknown]);
+		assert.deepEqual(await check({ selected: [], incomplete: true }), { issues: [], unverifiedPropertyKeys: [], unchecked: [{ code: incompleteSource.key, reason: incompleteSource.reason }] });
 		for (const selected of [[], [rows[2]]]) {
 			assert.deepEqual(await check({ selected }), { issues: [], unverifiedPropertyKeys: [], unchecked: [] });
 		}

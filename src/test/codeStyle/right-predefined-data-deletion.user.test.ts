@@ -16,6 +16,7 @@ const checks = Object.entries(titles).map(([name, title], index) => ({
 	key: 'check' + name, right: name + 'PredefinedData', title, origin: index % 2 ? 'default' : 'explicit',
 }));
 const defaults = Object.fromEntries(Object.entries(script.options!).map(([key, option]) => [key, option.default]));
+const incompleteSource = { key: 'role-rights-source-unverified', reason: 'Состав неполный' };
 const location = { uri: 'file:///Rights.xml', range: { start: { line: 2, character: 3 }, end: { line: 2, character: 4 } } };
 
 suite('Code Style: right-predefined-data-deletion', () => {
@@ -47,19 +48,23 @@ suite('Code Style: right-predefined-data-deletion', () => {
 			target: { name: unnamed ? undefined : role }, settings: { options: settings },
 			checkCancellation() { if (++cancellations === cancelAt) { throw new Error('Отмена'); } },
 			metadata: {
-				roleRights: async () => {
+				roleRights: async (...args: unknown[]) => {
+					assert.deepEqual(args, [{ names: active.map(item => item.right) }]);
 					assert.ok(mode !== 'invalid');
 					reads++;
 					if (mode === 'error') { throw new Error('Ошибка чтения'); }
 					if (mode === 'skip') { return { status: 'skipped', reason: 'Нет файла' }; }
 					return {
-						status: 'ready', roleName: role, incomplete: mode === 'partial' ? { key: 'inventory', reason: 'Состав неполный' } : undefined,
+						status: 'ready', roleName: role, incomplete: mode === 'partial' ? incompleteSource : undefined,
 						*effectiveRights(right: string) {
 							calls.push(right);
 							const item = active.find(check => check.right === right);
 							assert.ok(item, right);
 							if (mode === 'empty') { return; }
-							yield { name: 'AB', displayName: 'Справочник.AB', key: right, value: mode !== 'false', origin: item.origin, restricted: true, location };
+							yield { name: 'AB', displayName: 'Справочник.AB', key: right, restricted: true, location,
+								...(mode === 'partial' && item.origin === 'default' ? {
+									value: 'unknown', origin: 'unknown', code: incompleteSource.key, reason: incompleteSource.reason,
+								} : { value: mode !== 'false', origin: item.origin }) };
 							if (mode === 'partial') {
 								yield { name: 'Цены', key: right + '.Цены', value: 'unknown' };
 								yield { name: 'Склады', key: right + '.Склады', value: 'unknown' };
@@ -77,22 +82,26 @@ suite('Code Style: right-predefined-data-deletion', () => {
 		}
 		assert.deepEqual(calls.sort(), active.map(item => item.right).sort());
 		assert.ok('issues' in result);
-		assert.deepEqual([...(result.unverifiedPropertyKeys ?? [])].sort(), mode === 'partial'
-			? [...active.map(item => item.right + '.Цены')].sort() : []);
+		const unknown = mode === 'partial' ? active.map(item => item.right + '.Цены') : [];
+		assert.deepEqual(result.unverifiedPropertyKeys, unknown);
+		assert.deepEqual(result.unchecked, mode === 'partial' ? [
+			{ code: incompleteSource.key, reason: incompleteSource.reason },
+			{ code: 'role-right-unknown', reason: 'Не подтверждено действующее право.', propertyKeys: unknown },
+		] : []);
 		return result.issues;
 	}
 
 	test('Один снимок, независимые обходы, ключи и сообщения', async () => {
-		const all = await check();
-		assert.equal(all.length, 4);
-		for (const { right, title, origin, key } of checks) {
-			const issue = all.find(item => item.anchor === right);
-			assert.ok(issue);
-			assert.ok(issue.message.includes(title) && issue.message.includes(origin === 'explicit' ? '(явно)' : '(по умолчанию)'));
-			assert.match(issue.message, /ПолныеПрава.*Справочник\.AB/u);
-			assert.deepEqual(issue.location, location);
-			assert.deepEqual(await check({ [key]: false, excludeObjectNamePattern: 'Склады' }, { mode: 'partial' }),
-				all.filter(item => item.anchor !== right));
+		for (const mode of ['normal', 'partial']) {
+			for (const disabled of [undefined, ...checks.map(item => item.key)]) {
+				const expected = checks.filter(item => item.key !== disabled && (mode === 'normal' || item.origin === 'explicit'));
+				const issues = await check({ excludeObjectNamePattern: 'Склады', ...(disabled && { [disabled]: false }) }, { mode });
+				assert.deepEqual(issues.map(issue => [issue.anchor, issue.location]), expected.map(({ right }) => [right, location]), mode + ': ' + disabled);
+				for (const [index, { title, origin }] of expected.entries()) {
+					assert.ok(issues[index].message.includes(title) && issues[index].message.includes(origin === 'explicit' ? '(явно)' : '(по умолчанию)'));
+					assert.match(issues[index].message, /ПолныеПрава.*Справочник\.AB/u);
+				}
+			}
 		}
 		await check(Object.fromEntries(checks.map(({ key }) => [key, false])));
 		for (const mode of ['false', 'empty']) { assert.deepEqual(await check({}, { mode }), []); }

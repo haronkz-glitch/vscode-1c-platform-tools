@@ -105,10 +105,10 @@ suite('Task 113: адресные факты и реальные пользов�
 		assert.deepEqual(filtered.records.map(f=>[f.operation,f.target.rootKind,f.target.memberName]),[
 			['assign','bare',undefined],['assign','row','Field'],['assign','row','Field'],['assign','row','After']]);
 		assert.deepEqual(h.counts(),[0,0,0,0]);
-		for(const header of ['Procedure Work(Cancel) Export','&AtServer\nProcedure Work(Cancel)']) {
+		for(const [header, flags] of [['Procedure Work(Cancel) Export',[true,undefined]],['&AtServer\nProcedure Work(Cancel)',[undefined,true]]] as const) {
 			const result=await harness(method('Table.Total();',header)).flow(base);
 			assert.ok(result.status==='ready' && result.section==='mutations');assert.equal(result.records[0].methodCalled,'Total');
-			assert.ok(result.records[0].methodExported || result.records[0].methodAnnotated);
+			assert.deepEqual([result.records[0].methodExported, result.records[0].methodAnnotated], flags);
 		}
 	});
 	test('C1–6: thresholds, nested count, tail and preserved result; no metadata',async()=>{

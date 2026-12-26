@@ -9,13 +9,13 @@ const uri = 'file:///cf/CommonModules/Example/Ext/Module.bsl';
 const rule = require(fixturePath('..','..','..','user-rules','variable-parameter-naming.js')) as RuleDefinition;
 const defaults = Object.fromEntries(Object.entries(rule.options ?? {}).map(([key, option]) => [key, option.default]));
 const off = { checkInitialCapital:false, checkLeadingUnderscore:false, checkMinimumLength:false, checkRhsNameContract:false };
-async function run(lines: readonly string[], options: Record<string, string | boolean | number> = {}, kind = 'common') {
+async function run(lines: readonly string[], options: Record<string, string | boolean | number> = {}, kind = 'common', analysis?: ReturnType<typeof analyzeBsl>) {
 	const requests: BslVariableNamesSelection[] = [];
 	const result = await rule.check({
 		target:{uri}, settings:{options:{...defaults,...options}}, moduleInfo:() => ({kind}), checkCancellation:()=>{},
 		analyzeBslNames: async (selection:BslVariableNamesSelection) => {
 			requests.push(selection);
-			return {...collectVariableNameFacts(analyzeBsl({uri, version:'1', text:lines.join('\n')},
+			return {...collectVariableNameFacts(analysis ?? analyzeBsl({uri, version:'1', text:lines.join('\n')},
 				{isCancellationRequested:false}), selection, ()=>{}), section:'variables'};
 		},
 		analyzeWords: () => { throw Error('Морфология этому правилу не нужна'); },
@@ -34,7 +34,8 @@ suite('Task104: пользовательские имена переменных
 			'Для Каждого контрагентПокупателя Из Список Цикл', 'КонецЦикла;',
 			'итог = 1;', 'итог = 2;', 'КонецПроцедуры'];
 		const { issues } = await run(lines);
-		assert.deepEqual(issues.map(issue => issue.location.range.start.line), [0,0,0,1,1,7,9,11]);
+		assert.deepEqual(issues.map(({ location: { range } }) => [range.start.line, range.start.character, range.end.character]),
+			[[0,6,20],[0,22,33],[0,35,37],[1,17,19],[1,21,23],[7,12,14],[9,12,32],[11,0,4]]);
 		assert.match(issues[3].message, /заглавной.*короче/);
 		assert.match(issues[4].message, /подчёркивания.*короче/);
 		assert.ok(!issues[5].message.includes('короче'));
@@ -43,6 +44,11 @@ suite('Task104: пользовательские имена переменных
 		assert.equal(capital.issues.length,4);
 		const underscore = await run(lines,{...off,checkLeadingUnderscore:true});
 		assert.equal(underscore.issues.length,3);
+		const intercepted = ['&Before("Method")', 'Procedure P(_п)', 'Var _л;', 'EndProcedure'];
+		const onlyUnderscore = {...off,checkLeadingUnderscore:true};
+		const locationOf = (line: number, start: number) => ({ uri, range: { start: { line, character: start }, end: { line, character: start + 2 } } });
+		assert.deepEqual((await run(intercepted, onlyUnderscore)).issues.map(issue => issue.location), [locationOf(2, 4)]);
+		assert.deepEqual((await run(intercepted.slice(1), onlyUnderscore)).issues.map(issue => issue.location), [locationOf(0, 12), locationOf(1, 4)]);
 		const length = await run(lines,{...off,checkMinimumLength:true,minNameLength:2});
 		assert.equal(length.issues.length,0);
 	});
@@ -75,12 +81,12 @@ suite('Task104: пользовательские имена переменных
 			'#Если ТонкийКлиент Тогда', 'МассивТоваров = Новый Структура;', '#КонецЕсли',
 			'ПараметрыВыбора = Новый Массив;', 'КонецПроцедуры'];
 		const analysis = analyzeBsl({uri, version:'1', text:lines.join('\n')}, {isCancellationRequested:false});
-		const old = assignmentFacts(analysis);
+		const old = structuredClone(assignmentFacts(analysis));
 		assert.equal(old.complete,true);
 		assert.deepEqual(old.assignments.map(f => [f.name,f.context,f.explicitBinding,f.rhsType,f.rhsCertain]),
 			[['ПараметрыВыбора','server','none','Array',true]]);
-		assert.deepEqual((await run(lines,{...off,checkRhsNameContract:true})).issues.map(x=>x.location.range.start.line), [3]);
-		assert.deepEqual(assignmentFacts(analysis),old);
+		assert.deepEqual((await run(lines,{...off,checkRhsNameContract:true},'common',analysis)).issues.map(x=>x.location.range.start.line), [3]);
+		assert.deepEqual(structuredClone(assignmentFacts(analysis)),old);
 	});
 	test('B1: proven loop headers remain candidates in forms and object modules, bare targets do not', async () => {
 		const lines = ['Процедура P()', 'Для Каждого _контрагент Из Контрагенты Цикл',

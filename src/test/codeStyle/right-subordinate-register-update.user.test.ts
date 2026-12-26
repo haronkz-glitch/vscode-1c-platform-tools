@@ -87,13 +87,14 @@ suite('Code Style: right-subordinate-register-update', () => {
 			},
 		} as unknown as RuleContext);
 		if ('status' in result) {
+			assert.deepEqual(result, { status: 'skipped' });
 			assert.deepEqual([reads, relations, properties, calls], [0, 0, [], []]);
 			return;
 		}
 		assert.ok('issues' in result);
 		assert.equal(reads, 1);
 		assert.ok(relations <= 1);
-		return { calls, properties, relations, issues: result.issues, keys: [...(result.unverifiedPropertyKeys ?? [])].sort() };
+		return { calls, properties, relations, issues: result.issues, unchecked: result.unchecked, keys: [...(result.unverifiedPropertyKeys ?? [])].sort() };
 	}
 
 	test('#82: отбор по видам только на новой платформе сохраняет выдачу', async () => {
@@ -107,6 +108,16 @@ suite('Code Style: right-subordinate-register-update', () => {
 		assert.ok(result);
 		assert.deepEqual(result.calls.sort(), ['Edit', 'Update']);
 		assert.deepEqual(result.keys, ['Edit.Цены', 'Update.Цены']);
+		const expectedUnchecked = (rights: readonly string[]) => [
+			{ code: 'inventory', reason: 'Нет данных' },
+			...rights.map(right => ({ code: 'register-right-unknown', reason: 'Право не подтверждено', propertyKeys: [right + '.Цены'] })),
+		];
+		assert.deepEqual(result.unchecked, expectedUnchecked(['Update', 'Edit']));
+		for (const right of ['Edit', 'Update']) {
+			const other = right === 'Edit' ? 'Update' : 'Edit';
+			const single = await check({ mode: 'partial', options: { ['check' + right]: false } });
+			assert.deepEqual(single?.unchecked, expectedUnchecked([other]));
+		}
 		assert.equal(result.relations, 1);
 		assert.deepEqual(result.properties.sort(), ['InformationRegister.AB', 'Корректировка', 'Поступление']);
 		assert.equal(result.issues.length, 2);
