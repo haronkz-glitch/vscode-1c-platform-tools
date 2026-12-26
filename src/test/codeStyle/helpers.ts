@@ -25,7 +25,7 @@ export const unusedContextMethods = {
 	checkCancellation: unexpectedContextCall, analyzeForm: unexpectedContextCall,
 	metadata: {
 		list: unexpectedContextCall, roleRights: unexpectedContextCall,
-		properties: unexpectedContextCall, relations: unexpectedContextCall,
+		properties: unexpectedContextCall, storageStructure: unexpectedContextCall, relations: unexpectedContextCall,
 		owner: unexpectedContextCall, members: unexpectedContextCall,
 		resolveType: unexpectedContextCall, resolveMember: unexpectedContextCall,
 	},

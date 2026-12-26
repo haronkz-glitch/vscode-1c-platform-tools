@@ -21,6 +21,7 @@ import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentatio
 import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
 import { childrenOfKind } from './issuesTreeHarness';
 import { verifyFlowImports } from './flowRules113Import.test';
+import { verifyTask115Imports } from './task115Import.test';
 import { verifyCallLoopImports } from './callLoopRules111Import.test';
 import { verifyComplexBlockCommentsImport } from './complexBlockComments109Import.test';
 import { verifyCompositeRuleWorkspace } from './issue50Workspace';
@@ -1940,4 +1941,16 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await verifyFlowImports(setTestFolders, format);
 		});
 	}
+	test('#115 D2 A/B: независимый импорт, Compute/Store, settings и сохранение', async function () {
+		this.timeout(90_000);
+		await verifyTask115Imports(setTestFolders);
+	});
+	for (const format of ['designer','edt'] as const) {
+		test('#115 C8/C9 '+format+': genuine pinned JAR, Data/Compute/Store, sidecar и сохранение', async function () {
+			if (!process.env.MD_SPARROW_JAR) { this.skip(); }
+			this.timeout(180_000);
+			await verifyTask115Imports(setTestFolders,format);
+		});
+	}
+
 });
