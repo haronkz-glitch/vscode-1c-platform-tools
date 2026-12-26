@@ -7,7 +7,7 @@ import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
 import { hasAdoptedProperties, isAdopted } from './isAdopted';
 import { InputGroup, groupOf } from '../freshness/inputGroups';
 import { createSourceCache, createWeakCache } from '../../cache/cache';
-import { validMetadataRef, validPropertiesSelection } from '../../core/requests/metadataRequest';
+import { validMetadataRef, validPropertiesRequestSelection } from '../../core/requests/metadataRequest';
 import { memberPath, tabularSectionPath } from '../../core/metadata/metadataPropertyKeys';
 import type { MetadataMemberConsumer } from '../../contracts/sourceProvider';
 import type {
@@ -26,7 +26,7 @@ import type { MetadataSourceProvider } from './metadataSource';
 import { commonAttributeUse, effectiveProperties, identityConflict, memberTypeConflict, publicProperties, withTypeConflict } from './composition/metadataEffectiveProperties';
 import { matchesOriginal, ownership } from './composition/metadataLayers';
 import { metadataStorageStructure, storageKind } from './metadataStorageStructure';
-import { storageSelection, storageSelectionNeedsRead } from '../../core/metadata/metadataStorageSelection';
+import { emptyStorageStructure, storageSelection, storageSelectionNeedsRead } from '../../core/metadata/metadataStorageSelection';
 import { projectProperties } from './composition/metadataPropertyProjection';
 import { confirmed, lookup, observeRoots, requiresGroup, type Composition } from './composition/metadataComposition';
 
@@ -322,14 +322,23 @@ export class MetadataObjectSource {
 	async properties(project: ProjectRef, target: TargetDescriptor, ref: MetadataObjectRef, fileVersion: FileVersion,
 		token: Token, consumer?: object, selection?: MetadataPropertiesRequestSelection): Promise<MetadataPropertiesReadResult | MetadataStorageReadResult> {
 		const storage = selection && 'storageStructure' in selection ? storageSelection(selection.storageStructure) : undefined;
-		if (selection && 'storageStructure' in selection && (!validPropertiesSelection(selection) || !storage || !storageSelectionNeedsRead(storage) ||
+		if (selection && 'storageStructure' in selection && (!validPropertiesRequestSelection(selection) || !storage ||
 			typeof ref === 'string' || ref.view !== 'local' ||
 			target.sourceKind === 'metadata' && target.targetKey === ref.targetKey && !storageKind(target.objectType))) { return unavailable; }
+		if (storage && !storageSelectionNeedsRead(storage)) {
+			checkCancellation(token);
+			return emptyStorageStructure(target, ref, storage, project) ?? unavailable;
+		}
 		const composition = await this.metadata.composition.snapshot(project, target, fileVersion, token, consumer, ref);
 		if (!composition) { return unavailable; }
-		const item = lookup(composition, fileVersion, ref);
+		// The current local descriptor is already selected by exact identity. Its owner/configuration
+		// versions (and supplement files) are tracked directly; no inventory name lookup is needed.
+		const localSelf = storage && typeof ref !== 'string' && ref.sourceKey === target.sourceKey &&
+			ref.targetKey === target.targetKey && target.sourceKind === 'metadata';
+		const item = localSelf ? resolve(composition, ref) : lookup(composition, fileVersion, ref);
 		if (!item) { return unavailable; }
-		if (storage && (!storageKind(item.object.kind) || composition.byName.get(item.object.fullName.toLowerCase()) !== item)) { return unavailable; }
+		if (storage && (!storageKind(item.object.kind) || composition.byName.get(item.object.fullName.toLowerCase()) !== item ||
+			localSelf && item.object.uri !== target.uri)) { return unavailable; }
 		const group = await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, typeof ref === 'string' ? undefined : ref.view);
 		if (storage) {
 			return metadataStorageStructure(this.metadata.reads, project, group, storage, fileVersion, token, composition.revision, () => {

@@ -28,8 +28,12 @@ export function propertiesSelection(value: unknown): MetadataPropertiesSelection
 	return paths.every(validPropertyPath) ? { select: paths } : undefined;
 }
 
-export function validPropertiesSelection(value: unknown): value is MetadataPropertiesRequestSelection {
-	return propertiesSelection(value) !== undefined || !!value && typeof value === 'object' && !Array.isArray(value) &&
+export function validPropertiesSelection(value: unknown): value is MetadataPropertiesSelection {
+	return propertiesSelection(value) !== undefined;
+}
+
+export function validPropertiesRequestSelection(value: unknown): value is MetadataPropertiesRequestSelection {
+	return validPropertiesSelection(value) || !!value && typeof value === 'object' && !Array.isArray(value) &&
 		Reflect.ownKeys(value).length === 1 && Object.hasOwn(value, 'storageStructure') &&
 		'value' in Object.getOwnPropertyDescriptor(value, 'storageStructure')! &&
 		'storageStructure' in value && storageSelection(value.storageStructure) !== undefined;

@@ -108,7 +108,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	const detail = createSourceCache<'target',Promise<TargetSnapshot>>(retryCancelled);
 	const bslAnalysis = createSourceCache<'bsl',Promise<BslAnalysisResult>>(retryCancelled);
 	const commonModuleFlags = createSourceCache<'flags', Promise<CommonModuleFlagsRead>>(retryCancelled);
-	const metadata = new TargetMetadata(target, source);
+	const metadata = new TargetMetadata(target, source, project);
 	const related = createSourceCache<string, Promise<DependencySnapshot>>(retryCancelled);
 	for (const ref of rules) {
 		const { id: ruleId, definitionRevision, settings } = ref;

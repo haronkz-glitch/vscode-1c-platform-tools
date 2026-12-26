@@ -1,4 +1,7 @@
-import type { MetadataStorageSelection } from '../../contracts/metadata';
+import type { MetadataStorageReadResult, MetadataStorageSelection } from '../../contracts/metadata';
+import type { MetadataObjectRef, ProjectRef, TargetDescriptor } from '../../contracts/targets';
+import { sourceDirectory } from '../../../../shared/objectPaths';
+import { keyOfPath } from '../identity';
 import { metadataIdentifier } from './metadataPropertySelection';
 
 const dimensionFields = ['position', 'indexing', 'master'] as const;
@@ -7,10 +10,13 @@ type DimensionField = typeof dimensionFields[number];
 type RegisterField = typeof registerFields[number];
 
 function record(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-	return !!value && typeof value === 'object' && !Array.isArray(value) &&
-		(Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null) &&
-		Reflect.ownKeys(value).every(key => typeof key === 'string' && keys.includes(key) &&
-			'value' in Object.getOwnPropertyDescriptor(value, key)!);
+	if (!value || typeof value !== 'object' || Array.isArray(value)) { return false; }
+	const proto = Object.getPrototypeOf(value);
+	const ctor = proto && Object.getOwnPropertyDescriptor(proto, 'constructor')?.value;
+	const plain = proto === null || Object.getPrototypeOf(proto) === null &&
+		typeof ctor === 'function' && Function.prototype.toString.call(ctor) === Function.prototype.toString.call(Object);
+	return plain && Reflect.ownKeys(value).every(key => typeof key === 'string' && keys.includes(key) &&
+		'value' in Object.getOwnPropertyDescriptor(value, key)!);
 }
 function names(value: unknown): string[] | undefined {
 	return Array.isArray(value) && [...value].every(item => typeof item === 'string' && metadataIdentifier.test(item))
@@ -49,4 +55,30 @@ export function storageSelection(value: unknown): MetadataStorageSelection | und
 export function storageSelectionNeedsRead(selection: MetadataStorageSelection): boolean {
 	return !!(selection.dimensions?.names.length && selection.dimensions.fields.length || selection.register?.length ||
 		selection.additionalIndexes && selection.additionalIndexes.leadingFields?.length !== 0);
+}
+
+type StorageTarget = Pick<TargetDescriptor, 'sourceKind' | 'objectType' | 'isSourceRoot'> &
+	Partial<Pick<TargetDescriptor, 'targetKey' | 'sourceKey' | 'uri' | 'name' | 'objectBelonging' | 'sourceRoot' | 'metadata'>>;
+
+/** Empty selectors need no Data request. Use only current identity already known to the caller. */
+export function emptyStorageStructure(target: StorageTarget, ref: MetadataObjectRef, selection: MetadataStorageSelection,
+	project?: ProjectRef): MetadataStorageReadResult | undefined {
+	if (storageSelectionNeedsRead(selection) || typeof ref === 'string' || ref.view !== 'local' ||
+		target.sourceKind !== 'metadata' || target.isSourceRoot || target.targetKey !== ref.targetKey || target.sourceKey !== ref.sourceKey ||
+		!target.uri || !target.name || !metadataIdentifier.test(target.name) ||
+		!target.metadata?.targetVersion || target.metadata.schemaSupported === false) { return; }
+	const kind = target.objectType;
+	if (kind !== 'InformationRegister' && kind !== 'AccumulationRegister') { return; }
+	const belonging = target.objectBelonging;
+	const main = !belonging && project && target.sourceRoot &&
+		[project.layout.configuration, ...project.layout.others].some(root => root && !root.isExtension &&
+			keyOfPath(sourceDirectory(root)) === keyOfPath(target.sourceRoot!));
+	if (!main && !/^(own|native)$/iu.test(belonging ?? '')) { return; }
+	const internalName = target.name;
+	const label = kind === 'InformationRegister' ? 'РегистрСведений' : 'РегистрНакопления';
+	const object = { sourceKey: ref.sourceKey, targetKey: ref.targetKey, view: 'local' as const,
+		kind, name: internalName, fullName: kind + '.' + internalName, displayName: label + '.' + internalName, uri: target.uri };
+	return { status: 'ready', object, complete: true, properties: { kind, internalName,
+		...(selection.dimensions && { dimensions: [] }), ...(selection.register && { register: {} }),
+		...(selection.additionalIndexes && { additionalIndexes: { declarations: [], complete: true } }) } };
 }
