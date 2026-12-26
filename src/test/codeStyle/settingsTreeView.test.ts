@@ -429,7 +429,7 @@ suite('Code Style: представление настроек', () => {
 		await Promise.resolve();
 		assert.equal(stateOf(scope()), checked);
 		const initialKeys = scope().leaves.map(node => node.source.sourceKey).sort();
-		assert.equal(new Set(initialKeys).size, 7);
+		assert.deepEqual([initialKeys.length, new Set(initialKeys).size], [7, 7]);
 		assert.equal(scope().children.length, 4);
 		assert.equal(scope().children.filter(node => node.kind === 'source' && node.source.primary).length, 1);
 		for (const kind of ['extension', 'processor', 'report'] as const) {
