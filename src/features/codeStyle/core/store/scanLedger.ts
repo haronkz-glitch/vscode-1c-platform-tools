@@ -164,6 +164,6 @@ export function finishScan(store: IssueStore, ledger: ScanLedger, fence: ScanFen
 	const { pairs, errors, checkedTargets, issues } = totals;
 	pairs.sort((a, b) => compareText(a.targetKey, b.targetKey) || compareText(a.ruleId, b.ruleId));
 	const status = scanOutcome(pairs, errors, { ...outcome, inventoryCurrent, checkedTargets: checkedTargets.size });
-	return store.currentScan({ ...scan, ...status, inventoryCurrent, actualTargets: [...new Set(pairs.map(pair => pair.targetKey))].sort(compareText),
+	return store.currentScan({ ...scan, ...status, inventoryCurrent, actualTargets: [...new Set(pairs.map(pair => pair.targetKey))],
 		pairs, errors, issues });
 }

@@ -897,7 +897,7 @@ export class ScanPlanner {
 			selectedRules, ruleRevisions, ruleEpochs, sourceCompleteness,
 			sourceScopeRevision, sourceGenerations: Object.fromEntries(inventorySources.map(key => [key, snapshot.generation(key)])),
 			inventoryCurrent, inventoryEpoch, inventorySources, allTargetKinds,
-			actualTargets: [...new Set(pairs.map((pair) => pair.targetKey))].sort(compareText), pairs,
+			actualTargets: [...new Set(pairs.map((pair) => pair.targetKey))], pairs,
 			inventoryRevision, complete, status, issues: totals.issues, errors }));
 	}
 }
