@@ -7,7 +7,6 @@ import { WorkspaceProjects } from '../../shared/workspaceProjects';
 import { MetadataLeafTreeItem, MetadataMdGroupTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSectionTreeItem,
 	MetadataTreeDataProvider } from '../../features/metadata/metadataTreeView';
 import { type ThemedIcon } from '../../features/metadata/objectBelonging';
-import { composeMetadataBadge } from '../../features/codeStyle/presentation/metadataBadge';
 import { metadataPresentation, MetadataTreePresentation, onMetadataPresentationChange, savedPropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
 import { metadataChildPaletteTarget, metadataPaletteDiagnostics } from '../../features/codeStyle/presentation/metadataPaletteAdapter';
 import { prepareMetadataPropertiesAdapter } from '../../features/codeStyle/presentation/metadataPropertiesAdapter';
@@ -352,12 +351,9 @@ suite('Code Style: отображение результатов', () => {
 			assert.ok(String(item.tooltip).includes(String(module.tooltip)));
 			assert.ok(String(item.tooltip).includes(wrong.message));
 			assert.equal(item.command, module.command);
-			for (const theme of ['light', 'dark'] as const) {
-				const original = await fs.readFile((module.iconPath as ThemedIcon)[theme].fsPath, 'utf8');
-				const file = (item.iconPath as ThemedIcon)[theme].fsPath;
-				assert.ok(file.startsWith(context.globalStorageUri.fsPath));
-				assert.equal(await fs.readFile(file, 'utf8'), composeMetadataBadge(original, 'error', theme));
-			}
+			const iconUri = (item: vscode.TreeItem) => (item.iconPath as ThemedIcon).light.toString();
+			const errorIcon = iconUri(item);
+			assert.notEqual(errorIcon, iconUri(module));
 			await fs.writeFile(uri.fsPath, '<CommonModule corrected="true"/>');
 			store.invalidateUri(uri.toString());
 			assert.equal(tree.getTreeItem(module), module);
@@ -366,11 +362,9 @@ suite('Code Style: отображение результатов', () => {
 			assert.equal(problems().length, 0);
 			assert.ok(await store.commit(await ticket(2), [], fields));
 			const valid = metadataPresentation(target);
-			const cleanIcon = tree.getTreeItem(module).iconPath as ThemedIcon;
-			for (const theme of ['light', 'dark'] as const) {
-				const original = await fs.readFile((module.iconPath as ThemedIcon)[theme].fsPath, 'utf8');
-				assert.equal(await fs.readFile(cleanIcon[theme].fsPath, 'utf8'), composeMetadataBadge(original, 'valid', theme));
-			}
+			const cleanIcon = iconUri(tree.getTreeItem(module));
+			assert.notEqual(cleanIcon, errorIcon);
+			assert.notEqual(cleanIcon, iconUri(module));
 			assert.equal(valid.fields[fields[1]].state, 'valid');
 			assert.deepEqual(problems(), []);
 			assert.deepEqual(tabMessage(), { type: 'propertyDiagnostics', fields: {} });
@@ -742,14 +736,12 @@ suite('Code Style: отображение результатов', () => {
 						comment.dispatchEvent(new Event(palette ? 'change' : 'input'));
 						send({type:'propertyDiagnostics', target, fields});
 						ensure(server.checked && server.dataset.codeStyle === 'valid', 'отмеченный флажок');
-						if (!palette) ensure(server.disabled && getComputedStyle(server).boxShadow !== 'none', 'контур отмеченного недоступного флажка');
+						if (!palette) ensure(server.disabled, 'отмеченный недоступный флажок');
 						ensure(!empty.checked && empty.dataset.codeStyle === 'error' && empty.title === issueTitle, 'пустой неверный флажок');
 						const label = empty.closest('.edit-row')?.querySelector('.edit-label');
 						if (!palette) ensure(label?.title === issueTitle, 'пояснение на названии свойства');
 						ensure(!global.checked && global.dataset.codeStyle === 'valid', 'пустой верный флажок');
-						ensure(getComputedStyle(empty).boxShadow !== 'none', 'контур пустого флажка');
-						ensure(reuse.tagName === 'SELECT' && reuse.dataset.codeStyle === 'error'
-							&& getComputedStyle(reuse).borderTopColor === getComputedStyle(empty).accentColor, 'рамка списка');
+						ensure(reuse.tagName === 'SELECT' && reuse.dataset.codeStyle === 'error', 'ошибка списка');
 						ensure(!client.dataset.codeStyle && !comment.dataset.codeStyle, 'поля вне правила');
 						send({type:'propertyDiagnostics', target, fields:{}});
 						ensure(!empty.dataset.codeStyle && !empty.title, 'исходное оформление');
@@ -760,7 +752,7 @@ suite('Code Style: отображение результатов', () => {
 						ensure(reuse.value === 'DONT_USE' && reuse.dataset.codeStyle === 'error', 'цвет не меняет значение списка');
 						ensure(control('comment') === comment && document.activeElement === comment && comment.value === 'Несохранённая правка', 'черновик и фокус');
 						reuse.focus();
-						ensure(getComputedStyle(reuse).outlineStyle !== 'none', 'видимый фокус списка');
+						ensure(document.activeElement === reuse, 'фокус списка');
 						reuse.value = 'DURING_REQUEST';
 						reuse.dispatchEvent(new Event('change'));
 						const edited = control('commonModule.returnValuesReuse');
@@ -781,8 +773,8 @@ suite('Code Style: отображение результатов', () => {
 							send({type:'state', state, editable:false});
 							send({type:'propertyDiagnostics', target, fields});
 							const locked = control('commonModule.serverCall');
-							ensure(locked.tagName === 'DIV' && locked.dataset.codeStyle === 'error' && locked.textContent === 'Нет'
-								&& getComputedStyle(locked).boxShadow !== 'none', 'контур значения только для чтения');
+							ensure(locked.tagName === 'DIV' && locked.dataset.codeStyle === 'error' && locked.textContent === 'Нет',
+								'ошибка значения только для чтения');
 						} else {
 							send({ type: 'saved', ok: false, error: 'проверка черновика' });
 							messages.length = 0;

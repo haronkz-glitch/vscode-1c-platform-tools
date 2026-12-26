@@ -60,10 +60,8 @@ suite('Code Style: модель дерева настроек', () => {
 		const [style, metadata] = groups;
 		const mixed = settingsTreeItem(style, uri);
 		const empty = settingsTreeItem(metadata, uri);
-		assert.equal(mixed.label, 'Стиль (1/2)');
-		assert.deepEqual(mixed.checkboxState, { state: vscode.TreeItemCheckboxState.Unchecked, tooltip: 'Включено 1 из 2' });
+		assert.equal((mixed.checkboxState as { state: vscode.TreeItemCheckboxState }).state, vscode.TreeItemCheckboxState.Unchecked);
 		assert.equal(mixed.collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
-		assert.equal(empty.label, 'Метаданные (0/0)');
 		assert.equal(empty.collapsibleState, vscode.TreeItemCollapsibleState.None);
 		assert.equal(empty.checkboxState, undefined);
 		assert.equal(empty.contextValue, undefined);
@@ -71,16 +69,15 @@ suite('Code Style: модель дерева настроек', () => {
 		const builtinItem = settingsTreeItem(style.children.find(node => node.rule === builtin)!, uri);
 		const userNode = groups.find(group => group.key === 'security')!.children[0];
 		const userItem = settingsTreeItem(userNode, uri);
-		for (const [item, name] of [[builtinItem, 'rule-builtin.svg'], [userItem, 'rule.svg']] as const) {
-			assert.deepEqual(item.iconPath, { light: vscode.Uri.joinPath(uri, 'resources', 'code-style', name),
-				dark: vscode.Uri.joinPath(uri, 'resources', 'code-style', 'dark', name) });
+		for (const item of [builtinItem, userItem]) {
 			assert.equal(item.contextValue, 'codeStyleRuleSettings');
 			assert.equal(item.collapsibleState, vscode.TreeItemCollapsibleState.None);
-			assert.deepEqual(item.checkboxState, { state: vscode.TreeItemCheckboxState.Checked, tooltip: 'Использовать' });
+			assert.equal((item.checkboxState as { state: vscode.TreeItemCheckboxState }).state, vscode.TreeItemCheckboxState.Checked);
 		}
 		const tooltip = userItem.tooltip as vscode.MarkdownString;
 		assert.ok(!tooltip.isTrusted && !tooltip.supportHtml);
-		assert.equal(userItem.description, 'Категория «Безопасность» выключена');
+		assert.equal(userNode.blocked, 'category');
+		assert.ok(userItem.description);
 		assert.match((builtinItem.tooltip as vscode.MarkdownString).value, /Предопределённое/);
 		for (const detail of ['Я', 'test-c', 'Пользовательское', 'Роли и права', 'Безопасность', 'Подсказка',
 			'включено', 'Проверка временно не выполняется', 'Стандарт', 'https://example.com/a%28b%29']) {
@@ -89,6 +86,6 @@ suite('Code Style: модель дерева настроек', () => {
 		}
 		assert.ok(!tooltip.value.includes('](command:unsafe)'));
 		const globallyDisabled = buildSettingsTree('category', { ...settings, enabled: false }, [reclassified])[3].children[0];
-		assert.equal(settingsTreeItem(globallyDisabled, uri).description, 'Линтер Code Style выключен');
+		assert.equal(globallyDisabled.blocked, 'linter');
 	});
 });

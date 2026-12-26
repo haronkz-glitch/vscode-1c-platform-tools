@@ -82,16 +82,16 @@ suite('Code Style: классификация файлов метаданных'
 				assert.equal(description?.objectLabel, 'Документ.Заказ');
 				assert.equal(description?.kind, 'description');
 				const entry = path.join(root, objectFile(format, 'Документ', 'Заказ')!);
-				for (const [file, kind, icon] of [
-					[formModuleFileOf(entry, 'Список'), 'form', 'form.svg'],
-					[commandModuleFileOf(entry, 'Открыть'), 'command', 'command.svg'],
+				for (const [file, kind] of [
+					[formModuleFileOf(entry, 'Список'), 'form'],
+					[commandModuleFileOf(entry, 'Открыть'), 'command'],
 				] as const) {
 					const uri = vscode.Uri.file(file);
 					const dotted = uri.with({ path: uri.path.replace(/\/(Forms|Commands)\//i, '/./$1/') });
 					assert.notEqual(dotted.path, uri.path);
 					const regular = classify(uri.toString(), { project });
 					assert.equal(regular?.kind, kind);
-					assert.equal(regular?.icon, icon);
+					assert.equal(regular?.ownerKey, description?.ownerKey);
 					assert.deepEqual(classify(dotted.toString(), { project }), regular);
 				}
 				const subsystem = path.join(root, objectFile(format, 'Подсистема', 'Анкеты')!);

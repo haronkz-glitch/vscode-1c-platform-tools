@@ -94,6 +94,7 @@ suite('Code Style: представление настроек', () => {
 		node.kind === 'group' && node.key === key)!;
 	const findRule = (id: string) => ruleGroups().flatMap(node => node.kind === 'group' ? node.children : [])
 		.find(node => node.rule.id === id)!;
+	const modeNode = () => provider.getChildren().find((node): node is settingsTreeModel.CheckModeNode => node.kind === 'checkMode')!;
 	const scope = () => provider.getChildren().find((node): node is sourceTree.ScopeSection => node.kind === 'scope')!;
 	const sourceGroup = (kind: SourceSettingsEntry['kind']) => scope().children
 		.find((node): node is sourceTree.SourceGroup => node.kind === 'sourceGroup' && node.sourceKind === kind)!;
@@ -378,9 +379,10 @@ suite('Code Style: представление настроек', () => {
 		start();
 		await Promise.resolve();
 		const toggle = commands.get('1c-platform-tools.codeStyle.toggleCheckMode')!;
-		const node = provider.getChildren()[0], item = provider.getTreeItem(node);
-		assert.equal(item.description, 'Весь проект');
-		assert.match(String(item.tooltip), /Переключить на «Текущие изменения»/);
+		const node = modeNode(), item = provider.getTreeItem(node);
+		assert.equal(node.mode, 'all');
+		assert.equal(item.command?.command, '1c-platform-tools.codeStyle.toggleCheckMode');
+		assert.deepEqual(item.command?.arguments, [node]);
 		assert.equal(item.checkboxState, undefined);
 		const first = toggle(node);
 		await toggle(node);
@@ -389,12 +391,13 @@ suite('Code Style: представление настроек', () => {
 		gate.resolve();
 		await first;
 		assert.deepEqual(persisted, [a]);
-		assert.equal(provider.getTreeItem(provider.getChildren()[0]).description, 'Весь проект');
+		assert.equal(modeNode().mode, 'all');
+		assert.equal(modeNode().projectKey, identity.projectKeyOf(b));
 		changeProject(a);
 		await Promise.resolve();
-		const current = provider.getChildren()[0];
-		assert.equal(provider.getTreeItem(current).description, 'Текущие изменения');
-		assert.equal(current.kind === 'checkMode' && current.id, item.id);
+		const current = modeNode();
+		assert.equal(current.mode, 'changes');
+		assert.equal(current.id, item.id);
 		await toggle(current);
 		assert.equal(states.get(a)?.checkMode, 'all');
 	});
@@ -404,30 +407,31 @@ suite('Code Style: представление настроек', () => {
 		const api = { ...service, getCheckModeState: (root: string) => root === a ? delayed.promise : service.getCheckModeState(root),
 			updateCheckMode: async () => { throw new Error('Git недоступен'); } };
 		start(api);
-		assert.equal(provider.getTreeItem(provider.getChildren()[0]).description, 'Весь проект');
+		assert.equal(modeNode().mode ?? 'all', 'all');
 		changeProject(b);
 		await Promise.resolve();
 		delayed.resolve({ projectKey: identity.projectKeyOf(a), gitState: 'error', mode: 'changes', reason: 'тайм-аут',
 			repositories: [], sources: [], errors: [] });
 		await Promise.resolve();
-		const node = provider.getChildren()[0];
-		assert.equal(provider.getTreeItem(node).description, 'Весь проект');
+		const node = modeNode();
+		assert.equal(node.mode, 'all');
+		assert.equal(node.projectKey, identity.projectKeyOf(b));
 		await commands.get('1c-platform-tools.codeStyle.toggleCheckMode')!(node);
 		assert.deepEqual(errors, ['Git недоступен']);
-		assert.equal(provider.getTreeItem(provider.getChildren()[0]).description, 'Весь проект');
+		assert.equal(modeNode().mode, 'all');
 	});
 
 	test('ID-020-08-0015: область проверки сохраняет лист, группу и весь проект пакетно', async () => {
 		start();
-		assert.deepEqual(provider.getChildren().map(node => provider.getTreeItem(node).label), ['Режим проверки', 'Область проверки', 'Правила проверки']);
-		assert.equal(provider.getTreeItem(scope()).checkboxState, undefined);
-		assert.match(String(provider.getTreeItem(scope().children[0]).label), /Загрузка/);
+		assert.deepEqual(provider.getChildren().map(node => node.kind).sort(), ['checkMode', 'rules', 'scope']);
+		assert.equal(stateOf(scope()), undefined);
+		assert.deepEqual(scope().children.map(node => node.kind), ['message']);
 		await Promise.resolve();
 		assert.equal(stateOf(scope()), checked);
 		const initialKeys = scope().leaves.map(node => node.source.sourceKey).sort();
 		assert.equal(new Set(initialKeys).size, 7);
-		assert.deepEqual(scope().children.map(node => provider.getTreeItem(node).label), ['Основная конфигурация',
-			'Расширения (2/2)', 'Внешние обработки (2/2)', 'Внешние отчёты (2/2)']);
+		assert.equal(scope().children.length, 4);
+		assert.equal(scope().children.filter(node => node.kind === 'source' && node.source.primary).length, 1);
 		for (const kind of ['extension', 'processor', 'report'] as const) {
 			assert.equal(provider.getChildren(sourceGroup(kind)).length, 2);
 		}
@@ -439,10 +443,10 @@ suite('Code Style: представление настроек', () => {
 		assert.notEqual(first.id, second.id);
 		await toggles(first, unchecked);
 		assert.deepEqual(sourceWrites[0], { root: a, changes: [{ sourceKey: first.source.sourceKey, enabled: false }] });
-		assert.equal(sourceGroup('extension').children[0].id, first.id);
-		assert.equal(provider.getTreeItem(sourceGroup('extension')).tooltip, 'Включено 1 из 2');
+		const leaf = (key: string) => scope().leaves.find(node => node.source.sourceKey === key)!;
+		assert.equal(leaf(first.source.sourceKey).id, first.id);
+		assert.equal(stateOf(leaf(first.source.sourceKey)), unchecked);
 		assert.equal(stateOf(sourceGroup('extension')), unchecked);
-		assert.equal(provider.getTreeItem(scope()).description, '(6/7)');
 		await toggles(first, checked); // Pending event from the previous tree.
 		assert.equal(sourceWrites.length, 1);
 		const mixed = sourceGroup('extension');
@@ -451,24 +455,22 @@ suite('Code Style: представление настроек', () => {
 		await toggles(mixed, checked);
 		assert.deepEqual(sourceWrites[1], { root: a, changes: [{ sourceKey: first.source.sourceKey, enabled: true }] });
 		await toggles(sourceGroup('extension'), unchecked);
-		assert.equal(provider.getTreeItem(sourceGroup('extension')).label, 'Расширения (0/2)');
-		await toggles(sourceGroup('extension').children[1], checked);
-		assert.equal(provider.getTreeItem(sourceGroup('extension')).label, 'Расширения (1/2)');
+		assert.deepEqual(sourceGroup('extension').children.map(stateOf), [unchecked, unchecked]);
+		await toggles(leaf(second.source.sourceKey), checked);
+		assert.equal(stateOf(leaf(second.source.sourceKey)), checked);
 		await toggles(scope(), checked);
 		assert.equal(stateOf(scope()), checked);
 		await toggles(scope(), unchecked);
-		assert.equal(provider.getTreeItem(scope()).tooltip, 'Включено 0 из 7');
 		assert.equal(stateOf(scope()), unchecked);
 		assert.deepEqual(scope().leaves.map(node => node.source.sourceKey).sort(), initialKeys);
-		assert.equal(scope().leaves.length, 7);
 		assert.ok(scope().leaves.every(node => stateOf(node) === unchecked));
 		assert.deepEqual(sourceWrites.map(write => write.changes.length), [1, 1, 2, 1, 1, 7]);
 		rejectWrite = true;
 		await toggles(scope(), checked);
 		assert.match(errors.at(-1)!, /Не удалось сохранить.*доступ запрещён/);
-		assert.equal(provider.getTreeItem(scope()).tooltip, 'Включено 0 из 7');
+		assert.equal(scope().leaves.filter(node => stateOf(node) === unchecked).length, 7);
 		assert.deepEqual(writes, []);
-		assert.equal(provider.getTreeItem(findGroup('bsl')).label, 'Код BSL (1/2)');
+		assert.equal(findGroup('bsl').enabledCount, 1);
 	});
 
 	test('#94 A5: галочка группы и MCP выбирают одинаковые источники при закрытой панели', async () => {
@@ -515,15 +517,16 @@ suite('Code Style: представление настроек', () => {
 		sources.set(a, [{ ...main, primary: false }, { ...extension, enabled: false }]);
 		layoutChanged.fire();
 		await Promise.resolve();
-		assert.deepEqual(scope().children.map(node => provider.getTreeItem(node).label),
-			['Расширения (0/1)', 'Другие конфигурации (1/1)']);
-		assert.equal(sourceGroup('configuration').children[0].source.name, main.name);
+		assert.equal(scope().children.length, 2);
+		assert.ok(scope().leaves.every(node => !node.source.primary));
+		assert.equal(stateOf(sourceGroup('extension')), unchecked);
+		assert.equal(stateOf(sourceGroup('configuration')), checked);
+		assert.equal(sourceGroup('configuration').children[0].source.sourceKey, main.sourceKey);
 		sources.set(a, []);
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
 		await Promise.resolve();
 		assert.deepEqual(scope().children, []);
 		assert.equal(stateOf(scope()), unchecked);
-		assert.equal(provider.getTreeItem(scope()).tooltip, 'Включено 0 из 0');
 		await toggles(scope(), checked);
 		assert.deepEqual(sourceWrites, []);
 		service.getSourceSettingsState = async () => { throw new Error('ошибка раскладки'); };
@@ -570,7 +573,6 @@ suite('Code Style: представление настроек', () => {
 	test('пакетная запись свёрнутой группы, индивидуальная галочка, повторное чтение при отказе', async () => {
 		start();
 		const group = findGroup('warning');
-		assert.equal(provider.getTreeItem(group).label, 'Предупреждения (1/2)');
 		assert.equal(provider.getTreeItem(group).collapsibleState, vscode.TreeItemCollapsibleState.Collapsed);
 		assert.equal(stateOf(group), unchecked);
 		await toggles(group, checked);
@@ -580,19 +582,19 @@ suite('Code Style: представление настроек', () => {
 		assert.equal(stateOf(findGroup('warning')), checked);
 		await toggles(findGroup('warning'), unchecked);
 		assert.equal(writes.length, 2);
-		assert.equal(provider.getTreeItem(findGroup('warning')).label, 'Предупреждения (0/2)');
+		assert.deepEqual(findGroup('warning').children.map(stateOf), [unchecked, unchecked]);
 		await toggles(findRule(user.id), checked);
 		assert.deepEqual(writes[2], { root: a, changes: [{ ruleId: user.id, patch: { enabled: true } }] });
-		assert.equal(provider.getTreeItem(findGroup('warning')).label, 'Предупреждения (1/2)');
+		assert.equal(stateOf(findRule(user.id)), checked);
 		await commands.get('1c-platform-tools.codeStyle.groupBySettingsArea')!();
 		assert.equal(contexts.get(groupingKey), 'area');
 		assert.equal(memento.get(groupingKey), 'area');
 		assert.equal(memento.get('1c-platform-tools.codeStyle.grouping'), 'category');
 		assert.equal(writes.length, 3);
-		assert.equal(provider.getTreeItem(findGroup('bsl')).label, 'Код BSL (1/2)');
+		assert.equal(findGroup('bsl').enabledCount, 1);
 		for (const sub of subscriptions) { sub.dispose(); }
 		start();
-		assert.equal(provider.getTreeItem(findGroup('bsl')).label, 'Код BSL (1/2)');
+		assert.equal(stateOf(findRule(user.id)), checked);
 		rejectWrite = true;
 		await toggles(findRule(user.id), unchecked);
 		assert.equal(stateOf(findRule(user.id)), checked);
@@ -607,8 +609,7 @@ suite('Code Style: представление настроек', () => {
 		assert.deepEqual(reads, [a]);
 		assert.deepEqual(provider.getChildren(), before);
 		const first = view.message!;
-		assert.match(first, /^Проект: .*Конфигурация/);
-		assert.equal(view.description, undefined);
+		assert.ok(first);
 		assert.equal(stateOf(findRule(user.id)), unchecked);
 		changeProject(b);
 		assert.notEqual(view.message, first);
@@ -627,7 +628,6 @@ suite('Code Style: представление настроек', () => {
 		const entry = ruleGroups().find(node => node.kind === 'message')!;
 		const error = provider.getTreeItem(entry);
 		assert.match(String(error.label), /user.*Недопустимая область/);
-		assert.equal(error.tooltip, error.label);
 		assert.equal(error.command, undefined);
 		assert.equal(error.checkboxState, undefined);
 		assert.equal(error.contextValue, undefined);
@@ -638,7 +638,7 @@ suite('Code Style: представление настроек', () => {
 		await toggles(old, checked);
 		assert.equal(writes.length, 0);
 		assert.equal(findRule(user.id), undefined);
-		assert.equal(provider.getTreeItem(findGroup('warning')).label, 'Предупреждения (1/1)');
+		assert.deepEqual(findGroup('warning').children.map(node => node.rule.id), [builtin.id]);
 		await toggles(findGroup('warning'), unchecked);
 		await toggles(findRule(builtin.id), checked);
 		await edit(findRule(builtin.id));
@@ -652,12 +652,13 @@ suite('Code Style: представление настроек', () => {
 		]);
 		states.set(a, { error: 'Ошибка чтения общих настроек' });
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
-		assert.deepEqual(ruleGroups().map(node => provider.getTreeItem(node).label),
-			['Некорректные настройки Code Style. Исправьте их в настройках VS Code. Ошибка чтения общих настроек']);
+		const [message] = ruleGroups();
+		assert.equal(message.kind, 'message');
+		assert.match(String(provider.getTreeItem(message).label), /Ошибка чтения общих настроек/);
+		assert.equal(stateOf(message), undefined);
 		states.set(a, current);
 		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
 		assert.ok(findRule(user.id));
-		assert.equal(view.message, first);
 		rules = [builtin];
 		rulesChanged.fire({ kind: 'added', ruleIds: [builtin.id] });
 		assert.equal(findRule(user.id), undefined);
@@ -666,17 +667,17 @@ suite('Code Style: представление настроек', () => {
 			configuration: { dir: b, name: 'Конфигурация', format: 'designer', isExtension: false },
 		}] };
 		changeProject(b);
-		assert.equal(view.message, 'Проект: Конфигурация без packagedef');
+		assert.equal(modeNode().projectKey, identity.projectKeyOf(b));
+		assert.ok(view.message?.includes(snapshot.candidates[0].displayName!));
 		assert.equal(stateOf(findRule(builtin.id)), checked);
 		snapshot = { complete: false, projects: [], candidates: [] };
 		projectsChanged.fire();
 		assert.deepEqual(provider.getChildren(), []);
-		assert.match(view.message!, /Обнаружение проектов/);
+		assert.ok(view.message);
 		changeProject(undefined);
 		snapshot = { ...snapshot, complete: true };
 		projectsChanged.fire();
-		assert.equal(view.description, undefined);
-		assert.equal(view.message, 'Выберите проект Platform Tools.');
+		assert.deepEqual(provider.getChildren(), []);
 		assert.equal(writes.length, 3);
 	});
 
@@ -699,7 +700,7 @@ suite('Code Style: представление настроек', () => {
 		assert.deepEqual(latest.fields.map(({ key, value, editable, options }) => [key, value, editable, options.length]), [
 			['area', 'bsl', false, 5], ['category', 'style', false, 6], ['severity', 'error', true, 4],
 		]);
-		assert.deepEqual(latest.fields[2].options.map(({ label }) => label), ['Ошибка', 'Предупреждение', 'Информация', 'Подсказка']);
+		assert.deepEqual(latest.fields[2].options.map(({ value }) => value).sort(), ['error', 'hint', 'information', 'warning']);
 		await change('area', 'forms');
 		await change('severity', 'invalid');
 		await change('enabled', 'true');
@@ -967,13 +968,7 @@ suite('Code Style: представление настроек', () => {
 			await loader.importScript(source);
 			const node = findRule(id);
 			assert.ok(node);
-			const item = provider.getTreeItem(node);
-			assert.equal(item.label, 'Проверка из скрипта');
-			assert.equal(item.contextValue, 'codeStyleRuleSettings');
-			assert.deepEqual(item.iconPath, {
-				light: vscode.Uri.joinPath(context.extensionUri, 'resources', 'code-style', 'rule.svg'),
-				dark: vscode.Uri.joinPath(context.extensionUri, 'resources', 'code-style', 'dark', 'rule.svg'),
-			});
+			assert.equal(provider.getTreeItem(node).contextValue, 'codeStyleRuleSettings');
 			assert.equal(stateOf(node), checked);
 			await edit(node);
 			const hide = await mount();

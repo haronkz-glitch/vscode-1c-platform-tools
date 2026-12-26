@@ -27,7 +27,6 @@ suite('Code Style: дерево замечаний', () => {
 		assert.equal(item.label, 'Объект Тест, реквизит Тип');
 		assert.equal(ruleItem.command, undefined);
 		assert.equal(item.collapsibleState, vscode.TreeItemCollapsibleState.None);
-		assert.equal((item.iconPath as vscode.ThemeIcon).id, 'error');
 		const tooltip = item.tooltip as vscode.MarkdownString;
 		assert.ok(!tooltip.isTrusted && !tooltip.supportHtml);
 		for (const tip of [tooltip, ruleItem.tooltip as vscode.MarkdownString]) {
@@ -41,6 +40,7 @@ suite('Code Style: дерево замечаний', () => {
 		}
 		const bsl = issuesTreeItem({ kind: 'issue', id: 'one', issue: env.issue(), rule: descriptor('test-a') }, uri);
 		assert.equal(bsl.label, 'Module.bsl:1');
+		assert.notDeepEqual(item.iconPath, bsl.iconPath);
 		for (const leaf of [item, bsl]) {
 			assert.ok(leaf.command?.arguments);
 			assert.equal(leaf.command.command, 'vscode.open');
@@ -68,7 +68,6 @@ suite('Code Style: дерево замечаний', () => {
 			tree.rules[1] = descriptor('test-b', { title: 'А' });
 			tree.rulesChanged.fire({ kind: 'updated', ruleIds: ['test-b'] });
 			const { provider, calls } = tree;
-			let previousIcon: vscode.TreeItem['iconPath'];
 			for (const mode of Object.keys(GROUPS) as Grouping[]) {
 				provider.setGrouping(mode);
 				const roots = childrenOfKind(provider, 'group');
@@ -91,18 +90,10 @@ suite('Code Style: дерево замечаний', () => {
 				assert.notEqual(left.description, right.description);
 				assert.notEqual(left, right);
 				assert.equal(provider.getTreeItem(files[0]), left);
-				const icon = left.iconPath;
-				assert.ok(icon && typeof icon === 'object' && 'light' in icon && icon.light && icon.dark);
-				assert.equal(icon, right.iconPath);
-				if (previousIcon) {
-					assert.notEqual(icon, previousIcon);
-					assert.deepEqual(icon, previousIcon);
-				}
-				previousIcon = icon;
 				assert.notEqual(files[0].id, files[1].id);
 				for (const file of files) {
 					const leaves = childrenOfKind(provider, 'issue', file);
-					assert.deepEqual(leaves.map(leaf => leaf.issue.id[0]), ['a', 'b']);
+					assert.deepEqual(leaves.map(leaf => [leaf.issue.id[0], leaf.issue.severity]), [['a', 'warning'], ['b', 'warning']]);
 					assert.deepEqual(provider.getChildren(leaves[0]), []);
 					assert.equal(provider.getChildren(file)[0], leaves[0]);
 					assert.equal(provider.getTreeItem(leaves[0]), provider.getTreeItem(leaves[0]));

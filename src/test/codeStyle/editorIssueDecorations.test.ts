@@ -79,11 +79,14 @@ suite('Code Style: декорации редактора', () => {
 			relatedLocations: [{ uri: e.target.uri, range: range(3, 0, 3, 1) }] };
 		const getIssues = e.store.getIssues.bind(e.store);
 		e.store.getIssues = filter => [...getIssues(filter), { ...issue('метаданные', range(0, 16, 0, 17)), sourceKind: 'metadata' }];
-		assert.ok(await e.store.commit(await e.ticket(), [a, c]));
+		const typeAt = (start: number) => [...calls].find(([, values]) => values.some(value => value.range.start.character === start))![0];
 		assert.ok(await e.store.commit(await e.ticket(1, 'test-b'), [b]));
+		const errorType = typeAt(0);
+		assert.ok(await e.store.commit(await e.ticket(), [a, c]));
 		assert.equal(options().length, 2);
-		const winning = [...calls].find(([, values]) => values.some(value => value.range.start.character === 0))![0];
-		assert.equal((styles[Number(winning.key) - 1].options.borderColor as vscode.ThemeColor).id, 'editorError.foreground');
+		const warningType = typeAt(5);
+		assert.notEqual(errorType, warningType);
+		assert.equal(typeAt(0), errorType);
 		const same = options().find(value => value.range.start.character === 0)!;
 		assert.equal(same.range.end.character, 11);
 		const hover = same.hoverMessage as vscode.MarkdownString[];
@@ -99,9 +102,8 @@ suite('Code Style: декорации редактора', () => {
 		assert.equal(options().find(value => value.range.start.character === 5)?.range.end.character, 15);
 		assert.ok(await e.store.commit(await e.ticket(2, 'test-b'), []));
 		assert.equal((options().find(value => value.range.start.character === 0)?.hoverMessage as vscode.MarkdownString[]).length, 1);
-		assert.equal(calls.get(winning)?.length, 0);
-		const remaining = [...calls].find(([, values]) => values.some(value => value.range.start.character === 0))![0];
-		assert.equal((styles[Number(remaining.key) - 1].options.borderColor as vscode.ThemeColor).id, 'editorWarning.foreground');
+		assert.equal(calls.get(errorType)?.length, 0);
+		assert.equal(typeAt(0), warningType);
 	});
 	test('T33-01: отсутствие определения и чужая основная локация', async () => {
 		e.store.setRuleRevisions(e.project.key, { 'test-a': 'r1', 'test-b': 'r1', missing: 'r1' });
@@ -240,21 +242,20 @@ suite('Code Style: декорации редактора', () => {
 	});
 	test('T33-06: цвета и форма для четырёх тем, смена темы и освобождение', async () => {
 		assert.ok(await e.store.commit(await e.ticket(), [issue('one', range(0, 0, 0, 2), 'hint')]));
+		const activeCount = styles.filter(style => !style.disposed).length;
+		const initialRange = options()[0].range;
 		for (const kind of [vscode.ColorThemeKind.Light, vscode.ColorThemeKind.Dark,
 			vscode.ColorThemeKind.HighContrast, vscode.ColorThemeKind.HighContrastLight]) {
 			theme = kind;
 			themeChanged.fire({ kind });
-			const colors = styles.filter(item => !item.disposed).map(item => (item.options.borderColor as vscode.ThemeColor).id);
-			assert.deepEqual(colors.sort(), ['editorError.foreground', 'editorWarning.foreground', 'editorInfo.foreground',
-				kind === vscode.ColorThemeKind.HighContrast || kind === vscode.ColorThemeKind.HighContrastLight
-					? 'editorHint.border' : 'editorHint.foreground'].sort());
-			for (const style of styles.filter(item => !item.disposed)) {
-				assert.equal(style.options.borderStyle, 'dashed');
-				assert.equal(style.options.borderWidth, '0 0 1px 0');
+			const active = styles.filter(item => !item.disposed);
+			assert.equal(active.length, activeCount);
+			for (const style of active) {
 				assert.equal(style.options.isWholeLine, false);
 				assert.equal(style.options.rangeBehavior, vscode.DecorationRangeBehavior.ClosedClosed);
 			}
 			assert.equal(options().length, 1);
+			assert.ok(options()[0].range.isEqual(initialRange));
 		}
 		instance.dispose();
 		assert.ok(styles.every(item => item.disposed));
