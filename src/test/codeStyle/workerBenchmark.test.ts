@@ -1,5 +1,3 @@
-import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
-import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
@@ -7,21 +5,12 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import * as vscode from 'vscode';
-import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
-import * as scanSelection from '../../features/codeStyle/core/scanSelection';
-import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
-import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
-import * as bslProducer from '../../features/codeStyle/core/bslProducer';
-import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
-import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
-import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
-import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
-import * as workQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import type { MetadataProperties, ProjectRef, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
+import type { MetadataProperties, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { builtinRules } from '../../features/codeStyle/rules/registerRules';
@@ -30,11 +19,9 @@ import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSourc
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
-import { logger } from '../../shared/logger';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { environment, token } from './helpers';
-import * as cache from '../../features/codeStyle/cache/cache';
-import { loadSubject } from './loadSubject';
+import { plannerFixture } from './plannerFixture';
 import { taskDto } from './storedFieldTypesHelpers';
 import { runTask14Benchmark } from './task14Benchmark';
 
@@ -49,19 +36,6 @@ suite('Task14 benchmark', () => {
 		await runTask14Benchmark();
 	});
 });
-
-async function plannerFor(project: ProjectRef) {
-	const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-		'./bslProducer': bslProducer,
-		'./settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation,
-		'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
-		'./sourceVersion': sourceVersion,
-		vscode, '../../../shared/logger': { logger }, './identity': identity, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
-		'./gitCoverage': gitCoverage,
-		'./issueStore': { IssueStore }, '../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => project },
-	});
-	return Planner;
-}
 
 function moduleText(module: number, procedures: number): string {
 	return Array.from({ length: procedures }, (_, i) => [
@@ -107,7 +81,7 @@ suite('Task13 benchmark', () => {
 					await Promise.all(Array.from({ length: Math.min(32, files - i) }, (_, offset) =>
 						e.write('Module-' + (i + offset) + '.bsl', text(i + offset))));
 				}
-				const Planner = await plannerFor(e.project);
+				const { ScanPlanner: Planner } = await plannerFixture(async () => e.project);
 				for (const workers of [0, 1, 4]) {
 					const store = new IssueStore();
 					const publisher = new CodeStyleProblemsPublisher(store);
@@ -282,7 +256,7 @@ suite('Task13 metadata', () => {
 				read: async (_project, t) => ({ kind: 'metadata', uri: t.uri, version: t.metadata!.targetVersion!, dto: dtos.get(t.uri) }),
 				readConfiguration: async () => ({ usePurposes: [] }),
 			});
-			const Planner = await plannerFor(e.project);
+			const { ScanPlanner: Planner } = await plannerFixture(async () => e.project);
 			const rules = new RuleRegistry();
 			rules.registerBuiltins(builtinRules.filter(rule => rule.sourceKinds.includes('metadata')));
 			let expected;

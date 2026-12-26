@@ -73,6 +73,30 @@ async function setTestFolders(index: number, remove: number, ...folders: { uri: 
 	} finally { subscription.dispose(); }
 }
 
+// Preserve the test failure and attempt every cleanup independently in its original order.
+async function finishCleanups(errors: unknown[], steps: readonly (() => unknown)[]): Promise<void> {
+	for (const step of steps) {
+		try { await step(); }
+		catch (error) { errors.push(error); }
+	}
+	if (errors.length === 1) { throw errors[0]; }
+	if (errors.length > 1) { throw new AggregateError(errors); }
+}
+
+function globalSettings(keys: readonly string[]) {
+	const config = vscode.workspace.getConfiguration('1c-platform-tools');
+	const previous = keys.map(key => [key, config.inspect(key)?.globalValue] as const);
+	const write = (key: string, value: unknown) => {
+		assert.ok(keys.includes(key), key);
+		return config.update(key, value, vscode.ConfigurationTarget.Global);
+	};
+	const restore = () => finishCleanups([], previous.map(([key, value]) => async () => {
+		await write(key, value);
+		assert.deepEqual(config.inspect(key)?.globalValue, value, key);
+	}));
+	return { write, restore };
+}
+
 suite('Code Style: интеграция в рабочей области VS Code', () => {
 	let workspace: { readonly file: string; readonly bytes: Buffer } | undefined;
 	let storage: string | undefined;
@@ -515,10 +539,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 					await refreshProjects();
 				} finally { subscription.dispose(); }
 			};
-			const settings = vscode.workspace.getConfiguration('1c-platform-tools');
-			const keys = ['codeStyle.scanOnSave', 'codeStyle.projectRules', 'codeStyle.projectCheckModes'];
-			const previous = keys.map(key => settings.inspect(key)?.globalValue);
-			const configure = (i: number, value: unknown) => settings.update(keys[i], value, vscode.ConfigurationTarget.Global);
+			const { write: configure, restore } = globalSettings(['codeStyle.scanOnSave', 'codeStyle.projectRules', 'codeStyle.projectCheckModes']);
+			const failures: unknown[] = [];
 			const entered = deferred<void>(), release = deferred<void>();
 			const pending: Promise<unknown>[] = [];
 			let service: CodeStyleService | undefined;
@@ -532,14 +554,14 @@ suite('Code Style: интеграция в рабочей области VS Code
 					i === 0 && format === 'edt' ? 'src/Catalogs/Lookup/Lookup.mdo' : 'Catalogs/Lookup.xml', '<Catalog/>')));
 				const support = await Promise.all(projects.map((fixture, i) => fixture.write(i === 0 && format === 'edt'
 					? 'src/Configuration/Configuration.distr' : 'Ext/ParentConfigurations.bin', '1')));
-				await configure(0, false);
-				await configure(2, {});
+				await configure('codeStyle.scanOnSave', false);
+				await configure('codeStyle.projectCheckModes', {});
 				await updateFolders(0, ...folders);
 				foldersAdded = true;
 				const current = service = new CodeStyleService(contextFor(a.root), localMetadataPool());
 				const activeRule = 'common-module-type';
 				const rules = Object.fromEntries(current.listRules().map(({ id }) => [id, { enabled: id === activeRule }]));
-				await configure(1, { [a.project.key]: rules, [b.project.key]: rules });
+				await configure('codeStyle.projectRules', { [a.project.key]: rules, [b.project.key]: rules });
 				const events = current['events'];
 				await events['projects'].ready;
 				const known = projects.map(({ project }) => events.knownProject(project.key)!);
@@ -607,13 +629,16 @@ suite('Code Style: интеграция в рабочей области VS Code
 				assert.equal(await read(1), '1');
 				assert.ok(refreshedReads >= 2 && refreshedReads <= 4);
 				assert.deepEqual(physical, [refreshedReads, 1]);
-			} finally {
-				release.resolve();
-				await Promise.allSettled(pending);
-				await service?.dispose();
-				for (const [i, value] of previous.entries()) { await configure(i, value); }
-				if (foldersAdded) { await updateFolders(folders.length); }
-				await Promise.all(projects.map(project => project.cleanup()));
+			} catch (error) { failures.push(error); }
+			finally {
+				await finishCleanups(failures, [
+					() => release.resolve(),
+					() => Promise.allSettled(pending),
+					() => service?.dispose(),
+					restore,
+					() => foldersAdded ? updateFolders(folders.length) : undefined,
+					...projects.map(project => () => project.cleanup()),
+				]);
 			}
 		});
 	}
@@ -635,10 +660,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			'<ExternalConnection>true</ExternalConnection><ServerCall>' + serverCall + '</ServerCall>' +
 			'<ReturnValuesReuse>DontUse</ReturnValuesReuse></Properties></CommonModule></MetaDataObject>';
 		const context = contextFor(root);
-		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
-		const options = ['codeStyle.projectRules', 'codeStyle.scanOnSave'];
-		const previous = options.map(option => cfg.inspect(option)?.globalValue);
-		const set = (index: number, value: unknown) => cfg.update(options[index], value, vscode.ConfigurationTarget.Global);
+		const { write: set, restore } = globalSettings(['codeStyle.projectRules', 'codeStyle.scanOnSave']);
+		const failures: unknown[] = [];
 		const runtime = metadataRuntime(root, jar);
 		let added = false, registration: vscode.Disposable | undefined, listen: vscode.Disposable | undefined;
 		try {
@@ -650,8 +673,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 				'<ChildObjects><CommonModule>' + name + '</CommonModule></ChildObjects></Configuration></MetaDataObject>');
 			await setTestFolders(index, 0, { uri: folder });
 			added = true;
-			await set(0, { [key]: { 'db-object-anyref-type': { enabled: false }, 'db-object-ref-non-ref-type': { enabled: false } } });
-			await set(1, true);
+			await set('codeStyle.projectRules', { [key]: { 'db-object-anyref-type': { enabled: false }, 'db-object-ref-non-ref-type': { enabled: false } } });
+			await set('codeStyle.scanOnSave', true);
 			await refreshProjects();
 			registration = registerCodeStyleFeature(context);
 			const service = getCodeStyleService()!;
@@ -690,21 +713,24 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await saveAndObserveBsl(service, file, xml(false));
 			await read();
 			assert.equal(await state('valid'), 'valid');
-			await set(1, false);
+			await set('codeStyle.scanOnSave', false);
 			let scans = 0;
 			listen = service.onDidChangeScanState(scan => { if (scan.projectKey === key) { scans++; } });
 			await saveAndObserveBsl(service, file, xml(true));
 			assert.equal((await service.readIssueSnapshot(key)).status, 'error');
 			assert.equal(await state(), undefined);
 			assert.equal(scans, 0);
-		} finally {
-			listen?.dispose();
-			registration?.dispose();
-			for (const [index, value] of previous.entries()) { await set(index, value); }
-			runtime.mock.restore();
-			await stopMdSparrowResidents('now');
-			if (added) { await setTestFolders(index, 1); }
-			await cleanupTestWorkspace(root);
+		} catch (error) { failures.push(error); }
+		finally {
+			await finishCleanups(failures, [
+				() => listen?.dispose(),
+				() => registration?.dispose(),
+				restore,
+				() => runtime.mock.restore(),
+				() => stopMdSparrowResidents('now'),
+				() => added ? setTestFolders(index, 1) : undefined,
+				() => cleanupTestWorkspace(root),
+			]);
 		}
 	});
 
@@ -713,10 +739,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const [a, b] = await Promise.all([environment(), environment()]);
 		const folders = [a, b].map(project => ({ uri: vscode.Uri.file(project.root) }));
 		const index = vscode.workspace.workspaceFolders!.length;
-		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
-		const settings = ['codeStyle.projectRules', 'codeStyle.scanOnSave'];
-		const previous = settings.map(key => cfg.inspect(key)?.globalValue);
-		const set = (index: number, value: unknown) => cfg.update(settings[index], value, vscode.ConfigurationTarget.Global);
+		const { write: set, restore } = globalSettings(['codeStyle.projectRules', 'codeStyle.scanOnSave']);
+		const failures: unknown[] = [];
 		const context = contextFor(a.root);
 		let added = false, workspaceProjects: vscode.Disposable | undefined, service: CodeStyleService | undefined;
 		const id = 'layout-refresh-r87';
@@ -748,10 +772,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 				location: { uri: target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } },
 			}] }));
 			const disabled = Object.fromEntries(service.listRules().filter(rule => rule.id !== id).map(rule => [rule.id, { enabled: false }]));
-			await set(0, { [a.project.key]: disabled, [b.project.key]: disabled });
+			await set('codeStyle.projectRules', { [a.project.key]: disabled, [b.project.key]: disabled });
 			await service['events']['projects'].ready;
 			for (const fixture of [a, b]) { await observeBsl(service, vscode.Uri.parse(fixture.target.uri), true); }
-			await set(1, true);
+			await set('codeStyle.scanOnSave', true);
 			for (const fixture of [a, b]) {
 				const result = await service.scanProject(fixture.root);
 				assert.equal(result.status, 'completed', JSON.stringify({ errors: result.errors, pairs: result.pairs }));
@@ -798,13 +822,17 @@ suite('Code Style: интеграция в рабочей области VS Code
 					assert.equal((await ready(b.project.key)).snapshot.revision, unaffected.snapshot.revision);
 				} finally { signal.dispose(); }
 			}
-		} finally {
-			await service?.dispose();
-			workspaceProjects?.dispose();
-			for (const subscription of context.subscriptions) { subscription.dispose(); }
-			for (const [index, value] of previous.entries()) { await set(index, value); }
-			if (added) { await setTestFolders(index, folders.length); }
-			await Promise.all([a.cleanup(), b.cleanup()]);
+		} catch (error) { failures.push(error); }
+		finally {
+			await finishCleanups(failures, [
+				() => service?.dispose(),
+				() => workspaceProjects?.dispose(),
+				...context.subscriptions.map(subscription => () => subscription.dispose()),
+				restore,
+				() => added ? setTestFolders(index, folders.length) : undefined,
+				() => a.cleanup(),
+				() => b.cleanup(),
+			]);
 		}
 	});
 
@@ -817,11 +845,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const skip = vscode.Uri.joinPath(folder, 'task23-skip-' + suffix + '.bsl');
 		const missing = vscode.Uri.joinPath(folder, 'task23-missing-' + suffix + '.bsl');
 		const related = vscode.Uri.joinPath(folder, 'task23-related-' + suffix + '.txt');
-		const config = vscode.workspace.getConfiguration('1c-platform-tools');
-		const sections = ['codeStyle.scanOnSave', 'codeStyle.projectRules', 'codeStyle.projectDisabledSources',
-			'codeStyle.projectCheckModes', 'codeStyle.enabled'];
-		const previous = sections.map(section => config.inspect(section)?.globalValue);
-		const save = (index: number, value: unknown) => config.update(sections[index], value, vscode.ConfigurationTarget.Global);
+		const { write: save, restore } = globalSettings(['codeStyle.scanOnSave', 'codeStyle.projectRules', 'codeStyle.projectDisabledSources', 'codeStyle.projectCheckModes', 'codeStyle.enabled']);
+		const failures: unknown[] = [];
 		const id = 'task23-snapshot-probe';
 		const overrides = Object.fromEntries(builtinRules.map(rule => [rule.id, { enabled: false }]));
 		let gate: { entered: ReturnType<typeof deferred<void>>; continue: ReturnType<typeof deferred<void>> } | undefined;
@@ -854,11 +879,11 @@ suite('Code Style: интеграция в рабочей области VS Code
 			return result.code;
 		};
 		try {
-			await save(0, false);
-			await save(1, { [key]: overrides, [otherKey]: overrides });
-			await save(2, {});
-			await save(3, {});
-			await save(4, true);
+			await save('codeStyle.scanOnSave', false);
+			await save('codeStyle.projectRules', { [key]: overrides, [otherKey]: overrides });
+			await save('codeStyle.projectDisabledSources', {});
+			await save('codeStyle.projectCheckModes', {});
+			await save('codeStyle.enabled', true);
 			await Promise.all([
 				...[file, skip].map(uri => fs.writeFile(uri.fsPath, 'Procedure Test()\nEndProcedure\n')),
 				fs.writeFile(related.fsPath, 'skip'),
@@ -895,7 +920,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.ok(!(await service.getScanState({ projectKey: key })).scans.some(scan => scan.requested.mode === 'full'));
 			assert.deepEqual((await ready()).issues.map(issue => issue.id), baseline.issues.map(issue => issue.id));
 
-			await save(0, true);
+			await save('codeStyle.scanOnSave', true);
 			const current = await ready();
 			await ready(otherKey);
 			const before = states.length;
@@ -918,7 +943,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await service['events']['changedFile'](related);
 			assert.equal((await ready()).issues.length, 2);
 
-			await save(1, { [key]: { ...overrides, [id]: { severity: 'hint' } }, [otherKey]: overrides });
+			await save('codeStyle.projectRules', { [key]: { ...overrides, [id]: { severity: 'hint' } }, [otherKey]: overrides });
 			assert.equal((await ready()).issues[0].severity, 'hint');
 			assert.equal((await service.dispatch('setRules', { action: 'setRules',
 				changes: [{ ruleIds: [id], enabled: false }] }, root)).success, true);
@@ -984,21 +1009,24 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await service.dispatch('setSources', sourceChanges, root)).success, true);
 			assert.deepEqual((await ready()).issues, []);
 			assert.equal(await code(key, deleted.revision), 'staleCursor');
-			await save(1, { [key]: { [id]: { severity: 'invalid-severity' } }, [otherKey]: overrides });
+			await save('codeStyle.projectRules', { [key]: { [id]: { severity: 'invalid-severity' } }, [otherKey]: overrides });
 			assert.equal(await code(), 'invalidSettings');
-			await save(1, { [key]: overrides, [otherKey]: overrides });
-			await save(4, false);
+			await save('codeStyle.projectRules', { [key]: overrides, [otherKey]: overrides });
+			await save('codeStyle.enabled', false);
 			assert.deepEqual((await ready()).issues, []);
 			const disabled = (await ready()).revision;
 			await service.dispose();
 			service = new CodeStyleService(context);
 			assert.equal(await code(key, disabled), 'staleCursor');
-		} finally {
-			gate?.continue.resolve();
-			scans?.dispose();
-			await service?.dispose();
-			for (const [index, value] of previous.entries()) { await save(index, value); }
-			await Promise.all([file, skip, missing, related].map(uri => fs.rm(uri.fsPath, { force: true })));
+		} catch (error) { failures.push(error); }
+		finally {
+			await finishCleanups(failures, [
+				() => gate?.continue.resolve(),
+				() => scans?.dispose(),
+				() => service?.dispose(),
+				restore,
+				...[file, skip, missing, related].map(uri => () => fs.rm(uri.fsPath, { force: true })),
+			]);
 		}
 	});
 
@@ -1238,8 +1266,11 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const { sources: [primary], projectKey } = await service.getSourceSettingsState(root);
 			assert.ok(primary.primary && primary.enabled);
 			const before = await service.getSourceSettingsState(other);
-			await assert.rejects(service.updateSourceSettings(other, [{ sourceKey: primary.sourceKey, enabled: false }]));
-			await assert.rejects(service.getSourceSettingsState(root + '-missing'));
+			await assert.rejects(service.updateSourceSettings(other, [{ sourceKey: primary.sourceKey, enabled: false }]),
+				(error: Error) => error.message.includes('Неизвестный источник Code Style') && error.message.includes(primary.sourceKey));
+			await assert.rejects(service.getSourceSettingsState(root + '-missing'), /Проект отсутствует среди известных проектов и кандидатов/);
+			assert.deepEqual(cfg.inspect(key)?.globalValue, {});
+			assert.deepEqual(await service.getSourceSettingsState(other), before);
 			const events: string[] = [];
 			service.onDidChangeSettings(event => events.push(event.projectKey), undefined, subscriptions);
 			const change = [{ sourceKey: primary.sourceKey, enabled: false }];
@@ -1279,10 +1310,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const workspaceFile = vscode.workspace.workspaceFile;
 		assert.ok(workspaceFile?.scheme === 'file');
 		const workspaceBytes = await fs.readFile(workspaceFile.fsPath);
-		const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
-		const keys = ['codeStyle.projectCheckModes', 'codeStyle.projectDisabledSources', 'codeStyle.projectRules', 'codeStyle.scanOnSave'];
-		const previous = keys.map(key => cfg.inspect(key)?.globalValue);
-		const save = (index: number, value: unknown) => cfg.update(keys[index], value, vscode.ConfigurationTarget.Global);
+		const { write: save, restore } = globalSettings(['codeStyle.projectCheckModes', 'codeStyle.projectDisabledSources', 'codeStyle.projectRules', 'codeStyle.scanOnSave']);
+		const failures: unknown[] = [];
 		const parent = projectKeyOf(f.parent), standalone = projectKeyOf(f.standalone);
 		const extra = f.extras[0], broken = f.extras[1];
 		const id = 'task20-workspace-script', neighbor = 'task20-neighbor';
@@ -1340,10 +1369,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await git(extra, 'commit', '-m', 'baseline');
 			await fs.appendFile(f.module(extra), '\n// Незакоммиченный модуль.\n');
 			const bytes = await Promise.all(touched.map(file => fs.readFile(file)));
-			await save(3, false);
-			await save(0, { [parent]: 'changes' });
-			await save(1, {});
-			await save(2, { [parent]: enabled, [standalone]: enabled });
+			await save('codeStyle.scanOnSave', false);
+			await save('codeStyle.projectCheckModes', { [parent]: 'changes' });
+			await save('codeStyle.projectDisabledSources', {});
+			await save('codeStyle.projectRules', { [parent]: enabled, [standalone]: enabled });
 			await setFolders(0, ...folders);
 			added = true;
 			const context = { ...createMockExtensionContext(f.directory, f.directory), extensionUri: createMockExtensionContext().extensionUri };
@@ -1411,19 +1440,24 @@ suite('Code Style: интеграция в рабочей области VS Code
 				assert.equal((await movedOut.promise).gitState, 'partial');
 			} finally { movedOut.dispose(); }
 			assert.deepEqual(await Promise.all(touched.map(file => fs.readFile(file))), bytes);
-		} finally {
-			loader?.dispose();
-			await service?.dispose();
-			if (added) {
-				await setFolders(folders.length);
-				const currentBytes = await fs.readFile(workspaceFile.fsPath);
-				if (!currentBytes.equals(workspaceBytes)) {
-					assert.deepEqual(JSON.parse(currentBytes.toString()), JSON.parse(workspaceBytes.toString()));
-					await fs.writeFile(workspaceFile.fsPath, workspaceBytes);
-				}
-			}
-			for (const [index, value] of previous.entries()) { await save(index, value); }
-			await f.cleanup();
+		} catch (error) { failures.push(error); }
+		finally {
+			await finishCleanups(failures, [
+				() => loader?.dispose(),
+				() => service?.dispose(),
+				() => added ? setFolders(folders.length) : undefined,
+				async () => {
+					if (added) {
+						const currentBytes = await fs.readFile(workspaceFile.fsPath);
+						if (!currentBytes.equals(workspaceBytes)) {
+							assert.deepEqual(JSON.parse(currentBytes.toString()), JSON.parse(workspaceBytes.toString()));
+							await fs.writeFile(workspaceFile.fsPath, workspaceBytes);
+						}
+					}
+				},
+				restore,
+				() => f.cleanup(),
+			]);
 		}
 	});
 	test('импортированное правило использует настройки двух проектов и публикует штатную диагностику', async () => {

@@ -118,6 +118,19 @@ const check = async (context) => {
 	if (namesOnly.status === 'ready') { namesOnly.packages[0].nameProblems.map(problem => problem.kind); }
 	// @ts-expect-error неизвестный набор фактов
 	await context.analyzeQuerySemantics({ facts: ['all'] });
+	const flow = await context.analyzeBslFlow({section:'controlFlow', kinds:['if']});
+	if (flow.status === 'ready' && flow.section === 'controlFlow') {
+		flow.records.map(block => block.bodyOperatorCount.toFixed());
+	}
+	// @ts-expect-error неизвестный вид блока
+	await context.analyzeBslFlow({section:'controlFlow', kinds:['switch']});
+	const ref = {sourceKey:'source', targetKey:'target', view: /** @type {const} */ ('local')};
+	const storage = await context.metadata.storageStructure(ref, {dimensions:{names:['Склад'],fields:['position']}});
+	if (storage.status === 'ready') {
+		storage.properties?.dimensions?.map(dimension => dimension.position?.toFixed());
+	}
+	// @ts-expect-error неизвестное поле измерения
+	await context.metadata.storageStructure(ref, {dimensions:{names:['Склад'],fields:['unknown']}});
 	const form = await context.analyzeForm({select: [
 		{section: 'items', fields: ['commandRef'], filter: {names: ['Отмена']}},
 		{section: 'bindings', filter: {kinds: ['event']}},

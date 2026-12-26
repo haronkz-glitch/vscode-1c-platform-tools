@@ -424,6 +424,8 @@ suite('Code Style: представление настроек', () => {
 		assert.match(String(provider.getTreeItem(scope().children[0]).label), /Загрузка/);
 		await Promise.resolve();
 		assert.equal(stateOf(scope()), checked);
+		const initialKeys = scope().leaves.map(node => node.source.sourceKey).sort();
+		assert.equal(new Set(initialKeys).size, 7);
 		assert.deepEqual(scope().children.map(node => provider.getTreeItem(node).label), ['Основная конфигурация',
 			'Расширения (2/2)', 'Внешние обработки (2/2)', 'Внешние отчёты (2/2)']);
 		for (const kind of ['extension', 'processor', 'report'] as const) {
@@ -457,6 +459,8 @@ suite('Code Style: представление настроек', () => {
 		await toggles(scope(), unchecked);
 		assert.equal(provider.getTreeItem(scope()).tooltip, 'Включено 0 из 7');
 		assert.equal(stateOf(scope()), unchecked);
+		assert.deepEqual(scope().leaves.map(node => node.source.sourceKey).sort(), initialKeys);
+		assert.equal(scope().leaves.length, 7);
 		assert.ok(scope().leaves.every(node => stateOf(node) === unchecked));
 		assert.deepEqual(sourceWrites.map(write => write.changes.length), [1, 1, 2, 1, 1, 7]);
 		rejectWrite = true;
@@ -892,13 +896,18 @@ suite('Code Style: представление настроек', () => {
 		} finally { panel.dispose(); }
 	});
 
+	const assertEditableUserFields = () => {
+		assert.equal(latest.origin, 'user');
+		assert.deepEqual(latest.fields.map(field => [field.key, field.editable]),
+			[['area', true], ['category', true], ['severity', true]]);
+	};
+
 	test('черновик пользовательского правила переживает скрытие и ошибку, повторная запись сохраняет один patch', async () => {
 		start();
 		await commands.get('1c-platform-tools.codeStyle.groupBySettingsCategory')!();
 		await edit(findRule(user.id));
 		const hide = await mount();
-		assert.equal(latest.origin, 'user');
-		assert.ok(latest.fields.every(field => field.editable));
+		assertEditableUserFields();
 		await change('area', 'forms');
 		await change('category', 'security');
 		hide();
@@ -969,8 +978,7 @@ suite('Code Style: представление настроек', () => {
 			await edit(node);
 			const hide = await mount();
 			try {
-				assert.equal(latest.origin, 'user');
-				assert.ok(latest.fields.every(field => field.editable));
+				assertEditableUserFields();
 				await change('severity', 'hint');
 				await send('save');
 				assert.deepEqual(writes, [{ root: a, changes: [{ ruleId: id, patch: { severity: 'hint' } }] }]);

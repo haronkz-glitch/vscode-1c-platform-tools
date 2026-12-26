@@ -41,7 +41,8 @@ suite('Code Style #104: dictionary-only morphology', () => {
 			};
 		});
 		assert.deepEqual(await words([], check), []);
-		assert.equal((await words(['%', 'Word', 'слово1'], check)).every(f => f.status === 'unknown'), true);
+		assert.deepEqual((await words(['%', 'Word', 'слово1'], check)).map(f => [f.word, f.status]),
+			[['%', 'unknown'], ['Word', 'unknown'], ['слово1', 'unknown']]);
 		assert.equal(inits, 0);
 		const [a, b] = await Promise.all([words(['Тест'], check), words(['тест', 'ТЕСТ'], check)]);
 		assert.equal(inits, 1);

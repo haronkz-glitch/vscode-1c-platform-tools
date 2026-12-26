@@ -79,21 +79,26 @@ export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format1
 			return data.items;
 		};
 		if(!f){
-			const count=async()=> (await scan()).map(i=>i.ruleId).sort();
-			const expected=[a,b,b].sort();
-			assert.deepEqual(await count(),expected);
+			const rows=async()=> (await scan()).map(i=>{
+				assert.equal(i.range.start.line,i.range.end.line);
+				assert.equal(i.range.start.line,2);
+				return [i.ruleId,program.split('\n')[i.range.start.line-1].slice(i.range.start.column-1,i.range.end.column-1)];
+			}).sort();
+			const join=[a,'(SELECT X FROM V)'], temp=[b,'Wrong'], nested=[b,'Bad'];
+			const expected=[join,temp,nested].sort();
+			assert.deepEqual(await rows(),expected);
 			await current.updateRuleSettings(root,[{ruleId:b,patch:{options:{checkTempTables:false}}}]);
-			assert.deepEqual(await count(),[a,b].sort());
+			assert.deepEqual(await rows(),[join,nested].sort());
 			await current.updateRuleSettings(root,[{ruleId:b,patch:{options:{checkTempTables:true,checkSubqueryAliases:false}}}]);
-			assert.deepEqual(await count(),[a,b].sort());
+			assert.deepEqual(await rows(),[join,temp].sort());
 			await current.updateRuleSelection(root,[{ruleIds:[b],enabled:false}]);
-			assert.deepEqual(await count(),[a]);
+			assert.deepEqual(await rows(),[join]);
 			await current.updateRuleSelection(root,[{ruleIds:[b],enabled:true}]);
 			await current.updateRuleSettings(root,[{ruleId:b,patch:{options:{checkSubqueryAliases:true}}}]);
-			assert.deepEqual(await count(),expected);
+			assert.deepEqual(await rows(),expected);
 			await saveAndObserveBsl(current,vscode.Uri.file(path.join(root,file)),'\uFEFF'+program
 				.replace('INTO Wrong','INTO ВТ_Верно').replace(') Bad JOIN',') ВЗ_Верно JOIN').replace('X IN (SELECT X FROM V)','X = U.X'));
-			assert.deepEqual(await count(),[]);
+			assert.deepEqual(await rows(),[]);
 			return;
 		}
 		assert.ok(pool.data);

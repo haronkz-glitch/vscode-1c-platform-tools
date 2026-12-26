@@ -34,9 +34,20 @@ suite('Code Style: действия', () => {
 		assert.ok(Object.isFrozen(r.get(a.id)));
 	});
 	test('0016: Неизвестное действие', async () => {
-		const result = await new ActionDispatcher(new ActionRegistry(), runInContext).dispatch('missing', {}, projectRoot);
-		assert.strictEqual(result.success, false);
-		assert.strictEqual(result.error?.code, 'unknownAction');
+		for (const populated of [false, true]) {
+			const registry = new ActionRegistry();
+			if (populated) { registry.register(action()); }
+			let entered = 0;
+			const result = await new ActionDispatcher(registry, (...args) => {
+				entered++;
+				return runInContext(...args);
+			}).dispatch('missing', {}, projectRoot);
+			assert.strictEqual(result.success, false, String(populated));
+			assert.strictEqual(result.incomplete, false);
+			assert.strictEqual(result.error?.code, 'unknownAction');
+			assert.match(result.error!.message, /missing/);
+			assert.strictEqual(entered, 0);
+		}
 	});
 	test('0017: JSON, исключения и разрешённые эффекты', async () => {
 		const r = new ActionRegistry();

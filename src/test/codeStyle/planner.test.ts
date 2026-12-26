@@ -9,8 +9,6 @@ import fs, { unlink, writeFile } from 'node:fs/promises';
 import { mock } from 'node:test';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import * as cache from '../../features/codeStyle/cache/cache';
-import { loadSubject } from './loadSubject';
 import { checkRelatedRoles } from './relatedRolesFormats';
 import { checkRoleRightsFormat, metadataRuntime, metadataWriter, rightsXml, roleFixture } from './roleRightsFormats';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
@@ -19,29 +17,22 @@ import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner'
 import { checkMetadataObjects } from './metadataObjectsFormats';
 import { checkAdoptedFlags } from './adoptedFlagsFormats';
 import { issuedTicket, environment, type Environment, rule, token, deferred, effective, readClientFlags } from './helpers';
+import { plannerFixture } from './plannerFixture';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
-import * as bslProducer from '../../features/codeStyle/core/bslProducer';
-import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
-import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
-import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
-import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
-import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import * as scanSelection from '../../features/codeStyle/core/scanSelection';
-import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
 import * as identity from '../../features/codeStyle/core/identity';
 import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
-import { logger } from '../../shared/logger';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { FormSourceProvider } from '../../features/codeStyle/sources/forms/formSource';
 import { formDataPathMissingMemberRule } from '../../features/codeStyle/rules/forms/form-data-path-missing-member.check';
-import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
@@ -66,21 +57,9 @@ suite('Code Style: Planner', () => {
 		rules.register(rule('test-b'));
 		sources = new SourceRegistry();
 		sources.register(new BslSourceProvider());
-		const subject = await loadSubject<{
-			ScanPlanner: typeof ScanPlanner;
-		}>('core/scanPlanner.ts', {
-			'./bslProducer': bslProducer,
-			'./settingsScanWork': settingsScanWork,
-			'./settingsObservation': settingsObservation,
-			'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
-			vscode, '../../../shared/logger': { logger }, './identity': identity,
-			'../sources/project/projectSource': { ...projects, projectByExplicitRoot: async (root: string) => {
-				await resolving?.();
-				return root === e.root ? e.project : undefined;
-			} },
-			'../sources/sourceRegistry': { SourceRegistry }, './ruleCatalog/ruleRegistry': { RuleRegistry }, './settings': { SettingsProvider },
-			'./issueStore': { IssueStore }, './sourceVersion': sourceVersion,
-			'../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
+		const subject = await plannerFixture(async root => {
+			await resolving?.();
+			return root === e.root ? e.project : undefined;
 		});
 		const settings = new SettingsProvider(rules), safeRead = settings.safeRead.bind(settings);
 		settings.safeRead = root => ({ ...safeRead(root), disabledSources, checkMode: e.store.checkScope(e.project.key).mode });
@@ -422,7 +401,8 @@ suite('Code Style: Planner', () => {
 		assert.equal(history.complete, false);
 		assert.deepEqual(history.scans[0].actualTargets, [e.target.targetKey]);
 		assert.equal(history.scans[0].issues, 1);
-		assert.ok(history.pairStates.every(pair => pair.sourceKey === e.target.sourceKey && !pair.stale));
+		assert.deepEqual(history.pairStates.map(pair => [pair.ruleId, pair.sourceKey, pair.stale]).sort(),
+			['issue-bsl', 'test-a', 'test-b'].map(id => [id, e.target.sourceKey, false]));
 		await scan(3);
 		assert.equal(e.store.query(filter).complete, true);
 		assert.equal(e.store.query({ ...filter, sourceKey: nested.sourceKey }).complete, false);
@@ -1139,7 +1119,9 @@ suite('Code Style: Planner', () => {
 					}
 					const fresh = await subject.scan(ids);
 					assert.deepStrictEqual(fresh.pairs.map(pair => pair.issues), [1, 1], JSON.stringify(fresh.errors));
-					assert.ok(e.store.getIssues().every(issue => issue.message.includes('Клиент')));
+					const issues = e.store.getIssues();
+					assert.deepEqual(issues.map(issue => issue.ruleId).sort(), ['bsp-predefined-values', 'bsp-user-messages']);
+					assert.ok(issues.every(issue => issue.message.includes('Клиент')));
 				} finally { await subject.dispose(); }
 			});
 		}

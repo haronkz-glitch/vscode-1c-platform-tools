@@ -158,8 +158,14 @@ suite('Code Style: настройки', () => {
 		assert.ok(Object.isFrozen(reread.disabledSources));
 		assert.strictEqual(reread.settings?.rules['test-a'].severity, 'hint');
 		const enable = { sourceKey, enabled: true };
-		for (const bad of [enable, { sourceKey: 'foreign', enabled: true }, { sourceKey, enabled: 1 }]) {
-			await assert.rejects(settings.updateSourceSettings(e.root, [enable, bad as types.SourceSettingsChange], apply));
+		for (const [name, changes, reason] of [
+			['duplicate', [enable, enable], /Некорректное изменение источника/],
+			['foreign', [enable, { sourceKey: 'foreign', enabled: true }], /Неизвестный источник Code Style.*foreign/],
+			['type', [{ sourceKey, enabled: 1 }], /Некорректное изменение источника/],
+		] as const) {
+			await assert.rejects(settings.updateSourceSettings(e.root, changes as readonly types.SourceSettingsChange[], apply), reason, name);
+			assert.strictEqual(writes, 2, name);
+			assert.deepStrictEqual(values[key], { [other]: null, [project]: [missing, sourceKey] }, name);
 		}
 		await assert.rejects(settings.updateSourceSettings(e.dir, [], apply), /Проект/);
 		assert.strictEqual(writes, 2);
@@ -195,7 +201,10 @@ suite('Code Style: настройки', () => {
 		assert.strictEqual(new Set(sources.map(s => s.sourceKey)).size, 6);
 		assert.deepStrictEqual(sources.filter(s => !s.primary && s.kind === 'configuration').map(s => s.name), ['other']);
 		assert.deepStrictEqual(sources.filter(s => s.kind === 'processor' || s.kind === 'report').map(s => s.name).sort(), ['Обработка', 'Отчёт']);
-		assert.ok(describeSources({ ...custom, layout: { ...custom.layout, configuration: undefined } }, []).sources.every(s => !s.primary));
+		const withoutPrimary = describeSources({ ...custom, layout: { ...custom.layout, configuration: undefined } }, []).sources;
+		assert.deepStrictEqual(withoutPrimary.map(s => s.sourceKey).sort(), sources.filter(s => s.sourceKey !== sourceKey).map(s => s.sourceKey).sort());
+		assert.strictEqual(new Set(withoutPrimary.map(s => s.sourceKey)).size, 5);
+		assert.ok(withoutPrimary.every(s => s.primary === false));
 	});
 	test('0052: Настройки читаются с URI проекта', () => {
 		const scopes: string[] = [];

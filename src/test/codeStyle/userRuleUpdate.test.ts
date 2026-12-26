@@ -104,19 +104,31 @@ suite('Code Style: замена скрипта', () => {
 	test('ID-020-08-0003: отмена удаляет копию и кеш модуля, не трогая установленные настройки и binding', async () => {
 		const { current, candidate, oldBinding } = await install();
 		const previous = service.getSettings(e.root);
-		let moduleId: string | undefined;
-		assert.deepEqual(await loader.importScript(candidate, async () => {
-			assert.deepEqual((await storage.list()).map(file => file.fsPath), [current.fsPath]);
-			moduleId = nativeRequire.resolve(await pendingPath());
-			assert.ok(nativeRequire.cache[moduleId]);
-			return false;
-		}), { status: 'cancelled' });
-		assert.ok(moduleId);
-		assert.equal(nativeRequire.cache[moduleId], undefined);
-		assert.equal(fs.existsSync(moduleId), false);
-		assert.strictEqual(service['rules'].bindingOf(id), oldBinding);
-		assert.deepEqual(service.getSettings(e.root), previous);
-		assert.deepEqual((await storage.list()).map(file => file.fsPath), [current.fsPath]);
+		const bytes = await fsp.readFile(current.fsPath);
+		for (const revokeTrust of [false, true]) {
+			let moduleId: string | undefined;
+			trust.setWorkspaceTrustProbe(() => true);
+			try {
+				const result = loader.importScript(candidate, async () => {
+					assert.deepEqual((await storage.list()).map(file => file.fsPath), [current.fsPath]);
+					moduleId = nativeRequire.resolve(await pendingPath());
+					assert.ok(nativeRequire.cache[moduleId]);
+					if (revokeTrust) { trust.setWorkspaceTrustProbe(() => false); }
+					return revokeTrust;
+				});
+				if (revokeTrust) { await assert.rejects(result, /довер/); }
+				else { assert.deepEqual(await result, { status: 'cancelled' }); }
+				assert.ok(moduleId, String(revokeTrust));
+				assert.equal(nativeRequire.cache[moduleId], undefined);
+				assert.equal(fs.existsSync(moduleId), false);
+				assert.strictEqual(service['rules'].bindingOf(id), oldBinding);
+				assert.equal(service['rules'].get(id)?.title, 'Старое');
+				assert.deepEqual(service.getSettings(e.root), previous);
+				assert.deepEqual(await fsp.readFile(current.fsPath), bytes);
+				assert.deepEqual(await fsp.readdir(storage.directory.fsPath), [path.basename(current.fsPath)]);
+				assert.deepEqual((await storage.list()).map(file => file.fsPath), [current.fsPath]);
+			} finally { trust.setWorkspaceTrustProbe(); }
+		}
 	});
 
 	test('ID-038-08-0001: при отказе удаления после отмены кандидат исчезает из кеша без повторной попытки', async () => {
@@ -174,7 +186,7 @@ suite('Code Style: замена скрипта', () => {
 		const { current, candidate, oldBinding } = await install();
 		const oldSettings = service.getSettings(e.root), before = await fsp.readFile(current.fsPath);
 		const provider = service['settings'], registry = service['rules'];
-		const save = provider.replaceRuleSettings, retire = storage.retire, update = registry.updateUserRule;
+		const save = provider.replaceRuleSettings, retire = storage.retire, update = registry.updateUserRule, move = storage.move;
 		const resumes: [string, typeof oldBinding][] = [];
 		service['recheckUserRule'] = (ruleId, binding) => { resumes.push([ruleId, binding]); };
 		const stillInstalled = async () => {
@@ -194,6 +206,23 @@ suite('Code Style: замена скрипта', () => {
 		finally { storage.retire = retire; }
 		await stillInstalled();
 		assert.deepEqual(resumes, [[id, oldBinding]]);
+		let moduleId: string | undefined;
+		storage.move = (from, to) => {
+			if (from.fsPath.endsWith('.pending.cjs') && to.fsPath === storage.activeUri(from).fsPath) {
+				assert.equal(fs.existsSync(current.fsPath), false);
+				assert.equal(fs.existsSync(current.fsPath + '.replacing'), true);
+				moduleId = nativeRequire.resolve(from.fsPath);
+				assert.ok(nativeRequire.cache[moduleId]);
+				throw new Error('test publish failure');
+			}
+			move.call(storage, from, to);
+		};
+		try { await assert.rejects(loader.importScript(candidate, yes), /test publish failure/); }
+		finally { storage.move = move; }
+		assert.ok(moduleId);
+		assert.equal(nativeRequire.cache[moduleId], undefined);
+		await stillInstalled();
+		assert.deepEqual(resumes, [[id, oldBinding], [id, oldBinding]]);
 		registry.updateUserRule = () => {
 			assert.equal(fs.existsSync(current.fsPath), false);
 			assert.equal(fs.existsSync(current.fsPath + '.replacing'), true);
@@ -203,7 +232,12 @@ suite('Code Style: замена скрипта', () => {
 		try { await assert.rejects(loader.importScript(candidate, yes), /test abort before commit/); }
 		finally { registry.updateUserRule = update; }
 		await stillInstalled();
-		assert.deepEqual(resumes, [[id, oldBinding], [id, oldBinding]]);
+		assert.deepEqual(resumes, [[id, oldBinding], [id, oldBinding], [id, oldBinding]]);
+		loader.dispose();
+		await service.dispose();
+		start();
+		assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
+		assert.deepEqual(service.listRules().filter(item => item.id === id).map(item => item.title), ['Старое']);
 	});
 
 	test('ID-020-08-0005 ID-020-08-0006: commit переживает ошибки уведомления, check и очистки, восстановление загружает только новую версию', async () => {

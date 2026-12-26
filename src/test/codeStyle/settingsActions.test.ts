@@ -50,54 +50,58 @@ function fixture() {
 	let rejectModeWrite = false;
 	let rejectSourceRead = false;
 	let ruleErrors: ProjectSettingsState['ruleErrors'];
-	const dispatcher = new ActionDispatcher(registry, (projectRoot, _effect, handle) => handle({
-		projectRoot,
-		projectKey,
-		readIssueSnapshot: async () => assert.fail('Неожиданное чтение нарушений'),
-		listRules: () => rules,
-		getCheckModeState: async () => {
-			reads.push('checkMode');
-			return { projectKey, mode, gitState: 'available', clean: true, repositories: [], sources: [], errors: [] };
-		},
-		updateCheckMode: async next => {
-			if (rejectModeWrite) { throw new Error('Хранилище недоступно'); }
-			modeWrites.push(next);
-			mode = next;
-		},
-		getSourceSettingsState: async () => {
-			reads.push('sources');
-			if (rejectSourceRead) { throw new Error('Ошибка чтения источников'); }
-			return { projectKey, sources };
-		},
-		updateSourceSettings: async changes => {
-			sourceWrites.push(changes);
-			const byKey = new Map(changes.map(change => [change.sourceKey, change.enabled]));
-			sources = sources.map(source => ({ ...source, enabled: byKey.get(source.sourceKey) ?? source.enabled }));
-		},
-		getSettingsState: ruleIds => {
-			reads.push(ruleIds ?? 'rules');
-			return {
-				settings: {
-					projectKey, enabled: true, scanOnSave: true, maxConcurrency: 2, categories,
-					rules: Object.fromEntries(Object.entries(settings).filter(([id]) => !ruleIds || ruleIds.includes(id))),
-				},
-				ruleErrors: ruleErrors && Object.fromEntries(Object.entries(ruleErrors).filter(([id]) => !ruleIds || ruleIds.includes(id))),
-			};
-		},
-		updateRuleSettings: async changes => {
-			ruleWrites.push(changes);
-			settings = { ...settings };
-			for (const { ruleId, patch } of changes) {
-				const current = settings[ruleId];
-				const configuredEnabled = patch.enabled ?? current.configuredEnabled;
-				settings[ruleId] = { ...current, configuredEnabled, enabled: configuredEnabled && categories[current.category] };
-			}
-		},
-	} satisfies ActionContext), effect => effect !== 'sourceWrite');
+	let contextEntries = 0;
+	const dispatcher = new ActionDispatcher(registry, (projectRoot, _effect, handle) => {
+		contextEntries++;
+		return handle({
+			projectRoot,
+			projectKey,
+			readIssueSnapshot: async () => assert.fail('Неожиданное чтение нарушений'),
+			listRules: () => rules,
+			getCheckModeState: async () => {
+				reads.push('checkMode');
+				return { projectKey, mode, gitState: 'available', clean: true, repositories: [], sources: [], errors: [] };
+			},
+			updateCheckMode: async next => {
+				if (rejectModeWrite) { throw new Error('Хранилище недоступно'); }
+				modeWrites.push(next);
+				mode = next;
+			},
+			getSourceSettingsState: async () => {
+				reads.push('sources');
+				if (rejectSourceRead) { throw new Error('Ошибка чтения источников'); }
+				return { projectKey, sources };
+			},
+			updateSourceSettings: async changes => {
+				sourceWrites.push(changes);
+				const byKey = new Map(changes.map(change => [change.sourceKey, change.enabled]));
+				sources = sources.map(source => ({ ...source, enabled: byKey.get(source.sourceKey) ?? source.enabled }));
+			},
+			getSettingsState: ruleIds => {
+				reads.push(ruleIds ?? 'rules');
+				return {
+					settings: {
+						projectKey, enabled: true, scanOnSave: true, maxConcurrency: 2, categories,
+						rules: Object.fromEntries(Object.entries(settings).filter(([id]) => !ruleIds || ruleIds.includes(id))),
+					},
+					ruleErrors: ruleErrors && Object.fromEntries(Object.entries(ruleErrors).filter(([id]) => !ruleIds || ruleIds.includes(id))),
+				};
+			},
+			updateRuleSettings: async changes => {
+				ruleWrites.push(changes);
+				settings = { ...settings };
+				for (const { ruleId, patch } of changes) {
+					const current = settings[ruleId];
+					const configuredEnabled = patch.enabled ?? current.configuredEnabled;
+					settings[ruleId] = { ...current, configuredEnabled, enabled: configuredEnabled && categories[current.category] };
+				}
+			},
+		} satisfies ActionContext);
+	}, effect => effect !== 'sourceWrite');
 	const dispatch = (action: string, payload: object = {}) => dispatcher.dispatch(action, { action, ...payload }, root);
 	const writeCount = () => sourceWrites.length + modeWrites.length + ruleWrites.length;
 	return {
-		registry, dispatch, reads, sourceWrites, ruleWrites, modeWrites, writeCount,
+		registry, dispatch, reads, sourceWrites, ruleWrites, modeWrites, writeCount, contextEntries: () => contextEntries,
 		failModeWrite: () => { rejectModeWrite = true; },
 		failSourceRead: () => { rejectSourceRead = true; },
 		addInvalidRule: () => {
@@ -154,7 +158,6 @@ suite('Code Style MCP: операции настроек', () => {
 	test('ID-022-03-0003: неверные поля, условия и значения отвергаются без записи', async () => {
 		const f = fixture();
 		for (const [action, payload] of [
-			['missing', {}],
 			['getSettings', { section: 'rules', enabled: true }],
 			['getSettings', { section: ['rules'] }],
 			['setCheckMode', {}],
@@ -177,9 +180,11 @@ suite('Code Style MCP: операции настроек', () => {
 		] as const) {
 			const result = await f.dispatch(action, payload);
 			assert.equal(result.success, false, JSON.stringify({ action, payload }));
+			assert.equal(result.error?.code, 'actionFailed', JSON.stringify({ action, payload }));
 			assert.ok(result.error?.message);
+			assert.equal(f.contextEntries(), 0, action);
+			assert.equal(f.writeCount(), 0, action);
 		}
-		assert.equal(f.writeCount(), 0);
 	});
 
 	test('ID-022-03-0005: читает только выбранные разделы и возвращает эффективные настройки и сводки', async () => {

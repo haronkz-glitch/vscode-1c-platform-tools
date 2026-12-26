@@ -1,32 +1,17 @@
-import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
-import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
-import * as scanSelection from '../../features/codeStyle/core/scanSelection';
-import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import * as identity from '../../features/codeStyle/core/identity';
-import { IssueStore } from '../../features/codeStyle/core/issueStore';
-import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
-import * as bslProducer from '../../features/codeStyle/core/bslProducer';
-import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
-import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
-import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
-import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
-import * as workQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import { CodeStyleProblemsPublisher } from '../../features/codeStyle/presentation/problemsPublisher';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
-import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
-import { logger } from '../../shared/logger';
 import { environment, rule, token } from './helpers';
+import { plannerFixture } from './plannerFixture';
 import { childrenOfKind, nextTreeEvent, treeHarness } from './issuesTreeHarness';
-import * as cache from '../../features/codeStyle/cache/cache';
-import { loadSubject } from './loadSubject';
 
 suite('Code Style: нагрузка дерева и смешанного прохода', () => {
 	test('3000 файлов × 100 замечаний, публикация metadata и точечное обновление', async function () {
@@ -102,16 +87,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 		const settings = new SettingsProvider(rules);
 		const effective = settings.read(e.root);
 		settings.safeRead = () => ({ settings: { ...effective, maxConcurrency: 8 } });
-		const { ScanPlanner: Planner } = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-			'./bslProducer': bslProducer,
-			'./settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation,
-			'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
-			'./sourceVersion': sourceVersion,
-			vscode, '../../../shared/logger': { logger }, './identity': identity, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': workQueue,
-			'./gitCoverage': gitCoverage,
-			'./issueStore': { IssueStore },
-			'../sources/project/projectSource': { ...projects, projectByExplicitRoot: async () => e.project },
-		});
+		const { ScanPlanner: Planner } = await plannerFixture(async () => e.project);
 		const planner = new Planner(rules, sources, settings, engine, e.store);
 		let started = 0, bslCommits = 0, bslWhenMetadata = -1, storeEvents = 0, treeEvents = 0;
 		const storeListener = e.store.onDidChange(change => {

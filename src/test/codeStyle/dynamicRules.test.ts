@@ -1,6 +1,5 @@
 import * as formSource from '../../features/codeStyle/sources/forms/formSource';
 import * as formPaths from '../../features/codeStyle/sources/forms/formPaths';
-import * as inputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -15,18 +14,14 @@ import { CodeStyleService } from '../../features/codeStyle/service';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { DataClient } from '../../features/codeStyle/workers/dataClient';
 import { StoreClient } from '../../features/codeStyle/workers/storeClient';
-import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
 import type { WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
-import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
+import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { EventProjects } from '../../features/codeStyle/core/eventProjects';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
 import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
 import * as settingsSelection from '../../features/codeStyle/core/settingsSelection';
-import * as scanSelection from '../../features/codeStyle/core/scanSelection';
-import * as gitCoverage from '../../features/codeStyle/core/gitCoverage';
-import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
 import * as layoutOwnership from '../../features/codeStyle/core/store/layoutOwnership';
 import * as sourcePlatform from '../../features/codeStyle/core/sourcePlatform';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -37,9 +32,6 @@ import * as sourceError from '../../features/codeStyle/core/sourceError';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import * as ruleOptionUpdate from '../../features/codeStyle/core/ruleOptionUpdate';
 import * as ruleSettingsLayers from '../../features/codeStyle/core/ruleSettingsLayers';
-import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
-import * as bslProducer from '../../features/codeStyle/core/bslProducer';
-import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { ScanScheduler, SETTINGS_GIT_SLOT } from '../../features/codeStyle/core/scheduler';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
 import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
@@ -65,7 +57,7 @@ import * as layout from '../../shared/projectLayout';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { withFacts, deferred, environment, rule, type Environment } from './helpers';
-import * as cache from '../../features/codeStyle/cache/cache';
+import { plannerFixture } from './plannerFixture';
 import { loadSubject } from './loadSubject';
 
 const options = { mode: { type: 'enum', default: 'a', choices: ['a', 'b'] },
@@ -90,6 +82,12 @@ suite('Code Style: динамическое управление правила�
 	let beforeRuleSave: (() => Promise<void>) | undefined;
 	let onResolveRoot: (() => void) | undefined;
 	let rejectSourceLayout: boolean;
+	let firstDisposal: Promise<void> | undefined;
+	const beginDisposal = () => {
+		firstDisposal ??= service.dispose();
+		// Observe immediately, but retain the first promise for teardown after barriers release.
+		void firstDisposal.catch(() => {});
+	};
 	const sourceSettingsApi = { ...sourceSettings };
 	const configuration = vscode.workspace.getConfiguration;
 	const batches = BslSourceProvider.prototype.enumerateBatches;
@@ -153,13 +151,7 @@ suite('Code Style: динамическое управление правила�
 		const eventProjects = await loadSubject('core/eventProjects.ts', { ...deps, './scheduler': { ScanScheduler, SETTINGS_GIT_SLOT },
 			'./settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation });
 		const events = await loadSubject<{ CodeStyleEvents: typeof CodeStyleEvents }>('core/events.ts', { ...deps, './eventProjects': eventProjects });
-		const planner = await loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-			'./bslProducer': bslProducer,
-			'./settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation,
-			'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
-			'./sourceVersion': sourceVersion,
-			...deps, '../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache }, '../cache/cache': cache, './scanSelection': scanSelection, './scanWorkQueue': scanWorkQueue, './gitCoverage': gitCoverage,
-		});
+		const planner = await plannerFixture(deps['../sources/project/projectSource'].projectByExplicitRoot);
 		const settingsModule = await loadSubject<{ SettingsProvider: typeof SettingsProvider }>('core/settings.ts', {
 			vscode, '../../../shared/logger': { logger }, '../contracts/diagnostics': diagnostics, './identity': identity, './ruleCatalog/validateRule': validateRule,
 			'node:util': util, './ruleOptionUpdate': ruleOptionUpdate, './ruleSettingsLayers': ruleSettingsLayers,
@@ -209,6 +201,7 @@ suite('Code Style: динамическое управление правила�
 		beforeRuleSave = undefined;
 		onResolveRoot = undefined;
 		rejectSourceLayout = false;
+		firstDisposal = undefined;
 		sourceSettingsApi.resolveSettingsProject = async root => {
 			if (rejectSourceLayout) { throw new Error('Ошибка чтения раскладки'); }
 			return [a, b].find(item => item.root === root)?.project ?? sourceSettings.resolveSettingsProject(root);
@@ -235,16 +228,24 @@ suite('Code Style: динамическое управление правила�
 		BslSourceProvider.prototype.enumerate = function (...args) { sourceCalls++; return enumerate.apply(this, args); };
 		BslSourceProvider.prototype.read = function (...args) { sourceCalls++; return read.apply(this, args); };
 	});
-	teardown(async () => {
-		discovery?.resolve();
-		service?.dispose();
-		saved.dispose();
-		projectChanges.dispose();
-		vscode.workspace.getConfiguration = configuration;
-		BslSourceProvider.prototype.enumerateBatches = batches;
-		BslSourceProvider.prototype.enumerate = enumerate;
-		BslSourceProvider.prototype.read = read;
-		await Promise.all([a.cleanup(), b.cleanup()]);
+	teardown(async function () {
+		const errors: unknown[] = [];
+		for (const cleanup of [
+			() => discovery?.resolve(), () => firstDisposal ?? service?.dispose(), () => saved.dispose(), () => projectChanges.dispose(),
+			() => { vscode.workspace.getConfiguration = configuration; },
+			() => { BslSourceProvider.prototype.enumerateBatches = batches; },
+			() => { BslSourceProvider.prototype.enumerate = enumerate; },
+			() => { BslSourceProvider.prototype.read = read; },
+			() => a.cleanup(), () => b.cleanup(),
+		]) {
+			try { await cleanup(); }
+			catch (error) { errors.push(error); }
+		}
+		if (errors.length) {
+			if (this.currentTest?.err) { errors.unshift(this.currentTest.err); }
+			if (errors.length === 1) { throw errors[0]; }
+			throw new AggregateError(errors);
+		}
 	});
 
 	test('#69: настройки передают один список корней при применении и описании источников', async () => {
@@ -586,7 +587,7 @@ suite('Code Style: динамическое управление правила�
 		await open(rule(id));
 		const queue = mock.method(service['settings'], 'withWrite');
 		const read = mock.method(service, 'getSettingsState');
-		onResolveRoot = () => { void service.dispose(); };
+		onResolveRoot = beginDisposal;
 		const change = () => service.dispatch('setRules', { action: 'setRules', changes: [{ ruleIds: [id], enabled: false }] }, a.root);
 		for (const result of [await change(), await change()]) {
 			assert.equal(result.error?.code, 'actionFailed');
@@ -604,13 +605,13 @@ suite('Code Style: динамическое управление правила�
 		const section = await service.dispatch('getSettings', { action: 'getSettings', section: 'rules' }, a.root);
 		assert.equal(section.success, true);
 		assert.equal(section.incomplete, false);
-		assert.match(JSON.stringify(section.data), new RegExp(id));
+		assert.deepEqual((section.data as { rules: { ruleId: string }[] }).rules.map(r => r.ruleId), ['dynamic-a']);
 		const all = await service.dispatch('getSettings', { action: 'getSettings' }, a.root);
 		assert.equal(all.success, true);
 		assert.equal(queue.mock.callCount(), 0);
 		assert.equal(all.incomplete, true);
-		const data = all.data as { rules: object[]; warnings: { section: string; reason: string }[] };
-		assert.equal(data.rules.length, 1);
+		const data = all.data as { rules: { ruleId: string }[]; warnings: { section: string; reason: string }[] };
+		assert.deepEqual(data.rules.map(r => r.ruleId), ['dynamic-a']);
 		assert.deepEqual(data.warnings, [
 			{ section: 'checkMode', reason: 'Ошибка чтения раскладки' },
 			{ section: 'sources', reason: 'Ошибка чтения раскладки' },
@@ -943,7 +944,7 @@ suite('Code Style: динамическое управление правила�
 			service.onDidChangeRules(() => publications++);
 			service.onDidChangeIssues(() => publications++);
 			service.onDidChangeScanState(() => publications++);
-			service.dispose();
+			beginDisposal();
 			gate.resolve();
 			assert.equal((await running).status, 'cancelled');
 			for (const operation of [() => service.addUserRule(old), () => service.addUserRules([]),
@@ -1344,7 +1345,7 @@ suite('Code Style: динамическое управление правила�
 		assert.ok(registry.get(id));
 		sub.dispose();
 		await service.scanProject(a.root);
-		service.onDidChangeIssues(event => { if (event.reason === 'remove') { service.dispose(); } });
+		service.onDidChangeIssues(event => { if (event.reason === 'remove') { beginDisposal(); } });
 		await service.updateUserRule(def);
 		assert.deepEqual(changes, ['updated']);
 		assert.equal(watches, 0);

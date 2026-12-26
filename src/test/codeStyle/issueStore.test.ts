@@ -863,13 +863,12 @@ suite('Code Style: хранилище', () => {
 		const entries = ['test-a', 'test-b'].map(ruleId => ({
 			ticket: withFacts({ ...base, ruleId, dependencies }), status: 'completed' as const, issues: [e.issue(ruleId, ruleId)],
 		}));
-		assert.ok((await store.commitTarget(entries)).every(row => row.applied));
+		assert.deepStrictEqual((await store.commitTarget(entries)).map(row => row.applied), [true, true]);
 		await e.write('Shared.xml', 'Новая версия');
 		const events: string[][] = [];
 		store.onDidChange(event => events.push([...event.ruleIds]));
 		const ticket = withFacts({ ...base, sequence: 2, dependencies: [{ uri, version: await persistedVersion(uri), generation: 0 }] });
-		const [result] = await store.commitTarget([{ ...entries[0], ticket }]);
-		assert.ok(result.applied);
+		assert.deepStrictEqual((await store.commitTarget([{ ...entries[0], ticket }])).map(row => row.applied), [true]);
 		assert.deepStrictEqual(events, [['test-a', 'test-b']]);
 		assert.deepStrictEqual(store.getIssues({ status: 'current' }).map(row => row.id), ['test-a']);
 	});
@@ -909,11 +908,15 @@ suite('Code Style: хранилище', () => {
 	test('Снимок проверенных полей и различий защищён от мутации и отзывается при инвалидации', async () => {
 		const keys = ['flag'], difference = { propertyKey: 'flag', actual: false, expected: true, message: 'Флаг' };
 		const unverified = ['other'], finding = { propertyKey: 'flag', message: 'Тип' };
-		const changes: string[][] = [];
-		e.store.onDidChange(change => changes.push([...change.uris]));
+		const changes: { reason: string; uris: string[] }[] = [];
+		e.store.onDidChange(change => changes.push({ reason: change.reason, uris: [...change.uris] }));
+		const expected = { reason: 'commit', uris: [canonicalFileUri(e.target.uri)] };
+		const checkCommit = (from: number) => assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === 'commit'), [expected]);
 		const ticket = await e.ticket();
+		let from = changes.length;
 		await e.store.commit(ticket, [{ ...e.issue(), profileId: 'profile', propertyDifferences: [difference],
 			propertyFindings: [finding] }], keys, unverified);
+		checkCommit(from);
 		unverified.pop();
 		finding.message = '';
 		keys.push('other');
@@ -932,11 +935,16 @@ suite('Code Style: хранилище', () => {
 		(first.issues[0].propertyDifferences![0] as typeof difference).actual = true;
 		assert.deepStrictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, ['flag']);
 		assert.strictEqual(e.store.query(filter).issues[0].propertyDifferences![0].actual, false);
+		from = changes.length;
 		await e.store.commit(await e.ticket(2), [], ['flag'], ['other']);
+		checkCommit(from);
+		from = changes.length;
 		e.store.invalidateUri(e.target.uri);
+		assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === 'invalidate'),
+			[{ reason: 'invalidate', uris: [canonicalFileUri(e.target.uri)] }]);
 		assert.strictEqual(e.store.query(filter).pairStates[0].checkedPropertyKeys, undefined);
 		assert.strictEqual(e.store.query(filter).pairStates[0].unverifiedPropertyKeys, undefined);
-		assert.ok(changes.every(uris => uris.includes(canonicalFileUri(e.target.uri))));
+		assert.ok(changes.every(change => change.uris.includes(canonicalFileUri(e.target.uri))));
 	});
 	test('0039: Инвалидация исходника и зависимости', async () => {
 		const uri = fileUri(await e.write('Related.bsl', 'dependency'));
@@ -1177,10 +1185,13 @@ suite('Code Style: хранилище', () => {
 		} finally { await other.cleanup(); }
 	});
 	test('0044: Фильтры, копии, события и удаление', async () => {
-		const changes: string[][] = [];
-		const subscription = e.store.onDidChange(change => changes.push([...change.uris]));
+		const changes: { reason: string; uris: string[] }[] = [];
+		const subscription = e.store.onDidChange(change => changes.push({ reason: change.reason, uris: [...change.uris] }));
+		const uri = canonicalFileUri(e.target.uri);
 		try {
+			let from = changes.length;
 			await e.store.commit(await e.ticket(), [e.issue()]);
+			assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === 'commit'), [{ reason: 'commit', uris: [uri] }]);
 			const filter = { projectKey: e.project.key, sourceKey: e.target.sourceKey, targetKey: e.target.targetKey,
 				uri: e.target.uri, ruleId: 'test-a', area: 'bsl' as const, category: 'style' as const, severity: 'warning' as const, status: 'current' as const };
 			const found = e.store.getIssues(filter);
@@ -1188,9 +1199,11 @@ suite('Code Style: хранилище', () => {
 			Object.assign(found[0].location.range.start, { line: 99 });
 			assert.strictEqual(e.store.getIssues()[0].location.range.start.line, 0);
 			assert.deepStrictEqual(e.store.getIssues({ ...filter, severity: 'error' }), []);
+			from = changes.length;
 			e.store.removeUri(e.target.uri);
+			assert.deepStrictEqual(changes.slice(from).filter(change => change.reason === 'remove'), [{ reason: 'remove', uris: [uri] }]);
 			assert.deepStrictEqual(e.store.getIssues({ status: 'all' }), []);
-			assert.ok(changes.every(uris => uris.every(uri => uri === canonicalFileUri(e.target.uri))));
+			assert.ok(changes.every(change => change.uris.every(item => item === uri)));
 			await e.store.commit(await e.ticket(2), [e.issue()]);
 			e.store.removeProject(e.project.key);
 			assert.deepStrictEqual(e.store.getPairStates(), []);
