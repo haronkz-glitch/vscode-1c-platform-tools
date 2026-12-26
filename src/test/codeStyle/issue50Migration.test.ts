@@ -20,24 +20,11 @@ import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner'
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { environment, token } from './helpers';
-import { queryLiteral } from './queryNameFixture';
+import { bslTarget } from './issue50Fixture';
 import { metadataRuntime } from './roleRightsFormats';
 
 const requireFile = createRequire(__filename);
-const fixture = fixturePath('codeStyle', 'task35-platform', 'cf');
 const ruleNames = ['temp-table-index', 'virtual-table-filters', 'query-ambiguous-field', 'read-attributes-by-reference'];
-const register = 'РегистрНакопления.ОстаткиТоваров';
-
-const text = `Процедура Тест()
-	Товар = Справочники.Номенклатура.СоздатьЭлемент();
-	Поставщик = Товар.Поставщик.Код;
-	А = ${queryLiteral('ВЫБРАТЬ Н.Код, Н.Наименование ПОМЕСТИТЬ ВТ ИЗ Справочник.Номенклатура КАК Н;\n' +
-		'ВЫБРАТЬ ВТ.Код ИЗ ВТ ГДЕ ВТ.Код = &Код ИЛИ ВТ.Код = &ДругойКод')};
-	Б = ${queryLiteral(`ВЫБРАТЬ Ост.Номенклатура ИЗ ${register}.Остатки() КАК Ост ГДЕ Ост.Номенклатура = &Товар`)};
-	В = ${queryLiteral('ВЫБРАТЬ Н.Код ИЗ Справочник.Номенклатура КАК Н, Справочник.Номенклатура КАК М ГДЕ Код = &Код')};
-	Г = ${queryLiteral(`ВЫБРАТЬ Движения.Регистратор.Дата, Движения.Регистратор.Дата ИЗ ${register} КАК Движения`)};
-КонецПроцедуры`;
-
 function settingsFor(rules: readonly RuleDefinition[]) {
 	return Object.fromEntries(rules.map(rule => [rule.id, {
 		enabled: true, configuredEnabled: true, severity: rule.defaultSeverity,
@@ -73,17 +60,7 @@ suite('Code Style #50: миграция', () => {
 			{ mode: 'combined', rules: [index, filters, names] }, { mode: 'all-bsl', rules },
 		];
 		try {
-			await fs.cp(fixture, e.dir, { recursive: true });
-			const catalog = 'Catalogs/Номенклатура.xml';
-			const xml = await fs.readFile(path.join(e.dir, catalog), 'utf8');
-			const field = (n: number, name: string, type: string) =>
-				`<Attribute uuid="b3133ee1-ec62-46bc-aa51-7ba98e1f000${n}"><Properties><Name>${name}</Name>` +
-				`<Type>${type}</Type></Properties></Attribute>`;
-			await e.write(catalog, xml.replace(/<\/ChildObjects>(\s*<\/Catalog>)/u,
-				field(1, 'ОбобщеннаяСсылка', '<v8:Type>cfg:CatalogRef</v8:Type>') +
-				field(2, 'СсылкаИлиСтрока', '<v8:Type>cfg:CatalogRef.Номенклатура</v8:Type><v8:Type>xs:string</v8:Type>') +
-				field(3, 'НеизвестныйТип', '<v8:TypeSet>cfg:DefinedType.Неизвестный</v8:TypeSet>') + '</ChildObjects>$1'));
-			const file = await e.write('CommonModules/ПроверкиЗапросов/Ext/Module.bsl', text);
+			const file = await bslTarget(e);
 			await pool.start();
 			const metaRules = [dbObjectAnyRefTypeRule, dbObjectRefNonRefTypeRule];
 			const engine = new CodeStyleEngine();
@@ -149,11 +126,13 @@ suite('Code Style #50: миграция', () => {
 			const metadata = new MetadataSourceProvider(context);
 			const inventory = await metadata.enumerate(e.project, {}, token);
 			assert.ok(inventory.complete, JSON.stringify(inventory.errors));
+			assert.ok(inventory.targets.some(target => target.objectType === 'Catalog' && target.name === 'Номенклатура'),
+				'Не найдена цель Catalog.Номенклатура');
 			for (const target of inventory.targets.filter(target => target.objectType === 'Catalog' || target.objectType === 'Document')) {
 				const result = await engine.checkTarget(e.project, target, metadata, metaRules, settingsFor(metaRules), token, () => 0);
 				assert.equal(result.pairs.length, metaRules.length);
 				for (const pair of result.pairs) { assert.equal(pair.status, 'completed', JSON.stringify(pair.error)); }
-				if (target.name === 'Номенклатура') {
+				if (target.objectType === 'Catalog' && target.name === 'Номенклатура') {
 					assert.deepEqual(result.pairs.map(pair => pair.issues.length), [1, 1]);
 					assert.ok(result.pairs.every(pair => pair.unverifiedPropertyKeys?.includes('attributes["неизвестныйтип"].type')));
 				}

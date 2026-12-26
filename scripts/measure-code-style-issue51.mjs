@@ -15,7 +15,7 @@ const probes = [
 	['execution/targetSources.ts', 'requests', /async request\(req: SourceRequest,[^\n]*\n[^\n]*\{\n/u],
 	['sources/metadata/composition/metadataConsumers.ts', 'indexes', /composition\.relations\.getOrCompute\('documentPostingRegisters',[^\n]+\{\n/u],
 	['cache/hostCache.ts', 'cacheReads', /(?=const entry = getOrCreate\()/u],
-	['cache/hostCache.ts', 'cacheMisses', /(?=const source = new vscode\.CancellationTokenSource\(\);)/u],
+	['cache/hostCache.ts', 'cacheMisses', /const entry = getOrCreate\(cache, key, \(\) => \{\n/u],
 ];
 const count = `import { getEnvironmentData, isMainThread } from 'node:worker_threads';
 import { channel } from 'node:diagnostics_channel';

@@ -184,8 +184,8 @@ module.exports = {
 			`if (!active.delete(operationId)) { if (waiting.remove(operationId)) P.op('incomingCancelled', operationId); return; }
 			if (blockedOperation !== undefined) { releasedBlocker = blockedOperation; releasedOperation = operationId; }
 			P.op('release', operationId);`);
-		before('prepared.add(task.target.sourceKind', "P.op('ready', msg.operationId);");
-		before("prepared.add('metadata', operationId, { ...permit", "P.op('ready', operationId);");
+		before('prepared.add(task.target.sourceKind, msg.operationId', "P.op('ready', msg.operationId);");
+		before("prepared.add(task.target.sourceKind, operationId, { ...permit", "P.op('ready', operationId);");
 		before("const op = active.get(operationId);\n\t\tif (op && !op.closed", "P.op('dataPayloadSeen', operationId);");
 		before("op.payload = msg;", "P.op('dataPayload', operationId);");
 		before('slots.set(workerInstanceId, slot);', "P.life('registered', slot.identity);");

@@ -20,8 +20,8 @@ const files = {
 	},
 	'workers/dispatcher': ({ before }) => {
 		before('const attempts =', 'const readyAt = new Map(), requestedAt = new Map();');
-		before("prepared.add('metadata', operationId, { ...permit", 'readyAt.set(operationId, P.time());');
-		before('prepared.add(task.target.sourceKind', 'readyAt.set(msg.operationId, P.time());');
+		before("prepared.add(task.target.sourceKind, operationId, { ...permit", 'readyAt.set(operationId, P.time());');
+		before('prepared.add(task.target.sourceKind, msg.operationId', 'readyAt.set(msg.operationId, P.time());');
 		before('slot.current = assignment;', "P.span('queue.ready', readyAt.get(operationId)); readyAt.delete(operationId); P.msg('assign', assignment, task.target.sourceKind);");
 		before("slot.port.postMessage({ ...assignment, type: 'execute'", "P.msg('send', assignment);");
 		before('waiting.add(msg.kind', 'requestedAt.set(msg.operationId, P.time());');
@@ -105,7 +105,7 @@ const files = {
 	'sources/metadata/queries/queryMetadataSource': ({ method, before, promise, replace }) => {
 		method('readLayer', "'query.readLayer'");
 		method('fieldType', "'query.fieldType'");
-		promise('this.reads.read', 'external.query');
+		promise('this.reads.readQueryTables', 'external.query');
 		promise('ready.withTypes', 'query.withTypes');
 		promise('withTypes', 'query.resolveTypes');
 		before('const raw = await read(token);', "P.count('query.bypass');");

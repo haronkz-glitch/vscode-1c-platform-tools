@@ -294,8 +294,23 @@ suite('Code Style #51: выборка реквизитов', () => {
 				provider.readMetadataMembers(e.project, target, 'Catalog.Номенклатура', undefined,
 					new TargetSources(e.project, target, bsl, () => 0, createConfigurationCache())['metadataConsumer']().fileVersion,
 					token, { metadataTarget }, { select, names });
+			const assertType = async (name: string, type: string) => {
+				const result = await members('types', [name]);
+				assert.ok(result.status === 'ready' && result.complete && 'select' in result && result.select === 'types', name);
+				assert.deepEqual(result.fields.map(field => field.name), [name.toLowerCase()], name);
+				const [field] = result.fields;
+				assert.equal(field.complete, true, name);
+				assert.equal(field.alternatives.length, 1, name);
+				const [alternative] = field.alternatives;
+				assert.equal(alternative.state, 'present', name);
+				assert.ok(alternative.member?.type.complete, name);
+				assert.deepEqual(alternative.member.type.alternatives.map(item => item.name), [type], name);
+			};
 			try {
-				await members('presence');
+				const presence = await members('presence');
+				assert.ok(presence.status === 'ready' && presence.complete && 'select' in presence && presence.select === 'presence');
+				assert.deepEqual(presence.fields.map(field => [field.name, field.complete, field.alternatives.map(item => [item.state, 'member' in item])]),
+					[['сосед1', true, [['present', false]]], ['сосед2', true, [['present', false]]]]);
 				assert.equal(commands(), 0);
 				const both = await members('types');
 				assert.ok(both.status === 'ready' && 'select' in both && both.select === 'types' && both.fields.length === 2);
@@ -327,8 +342,7 @@ suite('Code Style #51: выборка реквизитов', () => {
 				assert.ok(pair.dependencies.some(dep => decodeURI(dep.uri).toLowerCase().endsWith('/definedtypes/отдельный2.xml')));
 			}
 			assert.deepEqual(await run(true), nested);
-			const nestedTarget = {};
-			await members('types', ['Сосед3'], nestedTarget);
+			await assertType('Сосед3', 'cfg:CatalogRef.Контрагенты');
 			schema.mock.mockImplementation(async (...args: Parameters<typeof read>) => {
 				const table = await read(...args);
 				assert.ok(table?.typeCompositions?.length);
@@ -345,16 +359,12 @@ suite('Code Style #51: выборка реквизитов', () => {
 				assert.deepEqual(await run(true, false), partial);
 			}
 			schema.mock.restore();
-			const sameTarget = {};
-			await members('types', ['Сосед1'], sameTarget);
+			await assertType('Сосед1', 'cfg:CatalogRef.Контрагенты');
 			const definition = path.join(e.dir, 'DefinedTypes/Отдельный2.xml');
 			await fs.writeFile(definition, (await fs.readFile(definition, 'utf8')).replace('cfg:CatalogRef.Контрагенты', 'xs:string'));
 			await provider.enumerate(e.project, {}, token);
-			const updated = await members('types', ['Сосед2']);
-			assert.ok(updated.status === 'ready' && 'select' in updated && updated.select === 'types');
-			assert.deepEqual(updated.fields[0].alternatives[0].member?.type.alternatives.map(item => item.name), ['xs:string']);
-			const repeated = await members('types', ['Сосед1']);
-			assert.ok(repeated.status === 'ready' && repeated.complete);
+			await assertType('Сосед2', 'xs:string');
+			await assertType('Сосед1', 'cfg:CatalogRef.Контрагенты');
 		} finally {
 			config.mock.restore();
 			await pool.dispose();

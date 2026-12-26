@@ -24,10 +24,12 @@ interface Sample {
 }
 
 suite('Code Style #50: чтение реальных выгрузок', () => {
-	test('BSL и метаданные выгрузки без записи в проект', async function () {
+	test('BSL и метаданные выгрузки без изменения mtimeMs модулей и Configuration.xml', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		const samples = process.env.CODE_STYLE_ISSUE50_READ_ONLY_PROJECTS;
 		if (!jar || !samples) { this.skip(); }
+		const projects = JSON.parse(samples) as readonly Sample[];
+		assert.ok(Array.isArray(projects) && projects.length > 0, 'Ожидается непустой массив проектов');
 		this.timeout(360_000);
 		const e = await environment();
 		// Глобальные данные расширения и производные файлы идут в каталог тестовой среды.
@@ -35,7 +37,7 @@ suite('Code Style #50: чтение реальных выгрузок', () => {
 		const definition = createRequire(__filename)(fixturePath('..', '..', '..', 'user-rules',
 			'query-composite-reference-field-coverage.js')) as RuleDefinition;
 		try {
-			for (const sample of JSON.parse(samples) as readonly Sample[]) {
+			for (const sample of projects) {
 				const root = path.resolve(sample.root);
 				const dir = path.resolve(root, sample.configuration);
 				const commands = metadataRuntime(root, jar);
@@ -63,7 +65,9 @@ suite('Code Style #50: чтение реальных выгрузок', () => {
 					const engine = new CodeStyleEngine();
 					const input = sample.modules.map(module => path.resolve(root, module));
 					const manifest = path.join(dir, 'Configuration.xml');
-					const versions = await Promise.all([...input, manifest].map(async file => (await fs.stat(file)).mtimeMs));
+					const tracked = [...input, manifest];
+					const mtimes = () => Promise.all(tracked.map(async file => (await fs.stat(file)).mtimeMs));
+					const versions = await mtimes();
 					const selection = { files: input.map(fileUri) };
 					const inventory = await bsl.enumerate(project, selection, token);
 					assert.equal(inventory.complete, true, sample.label);
@@ -72,14 +76,14 @@ suite('Code Style #50: чтение реальных выгрузок', () => {
 						const settings = { [consumer.id]: effective,
 							[definition.id]: { ...effective, area: definition.area, category: definition.category } };
 						const result = await engine.checkTarget(project, target, bsl, [consumer, definition], settings, token, () => 0);
-						assert.equal(result.pairs.length, 2, sample.label);
+						assert.deepEqual(result.pairs.map(pair => pair.ruleId).sort(), [consumer.id, definition.id].sort(), sample.label);
 						for (const pair of result.pairs) {
 							assert.ok(['completed', 'skipped'].includes(pair.status), `${sample.label}: ${pair.error?.code}`);
 							if (pair.ruleId === definition.id) { totals.findings += pair.issues.length; }
 						}
 						totals.targets++;
 					}
-					assert.deepEqual(await Promise.all([...input, manifest].map(async file => (await fs.stat(file)).mtimeMs)), versions);
+					assert.deepEqual(await mtimes(), versions, sample.label);
 					assert.ok(totals.packages > 0, sample.label);
 					console.log('Issue50 read-only ' + JSON.stringify({ sample: sample.label, ...totals }));
 				} finally { commands.mock.restore(); }

@@ -21,12 +21,17 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 	const dispatch = new Worker(dispatcher, { env });
 	const dataWorker = new Worker(worker, { workerData: { role: 'data', dirty: [], generations: [] }, env });
 	const { port1, port2 } = new MessageChannel();
+	const data = new MessageChannel();
+	const assignments = new Map();
+	const identity = { generation: 1, workerInstanceId: 1 };
+	const response = emitter => once(emitter, 'message', { signal: AbortSignal.timeout(5000) }).then(([msg]) => msg);
 	try {
 		await Promise.all(workers.map(w => once(w, 'message')));
 		const dataReady = once(dataWorker, 'message');
 		dataWorker.postMessage({ type: 'call', id: 1, command: { type: 'stop', mode: 'now' } });
 		assert.deepEqual((await dataReady)[0], { type: 'reply', id: 1, value: undefined });
-		dispatch.postMessage({ type: 'worker', identity: { generation: 1, workerInstanceId: 1 }, port: port2 }, [port2]);
+		dispatch.postMessage({ type: 'worker', identity, port: port2 }, [port2]);
+		dispatch.postMessage({ type: 'data', port: data.port2 }, [data.port2]);
 		dispatch.postMessage({ type: 'plan', id: 1, plan: {} });
 		dispatch.postMessage({ type: 'open', id: 1, attempt: 1 });
 		dispatch.postMessage({ type: 'end', attempt: 1 });
@@ -47,6 +52,57 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 				assert.deepEqual((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0],
 					{ type: 'admit', operationId: 2 });
 				dispatch.postMessage({ type: 'release', operationId: 2 });
+				const admit = async (operationId, kind) => {
+					const pending = response(dispatch);
+					dispatch.postMessage({ type: 'request', kind, operationId, limit: 2 });
+					assert.deepEqual(await pending, { type: 'admit', operationId });
+				};
+				const dataBarrier = async () => {
+					const barrier = response(data.port1);
+					data.port1.postMessage({ ...identity, type: 'authorize', operationId: 0, taskId: 1 });
+					assert.deepEqual(await barrier, { type: 'authorization', operationId: 0, context: undefined, initial: undefined });
+				};
+				const rule = { id: 'profile-probe', definitionRevision: 1, settings: { revision: 'r1' } };
+				const task = (operationId, sourceKind) => ({
+					runId: 'profile-test', project: { key: 'profile' }, target: { targetKey: String(operationId), sourceKind },
+					rules: [rule]
+				});
+				const flags = () => new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT);
+				const gate = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+				const OPEN = 0, UPDATING = 1, ISSUED = 2;
+				await admit(3, 'metadata');
+				const deferred = task(3, 'metadata');
+				data.port1.postMessage({ type: 'payload', operationId: 3, task: deferred, indices: [1] });
+				await dataBarrier();
+				assert.equal(Atomics.load(gate, 0), OPEN);
+				Atomics.store(gate, 0, UPDATING);
+				dispatch.postMessage({ type: 'permit', operationId: 3, targetKey: deferred.target.targetKey,
+					runId: deferred.runId, rules: [{ id: rule.id, definitionRevision: rule.definitionRevision, settingsRevision: rule.settings.revision }],
+					gate: gate.buffer, flags: flags(), measure: false });
+				// The same Host channel orders permit before admit(4), after the first dispatch has deferred 3.
+				await admit(4, 'query');
+				const execute4 = response(port1);
+				dispatch.postMessage({ type: 'ready', operationId: 4, task: task(4, 'bsl'), flags: flags(), measure: false });
+				const finish = (msg, operationId) => {
+					assert.equal(msg.type, 'execute');
+					assert.deepEqual([msg.generation, msg.workerInstanceId], [identity.generation, identity.workerInstanceId]);
+					assert.equal(msg.operationId, operationId);
+					assert.equal(msg.task.target.targetKey, String(operationId));
+					assert(Number.isInteger(msg.taskId));
+					assignments.set(operationId, msg.taskId);
+					port1.postMessage({ type: 'finishedAssignment', generation: msg.generation, workerInstanceId: msg.workerInstanceId,
+						operationId: msg.operationId, taskId: msg.taskId });
+					dispatch.postMessage({ type: 'release', operationId });
+				};
+				const issued4 = await execute4;
+				assert.equal(Atomics.load(gate, 0), UPDATING);
+				finish(issued4, 4);
+				const execute3 = response(port1);
+				Atomics.store(gate, 0, OPEN);
+				dispatch.postMessage({ type: 'wake', operationId: 3 });
+				const issued3 = await execute3;
+				assert.equal(Atomics.load(gate, 0), ISSUED);
+				finish(issued3, 3);
 				dispatch.postMessage({ type: 'end', attempt: 1 });
 				assert.equal((await once(dispatch, 'message', { signal: AbortSignal.timeout(5000) }))[0].type, 'drain');
 			}
@@ -57,16 +113,21 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 		assert(trace.profile);
 		assert.deepEqual(trace.dispatch.filter(([name]) => name === 'life.initial').map(([, , ...id]) => id), [[1, 1]]);
 		assert(trace.dispatch.some(([name, , , , status]) => name === 'step.initialDispatcher' && status === 'idle'));
-		const operations = trace.dispatch.filter(([name]) => name.startsWith('op.'))
+		const operations = trace.dispatch.filter(([name, , id]) => name.startsWith('op.') && [1, 2].includes(id))
 			.map(([name, , id, detail]) => [name, id, detail]);
 		assert.deepEqual(operations, [
 			['op.incoming', 1, 'query'], ['op.admit', 1, 1], ['op.incoming', 2, 'query'], ['op.release', 1, undefined],
 			['op.admit', 2, 1], ['op.unblocked', 2, 1], ['op.release', 2, undefined]
 		]);
+		assert.deepEqual(trace.dispatch.filter(([name]) => name === 'op.ready').map(([, , id]) => id), [3, 4]);
+		const assigned = trace.dispatch.filter(([name]) => name === 'wire.assigned');
+		assert.deepEqual(assigned.map(([, , , , , , , detail]) => detail), [4, 3]);
+		assert.deepEqual(assigned.map(([, , , , taskId]) => taskId), [assignments.get(4), assignments.get(3)]);
 	} finally {
 		channel.close();
 		port1.close();
 		await Promise.all([...workers, dispatch, dataWorker].map(w => w.terminate()));
+		data.port1.close();
 	}
 }
 
@@ -221,8 +282,9 @@ async function test() {
 	assert.equal(options([...args, '--mode', 'compare', '--workers', '8']).workers, 8);
 	assert.throws(() => options([...args, '--mode', 'compare', '--workers', '6']));
 	assert.throws(() => options([...args, '--mode', 'detailed', '--workers', '8']));
-	assert.throws(() => transform('workers/workerTransport', ''));
-	assert.throws(() => transform('workers/workerTransport', 'const { task, taskId } = msg;'.repeat(2)));
+	assert.throws(() => transform('workers/workerTransport', ''), /workers\/workerTransport: missing or ambiguous: const \{ task, taskId \} = msg;/);
+	assert.throws(() => transform('workers/workerTransport', 'const { task, taskId } = msg;'.repeat(2)),
+		/workers\/workerTransport: missing or ambiguous: const \{ task, taskId \} = msg;/);
 	assert.throws(() => probes().verify(), /workers\/dispatcher|core\/bslProducer/);
 	checkDiagnostics();
 	const dispatchProfile = checkDispatch();
@@ -281,6 +343,12 @@ async function test() {
 		}
 		checkComparison(path.join(tmp, 'compare-fixture'));
 		await bundle(path.join(tmp, 'compare'), 'compare');
+		const pair = path.join(tmp, 'pair');
+		await bundle(pair, 'pair');
+		const sourceLines = JSON.parse(fs.readFileSync(path.join(pair, 'out', 'source-lines.json'), 'utf8'));
+		for (const key of ['workers/dispatcher', 'sources/metadata/dataReads', 'sources/metadata/queries/queryMetadataSource']) {
+			assert(Array.isArray(sourceLines[key]) && sourceLines[key].length > 0, key);
+		}
 		const dir = path.join(tmp, 'detailed');
 		fs.writeFileSync(path.join(dir, 'thread--1.json'), JSON.stringify({
 			traceVersion: 1, spans: [], groups: [], layers: [], counters: {},

@@ -265,19 +265,24 @@ suite('Code Style: metadata API', () => {
 				const contents = await Promise.all(files.map(f => fs.readFile(f)));
 				for (const f of files) { await fs.unlink(f); }
 				await provider.enumerate(e.project, {}, token);
-				const probes: RuleDefinition[] = ['current', 'named'].map(id => ({ ...script, id, requires: ['metadata.roleRights'],
-					check: async ({ metadata }) => {
-						const result = id === 'current' ? await metadata.roleRights() : await metadata.roleRights('Role.Test');
-						assert.equal(result.status, 'skipped');
-						return { status: 'skipped' };
-					} }));
-				for (const ordered of [probes, [...probes].reverse()]) {
-					const { pairs } = await engine.checkTarget(e.project, role, provider, ordered,
-						{ current: effective, named: effective }, token, () => 0);
+				for (const order of [['current', 'named'], ['named', 'current']] as const) {
+					const seen: string[] = [];
+					const ids = ['read-a', 'read-b'];
+					const probes: RuleDefinition[] = order.map((action, index) => ({ ...script, id: ids[index], requires: ['metadata.roleRights'],
+						check: async ({ metadata }) => {
+							seen.push(action);
+							const result = action === 'current' ? await metadata.roleRights() : await metadata.roleRights('Role.Test');
+							assert.equal(result.status, 'skipped');
+							return { status: 'skipped' };
+						} }));
+					const { pairs } = await engine.checkTarget(e.project, role, provider, probes,
+						{ 'read-a': effective, 'read-b': effective }, token, () => 0);
+					const label = format + ': ' + order.join(' -> ');
+					assert.deepEqual(seen, order, label);
+					assert.deepEqual(pairs.map(pair => [pair.ruleId, pair.status]), ids.map(id => [id, 'skipped']), label);
 					for (const pair of pairs) {
-						assert.equal(pair.status, 'skipped');
-						assert.ok(pair.dependencies.some(dep => dep.version === null && dep.uri === canonicalFileUri(fileUri(file))));
-						assert.equal(pair.dependencies.some(dep => dep.inventory), pair.ruleId === 'named');
+						assert.ok(pair.dependencies.some(dep => dep.version === null && dep.uri === canonicalFileUri(fileUri(file))), label);
+						assert.equal(pair.dependencies.some(dep => dep.inventory), pair.ruleId === ids[order.indexOf('named')], label);
 					}
 				}
 				for (let i = 0; i <= files.length; i++) {

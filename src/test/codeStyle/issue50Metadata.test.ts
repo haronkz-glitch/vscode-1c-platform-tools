@@ -170,6 +170,7 @@ suite('Code Style #50: штатные метаданные', () => {
 			assert.deepEqual(first.names, ['Поставка']);
 			assert.deepEqual(repeat.names, first.names);
 			assert.deepEqual([first.builds, repeat.builds], [1, 0]);
+			assert.ok(first.reads > 0, 'Измеритель должен видеть физическое чтение документов');
 			assert.equal(repeat.reads, 0);
 			assert.ok(repeat.checks > 0);
 			assert.ok(versionChecks.some(uri => canonicalFileUri(uri) === canonicalFileUri(fileUri(doc))));

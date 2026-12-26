@@ -71,8 +71,8 @@ module.exports = {
 		before('return value as T;', "P.dataStep('cacheReturn');");
 	},
 	'sources/metadata/dataReads': ({ before, replace }) => {
-		replace('return this.pool.run(runtime, { args, ...options, token: source.token });',
-			'return P.javaCall(() => this.pool.run(runtime, { args, ...options, token: source.token }));');
+		replace('return run(source.token);',
+			'return P.javaCall(() => run(source.token));');
 		before('const child = spawn(runtime.java', "const profileSpawn = P.time();");
 		before("let stdout = '', stderr = '';", "P.javaProcess('oneShotSpawn', child, profileSpawn);");
 		before('sub?.dispose();', "P.javaProcess('oneShotClose', child, code);");

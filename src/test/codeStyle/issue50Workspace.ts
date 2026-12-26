@@ -155,6 +155,7 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 		assert.equal(service.getSettings(root)?.rules[id].severity, 'hint');
 		await full();
 		await awaitAddressed(false);
+		await assertPublished(0);
 		await full();
 		await assertPublished(0);
 		assert.equal(await fs.readFile(file.fsPath, 'utf8'), text);

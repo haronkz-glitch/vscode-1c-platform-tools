@@ -175,7 +175,7 @@ suite('Code Style #53: состав и связи', () => {
 		const cancelled = new CancellationTokenSource();
 		try {
 			cancelled.cancel();
-			await assert.rejects(read(cancelled.token));
+			await assert.rejects(read(cancelled.token), { code: 'cancelled' });
 		} finally { cancelled.dispose(); }
 		const expected = [first, adopted, second].map(object => object.uri);
 		for (const changed of [false, true]) {
