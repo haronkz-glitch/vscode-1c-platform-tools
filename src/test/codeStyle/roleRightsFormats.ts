@@ -331,7 +331,7 @@ export function metadataRuntime(root: string, jar: string) {
 
 /** One fresh real-JAR environment per registered scenario; the caller owns local probes. */
 export async function withMetadataEnvironment(context: Mocha.Context, timeout: number,
-	body: (e: Environment, createPool: (workers: number) => WorkerPool) => Promise<void>) {
+	body: (e: Environment & { readonly context: vscode.ExtensionContext }, createPool: (workers: number) => WorkerPool) => Promise<void>) {
 	const jar = process.env.MD_SPARROW_JAR;
 	if (!jar) { context.skip(); }
 	context.timeout(timeout);
@@ -341,7 +341,8 @@ export async function withMetadataEnvironment(context: Mocha.Context, timeout: n
 	let runtime: ReturnType<typeof metadataRuntime> | undefined;
 	try {
 		runtime = metadataRuntime(e.root, jar);
-		await body(e, workers => {
+		let extensionContext: vscode.ExtensionContext | undefined;
+		await body({ ...e, get context() { return extensionContext ??= createMockExtensionContext(e.root, e.root); } }, workers => {
 			const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), workers);
 			pools.push(pool);
 			return pool;

@@ -21,7 +21,6 @@ import { fileUri } from '../../features/codeStyle/sources/project/projectSource'
 import { QueryMetadataSource } from '../../features/codeStyle/sources/metadata/queries/queryMetadataSource';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { issuedTicket, effective, rule, token } from './helpers';
 import { configurationWithSecondDocument, issue50Configuration as fixture, issue50Register as register } from './issue50Fixture';
 import { metadataFixture } from './metadataObjectsFormats';
@@ -115,9 +114,8 @@ suite('Code Style #50: штатные метаданные', () => {
 
 	test('П4: исходный Recorder без типа и изменение единственной связи у другого документа', async function () {
 		await withMetadataEnvironment(this, 60_000, async e => {
-			const context = createMockExtensionContext(e.root, e.root);
 			const revision = () => e.store.inventoryRevision(e.project.key);
-			const metadata = new MetadataSourceProvider(context, revision);
+			const metadata = new MetadataSourceProvider(e.context, revision);
 			const query = new QueryMetadataSource(metadata.reads, metadata, revision);
 			const source = new BslSourceProvider(metadata, query);
 			const writes = mock.method(requireFile('node:fs/promises') as typeof fs, 'writeFile');
@@ -204,8 +202,7 @@ suite('Code Style #50: штатные метаданные', () => {
 
 	test('П2–П3: владелец, строковые поля с длиной, следующий объект и строка табличной части', async function () {
 		await withMetadataEnvironment(this, 60_000, async e => {
-			const context = createMockExtensionContext(e.root, e.root);
-			const metadata = new MetadataSourceProvider(context);
+			const metadata = new MetadataSourceProvider(e.context);
 			const source = new BslSourceProvider(metadata);
 			await fs.cp(fixture, e.dir, { recursive: true });
 			const module = path.join(e.dir, 'Documents', 'Поставка', 'Ext', 'ObjectModule.bsl');
@@ -265,8 +262,7 @@ suite('Code Style #50: штатные метаданные', () => {
 
 	test('П2–П3: EDT, смешанное поле, канонический псевдоним и раздельные типы результата', async function () {
 		await withMetadataEnvironment(this, 60_000, async e => {
-			const context = createMockExtensionContext(e.root, e.root);
-			const metadata = new MetadataSourceProvider(context);
+			const metadata = new MetadataSourceProvider(e.context);
 			const source = new BslSourceProvider(metadata);
 			const { object } = await metadataFixture(e, 'edt');
 			await object('Catalog', 'Goods', 2, '<attributes uuid="4470a868-819e-43f4-b830-81dc11434a01"><name>Состав</name>' +
@@ -304,8 +300,7 @@ suite('Code Style #50: штатные метаданные', () => {
 
 	test('П3: TypeId не меняет результат после другого вызова API у того же потребителя', async function () {
 		await withMetadataEnvironment(this, 60_000, async e => {
-			const context = createMockExtensionContext(e.root, e.root);
-			const source = new BslSourceProvider(new MetadataSourceProvider(context));
+			const source = new BslSourceProvider(new MetadataSourceProvider(e.context));
 			await fs.cp(fixture, e.dir, { recursive: true });
 			const id = 'ca937ca8-0a97-4d7f-ad3c-f1a68379e595';
 			const input = { typeIds: [id] };
@@ -336,8 +331,7 @@ suite('Code Style #50: штатные метаданные', () => {
 
 	test('М3 #25: при заимствовании видна дата CF, при конфликте остаётся локальный реквизит CFE', async function () {
 		await withMetadataEnvironment(this, 60_000, async e => {
-			const context = createMockExtensionContext(e.root, e.root);
-			const provider = new MetadataSourceProvider(context);
+			const provider = new MetadataSourceProvider(e.context);
 			const source = new BslSourceProvider(provider);
 			await fs.cp(fixture, e.dir, { recursive: true });
 			const extension = path.join(e.root, 'extension');
@@ -400,9 +394,8 @@ suite('Code Style #50: штатные метаданные', () => {
 
 	test('П6: три независимые JS-пробы публичного API в Host и Worker', async function () {
 		await withMetadataEnvironment(this, 120_000, async (e, createPool) => {
-			const context = createMockExtensionContext(e.root, e.root);
 			const revision = () => e.store.inventoryRevision(e.project.key);
-			const metadata = new MetadataSourceProvider(context, revision);
+			const metadata = new MetadataSourceProvider(e.context, revision);
 			const query = new QueryMetadataSource(metadata.reads, metadata, revision);
 			const reads = mock.method(query, 'read');
 			const objects = mock.method(metadata.consumers, 'queryObjects');
