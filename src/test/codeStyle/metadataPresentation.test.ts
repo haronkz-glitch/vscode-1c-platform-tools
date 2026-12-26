@@ -34,7 +34,17 @@ import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner'
 const registerPresentationFixture = (context: vscode.ExtensionContext, publishToProblems?: boolean) =>
 	registerCodeStyleFeature(context, publishToProblems, new WorkerPool(fixturePath('../../../out/codeStyle/worker.js')));
 
+function mockWorkspace(folder: string, ...nested: string[]) {
+	const snapshot = { complete: true, candidates: [], projects: [folder, ...nested].map(root => ({
+		root, name: path.basename(root), folder, subProject: root !== folder,
+	})) };
+	return mock.method(WorkspaceProjects.prototype, 'snapshotNow', () => snapshot);
+}
+
 suite('Code Style: отображение результатов', () => {
+	let workspace: ReturnType<typeof mockWorkspace> | undefined;
+	teardown(() => { workspace?.mock.restore(); workspace = undefined; });
+
 	test('0025: открытый объект получает первую применимую проверку без перестроения дерева', async () => {
 		const env = await environment();
 		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
@@ -89,6 +99,7 @@ suite('Code Style: отображение результатов', () => {
 		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
 			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
 		const registration = registerPresentationFixture(context, true);
+		workspace = mockWorkspace(env.root);
 		const service = getCodeStyleService()!;
 		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
 		const tree = new MetadataTreeDataProvider(context);
@@ -244,6 +255,7 @@ suite('Code Style: отображение результатов', () => {
 			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')),
 		};
 		const registration = registerPresentationFixture(context, publishToProblems);
+		workspace = mockWorkspace(env.root);
 		const service = getCodeStyleService()!;
 		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
 		const tree = new MetadataTreeDataProvider(context);
@@ -302,11 +314,7 @@ suite('Code Style: отображение результатов', () => {
 				const notify = (projectKey: string, file = target.uri) =>
 					store['emitter'].fire({ reason: 'settings', uris: [file], projectKeys: [projectKey], ruleIds: [], issueBuckets: [] });
 				const update = mock.method(palette, 'updateDiagnostics');
-				const projects = mock.method(WorkspaceProjects.prototype, 'snapshotNow', () => ({
-					complete: true, candidates: [], projects: [env.root, env.dir].map(root => ({
-						root, name: path.basename(root), folder: env.root, subProject: root === env.dir,
-					})),
-				}));
+				const projects = mockWorkspace(env.root, env.dir);
 				try {
 					notify(nested, env.target.uri);
 					assert.equal(projects.mock.callCount(), 0);
