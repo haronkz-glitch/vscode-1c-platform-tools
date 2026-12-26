@@ -6,16 +6,14 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 
 const file = fixturePath('..', '..', '..', 'user-rules', 'right-interactive-delete.js');
 const script = createRequire(__filename)(file) as RuleDefinition;
-const fixture = deletionRows('Товары');
-const { rows } = fixture;
 
 suite('Code Style: right-interactive-delete', () => {
 	test('Манифест загружается для Worker и только для ролей', () => {
 		assertDeletionManifest(script, file);
 	});
 
-	async function run(excludeRoleNamePattern = '', excludeObjectNamePattern = '', selected = rows, incomplete = false,
-		expectedReads = 1) {
+	async function run(excludeRoleNamePattern: string, excludeObjectNamePattern: string,
+		selected: ReturnType<typeof deletionRows>, incomplete: boolean, expectedReads = 1) {
 		const result = await runSingleDeletion(script, 'InteractiveDelete', 'ПолныеПрава', { excludeRoleNamePattern, excludeObjectNamePattern },
 			expectedReads, () => deletionSnapshot('InteractiveDelete', 'ПолныеПрава', incomplete, () => selected));
 		if (!expectedReads) { assert.deepEqual(result, { status: 'skipped' }); }
@@ -27,12 +25,12 @@ suite('Code Style: right-interactive-delete', () => {
 	}
 
 	async function check(excludeRoleNamePattern = '', excludeObjectNamePattern = '', expectedReads = 1) {
-		const result = await run(excludeRoleNamePattern, excludeObjectNamePattern, rows, false, expectedReads);
+		const result = await run(excludeRoleNamePattern, excludeObjectNamePattern, deletionRows('Товары'), false, expectedReads);
 		return expectedReads ? checkedDeletion(result, false, ['d']) : [];
 	}
 
 	test('Использует только готовые строки, сохраняет локацию, происхождение и неполное покрытие', async () => {
-		await assertSingleDeletion((selected, incomplete) => run('', '', selected, incomplete), fixture,
+		await assertSingleDeletion((selected, incomplete) => run('', '', selected, incomplete), 'Товары',
 			/ПолныеПрава.*Справочник\.Товары.*\(явно\).*Снимите право/u, /ПолныеПрава.*Справочник\.Склады.*\(по умолчанию\)/u);
 	});
 

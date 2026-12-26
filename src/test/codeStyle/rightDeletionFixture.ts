@@ -23,21 +23,19 @@ export function assertDeletionManifest(script: RuleDefinition, file: string) {
 const location = { uri: 'file:///Rights.xml', range: { start: { line: 1, character: 2 }, end: { line: 1, character: 5 } } };
 type FixtureRow = Pick<EffectiveRoleRight, 'name' | 'key' | 'value'> & Partial<EffectiveRoleRight>;
 const incompleteSource = { key: 'role-rights-source-unverified', reason: 'Состав неполный' };
-export function deletionRows(name: string) {
-	const rows: FixtureRow[] = [
-		{ name, displayName: 'Справочник.' + name, key: 'a', value: true, origin: 'explicit', restricted: true, location },
-		{ name: 'Склады', displayName: 'Справочник.Склады', key: 'b', value: true, origin: 'default', location },
+export function deletionRows(name: string, incomplete = false): FixtureRow[] {
+	return [
+		{ name, displayName: 'Справочник.' + name, key: 'a', value: true, origin: 'explicit', restricted: true, location: structuredClone(location) },
+		{ name: 'Склады', displayName: 'Справочник.Склады', key: 'b', location: structuredClone(location), ...(incomplete
+			? { value: 'unknown' as const, origin: 'unknown' as const, code: incompleteSource.key, reason: incompleteSource.reason } : { value: true as const, origin: 'default' as const }) },
 		{ name: 'Заказы', key: 'c', value: false },
 		{ name: 'Цены', key: 'd', value: 'unknown' },
 	];
-	const partialRows = rows.map<FixtureRow>(row => row.key === 'b'
-		? { ...row, value: 'unknown', origin: 'unknown', code: incompleteSource.key, reason: incompleteSource.reason } : row);
-	return { rows, partialRows };
 }
 
 export function deletionSnapshot(right: string, roleName: string, incomplete: boolean, selected: () => Iterable<FixtureRow>) {
 	return new Proxy({
-		status: 'ready', roleName, incomplete: incomplete ? incompleteSource : undefined,
+		status: 'ready', roleName, incomplete: incomplete ? { ...incompleteSource } : undefined,
 		effectiveRights(name: string) {
 			assert.equal(name, right);
 			return selected();
@@ -55,8 +53,8 @@ export async function runSingleDeletion(script: RuleDefinition, right: string, n
 		return await script.check({
 			target: { name }, settings: { options }, checkCancellation,
 			metadata: { roleRights: async (...args: unknown[]) => {
-				assert.deepEqual(args, [{ names: [right] }]);
 				reads++;
+				assert.deepEqual(args, [{ names: [right] }]);
 				return read();
 			} },
 		} as unknown as RuleContext);
@@ -75,15 +73,16 @@ export function checkedDeletion(result: RuleCheckResult, incomplete: boolean, un
 
 export async function assertSingleDeletion(
 	check: (selected: FixtureRow[], incomplete: boolean) => Promise<RuleCheckResult>,
-	{ rows, partialRows }: ReturnType<typeof deletionRows>, explicit: RegExp, defaultOrigin: RegExp,
+	name: string, explicit: RegExp, defaultOrigin: RegExp,
 ) {
-	const full = checkedDeletion(await check(rows, false), false, ['d']);
+	const full = checkedDeletion(await check(deletionRows(name), false), false, ['d']);
 	assert.deepEqual(full.map(issue => [issue.anchor, issue.location]), [['a', location], ['b', location]]);
-	assert.match(full[0].message, explicit);
+	const fullMessage = full[0].message;
+	assert.match(fullMessage, explicit);
 	assert.match(full[1].message, defaultOrigin);
-	const partial = checkedDeletion(await check(partialRows, true), true, ['d']);
+	const partial = checkedDeletion(await check(deletionRows(name, true), true), true, ['d']);
 	assert.deepEqual(partial.map(issue => [issue.anchor, issue.location]), [['a', location]]);
-	assert.equal(partial[0].message, full[0].message);
+	assert.equal(partial[0].message, fullMessage);
 	for (const incomplete of [false, true]) {
 		assert.deepEqual(await check([], incomplete), { issues: [], unverifiedPropertyKeys: [],
 			unchecked: incomplete ? [{ code: incompleteSource.key, reason: incompleteSource.reason }] : [] });

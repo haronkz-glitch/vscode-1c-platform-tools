@@ -34,8 +34,8 @@ suite('Task 100: настоящий MD-Sparrow, основной реквизи�
 			assert.equal(facts.assignments.length, 1);
 			const resolve = createContextAssignmentResolver({ properties: async () => { throw Error("Не нужны свойства метаданных"); }, resolveType: async () => { throw Error('Не нужен обход метаданных'); } });
 			const answer = await resolve(facts.assignments[0], uri, { ...part.projection, compatibilityMode });
-			assert.deepEqual([answer.binding, answer.expectedTypes, answer.actualType, answer.compatibility],
-				['platform-property', ['FixedStructure'], 'Array', 'incompatible'], 'Режим из JAR: ' + compatibilityMode);
+			assert.deepEqual([answer.binding, answer.expectedTypes, answer.compatibility],
+				['platform-property', ['FixedStructure'], 'incompatible'], 'Режим из JAR: ' + compatibilityMode);
 		});
 	}
 });

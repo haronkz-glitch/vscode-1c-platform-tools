@@ -7,8 +7,6 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 const file = fixturePath('..', '..', '..', 'user-rules', 'right-delete.js');
 const script = createRequire(__filename)(file) as RuleDefinition;
 const defaults = 'ПолныеПрава|АдминистраторСистемы|FullAccess|SystemAdministrator';
-const fixture = deletionRows('AB');
-const { rows } = fixture;
 
 suite('Code Style: right-delete', () => {
 	test('Манифест и настройки по умолчанию', () => {
@@ -19,7 +17,7 @@ suite('Code Style: right-delete', () => {
 	});
 
 	async function check({ role = 'Кладовщик', excludeRoleNamePattern = defaults, excludeObjectNamePattern = '',
-		selected = rows, incomplete = false, expectedReads = 1, unnamed = false, skip = false, error = false, cancelAt = 0 } = {}) {
+		selected = deletionRows('AB'), incomplete = false, expectedReads = 1, unnamed = false, skip = false, error = false, cancelAt = 0 } = {}) {
 		let checks = 0;
 		return runSingleDeletion(script, 'Delete', unnamed ? undefined : role, { excludeRoleNamePattern, excludeObjectNamePattern },
 			expectedReads, () => {
@@ -30,9 +28,9 @@ suite('Code Style: right-delete', () => {
 	}
 
 	test('Проверяет только Delete, сохраняет подтверждённые замечания и непроверенные ключи', async () => {
-		await assertSingleDeletion((selected, incomplete) => check({ selected, incomplete }), fixture,
+		await assertSingleDeletion((selected, incomplete) => check({ selected, incomplete }), 'AB',
 			/Кладовщик.*Справочник\.AB.*Удаление.*\(явно\).*Снимите право/u, /Кладовщик.*Справочник\.Склады.*\(по умолчанию\)/u);
-		assert.deepEqual(await check({ selected: [rows[2]] }), { issues: [], unverifiedPropertyKeys: [], unchecked: [] });
+		assert.deepEqual(await check({ selected: [deletionRows('AB')[2]] }), { issues: [], unverifiedPropertyKeys: [], unchecked: [] });
 	});
 
 	test('Использует текущие исключения и полное совпадение коротких имён', async () => {

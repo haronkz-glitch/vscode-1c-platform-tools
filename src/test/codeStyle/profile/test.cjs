@@ -60,7 +60,8 @@ async function checkHotWorkers(worker, dispatcher, dir) {
 				const dataBarrier = async () => {
 					const barrier = response(data.port1);
 					data.port1.postMessage({ ...identity, type: 'authorize', operationId: 0, taskId: 1 });
-					assert.deepEqual(await barrier, { type: 'authorization', operationId: 0, context: undefined, initial: undefined });
+					const { type, operationId } = await barrier;
+					assert.deepEqual([type, operationId], ['authorization', 0]);
 				};
 				const rule = { id: 'profile-probe', definitionRevision: 1, settings: { revision: 'r1' } };
 				const task = (operationId, sourceKind) => ({

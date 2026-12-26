@@ -1,9 +1,12 @@
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { listCandidates, refreshProjects } from '../../shared/workspaceProjects';
 import * as contracts from '../../features/codeStyle/contracts/rule';
 import * as versions from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
+import { members, projectRulesKey } from '../../features/codeStyle/core/ruleSettingsLayers';
 import { builtinRules } from '../../features/codeStyle/rules/registerRules';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
@@ -11,7 +14,7 @@ import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStor
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
+import { createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { finishCleanups } from './helpers';
 import { globalSettings } from './workspaceFixture';
 import { loadRuleValidator } from './userRuleImportFixture';
@@ -43,25 +46,29 @@ export async function withWorkspaceImport(project: Project, body: (session: Impo
 	const errors: unknown[] = [], owned = 'files' in project;
 	let root: string | undefined, storage: string | undefined;
 	let pool: WorkerPool | undefined, service: CodeStyleService | undefined, loader: UserRuleLoader | undefined;
-	let restoreSettings: Cleanup | undefined, restoreRuntime: void | Cleanup = undefined;
+	let settings: ReturnType<typeof globalSettings> | undefined, restoreRuntime: void | Cleanup = undefined;
 	try {
-		root = owned ? await createTestWorkspace({template: 'empty-project', customFiles: project.files}) : project.root;
+		const projectRoot = root = owned ? await createTestWorkspace({template: 'empty-project'}) : project.root;
+		for (const [relative, contents] of Object.entries(owned ? project.files : {})) {
+			const file = path.join(root, relative);
+			await fs.mkdir(path.dirname(file), {recursive: true});
+			await fs.writeFile(file, contents);
+		}
 		storage = await createTestWorkspace({template: 'empty-project'});
 		const globalStorageUri = vscode.Uri.file(storage);
 		const ctx = {...createMockExtensionContext(root, fixturePath('../../..')), globalStorageUri, globalStoragePath: storage};
-		const key = projectKeyOf(root), auto = 'codeStyle.scanOnSave', rules = 'codeStyle.projectRules';
-		const settings = globalSettings([rules, auto]);
-		restoreSettings = settings.restore;
+		const key = projectKeyOf(root), auto = 'codeStyle.scanOnSave';
+		settings = globalSettings([projectRulesKey, auto]);
 		restoreRuntime = await hooks.prepare?.(root, storage);
-		pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'), 1, undefined, fixturePath('../../../out/codeStyle/dispatcher.js'));
+		const workers = pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'), 1, undefined, fixturePath('../../../out/codeStyle/dispatcher.js'));
 		await settings.write(auto, false);
-		await settings.write(rules, {[key]: Object.fromEntries(builtinRules.map(r => [r.id, {enabled: false}]))});
+		const projects = vscode.workspace.getConfiguration('1c-platform-tools').inspect<Record<string, unknown>>(projectRulesKey)?.globalValue;
+		await settings.write(projectRulesKey, {...members(projects ?? {}), [key]: Object.fromEntries(builtinRules.map(r => [r.id, {enabled: false}]))});
 		if (owned) {
 			await project.moveFolder(vscode.workspace.workspaceFolders!.length, 0, {uri: vscode.Uri.file(root)});
 			await refreshProjects();
 		} else { await listCandidates(); }
-		service = new CodeStyleService(ctx, pool, false);
-		const current = service, workers = pool, projectRoot = root;
+		const current = service = new CodeStyleService(ctx, pool, false);
 		await current['events']['projects'].ready;
 		const known = current['events'].knownProject(key)!;
 		known.watchers?.dispose();
@@ -90,9 +97,9 @@ export async function withWorkspaceImport(project: Project, body: (session: Impo
 					if (position >= 0) { await project.moveFolder(position, 1); await refreshProjects(); }
 				}
 			},
-			() => restoreRuntime?.(), () => restoreSettings?.(), () => hooks.afterSettings?.(),
-			() => storage ? cleanupTestWorkspace(storage) : undefined,
-			() => owned && root ? cleanupTestWorkspace(root) : undefined,
+			() => restoreRuntime?.(), () => settings?.restore(), () => hooks.afterSettings?.(),
+			() => storage ? fs.rm(storage, {recursive: true, force: true}) : undefined,
+			() => owned && root ? fs.rm(root, {recursive: true, force: true}) : undefined,
 		]);
 	}
 }
