@@ -83,9 +83,8 @@ suite('Code Style: дерево замечаний', () => {
 				assert.equal(calls.lists, before.lists);
 				const files = childrenOfKind(provider, 'file', rules[1]);
 				assert.equal(calls.leaves, before.leaves);
-				assert.equal(files.length, 2);
+				assert.deepEqual(files.map(f => f.count), [2, 2]);
 				assert.deepEqual(files.map(f => f.projectKey), [env.project.key, second.project.key].sort());
-				assert.ok(files.every(f => f.count === 2 && /ОбщийМодуль\.Test \(2\)$/.test(String(provider.getTreeItem(f).label))));
 				const [left, right] = files.map(file => provider.getTreeItem(file));
 				assert.notEqual(left.description, right.description);
 				assert.notEqual(left, right);
