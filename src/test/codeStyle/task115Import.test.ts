@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { refreshProjects } from '../../shared/workspaceProjects';
-import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, keyOfPath, projectKeyOf } from '../../features/codeStyle/core/identity';
 import { builtinRules } from '../../features/codeStyle/rules/registerRules';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
@@ -162,6 +162,7 @@ export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format1
 			assert.ok(checked.pairs[0].dependencies.some(d=>canonicalFileUri(d.uri)===missing&&d.version===null),JSON.stringify(checked.pairs[0].dependencies));
 			assert.deepEqual(Object.fromEntries(cacheCounts),{'storage-master':1,'storage-indexes':1});
 		}finally{cacheSpy.mock.restore();provider.reads.dispose();}
+		const ownerKey = (file: string) => keyOfPath(path.resolve(root, file));
 		const rows=async(relative?:string)=>{
 			let items:Pick<Item,'ruleId'|'sourceKind'|'anchor'|'message'|'file'>[];
 			if(relative){
@@ -179,10 +180,10 @@ export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format1
 				assert.equal(i.ruleId,c);assert.equal(i.sourceKind,'metadata');
 				assert.equal(i.anchor,'dimensions["склад"].indexing');
 				assert.match(i.message,/Склад/u);
-				return path.basename(i.file);
+				return ownerKey(i.file);
 			}).sort();
 		};
-		const initial=[path.basename(f.mov),path.basename(f.prices)].sort();
+		const initial=[ownerKey(f.mov),ownerKey(f.prices)].sort();
 		assert.deepEqual(await rows(),initial);
 		const notify = async (uri:vscode.Uri, created:boolean, label:string, removed=false) => {
 			const scheduler=current['scheduler'], schedule=mock.method(scheduler,'schedule',()=>{}),
@@ -207,19 +208,19 @@ export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format1
 		await fs.mkdir(path.dirname(movSide.fsPath),{recursive:true});
 		await fs.writeFile(movSide.fsPath,f.indexXml('AccumulationRegister','Movements',['Склад','Организация']));
 		await notify(movSide,true,'sidecar create');
-		assert.ok(!(await current.getIssues({ruleId:c})).issues.some(i=>i.location.uri.endsWith(path.basename(f.mov))), 'stale warning survived sidecar create');
-		assert.deepEqual(await rows(f.mov),[path.basename(f.prices)]);
+		assert.ok(!(await current.getIssues({ruleId:c})).issues.some(i=>ownerKey(vscode.Uri.parse(i.location.uri).fsPath) === ownerKey(f.mov)), 'stale warning survived sidecar create');
+		assert.deepEqual(await rows(f.mov),[ownerKey(f.prices)]);
 		await fs.writeFile(movSide.fsPath,f.indexXml('AccumulationRegister','Movements',['Организация'],['Склад']));
 		await notify(movSide,false,'sidecar edit');
 		assert.deepEqual(await rows(f.mov),initial);
 		await fs.writeFile(movSide.fsPath,f.indexXml('AccumulationRegister','Movements',['Склад']));
 		await notify(movSide,false,'sidecar edit');
-		assert.deepEqual(await rows(f.mov),[path.basename(f.prices)]);
+		assert.deepEqual(await rows(f.mov),[ownerKey(f.prices)]);
 		await fs.unlink(movSide.fsPath);
 		await notify(movSide,false,'sidecar delete',true);
 		assert.deepEqual(await rows(f.mov),initial);
 		await current.updateRuleSettings(root,[{ruleId:c,patch:{options:{checkAccumulationRegisters:false}}}]);
-		assert.deepEqual(await rows(),[path.basename(f.prices)]);
+		assert.deepEqual(await rows(),[ownerKey(f.prices)]);
 		await current.updateRuleSettings(root,[{ruleId:c,patch:{options:{checkAccumulationRegisters:true}}}]);
 		assert.deepEqual(await rows(),initial);
 		const prices=vscode.Uri.file(path.join(root,f.prices));
@@ -229,7 +230,7 @@ export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format1
 			xml.replace('<name>Склад</name>','<name>Склад</name><indexing>Index</indexing>');
 		assert.notEqual(indexed,xml);
 		await fs.writeFile(prices.fsPath,indexed);await notify(prices,false,'owner edit');
-		assert.deepEqual(await rows(f.prices),[path.basename(f.mov)]);
+		assert.deepEqual(await rows(f.prices),[ownerKey(f.mov)]);
 		await current.updateRuleSelection(root,[{ruleIds:[c],enabled:false}]);
 		assert.equal((await current.scanProject(root)).status,'noApplicableRules');
 		assert.deepEqual((await current.getIssues({ruleId:c,projectKey:projectKeyOf(root)})).issues,[]);
