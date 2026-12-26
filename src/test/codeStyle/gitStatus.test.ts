@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import { mock } from 'node:test';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -290,9 +291,13 @@ suite('Code Style: Git status', function () {
 		const managed = new subject.GitStatusProvider();
 		const repo = { key: identity.keyOfPath(tmp), root: tmp };
 		const published: GitStatusResult[] = [];
+		const watchers = mock.method(vscode.workspace, 'createFileSystemWatcher');
 		try {
+			watchers.mock.mockImplementationOnce(() => { throw new Error('Git watcher unavailable'); });
+			assert.throws(() => managed.watch(repo, () => {}), /Git watcher unavailable/);
 			const one = managed.watch(repo, value => published.push(value));
 			const two = managed.watch(repo, value => published.push(value));
+			assert.equal(watchers.mock.callCount(), 2);
 			const pending = managed.status(repo);
 			await first.promise;
 			assert.equal(activeHead, 1);
@@ -317,6 +322,7 @@ suite('Code Style: Git status', function () {
 			await gates[2].promise;
 			assert.equal(published.length, 2);
 		} finally {
+			watchers.mock.restore();
 			managed.dispose();
 		}
 	});

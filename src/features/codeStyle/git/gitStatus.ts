@@ -167,7 +167,7 @@ export class GitStatusProvider implements vscode.Disposable {
 	watch(repository: GitRepository, onStatus: (result: GitStatusResult) => void): vscode.Disposable {
 		if (this.disposed) { return new vscode.Disposable(() => undefined); }
 		const entry = this.entry(repository);
-		if (entry.listeners++ === 0) {
+		if (entry.listeners === 0) {
 			const invalidate = () => {
 				entry.watchRefresh = true;
 				this.invalidate(repository);
@@ -177,6 +177,7 @@ export class GitStatusProvider implements vscode.Disposable {
 				marker.onDidDelete(invalidate));
 		}
 		const subscription = entry.updates.event(onStatus);
+		entry.listeners++;
 		return new vscode.Disposable(() => {
 			subscription.dispose();
 			if (--entry.listeners === 0) { this.release(entry); }
