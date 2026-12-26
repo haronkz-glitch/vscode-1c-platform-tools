@@ -1032,6 +1032,38 @@ else { parentPort.on('message', () => {}); }`);
 	assert.throws(() => pool.restoreAndCountAvailable(), { code: 'workerUnavailable' });
 });
 
+test('Worker retries a shared configuration read only after the first consumer is cancelled', async t => {
+	const pool = open(t, 1);
+	await pool.start();
+	const dir = await tempDir(t);
+	const rules = await Promise.all(['a', 'b'].map(async id => {
+		const file = path.join(dir, id + '.cjs');
+		await fs.writeFile(file, `module.exports = { ...require(${JSON.stringify(fixture)}), id: '${id}',
+			requires: ['readConfiguration'], async check(ctx) {
+				require('node:assert/strict').deepEqual(await ctx.readConfiguration(), { usePurposes: [] });
+				return [];
+			} };`);
+		return { ...ref, id, path: file, fingerprint: fingerprint(file) };
+	}));
+	for (const code of ['cancelled', 'sourceReadFailed']) {
+		const first = cancellation();
+		const requests: string[] = [];
+		const { pairs } = await pool.execute({ ...task, target: { ...task.target, sourceKind: 'metadata' }, rules },
+			never, id => id === 'a' ? first.token : never, async (id, request) => {
+				assert.equal(request.kind, 'readConfiguration');
+				requests.push(id);
+				if (id === 'a') {
+					if (code === 'cancelled') { first.cancel(); }
+					throw Object.assign(new Error(code), { code });
+				}
+				return { usePurposes: [] };
+			});
+		assert.deepEqual(requests, code === 'cancelled' ? ['a', 'b'] : ['a']);
+		assert.deepEqual(pairs.map(pair => [pair.ruleId, pair.status]), code === 'cancelled'
+			? [['a', 'cancelled'], ['b', 'completed']] : [['a', 'error'], ['b', 'error']]);
+	}
+});
+
 test('a rule observes synchronous cancellation and one-shot events while its neighbor completes', { timeout: 15_000 }, async t => {
 	const dir = await tempDir(t);
 	const file = path.join(dir, 'cancel-probe.cjs');

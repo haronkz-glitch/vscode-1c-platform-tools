@@ -79,7 +79,6 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		if (!value) { throw new Error('Правило вернуло некорректную локацию.'); }
 		return value;
 	};
-	let configuration: Promise<ConfigurationProperties> | undefined;
 	let formModule: FormModuleFacts | undefined;
 	let formBsl: BslAnalysisResult | undefined;
 	let moduleCalls: ReturnType<typeof callFacts> | undefined;
@@ -95,6 +94,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	let flow: ReturnType<typeof flowIndex> | undefined;
 	const { moduleInfo } = createModuleInfo(project, target);
 	const retryCancelled = (e: unknown) => e instanceof SourceDataError && e.code === 'cancelled';
+	const configuration = createSourceCache<'configuration', Promise<ConfigurationProperties>>(retryCancelled);
 	const detail = createSourceCache<'target',Promise<TargetSnapshot>>(retryCancelled);
 	const bslAnalysis = createSourceCache<'bsl',Promise<BslAnalysisResult>>(retryCancelled);
 	const commonModuleFlags = createSourceCache<'flags', Promise<CommonModuleFlagsRead>>(retryCancelled);
@@ -367,8 +367,8 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				readRelated,
 				readConfiguration: () => {
 					usedInputs.add('configuration');
-					return track(configuration ??= input(prefetched.configuration,
-						() => source(ruleId, { kind: 'readConfiguration' }) as Promise<ConfigurationProperties>));
+					return track(configuration.getOrCompute('configuration', () => input(prefetched.configuration,
+						() => source(ruleId, { kind: 'readConfiguration' }) as Promise<ConfigurationProperties>)));
 				},
 			};
 			const raw = await rule.check(Object.freeze(context));
