@@ -24,6 +24,7 @@ import { KnownBatch } from '../../features/codeStyle/core/requests/knownBatch';
 import { validRequest } from '../../features/codeStyle/workers/workerProtocol';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { checkCancellation } from '../../features/codeStyle/core/sourceError';
 import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
 import { sourceRoots } from '../../features/codeStyle/sources/project/sourcePaths';
 import type { ExecuteTarget, KnownBatchResult, KnownReadValue, SourceValue, WorkerResult } from '../../features/codeStyle/core/requests/targetData';
@@ -853,6 +854,32 @@ test('one loaded block-blank-lines module uses each project’s effective thresh
 			() => host.rule, never, () => never, unexpectedSource);
 		assert.deepEqual(result, pair);
 	}
+});
+
+test('DataSession keeps a shared metadata snapshot when the first rule is cancelled', async t => {
+	const flags = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
+	const root = task.project.root;
+	const configuration = { dir: root, format: 'designer' as const, name: 'Test', isExtension: false };
+	const project = { ...task.project, layout: { ...task.project.layout, configuration } };
+	t.mock.method(sourcePlatform, 'directories', () => new Set<string>());
+	const target = { ...task.target, sourceKind: 'metadata' as const, sourceRoot: root,
+		sourceKey: sourceRoots(project)[0].key, uri: pathToFileURL(path.join(root, 'Configuration.xml')).href };
+	const result = { kind: target.sourceKind, uri: target.uri, version: '1' };
+	let reads = 0;
+	const data = new DataSession({ operationId: 1, flags: flags.buffer, indices: [1, 2], runId: task.runId,
+		projectKey: task.project.key, target, rules: ['a', 'b'].map(id => allowed({ ...ref, id })) },
+	project, { async read(_project, _target, token) {
+		reads++;
+		Atomics.store(flags, 1, 1);
+		checkCancellation(token);
+		return result;
+	} }, createCache(), () => 0, async () => {});
+	t.after(() => data.dispose());
+	const first = assert.rejects(data.request('a', { kind: 'readTarget' }), { code: 'cancelled' });
+	const second = data.request('b', { kind: 'readTarget' });
+	const [, value] = await Promise.all([first, second]);
+	assert.equal(value, result);
+	assert.equal(reads, 1);
 });
 
 for (const count of [1, 4, 6]) {

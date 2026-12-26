@@ -104,9 +104,16 @@ export class DataSession {
 		if (this.closed || !token || !validRequest(request) || !dataRequest(this.operation.target.sourceKind, request)) {
 			throw new SourceDataError('workerFailed', 'Недопустимый запрос метаданных.');
 		}
-		const read = this.sources.request(request, token, this.token, id);
+		// The target snapshot is shared even when its first consumer is cancelled.
+		const shared = request.kind === 'readTarget';
+		if (shared) { checkCancellation(token); }
+		const read = this.sources.request(request, shared ? this.token : token, this.token, id);
 		this.pending.add(read);
-		try { return await read; } finally { this.pending.delete(read); }
+		try {
+			const result = await read;
+			if (shared) { checkCancellation(token); }
+			return result;
+		} finally { this.pending.delete(read); }
 	}
 
 	async finish(pairs: Usage[]) {
