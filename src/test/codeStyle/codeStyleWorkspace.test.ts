@@ -38,6 +38,7 @@ import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner'
 import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { initWorkspaceProjects, listCandidates, refreshProjects } from '../../shared/workspaceProjects';
+import { sameOrUnder } from '../../shared/projectLayout';
 import { notifyProjectLayoutChanged, onDidInvalidateProjectLayout, registerProjectLayoutWatch } from '../../shared/projectLayoutWatch';
 import type { CheckModeState, RuleSettingsPatch, ScanResult } from '../../features/codeStyle/core/types';
 import type { Issue, RangeDto } from '../../features/codeStyle/contracts/diagnostics';
@@ -188,6 +189,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await refreshProjects();
 			const current = service = new CodeStyleService(contextFor(root));
 			await current['events']['projects'].ready;
+			current['events'].knownProject(key)?.watchers?.dispose();
 			await current.updateRuleSelection(root, [{
 				ruleIds: builtinRules.map(rule => rule.id).filter(id => !ids.includes(id)), enabled: false,
 			}]);
@@ -537,10 +539,16 @@ suite('Code Style: интеграция в рабочей области VS Code
 				await updateFolders(0, ...folders);
 				foldersAdded = true;
 				const current = service = new CodeStyleService(contextFor(a.root), localMetadataPool());
+				const events = current['events'];
+				// All files existed before the service started. VS Code can deliver their creation events late.
+				const changedFile = events['changedFile'].bind(events);
+				events['changedFile'] = async (uri, created, written) => {
+					if (created && projects.some(project => sameOrUnder(uri.fsPath, project.root))) { return; }
+					return changedFile(uri, created, written);
+				};
 				const activeRule = 'common-module-type';
 				const rules = Object.fromEntries(current.listRules().map(({ id }) => [id, { enabled: id === activeRule }]));
 				await configure('codeStyle.projectRules', { [a.project.key]: rules, [b.project.key]: rules });
-				const events = current['events'];
 				await events['projects'].ready;
 				const known = projects.map(({ project }) => events.knownProject(project.key)!);
 				assert.ok(known.every(entry => entry?.watchers && !entry.gitMarkers));
