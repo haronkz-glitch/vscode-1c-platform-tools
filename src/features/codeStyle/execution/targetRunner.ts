@@ -17,6 +17,7 @@ import { normalizeBslNamesSelection, normalizeWords, requiresWorker, emptyNames,
 import { callFacts, commonMethodSnapshot, createCallScopeIndex } from '../analysis/bsl/callFacts';
 import { createCommonLookup, planCalls } from '../analysis/forms/callArguments';
 import { assignmentFacts } from '../analysis/bsl/assignmentFacts';
+import { buildVariableScopes, type GetVariableScopes } from '../analysis/bsl/assignmentScopes';
 import { planAssignments } from '../analysis/forms/assignmentSelection';
 import type { FormPartsReply, FormPartSelection } from '../contracts/form';
 import { normalizeFormSelection, selectionNeedsRead } from '../analysis/forms/selection';
@@ -104,6 +105,11 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	const getModuleCalls = (analysis: BslAnalysisResult | undefined) => moduleCalls ??= callFacts(
 		analysis, assertTargetActive, analysis?.status === 'ready' ? getCallerIndex(analysis) : undefined);
 	let flow: ReturnType<typeof flowIndex> | undefined;
+	let scopes: ReturnType<GetVariableScopes> | undefined;
+	const getScopes: GetVariableScopes = model => {
+		if (scopes?.model !== model) { scopes = buildVariableScopes(model, assertTargetActive); }
+		return scopes;
+	};
 	let localFacts: ReturnType<typeof createLocalValueFacts> | undefined;
 	const { moduleInfo } = createModuleInfo(project, target);
 	const retryCancelled = (e: unknown) => e instanceof SourceDataError && e.code === 'cancelled';
@@ -342,7 +348,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					assertActive();
 					if (analysis.status === 'skipped') { return analysis; }
 					layoutAnalysis ??= targetBslLayout(assertTargetActive);
-					flow ??= flowIndex(analysis.model,layoutAnalysis.indexFor(analysis.model),assertTargetActive);
+					flow ??= flowIndex(analysis.model,layoutAnalysis.indexFor(analysis.model),assertTargetActive,getScopes);
 					prospective ??= prospectiveCallScope(flow, assertTargetActive, getCallerIndex(analysis));
 					return projectBslExports(selection, prospective, {
 						module:moduleInfo(),metadata:ruleMetadata,readCommonFlags,readIndex,check:assertActive,
@@ -371,7 +377,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 						if (!found) { return freezeSnapshot({status:'ready',section:s.section,uri,sourceVersion:analysis.model.sourceVersion,records:[]} as const); }
 					}
 					layoutAnalysis ??= targetBslLayout(assertTargetActive);
-					flow ??= flowIndex(analysis.model,layoutAnalysis.indexFor(analysis.model),assertTargetActive);
+					flow ??= flowIndex(analysis.model,layoutAnalysis.indexFor(analysis.model),assertTargetActive,getScopes);
 					const index = flow;
 					const getLocalFacts = () => localFacts ??= createLocalValueFacts(index, !form && moduleInfo().kind==='common', assertTargetActive);
 					const result=await projectFlow(s,index,()=>getModuleCalls(analysis),routes(uri,form),getLocalFacts,getQueryAnalysis);
@@ -392,7 +398,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					const result = await trackAnalysis('Анализ BSL доступен только для модуля.', async () => {
 						const analysis = await getBslAnalysis();
 						assertActive();
-						namingAnalysis ??= targetNamingAnalysis(assertTargetActive);
+						namingAnalysis ??= targetNamingAnalysis(assertTargetActive, getScopes);
 						return namingAnalysis(analysis, selection);
 					});
 					assertActive();

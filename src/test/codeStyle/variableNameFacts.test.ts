@@ -1,6 +1,9 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { assignmentFacts, collectVariableNameFacts } from '../../features/codeStyle/analysis/bsl/assignmentFacts';
+import { buildVariableScopes } from '../../features/codeStyle/analysis/bsl/assignmentScopes';
+import { controlFlow, flowIndex } from '../../features/codeStyle/analysis/bsl/flowIndex';
+import { buildStatementLayout } from '../../features/codeStyle/analysis/bsl/statementLayout';
 
 const analyze = (text: string) => analyzeBsl({ uri: 'file:///CommonModules/Test/Module.bsl', version: '1', text }, { isCancellationRequested:false });
 function facts(text: string, names = true, rhs = true) {
@@ -113,7 +116,21 @@ EndProcedure`, false);
 		assert.ok(!('nameWords' in r.assignments[0]) && !('rhsForm' in r.assignments[0]));
 		assert.deepEqual(assignmentFacts(analysis).assignments.map(f=>[f.name,f.rhsType,f.rhsCertain]),[['МассивДокументов','Structure',true]]);
 		assert.ok(!('rhsForm' in assignmentFacts(analysis).assignments[0]));
-		assert.equal(collectVariableNameFacts(analyze('Procedure Bad()\nX = New Array(1 +);\nEndProcedure'),{names:true,rhs:true},()=>{}).status,'skipped');
 		assert.throws(()=>collectVariableNameFacts(analysis,{names:true,rhs:true},()=>{throw Error('cancel');}),/cancel/);
+	});
+	test('#123: неверный RHS мешает Naming при обеих масках, соседняя функция доступна Flow', () => {
+		const analysis = analyze('Procedure Bad()\nX = New Array(1 +);\nEndProcedure\n' +
+			'Function Good(P)\nIf P Then B(); EndIf;\nReturn P;\nEndFunction');
+		assert.equal(analysis.status, 'ready');
+		const check = () => {};
+		const scopes = buildVariableScopes(analysis.model, check);
+		for (const rhs of [false, true]) {
+			assert.deepEqual(collectVariableNameFacts(analysis, {names:true, rhs}, check, () => scopes),
+				{status:'skipped', reason:'incomplete'}, 'rhs=' + rhs);
+		}
+		const ix = flowIndex(analysis.model, buildStatementLayout(analysis.model, check), check, () => scopes);
+		const records = controlFlow(ix, {section:'controlFlow', kinds:['if']}, true, check);
+		assert.deepEqual(records.map(f => [f.methodName, f.tail.kind === 'sole-value-return' && f.tail.valueKind]),
+			[['Good','parameter']]);
 	});
 });

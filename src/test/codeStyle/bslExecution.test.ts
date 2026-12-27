@@ -25,6 +25,7 @@ import * as vscode from 'vscode';
 import * as callFacts from '../../features/codeStyle/analysis/bsl/callFacts';
 import * as callArguments from '../../features/codeStyle/analysis/forms/callArguments';
 import * as assignmentFacts from '../../features/codeStyle/analysis/bsl/assignmentFacts';
+import * as assignmentScopes from '../../features/codeStyle/analysis/bsl/assignmentScopes';
 import * as assignmentSelection from '../../features/codeStyle/analysis/forms/assignmentSelection';
 import * as platformFormContext from '../../features/codeStyle/analysis/forms/platformFormContext';
 import * as selection from '../../features/codeStyle/analysis/forms/selection';
@@ -107,6 +108,8 @@ suite('Code Style: общий контекст BSL', () => {
 	let computeLayout = false;
 	let callBuilds = 0, exportBuilds = 0;
 	let layoutBoundary = layoutApi;
+	let flowBoundary = flowApi;
+	let scopeBuilds: number;
 	let queryAnalyses: number;
 	let localBuilds: number;
 	let semanticAnalyses: number;
@@ -129,6 +132,8 @@ suite('Code Style: общий контекст BSL', () => {
 		computeLayout = false;
 		callBuilds = exportBuilds = 0;
 		layoutBoundary = layoutApi;
+		flowBoundary = flowApi;
+		scopeBuilds = 0;
 		analyses = 0;
 		lexed = 0;
 		queryAnalyses = 0;
@@ -168,7 +173,16 @@ suite('Code Style: общий контекст BSL', () => {
 				},
 			},
 			'../analysis/bsl/assignmentFacts': assignmentFacts,
-			'../ruleApi/bslFlowSelection': flowSelection, '../ruleApi/targetBslFlow': flowApi, '../analysis/bsl/flowIndex': flowIndexApi,
+			'../analysis/bsl/assignmentScopes': {
+				buildVariableScopes: (...args: Parameters<typeof assignmentScopes.buildVariableScopes>) => {
+					scopeBuilds++;
+					return assignmentScopes.buildVariableScopes(...args);
+				},
+			},
+			'../ruleApi/bslFlowSelection': flowSelection, '../analysis/bsl/flowIndex': flowIndexApi,
+			'../ruleApi/targetBslFlow': { ...flowApi,
+				projectFlow: (...args: Parameters<typeof flowApi.projectFlow>) => flowBoundary.projectFlow(...args),
+			},
 			'../ruleApi/targetBslCalls': callsApi, '../ruleApi/bslCallsSelection': callsSelection,
 			'../ruleApi/targetBslLayout': {
 				...layoutApi,
@@ -858,25 +872,62 @@ suite('Code Style: общий контекст BSL', () => {
 
 	test('#119 P3: два правила делят локальные факты и разбор запроса одной цели', async () => {
 		computeLayout = true;
-		const data = {project:e.project,target:e.target,targetUri:e.target.uri,sourceVersion:'v',prefetched:{}};
-		const refs = ['first','second'].map(id => ({kind:'builtin' as const,id,definitionRevision:1,settings:effective}));
-		const text = ['Procedure Run()', 'Q=New Query("SELECT A.N AS N FROM Catalog.X AS A");',
-			'T=Q.Execute().Unload();', 'D=New Array;', 'For Each I In T Do', 'D.Add(I.N);', 'EndDo;', 'EndProcedure'].join('\n');
-		const pairs = await targetRunner.runTarget(data, refs, ref => rule(ref.id, {check:async ctx => {
-			const result = await ctx.analyzeBslFlow({section:'localPatterns', kinds:['foreach']});
-			assert.equal(result.status, 'ready');
-			assert.equal(result.records.length, 1);
-			assert.deepEqual([localBuilds,queryAnalyses], [1,1], ref.id);
-			if (ref.id === 'second') { assert.equal((await ctx.analyzeQueries()).status, 'ready'); }
-			return [];
-		}}), token, () => token, async (_id, req) => {
-			assert.equal(req.kind, 'readTarget');
-			return {kind:'bsl',uri:e.target.uri,version:'v',text};
+		let loops = 0;
+		// Count only the search. Value proofs use their own syntax.foreach.
+		const candidates = await loadSubject('analysis/bsl/patternCandidates.ts', {
+			'./localValueFacts': { ...localValueFacts, localSyntax: (...args: Parameters<typeof localValueFacts.localSyntax>) => {
+				const syntax = localValueFacts.localSyntax(...args);
+				return { ...syntax, foreach: (body: Parameters<typeof syntax.foreach>[0]) => {
+					loops++;
+					return syntax.foreach(body);
+				} };
+			} },
 		});
-		assert.deepEqual(pairs.map(p => [p.ruleId,p.status,p.usedInputs]), [
-			['first','completed',['target']], ['second','completed',['target']],
-		], JSON.stringify(pairs));
-		assert.deepEqual([analyses,localBuilds,queryAnalyses], [1,1,1]);
+		const patterns = await loadSubject('analysis/bsl/localPatterns.ts', {
+			'./patternCandidates': candidates, './localValueFacts': localValueFacts, './flowIndex': flowIndexApi,
+		});
+		flowBoundary = await loadSubject<typeof flowApi>('ruleApi/targetBslFlow.ts', {
+			'../analysis/bsl/localPatterns': patterns, '../analysis/bsl/flowIndex': flowIndexApi,
+			'../analysis/bsl/branchTails': {}, '../analysis/bsl/flowMutations': {}, './flowCalls': {}, './bslCallsSelection': callsSelection,
+		});
+		const uri = e.target.uri;
+		for (const mode of ['forward', 'reverse', 'filtered', 'cancel']) {
+			const name = 'Run_' + mode;
+			const data = { project:e.project, target:e.target, targetUri:uri, sourceVersion:mode, prefetched:{} };
+			const text = ['Procedure ' + name + '()', 'Q=New Query("SELECT A.N AS N FROM Catalog.X AS A");',
+				'T=Q.Execute().Unload();', 'D=New Array;', 'For Each I In T Do', 'D.Add(I.N);', 'EndDo;',
+				'A=New Structure("x,y",1,2);', 'A.x=1;', 'A.y=2;', 'EndProcedure'].join('\n');
+			const ids = mode === 'reverse' ? ['operations','methods'] : ['methods','operations'];
+			const refs = ids.map(id => ({kind:'builtin' as const,id,definitionRevision:1,settings:effective}));
+			const cancel = new vscode.CancellationTokenSource();
+			const reads: string[] = [], facts: unknown[] = [];
+			loops = analyses = localBuilds = queryAnalyses = 0;
+			try {
+				const pairs = await targetRunner.runTarget(data, refs, ref => rule(ref.id, {check:async ctx => {
+					const result = await ctx.analyzeBslFlow(ref.id === 'methods'
+						? {section:'localPatterns', kinds:['foreach','if'], filter:{methodNames:[mode === 'filtered' ? 'Other' : 'Add']}}
+						: {section:'localPatterns', kinds:['assignmentRun','foreach'], filter:{operationKinds:['call','assign']}});
+					assert.ok(result.status === 'ready' && result.section === 'localPatterns');
+					facts.push([ref.id, result.records.map(r => [r.kind, r.methodName, r.range.start.line]), localBuilds, queryAnalyses]);
+					if (ref.id === ids[1]) { assert.equal((await ctx.analyzeQueries()).status, 'ready'); }
+					if (mode === 'cancel' && ref.id === 'methods') { cancel.cancel(); }
+					return [];
+				}}), token, id => id === 'methods' ? cancel.token : token, async (id, req) => {
+					reads.push(id);
+					assert.equal(req.kind, 'readTarget');
+					return {kind:'bsl',uri,version:mode,text};
+				});
+				assert.deepEqual(pairs.map(p => [p.ruleId,p.status,p.issues,p.usedInputs,p.usedRelatedUris]),
+					ids.map(id => mode === 'cancel' && id === 'methods'
+						? [id,'cancelled',[],[],[]] : [id,'completed',[],['target'],[]]), JSON.stringify(pairs));
+				const loop = ['foreach', name, 4];
+				assert.deepEqual(facts, ids.map(id => id === 'operations'
+					? [id,[loop,['assignmentRun',name,8]],1,1]
+					: mode === 'filtered' ? [id,[],0,0] : [id,[loop],1,1]), mode);
+				assert.deepEqual(reads, [ids[0]], mode);
+				assert.deepEqual([analyses,loops,localBuilds,queryAnalyses], [1,1,1,1], mode);
+			} finally { cancel.dispose(); }
+		}
 	});
 
 	test('#122 W1: branchTails сохраняет причины отказа и делит разметку с controlFlow', async () => {
@@ -890,12 +941,18 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/freezeSnapshot': versions,
 		});
 		const uri = e.target.uri, reads: string[] = [];
-		async function request(sourceKind: 'bsl'|'form', text?: string, both = false) {
+		async function request(sourceKind: 'bsl'|'form', text?: string, ids = ['branchTails']) {
 			const data = {project:e.project, target:{...e.target,sourceKind}, targetUri:uri, sourceVersion:'v', prefetched:{}};
-			const refs = (both ? ['controlFlow','branchTails'] : ['branchTails'])
-				.map(id => ({kind:'builtin' as const,id,definitionRevision:1,settings:effective}));
+			const refs = ids.map(id => ({kind:'builtin' as const,id,definitionRevision:1,settings:effective}));
 			const results: BslFlowResult[] = [];
+			scopeBuilds = 0;
 			const pairs = await targetRunner.runTarget(data, refs, ref => rule(ref.id, {check:async ctx => {
+				if (ref.id === 'variables') {
+					const names = await ctx.analyzeBslNames({section:'variables',names:true,rhs:false});
+					assert.ok(names.status === 'ready' && names.section === 'variables');
+					assert.deepEqual(names.declarations.map(d => [d.name, d.kind]), [['P','parameter']]);
+					return [];
+				}
 				results.push(await ctx.analyzeBslFlow(ref.id === 'controlFlow'
 					? {section:'controlFlow', kinds:['if']} : {section:'branchTails'}));
 				return [];
@@ -915,7 +972,7 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.deepEqual(await request('form'), [{...skipped,reason:'not-applicable'}]);
 		assert.deepEqual(reads, []);
 		const start = 'Procedure M()\nIf X Then B(); C();';
-		const [old, tails] = await request('bsl', start + ' Else B(); C(); EndIf;\nEndProcedure', true);
+		const [old, tails] = await request('bsl', start + ' Else B(); C(); EndIf;\nEndProcedure', ['controlFlow','branchTails']);
 		assert.ok(old.status === 'ready' && old.section === 'controlFlow');
 		assert.deepEqual(old.records.map(f => f.tail.kind), ['method-end']);
 		assert.ok(tails.status === 'ready' && tails.section === 'branchTails');
@@ -927,6 +984,18 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.deepEqual(reads, ['readTarget']);
 		assert.deepEqual([analyses,builds,callBuilds,localBuilds,queryAnalyses], [1,1,0,0,0]);
 		assert.deepEqual(await request('bsl', start), [{...skipped,reason:'incomplete'}]);
+		const text = 'Function F(P)\nIf P Then B(); EndIf;\nReturn P;\nEndFunction';
+		const [branch] = await request('bsl', text);
+		assert.equal(branch.status, 'ready');
+		assert.equal(scopeBuilds, 0);
+		await request('bsl', text, ['variables']);
+		assert.equal(scopeBuilds, 1);
+		for (const ids of [['controlFlow'], ['controlFlow','variables'], ['variables','controlFlow']]) {
+			const [flow] = await request('bsl', text, ids);
+			assert.ok(flow.status === 'ready' && flow.section === 'controlFlow');
+			assert.deepEqual(flow.records.map(r => r.tail.kind === 'sole-value-return' && r.tail.valueKind), ['parameter']);
+			assert.equal(scopeBuilds, 1, ids.join(','));
+		}
 	});
 
 	test('#113 F8: cancelled source read is retried by a sibling, successful reads and indexes are shared', async () => {

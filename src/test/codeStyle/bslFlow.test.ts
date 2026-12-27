@@ -50,6 +50,17 @@ const call=(lhs:string,f:string,options='')=>lhs+'=Common.ObjectAttributeValue(L
 const two=call('A','Code')+'\n'+call('B','Description');
 
 suite('Task 113: адресные факты и реальные пользовательские скрипты',()=>{
+	test('#123: позиции кода, вложенные скобки и смена владельца на границе ветви', () => {
+		const { ix } = harness(method('If Flag Then\nA(B[0]); // comment\nElse\nC();\nEndIf;'));
+		const at = (position: string) => {
+			const index = ix.tokenAt.get(position);
+			assert.ok(index !== undefined, position);
+			return index;
+		};
+		assert.equal(ix.closing.get(at('2:1')), at('2:6'));
+		assert.equal(ix.closing.get(at('2:3')), at('2:5'));
+		assert.deepEqual(['2:0', '3:0', '4:0', '5:0', '6:0'].map(pos => ix.bodyByToken[at(pos)]), [1, 2, 2, 0, -1]);
+	});
 	test('F1 rejects invalid and unknown selectors without any service',()=>{
 		const selection = { section:'branchTails' };
 		const normalized = normalizeBslFlowSelection(selection);

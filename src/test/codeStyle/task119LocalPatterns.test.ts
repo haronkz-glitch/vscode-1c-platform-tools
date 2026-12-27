@@ -61,6 +61,11 @@ suite('Task 119: локальные факты и политика платфо�
 		const structure = (await ready(task119Context(method(create+copy)).context)).records.flatMap(record=>
 			record.kind==='assignmentRun' ? record.assignments.filter(x=>x.target.member).map(x=>[x.target.member,x.target.proof?.memberKnown]) : []);
 		assert.deepEqual(structure,[['B',true],['A',true],['C',true]]);
+		const adjacent = await ready(task119Context(method(create+'D.B=1; D.A=2; S.B=3; S.A=4;')).context);
+		assert.deepEqual(adjacent.records.map(r => r.kind === 'assignmentRun' &&
+			r.assignments.map(a => [a.target.root,a.target.member])), [
+			[['D','B'],['D','A']], [['S','B'],['S','A']],
+		]);
 	});
 
 	test('P2: нет доказательства через alias, escape, reassign, форму, параметры, смешанные ветви или динамический код',async()=>{

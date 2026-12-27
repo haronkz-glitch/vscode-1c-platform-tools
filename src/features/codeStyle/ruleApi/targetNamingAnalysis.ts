@@ -1,6 +1,7 @@
 import { isMainThread } from 'node:worker_threads';
 import { collectMethodFacts } from '../analysis/bsl/methodDeclarations';
 import { collectVariableNameFacts } from '../analysis/bsl/assignmentFacts';
+import type { GetVariableScopes } from '../analysis/bsl/assignmentScopes';
 import { analyzeWords } from '../analysis/morphology/analyzeWords';
 import type { BslAnalysisResult } from '../analysis/bsl/types';
 import type { BslNamesResult, BslNamesSelection, MethodRegion, WordsAnalysisResult } from '../contracts/bslNames';
@@ -54,7 +55,7 @@ export async function targetWords(words: readonly string[], check: () => void): 
 }
 
 /** Lazily held, target-local neutral projections. Calls must go through the worker guard in targetRunner. */
-export function targetNamingAnalysis(check: () => void) {
+export function targetNamingAnalysis(check: () => void, getScopes: GetVariableScopes) {
 	let methods: ReturnType<typeof collectMethodFacts> | undefined;
 	let variableResults: Map<number, ReturnType<typeof collectVariableNameFacts>> | undefined;
 	return (analysis: BslAnalysisResult, selection: BslNamesSelection): BslNamesResult => {
@@ -80,7 +81,7 @@ export function targetNamingAnalysis(check: () => void) {
 					assignments:selection.rhs ? full.assignments : full.assignments.map(({ rhsForm: _form, nameWords: _words, ...rest }) => {
 						check(); return rest;
 					}) };
-			} else { result = collectVariableNameFacts(analysis, selection, check); }
+			} else { result = collectVariableNameFacts(analysis, selection, check, getScopes); }
 			variableResults.set(key, result);
 		}
 		return freezeSnapshot({ ...result, section:'variables' });

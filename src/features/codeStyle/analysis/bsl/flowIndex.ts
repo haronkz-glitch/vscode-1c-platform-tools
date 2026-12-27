@@ -1,9 +1,10 @@
 import type { BslModel, BslBody, BslToken } from './types';
-import { flowBindings } from './assignmentFacts';
+import { buildVariableScopes, isNameToken as identifier, type GetVariableScopes } from './assignmentScopes';
+import type { PatternSearch } from './patternCandidates';
 import type { buildStatementLayout, FlowStatement } from './statementLayout';
 import type { BslControlFlowFact, BslFlowSelection } from '../../contracts/bslFlow';
 
-export const identifier = (t?:BslToken) => t?.kind === 'word' && !t.keyword && /^[\p{L}_]/u.test(t.text);
+export { identifier };
 export const methodKey = (b:BslBody) => 'method:'+b.headerStart.range.start.line+':'+b.headerStart.range.start.character;
 export const self = (t:BslToken) => /^(?:этотобъект|thisobject)$/iu.test(t.text);
 type Control = BslControlFlowFact['kind'];
@@ -11,7 +12,7 @@ export type Method = Extract<BslBody,{name:BslToken}>;
 export type Selection<S extends BslFlowSelection['section']> = Extract<BslFlowSelection,{section:S}>;
 type Entry = FlowStatement | {construct:number; ordinal:number};
 /** One lazy set of lexical scopes and one body/statement topology per target. */
-export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatementLayout>, check:()=>void) {
+export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatementLayout>, check:()=>void, getScopes?:GetVariableScopes) {
 	const ts = model.codeTokens, bodies = model.bodies, pos = layout.tokenIndex;
 	const owners:Method[] = [], counts = new Map<string,number>();
 	const byBody = new Map<number,Entry[]>(), branches = new Map<number,BslBody[]>(), totals = new Map<number,number>();
@@ -19,22 +20,19 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 	function remember(m:Method|undefined,t:BslToken|undefined) { if (!m || !t || !identifier(t)) { return; }
 		const key=methodKey(m), list=assigned.get(key)??new Set<string>(); list.add(t.text.toLowerCase()); assigned.set(key,list); }
 	const tokenAt = new Map<string,number>(), startStatement = new Map<number,FlowStatement>();
-	const inLoop:boolean[] = [], inTry:boolean[] = [], bodyByToken = new Int32Array(ts.length).fill(-1);
+	const inLoop:boolean[] = [], inTry:boolean[] = [], bodyByToken = new Int32Array(ts.length);
 	const closing = new Map<number,number>(), delimiters:number[] = [];
 	const add = (id:number,e:Entry) => { const a=byBody.get(id)??[]; a.push(e); byBody.set(id,a); };
-	for (let i=0;i<ts.length;i++) {
-		check(); const t=ts[i]; tokenAt.set(t.range.start.line+':'+t.range.start.character,i);
-		if (t.text==='(' || t.text==='[') { delimiters.push(i); }
-		else if (t.text===')' || t.text===']') { const open=delimiters.pop(); if (open!==undefined) { closing.set(open,i); } }
-	}
+	const openAt = new Map<number,number>();
 	for (const [i,b] of bodies.entries()) {
-		check(); const parent = b.parentIndex;
+		check(); const parent = b.parentIndex, start = pos.get(b.headerStart)!;
+		openAt.set(start,i);
 		if (b.kind==='procedure' || b.kind==='function') {
 			const n=b.name.text.toLowerCase(); counts.set(n,(counts.get(n)??0)+1);
 			owners[i]=b;
 		} else if (parent!==null) {
 			owners[i]=owners[parent];
-			if (b.kind==='for') { const start=pos.get(b.headerStart)!;
+			if (b.kind==='for') {
 				remember(owners[i],ts[start+(/^(?:each|каждого)$/iu.test(ts[start+1]?.text??'')?2:1)]); }
 			const list=branches.get(b.constructIndex)??[];
 			if (!list.length) { add(parent,{construct:b.constructIndex,ordinal:layout.starts.get(b.constructIndex)??-1}); }
@@ -43,10 +41,12 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 		inLoop[i]=b.kind==='for'||b.kind==='while'||(parent!==null && inLoop[parent]);
 		inTry[i]=b.kind==='try'||(parent!==null && inTry[parent]);
 	}
-	const openAt = new Map(bodies.map((b,i)=>[pos.get(b.headerStart)!,i]));
 	const stack:number[]=[];
 	for (let i=0;i<ts.length;i++) {
-		check(); while (stack.length && bodies[stack.at(-1)!].boundary===ts[i]) { stack.pop(); }
+		check(); const t=ts[i]; tokenAt.set(t.range.start.line+':'+t.range.start.character,i);
+		if (t.text==='(' || t.text==='[') { delimiters.push(i); }
+		else if (t.text===')' || t.text===']') { const open=delimiters.pop(); if (open!==undefined) { closing.set(open,i); } }
+		while (stack.length && bodies[stack.at(-1)!].boundary===t) { stack.pop(); }
 		const id=openAt.get(i); if (id!==undefined) { stack.push(id); }
 		bodyByToken[i]=stack.at(-1)??-1;
 	}
@@ -58,9 +58,13 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 		check(); const parent = bodies[bs[0].parentIndex!].constructIndex;
 		totals.set(parent,(totals.get(parent)??0)+1+(totals.get(id)??0));
 	}
-	const { binding, plainMethod } = flowBindings(model,check);
+	let scopes: ReturnType<GetVariableScopes> | undefined;
+	const variables = () => scopes ??= (getScopes ? getScopes(model) : buildVariableScopes(model, check));
+	const binding = (key: string | undefined, token: Pick<BslToken, 'text'>) => variables().binding(key, token);
+	const plainMethod = (key: string) => variables().plainMethod(key);
 	const usable = (m:Method|undefined, serverGuard=false) => !!m && layout.valid.has(methodKey(m)) && !(serverGuard?layout.jumps:layout.unsafe).has(methodKey(m)) && counts.get(m.name.text.toLowerCase())===1;
-	return {model,ts,bodies,layout,pos,owners,assigned,byBody,branches,totals,startStatement,tokenAt,closing,bodyByToken,inLoop,inTry,binding,plainMethod,usable};
+	const patterns: PatternSearch = { check };
+	return {model,ts,bodies,layout,pos,owners,assigned,byBody,branches,totals,startStatement,tokenAt,closing,bodyByToken,inLoop,inTry,binding,plainMethod,usable,patterns};
 }
 export type FlowIndex = ReturnType<typeof flowIndex>;
 
