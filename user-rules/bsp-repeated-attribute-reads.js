@@ -33,11 +33,11 @@ function options(c,single,batch) {
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion:2, id:"bsp-repeated-attribute-reads", version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev19',
+	apiVersion:3, id:"bsp-repeated-attribute-reads", version:'1.1.0', minPlatformToolsVersion:'0.9.40-rev23',
 	execution:'worker', defaultEnabled:true, showSuccessBadge:false, area:'bsl',
 	title:"Повторное чтение реквизитов одной ссылки через БСП",
 	description:"Проверяет соседние чтения разных реквизитов одной доказанной ссылки при совместимом контракте БСП.",
-	changes:'1.0.0: первая версия.',
+	changes:'1.1.0 — переход на API 3.',
 	category:'performance',defaultSeverity:'warning',sourceKinds:['bsl','form'],requires:['analyzeBslFlow','checkCancellation'],
 	references:[{title:'Стандарт 1С №496',url:'https://its.1c.ru/db/content/v8std/src/300/300/i8100496.htm',points:['1']}],
 	documentation:'Проверяются самостоятельные последовательные присваивания в доказанном серверном контексте вне циклов и защищённых тел Попытка. Сигнатуры обеих функций берутся из конфигурации. Права и язык должны совпасть; строка с именем предопределённого элемента не считается ссылкой. Автоматической замены нет.',

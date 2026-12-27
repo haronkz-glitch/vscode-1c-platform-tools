@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { layoutFixture } from './layoutFixture';
 import { buildStatementLayout } from '../../features/codeStyle/analysis/bsl/statementLayout';
 
 const analyze = (text: string) => analyzeBsl({ uri: 'file:///Layout.bsl', version: '1', text }, { isCancellationRequested: false });
@@ -19,6 +20,218 @@ function range(line: number, start: number, end: number, lastLine = line) {
 }
 
 suite('Code Style: подтверждённая разметка BSL внутри методов (#109)', () => {
+	test('#124: границы тел, параметры, области, позиции UTF-16 и комментарии через Async', async () => {
+		const snapshot = { uri: 'file:///Module.bsl', version: 'v', text: [
+			'#Region Outer', '#Region', 'X = "//"; //😀', '//  Docs', '&AtClient',
+			'Async Procedure Test(Val A, B = F(1, 2)) Export', 'Try', '', 'Except', 'EndTry;', 'EndProcedure',
+			'#EndRegion', 'Procedure Next() X = 1; EndProcedure', '#EndRegion',
+		].join('\n') };
+		const project = layoutFixture(snapshot);
+		const spacing = await project({ section: 'bodySpacing' });
+		assert.ok(spacing.status === 'ready' && spacing.section === 'bodySpacing');
+		assert.deepEqual(spacing.records.map(r => [r.kind, r.boundaryText, r.nonBlankLines, r.blankAfterHeader, r.blankBeforeBoundary]),
+			[['procedure', 'EndProcedure', 3, false, false], ['try', 'Except', 0, true, true]]);
+		assert.deepEqual(spacing.records[1].boundaryRange, range(8, 0, 6));
+		const methods = await project({ section: 'methods' });
+		assert.ok(methods.status === 'ready' && methods.section === 'methods');
+		assert.deepEqual(methods.records.map(r => [r.name, r.regions, r.parameters, r.exported, r.nonBlankLines]),
+			[['Test', ['Outer', ''], ['A', 'B'], true, 3], ['Next', ['Outer'], [], false, 1]]);
+		assert.deepEqual(methods.records[0].comment, { rows: [{ text: 'Docs', indent: 2, range: range(3, 4, 8) }], misplaced: false });
+		const comments = await project({ section: 'comments' });
+		assert.ok(comments.status === 'ready' && comments.section === 'comments');
+		assert.deepEqual(comments.records, [{ range: range(2, 10, 14), length: 4 }, { range: range(3, 0, 8), length: 8 }]);
+	});
+
+	test('#124: промежутки и номера до выбора групп выравнивания', async () => {
+		const result = await layoutFixture({ uri: 'file:///Module.bsl', version: 'v', text: [
+			'\tO.A \t= F(', '    1);', 'Work();', 'O.B=2;', 'O.C=3; O.D=4;', 'O.Insert(Key, 3);',
+			'Q.SetParameter("A",\tValue);', 'Q.Insert("B", 7);',
+		].join('\n') }, 'alignment')();
+		assert.ok(result.status === 'ready' && result.section === 'alignment');
+		assert.deepEqual(result.records.map(r => [r.ordinal, r.receiver, r.kind, r.endLine]), [
+			[0, 'o', 'assignment', 1], [2, 'o', 'assignment', 3], [4, 'q', 'setParameter', 6], [5, 'q', 'insert', 7],
+		]);
+		const [point] = result.records;
+		assert.deepEqual([point.indent, point.prefixColumn, point.gap, point.pointRange], [4, 7, ' \t', range(0, 6, 7)]);
+	});
+
+	type Point = [ordinal: number, line: number, text?: string, endLine?: number];
+	async function assertPoints(lines: string[], expected: Point[]) {
+		const result = await layoutFixture({ uri: 'file:///Module.bsl', version: '1', text: lines.join('\n') }, 'alignment')();
+		assert.ok(result.status === 'ready' && result.section === 'alignment');
+		assert.deepEqual(result.records.map(r => [r.ordinal, r.pointRange, r.endLine]),
+			expected.map(([ordinal, line, text = '=', endLine = line]) => {
+				const start = lines[line].indexOf(text);
+				assert.ok(start >= 0, text);
+				return [ordinal, range(line, start, start + text.length), endLine];
+			}), lines.join('\n'));
+	}
+
+	test('ID-021-03-0009 — Разрывы групп и операторы с общими строками', async () => {
+		const before = ['O.A= 1; // Конечный комментарий', 'O.B\t= 2;'];
+		const after = ['O.A\t\t\t= 3;', 'O.LongName\t= 4;'];
+		for (const [gap, next] of [
+			['', 2], ['// Самостоятельный комментарий', 2], ['Действие();', 3],
+			['O.Insert("Ключ",Значение);', 3], ['#Область Участок', 2],
+		] as const) {
+			const end = gap.startsWith('#') ? ['#КонецОбласти'] : [];
+			const between: Point[] = gap.startsWith('O.') ? [[2, 2, 'Значение']] : [];
+			await assertPoints([...before, gap, ...after, ...end], [[0, 0], [1, 1], ...between, [next, 3], [next + 1, 4]]);
+		}
+		await assertPoints(['O.A= 1;', 'O.B= F(', '    2); O.C= 3;', 'O.D= 4;'], [[0, 0], [1, 3]]);
+		await assertPoints(['Procedure Check()', '  Goto ~Label;', '~Label:', '  O.A=1;', '  O.LongName\t=2;', 'EndProcedure'],
+			[[1, 3], [2, 4]]);
+	});
+
+	test('ID-021-03-0010 — Комментарии, литералы, условия и продолжения выражений', async () => {
+		await assertPoints([
+			'// O.A= 1;',
+			'// O.B= 2;',
+			'Запрос.Текст\t\t= "ВЫБРАТЬ ""O.A = 1;"" КАК Поле',
+			'|O.A = 1;',
+			'|O.B = 2;";',
+			'Запрос.Количество\t= 2;',
+			'Локальная =',
+			'    O.A = 1;',
+			'    O.B= 2;',
+			'If O.A = 1 Then',
+			'O.B= 2;',
+			'EndIf;',
+			'O.A= 1; O.B= 2;',
+			'If Ready Then O.A= 1;',
+			'O.B= 2;',
+			'EndIf;',
+			'O.A\t= 1;',
+			'O.B\t= 2;',
+			'O.C = 3',
+		], [[0, 2, '=', 4], [1, 5], [3, 8], [4, 10], [5, 14], [6, 16], [7, 17]]);
+		for (const directive of [
+			['#If Client Then', '    O.A = 1;', '    O.LongProperty = 2;', '#Else',
+				'    O.A = 3;', '    O.LongProperty = 4;', '#EndIf'],
+			['#Region Expression', '    O.A = 1;', '    O.LongProperty = 2;', '#EndRegion'],
+		]) {
+			const inside: Point[] = directive.length === 7 ? [[0, 3], [1, 6]] : [[0, 3]];
+			await assertPoints(['HasValue =', ...directive, '    O.A= 5;', '    O.LongProperty\t= 6;'],
+				[...inside, [inside.length, directive.length + 1], [inside.length + 1, directive.length + 2]]);
+		}
+	});
+
+	test('ID-021-03-0019 — Перенос точки выравнивания исключает оператор и разделяет группы', async () => {
+		const scenarios = [
+			{
+				before: ['O.A\t= 1;', 'O.B\t= 2;'],
+				skipped: [['O.', '    LongProperty= 3;'], ['O.LongProperty', '= 3;']],
+				after: ['O.A\t\t\t= 4;', 'O.LongName\t= 5;'],
+			},
+			{
+				before: ['Q.SetParameter("A",\t1);', 'Q.SetParameter("B",\t2);'],
+				skipped: [['Q.SetParameter("A",', '    3);'], ['Q.SetParameter(', '    "A", 3);'], ['Q.SetParameter("A"', '    , 3);']],
+				after: ['Q.SetParameter("A",\t\t\t4);', 'Q.SetParameter("Length",\t5);'],
+			},
+			{
+				before: ['R.Insert("A",\t1);', 'R.Insert("B",\t2);'],
+				skipped: [['R.Insert("A",', '    3);']],
+				after: ['R.Insert("A",\t\t4);', 'R.Insert("Long",\t5);'],
+			},
+		];
+		for (const { before, skipped, after } of scenarios) {
+			for (const lines of skipped) {
+				const points: Point[] = before[0].startsWith('O.') ? [[0, 0], [1, 1], [3, 4], [4, 5]]
+					: [[0, 0, '1'], [1, 1, '2'], [3, 4, '4'], [4, 5, '5']];
+				await assertPoints([...before, ...lines, ...after], points);
+			}
+		}
+	});
+
+	const procedure = 'Процедура Проверка()', endProcedure = 'КонецПроцедуры';
+	const statements = ['\tДействие1();', '\tДействие2();', '\tДействие3();', '\tДействие4();'];
+	type Spacing = [header: number, endToken: string, end: number, boundary: string, count: number, after: boolean, before: boolean];
+	async function assertSpacing(lines: string[], expected: Spacing[], eol = '\n') {
+		const text = lines.join(eol);
+		const result = await layoutFixture({ uri: 'file:///Module.bsl', version: '1', text }, 'bodySpacing')();
+		assert.ok(result.status === 'ready' && result.section === 'bodySpacing');
+		function tokenAt(line: number, token: string) {
+			const character = lines[line].lastIndexOf(token);
+			assert.ok(character >= 0, token);
+			return range(line, character, character + token.length);
+		}
+		assert.deepEqual(result.records.map(r => [r.headerEndRange, r.boundaryRange, r.boundaryText,
+			r.nonBlankLines, r.blankAfterHeader, r.blankBeforeBoundary]),
+			expected.map(([header, token, end, boundary, count, after, before]) =>
+				[tokenAt(header, token), tokenAt(end, boundary), boundary, count, after, before]), text);
+	}
+
+	test('Физические строки комментария и вызова входят в длину, а разделители через комментарий не прилегают к краям', async () => {
+		await assertSpacing([
+			procedure, '\t// КонецПроцедуры', '', '\tДействие(', '\t\t1);', '', '\t// Если Условие Тогда', endProcedure,
+		], [
+			[0, ')', 7, endProcedure, 4, false, false],
+		]);
+		await assertSpacing([procedure, '\tПервое(); Второе();', '', '\t// Содержимое', ' \t', '\tТретье();', endProcedure], [[0, ')', 6, endProcedure, 3, false, false]]);
+	});
+
+	test('Продолжения строкового литерала и комментарий между ними учитываются без ложных токенов', async () => {
+		await assertSpacing([
+			procedure, '\tТекст = "КонецПроцедуры ""кавычки"" //', '\t// комментарий с кавычкой: "', ' \t',
+			'\t|', '\t|EndIf #Delete";', endProcedure,
+		], [
+			[0, ')', 6, endProcedure, 4, false, false],
+		]);
+		await assertSpacing([
+			procedure, '\tЕслиГотово = Объект.Если;', '\tТекст = "Тогда" "Except //";', "\tДатаСобытия = '20261128';",
+			endProcedure,
+		], [[0, ')', 4, endProcedure, 3, false, false]]);
+	});
+
+	test('Ключевое слово в имени метки не создаёт границу блока', async () => {
+		await assertSpacing(['Procedure Test()', '\tGoto ~EndIf;', '', '~EndIf: Action();', '', 'EndProcedure'], [
+			[0, ')', 5, 'EndProcedure', 2, false, true],
+		]);
+	});
+
+	test('Многострочные заголовки закрываются на Экспорт и Цикл, пустые строки заголовков разрешены', async () => {
+		await assertSpacing([
+			'&НаСервере', 'Асинх Процедура Проверка(', '', '\tПараметр = 1)', '\tЭкспорт', '', ...statements.slice(0, 2), endProcedure,
+		], [[4, 'Экспорт', 8, endProcedure, 2, true, false]]);
+		await assertSpacing([
+			'Для Каждого Элемент Из Получить(', '', '\tАргументы[0]) Цикл // описание', '', statements[0], 'КонецЦикла;',
+		], [[2, 'Цикл', 5, 'КонецЦикла', 1, true, false]]);
+	});
+
+	test('Экспорт переменной модуля не мешает проверке следующих методов', async () => {
+		await assertSpacing(['Перем Кэш Экспорт;', procedure, ...statements, endProcedure], [
+			[1, ')', 6, endProcedure, 4, false, false],
+		]);
+	});
+
+	test('Исходные позиции UTF-16 сохраняются с BOM, табуляцией, LF и CRLF без последнего переноса', async () => {
+		const lines = ['\uFEFF\tAsync Function Test(Text = "😀") Export // описание', '', '\tReturn Text;', ' \tEndFunction'];
+		for (const eol of ['\n', '\r\n']) {
+			await assertSpacing(lines, [[0, 'Export', 3, 'EndFunction', 1, true, false]], eol);
+		}
+	});
+
+	test('Целые блоки в альтернативах препроцессора анализируются независимо, директивы входят в длину тела', async () => {
+		await assertSpacing([
+			'#Область Пример', '#Если Клиент Тогда', '&НаКлиенте', procedure, '', statements[0], endProcedure,
+			'#ИначеЕсли Сервер Тогда', 'Function Test()', '#If Server Then', ...statements.slice(0, 2), '#EndIf', 'EndFunction',
+			'#Иначе', 'If Ready Then', statements[0], 'EndIf;', '#КонецЕсли', '#КонецОбласти',
+		], [
+			[3, ')', 6, endProcedure, 1, true, false],
+			[8, ')', 13, 'EndFunction', 4, false, false],
+			[15, 'Then', 17, 'EndIf', 1, false, false],
+		]);
+	});
+
+	test('Однострочные и смешанные тела не требуют разворачивания, соседнее тело всё равно проверяется', async () => {
+		await assertSpacing([
+			'Если Готово Тогда Первое(); КонецЕсли;', 'Если Еще Тогда Второе();', '', statements[0], '', 'КонецЕсли;',
+			'While Ready Do', '', '\tДействие(); EndDo;', 'If Ready Then // описание', '', statements[0], '', 'EndIf; // конец',
+		], [
+			[9, 'Then', 13, 'EndIf', 1, true, true],
+		]);
+	});
+
 	test('A1: завершённые команды, не строки/объявления/метки/заголовки', () => {
 		const subject = layout([
 			'Если Вне Тогда Н = "вне"; КонецЕсли;', 'Процедура Работать()', 'Если Условие Тогда',

@@ -8,9 +8,9 @@ const options = {
 };
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition<typeof options>} */
 module.exports = {
-	apiVersion: 2,
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev18',
+	apiVersion: 3,
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	execution: 'worker',
 	id: 'form-dynamic-list-ref',
 	title: 'Настройка поля „Ссылка“ динамического списка',
@@ -39,7 +39,7 @@ module.exports = {
 	],
 	documentation:
 		'Проверки относятся к сохранённой форме динамического списка. Поле данных проверяется и без визуальной таблицы. Проверка пользовательской видимости относится к общему значению, а не к правам конкретной роли. Наличие/работа печати не анализируются.',
-	changes: '1.0.0: независимые настройки проверок по секции dynamicListFields.',
+	changes: '1.1.0 — переход на API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext<typeof options>} ctx */
 	async check(ctx) {
 		const {

@@ -1088,7 +1088,6 @@ suite('Code Style: динамическое управление правила�
 		data.send = message => { controls.push(message.type); send(message); };
 		const add = async (ruleId: string, readFlags = false) => {
 			const definition = rule(ruleId, {
-				minPlatformToolsVersion: '0.9.40-rev9',
 				requires: readFlags ? ['readCommonModuleFlags'] : [],
 				check: () => assert.fail('Ожидалось назначение вычислителю')
 			});
@@ -1118,7 +1117,7 @@ suite('Code Style: динамическое управление правила�
 		test('#89: несохранённый XML при запуске Data, источник отключён=' + disabled, async () => {
 			await openFixture(true);
 			const ruleId = 'dirty-xml';
-			const definition = rule(ruleId, { minPlatformToolsVersion: '0.9.40-rev9',
+			const definition = rule(ruleId, {
 				requires: ['readCommonModuleFlags'], check: () => assert.fail('Ожидалось назначение вычислителю') });
 			const script = `module.exports = { ...${JSON.stringify(definition)},
 				async check(ctx) { await ctx.readCommonModuleFlags(); return []; } };`;
@@ -1175,7 +1174,7 @@ suite('Code Style: динамическое управление правила�
 		const other = projectSource.fileUri(await a.write('Location.txt'));
 		let mode: 'first' | 'moved' | 'empty' | 'malformed' | 'skipped' = 'first';
 		service.addUserRules([rule(id, { check: async ctx => {
-			if (mode === 'skipped') { await ctx.analyzeBsl(); return { status: 'skipped' }; }
+			if (mode === 'skipped') { await ctx.analyzeQuerySyntax(); return { status: 'skipped' }; }
 			if (mode === 'empty') { return []; }
 			return [finding(mode === 'first' ? other : ctx.target.uri, mode === 'malformed' ? '' : mode)];
 		} }), rule('neighbor', { check: ctx => [finding(ctx.target.uri, 'Соседнее')] })]);

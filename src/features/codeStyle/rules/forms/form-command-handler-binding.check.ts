@@ -14,7 +14,7 @@ function missingMessage(f: FormBindingFact): string {
 	return `${owner}${f.eventName ? ', событие «' + f.eventName + '»' : ''}: не найдена процедура «${f.reference}».`;
 }
 export const formCommandHandlerBindingRule: RuleDefinition = {
-	apiVersion: 2,
+	apiVersion: 3,
 	version: '1.0.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
 	id: 'form-command-handler-binding',

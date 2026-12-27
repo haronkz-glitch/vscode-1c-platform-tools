@@ -119,7 +119,7 @@ suite('Code Style: метаданные', () => {
 	let h: Awaited<ReturnType<typeof isolatedProvider>>;
 	setup(async () => { e = await environment(); h = await isolatedProvider(e); await e.write('CommonModules/Test.xml', '<object/>'); });
 	teardown(async () => { h?.provider.reads.dispose(); await e.cleanup(); });
-	test('API 2: Локальный стенд и Worker подтверждают отсутствие и общий список только фактическим читателям', async function () {
+	test('API 3: Локальный стенд и Worker подтверждают отсутствие и общий список только фактическим читателям', async function () {
 		this.timeout(15000);
 		const pool = new WorkerPool(fixturePath('..', '..', '..', 'out/codeStyle/worker.js'), 1);
 		const uri = identity.canonicalFileUri(projects.fileUri(path.join(e.dir, 'Catalogs', 'Cars.xml')));
@@ -130,7 +130,7 @@ suite('Code Style: метаданные', () => {
 			['another', "await metadata.list('Document'); return [];"],
 		];
 		const scripts = await Promise.all(definitions.map(async ([id, body]) => {
-			const definition = rule(id, { requires: ['metadata.list', 'readRelated'], minPlatformToolsVersion: '0.9.40-rev9' });
+			const definition = rule(id, { requires: ['metadata.list', 'readRelated'] });
 			const file = await e.write(id + '.cjs', `module.exports = { ...${JSON.stringify(definition)},
 				async check({ metadata, readRelated }) {
 					const list = async () => {
@@ -209,7 +209,7 @@ suite('Code Style: метаданные', () => {
 			send(message);
 		};
 		const rules = ['mixed', 'modules', 'empty', 'copy'].map(id => rule(id, {
-			requires: ['metadata.list', 'readRelated'], minPlatformToolsVersion: '0.9.40-rev9',
+			requires: ['metadata.list', 'readRelated'],
 		}));
 		const bindings = new Map<string, import('../../features/codeStyle/core/requests/targetData').RuleBinding>();
 		for (const definition of rules) {
@@ -792,7 +792,7 @@ suite('Code Style: метаданные', () => {
 	test('Запрос общего анализа BSL для метаданных возвращает unsupportedSource без чтения', async () => {
 		const [target] = (await h.provider.enumerate(e.project, {}, token)).targets;
 		const definition = rule('test-a', { sourceKinds: ['metadata'], check: async ctx => {
-			await ctx.analyzeBsl();
+			await ctx.analyzeQuerySyntax();
 			return [];
 		} });
 		const { pairs } = await callbackEngine().checkTarget(e.project, target, h.provider, [definition],

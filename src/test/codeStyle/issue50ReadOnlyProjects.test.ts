@@ -54,7 +54,7 @@ suite('Code Style #50: чтение реальных выгрузок', () => {
 							const result = await analyzeQuerySemantics({ metadata: true });
 							if (result.status === 'skipped') { return { status: 'skipped' }; }
 							totals.packages += result.packages.length;
-							totals.skippedPackages += result.model.skippedPackages.length;
+							totals.skippedPackages += result.skippedPackages.length;
 							for (const pkg of result.packages) {
 								totals.accesses += pkg.memberAccesses.length;
 								totals.knownAccesses += pkg.memberAccesses.filter(access => access.coverage.presenceComplete).length;
@@ -79,7 +79,7 @@ suite('Code Style #50: чтение реальных выгрузок', () => {
 						const result = await engine.checkTarget(project, target, bsl, [consumer, definition], settings, token, () => 0);
 						assert.deepEqual(result.pairs.map(pair => pair.ruleId).sort(), [consumer.id, definition.id].sort(), sample.label);
 						for (const pair of result.pairs) {
-							assert.ok(['completed', 'skipped'].includes(pair.status), `${sample.label}: ${pair.error?.code}`);
+							assert.ok(['completed', 'skipped'].includes(pair.status), `${sample.label}: ${pair.error?.code} ${pair.error?.message}`);
 							if (pair.ruleId === definition.id) { totals.findings += pair.issues.length; }
 						}
 						totals.targets++;

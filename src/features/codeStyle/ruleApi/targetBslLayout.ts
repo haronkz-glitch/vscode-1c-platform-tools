@@ -1,6 +1,9 @@
-import type { BslAnalysisResult } from '../analysis/bsl/types';
+import { bodySpacing } from '../analysis/bsl/bodySpacing';
+import { commentPositions, methodLayout } from '../analysis/bsl/methodLayout';
+import { alignment } from '../analysis/bsl/alignment';
+import type { BslAnalysisResult, BslModel } from '../analysis/bsl/types';
 import { buildStatementLayout } from '../analysis/bsl/statementLayout';
-import { querySyntaxNodes } from '../analysis/sdbl/syntax/querySyntaxNodes';
+import { querySyntaxFacts } from '../analysis/sdbl/syntax/querySyntaxFacts';
 import type { QueryAnalysisResult } from '../analysis/sdbl/syntax/types';
 import type { BslLayoutBlocksResult, BslLayoutQueriesResult, BslLayoutQuery, BslLayoutResult, BslLayoutSelection } from '../contracts/bslLayout';
 import { freezeSnapshot } from '../core/freezeSnapshot';
@@ -8,11 +11,14 @@ import { freezeSnapshot } from '../core/freezeSnapshot';
 export function normalizeBslLayoutSelection(value: unknown): BslLayoutSelection {
 	if (!value || typeof value !== 'object' || Array.isArray(value) ||
 		!Object.hasOwn(value, 'section') || Reflect.ownKeys(value).length !== 1) {
-		throw new TypeError('Ожидается { section: "blocks" | "queries" }.');
+		throw new TypeError('Ожидается единственное поле section для BSL layout.');
 	}
 	const { section } = value as { section: unknown };
-	if (section !== 'blocks' && section !== 'queries') { throw new TypeError('Неизвестная секция BSL layout.'); }
-	return { section };
+	switch (section) {
+		case 'blocks': case 'queries': case 'bodySpacing': case 'methods': case 'comments': case 'alignment':
+			return { section };
+		default: throw new TypeError('Неизвестная секция BSL layout.');
+	}
 }
 
 type BslReader = () => Promise<BslAnalysisResult>;
@@ -21,7 +27,25 @@ type QueryReader = () => Promise<QueryAnalysisResult>;
 /** The readers, index and results belong to one target assignment, never to an individual rule. */
 export function targetBslLayout(check: () => void) {
 	let sharedIndex: ReturnType<typeof buildStatementLayout> | undefined;
-	const indexFor = (model: import('../analysis/bsl/types').BslModel) => sharedIndex ??= buildStatementLayout(model,check);
+	const indexFor = (model: BslModel) => sharedIndex ??= buildStatementLayout(model,check);
+	let comments: ReturnType<typeof commentPositions> | undefined;
+	const lightweight = new Map<string, BslLayoutResult>();
+	function collect(section: Exclude<BslLayoutSelection['section'], 'blocks' | 'queries'>, model: BslModel): BslLayoutResult {
+		const base = { status: 'ready' as const, uri: model.uri, sourceVersion: model.sourceVersion };
+		switch (section) {
+			case 'bodySpacing': return { ...base, section, records: bodySpacing(model, check) };
+			case 'alignment': return { ...base, section, records: alignment(model, check) };
+			case 'methods': return { ...base, section, records: methodLayout(model, comments ??= commentPositions(model, check), check) };
+			case 'comments': {
+				const records = [];
+				for (const { text, range } of (comments ??= commentPositions(model, check)).values()) {
+					check();
+					records.push({ range, length: text.length });
+				}
+				return { ...base, section, records };
+			}
+		}
+	}
 	const prepare = async (read: BslReader) => {
 		const bsl = await read();
 		check();
@@ -35,6 +59,17 @@ export function targetBslLayout(check: () => void) {
 
 	const project = (selection: BslLayoutSelection, readBsl: BslReader, readQueries: QueryReader): Promise<BslLayoutResult> => {
 		check();
+		const { section } = selection;
+		if (section !== 'blocks' && section !== 'queries') {
+			return readBsl().then(bsl => {
+				check();
+				const cached = lightweight.get(section);
+				if (cached) { return cached; }
+				const result = freezeSnapshot(bsl.status === 'skipped' ? { ...bsl, section } : collect(section, bsl.model));
+				lightweight.set(section, result);
+				return result;
+			});
+		}
 		prepared ??= prepare(readBsl);
 		if (selection.section === 'blocks') {
 			return blocks ??= prepared.then((layout): BslLayoutBlocksResult => {
@@ -55,12 +90,7 @@ export function targetBslLayout(check: () => void) {
 				check();
 				const statement = layout.index.statementFor(pkg.range);
 				if (!statement) { continue; }
-				let sourceCount = 0;
-				for (const node of querySyntaxNodes(pkg)) {
-					check();
-					if (node.kind === 'table' || node.kind === 'virtual-table' ||
-						(node.kind === 'parameter' && Object.hasOwn(node, 'parameter'))) { sourceCount++; }
-				}
+				const { sourceCount } = querySyntaxFacts(pkg, check).syntax;
 				records.push({ literalRange: pkg.range, statementRange: statement.range,
 					statementAnchor: statement.anchor, comments: statement.comments, sourceCount });
 			}

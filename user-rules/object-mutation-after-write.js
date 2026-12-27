@@ -23,11 +23,11 @@ function selected(r,owner) {
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion:2, id:"object-mutation-after-write", version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev19',
+	apiVersion:3, id:"object-mutation-after-write", version:'1.1.0', minPlatformToolsVersion:'0.9.40-rev23',
 	execution:'worker', defaultEnabled:true, showSuccessBadge:false, area:'bsl',
 	title:"Изменение сохраняемых данных в ПриЗаписи",
 	description:"Находит изменение собственных сохраняемых полей и табличных частей документа или справочника после записи.",
-	changes:'1.0.0: первая версия.',
+	changes:'1.1.0 — переход на API 3.',
 	category:'style',defaultSeverity:'error',sourceKinds:['bsl'],requires:['analyzeBslFlow','metadata.owner','metadata.members','checkCancellation'],
 	references:[{title:'Стандарт 1С №465',url:'https://its.1c.ru/db/content/v8std/src/200/400/i8100465.htm',points:['1']}],
 	documentation:'Проверяется ПриЗаписи модуля собственного объекта справочника или документа. Связанные объекты, движения, дополнительные свойства и произвольные методы не проверяются. Окончание транзакции не предполагается.',

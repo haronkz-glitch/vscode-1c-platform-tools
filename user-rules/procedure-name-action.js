@@ -3,9 +3,9 @@
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion: 2,
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev18',
+	apiVersion: 3,
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	execution: 'worker',
 	id: 'procedure-name-action',
 	title: 'Имя вспомогательной процедуры должно обозначать действие',
@@ -21,7 +21,7 @@ module.exports = {
 		{ title: 'Стандарт 1С №647 «Имена процедур и функций»', url: 'https://its.1c.ru/db/content/v8std/src/400/100/i8100647.htm', points: ['5'] },
 	],
 	documentation: 'Проверяет неэкспортные процедуры в служебной области общего модуля. Условные объявления, аннотации и возможные строковые привязки исключены. Словарь должен подтвердить единственную часть речи — существительное без специальных прочтений. Неизвестные и неоднозначные слова, функции и нестандартные имена пропускаются. Автоматически имена не меняются.',
-	changes: '1.0.0: первая проверка по общим фактам имён BSL и словаря.',
+	changes: '1.1.0 — переход на API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} context */
 	async check(context) {
 		context.checkCancellation();

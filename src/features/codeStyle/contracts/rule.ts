@@ -1,15 +1,13 @@
 import type { BslExportsResult, BslExportsSelection } from './bslExports';
-import type { BslFlowResult, BslFlowSelection } from './bslFlow';
-import type { BslCallsResult, BslCallsSelection } from './bslCalls';
-import type { BslLayoutBlocksResult, BslLayoutQueriesResult, BslLayoutResult, BslLayoutSelection } from './bslLayout';
+import type { BslFlowResult, BslFlowSelection, BslMemberAccessesResult } from './bslFlow';
+import type { BslCallsResult, BslCallsSelection, BslCallSyntaxResult, BslCallSyntaxSelection, BslModuleInfo, CommonModuleFlags } from './bslCalls';
+import type { BslLayoutResult, BslLayoutSelection } from './bslLayout';
 import type { BslNamesSelection, BslNamesResult, WordsAnalysisResult } from './bslNames';
 import type { FormSelection, FormAnalysisResult } from './form';
 import type * as vscode from 'vscode';
-import type { BslAnalysisResult, BslModuleInfo, BslToken, CommonModuleFlags } from '../analysis/bsl/types';
 import type {
-	QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact,
-} from '../analysis/sdbl/semanticTypes';
-import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/syntax/types';
+	QueryExpression, QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact, QuerySyntaxResult,
+} from './query';
 import type { ConfigurationProperties, DependencySnapshot, ProjectRef, SourceKind, TargetDescriptor, TargetSnapshot } from './targets';
 import type { MetadataApi } from './metadata';
 import type { Issue, RuleArea, RuleCategory, RuleCheckResult, Severity } from './diagnostics';
@@ -44,19 +42,18 @@ export interface RuleContext {
 	checkCancellation(): void;
 	read(): Promise<TargetSnapshot>;
 	analyzeForm(selection?: FormSelection): Promise<FormAnalysisResult>;
-	analyzeBsl(): Promise<BslAnalysisResult>;
 	analyzeBslExports(selection: BslExportsSelection): Promise<BslExportsResult>;
+	analyzeBslFlow(selection: { readonly section: 'memberAccesses' }): Promise<BslMemberAccessesResult>;
 	analyzeBslFlow(selection: BslFlowSelection): Promise<BslFlowResult>;
+	analyzeBslCalls(selection: BslCallSyntaxSelection): Promise<BslCallSyntaxResult>;
 	analyzeBslCalls(selection: BslCallsSelection): Promise<BslCallsResult>;
-	analyzeBslLayout(selection: { readonly section: 'blocks' }): Promise<BslLayoutBlocksResult>;
-	analyzeBslLayout(selection: { readonly section: 'queries' }): Promise<BslLayoutQueriesResult>;
+	analyzeBslLayout<S extends BslLayoutSelection['section']>(selection: { readonly section: S }): Promise<BslLayoutResult<S>>;
 	analyzeBslLayout(selection: BslLayoutSelection): Promise<BslLayoutResult>;
 	analyzeBslNames(selection: BslNamesSelection): Promise<BslNamesResult>;
 	analyzeWords(words: readonly string[]): Promise<WordsAnalysisResult>;
 	moduleInfo(): BslModuleInfo;
 	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
-	createBranchTracker(all: number, resolveFlag: (lowerName: string) => readonly [number, number] | undefined): (directive: BslToken) => number;
-	analyzeQueries(): Promise<QueryAnalysisResult>;
+	analyzeQuerySyntax(): Promise<QuerySyntaxResult>;
 	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
 	analyzeQuerySemantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
 	analyzeQuerySemantics<F extends QuerySemanticFact>(options: { readonly facts: readonly F[] }): Promise<QueryFactsAnalysisResult<F>>;
@@ -75,13 +72,13 @@ export interface RuleReference {
 }
 export type RuleInput = 'target' | 'configuration';
 export const RULE_CONTEXT_METHODS = [
-	'read', 'readConfiguration', 'readRelated', 'analyzeForm', 'analyzeBsl', 'analyzeBslCalls', 'analyzeBslExports', 'analyzeBslNames', 'analyzeBslLayout', 'analyzeBslFlow', 'analyzeWords', 'analyzeQueries', 'analyzeQuerySemantics',
+	'read', 'readConfiguration', 'readRelated', 'analyzeForm', 'analyzeBslCalls', 'analyzeBslExports', 'analyzeBslNames', 'analyzeBslLayout', 'analyzeBslFlow', 'analyzeWords', 'analyzeQuerySyntax', 'analyzeQuerySemantics',
 	'metadata.list', 'metadata.properties', 'metadata.storageStructure', 'metadata.relations', 'metadata.owner', 'metadata.members', 'metadata.resolveType', 'metadata.resolveMember', 'metadata.resolveMembers',
-	'metadata.roleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'unwrapQueryGroups',
+	'metadata.roleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'unwrapQueryGroups',
 ] as const satisfies readonly (Exclude<keyof RuleContext, 'metadata'> | `metadata.${keyof MetadataApi}`)[];
 export type RuleContextMethod = typeof RULE_CONTEXT_METHODS[number];
 export interface RuleDefinition {
-	readonly apiVersion: 2;
+	readonly apiVersion: 3;
 	readonly version: string;
 	readonly minPlatformToolsVersion: string;
 	readonly requires: readonly RuleContextMethod[];

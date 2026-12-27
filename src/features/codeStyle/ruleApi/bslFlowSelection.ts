@@ -28,8 +28,9 @@ export function normalizeBslFlowSelection(input:unknown): BslFlowSelection {
 		const kinds = names(x.kinds,['if','for','while','try']) as ('if'|'for'|'while'|'try')[];
 		return { section,kinds,...(flag(x,'topLevel') && {topLevel:true}) };
 	}
-	if (section === 'branchTails') {
-		object(input, ['section']);
+	if (section === 'branchTails' || section === 'memberAccesses') {
+		const x = object(input, ['section']);
+		if (!Object.hasOwn(x, 'section')) { return bad(); }
 		return { section };
 	}
 	if (section === 'mutations') {
@@ -44,7 +45,8 @@ export function normalizeBslFlowSelection(input:unknown): BslFlowSelection {
 	const flags = {...(flag(x,'excludeLoops') && {excludeLoops:true as const}),...(flag(x,'excludeProtectedTryBody') && {excludeProtectedTryBody:true as const})};
 	if (!Object.hasOwn(x,'assignmentRun')) { return {section,calls,...flags}; }
 	const a = object(x.assignmentRun,['minLength','literalStringArgumentIndex','referenceArgumentIndex','minDistinctLiteralValues']);
-	function arg(k:string) { const index = integer(a[k],0); return calls.argumentIndexes?.includes(index) ? index : bad(); }
+	const { argumentIndexes } = calls;
+	function arg(k:string) { const index = integer(a[k],0); return argumentIndexes?.includes(index) ? index : bad(); }
 	if ('minDistinctLiteralValues' in a && !('literalStringArgumentIndex' in a)) { return bad(); }
 	return {section,calls,...flags,assignmentRun:{minLength:integer(a.minLength,1),
 		...('literalStringArgumentIndex' in a && {literalStringArgumentIndex:arg('literalStringArgumentIndex')}),

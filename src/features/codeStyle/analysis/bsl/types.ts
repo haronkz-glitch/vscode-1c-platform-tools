@@ -1,10 +1,11 @@
+import type { BslBodyKind } from '../../contracts/bslLayout';
 import type { RangeDto } from '../../contracts/diagnostics';
 
 export type BslAnalysisResult =
 	| { readonly status: 'ready'; readonly model: BslModel }
 	| { readonly status: 'skipped'; readonly reason: 'incomplete' | 'ambiguous-structure' | 'unsupported-preprocessor' };
 
-export type BslBodyKind = 'procedure' | 'function' | 'if' | 'elsif' | 'else' | 'for' | 'while' | 'try' | 'except';
+export type { BslBodyKind };
 export type BslKeyword = BslBodyKind | 'endprocedure' | 'endfunction' | 'then' | 'endif' | 'do' | 'enddo'
 	| 'endtry' | 'async' | 'export';
 
@@ -39,13 +40,4 @@ export interface BslModel {
 	readonly bodies: readonly BslBody[];
 }
 
-export type BslModuleInfo =
-	| { readonly kind: 'common'; readonly name: string; readonly isBase: boolean }
-	| { readonly kind: 'managedApplication' | 'ordinaryApplication' | 'session' | 'form' | 'command' | 'service' | 'other' };
-
-export interface CommonModuleFlags {
-	readonly clientManagedApplication?: boolean;
-	readonly clientOrdinaryApplication?: boolean;
-	readonly server?: boolean;
-	readonly externalConnection?: boolean;
-}
+export type { BslModuleInfo, CommonModuleFlags } from '../../contracts/bslCalls';

@@ -1,4 +1,7 @@
 import * as assert from 'node:assert';
+import { readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { comparePlatformToolsVersions, PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
@@ -22,10 +25,10 @@ suite('Code Style: реестры', () => {
 		assert.strictEqual(registry.get(first.id)?.documentation, documentation);
 		assert.strictEqual(registry.get(first.id)?.changes, changes);
 		for (const value of [[first], () => first, Object.assign(Promise.resolve(), first),
-			{ apiVersion: 2, rule: first }, { apiVersion: 2, rules: [first, second] }]) {
+			{ apiVersion: 3, rule: first }, { apiVersion: 3, rules: [first, second] }]) {
 			assert.throws(() => exportedRule(value));
 		}
-		assert.throws(() => exportedRule({ apiVersion: 1, rule: first }), /apiVersion(?=.*1)(?=.*2)/);
+		assert.throws(() => exportedRule({ apiVersion: 1, rule: first }), /apiVersion(?=.*1)(?=.*3)/);
 	});
 	test('ID-039-02-0001: отказ не запускает check и не меняет реестр или привязку', () => {
 		const registry = new RuleRegistry();
@@ -34,11 +37,11 @@ suite('Code Style: реестры', () => {
 		const binding = registry.bindingOf(existing.id);
 		let calls = 0;
 		for (const [field, values] of Object.entries({
-			apiVersion: [undefined, 1, '2'], version: [undefined, 1, '1.0.0-rev1', '0.01.0', '1.2', '1.2.3.4', '0.0.9007199254740992'],
+			apiVersion: [undefined, 1, 2, '3'], version: [undefined, 1, '1.0.0-rev1', '0.01.0', '1.2', '1.2.3.4', '0.0.9007199254740992'],
 			minPlatformToolsVersion: [undefined, 1, '0.0.0-rev0', '9007199254740991.0.0'],
 			requires: [undefined, {}, Array(1), ['read', 'read'], ['Read'], ['target'], [''], ['constructor'],
 				['metadata'], ['metadata.other'], ['metadata.list.call'], ['metadata.__proto__'],
-				['readRoleRights'], ['readMetadataProperties'], ['readMetadataRelations'], ['toString'], ['__proto__'], [Symbol('read')], ['missingA', 'missingB']],
+				['analyzeBsl'], ['createBranchTracker'], ['analyzeQueries'], ['readRoleRights'], ['readMetadataProperties'], ['readMetadataRelations'], ['toString'], ['__proto__'], [Symbol('read')], ['missingA', 'missingB']],
 			platformVersion: [null, 5, '  '], documentation: [undefined, 1, ' \n'], changes: [undefined, false, '\t'],
 			execution: ['host', 'builtin', null],
 		})) {
@@ -76,9 +79,23 @@ suite('Code Style: реестры', () => {
 	test('ID-039-07-0001: встроенные определения, включая проверки форм, доступны реестру и Worker', () => {
 		const registry = new RuleRegistry(), worker = new WorkerRules();
 		registerRules(registry);
+		assert.equal(builtinRules.length, 6);
+		const directory = fixturePath('../../../user-rules');
+		const scripts = readdirSync(directory).filter(file => file.endsWith('.js')).map(file => {
+			const { rule } = exportedRule(createRequire(__filename)(fixturePath('../../../user-rules', file)));
+			assert.equal(rule.id + '.js', file);
+			assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev23', file);
+			return rule;
+		});
+		assert.equal(scripts.length, 30);
+		registry.addUserRules(scripts);
+		for (const definition of registry.list()) {
+			assert.equal(definition.apiVersion, 3, definition.id);
+		}
 		assert.deepEqual(builtinRules.filter(definition => definition.sourceKinds.includes('form')).map(d => d.id).sort(),
 			['form-command-handler-binding', 'form-context-assignment-conflict', 'form-data-path-missing-member']);
 		for (const definition of builtinRules) {
+			assert.equal(definition.minPlatformToolsVersion, PLATFORM_TOOLS_VERSION, definition.id);
 			const binding = registry.bindingOf(definition.id);
 			assert.ok(binding?.kind === 'builtin');
 			assert.strictEqual(registry.get(definition.id), definition);

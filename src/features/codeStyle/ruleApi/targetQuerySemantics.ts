@@ -142,14 +142,16 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 	}
 	return async function semantics(ruleId: string, syntax: () => Promise<QueryAnalysisResult>, dependencies: Set<string>,
 		options?: QuerySemanticOptions): Promise<QuerySemanticAnalysisResult> {
-		const keys = options === undefined ? [] : Object.keys(options);
-		const full = options !== undefined && 'metadata' in options && options.metadata === true;
-		const requested = options !== undefined && 'facts' in options ? options.facts : undefined;
-		if (options !== undefined && (keys.length !== 1 || !full && (!Array.isArray(requested) ||
-			!Array.from(requested).every(name => QUERY_SEMANTIC_FACTS.includes(name))))) {
-			throw new Error('Некорректный набор фактов семантики запроса.');
+		if (options === undefined) { return collect(analyze(ruleId, syntax, 'base'), dependencies); }
+		const keys = options && typeof options === 'object' && !Array.isArray(options) ? Reflect.ownKeys(options) : [];
+		if (keys.length === 1 && keys[0] === 'metadata' && 'metadata' in options && options.metadata === true) {
+			return collect(analyze(ruleId, syntax, 'full'), dependencies);
 		}
-		const facts = requested ? QUERY_SEMANTIC_FACTS.filter(fact => requested.includes(fact)) : [];
-		return collect(analyze(ruleId, syntax, full ? 'full' : facts.length ? facts : 'base'), dependencies);
+		const requested = keys.length === 1 && keys[0] === 'facts' && 'facts' in options ? options.facts : undefined;
+		if (!Array.isArray(requested) || !Array.from(requested).every(name => QUERY_SEMANTIC_FACTS.includes(name))) {
+			throw new TypeError('Некорректный набор фактов семантики запроса.');
+		}
+		const facts = QUERY_SEMANTIC_FACTS.filter(fact => requested.includes(fact));
+		return collect(analyze(ruleId, syntax, facts.length ? facts : 'base'), dependencies);
 	};
 }

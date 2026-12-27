@@ -52,15 +52,15 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 		await saveAndObserveBsl(service, file, '\uFEFF' + source);
 		if (diagnostics().length) { await within(cleared.promise); }
 	} finally { invalidated.dispose(); }
-	const probes = ['model-probe-one', 'model-probe-two'].map(id => rule(id, { requires: ['read', 'analyzeBsl'] }));
+	const probes = ['model-probe-one', 'model-probe-two'].map(id => rule(id, { requires: ['read', 'analyzeBslLayout'] }));
 	const bindings = await Promise.all(probes.map(async (probe, index) => [probe.id, await bindRule(probe, `
 		const assert = require('node:assert/strict');
 		const key = Symbol.for('test.bslBatch.model');
 		const snapshot = await ctx.read();
 		assert.equal(await ctx.read(), snapshot);
-		const model = await ctx.analyzeBsl();
+		const model = await ctx.analyzeBslLayout({ section: 'comments' });
 		assert.equal(model.status, 'ready');
-		assert.equal(await ctx.analyzeBsl(), model);
+		assert.equal(await ctx.analyzeBslLayout({ section: 'comments' }), model);
 		assert.ok(Object.isFrozen(model));
 		${index === 0 ? 'globalThis[key] = model;' : 'assert.equal(globalThis[key], model); delete globalThis[key];'}
 		return [];

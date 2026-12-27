@@ -16,7 +16,7 @@ const incomplete = { key: 'inventory', reason: 'Нет данных' };
 
 suite('Code Style: right-subordinate-register-update', () => {
 	test('Манифест и настройки', () => {
-		assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.2.0', '0.9.40-rev9']);
+		assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.3.0', '0.9.40-rev23']);
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual(script.requires, ['metadata.roleRights', 'metadata.relations', 'metadata.properties', 'checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'warning', true]);

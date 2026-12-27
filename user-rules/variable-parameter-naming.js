@@ -91,9 +91,9 @@ const toggle = title => /** @type {const} */ ({ type: 'boolean', default: true, 
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion: 2,
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev18',
+	apiVersion: 3,
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	execution: 'worker',
 	id: 'variable-parameter-naming',
 	title: 'Имена переменных и параметров',
@@ -117,7 +117,7 @@ module.exports = {
 		checkRhsNameContract: toggle('Тип в имени и правая часть присваивания'),
 	},
 	documentation: 'Четыре независимые проверки включены по умолчанию. Формальные параметры и переменные отмечаются при объявлении, неявные имена общих модулей — на первом присваивании или заголовке цикла. Для короткого подтверждённого итератора длиной 1–2 символа регистр и длина не проверяются; начальное подчёркивание проверяется независимо. Четвёртая галочка проверяет проектное соглашение об именах, а не фактические типы: только явно обозначенная семья имени и известная форма RHS. Неизвестные формы, поля, неоднозначные привязки и параметры перехватов пропускаются. Автоматического переименования нет.',
-	changes: '1.0.0: первая проверка по общим лексическим фактам имён BSL.',
+	changes: '1.1.0 — переход на API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} context */
 	async check(context) {
 		context.checkCancellation();

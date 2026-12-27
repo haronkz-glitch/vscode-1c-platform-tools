@@ -41,10 +41,10 @@ function operands(pkg) {
 }
 
 module.exports = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'test-issue50-consumer',
 	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev8',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	title: 'Потребитель фактов Code Style',
 	description: 'Проверка публичного контракта',
 	documentation: 'Тестовые данные',
@@ -54,21 +54,24 @@ module.exports = {
 	defaultEnabled: true,
 	defaultSeverity: 'warning',
 	sourceKinds: ['bsl'],
-	requires: ['metadata.owner', 'metadata.members', 'metadata.list', 'analyzeQueries', 'analyzeQuerySemantics', 'checkCancellation'],
+	requires: ['metadata.owner', 'metadata.members', 'metadata.list', 'analyzeQuerySyntax', 'analyzeQuerySemantics', 'checkCancellation'],
 	async check(context) {
 		const { probe, expected } = context.settings.options;
 		if (probe === 'stored') {
 			assert.deepEqual(await storedStrings(context), [['Организация', 30]]);
 			return [];
 		}
-		const queries = await context.analyzeQueries();
+		const queries = await context.analyzeQuerySyntax();
 		const first = await context.analyzeQuerySemantics({ metadata: true });
 		const cached = await context.analyzeQuerySemantics({ metadata: true });
 		const plain = await context.analyzeQuerySemantics();
 		assert.equal(first.status, 'ready');
 		assert.strictEqual(first, cached);
-		assert.strictEqual(first.model, queries.model);
-		assert.strictEqual(plain.model, queries.model);
+		for (const result of [first, plain]) {
+			assert.equal(Object.hasOwn(result, 'model'), false);
+			assert.equal(Object.hasOwn(result.packages[0], 'package'), false);
+			assert.strictEqual(result.packages[0].range, queries.packages[0].range);
+		}
 		assert.equal(plain.metadataMode, undefined);
 		assert.ok(Object.isFrozen(first.packages));
 		const [pkg] = first.packages;

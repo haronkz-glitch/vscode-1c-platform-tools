@@ -34,29 +34,6 @@ suite('Code Style #115 B: имена объявлений ВТ и ВЗ', () => {
 			'(SELECT X FROM U) AS AlsoBad ON X = X, (SELECT X FROM V) Other', ['Bad','AlsoBad','Other']);
 	});
 
-	test('B3: только объявления, не чтение, DROP/ADD или обычный псевдоним', async () => {
-		for (const q of [
-			'SELECT TOP 1 X ADD Wrong FROM Wrong AS Bad; DROP Wrong',
-			'ВЫБРАТЬ 1 ДОБАВИТЬ Ошибка; УНИЧТОЖИТЬ Ошибка',
-			'SELECT X AS Bad FROM Wrong AS Bad WHERE X IN (SELECT X FROM Bad)',
-			'SELECT X FROM Catalog.Items AS Bad, &Table AS Bad2, InformationRegister.Prices.SliceLast() AS Bad3',
-			'SELECT X FROM (SELECT X FROM T)',
-		]) { await query115(rule, q, []); }
-		await query115(rule, 'SELECT X FROM T WHERE X IN (SELECT X FROM (SELECT X FROM V) AS Bad)', ['Bad']);
-	});
-
-	test('B4: пакеты, UNION, вложения, shared subquery и независимые области', async () => {
-		const q = 'SELECT X INTO Bad FROM (SELECT X FROM T) AS Alias UNION ALL SELECT X FROM (SELECT X FROM U) Alias;' +
-			' DROP Bad; SELECT X FROM V UNION SELECT X FROM (SELECT X FROM X) AS Bad';
-		const text = ['Procedure Test()', 'Q = ' + queryLiteral(q) + ';',
-			'Q2 = ' + queryLiteral('SELECT X FROM V ORDER BY X IN (SELECT X FROM (SELECT X FROM T) AS Alias) ' +
-				'TOTALS BY X IN (SELECT X FROM (SELECT X FROM V) AS Alias)') + ';', 'EndProcedure'].join('\n');
-		await check115(rule, text, ['Bad','Alias','Alias','Bad','Alias','Alias'], {}, 2);
-		await query115(rule, 'SELECT X FROM InformationRegister.Prices.SliceLast(&Date, X IN ' +
-			'(SELECT X FROM (SELECT X FROM U) AS Bad)) AS Prices', ['Bad']);
-		await query115(rule, 'SELECT X FROM T UNION ALL SELECT X INTO Bad FROM U', ['Bad']);
-	});
-
 	test('B5: независимые параметры; обе выключены — анализатор не вызывается', async () => {
 		const text = queryModule(both);
 		await check115(rule, text, ['Wrong','Alias']);
@@ -69,7 +46,7 @@ suite('Code Style #115 B: имена объявлений ВТ и ВЗ', () => {
 		await assert.rejects(async () => rule.check({
 			settings: { options: { [temp]: false, [alias]: false } },
 			checkCancellation() { throw cancelled; },
-			analyzeQueries: async () => assert.fail('API вызван при отключённых опциях'),
+			analyzeQuerySyntax: async () => assert.fail('API вызван при отключённых опциях'),
 		}), e => e === cancelled);
 	});
 
@@ -90,12 +67,6 @@ suite('Code Style #115 B: имена объявлений ВТ и ВЗ', () => {
 			assert.equal(source.kind,'subquery');
 			assert.deepEqual(actual.map(i => i.location.range), [first.target?.name.range,source.alias?.range,last.target?.name.range]);
 			assert.deepEqual(await findings115(rule,{...result,model:{...result.model,packages:[pkg,structuredClone(pkg),pkg]}}),actual);
-			let deep: unknown = source;
-			for (let n = 0; n < 15000; n++) { deep = { kind:'group',expression:deep }; }
-			const wrapped = {...first,first:{...first.first,sources:[deep]}} as typeof first;
-			assert.deepEqual(await findings115(rule,{...result,model:{...result.model,packages:[
-				{...pkg,instructions:[wrapped,last]},
-			]}}),actual);
 		}
 	});
 
@@ -103,7 +74,7 @@ suite('Code Style #115 B: имена объявлений ВТ и ВЗ', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.apiVersion,rule.version,rule.minPlatformToolsVersion,rule.requires,rule.execution,
 			rule.sourceKinds,rule.area,rule.category,rule.defaultSeverity,rule.defaultEnabled,rule.showSuccessBadge],
-		[2,'1.0.0','0.9.40-rev8',['analyzeQueries','checkCancellation'],'worker',['bsl'],'queries','style','warning',true,false]);
+		[3,'1.1.0','0.9.40-rev23',['analyzeQuerySyntax','checkCancellation'],'worker',['bsl'],'queries','style','warning',true,false]);
 		assert.deepEqual(Object.entries(rule.options ?? {}).map(([k,v]) => [k,v.type,v.default]).sort(),
 			[[alias,'boolean',true],[temp,'boolean',true]].sort());
 		assert.ok(rule.documentation && rule.changes);

@@ -75,7 +75,7 @@ suite('Code Style: right-related-role-consistency', () => {
 	test('Манифест и применимость к старшим ролям', () => {
 		assert.equal(exportedRule(script, file).execution, 'worker');
 		assert.deepEqual([script.id, script.title, script.version, script.minPlatformToolsVersion, script.apiVersion],
-			['right-related-role-consistency', 'Согласованность прав связанных ролей', '1.1.2', '0.9.40-rev9', 2]);
+			['right-related-role-consistency', 'Согласованность прав связанных ролей', '1.2.0', '0.9.40-rev23', 3]);
 		assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled], ['rights', 'security', 'error', true]);
 		assert.deepEqual(script.requires, ['metadata.list', 'metadata.roleRights', 'checkCancellation']);
 		assert.deepEqual(script.sourceKinds, ['metadata']);

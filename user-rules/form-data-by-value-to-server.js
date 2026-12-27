@@ -11,9 +11,9 @@ const types = new Set([
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion: 2,
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev18',
+	apiVersion: 3,
+	version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	execution: 'worker',
 	id: 'form-data-by-value-to-server',
 	title: 'Передача данных формы по значению на сервер',
@@ -33,7 +33,7 @@ module.exports = {
 	],
 	documentation:
 		'Проверяется сохранённый модуль формы. Один вызов даёт не более одного замечания, на первом аргументе с подтверждённым типом данных формы. Скалярные значения и вызовы с контекстом не отмечаются.',
-	changes: '1.0.0: проверка по общей секции callArguments.',
+	changes: '1.1.0 — переход на API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} ctx */
 	async check(ctx) {
 		ctx.checkCancellation();

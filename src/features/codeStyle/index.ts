@@ -9,8 +9,11 @@ export type {
 } from './core/types';
 export type { BslModuleInfo, CommonModuleFlags } from './analysis/bsl/types';
 export type {
-	QuerySemanticAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticPackage, QueryTempTableState, QueryColumnDetail, QueryColumns,
-	QueryNameCandidate, QueryNameProblem, QueryNameSection,
+	QuerySyntaxResult, QuerySyntaxPackage, QueryPackageSkip, QueryIdentifier, QuerySemanticAnalysisResult,
+	QueryMetadataAnalysisResult, QuerySemanticPackage, QueryFactsAnalysisResult, QuerySemanticFact,
+} from './contracts/query';
+export type {
+	QueryTempTableState, QueryColumnDetail, QueryColumns, QueryNameCandidate, QueryNameProblem, QueryNameSection,
 } from './analysis/sdbl/semanticTypes';
 export type {
 	QueryCondition, QueryConditionOperand, QueryFieldBinding, QueryMembership, QueryMembershipPair,

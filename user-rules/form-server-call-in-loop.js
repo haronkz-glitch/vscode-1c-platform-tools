@@ -3,8 +3,8 @@
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion: 2, id: 'form-server-call-in-loop', version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev19',
+	apiVersion: 3, id: 'form-server-call-in-loop', version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	execution: 'worker', requires: ['analyzeBslCalls', 'checkCancellation'],
 	title: 'Серверные вызовы в клиентском цикле',
 	description: 'Находит прямой вызов серверного метода из повторяемой части цикла в клиентском методе управляемой формы.',
@@ -15,7 +15,7 @@ module.exports = {
 		+ 'Важен сам повтор вызова, даже без параметров или с одной ссылкой. Контекстные и внеконтекстные методы проверяются одинаково. '
 		+ 'Если это допускает логика, соберите данные до обращения к серверу и передайте их одним пакетом. '
 		+ 'Правило не измеряет число сетевых обменов и не меняет код.',
-	changes: '1.0.0: первая версия.',
+	changes: '1.1.0 — переход на API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} ctx */
 	async check(ctx) {
 		ctx.checkCancellation();

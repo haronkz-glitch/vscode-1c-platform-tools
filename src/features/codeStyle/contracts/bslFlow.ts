@@ -1,5 +1,5 @@
 import type { BslCallFact, BslCallsSelection, BslExportFact } from './bslCalls';
-import type { IssueLocation, RangeDto } from './diagnostics';
+import type { IssueLocation, RangeDto, UncheckedReason } from './diagnostics';
 
 export type BslFlowSelection =
     | BslLocalPatternsSelection
@@ -15,10 +15,12 @@ export type BslFlowSelection =
     | {readonly section:'mutations'; readonly methodNames:readonly string[];
        readonly methodCalledNames?:readonly string[];
        readonly rowSourceMethodNames?:readonly string[]}
+    | {readonly section:'memberAccesses'}
     | {readonly section:'branchTails'}
     | {readonly section:'controlFlow'; readonly kinds:readonly ('if'|'for'|'while'|'try')[];
        readonly topLevel?:true};
-export type BslFlowSkipped = {readonly status:'skipped'; readonly section:BslFlowSelection['section'];
+export type BslFlowSkipped<S extends BslFlowSelection['section'] = BslFlowSelection['section']> = {
+    readonly status:'skipped'; readonly section:S;
     readonly reason:'not-applicable'|'incomplete'|'ambiguous-structure'|'unsupported-preprocessor'|'worker-required'};
 
 export interface FlowCall extends BslCallFact {
@@ -149,8 +151,17 @@ export type BslLocalPatternFact =
           readonly onlyCountRead?:true}[]})
   | (LocalPatternBase & {readonly kind:'if';readonly operation:BslSimpleIf});
 
+export interface BslMemberAccess {
+	readonly range: RangeDto;
+	readonly receiverText: string;
+	readonly name: string;
+	readonly access: 'read' | 'write';
+}
+
 type FlowReady<S extends string, T> = { readonly status:'ready'; readonly section:S; readonly uri:string; readonly sourceVersion:string; readonly records: readonly T[] };
-export type BslFlowResult = BslFlowSkipped
+type MemberAccessesReady = FlowReady<'memberAccesses', BslMemberAccess> & { readonly incomplete: readonly UncheckedReason[] };
+export type BslMemberAccessesResult = BslFlowSkipped<'memberAccesses'> | MemberAccessesReady;
+export type BslFlowResult = BslFlowSkipped | MemberAccessesReady
 	| (FlowReady<'calls', FlowCall> & {readonly complete:boolean; readonly providers: readonly {readonly name:string;readonly exports: readonly FlowProviderExport[]}[]})
 	| FlowReady<'mutations', BslMutationFact> | FlowReady<'controlFlow', BslControlFlowFact>
 	| FlowReady<'branchTails', BslBranchTailFact>

@@ -28,8 +28,11 @@ export type QueryMetadataAnalysisResult =
 			readonly selects: readonly QuerySelectFact[] })[] }
 	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
 
-export interface QuerySemanticPackage {
+export interface QuerySemanticPackage extends QueryPackageFacts {
 	readonly package: QueryPackage;
+}
+
+export interface QueryPackageFacts {
 	readonly scopes: readonly QueryScope[];
 	readonly tempTables: readonly QueryTempTableState[];
 	readonly nameProblems?: readonly QueryNameProblem[];

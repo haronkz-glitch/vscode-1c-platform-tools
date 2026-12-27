@@ -1,4 +1,4 @@
-import { callbackEngine } from './callbackEngine';
+import { callbackEngine, localMemberRule } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -361,7 +361,7 @@ suite('Code Style #50: штатные метаданные', () => {
 			await fs.writeFile(module, 'А = Ссылка.Дата;\nБ = Ссылка.Дополнительный;');
 			const { targets: [target] } = await source.enumerate(project, { files: [fileUri(module)] }, token);
 			assert.ok(target);
-			const definition = requireFile(fixturePath('..', '..', '..', 'user-rules', 'read-attributes-by-reference.js')) as RuleDefinition;
+			const definition = localMemberRule(requireFile(fixturePath('..', '..', '..', 'user-rules', 'read-attributes-by-reference.js')));
 			const { pairs: [pair] } = await callbackEngine().checkTarget(project, target, source, [definition],
 				{ [definition.id]: effective }, token, () => 0);
 			assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);

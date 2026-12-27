@@ -172,7 +172,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const projectRules = 'codeStyle.projectRules';
 		const previous = config.inspect(scanOnSave)?.globalValue;
 		const previousRules = config.inspect(projectRules)?.globalValue;
-		const runtime = metadataRuntime(root, jar);
+		// A delayed form event in standalone can start a JAR installation and stop the shared Data reader.
+		const runtime = metadataRuntime(root, jar, folderUri('standalone').fsPath);
 		let added = false, service: CodeStyleService | undefined;
 		try {
 			await config.update(scanOnSave, true, vscode.ConfigurationTarget.Global);
@@ -1579,28 +1580,25 @@ suite('Code Style: интеграция в рабочей области VS Code
 		await verifyBlockBlankLines(await fs.readFile(file, 'utf8'));
 	}).timeout(10000);
 
-	test('ID-039-07-0002: импорт, настройки и восстановление тестового правила API 2', async () => {
-		const probe = rule('block-blank-lines', { requires: ['analyzeBsl'], prefetch: ['target'], options: { maxCompactLines: {
+	test('ID-039-07-0002: импорт, настройки и восстановление тестового правила API 3', async () => {
+		const probe = rule('block-blank-lines', { requires: ['analyzeBslLayout'], prefetch: ['target'], options: { maxCompactLines: {
 			type: 'number', title: 'Максимум непустых строк компактного блока',
 			description: 'До указанного числа непустых строк включительно пустые строки по краям тела не нужны; при большем числе обязательны.',
 			default: 3, min: 1, integer: true,
 		} } });
 		await verifyBlockBlankLines(`module.exports = { ...${JSON.stringify(probe)}, async check(ctx) {
-			const { model } = await ctx.analyzeBsl();
+			const model = await ctx.analyzeBslLayout({ section: 'bodySpacing' });
 			const limit = ctx.settings.options.maxCompactLines;
-			return model.bodies.flatMap(({ headerEnd, boundary }) => {
-				const first = headerEnd.range.end.line + 1;
-				const end = boundary.range.start.line;
-				const count = model.nonBlankPrefix[end] - model.nonBlankPrefix[first];
-				if (count <= limit || count !== end - first) { return []; }
-				return [headerEnd, boundary].map(({ range }) => ({
+			return model.records.flatMap(({ headerEndRange, boundaryRange, nonBlankLines }) => {
+				if (nonBlankLines <= limit || nonBlankLines !== boundaryRange.start.line - headerEndRange.end.line - 1) { return []; }
+				return [headerEndRange, boundaryRange].map(range => ({
 					message: 'Тестовый блок, порог — ' + limit + '.', location: { uri: model.uri, range },
 				}));
 			});
-		} };`);
+		} };`, true);
 	}).timeout(10000);
 
-	async function verifyBlockBlankLines(script: string) {
+	async function verifyBlockBlankLines(script: string, migrate = false) {
 		const folder = folderUri('standalone');
 		const projectRoot = folder.fsPath;
 		const otherRoot = folderUri('minimal-1c-project').fsPath;
@@ -1642,20 +1640,54 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(diagnostics.map(diagnostic => [diagnostic.source, diagnostic.severity, coordinates(diagnostic.range), diagnostic.message]),
 				issues.map(issue => ['1C Code Style', diagnosticSeverity, coordinates(issue.location.range), issue.message]));
 		};
+		const old = path.join(storage.directory.fsPath, 'old.cjs');
+		const oldMarker = path.join(importDir.fsPath, 'old-check');
+		const legacy = script + '\nmodule.exports.apiVersion = 2; module.exports.version = "0.9.0"; ' +
+			'module.exports.check = () => require("node:fs").writeFileSync(' + JSON.stringify(oldMarker) + ', "unexpected");';
+		const neighborRule = rule(neighbor);
+		const neighborCopy = path.join(storage.directory.fsPath, 'neighbor.cjs');
 		let service: CodeStyleService | undefined;
 		let loader: UserRuleLoader | undefined;
 		let tree: IssuesTreeProvider | undefined;
+		const failures: unknown[] = [];
 		try {
+			const neighborBinding = await bindRule(neighborRule, findingBody("'Соседнее замечание'", 8));
 			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
+			if (migrate) {
+				await fs.mkdir(storage.directory.fsPath, { recursive: true });
+				await fs.writeFile(old, legacy);
+				await fs.copyFile(neighborBinding.path, neighborCopy);
+				await cfg.update(key, {
+					[projectKeyOf(otherRoot)]: { [id]: { enabled: false, options: { maxCompactLines: 9 } } },
+				}, vscode.ConfigurationTarget.Global);
+			}
 			await listCandidates();
 			service = new CodeStyleService(context, undefined, true);
 			loader = new UserRuleLoader(storage, service);
 			assert.equal(service.listRules().some(rule => rule.id === id), false);
 			await fs.writeFile(source.fsPath, script);
-			assert.equal(createRequire(__filename)(source.fsPath).apiVersion, 2);
-			const loaded = await loader.importScript(source);
-			assert.equal(loaded.status, 'added');
+			const definition = createRequire(__filename)(source.fsPath);
+			assert.equal(definition.apiVersion, 3);
+			if (migrate) {
+				const restored = await loader.restore();
+				assert.equal(restored.loaded, 1);
+				assert.equal(restored.errors.length, 1);
+				assert.match(restored.errors[0], /old\.cjs.*block-blank-lines.*API 3/);
+				assert.equal(service.listRules().filter(r => r.id === neighbor).length, 1);
+				assert.equal(service.listRules().some(r => r.id === id), false);
+			}
+			const loaded = await loader.importScript(source, async info => {
+				assert.equal(migrate, true);
+				assert.deepEqual([info.inactive, info.ruleId, info.previousVersion, info.version], [true, id, '0.9.0', '1.0.0']);
+				return true;
+			});
+			assert.equal(loaded.status, migrate ? 'updated' : 'added');
 			assert.equal(loaded.ruleId, id);
+			if (migrate) {
+				assert.equal(service.getSettings(otherRoot)?.rules[id].enabled, false);
+				assert.deepEqual(service.getSettings(otherRoot)?.rules[id].options, { maxCompactLines: 9 });
+				assert.equal(await fs.readFile(source.fsPath, 'utf8'), script);
+			}
 			const imported = service.listRules().find(rule => rule.id === id);
 			assert.equal(imported?.origin, 'user');
 			assert.deepEqual(Object.keys(imported?.options ?? {}), ['maxCompactLines']);
@@ -1667,8 +1699,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(service.getSettings(projectRoot)?.rules[id].options, { maxCompactLines: 3 });
 			await assertIssues(service);
 
-			const neighborRule = rule(neighbor);
-			service.addUserRule(neighborRule, await bindRule(neighborRule, findingBody("'Соседнее замечание'", 8)));
+			if (!migrate) { service.addUserRule(neighborRule, neighborBinding); }
 			const other = await scan(service, otherFile, neighbor);
 			assert.equal(other.status, 'completed', JSON.stringify(other.errors));
 			const [otherIssue] = (await service.getIssues({ ruleId: neighbor })).issues;
@@ -1697,7 +1728,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 				const sub = current.onDidChangeSettings(event => { if (event.projectKey === projectKeyOf(root)) { updated.resolve(); } });
 				try {
 					await current.updateRuleSettings(root, [{ ruleId: id, patch }]);
-					await updated.promise;
+					await within(updated.promise);
 				} finally { sub.dispose(); }
 			};
 			await saveAndObserveBsl(service, file, invalid);
@@ -1714,24 +1745,32 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const changed = await scan(service);
 			assert.equal(changed.status, 'completed', JSON.stringify(changed.errors));
 			await assertIssues(service, 'hint', 2);
-			const [original] = await storage.list();
+			const [original] = (await storage.list()).filter(uri => uri.fsPath !== neighborCopy);
 			const replacement = await loader.importScript(source, async ({ ruleId, previousVersion, version }) => {
-				assert.deepEqual([ruleId, previousVersion, version], [id, '1.0.0', '1.0.0']);
+				assert.deepEqual([ruleId, previousVersion, version], [id, definition.version, definition.version]);
 				return true;
 			});
 			assert.equal(replacement.status, 'updated');
-			const copies = await storage.list();
+			const copies = (await storage.list()).filter(uri => uri.fsPath !== neighborCopy);
 			assert.equal(copies.length, 1);
 			assert.notEqual(copies[0].fsPath, original.fsPath);
 			await fs.unlink(source.fsPath);
 			tree.dispose();
 			tree = undefined;
 			loader.dispose();
-			service.dispose();
+			await service.dispose();
 
 			service = new CodeStyleService(context, undefined, true);
 			loader = new UserRuleLoader(storage, service);
-			assert.deepEqual(await loader.restore(), { loaded: 1, errors: [] });
+			assert.deepEqual(await loader.restore(), { loaded: migrate ? 2 : 1, errors: [] });
+			if (migrate) {
+				assert.equal(service.listRules().filter(r => r.id === id).length, 1);
+				assert.equal(service.listRules().filter(r => r.id === neighbor).length, 1);
+				assert.equal(service.getSettings(otherRoot)?.rules[id].enabled, false);
+				assert.equal(await fs.readFile(old + '.replacing', 'utf8'), legacy);
+				assert.deepEqual(await fs.readFile(neighborCopy), await fs.readFile(neighborBinding.path));
+				await assert.rejects(fs.stat(oldMarker), { code: 'ENOENT' });
+			}
 			assert.equal(service.listRules().find(rule => rule.id === id)?.origin, 'user');
 			assert.deepEqual(service.getSettings(projectRoot)?.rules[id].options, { maxCompactLines: 2 });
 			assert.deepEqual(service.getSettings(otherRoot)?.rules[id].options, { maxCompactLines: 10 });
@@ -1742,14 +1781,14 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal(restored.status, 'completed', JSON.stringify(restored));
 			await assertIssues(service, 'hint', 2);
 			await verifyBslBatchOperations(service, projectRoot, file, bindRule);
-		} finally {
-			tree?.dispose();
-			loader?.dispose();
-			service?.dispose();
-			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
-			await cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global);
-			await fs.rm(file.fsPath, { force: true });
-			await cleanupTestWorkspace(importDir.fsPath);
+		} catch (error) { failures.push(error); }
+		finally {
+			await finishCleanups(failures, [
+				() => tree?.dispose(), () => loader?.dispose(), () => service?.dispose(),
+				() => cfg.update(key, previous, vscode.ConfigurationTarget.Global),
+				() => cfg.update('codeStyle.scanOnSave', auto, vscode.ConfigurationTarget.Global),
+				() => fs.rm(file.fsPath, { force: true }), () => cleanupTestWorkspace(importDir.fsPath),
+			]);
 		}
 	}
 

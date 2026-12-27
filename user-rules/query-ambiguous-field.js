@@ -4,10 +4,10 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'query-ambiguous-field',
-	version: '1.2.0',
-	minPlatformToolsVersion: '0.9.40-rev9',
+	version: '1.3.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	requires: ['analyzeQuerySemantics', 'checkCancellation'],
 	title: 'Неоднозначное поле в запросе',
 	description: 'Выявляет доказанную неоднозначность обращения к полю статического запроса 1С, указывает причину и возможное устранение.',
@@ -27,13 +27,14 @@ const documentation = `В статических запросах сохранё
 учтите имена результата, которые используются за пределами запроса.
 
 Для каждого места обращения выводится одно замечание с подтверждёнными трактовками.
+Для разрешения имён используются схемы таблиц проекта.
 Отсутствующее поле или недостаток сведений о схеме сами по себе замечания не вызывают.
 Динамический текст и пакеты, которые анализатор не разобрал, пропускаются.
 Дополнительных параметров и автоматического исправления нет.`;
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.2.0. Запрашивает проблемы имён и отражает обращения с недостаточными данными в сводке проверки.';
+const changes = 'Версия 1.3.0. Используется выборка проблем имён API 3 с координатами в модуле BSL.';
 //#endregion
 
 //#region Сообщения
@@ -117,7 +118,7 @@ async function check(context) {
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
-	const { uri } = result.model;
+	const { uri } = result;
 	const seen = new Set();
 	const issues = [];
 	let incomplete = false;

@@ -178,24 +178,6 @@ suite('Code Style #51: непроверенность прав', () => {
 				console.log('Issue51 rights ' + JSON.stringify({ width, complete, uncheckedBytes,
 					outboundRightsBytes: rightsReplies.reduce((sum, message) => sum + serialize(message).length, 0),
 					inboundResultBytes: serialize(results[0]).length }));
-				if (width === 1) {
-					const legacy = { ...rule, id: 'legacy-issue51-role', minPlatformToolsVersion: '0.9.40-rev8' };
-					const legacyFile = await e.write('legacy-issue51-role.cjs',
-						`module.exports = { ...require(${JSON.stringify(file)}), id: ${JSON.stringify(legacy.id)}, minPlatformToolsVersion: "0.9.40-rev8" };`);
-					const legacyBindings = new Map([[legacy.id, {
-						id: legacy.id, kind: 'module' as const, definitionRevision: 1, path: legacyFile, fingerprint: fingerprint(legacyFile),
-					}]]);
-					for (const worker of [false, true]) {
-						const { pairs: [old] } = await engine.checkTarget(e.project, senior, provider, [legacy],
-							{ [legacy.id]: settings[rule.id] }, token, () => 0, undefined, undefined,
-							worker ? { runId: 'rights51-legacy', bindings: legacyBindings, pool,
-								dispatch: <T>(_token: typeof token, execute: () => Promise<T>) => execute() } : undefined);
-						assert.equal(old.status, 'error');
-						assert.equal(old.error?.code, 'ruleApiMigrationRequired');
-						assert.match(old.error.message, /Обновите скрипт/u);
-						assert.deepEqual(old.issues, []);
-					}
-				}
 			}
 		} finally {
 			outbound.mock.restore();

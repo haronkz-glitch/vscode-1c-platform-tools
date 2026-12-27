@@ -17,8 +17,8 @@ const fieldName = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion: 2, id: 'bsp-single-read-in-loop', version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev19',
+	apiVersion: 3, id: 'bsp-single-read-in-loop', version: '1.1.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	execution: 'worker', requires: ['analyzeBslCalls', 'checkCancellation'],
 	title: 'Поштучное чтение данных БСП в цикле',
 	description: 'Ищет серверный цикл с поштучным чтением реквизита или контактной информации, когда в конфигурации есть совместимый пакетный интерфейс.',
@@ -30,7 +30,7 @@ module.exports = {
 		+ 'права и язык; не меняйте порядок чтения, если внутри цикла данные перезаписываются. Для контактной информации результат — таблица: '
 		+ 'проверьте вид, тип, дату и формат представления. Если обе функции доступны только вне мобильного автономного сервера, '
 		+ 'рекомендация содержит это условие и требует совпадения доказанной доступности в месте вызова. Автозамены и гарантии числа запросов нет.',
-	changes: '1.0.0: первая версия.',
+	changes: '1.1.0 — переход на API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} ctx */
 	async check(ctx) {
 		ctx.checkCancellation();

@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { layoutFixture } from './layoutFixture';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import type { BslLayoutSelection } from '../../features/codeStyle/contracts/bslLayout';
@@ -228,7 +229,7 @@ suite('Task109: пользовательские пояснения к блок�
 			const snapshot = { uri, text: wrap(src), version: '1' };
 			const result = await loadRule('block-blank-lines').check({
 				settings: { options: { maxCompactLines: 3 } }, checkCancellation: cancel,
-				analyzeBsl: async () => analyzeBsl(snapshot, token),
+				analyzeBslLayout: layoutFixture(snapshot, 'bodySpacing'),
 			} as unknown as RuleContext);
 			assert.deepEqual(result, []);
 		}

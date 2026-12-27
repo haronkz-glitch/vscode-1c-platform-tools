@@ -158,6 +158,8 @@ const check = async (context) => {
 			part.records.pop();
 		}
 	}
+	// @ts-expect-error в параметрах вызова формы синтаксический режим недоступен
+	await context.analyzeForm({select:[{section:'callArguments', filter:{resolve:'syntax'}}]});
 	// @ts-expect-error поле параметра не существует у команды
 	await context.analyzeForm({select:[{section:'commands', fields:['keyParameter']}]});
 	// @ts-expect-error формы не принимают произвольные предикаты
@@ -224,16 +226,43 @@ const check = async (context) => {
 	await context.analyzeBslNames({section:'variables', names:true});
 	// @ts-expect-error invalid member
 	await context.analyzeWords([123]);
-	const result = await context.analyzeBsl();
-	// @ts-expect-error модель доступна только после ready
-	result.model.tokens;
-	if (result.status === 'ready') {
-		// @ts-expect-error токены неизменяемы
-		result.model.tokens[0].text = '';
+	// @ts-expect-error обход модели удалён
+	await context.analyzeBsl();
+	// @ts-expect-error обход дерева удалён
+	await context.analyzeQueries();
+	// @ts-expect-error состояния препроцессора собираются в движке
+	context.createBranchTracker();
+	const spacing = await context.analyzeBslLayout({section:'bodySpacing'});
+	if (spacing.status === 'ready') { spacing.records[0].boundaryText.toLowerCase(); }
+	const methods = await context.analyzeBslLayout({section:'methods'});
+	if (methods.status === 'ready') { methods.records[0].comment?.rows.map(row => row.text); }
+	const alignment = await context.analyzeBslLayout({section:'alignment'});
+	if (alignment.status === 'ready') { alignment.records[0].prefixColumn.toFixed(); }
+	const accesses = await context.analyzeBslFlow({section:'memberAccesses'});
+	if (accesses.status === 'ready') {
+		accesses.records.map(row => row.receiverText);
+		accesses.incomplete.map(reason => reason.code);
+	}
+	const sites = await context.analyzeBslCalls({resolve:'syntax', filter:{calleeNames:['Test']}});
+	if (sites.status === 'ready') { sites.records[0].branchContexts.map(name => name.toLowerCase()); }
+	// @ts-expect-error у синтаксических мест нет индексов аргументов
+	await context.analyzeBslCalls({resolve:'syntax', filter:{calleeNames:[]}, argumentIndexes:[0]});
+	// @ts-expect-error выборка Flow не принимает синтаксические места
+	await context.analyzeBslFlow({section:'calls', calls:{resolve:'syntax', filter:{calleeNames:[]}}});
+	const syntax = await context.analyzeQuerySyntax();
+	if (syntax.status === 'ready') {
+		syntax.packages[0].joinConditionSubqueries.map(range => range.start.line.toFixed());
+		// @ts-expect-error неизменяемые имена
+		syntax.packages[0].tempTableNames.pop();
 	}
 	const queries = await context.analyzeQuerySemantics({ metadata: true });
 	if (queries.status === 'ready') {
 		queries.packages[0].nameProblems.length;
+		queries.packages[0].range.start.line.toFixed();
+		// @ts-expect-error нет корня модели
+		queries.model;
+		// @ts-expect-error нет корня пакета
+		queries.packages[0].package;
 		for (const access of queries.packages[0].memberAccesses) {
 			access.name.text.toLowerCase();
 			access.coverage.present.map(value => value.member?.type.alternatives.map(type => type.name));
@@ -278,8 +307,14 @@ suite('Code Style: комплект автора', () => {
 			const diagnostics = ts.getPreEmitDiagnostics(service.getProgram()!);
 			assert.deepEqual(diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n')), []);
 			const text = await fs.readFile(template, 'utf8');
-			const completions = service.getCompletionsAtPosition(template, text.indexOf('analyzeBsl()'), {});
-			assert.ok(completions?.entries.some(entry => entry.name === 'analyzeBsl'));
+			const completions = service.getCompletionsAtPosition(template, text.indexOf('analyzeBslLayout('), {});
+			const names = completions?.entries.map(entry => entry.name);
+			for (const name of ['analyzeBslLayout', 'analyzeBslFlow', 'analyzeBslCalls', 'analyzeQuerySyntax']) {
+				assert.ok(names?.includes(name), name);
+			}
+			for (const name of ['analyzeBsl', 'createBranchTracker', 'analyzeQueries']) {
+				assert.ok(!names?.includes(name), name);
+			}
 			const options = service.getCompletionsAtPosition(example, probe.indexOf('missing'), {});
 			assert.deepEqual(options?.entries.map(entry => entry.name).sort(), ['flag', 'length', 'mode']);
 		} finally {

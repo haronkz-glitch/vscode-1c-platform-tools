@@ -56,7 +56,6 @@ suite('Code Style #54: повторное чтение на одной цели'
 			for (const mode of ['error', 'skipped', 'incomplete']) {
 				const reads: string[] = [];
 				const pairs = await runTarget(data, rules, ({ id }) => rule(id, {
-					minPlatformToolsVersion: id === 'c' ? '0.9.40-rev9' : '0.9.40-rev8',
 					check: async ({ metadata }) => {
 						if (id === 'c') {
 							const result = await metadata.roleRights({ names: ['Delete'] });
@@ -66,7 +65,14 @@ suite('Code Style #54: повторное чтение на одной цели'
 								assert.equal(result.rightsUri, target.uri);
 								assert.deepEqual(result.selectedRights, ['delete']);
 							}
-						} else { await metadata.roleRights(); }
+						} else {
+							const result = await metadata.roleRights();
+							assert.equal(result.status, mode === 'skipped' ? 'skipped' : 'ready');
+							if (result.status === 'ready') {
+								assert.equal(result.complete, false);
+								assert.equal(result.incomplete?.key, 'role-rights-source-unverified');
+							}
+						}
 						return [];
 					},
 				}), token, () => token, async (id, request) => {
@@ -81,10 +87,10 @@ suite('Code Style #54: повторное чтение на одной цели'
 						records: [], objects: [], rightsByKind: {} } };
 				});
 				assert.deepEqual(reads, mode === 'incomplete' ? ['a'] : ['a', 'c']);
-				const full = mode === 'skipped' ? 'completed' : 'error';
+				const full = mode === 'error' ? 'error' : 'completed';
 				assert.deepEqual(pairs.map(pair => pair.status), [full, full, 'completed']);
 				if (mode === 'incomplete') {
-					assert.deepEqual(pairs.slice(0, 2).map(pair => pair.error?.code), ['ruleApiMigrationRequired', 'ruleApiMigrationRequired']);
+					assert.deepEqual(pairs.slice(0, 2).map(pair => pair.usedRoleUris), [[target.uri], [target.uri]]);
 				}
 				assert.deepEqual(pairs[2].usedRoleUris, [target.uri]);
 			}
@@ -100,7 +106,7 @@ suite('Code Style #54: повторное чтение на одной цели'
 			return { status: 'skipped', reason: 'Нет объекта' };
 		});
 		for (const id of ['a', 'b']) {
-			const api = target.forRule(id, new Set(), new Set(), () => {}, promise => promise, true);
+			const api = target.forRule(id, new Set(), new Set(), () => {}, promise => promise);
 			for (const read of [() => api.resolveType({ types: ['xs:string'] }), () => api.members('Catalog.Example')]) {
 				if (id === 'a') {
 					await assert.rejects(read(), e => e === error);
@@ -125,8 +131,8 @@ suite('Code Style #54: повторное чтение на одной цели'
 		const first = { select: 'types', names: ['a', 'b'] } as const;
 		const second = { select: 'types', names: ['b', 'c'] } as const;
 		const reads = new Set<string>();
-		const a = target.forRule('a', new Set(), new Set(), () => {}, promise => promise, true);
-		const b = target.forRule('b', reads, new Set(), () => {}, promise => promise, true);
+		const a = target.forRule('a', new Set(), new Set(), () => {}, promise => promise);
+		const b = target.forRule('b', reads, new Set(), () => {}, promise => promise);
 		const [, overlap] = await Promise.all([a.members(object, first), a.members(object, second)]);
 		assert.equal(overlap.status, 'ready');
 		assert.deepEqual(overlap.fields.map(field => field.name), second.names);

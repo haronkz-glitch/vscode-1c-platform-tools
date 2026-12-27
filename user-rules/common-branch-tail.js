@@ -3,7 +3,7 @@
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion: 2, id: 'common-branch-tail', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev22',
+	apiVersion: 3, id: 'common-branch-tail', version: '1.1.0', minPlatformToolsVersion: '0.9.40-rev23',
 	execution: 'worker', requires: ['analyzeBslFlow', 'checkCancellation'],
 	area: 'bsl', category: 'style', sourceKinds: ['bsl'],
 	defaultEnabled: true, defaultSeverity: 'warning', showSuccessBadge: false,
@@ -12,7 +12,7 @@ module.exports = {
 	documentation: 'В процедурах и функциях сравниваются все ветви Если, включая ИначеЕсли и обязательную Иначе. ' +
 		'Вложенный блок останавливает сравнение. При явном выходе в любой части конструкции предупреждения нет. ' +
 		'Даже если ветви совпадают целиком, сохраните вычисление условий. Перенесите общий код и согласуйте комментарии вручную.',
-	changes: '1.0.0 — первая версия.',
+	changes: '1.1.0 — переход на API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} ctx */
 	async check(ctx) {
 		ctx.checkCancellation();

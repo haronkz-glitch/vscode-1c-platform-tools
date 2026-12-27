@@ -1,4 +1,4 @@
-import { callbackEngine } from './callbackEngine';
+import { callbackEngine, localMemberRule } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -87,7 +87,9 @@ suite('Code Style #50: миграция', () => {
 						properties.mock.resetCalls();
 						relations.mock.resetCalls();
 						const start = performance.now();
-						const run = await engine.checkTarget(e.project, target, source, rules, settingsFor(rules), token,
+						const run = await engine.checkTarget(e.project, target, source,
+							inWorker ? rules : rules.map(script => script.id === 'read-attributes-by-reference' ? localMemberRule(script) : script),
+							settingsFor(rules), token,
 							() => 0, undefined, undefined, runtime);
 						const ms = performance.now() - start;
 						assert.equal(run.pairs.length, rules.length);

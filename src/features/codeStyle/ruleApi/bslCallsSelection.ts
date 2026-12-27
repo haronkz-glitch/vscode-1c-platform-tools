@@ -1,4 +1,4 @@
-import type { BslCallFilter, BslCallsSelection } from '../contracts/bslCalls';
+import type { BslCallFilter, BslCallsSelection, BslCallSyntaxSelection } from '../contracts/bslCalls';
 import { objectMap } from '../analysis/forms/selection';
 
 const enums: Partial<Record<keyof BslCallFilter, readonly string[]>> = {
@@ -21,7 +21,16 @@ function names(value: unknown, options?: readonly string[]): string[] {
 	}
 	return [...result.values()];
 }
-export function normalizeBslCallsSelection(value: unknown): BslCallsSelection {
+export function normalizeBslCallsSelection(value: BslCallSyntaxSelection): BslCallSyntaxSelection;
+export function normalizeBslCallsSelection(value: BslCallsSelection): BslCallsSelection;
+export function normalizeBslCallsSelection(value: unknown): BslCallsSelection | BslCallSyntaxSelection;
+export function normalizeBslCallsSelection(value: unknown): BslCallsSelection | BslCallSyntaxSelection {
+	if (objectMap(value) && value.resolve === 'syntax') {
+		const x = object(value, ['resolve', 'filter']);
+		const filter = object(x.filter, ['calleeNames']);
+		if (!Object.hasOwn(x, 'resolve') || !Object.hasOwn(x, 'filter') || !Object.hasOwn(filter, 'calleeNames')) { return bad(); }
+		return { resolve: 'syntax', filter: { calleeNames: names(filter.calleeNames) } };
+	}
 	const x = object(value, ['resolve', 'filter', 'argumentIndexes', 'providerExports', 'includeSimpleConditionalExports']);
 	if (!Object.hasOwn(x, 'resolve') || (x.resolve !== 'none' && x.resolve !== 'direct')) { return bad(); }
 	const withGuard = Object.hasOwn(x, 'includeSimpleConditionalExports');

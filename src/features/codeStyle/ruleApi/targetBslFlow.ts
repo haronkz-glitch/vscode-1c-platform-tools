@@ -1,4 +1,7 @@
-import type { BslFlowResult, BslFlowSelection } from '../contracts/bslFlow';
+import { memberAccesses, type MemberAccessIndex } from '../analysis/bsl/memberAccesses';
+import type { BslModuleInfo } from '../analysis/bsl/types';
+import type { MetadataApi } from '../contracts/metadata';
+import type { BslFlowResult, BslFlowSelection, BslMemberAccessesResult } from '../contracts/bslFlow';
 import type { FlowIndex } from '../analysis/bsl/flowIndex';
 import { controlFlow } from '../analysis/bsl/flowIndex';
 import { branchTails } from '../analysis/bsl/branchTails';
@@ -12,7 +15,7 @@ import { flowCalls } from './flowCalls';
 import { emptyBslCallsSelection } from './bslCallsSelection';
 
 export function emptyFlow(s:BslFlowSelection) {
-	if (s.section === 'branchTails') { return false; }
+	if (s.section === 'branchTails' || s.section === 'memberAccesses') { return false; }
 	if (s.section === 'calls') { return emptyBslCallsSelection(s.calls); }
 	if (s.section === 'mutations') { return !s.methodNames.length; }
 	if (s.section === 'localPatterns' && s.filter) {
@@ -21,7 +24,15 @@ export function emptyFlow(s:BslFlowSelection) {
 	}
 	return !s.kinds.length;
 }
-export async function projectFlow(s:BslFlowSelection, ix:FlowIndex, calls:()=>CallFacts, services:BslCallRouteServices,
+
+export async function projectMemberAccesses(index: MemberAccessIndex, module: BslModuleInfo, metadata: Readonly<MetadataApi>,
+	check: () => void): Promise<BslMemberAccessesResult> {
+	const { uri, sourceVersion } = index.model;
+	const result = await memberAccesses(index, module, metadata, check);
+	return { status: 'ready', section: 'memberAccesses', uri, sourceVersion, ...result };
+}
+
+export async function projectFlow(s:Exclude<BslFlowSelection, {section:'memberAccesses'}>, ix:FlowIndex, calls:()=>CallFacts, services:BslCallRouteServices,
 	getLocalFacts?: () => LocalValueFacts, getQueryAnalysis?: () => Promise<QueryAnalysisResult>):Promise<BslFlowResult> {
 	const {uri, sourceVersion}=ix.model, base={status:'ready' as const,uri,sourceVersion};
 	if (s.section==='calls') { return flowCalls(ix,s,calls(),services); }

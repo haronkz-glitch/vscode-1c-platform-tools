@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 
 module.exports = {
-	id: 'test-issue53-composition', apiVersion: 2, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev9',
+	id: 'test-issue53-composition', apiVersion: 3, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev23',
 	area: 'bsl', category: 'style', sourceKinds: ['bsl'], defaultSeverity: 'warning', defaultEnabled: true,
 	title: 'Состав и движения', description: 'Контрольный потребитель', documentation: 'Проверка API', changes: 'Первый выпуск',
 	requires: ['metadata.properties', 'metadata.members', 'metadata.resolveType', 'metadata.resolveMember', 'metadata.relations'],

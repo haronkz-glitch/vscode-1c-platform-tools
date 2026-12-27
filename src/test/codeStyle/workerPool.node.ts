@@ -744,7 +744,7 @@ test('ID-039-06-0002: standalone author template uses each project’s UTF-16 li
 	t.after(() => { delete require.cache[moduleId]; });
 	assert.equal(execution, 'worker');
 	assert.deepEqual([rule.id, rule.defaultEnabled, rule.defaultSeverity, rule.requires],
-		['sample-long-comment', false, 'hint', ['analyzeBsl', 'checkCancellation']]);
+		['sample-long-comment', false, 'hint', ['analyzeBslLayout', 'checkCancellation']]);
 	const limit = rule.options?.maxLength;
 	assert.deepEqual([limit?.type, limit?.default, limit?.min, limit?.integer], ['number', 80, 1, true]);
 	const text = 'Текст = "// это строковый литерал";\n//😀\n//😀а\n//😀аб';
@@ -773,7 +773,7 @@ test('ID-039-02-0001: Worker validates each new revision before check and contin
 	let definitionRevision = 0;
 	for (const [patch, reason] of [
 		["execution: 'host'", 'execution'],
-		['apiVersion: 1', 'apiVersion'], ["minPlatformToolsVersion: '9007199254740991.0.0'", PLATFORM_TOOLS_VERSION],
+		['apiVersion: 2', 'apiVersion'], ["minPlatformToolsVersion: '9007199254740991.0.0'", PLATFORM_TOOLS_VERSION],
 		["requires: ['constructor']", 'constructor'], ["requires: ['read', 'read']", 'read'],
 		['requires: [,]', 'requires'], ["requires: ['missing']", 'missing'],
 	] as const) {
@@ -1352,17 +1352,19 @@ for (const metadataFirst of [false, true]) {
 		const { pool, file, rule, measurements } = await bslScenario(t);
 		await fs.writeFile(file, '\ufeff' + semanticsConsumer.metadataText);
 		const legacy = await rule('query-semantics', { plainOnly: true });
-		const selected = await Promise.all([rule('query-semantics', { metadata: true, metadataFirst }),
-			rule('query-semantics', { metadata: true, metadataFirst })]);
+		const selected = await Promise.all(['first', 'neighbor'].map(phase =>
+			rule('query-semantics', { metadata: true, metadataFirst, phase })));
 		const plain = await pool.execute(directTask(file, [legacy]), never, () => never, unexpectedSource);
 		completed(plain, [['target']]);
 		assert.deepEqual(plain.pairs[0].usedQueryReads ?? [], []);
 		const requests: string[][] = [];
-		const result = await pool.execute(directTask(file, selected), never, () => never, async (_, request) => {
-			assert.equal(request.kind, 'readQueryTable');
-			requests.push([...request.name]);
-			return { schema: queryTableFixture(request.name), uris: [] };
-		});
+		const execute = (source: string, rules: typeof selected) => pool.execute(directTask(source, rules), never, () => never,
+			async (_, request) => {
+				assert.equal(request.kind, 'readQueryTable');
+				requests.push([...request.name]);
+				return { schema: queryTableFixture(request.name), uris: [] };
+			});
+		const result = await execute(file, selected);
 		completed(result, [['target'], ['target']]);
 		assert.deepEqual(requests, [['РегистрНакопления', 'Товары', 'Остатки']]);
 		const key = queryReadKey({ kind: 'readQueryTable', name: requests[0] });
@@ -1372,7 +1374,14 @@ for (const metadataFirst of [false, true]) {
 			assert.deepEqual(pair.issues[0].location.range, semanticsConsumer.expectedRange);
 			assert.match(pair.issues[0].message, /Неоднозначное поле «Склад».*«А».*«Б»/u);
 		}
-		assert.ok(measurements.at(-1)!.threadId > 0);
+		const thread = measurements.at(-1)!.threadId;
+		assert.ok(thread > 0);
+		const next = path.join(path.dirname(file), 'next.bsl');
+		await fs.writeFile(next, '\ufeff' + semanticsConsumer.metadataText);
+		requests.length = 0;
+		completed(await execute(next, [await rule('query-semantics', { metadata: true, metadataFirst, phase: 'next' })]), [['target']]);
+		assert.equal(measurements.at(-1)!.threadId, thread);
+		assert.deepEqual(requests, [['РегистрНакопления', 'Товары', 'Остатки']]);
 	});
 }
 
@@ -1943,7 +1952,7 @@ test('Task 104: public naming API empty requests, strict arguments and shared fi
 		assert.equal(words.records[0].partsOfSpeech[0],'NOUN');
 		assert.equal(words.records[1].word,'загрузка'); assert.equal(words.records[2].status,'unknown');
 	`);
-	const neighbor=await create('naming-consumer',`const result=await ctx.analyzeBsl(); assert.equal(result.status,'ready');`);
+	const neighbor=await create('naming-consumer',`const result=await ctx.analyzeBslLayout({section:'comments'}); assert.equal(result.status,'ready');`);
 	const text='#Region Private\nProcedure ЗагрузкаОстатков()\nПерем Выборка;\nВыборка = Новый Массив;\nEndProcedure\n#EndRegion';
 	let reads=0;
 	const result=await pool.execute({...task,rules:[filtered,neighbor]},never,()=>never,async (_,req)=>{

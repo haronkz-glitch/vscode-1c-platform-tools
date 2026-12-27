@@ -5,11 +5,11 @@
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition<{minimumOperators:{type:'number',default:6}}>} */
 module.exports = {
-	apiVersion:2, id:"tail-if-early-return", version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev19',
+	apiVersion:3, id:"tail-if-early-return", version:'1.1.0', minPlatformToolsVersion:'0.9.40-rev23',
 	execution:'worker', defaultEnabled:true, showSuccessBadge:false, area:'bsl',
 	title:"Избыточный хвостовой Если",
 	description:"Предлагает ранний возврат для большого завершающего Если без альтернативной ветви.",
-	changes:'1.0.0: первая версия.',
+	changes:'1.1.0 — переход на API 3.',
 	category:'style',defaultSeverity:'warning',sourceKinds:['bsl'],requires:['analyzeBslFlow','checkCancellation'],
 	options:{minimumOperators:{type:'number',integer:true,min:2,max:100,default:6,title:'Минимальное число операторов в блоке'}},
 	references:[{title:'Соглашение Yellow-Hammer: читаемость кода',url:'https://yellow-hammer.github.io/dev-rules/layout#читаемость-кода'}],

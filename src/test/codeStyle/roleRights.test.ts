@@ -178,7 +178,7 @@ suite('Code Style: metadata.roleRights', () => {
 				const dto = structuredClone(await sources.request(request, token, token, id)) as RoleRightsResponse;
 				replies.push(dto);
 				return dto;
-			}).forRule('test', new Set(), new Set(), () => {}, promise => promise, true);
+			}).forRule('test', new Set(), new Set(), () => {}, promise => promise);
 			const host = api(), local = api();
 			assert.equal(host.supportsRoleRightsObjectKinds, true);
 			const full = await local.roleRights();
@@ -251,7 +251,7 @@ suite('Code Style: metadata.roleRights', () => {
 					const response = structuredClone(await sources.request(request, token, token, id)) as RoleRightsResponse;
 					replies.push(response);
 					return response;
-				}).forRule('test', new Set(), used, () => {}, promise => promise, true);
+				}).forRule('test', new Set(), used, () => {}, promise => promise);
 				if (mode !== 'noBase') { await metadata.roleRights(); }
 				const result = await metadata.roleRights('Role.Junior');
 				await metadata.roleRights('Role.Junior');
@@ -274,7 +274,7 @@ suite('Code Style: metadata.roleRights', () => {
 				assert.equal(result.effectiveRight(fullName, 'Delete')?.value, 'unknown');
 				if (mode === 'shared') {
 					const fresh = new TargetMetadata(target, async () => reply)
-						.forRule('test', new Set(), new Set(), () => {}, promise => promise, true);
+						.forRule('test', new Set(), new Set(), () => {}, promise => promise);
 					await assert.rejects(fresh.roleRights('Role.Junior'), { code: 'workerFailed' });
 				}
 			}
@@ -363,7 +363,7 @@ suite('Code Style: metadata.roleRights', () => {
 				assert.equal(request.kind, 'readRoleRights');
 				requests.push(request.selection?.names);
 				return sources.request(request, token, token, id);
-			}).forRule('test', new Set(), used, () => {}, promise => promise, true);
+			}).forRule('test', new Set(), used, () => {}, promise => promise);
 			const calls = sourceCalls();
 			const full = metadata.roleRights('Role.Test');
 			const narrow = metadata.roleRights('Role.Test', { names: ['Delete'] });
@@ -396,7 +396,7 @@ suite('Code Style: metadata.roleRights', () => {
 		try {
 			await pool.start();
 			const scripts = await Promise.all(['read-a', 'read-b'].map(async id => {
-				const definition = rule(id, { sourceKinds: ['metadata'], minPlatformToolsVersion: '0.9.40-rev9' });
+				const definition = rule(id, { sourceKinds: ['metadata'] });
 				const file = await e.write(id + '.cjs', `module.exports = { ...${JSON.stringify(definition)},
 					async check({ metadata, settings }) {
 						const assert = require('node:assert/strict');

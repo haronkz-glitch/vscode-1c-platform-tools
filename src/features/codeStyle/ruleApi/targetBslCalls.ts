@@ -3,7 +3,7 @@ import type { CallFacts, CallSite, Side } from '../analysis/bsl/callFacts';
 import type { BslModuleInfo, CommonModuleFlags } from '../analysis/bsl/types';
 import type { Projection } from '../analysis/forms/callTypes';
 import { dynamicBareNamesPossible } from '../analysis/forms/platformFormContext';
-import type { BslCallFact, BslCallsResult, BslCallsSelection, BslExportFact } from '../contracts/bslCalls';
+import type { BslCallFact, BslCallsResult, BslCallsSelection, BslCallSyntax, BslCallSyntaxResult, BslCallSyntaxSelection, BslExportFact } from '../contracts/bslCalls';
 import type { MetadataApi } from '../contracts/metadata';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 
@@ -22,6 +22,22 @@ const key = (s: string) => s.toLowerCase();
 const accepts = <T>(values: readonly T[] | undefined, value: T) => !values || values.includes(value);
 const names = (values?: readonly string[]) => values && new Set(values.map(key));
 const allows = (set: Set<string> | undefined, name?: string) => !set || name !== undefined && set.has(key(name));
+
+export function projectCallSyntax(selection: BslCallSyntaxSelection, index: ReadonlyMap<string, readonly BslCallSyntax[]>,
+	check: () => void): BslCallSyntaxResult {
+	const records: BslCallSyntax[] = [];
+	for (const name of selection.filter.calleeNames) {
+		check();
+		for (const site of index.get(key(name)) ?? []) {
+			check();
+			records.push(site);
+		}
+	}
+	if (selection.filter.calleeNames.length > 1) {
+		records.sort((a, b) => { check(); return a.index - b.index; });
+	}
+	return freezeSnapshot({ status: 'ready', records });
+}
 
 function syntaxSide(scope: Scope, s: CallSite, methods: CallFacts['methods'], opted: boolean): Side {
 	const defs = methods.get(key(s.method));

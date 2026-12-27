@@ -1,3 +1,4 @@
+import { projectQuerySemantics } from '../../features/codeStyle/ruleApi/queryResults';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -13,7 +14,7 @@ import { validateRule } from '../../features/codeStyle/core/ruleCatalog/validate
 import { ruleCancellation } from './ruleCancellation';
 
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
+	analyzeQuerySemantics(): Promise<ReturnType<typeof projectQuerySemantics>>;
 	settings: Pick<RuleContext['settings'], 'options'>;
 	unwrapQueryGroups(expression: QueryExpression): QueryExpression;
 };
@@ -52,7 +53,7 @@ function contextFor(text: string, minRows?: number, cancellation = token) {
 			count++;
 			const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
 			analysis = await analyzeQuerySemantics(syntax, token);
-			return analysis;
+			return projectQuerySemantics(analysis, () => {});
 		},
 	};
 	return { context, get analysis() { return analysis; }, get count() { return count; } };
@@ -112,11 +113,11 @@ suite('Пользовательское правило «Корректное и
 	test('Поставка: ID, классификация, единственный параметр и ссылки на стандарты', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.1.0', '0.9.40-rev8', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+			['1.2.0', '0.9.40-rev23', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
 		assert.match(rule.documentation, /minRowsForIndex/u);
 		assert.deepEqual({ apiVersion: rule.apiVersion, id: rule.id, title: rule.title, area: rule.area, sourceKinds: rule.sourceKinds,
 			category: rule.category, defaultSeverity: rule.defaultSeverity, defaultEnabled: rule.defaultEnabled }, {
-			apiVersion: 2, id: 'temp-table-index', title: 'Корректное индексирование временных таблиц', area: 'queries',
+			apiVersion: 3, id: 'temp-table-index', title: 'Корректное индексирование временных таблиц', area: 'queries',
 			sourceKinds: ['bsl'], category: 'performance', defaultSeverity: 'warning', defaultEnabled: true,
 		});
 		assert.deepEqual(rule.options, { minRowsForIndex: { type: 'number', title: 'Минимальное количество записей для индексирования',

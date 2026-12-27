@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 
 module.exports = {
-	apiVersion: 2, id: 'test-recorder', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev9',
+	apiVersion: 3, id: 'test-recorder', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev23',
 	title: 'Регистратор', description: 'Сверка движений и типов', documentation: 'Тест', changes: 'Тест',
 	area: 'queries', category: 'reliability', defaultEnabled: true, defaultSeverity: 'warning',
 	sourceKinds: ['bsl'], requires: ['metadata.members', 'metadata.relations', 'metadata.properties', 'analyzeQuerySemantics'],

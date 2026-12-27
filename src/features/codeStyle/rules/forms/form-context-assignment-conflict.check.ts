@@ -35,7 +35,7 @@ function outcome(fact: FormContextAssignmentFact): FormOutcome {
 }
 
 export const formContextAssignmentConflictRule: RuleDefinition = {
-	apiVersion: 2,
+	apiVersion: 3,
 	version: '1.0.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
 	id: 'form-context-assignment-conflict',

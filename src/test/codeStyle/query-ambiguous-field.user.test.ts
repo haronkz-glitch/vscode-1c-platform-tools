@@ -1,3 +1,4 @@
+import { projectQuerySemantics } from '../../features/codeStyle/ruleApi/queryResults';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -8,7 +9,7 @@ import { analyzeModule, analyzeNames, conflicts, balance, items, pairedSources, 
 import { ruleCancellation } from './ruleCancellation';
 
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { facts: ['nameProblems'] }): Promise<QueryMetadataAnalysisResult>;
+	analyzeQuerySemantics(options: { facts: ['nameProblems'] }): Promise<ReturnType<typeof projectQuerySemantics>>;
 };
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): ReturnType<RuleDefinition['check']> };
 
@@ -17,7 +18,7 @@ const rule = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user
 function contextFor(result: QueryMetadataAnalysisResult): Context {
 	return { ...ruleCancellation(token), analyzeQuerySemantics: async options => {
 		assert.deepEqual(options, { facts: ['nameProblems'] });
-		return result;
+		return projectQuerySemantics(result, () => {});
 	} };
 }
 
@@ -123,10 +124,10 @@ suite('Code Style: пользовательское правило query-ambiguo
 	test('R35 S14: метаданные правила, готовые и пропущенные результаты, отмена', async () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.2.0', '0.9.40-rev9', ['analyzeQuerySemantics', 'checkCancellation']]);
+			['1.3.0', '0.9.40-rev23', ['analyzeQuerySemantics', 'checkCancellation']]);
 		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity,
 			rule.defaultEnabled, rule.sourceKinds, rule.options],
-		[2, 'query-ambiguous-field', 'Неоднозначное поле в запросе', 'queries', 'reliability', 'error', true, ['bsl'], undefined]);
+		[3, 'query-ambiguous-field', 'Неоднозначное поле в запросе', 'queries', 'reliability', 'error', true, ['bsl'], undefined]);
 		const ready = await analyzeModule(queryModule('ВЫБРАТЬ 1 КАК Результат'));
 		assert.equal(ready.status, 'ready');
 		assert.deepEqual(await rule.check(contextFor(ready)), []);
@@ -148,7 +149,7 @@ suite('Code Style: пользовательское правило query-ambiguo
 		let cancelled = false;
 		await assert.rejects(async () => rule.check({
 			...ruleCancellation({ get isCancellationRequested() { return cancelled; } }),
-			analyzeQuerySemantics: async () => { cancelled = true; return ready; },
+			analyzeQuerySemantics: async () => { cancelled = true; return projectQuerySemantics(ready, () => {}); },
 		}), { code: 'cancelled' });
 	});
 });

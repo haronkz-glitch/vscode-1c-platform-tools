@@ -4,10 +4,10 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'virtual-table-filters',
-	version: '1.2.0',
-	minPlatformToolsVersion: '0.9.40-rev9',
+	version: '1.3.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	requires: ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation'],
 	title: 'Перенос условий отбора в параметры виртуальных таблиц',
 	description: 'Находит условия ГДЕ и ПО, которые можно передать в параметры виртуальных таблиц регистров с сохранением результата запроса.',
@@ -39,7 +39,7 @@ const manifest = {
 //#region Документация
 const documentation = `В статических запросах сохранённого модуля BSL проверяются условия ГДЕ и ПО
 по виртуальным таблицам регистров накопления, сведений, бухгалтерии и расчёта.
-Проверка использует схемы проекта и рассматривает каждое обращение к таблице отдельно.
+Проверка использует схемы проекта и привязки операндов. Каждое обращение к таблице рассматривается отдельно.
 Для переноса все поля условия должны однозначно относиться к одному обращению
 и допускать отбор в одном параметре. Группы ИЛИ и НЕ рассматриваются целиком.
 
@@ -55,7 +55,7 @@ const documentation = `В статических запросах сохранё
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.2.0. Запрашивает сведения об условиях, соединениях и виртуальных таблицах.';
+const changes = 'Версия 1.3.0. Условия соединений и отборы виртуальных таблиц поступают из выборки API 3.';
 //#endregion
 
 //#region Модель запроса
@@ -548,7 +548,7 @@ async function check(context) {
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 	let incomplete = false;
-	const issues = result.packages.flatMap(queryPackage => checkPackage(queryPackage, result.model.uri, context, () => { incomplete = true; }));
+	const issues = result.packages.flatMap(queryPackage => checkPackage(queryPackage, result.uri, context, () => { incomplete = true; }));
 	issues.sort((a, b) => compareRanges(a.location.range, b.location.range));
 	return incomplete ? { issues, unchecked: [{ code: 'query-conditions-incomplete', reason: 'Схема виртуальной таблицы или тип поля условия не подтверждены.' }] } : issues;
 }

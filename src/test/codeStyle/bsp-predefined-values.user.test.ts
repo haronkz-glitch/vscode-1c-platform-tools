@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import type { RuleContext } from '../../features/codeStyle/contracts/rule';
 import type { RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
-import { bspContext as contextFor } from './bspRuleHelpers';
+import { observeSyntax, bspContext as contextFor } from './bspRuleHelpers';
 import { token } from './helpers';
 import { ruleCancellation } from './ruleCancellation';
 
@@ -31,13 +31,13 @@ async function assertIssues(lines: readonly string[], expected: readonly number[
 }
 
 suite('Code Style: пользовательское правило bsp-predefined-values', () => {
-	test('Плоское правило API 2, Worker, предупреждение без параметров', () => {
+	test('Плоское правило API 3, Worker, предупреждение без параметров', () => {
 		assert.deepEqual(
 			[rule.apiVersion, rule.version, rule.minPlatformToolsVersion, rule.id, rule.area, rule.category, rule.sourceKinds,
 				rule.defaultEnabled, rule.defaultSeverity, execution, rule.options],
-			[2, '1.1.0', '0.9.40-rev9', 'bsp-predefined-values', 'bsl', 'style', ['bsl'], true, 'warning', 'worker', undefined],
+			[3, '1.2.0', '0.9.40-rev23', 'bsp-predefined-values', 'bsl', 'style', ['bsl'], true, 'warning', 'worker', undefined],
 		);
-		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker']);
+		assert.deepEqual(rule.requires, ['analyzeBslCalls', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags']);
 	});
 
 	for (const [spelling, first, second, header, returnWord, end] of [
@@ -148,16 +148,12 @@ suite('Code Style: пользовательское правило bsp-predefine
 		const context = contextFor(['&AtClient', 'Procedure Text()', lookup, '    S = "Незавершённая строка', 'EndProcedure'],
 			{ relative: formModule });
 		let analyses = 0;
-		assert.deepEqual(await rule.check({ ...context, analyzeBsl: async () => { analyses++; return context.analyzeBsl(); } }),
+		assert.deepEqual(await rule.check({ ...context, analyzeBslCalls: observeSyntax(context, () => { analyses++; }) }),
 			{ status: 'skipped' });
 		assert.equal(analyses, 1);
 
 		const ready = contextFor(['&AtClient', 'Procedure Text()', lookup, 'EndProcedure'], { relative: formModule });
 		const cancellation = { ...token, isCancellationRequested: false };
-		await assert.rejects(async () => rule.check({ ...ready, ...ruleCancellation(cancellation), analyzeBsl: async () => {
-			const analysis = await ready.analyzeBsl();
-			cancellation.isCancellationRequested = true;
-			return analysis;
-		} }), /отменена/iu);
+		await assert.rejects(async () => rule.check({ ...ready, ...ruleCancellation(cancellation), analyzeBslCalls: observeSyntax(ready, () => { cancellation.isCancellationRequested = true; }) }), /отменена/iu);
 	});
 });

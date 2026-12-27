@@ -1,5 +1,5 @@
 module.exports = {
-	apiVersion:2, id:'task119-cache-probe', version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev21',
+	apiVersion:3, id:'task119-cache-probe', version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev23',
 	title:'Task 119 cache probe', description:'Compute export cache', documentation:'Cache probe', changes:'Test only',
 	execution:'worker',area:'bsl',category:'style',defaultEnabled:true,defaultSeverity:'warning',sourceKinds:['bsl'],
 	requires:['analyzeBslExports'],

@@ -198,7 +198,7 @@ suite('Task107: functional option assignment facts', () => {
 					try {
 						for (const rule of rules) {
 							const observed = new Set<string>();
-							const api = metadata.forRule(rule.id, observed, new Set(), () => {}, p => p, true);
+							const api = metadata.forRule(rule.id, observed, new Set(), () => {}, p => p);
 							const result = await createContextAssignmentResolver(api)(candidate, uri, form);
 							assert.equal(result.actualType, expected, JSON.stringify(result));
 							assert.equal(result.compatibility, expected === 'Boolean' ? 'compatible' : 'unknown');

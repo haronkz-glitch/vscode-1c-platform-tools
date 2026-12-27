@@ -147,7 +147,7 @@ function supportsTarget(target: TargetDescriptor): boolean {
 }
 
 export const commonModuleTypeRule: RuleDefinition = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'common-module-type',
 	version: '1.0.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,

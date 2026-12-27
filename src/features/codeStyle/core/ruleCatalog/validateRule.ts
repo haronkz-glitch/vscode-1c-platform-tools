@@ -5,7 +5,9 @@ import { comparePlatformToolsVersions, PLATFORM_TOOLS_VERSION, validRuleVersion 
 
 const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T =>
 	typeof value === 'string' && list.includes(value as T);
-const validText = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
+const validText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value);
+const ownValue = (value: object, key: string): unknown => Object.getOwnPropertyDescriptor(value, key)?.value;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' &&
 	(Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 const optionRecord = (value: unknown): value is Record<string, unknown> => record(value) &&
@@ -48,19 +50,36 @@ const validOption = (option: unknown): boolean => {
 	return validOptionValue(option as unknown as RuleOptionDefinition, option.default);
 };
 
+function apiVersionError(label: string, actual: unknown): Error {
+	const found = typeof actual === 'string' ? JSON.stringify(actual) :
+		typeof actual === 'object' && actual !== null ? 'объект' : String(actual);
+	const hint = actual === 2 ? ' Повторно загрузите скрипт API 3 с тем же ID.' : '';
+	return new Error(`Некорректное определение правила Code Style: ${label}. apiVersion — ожидается один плоский объект с числом 3, получено ${found}.${hint}`);
+}
+
+// При восстановлении нужны только собственные данные для подтверждения замены, без вызова геттеров.
+export function inactiveRuleIdentity(value: unknown) {
+	if (!record(value) || ownValue(value, 'apiVersion') !== 2 || 'rule' in value || 'rules' in value) { return; }
+	const id = ownValue(value, 'id'), title = ownValue(value, 'title'), version = ownValue(value, 'version');
+	if (validId(id) && validText(title) && typeof version === 'string' &&
+		validRuleVersion(version) && typeof ownValue(value, 'check') === 'function') {
+		return { id, title, version, reason: apiVersionError(id, 2).message };
+	}
+}
+
 export function validateRule(definition: unknown, path?: string): asserts definition is RuleDefinition {
 	const rule = record(definition) ? definition : undefined;
-	const id = typeof rule?.id === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(rule.id) ? rule.id : undefined;
+	const object = definition && typeof definition === 'object' ? definition : undefined;
+	const rawId = object && ownValue(object, 'id');
+	const id = validId(rawId) ? rawId : undefined;
 	function invalid(field: string, reason: string): never {
 		throw new Error(`Некорректное определение правила Code Style: ${id ?? path ?? 'без ID'}. ${field} — ${reason}.`);
 	}
-	if (!rule || rule.apiVersion !== 2) {
-		const actual = definition && typeof definition === 'object' && 'apiVersion' in definition ? definition.apiVersion : undefined;
-		const found = typeof actual === 'string' ? JSON.stringify(actual) :
-			typeof actual === 'object' && actual !== null ? 'объект' : String(actual);
-		invalid('apiVersion', `ожидается один плоский объект с числом 2, получено ${found}`);
+	const actual = object && ownValue(object, 'apiVersion');
+	if (!rule || actual !== 3) {
+		throw apiVersionError(id ?? path ?? 'без ID', actual);
 	}
-	if ('rule' in rule || 'rules' in rule) { invalid('rule', 'ожидается одно правило без вложенной оболочки'); }
+	if ('rule' in rule || 'rules' in rule) { invalid('rule', 'ожидается одно плоское правило API 3, получена вложенная оболочка'); }
 	if (!id) { invalid('id', 'ожидается идентификатор из строчных латинских букв, цифр и дефисов'); }
 	if (!validRuleVersion(rule.version)) { invalid('version', 'ожидается версия X.Y.Z'); }
 	for (const field of ['title', 'description', 'documentation', 'changes', 'platformVersion']) {

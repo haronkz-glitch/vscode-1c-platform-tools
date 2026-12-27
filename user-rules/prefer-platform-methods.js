@@ -91,11 +91,11 @@ function findFilters(fact,condition) {
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition<Options>} */
 module.exports = {
-	apiVersion:2, id:'prefer-platform-methods', version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev21', execution:'worker',
+	apiVersion:3, id:'prefer-platform-methods', version:'1.1.0', minPlatformToolsVersion:'0.9.40-rev23', execution:'worker',
 	area:'bsl', category:'style', sourceKinds:['bsl'], defaultEnabled:true, defaultSeverity:'information', showSuccessBadge:false,
 	title:'Использование штатных методов платформы',
 	description:'Рекомендует четыре штатных метода 1С вместо ручных блоков, если локальный анализ подтвердил эквивалентность.',
-	changes:'1.0.0: первая версия.',
+	changes:'1.1.0 — переход на API 3.',
 	requires:['analyzeBslFlow','checkCancellation'],
 	options:{
 		checkFillPropertyValues:{type:'boolean',default:true,title:'Копирование одноимённых свойств'},

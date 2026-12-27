@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { layoutFixture } from './layoutFixture';
 import type { RuleCheckResult, RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
@@ -11,7 +11,8 @@ const uri = 'file:///workspace/Module.bsl';
 const scope = { publicInterface: false, internalInterface: false, privateMethods: false, exportedMethods: false };
 const content = { purpose: false, minimumPurposeLength: false, parameters: false, returnValue: false, aggregateFields: false, formatting: false };
 type Options = Partial<Record<keyof typeof scope | keyof typeof content, boolean> & { maxShortProcedureLines: number }>;
-type Context = Pick<RuleContext, 'analyzeBsl' | 'checkCancellation'> & {
+type Context = Pick<RuleContext, 'checkCancellation'> & {
+	analyzeBslLayout: ReturnType<typeof layoutFixture>;
 	target: Pick<RuleContext['target'], 'uri'>;
 	settings: Pick<RuleContext['settings'], 'options'>;
 	cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
@@ -26,7 +27,7 @@ function contextFor(text: string, options: Options = {}): Context {
 	const cancellation = { isCancellationRequested: false };
 	return {
 		target: { uri }, settings: { options: { ...defaults, ...options } }, ...ruleCancellation(cancellation),
-		analyzeBsl: async () => analyzeBsl(snapshot, cancellation),
+		analyzeBslLayout: layoutFixture(snapshot, 'methods'),
 	};
 }
 
@@ -61,15 +62,15 @@ function assertMessages(issues: RuleIssue[], expected: readonly RegExp[]) {
 }
 
 suite('Пользовательское правило «Описание процедур и функций»', () => {
-	test('API 2 сохраняет настройки и ссылки на стандарты', () => {
+	test('API 3 сохраняет настройки и ссылки на стандарты', () => {
 		const validated = exportedRule(rule);
 		assert.equal(validated.execution, 'worker');
 		assert.equal(validated.rule, rule);
-		assert.equal(rule.apiVersion, 2);
-		assert.equal(rule.version, '1.1.0');
+		assert.equal(rule.apiVersion, 3);
+		assert.equal(rule.version, '1.2.0');
 		assert.equal(rule.options?.aggregateFields.title, 'Описание свойств структур и колонок таблиц значений');
-		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev2');
-		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation']);
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev23');
+		assert.deepEqual(rule.requires, ['analyzeBslLayout', 'checkCancellation']);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultEnabled, rule.defaultSeverity],
 			['method-description', 'bsl', 'style', ['bsl'], true, 'warning']);
 		assert.deepEqual(rule.references?.map(({ url, points }) => [url, points]), [
@@ -105,7 +106,7 @@ suite('Пользовательское правило «Описание про
 		}
 		assert.deepEqual(await rule.check({
 			...contextFor(text, scope),
-			analyzeBsl: async () => assert.fail('Если все области выключены, анализатор не вызывается'),
+			analyzeBslLayout: async () => assert.fail('Если все области выключены, анализатор не вызывается'),
 		}), []);
 	});
 
@@ -325,20 +326,20 @@ suite('Пользовательское правило «Описание про
 		let calls = 0;
 		const analyze = async () => {
 			calls++;
-			const result = await context.analyzeBsl();
+			const result = await context.analyzeBslLayout();
 			cancellation.isCancellationRequested = true;
 			return result;
 		};
-		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBsl: analyze }), cancelled);
+		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBslLayout: analyze }), cancelled);
 		assert.equal(calls, 0);
 		cancellation.isCancellationRequested = false;
-		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBsl: analyze }), cancelled);
+		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBslLayout: analyze }), cancelled);
 		assert.equal(calls, 1);
 
 		let checks = 0;
 		await assert.rejects(rule.check({
 			...contextFor(`${text}\n${text}`),
-			...ruleCancellation({ get isCancellationRequested() { return ++checks > 4; } }),
+			...ruleCancellation({ get isCancellationRequested() { return ++checks === 4; } }),
 		}), cancelled);
 	});
 });

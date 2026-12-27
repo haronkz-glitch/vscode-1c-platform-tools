@@ -1,3 +1,4 @@
+import { projectQuerySemantics } from '../../features/codeStyle/ruleApi/queryResults';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -14,7 +15,7 @@ import { ruleCancellation } from './ruleCancellation';
 import { readVirtualTableFixture } from './virtualTableFiltersFixture';
 
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { facts: ['conditions'] }): Promise<QueryFactsAnalysisResult<'conditions'>>;
+	analyzeQuerySemantics(options: { facts: ['conditions'] }): Promise<ReturnType<typeof projectQuerySemantics>>;
 	unwrapQueryGroups(expression: QueryExpression | null | undefined): QueryExpression | null | undefined;
 };
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
@@ -58,7 +59,7 @@ suite('Code Style: пользовательское правило virtual-table
 			unwrapQueryGroups: expression => expression && unwrapGroups(expression, methods.checkCancellation),
 			async analyzeQuerySemantics(options) {
 				assert.deepEqual(options, { facts: ['conditions'] });
-				return result;
+				return projectQuerySemantics(result, () => {});
 			},
 		};
 	}
@@ -104,9 +105,9 @@ suite('Code Style: пользовательское правило virtual-table
 	test('R32-02: контракт поставки и штатные настройки', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.2.0', '0.9.40-rev9', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+			['1.3.0', '0.9.40-rev23', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
 		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity, rule.defaultEnabled, rule.sourceKinds],
-			[2, 'virtual-table-filters', 'Перенос условий отбора в параметры виртуальных таблиц', 'queries', 'performance', 'warning', true, ['bsl']]);
+			[3, 'virtual-table-filters', 'Перенос условий отбора в параметры виртуальных таблиц', 'queries', 'performance', 'warning', true, ['bsl']]);
 		assert.equal(rule.options, undefined);
 		assert.ok(rule.references?.some(reference => reference.title.includes('657')));
 		assert.ok(rule.references?.some(reference => reference.title.includes('733')));
@@ -136,7 +137,7 @@ suite('Code Style: пользовательское правило virtual-table
 		const [pkg] = semantic.packages;
 		const [scope] = pkg.scopes;
 		assert.ok(scope.where);
-		const where = { ...scope.where, get operands(): never { return assert.fail('Нет виртуальной таблицы'); } };
+		const where = Object.freeze({ ...scope.where, get operands(): never { return assert.fail('Нет виртуальной таблицы'); } });
 		const result = { ...semantic, packages: [{ ...pkg, scopes: [{ ...scope, where }] }] };
 		assert.deepEqual(await rule.check(contextFor(result)), []);
 	});

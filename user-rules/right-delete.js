@@ -4,10 +4,10 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'right-delete',
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev9',
+	version: '1.2.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	requires: ['metadata.roleRights', 'checkCancellation'],
 	title: 'Удаление',
 	description: 'Выявляет право физического удаления данных, выданное ролью явно или по умолчанию.',
@@ -42,11 +42,11 @@ const documentation = `Право «Удаление» позволяет физ
 Если точные координаты неизвестны, переход открывает начало файла прав (0:0).
 Правило не изменяет права автоматически.
 
-При обновлении до 1С Platform Tools 0.9.40-rev9 или новее повторно загрузите скрипт с тем же ID.`;
+Требуется 1С Platform Tools 0.9.40-rev23 или новее. Для перехода с API 2 повторно загрузите скрипт с тем же ID.`;
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.1.0. Правило запрашивает нужные права и сообщает о непроверенных умолчаниях.';
+const changes = '1.2.0 — переход на API 3.';
 //#endregion
 
 //#region Настройки

@@ -39,7 +39,7 @@ suite('Code Style #115 C10: tagged metadataProperties transport',()=>{
 			}
 			return {status:'ready',object:ref,complete:true,properties:{register:{writeMode:'INDEPENDENT'}}};
 		});
-		const used=new Set<string>(),api=metadata.forRule('one',used,new Set(),()=>{},p=>p,true);
+		const used=new Set<string>(),api=metadata.forRule('one',used,new Set(),()=>{},p=>p);
 		for(const empty of [{},{dimensions:{names:[],fields:['indexing']}},{additionalIndexes:{leadingFields:[]}},
 			{register:[]},{dimensions:{names:['Склад'],fields:[]}}] as MetadataStorageSelection[]){
 			assert.equal((await api.storageStructure(object,empty)).status,'skipped');
@@ -48,7 +48,7 @@ suite('Code Style #115 C10: tagged metadataProperties transport',()=>{
 		assert.equal((await api.storageStructure(object,{unknown:true} as MetadataStorageSelection)).status,'skipped');
 		assert.equal(requests.length,0);
 		const own={...target,objectBelonging:'Own',metadata:{configurationFile:'/C.xml',objectFile:'/R.mdo',targetVersion:'1',schemaSupported:true}};
-		const ownApi=new TargetMetadata(own,async()=>assert.fail('Empty selection must not read')).forRule('own',new Set(),new Set(),()=>{},p=>p,true);
+		const ownApi=new TargetMetadata(own,async()=>assert.fail('Empty selection must not read')).forRule('own',new Set(),new Set(),()=>{},p=>p);
 		const noRead=await ownApi.storageStructure(object,{dimensions:{names:[],fields:['indexing']},register:[],additionalIndexes:{leadingFields:[]}});
 		assert.ok(noRead.status==='ready'&&noRead.complete);
 		assert.deepEqual(noRead.properties,{kind:'InformationRegister',internalName:'R',dimensions:[],register:{},additionalIndexes:{declarations:[],complete:true}});

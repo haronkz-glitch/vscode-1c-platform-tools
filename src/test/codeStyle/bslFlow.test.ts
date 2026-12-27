@@ -35,7 +35,11 @@ function harness(text:string, provider=def) {
 			properties:{kind:'CommonModule',internalName:name,commonModule:{server:true,global:false,serverCall:false,clientManagedApplication:false,clientOrdinaryApplication:true,externalConnection:true}}};},
 			resolveType:async()=>{refs++;return {status:'ready',complete:true,type:{complete:true,alternatives:[{kind:'reference',object:obj}]}};},
 			owner:noReads,members:noReads} as unknown as BslCallRouteServices['metadata']};
-	const flow=(s:BslFlowSelection)=>projectFlow(normalizeBslFlowSelection(s),ix,()=>facts,services);
+	const flow=(s:BslFlowSelection)=>{
+		const selection = normalizeBslFlowSelection(s);
+		if (selection.section === 'memberAccesses') { assert.fail('Unexpected member analysis'); }
+		return projectFlow(selection,ix,()=>facts,services);
+	};
 	const script=async(id:string,minimumOperators=6)=>{
 		const output=await load(id).check({analyzeBslFlow:flow,metadata:services.metadata,checkCancellation:check,
 			settings:{options:{minimumOperators}}} as unknown as RuleContext);
@@ -280,7 +284,7 @@ suite('Task 122: общее окончание ветвей Если', () => {
 	test('R1: порог и выходы, одна диагностика на условие, отказ отличается от пустой выдачи', async () => {
 		const id = 'common-branch-tail', script = load(id);
 		assert.deepEqual([script.id, script.apiVersion, script.version, script.minPlatformToolsVersion, script.execution],
-			[id, 2, '1.0.0', '0.9.40-rev22', 'worker']);
+			[id, 3, '1.1.0', '0.9.40-rev23', 'worker']);
 		assert.deepEqual(script.requires, ['analyzeBslFlow','checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.sourceKinds, script.defaultSeverity, script.defaultEnabled, script.showSuccessBadge],
 			['bsl', 'style', ['bsl'], 'warning', true, false]);

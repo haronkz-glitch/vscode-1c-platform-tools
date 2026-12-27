@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 
 module.exports = {
-	apiVersion: 2, id: 'test-properties', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev9',
+	apiVersion: 3, id: 'test-properties', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev23',
 	title: 'Свойства', description: 'Выборка описаний', documentation: 'Тест', changes: 'Тест',
 	area: 'metadata', category: 'reliability', defaultEnabled: true, defaultSeverity: 'warning',
 	sourceKinds: ['bsl'], requires: ['metadata.properties', 'metadata.members', 'analyzeQuerySemantics'],

@@ -4,10 +4,10 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'right-subordinate-register-update',
-	version: '1.2.0',
-	minPlatformToolsVersion: '0.9.40-rev9',
+	version: '1.3.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	requires: ['metadata.roleRights', 'metadata.relations', 'metadata.properties', 'checkCancellation'],
 	title: 'Избыточные права изменения подчинённых регистров',
 	description: 'Проверяет прямые права изменения регистров с привилегированным проведением и отменой проведения всех регистраторов.',
@@ -40,11 +40,11 @@ const documentation = `Когда все документы-регистрато
 Совпадение хотя бы одного документа исключает весь связанный регистр.
 Пустой или пробельный шаблон снимает исключение, в том числе для административных ролей.
 
-При обновлении до 1С Platform Tools 0.9.40-rev9 или новее повторно загрузите скрипт с тем же ID.`;
+Требуется 1С Platform Tools 0.9.40-rev23 или новее. Для перехода с API 2 повторно загрузите скрипт с тем же ID.`;
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.2.0. Если платформа поддерживает отбор по видам объектов, правило запрашивает права только для регистров.';
+const changes = '1.3.0 — переход на API 3.';
 //#endregion
 
 //#region Настройки

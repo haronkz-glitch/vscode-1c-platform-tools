@@ -1,9 +1,43 @@
+import type { BslExportContext } from './bslExports';
 import type { IssueLocation, RangeDto } from './diagnostics';
+
+export type BslModuleInfo =
+	| { readonly kind: 'common'; readonly name: string; readonly isBase: boolean }
+	| { readonly kind: 'managedApplication' | 'ordinaryApplication' | 'session' | 'form' | 'command' | 'service' | 'other' };
+
+export interface CommonModuleFlags {
+	readonly clientManagedApplication?: boolean;
+	readonly clientOrdinaryApplication?: boolean;
+	readonly server?: boolean;
+	readonly externalConnection?: boolean;
+}
 
 export type BslCallSide = 'client' | 'server' | 'both' | 'unknown';
 export type BslCallTransfer = 'client-to-server-context' | 'client-to-server-no-context' | 'same-side' | 'unknown';
 export type BslCallKind = 'formMethod' | 'commonModule' | 'other' | 'unknown';
 export type BslLoopKind = 'for' | 'while';
+
+export interface BslCallSyntaxSelection {
+	readonly resolve: 'syntax';
+	readonly filter: { readonly calleeNames: readonly string[] };
+}
+
+export interface BslCallSyntax {
+	readonly kind: 'global' | 'qualified' | 'constructor';
+	readonly calleeName: string;
+	readonly receiverName?: string;
+	readonly location: IssueLocation;
+	readonly index: number;
+	readonly caller?: { readonly name: string; readonly kind: 'function' | 'procedure' };
+	readonly hasLocalDeclaration: boolean;
+	readonly branchContexts: readonly BslExportContext[];
+	readonly annotationContexts?: readonly BslExportContext[];
+	readonly possibleSides: readonly ('client' | 'server')[];
+}
+
+export type BslCallSyntaxResult =
+	| { readonly status: 'ready'; readonly records: readonly BslCallSyntax[] }
+	| Extract<BslCallsResult, { status: 'skipped' }>;
 
 export interface BslCallFilter {
 	readonly callerMethods?: readonly string[];

@@ -214,7 +214,7 @@ suite('Code Style: семантика запросов', () => {
 		assert.equal(pkg.scopes[0].fields.length, 4);
 	});
 
-	test('API 2: пустая или недоступная схема сохраняет режим и пустой список проблем имён', async () => {
+	test('API 3: пустая или недоступная схема сохраняет режим и пустой список проблем имён', async () => {
 		const text = queryModule(`SELECT 1 FROM ${items}`);
 		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
 		const schema = await readSchema(items.split('.'));

@@ -8,7 +8,6 @@ import { roleRightsResult } from './roleRightsResult';
 import { normalizeRoleRightsSelection, selectRoleRights, validRoleRightsSelection, type RoleRightsSelection } from '../core/metadata/roleRights';
 import { restoreRoleRights } from '../core/requests/roleRightsTransport';
 import { metadataMemberTransport } from '../core/requests/metadataMemberTransport';
-import { SourceDataError } from '../core/sourceError';
 import {
 	isMetadataRepresentation, metadataRequestKey, roleRequestKey, validMembersSelection, validMetadataRef, validMetadataTypeAddress, propertiesSelection,
 	validTypeDescription,
@@ -54,7 +53,7 @@ export class TargetMetadata {
 	}
 
 	forRule(ruleId: string, usedMetadataReads: Set<string>, usedRoleUris: Set<string>, assertActive: () => void,
-		track: <T>(promise: Promise<T>) => Promise<T>, revision9: boolean): Readonly<MetadataApi> {
+		track: <T>(promise: Promise<T>) => Promise<T>): Readonly<MetadataApi> {
 		const { target, source, metadataReads, metadataTransport, rights, fullRights } = this;
 		const observe = <T>(promise: Promise<T>) => {
 			this.settling.add(promise);
@@ -88,7 +87,7 @@ export class TargetMetadata {
 			track((async (): Promise<MetadataMembersReadResult> => {
 				assertActive();
 				if (!supported || selection !== undefined && !validMembersSelection(selection)) { return skipped; }
-				if (isKnown(ref)) { return read(scoped.readType(ref, selection, !revision9)); }
+				if (isKnown(ref)) { return read(scoped.readType(ref, selection)); }
 				return validMetadataRef(ref) ? read(scoped.readOwner(ref, undefined, selection)) : skipped;
 			})())) as MetadataApi['members'];
 		const resolveMember: MetadataApi['resolveMember'] = (type, name) => track((async (): ReturnType<MetadataApi['resolveMember']> => {
@@ -225,9 +224,6 @@ export class TargetMetadata {
 				const { snapshot, uris } = result;
 				if (!normalized && snapshot.status === 'ready') { fullRights.set(role, result); }
 				assertActive();
-				if (!revision9 && snapshot.status === 'ready' && snapshot.incomplete?.key === 'role-rights-source-unverified') {
-					throw new SourceDataError('ruleApiMigrationRequired', 'Обновите скрипт правила для работы с неполными правами роли в 0.9.40-rev9.');
-				}
 				for (const uri of uris) { usedRoleUris.add(uri); }
 				return roleRightsResult(snapshot, assertActive);
 			})()),

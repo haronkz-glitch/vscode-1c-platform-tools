@@ -1,4 +1,4 @@
-import { callbackEngine } from './callbackEngine';
+import { callbackEngine, localMemberRule } from './callbackEngine';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { queryModule, items, itemRef, partnerRef, balance } from './queryNameFixture';
@@ -242,7 +242,7 @@ suite('Code Style #51: выборка реквизитов', () => {
 				return [id, { id, kind: 'module' as const, definitionRevision: 1, path: file, fingerprint: fingerprint(file) }];
 			}));
 			await pool.start();
-			const run = (worker: boolean, complete = true) => engine.checkTarget(e.project, target, bsl, scripts,
+			const run = (worker: boolean, complete = true) => engine.checkTarget(e.project, target, bsl, worker ? scripts : [rule, localMemberRule(script)],
 				{ [rule.id]: { ...effective, options: { select: 'definition', complete } }, [script.id]: effective }, token, () => 0,
 				undefined, undefined, worker ? { runId: 'definition', bindings, pool, dispatch: (_token, start) => start() } : undefined);
 			const writes = mock.method(requireFile('node:fs/promises') as typeof fs, 'writeFile');

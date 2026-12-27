@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { projectQuerySyntax } from '../../features/codeStyle/ruleApi/queryResults';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import type { QueryAnalysisResult } from '../../features/codeStyle/analysis/sdbl/syntax/types';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
@@ -9,7 +10,7 @@ import { queryLiteral, queryModule, rangeText, token, uri } from './queryNameFix
 import { ruleCancellation } from './ruleCancellation';
 
 type Options = Readonly<Record<string, string | number | boolean>>;
-type Context = Pick<RuleContext, 'analyzeQueries' | 'checkCancellation'> &
+type Context = Pick<RuleContext, 'analyzeQuerySyntax' | 'checkCancellation'> &
 	{ readonly settings: Pick<RuleContext['settings'], 'options'> };
 export type QueryRule = Omit<RuleDefinition, 'check'> & { check(context: Context): ReturnType<RuleDefinition['check']> };
 
@@ -38,7 +39,7 @@ export async function findings115(rule: QueryRule, result: QueryAnalysisResult, 
 	let calls = 0;
 	const checked = await rule.check({
 		...ruleCancellation(token), settings: { options: configuredOptions(rule, options) },
-		analyzeQueries: async () => { calls++; return result; },
+		analyzeQuerySyntax: async () => { calls++; return projectQuerySyntax(result, () => {}); },
 	});
 	assert.equal(calls, expectedCalls);
 	return checked;
@@ -89,7 +90,7 @@ export async function assertCancellation115(rule: QueryRule, result: QueryAnalys
 		let apiCalls = 0;
 		await assert.rejects(async () => rule.check({
 			settings: { options: configuredOptions(rule, options) },
-			analyzeQueries: async () => { apiCalls++; return result; },
+			analyzeQuerySyntax: async () => { apiCalls++; return projectQuerySyntax(result, () => {}); },
 			checkCancellation() { if (++count === stage) { throw error; } },
 		}), e => e === error);
 		assert.equal(apiCalls, stage === 1 ? 0 : 1);

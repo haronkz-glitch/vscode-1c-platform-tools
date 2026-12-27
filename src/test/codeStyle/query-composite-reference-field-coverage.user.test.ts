@@ -1,3 +1,4 @@
+import { projectQuerySemantics } from '../../features/codeStyle/ruleApi/queryResults';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -13,7 +14,7 @@ import { ruleCancellation } from './ruleCancellation';
 
 const id = 'query-composite-reference-field-coverage';
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { facts: ['memberAccesses'] }): Promise<QueryMetadataAnalysisResult>;
+	analyzeQuerySemantics(options: { facts: ['memberAccesses'] }): Promise<ReturnType<typeof projectQuerySemantics>>;
 };
 type Rule = Omit<ruleContract.RuleDefinition, 'check'> & { check(context: Context): ReturnType<ruleContract.RuleDefinition['check']> };
 const ruleFile = path.resolve(__dirname, '../../..', 'user-rules', id + '.js');
@@ -22,7 +23,7 @@ const subject = () => createRequire(__filename)(ruleFile) as Rule;
 function contextFor(result: QueryMetadataAnalysisResult, cancellation = token): Context {
 	return { ...ruleCancellation(cancellation), analyzeQuerySemantics: async options => {
 		assert.deepEqual(options, { facts: ['memberAccesses'] });
-		return result;
+		return projectQuerySemantics(result, () => {});
 	} };
 }
 
@@ -35,19 +36,19 @@ const select = (field: string, where = '') => `ВЫБРАТЬ ${value}.${field} 
 const none = /^$/u;
 
 suite('Code Style #50: разыменование полей составного типа', () => {
-	test('ID-050-04-0001: узкий вызов требует rev9 и отклоняется на rev8', async () => {
+	test('ID-050-04-0001: узкий вызов требует rev23 и отклоняется на rev22', async () => {
 		const script = subject();
 		assert.deepEqual([script.id, script.apiVersion, script.version, script.minPlatformToolsVersion, script.area, script.category,
 			script.defaultEnabled, script.defaultSeverity, script.sourceKinds, script.options],
-		[id, 2, '1.1.0', '0.9.40-rev9', 'queries', 'reliability', true, 'warning', ['bsl'], undefined]);
+		[id, 3, '1.2.0', '0.9.40-rev23', 'queries', 'reliability', true, 'warning', ['bsl'], undefined]);
 		assert.ok(script.requires.includes('analyzeQuerySemantics') && script.requires.includes('checkCancellation'));
 		assert.equal(script.fix, undefined);
 		assert.doesNotThrow(() => ruleValidation.validateRule(script));
 		const old = await loadSubject<typeof ruleValidation>('core/ruleCatalog/validateRule.ts', {
 			'../../contracts/rule': ruleContract, '../../contracts/targets': targetsContract, '../../contracts/diagnostics': diagnosticsContract,
-			'./ruleVersions': { ...versions, PLATFORM_TOOLS_VERSION: '0.9.40-rev8' },
+			'./ruleVersions': { ...versions, PLATFORM_TOOLS_VERSION: '0.9.40-rev22' },
 		});
-		assert.throws(() => old.validateRule(script), /minPlatformToolsVersion.*rev9/u);
+		assert.throws(() => old.validateRule(script), /minPlatformToolsVersion.*rev23/u);
 	});
 
 	const cases = [

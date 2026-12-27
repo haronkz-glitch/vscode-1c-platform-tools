@@ -1,7 +1,7 @@
 const { threadId } = require('node:worker_threads');
 
 module.exports = {
-	apiVersion: 2, version: '1.0.0', minPlatformToolsVersion: '0.0.0',
+	apiVersion: 3, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev23',
 	requires: ['read'],
 	documentation: 'Возвращает метрики выполнения на потоке Worker.', changes: 'Первый выпуск',
 	id: 'worker-probe', title: 'Worker probe', description: 'Worker pool regression fixture.',

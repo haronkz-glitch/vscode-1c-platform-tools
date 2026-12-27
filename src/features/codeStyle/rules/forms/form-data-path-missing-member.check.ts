@@ -3,7 +3,7 @@ import type { RuleDefinition } from '../../contracts/rule';
 import { formRuleResult } from './formRuleResult';
 
 export const formDataPathMissingMemberRule: RuleDefinition = {
-	apiVersion: 2,
+	apiVersion: 3,
 	version: '1.0.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
 	id: 'form-data-path-missing-member',

@@ -4,10 +4,10 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'temp-table-index',
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev8',
+	version: '1.2.0',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	requires: ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation'],
 	title: 'Корректное индексирование временных таблиц',
 	description: 'Проверяет наличие, состав и порядок полей индекса временной таблицы по условиям её использования в пакетном запросе.',
@@ -45,6 +45,7 @@ const manifest = {
 const documentation = `Проверяются обращения к временным таблицам внутри одного статического пакетного запроса BSL.
 Для каждого чтения учитываются обязательные условия ПО и ГДЕ, а также соответствие полей
 в подзапросах В. При простом чтении без таких условий индекс не требуется.
+Проверка использует базовую семантику запроса без чтения схем проекта.
 
 В начале одного индекса должны подряд идти все поля равенства в любом порядке.
 Если есть диапазонные условия, следом нужно одно из их полей. При отсутствии равенств
@@ -61,8 +62,7 @@ const documentation = `Проверяются обращения к времен
 //#endregion
 
 //#region Изменения
-const changes = `Версия 1.1.0. Для предикатов используются готовые привязки операндов
-и ветви ИЛИ из базового анализа запроса. Правило сохраняет порог и критерии пригодности индекса.`;
+const changes = 'Версия 1.2.0. Индексы проверяются по семантическим фактам API 3 с привязками операндов.';
 //#endregion
 
 //#region Параметры
@@ -384,7 +384,7 @@ async function check(context) {
 	const issues = [];
 	for (const queryPackage of result.packages) {
 		checkCancellation();
-		checkPackage(queryPackage, result.model.uri, context, issues);
+		checkPackage(queryPackage, result.uri, context, issues);
 	}
 	return issues;
 }
