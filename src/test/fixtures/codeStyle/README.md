@@ -17,3 +17,15 @@ MetadataSourceProvider загружается из неизменённого и
 В ответах обоих форматов любая ссылка без примитивов даёт пустой `types` и `typeSets` с `cfg:AnyIBRef`. Составной тип содержит `xs:boolean` в `types` и `cfg:CatalogRef` в `typeSets`. Для пустой табличной части «Резерв» XML пропускает `attributes`, а EDT возвращает `attributes: []`.
 
 Отдельно состав коллекций проверен через эту же команду на объектах из `tools/golden-snapshots/seed` и `src/main/resources/edt-golden` md-sparrow v0.6.11 с добавленными типизированными полями. Все 12 видов из задачи вернули свои заявленные коллекции в обоих форматах, включая реквизиты адресации `Task` и измерения и ресурсы всех четырёх регистров. Версия поставщика не выдаёт `typeIds` в описаниях типов хранимых реквизитов. Тест передачи `typeIds` использует синтетический DTO. Определяемые типы и характеристики анализируются по имеющемуся описанию, без раскрытия состава.
+
+### Task 119
+
+`task119-cache-probe.cjs` and `task119-cache-legacy.cjs` invoke both SDK selectors in one real Compute worker; only the
+source responses at that worker's boundary are supplied by the test. `task119Fixtures.ts`
+uses shortened declarations following BSP 3.1.11.189 (mirror
+[ОбщегоНазначенияКлиентСервер](https://github.com/VasiliiPRO1C/ssl_3_1_11_189/blob/fcddcd0af1706273455dded439c2fa6c825a6ac0/CommonModules/ОбщегоНазначенияКлиентСервер/Ext/Module.bsl)
+and the two message implementations in ОбщегоНазначения / ОбщегоНазначенияКлиент).
+Only the headers and an empty body are needed: keep method kind, export, parameter order,
+arity, defaults, and `Знач`/by-reference semantics. Collection parameter names are anonymized.
+The Designer / EDT projects in the B4 scenario reuse the real metadata layout conventions of
+the #111 integration fixture and the pinned release cache of #115.

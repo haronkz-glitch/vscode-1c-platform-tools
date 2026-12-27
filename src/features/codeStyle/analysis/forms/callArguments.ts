@@ -1,4 +1,4 @@
-import { commonDescriptor, localFormRoute as local, providerModuleUri, uniqueExport, unresolvedRoute as uncertain, type MethodReader } from '../bsl/callRouting';
+import { commonDescriptor, localFormRoute as local, providerIdentity, providerModuleUri, uniqueExport, unresolvedRoute as uncertain, type MethodReader } from '../bsl/callRouting';
 import type { FormCallArgumentFact, FormCallFilter, FormCoverage, FormPartSelection, FormSelection } from '../../contracts/form';
 import type { MetadataApi } from '../../contracts/metadata';
 import type { CallFacts, CallSite } from '../bsl/callFacts';
@@ -62,7 +62,7 @@ export function createCommonLookup(metadata: Readonly<MetadataApi>, readMethods:
 		if (f.serverCall === false || f.server === false) { return { kind: 'local' } as const; }
 		if (f.server !== true || f.serverCall !== true || f.clientManagedApplication !== false) { return { kind: 'unknown' } as const; }
 		const uri = providerModuleUri(model.object.uri);
-		return { kind: 'server', methods: await readMethods(uri) } as const;
+		return { kind: 'server', methods: await readMethods(uri, providerIdentity(model)) } as const;
 	}
 	return async (site: CallSite): Promise<Destination> => {
 		const name = site.receiver!;

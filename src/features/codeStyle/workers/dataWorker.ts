@@ -39,7 +39,7 @@ export function serveData() {
 	const reads = new DataReads(control);
 	const provider = new MetadataSourceProvider(reads, reads.tree, key => revisions.get(key) ?? 0);
 	const forms = new FormSourceProvider(provider, reads);
-	const bsl = new BslMetadata(provider, provider.queryMetadata);
+	const bsl = Object.assign(new BslMetadata(provider, provider.queryMetadata), {readBslFormContext:forms.readBslFormContext.bind(forms)});
 	const rules = new WorkerRules();
 	const calls = new Map<number, LocalCancellation>();
 	const sessions = new Map<number, DataSession>();

@@ -2,6 +2,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { moduleFileOf } from '../../../../shared/objectPaths';
 import type { FormCallArgumentFact } from '../../contracts/form';
 import type { MetadataApi, MetadataPropertiesSelection } from '../../contracts/metadata';
+import type { MetadataObjectIdentity } from '../../contracts/targets';
 import type { CallFacts, CallMethod, CallSite, Side } from './callFacts';
 
 type Route = Pick<FormCallArgumentFact, 'calleeKind' | 'transfer'>;
@@ -34,7 +35,13 @@ export async function commonDescriptor(metadata: Readonly<MetadataApi>, name: st
 
 export function providerModuleUri(uri: string) { return pathToFileURL(moduleFileOf(fileURLToPath(uri), 'module')).href; }
 
-export type MethodReader = (uri: string) => Promise<CallFacts['methods'] | undefined>;
+export type ProviderIdentity = Pick<MetadataObjectIdentity, 'sourceKey' | 'targetKey' | 'view'>;
+export type MethodReader = (uri: string, identity?: ProviderIdentity) => Promise<CallFacts['methods'] | undefined>;
+export function providerIdentity(descriptor: NonNullable<Awaited<ReturnType<typeof commonDescriptor>>>): ProviderIdentity | undefined {
+	const { object, provenance } = descriptor, source = provenance?.sources[0];
+	return source && (source.sourceKey !== object.sourceKey || source.targetKey !== object.targetKey) ?
+		undefined : {sourceKey:object.sourceKey,targetKey:object.targetKey,...(object.view && {view:object.view})};
+}
 
 export function uniqueExport(methods: CallFacts['methods'] | undefined, name: string, side: Side, allowBoth = false, allowGuard = false) {
 	const defs = methods?.get(name.toLowerCase()), method = defs?.length === 1 ? defs[0] : undefined;

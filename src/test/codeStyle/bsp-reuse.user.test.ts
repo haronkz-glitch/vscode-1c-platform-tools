@@ -1,29 +1,35 @@
 import * as assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import type { RuleContext } from '../../features/codeStyle/contracts/rule';
 import type { RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
-import { bspContext, type ModuleFixture } from './bspRuleHelpers';
+import { type ModuleFixture } from './bspRuleHelpers';
+import { clientFlags, flags, task119Context, providerScripts, server as serverModule, shared } from './task119Fixtures';
 import { token } from './helpers';
 import { ruleCancellation } from './ruleCancellation';
 
-const { rule, execution } = exportedRule(createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'bsp-user-messages.js')));
+const { rule, execution } = exportedRule(createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'bsp-reuse.js')));
 const optionTitles = {
 	checkGlobalMessage: 'Глобальный вызов «Сообщить»',
 	checkUserMessageConstructor: 'Создание «СообщениеПользователю»',
 	checkDeprecatedBspCall: 'Устаревшая процедура БСП',
 };
-const defaults = Object.fromEntries(Object.entries(rule.options ?? {}).map(([id, option]) => [id, option.default]));
+const collectionOptions = ['checkAppendArray', 'checkFoldArray', 'checkArrayDifference', 'checkMergeStructure',
+	'checkMergeMap', 'checkStructureProperty'] as const;
+const collectionsOff = Object.fromEntries(collectionOptions.map(id => [id,false]));
 const server = 'ОбщегоНазначения.СообщитьПользователю';
 const client = 'ОбщегоНазначенияКлиент.СообщитьПользователю';
 
 function contextFor(lines: readonly string[], fixture: ModuleFixture = {},
-	options: Partial<Record<keyof typeof optionTitles, boolean>> = {}): RuleContext {
-	return bspContext(lines, fixture, { ...defaults, ...options });
+	options: RuleContext['settings']['options'] = {}, setup?: Parameters<typeof task119Context>[3]): RuleContext {
+	const caller = fixture.name || fixture.relative ? fixture : {name:'Caller',flags};
+	return task119Context(lines, { ...caller, flags:caller.flags && {...flags,...caller.flags} },
+		{ ...collectionsOff, ...options }, setup).context;
 }
 
-type Context = 'client' | 'server' | 'shared' | 'unknown';
+type Context = 'client' | 'server' | 'shared';
 type ExpectedIssue = readonly [line: number, spelling: string, context?: Context];
 
 async function assertIssues(lines: readonly string[], expected: readonly ExpectedIssue[], context = contextFor(lines)): Promise<void> {
@@ -43,10 +49,6 @@ async function assertIssues(lines: readonly string[], expected: readonly Expecte
 		assert.equal(message.includes(client), side !== 'server', message);
 		assert.equal(message.includes(server), side !== 'client', message);
 		assert.equal(/вызывающ/u.test(message.toLowerCase()), side === 'shared', message);
-		if (side === 'unknown') {
-			assert.match(message, /на клиенте\s*[—–:-]?\s*(?:используйте\s+)?ОбщегоНазначенияКлиент\.СообщитьПользователю/iu);
-			assert.match(message, /на сервере\s*[—–:-]?\s*(?:используйте\s+)?ОбщегоНазначения\.СообщитьПользователю/iu);
-		}
 	}
 }
 
@@ -57,21 +59,22 @@ const mixed = [
 ];
 const mixedIssues = [[0, 'Сообщить'], [1, 'СообщениеПользователю'], [2, 'СообщитьПользователю']] as const;
 
-suite('Code Style: пользовательское правило bsp-user-messages', () => {
-	test('CommonJS-модуль, предупреждение, Worker и три включённые опции', () => {
+suite('Code Style: пользовательское правило bsp-reuse', () => {
+	test('B1: CommonJS, новый ID, предупреждение, Worker и девять включённых опций', () => {
+		assert.equal(existsSync(path.resolve(__dirname,'../../../user-rules/bsp-user-messages.js')),false);
 		assert.equal(rule.apiVersion, 2);
-		assert.equal(rule.version, '1.1.0');
-		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev9');
-		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker']);
-		for (const key of Object.keys(optionTitles)) { assert.ok(rule.documentation.includes(key), key); }
+		assert.equal(rule.version, '2.0.0');
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev21');
+		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'analyzeBslFlow', 'analyzeBslExports']);
+		for (const key of Object.keys(optionTitles)) { assert.ok(rule.options?.[key], key); }
 		assert.deepEqual(
 			[rule.id, rule.title, rule.area, rule.category, rule.sourceKinds, rule.defaultEnabled, rule.defaultSeverity, execution],
-			['bsp-user-messages', 'Сообщения пользователю через БСП', 'bsl', 'style', ['bsl'], true, 'warning', 'worker'],
+			['bsp-reuse', 'Переопределение БСП', 'bsl', 'style', ['bsl'], true, 'warning', 'worker'],
 		);
 		assert.equal(rule.fix, undefined);
 		assert.deepEqual(
-			Object.entries(rule.options ?? {}).map(([id, { type, title, default: value }]) => [id, type, title, value]),
-			Object.entries(optionTitles).map(([id, title]) => [id, 'boolean', title, true]),
+			Object.entries(rule.options ?? {}).map(([id, { type, default: value }]) => [id, type, value]),
+			[...Object.keys(optionTitles),...collectionOptions].map(id => [id, 'boolean', true]),
 		);
 	});
 
@@ -147,35 +150,32 @@ suite('Code Style: пользовательское правило bsp-user-mess
 		for (const [format, side, content] of [
 			['designer', 'server', { clientManagedApplication: false, clientOrdinaryApplication: false, server: true }],
 			['edt', 'client', { clientManagedApplication: true, server: false }],
-			['designer', 'unknown', undefined],
+			['designer', undefined, undefined],
 		] as const) {
 			const lines = ['Процедура ВывестиНаКлиенте()', mixed[0], 'КонецПроцедуры'];
-			await assertIssues(lines, [[1, 'Сообщить', side]], contextFor(lines, { name: 'СвойМодульСервер', format, flags: content }));
+			await assertIssues(lines, side ? [[1, 'Сообщить', side]] : [], contextFor(lines, { name: 'СвойМодульСервер', format, flags: content }));
 		}
 	});
 
-	test('Читает свойства только при первом нарушении без директивы, передаёт ошибку и отмену', async () => {
-		const lines = ['&НаКлиенте', 'Процедура Вывести()', mixed[0], 'КонецПроцедуры'];
-		const context = contextFor(lines, { name: 'Общий' });
-		await assertIssues(lines, [[2, 'Сообщить', 'client']], {
-			...context, readCommonModuleFlags: async () => assert.fail('Директива уже определила контекст'),
-		});
-
-		const ready = contextFor(mixed, { name: 'Общий' });
+	test('Читает свойства только после кандидата, один раз за выборку; ошибка и отмена не скрываются', async () => {
+		const fail = async () => assert.fail('Нет кандидата для чтения свойств');
+		await assertIssues(['Other();'], [], contextFor(['Other();'], {name:'Общий',flags}, {}, {routes:{readCommonFlags:fail}}));
 		let reads = 0;
-		await assertIssues(mixed, mixedIssues, {
-			...ready, readCommonModuleFlags: async () => { reads++; return ready.readCommonModuleFlags(); },
-		});
+		const fixture = {name:'Общий',flags};
+		const serverOnly = task119Context(mixed, fixture, collectionsOff,
+			{routes:{readCommonFlags:async()=>{ reads++; return flags; }}});
+		await assertIssues(mixed, mixedIssues, serverOnly.context);
 		assert.equal(reads, 1);
-		const error = new Error('Ошибка чтения XML');
-		await assert.rejects(async () => rule.check({
-			...ready, readCommonModuleFlags: async () => { throw error; },
-		}), error);
-		const cancellation = { ...token, isCancellationRequested: false };
-		await assert.rejects(async () => rule.check({
-			...contextFor([mixed[0]], { name: 'Общий' }), ...ruleCancellation(cancellation),
-			readCommonModuleFlags: async () => { cancellation.isCancellationRequested = true; return undefined; },
-		}), { code: 'cancelled' });
+		assert.deepEqual([serverOnly.counts.properties,serverOnly.counts.index],[1,1],
+			'три сообщения только на сервере, один проспективный провайдер');
+		const error = new Error('Ошибка чтения свойств');
+		await assert.rejects(async () => rule.check(contextFor(mixed, fixture, {},
+			{routes:{readCommonFlags:async()=>{ throw error; }}})), error);
+		const cancellation = {...token,isCancellationRequested:false};
+		await assert.rejects(async () => rule.check(contextFor(mixed, fixture, {}, {
+			context:ruleCancellation(cancellation),
+			routes:{readCommonFlags:async()=>{ cancellation.isCancellationRequested = true; return flags; }},
+		})), {code:'cancelled'});
 	});
 
 	test('Без директивы использует контекст известного вида модуля', async () => {
@@ -194,7 +194,7 @@ suite('Code Style: пользовательское правило bsp-user-mess
 		const conditions = [
 			['#Если Сервер Тогда', 'shared'], ['#Если Клиент Тогда', 'shared'],
 			['#If Server Then', 'shared'], ['#If Client Then', 'shared'], ['#If ThinClient Then', 'client'],
-			['#If ThinClient And And Then', 'shared'], ['#If ExternalConnection Or MobileAppServer Then', 'shared'],
+			['#If ThinClient And And Then', 'shared'], ['#If ExternalConnection Or MobileAppServer Then', 'server'],
 		] as const;
 		const lines = ['Процедура Вывести()',
 			...conditions.flatMap(([condition]) => [condition, mixed[0], '#КонецЕсли']), 'КонецПроцедуры'];
@@ -222,8 +222,8 @@ suite('Code Style: пользовательское правило bsp-user-mess
 				isFunction ? 'КонецФункции' : 'КонецПроцедуры',
 				`Процедура ${procedure}Дополнение()`, mixed[0], 'КонецПроцедуры',
 			];
-			const inside: ExpectedIssue[] = excluded ? [] : mixedIssues.map(([line, word]) => [line + 2, word]);
-			await assertIssues(lines, [...inside, [7, 'Сообщить']], contextFor(lines, { name, format, extension }));
+			const inside: ExpectedIssue[] = excluded || extension ? [] : mixedIssues.map(([line, word]) => [line + 2, word]);
+			await assertIssues(lines, [...inside, [7, 'Сообщить']], contextFor(lines, { name, format, extension, flags: name === 'ОбщегоНазначенияКлиент' ? clientFlags : flags }));
 		}
 	});
 
@@ -234,16 +234,17 @@ suite('Code Style: пользовательское правило bsp-user-mess
 		await assertIssues(mixed, [], {
 			...contextFor(mixed, {}, { checkGlobalMessage: false, checkUserMessageConstructor: false, checkDeprecatedBspCall: false }),
 			analyzeBsl: async () => assert.fail('При выключенных опциях анализатор не вызывается'),
+			analyzeBslFlow: async () => assert.fail('При выключенных опциях локальные факты не запрашиваются'),
+			analyzeBslExports: async () => assert.fail('При выключенных опциях экспорт не запрашивается'),
 		});
 	});
 
 	test('Запрашивает общий анализ один раз, передаёт штатный пропуск и учитывает отмену', async () => {
 		const context = contextFor(mixed);
 		let analysisCount = 0;
-		await assertIssues(mixed, mixedIssues, {
-			...context,
+		await assertIssues(mixed, mixedIssues, contextFor(mixed, {}, {}, {context:{
 			analyzeBsl: async () => { analysisCount++; return context.analyzeBsl(); },
-		});
+		}}));
 		assert.equal(analysisCount, 1);
 		assert.deepEqual(await rule.check(contextFor([...mixed, 'Text = "Unclosed'])), { status: 'skipped' });
 
@@ -262,4 +263,75 @@ suite('Code Style: пользовательское правило bsp-user-mess
 			},
 		}), /отменена/iu);
 	});
+	test('B2: подтверждённый новый метод без устаревшего экспорта; private, unknown и затенение исходного имени', async () => {
+		const call = mixed[2];
+		assert.ok(!providerScripts[shared].includes('СообщитьПользователю'));
+		await assertIssues([call], [[0,'СообщитьПользователю','server']]);
+		for (const provider of ['',providerScripts[serverModule].replace(' Экспорт',''),providerScripts[serverModule].replace('Ложь','Истина')]) {
+			await assertIssues([call], [], contextFor([call],{},{},{providers:{[serverModule]:provider}}));
+		}
+		const shadowed = [`Procedure Test(${shared})`,call,'EndProcedure'];
+		await assertIssues(shadowed, []);
+	});
+
+});
+
+const append = 'For Each I In S Do\nD.Add(I);\nEndDo;';
+const accept = (searched:string) => `For Each I In S Do\nIf ${searched}.Find(I) = Undefined Then\nD.Add(I);\nEndIf;\nEndDo;`;
+const arrays = 'S=New Array; S.Add(1); S.Add(1);\n';
+const bare = 'D=New Array;\n', nonempty = bare+'D.Add(2);\n';
+const merge = (kind:string,add='D.Insert(I.Key,I.Value);') =>
+	`S=New ${kind}; S.Insert("K",1); D=New ${kind}; D.Insert("K",2);\nFor Each I In S Do\n${add}\nEndDo;`;
+const property = 'S=New Structure; S.Insert("K",Undefined);\nIf S.Property("K") Then\nD=S.K;\nElse\nD=2;\nEndIf;';
+
+suite('Task 119: правила замены коллекций БСП', () => {
+	const one = async (script:string, expected?:string, off?:string) => {
+		const lines = ['Procedure Run()',...script.split('\n'),'EndProcedure'];
+		const test = task119Context(lines,{name:'Caller',flags}, {
+			checkGlobalMessage:false,checkUserMessageConstructor:false,checkDeprecatedBspCall:false,...(off && {[off]:false}),
+		});
+		// The real analyzer is used to project local BSL; the script must not need its message parser.
+		const issues = await rule.check({...test.context,analyzeBsl:async()=>assert.fail('Не нужен анализ сообщений')});
+		assert.ok(Array.isArray(issues));
+		assert.equal(issues.length,expected ? 1 : 0,script);
+		if (expected) {
+			assert.ok(issues[0].message.includes(expected),issues[0].message);
+			assert.equal(issues[0].fix,undefined);
+			assert.equal(issues[0].location.uri,test.context.target.uri);
+			assert.match(issues[0].anchor!, /^bspReuse:/u);
+			assert.match(lines[issues[0].location.range.start.line], /^(For Each|If )/u);
+			assert.equal(test.counts.properties,1);
+		} else {
+			assert.equal(test.counts.properties,0,'отсутствие кандидата не запрашивает БСП');
+		}
+	};
+
+	for (const [label,source,expected,option] of [
+		['дубли не удаляются',arrays+bare+append,'ДополнитьМассив(D, S, Ложь)','checkAppendArray'],
+		['уникальное дополнение непустого массива',arrays+nonempty+accept('D'),'ДополнитьМассив(D, S, Истина)','checkAppendArray'],
+		['свёртка вместо второго совета дополнения',arrays+bare+accept('D'),'СвернутьМассив(S)','checkFoldArray'],
+		['разность с повторениями',arrays+'E=New Array; E.Add(2);\n'+bare+accept('E'),'РазностьМассивов(S, E)','checkArrayDifference'],
+		['структура, совпавший ключ явно перезаписывается',merge('Structure'),'ДополнитьСтруктуру(D, S, Истина)','checkMergeStructure'],
+		['соответствие, совпавший ключ явно перезаписывается',merge('Map'),'ДополнитьСоответствие(D, S, Истина)','checkMergeMap'],
+		['значение Неопределено в существующем свойстве не равно отсутствию',property,'СвойствоСтруктуры(S, "K", 2)','checkStructureProperty'],
+	] as const) {
+		test('B6/B7: '+label, async () => { await one(source,expected); await one(source,undefined,option); });
+	}
+	for (const [label,source] of [
+		['неизвестный тип',bare+append],
+		['один и тот же массив',arrays+append.replace('D.Add','S.Add')],
+		['лишний оператор',arrays+bare+append.replace('D.Add(I);','D.Add(I);\nDoWork();')],
+		['ветвь Else',arrays+bare+accept('D').replace('EndIf;','Else\nDoWork();\nEndIf;')],
+		['Find не от итератора',arrays+bare+accept('D').replace('Find(I)','Find(1)')],
+		['старый непустой приёмник для разности',arrays+'E=New Array; E.Add(2);\n'+nonempty+accept('E')],
+		['неоднородные элементы',arrays.replace('S.Add(1);\n','S.Add("1");\n')+bare+accept('D')],
+		['итератор читает вызывающий код',arrays+bare+append+'\nReturn I;'],
+		['неверный приёмник структуры',merge('Structure','S.Insert(I.Key,I.Value);')],
+		['перепутаны ключ и значение',merge('Map','D.Insert(I.Value,I.Key);')],
+		['условное дополнение',merge('Map','If True Then\nD.Insert(I.Key,I.Value);\nEndIf;')],
+		['несовпадающее свойство',property.replace('D=S.K','D=S.X')],
+		['fallback с вызовом',property.replace('D=2','D=GetDefault()')],
+		['проверяется заполненность, а не наличие',property.replace('S.Property("K")','ValueIsFilled(S.K)')],
+		['другой приёмник в Else',property.replace('D=2','E=2')],
+	] as const) { test('B6/B7: '+label, () => one(source)); }
 });

@@ -2,6 +2,7 @@ import type { BslCallFact, BslCallsSelection, BslExportFact } from './bslCalls';
 import type { IssueLocation, RangeDto } from './diagnostics';
 
 export type BslFlowSelection =
+    | BslLocalPatternsSelection
     | {readonly section:'calls'; readonly calls:BslCallsSelection;
        readonly excludeLoops?:true;
        readonly excludeProtectedTryBody?:true;
@@ -69,7 +70,78 @@ export interface BslControlFlowFact {
       | {readonly kind:'other'|'unknown'};
 }
 
+export type LocalPatternKind = 'assignmentRun'|'foreach'|'if';
+export type LocalObjectKind = 'array'|'structure'|'valueTable'|'valueTableRow'|'map';
+export type LocalScalarKind = 'boolean'|'number'|'string'|'date'|'undefined';
+export type LocalOperationKind = 'assign'|'call'|'if';
+export type BslLocalPatternsSelection = {
+  readonly section:'localPatterns';
+  readonly kinds: readonly LocalPatternKind[];
+  readonly filter?: {
+    readonly receiverKinds?: readonly LocalObjectKind[];
+    readonly methodNames?: readonly string[];
+    readonly operationKinds?: readonly LocalOperationKind[];
+  };
+};
+export type BslLocalProof = {
+  readonly objectKind?: LocalObjectKind;
+  readonly allocationKey?: string; // доказанная локальная идентичность
+  readonly ownerKey?: string;      // для строки таблицы
+  readonly scalarKind?: LocalScalarKind;
+  readonly memberKnown?: true;     // существование именно данного члена доказано
+  readonly columnTyping?: 'untyped'|'scalar'|'unknown'; // только для доказанного члена ValueTableRow; scalar требует scalarKind
+  readonly elementKinds?: readonly LocalScalarKind[]; // лишь если доказан каждый элемент массива
+};
+export type BslLocalPath = {
+  readonly kind:'path';
+  readonly root:string; // исходное написание
+  readonly bindingKey:string; // метод + нормализованное имя локального связывания
+  readonly member?:string; // только прямой доступ, без цепочки индексов/вызовов
+  readonly proof?:BslLocalProof;
+};
+export type BslLocalLiteral = {
+  readonly kind:'literal'; readonly scalarKind:LocalScalarKind;
+  readonly text:string; // целый литерал из BSL, не произвольное выражение
+  readonly value?:string|boolean; // декодированный строковый/булевый литерал
+};
+export type BslLocalConstructor = {
+  readonly kind:'constructor'; readonly name:string;
+  readonly objectKind:LocalObjectKind;
+  readonly arguments:readonly BslLocalExpr[];
+};
+export type BslLocalCall = {
+  readonly kind:'call'; readonly receiver:BslLocalPath;
+  readonly name:string; readonly arguments:readonly BslLocalExpr[];
+};
+export type BslLocalExpr = BslLocalPath|BslLocalLiteral|BslLocalCall|BslLocalConstructor
+  | {readonly kind:'compare';readonly operator:'='|'<>';readonly left:BslLocalExpr;readonly right:BslLocalExpr}
+  | {readonly kind:'and';readonly items:readonly BslLocalExpr[]}
+  | {readonly kind:'not';readonly value:BslLocalExpr};
+export type BslSimpleAssign = {
+  readonly kind:'assign';readonly range:RangeDto;readonly target:BslLocalPath;readonly value:BslLocalExpr;
+};
+export type BslSimpleCall = {readonly kind:'call';readonly range:RangeDto;readonly expression:BslLocalCall};
+export type BslSimpleIf = {
+  readonly kind:'if';readonly range:RangeDto;readonly condition:BslLocalExpr;
+  readonly then:readonly (BslSimpleAssign|BslSimpleCall)[];
+  readonly else?:readonly (BslSimpleAssign|BslSimpleCall)[];
+};
+export type BslLocalOperation=BslSimpleAssign|BslSimpleCall|BslSimpleIf;
+export type LocalPatternBase = {
+  readonly methodKey:string;readonly methodName:string;readonly bodyId:number;
+  readonly range:RangeDto;
+};
+export type BslLocalPatternFact =
+  | (LocalPatternBase & {readonly kind:'assignmentRun';readonly assignments:readonly BslSimpleAssign[]})
+  | (LocalPatternBase & {readonly kind:'foreach';readonly iterator:BslLocalPath;readonly collection:BslLocalPath;
+        readonly operations:readonly BslLocalOperation[];
+        readonly before?:BslSimpleAssign;
+        readonly usesAfter:readonly {readonly bindingKey:string;readonly count:number;
+          readonly onlyCountRead?:true}[]})
+  | (LocalPatternBase & {readonly kind:'if';readonly operation:BslSimpleIf});
+
 type FlowReady<S extends string, T> = { readonly status:'ready'; readonly section:S; readonly uri:string; readonly sourceVersion:string; readonly records: readonly T[] };
 export type BslFlowResult = BslFlowSkipped
 	| (FlowReady<'calls', FlowCall> & {readonly complete:boolean; readonly providers: readonly {readonly name:string;readonly exports: readonly FlowProviderExport[]}[]})
-	| FlowReady<'mutations', BslMutationFact> | FlowReady<'controlFlow', BslControlFlowFact>;
+	| FlowReady<'mutations', BslMutationFact> | FlowReady<'controlFlow', BslControlFlowFact>
+	| (FlowReady<'localPatterns', BslLocalPatternFact> & {readonly localNames:readonly string[]});

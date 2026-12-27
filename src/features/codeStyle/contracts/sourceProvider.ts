@@ -71,6 +71,8 @@ export interface SourceProvider {
 	enumerateBatches?(project: ProjectRef, selection: SourceSelection, token: vscode.CancellationToken): SourceInventoryBatches;
 	read(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<TargetSnapshot>;
 	readFormIdentities?(project:ProjectRef,target:TargetDescriptor,names:readonly string[],version:FileVersion,token:vscode.CancellationToken,consumer?:object):Promise<ReadonlyMap<string,'present'|'absent'|'unknown'>>;
+	readBslFormContext?(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion, token: vscode.CancellationToken):
+		Promise<((selection: import('./form').FormSelection, dynamic: boolean) => Promise<import('./form').FormPartsReply>) | undefined>;
 	readFormModel?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<FormContentModel>;
 	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;

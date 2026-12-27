@@ -1,16 +1,69 @@
+import { selectFormParts } from '../../analysis/forms/formSelection';
+import type { FormSelection, FormPartsReply } from '../../contracts/form';
+import type { FileVersion } from '../../contracts/inputs';
+import { checkCancellation, SourceDataError } from '../../core/sourceError';
+import { bslSource } from '../project/sourceOwnership';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type { CancellationToken } from 'vscode';
 import { stableHashParts, targetCompare, targetKeyOfPathKey } from '../../core/identity';
 import type { CodeStyleError, ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
 import type { SourceInventory, SourceProvider, SourceSelection } from '../../contracts/sourceProvider';
-import { diskVersion, sourceInputs } from '../freshness/inputs';
+import { diskVersion, sourceInputs, stale } from '../freshness/inputs';
 import { fileUri, filePath, sameFile } from '../project/sourcePaths';
 import { FormsReader } from './formReads';
 import { contentName, formAt, formDirectory, formEnabledRoot } from './formPaths';
 
 export class FormSourceProvider extends FormsReader implements SourceProvider {
 	readonly kind = 'form' as const;
+
+	/** Internal BSL consumer: only its exact managed form's selected root names, no extra target execution. */
+	async readBslFormContext(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion, token: CancellationToken) {
+		if (target.sourceKind !== 'bsl') { return; }
+		checkCancellation(token);
+		const { paths } = sourceInputs(project), file = filePath(target.uri,true), source = bslSource(project,target,paths);
+		const location = file && source && formAt(source,file);
+		if (!file || !source || !location || location.role !== 'module') { return; }
+		const files = [location.content, location.descriptor, location.module, source.entry];
+		const uris = files.map(fileUri);
+		const versions = await Promise.all(uris.map(uri => fileVersion(uri,{reason:'direct'}).catch(error => {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+			return undefined;
+		})));
+		checkCancellation(token);
+		if (versions.some(v => v === undefined)) { return; }
+		const inventory = await this.enumerate(project, {files:[uris[0]],sourceKeys:[source.key]}, token);
+		checkCancellation(token);
+		const form = inventory.targets.length === 1 ? inventory.targets[0] : undefined;
+		if (!inventory.complete) { throw new SourceDataError('sourceReadFailed', inventory.errors[0]?.message ?? 'Не прочитано описание формы.'); }
+		if (!form?.form || form.metadata?.schemaSupported === false) { return; }
+		if (form.metadata?.targetVersion !== versions[0] || form.metadata?.configurationVersion !== versions[3] ||
+			!sameFile(file, filePath(form.form.moduleUri,true) ?? '')) { stale(); }
+		const saved = paths.ownedUris();
+		const verify = async () => {
+			const current = await Promise.all(uris.map(uri => saved.saved(uri, source.key)));
+			if (current.some((v,i) => v !== versions[i])) { stale(); }
+		};
+		const model = await this.readFormModel(project,form,token).catch(error => {
+			if (!(error instanceof SourceDataError) || error.code !== 'unsupportedSource') { throw error; }
+			return undefined;
+		});
+		if (!model) { return; }
+		let compatibility: Promise<string|undefined> | undefined;
+		return async (selection: FormSelection, dynamic: boolean): Promise<FormPartsReply> => {
+			const [part] = selection.select;
+			if (selection.select.length !== 1 || part.section !== 'callArguments' ||
+				!part.filter || Object.keys(part.filter).join() !== 'names') { return {parts:[]}; }
+			checkCancellation(token);
+			const mode = dynamic ?
+				await (compatibility ??= this.readConfiguration(project,form,token).then(c => c.compatibilityMode)) : undefined;
+			await verify();
+			checkCancellation(token);
+			const result = selectFormParts(model, selection, () => checkCancellation(token));
+			return mode === undefined ? result : {parts: result.parts.map(p => p.section==='callArguments' && p.projection ?
+				{...p,projection:{...p.projection,compatibilityMode:mode}} : p)};
+		};
+	}
 
 	async enumerate(project: ProjectRef, selection: SourceSelection, token: CancellationToken): Promise<SourceInventory> {
 		const inputs = sourceInputs(project), { paths } = inputs;

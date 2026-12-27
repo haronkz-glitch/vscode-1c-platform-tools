@@ -9,7 +9,8 @@ const { promisify } = require('node:util');
 
 const extensionId = 'yellow-hammer.1c-platform-tools';
 const userRules = [
-	'alignment', 'block-blank-lines', 'bsp-predefined-values', 'bsp-user-messages', 'method-description',
+	'alignment', 'block-blank-lines', 'bsp-predefined-values', 'bsp-reuse', 'method-description',
+	'prefer-platform-methods',
 	'query-ambiguous-field', 'read-attributes-by-reference', 'right-delete', 'right-interactive-delete',
 	'right-predefined-data-deletion', 'right-related-role-consistency', 'right-subordinate-register-update',
 	'temp-table-index', 'virtual-table-filters',

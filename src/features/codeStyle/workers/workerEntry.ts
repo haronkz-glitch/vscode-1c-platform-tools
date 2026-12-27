@@ -1,3 +1,4 @@
+import { createProviderMethodCache } from '../analysis/bsl/providerMethodCache';
 import { serveStore } from './storeWorker';
 import { runTarget } from '../execution/targetRunner';
 import { sourceError } from '../core/sourceError';
@@ -17,10 +18,11 @@ else { serveCompute(); }
 
 function serveCompute() {
 	const rules = new WorkerRules();
+	const providerMethods = createProviderMethodCache();
 	const load = (ref: RuleRef) => rules.load(ref);
 
 	const execute: Execute = async (task, token, ruleToken, source, timing) => {
-		if (!task.bslInput) { return { pairs: await runTarget(task, task.rules, load, token, ruleToken, source, 'compact') }; }
+		if (!task.bslInput) { return { pairs: await runTarget(task, task.rules, load, token, ruleToken, source, 'compact', providerMethods) }; }
 		const session = createWorkerBslInput(task, task.bslInput, token, source, timing);
 		let pairs: WorkerPair<CompactIssue>[];
 		let bslRead: WorkerBslReadReceipt;
@@ -39,7 +41,7 @@ function serveCompute() {
 			const data = !token.isCancellationRequested && prefetched
 				? { ...task, prefetched: { ...task.prefetched, target: prefetched } } : task;
 			pairs = await runTarget(data, task.rules, load, token, ruleToken,
-				(ruleId, request) => request.kind === 'readTarget' ? session.readTarget(ruleId) : source(ruleId, request), 'compact');
+				(ruleId, request) => request.kind === 'readTarget' ? session.readTarget(ruleId) : source(ruleId, request), 'compact', providerMethods);
 		} finally {
 			bslRead = await session.finish();
 		}

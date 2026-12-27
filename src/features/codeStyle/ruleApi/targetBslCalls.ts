@@ -1,4 +1,4 @@
-import { commonDescriptor, localFormRoute, providerModuleUri, uniqueExport, unresolvedRoute, type MethodReader } from '../analysis/bsl/callRouting';
+import { commonDescriptor, localFormRoute, providerIdentity, providerModuleUri, uniqueExport, unresolvedRoute, type MethodReader } from '../analysis/bsl/callRouting';
 import type { CallFacts, CallSite, Side } from '../analysis/bsl/callFacts';
 import type { BslModuleInfo, CommonModuleFlags } from '../analysis/bsl/types';
 import type { Projection } from '../analysis/forms/callTypes';
@@ -46,7 +46,7 @@ function syntaxSide(scope: Scope, s: CallSite, methods: CallFacts['methods'], op
 }
 
 /** Owner/member reads are bounded by the candidate names, not by the number of sites. */
-async function objectContext(services: BslCallRouteServices, receivers: readonly string[]) {
+export async function objectContext(services: Pick<BslCallRouteServices, 'check' | 'metadata'>, receivers: readonly string[]) {
 	const absent = new Set<string>();
 	const owner = await services.metadata.owner();
 	services.check();
@@ -68,7 +68,7 @@ async function objectContext(services: BslCallRouteServices, receivers: readonly
 	return absent;
 }
 
-const providerFlags = ['commonModule.server', 'commonModule.serverCall', 'commonModule.clientManagedApplication',
+export const providerFlags = ['commonModule.server', 'commonModule.serverCall', 'commonModule.clientManagedApplication',
 	'commonModule.clientOrdinaryApplication', 'commonModule.externalConnection', 'commonModule.global'] as const;
 
 function providerLookup(services: BslCallRouteServices, opted: boolean, formals: boolean) {
@@ -79,7 +79,7 @@ function providerLookup(services: BslCallRouteServices, opted: boolean, formals:
 		const origin = descriptor.provenance?.sources[0];
 		if (origin && (origin.sourceKey !== descriptor.object.sourceKey || origin.targetKey !== descriptor.object.targetKey)) { return; }
 		let index: ReturnType<MethodReader> | undefined;
-		return { ...descriptor, methods: () => index ??= services.readMethods(providerModuleUri(descriptor.object.uri)) };
+		return { ...descriptor, methods: () => index ??= services.readMethods(providerModuleUri(descriptor.object.uri), providerIdentity(descriptor)) };
 	}
 	const cached = new Map<string, ReturnType<typeof load>>();
 	return async (site: CallSite, side: Side, requests: Map<string, readonly string[]>) => {
