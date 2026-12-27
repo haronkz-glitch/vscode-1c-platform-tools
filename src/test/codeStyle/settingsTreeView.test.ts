@@ -19,6 +19,7 @@ import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issues
 import type { registerCodeStyleViews } from '../../features/codeStyle/presentation/registerCodeStyleViews';
 import * as rulePresentation from '../../features/codeStyle/presentation/rulePresentation';
 import * as ruleOptionDraft from '../../features/codeStyle/presentation/ruleOptionDraft';
+import * as settingsGroupToggle from '../../features/codeStyle/presentation/settingsGroupToggle';
 import * as settingsTreeItem from '../../features/codeStyle/presentation/settingsTreeItem';
 import * as settingsTreeModel from '../../features/codeStyle/presentation/settingsTreeModel';
 import * as sourceTree from '../../features/codeStyle/presentation/sourceSettingsTree';
@@ -32,10 +33,13 @@ import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStor
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
-import { deferred, effective, rule, token } from './helpers';
+import { deferred, effective, rule, token, within } from './helpers';
 import { loadSubject } from './loadSubject';
 
 const groupingKey = '1c-platform-tools.codeStyle.settings.grouping';
+const touchKey = '1c-platform-tools.codeStyle.settings.touchMode';
+const enableTouch = '1c-platform-tools.codeStyle.enableTouchMode';
+const disableTouch = '1c-platform-tools.codeStyle.disableTouchMode';
 const propertiesKey = '1c-platform-tools.codeStyle.settings.propertiesOpen';
 const listId = '1c-platform-tools-code-style-settings';
 const formId = '1c-platform-tools-code-style-rule-properties';
@@ -79,6 +83,8 @@ suite('Code Style: представление настроек', () => {
 	let reads: string[];
 	let writes: Array<{ root: string; changes: readonly RuleSettingsChange[] }>;
 	let sourceWrites: Array<{ root: string; changes: readonly SourceSettingsChange[] }>;
+	let sourceSelections: (readonly settingsSelection.SourceCondition[])[];
+	let ruleSelections: Parameters<SettingsService['updateRuleSelection']>[];
 	let sources: Map<string, SourceSettingsEntry[]>;
 	let errors: string[];
 	let rejectWrite: boolean;
@@ -108,6 +114,26 @@ suite('Code Style: представление настроек', () => {
 		currentChanged.fire({ previous, current });
 	};
 	const toggles = (node: Node, state: vscode.TreeItemCheckboxState) => activateCheckbox({ items: [[node, state]] });
+	const rowFor = (parent: settingsGroupToggle.GroupToggle['parent']) => {
+		const [row, ...children] = provider.getChildren(parent);
+		assert.equal(row.kind, 'groupToggle');
+		assert.deepEqual(children, parent.children);
+		assert.strictEqual(row.parent, parent);
+		return row;
+	};
+	const waitForSources = async (change?: () => unknown) => {
+		const previous = change && scope();
+		const loaded = () => scope() !== previous && scope()?.enabledCount !== undefined;
+		if (loaded()) { return; }
+		const ready = deferred<void>();
+		const listener = provider.onDidChangeTreeData(() => {
+			if (loaded()) { ready.resolve(); }
+		});
+		try {
+			await change?.();
+			await within(ready.promise);
+		} finally { listener.dispose(); }
+	};
 
 	interface FormState {
 		type: 'state'; sessionId: number; projectName: string; ruleTitle: string; origin: string;
@@ -204,10 +230,17 @@ suite('Code Style: представление настроек', () => {
 				onDidChangeProjects: (listener: () => void) => projectsChanged.event(listener),
 				onDidChangeCurrentProject: (listener: () => void) => currentChanged.event(listener),
 			},
-			'../core/identity': identity, '../core/settingsSelection': settingsSelection,
+			'../core/identity': identity, '../core/settingsSelection': {
+				...settingsSelection,
+				sourceChanges: (selection: ReturnType<typeof settingsSelection.sourceSelection>, conditions: readonly settingsSelection.SourceCondition[]) => {
+					sourceSelections.push(conditions);
+					return settingsSelection.sourceChanges(selection, conditions);
+				},
+			},
 			'../sources/project/projectSource': { settingsProjectForSelection },
 			'../../../shared/projectLayoutWatch': { onDidChangeProjectLayout: (listener: () => void) => layoutChanged.event(listener) },
 			'./settingsTreeItem': settingsTreeItem, './settingsTreeModel': settingsTreeModel, './sourceSettingsTree': sourceTree,
+			'./settingsGroupToggle': settingsGroupToggle,
 		});
 		const formProvider = await loadSubject('presentation/ruleSettingsView.ts', {
 			vscode: api, './issuesTreeModel': issuesTreeModel, './rulePresentation': rulePresentation, './ruleOptionDraft': ruleOptionDraft,
@@ -244,6 +277,7 @@ suite('Code Style: представление настроек', () => {
 		focus = []; warnings = []; discard = false;
 		reads = []; writes = []; errors = []; rejectWrite = false;
 		sourceWrites = [];
+		sourceSelections = []; ruleSelections = [];
 		const kinds = ['configuration', 'extension', 'extension', 'processor', 'processor', 'report', 'report'] as const;
 		sources = new Map([a, b].map(root => [root, kinds.map((kind, index) => {
 			const dir = path.join(root, kind, String(index));
@@ -264,6 +298,7 @@ suite('Code Style: представление настроек', () => {
 		let ruleWrites = Promise.resolve();
 		service = {
 			updateRuleSelection: (root, conditions) => {
+				ruleSelections.push([root, conditions]);
 				const operation = ruleWrites.then(() => settingsSelection.applyRuleSelection(identity.projectKeyOf(root), conditions,
 					() => service.getSettingsState(root), changes => service.updateRuleSettings(root, changes))).then(() => {});
 				ruleWrites = operation.catch(() => {});
@@ -366,6 +401,256 @@ suite('Code Style: представление настроек', () => {
 			settingsChange.mock.restore();
 			update.mock.restore();
 		}
+	});
+
+	test('121 M1: в заголовке и меню настроек доступна только команда смены текущего режима', async () => {
+		type Entry = { command: string; group?: string; when?: string };
+		const manifest = JSON.parse(await fs.readFile(context.asAbsolutePath('package.json'), 'utf8'));
+		const { commands, menus }: { commands: Entry[]; menus: Record<string, Entry[]> } = manifest.contributes;
+		for (const command of [enableTouch, disableTouch]) {
+			const matches = (item: Entry) => item.command === command;
+			assert.equal(commands.filter(matches).length, 1);
+			assert.deepEqual(menus.commandPalette.filter(matches), [{ command, when: 'false' }]);
+			const when = `view == ${listId} && ${command === enableTouch ? '!' : ''}${touchKey}`;
+			const actions = menus['view/title'].filter(matches);
+			assert.deepEqual(actions.map(item => item.group?.split('@')[0]).sort(), ['navigation', 'touchMode']);
+			assert.deepEqual(actions.map(item => item.when), [when, when]);
+		}
+	});
+
+	test('121 M1: режим сохраняется один раз, восстанавливается только в своей рабочей области', async () => {
+		const updates = mock.method(context.workspaceState, 'update');
+		const check = (on: boolean) => {
+			assert.equal(contexts.get(touchKey), on);
+			assert.equal(stateOf(findGroup('warning')), on ? undefined : unchecked);
+		};
+		const reopen = (workspace: Map<string, unknown>) => {
+			for (const sub of subscriptions) { sub.dispose(); }
+			assert.ok(!commands.has(enableTouch) && !commands.has(disableTouch));
+			contexts.clear();
+			memento = workspace;
+			start();
+		};
+		try {
+			start();
+			await waitForSources();
+			check(false);
+			assert.equal(updates.mock.callCount(), 0);
+			const original = provider;
+			const changes: unknown[] = [];
+			subscriptions.push(provider.onDidChangeTreeData(() => changes.push(stateOf(findGroup('warning')))));
+			await commands.get(enableTouch)!();
+			await commands.get(enableTouch)!();
+			check(true);
+			assert.strictEqual(provider, original);
+			assert.deepEqual([changes, reads], [[undefined], [a]]);
+			assert.deepEqual(updates.mock.calls.map(call => call.arguments), [[touchKey, true]]);
+			const saved = memento;
+			reopen(new Map([[touchKey, 'true']]));
+			check(false);
+			reopen(saved);
+			check(true);
+			assert.equal(updates.mock.callCount(), 1);
+			await commands.get(disableTouch)!();
+			check(false);
+			assert.equal(saved.get(touchKey), false);
+			assert.deepEqual([writes, sourceWrites], [[], []]);
+		} finally { updates.mock.restore(); }
+	});
+
+	test('121 M1: повтор во время сохранения и отказ не переключают дерево, повтор после отказа разрешён', async () => {
+		const gate = deferred<void>();
+		const attempts: unknown[] = [];
+		const save = context.workspaceState.update;
+		context.workspaceState.update = async (key, value) => {
+			attempts.push([key, value]);
+			if (attempts.length === 1) {
+				await gate.promise;
+				throw new Error('отказ хранилища');
+			}
+			await save(key, value);
+		};
+		start();
+		const enable = commands.get(enableTouch)!;
+		const pending = enable();
+		try {
+			await within(Promise.resolve(enable()));
+			assert.deepEqual(attempts, [[touchKey, true]]);
+			assert.deepEqual([contexts.get(touchKey), stateOf(findGroup('warning'))], [false, unchecked]);
+		} finally {
+			gate.resolve();
+			await pending;
+		}
+		assert.equal(errors.length, 1);
+		assert.match(errors[0], /отказ хранилища/);
+		assert.deepEqual([memento.has(touchKey), contexts.get(touchKey), stateOf(findGroup('warning'))], [false, false, unchecked]);
+		await enable();
+		assert.deepEqual([memento.get(touchKey), contexts.get(touchKey), stateOf(findGroup('warning'))], [true, true, undefined]);
+	});
+
+	for (const [mode, key, before, after] of [
+		['scope', 'all', 6, 7], ['sourceGroup', 'extensions', 2, 0],
+		['severity', 'warning', 1, 2], ['category', 'style', 0, 2], ['area', 'bsl', 2, 0],
+	] as const) {
+		test('121 M2: отдельный выбор и пакетная запись — ' + mode, async () => {
+			const parent = () => mode === 'scope' ? scope() : mode === 'sourceGroup' ? sourceGroup('extension') : findGroup(key);
+			const [primary, first, second] = sources.get(a)!;
+			if (mode === 'scope') { sources.get(a)![0] = { ...primary, enabled: false }; }
+			const settings = states.get(a)!.settings!;
+			rules.push({ ...user, id: 'neighbor' });
+			states.set(a, { settings: { ...settings, rules: {
+				builtin: { ...effective, configuredEnabled: before > 0, enabled: false },
+				user: { ...effective, ...enabled(before === 2) },
+				neighbor: { ...effective, category: 'metadata', area: 'forms', severity: 'hint' },
+			} } });
+			memento.set(groupingKey, mode);
+			start();
+			await waitForSources();
+			const node = parent();
+			const children = [...provider.getChildren(node)];
+			const oldItem = provider.getTreeItem(node);
+			const previous = after === 0 ? checked : unchecked;
+			assert.equal(stateOf(node), previous);
+			await commands.get(enableTouch)!();
+			const item = provider.getTreeItem(node);
+			assert.deepEqual([item.id, item.collapsibleState, item.command, item.checkboxState],
+				[oldItem.id, oldItem.collapsibleState, undefined, undefined]);
+			const row = rowFor(node);
+			const toggle = provider.getTreeItem(row);
+			assert.ok(toggle.id && toggle.id !== item.id);
+			assert.equal(provider.getTreeItem(rowFor(node)).id, toggle.id);
+			assert.deepEqual([toggle.collapsibleState, toggle.command, toggle.contextValue, provider.getChildren(row)],
+				[vscode.TreeItemCollapsibleState.None, undefined, undefined, []]);
+			assert.ok(toggle.accessibilityInformation?.label);
+			assert.deepEqual([node.enabledCount, stateOf(row), node.children], [before, previous, children]);
+			await edit(row);
+			assert.equal(contexts.get(propertiesKey), false);
+			assert.deepEqual([ruleSelections, sourceSelections, writes, sourceWrites], [[], [], [], []]);
+
+			const value = after > 0;
+			const next = value ? checked : unchecked;
+			const sourcesChanged = mode === 'scope' || mode === 'sourceGroup';
+			if (sourcesChanged) { await waitForSources(() => toggles(row, next)); }
+			else { await toggles(row, next); }
+			const current = parent();
+			assert.deepEqual([current.enabledCount, stateOf(rowFor(current))], [after, next]);
+			if (sourcesChanged) {
+				assert.deepEqual(sourceSelections, [[{ group: key, enabled: value }]]);
+				const changed = mode === 'scope' ? [primary] : [first, second];
+				assert.deepEqual(sourceWrites, [{ root: a, changes: changed.map(({ sourceKey }) => ({ sourceKey, enabled: value })) }]);
+				assert.deepEqual(sources.get(a)!.map(source => source.enabled), [true, value, value, true, true, true, true]);
+				assert.deepEqual([writes, ruleSelections], [[], []]);
+			} else {
+				assert.deepEqual(ruleSelections, [[a, [{ [mode]: key, enabled: value }]]]);
+				const ids = before === 1 ? [user.id] : [builtin.id, user.id];
+				assert.deepEqual(writes, [{ root: a, changes: ids.map(ruleId => ({ ruleId, patch: { enabled: value } })) }]);
+				assert.deepEqual([builtin.id, user.id, 'neighbor'].map(id => stateOf(findRule(id))), [next, next, checked]);
+				assert.deepEqual([sourceWrites, sourceSelections], [[], []]);
+			}
+			await commands.get(disableTouch)!();
+			assert.equal(stateOf(current), next);
+			assert.deepEqual(provider.getChildren(current), current.children);
+		});
+	}
+
+	test('121 M2: пустая группа, корень правил и сообщение не получают общий выбор, доступная ветка работает', async () => {
+		memento.set(touchKey, true);
+		sources.set(a, []);
+		start();
+		const [message] = provider.getChildren(scope());
+		assert.equal(message.kind, 'message');
+		assert.equal(stateOf(message), undefined);
+		assert.deepEqual(provider.getChildren(message), []);
+		assert.equal(stateOf(rowFor(findGroup('warning'))), unchecked);
+		await waitForSources();
+		assert.deepEqual(provider.getChildren(scope()), []);
+		assert.deepEqual(provider.getChildren(findGroup('hint')), []);
+		assert.ok(ruleGroups().every(node => node.kind === 'group'));
+		assert.equal(stateOf(provider.getChildren().find(node => node.kind === 'rules')!), undefined);
+	});
+
+	test('121 M3: устаревшие строки, скрытые родители и актуальный лист в одном событии', async () => {
+		memento.set(touchKey, true);
+		start();
+		await waitForSources();
+		const first = rowFor(findGroup('warning'));
+		const all = rowFor(scope());
+		const extensions = rowFor(sourceGroup('extension'));
+		assert.equal(new Set([first, all, extensions].map(row => provider.getTreeItem(row).id)).size, 3);
+		await activateCheckbox({ items: [[first.parent, checked], [all.parent, unchecked], [extensions.parent, unchecked]] });
+		assert.deepEqual([ruleSelections, sourceSelections], [[], []]);
+		const settings = states.get(a)!.settings!;
+		states.set(a, { settings: { ...settings, rules: { ...settings.rules, user: effective } } });
+		settingsChanged.fire({ projectKey: identity.projectKeyOf(a) });
+		const fresh = rowFor(findGroup('warning'));
+		assert.equal(first.parent.id, fresh.parent.id);
+		assert.notEqual(provider.getTreeItem(first).id, provider.getTreeItem(fresh).id);
+		assert.deepEqual([fresh.parent.enabledCount, stateOf(fresh)], [2, checked]);
+		await toggles(first, unchecked);
+		await commands.get('1c-platform-tools.codeStyle.groupBySettingsArea')!();
+		await toggles(fresh, unchecked);
+		const oldProject = rowFor(findGroup('bsl'));
+		changeProject(b);
+		await toggles(oldProject, unchecked);
+		const previous = rowFor(findGroup('bsl'));
+		await commands.get(disableTouch)!();
+		await toggles(previous, unchecked);
+		await commands.get(enableTouch)!();
+		const current = rowFor(findGroup('bsl'));
+		assert.strictEqual(current.parent, previous.parent);
+		assert.notEqual(provider.getTreeItem(previous).id, provider.getTreeItem(current).id);
+		assert.deepEqual([ruleSelections, sourceSelections, writes, sourceWrites], [[], [], [], []]);
+		await activateCheckbox({ items: [[previous, unchecked], [findRule(user.id), unchecked], [extensions, unchecked]] });
+		assert.deepEqual(ruleSelections, [[b, [{ ruleIds: [user.id], enabled: false }]]]);
+		assert.deepEqual(writes, [{ root: b, changes: [{ ruleId: user.id, patch: { enabled: false } }] }]);
+		assert.deepEqual([sourceSelections, sourceWrites, stateOf(findRule(builtin.id))], [[], [], checked]);
+		rejectWrite = true;
+		const rejected = rowFor(findGroup('bsl'));
+		const published = new Map<Node, ReturnType<typeof stateOf>>();
+		const listener = provider.onDidChangeTreeData(() => {
+			const row = provider.getChildren(findGroup('bsl')).find(node => node.kind === 'groupToggle');
+			if (row) { published.set(row, stateOf(row)); }
+		});
+		try { await toggles(rejected, checked); }
+		finally { listener.dispose(); }
+		assert.equal(writes.length, 2);
+		assert.match(errors.at(-1)!, /доступ запрещён/);
+		const restored = rowFor(findGroup('bsl'));
+		assert.notStrictEqual(restored, rejected);
+		assert.equal(published.get(restored), unchecked);
+	});
+
+	test('121 M3: начатый пакет остаётся в A и не заменяет дерево B после записи', async () => {
+		const gate = deferred<void>();
+		const entered = deferred<void>();
+		const save = service.updateRuleSettings;
+		service.updateRuleSettings = async (root, changes) => {
+			entered.resolve();
+			await gate.promise;
+			await save(root, changes);
+		};
+		memento.set(touchKey, true);
+		start();
+		await waitForSources();
+		const projectA = sources.get(a)!.filter(source => source.kind === 'extension');
+		const pending = activateCheckbox({ items: [
+			[rowFor(findGroup('warning')), checked], [findRule(builtin.id), unchecked],
+			[rowFor(sourceGroup('extension')), unchecked],
+		] });
+		let groupB: Node;
+		try {
+			await within(entered.promise);
+			changeProject(b);
+			await waitForSources();
+			groupB = rowFor(findGroup('warning'));
+		} finally {
+			gate.resolve();
+			await pending;
+		}
+		assert.deepEqual(ruleSelections, [[a, [{ severity: 'warning', enabled: true }, { ruleIds: [builtin.id], enabled: false }]]]);
+		assert.deepEqual(sourceWrites, [{ root: a, changes: projectA.map(({ sourceKey }) => ({ sourceKey, enabled: false })) }]);
+		assert.strictEqual(rowFor(findGroup('warning')), groupB);
+		assert.equal(stateOf(rowFor(sourceGroup('extension'))), checked);
 	});
 
 	test('строка режима переключает зафиксированный проект и игнорирует повторное нажатие во время записи', async () => {
