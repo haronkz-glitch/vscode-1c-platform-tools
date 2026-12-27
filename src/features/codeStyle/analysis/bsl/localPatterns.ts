@@ -125,7 +125,7 @@ export async function localPatterns(ix: FlowIndex, selection: BslLocalPatternsSe
 				check(); repeatedBody = ix.bodies[repeatedBody].parentIndex!;
 			}
 		}
-		const loopEntry = shape.kind === 'assignmentRun' && ix.inLoop[shape.bodyId] ? ix.pos.get(ix.bodies[repeatedBody].headerEnd)! : undefined;
+		const loopEntry = shape.kind === 'assignmentRun' && ix.inLoop[shape.bodyId] ? ix.bodies[repeatedBody].headerEnd.codeIndex : undefined;
 		const path = (p: LocalPathSpan): BslLocalPath | undefined => {
 			const fact = facts.read(shape.method,p,schemas);
 			if (!fact?.proof || loopEntry === undefined) { return fact; }

@@ -18,8 +18,8 @@ function aliasRisks(ix: FlowIndex) {
 		let positions = methods.get(method);
 		if (!positions) {
 			positions = new Map();
-			const boundary = ix.pos.get(method.boundary)!;
-			for (let i = ix.pos.get(method.headerEnd)! + 1; i < boundary; i++) {
+			const boundary = method.boundary.codeIndex;
+			for (let i = method.headerEnd.codeIndex + 1; i < boundary; i++) {
 				check();
 				const t = ix.ts[i];
 				if (!identifier(t) || ix.ts[i - 1]?.text === '.' || ix.ts[i + 1]?.text === '.') { continue; }
@@ -98,7 +98,7 @@ function methodMutations(ix: FlowIndex, method: Method, ids: readonly number[], 
 				ts[n+2]?.text==='(' && ix.closing.get(n+2)===end-1) { return {...row,sourceMethodName:ts[n+1].text}; }
 		}
 		if (b.kind==='for') {
-			const i=ix.pos.get(b.headerStart)!, stop=ix.pos.get(b.headerEnd)!;
+			const i=b.headerStart.codeIndex, stop=b.headerEnd.codeIndex;
 			const r=root(i+4);
 			if (/^(?:each|каждого)$/iu.test(ts[i+1]?.text) && identifier(ts[i+2]) && /^(?:из|in)$/iu.test(ts[i+3]?.text)
 				&& r && r.next===stop && r.binding==='none' && ['none','local'].includes(bind(ts[i+2]))) {
@@ -112,11 +112,11 @@ function methodMutations(ix: FlowIndex, method: Method, ids: readonly number[], 
 				if (branches[0]?.kind !== 'if') { aliases.clear(); continue; }
 				const incoming = new Map(aliases);
 				for (const branch of branches) {
-					const from = ix.pos.get(branch.headerStart)!, end = ix.pos.get(branch.headerEnd)! + 1;
+					const from = branch.headerStart.codeIndex, end = branch.headerEnd.codeIndex + 1;
 					for (const name of incoming.keys()) { if (mayLose(method, name, from, end)) { incoming.delete(name); } }
 					inherited.set(bodyIds.get(branch.headerStart)!, new Map(incoming));
 				}
-				const from = ix.pos.get(branches[0].headerStart)!, end = ix.pos.get(branches.at(-1)!.boundary)!;
+				const from = branches[0].headerStart.codeIndex, end = branches.at(-1)!.boundary.codeIndex;
 				for (const name of aliases.keys()) { if (mayLose(method, name, from, end)) { aliases.delete(name); } }
 				continue;
 			}

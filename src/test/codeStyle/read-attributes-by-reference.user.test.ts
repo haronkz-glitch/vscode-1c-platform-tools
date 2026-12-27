@@ -552,14 +552,31 @@ suite('Code Style: пользовательское правило read-attribut
 		await assertAccesses(lines, [[1, 'Ссылка', 'Код'], [2, 'Ссылка', 'Code']], contextFor(lines, [catalog]));
 	});
 
-	test('ID-042-07-0002: граница с индексом ноль, смежные ветви и потерянная ссылка', async () => {
+	test('ID-042-07-0002: граница с индексом ноль, смежные ветви и потерянная ссылка', () => {
 		const lines = ['Procedure Test() Export // заголовок', 'If X Then', 'Else', 'EndIf', 'EndProcedure'];
 		const context = contextFor(lines);
 		const analysis = analyzeBsl({ uri: context.target.uri, version: '1', text: lines.join('\n') }, token);
 		assert.equal(analysis.status, 'ready');
-		assert.doesNotThrow(() => memberAccessIndex(analysis.model, context.checkCancellation));
-		const model = { ...analysis.model, codeTokens: analysis.model.codeTokens.slice(1) };
-		assert.throws(() => memberAccessIndex(model, context.checkCancellation), /Граница блока отсутствует/);
+		const model = analysis.model;
+		assert.equal(model.bodies[0].headerStart.codeIndex, 0);
+		assert.doesNotThrow(() => memberAccessIndex(model, context.checkCancellation));
+		const missing = model.codeTokens.slice(1);
+		const foreign = [...model.codeTokens];
+		const { boundary } = model.bodies[0];
+		foreign[boundary.codeIndex] = { ...boundary };
+		for (const codeTokens of [missing, foreign]) {
+			assert.throws(() => memberAccessIndex({ ...model, codeTokens }, context.checkCancellation), /Граница блока отсутствует в токенах BSL\./u);
+		}
+	});
+
+	test('#125: анализ обращений доходит до реквизита в глубоко вложенном корректном условии', async () => {
+		const nesting = Array.from({ length: 3_000 }, () => 'If Flag Then');
+		const lines = ['Procedure M()', 'Ref = Catalogs.Контрагенты.EmptyRef();', ...nesting,
+			'Value = Ref.Code;', ...nesting.map(() => 'EndIf;'), 'EndProcedure'];
+		const result = await localMemberAnalysis(contextFor(lines, [catalog]))();
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.records.map(row => [row.receiverText, row.name, row.range.start.line]), [['Ref', 'Code', nesting.length + 2]]);
+		assert.deepEqual(result.incomplete, []);
 	});
 
 	test('Сохраняет штатный пропуск анализа и отмену проверки', async () => {

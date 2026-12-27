@@ -1,12 +1,12 @@
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import type { DependencySnapshot } from '../../contracts/targets';
 import { tokenize } from './tokenize';
-import type { BslAnalysisResult, BslBody, BslBodyKind, BslKeyword, BslToken } from './types';
+import type { BslAnalysisResult, BslBodyKind, BslCodeBody, BslCodeToken, BslKeyword } from './types';
 
 type Terminator = ')' | 'then' | 'do';
 type Skipped = Extract<BslAnalysisResult, { status: 'skipped' }>;
 
-function findHeaderEnd(tokens: readonly BslToken[], start: number, terminator: Terminator, checkCancellation: () => void): number {
+function findHeaderEnd(tokens: readonly BslCodeToken[], start: number, terminator: Terminator, checkCancellation: () => void): number {
 	const closers: string[] = [];
 	let index = start + 1;
 	if (terminator === ')') {
@@ -66,8 +66,8 @@ function handleDirective(text: string, body: OpenBody | undefined, directives: O
 	}
 }
 
-function parseBodies(tokens: readonly BslToken[], checkCancellation: () => void): BslBody[] | Skipped {
-	const bodies: BslBody[] = [];
+function parseBodies(tokens: readonly BslCodeToken[], checkCancellation: () => void): BslCodeBody[] | Skipped {
+	const bodies: BslCodeBody[] = [];
 	const stack: OpenBody[] = [];
 	const directives: OpenDirective[] = [];
 	let nextIndex = 0;
@@ -163,7 +163,7 @@ export function analyzeBsl(source: DependencySnapshot, cancellation: { readonly 
 	const lines = source.text.split(/\r\n|\r|\n/);
 	const lexical = tokenize(lines, checkCancellation);
 	if (!lexical) { return Object.freeze({ status: 'skipped', reason: 'incomplete' }); }
-	const codeTokens = Object.freeze(lexical.tokens.filter(token => token.kind !== 'comment'));
+	const codeTokens = Object.freeze(lexical.tokens.filter((token): token is BslCodeToken => token.kind !== 'comment'));
 	const bodies = parseBodies(codeTokens, checkCancellation);
 	if (!Array.isArray(bodies)) { return Object.freeze(bodies); }
 	for (const token of lexical.tokens) {

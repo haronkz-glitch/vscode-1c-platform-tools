@@ -5,7 +5,10 @@ import { createCache, createSourceCache } from '../cache/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { scopedMembers } from './metadataApiMembers';
 import { roleRightsResult } from './roleRightsResult';
-import { normalizeRoleRightsSelection, selectRoleRights, validRoleRightsSelection, type RoleRightsSelection } from '../core/metadata/roleRights';
+import type { RoleRightsIndex } from './roleRightsIndex';
+import {
+	normalizeRoleRightsSelection, selectRoleRights, validRoleRightsSelection, type RoleRightsData, type RoleRightsSelection,
+} from '../core/metadata/roleRights';
 import { restoreRoleRights } from '../core/requests/roleRightsTransport';
 import { metadataMemberTransport } from '../core/requests/metadataMemberTransport';
 import {
@@ -33,6 +36,7 @@ export class TargetMetadata {
 	private readonly settling = new WeakSet<Promise<unknown>>();
 	private readonly rights = createCache<string, Promise<RoleRightsRead>>();
 	private readonly fullRights = new Map<string, RoleRightsRead>();
+	private readonly rightsIndexes = new WeakMap<RoleRightsData, RoleRightsIndex>();
 	readonly known = new WeakSet<object>();
 	private readonly visited = new WeakSet<object>();
 
@@ -225,7 +229,7 @@ export class TargetMetadata {
 				if (!normalized && snapshot.status === 'ready') { fullRights.set(role, result); }
 				assertActive();
 				for (const uri of uris) { usedRoleUris.add(uri); }
-				return roleRightsResult(snapshot, assertActive);
+				return roleRightsResult(snapshot, assertActive, this.rightsIndexes);
 			})()),
 		});
 	}

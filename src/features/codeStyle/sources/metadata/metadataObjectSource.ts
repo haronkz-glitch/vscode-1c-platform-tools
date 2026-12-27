@@ -1,21 +1,21 @@
 import type { FileVersion } from '../../contracts/inputs';
 import type * as vscode from 'vscode';
-import { declaredMembers, memberNodes, type DeclaredMember } from '../../analysis/metadata/metadataMembers';
+import type { DeclaredMember } from '../../analysis/metadata/metadataMembers';
 import { declareType, objectType, resolveValueType, supportsObjectRepresentation, typeCompositions, typeDescription, typeRecord, valueType, type MetadataTypeLookup } from '../../analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeComposition, MetadataTypeDescription } from '../../analysis/metadata/valueTypes';
 import type { QueryTableSchema } from '../../analysis/sdbl/queryTableSchema';
-import { hasAdoptedProperties, isAdopted } from './isAdopted';
+import { isAdopted } from './isAdopted';
 import { InputGroup, groupOf } from '../freshness/inputGroups';
 import { createSourceCache, createWeakCache } from '../../cache/cache';
 import { validMetadataRef, validPropertiesRequestSelection } from '../../core/requests/metadataRequest';
-import { memberPath, tabularSectionPath } from '../../core/metadata/metadataPropertyKeys';
+import { memberPath } from '../../core/metadata/metadataPropertyKeys';
 import type { MetadataMemberConsumer } from '../../contracts/sourceProvider';
 import type {
 	MetadataMembersReadResult, MetadataMembersSelection, MetadataPropertiesReadResult, MetadataPropertiesSelection, MetadataPropertiesRequestSelection, MetadataStorageReadResult, MetadataStorageSelection,
 	MetadataResolvedTypeResult, MetadataTypeAddress,
 } from '../../contracts/metadata';
 import type { MetadataObjectIdentity, MetadataObjectRef, ProjectRef, TargetDescriptor } from '../../contracts/targets';
-import { bslStandardAttributes, bslTableRowStandards } from './bslStandardAttributes';
+import { bslStandardAttributes } from './bslStandardAttributes';
 import { numberingType } from './composition/standardNumbering';
 import { queryTableObjectKind } from './queries/queryObjectKinds';
 import { metadataCompositionIncomplete as incomplete, projectMembers } from './composition/metadataMemberProjection';
@@ -23,8 +23,8 @@ import { fieldDefinition } from './queries/queryMetadataDto';
 import { order, resolve, stale, type Item } from './metadataInventory';
 import { checkCancellation } from '../../core/sourceError';
 import type { MetadataSourceProvider } from './metadataSource';
-import { commonAttributeUse, effectiveProperties, identityConflict, memberTypeConflict, publicProperties, withTypeConflict } from './composition/metadataEffectiveProperties';
-import { matchesOriginal, ownership } from './composition/metadataLayers';
+import { commonAttributeUse, effectiveProperties, memberTypeConflict, publicProperties, withTypeConflict } from './composition/metadataEffectiveProperties';
+import { metadataDeclaredMembers } from './composition/metadataDeclaredMembers';
 import { metadataStorageStructure, storageKind } from './metadataStorageStructure';
 import { emptyStorageStructure, storageSelection, storageSelectionNeedsRead } from '../../core/metadata/metadataStorageSelection';
 import { projectProperties } from './composition/metadataPropertyProjection';
@@ -81,48 +81,11 @@ export class MetadataObjectSource {
 		const combined = await this.metadata.composition.readGroup(project, composition, item, fileVersion, token, view);
 		if (typeof ref === 'string' && combined.ownerStatus === 'ambiguous') { return unavailable; }
 		const { object: owner, layers } = combined;
-		const { properties, origins, conflicts, members } = effectiveProperties(combined);
-		const adopted = combined.ownerStatus === 'missing' || isAdopted(layers[0].item.target.objectBelonging) ||
-			hasAdoptedProperties(properties, properties.scalars, properties[owner.kind[0].toLowerCase() + owner.kind.slice(1)]);
-		const local = declaredMembers(properties, section, view ?? (adopted ? 'own' : undefined));
-		const declared: DeclaredMember[] = local.fields.map(field => {
-			const originObject = origins.get(memberPath(field.kind, field.name, section));
-			const source = originObject ? layers.find(layer => layer.item.object === originObject)?.properties : properties;
-			return { ...field, originObject, compositions: source?.typeCompositions };
-		});
-		const ambiguous = [...conflicts].flatMap(key => {
-			const member = members.get(key);
-			return member && member.section === section?.toLowerCase() ? [member.name] : [];
-		});
-		let complete = combined.complete && (!adopted || !!view) && local.complete;
-		if (section !== undefined) {
-			const path = tabularSectionPath(section);
-			complete &&= !identityConflict(conflicts, path) && !conflicts.has(path);
-			const evidence = local.sectionNode && ownership(local.sectionNode);
-			const base = layers[0];
-			const ownerEvidence = ownership(base.properties, owner.kind,
-				base.item.target.metadata?.targetVersion === base.version ? base.item.target.objectBelonging : undefined);
-			// Matching borrowed section names alone cannot prove the identity of the original row.
-			const origin = origins.get(path) ?? owner;
-			const borrowedConfirmed = layers.every(layer => {
-				if (layer.item.object.targetKey === origin.targetKey) { return true; }
-				const matching = memberNodes(layer.properties.tabularSections, typeRecord, true).filter(node =>
-					typeof node.name === 'string' && node.name.toLowerCase() === section.toLowerCase());
-				if (!matching.length) { return true; }
-				const borrowed = ownership(matching[0]);
-				return matching.length === 1 && borrowed.adopted && !!evidence?.uuids.length && !!borrowed.references.length &&
-					matchesOriginal(evidence.uuids, borrowed.references) && matchesOriginal(borrowed.uuids, []);
-			});
-			const sectionKnown = combined.ownerStatus === 'known' && !combined.provenance.matchedByName?.length && !adopted && !view && complete &&
-				ownerEvidence.own && matchesOriginal(ownerEvidence.uuids, []) && evidence?.own && matchesOriginal(evidence.uuids, []) &&
-				borrowedConfirmed;
-			// Preserve unrelated member presence/absence: only the standard member is uncertain
-			// if a local view or the section identity cannot establish its effective applicability.
-			if (sectionKnown || complete) {
-				declared.unshift(...bslTableRowStandards(owner.kind).map(field => ({ ...field,
-					originObject: origin, ...(!sectionKnown && { availability: 'unknown' as const }) })));
-			}
-		}
+		const cacheTarget = consumer?.metadataTarget ?? {};
+		const { indexed, ambiguous, properties, conflicts, adopted, complete: declaredComplete } =
+			metadataDeclaredMembers(cacheTarget, combined, section, view);
+		let complete = declaredComplete;
+		const additional: DeclaredMember[] = [];
 		if (section === undefined) {
 			const group = owner.kind[0].toLowerCase() + owner.kind.slice(1);
 			let standardProperties: Readonly<Record<string, unknown>> = { ...typeRecord(properties[group]), ...properties.register };
@@ -133,17 +96,15 @@ export class MetadataObjectSource {
 				standardProperties = { ...standardProperties, numberLength, numberType, numberAllowedLength };
 			}
 			const standards = bslStandardAttributes(owner.kind, owner.name, standardProperties);
-			const common: DeclaredMember[] = [];
-			if (adopted) { declared.unshift(...standards.fields.filter(field => field.aliases.includes('Ref'))); }
+			if (adopted) { additional.push(...standards.fields.filter(field => field.aliases.includes('Ref'))); }
 			else {
-				await this.commonMembers(project, composition, owner, common, fileVersion, token, selection);
+				additional.push(...standards.fields);
+				await this.commonMembers(project, composition, owner, additional, fileVersion, token, selection);
 				complete &&= standards.complete;
-				declared.unshift(...standards.fields, ...common);
 			}
 		}
-		const cacheTarget = consumer?.metadataTarget ?? {};
 		const version = JSON.stringify([view, ...layers.map(layer => [layer.item.object.targetKey, layer.version])]);
-		const result = await projectMembers(declared, complete, selection, field => this.memberFact(this.memberTypes, cacheTarget,
+		const result = await projectMembers(indexed, complete, selection, field => this.memberFact(this.memberTypes, cacheTarget,
 			JSON.stringify([owner.sourceKey, owner.targetKey, section, version, field.originObject?.targetKey, field.kind, field.name, field.aliases]),
 			fileVersion, async recordVersion => {
 			checkCancellation(token);
@@ -174,7 +135,7 @@ export class MetadataObjectSource {
 			return { name: field.name, kind: field.kind, aliases: field.aliases, owner,
 				origin: field.originObject?.fullName ?? owner.fullName, originObject: field.originObject ?? owner, type,
 				...(field.kind === 'table' && { rowType: valueType(undefined, [objectType('row', owner, field.name)]) }) };
-		}), ambiguous);
+		}), ambiguous, additional);
 		if (composition.revision !== this.revision(project.key)) { stale(); }
 		checkCancellation(token);
 		return result;

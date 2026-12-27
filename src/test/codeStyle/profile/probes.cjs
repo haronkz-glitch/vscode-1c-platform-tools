@@ -69,12 +69,12 @@ const files = {
 		before('const combined = await this.metadata.composition.readGroup', 'const groupStart = P.time();');
 		before("if (typeof ref === 'string' && combined.ownerStatus", "P.span('members.readGroup', groupStart);");
 		before('const { object: owner, layers } = combined;', 'const fieldsStart = P.time();');
-		before('let complete = combined.complete', "P.span('members.fieldsAndConflicts', fieldsStart);");
+		before('let complete = declaredComplete', "P.span('members.fieldsAndConflicts', fieldsStart);");
 		promise('this.commonMembers', 'members.common');
 		before('const result = await projectMembers', 'const projecting = P.time();');
-		replace('}), ambiguous);', `}), ambiguous);
+		replace('}), ambiguous, additional);', `}), ambiguous, additional);
 			P.span('members.projectMembers', projecting);
-			P.group(version, section, declared.length, result.members?.length ?? result.fields?.length ?? result.names?.length ?? 0);`);
+			P.group(version, section, indexed.fields.length + additional.length, result.members?.length ?? result.fields?.length ?? result.names?.length ?? 0);`);
 	},
 	'sources/metadata/metadataProvider': ({ promise }) => promise('this.reads.read', 'external.metadata'),
 	'sources/metadata/metadataReadCache': ({ before, promise }) => {

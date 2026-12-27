@@ -9,14 +9,16 @@ export type { BslBodyKind };
 export type BslKeyword = BslBodyKind | 'endprocedure' | 'endfunction' | 'then' | 'endif' | 'do' | 'enddo'
 	| 'endtry' | 'async' | 'export';
 
-export type BslToken = {
+type TokenLocation = {
 	readonly text: string;
 	readonly range: RangeDto;
 	readonly keyword?: BslKeyword;
-} & (
-	| { readonly kind: 'comment'; readonly codeIndex?: never }
-	| { readonly kind: 'word' | 'symbol' | 'string' | 'date' | 'preprocessor' | 'annotation'; readonly codeIndex: number }
-);
+};
+export type BslCodeToken = TokenLocation & {
+	readonly kind: 'word' | 'symbol' | 'string' | 'date' | 'preprocessor' | 'annotation';
+	readonly codeIndex: number;
+};
+export type BslToken = BslCodeToken | (TokenLocation & { readonly kind: 'comment'; readonly codeIndex?: never });
 
 export type BslBody = {
 	readonly parentIndex: number | null;
@@ -31,6 +33,12 @@ export type BslBody = {
 	| { readonly kind: Exclude<BslBodyKind, 'procedure' | 'function'> }
 );
 
+export type BslCodeBody = BslBody & {
+	readonly headerStart: BslCodeToken;
+	readonly headerEnd: BslCodeToken;
+	readonly boundary: BslCodeToken;
+};
+
 export interface BslModel {
 	readonly uri: string;
 	readonly sourceVersion: string;
@@ -38,8 +46,8 @@ export interface BslModel {
 	readonly lines: readonly string[];
 	readonly nonBlankPrefix: readonly number[];
 	readonly tokens: readonly BslToken[];
-	readonly codeTokens: readonly BslToken[];
-	readonly bodies: readonly BslBody[];
+	readonly codeTokens: readonly BslCodeToken[];
+	readonly bodies: readonly BslCodeBody[];
 }
 
 export type { BslModuleInfo, CommonModuleFlags } from '../../contracts/bslCalls';

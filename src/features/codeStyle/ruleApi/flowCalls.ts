@@ -9,7 +9,6 @@ import {projectBslCalls,type BslCallRouteServices} from './targetBslCalls';
 import type {MetadataObjectIdentity} from '../contracts/targets';
 
 const lower=(s:string)=>s.toLowerCase();
-const loc=(p:{line:number;character:number})=>p.line+':'+p.character;
 type Candidate={site:CallSite; st?:FlowStatement; from:number; path?:BslToken[]; literal?:string; run?:Candidate};
 type Arg=NonNullable<FlowCall['flowArguments']>[number];
 function literal(t:BslToken|undefined):Arg['literal'] {
@@ -25,15 +24,8 @@ const managerOps = [
 	{kind:'Catalog',root:/^(?:справочники|catalogs)$/iu,op:/^(?:найтипокоду|findbycode|найтипонаименованию|findbydescription|пустаяссылка|emptyref)$/iu},
 	{kind:'Document',root:/^(?:документы|documents)$/iu,op:/^(?:найтипономеру|findbynumber|пустаяссылка|emptyref)$/iu},
 ];
-function argument(ix: FlowIndex, arg: Pick<CallSite['args'][number], 'range'> | undefined): BslToken[] | undefined {
-	if (!arg) { return; }
-	const a=ix.tokenAt.get(loc(arg.range.start)); if (a===undefined) { return; }
-	let z=a; const end=arg.range.end;
-	while (z<ix.ts.length && (ix.ts[z].range.end.line!==end.line || ix.ts[z].range.end.character!==end.character)) {
-		// The requested grammar never needs more than member paths or a single literal.
-		if (z-a>=3) { return; } z++;
-	}
-	return ix.ts.slice(a,z+1);
+function argument(ix: FlowIndex, arg: CallSite['args'][number] | undefined): BslToken[] | undefined {
+	if (arg && arg.end - arg.from <= 3) { return ix.ts.slice(arg.from, arg.end); }
 }
 function candidates(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallFacts,check:()=>void) {
 	const run=s.flow.assignmentRun, opts=s.filter, sets=(v:readonly string[]|undefined)=>v && new Set(v.map(lower));
@@ -47,7 +39,7 @@ function candidates(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallFacts,check:(
 	for (const site of facts.calls) {
 		check(); if (site.neutralExcluded || callees && !callees.has(lower(site.callee)) || callers && !callers.has(lower(site.method)) ||
 			receivers && (!site.receiver || !receivers.has(lower(site.receiver)))) { continue; }
-		const i=ix.tokenAt.get(loc(site.calleeRange.start)); if (i===undefined) { continue; }
+		const i=site.calleeToken.codeIndex;
 		const b=ix.bodyByToken[i]; if (b<0 || !ix.usable(ix.owners[b],site.availabilityPath==='server') || s.flow.excludeLoops && ix.inLoop[b] || s.flow.excludeProtectedTryBody && ix.inTry[b]) { continue; }
 		const from=i-(site.receiver?2:0)-2, st=ix.startStatement.get(from);
 		const whole=st && identifier(ix.ts[from]) && ix.ts[from+1].text==='=' && !site.computed && ix.closing.get(i+1)===st.end-1 ? st : undefined;
@@ -136,7 +128,7 @@ export async function flowCalls(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallF
 	const records:FlowCall[]=projected.records.map(rec=>{
 		check(); const c=byKey.get(rec.key)!, st=c.st, t=ix.ts[c.from];
 		const args:Arg[]=[]; for (const a of rec.arguments??[]) {
-			const tokens=argument(ix,a), lit=tokens?.length===1?literal(tokens[0]):undefined;
+			const tokens=argument(ix,c.site.args.find(arg=>arg.index===a.index)), lit=tokens?.length===1?literal(tokens[0]):undefined;
 			const ref=c.run && a.index===s.flow.assignmentRun?.referenceArgumentIndex ? proofs.get(c.run) : undefined;
 			args.push({index:a.index,...(lit && {literal:lit}),...(ref && {referenceIdentity:ref})});
 		}

@@ -5,6 +5,7 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
 import { buildStatementLayout } from '../../features/codeStyle/analysis/bsl/statementLayout';
 import { flowIndex } from '../../features/codeStyle/analysis/bsl/flowIndex';
+import { codeTokenAt, tokenStructure } from '../../features/codeStyle/analysis/bsl/tokenStructure';
 import { branchTails } from '../../features/codeStyle/analysis/bsl/branchTails';
 import { normalizeBslCallsSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
 import { flowCalls } from '../../features/codeStyle/ruleApi/flowCalls';
@@ -59,14 +60,42 @@ const two=call('A','Code')+'\n'+call('B','Description');
 suite('Task 113: адресные факты и реальные пользовательские скрипты',()=>{
 	test('#123: позиции кода, вложенные скобки и смена владельца на границе ветви', () => {
 		const { ix } = harness(method('If Flag Then\nA(B[0]); // comment\nElse\nC();\nEndIf;'));
-		const at = (position: string) => {
-			const index = ix.tokenAt.get(position);
-			assert.ok(index !== undefined, position);
+		const at = (line: number, character: number) => {
+			const index = codeTokenAt(ix.ts, { line, character });
+			assert.ok(index !== undefined, `${line}:${character}`);
 			return index;
 		};
-		assert.equal(ix.closing.get(at('2:1')), at('2:6'));
-		assert.equal(ix.closing.get(at('2:3')), at('2:5'));
-		assert.deepEqual(['2:0', '3:0', '4:0', '5:0', '6:0'].map(pos => ix.bodyByToken[at(pos)]), [1, 2, 2, 0, -1]);
+		assert.equal(ix.closing.get(at(2, 1)), at(2, 6));
+		assert.equal(ix.closing.get(at(2, 3)), at(2, 5));
+		assert.equal(codeTokenAt(ix.ts, { line: 5, character: 1 }), undefined);
+		assert.deepEqual([2, 3, 4, 5, 6].map(line => ix.bodyByToken[at(line, 0)]), [1, 2, 2, 0, -1]);
+	});
+
+	test('#125: Flow, Member и Calls различают повреждённые группы на одном снимке', () => {
+		const text = 'F(0);\nF([)];\nF(0; 1);\nF(\n#If Server Then\n1\n#EndIf\n);\nF(';
+		const parsed = snapshot(text);
+		assert.equal(parsed.status, 'ready');
+		const { model } = parsed;
+		let checks = 0;
+		const read = () => tokenStructure(model, () => { checks++; });
+		const structure = read();
+		assert.equal(checks, model.codeTokens.length + 1);
+		assert.strictEqual(read(), structure);
+		assert.equal(checks, model.codeTokens.length + 2);
+		const { closing, matching, withinStatement, directives, complete } = structure;
+		const pairs = (map: ReadonlyMap<number, number>) => [...map].map(([open, close]) =>
+			[model.codeTokens[open].range.start.line, model.codeTokens[open].text,
+				model.codeTokens[close].range.start.line, model.codeTokens[close].text]);
+		assert.deepEqual(pairs(closing), [[0, '(', 0, ')'], [1, '[', 1, ')'], [1, '(', 1, ']'], [2, '(', 2, ')'], [3, '(', 7, ')']]);
+		assert.deepEqual(pairs(matching), [[0, '(', 0, ')'], [2, '(', 2, ')'], [3, '(', 7, ')']]);
+		assert.deepEqual(pairs(withinStatement), [[0, '(', 0, ')']]);
+		assert.deepEqual(directives.map(index => model.codeTokens[index].range.start.line), [4, 6]);
+		assert.equal(complete, false);
+		const next = analyzeBsl({ uri, version: 'v2', text: 'F(1);' }, { isCancellationRequested: false });
+		assert.equal(next.status, 'ready');
+		const completeStructure = tokenStructure(next.model, check);
+		assert.notStrictEqual(completeStructure, structure);
+		assert.equal(completeStructure.complete, true);
 	});
 	test('F1 rejects invalid and unknown selectors without any service',()=>{
 		const selection = { section:'branchTails' };

@@ -8,6 +8,7 @@ import { MetadataReadCache } from '../../features/codeStyle/sources/metadata/met
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataProvider';
 import { FormSourceProvider } from '../../features/codeStyle/sources/forms/formSource';
 import { createConfigurationCache, TargetSources } from '../../features/codeStyle/execution/targetSources';
+import { FormReadAhead } from '../../features/codeStyle/execution/formModelInput';
 import { runTarget } from '../../features/codeStyle/execution/targetRunner';
 import { DataSession } from '../../features/codeStyle/workers/dataSession';
 import { allowed, dataRequest, usage, type Payload, type Ref } from '../../features/codeStyle/workers/dataProtocol';
@@ -39,6 +40,8 @@ const bigDto = {
 class CountingJava extends MetadataReadCache {
     invocations = 0;
     beforeReturn?: () => Promise<void>;
+    dto = bigDto;
+    error?: string;
     async environment() { return {runtime:{java:'fixture',javaVersion:21,jarPath:'fixture.jar'}, stamp:1,support:true,current() {}}; }
     protected watchSupport() {return {dispose() {}};}
     protected run: typeof runMdSparrow = async (_runtime, args) => {
@@ -46,7 +49,7 @@ class CountingJava extends MetadataReadCache {
         assert.equal(params.op, 'cf-form-content-get');
         this.invocations++;
         await this.beforeReturn?.();
-        return {exitCode:0,stdout:JSON.stringify(bigDto),stderr:''};
+        return this.error ? {exitCode:1,stdout:'',stderr:this.error} : {exitCode:0,stdout:JSON.stringify(this.dto),stderr:''};
     };
 }
 
@@ -63,6 +66,40 @@ async function setup(e: Environment, reads: CountingJava) {
     assert.equal(listing.targets.length, 1);
     const target = listing.targets[0];
     return {target,provider,file};
+}
+
+const bindings = 'form-command-handler-binding';
+const dataPaths = 'form-data-path-missing-member';
+const conditional = 'form-context-assignment-conflict';
+const formParts = { kind: 'readFormParts', selection: { select: [{ section: 'commands' }] } } as const;
+const emptyModule = 'Процедура Test()\nКонецПроцедуры\n';
+
+function preparedForm(e: Environment, provider: FormSourceProvider, target: TargetDescriptor, ids: string[],
+    operationId = 1, ahead?: FormReadAhead) {
+    const settings = { ...effective, area: 'forms', category: 'reliability' } as const;
+    const refs: Ref[] = ids.map(id => ({ id, kind: 'builtin', definitionRevision: 1, settings }));
+    const flags = new Int32Array(new SharedArrayBuffer((ids.length + 1) * Int32Array.BYTES_PER_ELEMENT));
+    const operation = { operationId, runId: 'form-' + operationId, projectKey: e.project.key, target,
+        rules: refs.map(allowed), indices: refs.map((_, i) => i + 1), flags: flags.buffer as SharedArrayBuffer };
+    const configurations = createConfigurationCache();
+    const session = new DataSession(operation, e.project, provider, configurations, () => 0, async () => {}, ahead);
+    const host = new TargetSources(e.project, target, provider, () => 0, configurations);
+    const loader = new WorkerRules();
+    return { session, flags, host, loader, async prepare() {
+        let payload: Payload | undefined;
+        const prepared = await within(session.prepare({ type: 'prepare', operation, refs }, loader, value => { payload = value; }));
+        assert.deepEqual(prepared.excluded, []);
+        assert.deepEqual(prepared.prefetched, []);
+        assert.ok(payload);
+        assert.equal(prepared.files.length, 2);
+        return payload.task;
+    } };
+}
+
+function holdJava(reads: CountingJava) {
+    const started = deferred<void>(), release = deferred<void>();
+    reads.beforeReturn = async () => { started.resolve(); await release.promise; };
+    return { started, release };
 }
 
 suite('Task 97: реальные DataSession, Compute runner и Store (Java на границе заменена DTO)', () => {
@@ -227,6 +264,248 @@ suite('Task 97: реальные DataSession, Compute runner и Store (Java на
             } finally {finish.resolve(); b.dispose();}
         } finally {reads.dispose();await e.cleanup();}
     });
+});
+
+suite('#125: подготовка модели формы в Data', () => {
+    for (const { id, section, early } of [
+        { id: bindings, section: 'bindings', early: true },
+        { id: dataPaths, section: 'dataPaths', early: true },
+        { id: bindings, section: 'bindings', early: false },
+    ]) {
+        test(`${section}: чтение модуля завершается при удержании Java, опережение ${early}`, async () => {
+            const e = await environment(), reads = new CountingJava();
+            reads.dto = { ...bigDto, items: bigDto.items.slice(0, 3) };
+            const { started, release } = holdJava(reads);
+            const occupied = deferred<void>(), ahead = new FormReadAhead();
+            if (!early) { ahead.start(() => occupied.promise); }
+            let session: DataSession | undefined, run: ReturnType<typeof runTarget> | undefined;
+            try {
+                await e.write('Catalogs/Goods/Forms/Editor/Ext/Form/Module.bsl', emptyModule);
+                const { target, provider } = await setup(e, reads);
+                const form = preparedForm(e, provider, target, [conditional, id], 1, ahead);
+                session = form.session;
+                const payload = await form.prepare();
+                if (early) { await within(started.promise); }
+                const requested = deferred<void>();
+                const sequence: string[] = [];
+                run = runTarget(payload, payload.rules, rule => form.loader.load(rule), token, () => token, async (reader, request) => {
+                    if (dataRequest(target.sourceKind, request)) {
+                        if (request.kind === 'readFormParts') {
+                            assert.equal(reader, id);
+                            assert.deepEqual(request.selection.select.map(part => part.section), [section]);
+                            assert.equal(reads.invocations, Number(early));
+                            sequence.push('form:' + reader);
+                            requested.resolve();
+                        }
+                        return form.session.request(reader, request);
+                    }
+                    const response = await form.host.request(request, token, token, reader);
+                    if (request.kind === 'readRelated') { sequence.push('module:' + reader); }
+                    return response;
+                });
+                await within(Promise.race([requested.promise, run.then(pairs => assert.fail(JSON.stringify(pairs)))]));
+                await within(started.promise);
+                assert.equal(sequence[0], 'module:' + conditional);
+                release.resolve();
+                const pairs = await within(run);
+                assert.deepEqual(pairs.map(pair => [pair.ruleId, pair.status, pair.error?.message]),
+                    [[conditional, 'completed', undefined], [id, 'completed', undefined]]);
+                const receipt = await form.session.finish(pairs.map(usage));
+                const configuration = canonicalFileUri(fileUri(path.join(e.dir, 'Configuration.xml')));
+                const descriptor = canonicalFileUri(target.form!.descriptorUri);
+                assert.deepEqual(receipt.proofs.map(proof => [proof.usage.ruleId, proof.error, proof.dependencies.map(dep => dep.uri).sort()]),
+                    [[conditional, undefined, [configuration]], [id, undefined, [configuration, descriptor].sort()]]);
+                assert.equal(reads.invocations, 1);
+            } finally {
+                occupied.resolve();
+                release.resolve();
+                await run?.catch(() => {});
+                session?.dispose();
+                reads.dispose();
+                await e.cleanup();
+            }
+        });
+    }
+
+    test('условное правило ленивое, отказ подготовки получает только фактический читатель', async () => {
+        const e = await environment(), reads = new CountingJava();
+        const { started, release } = holdJava(reads);
+        reads.error = 'Java fixture read failed';
+        const sessions: DataSession[] = [];
+        try {
+            const { target, provider } = await setup(e, reads);
+            const lazy = preparedForm(e, provider, target, [conditional]);
+            sessions.push(lazy.session);
+            await lazy.prepare();
+            assert.equal(reads.invocations, 0);
+            assert.deepEqual((await lazy.session.finish([])).proofs, []);
+            const required = preparedForm(e, provider, target, [bindings, conditional], 2);
+            sessions.push(required.session);
+            await required.prepare();
+            await within(started.promise);
+            release.resolve();
+            await assert.rejects(required.session.request(bindings, formParts), { code: 'sourceReadFailed', message: reads.error });
+            await required.session.request(conditional, { kind: 'readTarget' });
+            assert.equal(reads.invocations, 1);
+        } finally {
+            release.resolve();
+            for (const session of sessions) { session.dispose(); }
+            reads.dispose();
+            await e.cleanup();
+        }
+    });
+
+    test('отмена одного правила сохраняет подготовленную модель для другого', async () => {
+        const e = await environment(), reads = new CountingJava();
+        const { started, release } = holdJava(reads);
+        let session: DataSession | undefined;
+        let pending: Promise<unknown>[] = [];
+        try {
+            const { target, provider } = await setup(e, reads);
+            const form = preparedForm(e, provider, target, [bindings, dataPaths]);
+            session = form.session;
+            await form.prepare();
+            await within(started.promise);
+            const first = assert.rejects(session.request(bindings, formParts), { code: 'cancelled' });
+            const second = session.request(dataPaths, formParts);
+            pending = [first, second];
+            const both = Promise.all(pending);
+            Atomics.store(form.flags, 1, 1);
+            session.refresh();
+            release.resolve();
+            await within(both);
+            assert.equal(reads.invocations, 1);
+        } finally {
+            release.resolve();
+            await Promise.allSettled(pending);
+            session?.dispose();
+            reads.dispose();
+            await e.cleanup();
+        }
+    });
+
+    test('после отмены всех читателей сосед завершает обычное чтение до возврата Java', async () => {
+        const e = await environment(), reads = new CountingJava(), ahead = new FormReadAhead();
+        const started = deferred<void>(), release = deferred<void>(), terminal = deferred<void>(), cancelled = deferred<void>();
+        const sessions: DataSession[] = [];
+        reads.beforeReturn = async () => {
+            if (reads.invocations !== 1) { return; }
+            started.resolve();
+            await release.promise;
+            terminal.resolve();
+        };
+        let observed = false;
+        try {
+            const { target, provider } = await setup(e, reads);
+            await e.write('Catalogs/Goods/Forms/Neighbor.xml', '<Form/>');
+            const file = await e.write('Catalogs/Goods/Forms/Neighbor/Ext/Form.xml', '<Form/>');
+            const { targets, errors } = await provider.enumerate(e.project, { files: [fileUri(file)] }, token);
+            assert.deepEqual(errors, []);
+            assert.equal(targets.length, 1);
+            const read = provider.readFormModel.bind(provider);
+            provider.readFormModel = async (...args) => {
+                if (!args[3]) { return read(...args); }
+                assert.equal(args[1].targetKey, target.targetKey);
+                const sub = args[2].onCancellationRequested(() => cancelled.resolve());
+                try { return await read(...args); } finally { sub.dispose(); }
+            };
+            const abandoned = preparedForm(e, provider, target, [bindings, dataPaths, conditional], 1, ahead);
+            const neighbor = preparedForm(e, provider, targets[0], [bindings], 2, ahead);
+            sessions.push(abandoned.session, neighbor.session);
+            await abandoned.prepare();
+            await within(started.promise);
+            observed = true;
+            Atomics.store(abandoned.flags, 1, 1);
+            Atomics.store(abandoned.flags, 2, 1);
+            abandoned.session.refresh();
+            await within(cancelled.promise);
+            await abandoned.session.request(conditional, { kind: 'readTarget' });
+            const receipt = await within(abandoned.session.finish([{ ...abandoned.session.operation.rules[2],
+                ruleId: conditional, status: 'completed', usedInputs: ['target'] }]));
+            assert.deepEqual(receipt.proofs.map(proof => [proof.error, proof.dependencies.map(dep => dep.uri)]),
+                [[undefined, [canonicalFileUri(fileUri(path.join(e.dir, 'Configuration.xml')))]]]);
+            await neighbor.prepare();
+            assert.equal(reads.invocations, 1);
+            await within(neighbor.session.request(bindings, formParts));
+            assert.equal(reads.invocations, 2);
+        } finally {
+            release.resolve();
+            if (observed) { await within(terminal.promise); }
+            for (const session of sessions) { session.dispose(); }
+            reads.dispose();
+            await e.cleanup();
+        }
+    });
+
+    test('невостребованный промах не заполняет кэш, готовая запись оставляет раннее место свободным', async () => {
+        const e = await environment(), reads = new CountingJava();
+        const sessions: DataSession[] = [];
+        try {
+            const { target, provider } = await setup(e, reads);
+            const ready = deferred<void>();
+            let earlyReads = 0;
+            const read = provider.readFormModel.bind(provider);
+            provider.readFormModel = async (...args) => {
+                if (args[3]) { earlyReads++; }
+                const model = await read(...args);
+                if (args[3]) { ready.resolve(); }
+                return model;
+            };
+            async function session(id: string, ahead?: FormReadAhead) {
+                const run = preparedForm(e, provider, target, [id], sessions.length + 1, ahead);
+                sessions.push(run.session);
+                await run.prepare();
+                return run.session;
+            }
+            const abandonedMiss = await session(bindings);
+            await within(ready.promise);
+            await within(abandonedMiss.finish([]));
+            assert.equal(reads.invocations, 1);
+
+            const demand = await session(conditional);
+            await within(demand.request(conditional, formParts));
+            assert.equal(reads.invocations, 2);
+
+            const ahead = new FormReadAhead();
+            const warm = await session(bindings, ahead);
+            assert.equal(await ahead.start(async () => true), true, 'готовая запись не занимает раннее место');
+            await within(warm.finish([]));
+            const repeated = await session(conditional);
+            await within(repeated.request(conditional, formParts));
+            assert.equal(earlyReads, 1);
+            assert.equal(reads.invocations, 2);
+        } finally {
+            for (const session of sessions) { session.dispose(); }
+            reads.dispose();
+            await e.cleanup();
+        }
+    });
+
+    for (const present of [true, false]) {
+        test(`первый запрос отвергает подготовленную модель после ${present ? 'изменения' : 'появления'} дескриптора`, async () => {
+            const e = await environment(), reads = new CountingJava();
+            let session: DataSession | undefined;
+            try {
+                const { target, provider } = await setup(e, reads);
+                const name = 'Catalogs/Goods/Forms/Editor.xml';
+                if (!present) { await fs.unlink(path.join(e.dir, name)); }
+                const ready = deferred<void>();
+                const read = provider.readFormModel.bind(provider);
+                provider.readFormModel = async (...args) => {
+                    const model = await read(...args);
+                    ready.resolve();
+                    return model;
+                };
+                const form = preparedForm(e, provider, target, [bindings]);
+                session = form.session;
+                await form.prepare();
+                await within(ready.promise);
+                await e.write(name, '<Form><!-- changed after model preparation --></Form>');
+                await assert.rejects(session.request(bindings, formParts), { code: 'staleSource' });
+                assert.equal(reads.invocations, 1);
+            } finally { session?.dispose(); reads.dispose(); await e.cleanup(); }
+        });
+    }
 });
 
 suite('Task 97: реальный MD-Sparrow на пути Data', () => {

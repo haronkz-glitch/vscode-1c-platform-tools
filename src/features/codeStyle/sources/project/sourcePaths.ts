@@ -131,12 +131,39 @@ export class PreparedProjectSources {
 		return excludedDirectory(this.project.root, file, names);
 	}
 
+	private walkScope() {
+		return {
+			boundaries: new Set([...this.excludedKeys, ...this.logicalRoots.map(root => root.rootKey)]),
+			names: this.directories ??= excludedDirectories(this.project),
+		};
+	}
+
 	/** The parent has already passed admission during traversal. */
 	walkChildren() {
-		const boundaries = new Set([...this.excludedKeys, ...this.logicalRoots.map(root => root.rootKey)]);
-		const names = this.directories ??= excludedDirectories(this.project);
+		const { boundaries, names } = this.walkScope();
 		return (fileKey: string, name: string) => !name.startsWith('.') && !boundaries.has(fileKey) &&
 			!names.has(segmentKey(name)) && !names.has(path.relative(this.project.root, fileKey).split(path.sep).join('/'));
+	}
+
+	/** A child of an admitted directory only needs its name, relative path and any boundary at that entry checked. */
+	walkOwnedChildKeys(excluded: Set<string>) {
+		const { boundaries, names } = this.walkScope();
+		return (directory: string, owner: string) => {
+			const key = keyOfPath(directory);
+			const keyPrefix = key.endsWith(path.sep) ? key : key + path.sep;
+			const relative = segmentKey(path.relative(this.project.root, directory).split(path.sep).join('/'));
+			const relativePrefix = relative ? relative + '/' : '';
+			return (name: string): string | undefined => {
+				const nameKey = segmentKey(name);
+				const childKey = keyPrefix + nameKey;
+				if (nameKey.startsWith('.') || names.has(nameKey) || names.has(relativePrefix + nameKey) ||
+					boundaries.has(childKey) && this.sourceForPathKey(childKey)?.key !== owner) {
+					excluded.add(childKey);
+					return undefined;
+				}
+				return childKey;
+			};
+		};
 	}
 
 	resolve(file: string, owner?: SourceRef): ResolvedSourcePath {

@@ -63,6 +63,12 @@ export interface QueryGroups {
 	seedIfAbsent(key: string, group: QueryGroup): void;
 }
 
+export type EarlyFormRead = {
+	readonly descriptorVersion: string | null;
+	readonly holdPhysicalRead: (read: Promise<unknown>) => void;
+	readonly bindVersionCheck: (check: () => Promise<(() => void) | undefined>) => void;
+};
+
 export interface SourceProvider {
 	readonly kind: SourceKind;
 	readCommonModuleFlags?(project: ProjectRef, target: TargetDescriptor, name: string, uri: string,
@@ -73,7 +79,9 @@ export interface SourceProvider {
 	readFormIdentities?(project:ProjectRef,target:TargetDescriptor,names:readonly string[],version:FileVersion,token:vscode.CancellationToken,consumer?:object):Promise<ReadonlyMap<string,'present'|'absent'|'unknown'>>;
 	readBslFormContext?(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion, token: vscode.CancellationToken):
 		Promise<((selection: import('./form').FormSelection, dynamic: boolean) => Promise<import('./form').FormPartsReply>) | undefined>;
-	readFormModel?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<FormContentModel>;
+	hasCachedFormModel?(project: ProjectRef, target: TargetDescriptor): boolean;
+	readFormModel?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken,
+		early?: EarlyFormRead): Promise<FormContentModel>;
 	prepareWorkerBslRead?(project: ProjectRef, target: TargetDescriptor): WorkerBslReadPlan | undefined;
 	readConfiguration?(project: ProjectRef, target: TargetDescriptor, token: vscode.CancellationToken): Promise<ConfigurationProperties>;
 	readMetadataOwner?(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion,

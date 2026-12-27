@@ -14,6 +14,7 @@ import * as localValueFacts from '../../features/codeStyle/analysis/bsl/localVal
 import * as flowSelection from '../../features/codeStyle/ruleApi/bslFlowSelection';
 import * as flowApi from '../../features/codeStyle/ruleApi/targetBslFlow';
 import * as flowIndexApi from '../../features/codeStyle/analysis/bsl/flowIndex';
+import { FormModelInput } from '../../features/codeStyle/execution/formModelInput';
 import * as callsApi from '../../features/codeStyle/ruleApi/targetBslCalls';
 import * as callsSelection from '../../features/codeStyle/ruleApi/bslCallsSelection';
 import * as layoutApi from '../../features/codeStyle/ruleApi/targetBslLayout';
@@ -268,6 +269,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'./knownReads': knownReads,
 			'../core/requests/metadataMemberTransport': metadataMemberTransport,
 			'../core/requests/querySourceProjection': querySourceProjection,
+			'./formModelInput': { FormModelInput },
 			vscode, '../analysis/bsl/moduleInfo': moduleInfo,
 			'../sources/project/sourcePaths': projects, '../core/identity': identity, '../core/stableIdentity': identity,
 			'../core/sourceError': errors, '../core/sourceVersion': { ...versions, readSnapshotText: (...args: Parameters<typeof versions.readSnapshotText>) => {
@@ -1198,6 +1200,64 @@ suite('Code Style: общий контекст BSL', () => {
 			refs.map(() => ['completed', ['target'], [owner]]), JSON.stringify(pairs));
 		assert.deepEqual(reads, ['a:readTarget', 'a:readMetadataOwner']);
 		assert.deepEqual([analyses, queryAnalyses, semanticAnalyses, scopeBuilds], [1, 0, 0, 0]);
+	});
+
+	test('#125: Calls, Flow и Member используют один обход на снимке, выборка токенов обход не начинает', async () => {
+		computeLayout = true;
+		const uri = projects.fileUri(path.join(e.dir, 'Catalogs/Goods/Ext/ObjectModule.bsl'));
+		const target = { ...e.target, uri };
+		const text = 'Procedure M()\nA = F(0);\nA[1] = 2;\nEndProcedure';
+		const parsed = analyzeBsl({ uri, version: 'count', text }, token);
+		assert.equal(parsed.status, 'ready');
+		const visits = parsed.model.codeTokens.length;
+		let scans = 0;
+		const observed = {
+			...token,
+			get isCancellationRequested() {
+				if (new Error().stack?.includes('at buildTokenStructure (')) { scans++; }
+				return false;
+			},
+		};
+		const run = async (version: string, rules: RuleDefinition[]) => {
+			const data = { project: e.project, target, targetUri: uri, sourceVersion: version, prefetched: {} };
+			const refs = rules.map(({ id }) => ({ id, definitionRevision: 1, settings: effective }));
+			const pairs = await targetRunner.runTarget(data, refs, ({ id }) => rules.find(r => r.id === id)!,
+				observed, () => token, async (_id, request) => {
+					if (request.kind === 'readTarget') { return { kind: 'bsl', uri, version, text }; }
+					assert.equal(request.kind, 'readMetadataOwner');
+					return { status: 'skipped', reason: 'Unavailable' };
+				});
+			assert.deepEqual(pairs.map(pair => [pair.ruleId, pair.status]), rules.map(({ id }) => [id, 'completed']), JSON.stringify(pairs));
+		};
+		await run('syntax', [rule('tokens', { async check(ctx) {
+			const result = await ctx.bsl.tokens();
+			assert.equal(result.status, 'ready');
+			assert.ok(result.tokens.length);
+			return [];
+		} })]);
+		assert.equal(scans, 0);
+		await run('facts', [
+			rule('calls', { async check(ctx) {
+				const result = await ctx.bsl.calls({ resolve: 'none' });
+				assert.equal(result.status, 'ready');
+				assert.ok(result.records.length);
+				assert.equal(scans, visits);
+				return [];
+			} }),
+			rule('flow', { async check(ctx) {
+				const result = await ctx.bsl.flow({ section: 'mutations' });
+				assert.equal(result.status, 'ready');
+				assert.ok(result.records.length);
+				assert.equal(scans, visits);
+				return [];
+			} }),
+			rule('members', { async check(ctx) {
+				assert.equal((await ctx.bsl.memberAccesses()).status, 'ready');
+				assert.equal(memberBuilds, 1);
+				assert.equal(scans, visits);
+				return [];
+			} }),
+		]);
 	});
 
 	test('#126: обращения делят расчёт, хранят общую неполноту и изолируют дополнительные чтения', async () => {

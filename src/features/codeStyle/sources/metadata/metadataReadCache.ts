@@ -132,8 +132,11 @@ export abstract class MetadataReadCache implements vscode.Disposable {
 		};
 	}
 
+	hasReady(identity: readonly unknown[]): boolean { return this.ready.has(JSON.stringify(identity)); }
+
 	async cached<T>(identity: readonly unknown[], facts: readonly unknown[], generation: readonly unknown[], token: Token,
-		current: () => void, read: (active: Token) => Promise<T>, reusable: (value: T) => boolean): Promise<T> {
+		current: () => void, read: (active: Token) => Promise<T>, reusable: (value: T) => boolean,
+		remember?: (publish: () => void) => void): Promise<T> {
 		checkCancellation(token);
 		current();
 		const key = JSON.stringify(identity);
@@ -150,16 +153,25 @@ export abstract class MetadataReadCache implements vscode.Disposable {
 			checkCancellation(active);
 			current();
 			if (!isCurrent()) { stale(); }
-			if (reusable(result)) {
-				if (!this.ready.has(key) && this.ready.size === MEMORY_LIMIT) {
-					this.ready.delete(this.ready.keys().next().value!);
-				}
-				this.ready.set(key, { stamp, value: result });
-			}
+			if (!remember && reusable(result)) { this.remember(key, stamp, result); }
 			return result;
 		});
 		current();
+		if (remember && reusable(value as T)) {
+			remember(() => {
+				if (this.disposed) { stale(); }
+				current();
+				if (!this.ready.has(key)) { this.remember(key, stamp, value); }
+			});
+		}
 		return value as T;
+	}
+
+	private remember(key: string, stamp: string, value: unknown): void {
+		if (!this.ready.has(key) && this.ready.size === MEMORY_LIMIT) {
+			this.ready.delete(this.ready.keys().next().value!);
+		}
+		this.ready.set(key, { stamp, value });
 	}
 
 	async read(environment: MetadataReadEnvironment, root: string, params: MdSparrowParams, token: Token) {

@@ -1,10 +1,13 @@
 import { appendGroup } from './orderedGroups';
+import { each, filled, type Clause, type MemberAccessIndex } from './memberAccessIndex';
 import { receiverAlternative, type ObjectValue } from './receiverAlternative';
 import type { BslMemberAccess, BslReceiverAlternative } from '../../contracts/bslFlow';
 import type { RangeDto, UncheckedReason } from '../../contracts/diagnostics';
 import type { MetadataApi, MetadataResolvedMemberResult } from '../../contracts/metadata';
 import type { MetadataIncomplete, MetadataValueType } from '../metadata/valueTypes';
-import type { BslBodyKind, BslModel, BslModuleInfo, BslToken } from './types';
+import type { BslModuleInfo, BslToken } from './types';
+
+export { memberAccessIndex } from './memberAccessIndex';
 
 type Manager = { kind: string; ref: Set<string>; object: Set<string> };
 type ObjectName = { kind: string; name: string };
@@ -13,7 +16,13 @@ type Variant = ObjectValue | (ObjectName & { mode: 'manager'; methods: Manager }
 	{ mode: 'unknown'; reasons?: readonly MetadataIncomplete[] };
 type Values = Variant[] | undefined;
 type Environment = Map<string, Values>;
-type Clause = { kind: BslBodyKind; start: number; content: number; end: number };
+type Evaluation<T> = Generator<Promise<unknown> | Evaluation<unknown>, T, unknown>;
+const delegationLimit = 64;
+
+// Keep the local walk synchronous between reads and resume in the same environment.
+function* answer<T>(pending: Promise<T>): Evaluation<T> {
+	return (yield pending) as T;
+}
 
 //#region Типы значений и менеджеры
 const managerKinds = [
@@ -41,12 +50,7 @@ for (const [kind, en, ru, searches, create] of managerKinds) {
 	managers.set(en.toLowerCase(), manager);
 	managers.set(ru.toLowerCase(), manager);
 }
-const word = (token: BslToken) => token?.kind === 'word' && /^[\p{L}_]/u.test(token.text);
-const keyOf = (token: BslToken) => token?.text.toLowerCase();
 const validMemberName = (name: string) => /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name);
-const filled = new Set(['значениезаполнено', 'valueisfilled']);
-const each = new Set(['каждого', 'each']);
-const earlyLoopExit = new Set(['прервать', 'break', 'продолжить', 'continue', 'перейти', 'goto']);
 const literal = (token: BslToken) => token?.kind === 'string' && /^"(?:[^"]|"")*"$/u.test(token.text)
 	? token.text.slice(1, -1).replaceAll('""', '"') : undefined;
 
@@ -99,94 +103,6 @@ function lowerBound(events: { position: number }[], start: number) {
 	return low;
 }
 
-export function memberAccessIndex(model: BslModel, checkCancellation: () => void) {
-	const { bodies, codeTokens } = model;
-	const indices = new Map<BslToken, number | undefined>();
-	const groups = new Map<number, Clause[]>();
-	const directives: Clause[][] = [];
-	const close = new Map<number, number>();
-	const stack: [number, string][] = [];
-	let writes: { position: number; name?: string }[] | undefined;
-	let exits: { position: number }[] | undefined;
-
-	for (const body of bodies) {
-		checkCancellation();
-		if (!writes && (body.kind === 'for' || body.kind === 'while' || body.kind === 'try')) {
-			writes = [];
-			exits = [];
-		}
-		indices.set(body.headerStart, undefined);
-		indices.set(body.headerEnd, undefined);
-		indices.set(body.boundary, undefined);
-	}
-	for (let index = 0; index < codeTokens.length; index++) {
-		checkCancellation();
-		const token = codeTokens[index];
-		if (writes && exits) {
-			if (token.keyword === 'for' && each.has(keyOf(codeTokens[index + 1])) && word(codeTokens[index + 2])) {
-				writes.push({ position: index, name: keyOf(codeTokens[index + 2]) });
-			}
-			if (word(token)) {
-				const previous = codeTokens[index - 1]?.text;
-				const next = codeTokens[index + 1]?.text;
-				const name = keyOf(token);
-				if (next === '=' && previous !== '.' || ['(', ','].includes(previous) && [')', ','].includes(next)) {
-					writes.push({ position: index, name });
-				}
-				if (next === '(' && !filled.has(name)) { writes.push({ position: index }); }
-				if (earlyLoopExit.has(name) && previous !== '.') { exits.push({ position: index }); }
-			}
-		}
-		if (indices.has(token)) { indices.set(token, index); }
-		if (token.text === '(' || token.text === '[') { stack.push([index, token.text === '(' ? ')' : ']']); }
-		if (token.text === ')' || token.text === ']') {
-			const open = stack.pop();
-			if (open?.[1] === token.text) { close.set(open[0], index); }
-		}
-		if (token.kind !== 'preprocessor') { continue; }
-		const directive = /^#\s*(\p{L}+)/u.exec(keyOf(token))?.[1];
-		switch (directive) {
-			case 'если': case 'if':
-				directives.push([{ kind: 'if', start: index, content: index + 1, end: 0 }]);
-				break;
-			case 'иначеесли': case 'elsif': case 'иначе': case 'else': {
-				const clauses = directives.at(-1);
-				if (!clauses) { break; }
-				clauses[clauses.length - 1].end = index;
-				clauses.push({ kind: directive === 'else' || directive === 'иначе' ? 'else' : 'elsif',
-					start: index, content: index + 1, end: 0 });
-				break;
-			}
-			case 'конецесли': case 'endif': {
-				const clauses = directives.pop();
-				if (!clauses) { break; }
-				clauses[clauses.length - 1].end = index;
-				groups.set(clauses[0].start, clauses);
-				break;
-			}
-		}
-	}
-
-	function indexOf(token: BslToken) {
-		const index = indices.get(token);
-		if (index === undefined) { throw new Error('Граница блока отсутствует в токенах BSL.'); }
-		return index;
-	}
-
-	for (const body of bodies) {
-		checkCancellation();
-		const first = bodies[body.constructIndex];
-		const groupStart = indexOf(first.headerStart);
-		const clauses = groups.get(groupStart) ?? [];
-		clauses.push({
-			kind: body.kind, start: first === body ? groupStart : indexOf(body.headerStart),
-			content: indexOf(body.headerEnd) + 1, end: indexOf(body.boundary),
-		});
-		groups.set(groupStart, clauses);
-	}
-	return { model, groups, close, writes, exits };
-}
-
 function positionRange(first: BslToken, last: BslToken) {
 	const start = first.range.start;
 	const end = last.range.end;
@@ -197,8 +113,6 @@ function positionRange(first: BslToken, last: BslToken) {
 }
 
 //#endregion
-
-export type MemberAccessIndex = ReturnType<typeof memberAccessIndex>;
 
 export interface MemberPosition {
 	readonly position: number;
@@ -213,7 +127,7 @@ export interface MemberPosition {
 
 export async function memberAccesses(index: MemberAccessIndex, module: BslModuleInfo, metadata: Readonly<MetadataApi>,
 	checkCancellation: () => void) {
-	const { model: { codeTokens: tokens }, groups, close, writes, exits } = index;
+	const { model: { codeTokens: tokens }, groups, close, writes, exits, wordAt, nameAt } = index;
 	const positions: MemberPosition[] = [];
 	const byName = new Map<string, MemberPosition[]>();
 	const byAccess = new Map<BslMemberAccess['access'], MemberPosition[]>();
@@ -285,16 +199,14 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 		return result.member.present[0]?.member;
 	}
 
-	async function initial(token: BslToken, environment: Environment): Promise<Values> {
-		const name = keyOf(token);
+	function initial(name: string, environment: Environment): Values | Promise<Values> {
 		if (environment.has(name)) { return environment.get(name); }
 		if (!thisObject) { return undefined; }
 		if (name === 'этотобъект' || name === 'thisobject') { return [thisObject]; }
-		const member = await metadataMember(thisObject, name);
-		return member && fieldValues(member.type, member.rowType);
+		return metadataMember(thisObject, name).then(member => member && fieldValues(member.type, member.rowType));
 	}
 
-	async function member(values: Variant[], name: string) {
+	function* member(values: Variant[], name: string) {
 		function knownMembers() {
 			if (!metadata.resolveMembers || !validMemberName(name)) { return undefined; }
 			const items = [];
@@ -305,7 +217,15 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 			return metadata.resolveMembers(items);
 		}
 		const pending = knownMembers();
-		async function resolveVariant(value: Variant, index: number): Promise<{ alternative: BslReceiverAlternative; next?: Values }> {
+		type Result = { alternative: BslReceiverAlternative; next?: Values };
+		async function readVariant(value: ObjectValue, index: number): Promise<Result> {
+			const { type, missing } = pending ? { type: value.type, missing: undefined } : await resolvedType(value);
+			const result = pending ? await pending[index] : type && !missing ? await metadata.resolveMember(type, name) : undefined;
+			const member = result && acceptMemberResult(result);
+			return { alternative: receiverAlternative(value, type, result, missing),
+				next: member && await fieldValues(member.type, member.rowType) };
+		}
+		function resolveVariant(value: Variant, index: number): Result | Promise<Result> {
 			const { mode } = value;
 			if (mode === 'structure') {
 				return { alternative: { mode, state: value.fields.has(name) ? 'present' : 'unknown' }, next: value.fields.get(name) };
@@ -321,13 +241,11 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 			if (mode === 'section' || !validMemberName(name)) {
 				return { alternative: receiverAlternative(value, value.type) };
 			}
-			const { type, missing } = pending ? { type: value.type, missing: undefined } : await resolvedType(value);
-			const result = pending ? await pending[index] : type && !missing ? await metadata.resolveMember(type, name) : undefined;
-			const member = result && acceptMemberResult(result);
-			return { alternative: receiverAlternative(value, type, result, missing),
-				next: member && await fieldValues(member.type, member.rowType) };
+			return readVariant(value, index);
 		}
-		const results = await Promise.all(values.map(resolveVariant));
+		const variants = values.map(resolveVariant);
+		const results = variants.every((result): result is Result => !(result instanceof Promise))
+			? variants : yield* answer(Promise.all(variants));
 		return { alternatives: results.map(entry => entry.alternative), next: merge(results.map(entry => entry.next)) };
 	}
 
@@ -341,15 +259,15 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 	//#endregion
 
 	//#region Выражения
-	async function argumentsOf(open: number, end: number, environment: Environment, mayWrite = false): Promise<Values[]> {
+	function* argumentsOf(open: number, end: number, environment: Environment, depth: number, mayWrite = false): Evaluation<Values[]> {
 		const args = [];
 		const writable = [];
 		let start = open + 1;
 		for (let index = start; index <= end; index++) {
 			checkCancellation();
 			if (index === end || tokens[index].text === ',') {
-				args.push(await expression(start, index, environment));
-				if (mayWrite && index === start + 1 && word(tokens[start])) { writable.push(keyOf(tokens[start])); }
+			args.push(yield* expression(start, index, environment, depth + 1));
+				if (mayWrite && index === start + 1 && wordAt(start)) { writable.push(nameAt(start)); }
 				start = index + 1;
 			} else {
 				index = close.get(index) ?? index;
@@ -377,26 +295,30 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 		return names && [{ mode: 'structure', fields: new Map(names.map((name, index) => [name, args[index + 1]])) }];
 	}
 
-	async function callResult(value: Variant, method: string): Promise<Values> {
+	async function objectResult(value: ObjectValue): Promise<Values> {
+		const { type, missing } = await resolvedType(value);
+		const alternative = !missing && type?.alternatives[0];
+		if (!alternative || !type) { return undefined; }
+		const result = await metadata.resolveType(type, { alternative: alternative.key, representation: 'object' });
+		return result.status === 'ready' ? fieldValues(result.type) : undefined;
+	}
+
+	function callResult(value: Variant, method: string): Values | Promise<Values> {
 		if (value.mode === 'manager') {
 			const mode = value.methods.ref.has(method) ? 'ref' : value.methods.object.has(method) ? 'object' : undefined;
 			return mode && [{ mode, kind: value.kind, name: value.name }];
 		}
 		if (method === 'получитьобъект' || method === 'getobject') {
 			if (value.mode === 'unknown') { return [value]; }
-			if (value.mode !== 'ref') { return undefined; }
-			const { type, missing } = await resolvedType(value);
-			const alternative = !missing && type?.alternatives[0];
-			if (!alternative || !type) { return undefined; }
-			const result = await metadata.resolveType(type, { alternative: alternative.key, representation: 'object' });
-			return result.status === 'ready' ? fieldValues(result.type) : undefined;
+			if (value.mode === 'ref') { return objectResult(value); }
 		}
 		return undefined;
 	}
 
-	async function chain(start: number, end: number, environment: Environment, write = false): Promise<{ values: Values; end: number }> {
+	function* chain(start: number, end: number, environment: Environment, depth: number, write: boolean): Evaluation<{ values: Values; end: number }> {
 		const token = tokens[start];
-		const name = keyOf(token);
+		const isWord = wordAt(start);
+		const name = isWord ? nameAt(start) : token.text;
 		const next = tokens[start + 1];
 		const label = literal(token);
 		let index = start + 1;
@@ -404,30 +326,31 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 		const manager = managers.get(name);
 		const groupEnd = token.text === '(' ? close.get(start) : undefined;
 		const callEnd = next?.text === '(' ? close.get(index) : undefined;
-		if (manager && next?.text === '.' && word(tokens[start + 2]) &&
-			!environment.has(name) && !(thisObject && await metadataMember(thisObject, name))) {
+		if (manager && next?.text === '.' && wordAt(start + 2) &&
+			!environment.has(name) && !(thisObject && (yield* answer(metadataMember(thisObject, name))))) {
 			values = [{ mode: 'manager', kind: manager.kind, name: tokens[start + 2].text, methods: manager }];
 			index = start + 3;
 		} else if (label !== undefined) {
 			values = [{ mode: 'literal', literal: label }];
 		} else if (groupEnd !== undefined && groupEnd < end) {
 			index = groupEnd + 1;
-			values = await expression(start + 1, index - 1, environment);
-		} else if ((name === 'новый' || name === 'new') && word(next)) {
+			values = yield* expression(start + 1, index - 1, environment, depth + 1);
+		} else if ((name === 'новый' || name === 'new') && wordAt(start + 1)) {
 			index = start + 2;
-			const type = keyOf(next);
+			const type = nameAt(start + 1);
 			const constructorEnd = close.get(index);
 			if (constructorEnd !== undefined && constructorEnd < end && tokens[index].text === '(') {
-				const args = await argumentsOf(index, constructorEnd, environment);
+				const args = yield* argumentsOf(index, constructorEnd, environment, depth);
 				index = constructorEnd + 1;
 				if (type === 'структура' || type === 'structure') { values = structure(args); }
 			}
-		} else if ((word(token) || token.text === '?') && callEnd !== undefined && callEnd < end) {
-			const args = await argumentsOf(index, callEnd, environment, token.text !== '?' && !filled.has(name));
+		} else if ((isWord || token.text === '?') && callEnd !== undefined && callEnd < end) {
+			const args = yield* argumentsOf(index, callEnd, environment, depth, token.text !== '?' && !filled.has(name));
 			index = callEnd + 1;
 			if (token.text === '?' && args.length === 3) { values = merge(args.slice(1)); }
-		} else if (word(token)) {
-			values = await initial(token, environment);
+		} else if (isWord) {
+			const value = initial(name, environment);
+			values = value instanceof Promise ? yield* answer(value) : value;
 		}
 		while (index < end) {
 			checkCancellation();
@@ -435,16 +358,18 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 			const operator = tokens[index].text;
 			let range;
 			let memberName;
-			if (operator === '.' && word(tokens[index + 1]) && index + 1 < end) {
+			if (operator === '.' && wordAt(index + 1) && index + 1 < end) {
 				const property = tokens[index + 1];
 				range = property.range;
 				memberName = property.text;
 				index += 2;
 				const methodEnd = tokens[index]?.text === '(' ? close.get(index) : undefined;
 				if (methodEnd !== undefined && methodEnd < end) {
-					const method = memberName.toLowerCase();
-					const returned = merge(await Promise.all((values ?? []).map(value => callResult(value, method))));
-					await argumentsOf(index, methodEnd, environment, !returned);
+					const method = nameAt(receiverEnd + 1);
+					const results = values?.map(value => callResult(value, method));
+					const returned = results && merge(results.every((value): value is Values => !(value instanceof Promise))
+						? results : yield* answer(Promise.all(results)));
+				yield* argumentsOf(index, methodEnd, environment, depth, !returned);
 					if (values?.some(value => value.mode === 'structure')) { clearStructures(environment); }
 					values = returned;
 					index = methodEnd + 1;
@@ -453,7 +378,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 			} else if (operator === '[') {
 				const last = close.get(index);
 				if (last === undefined || last >= end) { break; }
-				const key = await expression(index + 1, last, environment);
+				const key = yield* expression(index + 1, last, environment, depth + 1);
 				index = last + 1;
 				const row = rows(values);
 				if (row) { values = row; continue; }
@@ -470,8 +395,8 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 				break;
 			}
 			if (!values) { continue; }
-			const key = memberName.toLowerCase();
-			const { alternatives, next } = await member(values, key);
+			const key = operator === '.' ? nameAt(receiverEnd + 1) : memberName.toLowerCase();
+			const { alternatives, next } = yield* member(values, key);
 			const access = write && index === end ? 'write' : 'read';
 			const position: MemberPosition = { position: positions.length, start, receiverEnd, range, name: memberName, access, alternatives };
 			positions.push(position);
@@ -482,11 +407,12 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 		return { values, end: index };
 	}
 
-	async function expression(start: number, end: number, environment: Environment, write = false): Promise<Values> {
+	function* expression(start: number, end: number, environment: Environment, depth: number, write = false): Evaluation<Values> {
+		if (depth === delegationLimit) { return (yield expression(start, end, environment, 0, write)) as Values; }
 		let sole;
 		for (let index = start; index < end;) {
 			checkCancellation();
-			const result = await chain(index, end, environment, write);
+			const result = yield* chain(index, end, environment, depth, write);
 			if (index === start && result.end === end) { sole = result.values; }
 			index = result.end;
 		}
@@ -497,13 +423,13 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 
 	//#region Объявления и присваивания
 	function assignment(start: number, end: number) {
-		if (!word(tokens[start])) { return undefined; }
+		if (!wordAt(start)) { return undefined; }
 		let index = start + 1;
 		while (index < end) {
 			checkCancellation();
 			const token = tokens[index];
 			if (token.text === '=') { return index; }
-			if (token.text === '.' && word(tokens[index + 1])) { index += 2; }
+			if (token.text === '.' && wordAt(index + 1)) { index += 2; }
 			else if (token.text === '[') {
 				const last = close.get(index);
 				if (last === undefined || last >= end) { break; }
@@ -516,9 +442,9 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 	function declarations(start: number, end: number, environment: Environment) {
 		for (let index = start; index < end; index++) {
 			checkCancellation();
-			if (!['перем', 'var'].includes(keyOf(tokens[index])) || tokens[index - 1]?.text === '.') { continue; }
+			if (tokens[index].kind !== 'word' || !['перем', 'var'].includes(nameAt(index)) || tokens[index - 1]?.text === '.') { continue; }
 			do {
-				if (word(tokens[++index])) { environment.set(keyOf(tokens[index]), undefined); }
+				if (wordAt(++index)) { environment.set(nameAt(index), undefined); }
 				index++;
 			} while (tokens[index]?.text === ',');
 		}
@@ -526,15 +452,13 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 
 	function withoutAssignments(start: number, end: number, incoming: Environment) {
 		const environment = new Map(incoming);
-		if (writes) {
-			for (let index = lowerBound(writes, start); index < writes.length && writes[index].position < end; index++) {
-				checkCancellation();
-				const write = writes[index];
-				if (write.name !== undefined) {
-					environment.set(write.name, undefined);
-				} else {
-					for (const name of globals) { environment.set(name, undefined); }
-				}
+		for (let index = lowerBound(writes, start); index < writes.length && writes[index].position < end; index++) {
+			checkCancellation();
+			const write = writes[index];
+			if (write.name !== undefined) {
+				environment.set(write.name, undefined);
+			} else {
+				for (const name of globals) { environment.set(name, undefined); }
 			}
 		}
 		clearStructures(environment);
@@ -548,8 +472,8 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 		for (let index = open + 1; index < end; index++) {
 			checkCancellation();
 			if (index === open + 1 || tokens[index - 1].text === ',') {
-				if (['знач', 'val'].includes(keyOf(tokens[index]))) { index++; }
-				if (word(tokens[index])) { environment.set(keyOf(tokens[index]), undefined); }
+				if (['знач', 'val'].includes(nameAt(index))) { index++; }
+				if (wordAt(index)) { environment.set(nameAt(index), undefined); }
 			}
 			index = close.get(index) ?? index;
 		}
@@ -559,7 +483,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 	//#region Обход модуля
 	function hasEarlyExit(clause: Clause) {
 		checkCancellation();
-		const exit = exits?.[lowerBound(exits, clause.content)];
+		const exit = exits[lowerBound(exits, clause.content)];
 		return exit !== undefined && exit.position < clause.end;
 	}
 
@@ -574,7 +498,8 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 	declarations(declarationStart, tokens.length, moduleEnvironment);
 	let globals = new Set(moduleEnvironment.keys());
 
-	async function scan(start: number, end: number, environment: Environment): Promise<void> {
+	function* scan(start: number, end: number, environment: Environment, depth = 0): Evaluation<void> {
+		if (depth === delegationLimit) { yield scan(start, end, environment); return; }
 		for (let index = start; index < end;) {
 			checkCancellation();
 			const clauses = groups.get(index);
@@ -589,7 +514,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 						const local = new Map([...moduleEnvironment, ...declared]);
 						const savedGlobals = globals;
 						globals = new Set([...globals].filter(name => !declared.has(name)));
-						await scan(first.content, first.end, local);
+						yield* scan(first.content, first.end, local, depth + 1);
 						globals = savedGlobals;
 						break;
 					}
@@ -597,9 +522,9 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 						const branches = [];
 						const remaining = new Map(environment);
 						for (const clause of clauses) {
-							await expression(clause.start + 1, clause.content - 1, remaining);
+							yield* expression(clause.start + 1, clause.content - 1, remaining, depth);
 							const branch = new Map(remaining);
-							await scan(clause.content, clause.end, branch);
+							yield* scan(clause.content, clause.end, branch, depth + 1);
 							branches.push(branch);
 						}
 						if (last.kind !== 'else') { branches.push(remaining); }
@@ -609,14 +534,14 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 					case 'for': case 'while': {
 						const possibleWrites = withoutAssignments(first.start, first.end, environment);
 						const loop = new Map(possibleWrites);
-						if (first.kind === 'for' && each.has(keyOf(tokens[first.start + 1]))
-							&& ['из', 'in'].includes(keyOf(tokens[first.start + 3]))) {
-							const values = await expression(first.start + 4, first.content - 1, loop);
-							loop.set(keyOf(tokens[first.start + 2]), rows(values));
+						if (first.kind === 'for' && each.has(nameAt(first.start + 1))
+							&& ['из', 'in'].includes(nameAt(first.start + 3))) {
+							const values = yield* expression(first.start + 4, first.content - 1, loop, depth);
+							loop.set(nameAt(first.start + 2), rows(values));
 						} else {
-							await expression(first.start + 1, first.content - 1, loop);
+							yield* expression(first.start + 1, first.content - 1, loop, depth);
 						}
-						await scan(first.content, first.end, loop);
+						yield* scan(first.content, first.end, loop, depth + 1);
 						const exit = hasEarlyExit(first) ? possibleWrites : withoutAssignments(first.start, first.content, environment);
 						join(environment, [exit, loop]);
 						break;
@@ -624,8 +549,8 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 					case 'try': {
 						const body = new Map(environment);
 						const caught = withoutAssignments(first.content, first.end, environment);
-						await scan(first.content, first.end, body);
-						await scan(last.content, last.end, caught);
+						yield* scan(first.content, first.end, body, depth + 1);
+						yield* scan(last.content, last.end, caught, depth + 1);
 						join(environment, [body, caught]);
 						break;
 					}
@@ -634,7 +559,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 				continue;
 			}
 			const token = tokens[index];
-			if (token.text === '~' && word(tokens[index + 1]) && tokens[index + 2]?.text === ':') {
+			if (token.text === '~' && wordAt(index + 1) && tokens[index + 2]?.text === ':') {
 				for (const name of environment.keys()) { environment.set(name, undefined); }
 				index += 3;
 				continue;
@@ -651,18 +576,36 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 			}
 			const equal = assignment(index, stop);
 			if (equal === undefined) {
-				await expression(index, stop, environment);
+				yield* expression(index, stop, environment, depth);
 			} else {
-				if (equal > index + 1) { await expression(index, equal, environment, true); clearStructures(environment); }
-				const values = await expression(equal + 1, stop, environment);
-				if (equal === index + 1) { environment.set(keyOf(token), values); }
+				if (equal > index + 1) { yield* expression(index, equal, environment, depth, true); clearStructures(environment); }
+				const values = yield* expression(equal + 1, stop, environment, depth);
+				if (equal === index + 1) { environment.set(nameAt(index), values); }
 			}
 			index = stop;
 		}
 	}
 	//#endregion
 
-	await scan(0, tokens.length, new Map(moduleEnvironment));
+	// Start a fresh synchronous stack at the delegation limit and resume its parent in order.
+	const callers: Evaluation<unknown>[] = [];
+	let walk: Evaluation<unknown> = scan(0, tokens.length, new Map(moduleEnvironment));
+	let value: unknown;
+	for (;;) {
+		const step = walk.next(value);
+		if (step.done) {
+			const caller = callers.pop();
+			if (!caller) { break; }
+			walk = caller;
+			value = step.value;
+		} else if (step.value instanceof Promise) {
+			value = await step.value;
+		} else {
+			callers.push(walk);
+			walk = step.value;
+			value = undefined;
+		}
+	}
 	checkCancellation();
 	return { model: index.model, positions, byName, byAccess, incomplete: [...unchecked.values()] };
 }

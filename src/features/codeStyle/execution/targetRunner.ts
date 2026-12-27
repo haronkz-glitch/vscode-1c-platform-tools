@@ -427,6 +427,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					});
 					try {
 						const facts = await entry.result;
+						memberIndex = undefined;
 						assertActive();
 						const result = projectMemberAccesses(facts, selection, assertActive);
 						assertActive();

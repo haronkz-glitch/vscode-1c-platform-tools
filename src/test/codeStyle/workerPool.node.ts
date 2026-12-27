@@ -30,6 +30,8 @@ import { sourceRoots } from '../../features/codeStyle/sources/project/sourcePath
 import type { ExecuteTarget, KnownBatchResult, KnownReadValue, SourceValue, WorkerResult } from '../../features/codeStyle/core/requests/targetData';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
+import type { StoreChange } from '../../features/codeStyle/core/types';
+import type { CommitTicket } from '../../features/codeStyle/core/store/contracts';
 import { RULE_CONTEXT_METHODS } from '../../features/codeStyle/contracts/rule';
 import { PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
 import { runTarget } from '../../features/codeStyle/execution/targetRunner';
@@ -109,14 +111,14 @@ function dispatchedPool(t: TestContext, count: number, entry = workerEntry) {
 
 const localTask = { ...task, prefetched: { target: { ok: true as const, value: snapshot } } };
 
-test('#94 A2/A3: Store ждёт факты по разным портам и скрывает устаревший результат до применения ревизии',
-	{ timeout: 15_000 }, async t => {
+function storeHarness(t: TestContext) {
 	const storeGeneration = 1;
 	const thread = new Worker(workerEntry, { workerData: { role: 'store', storeGeneration } });
 	t.after(() => thread.terminate());
 	const local = new IssueStore();
 	t.after(() => local.dispose());
-	const inStorage: Array<{ type: string; operationId?: number; id?: number; peer?: StorePeer; value?: unknown; error?: string }> = [];
+	const inStorage: Array<{ type: string; operationId?: number; id?: number; peer?: StorePeer; value?: unknown;
+		error?: string; change?: StoreChange }> = [];
 	thread.on('message', msg => inStorage.push(msg));
 	function receive(match: (msg: typeof inStorage[number]) => boolean) {
 		const buffered = inStorage.find(match);
@@ -146,6 +148,25 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 			await receive(msg => msg.type === 'connected' && msg.peer === peer && inStorage.indexOf(msg) >= offset);
 		} };
 	};
+	let request = 0;
+	const nextRequest = () => ++request;
+	const read = (method: StoreRead = 'getIssues', projectKey = task.project.key) => {
+		const id = nextRequest();
+		send({ type: 'read', id, key: projectKey, method, args: [{ projectKey, status: 'current' }] });
+		return receive(msg => msg.type === 'response' && msg.id === id);
+	};
+	return { storeGeneration, local, inStorage, receive, send, wire, read, nextRequest };
+}
+
+function storeTicket(ticket: CommitTicket, index: number): Register['tickets'][number] {
+	// eslint-disable-next-line @typescript-eslint/no-unused-vars -- The Store wire ticket omits Host-only fields.
+	const { cancellation, inputProof, ...facts } = ticket;
+	return { ...facts, index };
+}
+
+test('#94 A2/A3: Store ждёт факты по разным портам и скрывает устаревший результат до применения ревизии',
+	{ timeout: 15_000 }, async t => {
+	const { storeGeneration, local, inStorage, receive, send, wire, read, nextRequest } = storeHarness(t);
 	const compute = wire(1), data = wire('data'), dispatcher = wire('dispatcher');
 	const terminals: number[] = [];
 	dispatcher.port.on('message', ({ type, operationId }) => { if (type === 'terminal') { terminals.push(operationId); } });
@@ -160,12 +181,6 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 		send({ type: 'fact', key, method, args, clock, revision: Atomics.load(clock, 0) });
 	send({ type: 'fact', key: '', method: 'registry', args: [1, new Map([ref, neighbor].map(rule => [rule.id, rule.definitionRevision]))] });
 	fact('setRuleRevisions', key, revisions);
-	let request = 0;
-	const read = (method: StoreRead = 'getIssues', projectKey = key) => {
-		const id = ++request;
-		send({ type: 'read', id, key: projectKey, method, args: [{ projectKey, status: 'current' }] });
-		return receive(msg => msg.type === 'response' && msg.id === id);
-	};
 	const assignment = { generation: 1, workerInstanceId: 1 };
 	function operation(operationId: number, sourceVersion: string) {
 		const { project, runId, target, targetUri, rules } = task;
@@ -174,11 +189,9 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 			area: settings.area, category: settings.category, severity: settings.severity,
 			settingsRevision: settings.revision, cancellation: never, sourceVersion, dependencies: [],
 		});
-		// eslint-disable-next-line @typescript-eslint/no-unused-vars -- Keep the Store wire ticket free of Host-only fields.
-		const { cancellation, inputProof, ...facts } = ticket;
 		const registration: Register = { type: 'register', operationId, storeGeneration,
 			task: { project, runId, target, targetUri, rules, sourceVersion },
-			tickets: [{ ...facts, index: 1 }], local: [], flags: new SharedArrayBuffer(8), prefetched: [],
+			tickets: [storeTicket(ticket, 1)], local: [], flags: new SharedArrayBuffer(8), prefetched: [],
 			inputs: { targetUri: canonicalFileUri(targetUri), ready: true, files: new Map([
 				[canonicalFileUri(targetUri), { value: sourceVersion, generation: local.fileGeneration(targetUri) }],
 			]) },
@@ -222,7 +235,7 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	await dispatcher.pass(old.assigned);
 	await data.pass(old.receipt);
 	await compute.pass(old.packet);
-	const oldRead = ++request;
+	const oldRead = nextRequest();
 	send({ type: 'read', id: oldRead, key, method: 'getIssues', args: [{ projectKey: key, status: 'current' }] });
 	await read('getIssues', 'another-project');
 	const premature = inStorage.find(msg => msg.type === 'response' && msg.id === oldRead);
@@ -291,8 +304,13 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	}
 	});
 
-for (const payloadFirst of [true, false]) {
-	test('#84: реальный диспетчер ждёт обе части операции, payloadFirst=' + payloadFirst, { timeout: 10_000 }, async t => {
+for (const { payloadFirst, kind } of [
+	{ payloadFirst: true, kind: 'metadata' }, { payloadFirst: false, kind: 'metadata' },
+	{ payloadFirst: true, kind: 'form' },
+] as const) {
+	const title = kind === 'form' ? '#125: диспетчер передаёт уточнённый список читателей формы в Data' :
+		'#84: реальный диспетчер ждёт обе части операции, payloadFirst=' + payloadFirst;
+	test(title, { timeout: 10_000 }, async t => {
 		const dispatch = new Worker(path.join(path.dirname(workerEntry), 'dispatcher.js'));
 		const data = new MessageChannel();
 		const compute = new MessageChannel();
@@ -314,11 +332,11 @@ for (const payloadFirst of [true, false]) {
 		};
 		const admit = async (operationId: number) => {
 			const result = reply();
-			post({ type: 'request', kind: 'metadata', operationId, limit: 2 });
+			post({ type: 'request', kind, operationId, limit: 2 });
 			assert.deepEqual(await result, { type: 'admit', operationId });
 		};
 		const operation = (operationId: number) => {
-			const target = { ...task.target, sourceKind: 'metadata' as const, targetKey: String(operationId) };
+			const target = { ...task.target, sourceKind: kind, targetKey: String(operationId) };
 			const rules = [ref, { ...ref, id: 'neighbor' }];
 			const payload: Payload = { type: 'payload', operationId, task: { ...task, target, rules }, indices: [1, 2] };
 			const gates = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
@@ -351,12 +369,14 @@ for (const payloadFirst of [true, false]) {
 		assert.equal(Atomics.load(first.gates, 0), UPDATING);
 		Atomics.store(first.flags, 1, 1);
 		Atomics.store(first.gates, 0, OPEN);
+		const formReaders = kind === 'form' ? once(data.port1, 'message', { signal: t.signal }) : undefined;
 		post({ type: 'wake', operationId: 1 });
 		const issued = await computeReply;
 		assert.equal(Atomics.load(first.gates, 0), ISSUED);
 		assert.equal(issued.operationId, 1);
 		assert.deepEqual(issued.indices, [2]);
 		assert.deepEqual((issued.task as ExecuteTarget).rules.map(rule => rule.id), ['neighbor']);
+		if (formReaders) { assert.deepEqual((await formReaders)[0], { type: 'formReaders', operationId: 1, ids: ['neighbor'] }); }
 		const second = operation(3);
 		await admit(3);
 		post(second.permit);
@@ -379,6 +399,127 @@ for (const payloadFirst of [true, false]) {
 		assert.equal((await nextReply).operationId, 4);
 	});
 }
+
+test('#125: Store однократно публикует актуальную форму при позднем ответе прежнего назначения', { timeout: 10_000 }, async t => {
+	const { storeGeneration, local, inStorage, receive, send, wire, read } = storeHarness(t);
+	const identity = { generation: 1, workerInstanceId: 1 };
+	const data = new MessageChannel();
+	const worker = new Worker(workerEntry, { workerData: { ...identity, dataPort: data.port2 }, transferList: [data.port2] });
+	t.after(async () => { await worker.terminate(); data.port1.close(); });
+	const rule = { kind: 'builtin', id: 'form-data-path-missing-member', definitionRevision: 1,
+		settings: { ...settings, area: 'forms', category: 'reliability' } } as const;
+	const key = task.project.key;
+	const revisions = { [rule.id]: rule.settings.revision };
+	local.setRuleRevisions(key, revisions);
+	send({ type: 'initial', directories: [], facts: local['freshness'].exportFacts() });
+	send({ type: 'fact', key: '', method: 'registry', args: [1, new Map([[rule.id, rule.definitionRevision]])] });
+	send({ type: 'fact', key, method: 'setRuleRevisions', args: [key, revisions] });
+	const compute = wire(identity.workerInstanceId), receiptPort = wire('data'), dispatcher = wire('dispatcher');
+	const forwarded = new MessageChannel();
+	t.after(() => forwarded.port1.close());
+	forwarded.port1.on('message', message => compute.port.postMessage(message));
+	const target = { ...task.target, sourceKind: 'form', form: { descriptorUri: uri, moduleUri: uri, own: true } } as const;
+	const input = { ...task, target, rules: [rule] };
+	const nextHostMessage = () => once(worker, 'message', { signal: t.signal }).then(([message]) => message as WorkerMessage);
+	const nextDataMessage = () => once(data.port1, 'message', { signal: t.signal }).then(([message]) => message as Direct);
+	const nextResult = () => once(forwarded.port1, 'message', { signal: t.signal }).then(([message]) => message as Packet);
+	const settled = (operationId: number) => receive(msg => msg.type === 'settled' && msg.operationId === operationId);
+	const visible = async () => (await read()).value as readonly { message: string }[];
+	const commits = () => inStorage.flatMap(msg => msg.change?.reason === 'commit' ? [msg.change] : []);
+	assert.equal((await nextHostMessage()).type, 'ready');
+	worker.postMessage({ type: 'installStore', storeGeneration, port: forwarded.port2 }, [forwarded.port2]);
+	await receive(msg => msg.type === 'connected' && msg.peer === identity.workerInstanceId);
+	const inputs = { targetUri: canonicalFileUri(uri), ready: true, files: new Map([
+		[canonicalFileUri(uri), { value: input.sourceVersion, generation: local.fileGeneration(uri) }],
+	]) };
+	async function start(operationId: number) {
+		const assignment = { ...identity, taskId: operationId };
+		const flags = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
+		const ticket = local.ticket({
+			project: input.project, runId: input.runId, target, projectKey: key, sequence: operationId,
+			ruleId: rule.id, ruleDefinitionRevision: rule.definitionRevision, area: rule.settings.area, category: rule.settings.category,
+			severity: rule.settings.severity, settingsRevision: rule.settings.revision, cancellation: never,
+			sourceVersion: input.sourceVersion, dependencies: [],
+		});
+		const scope = { operationId, storeGeneration, runId: input.runId, projectKey: key, targetKey: target.targetKey };
+		const registration: Register = { ...scope, type: 'register', task: input, tickets: [storeTicket(ticket, 1)],
+			local: [], flags: flags.buffer as SharedArrayBuffer, inputs, prefetched: [] };
+		send(registration);
+		await dispatcher.pass({ ...scope, ...assignment, type: 'assigned', rules: [allowed(rule)] } satisfies Assigned);
+		const request = nextDataMessage();
+		worker.postMessage({ ...assignment, type: 'execute', operationId, storeGeneration, measure: false,
+			flags: registration.flags, task: input } satisfies HostMessage);
+		const message = await request;
+		assert.equal(message.type, 'sourceRequest');
+		assert.equal(message.operationId, operationId);
+		assert.equal(message.ruleId, rule.id);
+		assert.equal(message.request.kind, 'readFormParts');
+		return { assignment, flags, requestId: message.requestId };
+	}
+	function receipt(packet: Packet, end: Extract<Direct, { type: 'endReads' }>) {
+		const { operationId, generation, workerInstanceId, taskId, pairs } = end;
+		assert.equal(operationId, packet.operationId);
+		assert.deepEqual(pairs, packet.pairs.map(usage));
+		return { type: 'receipt', storeGeneration, receipt: { operationId, runId: packet.runId, targetKey: packet.targetKey,
+			assignment: { generation, workerInstanceId, taskId },
+			proofs: pairs.map(value => ({ usage: value, dependencies: [], projections: [], retryInputs: [] })),
+		} } satisfies ReceiptMessage;
+	}
+	const first = await start(1);
+	const cancelledResult = nextResult();
+	const refresh = nextDataMessage();
+	Atomics.store(first.flags, 0, 1);
+	Atomics.store(first.flags, 1, 1);
+	worker.postMessage({ ...first.assignment, type: 'cancel' } satisfies HostMessage);
+	assert.deepEqual(await refresh, { ...first.assignment, type: 'refresh', operationId: 1 });
+	const [cancelled, firstUsage] = await Promise.all([cancelledResult, nextDataMessage()]);
+	assert.equal(cancelled.type, 'result');
+	assert.deepEqual(cancelled.pairs.map(pair => [pair.ruleId, pair.status, pair.issues]), [[rule.id, 'cancelled', []]]);
+	assert.equal(firstUsage.type, 'endReads');
+	const abandoned = receipt(cancelled, firstUsage);
+	await receiptPort.pass(abandoned);
+	assert.equal((await settled(1)).error, undefined);
+	assert.deepEqual(await visible(), []);
+	assert.deepEqual(commits(), []);
+
+	const second = await start(2);
+	assert.equal(first.requestId, second.requestId);
+	const reply = (work: typeof second, rawPath: string) => data.port1.postMessage({ ...work.assignment,
+		type: 'sourceResponse', requestId: work.requestId, ok: true, value: { parts: [{ section: 'dataPaths',
+			records: [{ key: 'field', rawPath, rootsClosed: true, rootFound: false }],
+			coverage: { status: 'ready', scope: 'full', complete: true, reasons: [] },
+		}] } } satisfies HostMessage);
+	const moduleRead = nextHostMessage();
+	reply(first, 'OldField');
+	reply(second, 'NewField');
+	const related = await moduleRead;
+	assert.equal(related.type, 'sourceRequest');
+	assert.deepEqual(related.request, { kind: 'readRelated', uri });
+	send({ ...second.assignment, type: 'hostFact', operationId: 2, requestId: related.requestId, ruleId: rule.id,
+		kind: related.request.kind, ok: true, inputs, related: { requested: [{ uri, generation: local.fileGeneration(uri) }], missing: [] } });
+	const done = Promise.all([nextResult(), nextDataMessage()]);
+	worker.postMessage({ ...second.assignment, type: 'sourceResponse', requestId: related.requestId,
+		ok: true, value: { uri, version: '1', text: '' } } satisfies HostMessage);
+	const [completed, secondUsage] = await done;
+	assert.equal(completed.type, 'result');
+	assert.equal(completed.taskId, 2);
+	assert.deepEqual(completed.pairs.map(pair => [pair.ruleId, pair.status, pair.issues.length]), [[rule.id, 'completed', 1]],
+		JSON.stringify(completed.pairs.map(pair => pair.error)));
+	assert.match(completed.pairs[0].issues[0].message, /NewField/);
+	assert.equal(secondUsage.type, 'endReads');
+	const current = receipt(completed, secondUsage);
+	assert.deepEqual(await visible(), []);
+	await receiptPort.pass(current);
+	assert.equal((await settled(2)).error, undefined);
+	await receiptPort.pass(abandoned);
+	await receiptPort.pass(current);
+	await compute.pass(completed);
+	const issues = await visible();
+	assert.equal(issues.length, 1);
+	assert.match(issues[0].message, /NewField/);
+	assert.deepEqual(commits().map(change => [change.ruleIds, change.uris]), [[[rule.id], [canonicalFileUri(uri)]]]);
+	assert.deepEqual(inStorage.filter(msg => msg.type === 'settled').map(msg => msg.operationId), [1, 2]);
+});
 
 test('#84: поставленный Node Worker обслуживает роль Data', { timeout: 10_000 }, async t => {
 	const data = new Worker(workerEntry, { workerData: { role: 'data', dirty: [], generations: [] } });

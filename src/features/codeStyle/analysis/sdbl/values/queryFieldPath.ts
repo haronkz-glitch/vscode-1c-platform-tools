@@ -2,9 +2,9 @@ import { createCache, createWeakCache } from '../../../cache/cache';
 import { memberResolution, objectType, referenceTable, resolveValueType, unionTypes, unknownType, valueType } from '../../metadata/resolveTypes';
 import type { MetadataMember, MetadataMemberAlternative, MetadataMemberResolution, MetadataTypeAlternative,
 	MetadataTypeDescription, MetadataValueType } from '../../metadata/valueTypes';
-import type { QueryMetadata } from '../queryMetadata';
+import type { QueryMetadata, QueryTypeInput } from '../queryMetadata';
 import type { QueryColumnOrigin } from './queryValueFacts';
-import type { QueryTableField, QueryTableSchema } from '../queryTableSchema';
+import { queryTableNameKey, type QueryTableField, type QueryTableSchema } from '../queryTableSchema';
 import type { QueryColumnDetail } from '../resolution/sourceResolutionTypes';
 import type { QueryExpression } from '../syntax/types';
 
@@ -85,10 +85,43 @@ async function transition(schema: QueryTableSchema, name: string): Promise<Trans
 	return { proof, state };
 }
 
-async function readTransition(alternative: MetadataTypeAlternative, name: string, metadata: QueryMetadata, types: boolean): Promise<Transition> {
-	const reference = referenceTable(alternative);
-	const table = alternative.kind === 'row' || alternative.kind === 'table'
-		? alternative.object && [alternative.object.kind, alternative.object.name, alternative.section!] : reference;
+function transitionTable(alternative: MetadataTypeAlternative) {
+	return alternative.kind === 'row' || alternative.kind === 'table'
+		? alternative.object && [alternative.object.kind, alternative.object.name, alternative.section!] : referenceTable(alternative);
+}
+
+function sameTransitionOwner(schema: QueryTableSchema | undefined, alternative: MetadataTypeAlternative) {
+	return schema?.owner && alternative.object && schema.owner.targetKey === alternative.object.targetKey &&
+		schema.owner.sourceKey === alternative.object.sourceKey;
+}
+
+function transitionKey(alternative: MetadataTypeAlternative, name: string, types: boolean) {
+	return JSON.stringify([alternative.key, name, types]);
+}
+
+function followingTransitionTypes(alternatives: readonly MetadataTypeAlternative[], start: number, first: QueryTypeInput, name: string,
+	metadata: QueryMetadata): readonly QueryTypeInput[] {
+	const candidates = [first];
+	const cache = transitions.getOrCompute(metadata);
+	for (let i = start; i < alternatives.length; i++) {
+		const alternative = alternatives[i];
+		const table = transitionTable(alternative);
+		if (!table) { continue; }
+		const key = queryTableNameKey(table);
+		// A new schema can register aliases and nested tables used by later alternatives.
+		if (!metadata.schemas.has(key)) { break; }
+		if (cache.peek(transitionKey(alternative, name, true))) { continue; }
+		const schema = metadata.schemas.get(key);
+		if (!schema || !sameTransitionOwner(schema, alternative)) { continue; }
+		const { field } = schemaField(schema, name);
+		if (field && !field.valueType) { candidates.push({ schema, field }); }
+	}
+	return candidates;
+}
+
+async function readTransition(alternative: MetadataTypeAlternative, name: string, metadata: QueryMetadata, types: boolean,
+	prepare?: (first: QueryTypeInput) => void): Promise<Transition> {
+	const table = transitionTable(alternative);
 	if (!table) {
 		return { value: { alternative, state: alternative.kind === 'reference' ? 'unknown' : 'not-applicable' } };
 	}
@@ -104,6 +137,9 @@ async function readTransition(alternative: MetadataTypeAlternative, name: string
 	let pending = known.get(name);
 	if (!pending) { pending = transition(schema, name); known.set(name, pending); }
 	const { state, proof } = await pending;
+	if (prepare && proof.field && !proof.field.valueType && sameTransitionOwner(schema, alternative)) {
+		prepare({ schema, field: proof.field });
+	}
 	return { value: { alternative, state, ...(state === 'present' && { member: await queryMember(proof, name, metadata, types) }) }, proof };
 }
 
@@ -117,9 +153,12 @@ export async function queryPathStep(input: MetadataValueType, name: string, meta
 	nested?: QueryTableSchema, types = true): Promise<{ readonly resolution: MetadataMemberResolution; readonly proofs: readonly QueryPathProof[] }> {
 	const matches: Transition[] = [];
 	const cache = transitions.getOrCompute(metadata);
-	for (const alternative of input.alternatives) {
-		const key = JSON.stringify([alternative.key, name, types]);
-		matches.push(await cache.getOrCompute(key, () => readTransition(alternative, name, metadata, types)));
+	const { alternatives } = input;
+	const prepareTypes = types && metadata.prepareTypes;
+	for (const [i, alternative] of alternatives.entries()) {
+		matches.push(await cache.getOrCompute(transitionKey(alternative, name, types), () => readTransition(alternative, name, metadata, types,
+			prepareTypes && i + 1 < alternatives.length
+				? first => prepareTypes(first, () => followingTransitionTypes(alternatives, i + 1, first, name, metadata)) : undefined)));
 	}
 	if (nested && !input.alternatives.length) {
 		const field = schemaField(nested, name);

@@ -1,6 +1,7 @@
 import { createWeakCache } from '../../../cache/cache';
 import { isQueryPredicate, queryConditionFacts, queryConditionParts, queryDatePart } from './queryConditionFacts';
 import { queryExpressionChildren, unwrapGroups } from '../syntax/queryExpressions';
+import { queryProjectionAliases } from '../syntax/queryBranchSyntax';
 import { queryLiteralColumnType, queryPathType, unknownQueryType, type QueryPathProof } from '../values/queryFieldPath';
 import { mergeQueryColumnTypes } from '../values/queryColumnValues';
 import type { QueryColumnOrigin, QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from '../values/queryValueFacts';
@@ -139,7 +140,8 @@ class SelectResolver {
 		const pendingJoins: PendingJoin[] = [];
 		const sources: Source[] = [];
 		const dependencies: PossibleSourceIds[] = [];
-		const implicit = this.metadata && await queryImplicitSources(branch, this.metadata.loadKnownSchemas, this.checkCancellation);
+		const implicit = this.metadata && !branch.sources.length
+			? await queryImplicitSources(branch, this.metadata.loadKnownSchemas, this.checkCancellation) : undefined;
 		for (const source of implicit?.sources.length ? implicit.sources : branch.sources) {
 			await this.source(source, sources, pendingJoins, bindings, dependencies, outer ?? inherited, [], !branch.sources.length, branch);
 		}
@@ -286,13 +288,14 @@ class SelectResolver {
 		const items: QueryProjectedColumn[] = [];
 		const names: QueryIdentifier[] = [];
 		const details: QueryColumnDetail[] = [];
-		const assigned = new Set<string>();
-		const repeatedAliases = new Set<string>();
+		const aliases = queryProjectionAliases(branch, this.checkCancellation);
+		const assigned = new Set(aliases.assigned);
 		const select = { ...visible, section: 'select' } as const;
 		const batches = new Map<QueryName, { first: QueryTypeInput; inputs: QueryTypeInput[] }>();
-		let inputs: QueryTypeInput[] | undefined;
-		for (const { alias, expression } of branch.fields) {
-			if (metadata?.prepareTypes && expression.kind === 'name') {
+		if (metadata?.prepareTypes) {
+			let inputs: QueryTypeInput[] | undefined;
+			for (const { expression } of branch.fields) {
+				if (expression.kind !== 'name') { inputs = undefined; continue; }
 				this.checkCancellation();
 				const root = prepareRoot(expression, select, metadata);
 				if (!root) { inputs = undefined; }
@@ -302,11 +305,7 @@ class SelectResolver {
 					inputs.push(first);
 					batches.set(expression, { first, inputs });
 				}
-			} else { inputs = undefined; }
-			if (!alias) { continue; }
-			const key = normalize(alias);
-			if (assigned.has(key)) { repeatedAliases.add(key); }
-			assigned.add(key);
+			}
 		}
 		let ordered = true;
 		let complete = true;
@@ -316,7 +315,7 @@ class SelectResolver {
 			origin?: QueryColumnOrigin) => {
 			if (alias) {
 				const key = normalize(name);
-				if (repeatedAliases.has(key)) {
+				if (aliases.repeated.has(key)) {
 					complete = false;
 					return name;
 				}
@@ -339,7 +338,7 @@ class SelectResolver {
 		for (const { expression, alias } of branch.fields) {
 			// Start at the first miss: a preceding hit can still read a later root in its own tail.
 			const batch = expression.kind === 'name' && batches.get(expression);
-			if (batch) { metadata?.prepareTypes?.(batch.first, batch.inputs); }
+			if (batch) { metadata?.prepareTypes?.(batch.first, () => batch.inputs); }
 			const { resolved, possibleSourceIds } = await this.resolvedExpression(expression, select, bindings);
 			this.projectionDependencies.set(expression, possibleSourceIds);
 			dependencies.push(possibleSourceIds);

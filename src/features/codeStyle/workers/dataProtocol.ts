@@ -42,6 +42,9 @@ export type Command =
 export type Response = SourceInventory | Slice | Prepared | undefined;
 export type ProjectScope = { stamp: number; directories: ReadonlySet<string>; revision: number };
 export type ProjectContext = ProjectScope & { project: ProjectRef };
+export type DispatcherData =
+	| { type: 'authorization'; operationId: number; context?: Operation; initial?: ProjectContext }
+	| { type: 'formReaders'; operationId: number; ids: string[] };
 
 export type Control =
 	| InstallStore

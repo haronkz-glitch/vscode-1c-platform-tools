@@ -1,7 +1,7 @@
 import { PLATFORM_TOOLS_VERSION } from '../../core/ruleCatalog/ruleVersions';
-import type { RuleDefinition } from '../../contracts/rule';
 import type { FormBindingFact } from '../../contracts/form';
 import { formRuleResult } from './formRuleResult';
+import { requiresFormModel } from './requiredFormModel';
 
 function missingMessage(f: FormBindingFact): string {
 	if (f.bindingKind === 'localCommand') {
@@ -13,7 +13,7 @@ function missingMessage(f: FormBindingFact): string {
 			: `${f.ownerKind === 'command' ? 'Команда' : 'Элемент'} «${f.ownerName ?? f.ownerKey}»`;
 	return `${owner}${f.eventName ? ', событие «' + f.eventName + '»' : ''}: не найдена процедура «${f.reference}».`;
 }
-export const formCommandHandlerBindingRule: RuleDefinition = {
+export const formCommandHandlerBindingRule = requiresFormModel({
 	apiVersion: 3,
 	version: '1.0.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
@@ -49,4 +49,4 @@ export const formCommandHandlerBindingRule: RuleDefinition = {
 			})),
 		);
 	},
-};
+});

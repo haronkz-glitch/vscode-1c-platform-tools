@@ -2,7 +2,7 @@ import type { BslLocalOperation, BslLocalPatternsSelection } from '../../contrac
 import type { FlowIndex, Method } from './flowIndex';
 import { bodyIdFor, localExceptionBody, localSyntax, lower, type ExprSpan, type LocalPathSpan, type SimpleSpan } from './localValueFacts';
 import type { FlowStatement } from './statementLayout';
-import type { BslBody } from './types';
+import type { BslCodeBody } from './types';
 
 export type IfSpan = { kind: 'if'; condition: ExprSpan; then: SimpleSpan[]; otherwise?: SimpleSpan[]; end: number; from: number };
 export type OperationSpan = SimpleSpan | IfSpan;
@@ -40,7 +40,7 @@ export function scopeOf(shape: PatternSpan, check: () => void) {
 type Match = { shape: PatternSpan; scope: ReturnType<typeof scopeOf> };
 type Candidate = { bodyId: number; index: number; matches?: Match[] } & (
 	| { kind: 'assignmentRun'; end: number }
-	| { kind: 'foreach' | 'if'; branches: BslBody[] }
+	| { kind: 'foreach' | 'if'; branches: BslCodeBody[] }
 );
 
 /** Keep immediate-body order across kinds, independent of the first consumer's selection. */
@@ -73,7 +73,7 @@ function indexPatterns(ix: FlowIndex, check: () => void) {
 
 	const syntax = localSyntax(ix, check);
 	const adjacent = (previous: FlowStatement, next: number) => previous.end + Number(ix.ts[previous.end]?.text === ';') === next;
-	function simpleBody(body: BslBody): SimpleSpan[] | undefined {
+	function simpleBody(body: BslCodeBody): SimpleSpan[] | undefined {
 		const result: SimpleSpan[] = [];
 		for (const entry of ix.byBody.get(bodyIdFor(ix,body)) ?? []) {
 			check(); if (!('from' in entry)) { return; }
@@ -81,13 +81,13 @@ function indexPatterns(ix: FlowIndex, check: () => void) {
 		}
 		return result;
 	}
-	function ifShape(branches: BslBody[]): IfSpan | undefined {
-		const [first, second] = branches, from = ix.pos.get(first.headerStart)!;
+	function ifShape(branches: BslCodeBody[]): IfSpan | undefined {
+		const [first, second] = branches, from = first.headerStart.codeIndex;
 		if (first.kind !== 'if' || branches.length > 2 || (second && second.kind !== 'else')) { return; }
-		const condition = syntax.expression(from + 1, ix.pos.get(first.headerEnd)!);
+		const condition = syntax.expression(from + 1, first.headerEnd.codeIndex);
 		const then = simpleBody(first), otherwise = second ? simpleBody(second) : undefined;
 		if (!condition || !then || (second && !otherwise)) { return; }
-		return { kind:'if', condition, then, otherwise, from, end:ix.pos.get((second ?? first).boundary)! + 1 };
+		return { kind:'if', condition, then, otherwise, from, end:(second ?? first).boundary.codeIndex + 1 };
 	}
 	function recognize(candidate: Candidate): Match[] {
 		const { bodyId, index, kind } = candidate, method = ix.owners[bodyId], entries = ix.byBody.get(bodyId)!;
@@ -124,9 +124,9 @@ function indexPatterns(ix: FlowIndex, check: () => void) {
 			const operations = simpleBody(first);
 			const conditional = !operations && inside.length === 1 && 'construct' in head ? ifShape(ix.branches.get(head.construct)!) : undefined;
 			if (!operations?.length && !conditional) { return matches; }
-			const previous = entries[index - 1], from = ix.pos.get(first.headerStart)!;
+			const previous = entries[index - 1], from = first.headerStart.codeIndex;
 			const before = previous && 'from' in previous && adjacent(previous, from) ? syntax.simple(previous) : undefined;
-			add({ kind, method, bodyId, from, end: ix.pos.get(first.boundary)! + 1, operations: conditional ? [conditional] : operations!, ...loop,
+			add({ kind, method, bodyId, from, end: first.boundary.codeIndex + 1, operations: conditional ? [conditional] : operations!, ...loop,
 				...(before?.kind === 'assign' && { before }) });
 		}
 		return matches;

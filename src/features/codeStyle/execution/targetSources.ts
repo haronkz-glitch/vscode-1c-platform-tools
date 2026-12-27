@@ -1,6 +1,6 @@
 import { needsFormCompatibility } from '../analysis/forms/platformFormContext';
 import { readSelectedFormParts } from '../analysis/forms/formSelection';
-import type { FormContentModel } from '../analysis/forms/formModel';
+import { FormModelInput, type FormReadAhead } from './formModelInput';
 import { checkCancellation } from '../core/sourceError';
 import { KnownReads } from './knownReads';
 import type { RetryInput } from '../core/store/contracts';
@@ -57,9 +57,7 @@ export class TargetSources {
 	private readonly inputs: TargetInputs;
 	private configurationRead?: Promise<ConfigurationProperties>;
 	private detail?: Promise<TargetSnapshot>;
-	private formModel?: Promise<FormContentModel>;
-	private formStructure?: { readonly inputs: InputGroup; readonly ready: Promise<void> };
-	private readonly formUsers = new Set<string>();
+	private formModel?: FormModelInput;
 	private bslFormContext?: { group: InputGroup; load: ReturnType<NonNullable<SourceProvider['readBslFormContext']>> };
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
 	private readonly rights = createCache<string, { group: InputGroup; result: Promise<RoleRightsRead> }>();
@@ -90,6 +88,21 @@ export class TargetSources {
 	}
 
 	initialVersion(): Promise<string> { return this.inputs.initialVersion(); }
+
+	private formInput(): FormModelInput | undefined {
+		const { readFormModel } = this.provider;
+		const { form, sourceKind } = this.target;
+		if (sourceKind !== 'form' || !form || !readFormModel) { return; }
+		return this.formModel ??= new FormModelInput(this.inputs, form.descriptorUri, this.target.sourceKey,
+			(token, early) => readFormModel.call(this.provider, this.project, this.target, token, early));
+	}
+
+	prepareForm(ahead: FormReadAhead): boolean {
+		if (this.provider.hasCachedFormModel?.(this.project, this.target)) { return false; }
+		return this.formInput()?.prepare(ahead) ?? false;
+	}
+
+	abandonFormPreparation(): void { this.formModel?.abandon(); }
 
 	markWorkerBslInput(): void { this.workerBsl = {}; }
 
@@ -317,24 +330,11 @@ export class TargetSources {
 						checkCancellation(token);
 						return reply ?? {parts:[]};
 					}
-					const form = this.target.form;
-					if (this.target.sourceKind !== 'form' || !form || !this.provider.readFormModel || !ruleId) {
+					const form = this.formInput();
+					if (!form || !ruleId) {
 						throw new SourceDataError('unsupportedSource', 'Нет источника содержимого формы.');
 					}
-					this.formUsers.add(ruleId);
-					if (!this.formStructure) {
-						const inputs = new InputGroup(this.inputs), version = inputs.reader();
-						const ready = version(form.descriptorUri, { reason: 'direct' }).then(() => undefined, err => {
-							if ((err as NodeJS.ErrnoException).code !== 'ENOENT') { throw err; }
-						});
-						this.formStructure = { inputs, ready };
-					}
-					await this.formStructure.ready;
-					const [model] = await Promise.all([
-						this.formModel ??= this.provider.readFormModel(this.project, this.target, runToken),
-						this.read(runToken),
-					]);
-					checkCancellation(token);
+					const model = await form.read(ruleId, token, runToken, () => this.read(runToken));
 					const reply = await readSelectedFormParts(model, req.selection, token, async names=>{
 						const dep=this.metadataConsumer();let entries=this.metadataDependencies.get(ruleId);
 						if(!entries){this.metadataDependencies.set(ruleId,entries=new Set());}entries.add(dep.group);
@@ -469,7 +469,8 @@ export class TargetSources {
 		for (const uri of pair.usedRelatedUris) { used.add(uri, { reason: 'direct' }); }
 		for (const uri of this.missingRelated.peek(pair.ruleId) ?? []) { used.add(uri); }
 		const groups = new Set(this.metadataDependencies.get(pair.ruleId));
-		if (this.formStructure && this.formUsers.has(pair.ruleId)) { groups.add(this.formStructure.inputs); }
+		const formInputs = this.formModel?.inputsFor(pair.ruleId);
+		if (formInputs) { groups.add(formInputs); }
 		if (pair.usedCommonModuleFlags) {
 			if (!retry && !this.commonModuleFlags) { throw new SourceDataError('workerFailed', 'Worker вернул неподтверждённый запрос флагов модуля.'); }
 			groups.add(this.flagInputs);

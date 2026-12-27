@@ -8,13 +8,14 @@ import { sourcePlatform } from '../core/sourcePlatform';
 import { ChangedTargets, gitAdmission } from '../core/checkScope';
 import { SourceDataError } from '../core/sourceError';
 import { createConfigurationCache } from '../execution/targetSources';
+import { FormReadAhead } from '../execution/formModelInput';
 import { sourceInputs, stale } from '../sources/freshness/inputs';
 import { DataReads } from '../sources/metadata/dataReads';
 import { MetadataSourceProvider } from '../sources/metadata/metadataProvider';
 import type { ProjectRef } from '../contracts/targets';
 import { WorkerRules } from './workerRules';
 import { DataSession, failure } from './dataSession';
-import type { Command, Control, Direct, Operation, ProjectContext, Reply, Response, Slice } from './dataProtocol';
+import type { Command, Control, Direct, DispatcherData, Operation, ProjectContext, Reply, Response, Slice } from './dataProtocol';
 import type { HostMessage, WorkerIdentity } from './workerProtocol';
 
 export function serveData() {
@@ -37,6 +38,7 @@ export function serveData() {
 	sourcePlatform.directories = project => directories.get(project) ?? stale();
 	sourcePlatform.dirty = uri => dirty.has(uri);
 	const reads = new DataReads(control);
+	const formAhead = new FormReadAhead();
 	const provider = new MetadataSourceProvider(reads, reads.tree, key => revisions.get(key) ?? 0);
 	const forms = new FormSourceProvider(provider, reads);
 	const bsl = Object.assign(new BslMetadata(provider, provider.queryMetadata), {readBslFormContext:forms.readBslFormContext.bind(forms)});
@@ -86,7 +88,7 @@ export function serveData() {
 				void ready.catch(() => { if (inputs.get(uri) === ready) { inputs.delete(uri); } });
 			}
 			return ready;
-		});
+		}, formAhead);
 		sessions.set(op.operationId, session);
 		return session;
 	}
@@ -215,7 +217,12 @@ export function serveData() {
 		switch (msg.type) {
 			case 'dispatcher':
 				dispatcher = msg.port;
-				dispatcher.on('message', ({ operationId, context, initial }) => {
+				dispatcher.on('message', (message: DispatcherData) => {
+					if (message.type === 'formReaders') {
+						sessions.get(message.operationId)?.retainFormReaders(message.ids);
+						return;
+					}
+					const { operationId, context, initial } = message;
 					if (initial) { install(initial); }
 					authorizations.get(operationId)?.(context);
 					authorizations.delete(operationId);
