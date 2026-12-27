@@ -8,17 +8,25 @@
 
 | Раньше | В API 3 после #126 |
 | --- | --- |
-| `analyzeBslLayout`, `analyzeBslNames` | `bsl.layout`, `bsl.names` |
-| `analyzeBslFlow` | `bsl.flow`. В `read-attributes-by-reference.js` для `memberAccesses` добавить `select:'referenceAttributes'` |
-| `analyzeBslCalls` с `resolve:'syntax'` | `bsl.callSites`, убрать `resolve` в `bsp-predefined-values.js` и `bsp-reuse.js` |
-| `analyzeBslCalls` с `resolve:'none'` или `'direct'` | `bsl.calls` с тем же `resolve`. В поставке это `bsp-single-read-in-loop.js` и `form-server-call-in-loop.js` |
+| `analyzeBslLayout`, секции `bodySpacing` и `methods` | `bsl.bodies({filter:{hasSpacing:true}})` для `block-blank-lines`. `bsl.bodies({filter:{kinds:['procedure','function']},include:{layout:true}})` для `method-description` |
+| `analyzeBslLayout`, `comments` и `alignment` | `bsl.tokens({filter:{kinds:['comment']}})` в шаблоне, `bsl.alignment()` для `alignment` |
+| `analyzeBslLayout`, `blocks` и `queries` | У `complex-block-comments` два пути в `requires`. `bsl.blocks()` и `sdbl.packages({include:{layout:true,summary:true},filter:{hasLayout:true}})` по соответствующим опциям. Сохранить группировку по `layout.statementRange`, `layout.statementAnchor`, `layout.comments` и `summary.sourceCount` |
+| `analyzeBslNames` | `procedure-name-action` вызывает `bsl.bodies({filter:{kinds:['procedure'],regions:['private'],exported:false},include:{naming:true}})`. `variable-parameter-naming` — `bsl.variables({names,rhs})` |
+| `analyzeBslFlow`, `memberAccesses` | `read-attributes-by-reference` вызывает `bsl.memberAccesses` и применяет [критерий #25](01-bsl.md) |
+| `analyzeBslFlow`, `calls` | `bsp-repeated-attribute-reads` вызывает `bsl.calls`. Перенести поля `calls` наверх, `assignmentRun` и оба флага исключений внутрь `flow`. Убрать проверку прежнего `section` |
+| Остальные секции `analyzeBslFlow` | `bsl.flow` у `common-branch-tail`, `tail-if-early-return`, `object-mutation-after-write`, `prefer-platform-methods` и `bsp-reuse`. Перенести критерии отбора в `filter` по [01](01-bsl.md), `rowSourceMethodNames` оставить снаружи |
+| `analyzeBslCalls` с `resolve:'syntax'` | `bsl.callSites`, убрать `resolve` в `bsp-predefined-values` и `bsp-reuse` |
+| `analyzeBslCalls` с `resolve:'none'` или `'direct'` | `bsl.calls` с тем же `resolve` без `flow`. В поставке это `bsp-single-read-in-loop` и `form-server-call-in-loop` |
 | `analyzeBslExports`, `moduleInfo`, `readCommonModuleFlags` | `bsl.exports`, `bsl.moduleInfo`, `bsl.readCommonModuleFlags` |
-| `analyzeQuerySyntax`, `analyzeQuerySemantics`, `unwrapQueryGroups` | `sdbl.summary`, `sdbl.semantics`, `sdbl.unwrapGroups` |
-| Для автора v2 — `analyzeBsl`, `createBranchTracker`, `analyzeQueries` | `bsl.model`, `bsl.createBranchTracker`, `sdbl.model`. Данные `ready` читать прямо из ответа. Для совместного использования структуры и семантики вызывать `sdbl.model` и `sdbl.semantics` на одной цели |
+| `analyzeQuerySyntax` | `sdbl.packages({include:{summary:true}})` у `query-intermediate-names` и `query-subquery-in-join-condition`. Читать `packages[i].summary` |
+| `analyzeQuerySemantics`, `unwrapQueryGroups` | `sdbl.packages({include:{semantics:options}})` и `sdbl.unwrapGroups`. `temp-table-index` передаёт `{facts:[]}`. `virtual-table-filters`, `query-composite-reference-field-coverage` и `query-ambiguous-field` используют прежние списки `facts`. Читать `packages[i].semantics`, диапазон у записи пакета |
+| Для автора v2 — `analyzeBsl`, `createBranchTracker`, `analyzeQueries` | `bsl.tokens()` и `bsl.bodies()` по нужным данным, `bsl.createBranchTracker`, `sdbl.packages()`. Полный синтаксис доступен через те же коллекции без фильтров |
+
+В скриптах по телам заменить обращения к плоским полям. Имя и диапазон метода — `body.name.text` и `body.name.range` после сужения `body.kind`, признак экспорта на записи. Сведения из `layout` и `naming` по [01](01-bsl.md). У `block-blank-lines` текст и диапазоны брать из `body.headerStart`, `body.headerEnd`, `body.boundary`, числа и признаки пустых строк из `spacing`. Сохранить точные якоря, тексты замечаний, причины пропуска и опции. Согласовать JSDoc, вспомогательные функции и локальные проверки ответа с типами SDK. Исключить прежние проверки `section` там, где метод теперь однозначен.
 
 В `package.json` поднять `version` с `0.9.40-rev23` до `0.9.40-rev24`, в `package-lock.json` — `version` и `packages[""].version`. `PLATFORM_TOOLS_VERSION` уже читается из манифеста. Зависимости не менять, релиз и тег не создавать.
 
-В `user-rules/*.js` на базе #124 отбор по десяти снятым именам первых шести строк даёт 22 файла. В каждом заменить все вызовы и `requires`, поднять последнюю часть `version` на один, обновить `changes` и `minPlatformToolsVersion` до `0.9.40-rev24`. Сохранить ID, настройки, источники, критерии и диагностику. При использовании обоих видов вызовов объявлять оба пути. Восьми остальным JS достаточно rev23. Шесть встроенных правил не вызывают снятых методов. Для шаблона и новых примеров с обновлёнными путями обязателен минимум rev24.
+В `user-rules/*.js` на базе #124 отбор по десяти разным снятым именам слева до строки v2 даёт 22 файла. В каждом заменить все вызовы и `requires`, поднять последнюю часть `version` на один, обновить `changes` и `minPlatformToolsVersion` до `0.9.40-rev24`. Сохранить ID, настройки, источники, критерии и диагностику. При использовании обоих видов вызовов объявлять оба пути. Восьми остальным JS достаточно rev23. Шесть встроенных правил не вызывают снятых методов. Для шаблона и новых примеров с обновлёнными путями обязателен минимум rev24.
 
 ### Распознавание сохранённых файлов
 
