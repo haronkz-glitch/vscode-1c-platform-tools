@@ -1,14 +1,27 @@
 import * as vscode from 'vscode';
 import { classificationLabel, groupIcon, groups, ruleTooltip } from './rulePresentation';
+import type { GroupToggle } from './settingsGroupToggle';
 import { checkModeGitDetails, groupChecked, type SettingsTreeNode } from './settingsTreeModel';
 import { sourceGitUri } from './sourceGitDecorations';
 import { scopeLabel, sourceGroups } from './sourceSettingsTree';
 
-function checkbox(enabled: boolean, tooltip: string): vscode.TreeItem['checkboxState'] {
+function checkbox(enabled: boolean, tooltip: string) {
 	return { state: enabled ? vscode.TreeItemCheckboxState.Checked : vscode.TreeItemCheckboxState.Unchecked, tooltip };
 }
 
-export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Uri): vscode.TreeItem {
+export function settingsTreeItem(node: SettingsTreeNode | GroupToggle, extensionUri: vscode.Uri, touchMode = false): vscode.TreeItem {
+	if (node.kind === 'groupToggle') {
+		const { parent } = node;
+		const label = parent.kind === 'scope' ? 'Все источники' : parent.kind === 'sourceGroup'
+			? 'Все ' + sourceGroups[parent.sourceKind].toLowerCase() : 'Все правила группы';
+		const item = new vscode.TreeItem(label);
+		item.id = node.id;
+		if (parent.kind === 'group') { item.description = groups[parent.key].label; }
+		item.tooltip = item.description ? `${label} «${item.description}»` : label;
+		item.accessibilityInformation = { label: item.tooltip };
+		item.checkboxState = { ...checkbox(node.checked, item.tooltip), accessibilityInformation: item.accessibilityInformation };
+		return item;
+	}
 	if (node.kind === 'checkMode') {
 		const item = new vscode.TreeItem('Режим проверки');
 		const next = node.mode === 'all' ? 'Текущие изменения' : 'Весь проект';
@@ -31,7 +44,7 @@ export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Ur
 			const count = `(${node.enabledCount}/${total})`;
 			if (grouped) { item.label = label + ' ' + count; } else { item.description = count; }
 			item.tooltip = `Включено ${node.enabledCount} из ${total}`;
-			item.checkboxState = checkbox(groupChecked(total, node.enabledCount), item.tooltip);
+			if (!touchMode) { item.checkboxState = checkbox(groupChecked(total, node.enabledCount), item.tooltip); }
 		}
 		return item;
 	}
@@ -57,7 +70,7 @@ export function settingsTreeItem(node: SettingsTreeNode, extensionUri: vscode.Ur
 		item.iconPath = groupIcon(key, extensionUri);
 		const count = `Включено ${enabledCount} из ${total}`;
 		item.tooltip = `${label}\n${count}`;
-		if (total) { item.checkboxState = checkbox(groupChecked(total, enabledCount), count); }
+		if (total && !touchMode) { item.checkboxState = checkbox(groupChecked(total, enabledCount), count); }
 		return item;
 	}
 

@@ -886,6 +886,18 @@
         "icon": "$(cloud-upload)"
       },
       {
+        "command": "1c-platform-tools.codeStyle.enableTouchMode",
+        "title": "Включить сенсорный режим",
+        "category": "1С: Code Style",
+        "icon": "$(device-mobile)"
+      },
+      {
+        "command": "1c-platform-tools.codeStyle.disableTouchMode",
+        "title": "Выключить сенсорный режим",
+        "category": "1С: Code Style",
+        "icon": "$(device-desktop)"
+      },
+      {
         "command": "1c-platform-tools.projects.editCodeStyleRuleSettings",
         "title": "Настройки правила",
         "category": "1С: Code Style",
@@ -2916,6 +2928,14 @@
           "when": "false"
         },
         {
+          "command": "1c-platform-tools.codeStyle.enableTouchMode",
+          "when": "false"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.disableTouchMode",
+          "when": "false"
+        },
+        {
           "command": "1c-platform-tools.projects.editCodeStyleRuleSettings",
           "when": "false"
         },
@@ -3686,6 +3706,26 @@
           "command": "1c-platform-tools.codeStyle.importScript",
           "when": "view == 1c-platform-tools-code-style-settings && isWorkspaceTrusted",
           "group": "navigation@4"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.enableTouchMode",
+          "when": "view == 1c-platform-tools-code-style-settings && !1c-platform-tools.codeStyle.settings.touchMode",
+          "group": "navigation@5"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.disableTouchMode",
+          "when": "view == 1c-platform-tools-code-style-settings && 1c-platform-tools.codeStyle.settings.touchMode",
+          "group": "navigation@5"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.enableTouchMode",
+          "when": "view == 1c-platform-tools-code-style-settings && !1c-platform-tools.codeStyle.settings.touchMode",
+          "group": "touchMode"
+        },
+        {
+          "command": "1c-platform-tools.codeStyle.disableTouchMode",
+          "when": "view == 1c-platform-tools-code-style-settings && 1c-platform-tools.codeStyle.settings.touchMode",
+          "group": "touchMode"
         },
         {
           "command": "1c-platform-tools.infobaseList.openStartWindow",

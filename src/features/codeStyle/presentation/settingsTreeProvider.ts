@@ -9,6 +9,7 @@ import type { ProjectSettingsState, RuleSettingsChange, SourceSettingsChange } f
 import type { CodeStyleService } from '../service';
 import { settingsProjectForSelection } from '../sources/project/projectSource';
 import type { Grouping } from './issuesTreeModel';
+import { SettingsGroupToggles, type GroupToggle } from './settingsGroupToggle';
 import { settingsTreeItem } from './settingsTreeItem';
 import { buildSettingsTree, checkModeGitDetails, type CheckModeNode, type RulesSection, type SettingsTreeNode } from './settingsTreeModel';
 import { buildSourceSection, scopeMessage, type ScopeSection, type SettingsMessage, type SourceLeaf } from './sourceSettingsTree';
@@ -17,7 +18,7 @@ export type SettingsService = Pick<CodeStyleService, 'getSettingsState' | 'listR
 	'getSourceSettingsState' | 'updateSourceSettings' | 'getCheckModeState' | 'updateCheckMode' |
 	'onDidChangeSettings' | 'onDidChangeRules'>;
 interface SelectedProject { readonly root: string; readonly key: string; readonly name: string }
-export type SettingsTreeEntry = SettingsTreeNode | SettingsMessage;
+export type SettingsTreeEntry = SettingsTreeNode | SettingsMessage | GroupToggle;
 
 export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTreeEntry>, vscode.Disposable {
 	private readonly changed = new vscode.EventEmitter<void>();
@@ -26,12 +27,14 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 	private rules?: RulesSection;
 	private scope?: ScopeSection;
 	private checkMode?: CheckModeNode;
+	private groupToggles?: SettingsGroupToggles;
 	private readonly switching = new Set<string>();
 	private project?: SelectedProject;
 	message?: string;
 
 	constructor(private readonly service: SettingsService | undefined, private readonly extensionUri: vscode.Uri,
-		private mode: Grouping) {
+		private mode: Grouping, touchMode = false) {
+		if (touchMode) { this.groupToggles = new SettingsGroupToggles(); }
 		const refresh = () => this.refresh();
 		this.subscriptions = [onDidChangeCurrentProject(refresh), onDidChangeProjects(refresh), onDidChangeProjectLayout(refresh)];
 		if (service) {
@@ -172,13 +175,23 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 		this.refreshRules();
 	}
 
+	get touchMode(): boolean { return this.groupToggles !== undefined; }
+
+	setTouchMode(enabled: boolean): void {
+		if (this.touchMode === enabled) { return; }
+		this.groupToggles = enabled ? new SettingsGroupToggles() : undefined;
+		this.changed.fire();
+	}
+
 	getChildren(node?: SettingsTreeEntry): SettingsTreeEntry[] {
 		if (!node) { return this.checkMode && this.scope && this.rules ? [this.checkMode, this.scope, this.rules] : []; }
-		return 'children' in node ? node.children : [];
+		if (!('children' in node)) { return []; }
+		const toggle = node.kind !== 'rules' && this.groupToggles?.rowFor(node);
+		return toggle ? [toggle, ...node.children] : node.children;
 	}
 
 	getTreeItem(node: SettingsTreeEntry): vscode.TreeItem {
-		if (node.kind !== 'message') { return settingsTreeItem(node, this.extensionUri); }
+		if (node.kind !== 'message') { return settingsTreeItem(node, this.extensionUri, this.touchMode); }
 		const item = new vscode.TreeItem(node.text);
 		item.tooltip = node.text;
 		return item;
@@ -186,6 +199,7 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 
 	isCurrent(node: SettingsTreeEntry): boolean {
 		switch (node.kind) {
+			case 'groupToggle': return !!this.groupToggles?.has(node) && this.isCurrent(node.parent);
 			case 'checkMode': return this.checkMode === node;
 			case 'scope': return this.scope === node;
 			case 'sourceGroup': return !!this.scope?.children.includes(node);
@@ -202,8 +216,10 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsTre
 		if (!project || !this.service) { return; }
 		const rules: RuleCondition[] = [];
 		const sources: SourceCondition[] = [];
-		for (const [node, state] of items) {
-			if (!this.isCurrent(node)) { continue; }
+		for (const [entry, state] of items) {
+			if (!this.isCurrent(entry)) { continue; }
+			if (this.touchMode && (entry.kind === 'scope' || entry.kind === 'sourceGroup' || entry.kind === 'group')) { continue; }
+			const node = entry.kind === 'groupToggle' ? entry.parent : entry;
 			const enabled = state === vscode.TreeItemCheckboxState.Checked;
 			switch (node.kind) {
 				case 'rule': rules.push({ enabled, ruleIds: [node.rule.id] }); break;

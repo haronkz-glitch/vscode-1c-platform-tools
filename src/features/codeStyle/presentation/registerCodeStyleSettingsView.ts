@@ -6,12 +6,14 @@ import { SourceGitDecorations } from './sourceGitDecorations';
 import { restoreGrouping, selectGrouping } from './treeGrouping';
 
 const groupingKey = '1c-platform-tools.codeStyle.settings.grouping';
+const touchModeKey = '1c-platform-tools.codeStyle.settings.touchMode';
 
 export function registerCodeStyleSettingsView(context: vscode.ExtensionContext, service: SettingsService | undefined,
 	describeIssues?: (description?: string) => void):
 vscode.Disposable[] {
 	const mode = restoreGrouping(context.workspaceState, groupingKey);
-	const provider = new SettingsTreeProvider(service, context.extensionUri, mode);
+	const touchMode = context.workspaceState.get<unknown>(touchModeKey) === true;
+	const provider = new SettingsTreeProvider(service, context.extensionUri, mode, touchMode);
 	const view = vscode.window.createTreeView(settingsViewId, {
 		treeDataProvider: provider, manageCheckboxStateManually: true,
 	});
@@ -26,7 +28,23 @@ vscode.Disposable[] {
 	};
 	updateView();
 	void vscode.commands.executeCommand('setContext', groupingKey, mode);
+	void vscode.commands.executeCommand('setContext', touchModeKey, touchMode);
 	const select = (grouping: Grouping) => selectGrouping(context.workspaceState, groupingKey, provider, grouping);
+	let switchingTouchMode = false;
+	const setTouchMode = async (enabled: boolean) => {
+		if (switchingTouchMode || provider.touchMode === enabled) { return; }
+		switchingTouchMode = true;
+		try {
+			await context.workspaceState.update(touchModeKey, enabled);
+			await vscode.commands.executeCommand('setContext', touchModeKey, enabled);
+			provider.setTouchMode(enabled);
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			void vscode.window.showErrorMessage(`Не удалось переключить сенсорный режим. ${reason}`);
+		} finally {
+			switchingTouchMode = false;
+		}
+	};
 	const edit = (node?: SettingsTreeEntry) => {
 		if (node?.kind === 'rule' && provider.isCurrent(node)) { return properties.open(node.projectKey, node.rule.id); }
 	};
@@ -35,6 +53,8 @@ vscode.Disposable[] {
 		provider, view, properties, provider.onDidChangeTreeData(updateView), decorations,
 		vscode.window.registerFileDecorationProvider(decorations),
 		view.onDidChangeCheckboxState(event => provider.setCheckboxes(event.items)),
+		vscode.commands.registerCommand('1c-platform-tools.codeStyle.enableTouchMode', () => setTouchMode(true)),
+		vscode.commands.registerCommand('1c-platform-tools.codeStyle.disableTouchMode', () => setTouchMode(false)),
 		vscode.commands.registerCommand('1c-platform-tools.codeStyle.toggleCheckMode', (node?: SettingsTreeEntry) => {
 			if (node?.kind === 'checkMode') { return provider.toggleMode(node); }
 		}),
