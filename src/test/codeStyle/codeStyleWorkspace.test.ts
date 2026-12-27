@@ -1965,7 +1965,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		});
 	}
 	for (const format of ['designer', 'edt'] as const) {
-		test('#113 D1 ' + format + ': импорт трёх правил → Compute/Data → Store → listIssues', async function () {
+		test('#113 D1 ' + format + ' и #122 D1: импорт четырёх правил → Compute/Data → Store → listIssues', async function () {
 			this.timeout(180_000);
 			await verifyFlowImports(setTestFolders, format);
 		});

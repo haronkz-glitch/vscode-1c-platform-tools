@@ -15,7 +15,7 @@
     "oscript",
     "cursor"
   ],
-  "version": "0.9.40-rev21",
+  "version": "0.9.40-rev22",
   "publisher": "yellow-hammer",
   "extensionKind": [
     "workspace"

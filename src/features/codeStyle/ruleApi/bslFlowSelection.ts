@@ -28,6 +28,10 @@ export function normalizeBslFlowSelection(input:unknown): BslFlowSelection {
 		const kinds = names(x.kinds,['if','for','while','try']) as ('if'|'for'|'while'|'try')[];
 		return { section,kinds,...(flag(x,'topLevel') && {topLevel:true}) };
 	}
+	if (section === 'branchTails') {
+		object(input, ['section']);
+		return { section };
+	}
 	if (section === 'mutations') {
 		const x = object(input,['section','methodNames','methodCalledNames','rowSourceMethodNames']);
 		return {section, methodNames:names(x.methodNames), ...(Object.hasOwn(x,'methodCalledNames') && {methodCalledNames:names(x.methodCalledNames)}),

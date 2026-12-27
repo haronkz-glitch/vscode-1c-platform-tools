@@ -5,12 +5,14 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
 import { buildStatementLayout } from '../../features/codeStyle/analysis/bsl/statementLayout';
 import { flowIndex } from '../../features/codeStyle/analysis/bsl/flowIndex';
+import { branchTails } from '../../features/codeStyle/analysis/bsl/branchTails';
 import { projectFlow } from '../../features/codeStyle/ruleApi/targetBslFlow';
 import { normalizeBslFlowSelection } from '../../features/codeStyle/ruleApi/bslFlowSelection';
 import type { BslCallRouteServices } from '../../features/codeStyle/ruleApi/targetBslCalls';
-import type { BslFlowSelection } from '../../features/codeStyle/contracts/bslFlow';
+import type { BslFlowResult, BslFlowSelection } from '../../features/codeStyle/contracts/bslFlow';
 import type { RuleContext } from '../../features/codeStyle/contracts/rule';
 import { load } from './callLoopRuleFixture';
+import { movedTail, originalTail } from './commonBranchTailFixture';
 
 const fixtureUri = (file: string) => pathToFileURL(path.resolve('cf', file)).href;
 const uri=fixtureUri('CommonModules/Caller/Ext/Module.bsl'), check=()=>{};
@@ -39,7 +41,7 @@ function harness(text:string, provider=def) {
 			settings:{options:{minimumOperators}}} as unknown as RuleContext);
 		assert.ok(Array.isArray(output));return output;
 	};
-	return {flow,script,counts:()=>[properties,methods,refs,flags]};
+	return {flow,script,ix,counts:()=>[properties,methods,refs,flags]};
 }
 const method=(text:string,head='Procedure Process()')=>head+'\n'+text+'\n'+(head.startsWith('Function')?'EndFunction':'EndProcedure');
 const a='bsp-repeated-attribute-reads', c='tail-if-early-return';
@@ -49,6 +51,13 @@ const two=call('A','Code')+'\n'+call('B','Description');
 
 suite('Task 113: адресные факты и реальные пользовательские скрипты',()=>{
 	test('F1 rejects invalid and unknown selectors without any service',()=>{
+		const selection = { section:'branchTails' };
+		const normalized = normalizeBslFlowSelection(selection);
+		assert.deepEqual(normalized, selection);
+		assert.notEqual(normalized, selection);
+		for (const extra of [{kinds:['if']}, {filter:{}}, {minimumOperators:2}, {typo:true}]) {
+			assert.throws(() => normalizeBslFlowSelection({...selection, ...extra}), TypeError);
+		}
 		for(const x of [null,{}, {section:'controlFlow',kinds:['else']},{section:'controlFlow',kinds:['if'],topLevel:false},
 			{section:'mutations',methodNames:[1]},{section:'mutations', methodNames:[],typo:1},{section:'calls',calls:{resolve:'none'}},
 			...[{minLength:1.2},{minLength:-2},{minLength:2,minDistinctLiteralValues:1},{minLength:2,referenceArgumentIndex:9},
@@ -124,5 +133,174 @@ suite('Task 113: адресные факты и реальные пользов�
 			[method('~Here:\n'+guard(six)),6,0],[method('#If Flag Then\n'+guard(six)+'\n#EndIf'),6,0]];
 		for(const [text,min,n] of table) {const h=harness(text), issues=await h.script(c,min);assert.equal(issues.length,n,text);
 			if(n){assert.match(issues[0].anchor!,/^tailIf:method:/u);assert.match(issues[0].message,/6 операторов/u);}assert.deepEqual(h.counts(),[0,0,0,0]);}
+	});
+});
+
+suite('Task 122: общее окончание ветвей Если', () => {
+	const range = (line: number, character: number, endLine: number, endCharacter: number) =>
+		({start:{line, character}, end:{line:endLine, character:endCharacter}});
+	const pair = 'B(); C();';
+	const condition = (first: string, last = pair) => 'If F Then\n' + first + '\nElse\n' + last + '\nEndIf;';
+	async function facts(text: string) {
+		const result = await harness(text).flow({section:'branchTails'});
+		assert.equal(result.status, 'ready', text);
+		assert.equal(result.section, 'branchTails');
+		assert.equal(result.uri, uri);
+		assert.equal(result.sourceVersion, 'v');
+		return result.records;
+	}
+	async function lengths(text: string, ...expected: number[]) {
+		assert.deepEqual((await facts(text)).map(f => f.operatorCount), expected, text);
+	}
+
+	test('A1: #122 до и после переноса, общая длина ограничена любой средней ветвью', async () => {
+		assert.deepEqual(await facts(originalTail), [{
+			methodKey:'method:0:0', keywordRange:range(1,0,1,4), operatorCount:2, hasExplicitExit:false,
+			branchRanges:[range(3,4,4,20), range(7,4,8,20)],
+		}]);
+		await lengths(movedTail);
+		const withMiddle = (middle: string) => method([
+			'Если Ф Тогда', 'X(); A(); B(); C();', 'ИначеЕсли Г Тогда', 'Y(); A(); B(); C();',
+			'ИначеЕсли Д Тогда', 'Z(); ' + middle, 'Иначе', 'Q(); A(); B(); C();', 'КонецЕсли;', 'Возврат 1;',
+		].join('\n'), 'Function Example()');
+		assert.deepEqual(await facts(withMiddle('A(); B(); C();')), [{
+			methodKey:'method:0:0', keywordRange:range(1,0,1,4), operatorCount:3, hasExplicitExit:false,
+			branchRanges:[2,4,6,8].map(line => range(line,5,line,18)),
+		}]);
+		await lengths(withMiddle('D(); B(); C();'), 2);
+		await lengths(withMiddle('A(); D(); C();'), 1);
+		await lengths(withMiddle('A(); B(); D();'));
+	});
+
+	test('A2: обязательные альтернативы, совпадение только в конце и полное совпадение', async () => {
+		for (const body of [
+			'If X Then B(); C(); ElsIf Y Then B(); C(); EndIf;', condition(''),
+			condition('B(); C(); X();', 'B(); C(); Y();'), condition('X(); B(); C(); Y();', 'Y(); B(); C(); X();'),
+			condition('C(); B();'),
+		]) { await lengths(method(body)); }
+		await lengths(method(condition(pair, 'Y(); B(); C();')), 2);
+		await lengths(method(condition(pair).replace('If F', 'If CheckAndAdd()')), 2);
+	});
+
+	test('A3: English, переносы, комментарии и границы без последней точки с запятой', async () => {
+		const text = method(['If F Then', 'A = F(G()); Obj.Run(A); // end', 'ElsIf G Then', ' a = f(g()); obj.run(a)',
+			'Else', 'A = F(', ' G()); // inside', '  oBj.Run(a)', 'EndIf;'].join('\n'));
+		assert.deepEqual(await facts(text), [{
+			methodKey:'method:0:0', keywordRange:range(1,0,1,2), operatorCount:2, hasExplicitExit:false,
+			branchRanges:[range(2,0,2,22), range(4,1,4,23), range(6,0,8,12)],
+		}]);
+		await lengths(method(condition('Run(\nF(), G());', 'Run(F(), G());')), 1);
+	});
+
+	test('A4: получатель, индексы, аргументы, операции и литералы значимы', async () => {
+		for (const [left, right] of [
+			['Obj.F()', 'Other.F()'], ['Obj[I].F()', 'Obj[J].F()'], ['F(A)', 'F(B)'], ['F(A,B)', 'F(B,A)'],
+			['F(A,,B)', 'F(A,B)'], ['F(A+B)', 'F(A-B)'], ['F(01)', 'F(1)'], ["F('20240101')", "F('20240102')"],
+			['F("Ab")','F("ab")'], ['F("A B")','F("A  B")'], ['F("A\n|B")','F("A\n|C")'],
+		]) {
+			await lengths(method(condition('B(); ' + left + ';', 'B(); ' + right + ';')));
+		}
+		const quoted = 'B(); F("a;//b");';
+		await lengths(method(condition(quoted, quoted)), 2);
+	});
+
+	test('A5: составной оператор прерывает окончание, самостоятельные условия идут по позиции', async () => {
+		const block = 'While X Do B(); C(); EndDo;';
+		await lengths(method(condition(block + pair)), 2);
+		await lengths(method(condition('B();' + block + 'C();')), 1);
+		await lengths(method(condition(pair + block)));
+		const inner = 'If F Then B(); C(); Else B(); C(); EndIf;';
+		const text = method(condition(inner + ' ' + inner + '\n' + pair) + '\n' + inner);
+		assert.deepEqual((await facts(text)).map(f => [f.keywordRange, f.operatorCount]), [
+			[range(1,0,1,2),2], [range(2,0,2,2),2], [range(2,42,2,44),2], [range(7,0,7,2),2],
+		]);
+	});
+
+	test('A6: явные выходы во всей конструкции и похожие лексемы', async () => {
+		const exits = ['Возврат;', 'Return;', 'If X Then Возврат 1; EndIf;', 'If X Then Return 1; EndIf;',
+			...['Прервать', 'Break', 'Продолжить', 'Continue'].map(exit => 'While X Do ' + exit + '; EndDo;'),
+			'Try X(); Except ВызватьИсключение; EndTry;', 'Try X(); Except Raise; EndTry;'];
+		const ordinary = ['// Возврат', 'X = "Break";', 'Объект.Возврат();', 'Obj.Var();'];
+		for (const [prefixes, exit] of [[exits, true], [ordinary, false]] as const) {
+			for (const prefix of prefixes) {
+				const body = condition(prefix + '\n' + pair);
+				const text = prefix.includes(' 1;') ? method(body + '\nReturn 0;', 'Function F()') : method(body + '\nReturn;');
+				assert.deepEqual((await facts(text)).map(f => [f.operatorCount,f.hasExplicitExit]), [[2,exit]], prefix);
+			}
+		}
+		const ending = 'B(); Return;';
+		assert.deepEqual((await facts(method(condition(ending, ending)))).map(f => [f.operatorCount,f.hasExplicitExit]), [[2,true]]);
+	});
+
+	test('A6: ненадёжный метод не скрывает соседний, директивы вокруг метода разрешены', async () => {
+		const body = condition(pair), good = method(body, 'Procedure Good()');
+		for (const bad of [
+			'~Here:\n' + body, 'Goto ~Here;\n' + body, '#Если Сервер Тогда\nX();\n#КонецЕсли\n' + body,
+			'A() B();\n' + body, condition('#Region Part\nX();\n#EndRegion\n' + pair),
+			condition('&AtServer\n' + pair), condition('Var A;\n' + pair), condition('Перем А;\n' + pair),
+		]) {
+			const first = method(bad, 'Procedure Bad()');
+			const rows = await facts(first + '\n' + good);
+			assert.deepEqual(rows.map(f => [f.methodKey,f.operatorCount]), [['method:' + first.split('\n').length + ':0',2]], bad);
+		}
+		await lengths(good + '\n' + good);
+		await lengths('#Область Методы\n&НаСервере\n' + good + '\n#КонецОбласти', 2);
+		await lengths(body);
+	});
+
+	test('A7: отмена в сравнении длинного оператора и повтор на том же индексе', () => {
+		const args = 'A,'.repeat(256);
+		const index = (other: string) => harness(method(condition(
+			'Run(' + args + 'A);\n' + pair, 'Run(' + other + ');\n' + pair))).ix;
+		const early = index('X,' + args.slice(0,-1)), late = index(args + 'X');
+		let short = 0, long = 0;
+		branchTails(early, () => short++);
+		branchTails(late, () => long++);
+		assert.ok(long > short);
+		let calls = 0;
+		const cancelled = new Error('cancelled during comparison');
+		assert.throws(() => branchTails(late, () => { if (++calls > short) { throw cancelled; } }), error => error === cancelled);
+		assert.deepEqual(branchTails(late, check), [{
+			methodKey:'method:0:0', keywordRange:range(1,0,1,2), operatorCount:2, hasExplicitExit:false,
+			branchRanges:[range(3,0,3,8), range(6,0,6,8)],
+		}]);
+	});
+
+	test('R1: порог и выходы, одна диагностика на условие, отказ отличается от пустой выдачи', async () => {
+		const id = 'common-branch-tail', script = load(id);
+		assert.deepEqual([script.id, script.apiVersion, script.version, script.minPlatformToolsVersion, script.execution],
+			[id, 2, '1.0.0', '0.9.40-rev22', 'worker']);
+		assert.deepEqual(script.requires, ['analyzeBslFlow','checkCancellation']);
+		assert.deepEqual([script.area, script.category, script.sourceKinds, script.defaultSeverity, script.defaultEnabled, script.showSuccessBadge],
+			['bsl', 'style', ['bsl'], 'warning', true, false]);
+		async function run(answer: BslFlowResult) {
+			const requests: BslFlowSelection[] = [];
+			const result = await script.check({checkCancellation:check, analyzeBslFlow:async selection => {
+				requests.push(selection);
+				return answer;
+			}} as RuleContext);
+			assert.deepEqual(requests, [{section:'branchTails'}]);
+			return result;
+		}
+		const ready = {status:'ready', section:'branchTails', uri, sourceVersion:'v'} as const;
+		const base = {methodKey:'method:0:0', hasExplicitExit:false};
+		const first = range(6,12,6,20), second = range(6,27,6,35);
+		const third = range(7,4,9,7), fourth = range(11,4,13,7), fifth = range(15,4,17,7);
+		const issues = await run({...ready, records:[
+			{...base, keywordRange:range(1,0,1,2), operatorCount:1, branchRanges:[range(2,0,2,3), range(4,0,4,3)]},
+			{...base, keywordRange:range(6,2,6,4), operatorCount:2, branchRanges:[first,second]},
+			{...base, keywordRange:range(6,44,6,46), operatorCount:3, branchRanges:[third,fourth,fifth]},
+			{...base, keywordRange:range(19,0,19,2), operatorCount:2, branchRanges:[range(20,0,21,3), range(23,0,24,3)], hasExplicitExit:true},
+		]});
+		const message = (n: number) => 'В конце каждой ветви повторяется одинаковый код (операторов — ' + n +
+			'). Вынесите его после КонецЕсли, сохранив вычисление условий';
+		assert.deepEqual(issues, [
+			{anchor:'commonBranchTail:method:0:0:6:2', message:message(2), location:{uri,range:first},
+				relatedLocations:[{uri,range:second}]},
+			{anchor:'commonBranchTail:method:0:0:6:44', message:message(3), location:{uri,range:third},
+				relatedLocations:[{uri,range:fourth},{uri,range:fifth}]},
+		]);
+		assert.deepEqual(await run({...ready, records:[]}), []);
+		assert.deepEqual(await run({status:'skipped', section:'branchTails', reason:'incomplete'}), {status:'skipped'});
 	});
 });
