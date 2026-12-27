@@ -33,6 +33,7 @@ export class DataClient implements SourceProvider {
 	private readonly watching = new Map<string, boolean>();
 	private worker?: Worker;
 	private failure?: Error;
+	private disposed = false;
 	private serial = 0;
 	private published = false;
 	private stopping?: Promise<void>;
@@ -99,9 +100,9 @@ export class DataClient implements SourceProvider {
 		this.operations.set(op.context.operationId, op);
 	}
 
-	refresh(operationId: number, wake: boolean) {
+	refresh(operationId: number) {
 		this.send({ type: 'refresh', operationId });
-		if (wake) { this.dispatcher.send({ type: 'wake', operationId }); }
+		this.dispatcher.send({ type: 'wake', operationId });
 	}
 
 	close(id: number, participated: boolean) {
@@ -141,6 +142,7 @@ export class DataClient implements SourceProvider {
 	}
 
 	private async control({ kind, key, operationId }: Extract<Reply, { type: 'control' }>) {
+		if (this.disposed) { throw new SourceDataError('cancelled', 'Сервис метаданных закрыт.'); }
 		if (kind === 'unwatch') {
 			this.watches.get(key)?.dispose();
 			this.watches.delete(key);
@@ -293,6 +295,7 @@ export class DataClient implements SourceProvider {
 	async read(): Promise<never> { throw new Error('Чтение метаданных требует контекста задания.'); }
 
 	async dispose() {
+		this.disposed = true;
 		this.environment.dispose();
 		for (const sub of this.watches.values()) { sub.dispose(); }
 		for (const inputs of this.retained.values()) { for (const release of inputs.values()) { release(); } }

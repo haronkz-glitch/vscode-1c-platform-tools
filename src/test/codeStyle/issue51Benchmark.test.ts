@@ -9,11 +9,9 @@ import { createHostCache } from '../../features/codeStyle/cache/hostCache';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import * as errors from '../../features/codeStyle/core/sourceError';
 import { compareText } from '../../features/codeStyle/core/stableIdentity';
-import * as runner from '../../features/codeStyle/execution/targetRunner';
 import * as sources from '../../features/codeStyle/execution/targetSources';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import * as dataOperation from '../../features/codeStyle/workers/dataOperation';
-import * as dataProtocol from '../../features/codeStyle/workers/dataProtocol';
 import { loadSubject } from './loadSubject';
 import * as assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -81,7 +79,7 @@ function settingsFor(rules: readonly RuleDefinition[]) {
 	}]));
 }
 
-// These APIs return worker-required in the Host. Keep all BSL rules in the benchmark.
+// Keep the rules using worker-only APIs in the measured BSL batch.
 const workerOnlyBsl = new Map<string, RuleDefinition['requires'][number]>([
 	['variable-parameter-naming', 'analyzeBslNames'],
 	['procedure-name-action', 'analyzeBslNames'],
@@ -181,7 +179,7 @@ function measureMessages() {
 }
 
 suite('Code Style #51: измерения', () => {
-	test('#65: одиночные и совместные проверки #25/#28/#32/#35/#50 в Host и Worker', async function () {
+	test('#65: одиночные и совместные проверки #25/#28/#32/#35/#50 в Worker', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar || process.env.CODE_STYLE_ISSUE51_BENCHMARK === '1') { this.skip(); }
 		this.timeout(120_000);
@@ -211,18 +209,18 @@ suite('Code Style #51: измерения', () => {
 			const source = new BslSourceProvider(metadata, metadata.queryMetadata);
 			const { targets: [target] } = await source.enumerate(e.project, { files: [fileUri(file)] }, token);
 			let reverse = false, sequence = 0;
-			// Меняем порядок назначения в одном месте для обоих исполнителей.
+			// Меняем порядок назначения до передачи в Worker.
 			const subject = await loadSubject<typeof import('../../features/codeStyle/execution/engine')>('execution/engine.ts', {
 				'./mergeDependency': mergeDependency,
-				'../workers/dataOperation': dataOperation, '../workers/dataProtocol': dataProtocol,
+				'../workers/dataOperation': dataOperation,
 			'../sources/freshness/inputs': inputs,
 				vscode, '../../../shared/logger': { logger }, '../../../shared/workspaceTrust': trust,
 				'../cache/cache': cache, '../core/sourceVersion': versions, '../core/sourceError': errors,
-				'./targetRunner': runner, './targetSources': sources, '../sources/project/projectSource': projects,
+				'./targetSources': sources, '../sources/project/projectSource': projects,
 				'../core/stableIdentity': { compareText: (a: string, b: string) => reverse ? compareText(b, a) : compareText(a, b) },
 			});
 			const engine = new subject.CodeStyleEngine();
-			async function run(worker: boolean, selected: RuleDefinition[], cancel = false) {
+			async function run(selected: RuleDefinition[], cancel = false) {
 				execute.mock.resetCalls();
 				tables.mock.resetCalls();
 				types.mock.resetCalls();
@@ -237,15 +235,17 @@ suite('Code Style #51: измерения', () => {
 					}
 					const { pairs } = await engine.checkTarget(e.project, target, source, selected, settingsFor(selected), token,
 						() => 0, id => id === names ? one.token : token, undefined,
-						worker ? { runId: 'issue65-' + ++sequence, pool, bindings, dispatch: (_token, start) => start() } : undefined);
+						{ runId: 'issue65-' + ++sequence, pool, bindings, dispatch: (_token, start) => start() });
 					assertPairIds(pairs, selected);
-					assert.equal(execute.mock.callCount(), Number(worker));
+					assert.equal(execute.mock.callCount(), 1);
 					if (!cancel) {
 						assert.deepEqual([tables.mock.callCount(), types.mock.callCount()], selected.length === 1 ? reads.get(selected[0].id) : [4, 3]);
 					}
 					if (measured) {
-						assert.equal(shared[indices.bslParses * 2 + Number(worker)], 1);
-						assert.equal(shared[indices.sdblParses * 2 + Number(worker)], selected.length === 1 && selected[0].id === dereference ? 0 : 4);
+						assert.equal(shared[indices.bslParses * 2], 0);
+						assert.equal(shared[indices.sdblParses * 2], 0);
+						assert.equal(shared[indices.bslParses * 2 + 1], 1);
+						assert.equal(shared[indices.sdblParses * 2 + 1], selected.length === 1 && selected[0].id === dereference ? 0 : 4);
 					}
 					return { pairs, tables: tables.mock.calls.map(call => call.arguments[2].join('.')),
 						types: types.mock.calls.map(call => [call.arguments[2].name, call.arguments[3].name]) };
@@ -260,10 +260,9 @@ suite('Code Style #51: измерения', () => {
 				}
 				const single: EnginePair[] = [];
 				for (const rule of rules) {
-					const host = await run(false, [rule]);
-					assert.equal(host.pairs[0].status, 'completed', JSON.stringify(host.pairs[0].error));
-					assert.deepEqual(await run(true, [rule]), host);
-					single.push(host.pairs[0]);
+					const { pairs: [pair] } = await run([rule]);
+					assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+					single.push(pair);
 				}
 				const version = (pairs: EnginePair[]) => pairs.flatMap(pair => pair.dependencies)
 					.find(dep => dep.uri === canonicalFileUri(fileUri(catalog)))?.version;
@@ -275,14 +274,14 @@ suite('Code Style #51: измерения', () => {
 				previous = single;
 				for (reverse of [false, true]) {
 					const expected: EnginePair[] = reverse ? [...single].reverse() : single;
-					const reference = await run(false, rules);
+					const reference = await run(rules);
 					assert.deepEqual(reference.pairs, expected);
-					assert.deepEqual(await run(false, rules), reference);
-					for (let i = 0; i < 2; i++) { assert.deepEqual(await run(true, rules), reference); }
-					const cancelled = await run(false, rules, true);
+					assert.deepEqual(await run(rules), reference);
+
+					const cancelled = await run(rules, true);
 					assert.equal(cancelled.pairs.find(pair => pair.ruleId === names)?.status, 'cancelled');
 					assert.deepEqual(cancelled.pairs.filter(pair => pair.ruleId !== names), expected.filter(pair => pair.ruleId !== names));
-					assert.deepEqual(await run(true, rules, true), cancelled);
+
 				}
 			}
 		} finally {
@@ -353,169 +352,162 @@ suite('Code Style #51: измерения', () => {
 					return rule;
 				});
 				const exceptions = currentRules && id === 'bsl' ? workerOnlyBsl : new Map<string, RuleDefinition['requires'][number]>();
-				const comparable = (pairs: ReturnType<typeof normalizedPairs>) => pairs.filter(pair => !exceptions.has(pair.rule));
-				let hostReference: ReturnType<typeof normalizedPairs> | undefined;
-				for (const executor of ['host', 'worker'] as const) {
-					let reference: ReturnType<typeof normalizedPairs> | undefined;
-					const e = await environment();
-					const config = metadataRuntime(e.root, jar);
+				const executor = 'worker';
+				let reference: ReturnType<typeof normalizedPairs> | undefined;
+				const e = await environment();
+				const config = metadataRuntime(e.root, jar);
+				try {
+					const role = rules[0].area === 'rights';
+					const file = role ? await rightsTarget(e) : await bslTarget(e);
+					const context = createMockExtensionContext(e.root, e.root);
+					const metadata = new MetadataSourceProvider(context);
+					const query = new QueryMetadataSource(metadata.reads, metadata);
+					const source = role ? metadata : new BslSourceProvider(metadata, query);
+					const targets = await source.enumerate(e.project, { files: [fileUri(file)] }, token);
+					assert.ok(targets.complete, JSON.stringify(targets.errors));
+					assert.equal(targets.targets.length, 1);
+					const [target] = targets.targets;
+					const inventory = new AsyncLocalStorage<boolean>();
+					let inventoryVersions = 0;
+					const version = () => { if (inventory.getStore()) { inventoryVersions++; } };
+					const native = requireFile('node:fs/promises') as typeof fs;
+					const stat = native.stat;
+					const readFile = native.readFile;
+					const stats = mock.method(native, 'stat');
+					const reads = mock.method(native, 'readFile');
+					const writes = mock.method(native, 'writeFile');
+					const enumerate = metadata.enumerate.bind(metadata);
+					const periods: { start: number; end: number }[] = [];
+					const files = { stat: new Map<string, number>(), read: new Map<string, number>(),
+						inventoryStat: new Map<string, number>(), inventoryRead: new Map<string, number>() };
+					const hit = (map: Map<string, number>, input: unknown) => {
+						const name = relativeFile(e.dir, input);
+						if (name) { map.set(name, (map.get(name) ?? 0) + 1); }
+					};
+					stats.mock.mockImplementation(((...args: Parameters<typeof native.stat>) => {
+						hit(inventory.getStore() ? files.inventoryStat : files.stat, args[0]);
+						return stat(...args);
+					}) as typeof native.stat);
+					reads.mock.mockImplementation(((...args: Parameters<typeof native.readFile>) => {
+						hit(inventory.getStore() ? files.inventoryRead : files.read, args[0]);
+						return readFile(...args);
+					}) as typeof native.readFile);
+					const inv = mock.method(metadata, 'enumerate', (...args: Parameters<typeof enumerate>) =>
+						inventory.run(true, async () => {
+							const period = { start: performance.now(), end: 0 };
+							periods.push(period);
+							try { return await enumerate(...args); }
+							finally { period.end = performance.now(); }
+						}));
+					channel('issue51-version').subscribe(version);
 					try {
-						const role = rules[0].area === 'rights';
-						const file = role ? await rightsTarget(e) : await bslTarget(e);
-						const context = createMockExtensionContext(e.root, e.root);
-						const metadata = new MetadataSourceProvider(context);
-						const query = new QueryMetadataSource(metadata.reads, metadata);
-						const source = role ? metadata : new BslSourceProvider(metadata, query);
-						const targets = await source.enumerate(e.project, { files: [fileUri(file)] }, token);
-						assert.ok(targets.complete, JSON.stringify(targets.errors));
-						assert.equal(targets.targets.length, 1);
-						const [target] = targets.targets;
-						const inventory = new AsyncLocalStorage<boolean>();
-						let inventoryVersions = 0;
-						const version = () => { if (inventory.getStore()) { inventoryVersions++; } };
-						const native = requireFile('node:fs/promises') as typeof fs;
-						const stat = native.stat;
-						const readFile = native.readFile;
-						const stats = mock.method(native, 'stat');
-						const reads = mock.method(native, 'readFile');
-						const writes = mock.method(native, 'writeFile');
-						const enumerate = metadata.enumerate.bind(metadata);
-						const periods: { start: number; end: number }[] = [];
-						const files = { stat: new Map<string, number>(), read: new Map<string, number>(),
-							inventoryStat: new Map<string, number>(), inventoryRead: new Map<string, number>() };
-						const hit = (map: Map<string, number>, input: unknown) => {
-							const name = relativeFile(e.dir, input);
-							if (name) { map.set(name, (map.get(name) ?? 0) + 1); }
-						};
-						stats.mock.mockImplementation(((...args: Parameters<typeof native.stat>) => {
-							hit(inventory.getStore() ? files.inventoryStat : files.stat, args[0]);
-							return stat(...args);
-						}) as typeof native.stat);
-						reads.mock.mockImplementation(((...args: Parameters<typeof native.readFile>) => {
-							hit(inventory.getStore() ? files.inventoryRead : files.read, args[0]);
-							return readFile(...args);
-						}) as typeof native.readFile);
-						const inv = mock.method(metadata, 'enumerate', (...args: Parameters<typeof enumerate>) =>
-							inventory.run(true, async () => {
-								const period = { start: performance.now(), end: 0 };
-								periods.push(period);
-								try { return await enumerate(...args); }
-								finally { period.end = performance.now(); }
-							}));
-						channel('issue51-version').subscribe(version);
-						try {
-							const runtime = executor === 'worker' ? { runId: 'issue51-' + ++sequence, bindings, pool,
-								dispatch: <T>(_token: typeof token, execute: () => Promise<T>) => execute() } : undefined;
-							for (const phase of ['first', 'repeat']) {
-								for (const map of Object.values(files)) { map.clear(); }
-								periods.length = 0;
-								inventoryVersions = 0;
-								writes.mock.resetCalls();
-								sizes.reset();
-								samples.length = 0;
-								shared.fill(0);
-								const start = performance.now();
-								const run = await engine.checkTarget(e.project, target, source, rules, settingsFor(rules), token,
-									() => 0, undefined, undefined, runtime);
-								const ms = performance.now() - start;
-								const heapUsed = process.memoryUsage().heapUsed;
-								const operations = Object.fromEntries(counters.map((name, i) => [name, {
-									host: Atomics.load(shared, i * 2), worker: Atomics.load(shared, i * 2 + 1),
-								}]));
-								assert.equal(operations.bslParses[executor], role ? 0 : 1);
-								assert.equal(operations.sdblParses[executor], role || id === '25' ? 0 : 4);
-								for (const side of ['host', 'worker'] as const) {
-									assert.ok(operations.cacheMisses[side] <= operations.cacheReads[side], side + ': cache misses exceed reads');
-								}
-								if (id === '35' && phase === 'first') {
-									assert.ok(operations.cacheReads.host + operations.cacheReads.worker > 0, 'Cold metadata cache reads');
-									assert.ok(operations.cacheMisses.host + operations.cacheMisses.worker > 0, 'Cold metadata cache misses');
-								}
-								assert.ok(run.pairs.every(pair => pair.status === 'completed' || pair.status === 'skipped'),
-									JSON.stringify(run.pairs.map(pair => pair.error)));
-								const pairs = normalizedPairs(run.pairs);
-								if (phase === 'first') {
-									assertPairIds(run.pairs, rules);
-									if (id !== 'bsl') {
-										const empty = [coverage, 'right-subordinate-register-update'];
-										for (const pair of pairs) {
-											assert.equal(pair.issues.length, empty.includes(pair.rule) ? 0 : 1, pair.rule);
-										}
-									} else if (currentRules) {
-										for (const pair of pairs) {
-											if (exceptions.has(pair.rule)) {
-												assert.equal(pair.status, executor === 'host' ? 'skipped' : 'completed', pair.rule);
-												if (executor === 'host' || pair.rule === 'procedure-name-action') { assert.deepEqual(pair.issues, [], pair.rule); }
-												if (executor === 'worker' && pair.rule === 'variable-parameter-naming') {
-													assert.deepEqual(pair.issues.map(issue => issue.message).sort(),
-														['А', 'Б', 'В', 'Г'].map(name => 'Имя «' + name + '» короче 3 символов.').sort(), pair.rule);
-												}
-												// complex-block-comments in Worker is checked against its individual run below.
-											} else if (completedEmptyBsl.includes(pair.rule)) {
-												assert.equal(pair.status, 'completed', pair.rule);
-												assert.deepEqual(pair.issues, [], pair.rule);
-											}
-										}
-									}
-									reference = pairs;
-									if (executor === 'host') { hostReference = pairs; }
-									else {
-										assert.ok(hostReference);
-										assert.deepEqual(comparable(pairs), comparable(hostReference));
-									}
-								} else { assert.deepEqual(pairs, reference); }
-								const jars = writes.mock.calls.flatMap(({ arguments: [name, body] }) => {
-									if (!/(?:md-sparrow-read-json|code-style-read)-/u.test(String(name)) || typeof body !== 'string') { return []; }
-									const request = JSON.parse(body) as { op: string; projectRoot?: string; objectXml?: string; configurationXml?: string };
-									const inputs = [request.projectRoot, request.objectXml, request.configurationXml];
-									return inputs.some(input => input && path.isAbsolute(input) &&
-										(path.relative(e.root, input) === '' || relativeFile(e.root, input))) ? [request.op] : [];
-								});
-								const timing = samples.at(-1);
-								const messages = sizes.sample();
-								assert.equal(messages.outgoing.execute?.count ?? 0, executor === 'worker' ? 1 : 0);
-								assert.equal(messages.incoming.result?.count ?? 0, executor === 'worker' ? 1 : 0);
-								console.log('Issue51 ' + JSON.stringify({
-									id, executor, phase, ms, inventoryMs: periods.reduce((sum, period) => sum + period.end - period.start, 0),
-									inventoryCalls: periods.length, inventoryVersions, jars, operations, files: Object.fromEntries(Object.entries(files)
-										.map(([name, entries]) => [name, Object.fromEntries(entries)])),
-									messages, workerTiming: timing && { ...timing, runId: undefined, targetKey: undefined },
-									heapUsed, pairs,
-								}));
-								if (phase === 'repeat' && (id === 'bsl' || id === '43+44+45+46+47')) {
-									const check = (selected: RuleDefinition[]) => engine.checkTarget(e.project, target, source, selected,
-										settingsFor(selected), token, () => 0, undefined, undefined, runtime);
-									for (const rule of rules) {
-										const single = (await check([rule])).pairs;
-										assertPairIds(single, [rule]);
-										assert.deepEqual(single, run.pairs.filter(pair => pair.ruleId === rule.id));
-									}
-									if (runtime) {
-										// Движок сортирует по ID. Меняем порядок назначения после сортировки, сохраняя сами правила.
-										const execute = pool.execute.bind(pool);
-										const reverse = mock.method(pool, 'execute', (...[task, ...args]: Parameters<typeof execute>) =>
-											execute({ ...task, rules: [...task.rules].reverse() }, ...args));
-										try {
-											sizes.reset();
-											const reversed = (await check(rules)).pairs;
-											assertPairIds(reversed, rules);
-											assert.deepEqual(reversed, [...run.pairs].reverse());
-											console.log('Issue53 reverse ' + JSON.stringify({ id, messages: sizes.sample() }));
-										} finally { reverse.mock.restore(); }
-									}
-								}
+						const runtime = { runId: 'issue51-' + ++sequence, bindings, pool,
+							dispatch: <T>(_token: typeof token, execute: () => Promise<T>) => execute() };
+						for (const phase of ['first', 'repeat']) {
+							for (const map of Object.values(files)) { map.clear(); }
+							periods.length = 0;
+							inventoryVersions = 0;
+							writes.mock.resetCalls();
+							sizes.reset();
+							samples.length = 0;
+							shared.fill(0);
+							const start = performance.now();
+							const run = await engine.checkTarget(e.project, target, source, rules, settingsFor(rules), token,
+								() => 0, undefined, undefined, runtime);
+							const ms = performance.now() - start;
+							const heapUsed = process.memoryUsage().heapUsed;
+							const operations = Object.fromEntries(counters.map((name, i) => [name, {
+								host: Atomics.load(shared, i * 2), worker: Atomics.load(shared, i * 2 + 1),
+							}]));
+							assert.equal(operations.bslParses.host, 0);
+							assert.equal(operations.sdblParses.host, 0);
+							assert.equal(operations.bslParses[executor], role ? 0 : 1);
+							assert.equal(operations.sdblParses[executor], role || id === '25' ? 0 : 4);
+							for (const side of ['host', 'worker'] as const) {
+								assert.ok(operations.cacheMisses[side] <= operations.cacheReads[side], side + ': cache misses exceed reads');
 							}
-						} finally {
-							channel('issue51-version').unsubscribe(version);
-							inv.mock.restore();
-							stats.mock.restore();
-							reads.mock.restore();
-							writes.mock.restore();
+							if (id === '35' && phase === 'first') {
+								assert.ok(operations.cacheReads.host + operations.cacheReads.worker > 0, 'Cold metadata cache reads');
+								assert.ok(operations.cacheMisses.host + operations.cacheMisses.worker > 0, 'Cold metadata cache misses');
+							}
+							assert.ok(run.pairs.every(pair => pair.status === 'completed' || pair.status === 'skipped'),
+								JSON.stringify(run.pairs.map(pair => pair.error)));
+							const pairs = normalizedPairs(run.pairs);
+							if (phase === 'first') {
+								assertPairIds(run.pairs, rules);
+								if (id !== 'bsl') {
+									const empty = [coverage, 'right-subordinate-register-update'];
+									for (const pair of pairs) {
+										assert.equal(pair.issues.length, empty.includes(pair.rule) ? 0 : 1, pair.rule);
+									}
+								} else if (currentRules) {
+									for (const pair of pairs) {
+										if (exceptions.has(pair.rule)) {
+											assert.equal(pair.status, 'completed', pair.rule);
+											if (pair.rule === 'procedure-name-action') { assert.deepEqual(pair.issues, [], pair.rule); }
+											if (pair.rule === 'variable-parameter-naming') {
+												assert.deepEqual(pair.issues.map(issue => issue.message).sort(),
+													['А', 'Б', 'В', 'Г'].map(name => 'Имя «' + name + '» короче 3 символов.').sort(), pair.rule);
+											}
+											// complex-block-comments in Worker is checked against its individual run below.
+										} else if (completedEmptyBsl.includes(pair.rule)) {
+											assert.equal(pair.status, 'completed', pair.rule);
+											assert.deepEqual(pair.issues, [], pair.rule);
+										}
+									}
+								}
+								reference = pairs;
+
+							} else { assert.deepEqual(pairs, reference); }
+							const jars = writes.mock.calls.flatMap(({ arguments: [name, body] }) => {
+								if (!/(?:md-sparrow-read-json|code-style-read)-/u.test(String(name)) || typeof body !== 'string') { return []; }
+								const request = JSON.parse(body) as { op: string; projectRoot?: string; objectXml?: string; configurationXml?: string };
+								const inputs = [request.projectRoot, request.objectXml, request.configurationXml];
+								return inputs.some(input => input && path.isAbsolute(input) &&
+									(path.relative(e.root, input) === '' || relativeFile(e.root, input))) ? [request.op] : [];
+							});
+							const timing = samples.at(-1);
+							const messages = sizes.sample();
+							assert.equal(messages.outgoing.execute?.count ?? 0, 1);
+							assert.equal(messages.incoming.result?.count ?? 0, 1);
+							console.log('Issue51 ' + JSON.stringify({
+								id, executor, phase, ms, inventoryMs: periods.reduce((sum, period) => sum + period.end - period.start, 0),
+								inventoryCalls: periods.length, inventoryVersions, jars, operations, files: Object.fromEntries(Object.entries(files)
+									.map(([name, entries]) => [name, Object.fromEntries(entries)])),
+								messages, workerTiming: timing && { ...timing, runId: undefined, targetKey: undefined },
+								heapUsed, pairs,
+							}));
+							if (phase === 'repeat' && (id === 'bsl' || id === '43+44+45+46+47')) {
+								const check = (selected: RuleDefinition[]) => engine.checkTarget(e.project, target, source, selected,
+									settingsFor(selected), token, () => 0, undefined, undefined, runtime);
+								for (const rule of rules) {
+									const single = (await check([rule])).pairs;
+									assertPairIds(single, [rule]);
+									assert.deepEqual(single, run.pairs.filter(pair => pair.ruleId === rule.id));
+								}
+								// Движок сортирует по ID. Меняем порядок назначения после сортировки, сохраняя сами правила.
+								const execute = pool.execute.bind(pool);
+								const reverse = mock.method(pool, 'execute', (...[task, ...args]: Parameters<typeof execute>) =>
+									execute({ ...task, rules: [...task.rules].reverse() }, ...args));
+								try {
+									sizes.reset();
+									const reversed = (await check(rules)).pairs;
+									assertPairIds(reversed, rules);
+									assert.deepEqual(reversed, [...run.pairs].reverse());
+									console.log('Issue53 reverse ' + JSON.stringify({ id, messages: sizes.sample() }));
+								} finally { reverse.mock.restore(); }
+							}
 						}
 					} finally {
-						config.mock.restore();
-						await e.cleanup();
+						channel('issue51-version').unsubscribe(version);
+						inv.mock.restore();
+						stats.mock.restore();
+						reads.mock.restore();
+						writes.mock.restore();
 					}
+				} finally {
+					config.mock.restore();
+					await e.cleanup();
 				}
 			}
 		} finally {

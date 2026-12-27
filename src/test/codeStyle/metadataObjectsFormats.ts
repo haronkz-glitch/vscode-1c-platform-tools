@@ -1,10 +1,11 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
-import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
+import { createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
@@ -123,7 +124,7 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 		const role = inventory.targets.find(target => target.objectType === 'Role' && target.name === 'Test');
 		const catalog = inventory.targets.find(target => target.objectType === 'Catalog');
 		assert.ok(role && catalog, JSON.stringify(inventory.targets));
-		const engine = new CodeStyleEngine();
+		const engine = callbackEngine();
 		const disabled = await engine.checkTarget(project, role, provider, [script], { [script.id]: { ...effective, enabled: false } }, token, () => 0);
 		assert.deepEqual(disabled.pairs, []);
 		assert.equal(reads.mock.callCount(), 0);

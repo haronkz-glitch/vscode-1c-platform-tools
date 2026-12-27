@@ -11,8 +11,7 @@ import * as builtin from '../../features/codeStyle/rules/registerRules';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
 import type { CodeStyleService } from '../../features/codeStyle/service';
 import type { ModuleBinding } from '../../features/codeStyle/core/requests/targetData';
-import { CodeStyleEngine, createConfigurationCache, type WorkerExecution } from '../../features/codeStyle/execution/engine';
-import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { runTarget } from '../../features/codeStyle/execution/targetRunner';
 import { effective, environment, token, rule } from './helpers';
 import { userRuleImportFixture } from './userRuleImportFixture';
 
@@ -26,7 +25,7 @@ function runtime(old: boolean) {
 	} : contracts, versions, builtin.registerRules, __filename);
 }
 
-suite('Task 104: независимый импорт и реальный Host fallback', () => {
+suite('Task 104: независимый импорт и защита основного потока', () => {
 	for (const old of [true,false]) {
 		test('Отбор capabilities, старый allowlist=' + old, async function () {
 			this.timeout(60000);
@@ -92,11 +91,11 @@ suite('Task 104: независимый импорт и реальный Host fa
 		});
 	}
 
-	test('Смешанная пачка с host rule и отдельный режим без runtime: no reads, skipped, neighbor completes', async () => {
+	test('Без Worker анализ имён и слов пропускается до чтения источника', async () => {
 		const e = await environment();
 		try {
 			const definitions = scripts.map(source => modules.exportedRule(require(source.fsPath)).rule);
-			const neighbor = rule('host-naming-probe', { execution:'host', async check(ctx) {
+			const neighbor = rule('host-naming-probe', { async check(ctx) {
 				assert.deepEqual(await ctx.analyzeBslNames({section:'methods'}),{status:'skipped',section:'methods',reason:'worker-required'});
 				assert.deepEqual(await ctx.analyzeWords(['Загрузка']),{status:'skipped',reason:'worker-required'});
 				return [];
@@ -105,22 +104,13 @@ suite('Task 104: независимый импорт и реальный Host fa
 			const settings = Object.fromEntries(active.map(r => [r.id,{
 				...effective, options:Object.fromEntries(Object.entries(r.options??{}).map(([key,value])=>[key,value.default])),
 			}]));
-			const provider = new BslSourceProvider();
-			provider.read = async () => assert.fail('Host fallback must not read target');
-			const runtime: WorkerExecution = {
-				runId:'test', bindings:new Map(definitions.map((r,i)=>[r.id,{
-					kind:'module' as const,id:r.id,definitionRevision:1,path:scripts[i].fsPath,fingerprint:modules.fingerprint(scripts[i].fsPath),
-				}])),
-				pool:{execute:async()=>assert.fail('Mixed binding group must not dispatch to Worker')} as unknown as WorkerExecution['pool'],
-				dispatch:(_token,start)=>start(),
-			};
-			for(const useRuntime of [runtime,undefined]) {
-				const result=await new CodeStyleEngine().checkTarget(e.project,e.target,provider,active,settings,token,()=>0,
-					()=>token,createConfigurationCache(),useRuntime);
-				assert.deepEqual(result.pairs.map(p=>[p.ruleId,p.status]).sort(),[
-					[neighbor.id,'completed'],[ids[0],'skipped'],[ids[1],'skipped'],
-				]);
-			}
+			const refs = active.map(({id}) => ({ id, definitionRevision: 1, settings: settings[id] }));
+			const pairs = await runTarget({ project: e.project, target: e.target, targetUri: e.target.uri,
+				sourceVersion: '1', prefetched: {} }, refs, ref => active.find(r => r.id === ref.id)!,
+				token, () => token, async () => assert.fail('Не читать источник на Host'));
+			assert.deepEqual(pairs.map(p => [p.ruleId, p.status, p.usedInputs]).sort(), [
+				[neighbor.id, 'completed', []], [ids[0], 'skipped', []], [ids[1], 'skipped', []],
+			]);
 		} finally { await e.cleanup(); }
 	});
 });

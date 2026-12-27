@@ -1,8 +1,8 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import * as identity from '../../features/codeStyle/core/identity';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import { SettingsProvider } from '../../features/codeStyle/core/settings';
@@ -52,7 +52,7 @@ suite('Code Style: нагрузка дерева и смешанного про�
 			try { return callback(); } finally { times[name] = (times[name] ?? 0) + performance.now() - start; }
 		};
 		const rules = new RuleRegistry(), sources = new SourceRegistry();
-		const engine = new CodeStyleEngine();
+		const engine = callbackEngine();
 		const check = engine.checkTarget.bind(engine);
 		engine.checkTarget = async (...args) => {
 			const start = performance.now();

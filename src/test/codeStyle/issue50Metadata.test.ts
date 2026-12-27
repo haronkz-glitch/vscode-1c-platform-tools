@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -6,7 +7,6 @@ import { mock } from 'node:test';
 import type { DeclaredMember } from '../../features/codeStyle/analysis/metadata/metadataMembers';
 import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { EngineTargetResult } from '../../features/codeStyle/execution/engine';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { scopedMembers } from '../../features/codeStyle/ruleApi/metadataApiMembers';
 import { metadataMemberTransport, omittedKnownMembers } from '../../features/codeStyle/core/requests/metadataMemberTransport';
@@ -254,7 +254,7 @@ suite('Code Style #50: штатные метаданные', () => {
 					return [];
 				},
 			});
-			const { pairs: [pair] } = await new CodeStyleEngine().checkTarget(e.project, target, source, [consumer],
+			const { pairs: [pair] } = await callbackEngine().checkTarget(e.project, target, source, [consumer],
 				{ [consumer.id]: effective }, token, () => 0);
 			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
 		});
@@ -292,7 +292,7 @@ suite('Code Style #50: штатные метаданные', () => {
 					return [];
 				},
 			});
-			const { pairs: [pair] } = await new CodeStyleEngine().checkTarget(e.project, target, source, [check],
+			const { pairs: [pair] } = await callbackEngine().checkTarget(e.project, target, source, [check],
 				{ [check.id]: effective }, token, () => 0);
 			assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
 		});
@@ -316,7 +316,7 @@ suite('Code Style #50: штатные метаданные', () => {
 						end: { line: 0, character: 1 } } }, message: JSON.stringify(initial) }];
 				},
 			});
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			const results = [];
 			for (const warm of [false, true]) {
 				const definition = check(warm);
@@ -362,7 +362,7 @@ suite('Code Style #50: штатные метаданные', () => {
 			const { targets: [target] } = await source.enumerate(project, { files: [fileUri(module)] }, token);
 			assert.ok(target);
 			const definition = requireFile(fixturePath('..', '..', '..', 'user-rules', 'read-attributes-by-reference.js')) as RuleDefinition;
-			const { pairs: [pair] } = await new CodeStyleEngine().checkTarget(project, target, source, [definition],
+			const { pairs: [pair] } = await callbackEngine().checkTarget(project, target, source, [definition],
 				{ [definition.id]: effective }, token, () => 0);
 			assert.equal(pair.status, 'completed', pair.error?.message ?? pair.ruleId);
 			assert.deepEqual(pair.issues.map(issue => issue.location.range.start.line), [0, 1]);
@@ -383,7 +383,7 @@ suite('Code Style #50: штатные метаданные', () => {
 				assert.ok(owner.object.provenance?.issues.some(reason => reason.startsWith('uuid-mismatch')));
 				return [];
 			} });
-			const { pairs } = await new CodeStyleEngine().checkTarget({ ...project }, target, source, [definition, probe],
+			const { pairs } = await callbackEngine().checkTarget({ ...project }, target, source, [definition, probe],
 				{ [definition.id]: effective, [probe.id]: effective }, token, () => 0);
 			for (const result of pairs) {
 				assert.equal(result.status, 'completed', result.error?.message ?? result.ruleId);
@@ -392,7 +392,7 @@ suite('Code Style #50: штатные метаданные', () => {
 		});
 	});
 
-	test('П6: три независимые JS-пробы публичного API в Host и Worker', async function () {
+	test('П6: три независимые JS-пробы публичного API на локальном стенде и в Worker', async function () {
 		await withMetadataEnvironment(this, 120_000, async (e, createPool) => {
 			const revision = () => e.store.inventoryRevision(e.project.key);
 			const metadata = new MetadataSourceProvider(e.context, revision);
@@ -404,7 +404,7 @@ suite('Code Style #50: штатные метаданные', () => {
 			query['readLayer'] = (...args) => { layers++; return layer(...args); };
 			const source = new BslSourceProvider(metadata, query);
 			const pool = createPool(1);
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			const probes = fixturePath('codeStyle', 'issue50-api-consumer.cjs');
 			try {
 				await fs.cp(fixture, e.dir, { recursive: true });

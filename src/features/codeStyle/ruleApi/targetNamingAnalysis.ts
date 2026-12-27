@@ -48,7 +48,7 @@ export function emptyNames(selection: BslNamesSelection): BslNamesResult | undef
 		return freezeSnapshot({ status:'ready', section:'variables', declarations:[], assignments:[] });
 	}
 }
-export function requiresWorker(hostBinding: boolean): boolean { return isMainThread || hostBinding; }
+export function requiresWorker(): boolean { return isMainThread; }
 export async function targetWords(words: readonly string[], check: () => void): Promise<WordsAnalysisResult> {
 	return freezeSnapshot({ status:'ready', records: words.length ? await analyzeWords(words, check) : [] });
 }

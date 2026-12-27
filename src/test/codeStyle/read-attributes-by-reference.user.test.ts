@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -6,7 +7,7 @@ import { createModuleInfo } from '../../features/codeStyle/analysis/bsl/moduleIn
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { matchMember, objectType, resolveValueType, unknownType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeDescription } from '../../features/codeStyle/analysis/metadata/valueTypes';
-import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
+import { createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
 import type { MetadataObjectIdentity, MetadataObjectRef } from '../../features/codeStyle/contracts/targets';
@@ -529,7 +530,7 @@ suite('Code Style: пользовательское правило read-attribut
 		const pool = new WorkerPool(path.join(root, 'out/codeStyle/worker.js'), 1);
 		const provider = new BslSourceProvider(new MetadataSourceProvider(createMockExtensionContext(e.root, e.root),
 			key => store.inventoryRevision(key)));
-		const engine = new CodeStyleEngine();
+		const engine = callbackEngine();
 		const bindings = new Map([[definition.id, { id: definition.id, kind: 'module' as const, definitionRevision: 1,
 			path: scriptPath, fingerprint: fingerprint(scriptPath) }]]);
 		const workspace = vscode.workspace as { getConfiguration: typeof vscode.workspace.getConfiguration };

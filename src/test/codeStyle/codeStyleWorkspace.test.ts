@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import { builtinRules } from '../../features/codeStyle/rules/registerRules';
 import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
@@ -37,6 +38,7 @@ import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner'
 import { canonicalFileUri, projectKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { initWorkspaceProjects, listCandidates, refreshProjects } from '../../shared/workspaceProjects';
+import { sameOrUnder } from '../../shared/projectLayout';
 import { notifyProjectLayoutChanged, onDidInvalidateProjectLayout, registerProjectLayoutWatch } from '../../shared/projectLayoutWatch';
 import type { CheckModeState, RuleSettingsPatch, ScanResult } from '../../features/codeStyle/core/types';
 import type { Issue, RangeDto } from '../../features/codeStyle/contracts/diagnostics';
@@ -74,6 +76,15 @@ suite('Code Style: интеграция в рабочей области VS Code
 		return { ...createMockExtensionContext(root), globalStorageUri: uri, globalStoragePath: uri.fsPath,
 			storageUri: uri, storagePath: uri.fsPath };
 	};
+	const bindRule = async (definition: ReturnType<typeof rule>, body: string) => {
+		assert.ok(storage);
+		const script = `module.exports = { ...${JSON.stringify(definition)}, async check(ctx) { ${body} } };`;
+		const file = path.join(storage, randomUUID() + '.cjs');
+		await fs.writeFile(file, script);
+		return { kind: 'module' as const, path: file, fingerprint: createHash('sha256').update(script).digest('hex') };
+	};
+	const findingBody = (message: string, end = 1) => `return [{ message: ${message}, location: { uri: ctx.target.uri,
+		range: { start: { line: 0, character: 0 }, end: { line: 0, character: ${end} } } } }];`;
 	const localMetadataPool = () => new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'));
 	suiteSetup(async () => {
 		storage = await createTestWorkspace({ template: 'empty-project' });
@@ -178,6 +189,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await refreshProjects();
 			const current = service = new CodeStyleService(contextFor(root));
 			await current['events']['projects'].ready;
+			current['events'].knownProject(key)?.watchers?.dispose();
 			await current.updateRuleSelection(root, [{
 				ruleIds: builtinRules.map(rule => rule.id).filter(id => !ids.includes(id)), enabled: false,
 			}]);
@@ -400,6 +412,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		};
 		let service: CodeStyleService | undefined;
 		let loader: UserRuleLoader | undefined;
+		let tree: IssuesTreeProvider | undefined;
 		try {
 			await cfg.update(key, false, vscode.ConfigurationTarget.Global);
 			await fs.writeFile(file.fsPath, program, { flag: 'wx' });
@@ -443,13 +456,15 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await page('malformed')).error?.code, 'invalidCursor');
 			assert.equal((await issues()).length, 2);
 			await waitForDiagnostics(2);
+			const panel = tree = new IssuesTreeProvider(current, context.extensionUri, 'severity');
+			await waitForTree(panel, () => panel.total, total => total > 0 && total === initial.issues);
 
 			const pool = current['pool'];
 			const store = pool.storeClient;
 			const failed = store?.worker, generation = store?.storeGeneration;
 			const dispatcher = pool.dispatcher?.['thread'], data = current['data']?.['worker'];
 			const computers = pool['slots'].map(slot => slot.instance?.worker);
-			assert.ok(store && failed && dispatcher && data && computers.every(Boolean));
+			assert.ok(store && failed && dispatcher && data && computers.length && computers.every(Boolean));
 			await failed.terminate();
 			await store.ready();
 			assert.notEqual(store.worker, failed);
@@ -459,6 +474,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(pool['slots'].map(slot => slot.instance?.worker), computers);
 			assert.deepEqual(await issues(), []);
 			await waitForDiagnostics(0);
+			await waitForTree(panel, () => panel.total, total => total === 0);
 			assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
 			assert.equal((await page()).error?.code, 'resultsUnavailable');
 			const groups = (await current.getIssueTreeSummary('severity')).groups;
@@ -482,6 +498,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
 			assert.equal((await page()).error?.code, 'resultsUnavailable');
 		} finally {
+			tree?.dispose();
 			await loader?.dispose();
 			await service?.dispose();
 			await cfg.update(key, previous, vscode.ConfigurationTarget.Global);
@@ -522,10 +539,16 @@ suite('Code Style: интеграция в рабочей области VS Code
 				await updateFolders(0, ...folders);
 				foldersAdded = true;
 				const current = service = new CodeStyleService(contextFor(a.root), localMetadataPool());
+				const events = current['events'];
+				// All files existed before the service started. VS Code can deliver their creation events late.
+				const changedFile = events['changedFile'].bind(events);
+				events['changedFile'] = async (uri, created, written) => {
+					if (created && projects.some(project => sameOrUnder(uri.fsPath, project.root))) { return; }
+					return changedFile(uri, created, written);
+				};
 				const activeRule = 'common-module-type';
 				const rules = Object.fromEntries(current.listRules().map(({ id }) => [id, { enabled: id === activeRule }]));
 				await configure('codeStyle.projectRules', { [a.project.key]: rules, [b.project.key]: rules });
-				const events = current['events'];
 				await events['projects'].ready;
 				const known = projects.map(({ project }) => events.knownProject(project.key)!);
 				assert.ok(known.every(entry => entry?.watchers && !entry.gitMarkers));
@@ -730,10 +753,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 			workspaceProjects = initWorkspaceProjects(context);
 			await refreshProjects();
 			service = new CodeStyleService(context);
-			service.addUserRule(rule(id, { check: ({ target }) => [{
-				message: path.basename(vscode.Uri.parse(target.uri).fsPath),
-				location: { uri: target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } },
-			}] }));
+			const definition = rule(id);
+			service.addUserRule(definition, await bindRule(definition,
+				findingBody("require('node:path').basename(require('node:url').fileURLToPath(ctx.target.uri))")));
 			const disabled = Object.fromEntries(service.listRules().filter(rule => rule.id !== id).map(rule => [rule.id, { enabled: false }]));
 			await set('codeStyle.projectRules', { [a.project.key]: disabled, [b.project.key]: disabled });
 			await service['events']['projects'].ready;
@@ -813,22 +835,19 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const id = 'task23-snapshot-probe';
 		const overrides = Object.fromEntries(builtinRules.map(rule => [rule.id, { enabled: false }]));
 		let gate: { entered: ReturnType<typeof deferred<void>>; continue: ReturnType<typeof deferred<void>> } | undefined;
-		let failure = false, skipApplicable = false;
 		let service: CodeStyleService | undefined;
 		let scans: vscode.Disposable | undefined;
 		const context = contextFor(root);
-		const definition = rule(id, { check: async ({ target, readRelated }) => {
-			const targetPath = vscode.Uri.parse(target.uri).fsPath;
-			if (projectKeyOf(targetPath) === projectKeyOf(skip.fsPath)) {
-				if (failure) { throw new Error('Task 23: ошибка необслуженной цели'); }
-				const dependency = await readRelated(related.toString());
-				if (!skipApplicable && !dependency.text.includes('apply')) { return { status: 'skipped' }; }
-			} else if (projectKeyOf(targetPath) !== projectKeyOf(file.fsPath)) { return []; }
-			if (gate) { gate.entered.resolve(); await gate.continue.promise; }
-			return [{ message: 'Нарушение ' + path.basename(targetPath), location: {
-				uri: target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
-			} }];
-		} });
+		const definition = rule(id, { requires: ['read', 'readRelated'] });
+		const binding = await bindRule(definition, `
+			const name = require('node:path').basename(require('node:url').fileURLToPath(ctx.target.uri));
+			if (name === ${JSON.stringify(path.basename(skip.fsPath))}) {
+				if ((await ctx.read()).text.includes('Changed()')) { throw Error('Task 23: ошибка необслуженной цели'); }
+				const dependency = await ctx.readRelated(${JSON.stringify(related.toString())});
+				if (!dependency.text.includes('apply')) { return { status: 'skipped' }; }
+			} else if (name !== ${JSON.stringify(path.basename(file.fsPath))}) { return []; }
+			${findingBody("'Нарушение ' + name")}
+		`);
 		const read = (rootKey = key, revision?: string) => service!.readIssueSnapshot(rootKey, revision);
 		const ready = async (rootKey = key, revision?: string) => {
 			const result = await read(rootKey, revision);
@@ -853,7 +872,13 @@ suite('Code Style: интеграция в рабочей области VS Code
 			]);
 			await listCandidates();
 			service = new CodeStyleService(context);
-			service.addUserRule(definition);
+			service.addUserRule(definition, binding);
+			const pool = service['pool'];
+			const submit = pool.submit.bind(pool);
+			pool.submit = async (...args) => {
+				if (gate) { gate.entered.resolve(); await gate.continue.promise; }
+				return submit(...args);
+			};
 			const states: ScanResult[] = [];
 			scans = service.onDidChangeScanState(result => { states.push(result); });
 			const initial = await service.dispatch('listIssues', { action: 'listIssues', filters: { sourceKeys: ['unconfirmed'] } }, root);
@@ -893,7 +918,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await service['events']['changedFile'](file);
 			notifyProjectLayoutChanged({ projects: false }, [file.fsPath]);
 			assert.equal((await ready()).revision, observed.revision);
-			assert.equal(states.length, before);
+			assert.deepEqual(states.slice(before).filter(state => state.projectKey === key), []);
 			assert.equal(current.revision, observed.revision);
 
 			const dependency = await vscode.workspace.openTextDocument(related);
@@ -912,18 +937,21 @@ suite('Code Style: интеграция в рабочей области VS Code
 				changes: [{ ruleIds: [id], enabled: false }] }, root)).success, true);
 			const disabledRule = await ready();
 			assert.deepEqual(disabledRule.issues, []);
+			// Change the semantic revision so re-enabling requires a fresh Worker result.
+			await save('codeStyle.projectRules', { [key]: { ...overrides, [id]: { enabled: false, severity: 'error' } }, [otherKey]: overrides });
+			const disabledRevision = (await ready()).revision;
 			gate = { entered: deferred(), continue: deferred() };
 			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
 			let finished = false;
 			const waiting = ready().then(result => { finished = true; return result; });
-			await gate.entered.promise;
+			await within(gate.entered.promise);
 			const page = service.dispatch('listIssues', { action: 'listIssues', limit: 1 }, root);
-			assert.equal(await code(key, disabledRule.revision), 'staleCursor');
+			assert.equal(await code(key, disabledRevision), 'staleCursor');
 			assert.equal(finished, false);
 			assert.equal((await service.dispatch('setRules', unchanged, root)).success, true);
 			gate.continue.resolve();
 			const updated = await waiting;
-			assert.equal(updated.issues[0].severity, 'hint');
+			assert.equal(updated.issues[0].severity, 'error');
 			const answer = await page;
 			assert.equal(answer.success, true, JSON.stringify(answer.error));
 			assert.equal(answer.incomplete, false);
@@ -931,7 +959,6 @@ suite('Code Style: интеграция в рабочей области VS Code
 			gate = undefined;
 			const refreshed = await ready();
 
-			failure = true;
 			await saveAndObserveBsl(service, skip, 'Procedure Changed()\nEndProcedure\n');
 			const errored = await read();
 			assert.equal(errored.status, 'error', JSON.stringify(errored));
@@ -939,8 +966,6 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal(await code(key, refreshed.revision), 'staleCursor');
 			assert.equal((await service.scanFiles(root, [file.toString()], [id])).status, 'completed');
 			assert.equal((await read()).status, 'error');
-			failure = false;
-			skipApplicable = true;
 			await saveAndObserveBsl(service, skip, 'Procedure Recovered()\nEndProcedure\n');
 			assert.equal((await ready()).issues.length, 2);
 
@@ -1295,7 +1320,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		});
 		const writeScript = async (version: string) => {
 			const uri = vscode.Uri.file(path.join(f.directory, version + '.js'));
-			const definition = rule(id, { title: version, defaultEnabled: false, execution: 'host' });
+			const definition = rule(id, { title: version, defaultEnabled: false });
 			await fs.writeFile(uri.fsPath, `module.exports = {
 				...${JSON.stringify(definition)}, check({project, target}) {
 					require('node:fs').appendFileSync(${JSON.stringify(runnerLog)}, JSON.stringify([${JSON.stringify(version)}, project.key, target.uri]) + '\\n');
@@ -1338,12 +1363,12 @@ suite('Code Style: интеграция в рабочей области VS Code
 			loader = new UserRuleLoader(new UserRuleStorage(context.globalStorageUri), service);
 			const version1 = await writeScript('old'), version2 = await writeScript('new');
 			assert.equal((await loader.importScript(version1)).status, 'added');
-			let neighborChecks = 0;
-			service.addUserRule(rule(neighbor, { defaultEnabled: false, check: ({ target }) => {
-				neighborChecks++;
-				return [{ message: 'Соседнее правило', location: { uri: target.uri,
-					range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }];
-			} }));
+			const neighborRule = rule(neighbor, { defaultEnabled: false });
+			const neighborLog = path.join(f.directory, 'neighbor.log');
+			service.addUserRule(neighborRule, await bindRule(neighborRule, `
+				require('node:fs').appendFileSync(${JSON.stringify(neighborLog)}, '1');
+				${findingBody("'Соседнее правило'")}
+			`));
 			const initial = await service.scanProject(f.parent, [id, neighbor]);
 			assert.equal(initial.status, 'partial', JSON.stringify(initial.errors));
 			assert.equal((await service.getCheckModeState(f.parent)).gitState, 'partial');
@@ -1369,7 +1394,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 				await service.updateSourceSettings(f.parent, [{ sourceKey: chosen.sourceKey, enabled: true }]);
 				assert.equal((await reenabled.promise).status, 'completed');
 			} finally { reenabled.dispose(); }
-			const counts = neighborChecks;
+			const counts = await fs.readFile(neighborLog, 'utf8');
+			assert.ok(counts.length > 0);
 			await fs.writeFile(runnerLog, '');
 			const changed = (scan: ScanResult) => scan.requested.ruleIds?.length === 1 && scan.requested.ruleIds[0] === id;
 			const a = awaitScan(scan => scan.projectKey === parent && changed(scan));
@@ -1380,7 +1406,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			} finally { a.dispose(); b.dispose(); }
 			assert.deepEqual((await enabledChecks()).sort(), [[parent, extra], [standalone, f.standalone]].map(([key, root]) =>
 				['new', key, canonicalFileUri(vscode.Uri.file(f.module(root)).toString())]).sort());
-			assert.equal(neighborChecks, counts);
+			assert.equal(await fs.readFile(neighborLog, 'utf8'), counts);
 			assert.deepEqual((await service.getIssues({ projectKey: standalone, ruleId: neighbor })).issues, otherIssue);
 			const transfer = path.join(f.directory, 'git-to-move'), extension = f.extensions[2], extensionKey = projectKeyOf(extension);
 			await fs.mkdir(transfer);
@@ -1624,10 +1650,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(service.getSettings(projectRoot)?.rules[id].options, { maxCompactLines: 3 });
 			await assertIssues(service);
 
-			service.addUserRule(rule(neighbor, { check: ctx => [{
-				message: 'Соседнее замечание',
-				location: { uri: ctx.target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 8 } } },
-			}] }));
+			const neighborRule = rule(neighbor);
+			service.addUserRule(neighborRule, await bindRule(neighborRule, findingBody("'Соседнее замечание'", 8)));
 			const other = await scan(service, otherFile, neighbor);
 			assert.equal(other.status, 'completed', JSON.stringify(other.errors));
 			const [otherIssue] = (await service.getIssues({ ruleId: neighbor })).issues;
@@ -1700,7 +1724,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const restored = await scan(service);
 			assert.equal(restored.status, 'completed', JSON.stringify(restored));
 			await assertIssues(service, 'hint', 2);
-			await verifyBslBatchOperations(service, projectRoot, file);
+			await verifyBslBatchOperations(service, projectRoot, file, bindRule);
 		} finally {
 			tree?.dispose();
 			loader?.dispose();
@@ -1723,8 +1747,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const preserved = { tojson: { severity: 'error' } };
 		const definition = (ruleId: string) => rule(ruleId, { options: {
 			constructor: { type: 'number' as const, default: 2 }, tojson: { type: 'string', default: 'test' },
-		}, check: ctx => [{ message: ctx.settings.category,
-			location: { uri: ctx.target.uri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }] });
+		} });
 		let service: CodeStyleService | undefined;
 		try {
 			await cfg.update('codeStyle.scanOnSave', false, vscode.ConfigurationTarget.Global);
@@ -1732,7 +1755,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await listCandidates();
 			const context = contextFor(folder.fsPath);
 			service = new CodeStyleService(context, undefined, true);
-			service.addUserRules([definition(id), definition(neighbor), definition('tojson')]);
+			const definitions = [definition(id), definition(neighbor), definition('tojson')];
+			const bindings = await Promise.all(definitions.map(async item =>
+				[item.id, await bindRule(item, findingBody('ctx.settings.category'))] as const));
+			service.addUserRules(definitions, new Map(bindings));
 			assert.equal(service.getSettings(folder.fsPath)!.rules.tojson?.enabled, false);
 			const scan = () => service!.scanFiles(folder.fsPath, [file.toString()], [id, neighbor]);
 			assert.equal((await scan()).status, 'completed');
@@ -1787,14 +1813,16 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const service = publishToProblems ? new CodeStyleService(context, undefined, true) : new CodeStyleService(context);
 		const tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
 		const id = 'workspace-dynamic';
-		const definition = (message: string) => rule(id, { check: async ctx => {
-			// Store reads are asynchronous. Observe the rule change before publishing the next result.
-			await events.at(-1);
-			return [{ message, location: { uri: ctx.target.uri,
-				range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }];
-		} });
+		const definition = rule(id);
+		const binding = (message: string) => bindRule(definition, findingBody(JSON.stringify(message)));
 		const problems = () => vscode.languages.getDiagnostics(file).filter(d => d.source === '1C Code Style');
 		const events: Promise<unknown>[] = [];
+		const pool = service['pool'];
+		const submit = pool.submit.bind(pool);
+		pool.submit = async (...args) => {
+			await events.at(-1);
+			return submit(...args);
+		};
 		service.onDidChangeRules(event => {
 			const registered = service.listRules().some(rule => rule.id === id), problemCount = problems().length;
 			events.push(service.getIssues({ ruleId: id }).then(({ pairStates }) =>
@@ -1825,7 +1853,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		};
 		try {
 			await verify([]);
-			service.addUserRule(definition('До замены'));
+			service.addUserRule(definition, await binding('До замены'));
 			await events.at(-1);
 			const first = await service.scanFiles(root, [file.toString()], [id]);
 			assert.equal(first.status, 'completed', JSON.stringify(first.errors));
@@ -1837,8 +1865,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 				}
 			});
 			try {
-				await service.updateUserRule(definition('После замены'));
-				await checked.promise;
+				await service.updateUserRule(definition, await binding('После замены'));
+				await within(checked.promise);
 			} finally { sub.dispose(); }
 			await verify(['После замены']);
 			assert.ok(service.removeUserRule(id));
@@ -1883,7 +1911,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			sources.register(new BslSourceProvider());
 			const store = new IssueStore();
 			const settings = new SettingsProvider(rules);
-			const planner = new ScanPlanner(rules, sources, settings, new CodeStyleEngine(), store);
+			const planner = new ScanPlanner(rules, sources, settings, callbackEngine(), store);
 			const scheduler = new ScanScheduler(planner, rules, store);
 			const publisher = new CodeStyleProblemsPublisher(store);
 			const old = scheduler.run({ projectRoot, mode: 'full' });

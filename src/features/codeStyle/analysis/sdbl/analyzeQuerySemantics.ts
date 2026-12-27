@@ -123,11 +123,10 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 		tempTables.push(next);
 		active.set(key, next);
 	}
-	nameProblems.sort((a, b) => a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character ||
-		a.range.end.line - b.range.end.line || a.range.end.character - b.range.end.character);
 	const byRange = (a: { range: QueryName['range'] }, b: { range: QueryName['range'] }) =>
 		a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character ||
 		a.range.end.line - b.range.end.line || a.range.end.character - b.range.end.character;
+	nameProblems.sort(byRange);
 	memberAccesses.sort(byRange);
 	expressionBindings.sort(byRange);
 	return { package: queryPackage, scopes, tempTables, ...(facts.has('nameProblems') && { nameProblems }),

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { CancellationToken, Disposable } from 'vscode';
 import type { ProjectRef, TargetDescriptor } from '../contracts/targets';
 import type { Dependency, ListProjection } from '../contracts/inputs';
-import type { SourceRequest, SourceValue, WorkerPair } from '../core/requests/targetData';
+import type { WorkerPair } from '../core/requests/targetData';
 import type { TargetInputs } from '../sources/freshness/inputs';
 import { SourceDataError } from '../core/sourceError';
 import { assignmentFlags } from './assignmentLifecycle';
@@ -40,7 +40,6 @@ export class DataOperation {
 	private readonly ids = new Map<string, number>();
 	private prepared?: Prepared;
 	private receipt?: Receipt;
-	private hostRead = false;
 	private failed?: Error;
 	private settle?: () => void;
 	private readonly received = new Promise<void>(resolve => { this.settle = resolve; });
@@ -87,7 +86,7 @@ export class DataOperation {
 			this.fail(new SourceDataError('cancelled', 'Операция отменена.'));
 		}
 		if (locked && !cancelled) { Atomics.store(this.gate!, 0, OPEN); }
-		if (this.admitted || this.hostRead) { this.client.refresh(this.context.operationId, this.admitted); }
+		if (this.admitted) { this.client.refresh(this.context.operationId); }
 	}
 
 	revokeTarget() { this.revoke(this.facts.targetUri); }
@@ -105,7 +104,7 @@ export class DataOperation {
 		this.stale = (this.prepared?.rules ?? this.context.rules).every(rule => this.staleRules.has(rule.id));
 		if (locked) {
 			Atomics.store(this.gate, 0, this.stale ? REVOKED : OPEN);
-			if (this.admitted) { this.client.refresh(this.context.operationId, true); }
+			if (this.admitted) { this.client.refresh(this.context.operationId); }
 		}
 	}
 
@@ -119,10 +118,9 @@ export class DataOperation {
 		if (this.stale) { throw new SourceDataError('staleSource', 'Цель изменилась при подготовке.'); }
 	}
 
-	async prepare(refs: Ref[], hosts: string[]) {
+	async prepare(refs: Ref[]) {
 		this.admitted = true;
-		const result = await this.client.call<Prepared>({ type: 'prepare', operation: this.context, refs,
-			hostIndices: hosts.map(id => this.index(id)) }, this.token);
+		const result = await this.client.call<Prepared>({ type: 'prepare', operation: this.context, refs }, this.token);
 		this.assertCurrent();
 		const expected = new Map(refs.map(ref => [ref.id, allowed(ref)]));
 		if (result.operationId !== this.context.operationId || result.targetKey !== this.context.target.targetKey ||
@@ -130,7 +128,7 @@ export class DataOperation {
 			result.excluded.some(item => !expected.delete(item.id)) || expected.size) {
 			throw new Error('Некорректный итог подготовки метаданных.');
 		}
-		if (!result.host && result.rules.length) {
+		if (result.rules.length) {
 			if (result.sourceVersion !== this.context.target.metadata?.targetVersion ||
 				!result.files.some(file => file.uri === this.facts.targetUri && file.version === result.sourceVersion)) {
 				throw new Error('Не подтверждена версия цели.');
@@ -148,18 +146,6 @@ export class DataOperation {
 			}
 		}
 		return result;
-	}
-
-	async request(ruleId: string, request: SourceRequest) {
-		if (!this.hostRead) { this.client.project(this.project); }
-		this.hostRead = true;
-		return this.client.call<SourceValue>({ type: 'hostRead', operation: this.context, ruleId, request }, this.token);
-	}
-
-	async finishHost(pairs: readonly WorkerPair[]) {
-		if (this.hostRead) {
-			this.receive(await this.client.call<Receipt>({ type: 'hostFinish', operationId: this.context.operationId, pairs: pairs.map(usage) }));
-		}
 	}
 
 	fail(error: Error) { this.failed = error; this.settle?.(); }
@@ -192,6 +178,6 @@ export class DataOperation {
 
 	dispose() {
 		for (const sub of this.subscriptions) { sub.dispose(); }
-		this.client.close(this.context.operationId, this.admitted || this.hostRead);
+		this.client.close(this.context.operationId, this.admitted);
 	}
 }

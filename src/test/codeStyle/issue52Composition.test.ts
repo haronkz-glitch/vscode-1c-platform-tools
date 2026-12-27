@@ -1,8 +1,8 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -24,7 +24,7 @@ const bindings = new Map(scripts.map(({ id }, index) => [id, {
 
 suite('Code Style #52: состав исходников', () => {
 	for (const format of ['designer', 'edt'] as const) {
-		test(`${format}: #35 и публичный API в Host и Worker при изменении только CFE`, async function () {
+		test(`${format}: #35 и публичный API на локальном стенде и в Worker при изменении только CFE`, async function () {
 			await withMetadataEnvironment(this, 120_000, async (e, createPool) => {
 				const pool = createPool(1);
 				const edt = format === 'edt';
@@ -54,7 +54,7 @@ suite('Code Style #52: состав исходников', () => {
 				const provider = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root));
 				const bsl = new BslSourceProvider(provider, provider.queryMetadata);
 				const { targets: [target] } = await bsl.enumerate(project, { files: [fileUri(file)] }, token);
-				const engine = new CodeStyleEngine();
+				const engine = callbackEngine();
 				await pool.start();
 				let sequence = 0;
 				const check = async (fields: string[], conflict = false) => {

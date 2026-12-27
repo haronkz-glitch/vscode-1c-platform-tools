@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import { sourceCalls } from './sourceCalls';
 import { TargetSources, createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
 import { filePath } from '../../features/codeStyle/sources/project/projectSource';
@@ -7,7 +8,6 @@ import { createHostCache } from '../../features/codeStyle/cache/hostCache';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { CancellationTokenSource } from 'vscode';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
@@ -95,7 +95,7 @@ suite('Code Style #53: состав и связи', () => {
 				return [];
 			},
 		}));
-		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider),
+		const { pairs } = await callbackEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider),
 			rules, { broad: effective, single: effective }, token, () => 0);
 		for (const pair of pairs) {
 			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
@@ -117,7 +117,7 @@ suite('Code Style #53: состав и связи', () => {
 				return [];
 			},
 		}));
-		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider),
+		const { pairs } = await callbackEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider),
 			rules, { first: effective, other: effective }, token, () => 0);
 		for (const pair of pairs) {
 			assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
@@ -211,7 +211,7 @@ suite('Code Style #53: состав и связи', () => {
 		} finally { session.disconnect(); }
 	});
 
-	test('Независимый потребитель в Host и Worker, оба порядка слоёв и выборок', async function () {
+	test('Независимый потребитель на локальном стенде и в Worker, оба порядка слоёв и выборок', async function () {
 		this.timeout(30_000);
 		const path = fixturePath('codeStyle', 'issue53-composition.cjs');
 		const script = createRequire(__filename)(path) as RuleDefinition;
@@ -234,7 +234,7 @@ suite('Code Style #53: состав и связи', () => {
 						type: { types: ['xs:decimal'] }, propertyStates: { type: 'Extended' } }], tabularSections: [table,
 						{ name: 'Document', objectBelonging: 'Adopted', attributes: [attribute('Posting')] }] }, layer);
 				}
-				const engine = new CodeStyleEngine();
+				const engine = callbackEngine();
 				const run = (worker: boolean) => engine.checkTarget(e.project, e.target, new BslSourceProvider(provider), [script],
 					{ [id]: { ...effective, options: { reverse } } }, token, () => 0, undefined, undefined,
 					worker ? { runId: 'issue53-' + reverse, bindings, pool, dispatch: (_token, start) => start() } : undefined);
@@ -407,7 +407,7 @@ suite('Code Style #53: состав и связи', () => {
 			assert.ok(result.status === 'ready' && result.complete);
 			return [];
 		} }));
-		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
+		const { pairs } = await callbackEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
 			{ first: effective, retry: effective }, token, () => 0);
 		assert.match(pairs[0].error?.message ?? '', /Temporary failure/u);
 		assert.deepEqual([attempts, pairs[1].status, pairs[1].dependencies.some(dep => dep.uri === canonicalFileUri(doc.uri))], [2, 'completed', true]);
@@ -524,7 +524,7 @@ suite('Code Style #53: состав и связи', () => {
 				return [];
 			},
 		}));
-		const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
+		const { pairs } = await callbackEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
 			{ composed: effective, local: effective, narrow: effective }, token, () => 0);
 		const expected = [[base, layer, other], [base], [base, layer, first]];
 		assert.deepEqual(pairs.map(pair => pair.status), ['completed', 'completed', 'completed']);
@@ -554,7 +554,7 @@ suite('Code Style #53: состав и связи', () => {
 				return [];
 			} }));
 			try {
-				const { pairs } = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
+				const { pairs } = await callbackEngine().checkTarget(e.project, e.target, new BslSourceProvider(provider), scripts,
 					{ first: effective, second: effective }, token, () => 0, id => id === 'first' ? first.token : token);
 				assert.deepEqual(pairs.map(pair => pair.status), [cancel ? 'cancelled' : 'error', 'completed']);
 				assert.equal(attempts, cancel ? 1 : 2);

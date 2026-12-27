@@ -5,6 +5,10 @@ src/**
 
 # Конфигурация разработки
 .agents/skills/**
+.codex/config.toml
+AGENTS.md
+out/codeStyle/issue51-worker.js
+out/codeStyle/data.js
 .vscode/**
 .vscode-test/**
 .gitignore

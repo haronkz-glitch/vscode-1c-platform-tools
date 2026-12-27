@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -5,7 +6,6 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import { serialize } from 'node:v8';
 import type { Worker } from 'node:worker_threads';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import type { RuleBinding } from '../../features/codeStyle/core/requests/targetData';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { dbObjectAnyRefTypeRule } from '../../features/codeStyle/rules/metadata/db-object-anyref-type.check';
@@ -35,7 +35,7 @@ function settingsFor(rules: readonly RuleDefinition[]) {
 }
 
 suite('Code Style #50: миграция', () => {
-	test('M3: одинаковые цели, правила и настройки на Designer в Host и Worker', async function () {
+	test('M3: одинаковые цели, правила и настройки на Designer на локальном стенде и в Worker', async function () {
 		const jar = process.env.MD_SPARROW_JAR;
 		if (!jar) { this.skip(); }
 		this.timeout(120_000);
@@ -63,7 +63,7 @@ suite('Code Style #50: миграция', () => {
 			const file = await bslTarget(e);
 			await pool.start();
 			const metaRules = [dbObjectAnyRefTypeRule, dbObjectRefNonRefTypeRule];
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			let sequence = 0;
 			for (const { mode, rules } of batches) {
 				let hostPairs: unknown;

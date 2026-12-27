@@ -1,3 +1,5 @@
+import * as hostCache from '../../features/codeStyle/cache/hostCache';
+import { callbackEngine } from './callbackEngine';
 import * as flowSelection from '../../features/codeStyle/ruleApi/bslFlowSelection';
 import * as flowApi from '../../features/codeStyle/ruleApi/targetBslFlow';
 import * as flowIndexApi from '../../features/codeStyle/analysis/bsl/flowIndex';
@@ -158,7 +160,7 @@ suite('Code Style: общий контекст BSL', () => {
 				targetBslLayout: (...args: Parameters<typeof layoutApi.targetBslLayout>) => layoutBoundary.targetBslLayout(...args),
 			},
 			'../ruleApi/targetNamingAnalysis': { ...namingAnalysis,
-				requiresWorker: (host: boolean) => computeLayout ? host : namingAnalysis.requiresWorker(host) }, '../analysis/forms/assignmentSelection': assignmentSelection,
+				requiresWorker: () => !computeLayout && namingAnalysis.requiresWorker() }, '../analysis/forms/assignmentSelection': assignmentSelection,
 			'../analysis/forms/selection': selection,
 			'../analysis/forms/formSelection': formSelection,
 			'../analysis/forms/analyzeForm': analyzeForm,
@@ -186,6 +188,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return path;
 		});
 		const targetSources = await loadSubject<typeof sources>('execution/targetSources.ts', {
+			'../cache/hostCache': hostCache,
 			'../analysis/forms/platformFormContext': platformFormContext,
 			'../analysis/forms/formSelection': formSelection,
 			'../core/sourcePlatform': { sourcePlatform },
@@ -219,7 +222,7 @@ suite('Code Style: общий контекст BSL', () => {
 			'../core/sourceVersion': versions, '../core/sourceError': errors, './targetRunner': targetRunner,
 			'./targetSources': targetSources, '../core/stableIdentity': identity, '../sources/project/projectSource': projects,
 		});
-		engine = new subject.CodeStyleEngine();
+		engine = callbackEngine(new subject.CodeStyleEngine(), targetRunner.runTarget);
 	});
 	teardown(async () => { await e.cleanup(); });
 	const run = (rules: RuleDefinition[], cancellationForRule = (_id: string) => token) =>
@@ -745,7 +748,7 @@ suite('Code Style: общий контекст BSL', () => {
 	});
 
 	test('#111 A2: actual Host rejects work without I/O, invalid selections and unsupported source cannot execute', async () => {
-		const refs = (['host','builtin'] as const).map(kind => ({kind,id:kind,definitionRevision:1,settings:effective}));
+		const refs = (['module','builtin'] as const).map(kind => ({kind,id:kind,definitionRevision:1,settings:effective}));
 		const data = {project:e.project,target:e.target,targetUri:e.target.uri,sourceVersion:'v1',prefetched:{}};
 		const noRead = async (): Promise<never> => assert.fail('worker-only guard must precede reading');
 		const pairs = await targetRunner.runTarget(data,refs,r => rule(r.id,{check:async ctx => {
@@ -922,7 +925,7 @@ suite('Code Style: общий контекст BSL', () => {
 	test('#109 A6: Host/main thread, unsupported source and invalid selections do not read files', async () => {
 		const data = {project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: 'v', prefetched: {}};
 		const noRead = async (): Promise<never> => assert.fail('layout guard must precede reads');
-		const refs = (['host', 'builtin'] as const).map(kind => ({kind, id: kind, definitionRevision: 1, settings: effective}));
+		const refs = (['module', 'builtin'] as const).map(kind => ({kind, id: kind, definitionRevision: 1, settings: effective}));
 		const pairs = await targetRunner.runTarget(data, refs, ref => rule(ref.id, {check: async ctx => {
 			const skipped = await ctx.analyzeBslLayout({section:'blocks'});
 			assert.deepEqual(skipped, {status:'skipped', section:'blocks', reason:'worker-required'});
@@ -969,7 +972,7 @@ suite('Code Style: общий контекст BSL', () => {
 
 	test('ID-038-05-0001: обращение к общему анализу отмечает вход у каждого правила', async () => {
 		const data = { project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: '1', prefetched: {} };
-		const rules = ['a', 'b', 'descriptor'].map(id => ({ id, definitionRevision: 1, kind: 'host' as const, settings: effective }));
+		const rules = ['a', 'b', 'descriptor'].map(id => ({ id, definitionRevision: 1, settings: effective }));
 		const pairs = await targetRunner.runTarget(data, rules, ({ id }) => rule(id, { check: async ctx => {
 			if (id !== 'descriptor') { await ctx.analyzeBsl(); }
 			return [];
@@ -1011,7 +1014,7 @@ suite('Code Style: общий контекст BSL', () => {
 		const external = { ...good.location, uri: 'file:///external.bsl' };
 		const bad = { ...good.location, uri: 'https://invalid' };
 		const data = { project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: '1', prefetched: {} };
-		const [pair] = await targetRunner.runTarget(data, [{ id: 'bad-uri', definitionRevision: 1, kind: 'host', settings: effective }],
+		const [pair] = await targetRunner.runTarget(data, [{ id: 'bad-uri', definitionRevision: 1, settings: effective }],
 			({ id }) => rule(id, { check: () => [{ ...good, relatedLocations: [external, bad] }] }),
 			token, () => token, async () => assert.fail('Источник не должен вызываться'));
 		assert.equal(pair.error?.message, 'Правило вернуло некорректный файловый URI.');
@@ -1058,7 +1061,7 @@ suite('Code Style: общий контекст BSL', () => {
 			return raw;
 		} });
 		const data = { project: e.project, target: e.target, targetUri: e.target.uri, sourceVersion: '1', prefetched: {} };
-		const [pair] = await targetRunner.runTarget(data, [{ id: 'binding', definitionRevision: 1, kind: 'host', settings: effective }],
+		const [pair] = await targetRunner.runTarget(data, [{ id: 'binding', definitionRevision: 1, settings: effective }],
 			() => definition, token, () => token, async () => assert.fail());
 		assert.equal(pair.status, 'completed');
 		assert.equal(reads, 4);
@@ -1215,7 +1218,7 @@ suite('Code Style: общий контекст BSL', () => {
 			onCancellationRequested: token.onCancellationRequested,
 			get isCancellationRequested() { return cancelling && ++checks === 2; },
 		};
-		const [pair] = await targetRunner.runTarget(data, [{ id: 'groups', definitionRevision: 1, kind: 'host', settings: effective }],
+		const [pair] = await targetRunner.runTarget(data, [{ id: 'groups', definitionRevision: 1, settings: effective }],
 			() => rule('groups', { requires: ['analyzeQuerySemantics', 'unwrapQueryGroups'], check: async ctx => {
 				const { unwrapQueryGroups } = ctx;
 				assert.equal(unwrapQueryGroups(undefined), undefined);

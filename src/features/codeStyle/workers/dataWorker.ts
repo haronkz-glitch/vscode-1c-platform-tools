@@ -208,8 +208,6 @@ export function serveData() {
 				return result;
 			}
 			case 'prepare': return open(msg.operation).prepare(msg, rules, payload => dispatcher.postMessage(payload));
-			case 'hostRead': return (sessions.get(msg.operation.operationId) ?? open(msg.operation)).request(msg.ruleId, msg.request);
-			case 'hostFinish': return sessions.get(msg.operationId)?.finish(msg.pairs);
 		}
 	}
 

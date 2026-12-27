@@ -1,7 +1,7 @@
+import { callbackEngine } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -51,7 +51,7 @@ suite('Code Style #53: регистратор в составе исходник
 				const provider = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root));
 				const bsl = new BslSourceProvider(provider, provider.queryMetadata);
 				const { targets: [target] } = await bsl.enumerate(project, { files: [fileUri(module)] }, token);
-				const engine = new CodeStyleEngine();
+				const engine = callbackEngine();
 				const role = (await provider.enumerate(project, {}, token)).targets.find(item => item.objectType === 'Role' && item.name === 'Test');
 				assert.ok(role);
 				const files = [fixturePath('codeStyle', 'issue53-recorder.cjs'),

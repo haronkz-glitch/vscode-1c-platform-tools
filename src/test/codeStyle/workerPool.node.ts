@@ -24,6 +24,7 @@ import { KnownBatch } from '../../features/codeStyle/core/requests/knownBatch';
 import { validRequest } from '../../features/codeStyle/workers/workerProtocol';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { checkCancellation } from '../../features/codeStyle/core/sourceError';
 import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
 import { sourceRoots } from '../../features/codeStyle/sources/project/sourcePaths';
 import type { ExecuteTarget, KnownBatchResult, KnownReadValue, SourceValue, WorkerResult } from '../../features/codeStyle/core/requests/targetData';
@@ -37,7 +38,7 @@ import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ru
 import { queryTableFixture } from './virtualTableFiltersFixture';
 import { items, partnerRef, partners, queryModule, readSchema } from './queryNameFixture';
 import { resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
-import { createCache } from '../../features/codeStyle/cache/cache';
+import { createConfigurationCache } from '../../features/codeStyle/execution/targetSources';
 
 const workerEntry = process.env.CODE_STYLE_NODE_TEST_WORKER ?? path.resolve(__dirname, '../../codeStyle/worker.js');
 const fixture = path.resolve(__dirname, '../../../src/test/fixtures/codeStyle/worker-probe.cjs');
@@ -400,7 +401,7 @@ for (const assigned of [false, true]) {
 			generation: (key: string) => generations.get(key) ?? 0
 		} as unknown as TargetInputs;
 		const prepared: Prepared = { operationId: 1, targetKey: target.targetKey, rules: rules.map(allowed),
-			excluded: [], sourceVersion: '1', host: false, prefetched: [],
+			excluded: [], sourceVersion: '1', prefetched: [],
 			files: [
 				{ uri: targetUri, version: '1', generation: 0, ruleIds: rules.map(rule => rule.id) },
 				{ uri: dependency, version: '1', generation: 0, ruleIds: [ref.id] },
@@ -411,7 +412,7 @@ for (const assigned of [false, true]) {
 		} as unknown as DataClient;
 		const op = new DataOperation(client, task.project, target, 1, task.runId, facts, rules.map(allowed), never, () => never);
 		t.after(() => op.dispose());
-		await op.prepare(rules, []);
+		await op.prepare(rules);
 		if (assigned) { Atomics.store(op.gate!, 0, ISSUED); }
 		generations.set(dependency, 1);
 		op.revoke(dependency);
@@ -733,7 +734,7 @@ async function checkLostAssignment(t: TestContext, failure: string) {
 	assert.equal(pool['pending'].size, 0);
 }
 
-test('ID-039-06-0002: standalone author template uses each project’s UTF-16 limit in Worker and Host', { timeout: 10_000 }, async t => {
+test('ID-039-06-0002: standalone author template uses each project’s UTF-16 limit in Worker', { timeout: 10_000 }, async t => {
 	const pool = open(t, 1);
 	await pool.start();
 	const file = path.join(await tempDir(t), 'template.js');
@@ -748,7 +749,6 @@ test('ID-039-06-0002: standalone author template uses each project’s UTF-16 li
 	assert.deepEqual([limit?.type, limit?.default, limit?.min, limit?.integer], ['number', 80, 1, true]);
 	const text = 'Текст = "// это строковый литерал";\n//😀\n//😀а\n//😀аб';
 	const workerRule = { ...ref, id: rule.id, path: file, fingerprint: fingerprint(file) };
-	const results = [];
 	for (const [key, maxLength, expected] of [['first', 4, [2, 3]], ['second', 6, []]] as const) {
 		const project = { ...task.project, key, root: path.join(task.project.root, key) };
 		const targetUri = pathToFileURL(path.join(project.root, 'Module.bsl')).href;
@@ -763,16 +763,6 @@ test('ID-039-06-0002: standalone author template uses each project’s UTF-16 li
 		assert.deepEqual(pair.issues.map(issue => issue.location.range), expected.map(line => ({
 			start: { line, character: 0 }, end: { line, character: text.split('\n')[line].length },
 		})));
-		results.push({ assignment, pair });
-	}
-	await fs.appendFile(file, "\nmodule.exports.execution = 'host';");
-	delete require.cache[moduleId];
-	const host = exportedRule(require(file));
-	assert.equal(host.execution, 'host');
-	for (const { assignment, pair } of results) {
-		const [result] = await runTarget(assignment, [{ ...assignment.rules[0], kind: 'host' }],
-			() => host.rule, never, () => never, unexpectedSource);
-		assert.deepEqual(result, pair);
 	}
 });
 
@@ -782,6 +772,7 @@ test('ID-039-02-0001: Worker validates each new revision before check and contin
 	const file = path.join(await tempDir(t), 'validation.cjs');
 	let definitionRevision = 0;
 	for (const [patch, reason] of [
+		["execution: 'host'", 'execution'],
 		['apiVersion: 1', 'apiVersion'], ["minPlatformToolsVersion: '9007199254740991.0.0'", PLATFORM_TOOLS_VERSION],
 		["requires: ['constructor']", 'constructor'], ["requires: ['read', 'read']", 'read'],
 		['requires: [,]', 'requires'], ["requires: ['missing']", 'missing'],
@@ -826,11 +817,10 @@ test('ID-042-11-0001: invalidation waits for the active check and never removes 
 	assert.equal((await next()).pairs[0].issues[0].message, '2');
 });
 
-test('one loaded block-blank-lines module uses each project’s effective threshold in Worker and Host', { timeout: 10_000 }, async t => {
+test('one loaded block-blank-lines module uses each project’s effective threshold in Worker', { timeout: 10_000 }, async t => {
 	const pool = open(t, 1);
 	await pool.start();
 	const script = path.resolve(__dirname, '../../../user-rules/block-blank-lines.js');
-	const host = exportedRule(require(script));
 	const rule = { ...ref, id: 'block-blank-lines', path: script, fingerprint: fingerprint(script) };
 	const text = ['Procedure Example()', '    A();', '    B();', '    C();', 'EndProcedure'].join('\n');
 	for (const [key, maxCompactLines, expectedIssues] of [['first', 2, 2], ['second', 10, 0]] as const) {
@@ -849,10 +839,33 @@ test('one loaded block-blank-lines module uses each project’s effective thresh
 		assert.equal(pair.settingsRevision, key);
 		assert.equal(pair.issues.length, expectedIssues);
 		for (const issue of pair.issues) { assert.match(issue.message, /порог — 2\./u); }
-		const [result] = await runTarget(assignment, [{ ...assignment.rules[0], kind: 'host' }],
-			() => host.rule, never, () => never, unexpectedSource);
-		assert.deepEqual(result, pair);
 	}
+});
+
+test('DataSession keeps a shared metadata snapshot when the first rule is cancelled', async t => {
+	const flags = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
+	const root = task.project.root;
+	const configuration = { dir: root, format: 'designer' as const, name: 'Test', isExtension: false };
+	const project = { ...task.project, layout: { ...task.project.layout, configuration } };
+	t.mock.method(sourcePlatform, 'directories', () => new Set<string>());
+	const target = { ...task.target, sourceKind: 'metadata' as const, sourceRoot: root,
+		sourceKey: sourceRoots(project)[0].key, uri: pathToFileURL(path.join(root, 'Configuration.xml')).href };
+	const result = { kind: target.sourceKind, uri: target.uri, version: '1' };
+	let reads = 0;
+	const data = new DataSession({ operationId: 1, flags: flags.buffer, indices: [1, 2], runId: task.runId,
+		projectKey: task.project.key, target, rules: ['a', 'b'].map(id => allowed({ ...ref, id })) },
+	project, { async read(_project, _target, token) {
+		reads++;
+		Atomics.store(flags, 1, 1);
+		checkCancellation(token);
+		return result;
+	} }, createConfigurationCache(), () => 0, async () => {});
+	t.after(() => data.dispose());
+	const first = assert.rejects(data.request('a', { kind: 'readTarget' }), { code: 'cancelled' });
+	const second = data.request('b', { kind: 'readTarget' });
+	const [, value] = await Promise.all([first, second]);
+	assert.equal(value, result);
+	assert.equal(reads, 1);
 });
 
 for (const count of [1, 4, 6]) {
@@ -1017,6 +1030,38 @@ else { parentPort.on('message', () => {}); }`);
 	await waitForCount(lock, 1);
 	await Promise.all([pool.dispose(), starting, executing]);
 	assert.throws(() => pool.restoreAndCountAvailable(), { code: 'workerUnavailable' });
+});
+
+test('Worker retries a shared configuration read only after the first consumer is cancelled', async t => {
+	const pool = open(t, 1);
+	await pool.start();
+	const dir = await tempDir(t);
+	const rules = await Promise.all(['a', 'b'].map(async id => {
+		const file = path.join(dir, id + '.cjs');
+		await fs.writeFile(file, `module.exports = { ...require(${JSON.stringify(fixture)}), id: '${id}',
+			requires: ['readConfiguration'], async check(ctx) {
+				require('node:assert/strict').deepEqual(await ctx.readConfiguration(), { usePurposes: [] });
+				return [];
+			} };`);
+		return { ...ref, id, path: file, fingerprint: fingerprint(file) };
+	}));
+	for (const code of ['cancelled', 'sourceReadFailed']) {
+		const first = cancellation();
+		const requests: string[] = [];
+		const { pairs } = await pool.execute({ ...task, target: { ...task.target, sourceKind: 'metadata' }, rules },
+			never, id => id === 'a' ? first.token : never, async (id, request) => {
+				assert.equal(request.kind, 'readConfiguration');
+				requests.push(id);
+				if (id === 'a') {
+					if (code === 'cancelled') { first.cancel(); }
+					throw Object.assign(new Error(code), { code });
+				}
+				return { usePurposes: [] };
+			});
+		assert.deepEqual(requests, code === 'cancelled' ? ['a', 'b'] : ['a']);
+		assert.deepEqual(pairs.map(pair => [pair.ruleId, pair.status]), code === 'cancelled'
+			? [['a', 'cancelled'], ['b', 'completed']] : [['a', 'error'], ['b', 'error']]);
+	}
 });
 
 test('a rule observes synchronous cancellation and one-shot events while its neighbor completes', { timeout: 15_000 }, async t => {
@@ -1241,7 +1286,7 @@ test('#92 A3: SELECT sends two known root types directly to Data in one request'
 				if (reverse && field.name === keys[1]) { setImmediate(release); }
 				return { status: 'ready', type, complete: type.complete };
 			}
-		}, createCache(), () => 0, async () => {});
+		}, createConfigurationCache(), () => 0, async () => {});
 		t.after(() => data.dispose());
 		return data;
 	};

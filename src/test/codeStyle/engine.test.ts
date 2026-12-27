@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import { sourceCalls } from './sourceCalls';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { canonicalFileUri, stableIssueId } from '../../features/codeStyle/core/identity';
@@ -17,7 +18,7 @@ suite('Code Style: движок', () => {
 	teardown(async () => { await e.cleanup(); });
 	const run = (rules: RuleDefinition[], provider: SourceProvider = new BslSourceProvider(), cancellation = token,
 		runtime?: WorkerExecution, ruleToken = (_id: string) => cancellation) =>
-		new CodeStyleEngine().checkTarget(e.project, e.target, provider, rules,
+		callbackEngine().checkTarget(e.project, e.target, provider, rules,
 			Object.fromEntries(rules.map(r => [r.id, { ...effective, area: r.area, category: r.category }])), cancellation, () => 0,
 			ruleToken, createConfigurationCache(), runtime);
 	const worker = (rules: RuleDefinition[], execute: WorkerExecution['pool']['execute'],
@@ -47,11 +48,33 @@ suite('Code Style: движок', () => {
 		}
 	});
 
+	test('#94: отсутствие Worker или привязки не запускает check на Host', async () => {
+		let checks = 0;
+		const rules = ['a', 'b'].map(id => rule(id, { check() { checks++; return []; } }));
+		let dispatches = 0;
+		const mixed = worker(rules.slice(0, 1), async task => {
+			dispatches++;
+			assert.deepStrictEqual(task.rules.map(r => r.id), ['a']);
+			return { pairs: [completed(task, task.rules[0], [])] };
+		});
+		const failed = worker(rules, async () => { throw new Error('Worker unavailable'); });
+		for (const runtime of [undefined, mixed, failed]) {
+			const result = await new CodeStyleEngine().checkTarget(e.project, e.target, new BslSourceProvider(), rules,
+				{ a: effective, b: effective }, token, () => 0, undefined, undefined, runtime);
+			assert.deepStrictEqual(result.pairs.map(pair => [pair.ruleId, pair.status, pair.error?.code]).sort(), [
+				runtime === mixed ? ['a', 'completed', undefined] : ['a', 'error', 'workerFailed'],
+				['b', 'error', 'workerFailed'],
+			]);
+		}
+		assert.strictEqual(dispatches, 1);
+		assert.strictEqual(checks, 0);
+	});
+
 	test('Прямой BSL-ввод включается только для Worker и поставщика с выданным планом', async () => {
 		const original = new BslSourceProvider();
 		const plan = original.prepareWorkerBslRead(e.project, e.target);
 		const reading = { check: async (ctx: Parameters<RuleDefinition['check']>[0]) => { await ctx.read(); return []; } };
-		for (const route of ['direct', 'lazy', 'host', 'mixed', 'missing-method', 'missing-plan', 'invalid-plan']) {
+		for (const route of ['direct', 'lazy', 'missing-method', 'missing-plan', 'invalid-plan']) {
 			let reads = 0, plans = 0, executions = 0;
 			const provider: SourceProvider = {
 				kind: 'bsl', enumerate: original.enumerate.bind(original),
@@ -65,8 +88,7 @@ suite('Code Style: движок', () => {
 				},
 			};
 			const rules = [rule('a', route === 'lazy' ? reading : { ...reading, prefetch: ['target'] })];
-			if (route === 'mixed') { rules.push(rule('b', reading)); }
-			const runtime = worker(rules.slice(0, 1), async (task, _token, _ruleToken, source) => {
+			const runtime = worker(rules, async (task, _token, _ruleToken, source) => {
 				executions++;
 				if (route === 'missing-method' || route === 'missing-plan') {
 					assert.strictEqual(task.bslInput, undefined);
@@ -81,12 +103,11 @@ suite('Code Style: движок', () => {
 				return { pairs: task.rules.map(ref => completed(task, ref, ['target'])),
 					bslRead: { state: 'read', uri: task.target.uri, version: task.sourceVersion } };
 			});
-			const result = await run(rules, provider, token, route === 'host' ? undefined : runtime);
+			const result = await run(rules, provider, token, runtime);
 			const direct = route === 'direct' || route === 'lazy';
-			const host = route === 'host' || route === 'mixed';
-			assert.strictEqual(plans, host || route === 'missing-method' ? 0 : 1, route);
+			assert.strictEqual(plans, route === 'missing-method' ? 0 : 1, route);
 			assert.strictEqual(reads, direct || route === 'invalid-plan' ? 0 : 1, route);
-			assert.strictEqual(executions, host || route === 'invalid-plan' ? 0 : 1, route);
+			assert.strictEqual(executions, route === 'invalid-plan' ? 0 : 1, route);
 			assert.deepStrictEqual(result.pairs.map(pair => pair.error?.code),
 				rules.map(() => route === 'invalid-plan' ? 'workerFailed' : undefined), route);
 			assert.deepStrictEqual(result.pairs.map(pair => pair.status),
@@ -336,7 +357,7 @@ suite('Code Style: движок', () => {
 		assert.equal(pairs[0].status, 'completed', pairs[0].error?.message ?? 'BSL');
 	});
 
-	test('API 2: методы Host совпадают со списком requires', async () => {
+	test('API 2: методы контекста совпадают со списком requires', async () => {
 		const { pairs } = await run([rule('all', { requires: RULE_CONTEXT_METHODS, check: ctx => {
 			const functions = Object.entries(ctx).filter(([, value]) => typeof value === 'function').map(([key]) => key);
 			assert.ok(Object.isFrozen(ctx.metadata));
@@ -353,7 +374,7 @@ suite('Code Style: движок', () => {
 	});
 
 	for (const phase of ['before', 'loop', 'await', 'target']) {
-		test('API 2: Host отменяет проверку без частичных замечаний, этап ' + phase, async () => {
+		test('API 2: контекст отменяет проверку без частичных замечаний, этап ' + phase, async () => {
 			const source = new vscode.CancellationTokenSource();
 			const entered: string[] = [];
 			try {

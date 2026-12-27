@@ -11,7 +11,7 @@ export async function readFormFixtureJson(jar: string, op: string, params: objec
 	try {
 		const file = path.join(dir, 'params.json');
 		await fs.writeFile(file, JSON.stringify({ op, ...params }));
-		const { stdout } = await exec(process.env.MD_SPARROW_JAVA || 'java', [...jvm, '-jar', jar, 'read-json', '--params', file]);
+		const { stdout } = await exec(process.env.MD_SPARROW_JAVA || 'java', ['-Dstdout.encoding=UTF-8', ...jvm, '-jar', jar, 'read-json', '--params', file]);
 		return JSON.parse(stdout);
 	} finally { await fs.rm(dir, { recursive: true, force: true }); }
 }

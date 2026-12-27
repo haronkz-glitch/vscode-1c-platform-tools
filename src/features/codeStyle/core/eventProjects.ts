@@ -62,19 +62,21 @@ function layoutSignature({ project, paths, bindings, layoutOptions }: Pick<Known
 		project.candidate, layoutOptions, [...bindings.owners]]);
 }
 
-function affectedLayoutSources(old: KnownProject, next: KnownProject): readonly string[] | undefined {
+function entriesBySource(roots: readonly SourceRef[]) {
+	return new Map(roots.map(root => [root.key, projectKeyOf(root.entry)]));
+}
+
+function affectedLayoutSources(old: KnownProject, next: KnownProject,
+	previous: ReadonlyMap<string, string>, current: ReadonlyMap<string, string>): readonly string[] | undefined {
 	if (old.layoutOptions !== next.layoutOptions || old.project.candidate !== next.project.candidate) { return undefined; }
-	const before = old.paths.roots, after = next.paths.roots;
-	const matching = (root: SourceRef, others: readonly SourceRef[]) => others.some(other =>
-		root.key === other.key && projectKeyOf(root.entry) === projectKeyOf(other.entry));
-	const boundsBefore = old.project.excludedRoots.map(projectKeyOf), boundsAfter = next.project.excludedRoots.map(projectKeyOf);
-	const changedPaths = [
-		...before.filter(root => !matching(root, after)).map(root => root.root),
-		...after.filter(root => !matching(root, before)).map(root => root.root),
-		...boundsBefore.filter(root => !boundsAfter.includes(root)),
-		...boundsAfter.filter(root => !boundsBefore.includes(root)),
-	];
-	return [...new Set([...before, ...after].filter(source =>
+	const sources = [...old.paths.roots, ...next.paths.roots];
+	const changed = (root: SourceRef) => previous.get(root.key) !== current.get(root.key);
+	const changedPaths = sources.filter(changed).map(root => root.root);
+	const boundsBefore = new Set(old.project.excludedRoots.map(projectKeyOf));
+	const boundsAfter = new Set(next.project.excludedRoots.map(projectKeyOf));
+	for (const root of boundsBefore) { if (!boundsAfter.has(root)) { changedPaths.push(root); } }
+	for (const root of boundsAfter) { if (!boundsBefore.has(root)) { changedPaths.push(root); } }
+	return [...new Set(sources.filter(source =>
 		changedPaths.some(path => sameOrUnder(path, source.root) || sameOrUnder(source.root, path))).map(source => source.key))];
 }
 
@@ -394,9 +396,9 @@ export class EventProjects implements vscode.Disposable {
 		const previous = old ? [...old.paths.roots, ...old.unconfirmed] : [];
 		const sameLayout = old?.signature === signature;
 		if (old && (!complete || (sameLayout && !old.unconfirmed.length && !this.projectErrors.has(project.key)))) { return; }
-		const currentKeys = new Set(sources.map(source => source.key));
-		const currentEntries = new Set(sources.map(source => projectKeyOf(source.entry)));
-		const missing = previous.filter(source => !currentKeys.has(source.key) && !currentEntries.has(projectKeyOf(source.entry)) &&
+		const currentByKey = entriesBySource(sources);
+		const currentEntries = new Set(currentByKey.values());
+		const missing = previous.filter(source => !currentByKey.has(source.key) && !currentEntries.has(projectKeyOf(source.entry)) &&
 			!paths.isExcludedRoot(projectKeyOf(source.root)));
 		const uncertain = await Promise.all(missing.map(markerMayExist));
 		if (!current()) { return; }
@@ -411,7 +413,8 @@ export class EventProjects implements vscode.Disposable {
 				error.path && !paths.isExcludedRoot(projectKeyOf(error.path)) && !paths.excludedDirectory(error.path) &&
 				!sources.some(source => sameOrUnder(source.root, error.path!)))),
 			kinds: [], settings: state.settings };
-		const affectedSources = old && affectedLayoutSources(old, known);
+		const previousByKey = entriesBySource(old?.paths.roots ?? []);
+		const affectedSources = old && affectedLayoutSources(old, known, previousByKey, currentByKey);
 		this.known.set(project.key, known);
 		this.explicit.delete(project.key);
 		this.modes?.configure(project, state, false, !!old, paths);
@@ -420,12 +423,14 @@ export class EventProjects implements vscode.Disposable {
 		if (old) {
 			const rebound = changedBindings(paths, old.bindings, bindings);
 			// Новый источник ещё не мог попасть в зависимости прежнего снимка.
-			const reordered = sources.filter(source => old.paths.roots.some(root => root.key === source.key)).map(root => root.key);
-			const previousOrder = old.paths.roots.filter(root => reordered.includes(root.key)).map(root => root.key);
-			const added = sources.filter(source => (source.kind === 'extension' || source.kind === 'configuration') &&
-				!old.paths.roots.some(root => root.key === source.key));
+			const commonOrder = [...currentByKey.keys()].filter(key => previousByKey.has(key));
+			const addedFormats = new Set(sources.filter(source => (source.kind === 'extension' || source.kind === 'configuration') &&
+				!previousByKey.has(source.key)).map(source => source.format));
+			let index = 0;
 			for (const root of old.paths.roots) {
-				if (rebound.has(root.key) || reordered.indexOf(root.key) !== previousOrder.indexOf(root.key) || (root.kind === 'configuration' || root.kind === 'extension') && added.some(source => source.format === root.format)) {
+				const moved = currentByKey.has(root.key) && commonOrder[index++] !== root.key;
+				if (rebound.has(root.key) || moved ||
+					(root.kind === 'configuration' || root.kind === 'extension') && addedFormats.has(root.format)) {
 					this.store.invalidateInventory(vscode.Uri.file(root.entry).toString());
 				}
 			}

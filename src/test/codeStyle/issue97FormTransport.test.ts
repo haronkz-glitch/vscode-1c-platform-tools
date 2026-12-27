@@ -111,7 +111,7 @@ suite('Task 97: реальные DataSession, Compute runner и Store (Java на
                 try {
                     const calls:string[] = []; counters.push(calls);
                     let dispatched: Payload | undefined;
-                    const prepared = await data.prepare({type:'prepare',operation,refs,hostIndices:[]},loader,p=>{dispatched=structuredClone(p);});
+                    const prepared = await data.prepare({type:'prepare',operation,refs},loader,p=>{dispatched=structuredClone(p);});
                     assert.deepEqual(prepared.excluded, []);
                     assert.deepEqual(prepared.prefetched, []);
                     assert.ok(dispatched, 'form task must be delivered without prefetch');
@@ -274,7 +274,7 @@ suite('Task 97: реальный MD-Sparrow на пути Data', () => {
 				const session = new DataSession(operation, e.project, provider, configurations, () => 0, async () => {});
 				try {
 					let payload: Payload | undefined;
-					const prepared = await session.prepare({ type: 'prepare', operation, refs, hostIndices: [] }, loader, value => {
+					const prepared = await session.prepare({ type: 'prepare', operation, refs }, loader, value => {
 						payload = structuredClone(value);
 					});
 					assert.deepEqual(prepared.excluded, []);

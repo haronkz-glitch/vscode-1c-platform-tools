@@ -1,3 +1,4 @@
+import { callbackEngine } from './callbackEngine';
 import * as formPaths from '../../features/codeStyle/sources/forms/formPaths';
 import { TargetInputs, sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import * as layoutOwnership from '../../features/codeStyle/core/store/layoutOwnership';
@@ -19,7 +20,6 @@ import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { metadataRuntime, metadataWriter } from './roleRightsFormats';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
-import { CodeStyleEngine } from '../../features/codeStyle/execution/engine';
 import { withFacts, issuedTicket, deferred, environment, type Environment, rule, token, effective } from './helpers';
 import { CodeStyleEvents } from '../../features/codeStyle/core/events';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
@@ -419,7 +419,7 @@ suite('Code Style: события', () => {
 			const { store } = e;
 			const provider = new MetadataSourceProvider(createMockExtensionContext(e.root, e.root), key => store.inventoryRevision(key));
 			const bsl = new BslSourceProvider(provider, provider.queryMetadata);
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			events.dispose();
 			events = createEvents(rules, undefined, (project, source, revision, known) => provider.inventory.slice(project, source, revision, token, known));
 			await settle();
@@ -477,7 +477,7 @@ suite('Code Style: события', () => {
 			const file = await e.write('CommonModules/Second/Ext/Module.bsl');
 			const { targets } = await bsl.enumerate(project, { files: [e.target.uri, projects.fileUri(file)] }, token);
 			assert.strictEqual(targets.length, 2);
-			const engine = new CodeStyleEngine();
+			const engine = callbackEngine();
 			const definitions = ['test-a', 'test-b'].map(id => rule(id, { requires: ['metadata.list'], async check({ metadata }) {
 				const result = await metadata.list('Document');
 				assert.ok(result.status === 'ready' && result.complete);
@@ -1030,7 +1030,7 @@ suite('Code Style: события', () => {
 			const inputs = new TargetInputs(project, target, uri => store.fileGeneration(uri), uri => store.retainInput(project.key, uri));
 			const docs = mock.getter(vscode.workspace, 'textDocuments', () => textDocuments);
 			try {
-				const { pairs } = await new CodeStyleEngine().checkTarget(project, target, new BslSourceProvider(), readers,
+				const { pairs } = await callbackEngine().checkTarget(project, target, new BslSourceProvider(), readers,
 					{ 'test-a': effective, 'test-b': effective }, token, inputs);
 				assert.deepStrictEqual(pairs.map(p => p.error?.code), ['dirtySource', 'dirtySource']);
 				const inputProof = inputs.proof(base);

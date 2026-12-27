@@ -24,7 +24,7 @@ export interface ModuleBinding {
 }
 type Revision = { readonly id: string; readonly definitionRevision: number };
 export type RuleRef = Revision & ({ readonly kind: 'builtin' } | ModuleBinding);
-export type RuleBinding = RuleRef | (Revision & { readonly kind: 'host' });
+export type RuleBinding = RuleRef | (Revision & { readonly kind: 'unbound' });
 
 type MembersRead = { kind: 'readMetadataMembers'; object: MetadataObjectRef; section?: string; selection?: MetadataMembersSelection;
 	knownNames?: true | readonly string[]; knownMembers?: readonly string[] };

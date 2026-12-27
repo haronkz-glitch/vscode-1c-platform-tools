@@ -87,8 +87,8 @@ export function validateRule(definition: unknown, path?: string): asserts defini
 	if (rule.showSuccessBadge !== undefined && typeof rule.showSuccessBadge !== 'boolean') {
 		invalid('showSuccessBadge', 'ожидается логическое значение');
 	}
-	if ('execution' in rule && !oneOf(['worker', 'host'], rule.execution)) {
-		invalid('execution', 'недопустимый режим исполнения, ожидается worker или host');
+	if ('execution' in rule && rule.execution !== 'worker') {
+		invalid('execution', 'укажите worker или удалите поле');
 	}
 	for (const field of ['check', 'supportsMetadataObjectType', 'supportsTarget', 'fix']) {
 		if ((field === 'check' || rule[field] !== undefined) && typeof rule[field] !== 'function') {

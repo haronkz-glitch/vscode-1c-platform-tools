@@ -4,7 +4,7 @@ import { isAdopted } from '../sources/metadata/isAdopted';
 import type { MetadataLeafTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSectionTreeItem } from '../../metadata/metadataTreeView';
 import { formatOfFile } from '../../../shared/objectPaths';
 import { deepestProject, onDidChangeProjects, projectsSnapshot } from '../../../shared/workspaceProjects';
-import { createWeakCache } from '../cache/cache';
+import { createCache, createWeakCache } from '../cache/cache';
 import { canonicalFileUri, projectKeyOf, sourceKeyOf, targetKeyOf } from '../core/identity';
 import { isStoredFieldCollection, storedFieldCollection, storedFieldTypeKey, tabularSectionPath } from '../core/metadata/metadataPropertyKeys';
 import type { SourceRef } from '../contracts/targets';
@@ -25,10 +25,16 @@ export interface PresentationTarget {
 
 type MetadataSource = Pick<SourceRef, 'root' | 'kind' | 'format'>;
 const targetSources = new WeakMap<PresentationTarget, MetadataSource>();
+const projectKeys = createWeakCache((snapshot: ReturnType<typeof projectsSnapshot>) => {
+	const roots = codeStyleProjectRoots(snapshot);
+	return createCache((root: string) => {
+		const project = deepestProject(roots, root);
+		return project && projectKeyOf(project.root);
+	});
+});
 
 function projectKeyForMetadataSource(root: string): string | undefined {
-	const project = deepestProject(codeStyleProjectRoots(projectsSnapshot()), root);
-	return project && projectKeyOf(project.root);
+	return projectKeys.getOrCompute(projectsSnapshot()).getOrCompute(root);
 }
 
 export function withMetadataSource<T extends PresentationTarget>(owner: PresentationTarget, target: T): T {
