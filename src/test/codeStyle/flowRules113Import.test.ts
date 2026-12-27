@@ -1,12 +1,14 @@
 import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
+import { movedTail, originalTail } from './commonBranchTailFixture';
 import { verifyMissingCapability, withWorkspaceImport, type MoveFolder } from './workspaceImportFixture';
 import { saveAndObserveBsl } from './bslBatchOperations';
 import { metadataRuntime, metadataWriter } from './roleRightsFormats';
 
 const a = 'bsp-repeated-attribute-reads', b = 'object-mutation-after-write', c = 'tail-if-early-return';
-const ids = [a, b, c];
+const d = 'common-branch-tail', ids = [a, b, c, d];
 const callers = [
 	'&НаСервере', 'Процедура ПроверитьСтрану()', 'Перем Страна, КодСтраны, ИмяСтраны;',
 	'Страна = Справочники.Страны.НайтиПоКоду("398");',
@@ -29,7 +31,8 @@ const onWrite = ['Процедура ПриЗаписи(Отказ)', 'Сохр�
 const tails = ['Функция Итог(Нужно)', 'Перем Результат;', 'Результат = 0;', 'Если Нужно Тогда',
 	'Результат = 1; СделатьА(); СделатьБ(); СделатьВ(); СделатьГ(); СделатьД();',
 	'КонецЕсли;', 'Возврат Результат;', 'КонецФункции',
-	'Процедура Пять(Нужно)', 'Если Нужно Тогда', 'А(); Б(); В(); Г(); Д();', 'КонецЕсли;', 'КонецПроцедуры'];
+	'Процедура Пять(Нужно)', 'Если Нужно Тогда', 'А(); Б(); В(); Г(); Д();', 'КонецЕсли;', 'КонецПроцедуры',
+	...originalTail.split('\n')];
 const single = 'ЗначениеРеквизитаОбъекта', batch = 'ЗначенияРеквизитовОбъекта';
 const provider = ['#Если НЕ МобильныйАвтономныйСервер Тогда',
 	'Функция '+batch+'(Ссылка, Знач Реквизиты, ВыбратьРазрешенные = Ложь, Знач КодЯзыка = Неопределено) Экспорт',
@@ -90,10 +93,16 @@ export async function verifyFlowImports(moveFolder: MoveFolder,format: Format) {
 			return data.items.map(i => {
 				const [file,lines,kind,anchor,severity] = i.ruleId===a ? [f.formFile,callers,'form','bspRepeated:','warning'] as const :
 					i.ruleId===b ? [f.objectFile,onWrite,'bsl','mutationAfterWrite:','error'] as const :
+					i.ruleId===d ? [f.tailFile,tails,'bsl','commonBranchTail:','warning'] as const :
 					[f.tailFile,tails,'bsl','tailIf:','warning'] as const;
 				assert.equal(i.file.split(path.sep).join('/').toLowerCase(),file.toLowerCase());
 				assert.equal(i.sourceKind,kind); assert.equal(data.rules[i.ruleId].severity,severity);
 				assert.ok(i.anchor.startsWith(anchor),i.anchor);
+				if (i.ruleId === d) {
+					const {start,end} = i.range;
+					assert.deepEqual(i.range, {start:{line:17,column:5},end:{line:18,column:21}});
+					return d + ':' + lines[start.line-1].slice(start.column-1) + '\n' + lines[end.line-1].slice(0,end.column-1);
+				}
 				assert.equal(i.range.start.line,i.range.end.line);
 				const name=lines[i.range.start.line-1].slice(i.range.start.column-1,i.range.end.column-1);
 				if(i.ruleId===a){ assert.match(i.message,/Код/u); assert.match(i.message,/Наименование/u); assert.ok(i.message.includes(batch)); }
@@ -103,20 +112,34 @@ export async function verifyFlowImports(moveFolder: MoveFolder,format: Format) {
 		};
 		const bs = jar ? ['СохраняемоеПоле','СохраняемоеПоле','Очистить','ИтогСтроки'].map(name=>b+':'+name) : [];
 		const as = jar ? [a+':'+single] : [];
-		assert.deepEqual(await rows(),[...as,...bs,c+':Если'].sort());
+		const common = d + ':ОбновитьИтоги();\n    ЗаписатьЖурнал()';
+		assert.deepEqual(await rows(),[...as,...bs,c+':Если',common].sort());
 		await current.updateRuleSettings(root,[{ruleId:c,patch:{options:{minimumOperators:7}}}]);
-		assert.deepEqual(await rows(),[...as,...bs].sort());
+		assert.deepEqual(await rows(),[...as,...bs,common].sort());
 		if (jar) {
 			// Change only the provider. The consumer's old warning must not survive (and B is independent).
 			await saveAndObserveBsl(current,vscode.Uri.file(path.join(root,f.providerFile)),
 				'\uFEFF'+provider.join('\n').replace(batch,'ДругаяФункция'));
-			assert.deepEqual(await rows(),bs.sort());
+			assert.deepEqual(await rows(),[...bs,common].sort());
 			await current.updateRuleSelection(root,[{ruleIds:[b],enabled:false}]);
-			assert.deepEqual(await rows(),[]);
+			assert.deepEqual(await rows(),[common]);
 		}
 		await current.updateRuleSettings(root,[{ruleId:c,patch:{options:{minimumOperators:6}}}]);
-		await saveAndObserveBsl(current,vscode.Uri.file(path.join(root,f.tailFile)),
-			'\uFEFF'+tails.join('\n').replace('СделатьД();',''));
-		assert.deepEqual(await rows(),[]);
+		const file = vscode.Uri.file(path.join(root,f.tailFile));
+		const shortened = '\uFEFF'+tails.join('\n').replace('СделатьД();','');
+		await saveAndObserveBsl(current,file,shortened);
+		assert.deepEqual(await rows(),[common]);
+		await saveAndObserveBsl(current,file,shortened.replace(originalTail,movedTail));
+		const scanFile = await current.scanFiles(root,[file.toString()],[d]);
+		assert.deepEqual(scanFile.errors, []);
+		assert.deepEqual(scanFile.pairs.map(p => [p.ruleId,p.status,p.issues,p.unchecked,p.error]),
+			[[d,'completed',0,undefined,undefined]]);
+		const key = scanFile.pairs[0].targetKey;
+		assert.deepEqual(scanFile.actualTargets, [key]);
+		const stored = await current.getIssues({ruleId:d,projectKey:projectKeyOf(root),status:'all'});
+		const uri = canonicalFileUri(file.toString());
+		assert.deepEqual(stored.issues.filter(i => canonicalFileUri(i.location.uri) === uri), []);
+		assert.deepEqual(stored.pairStates.filter(p => canonicalFileUri(p.uri) === uri)
+			.map(p => [p.targetKey,p.status,p.stale]), [[key,'completed',false]]);
 	}, {prepare: root => { if (jar) { const runtime = metadataRuntime(root, jar); return () => runtime.mock.restore(); } }});
 }

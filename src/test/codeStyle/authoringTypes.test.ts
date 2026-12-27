@@ -124,6 +124,19 @@ const check = async (context) => {
 	}
 	// @ts-expect-error неизвестный вид блока
 	await context.analyzeBslFlow({section:'controlFlow', kinds:['switch']});
+	const tails = await context.analyzeBslFlow({section:'branchTails'});
+	if (tails.status === 'ready' && tails.section === 'branchTails') {
+		for (const fact of tails.records) {
+			fact.methodKey.toLowerCase();
+			fact.keywordRange.start.line.toFixed();
+			fact.operatorCount.toFixed();
+			fact.branchRanges.map(range => range.end.character.toFixed());
+			/** @type {boolean} */
+			const exit = fact.hasExplicitExit;
+		}
+	}
+	// @ts-expect-error порог задаёт скрипт, у секции нет параметров
+	await context.analyzeBslFlow({section:'branchTails', minimumOperators:2});
 	const ref = {sourceKey:'source', targetKey:'target', view: /** @type {const} */ ('local')};
 	const storage = await context.metadata.storageStructure(ref, {dimensions:{names:['Склад'],fields:['position']}});
 	if (storage.status === 'ready') {

@@ -15,6 +15,7 @@ export type BslFlowSelection =
     | {readonly section:'mutations'; readonly methodNames:readonly string[];
        readonly methodCalledNames?:readonly string[];
        readonly rowSourceMethodNames?:readonly string[]}
+    | {readonly section:'branchTails'}
     | {readonly section:'controlFlow'; readonly kinds:readonly ('if'|'for'|'while'|'try')[];
        readonly topLevel?:true};
 export type BslFlowSkipped = {readonly status:'skipped'; readonly section:BslFlowSelection['section'];
@@ -68,6 +69,14 @@ export interface BslControlFlowFact {
       | {readonly kind:'sole-value-return';readonly range:RangeDto;
          readonly valueKind:'literal'|'initialized-local'|'parameter'|'unknown'}
       | {readonly kind:'other'|'unknown'};
+}
+
+export interface BslBranchTailFact {
+    readonly methodKey: string;
+    readonly keywordRange: RangeDto;
+    readonly operatorCount: number;
+    readonly branchRanges: readonly RangeDto[];
+    readonly hasExplicitExit: boolean;
 }
 
 export type LocalPatternKind = 'assignmentRun'|'foreach'|'if';
@@ -144,4 +153,5 @@ type FlowReady<S extends string, T> = { readonly status:'ready'; readonly sectio
 export type BslFlowResult = BslFlowSkipped
 	| (FlowReady<'calls', FlowCall> & {readonly complete:boolean; readonly providers: readonly {readonly name:string;readonly exports: readonly FlowProviderExport[]}[]})
 	| FlowReady<'mutations', BslMutationFact> | FlowReady<'controlFlow', BslControlFlowFact>
+	| FlowReady<'branchTails', BslBranchTailFact>
 	| (FlowReady<'localPatterns', BslLocalPatternFact> & {readonly localNames:readonly string[]});

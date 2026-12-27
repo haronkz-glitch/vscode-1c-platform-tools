@@ -66,6 +66,7 @@ import type { CodeStyleEngine } from '../../features/codeStyle/execution/engine'
 import * as identity from '../../features/codeStyle/core/identity';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
+import type { BslFlowResult } from '../../features/codeStyle/contracts/bslFlow';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -876,6 +877,56 @@ suite('Code Style: общий контекст BSL', () => {
 			['first','completed',['target']], ['second','completed',['target']],
 		], JSON.stringify(pairs));
 		assert.deepEqual([analyses,localBuilds,queryAnalyses], [1,1,1]);
+	});
+
+	test('#122 W1: branchTails сохраняет причины отказа и делит разметку с controlFlow', async () => {
+		let builds = 0;
+		layoutBoundary = await loadSubject<typeof layoutApi>('ruleApi/targetBslLayout.ts', {
+			'../analysis/bsl/statementLayout': { buildStatementLayout: (...args: Parameters<typeof statements.buildStatementLayout>) => {
+				builds++;
+				return statements.buildStatementLayout(...args);
+			} },
+			'../analysis/sdbl/syntax/querySyntaxNodes': syntaxNodes,
+			'../core/freezeSnapshot': versions,
+		});
+		const uri = e.target.uri, reads: string[] = [];
+		async function request(sourceKind: 'bsl'|'form', text?: string, both = false) {
+			const data = {project:e.project, target:{...e.target,sourceKind}, targetUri:uri, sourceVersion:'v', prefetched:{}};
+			const refs = (both ? ['controlFlow','branchTails'] : ['branchTails'])
+				.map(id => ({kind:'builtin' as const,id,definitionRevision:1,settings:effective}));
+			const results: BslFlowResult[] = [];
+			const pairs = await targetRunner.runTarget(data, refs, ref => rule(ref.id, {check:async ctx => {
+				results.push(await ctx.analyzeBslFlow(ref.id === 'controlFlow'
+					? {section:'controlFlow', kinds:['if']} : {section:'branchTails'}));
+				return [];
+			}}), token, () => token, async (_id, req) => {
+				reads.push(req.kind);
+				assert.equal(req.kind, 'readTarget');
+				assert.ok(text);
+				return {kind:'bsl',uri,version:'v',text};
+			});
+			assert.deepEqual(pairs.map(p => [p.ruleId,p.status,p.usedInputs]),
+				refs.map(ref => [ref.id,'completed',text ? ['target'] : []]), JSON.stringify(pairs));
+			return results;
+		}
+		const skipped = {status:'skipped',section:'branchTails'};
+		assert.deepEqual(await request('bsl'), [{...skipped,reason:'worker-required'}]);
+		computeLayout = true;
+		assert.deepEqual(await request('form'), [{...skipped,reason:'not-applicable'}]);
+		assert.deepEqual(reads, []);
+		const start = 'Procedure M()\nIf X Then B(); C();';
+		const [old, tails] = await request('bsl', start + ' Else B(); C(); EndIf;\nEndProcedure', true);
+		assert.ok(old.status === 'ready' && old.section === 'controlFlow');
+		assert.deepEqual(old.records.map(f => f.tail.kind), ['method-end']);
+		assert.ok(tails.status === 'ready' && tails.section === 'branchTails');
+		assert.deepEqual(tails.records.map(f => [f.operatorCount,f.branchRanges.length]), [[2,2]]);
+		const fact = tails.records[0];
+		for (const item of [tails,tails.records,fact,fact.branchRanges,fact.keywordRange,...fact.branchRanges]) {
+			assert.ok(Object.isFrozen(item));
+		}
+		assert.deepEqual(reads, ['readTarget']);
+		assert.deepEqual([analyses,builds,callBuilds,localBuilds,queryAnalyses], [1,1,0,0,0]);
+		assert.deepEqual(await request('bsl', start), [{...skipped,reason:'incomplete'}]);
 	});
 
 	test('#113 F8: cancelled source read is retried by a sibling, successful reads and indexes are shared', async () => {

@@ -1,6 +1,7 @@
 import type { BslFlowResult, BslFlowSelection } from '../contracts/bslFlow';
 import type { FlowIndex } from '../analysis/bsl/flowIndex';
 import { controlFlow } from '../analysis/bsl/flowIndex';
+import { branchTails } from '../analysis/bsl/branchTails';
 import { mutations } from '../analysis/bsl/flowMutations';
 import { localPatterns } from '../analysis/bsl/localPatterns';
 import type { LocalValueFacts } from '../analysis/bsl/localValueFacts';
@@ -11,6 +12,7 @@ import { flowCalls } from './flowCalls';
 import { emptyBslCallsSelection } from './bslCallsSelection';
 
 export function emptyFlow(s:BslFlowSelection) {
+	if (s.section === 'branchTails') { return false; }
 	if (s.section === 'calls') { return emptyBslCallsSelection(s.calls); }
 	if (s.section === 'mutations') { return !s.methodNames.length; }
 	if (s.section === 'localPatterns' && s.filter) {
@@ -24,6 +26,7 @@ export async function projectFlow(s:BslFlowSelection, ix:FlowIndex, calls:()=>Ca
 	const {uri, sourceVersion}=ix.model, base={status:'ready' as const,uri,sourceVersion};
 	if (s.section==='calls') { return flowCalls(ix,s,calls(),services); }
 	if (s.section==='controlFlow') { return {...base,section:s.section,records:controlFlow(ix,s,services.scope.kind==='bsl' && services.scope.module.kind==='common',services.check)}; }
+	if (s.section==='branchTails') { return {...base,section:s.section,records:branchTails(ix,services.check)}; }
 	if (s.section==='localPatterns') {
 		if (!getLocalFacts) { throw new TypeError('Не задан индекс локальных фактов BSL.'); }
 		return {...base,section:s.section,...await localPatterns(ix,s,getLocalFacts,getQueryAnalysis,services.check)};
