@@ -61,7 +61,6 @@ export function task119Context(lines: readonly string[], fixture: ModuleFixture 
 	const commonFlags = () => callerFlags ??= readFlags();
 	const route: BslCallRouteServices = {
 		uri:base.target.uri, scope:{kind:'bsl',module}, check,
-		
 		readFormContext: async () => {
 			counts.form++;
 			return {projection:{own:!fixture.extension,rootsComplete:true,attributes:[]},dynamic:false};

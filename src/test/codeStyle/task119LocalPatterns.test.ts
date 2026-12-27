@@ -76,6 +76,7 @@ suite('Task 119: локальные факты и политика платфо�
 			['перезапись таблицы',table+column+'T=Source;\n'+write,caller,'','unknown'],
 			['поддержанное тело отсутствует',table+column+loop('If True Then\nIf True Then\nI.N=10;\nEndIf;\nEndIf;'),caller,'','no-record'],
 			['метка',table+column+'~Label:\n'+write,caller,'','no-record'],
+			['условие препроцессора',table+column+'#Если Сервер Тогда\n'+write+'\n#КонецЕсли',caller,'','no-record'],
 			['Попытка и Исключение','Попытка\n'+table+column+write+'\nИсключение\n'+table+column+write+'\nКонецПопытки;',caller,'','no-record'],
 			['динамический Eval после кандидата',table+column+write+'\nX=Eval("I.N");',caller,'','no-record'],
 			['динамический Выполнить после кандидата',table+column+write+'\nВыполнить("X=I.N");',caller,'','no-record'],
@@ -99,13 +100,19 @@ suite('Task 119: локальные факты и политика платфо�
 		}
 	});
 
-	test('P3: пустая/нерелевантная проекция не строит факты; повторные выборки одного target делят local/query',async()=>{
+	test('P2: модульный итератор и перехват метода исключают рекомендацию', async () => {
+		for (const header of ['Var I;', '&Вместо("Run")']) {
+			const result = await ready(task119Context([header,...method(table+column+write)], {...caller,extension:true}).context);
+			assert.deepEqual(result.records.filter(r=>r.kind==='foreach'), [], header);
+		}
+	});
+
+	test('P3: пустая или нерелевантная проекция не строит лишних фактов',async()=>{
 		const inputs=task119Context(method(query+unload));
 		assert.deepEqual((await ready(inputs.context,{...local,kinds:[]})).records,[]);
 		assert.deepEqual((await ready(inputs.context,{...local,kinds:['foreach'],filter:{methodNames:['Unknown']}})).records,[]);
 		assert.deepEqual([inputs.counts.names,inputs.counts.query],[0,0]);
 		assert.equal(onlyLoop(await ready(inputs.context)).operations[0].kind,'call');
-		assert.equal(onlyLoop(await ready(inputs.context,{...local,kinds:['foreach'],filter:{operationKinds:['call']}})).operations[0].kind,'call');
 		assert.deepEqual(inputs.counts,{names:1,query:1,properties:0,index:0,form:0});
 		for (const [body,select] of [
 			[loop('X=I.N;'),{...local,kinds:['foreach'],filter:{operationKinds:['assign']}}],

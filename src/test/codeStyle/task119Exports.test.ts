@@ -14,6 +14,42 @@ const chosen = async (fixture:ReturnType<typeof task119Context>, s=select)=>{
 };
 
 suite('Task 119: B3, проспективные экспорты без существующего вызова БСП',()=>{
+	test('Неизвестные ключи выборки отклоняются до чтения провайдера', async () => {
+		const fixture = task119Context(script());
+		for (const key of [Symbol('extra'), 'extra']) {
+			const invalid = Object.defineProperty({...select}, key, {value:true});
+			await assert.rejects(chosen(fixture, invalid), /Некорректная выборка analyzeBslExports/u);
+		}
+		assert.equal(fixture.counts.properties, 0);
+	});
+	test('Оператор Execute без скобок не позволяет доказать видимость будущего вызова', async () => {
+		const body = ['Procedure Run()', `Execute "${server}=1;";`, 'Probe();', 'EndProcedure'];
+		const [record] = await chosen(task119Context(body), {requests:[{
+			...select.requests[0], sites:[{...site,position:{line:2,character:0}}],
+		}]});
+		assert.equal(record.sites[0].visibility, 'unknown');
+	});
+	test('Одна точка видимости без чтения провайдера, разные позиции одного ключа недопустимы', async () => {
+		const fixture = task119Context(script());
+		const request = {kind:'visibility',receiverName:server,sites:[site]} as const;
+		const records = await chosen(fixture, {requests:[request,{...request,receiverName:server.toUpperCase()}]});
+		assert.deepEqual(records,[{...request,sites:[{...site,visibility:'clear',contexts:['server'],contextComplete:true}]}]);
+		await assert.rejects(chosen(fixture, {requests:[request,{...request,sites:[{...site,position:{line:1,character:1}}]}]}),
+			/Некорректная выборка analyzeBslExports/u);
+		assert.deepEqual([fixture.counts.properties,fixture.counts.index], [0,0]);
+	});
+	test('Неоднозначный состав провайдера не разрешает выбор произвольного экспорта', async () => {
+		const d = descriptor(server,flags);
+		d.provenance.sources.push({...d.object,sourceKey:'extension'});
+		const metadata = {...task119Context(script()).metadata, properties:async () => d};
+		const fixture = task119Context(script(), undefined, {}, {routes:{metadata}});
+		const [record] = await chosen(fixture);
+		assert.ok(record.kind==='export');
+		assert.equal(record.state, 'unknown');
+		assert.equal(record.declaration, undefined);
+		assert.deepEqual(record.sites[0].access, [{context:'server',state:'unknown'}]);
+		assert.equal(fixture.counts.index, 0);
+	});
 	test('Сигнатура, отсутствие/private, условный/двойной/грязный индекс и пустая выборка',async()=>{
 		const body=script();
 		assert.ok(!body.join('\n').includes(server));
@@ -36,11 +72,13 @@ suite('Task 119: B3, проспективные экспорты без суще
 		for (const [name,text,state] of [
 			['private',messageExport.replace(' Экспорт',''),'missing'],
 			['условный SDK не решает в V1','#If Server Then\n'+messageExport+'\n#EndIf','unknown'],
+			['неподтверждённый перехват','&Вместо("X")\n'+messageExport,'unknown'],
 			['дубли',messageExport+'\n'+messageExport,'unknown'],
 			['неразобранный снимок',"x = \"open",'unknown'],
 		] as const) {
 			const r=await chosen(task119Context(body,undefined,{}, {providers:{[server]:text}}));
 			assert.deepEqual(r.map(x=>x.kind==='export'&&x.state),[state],name);
+			assert.ok(r[0].kind==='export' && !r[0].declaration, name);
 		}
 	});
 	test('Managed/ordinary/server независимо, ServerCall не означает local client',async()=>{

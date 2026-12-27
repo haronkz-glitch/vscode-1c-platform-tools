@@ -107,6 +107,7 @@ suite('Code Style: общий контекст BSL', () => {
 	let callBuilds = 0, exportBuilds = 0;
 	let layoutBoundary = layoutApi;
 	let queryAnalyses: number;
+	let localBuilds: number;
 	let semanticAnalyses: number;
 	let flagsDto: CommonModuleFlags | undefined;
 	let flagsReads: string[];
@@ -130,6 +131,7 @@ suite('Code Style: общий контекст BSL', () => {
 		analyses = 0;
 		lexed = 0;
 		queryAnalyses = 0;
+		localBuilds = 0;
 		semanticAnalyses = 0;
 		failAnalysis = false;
 		failRelatedRead = false;
@@ -158,7 +160,12 @@ suite('Code Style: общий контекст BSL', () => {
 			}, '../analysis/forms/callArguments': callArguments,
 			'../ruleApi/bslExportsSelection': exportsSelection, '../ruleApi/targetBslExports': exportsApi,
 			'../analysis/bsl/prospectiveCallScope': prospectiveScope, '../analysis/bsl/providerMethodCache': providerMethodCache,
-			'../analysis/bsl/localValueFacts': localValueFacts,
+			'../analysis/bsl/localValueFacts': { ...localValueFacts,
+				createLocalValueFacts: (...args: Parameters<typeof localValueFacts.createLocalValueFacts>) => {
+					localBuilds++;
+					return localValueFacts.createLocalValueFacts(...args);
+				},
+			},
 			'../analysis/bsl/assignmentFacts': assignmentFacts,
 			'../ruleApi/bslFlowSelection': flowSelection, '../ruleApi/targetBslFlow': flowApi, '../analysis/bsl/flowIndex': flowIndexApi,
 			'../ruleApi/targetBslCalls': callsApi, '../ruleApi/bslCallsSelection': callsSelection,
@@ -846,6 +853,29 @@ suite('Code Style: общий контекст BSL', () => {
 			assert.deepEqual(pair.usedRelatedUris,[moduleUri]);
 			assert.deepEqual(pair.usedInputs,formReads ? ['target'] : []);
 		}
+	});
+
+	test('#119 P3: два правила делят локальные факты и разбор запроса одной цели', async () => {
+		computeLayout = true;
+		const data = {project:e.project,target:e.target,targetUri:e.target.uri,sourceVersion:'v',prefetched:{}};
+		const refs = ['first','second'].map(id => ({kind:'builtin' as const,id,definitionRevision:1,settings:effective}));
+		const text = ['Procedure Run()', 'Q=New Query("SELECT A.N AS N FROM Catalog.X AS A");',
+			'T=Q.Execute().Unload();', 'D=New Array;', 'For Each I In T Do', 'D.Add(I.N);', 'EndDo;', 'EndProcedure'].join('\n');
+		const pairs = await targetRunner.runTarget(data, refs, ref => rule(ref.id, {check:async ctx => {
+			const result = await ctx.analyzeBslFlow({section:'localPatterns', kinds:['foreach']});
+			assert.equal(result.status, 'ready');
+			assert.equal(result.records.length, 1);
+			assert.deepEqual([localBuilds,queryAnalyses], [1,1], ref.id);
+			if (ref.id === 'second') { assert.equal((await ctx.analyzeQueries()).status, 'ready'); }
+			return [];
+		}}), token, () => token, async (_id, req) => {
+			assert.equal(req.kind, 'readTarget');
+			return {kind:'bsl',uri:e.target.uri,version:'v',text};
+		});
+		assert.deepEqual(pairs.map(p => [p.ruleId,p.status,p.usedInputs]), [
+			['first','completed',['target']], ['second','completed',['target']],
+		], JSON.stringify(pairs));
+		assert.deepEqual([analyses,localBuilds,queryAnalyses], [1,1,1]);
 	});
 
 	test('#113 F8: cancelled source read is retried by a sibling, successful reads and indexes are shared', async () => {

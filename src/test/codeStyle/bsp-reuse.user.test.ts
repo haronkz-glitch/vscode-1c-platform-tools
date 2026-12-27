@@ -168,6 +168,11 @@ suite('Code Style: пользовательское правило bsp-reuse', (
 		assert.equal(reads, 1);
 		assert.deepEqual([serverOnly.counts.properties,serverOnly.counts.index],[1,1],
 			'три сообщения только на сервере, один проспективный провайдер');
+		const clientLines = ['Procedure Run()', '#If ThinClient Then', mixed[0], '#EndIf', 'EndProcedure'];
+		const clientOnly = task119Context(clientLines, {name:'Общий',flags:{...clientFlags,server:true}}, collectionsOff);
+		await assertIssues(clientLines, [[2, 'Сообщить', 'client']], clientOnly.context);
+		assert.deepEqual([clientOnly.counts.properties,clientOnly.counts.index],[1,1],
+			'ветка тонкого клиента не требует серверного провайдера');
 		const error = new Error('Ошибка чтения свойств');
 		await assert.rejects(async () => rule.check(contextFor(mixed, fixture, {},
 			{routes:{readCommonFlags:async()=>{ throw error; }}})), error);
@@ -285,6 +290,13 @@ const merge = (kind:string,add='D.Insert(I.Key,I.Value);') =>
 const property = 'S=New Structure; S.Insert("K",Undefined);\nIf S.Property("K") Then\nD=S.K;\nElse\nD=2;\nEndIf;';
 
 suite('Task 119: правила замены коллекций БСП', () => {
+	test('B6: необязательный первый параметр при обязательном втором не соответствует контракту', async () => {
+		const lines = ['Procedure Run()', arrays+bare+append, 'EndProcedure'];
+		const provider = providerScripts[shared].replace('Dest, Src, Unique', 'Dest=Undefined, Src, Unique');
+		const fixture = task119Context(lines, undefined, {}, {providers:{[shared]:provider}});
+		await assertIssues(lines, [], fixture.context);
+		assert.equal(fixture.counts.index, 1);
+	});
 	const one = async (script:string, expected?:string, off?:string) => {
 		const lines = ['Procedure Run()',...script.split('\n'),'EndProcedure'];
 		const test = task119Context(lines,{name:'Caller',flags}, {

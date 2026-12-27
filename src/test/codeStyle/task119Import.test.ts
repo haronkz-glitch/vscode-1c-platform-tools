@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
-import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, keyOfPath, projectKeyOf } from '../../features/codeStyle/core/identity';
 import { withWorkspaceImport, type MoveFolder } from './workspaceImportFixture';
 import { saveAndObserveBsl } from './bslBatchOperations';
 import { metadataWriter } from './roleRightsFormats';
@@ -67,22 +67,25 @@ export async function verifyTask119Import(moveFolder:MoveFolder,format:'designer
 		assert.equal(known.project.layout.configuration?.format,format);
 		await importScripts(ids); await start(); assert.ok(pool.data);
 		const page=await scan(ids);
-		const row=(i:typeof page.items[number])=>[i.ruleId,i.file.replaceAll(path.sep,'/'),
+		const caller = keyOfPath(f.caller), formFile = keyOfPath(f.form);
+		const row=(i:typeof page.items[number])=>[i.ruleId,keyOfPath(i.file),
 			i.range.start.line,i.range.start.column,i.range.end.line,i.range.end.column];
 		const expected=[
-			[bsp,f.caller,2,1,2,9],
-			[bsp,f.form,5,1,5,8],
-			...(f.sharedBsp?[[bsp,f.caller,4,1,6,6],[platform,f.caller,8,1,10,6],[previous,f.form,7,1,7,16]]:[]),
+			[bsp,caller,2,1,2,9],
+			[bsp,formFile,5,1,5,8],
+			...(f.sharedBsp?[[bsp,caller,4,1,6,6],[platform,caller,8,1,10,6],[previous,formFile,7,1,7,16]]:[]),
 		];
 		assert.deepEqual(page.items.map(row).sort(),expected.sort(),JSON.stringify(page.items));
-		const common=page.items.find(i=>i.file.replaceAll(path.sep,'/')===f.caller && i.range.start.line===2);
-		const form=page.items.find(i=>i.file.replaceAll(path.sep,'/')===f.form && i.ruleId===bsp);
+		const common=page.items.find(i=>keyOfPath(i.file)===caller && i.range.start.line===2);
+		const form=page.items.find(i=>keyOfPath(i.file)===formFile && i.ruleId===bsp);
 		assert.ok(common?.message.includes(server+'.СообщитьПользователю'));
 		assert.ok(form?.message.includes(client+'.СообщитьПользователю'));
 		if(f.sharedBsp){
 			assert.ok(page.items.some(i=>i.message.includes(shared+'.ДополнитьМассив(D, S, Ложь)')));
 			assert.ok(page.items.some(i=>i.ruleId===platform && i.message.includes('T.ЗаполнитьЗначения(1, "Code")')));
-			assert.ok((await current.getIssues({projectKey:projectKeyOf(root)})).issues.every(i=>i.fix===undefined));
+			const stored = await current.getIssues({projectKey:projectKeyOf(root)});
+			assert.equal(stored.issues.length, expected.length);
+			assert.ok(stored.issues.every(i=>i.fix===undefined));
 		}
 		const provider=vscode.Uri.file(path.join(root,f.clientFile)), target=vscode.Uri.file(path.join(root,f.form));
 		await saveAndObserveBsl(current,provider,'\uFEFF'+messageExport.replace(' Экспорт',''));
@@ -99,7 +102,7 @@ export async function verifyTask119Import(moveFolder:MoveFolder,format:'designer
 		if(f.sharedBsp){
 			await current.updateRuleSettings(root,[{ruleId:platform,patch:{options:{checkFillColumnValues:false}}}]);
 			const after=await scan(ids);
-			assert.deepEqual(after.items.map(row).sort(),expected.filter(r=>r[0]!==platform && !(r[0]===bsp && r[1]===f.form)).sort());
+			assert.deepEqual(after.items.map(row).sort(),expected.filter(r=>r[0]!==platform && !(r[0]===bsp && r[1]===formFile)).sort());
 
 			// B8: cancel a real prospective provider read before its answer is published.
 			// Unlike the existing generic lifecycle tests, this reaches the new BSL-export request.
