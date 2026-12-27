@@ -1,0 +1,1037 @@
+{
+  "format": 1,
+  "tree": "38fa4aaa80bbe1925f5699bc54b359f0e3c7392f",
+  "suite": "ut",
+  "mode": "simple",
+  "cold": true,
+  "measuredTask": 126,
+  "historicalTasks": [
+    123,
+    124
+  ],
+  "scanProjectRuns": 1,
+  "environment": {
+    "platform": "win32",
+    "release": "10.0.19042",
+    "cpu": "Intel(R) Core(TM) i5-10500 CPU @ 3.10GHz",
+    "threads": 12,
+    "availableThreads": 12,
+    "ram": 34189455360,
+    "java": "openjdk 25.0.5.1 2026-11-17 LTS",
+    "sparrow": "md-sparrow 0.8.0-rev.1",
+    "node": "v26.13.1",
+    "esbuild": "0.28.2",
+    "hostNode": "v24.22.3",
+    "v8": "15.0.245.31-electron.0",
+    "vscode": "1.151.1"
+  },
+  "parameters": {
+    "workers": 4,
+    "window": 12,
+    "batch": 16,
+    "cache": 10000,
+    "rules": 36,
+    "sources": 3,
+    "checkMode": "all",
+    "scanOnSave": false
+  },
+  "heapFlags": "--max-semi-space-size=4 --heap-growing-percent=20",
+  "sampleMs": 100,
+  "jarSha256": "4d1ff2bb9fa8ce4190ce67b69b6c3c1f001042455655b968a7f9558e1d907981",
+  "ruleIds": [
+    "alignment",
+    "block-blank-lines",
+    "bsp-predefined-values",
+    "bsp-repeated-attribute-reads",
+    "bsp-reuse",
+    "bsp-single-read-in-loop",
+    "common-branch-tail",
+    "common-module-type",
+    "complex-block-comments",
+    "db-object-anyref-type",
+    "db-object-ref-non-ref-type",
+    "form-command-handler-binding",
+    "form-context-assignment-conflict",
+    "form-data-by-value-to-server",
+    "form-data-path-missing-member",
+    "form-dynamic-list-ref",
+    "form-server-call-in-loop",
+    "method-description",
+    "object-mutation-after-write",
+    "prefer-platform-methods",
+    "procedure-name-action",
+    "query-ambiguous-field",
+    "query-composite-reference-field-coverage",
+    "query-intermediate-names",
+    "query-subquery-in-join-condition",
+    "read-attributes-by-reference",
+    "register-key-dimension-index",
+    "right-delete",
+    "right-interactive-delete",
+    "right-predefined-data-deletion",
+    "right-related-role-consistency",
+    "right-subordinate-register-update",
+    "tail-if-early-return",
+    "temp-table-index",
+    "variable-parameter-naming",
+    "virtual-table-filters"
+  ],
+  "settingsSha256": "fd9355318e9d62cda620a6de7401b5cddebc399a5169b78cc09dbefc7a9670f8",
+  "sourcesSha256": "a92a2fd92858d6b188849411a2072e435a4790614dd3999c0a32c0f47361872a",
+  "corpusSha256Before": "8d59a97c7a4478575ab1e1f6419d84bceb4f632b93d4318d11d17d1aa2d62842",
+  "corpusSha256After": "8d59a97c7a4478575ab1e1f6419d84bceb4f632b93d4318d11d17d1aa2d62842",
+  "corpusMatchesBothReferences": true,
+  "conditionsMatch": true,
+  "issueDigestMethod": "canonicalDigest([[sha256(uri), ruleId, severity, issues.length, canonicalDigest(issues)], ...])",
+  "waitsMeasured": false,
+  "resultsEqual": true,
+  "profiles": [
+    {
+      "task": 123,
+      "version": "0.9.40-rev22",
+      "worktreeSha256": "5b71fdf1b8a2a581b2aac1c7be6065f2b482647d04eee92598f276231cfbea2f",
+      "rulesSha256": "ca6e2c981e86135c00e50bc86d70c689ddf648d71dacffb00dcfe7115f51e22e",
+      "status": "partial",
+      "counts": {
+        "targets": 22404,
+        "pairs": 301935,
+        "issues": 611720,
+        "issueGroups": 25757,
+        "unchecked": 11190,
+        "errors": 0
+      },
+      "canonicalSha256": {
+        "targets": "79abd4e7be9e5872bd1559712b517dd522bcbabfa77f032ee1046dd314ef8101",
+        "pairs": "476c6915e4b74f0446e78e69248236f34ac6ca55705913314cd31900648cb8fb",
+        "issues": "744a1f2f082942e756537459f10179b6bde5eb3d3dbb9cd9c7a2db6abde2482d",
+        "unchecked": "0228316962b1a37d89065d62fae729379c20355a264df425d10642c0908d41c1",
+        "errors": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "ruleStats": {
+        "alignment": {
+          "issues": 184292,
+          "issueGroups": 4224,
+          "unchecked": 0,
+          "issuesSha256": "25fc4493141e431f0deb78c31a23d126bf0f59864caa4ba5db543fa58e3c2e45",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "block-blank-lines": {
+          "issues": 258796,
+          "issueGroups": 6796,
+          "unchecked": 0,
+          "issuesSha256": "6099c6bf4d434b239b79ccd47e429dfc7fdea6aca4462efd7498dbf04ff28e0d",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-predefined-values": {
+          "issues": 5026,
+          "issueGroups": 831,
+          "unchecked": 0,
+          "issuesSha256": "a0b98bdf64ceb734575cb163381c92e5f3be281965af9e070e241611e1a01509",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-repeated-attribute-reads": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 0,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-reuse": {
+          "issues": 2083,
+          "issueGroups": 563,
+          "unchecked": 0,
+          "issuesSha256": "fc78429ee4349232f418091c41e06ee55aa6e0fa05b1884ff653628a07d4d9db",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-single-read-in-loop": {
+          "issues": 29,
+          "issueGroups": 24,
+          "unchecked": 0,
+          "issuesSha256": "130b0bac0434ffd1eb3cc0766c49fecb7a8f8e95414005511b5aa480c34b4b74",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "common-branch-tail": {
+          "issues": 108,
+          "issueGroups": 82,
+          "unchecked": 0,
+          "issuesSha256": "ef645f740cb2ccb7aef64923bb63af5a4dcae2111058f0c4522207ee336f9725",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "common-module-type": {
+          "issues": 68,
+          "issueGroups": 68,
+          "unchecked": 0,
+          "issuesSha256": "4d9b956e46ec75718b3f526570fdfe4ff2c5698218e1715d8a1698b60585cb54",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "complex-block-comments": {
+          "issues": 26096,
+          "issueGroups": 3373,
+          "unchecked": 0,
+          "issuesSha256": "e62c62994576adcf9e6020a282cbe4a93fcc84dcfd8c090e32b1459e5998e7cd",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "db-object-anyref-type": {
+          "issues": 77,
+          "issueGroups": 62,
+          "unchecked": 416,
+          "issuesSha256": "26fe258cc192c53830c8de1e234da55821e07699e94afcbaa4ebdc45550dd4b3",
+          "uncheckedSha256": "b1c96cf88dbcc34c432358927440cd19b04a6dc9f91cbb2a76c7044523ef651a"
+        },
+        "db-object-ref-non-ref-type": {
+          "issues": 57,
+          "issueGroups": 36,
+          "unchecked": 416,
+          "issuesSha256": "743e1736215a16240236315fe989c3543c53acd4ad54da2e7c781621cfd86c09",
+          "uncheckedSha256": "fb6a5f148a96ffe3d1e3c8d9b11a25358dcb6a7b9807bb8fa1f817bf47d08740"
+        },
+        "form-command-handler-binding": {
+          "issues": 3,
+          "issueGroups": 3,
+          "unchecked": 305,
+          "issuesSha256": "4416ac4f1265c950ea9d64ae256e7e1b89bd44e77391d8dfebe007645c93b611",
+          "uncheckedSha256": "b4fb261718bd585508e6089949530e6293ecd825ab95207c4755d6c5086f8a3b"
+        },
+        "form-context-assignment-conflict": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 1994,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "d461e53db100321b581b8906d05ae2523e43d60d9a51f37b667cc5cbf19cafa0"
+        },
+        "form-data-by-value-to-server": {
+          "issues": 12,
+          "issueGroups": 10,
+          "unchecked": 2395,
+          "issuesSha256": "2c07c749d7421f584084180c211ab57840b453152a45d20bcbefb47e9017545d",
+          "uncheckedSha256": "7d0b7c975349f9eebeaf8cd1de174958d62abcbd33518ab7a23d7f0076e1951e"
+        },
+        "form-data-path-missing-member": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 1620,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "7076db37083d480d6b5fd53fb7fdaf56746819c1046b3c38b9a62217c1a6fdfe"
+        },
+        "form-dynamic-list-ref": {
+          "issues": 526,
+          "issueGroups": 373,
+          "unchecked": 368,
+          "issuesSha256": "d5e4b8f4b900190de2fb39bb93f71b00843fff2fa58d116b7acea902bc85e0bc",
+          "uncheckedSha256": "36300ad59af377389c053cb720f73c682071e9efedfea3cad29095ab1b172520"
+        },
+        "form-server-call-in-loop": {
+          "issues": 147,
+          "issueGroups": 86,
+          "unchecked": 0,
+          "issuesSha256": "c3933cd8b876d4a4d1d3eb38bbaf5e46e91ab05a13413e4bf0215727128ea918",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "method-description": {
+          "issues": 117092,
+          "issueGroups": 5442,
+          "unchecked": 0,
+          "issuesSha256": "2cd917dc4122dea0eccf7c2482bc63cfba69eb136d611d2bfb61a4370e024189",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "object-mutation-after-write": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 0,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "prefer-platform-methods": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 0,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "procedure-name-action": {
+          "issues": 186,
+          "issueGroups": 78,
+          "unchecked": 0,
+          "issuesSha256": "a7de0cfb8380f8969e301fbc0d6cbb54f51b16480498a00d4c9527c8f6f82917",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "query-ambiguous-field": {
+          "issues": 10,
+          "issueGroups": 5,
+          "unchecked": 834,
+          "issuesSha256": "b428a44fc863c2faf840136b40c18dd6031c3d7153575ee388235ae44ebc0514",
+          "uncheckedSha256": "affeb0203b8ac241ddeb4ddc059253770ff07101c31e2f86529984391d9808e5"
+        },
+        "query-composite-reference-field-coverage": {
+          "issues": 575,
+          "issueGroups": 97,
+          "unchecked": 322,
+          "issuesSha256": "17bafa3e0e2f2ee6725414e82c751c04551f5be363767053906c0d7d472a7fc4",
+          "uncheckedSha256": "63ece40ef0b37b4be3998ecc9243b19fd1ecbf0774ebc88732270d8800f643b5"
+        },
+        "query-intermediate-names": {
+          "issues": 6829,
+          "issueGroups": 938,
+          "unchecked": 0,
+          "issuesSha256": "067a4cc771fe2b7e2a47a91fd2bbe34250a6b5c1142930b44aa2b54171cb33e2",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "query-subquery-in-join-condition": {
+          "issues": 24,
+          "issueGroups": 10,
+          "unchecked": 0,
+          "issuesSha256": "c387ef8fa9c39a5b8024ad7eb962ec206dd9caf109c506a6b07d9fa309436e36",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "read-attributes-by-reference": {
+          "issues": 130,
+          "issueGroups": 51,
+          "unchecked": 22,
+          "issuesSha256": "d35b942191ee8edc721b427e945037b5e8a00b569eef593b9bc201d169ecee4e",
+          "uncheckedSha256": "56d71d7f346819f96c29fdf4aadd86f3e0deed437a854637211bb8c6a479db95"
+        },
+        "register-key-dimension-index": {
+          "issues": 80,
+          "issueGroups": 63,
+          "unchecked": 6,
+          "issuesSha256": "75c7f38c01068a51c8bb999e807fb13b045b1ba453c506e20d54c0bc367115c6",
+          "uncheckedSha256": "0ee8dbe26e4bae5bfe59f36ee7e73752614b1843b58918d66dd63fbca19f8d0c"
+        },
+        "right-delete": {
+          "issues": 769,
+          "issueGroups": 37,
+          "unchecked": 769,
+          "issuesSha256": "75f56a44855371fe5b70a89cf2bc098d974cdc882f9de3303ff6dded62742695",
+          "uncheckedSha256": "8b1754850c4bd3a808fcd1eeca588d1772eb0ffdb97363b8d04510ef3485c752"
+        },
+        "right-interactive-delete": {
+          "issues": 28,
+          "issueGroups": 4,
+          "unchecked": 771,
+          "issuesSha256": "eda8de0ee316fd7fa4e657011cf842fa16cd83550e1700e00874d7f6660285e8",
+          "uncheckedSha256": "5dc3dae0887aad3ede30296e0da7fdf31217a784fc726aad2eb908a4ae8adb0e"
+        },
+        "right-predefined-data-deletion": {
+          "issues": 663,
+          "issueGroups": 3,
+          "unchecked": 771,
+          "issuesSha256": "498351eaaa774118c9d5348c3d6fcb97e03757cdcad16aacf55d42e26d3d29b5",
+          "uncheckedSha256": "b97b4d41c726111e0f042f69b24569117d8747e1efb02160101615c86dd51633"
+        },
+        "right-related-role-consistency": {
+          "issues": 189,
+          "issueGroups": 36,
+          "unchecked": 167,
+          "issuesSha256": "71a6c0c67672f664fff135290943abf50a71b5eb11ca0220c9a3492a52d1db50",
+          "uncheckedSha256": "e9294d03c034350dee21e96f9545d1f966c28d011e02bbc2444139fa42c1c08e"
+        },
+        "right-subordinate-register-update": {
+          "issues": 31,
+          "issueGroups": 6,
+          "unchecked": 9,
+          "issuesSha256": "d5f6b07b93ebcf95ae08a63c79837ae617b12dfb999e09d2fe2aa1e754400b35",
+          "uncheckedSha256": "a87e2ce4c91e878e13cfb089836e258461018c81682e1c37a9ea66561ed9b755"
+        },
+        "tail-if-early-return": {
+          "issues": 3804,
+          "issueGroups": 1605,
+          "unchecked": 0,
+          "issuesSha256": "30892f6cfaaf9fc00743327e658dfe5533298b78c028b75585a2cc9658ad8745",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "temp-table-index": {
+          "issues": 2932,
+          "issueGroups": 597,
+          "unchecked": 0,
+          "issuesSha256": "ac33032a3770eb4e0d3c9f83c31d26c369f88b065415ae827c29ed436bf17b09",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "variable-parameter-naming": {
+          "issues": 988,
+          "issueGroups": 228,
+          "unchecked": 0,
+          "issuesSha256": "4ea4e31e6e2377eec4c985aaa78a9224a9f035261846d1a94103f757987d5f01",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "virtual-table-filters": {
+          "issues": 70,
+          "issueGroups": 26,
+          "unchecked": 5,
+          "issuesSha256": "5bb9bf250de3768baa2b24a29ccd3c64e710704c2b8ca76750e697ed65077079",
+          "uncheckedSha256": "8d83353316131ff4dcf284f2f3e20ae070697d91a5edc0a517ca34c9891aa0b9"
+        }
+      },
+      "metrics": {
+        "elapsedMs": 150226.5938,
+        "firstMs": 205.6366,
+        "hostProcessCpuMs": 610453,
+        "computeCpuMs": [
+          67921,
+          66280,
+          65921,
+          65718
+        ],
+        "computeUtilizationPercent": 44.2398,
+        "peakRssBytes": 3748315136
+      }
+    },
+    {
+      "task": 124,
+      "version": "0.9.40-rev23",
+      "worktreeSha256": "39da61bf1a7d26b3a9b695de80c97d75674b7c89acb19254861b7ac6a1a7596a",
+      "rulesSha256": "adb9de849e392d1590e2cbf6ac053d80dffd7206c32144d1b4805af16ef1ff82",
+      "status": "partial",
+      "counts": {
+        "targets": 22404,
+        "pairs": 301935,
+        "issues": 611720,
+        "issueGroups": 25757,
+        "unchecked": 11190,
+        "errors": 0
+      },
+      "canonicalSha256": {
+        "targets": "79abd4e7be9e5872bd1559712b517dd522bcbabfa77f032ee1046dd314ef8101",
+        "pairs": "476c6915e4b74f0446e78e69248236f34ac6ca55705913314cd31900648cb8fb",
+        "issues": "744a1f2f082942e756537459f10179b6bde5eb3d3dbb9cd9c7a2db6abde2482d",
+        "unchecked": "0228316962b1a37d89065d62fae729379c20355a264df425d10642c0908d41c1",
+        "errors": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "ruleStats": {
+        "alignment": {
+          "issues": 184292,
+          "issueGroups": 4224,
+          "unchecked": 0,
+          "issuesSha256": "25fc4493141e431f0deb78c31a23d126bf0f59864caa4ba5db543fa58e3c2e45",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "block-blank-lines": {
+          "issues": 258796,
+          "issueGroups": 6796,
+          "unchecked": 0,
+          "issuesSha256": "6099c6bf4d434b239b79ccd47e429dfc7fdea6aca4462efd7498dbf04ff28e0d",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-predefined-values": {
+          "issues": 5026,
+          "issueGroups": 831,
+          "unchecked": 0,
+          "issuesSha256": "a0b98bdf64ceb734575cb163381c92e5f3be281965af9e070e241611e1a01509",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-repeated-attribute-reads": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 0,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-reuse": {
+          "issues": 2083,
+          "issueGroups": 563,
+          "unchecked": 0,
+          "issuesSha256": "fc78429ee4349232f418091c41e06ee55aa6e0fa05b1884ff653628a07d4d9db",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-single-read-in-loop": {
+          "issues": 29,
+          "issueGroups": 24,
+          "unchecked": 0,
+          "issuesSha256": "130b0bac0434ffd1eb3cc0766c49fecb7a8f8e95414005511b5aa480c34b4b74",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "common-branch-tail": {
+          "issues": 108,
+          "issueGroups": 82,
+          "unchecked": 0,
+          "issuesSha256": "ef645f740cb2ccb7aef64923bb63af5a4dcae2111058f0c4522207ee336f9725",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "common-module-type": {
+          "issues": 68,
+          "issueGroups": 68,
+          "unchecked": 0,
+          "issuesSha256": "4d9b956e46ec75718b3f526570fdfe4ff2c5698218e1715d8a1698b60585cb54",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "complex-block-comments": {
+          "issues": 26096,
+          "issueGroups": 3373,
+          "unchecked": 0,
+          "issuesSha256": "e62c62994576adcf9e6020a282cbe4a93fcc84dcfd8c090e32b1459e5998e7cd",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "db-object-anyref-type": {
+          "issues": 77,
+          "issueGroups": 62,
+          "unchecked": 416,
+          "issuesSha256": "26fe258cc192c53830c8de1e234da55821e07699e94afcbaa4ebdc45550dd4b3",
+          "uncheckedSha256": "b1c96cf88dbcc34c432358927440cd19b04a6dc9f91cbb2a76c7044523ef651a"
+        },
+        "db-object-ref-non-ref-type": {
+          "issues": 57,
+          "issueGroups": 36,
+          "unchecked": 416,
+          "issuesSha256": "743e1736215a16240236315fe989c3543c53acd4ad54da2e7c781621cfd86c09",
+          "uncheckedSha256": "fb6a5f148a96ffe3d1e3c8d9b11a25358dcb6a7b9807bb8fa1f817bf47d08740"
+        },
+        "form-command-handler-binding": {
+          "issues": 3,
+          "issueGroups": 3,
+          "unchecked": 305,
+          "issuesSha256": "4416ac4f1265c950ea9d64ae256e7e1b89bd44e77391d8dfebe007645c93b611",
+          "uncheckedSha256": "b4fb261718bd585508e6089949530e6293ecd825ab95207c4755d6c5086f8a3b"
+        },
+        "form-context-assignment-conflict": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 1994,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "d461e53db100321b581b8906d05ae2523e43d60d9a51f37b667cc5cbf19cafa0"
+        },
+        "form-data-by-value-to-server": {
+          "issues": 12,
+          "issueGroups": 10,
+          "unchecked": 2395,
+          "issuesSha256": "2c07c749d7421f584084180c211ab57840b453152a45d20bcbefb47e9017545d",
+          "uncheckedSha256": "7d0b7c975349f9eebeaf8cd1de174958d62abcbd33518ab7a23d7f0076e1951e"
+        },
+        "form-data-path-missing-member": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 1620,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "7076db37083d480d6b5fd53fb7fdaf56746819c1046b3c38b9a62217c1a6fdfe"
+        },
+        "form-dynamic-list-ref": {
+          "issues": 526,
+          "issueGroups": 373,
+          "unchecked": 368,
+          "issuesSha256": "d5e4b8f4b900190de2fb39bb93f71b00843fff2fa58d116b7acea902bc85e0bc",
+          "uncheckedSha256": "36300ad59af377389c053cb720f73c682071e9efedfea3cad29095ab1b172520"
+        },
+        "form-server-call-in-loop": {
+          "issues": 147,
+          "issueGroups": 86,
+          "unchecked": 0,
+          "issuesSha256": "c3933cd8b876d4a4d1d3eb38bbaf5e46e91ab05a13413e4bf0215727128ea918",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "method-description": {
+          "issues": 117092,
+          "issueGroups": 5442,
+          "unchecked": 0,
+          "issuesSha256": "2cd917dc4122dea0eccf7c2482bc63cfba69eb136d611d2bfb61a4370e024189",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "object-mutation-after-write": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 0,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "prefer-platform-methods": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 0,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "procedure-name-action": {
+          "issues": 186,
+          "issueGroups": 78,
+          "unchecked": 0,
+          "issuesSha256": "a7de0cfb8380f8969e301fbc0d6cbb54f51b16480498a00d4c9527c8f6f82917",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "query-ambiguous-field": {
+          "issues": 10,
+          "issueGroups": 5,
+          "unchecked": 834,
+          "issuesSha256": "b428a44fc863c2faf840136b40c18dd6031c3d7153575ee388235ae44ebc0514",
+          "uncheckedSha256": "affeb0203b8ac241ddeb4ddc059253770ff07101c31e2f86529984391d9808e5"
+        },
+        "query-composite-reference-field-coverage": {
+          "issues": 575,
+          "issueGroups": 97,
+          "unchecked": 322,
+          "issuesSha256": "17bafa3e0e2f2ee6725414e82c751c04551f5be363767053906c0d7d472a7fc4",
+          "uncheckedSha256": "63ece40ef0b37b4be3998ecc9243b19fd1ecbf0774ebc88732270d8800f643b5"
+        },
+        "query-intermediate-names": {
+          "issues": 6829,
+          "issueGroups": 938,
+          "unchecked": 0,
+          "issuesSha256": "067a4cc771fe2b7e2a47a91fd2bbe34250a6b5c1142930b44aa2b54171cb33e2",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "query-subquery-in-join-condition": {
+          "issues": 24,
+          "issueGroups": 10,
+          "unchecked": 0,
+          "issuesSha256": "c387ef8fa9c39a5b8024ad7eb962ec206dd9caf109c506a6b07d9fa309436e36",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "read-attributes-by-reference": {
+          "issues": 130,
+          "issueGroups": 51,
+          "unchecked": 22,
+          "issuesSha256": "d35b942191ee8edc721b427e945037b5e8a00b569eef593b9bc201d169ecee4e",
+          "uncheckedSha256": "56d71d7f346819f96c29fdf4aadd86f3e0deed437a854637211bb8c6a479db95"
+        },
+        "register-key-dimension-index": {
+          "issues": 80,
+          "issueGroups": 63,
+          "unchecked": 6,
+          "issuesSha256": "75c7f38c01068a51c8bb999e807fb13b045b1ba453c506e20d54c0bc367115c6",
+          "uncheckedSha256": "0ee8dbe26e4bae5bfe59f36ee7e73752614b1843b58918d66dd63fbca19f8d0c"
+        },
+        "right-delete": {
+          "issues": 769,
+          "issueGroups": 37,
+          "unchecked": 769,
+          "issuesSha256": "75f56a44855371fe5b70a89cf2bc098d974cdc882f9de3303ff6dded62742695",
+          "uncheckedSha256": "8b1754850c4bd3a808fcd1eeca588d1772eb0ffdb97363b8d04510ef3485c752"
+        },
+        "right-interactive-delete": {
+          "issues": 28,
+          "issueGroups": 4,
+          "unchecked": 771,
+          "issuesSha256": "eda8de0ee316fd7fa4e657011cf842fa16cd83550e1700e00874d7f6660285e8",
+          "uncheckedSha256": "5dc3dae0887aad3ede30296e0da7fdf31217a784fc726aad2eb908a4ae8adb0e"
+        },
+        "right-predefined-data-deletion": {
+          "issues": 663,
+          "issueGroups": 3,
+          "unchecked": 771,
+          "issuesSha256": "498351eaaa774118c9d5348c3d6fcb97e03757cdcad16aacf55d42e26d3d29b5",
+          "uncheckedSha256": "b97b4d41c726111e0f042f69b24569117d8747e1efb02160101615c86dd51633"
+        },
+        "right-related-role-consistency": {
+          "issues": 189,
+          "issueGroups": 36,
+          "unchecked": 167,
+          "issuesSha256": "71a6c0c67672f664fff135290943abf50a71b5eb11ca0220c9a3492a52d1db50",
+          "uncheckedSha256": "e9294d03c034350dee21e96f9545d1f966c28d011e02bbc2444139fa42c1c08e"
+        },
+        "right-subordinate-register-update": {
+          "issues": 31,
+          "issueGroups": 6,
+          "unchecked": 9,
+          "issuesSha256": "d5f6b07b93ebcf95ae08a63c79837ae617b12dfb999e09d2fe2aa1e754400b35",
+          "uncheckedSha256": "a87e2ce4c91e878e13cfb089836e258461018c81682e1c37a9ea66561ed9b755"
+        },
+        "tail-if-early-return": {
+          "issues": 3804,
+          "issueGroups": 1605,
+          "unchecked": 0,
+          "issuesSha256": "30892f6cfaaf9fc00743327e658dfe5533298b78c028b75585a2cc9658ad8745",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "temp-table-index": {
+          "issues": 2932,
+          "issueGroups": 597,
+          "unchecked": 0,
+          "issuesSha256": "ac33032a3770eb4e0d3c9f83c31d26c369f88b065415ae827c29ed436bf17b09",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "variable-parameter-naming": {
+          "issues": 988,
+          "issueGroups": 228,
+          "unchecked": 0,
+          "issuesSha256": "4ea4e31e6e2377eec4c985aaa78a9224a9f035261846d1a94103f757987d5f01",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "virtual-table-filters": {
+          "issues": 70,
+          "issueGroups": 26,
+          "unchecked": 5,
+          "issuesSha256": "5bb9bf250de3768baa2b24a29ccd3c64e710704c2b8ca76750e697ed65077079",
+          "uncheckedSha256": "8d83353316131ff4dcf284f2f3e20ae070697d91a5edc0a517ca34c9891aa0b9"
+        }
+      },
+      "metrics": {
+        "elapsedMs": 141756.7015,
+        "firstMs": 217.2706,
+        "hostProcessCpuMs": 585140,
+        "computeCpuMs": [
+          61452,
+          61046,
+          62656,
+          65499
+        ],
+        "computeUtilizationPercent": 44.2048,
+        "peakRssBytes": 3704745984
+      }
+    },
+    {
+      "task": 126,
+      "version": "0.9.40-rev19",
+      "worktreeSha256": "3070cb6a1193fd206d3f4ded2b2697269b7f0a2b319dbce1907f84d964c4d815",
+      "rulesSha256": "bf4c20287ee753735a1dd3037ea1a54ff391d066117ff4fd84f4fa31d3328e1f",
+      "status": "partial",
+      "counts": {
+        "targets": 22404,
+        "pairs": 301935,
+        "issues": 611720,
+        "issueGroups": 25757,
+        "unchecked": 11190,
+        "errors": 0
+      },
+      "canonicalSha256": {
+        "targets": "79abd4e7be9e5872bd1559712b517dd522bcbabfa77f032ee1046dd314ef8101",
+        "pairs": "476c6915e4b74f0446e78e69248236f34ac6ca55705913314cd31900648cb8fb",
+        "issues": "744a1f2f082942e756537459f10179b6bde5eb3d3dbb9cd9c7a2db6abde2482d",
+        "unchecked": "0228316962b1a37d89065d62fae729379c20355a264df425d10642c0908d41c1",
+        "errors": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "ruleStats": {
+        "alignment": {
+          "issues": 184292,
+          "issueGroups": 4224,
+          "unchecked": 0,
+          "issuesSha256": "25fc4493141e431f0deb78c31a23d126bf0f59864caa4ba5db543fa58e3c2e45",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "block-blank-lines": {
+          "issues": 258796,
+          "issueGroups": 6796,
+          "unchecked": 0,
+          "issuesSha256": "6099c6bf4d434b239b79ccd47e429dfc7fdea6aca4462efd7498dbf04ff28e0d",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-predefined-values": {
+          "issues": 5026,
+          "issueGroups": 831,
+          "unchecked": 0,
+          "issuesSha256": "a0b98bdf64ceb734575cb163381c92e5f3be281965af9e070e241611e1a01509",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-repeated-attribute-reads": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 0,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-reuse": {
+          "issues": 2083,
+          "issueGroups": 563,
+          "unchecked": 0,
+          "issuesSha256": "fc78429ee4349232f418091c41e06ee55aa6e0fa05b1884ff653628a07d4d9db",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "bsp-single-read-in-loop": {
+          "issues": 29,
+          "issueGroups": 24,
+          "unchecked": 0,
+          "issuesSha256": "130b0bac0434ffd1eb3cc0766c49fecb7a8f8e95414005511b5aa480c34b4b74",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "common-branch-tail": {
+          "issues": 108,
+          "issueGroups": 82,
+          "unchecked": 0,
+          "issuesSha256": "ef645f740cb2ccb7aef64923bb63af5a4dcae2111058f0c4522207ee336f9725",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "common-module-type": {
+          "issues": 68,
+          "issueGroups": 68,
+          "unchecked": 0,
+          "issuesSha256": "4d9b956e46ec75718b3f526570fdfe4ff2c5698218e1715d8a1698b60585cb54",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "complex-block-comments": {
+          "issues": 26096,
+          "issueGroups": 3373,
+          "unchecked": 0,
+          "issuesSha256": "e62c62994576adcf9e6020a282cbe4a93fcc84dcfd8c090e32b1459e5998e7cd",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "db-object-anyref-type": {
+          "issues": 77,
+          "issueGroups": 62,
+          "unchecked": 416,
+          "issuesSha256": "26fe258cc192c53830c8de1e234da55821e07699e94afcbaa4ebdc45550dd4b3",
+          "uncheckedSha256": "b1c96cf88dbcc34c432358927440cd19b04a6dc9f91cbb2a76c7044523ef651a"
+        },
+        "db-object-ref-non-ref-type": {
+          "issues": 57,
+          "issueGroups": 36,
+          "unchecked": 416,
+          "issuesSha256": "743e1736215a16240236315fe989c3543c53acd4ad54da2e7c781621cfd86c09",
+          "uncheckedSha256": "fb6a5f148a96ffe3d1e3c8d9b11a25358dcb6a7b9807bb8fa1f817bf47d08740"
+        },
+        "form-command-handler-binding": {
+          "issues": 3,
+          "issueGroups": 3,
+          "unchecked": 305,
+          "issuesSha256": "4416ac4f1265c950ea9d64ae256e7e1b89bd44e77391d8dfebe007645c93b611",
+          "uncheckedSha256": "b4fb261718bd585508e6089949530e6293ecd825ab95207c4755d6c5086f8a3b"
+        },
+        "form-context-assignment-conflict": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 1994,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "d461e53db100321b581b8906d05ae2523e43d60d9a51f37b667cc5cbf19cafa0"
+        },
+        "form-data-by-value-to-server": {
+          "issues": 12,
+          "issueGroups": 10,
+          "unchecked": 2395,
+          "issuesSha256": "2c07c749d7421f584084180c211ab57840b453152a45d20bcbefb47e9017545d",
+          "uncheckedSha256": "7d0b7c975349f9eebeaf8cd1de174958d62abcbd33518ab7a23d7f0076e1951e"
+        },
+        "form-data-path-missing-member": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 1620,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "7076db37083d480d6b5fd53fb7fdaf56746819c1046b3c38b9a62217c1a6fdfe"
+        },
+        "form-dynamic-list-ref": {
+          "issues": 526,
+          "issueGroups": 373,
+          "unchecked": 368,
+          "issuesSha256": "d5e4b8f4b900190de2fb39bb93f71b00843fff2fa58d116b7acea902bc85e0bc",
+          "uncheckedSha256": "36300ad59af377389c053cb720f73c682071e9efedfea3cad29095ab1b172520"
+        },
+        "form-server-call-in-loop": {
+          "issues": 147,
+          "issueGroups": 86,
+          "unchecked": 0,
+          "issuesSha256": "c3933cd8b876d4a4d1d3eb38bbaf5e46e91ab05a13413e4bf0215727128ea918",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "method-description": {
+          "issues": 117092,
+          "issueGroups": 5442,
+          "unchecked": 0,
+          "issuesSha256": "2cd917dc4122dea0eccf7c2482bc63cfba69eb136d611d2bfb61a4370e024189",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "object-mutation-after-write": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 0,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "prefer-platform-methods": {
+          "issues": 0,
+          "issueGroups": 0,
+          "unchecked": 0,
+          "issuesSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "procedure-name-action": {
+          "issues": 186,
+          "issueGroups": 78,
+          "unchecked": 0,
+          "issuesSha256": "a7de0cfb8380f8969e301fbc0d6cbb54f51b16480498a00d4c9527c8f6f82917",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "query-ambiguous-field": {
+          "issues": 10,
+          "issueGroups": 5,
+          "unchecked": 834,
+          "issuesSha256": "b428a44fc863c2faf840136b40c18dd6031c3d7153575ee388235ae44ebc0514",
+          "uncheckedSha256": "affeb0203b8ac241ddeb4ddc059253770ff07101c31e2f86529984391d9808e5"
+        },
+        "query-composite-reference-field-coverage": {
+          "issues": 575,
+          "issueGroups": 97,
+          "unchecked": 322,
+          "issuesSha256": "17bafa3e0e2f2ee6725414e82c751c04551f5be363767053906c0d7d472a7fc4",
+          "uncheckedSha256": "63ece40ef0b37b4be3998ecc9243b19fd1ecbf0774ebc88732270d8800f643b5"
+        },
+        "query-intermediate-names": {
+          "issues": 6829,
+          "issueGroups": 938,
+          "unchecked": 0,
+          "issuesSha256": "067a4cc771fe2b7e2a47a91fd2bbe34250a6b5c1142930b44aa2b54171cb33e2",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "query-subquery-in-join-condition": {
+          "issues": 24,
+          "issueGroups": 10,
+          "unchecked": 0,
+          "issuesSha256": "c387ef8fa9c39a5b8024ad7eb962ec206dd9caf109c506a6b07d9fa309436e36",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "read-attributes-by-reference": {
+          "issues": 130,
+          "issueGroups": 51,
+          "unchecked": 22,
+          "issuesSha256": "d35b942191ee8edc721b427e945037b5e8a00b569eef593b9bc201d169ecee4e",
+          "uncheckedSha256": "56d71d7f346819f96c29fdf4aadd86f3e0deed437a854637211bb8c6a479db95"
+        },
+        "register-key-dimension-index": {
+          "issues": 80,
+          "issueGroups": 63,
+          "unchecked": 6,
+          "issuesSha256": "75c7f38c01068a51c8bb999e807fb13b045b1ba453c506e20d54c0bc367115c6",
+          "uncheckedSha256": "0ee8dbe26e4bae5bfe59f36ee7e73752614b1843b58918d66dd63fbca19f8d0c"
+        },
+        "right-delete": {
+          "issues": 769,
+          "issueGroups": 37,
+          "unchecked": 769,
+          "issuesSha256": "75f56a44855371fe5b70a89cf2bc098d974cdc882f9de3303ff6dded62742695",
+          "uncheckedSha256": "8b1754850c4bd3a808fcd1eeca588d1772eb0ffdb97363b8d04510ef3485c752"
+        },
+        "right-interactive-delete": {
+          "issues": 28,
+          "issueGroups": 4,
+          "unchecked": 771,
+          "issuesSha256": "eda8de0ee316fd7fa4e657011cf842fa16cd83550e1700e00874d7f6660285e8",
+          "uncheckedSha256": "5dc3dae0887aad3ede30296e0da7fdf31217a784fc726aad2eb908a4ae8adb0e"
+        },
+        "right-predefined-data-deletion": {
+          "issues": 663,
+          "issueGroups": 3,
+          "unchecked": 771,
+          "issuesSha256": "498351eaaa774118c9d5348c3d6fcb97e03757cdcad16aacf55d42e26d3d29b5",
+          "uncheckedSha256": "b97b4d41c726111e0f042f69b24569117d8747e1efb02160101615c86dd51633"
+        },
+        "right-related-role-consistency": {
+          "issues": 189,
+          "issueGroups": 36,
+          "unchecked": 167,
+          "issuesSha256": "71a6c0c67672f664fff135290943abf50a71b5eb11ca0220c9a3492a52d1db50",
+          "uncheckedSha256": "e9294d03c034350dee21e96f9545d1f966c28d011e02bbc2444139fa42c1c08e"
+        },
+        "right-subordinate-register-update": {
+          "issues": 31,
+          "issueGroups": 6,
+          "unchecked": 9,
+          "issuesSha256": "d5f6b07b93ebcf95ae08a63c79837ae617b12dfb999e09d2fe2aa1e754400b35",
+          "uncheckedSha256": "a87e2ce4c91e878e13cfb089836e258461018c81682e1c37a9ea66561ed9b755"
+        },
+        "tail-if-early-return": {
+          "issues": 3804,
+          "issueGroups": 1605,
+          "unchecked": 0,
+          "issuesSha256": "30892f6cfaaf9fc00743327e658dfe5533298b78c028b75585a2cc9658ad8745",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "temp-table-index": {
+          "issues": 2932,
+          "issueGroups": 597,
+          "unchecked": 0,
+          "issuesSha256": "ac33032a3770eb4e0d3c9f83c31d26c369f88b065415ae827c29ed436bf17b09",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "variable-parameter-naming": {
+          "issues": 988,
+          "issueGroups": 228,
+          "unchecked": 0,
+          "issuesSha256": "4ea4e31e6e2377eec4c985aaa78a9224a9f035261846d1a94103f757987d5f01",
+          "uncheckedSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "virtual-table-filters": {
+          "issues": 70,
+          "issueGroups": 26,
+          "unchecked": 5,
+          "issuesSha256": "5bb9bf250de3768baa2b24a29ccd3c64e710704c2b8ca76750e697ed65077079",
+          "uncheckedSha256": "8d83353316131ff4dcf284f2f3e20ae070697d91a5edc0a517ca34c9891aa0b9"
+        }
+      },
+      "metrics": {
+        "elapsedMs": 143015.3132,
+        "firstMs": 202.9527,
+        "hostProcessCpuMs": 589516,
+        "computeCpuMs": [
+          63515,
+          63827,
+          63515,
+          63093
+        ],
+        "computeUtilizationPercent": 44.3921,
+        "peakRssBytes": 3743031296
+      }
+    }
+  ],
+  "deltas": [
+    {
+      "from": 123,
+      "to": 124,
+      "statusEqual": true,
+      "countsEqual": true,
+      "equalCanonicalSha256": {
+        "targets": true,
+        "pairs": true,
+        "issues": true,
+        "unchecked": true,
+        "errors": true
+      },
+      "issueGroupDifferences": {
+        "missing": 0,
+        "added": 0,
+        "affectedRules": []
+      },
+      "differingRuleStats": [],
+      "metricsDelta": {
+        "elapsedMs": -8469.8923,
+        "elapsedPercent": -5.6381,
+        "firstMs": 11.634,
+        "hostProcessCpuMs": -25313,
+        "peakRssBytes": -43569152
+      }
+    },
+    {
+      "from": 123,
+      "to": 126,
+      "statusEqual": true,
+      "countsEqual": true,
+      "equalCanonicalSha256": {
+        "targets": true,
+        "pairs": true,
+        "issues": true,
+        "unchecked": true,
+        "errors": true
+      },
+      "issueGroupDifferences": {
+        "missing": 0,
+        "added": 0,
+        "affectedRules": []
+      },
+      "differingRuleStats": [],
+      "metricsDelta": {
+        "elapsedMs": -7211.2806,
+        "elapsedPercent": -4.8003,
+        "firstMs": -2.6839,
+        "hostProcessCpuMs": -20937,
+        "peakRssBytes": -5283840
+      }
+    },
+    {
+      "from": 124,
+      "to": 126,
+      "statusEqual": true,
+      "countsEqual": true,
+      "equalCanonicalSha256": {
+        "targets": true,
+        "pairs": true,
+        "issues": true,
+        "unchecked": true,
+        "errors": true
+      },
+      "issueGroupDifferences": {
+        "missing": 0,
+        "added": 0,
+        "affectedRules": []
+      },
+      "differingRuleStats": [],
+      "metricsDelta": {
+        "elapsedMs": 1258.6117,
+        "elapsedPercent": 0.8879,
+        "firstMs": -14.3179,
+        "hostProcessCpuMs": 4376,
+        "peakRssBytes": 38285312
+      }
+    }
+  ]
+}
