@@ -60,6 +60,7 @@ export class TargetSources {
 	private formModel?: Promise<FormContentModel>;
 	private formStructure?: { readonly inputs: InputGroup; readonly ready: Promise<void> };
 	private readonly formUsers = new Set<string>();
+	private bslFormContext?: { group: InputGroup; load: ReturnType<NonNullable<SourceProvider['readBslFormContext']>> };
 	private workerBsl?: { decodeRequested?: boolean; receipt?: WorkerBslReadReceipt };
 	private readonly rights = createCache<string, { group: InputGroup; result: Promise<RoleRightsRead> }>();
 	private readonly requested = createCache<string, Set<string>>(() => new Set());
@@ -300,6 +301,22 @@ export class TargetSources {
 					return await (this.knownReads ??= new KnownReads()).run(req.items, token,
 						item => resource(() => this.request(item, token, runToken, ruleId) as Promise<KnownReadValue>));
 				case 'readFormParts': {
+					if (this.target.sourceKind === 'bsl' && ruleId) {
+						const read = this.provider.readBslFormContext;
+						if (!read) { return {parts:[]}; }
+						if (!this.bslFormContext) {
+							const group = new InputGroup(this.inputs);
+							this.bslFormContext = {group,load:read.call(this.provider,this.project,this.target,group.reader(),runToken)};
+						}
+						let used = this.metadataDependencies.get(ruleId);
+						if (!used) { this.metadataDependencies.set(ruleId, used = new Set()); }
+						used.add(this.bslFormContext.group);
+						const projectSelection = await this.bslFormContext.load;
+						checkCancellation(token);
+						const reply = await projectSelection?.(req.selection,req.dynamicContext === true);
+						checkCancellation(token);
+						return reply ?? {parts:[]};
+					}
 					const form = this.target.form;
 					if (this.target.sourceKind !== 'form' || !form || !this.provider.readFormModel || !ruleId) {
 						throw new SourceDataError('unsupportedSource', 'Нет источника содержимого формы.');

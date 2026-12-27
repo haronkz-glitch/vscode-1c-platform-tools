@@ -35,7 +35,7 @@ const constructors = new Map([
 	['array', 'Array'], ['массив', 'Array'], ['structure', 'Structure'], ['структура', 'Structure'],
 	['fixedstructure', 'FixedStructure'], ['фиксированнаяструктура', 'FixedStructure'],
 ]);
-const lower = (t: BslToken) => t.text.toLowerCase();
+const lower = (t: Pick<BslToken, 'text'>) => t.text.toLowerCase();
 const name = (t?: BslToken) => t?.kind === 'word' && !t.keyword && /^[\p{L}_]/u.test(t.text);
 const mask = (context?: Context) => context === 'client' ? client : context === 'server' ? server : both;
 const dangling = (t: BslToken) => /^(?:[+*/%=<>.?-]|and|or|not|new|и|или|не|новый)$/iu.test(t.text);
@@ -208,7 +208,7 @@ interface NamingPending {
 const regularAnnotations = new Set([
 	...aliases.keys(), 'наклиентенасервере', 'atclientatserver',
 ]);
-function binding(p: NamingPending, module: NamingScope): { owner: NamingScope; kind: VariableBinding } {
+function binding(p: {scope:NamingScope;token:Pick<BslToken, 'text'>}, module: NamingScope): { owner: NamingScope; kind: VariableBinding } {
 	const k = lower(p.token);
 	if (p.scope.parameters.has(k)) { return { owner: p.scope, kind: 'parameter' }; }
 	for (const owner of p.scope === module ? [module] : [p.scope, module]) {
@@ -407,10 +407,15 @@ export function flowBindings(model: import('./types').BslModel, check:()=>void) 
 	const scopes = new Map<string,NamingScope>();
 	let root: NamingScope | undefined;
 	scanAssignments({status:'ready',model},check,{names:false,rhs:false},undefined,(s,m) => { scopes.set(s.key,s); root = m; });
-	return (scopeKey:string, token:BslToken): 'local'|'module'|'parameter'|'none'|'unknown' => {
-		const scope = scopes.get(scopeKey);
+	const resolve = (scopeKey:string | undefined, token:Pick<BslToken, 'text'>): 'local'|'module'|'parameter'|'none'|'unknown' => {
+		const scope = scopeKey === undefined ? root : scopes.get(scopeKey);
 		if (!scope || !root) { return 'unknown'; }
 		const {kind} = binding({scope, token},root);
 		return kind === 'local-variable' ? 'local' : kind === 'module-variable' ? 'module' : kind;
 	};
+	const plainMethod = (key: string) => {
+		const scope = scopes.get(key);
+		return !!scope && scope.baseDepth === 0 && !scope.intercepted;
+	};
+	return { binding: resolve, plainMethod };
 }

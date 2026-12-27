@@ -15,6 +15,7 @@ import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { checkMetadataObjects } from './metadataObjectsFormats';
+import { messageProviderMetadata } from './task119Fixtures';
 import { checkAdoptedFlags } from './adoptedFlagsFormats';
 import { issuedTicket, environment, type Environment, rule, token, deferred, effective, readClientFlags } from './helpers';
 import { plannerFixture } from './plannerFixture';
@@ -1067,7 +1068,7 @@ suite('Code Style: Planner', () => {
 	}
 
 	for (const format of ['designer', 'edt'] as const) {
-		const ids = ['bsp-user-messages', 'bsp-predefined-values'];
+		const ids = ['bsp-reuse', 'bsp-predefined-values'];
 		const addBsp = () => ids.forEach(id => addScript(fixturePath('../../../user-rules', id + '.js')));
 		test('ID-051: флаги заимствованного модуля, ' + format, async function () {
 			const jar = process.env.MD_SPARROW_JAR;
@@ -1095,6 +1096,7 @@ suite('Code Style: Planner', () => {
 			addBsp();
 			const provider = sources.get('bsl')!;
 			provider.readCommonModuleFlags = readClientFlags;
+			provider.readMetadataProperties = await messageProviderMetadata(format,e.write);
 			const subject = workerPlanner();
 			try {
 				const calls = ['Message("hello");', 'PredefinedValue("Catalog.X.Default");'];
@@ -1109,8 +1111,8 @@ suite('Code Style: Planner', () => {
 					e.target = { ...e.target, uri: projects.fileUri(file) };
 					const before = await subject.scan(ids);
 					assert.deepStrictEqual(before.pairs.map(pair => pair.status), ['completed', 'completed'], JSON.stringify(before.errors));
-					assert.strictEqual(e.store.getIssues().length, count ? 1 : 0);
-					assert.equal(before.pairs.filter(pair => pair.unchecked?.some(reason => reason.code === 'common-module-flags')).length, count);
+					assert.strictEqual(e.store.getIssues().length, 0);
+					assert.equal(before.pairs.filter(pair => pair.unchecked?.some(reason => reason.code === 'common-module-flags')).length, count===2?1:0);
 					assert.strictEqual(e.store.tracksUri(uri), count > 0);
 					assert.strictEqual(e.store.knownSourceVersion(uri), undefined);
 					await e.write(descriptor, xml);
@@ -1120,7 +1122,7 @@ suite('Code Style: Planner', () => {
 				const fresh = await subject.scan(ids);
 				assert.deepStrictEqual(fresh.pairs.map(pair => pair.issues), [1, 1], JSON.stringify(fresh.errors));
 				const issues = e.store.getIssues();
-				assert.deepEqual(issues.map(issue => issue.ruleId).sort(), ['bsp-predefined-values', 'bsp-user-messages']);
+				assert.deepEqual(issues.map(issue => issue.ruleId).sort(), ['bsp-predefined-values', 'bsp-reuse']);
 				assert.ok(issues.every(issue => issue.message.includes('Клиент')));
 			} finally { await subject.dispose(); }
 		});

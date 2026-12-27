@@ -8,7 +8,7 @@ import type { BslAnalysisResult, BslBody, BslModel, BslToken } from './types';
 type Method = Extract<BslBody, { name: BslToken }>;
 export type Side = BslCallSide;
 export interface CallMethod { name: string; side: Side; noContext: boolean; exported: boolean; conditional: boolean; byValue: ReadonlySet<number>;
-	parameters?: () => FlowProviderExport['parameters']; signature?: Omit<BslExportFact, 'name'>; explicitSide?: Side; availabilityGuard?: AvailabilityGuard }
+	parameters?: () => FlowProviderExport['parameters']; signature?: Omit<BslExportFact, 'name'>; explicitSide?: Side; availabilityGuard?: AvailabilityGuard; prospectiveSide?: Side; asynchronous?: true }
 export type CallExpression = { type: 'unknown' } | { type: 'value'; name: string }
 	| { type: 'path'; root: string; steps: readonly ({ field: string } | { index: true })[] };
 export interface CallSite {
@@ -56,7 +56,7 @@ function singleGuard(text: string): AvailabilityFrame | undefined {
 function availabilityPath(frame: Availability): CallSite['availabilityPath'] {
 	return frame === undefined ? undefined : frame !== 'other' && frame.valid && frame.closed ? frame.path : 'other';
 }
-function indexModel(model: BslModel, check: () => void) {
+export function indexModel(model: BslModel, check: () => void) {
 	const ts = model.codeTokens, pos = new Map<BslToken, number>(), pairs = new Map<number, number>();
 	const stack: number[] = [], active: number[] = [], guardActive: number[] = [], condition: boolean[] = [];
 	const availability = new Array<Availability>(ts.length);
@@ -149,7 +149,7 @@ function variableNames(ts: readonly BslToken[], index: number, names: Set<string
 type Index = ReturnType<typeof indexModel>;
 // The binding is structural: count top-level positional slots, never evaluate a default or infer its type.
 // Ill-formed, duplicate or unrecognised parameters are not evidence of a compatible interface.
-function signature(m: Method, ix: Pick<Index,'ts'|'pairs'>, open: number, formals?: NonNullable<FlowProviderExport['parameters']>[number][]): CallMethod['signature'] {
+function signature(kind: Method['kind'], ix: Pick<Index,'ts'|'pairs'>, open: number, formals?: NonNullable<FlowProviderExport['parameters']>[number][]): CallMethod['signature'] {
 	const { ts, pairs } = ix, close = pairs.get(open);
 	if (close === undefined) { return; }
 	const names = new Set<string>();
@@ -177,10 +177,10 @@ function signature(m: Method, ix: Pick<Index,'ts'|'pairs'>, open: number, formal
 		formals?.push({index:parameterCount-1,byValue,...(defaultValue && {defaultValue})});
 		if (i !== close && (ts[i++].text !== ',' || i === close)) { return; }
 	}
-	return { kind: m.kind, parameterCount, requiredParameterCount };
+	return { kind, parameterCount, requiredParameterCount };
 }
 
-function methodScope(m: Method, ix: Index, signatureOnly = false) {
+export function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	const { ts, pos, pairs, parent } = ix, from = pos.get(m.headerStart)!, head = pos.get(m.headerEnd)!, end = pos.get(m.boundary)!;
 	const declared = new Set<string>(), params = new Set<string>(), bareWrites = new Set<string>();
 	const byValue = new Set<number>();
@@ -206,30 +206,53 @@ function methodScope(m: Method, ix: Index, signatureOnly = false) {
 		}
 	}
 	let i = from - 1;
-	if (ts[i]?.keyword === 'async') { i--; }
+	const asynchronous = ts[i]?.keyword === 'async';
+	if (asynchronous) { i--; }
 	const annotations: string[] = [];
 	while (i >= 0 && ts[i].kind === 'annotation') {
 		annotations.push(ts[i--].text.match(/^&\s*([\p{L}_]+)/u)?.[1].toLowerCase() ?? '?');
 	}
 	const [directive = ''] = annotations;
 	const mode = compileSide(annotations.length <= 1 ? directive : '?');
-	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: ix.condition[from], byValue,
-		signature: signature(m, ix, from + 2), ...(annotations.length && { explicitSide: mode.side }),
+	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: ix.condition[from], byValue, ...(asynchronous && {asynchronous:true}),
+		signature: signature(m.kind, ix, from + 2), ...(annotations.length && { explicitSide: mode.side, prospectiveSide:
+			annotations.length === 1 && /^(?:atclientatserver|наклиентенасервере)$/u.test(directive) ? 'both' : mode.side }),
 		...(ix.complete && availabilityPath(ix.availability[from]) === 'non-mobile' && { availabilityGuard: nonMobileGuard }) };
 	if (method.signature) {
 		const start=from+2, finish=pairs.get(start)!;
-		const header=ts.slice(start,finish+1);
+		const header=ts.slice(start,finish+1), kind=m.kind;
 		method.parameters=() => { const out:NonNullable<FlowProviderExport['parameters']>[number][]=[];
-			signature(m,{ts:header,pairs:new Map([[0,header.length-1]])},0,out); return out; };
+			signature(kind,{ts:header,pairs:new Map([[0,header.length-1]])},0,out); return out; };
 	}
 	return { method, params, declared, bareWrites, head, end, pairs };
 }
-const statementBoundary = (t?: BslToken) => !t || t.text === ';' || t.kind === 'preprocessor' || t.kind === 'annotation' ||
+export const statementBoundary = (t?: BslToken) => !t || t.text === ';' || t.kind === 'preprocessor' || t.kind === 'annotation' ||
 	!!t.keyword && ['then', 'else', 'do', 'try', 'except', 'endif', 'enddo', 'endtry'].includes(t.keyword);
 const sideMask = (side: Side) => side === 'client' ? 1 : side === 'server' ? 2 : 3;
 
+// A caller's old call projection and prospective name lookup share these lexical facts.
+export function createCallScopeIndex(model: BslModel, check: () => void) {
+	const index = indexModel(model, check);
+	const scopes = new Map<Method, ReturnType<typeof methodScope>>();
+	return {
+		index,
+		scope(method: Method) {
+			let value = scopes.get(method);
+			if (!value) {
+				check();
+				value = methodScope(method, index);
+				scopes.set(method, value);
+			}
+			return value;
+		},
+	};
+}
+
+export type CallScopeIndex = ReturnType<typeof createCallScopeIndex>;
+
 /** Common modules only need declarations, never their call graph or argument facts. */
-export function commonMethodIndex(analysis: BslAnalysisResult, check: () => void): CallFacts['methods'] | undefined {
+export type CommonMethodIndex = Pick<CallFacts, 'methods' | 'complete'>;
+export function commonMethodSnapshot(analysis: BslAnalysisResult, check: () => void): CommonMethodIndex | undefined {
 	if (analysis.status !== 'ready') { return undefined; }
 	const ix = indexModel(analysis.model, check), methods = new Map<string, CallMethod[]>();
 	for (const body of analysis.model.bodies) {
@@ -237,15 +260,20 @@ export function commonMethodIndex(analysis: BslAnalysisResult, check: () => void
 		const m = methodScope(body as Method, ix, true).method, key = m.name.toLowerCase();
 		methods.set(key, [...methods.get(key) ?? [], m]);
 	}
-	return methods;
+	return { methods, complete: ix.complete };
+}
+
+export function commonMethodIndex(analysis: BslAnalysisResult, check: () => void): CallFacts['methods'] | undefined {
+	return commonMethodSnapshot(analysis, check)?.methods;
 }
 
 /** Index call sites in the *existing* module token/body model. Delimiters and argument spans are local to each call. */
-export function callFacts(analysis?: BslAnalysisResult, check: () => void = () => {}): CallFacts {
+export function callFacts(analysis?: BslAnalysisResult, check: () => void = () => {}, prepared?: CallScopeIndex): CallFacts {
 	const methods = new Map<string, CallMethod[]>(), calls: CallSite[] = [];
 	if (!analysis || analysis.status !== 'ready') { return { complete: !analysis, methods, calls }; }
-	const ix = indexModel(analysis.model, check), { ts, pos, pairs, parent } = ix;
-	const scopes = analysis.model.bodies.filter((b): b is Method => b.kind === 'function' || b.kind === 'procedure').map(b => methodScope(b, ix));
+	const caller = prepared ?? createCallScopeIndex(analysis.model, check);
+	const ix = caller.index, { ts, pos, pairs, parent } = ix;
+	const scopes = analysis.model.bodies.filter((b): b is Method => b.kind === 'function' || b.kind === 'procedure').map(b => caller.scope(b));
 	const moduleVars = new Set<string>(), strictModuleVars = new Set<string>(), spanEnds = new Map(scopes.map(s => [s.head, s.end]));
 	for (let i = 0; i < ts.length; i++) {
 		check(); if (spanEnds.has(i)) { i = spanEnds.get(i)!; continue; }

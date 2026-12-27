@@ -68,6 +68,8 @@ export type Reply =
 	| { type: 'failed'; operationId: number; error: ErrorInfo };
 export function dataRequest(kind: string, request: SourceRequest) {
 	return request.kind !== 'decodeBslTarget' && request.kind !== 'resolveLocations' && request.kind !== 'readRelated' &&
-		(request.kind !== 'readFormParts' || kind === 'form') &&
+		(request.kind !== 'readFormParts' || kind === 'form' || kind === 'bsl' && request.selection.select.length === 1 &&
+			request.selection.select[0].section === 'callArguments' && request.selection.select[0].filter !== undefined &&
+			Object.keys(request.selection.select[0].filter).join() === 'names') &&
 		(request.kind !== 'readTarget' || kind === 'metadata' || kind === 'form');
 }

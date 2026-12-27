@@ -23,6 +23,8 @@ import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issues
 import { childrenOfKind } from './issuesTreeHarness';
 import { verifyFlowImports } from './flowRules113Import.test';
 import { verifyTask115Imports } from './task115Import.test';
+import { messageProviderMetadata } from './task119Fixtures';
+import { verifyTask119Import } from './task119Import.test';
 import { verifyCallLoopImports } from './callLoopRules111Import.test';
 import { verifyComplexBlockCommentsImport } from './complexBlockComments109Import.test';
 import { verifyCompositeRuleWorkspace } from './issue50Workspace';
@@ -1026,13 +1028,15 @@ suite('Code Style: интеграция в рабочей области VS Code
 			const moduleDir = vscode.Uri.joinPath(folder, 'CommonModules', name);
 			const file = vscode.Uri.joinPath(moduleDir, 'Ext', 'Module.bsl');
 			const xml = vscode.Uri.joinPath(folder, 'CommonModules', name + '.xml');
-			const neighbor = vscode.Uri.joinPath(folder, name + '.bsl');
-			const ids = ['bsp-user-messages', 'bsp-predefined-values'];
+			const neighbor = vscode.Uri.joinPath(folder, 'CommonModules', name + 'Neighbor', 'Ext', 'Module.bsl');
+			const neighborXml = vscode.Uri.joinPath(folder, 'CommonModules', name + 'Neighbor.xml');
+			const ids = ['bsp-reuse', 'bsp-predefined-values'];
 			const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
 			const rules = 'codeStyle.projectRules', auto = 'codeStyle.scanOnSave';
 			const previous = cfg.inspect(rules)?.globalValue, previousAuto = cfg.inspect(auto)?.globalValue;
 			const storage = await createTestWorkspace({ template: 'empty-project' });
 			const context = contextFor(root);
+			const supplied: string[] = [];
 			let service: CodeStyleService | undefined, loader: UserRuleLoader | undefined, tree: IssuesTreeProvider | undefined;
 			try {
 				await cfg.update(auto, scanOnSave, vscode.ConfigurationTarget.Global);
@@ -1042,7 +1046,15 @@ suite('Code Style: интеграция в рабочей области VS Code
 				} }, vscode.ConfigurationTarget.Global);
 				await listCandidates();
 				service = new CodeStyleService(context, localMetadataPool());
-				service['sources'].get('bsl')!.readCommonModuleFlags = readClientFlags;
+				const source = service['sources'].get('bsl')!;
+				source.readCommonModuleFlags = readClientFlags;
+				source.readMetadataProperties = await messageProviderMetadata('designer',async (relative,text='')=>{
+					const destination = path.join(root,relative);
+					await fs.mkdir(path.dirname(destination),{recursive:true});
+					await fs.writeFile(destination,text,{flag:'wx'});
+					supplied.push(destination);
+					return destination;
+				});
 				loader = new UserRuleLoader(new UserRuleStorage(vscode.Uri.file(storage)), service);
 				for (const id of ids) {
 					const script = vscode.Uri.file(fixturePath('../../../user-rules', id + '.js'));
@@ -1053,15 +1065,18 @@ suite('Code Style: интеграция в рабочей области VS Code
 				service['events'].knownProject(key)!.watchers?.dispose();
 				await fs.mkdir(path.dirname(file.fsPath), { recursive: true });
 				await fs.writeFile(file.fsPath, 'Message("😀"); Message("hello");\nPredefinedValue("Catalog.X.Default");');
-				await fs.writeFile(neighbor.fsPath, 'Message("neighbor");');
+				await fs.mkdir(path.dirname(neighbor.fsPath), { recursive:true });
+				await fs.writeFile(neighbor.fsPath, 'Message("neighbor"); Message("again");');
+				await fs.writeFile(neighborXml.fsPath,'<CommonModule/>');
 				const full = await service.scanProject(root);
 				assert.equal(full.status, 'partial', JSON.stringify(full.errors));
-				assert.equal(full.pairs.filter(pair => pair.unchecked?.length).length, 2);
+				const unchecked=full.pairs.filter(pair=>pair.unchecked?.length);
+				assert.deepEqual(unchecked.map(pair=>pair.ruleId),[ids[1]]);
 				const initial = (await service.getIssues({ projectKey: key })).issues;
-				assert.equal(initial.length, 3);
-				const other = initial.find(issue => canonicalFileUri(issue.location.uri) === canonicalFileUri(neighbor.toString()));
-				assert.ok(other);
-				const targetKey = initial.find(issue => issue !== other)!.targetKey;
+				assert.equal(initial.length, 2);
+				const other = initial.filter(issue => canonicalFileUri(issue.location.uri) === canonicalFileUri(neighbor.toString()));
+				assert.equal(other.length,2);
+				const targetKey = unchecked[0].targetKey;
 				const page = (cursor?: string) => service!.dispatch('listIssues', {
 					action: 'listIssues', detail: 'full', filters: { ruleIds: ids }, limit: 1, ...(cursor && { cursor }),
 				}, root);
@@ -1082,7 +1097,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 						'</Properties></CommonModule></MetaDataObject>', true);
 				assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
 				if (!scanOnSave) {
-					assert.deepEqual(panel(), [other]);
+					assert.deepEqual(panel(), other);
 					assert.equal((await page()).error?.code, 'resultsUnavailable');
 					assert.equal(runs.size, 0);
 					const repeat = await service.scan({ projectRoot: root, mode: 'partial', targetKeys: [targetKey], ruleIds: ids });
@@ -1092,9 +1107,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 				assert.equal(snapshot.status, 'ready', JSON.stringify(snapshot));
 				assert.equal(snapshot.snapshot.targets.size, 2);
 				const current = snapshot.snapshot.issues;
-				assert.deepEqual(current.filter(issue => issue.id === other.id), [other]);
+				assert.deepEqual(current.filter(issue => other.some(prior=>prior.id===issue.id)), other);
 				assert.deepEqual(current.filter(issue => issue.ruleId === ids[1]).map(issue => issue.severity), ['hint']);
-				assert.equal(current.length, 4);
+				assert.equal(current.length, 5);
 				const visible = panel();
 				assert.equal(visible.length, current.length);
 				assert.deepEqual(new Set(visible), new Set(current));
@@ -1103,7 +1118,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 				assert.deepEqual(expected.map(issue => issue.ruleId), [ids[0], ids[0], ids[1]]);
 				assert.equal(expected[1].location.range.start.character, 'Message("😀"); '.length);
 				let cursor: string | undefined;
-				for (const issue of [...expected, other]) {
+				for (const issue of [...expected, ...other]) {
 					const result = await page(cursor);
 					assert.equal(result.success, true, JSON.stringify(result.error));
 					const { items, nextCursor } = result.data as {
@@ -1128,7 +1143,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 				await cfg.update(auto, previousAuto, vscode.ConfigurationTarget.Global);
 				await fs.rm(moduleDir.fsPath, { recursive: true, force: true });
 				await fs.rm(xml.fsPath, { force: true });
-				await fs.rm(neighbor.fsPath, { force: true });
+				await fs.rm(path.dirname(path.dirname(neighbor.fsPath)), {recursive:true,force:true});
+				await fs.rm(neighborXml.fsPath,{force:true});
+				for (const location of supplied) { await fs.rm(location,{force:true}); }
 				await cleanupTestWorkspace(storage);
 			}
 		});
@@ -1962,6 +1979,15 @@ suite('Code Style: интеграция в рабочей области VS Code
 			if (!process.env.MD_SPARROW_JAR) { this.skip(); }
 			this.timeout(180_000);
 			await verifyTask115Imports(setTestFolders,format);
+		});
+	}
+
+	for (const format of ['designer','edt'] as const) {
+		test('#119 B4'+(format==='designer'?'/PD1':'')+' '+format+': настоящий MD-Sparrow, импорт → Compute/Data → Store', async function () {
+			const jar=process.env.MD_SPARROW_JAR;
+			if(!jar){ this.skip(); return; }
+			this.timeout(180_000);
+			await verifyTask119Import(setTestFolders,format,jar);
 		});
 	}
 

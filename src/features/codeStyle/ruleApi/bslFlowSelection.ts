@@ -1,11 +1,28 @@
-import type { BslFlowSelection } from '../contracts/bslFlow';
+import type { BslFlowSelection, LocalObjectKind, LocalOperationKind, LocalPatternKind } from '../contracts/bslFlow';
 import { flowObject as object, flowNames as names, normalizeBslCallsSelection } from './bslCallsSelection';
 
 const bad = (): never => { throw new TypeError('Недопустимый отбор сведений о потоке BSL.'); };
+function choices<T extends string>(input: unknown, valid: readonly T[]): T[] {
+	const canonical = new Map(valid.map(key => [key.toLowerCase(), key]));
+	return names(input).map(key => canonical.get(key.toLowerCase()) ?? bad());
+}
 function integer(v: unknown, min:number) { return typeof v === 'number' && Number.isSafeInteger(v) && v >= min ? v : bad(); }
 function flag(x:Record<string, unknown>, key:string) { if (Object.hasOwn(x,key) && x[key] !== true) { bad(); } return x[key] === true; }
 export function normalizeBslFlowSelection(input:unknown): BslFlowSelection {
 	const section = (input as {section?: unknown} | null)?.section;
+	if (section === 'localPatterns') {
+		const x = object(input, ['section', 'kinds', 'filter']);
+		const kinds = choices<LocalPatternKind>(x.kinds, ['assignmentRun', 'foreach', 'if']);
+		if (!Object.hasOwn(x, 'filter')) { return { section, kinds }; }
+		const f = object(x.filter, ['receiverKinds', 'methodNames', 'operationKinds']);
+		const methodNames = 'methodNames' in f ? names(f.methodNames).map(name => name.toLowerCase()) : undefined;
+		if (methodNames?.some(name => !/^[_\p{L}][\p{L}\p{M}\p{N}_]*$/u.test(name))) { return bad(); }
+		return { section, kinds, filter: {
+			...('receiverKinds' in f && { receiverKinds: choices<LocalObjectKind>(f.receiverKinds, ['array', 'structure', 'valueTable', 'valueTableRow', 'map']) }),
+			...(methodNames && { methodNames }),
+			...('operationKinds' in f && { operationKinds: choices<LocalOperationKind>(f.operationKinds, ['assign', 'call', 'if']) }),
+		} };
+	}
 	if (section === 'controlFlow') {
 		const x = object(input,['section','kinds','topLevel']);
 		const kinds = names(x.kinds,['if','for','while','try']) as ('if'|'for'|'while'|'try')[];

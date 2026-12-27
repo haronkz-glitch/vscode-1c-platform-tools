@@ -58,9 +58,9 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 		check(); const parent = bodies[bs[0].parentIndex!].constructIndex;
 		totals.set(parent,(totals.get(parent)??0)+1+(totals.get(id)??0));
 	}
-	const binding = flowBindings(model,check);
+	const { binding, plainMethod } = flowBindings(model,check);
 	const usable = (m:Method|undefined, serverGuard=false) => !!m && layout.valid.has(methodKey(m)) && !(serverGuard?layout.jumps:layout.unsafe).has(methodKey(m)) && counts.get(m.name.text.toLowerCase())===1;
-	return {model,ts,bodies,layout,pos,owners,assigned,byBody,branches,totals,startStatement,tokenAt,closing,bodyByToken,inLoop,inTry,binding,usable};
+	return {model,ts,bodies,layout,pos,owners,assigned,byBody,branches,totals,startStatement,tokenAt,closing,bodyByToken,inLoop,inTry,binding,plainMethod,usable};
 }
 export type FlowIndex = ReturnType<typeof flowIndex>;
 

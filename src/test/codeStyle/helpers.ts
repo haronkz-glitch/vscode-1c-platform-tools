@@ -23,7 +23,7 @@ function unexpectedContextCall(): never {
 }
 const unexpectedAsyncContextCall = async () => unexpectedContextCall();
 export const unusedContextMethods = {
-	analyzeBslNames: unexpectedAsyncContextCall, analyzeBslCalls: unexpectedAsyncContextCall,
+	analyzeBslNames: unexpectedAsyncContextCall, analyzeBslCalls: unexpectedAsyncContextCall, analyzeBslExports: unexpectedAsyncContextCall,
 	analyzeBslFlow: unexpectedAsyncContextCall, analyzeBslLayout: unexpectedAsyncContextCall,
 	analyzeWords: unexpectedAsyncContextCall, analyzeQueries: unexpectedAsyncContextCall,
 	analyzeQuerySemantics: unexpectedAsyncContextCall, readRelated: unexpectedAsyncContextCall,
