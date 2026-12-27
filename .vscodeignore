@@ -4,6 +4,7 @@ src/**
 **/*.tsx
 
 # Конфигурация разработки
+Tasks/**
 .agents/skills/**
 .codex/config.toml
 AGENTS.md
