@@ -62,7 +62,7 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 	const getTempTableUpperBound = (id: number) => tempTables[id]?.rowUpperBound ?? null;
 	let sourceId = 0;
 	const nextSourceId = () => sourceId++;
-	for (const [instructionIndex, instruction] of queryPackage.instructions.entries()) {
+	for (const instruction of queryPackage.instructions) {
 		// Host получает возможность обработать отмену между инструкциями.
 		await setImmediate();
 		checkCancellation();
@@ -100,7 +100,7 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 			rowUpperBound: sumRowUpperBounds([current.rowUpperBound, bound]),
 		} : {
 			id,
-			createInstructionIndex: instructionIndex,
+			createInstructionIndex: instruction.instructionIndex,
 			name: target.name,
 			columns: resolved.columns,
 			indexes: instruction.index?.sets ?? [],

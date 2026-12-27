@@ -44,7 +44,7 @@ module.exports = {
 	apiVersion: 3,
 	id: 'test-issue50-consumer',
 	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	title: 'Потребитель фактов Code Style',
 	description: 'Проверка публичного контракта',
 	documentation: 'Тестовые данные',
@@ -54,17 +54,17 @@ module.exports = {
 	defaultEnabled: true,
 	defaultSeverity: 'warning',
 	sourceKinds: ['bsl'],
-	requires: ['metadata.owner', 'metadata.members', 'metadata.list', 'analyzeQuerySyntax', 'analyzeQuerySemantics', 'checkCancellation'],
+	requires: ['metadata.owner', 'metadata.members', 'metadata.list', 'sdbl.packages', 'checkCancellation'],
 	async check(context) {
 		const { probe, expected } = context.settings.options;
 		if (probe === 'stored') {
 			assert.deepEqual(await storedStrings(context), [['Организация', 30]]);
 			return [];
 		}
-		const queries = await context.analyzeQuerySyntax();
-		const first = await context.analyzeQuerySemantics({ metadata: true });
-		const cached = await context.analyzeQuerySemantics({ metadata: true });
-		const plain = await context.analyzeQuerySemantics();
+		const queries = await context.sdbl.packages({ include: { summary: true } });
+		const first = await context.sdbl.packages({ include: { semantics: { metadata: true } } });
+		const cached = await context.sdbl.packages({ include: { semantics: { metadata: true } } });
+		const plain = await context.sdbl.packages({ include: { semantics: { facts: [] } } });
 		assert.equal(first.status, 'ready');
 		assert.strictEqual(first, cached);
 		for (const result of [first, plain]) {
@@ -74,7 +74,7 @@ module.exports = {
 		}
 		assert.equal(plain.metadataMode, undefined);
 		assert.ok(Object.isFrozen(first.packages));
-		const [pkg] = first.packages;
+		const pkg = first.packages[0].semantics;
 		if (probe === 'projections') {
 			assert.deepEqual(projections(pkg), [['cfg:CatalogRef.Номенклатура'], ['cfg:CatalogRef.Контрагенты']]);
 		} else if (probe === 'operands') {

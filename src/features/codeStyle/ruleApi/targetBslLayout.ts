@@ -1,101 +1,146 @@
 import { bodySpacing } from '../analysis/bsl/bodySpacing';
 import { commentPositions, methodLayout } from '../analysis/bsl/methodLayout';
 import { alignment } from '../analysis/bsl/alignment';
-import type { BslAnalysisResult, BslModel } from '../analysis/bsl/types';
-import { buildStatementLayout } from '../analysis/bsl/statementLayout';
-import { querySyntaxFacts } from '../analysis/sdbl/syntax/querySyntaxFacts';
-import type { QueryAnalysisResult } from '../analysis/sdbl/syntax/types';
-import type { BslLayoutBlocksResult, BslLayoutQueriesResult, BslLayoutQuery, BslLayoutResult, BslLayoutSelection } from '../contracts/bslLayout';
+import type { BslAnalysisResult, BslModel, BslToken } from '../analysis/bsl/types';
+import { buildStatementLayout, methodKey } from '../analysis/bsl/statementLayout';
+import { appendGroup, mergeGroups } from '../analysis/bsl/orderedGroups';
+import { createCache } from '../cache/cache';
+import type {
+	BslAlignmentResult, BslBlocksResult, BslBodiesResult, BslBodiesSelection, BslBodyKind, BslBodyRecord,
+	BslStatementMethod, BslStatementsResult, BslTokensResult, BslTokensSelection,
+} from '../contracts/bslLayout';
 import { freezeSnapshot } from '../core/freezeSnapshot';
+import { bodyKey, tokenKey } from './bslLayoutSelection';
+import type { targetNamingAnalysis } from './targetNamingAnalysis';
 
-export function normalizeBslLayoutSelection(value: unknown): BslLayoutSelection {
-	if (!value || typeof value !== 'object' || Array.isArray(value) ||
-		!Object.hasOwn(value, 'section') || Reflect.ownKeys(value).length !== 1) {
-		throw new TypeError('Ожидается единственное поле section для BSL layout.');
+type Ready = Extract<BslAnalysisResult, { status: 'ready' }>;
+type GetMethods = ReturnType<typeof targetNamingAnalysis>['methods'];
+
+function tokenIndex(model: BslModel, check: () => void) {
+	const groups = new Map<BslToken['kind'], BslToken[]>();
+	for (const token of model.tokens) {
+		check();
+		appendGroup(groups, token.kind, token);
 	}
-	const { section } = value as { section: unknown };
-	switch (section) {
-		case 'blocks': case 'queries': case 'bodySpacing': case 'methods': case 'comments': case 'alignment':
-			return { section };
-		default: throw new TypeError('Неизвестная секция BSL layout.');
-	}
+	return groups;
 }
 
-type BslReader = () => Promise<BslAnalysisResult>;
-type QueryReader = () => Promise<QueryAnalysisResult>;
+function bodyIndex({ bodies, nonBlankPrefix }: BslModel, check: () => void) {
+	const groups = new Map<BslBodyKind, BslBodyRecord[]>();
+	const ordered = bodies.map((body, bodyId): BslBodyRecord => {
+		check();
+		const spacing = bodySpacing(body, nonBlankPrefix);
+		const record = {
+			bodyId, body,
+			...(body.parentIndex !== null && { parent: bodies[body.parentIndex] }),
+			...(body.constructIndex !== bodyId && { firstBranch: bodies[body.constructIndex] }),
+			...('name' in body && { exported: body.headerEnd.keyword === 'export' }),
+			...(spacing && { spacing }),
+		};
+		appendGroup(groups, body.kind, record);
+		return record;
+	});
+	return { groups, ordered };
+}
 
-/** The readers, index and results belong to one target assignment, never to an individual rule. */
+function ready({ uri, sourceVersion }: BslModel) {
+	return { status: 'ready' as const, uri, sourceVersion };
+}
+
+function compareTokens(a: BslToken, b: BslToken): number {
+	return a.range.start.line - b.range.start.line || a.range.start.character - b.range.start.character;
+}
+
+/** Only synchronous, successful projections are shared. Each caller awaits the target reader independently. */
 export function targetBslLayout(check: () => void) {
 	let sharedIndex: ReturnType<typeof buildStatementLayout> | undefined;
-	const indexFor = (model: BslModel) => sharedIndex ??= buildStatementLayout(model,check);
-	let comments: ReturnType<typeof commentPositions> | undefined;
-	const lightweight = new Map<string, BslLayoutResult>();
-	function collect(section: Exclude<BslLayoutSelection['section'], 'blocks' | 'queries'>, model: BslModel): BslLayoutResult {
-		const base = { status: 'ready' as const, uri: model.uri, sourceVersion: model.sourceVersion };
-		switch (section) {
-			case 'bodySpacing': return { ...base, section, records: bodySpacing(model, check) };
-			case 'alignment': return { ...base, section, records: alignment(model, check) };
-			case 'methods': return { ...base, section, records: methodLayout(model, comments ??= commentPositions(model, check), check) };
-			case 'comments': {
-				const records = [];
-				for (const { text, range } of (comments ??= commentPositions(model, check)).values()) {
-					check();
-					records.push({ range, length: text.length });
-				}
-				return { ...base, section, records };
-			}
-		}
-	}
-	const prepare = async (read: BslReader) => {
-		const bsl = await read();
-		check();
-		if (bsl.status === 'skipped') { return bsl; }
-		const { uri, sourceVersion } = bsl.model;
-		return { status: 'ready' as const, uri, sourceVersion, index: indexFor(bsl.model) };
-	};
-	let prepared: ReturnType<typeof prepare> | undefined;
-	let blocks: Promise<BslLayoutBlocksResult> | undefined;
-	let queries: Promise<BslLayoutQueriesResult> | undefined;
-
-	const project = (selection: BslLayoutSelection, readBsl: BslReader, readQueries: QueryReader): Promise<BslLayoutResult> => {
-		check();
-		const { section } = selection;
-		if (section !== 'blocks' && section !== 'queries') {
-			return readBsl().then(bsl => {
-				check();
-				const cached = lightweight.get(section);
-				if (cached) { return cached; }
-				const result = freezeSnapshot(bsl.status === 'skipped' ? { ...bsl, section } : collect(section, bsl.model));
-				lightweight.set(section, result);
-				return result;
-			});
-		}
-		prepared ??= prepare(readBsl);
-		if (selection.section === 'blocks') {
-			return blocks ??= prepared.then((layout): BslLayoutBlocksResult => {
-				check();
-				if (layout.status === 'skipped') { return freezeSnapshot({ ...layout, section: 'blocks' }); }
-				const { uri, sourceVersion, index } = layout;
-				return freezeSnapshot({ status: 'ready', section: 'blocks', uri, sourceVersion, records: index.blocks() });
-			});
-		}
-		return queries ??= prepared.then(async (layout): Promise<BslLayoutQueriesResult> => {
-			check();
-			if (layout.status === 'skipped') { return freezeSnapshot({ ...layout, section: 'queries' }); }
-			const analysis = await readQueries();
-			check();
-			if (analysis.status === 'skipped') { return freezeSnapshot({ ...analysis, section: 'queries' }); }
-			const records: BslLayoutQuery[] = [];
-			for (const pkg of analysis.model.packages) {
-				check();
-				const statement = layout.index.statementFor(pkg.range);
-				if (!statement) { continue; }
-				const { sourceCount } = querySyntaxFacts(pkg, check).syntax;
-				records.push({ literalRange: pkg.range, statementRange: statement.range,
-					statementAnchor: statement.anchor, comments: statement.comments, sourceCount });
-			}
-			return freezeSnapshot({ status: 'ready', section: 'queries', uri: layout.uri, sourceVersion: layout.sourceVersion, records });
+	const indexFor = (model: BslModel) => sharedIndex ??= buildStatementLayout(model, check);
+	let groups: ReturnType<typeof tokenIndex> | undefined;
+	const tokenGroups = (model: BslModel) => groups ??= tokenIndex(model, check);
+	const tokenResults = createCache<number, BslTokensResult>();
+	function tokens(model: BslModel, selection: BslTokensSelection, active: () => void): BslTokensResult {
+		return tokenResults.getOrCompute(tokenKey(selection), () => {
+			const { text, lines, nonBlankPrefix } = model;
+			const kinds = selection.filter?.kinds;
+			const tokens = kinds ? mergeGroups(tokenGroups(model), kinds, compareTokens, active) : model.tokens;
+			const codeTokens = !kinds ? model.codeTokens : !kinds.includes('comment') ? tokens :
+				tokens.filter(t => { active(); return t.kind !== 'comment'; });
+			return freezeSnapshot({ ...ready(model), text, lines, nonBlankPrefix, tokens, codeTokens });
 		});
+	}
+
+	let base: ReturnType<typeof bodyIndex> | undefined;
+	let layouts: ReturnType<typeof methodLayout> | undefined;
+	const wrappers = createCache<number, BslBodyRecord>();
+	const bodyResults = createCache<string, BslBodiesResult>();
+	function emptyBodies(selection: BslBodiesSelection, uri: string, sourceVersion: string): BslBodiesResult {
+		return bodyResults.getOrCompute(bodyKey(selection), () => freezeSnapshot({
+			status: 'ready', uri, sourceVersion, records: [],
+			...(selection.include?.naming && { namingStatus: { status: 'ready' as const } }),
+		}));
+	}
+	function bodies(analysis: Ready, selection: BslBodiesSelection, methods: GetMethods, active: () => void): BslBodiesResult {
+		return bodyResults.getOrCompute(bodyKey(selection), () => {
+			const { model } = analysis;
+			const { filter, include } = selection;
+			const { groups, ordered } = base ??= bodyIndex(model, check);
+			const candidates = filter?.kinds ? mergeGroups(groups, filter.kinds, (a, b) => a.bodyId - b.bodyId, active) : ordered;
+			const selected = filter ? candidates.filter(record => {
+				active();
+				return (filter.exported === undefined || filter.exported === record.exported)
+					&& (filter.hasSpacing === undefined || filter.hasSpacing === !!record.spacing)
+					&& (!filter.regions || record.exported !== undefined);
+			}) : candidates;
+			const facts = filter?.regions || include?.naming ? methods(analysis) : undefined;
+			if (facts?.status === 'skipped' && filter?.regions) { return freezeSnapshot(facts); }
+			const records: BslBodyRecord[] = [];
+			for (const record of selected) {
+				active();
+				const { bodyId } = record;
+				const naming = facts?.status === 'ready' ? facts.byBody.get(bodyId) : undefined;
+				if (filter?.regions && (!naming || !filter.regions.includes(naming.region))) { continue; }
+				if (!include || record.exported === undefined) {
+					records.push(record);
+					continue;
+				}
+				const key = bodyId * 4 + Number(!!include.layout) + Number(!!include.naming) * 2;
+				records.push(wrappers.getOrCompute(key, () => {
+					if (include.layout) {
+						layouts ??= methodLayout(model, commentPositions(tokenGroups(model).get('comment') ?? [], check), check);
+					}
+					return { ...record, ...(include.layout && { layout: layouts!.get(bodyId)! }),
+						...(include.naming && naming && { naming }) };
+				}));
+			}
+			return freezeSnapshot({ ...ready(model), records,
+				...(include?.naming && { namingStatus: facts?.status === 'skipped' ? facts : { status: 'ready' as const } }) });
+		});
+	}
+
+	let statementResult: BslStatementsResult | undefined;
+	function statements(model: BslModel): BslStatementsResult {
+		if (statementResult) { return statementResult; }
+		const index = indexFor(model);
+		const records = index.statements.map(({ from, end, bodyId, ordinal, segment, methodKey }) => {
+			check();
+			return { from, end, bodyId, ordinal, segment, methodKey, body: model.bodies[bodyId],
+				range: { start: model.codeTokens[from].range.start, end: model.codeTokens[end - 1].range.end } };
+		});
+		const methods: BslStatementMethod[] = [];
+		for (const [bodyId, body] of model.bodies.entries()) {
+			check();
+			if (!('name' in body)) { continue; }
+			const key = methodKey(body);
+			methods.push({ bodyId, methodKey: key, valid: index.valid.has(key), unsafe: index.unsafe.has(key), jumps: index.jumps.has(key) });
+		}
+		return statementResult = freezeSnapshot({ ...ready(model), records, methods });
+	}
+
+	let blocks: BslBlocksResult | undefined;
+	let aligned: BslAlignmentResult | undefined;
+	return {
+		indexFor, tokens, bodies, emptyBodies, statements,
+		blocks: (model: BslModel) => blocks ??= freezeSnapshot({ ...ready(model), records: indexFor(model).blocks() }),
+		alignment: (model: BslModel) => aligned ??= freezeSnapshot({ ...ready(model), records: alignment(model, check) }),
 	};
-	return Object.assign(project,{indexFor});
 }

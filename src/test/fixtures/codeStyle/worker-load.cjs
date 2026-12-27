@@ -1,7 +1,7 @@
 'use strict';
 
 module.exports = {
-	apiVersion: 3, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev23',
+	apiVersion: 3, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev19',
 	requires: [],
 	documentation: 'Создаёт 100 замечаний для модуля BSL и одно для объекта метаданных.', changes: 'Первый выпуск',
 	id: 'worker-load', title: 'Worker load', description: 'Synthetic findings for the mixed-source benchmark',

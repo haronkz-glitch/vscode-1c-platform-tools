@@ -117,7 +117,7 @@ export class UserRuleLoader {
 			const pending = await this.storage.save(source);
 			copy = pending;
 			prepared = this.prepare(pending, source);
-			const { rule, binding, uri, hash } = prepared;
+			const { rule, binding, uri, hash, moduleId } = prepared;
 			const { id: ruleId, title } = rule;
 			const existing = this.service.userRuleImportTarget(ruleId);
 			if (existing?.origin === 'builtin') { throw new Error(`Нельзя заменить встроенное правило Code Style: ${ruleId}`); }
@@ -127,15 +127,21 @@ export class UserRuleLoader {
 			const changed = () => new Error(`Правило Code Style уже изменилось: ${ruleId}`);
 			if (existing && inactive) { throw changed(); }
 			previous = existing && this.installed.get(ruleId);
-			const publish = () => {
+			const ensureCurrent = () => {
 				this.ensureActive();
 				this.ensureUnique(ruleId);
 				if ((existing && this.installed.get(ruleId) !== previous) || this.inactive.get(ruleId) !== inactive ||
 					this.service.userRuleImportTarget(ruleId)?.definitionRevision !== existing?.definitionRevision) { throw changed(); }
+			};
+			const verifyFiles = () => {
+				ensureCurrent();
 				if (fingerprint(pending.fsPath) !== hash) {
 					throw new Error(`Скрипт изменился во время импорта: ${rule.id}`);
 				}
 				if (inactive && fingerprint(inactive.uri.fsPath) !== inactive.hash) { throw changed(); }
+			};
+			const publish = () => {
+				verifyFiles();
 				const original = (inactive ?? previous)?.uri;
 				if (original) { retired = { uri: this.storage.retire(original), original }; }
 				this.storage.move(pending, uri);
@@ -144,14 +150,22 @@ export class UserRuleLoader {
 			if (replaced && !await confirmReplace({ ruleId, title: replaced.title, previousVersion: replaced.version,
 				version: rule.version, ...(inactive && { inactive: true }) })) {
 				result = { status: 'cancelled' };
+			} else if (inactive) {
+				verifyFiles();
+				await this.service.updateUserRule(rule, binding, publish, {
+					settings: inactive.rule.settings!, ensureCurrent,
+					installed: () => {
+						this.installed.set(ruleId, { uri, moduleId });
+						this.inactive.delete(ruleId);
+					},
+				});
+				return { status: 'updated', ruleId, title };
 			} else if (!existing) {
 				publish();
 				this.add(prepared);
-				this.inactive.delete(ruleId);
-				return { status: inactive ? 'updated' : 'added', ruleId, title };
+				return { status: 'added', ruleId, title };
 			} else {
-				this.ensureActive();
-				if (this.service.userRuleImportTarget(ruleId)?.definitionRevision !== existing.definitionRevision) { throw changed(); }
+				ensureCurrent();
 				await this.service.updateUserRule(rule, binding, publish);
 				result = { status: 'updated', ruleId, title };
 			}
@@ -233,7 +247,7 @@ export class UserRuleLoader {
 				if (!this.disposed) { this.conflicts.set(id, conflict); }
 				for (const copy of copies) {
 					if ('moduleId' in copy) { forgetRuleModule(copy.moduleId); }
-					failed(copy.uri, conflict);
+					failed(copy.uri, 'moduleId' in copy || copy.rule.settings ? conflict : conflict + '. ' + copy.rule.reason);
 				}
 				continue;
 			}
@@ -243,6 +257,11 @@ export class UserRuleLoader {
 				if (!('binding' in prepared)) {
 					if (this.service.userRuleImportTarget(id)?.origin === 'builtin') {
 						throw new Error(`Нельзя заменить встроенное правило Code Style: ${id}`);
+					}
+					if (!prepared.rule.settings) {
+						this.conflicts.set(id, `${prepared.uri.fsPath}: ${prepared.rule.reason}`);
+						failed(prepared.uri, prepared.rule.reason);
+						continue;
 					}
 					this.inactive.set(id, prepared);
 					result.needsMigration = true;

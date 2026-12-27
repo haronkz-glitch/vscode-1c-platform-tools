@@ -8,7 +8,8 @@ import { CodeStyleEngine, createConfigurationCache, type WorkerExecution } from 
 import type { ExecuteTarget, WorkerBslReadReceipt, WorkerPair } from '../../features/codeStyle/core/requests/targetData';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
-import { RULE_CONTEXT_METHODS, type RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import { RULE_CONTEXT_METHODS, type RuleContext, type RuleDefinition } from '../../features/codeStyle/contracts/rule';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
 import type { RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
 import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
 import { environment, type Environment, rule, effective, token, deferred } from './helpers';
@@ -358,16 +359,11 @@ suite('Code Style: движок', () => {
 	});
 
 	test('API 3: методы контекста совпадают со списком requires', async () => {
+		const { assertContext } = require(fixturePath('codeStyle', 'worker-bsl-probe.cjs')) as {
+			assertContext(ctx: RuleContext, requires: RuleDefinition['requires']): void;
+		};
 		const { pairs } = await run([rule('all', { requires: RULE_CONTEXT_METHODS, check: ctx => {
-			const functions = Object.entries(ctx).filter(([, value]) => typeof value === 'function').map(([key]) => key);
-			assert.ok(Object.isFrozen(ctx.metadata));
-			const { supportsRoleRightsObjectKinds, ...methods } = ctx.metadata;
-			assert.equal(supportsRoleRightsObjectKinds, true);
-			for (const [key, method] of Object.entries(methods)) {
-				assert.equal(typeof method, 'function');
-				functions.push('metadata.' + key);
-			}
-			assert.deepStrictEqual(functions.sort(), [...RULE_CONTEXT_METHODS].sort());
+			assertContext(ctx, RULE_CONTEXT_METHODS);
 			return [];
 		} })]);
 		assert.strictEqual(pairs[0].status, 'completed', pairs[0].error?.message ?? 'Host');

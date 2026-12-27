@@ -1,11 +1,11 @@
 import { createWeakCache } from '../../../cache/cache';
 import type { RangeDto } from '../../../contracts/diagnostics';
-import type { QuerySyntaxPackage } from '../../../contracts/query';
+import type { QuerySummary } from '../../../contracts/query';
 import { queryPackageNodes } from './querySyntaxNodes';
 import type { QueryIdentifier, QueryName, QueryPackage, QuerySelect } from './types';
 
 interface PackageFacts {
-	readonly syntax: QuerySyntaxPackage;
+	readonly syntax: QuerySummary;
 	readonly tableNames: readonly (readonly string[])[];
 }
 
@@ -58,7 +58,7 @@ function collect(pkg: QueryPackage, check: () => void): PackageFacts {
 		return items.filter((item, i) => !i || compare(item, items[i - 1]) !== 0);
 	}
 	return { tableNames, syntax: {
-		range: pkg.range, sourceCount, tempTableNames: ordered(tempTableNames),
+		sourceCount, tempTableNames: ordered(tempTableNames),
 		subqueryAliases: ordered(subqueryAliases), joinConditionSubqueries: ordered(joinConditionSubqueries),
 	} };
 }

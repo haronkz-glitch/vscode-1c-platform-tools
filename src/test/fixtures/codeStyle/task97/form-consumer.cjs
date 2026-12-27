@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 
 module.exports = {
-    apiVersion: 3, id: 'test-form-slices', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev23',
+    apiVersion: 3, id: 'test-form-slices', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev19',
     title: 'Проекции формы', description: 'Проверка общего API формы', documentation: 'Тест', changes: 'Тест',
     area: 'forms', category: 'reliability', defaultEnabled: true, defaultSeverity: 'warning',
     sourceKinds: ['form'], requires: ['analyzeForm'],

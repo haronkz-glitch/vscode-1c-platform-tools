@@ -1,9 +1,12 @@
 import { commonDescriptor, localFormRoute, providerIdentity, providerModuleUri, uniqueExport, unresolvedRoute, type MethodReader } from '../analysis/bsl/callRouting';
+import { createWeakCache } from '../cache/cache';
+import { appendGroup, mergeGroups } from '../analysis/bsl/orderedGroups';
+import type { callSyntax } from '../analysis/bsl/callSyntax';
 import type { CallFacts, CallSite, Side } from '../analysis/bsl/callFacts';
 import type { BslModuleInfo, CommonModuleFlags } from '../analysis/bsl/types';
 import type { Projection } from '../analysis/forms/callTypes';
 import { dynamicBareNamesPossible } from '../analysis/forms/platformFormContext';
-import type { BslCallFact, BslCallsResult, BslCallsSelection, BslCallSyntax, BslCallSyntaxResult, BslCallSyntaxSelection, BslExportFact } from '../contracts/bslCalls';
+import type { BslCallFact, BslCallsResult, BslCallsSelection, BslCallSitesResult, BslCallSitesSelection, BslExportFact } from '../contracts/bslCalls';
 import type { MetadataApi } from '../contracts/metadata';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 
@@ -23,20 +26,28 @@ const accepts = <T>(values: readonly T[] | undefined, value: T) => !values || va
 const names = (values?: readonly string[]) => values && new Set(values.map(key));
 const allows = (set: Set<string> | undefined, name?: string) => !set || name !== undefined && set.has(key(name));
 
-export function projectCallSyntax(selection: BslCallSyntaxSelection, index: ReadonlyMap<string, readonly BslCallSyntax[]>,
-	check: () => void): BslCallSyntaxResult {
-	const records: BslCallSyntax[] = [];
-	for (const name of selection.filter.calleeNames) {
-		check();
-		for (const site of index.get(key(name)) ?? []) {
-			check();
-			records.push(site);
-		}
-	}
-	if (selection.filter.calleeNames.length > 1) {
-		records.sort((a, b) => { check(); return a.index - b.index; });
-	}
+export function projectCallSyntax(selection: BslCallSitesSelection, index: ReturnType<typeof callSyntax>,
+	check: () => void): BslCallSitesResult {
+	const filter = selection.filter;
+	const records = filter ? mergeGroups(index.byName, filter.calleeNames.map(key), (a, b) => a.index - b.index, check)
+		: index.ordered;
 	return freezeSnapshot({ status: 'ready', records });
+}
+
+const callsByName = createWeakCache<CallFacts, Map<string, CallSite[]>>();
+const publicArgument = createWeakCache(({ index, range, literalString }: CallSite['args'][number]) =>
+	({ index, range, ...(literalString !== undefined && { literalString }) }));
+
+function namedSites(facts: CallFacts, names: readonly string[], check: () => void) {
+	const groups = callsByName.getOrCompute(facts, () => {
+		const byName = new Map<string, CallSite[]>();
+		for (const site of facts.calls) {
+			check();
+			appendGroup(byName, key(site.callee), site);
+		}
+		return byName;
+	});
+	return mergeGroups(groups, names.map(key), (a, b) => a.calleeToken.codeIndex! - b.calleeToken.codeIndex!, check);
 }
 
 function syntaxSide(scope: Scope, s: CallSite, methods: CallFacts['methods'], opted: boolean): Side {
@@ -129,15 +140,16 @@ const compare = (a: string, b: string) => key(a) < key(b) ? -1 : key(a) > key(b)
 export async function projectBslCalls(selection: BslCallsSelection, facts: CallFacts, services: BslCallRouteServices, formals = false): Promise<BslCallsResult> {
 	const { scope, check } = services, { filter: f } = selection, direct = selection.resolve === 'direct';
 	const opted = direct && selection.includeSimpleConditionalExports === true;
-	const receiverNames = names(f?.receiverNames), callerNames = names(f?.callerMethods), calleeNames = names(f?.calleeNames);
+	const receiverNames = names(f?.receiverNames), callerNames = names(f?.callerMethods);
 	const methodInfo = scope.kind === 'bsl' ? scope.module : undefined;
 	const candidates: { site: CallSite; side: Side; refinable: boolean; common: boolean }[] = [];
 	const receiverSet = new Map<string,string>();
 	let complete = facts.complete;
-	for (const site of facts.calls) {
+	const sites = !formals && f?.calleeNames ? namedSites(facts, f.calleeNames, check) : facts.calls;
+	for (const site of sites) {
 		check();
 		if (site.neutralExcluded) { continue; }
-		if (!allows(receiverNames, site.receiver) || !allows(calleeNames, site.callee) || !allows(callerNames, site.method) ||
+		if (!allows(receiverNames, site.receiver) || !allows(callerNames, site.method) ||
 			f?.loopKinds && (!site.loop || !f.loopKinds.includes(site.loop.kind))) { continue; }
 		const side = syntaxSide(scope, site, facts.methods, opted);
 		const defs = facts.methods.get(key(site.method));
@@ -203,9 +215,10 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 		}
 		if (direct && (side === 'unknown' || route.transfer === 'unknown')) { complete = false; }
 		if (!accepts(f?.calleeKinds, route.calleeKind) || !accepts(f?.transfers, route.transfer)) { continue; }
-		const args = selection.argumentIndexes && site.args.filter(a => selection.argumentIndexes!.includes(a.index))
-			.map(a => ({ index:a.index, range:a.range, ...(a.literalString !== undefined && { literalString:a.literalString }) }));
-		records.push({ key:site.key, callerMethod:site.method, callerSide:side, calleeName:site.callee, ...route,
+		const indexes = selection.argumentIndexes;
+		const args = indexes && (indexes === 'all' ? site.args : site.args.filter(a => indexes.includes(a.index)))
+			.map(a => publicArgument.getOrCompute(a));
+		records.push({ key:site.key, callee:site.calleeToken, callerMethod:site.method, callerSide:side, calleeName:site.callee, ...route,
 			...(site.receiver && { receiverName:site.receiver }), location:{ uri:services.uri, range:site.calleeRange },
 			...(site.loop && {loop:site.loop}), argumentCount:site.argumentCount, ...(args && {arguments:args}) });
 	}

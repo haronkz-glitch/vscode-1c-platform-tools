@@ -36,7 +36,7 @@ import { registerActions } from './actions/registerActions';
 import type { ActionContext, ActionDefinition, ActionEffect, ActionResult, ActionTool } from './actions/types';
 import type {
 	CheckMode, CheckModeState, IssueFilter, IssueGrouping, IssueTreeBranch, IssueTreeFileKey, IssueQueryResult,
-	PairState, ProjectSettings, ProjectSettingsState, RuleDescriptor, RuleSettingsChange, ScanResult, ScanScope,
+	PairState, ProjectSettings, ProjectSettingsState, RuleDescriptor, RuleSettingsChange, RuleSettingsDefinition, ScanResult, ScanScope,
 	SourceSettingsChange, SourceSettingsState,
 } from './core/types';
 import type { RuleDefinition } from './contracts/rule';
@@ -46,6 +46,11 @@ interface RuleUpdateWork {
 	readonly id: string;
 	projects?: Set<string>;
 	transferred?: boolean;
+}
+interface InactiveRuleUpdate {
+	readonly settings: RuleSettingsDefinition;
+	ensureCurrent(): void;
+	installed(): void;
 }
 
 const log = logger.scope('code-style');
@@ -184,22 +189,25 @@ export class CodeStyleService implements vscode.Disposable {
 			return definitions.map(rule => rule.id);
 		});
 	}
-	async updateUserRule(definition: RuleDefinition, binding?: ModuleBinding, beforeCommit?: () => void): Promise<void> {
+	async updateUserRule(definition: RuleDefinition, binding?: ModuleBinding, beforeCommit?: () => void,
+		inactive?: InactiveRuleUpdate): Promise<void> {
 		const work: RuleUpdateWork = { id: definition.id };
 		this.ruleUpdates.add(work);
-		try { await this.applyUserRuleUpdate(work, definition, binding, beforeCommit); }
+		try { await this.applyUserRuleUpdate(work, definition, binding, beforeCommit, inactive); }
 		finally { if (!work.transferred) { this.ruleUpdates.delete(work); } }
 	}
 	private async applyUserRuleUpdate(work: RuleUpdateWork, definition: RuleDefinition, binding?: ModuleBinding,
-		beforeCommit?: () => void): Promise<void> {
+		beforeCommit?: () => void, inactive?: InactiveRuleUpdate): Promise<void> {
 		this.ensureRuleChangeAllowed();
 		validateRule(definition);
-		const id = definition.id, previous = this.rules.get(id), oldBinding = this.rules.bindingOf(id);
+		const id = definition.id, previous = inactive?.settings ?? this.rules.get(id);
+		const oldBinding = inactive ? undefined : this.rules.bindingOf(id);
 		const ensureCurrent = () => {
 			this.ensureActive();
 			if (!isWorkspaceTrusted()) { throw new Error(WORKSPACE_TRUST_REQUIRED); }
 			if (this.rules.originOf(id) === 'builtin') { throw new Error('Нельзя изменить встроенное правило Code Style: ' + id); }
-			if (!previous || !oldBinding || this.rules.bindingOf(id) !== oldBinding) {
+			inactive?.ensureCurrent();
+			if (!previous || previous.id !== id || !(inactive ? binding : oldBinding) || this.rules.bindingOf(id) !== oldBinding) {
 				throw new Error('Правило Code Style отсутствует или уже изменилось: ' + id);
 			}
 		};
@@ -218,13 +226,15 @@ export class CodeStyleService implements vscode.Disposable {
 					this.scheduler.cancelRules(undefined, [id]);
 					beforeCommit?.();
 					ensureCurrent();
-					this.rules.updateUserRule(definition, binding);
+					if (inactive) { this.rules.addUserRules([definition], new Map([[id, binding!]])); }
+					else { this.rules.updateUserRule(definition, binding); }
 					appliedBinding = this.rules.bindingOf(id);
+					inactive?.installed();
 				});
-			}, () => this.publishRuleChange('updated', [id], false, oldBinding), ensureCurrent);
+			}, () => this.publishRuleChange('updated', [id], false, oldBinding), ensureCurrent, inactive?.settings.id);
 		} catch (error) {
 			if (!appliedBinding) {
-				if (cancelled) { this.recheckUserRule(id, oldBinding, work); }
+				if (cancelled && oldBinding) { this.recheckUserRule(id, oldBinding, work); }
 				throw error;
 			}
 			log.error(`Уведомление об обновлении правила ${id}: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);

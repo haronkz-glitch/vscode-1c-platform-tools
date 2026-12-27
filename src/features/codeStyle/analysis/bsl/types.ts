@@ -9,12 +9,14 @@ export type { BslBodyKind };
 export type BslKeyword = BslBodyKind | 'endprocedure' | 'endfunction' | 'then' | 'endif' | 'do' | 'enddo'
 	| 'endtry' | 'async' | 'export';
 
-export interface BslToken {
-	readonly kind: 'word' | 'symbol' | 'string' | 'date' | 'comment' | 'preprocessor' | 'annotation';
+export type BslToken = {
 	readonly text: string;
 	readonly range: RangeDto;
 	readonly keyword?: BslKeyword;
-}
+} & (
+	| { readonly kind: 'comment'; readonly codeIndex?: never }
+	| { readonly kind: 'word' | 'symbol' | 'string' | 'date' | 'preprocessor' | 'annotation'; readonly codeIndex: number }
+);
 
 export type BslBody = {
 	readonly parentIndex: number | null;

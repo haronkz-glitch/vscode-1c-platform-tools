@@ -6,9 +6,9 @@
 const manifest = {
 	apiVersion: 3,
 	id: 'temp-table-index',
-	version: '1.2.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation'],
+	version: '1.2.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['sdbl.packages', 'sdbl.unwrapGroups', 'checkCancellation'],
 	title: 'Корректное индексирование временных таблиц',
 	description: 'Проверяет наличие, состав и порядок полей индекса временной таблицы по условиям её использования в пакетном запросе.',
 	area: 'queries',
@@ -62,7 +62,7 @@ const documentation = `Проверяются обращения к времен
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.2.0. Индексы проверяются по семантическим фактам API 3 с привязками операндов.';
+const changes = '1.2.1 — правило использует sdbl.packages, sdbl.unwrapGroups API 3.';
 //#endregion
 
 //#region Параметры
@@ -106,7 +106,7 @@ function addField(fields, name) {
 
 /**
  * @param {Extract<Expression, { kind: 'like' }>} expression
- * @param {Context['unwrapQueryGroups']} unwrap
+ * @param {Context['sdbl']['unwrapGroups']} unwrap
  */
 function fixedLikePrefix(expression, unwrap) {
 	const pattern = unwrap(expression.pattern);
@@ -127,13 +127,13 @@ function fixedLikePrefix(expression, unwrap) {
  * @param {Uses} uses
  * @param {Context} context
  */
-function collectProjection(membership, uses, { checkCancellation, unwrapQueryGroups }) {
+function collectProjection(membership, uses, { checkCancellation, sdbl: { unwrapGroups } }) {
 	for (const { branch, pairs } of membership.branches) {
 		for (const { right } of pairs ?? []) {
 			checkCancellation();
 			let field = right.expandedField;
 			if (!field) {
-				const projected = unwrapQueryGroups(right.expression);
+				const projected = unwrapGroups(right.expression);
 				if (projected.kind !== 'name') { continue; }
 				const binding = right.fields.find(item => item.field === projected && item.kind === 'direct');
 				if (binding?.kind !== 'direct') { continue; }
@@ -152,7 +152,7 @@ function collectProjection(membership, uses, { checkCancellation, unwrapQueryGro
  * @param {Context} context
  */
 function collectCondition(condition, scope, uses, context) {
-	const { checkCancellation, unwrapQueryGroups } = context;
+	const { checkCancellation, sdbl: { unwrapGroups } } = context;
 	/** @typedef {import('../docs/code-style-authoring/code-style').QueryConditionOperand} Operand */
 	const operands = new Map(condition.operands.map(operand => [operand.expression, operand]));
 	/** @type {Map<Expression, import('../docs/code-style-authoring/code-style').QueryMembership>} */
@@ -222,7 +222,7 @@ function collectCondition(condition, scope, uses, context) {
 				];
 				break;
 			case 'like':
-				if (expression.negated || !fixedLikePrefix(expression, unwrapQueryGroups)) { continue; }
+				if (expression.negated || !fixedLikePrefix(expression, unwrapGroups)) { continue; }
 				group = 'range';
 				fields = [eligibleField(expression.left, expression.pattern)];
 				break;
@@ -310,7 +310,7 @@ function issueMessage(table, problem, equality, range) {
 
 //#region Проверка
 /**
- * @param {import('../docs/code-style-authoring/code-style').QuerySemanticPackage} queryPackage
+ * @param {import('../docs/code-style-authoring/code-style').QueryPackageFacts} queryPackage
  * @param {string} uri
  * @param {Context} context
  * @param {import('../docs/code-style-authoring/code-style').RuleIssue[]} issues
@@ -376,7 +376,7 @@ function checkPackage({ scopes, tempTables }, uri, context, issues) {
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeQuerySemantics();
+	const result = await context.sdbl.packages({ include: { semantics: { facts: [] } } });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
@@ -384,7 +384,7 @@ async function check(context) {
 	const issues = [];
 	for (const queryPackage of result.packages) {
 		checkCancellation();
-		checkPackage(queryPackage, result.uri, context, issues);
+		checkPackage(queryPackage.semantics, result.uri, context, issues);
 	}
 	return issues;
 }

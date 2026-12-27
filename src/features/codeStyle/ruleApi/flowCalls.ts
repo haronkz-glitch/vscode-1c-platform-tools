@@ -1,7 +1,8 @@
-import type { FlowCall, BslFlowResult } from '../contracts/bslFlow';
+import type { BslFlowCallsResult, BslFlowCallsSelection } from '../contracts/bslCalls';
+import type { FlowCall } from '../contracts/bslFlow';
 import type { BslToken } from '../analysis/bsl/types';
 import type { CallFacts,CallSite } from '../analysis/bsl/callFacts';
-import {identifier,self,type FlowIndex,type Selection} from '../analysis/bsl/flowIndex';
+import {identifier,self,type FlowIndex} from '../analysis/bsl/flowIndex';
 import type {FlowStatement} from '../analysis/bsl/statementLayout';
 import {dynamicBareNamesPossible, platformFormMember} from '../analysis/forms/platformFormContext';
 import {projectBslCalls,type BslCallRouteServices} from './targetBslCalls';
@@ -24,8 +25,8 @@ const managerOps = [
 	{kind:'Catalog',root:/^(?:справочники|catalogs)$/iu,op:/^(?:найтипокоду|findbycode|найтипонаименованию|findbydescription|пустаяссылка|emptyref)$/iu},
 	{kind:'Document',root:/^(?:документы|documents)$/iu,op:/^(?:найтипономеру|findbynumber|пустаяссылка|emptyref)$/iu},
 ];
-function argument(ix:FlowIndex,site:CallSite,index:number):BslToken[]|undefined {
-	const arg=site.args.find(a=>a.index===index); if (!arg) { return; }
+function argument(ix: FlowIndex, arg: Pick<CallSite['args'][number], 'range'> | undefined): BslToken[] | undefined {
+	if (!arg) { return; }
 	const a=ix.tokenAt.get(loc(arg.range.start)); if (a===undefined) { return; }
 	let z=a; const end=arg.range.end;
 	while (z<ix.ts.length && (ix.ts[z].range.end.line!==end.line || ix.ts[z].range.end.character!==end.character)) {
@@ -34,8 +35,8 @@ function argument(ix:FlowIndex,site:CallSite,index:number):BslToken[]|undefined 
 	}
 	return ix.ts.slice(a,z+1);
 }
-function candidates(ix:FlowIndex,s:Selection<'calls'>,facts:CallFacts,check:()=>void) {
-	const run=s.assignmentRun, opts=s.calls.filter, sets=(v:readonly string[]|undefined)=>v && new Set(v.map(lower));
+function candidates(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallFacts,check:()=>void) {
+	const run=s.flow.assignmentRun, opts=s.filter, sets=(v:readonly string[]|undefined)=>v && new Set(v.map(lower));
 	const receivers=sets(opts?.receiverNames), callees=sets(opts?.calleeNames), callers=sets(opts?.callerMethods);
 	const out:Candidate[]=[], group:Candidate[]=[];
 	function finish() {
@@ -47,13 +48,13 @@ function candidates(ix:FlowIndex,s:Selection<'calls'>,facts:CallFacts,check:()=>
 		check(); if (site.neutralExcluded || callees && !callees.has(lower(site.callee)) || callers && !callers.has(lower(site.method)) ||
 			receivers && (!site.receiver || !receivers.has(lower(site.receiver)))) { continue; }
 		const i=ix.tokenAt.get(loc(site.calleeRange.start)); if (i===undefined) { continue; }
-		const b=ix.bodyByToken[i]; if (b<0 || !ix.usable(ix.owners[b],site.availabilityPath==='server') || s.excludeLoops && ix.inLoop[b] || s.excludeProtectedTryBody && ix.inTry[b]) { continue; }
+		const b=ix.bodyByToken[i]; if (b<0 || !ix.usable(ix.owners[b],site.availabilityPath==='server') || s.flow.excludeLoops && ix.inLoop[b] || s.flow.excludeProtectedTryBody && ix.inTry[b]) { continue; }
 		const from=i-(site.receiver?2:0)-2, st=ix.startStatement.get(from);
 		const whole=st && identifier(ix.ts[from]) && ix.ts[from+1].text==='=' && !site.computed && ix.closing.get(i+1)===st.end-1 ? st : undefined;
 		const c:Candidate={site,from,st:whole}; if (!run) { out.push(c); continue; }
 		if (!whole) { continue; }
 		if (run.literalStringArgumentIndex!==undefined) { c.literal=site.args.find(a=>a.index===run.literalStringArgumentIndex)?.literalString; if (c.literal===undefined) { continue; } }
-		if (run.referenceArgumentIndex!==undefined) { const p=argument(ix,site,run.referenceArgumentIndex);
+		if (run.referenceArgumentIndex!==undefined) { const p=argument(ix,site.args.find(a=>a.index===run.referenceArgumentIndex));
 			if (!p || !identifier(p[0]) || !(p.length===1 || p.length===3 && p[1].text==='.' && identifier(p[2]))) { continue; } c.path=p; }
 		const prev=group.at(-1);
 		if (prev && (prev.st!.segment!==whole.segment || prev.st!.bodyId!==whole.bodyId || prev.st!.ordinal+1!==whole.ordinal || lower(prev.site.callee)!==lower(site.callee) ||
@@ -78,11 +79,11 @@ function origin(ix:FlowIndex,c:Candidate):Origin|undefined {
 	// An earlier local assignment whose value escaped is not proof of an owner attribute.
 	return {path,st};
 }
-export async function flowCalls(ix:FlowIndex,s:Selection<'calls'>,facts:CallFacts,services:BslCallRouteServices): Promise<BslFlowResult> {
-	const {check,metadata,scope}=services, base={section:'calls' as const,uri:ix.model.uri,sourceVersion:ix.model.sourceVersion};
+export async function flowCalls(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallFacts,services:BslCallRouteServices): Promise<BslFlowCallsResult> {
+	const {check,metadata,scope}=services, base={uri:ix.model.uri,sourceVersion:ix.model.sourceVersion};
 	const selected=candidates(ix,s,facts,check);
-	const projected=await projectBslCalls(s.calls,{...facts,calls:selected.map(c=>c.site)},services,true);
-	if (projected.status!=='ready') { return {...base,...projected}; }
+	const projected=await projectBslCalls(s,{...facts,calls:selected.map(c=>c.site)},services,true);
+	if (projected.status!=='ready') { return projected; }
 	const byKey=new Map(selected.map(c=>[c.site.key,c]));
 	const origins=new Map<Candidate,Origin|undefined>(), roots=new Set<string>();
 	for (const rec of projected.records) {
@@ -135,11 +136,11 @@ export async function flowCalls(ix:FlowIndex,s:Selection<'calls'>,facts:CallFact
 	const records:FlowCall[]=projected.records.map(rec=>{
 		check(); const c=byKey.get(rec.key)!, st=c.st, t=ix.ts[c.from];
 		const args:Arg[]=[]; for (const a of rec.arguments??[]) {
-			const tokens=argument(ix,c.site,a.index), lit=tokens?.length===1?literal(tokens[0]):undefined;
-			const ref=c.run && a.index===s.assignmentRun?.referenceArgumentIndex ? proofs.get(c.run) : undefined;
+			const tokens=argument(ix,a), lit=tokens?.length===1?literal(tokens[0]):undefined;
+			const ref=c.run && a.index===s.flow.assignmentRun?.referenceArgumentIndex ? proofs.get(c.run) : undefined;
 			args.push({index:a.index,...(lit && {literal:lit}),...(ref && {referenceIdentity:ref})});
 		}
-		return {...rec,...(s.calls.argumentIndexes && {flowArguments:args}),...(st && {statement:{methodKey:st.methodKey,bodyId:st.bodyId,ordinal:st.ordinal,
+		return {...rec,...(s.argumentIndexes && {flowArguments:args}),...(st && {statement:{methodKey:st.methodKey,bodyId:st.bodyId,ordinal:st.ordinal,
 			range:{start:t.range.start,end:ix.ts[st.end-1].range.end},wholeRhs:true,target:{name:t.text,binding:binding(st,t)}}})};
 	});
 	return {...projected,...base,records};

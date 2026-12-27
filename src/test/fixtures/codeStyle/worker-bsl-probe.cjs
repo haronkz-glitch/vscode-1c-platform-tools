@@ -4,8 +4,8 @@ const { isMainThread } = require('node:worker_threads');
 let deferredRead;
 
 module.exports = (id, action, prefetch) => ({
-	apiVersion: 3, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['read', 'readRelated', 'analyzeBslLayout', 'analyzeQuerySyntax', 'analyzeQuerySemantics', 'checkCancellation'],
+	apiVersion: 3, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['read', 'readRelated', 'bsl.tokens', 'sdbl.packages', 'checkCancellation'],
 	documentation: 'Проверяет совместное использование снимка BSL и результатов анализа.', changes: 'Первый выпуск',
 	id, title: id, description: 'Probe the local BSL snapshot and analysis.',
 	area: 'bsl', category: 'style', defaultEnabled: true, defaultSeverity: 'warning', sourceKinds: ['bsl'],
@@ -28,19 +28,22 @@ module.exports = (id, action, prefetch) => ({
 			return [];
 		}
 		if (action === 'analysis') {
-			const model = await context.analyzeBslLayout({ section: 'comments' });
-			assert.equal(await context.analyzeBslLayout({ section: 'comments' }), model);
+			const comments = () => context.bsl.tokens({ filter: { kinds: ['comment'] } });
+			const model = await comments();
+			assert.equal(model.status, 'ready');
+			assert.equal(await comments(), model);
 			state.model ??= model;
 			assert.equal(model, state.model);
 		}
 		if (action === 'queries') {
-			const result = await context.analyzeQuerySyntax();
-			assert.strictEqual(await context.analyzeQuerySyntax(), result);
+			const syntax = () => context.sdbl.packages({ include: { summary: true } });
+			const result = await syntax();
+			assert.strictEqual(await syntax(), result);
 			state.queryModel ??= result;
 			assert.strictEqual(result, state.queryModel);
 			assert.equal(result.status, 'ready');
 			assert.deepEqual(result.skippedPackages, []);
-			assert.deepEqual(result.packages.map(pkg => pkg.tempTableNames.map(name => name.text)), [['ВТ'], ['ВТ2']]);
+			assert.deepEqual(result.packages.map(pkg => pkg.summary.tempTableNames.map(name => name.text)), [['ВТ'], ['ВТ2']]);
 			assert.ok(Object.isFrozen(result.packages));
 			return [];
 		}
@@ -54,3 +57,24 @@ module.exports = (id, action, prefetch) => ({
 		return [];
 	}
 });
+
+module.exports.assertContext = (ctx, requires) => {
+	assert.ok(Object.isFrozen(ctx));
+	assert.equal(ctx.metadata.supportsRoleRightsObjectKinds, true);
+	const paths = Object.keys(ctx).filter(key => typeof ctx[key] === 'function');
+	for (const group of ['bsl', 'sdbl', 'metadata']) {
+		assert.ok(Object.isFrozen(ctx[group]), group);
+		for (const [key, value] of Object.entries(ctx[group])) {
+			const path = group + '.' + key;
+			if (path === 'metadata.supportsRoleRightsObjectKinds') { continue; }
+			assert.equal(typeof value, 'function', path);
+			paths.push(path);
+		}
+	}
+	assert.deepEqual(paths.sort(), [...requires].sort());
+	const { checkCancellation, bsl: { moduleInfo }, sdbl: { unwrapGroups }, metadata: { resolveMembers } } = ctx;
+	checkCancellation();
+	assert.equal(typeof moduleInfo().kind, 'string');
+	assert.equal(unwrapGroups(null), null);
+	assert.deepEqual(resolveMembers([]), []);
+};

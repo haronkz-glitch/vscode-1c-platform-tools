@@ -5,9 +5,9 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 3,
-	version: '1.2.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeBslLayout', 'checkCancellation'],
+	version: '1.2.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.bodies', 'checkCancellation'],
 	id: 'method-description',
 	title: 'Описание процедур и функций',
 	description: 'Проверяет документацию методов BSL в выбранных областях и у экспортных методов.',
@@ -89,7 +89,7 @@ const documentation = `Правило проверяет комментарии 
 //#endregion
 
 //#region Изменения
-const changes = '1.2.0 — правило получает методы, области и строки комментариев через API 3.';
+const changes = '1.2.1 — правило использует bsl.bodies API 3.';
 //#endregion
 
 //#region Параметры
@@ -139,28 +139,32 @@ async function check(context) {
 	const { checkCancellation, settings: { options } } = context;
 	checkCancellation();
 	if (!options.publicInterface && !options.internalInterface && !options.privateMethods && !options.exportedMethods) { return []; }
-	const result = await context.analyzeBslLayout({ section: 'methods' });
+	const result = await context.bsl.bodies({
+		filter: { kinds: ['procedure', 'function'] }, include: { layout: true },
+	});
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
 	const { records, uri } = result;
 	/** @type {import('../docs/code-style-authoring/code-style').RuleIssue[]} */
 	const issues = [];
-	for (const method of records) {
+	for (const { body, exported, layout } of records) {
 		checkCancellation();
-		const { exported, regions, parameters, kind } = method;
+		if (!layout || (body.kind !== 'procedure' && body.kind !== 'function')) { continue; }
+		const { kind, name } = body;
+		const { regions, parameters } = layout;
 		if (!(options.exportedMethods && exported) && !regions.some(region => {
 			const option = REGIONS.get(region.toLowerCase());
 			return option !== undefined && options[option] === true;
 		})) { continue; }
 		/** @type {Report} */
 		const report = (message, row) => {
-			issues.push({ message, location: { uri, range: row?.range ?? method.nameRange } });
+			issues.push({ message, location: { uri, range: row?.range ?? name.range } });
 		};
-		const comment = description(method.comment, checkCancellation);
+		const comment = description(layout.comment, checkCancellation);
 		if (!comment) {
-			const short = kind === 'procedure' && !exported && !parameters.length && method.nonBlankLines <= options.maxShortProcedureLines;
-			if (!short) { report(`Отсутствует документирующий комментарий к методу «${method.name}»`); }
+			const short = kind === 'procedure' && !exported && !parameters.length && layout.nonBlankLines <= options.maxShortProcedureLines;
+			if (!short) { report(`Отсутствует документирующий комментарий к методу «${name.text}»`); }
 		} else if (options.purpose || options.parameters || options.returnValue || options.formatting) {
 			checkComment(comment, kind, parameters, options, report, checkCancellation);
 		}
@@ -607,7 +611,7 @@ function checkPurpose(purpose, options, report, checkCancellation) {
 
 /**
  * @param {NonNullable<ReturnType<typeof description>>} comment
- * @param {Method['kind']} kind
+ * @param {'procedure' | 'function'} kind
  * @param {readonly string[]} parameters
  * @param {Settings} options
  * @param {Report} report

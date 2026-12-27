@@ -229,26 +229,41 @@ export function assignmentFacts(analysis: BslAnalysisResult | undefined, check: 
 	}) };
 }
 
+export interface VariableNameParts {
+	declarations?: readonly VariableDeclarationFact[];
+	base?: readonly VariableAssignmentNameFact[];
+	withRhs?: readonly VariableAssignmentNameFact[];
+}
+
 export function collectVariableNameFacts(analysis: BslAnalysisResult, selection: NamingSelection, check: () => void,
-	getScopes?: GetVariableScopes): VariableNameFactsResult {
+	getScopes?: GetVariableScopes, parts: VariableNameParts = {}): VariableNameFactsResult {
 	check();
 	if (!selection.names && !selection.rhs) { return { status: 'ready', declarations: [], assignments: [] }; }
 	if (analysis.status !== 'ready') { return { status: 'skipped', reason: analysis.reason }; }
 	const scopes = getScopes ? getScopes(analysis.model) : buildVariableScopes(analysis.model, check);
 	if (!scopes.complete) { return { status: 'skipped', reason: 'incomplete' }; }
-	const declarations: VariableDeclarationFact[] = [], assignments: VariableAssignmentNameFact[] = [];
-	for (const { scope, token, from, end } of scopes.assignments) {
-		check();
-		const rhs = expression(analysis.model.codeTokens, from, end, check, selection.rhs, false);
-		if (!rhs.valid) { return { status: 'skipped', reason: 'incomplete' }; }
-		const { owner, kind } = scopes.resolve(scope, token);
-		assignments.push({
-			scopeKey: owner.key, name: token.text, range: token.range, explicitBinding: kind,
-			interceptedParameter: kind === 'parameter' && owner.intercepted,
-			...(selection.rhs ? { nameWords: identifierWords(token.text), ...(rhs.form ? { rhsForm: rhs.form } : {}) } : {}),
-		});
+	if (!parts.base || selection.rhs && !parts.withRhs) {
+		const base: VariableAssignmentNameFact[] = [], withRhs: VariableAssignmentNameFact[] = [];
+		for (const [index, { scope, token, from, end }] of scopes.assignments.entries()) {
+			check();
+			const rhs = expression(analysis.model.codeTokens, from, end, check, selection.rhs, false);
+			if (!rhs.valid) { return { status: 'skipped', reason: 'incomplete' }; }
+			let fact = parts.base?.[index];
+			if (!fact) {
+				const { owner, kind } = scopes.resolve(scope, token);
+				fact = { scopeKey: owner.key, name: token.text, range: token.range, explicitBinding: kind,
+					interceptedParameter: kind === 'parameter' && owner.intercepted };
+				base.push(fact);
+			}
+			if (selection.rhs) {
+				withRhs.push({ ...fact, nameWords: identifierWords(token.text), ...(rhs.form && { rhsForm: rhs.form }) });
+			}
+		}
+		parts.base ??= base;
+		if (selection.rhs) { parts.withRhs = withRhs; }
 	}
-	if (selection.names) {
+	if (selection.names && !parts.declarations) {
+		const declarations: VariableDeclarationFact[] = [];
 		// Iterators and ordinary declarations were recorded together in source order.
 		for (const { scope, token, kind } of scopes.declarations) {
 			check();
@@ -257,6 +272,8 @@ export function collectVariableNameFacts(analysis: BslAnalysisResult, selection:
 			declarations.push({ scopeKey: resolved.owner.key, name: token.text, range: token.range, kind,
 				interceptedParameter: resolved.kind === 'parameter' && resolved.owner.intercepted });
 		}
+		parts.declarations = declarations;
 	}
-	return { status: 'ready', declarations, assignments };
+	return { status: 'ready', declarations: selection.names ? parts.declarations! : [],
+		assignments: selection.rhs ? parts.withRhs! : parts.base };
 }

@@ -1,14 +1,15 @@
-/** Code Style API 3 (1С Platform Tools 0.9.40-rev23). Только для разработки, распространяйте один JS-файл. */
+/** Code Style API 3 (1С Platform Tools 0.9.40-rev19). Только для разработки, распространяйте один JS-файл. */
 
 export type RuleArea = 'bsl' | 'metadata' | 'forms' | 'queries' | 'rights';
 export type RuleCategory = 'style' | 'metadata' | 'performance' | 'security' | 'reliability' | 'compatibility';
 export type SourceKind = 'bsl' | 'metadata' | 'form' | 'query' | 'rights';
 export type Severity = 'error' | 'warning' | 'information' | 'hint';
-export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated'
+export type RuleContextMethod = 'read' | 'readConfiguration' | 'readRelated' | 'checkCancellation' | 'analyzeForm' | 'analyzeWords'
 	| 'metadata.list' | 'metadata.properties' | 'metadata.storageStructure' | 'metadata.relations' | 'metadata.owner'
-	| 'metadata.members' | 'metadata.resolveType' | 'metadata.resolveMember' | 'metadata.resolveMembers'
-	| 'analyzeBslCalls' | 'analyzeBslExports' | 'analyzeBslNames' | 'analyzeBslLayout' | 'analyzeBslFlow' | 'analyzeWords' | 'analyzeForm' | 'analyzeQuerySyntax' | 'analyzeQuerySemantics' | 'metadata.roleRights' | 'checkCancellation'
-	| 'moduleInfo' | 'readCommonModuleFlags' | 'unwrapQueryGroups';
+	| 'metadata.members' | 'metadata.resolveType' | 'metadata.resolveMember' | 'metadata.resolveMembers' | 'metadata.roleRights'
+	| 'bsl.tokens' | 'bsl.bodies' | 'bsl.variables' | 'bsl.statements' | 'bsl.blocks' | 'bsl.alignment'
+	| 'bsl.callSites' | 'bsl.calls' | 'bsl.exports' | 'bsl.flow' | 'bsl.memberAccesses'
+	| 'bsl.moduleInfo' | 'bsl.readCommonModuleFlags' | 'bsl.createBranchTracker' | 'sdbl.packages' | 'sdbl.unwrapGroups';
 
 export interface RuleReference {
 	readonly title: string;
@@ -77,22 +78,9 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 	read(): Promise<TargetSnapshot>;
 	/** Select facts from one saved managed form. An empty selection requests no data. */
 	analyzeForm(selection?: FormSelection): Promise<FormAnalysisResult>;
-	analyzeBslExports(selection: BslExportsSelection): Promise<BslExportsResult>;
-	analyzeBslFlow(selection: { readonly section: 'memberAccesses' }): Promise<BslMemberAccessesResult>;
-	analyzeBslFlow(selection: BslFlowSelection): Promise<BslFlowResult>;
-	analyzeBslCalls(selection: BslCallSyntaxSelection): Promise<BslCallSyntaxResult>;
-	analyzeBslCalls(selection: BslCallsSelection): Promise<BslCallsResult>;
-	analyzeBslLayout<S extends BslLayoutSelection['section']>(selection: { readonly section: S }): Promise<BslLayoutResult<S>>;
-	analyzeBslLayout(selection: BslLayoutSelection): Promise<BslLayoutResult>;
-	analyzeBslNames(selection: BslNamesSelection): Promise<BslNamesResult>;
 	analyzeWords(words: readonly string[]): Promise<WordsAnalysisResult>;
-	moduleInfo(): BslModuleInfo;
-	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
-	analyzeQuerySyntax(): Promise<QuerySyntaxResult>;
-	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
-	analyzeQuerySemantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
-	analyzeQuerySemantics<F extends QuerySemanticFact>(options: { readonly facts: readonly F[] }): Promise<QueryFactsAnalysisResult<F>>;
-	unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
+	readonly bsl: Readonly<BslApi>;
+	readonly sdbl: Readonly<SdblApi>;
 	readonly metadata: Readonly<MetadataApi>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
@@ -594,15 +582,15 @@ export interface MetadataApi {
 	resolveType(description: MetadataTypeDescription | MetadataTypeAddress | MetadataValueType): Promise<MetadataResolvedTypeResult>;
 	resolveType(type: MetadataValueType, selection: MetadataAlternativeSelection): Promise<MetadataResolvedTypeResult>;
 	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResolvedMemberResult>;
-	/** Для уже известных вариантов. При undefined весь список нужно обработать через resolveMember. */
-	resolveMembers?(items: readonly { readonly type: MetadataValueType; readonly name: string }[]):
+	/** При undefined пакет не начат. Правило решает, запрашивать ли поля отдельно. */
+	resolveMembers(items: readonly { readonly type: MetadataValueType; readonly name: string }[]):
 		readonly Promise<MetadataResolvedMemberResult>[] | undefined;
 	properties(object: MetadataObjectRef, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
 	storageStructure(object: MetadataObjectRef, selection: MetadataStorageSelection): Promise<MetadataStorageReadResult>;
 	/** По умолчанию связи всех подтверждённых слоёв. При view: 'local' обе стороны принадлежат одному источнику. */
 	relations(object: MetadataObjectRef, relationKind: 'documentPostingRegisters',
 		direction: MetadataDirection): Promise<MetadataRelationsReadResult>;
-	readonly supportsRoleRightsObjectKinds?: true;
+	readonly supportsRoleRightsObjectKinds: true;
 	/** Записи выбранной роли. Адресаты явных прав расширения могут принадлежать основной конфигурации. */
 	roleRights(): Promise<RoleRightsReadResult>;
 	roleRights(selection: RoleRightsSelection): Promise<RoleRightsReadResult>;
@@ -682,6 +670,52 @@ export interface ProjectLayoutFailure {
 
 // BSL
 
+export interface BslApi {
+	tokens(options?: BslTokensSelection): Promise<BslTokensResult>;
+	bodies(options?: BslBodiesSelection): Promise<BslBodiesResult>;
+	variables(options?: BslVariablesSelection): Promise<BslVariablesResult>;
+	statements(): Promise<BslStatementsResult>;
+	blocks(): Promise<BslBlocksResult>;
+	alignment(): Promise<BslAlignmentResult>;
+	callSites(options?: BslCallSitesSelection): Promise<BslCallSitesResult>;
+	calls(selection: BslLocalCallsSelection | BslDirectCallsSelection): Promise<BslCallsResult>;
+	calls(selection: BslFlowCallsSelection): Promise<BslFlowCallsResult>;
+	calls(selection: BslCallsSelection): Promise<BslCallsResult | BslFlowCallsResult>;
+	memberAccesses(options?: BslMemberAccessesSelection): Promise<BslMemberAccessesResult>;
+	exports(selection: BslExportsSelection): Promise<BslExportsResult>;
+	flow<S extends BslFlowSelection['section']>(selection: Extract<BslFlowSelection, { section: S }> & { readonly section: S }): Promise<BslFlowResult<S>>;
+	flow(selection: BslFlowSelection): Promise<BslFlowResult>;
+	moduleInfo(): BslModuleInfo;
+	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
+	createBranchTracker(all: number, resolveFlag: (lowerName: string) => readonly [yes: number, no: number] | undefined):
+		(directive: BslToken) => number;
+}
+
+export type BslKeyword = BslBodyKind | 'endprocedure' | 'endfunction' | 'then' | 'endif' | 'do' | 'enddo'
+	| 'endtry' | 'async' | 'export';
+
+export type BslToken = {
+	readonly text: string;
+	readonly range: RangeDto;
+	readonly keyword?: BslKeyword;
+} & (
+	| { readonly kind: 'comment'; readonly codeIndex?: never }
+	| { readonly kind: 'word' | 'symbol' | 'string' | 'date' | 'preprocessor' | 'annotation'; readonly codeIndex: number }
+);
+
+export type BslBody = {
+	readonly parentIndex: number | null;
+	readonly constructIndex: number;
+	readonly headerStart: BslToken;
+	readonly headerEnd: BslToken;
+	readonly boundary: BslToken;
+	readonly inlineStart: boolean;
+	readonly inlineEnd: boolean;
+} & (
+	| { readonly kind: 'procedure' | 'function'; readonly name: BslToken }
+	| { readonly kind: Exclude<BslBodyKind, 'procedure' | 'function'> }
+);
+
 export type BslSkipReason = 'incomplete' | 'ambiguous-structure' | 'unsupported-preprocessor';
 
 export type BslModuleInfo =
@@ -699,7 +733,7 @@ export interface CommonModuleFlags {
 
 export type QueryPackageSkipReason = 'parse-error' | 'unsupported-syntax';
 
-type QuerySkipped = { readonly status: 'skipped'; readonly reason: BslSkipReason };
+type QuerySkipped = { readonly status: 'skipped'; readonly reason: BslSkipReason | 'worker-required' };
 
 export interface QueryPackageSkip {
 	readonly range: RangeDto;
@@ -712,21 +746,83 @@ interface QueryReady<P> {
 	readonly sourceVersion: string;
 	readonly skippedPackages: readonly QueryPackageSkip[];
 	readonly packages: readonly P[];
+	readonly metadataMode?: 'query-tables';
+	readonly nameResolutionVersion?: 1;
 }
 
-export interface QuerySyntaxPackage {
-	readonly range: RangeDto;
+export interface QueryLayout {
+	readonly statementRange: RangeDto;
+	readonly statementAnchor: RangeDto;
+	readonly comments: readonly CommentRun[];
+}
+
+export interface QuerySummary {
 	readonly sourceCount: number;
 	readonly tempTableNames: readonly QueryIdentifier[];
 	readonly subqueryAliases: readonly QueryIdentifier[];
 	readonly joinConditionSubqueries: readonly RangeDto[];
 }
 
-export type QuerySyntaxResult = QuerySkipped | QueryReady<QuerySyntaxPackage>;
+export interface QueryPackagesSelection {
+	readonly filter?: {
+		readonly instructionKinds?: readonly QueryInstruction['kind'][];
+		readonly hasLayout?: boolean;
+	};
+	readonly include?: {
+		readonly layout?: true;
+		readonly summary?: true;
+		readonly semantics?: QuerySemanticOptions;
+	};
+}
+
+export interface QueryPackageRecord {
+	readonly packageIndex: number;
+	readonly range: RangeDto;
+	readonly instructions: readonly QueryInstruction[];
+	readonly layout?: QueryLayout;
+	readonly summary?: QuerySummary;
+	readonly semantics?: QueryPackageFacts;
+}
+
+type PackageWithFacts<F extends QuerySemanticFact> = QueryPackageFacts &
+	Required<Pick<QueryPackageFacts, Exclude<F, 'conditions'>>>;
+
+type SelectedPackage<S> = QueryPackageRecord
+	& (S extends { include: { summary: true } } ? { readonly summary: QuerySummary } : unknown)
+	& (S extends { include: { layout: true }; filter: { hasLayout: true } } ? { readonly layout: QueryLayout } : unknown);
+
+type WithSemantics<S, F extends QuerySemanticFact> =
+	QueryReady<SelectedPackage<S> & { readonly semantics: PackageWithFacts<F> }>
+	& ('nameProblems' extends F ? { readonly nameResolutionVersion: 1 } : unknown)
+	& ([F] extends [never] ? unknown : { readonly metadataMode: 'query-tables' });
+
+// A union in one tuple position guarantees neither fact. Distribute only over whole tuples.
+type GuaranteedFacts<T extends readonly QuerySemanticFact[]> = number extends T['length'] ? never : {
+	[K in QuerySemanticFact]: { [I in keyof T]: [T[I]] extends [K] ? K : never }[number]
+}[QuerySemanticFact];
+
+type WithFacts<S, T> = T extends readonly QuerySemanticFact[] ? WithSemantics<S, GuaranteedFacts<T>> : never;
+
+export type QueryPackagesResult<S extends QueryPackagesSelection = QueryPackagesSelection> = QuerySkipped |
+	(S extends { include: { semantics: { metadata: true; facts?: never } } } ? WithSemantics<S, QuerySemanticFact>
+		: S extends { include: { semantics: { facts: infer T; metadata?: never } } } ? WithFacts<S, T>
+		: S extends { include: { semantics: QuerySemanticOptions } } ? WithSemantics<S, never>
+		: QueryReady<SelectedPackage<S>>);
+
+export interface SdblApi {
+	packages<const S extends QueryPackagesSelection>(options: S): Promise<QueryPackagesResult<S>>;
+	packages(options?: QueryPackagesSelection): Promise<QueryPackagesResult>;
+	unwrapGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
+}
 
 interface Located {
 	readonly range: RangeDto;
 }
+
+export type QueryInstruction = { readonly instructionIndex: number } & (QuerySelect | (Located & {
+	readonly kind: 'destroy';
+	readonly name: QueryIdentifier;
+}));
 
 export interface QuerySelect extends Located {
 	readonly kind: 'select';
@@ -836,11 +932,11 @@ export interface QueryParameter extends Located {
 	readonly name: QueryIdentifier;
 }
 
-interface QueryLexeme extends Located {
+export interface QueryLexeme extends Located {
 	readonly lexeme: string;
 }
 
-type QueryLiteralExpression = QueryLexeme & { readonly kind: 'literal' } & (
+export type QueryLiteralExpression = QueryLexeme & { readonly kind: 'literal' } & (
 	| { readonly literalKind: 'number' | 'date' | 'null' | 'undefined' }
 	| { readonly literalKind: 'string'; readonly value: string }
 	| { readonly literalKind: 'boolean'; readonly value: boolean }
@@ -849,7 +945,7 @@ type QueryLiteralExpression = QueryLexeme & { readonly kind: 'literal' } & (
 	| { readonly literalKind: 'predefined-value'; readonly name: QueryName }
 );
 
-interface QueryType extends Located {
+export interface QueryType extends Located {
 	readonly name: QueryName;
 	readonly typeKind: 'boolean' | 'date' | 'number' | 'string' | 'reference';
 	readonly length?: QueryLexeme;
@@ -930,20 +1026,11 @@ export type QueryExpression =
 	| (Located & { readonly kind: 'empty-table'; readonly fields: readonly QueryIdentifier[] });
 
 export type QuerySemanticFact = 'nameProblems' | 'conditions' | 'memberAccesses' | 'expressionBindings' | 'selects';
-export type QuerySemanticOptions = { readonly facts: readonly QuerySemanticFact[] } | { readonly metadata: true };
+export type QuerySemanticOptions =
+	| { readonly facts: readonly QuerySemanticFact[]; readonly metadata?: never }
+	| { readonly metadata: true; readonly facts?: never };
 
-type PackageWithFacts<F extends QuerySemanticFact> = QuerySemanticPackage &
-	Required<Pick<QuerySemanticPackage, Exclude<F, 'conditions'>>>;
-
-export type QueryFactsAnalysisResult<F extends QuerySemanticFact> = QuerySkipped |
-	(QueryReady<PackageWithFacts<F>> & { readonly metadataMode?: 'query-tables'; readonly nameResolutionVersion?: 1 });
-
-export type QuerySemanticAnalysisResult = QueryFactsAnalysisResult<never>;
-export type QueryMetadataAnalysisResult = QuerySkipped |
-	(QueryReady<PackageWithFacts<QuerySemanticFact>> & { readonly metadataMode: 'query-tables'; readonly nameResolutionVersion: 1 });
-
-export interface QuerySemanticPackage {
-	readonly range: RangeDto;
+export interface QueryPackageFacts {
 	readonly scopes: readonly QueryScope[];
 	readonly tempTables: readonly QueryTempTableState[];
 	readonly nameProblems?: readonly QueryNameProblem[];
@@ -1327,10 +1414,6 @@ export interface QuerySelectFact {
 
 export type MethodRegion = 'public' | 'internal' | 'private' | 'other';
 export interface MethodDeclarationFact {
-	readonly name: string;
-	readonly range: RangeDto;
-	readonly kind: 'procedure' | 'function';
-	readonly exported: boolean;
 	readonly region: MethodRegion;
 	readonly conditional: boolean;
 	readonly hasAnnotations: boolean;
@@ -1361,27 +1444,28 @@ export interface VariableAssignmentNameFact {
 	readonly nameWords?: readonly string[] | null;
 }
 
-export type BslMethodNamesSelection = {
-	readonly section: 'methods';
-	readonly kinds?: readonly ('procedure' | 'function')[];
-	readonly regions?: readonly MethodRegion[];
-	readonly exported?: boolean;
-};
-export type BslVariableNamesSelection = {
-	readonly section: 'variables';
-	readonly names: boolean;
-	readonly rhs: boolean;
-};
+export interface BslVariablesSelection {
+	readonly names?: boolean;
+	readonly rhs?: boolean;
+}
+export type BslVariablesResult =
+	| { readonly status: 'ready'; readonly declarations: readonly VariableDeclarationFact[];
+		readonly assignments: readonly VariableAssignmentNameFact[] }
+	| { readonly status: 'skipped'; readonly reason: string };
+
+export interface WordFacts {
+	readonly word: string;
+	readonly status: 'known' | 'unknown' | 'ambiguous';
+	readonly partsOfSpeech: readonly string[];
+	readonly hasSpecialNounReading: boolean;
+}
+export type WordsAnalysisResult =
+	| { readonly status: 'ready'; readonly records: readonly WordFacts[] }
+	| { readonly status: 'skipped'; readonly reason: string };
 
 export type BslBodyKind = 'procedure' | 'function' | 'if' | 'elsif' | 'else' | 'for' | 'while' | 'try' | 'except';
 
 export interface BslBodySpacing {
-	readonly kind: BslBodyKind;
-	readonly keywordText: string;
-	readonly keywordRange: RangeDto;
-	readonly headerEndRange: RangeDto;
-	readonly boundaryText: string;
-	readonly boundaryRange: RangeDto;
 	readonly nonBlankLines: number;
 	readonly blankAfterHeader: boolean;
 	readonly blankBeforeBoundary: boolean;
@@ -1394,19 +1478,10 @@ export interface BslCommentRow {
 }
 
 export interface BslMethodLayout {
-	readonly kind: 'procedure' | 'function';
-	readonly name: string;
-	readonly nameRange: RangeDto;
-	readonly exported: boolean;
 	readonly regions: readonly string[];
 	readonly parameters: readonly string[];
 	readonly nonBlankLines: number;
 	readonly comment?: { readonly rows: readonly BslCommentRow[]; readonly misplaced: boolean };
-}
-
-export interface BslComment {
-	readonly range: RangeDto;
-	readonly length: number;
 }
 
 export interface BslAlignment {
@@ -1439,63 +1514,83 @@ export interface BslLayoutBlock {
 	readonly comments: readonly CommentRun[];
 }
 
-export interface BslLayoutQuery {
-	readonly literalRange: RangeDto;
-	readonly statementRange: RangeDto;
-	readonly statementAnchor: RangeDto;
-	readonly sourceCount: number;
-	readonly comments: readonly CommentRun[];
-}
-
 export type BslLayoutSkipReason = 'incomplete' | 'ambiguous-structure' | 'unsupported-preprocessor' | 'worker-required';
-interface LayoutRecords {
-	blocks: BslLayoutBlock;
-	queries: BslLayoutQuery;
-	bodySpacing: BslBodySpacing;
-	methods: BslMethodLayout;
-	comments: BslComment;
-	alignment: BslAlignment;
+type LayoutResult<T> =
+	| ({ readonly status: 'ready'; readonly uri: string; readonly sourceVersion: string } & T)
+	| { readonly status: 'skipped'; readonly reason: BslLayoutSkipReason };
+
+export interface BslTokensSelection {
+	readonly filter?: { readonly kinds: readonly BslToken['kind'][] };
 }
+export type BslTokensResult = LayoutResult<{
+	readonly text: string;
+	readonly lines: readonly string[];
+	readonly nonBlankPrefix: readonly number[];
+	readonly tokens: readonly BslToken[];
+	readonly codeTokens: readonly BslToken[];
+}>;
 
-export type BslLayoutSelection = { [K in keyof LayoutRecords]: { readonly section: K } }[keyof LayoutRecords];
-export type BslLayoutResult<S extends keyof LayoutRecords = keyof LayoutRecords> = {
-	[K in S]:
-		| { readonly status: 'ready'; readonly section: K; readonly uri: string; readonly sourceVersion: string;
-			readonly records: readonly LayoutRecords[K][] }
-		| { readonly status: 'skipped'; readonly section: K; readonly reason: BslLayoutSkipReason }
-}[S];
-export type BslLayoutBlocksResult = BslLayoutResult<'blocks'>;
-export type BslLayoutQueriesResult = BslLayoutResult<'queries'>;
-
-export type BslNamesSelection = BslMethodNamesSelection | BslVariableNamesSelection;
-export type BslNamesResult =
-	| { readonly status: 'ready'; readonly section: 'methods'; readonly records: readonly MethodDeclarationFact[] }
-	| { readonly status: 'ready'; readonly section: 'variables'; readonly declarations: readonly VariableDeclarationFact[];
-		readonly assignments: readonly VariableAssignmentNameFact[] }
-	| { readonly status: 'skipped'; readonly section: 'methods' | 'variables'; readonly reason: string };
-
-export interface WordFacts {
-	readonly word: string;
-	readonly status: 'known' | 'unknown' | 'ambiguous';
-	readonly partsOfSpeech: readonly string[];
-	readonly hasSpecialNounReading: boolean;
+export interface BslBodiesSelection {
+	readonly filter?: {
+		readonly kinds?: readonly BslBodyKind[];
+		readonly regions?: readonly MethodRegion[];
+		readonly exported?: boolean;
+		readonly hasSpacing?: boolean;
+	};
+	readonly include?: { readonly layout?: true; readonly naming?: true };
 }
-export type WordsAnalysisResult =
-	| { readonly status: 'ready'; readonly records: readonly WordFacts[] }
-	| { readonly status: 'skipped'; readonly reason: string };
+export interface BslBodyRecord {
+	readonly bodyId: number;
+	readonly body: BslBody;
+	readonly parent?: BslBody;
+	readonly firstBranch?: BslBody;
+	readonly spacing?: BslBodySpacing;
+	readonly exported?: boolean;
+	readonly layout?: BslMethodLayout;
+	readonly naming?: MethodDeclarationFact;
+}
+export type BslBodiesResult = LayoutResult<{
+	readonly records: readonly BslBodyRecord[];
+	readonly namingStatus?: { readonly status: 'ready' } | { readonly status: 'skipped'; readonly reason: string };
+}>;
+
+export interface BslStatement {
+	readonly from: number;
+	readonly end: number;
+	readonly bodyId: number;
+	readonly ordinal: number;
+	readonly segment: number;
+	readonly methodKey: string;
+	readonly body: BslBody;
+	readonly range: RangeDto;
+}
+export interface BslStatementMethod {
+	readonly bodyId: number;
+	readonly methodKey: string;
+	readonly valid: boolean;
+	readonly unsafe: boolean;
+	readonly jumps: boolean;
+}
+export type BslStatementsResult = LayoutResult<{
+	readonly records: readonly BslStatement[];
+	readonly methods: readonly BslStatementMethod[];
+}>;
+export type BslBlocksResult = LayoutResult<{ readonly records: readonly BslLayoutBlock[] }>;
+export type BslAlignmentResult = LayoutResult<{ readonly records: readonly BslAlignment[] }>;
 
 export type BslCallSide = 'client' | 'server' | 'both' | 'unknown';
 export type BslCallTransfer = 'client-to-server-context' | 'client-to-server-no-context' | 'same-side' | 'unknown';
 export type BslCallKind = 'formMethod' | 'commonModule' | 'other' | 'unknown';
 export type BslLoopKind = 'for' | 'while';
 
-export interface BslCallSyntaxSelection {
-	readonly resolve: 'syntax';
-	readonly filter: { readonly calleeNames: readonly string[] };
+export interface BslCallSitesSelection {
+	readonly resolve?: never;
+	readonly filter?: { readonly calleeNames: readonly string[] };
 }
 
 export interface BslCallSyntax {
 	readonly kind: 'global' | 'qualified' | 'constructor';
+	readonly callee: BslToken;
 	readonly calleeName: string;
 	readonly receiverName?: string;
 	readonly location: IssueLocation;
@@ -1507,7 +1602,7 @@ export interface BslCallSyntax {
 	readonly possibleSides: readonly ('client' | 'server')[];
 }
 
-export type BslCallSyntaxResult =
+export type BslCallSitesResult =
 	| { readonly status: 'ready'; readonly records: readonly BslCallSyntax[] }
 	| Extract<BslCallsResult, { status: 'skipped' }>;
 
@@ -1521,13 +1616,49 @@ export interface BslCallFilter {
 	readonly calleeKinds?: readonly BslCallKind[];
 }
 export interface BslAvailabilityGuard { readonly symbol: string; readonly negated: boolean }
-export interface BslCallsSelection {
+type ArgumentIndexes = readonly number[] | 'all';
+export interface BslLocalCallsSelection {
+	readonly resolve: 'none';
+	readonly argumentIndexes?: ArgumentIndexes;
+	readonly filter?: BslCallFilter & { readonly transfers?: never; readonly calleeKinds?: never };
+	readonly includeSimpleConditionalExports?: never;
+	readonly providerExports?: never;
+	readonly flow?: never;
+}
+interface DirectCalls {
+	readonly resolve: 'direct';
 	readonly includeSimpleConditionalExports?: true;
-	readonly resolve: 'none' | 'direct';
 	readonly filter?: BslCallFilter;
-	readonly argumentIndexes?: readonly number[];
 	readonly providerExports?: readonly { readonly receiverName: string; readonly methodNames: readonly string[] }[];
 }
+export interface BslDirectCallsSelection extends DirectCalls {
+	readonly argumentIndexes?: ArgumentIndexes;
+	readonly flow?: never;
+}
+interface FlowOptions {
+	readonly excludeLoops?: true;
+	readonly excludeProtectedTryBody?: true;
+}
+export type BslFlowCallsSelection = DirectCalls & (
+	| { readonly argumentIndexes?: ArgumentIndexes; readonly flow: FlowOptions & {
+		readonly assignmentRun?: { readonly minLength: number; readonly referenceArgumentIndex?: never;
+			readonly literalStringArgumentIndex?: never; readonly minDistinctLiteralValues?: never };
+	} }
+	| { readonly argumentIndexes: ArgumentIndexes; readonly flow: FlowOptions & {
+		readonly assignmentRun: { readonly minLength: number; readonly referenceArgumentIndex: number;
+			readonly literalStringArgumentIndex?: never; readonly minDistinctLiteralValues?: never };
+	} }
+	| { readonly argumentIndexes: ArgumentIndexes; readonly flow: FlowOptions & {
+		readonly assignmentRun: { readonly minLength: number; readonly referenceArgumentIndex?: number;
+			readonly literalStringArgumentIndex: number; readonly minDistinctLiteralValues?: number };
+	} }
+);
+export type BslCallsSelection = BslLocalCallsSelection | BslDirectCallsSelection | BslFlowCallsSelection;
+export type BslFlowCallsResult =
+	| { readonly status: 'ready'; readonly uri: string; readonly sourceVersion: string;
+		readonly complete: boolean; readonly records: readonly FlowCall[];
+		readonly providers: readonly { readonly name: string; readonly exports: readonly FlowProviderExport[] }[] }
+	| Extract<BslCallsResult, { status: 'skipped' }>;
 export interface BslExportFact {
 	readonly availabilityGuard?: BslAvailabilityGuard;
 	readonly name: string;
@@ -1540,6 +1671,7 @@ export interface BslCallFact {
 	readonly key: string;
 	readonly callerMethod: string;
 	readonly callerSide: BslCallSide;
+	readonly callee: BslToken;
 	readonly calleeName: string;
 	readonly receiverName?: string;
 	readonly calleeKind: BslCallKind;
@@ -1558,22 +1690,15 @@ export type BslCallsResult =
 
 export type BslFlowSelection =
     | BslLocalPatternsSelection
-    | {readonly section:'calls'; readonly calls:BslCallsSelection;
-       readonly excludeLoops?:true;
-       readonly excludeProtectedTryBody?:true;
-       readonly assignmentRun?: {
-         readonly minLength:number;
-         readonly literalStringArgumentIndex?:number;
-         readonly minDistinctLiteralValues?:number;
-         readonly referenceArgumentIndex?:number;
-       }}
-    | {readonly section:'mutations'; readonly methodNames:readonly string[];
-       readonly methodCalledNames?:readonly string[];
-       readonly rowSourceMethodNames?:readonly string[]}
-    | {readonly section:'memberAccesses'}
+    | {readonly section:'mutations'; readonly filter?: {
+        readonly methodNames?:readonly string[];
+        readonly methodCalledNames?:readonly string[];
+      }; readonly rowSourceMethodNames?:readonly string[]}
     | {readonly section:'branchTails'}
-    | {readonly section:'controlFlow'; readonly kinds:readonly ('if'|'for'|'while'|'try')[];
-       readonly topLevel?:true};
+    | {readonly section:'controlFlow'; readonly filter?: {
+        readonly kinds?:readonly ('if'|'for'|'while'|'try')[];
+        readonly topLevel?:true;
+      }};
 export type BslFlowSkipped<S extends BslFlowSelection['section'] = BslFlowSelection['section']> = {
     readonly status:'skipped'; readonly section:S;
     readonly reason:'not-applicable'|'incomplete'|'ambiguous-structure'|'unsupported-preprocessor'|'worker-required'};
@@ -1587,7 +1712,7 @@ export interface FlowCall extends BslCallFact {
   };
   readonly flowArguments?: readonly {
     readonly index:number;
-    readonly literal?: {kind:'string';value:string}|{kind:'boolean';value:boolean}|{kind:'undefined'};
+    readonly literal?: {readonly kind:'string';readonly value:string}|{readonly kind:'boolean';readonly value:boolean}|{readonly kind:'undefined'};
     readonly referenceIdentity?: {
       readonly key:string; readonly bindingName?:string;
       readonly proof:'known-reference'; readonly runStartOrdinal:number;
@@ -1596,7 +1721,7 @@ export interface FlowCall extends BslCallFact {
 }
 export interface FlowProviderExport extends BslExportFact {
   readonly parameters?: readonly {readonly index:number; readonly byValue:boolean;
-    readonly defaultValue?: {kind:'string';value:string}|{kind:'boolean';value:boolean}|{kind:'undefined'}|{kind:'unknown'}}[];
+    readonly defaultValue?: {readonly kind:'string';readonly value:string}|{readonly kind:'boolean';readonly value:boolean}|{readonly kind:'undefined'}|{readonly kind:'unknown'}}[];
 }
 
 export interface BslMutationFact {
@@ -1642,8 +1767,8 @@ export type LocalScalarKind = 'boolean'|'number'|'string'|'date'|'undefined';
 export type LocalOperationKind = 'assign'|'call'|'if';
 export type BslLocalPatternsSelection = {
   readonly section:'localPatterns';
-  readonly kinds: readonly LocalPatternKind[];
   readonly filter?: {
+    readonly kinds?: readonly LocalPatternKind[];
     readonly receiverKinds?: readonly LocalObjectKind[];
     readonly methodNames?: readonly string[];
     readonly operationKinds?: readonly LocalOperationKind[];
@@ -1706,21 +1831,50 @@ export type BslLocalPatternFact =
           readonly onlyCountRead?:true}[]})
   | (LocalPatternBase & {readonly kind:'if';readonly operation:BslSimpleIf});
 
+export interface BslMemberAccessesSelection {
+	readonly filter?: { readonly access?: readonly ('read' | 'write')[]; readonly names?: readonly string[] };
+	readonly section?: never;
+	readonly select?: never;
+}
+
+export interface BslReceiverAlternative {
+	readonly mode: 'ref' | 'object' | 'row' | 'section' | 'manager' | 'structure' | 'literal' | 'unknown';
+	readonly object?: {
+		readonly kind: string;
+		readonly name: string;
+		readonly sourceKey?: string;
+		readonly targetKey?: string;
+		readonly view?: 'local';
+		readonly section?: string;
+	};
+	readonly state: MetadataMemberState;
+	readonly receiverType?: MetadataValueType;
+	readonly resolution?: MetadataMemberResolution;
+	readonly reasons?: readonly MetadataIncomplete[];
+}
+
 export interface BslMemberAccess {
+	readonly access: 'read' | 'write';
 	readonly range: RangeDto;
+	readonly receiverRange: RangeDto;
 	readonly receiverText: string;
 	readonly name: string;
-	readonly access: 'read' | 'write';
+	readonly alternatives: readonly BslReceiverAlternative[];
 }
 
 type FlowReady<S extends string, T> = { readonly status:'ready'; readonly section:S; readonly uri:string; readonly sourceVersion:string; readonly records: readonly T[] };
-type MemberAccessesReady = FlowReady<'memberAccesses', BslMemberAccess> & { readonly incomplete: readonly UncheckedReason[] };
-export type BslMemberAccessesResult = BslFlowSkipped<'memberAccesses'> | MemberAccessesReady;
-export type BslFlowResult = BslFlowSkipped | MemberAccessesReady
-	| (FlowReady<'calls', FlowCall> & {readonly complete:boolean; readonly providers: readonly {readonly name:string;readonly exports: readonly FlowProviderExport[]}[]})
-	| FlowReady<'mutations', BslMutationFact> | FlowReady<'controlFlow', BslControlFlowFact>
-	| FlowReady<'branchTails', BslBranchTailFact>
-	| (FlowReady<'localPatterns', BslLocalPatternFact> & {readonly localNames:readonly string[]});
+export type BslMemberAccessesResult =
+	| Omit<BslFlowSkipped, 'section'>
+	| { readonly status: 'ready'; readonly uri: string; readonly sourceVersion: string;
+		readonly records: readonly BslMemberAccess[]; readonly incomplete: readonly UncheckedReason[] };
+
+type FlowResults = {
+	mutations: FlowReady<'mutations', BslMutationFact>;
+	controlFlow: FlowReady<'controlFlow', BslControlFlowFact>;
+	branchTails: FlowReady<'branchTails', BslBranchTailFact>;
+	localPatterns: FlowReady<'localPatterns', BslLocalPatternFact> & { readonly localNames: readonly string[] };
+};
+export type BslFlowResult<S extends keyof FlowResults = keyof FlowResults> = BslFlowSkipped<S> | FlowResults[S];
 
 export type BslExportContext = 'managedClient'|'ordinaryClient'|'server'|'externalConnection';
 export type BslExportState = 'present'|'missing'|'unknown';

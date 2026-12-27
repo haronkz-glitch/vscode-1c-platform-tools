@@ -23,18 +23,18 @@ function selected(r,owner) {
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion:3, id:"object-mutation-after-write", version:'1.1.0', minPlatformToolsVersion:'0.9.40-rev23',
+	apiVersion:3, id:"object-mutation-after-write", version:'1.1.1', minPlatformToolsVersion:'0.9.40-rev19',
 	execution:'worker', defaultEnabled:true, showSuccessBadge:false, area:'bsl',
 	title:"Изменение сохраняемых данных в ПриЗаписи",
 	description:"Находит изменение собственных сохраняемых полей и табличных частей документа или справочника после записи.",
-	changes:'1.1.0 — переход на API 3.',
-	category:'style',defaultSeverity:'error',sourceKinds:['bsl'],requires:['analyzeBslFlow','metadata.owner','metadata.members','checkCancellation'],
+	changes:'1.1.1 — правило использует bsl.flow API 3.',
+	category:'style',defaultSeverity:'error',sourceKinds:['bsl'],requires:['bsl.flow','metadata.owner','metadata.members','checkCancellation'],
 	references:[{title:'Стандарт 1С №465',url:'https://its.1c.ru/db/content/v8std/src/200/400/i8100465.htm',points:['1']}],
 	documentation:'Проверяется ПриЗаписи модуля собственного объекта справочника или документа. Связанные объекты, движения, дополнительные свойства и произвольные методы не проверяются. Окончание транзакции не предполагается.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} ctx */
 	async check(ctx) {
 		ctx.checkCancellation();
-		const r=await ctx.analyzeBslFlow({section:'mutations',methodNames:['ПриЗаписи','OnWrite'],methodCalledNames:tableMethods,rowSourceMethodNames:rowMethods});
+		const r=await ctx.bsl.flow({section:'mutations',filter:{methodNames:['ПриЗаписи','OnWrite'],methodCalledNames:tableMethods},rowSourceMethodNames:rowMethods});
 		if(r.status!=='ready'||r.section!=='mutations') { return []; }
 		const candidates=r.records.filter(f=>f.methodKind==='procedure' && !f.methodAnnotated && !f.methodExported && f.parameterCount===1 && f.requiredParameterCount===1 &&
 			(f.target.rootKind==='row' ? f.target.rowOwner?.binding==='none' : f.target.binding==='none'));

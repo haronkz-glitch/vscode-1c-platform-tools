@@ -5,9 +5,9 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 3,
-	version: '1.2.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeBslCalls', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags'],
+	version: '1.2.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.callSites', 'checkCancellation', 'bsl.moduleInfo', 'bsl.readCommonModuleFlags'],
 	id: 'bsp-predefined-values',
 	title: 'Предопределённые значения через БСП',
 	description: 'Проверяет прямые вызовы ПредопределенноеЗначение и PredefinedValue в клиентском коде.',
@@ -39,7 +39,7 @@ const documentation = `В подтверждённо клиентском код
 //#endregion
 
 //#region Изменения
-const changes = '1.2.0 — клиентские контексты и места вызовов поступают из общего поиска API 3.';
+const changes = '1.2.1 — правило использует bsl.callSites, bsl.moduleInfo, bsl.readCommonModuleFlags API 3.';
 //#endregion
 
 //#region Контекст выполнения
@@ -65,11 +65,11 @@ const client = mode => mode === 'managedClient' || mode === 'ordinaryClient';
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeBslCalls({ resolve: 'syntax', filter: { calleeNames } });
+	const result = await context.bsl.callSites({ filter: { calleeNames } });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
-	const module = context.moduleInfo();
+	const module = context.bsl.moduleInfo();
 	const bsp = module.kind === 'common' && module.isBase && module.name.toLowerCase() === bspModule.toLowerCase();
 	/** @type {readonly Mode[]} */
 	const defaults = module.kind === 'managedApplication' ? ['managedClient'] :
@@ -84,7 +84,7 @@ async function check(context) {
 		if (site.kind !== 'global' || site.hasLocalDeclaration || !branch.some(client)) { continue; }
 		if (bsp && caller?.kind === 'function' && caller.name.toLowerCase() === bspFunction.toLowerCase()) { continue; }
 		if (module.kind === 'common' && !annotation) {
-			flags ??= await context.readCommonModuleFlags() ?? {};
+			flags ??= await context.bsl.readCommonModuleFlags() ?? {};
 			checkCancellation();
 			const possible = branch.filter(mode => flags?.[flagFor[mode]] === true);
 			if (!possible.every(client)) { continue; }

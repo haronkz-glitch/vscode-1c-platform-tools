@@ -2,6 +2,8 @@ import type { CodeStyleError, ProjectRef, SourceKind, SourceRef, TargetDescripto
 import type { Issue, PropertyCoverage, RuleArea, RuleCategory, Severity, UncheckedReason } from '../contracts/diagnostics';
 import type { EffectiveRuleSettings, RuleDefinition } from '../contracts/rule';
 
+export type RuleSettingsDefinition = Pick<RuleDefinition, 'id' | 'area' | 'category' | 'defaultEnabled' | 'defaultSeverity' | 'options'>;
+
 export interface ProjectSettings {
 	readonly projectKey: string;
 	readonly enabled: boolean;

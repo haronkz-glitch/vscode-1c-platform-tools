@@ -1,8 +1,8 @@
 import * as assert from 'node:assert/strict';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import { collectMethodFacts } from '../../features/codeStyle/analysis/bsl/methodDeclarations';
-import type { BslMethodNamesSelection, WordFacts } from '../../features/codeStyle/contracts/bslNames';
+import { layoutFixture } from './layoutFixture';
+import type { BslBodiesSelection } from '../../features/codeStyle/contracts/bslLayout';
+import type { WordFacts } from '../../features/codeStyle/contracts/bslNames';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 
 const uri = 'file:///cf/CommonModules/Example/Ext/Module.bsl';
@@ -12,11 +12,13 @@ async function run(text: string, kind = 'common', skipped = false) {
 	const requests: string[][] = [];
 	let build = 0;
 	const result = await rule.check({
-		target: { uri }, moduleInfo: () => ({ kind }),
-		checkCancellation: check,
-		analyzeBslNames: async (selection: BslMethodNamesSelection) => {
-			build++;
-			return { ...collectMethodFacts(analyzeBsl({ uri, version:'1', text }, { isCancellationRequested: false }), selection, check), section:'methods' };
+		target: { uri }, checkCancellation: check,
+		bsl: {
+			moduleInfo: () => ({ kind }),
+			bodies(selection: BslBodiesSelection) {
+				build++;
+				return layoutFixture({ uri, version: '1', text }).bodies(selection);
+			},
 		},
 		analyzeWords: async (words: string[]) => {
 			requests.push(words);

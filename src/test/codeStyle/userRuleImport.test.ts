@@ -198,13 +198,13 @@ suite('Code Style: команда импорта скрипта', () => {
 		const legacy = (await fs.readFile(source.fsPath, 'utf8')) + 'module.exports.apiVersion = 2; module.exports.version = "0.9.0";';
 		await fs.writeFile(old, legacy);
 		start();
-		assert.match(await within(warning.promise), /API 2.*повторно.*API 3.*ID/);
+		assert.match(await within(warning.promise), /неактивных копий.*API 3.*ID/);
 		assert.deepEqual(loaded(), []);
 		select = async () => [source];
 		confirm = async action => action;
 		replace = choices => choices.find(item => item.isCloseAffordance);
 		await run();
-		assert.match(replacePrompt?.message ?? '', /неактивное.*API 2.*API 3/);
+		assert.match(replacePrompt?.message ?? '', /неактивную копию.*API 3.*ID/);
 		assert.ok(replacePrompt?.options.detail?.includes(ruleId));
 		assert.match(replacePrompt?.options.detail ?? '', /0\.9\.0[\s\S]*1\.0\.0[\s\S]*копия.*на диске.*настройки/);
 		assert.deepEqual(loaded(), []);

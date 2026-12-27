@@ -13,7 +13,7 @@ const types = new Set([
 module.exports = {
 	apiVersion: 3,
 	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	execution: 'worker',
 	id: 'form-data-by-value-to-server',
 	title: 'Передача данных формы по значению на сервер',

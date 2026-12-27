@@ -85,7 +85,10 @@ async function fixture(format: Format, full: boolean) {
 export async function verifyFlowImports(moveFolder: MoveFolder,format: Format) {
 	const jar = process.env.MD_SPARROW_JAR, f = await fixture(format,!!jar);
 	await withWorkspaceImport({files: f.files, moveFolder}, async ({root, current, pool, importScripts, start, scan}) => {
-		if (format === 'designer') { await verifyMissingCapability('analyzeBslFlow', ids); }
+		if (format === 'designer') {
+			await verifyMissingCapability('bsl.calls', [a]);
+			await verifyMissingCapability('bsl.flow', [b, c, d]);
+		}
 		await importScripts(ids);
 		await start(); assert.ok(pool.data);
 		const rows = async () => {

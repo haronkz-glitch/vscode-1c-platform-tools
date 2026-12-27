@@ -5,9 +5,9 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 3,
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeBslLayout', 'checkCancellation'],
+	version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.alignment', 'checkCancellation'],
 	id: 'alignment',
 	title: 'Выравнивание кода',
 	description: 'Проверяет выравнивание табуляцией присваиваний свойствам одного объекта, параметров одного запроса и последовательных вызовов Вставить со строковым ключом у одного объекта (в том числе структуры или соответствия).',
@@ -51,7 +51,7 @@ const documentation = `В модуле BSL проверяются группы �
 //#endregion
 
 //#region Изменения
-const changes = '1.1.0 — правило группирует точки выравнивания из API 3.';
+const changes = '1.1.1 — правило использует bsl.alignment API 3.';
 //#endregion
 
 //#region Параметры
@@ -95,7 +95,7 @@ async function check(context) {
 	const { checkCancellation, settings } = context;
 	checkCancellation();
 	if (!Object.values(checks).some(({ option }) => settings.options[option])) { return []; }
-	const result = await context.analyzeBslLayout({ section: 'alignment' });
+	const result = await context.bsl.alignment();
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 

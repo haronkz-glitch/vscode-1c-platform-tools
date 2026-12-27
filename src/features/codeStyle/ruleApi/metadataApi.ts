@@ -21,7 +21,7 @@ import type {
 } from '../contracts/metadata';
 import type { MetadataObjectRef, ProjectRef, TargetDescriptor } from '../contracts/targets';
 
-const skipped = { status: 'skipped', reason: 'Цель, объект или описание типа метаданных недоступны.' } as const;
+const skipped = Object.freeze({ status: 'skipped', reason: 'Цель, объект или описание типа метаданных недоступны.' });
 
 function metadataReference(ref: MetadataObjectRef): MetadataObjectRef {
 	return typeof ref === 'string' ? ref : { sourceKey: ref.sourceKey, targetKey: ref.targetKey, ...(ref.view && { view: ref.view }) };
@@ -53,7 +53,7 @@ export class TargetMetadata {
 	}
 
 	forRule(ruleId: string, usedMetadataReads: Set<string>, usedRoleUris: Set<string>, assertActive: () => void,
-		track: <T>(promise: Promise<T>) => Promise<T>): Readonly<MetadataApi> {
+		track: <T>(promise: Promise<T>) => Promise<T>): Readonly<Required<MetadataApi>> {
 		const { target, source, metadataReads, metadataTransport, rights, fullRights } = this;
 		const observe = <T>(promise: Promise<T>) => {
 			this.settling.add(promise);
@@ -98,7 +98,7 @@ export class TargetMetadata {
 			return await read(Promise.resolve({ status: 'ready', member, complete: member.presenceComplete && member.typeComplete,
 				incomplete: member.type.incomplete[0] }));
 		})());
-		return Object.freeze<MetadataApi>({
+		return Object.freeze<Required<MetadataApi>>({
 			list: (kind, options) => track((async () => {
 				assertActive();
 				if (options !== undefined && (!options || options.view !== 'composed' ||
@@ -191,7 +191,7 @@ export class TargetMetadata {
 				}
 				const results = plans.map(({ type, name }) => resolveMember(type, name));
 				void batch.send(source, ruleId);
-				return results;
+				return Object.freeze(results);
 			},
 			supportsRoleRightsObjectKinds: true,
 			roleRights: (...args: [] | [MetadataObjectRef | RoleRightsSelection] | [MetadataObjectRef, RoleRightsSelection]) => track((async () => {

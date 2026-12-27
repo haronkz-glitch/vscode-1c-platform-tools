@@ -5,9 +5,9 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 3,
-	version: '1.3.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeBslFlow', 'checkCancellation'],
+	version: '1.3.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.memberAccesses', 'checkCancellation'],
 	id: 'read-attributes-by-reference',
 	title: 'Чтение реквизитов по ссылке',
 	description: 'Чтение одного реквизита по ссылке может загрузить объект с табличными частями. '
@@ -45,7 +45,7 @@ const documentation = `Правило проверяет каждый шаг ц�
 //#endregion
 
 //#region Изменения
-const changes = '1.3.0 — правило отбирает чтения и сообщает о неполноте анализа обращений через API 3.';
+const changes = '1.3.1 — правило использует bsl.memberAccesses API 3. Проверка охватывает все варианты получателя.';
 //#endregion
 
 //#region Проверка
@@ -56,13 +56,17 @@ const changes = '1.3.0 — правило отбирает чтения и со�
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeBslFlow({ section: 'memberAccesses' });
+	const result = await context.bsl.memberAccesses({ filter: { access: ['read'] } });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 	const issues = [];
-	for (const { access, name, range, receiverText } of result.records) {
+	for (const { access, alternatives, name, range, receiverText } of result.records) {
 		checkCancellation();
-		if (access !== 'read') { continue; }
+		const matches = access === 'read' && alternatives.length > 0 && alternatives.every(variant => {
+			const member = variant.resolution?.presenceComplete && variant.resolution.present[0]?.member;
+			return variant.mode === 'ref' && !!member && member.kind !== 'table';
+		});
+		if (!matches) { continue; }
 		const replacement = 'ОбщегоНазначения.ЗначениеРеквизитаОбъекта(' + receiverText + ', "' + name + '")';
 		issues.push({
 			message: 'Чтение реквизита "' + name + '" по ссылке. В серверном коде используйте ' + replacement + '.',

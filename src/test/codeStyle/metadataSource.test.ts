@@ -792,7 +792,7 @@ suite('Code Style: метаданные', () => {
 	test('Запрос общего анализа BSL для метаданных возвращает unsupportedSource без чтения', async () => {
 		const [target] = (await h.provider.enumerate(e.project, {}, token)).targets;
 		const definition = rule('test-a', { sourceKinds: ['metadata'], check: async ctx => {
-			await ctx.analyzeQuerySyntax();
+			await ctx.sdbl.packages();
 			return [];
 		} });
 		const { pairs } = await callbackEngine().checkTarget(e.project, target, h.provider, [definition],

@@ -48,6 +48,8 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { deferred, effective, environment, finishCleanups, rule, token, readClientFlags, within } from './helpers';
 import { changeTestFolders, globalSettings, setTestFolders } from './workspaceFixture';
+import { withWorkspaceImport } from './workspaceImportFixture';
+import { queryLiteral, rangeText } from './queryNameFixture';
 import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 import { fixtureGitProvider, git, initGit, task20Project } from './task20Fixtures';
 import { metadataRuntime } from './roleRightsFormats';
@@ -1575,21 +1577,67 @@ suite('Code Style: интеграция в рабочей области VS Code
 		test('Fallback Worker использует кодировку папки исходного BSL-файла', verifyFolderEncodings);
 	}
 
+	test('#126: два независимых скрипта BSL и SDBL в одном проходе Worker', async () => {
+		const folder = folderUri('standalone');
+		const file = vscode.Uri.joinPath(folder, 'independent-' + randomUUID() + '.bsl');
+		const uri = canonicalFileUri(file.toString());
+		const ids = ['test-inline-else', 'test-repeated-destroy'];
+		await withWorkspaceImport({ root: folder.fsPath }, async ({ root, current, loader, known, start }) => {
+			for (const id of ids) {
+				const source = vscode.Uri.file(fixturePath('codeStyle', id.slice('test-'.length) + '.cjs'));
+				const imported = await loader.importScript(source);
+				assert.equal(imported.status, 'added');
+				assert.equal(imported.ruleId, id);
+				known.watchers?.dispose();
+			}
+			await start();
+			const check = async (lines: string[], create: boolean) => {
+				const text = ['Процедура Тест()', ...lines, 'КонецПроцедуры'].join('\n');
+				await saveAndObserveBsl(current, file, text, create);
+				const result = await current.scanFiles(root, [file.toString()], ids);
+				assert.equal(result.status, 'completed', JSON.stringify(result.errors));
+				assert.deepEqual(result.pairs.map(pair => [pair.ruleId, pair.status]), ids.map(id => [id, 'completed']));
+				const { issues } = await current.getIssues({ uri });
+				return issues.map(({ ruleId, location: { uri, range } }) => [ruleId, uri, range.start.line, range.start.character,
+					range.end.line, range.end.character, rangeText(text, range)]);
+			};
+			const create = 'ВЫБРАТЬ 1 КАК Код ПОМЕСТИТЬ ВТ_Список', drop = 'УНИЧТОЖИТЬ ВТ_Список';
+			assert.deepEqual(await check([
+				'Если А Тогда Действие(); Иначе Б(); КонецЕсли;',
+				'Ошибка = "ВЫБРАТЬ (";',
+				'А = ' + queryLiteral([create, drop, 'УНИЧТОЖИТЬ вт_Список'].join(';\n')) + ';',
+				'Б = ' + queryLiteral('SELECT 1 AS Code INTO TempTable; DROP TempTable;\nDROP tempTable') + ';',
+			], true), [
+				[ids[0], uri, 1, 25, 1, 30, 'Иначе'],
+				[ids[1], uri, 5, 13, 5, 22, 'вт_Список'],
+				[ids[1], uri, 7, 7, 7, 16, 'tempTable'],
+			]);
+			assert.deepEqual(await check([
+				'Если А Тогда Действие(); Иначе', 'Б();', 'КонецЕсли;',
+				'Если А Тогда Действие(); Иначе', 'КонецЕсли;',
+				'А = ' + queryLiteral([create, drop, create, drop].join('; ')) + ';',
+				'Б = ' + queryLiteral('ВЫБРАТЬ 1; ' + drop) + ';',
+			], false), []);
+		}, { afterSettings: () => fs.rm(file.fsPath, { force: true }) });
+	});
+
 	test('block-blank-lines: импорт, проблемы, настройки, повторная проверка, замена и восстановление', async () => {
 		const file = fixturePath('..', '..', '..', 'user-rules', 'block-blank-lines.js');
 		await verifyBlockBlankLines(await fs.readFile(file, 'utf8'));
 	}).timeout(10000);
 
 	test('ID-039-07-0002: импорт, настройки и восстановление тестового правила API 3', async () => {
-		const probe = rule('block-blank-lines', { requires: ['analyzeBslLayout'], prefetch: ['target'], options: { maxCompactLines: {
+		const probe = rule('block-blank-lines', { requires: ['bsl.bodies'], prefetch: ['target'], options: { maxCompactLines: {
 			type: 'number', title: 'Максимум непустых строк компактного блока',
 			description: 'До указанного числа непустых строк включительно пустые строки по краям тела не нужны; при большем числе обязательны.',
 			default: 3, min: 1, integer: true,
 		} } });
 		await verifyBlockBlankLines(`module.exports = { ...${JSON.stringify(probe)}, async check(ctx) {
-			const model = await ctx.analyzeBslLayout({ section: 'bodySpacing' });
+			const model = await ctx.bsl.bodies({ filter: { hasSpacing: true } });
+			if (model.status === 'skipped') { return { status: 'skipped' }; }
 			const limit = ctx.settings.options.maxCompactLines;
-			return model.records.flatMap(({ headerEndRange, boundaryRange, nonBlankLines }) => {
+			return model.records.flatMap(({ body, spacing: { nonBlankLines } }) => {
+				const headerEndRange = body.headerEnd.range, boundaryRange = body.boundary.range;
 				if (nonBlankLines <= limit || nonBlankLines !== boundaryRange.start.line - headerEndRange.end.line - 1) { return []; }
 				return [headerEndRange, boundaryRange].map(range => ({
 					message: 'Тестовый блок, порог — ' + limit + '.', location: { uri: model.uri, range },
@@ -1675,19 +1723,45 @@ suite('Code Style: интеграция в рабочей области VS Code
 				assert.match(restored.errors[0], /old\.cjs.*block-blank-lines.*API 3/);
 				assert.equal(service.listRules().filter(r => r.id === neighbor).length, 1);
 				assert.equal(service.listRules().some(r => r.id === id), false);
+				await service['events']['projects'].ready;
+				await service['pool'].start();
+				await service['pool'].storeClient?.ready();
+				await saveAndObserveBsl(service, file, invalid, true);
+				await assertIssues(service);
 			}
-			const loaded = await loader.importScript(source, async info => {
-				assert.equal(migrate, true);
-				assert.deepEqual([info.inactive, info.ruleId, info.previousVersion, info.version], [true, id, '0.9.0', '1.0.0']);
-				return true;
-			});
-			assert.equal(loaded.status, migrate ? 'updated' : 'added');
-			assert.equal(loaded.ruleId, id);
-			if (migrate) {
-				assert.equal(service.getSettings(otherRoot)?.rules[id].enabled, false);
-				assert.deepEqual(service.getSettings(otherRoot)?.rules[id].options, { maxCompactLines: 9 });
-				assert.equal(await fs.readFile(source.fsPath, 'utf8'), script);
-			}
+			const runs = new Map<string, ScanResult>();
+			const changes: unknown[] = [];
+			const completed = deferred<void>();
+			const subscriptions = vscode.Disposable.from(
+				service.onDidChangeRules(event => changes.push([event.kind, event.ruleIds])),
+				service.onDidChangeScanState(result => {
+					runs.set(result.runId, result);
+					const ids = result.requested.ruleIds;
+					if (result.projectKey === projectKeyOf(projectRoot) && result.status === 'completed' &&
+						ids?.length === 1 && ids[0] === id) { completed.resolve(); }
+				}),
+			);
+			try {
+				const loaded = await loader.importScript(source, async info => {
+					assert.equal(migrate, true);
+					assert.deepEqual([info.inactive, info.ruleId, info.previousVersion, info.version], [true, id, '0.9.0', '1.0.0']);
+					return true;
+				});
+				assert.equal(loaded.status, migrate ? 'updated' : 'added');
+				assert.equal(loaded.ruleId, id);
+				if (migrate) {
+					await within(completed.promise).catch(cause => {
+						throw new Error('Не завершилась проверка после замены: ' + JSON.stringify([...runs.values()]), { cause });
+					});
+					await assertIssues(service, 'warning');
+					assert.equal(service.getSettings(otherRoot)?.rules[id].enabled, false);
+					assert.deepEqual(service.getSettings(otherRoot)?.rules[id].options, { maxCompactLines: 9 });
+					assert.equal(await fs.readFile(source.fsPath, 'utf8'), script);
+				} else { await assertIssues(service); }
+				assert.deepEqual(changes, [[migrate ? 'updated' : 'added', [id]]]);
+				assert.deepEqual([...runs.values()].map(run => [run.projectKey, run.requested.ruleIds, run.status]),
+					migrate ? [[projectKeyOf(projectRoot), [id], 'completed']] : []);
+			} finally { subscriptions.dispose(); }
 			const imported = service.listRules().find(rule => rule.id === id);
 			assert.equal(imported?.origin, 'user');
 			assert.deepEqual(Object.keys(imported?.options ?? {}), ['maxCompactLines']);
@@ -1697,15 +1771,16 @@ suite('Code Style: интеграция в рабочей области VS Code
 				default: 3, min: 1, integer: true,
 			});
 			assert.deepEqual(service.getSettings(projectRoot)?.rules[id].options, { maxCompactLines: 3 });
-			await assertIssues(service);
 
 			if (!migrate) { service.addUserRule(neighborRule, neighborBinding); }
 			const other = await scan(service, otherFile, neighbor);
 			assert.equal(other.status, 'completed', JSON.stringify(other.errors));
 			const [otherIssue] = (await service.getIssues({ ruleId: neighbor })).issues;
 			assert.ok(otherIssue);
-			await service['events']['projects'].ready;
-			await saveAndObserveBsl(service, file, invalid, true);
+			if (!migrate) {
+				await service['events']['projects'].ready;
+				await saveAndObserveBsl(service, file, invalid, true);
+			}
 			const first = await scan(service);
 			assert.equal(first.status, 'completed', JSON.stringify(first.errors));
 			await assertIssues(service, 'warning');
@@ -1728,7 +1803,9 @@ suite('Code Style: интеграция в рабочей области VS Code
 				const sub = current.onDidChangeSettings(event => { if (event.projectKey === projectKeyOf(root)) { updated.resolve(); } });
 				try {
 					await current.updateRuleSettings(root, [{ ruleId: id, patch }]);
-					await within(updated.promise);
+					await within(updated.promise).catch(cause => {
+						throw new Error('Не получено изменение настроек ' + root + ' ' + JSON.stringify(patch), { cause });
+					});
 				} finally { sub.dispose(); }
 			};
 			await saveAndObserveBsl(service, file, invalid);
@@ -1765,6 +1842,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.deepEqual(await loader.restore(), { loaded: migrate ? 2 : 1, errors: [] });
 			if (migrate) {
 				assert.equal(service.listRules().filter(r => r.id === id).length, 1);
+				assert.equal(service['rules'].get(id)?.apiVersion, 3);
 				assert.equal(service.listRules().filter(r => r.id === neighbor).length, 1);
 				assert.equal(service.getSettings(otherRoot)?.rules[id].enabled, false);
 				assert.equal(await fs.readFile(old + '.replacing', 'utf8'), legacy);

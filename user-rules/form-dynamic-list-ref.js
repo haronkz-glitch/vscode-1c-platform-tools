@@ -10,7 +10,7 @@ const options = {
 module.exports = {
 	apiVersion: 3,
 	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	execution: 'worker',
 	id: 'form-dynamic-list-ref',
 	title: 'Настройка поля „Ссылка“ динамического списка',

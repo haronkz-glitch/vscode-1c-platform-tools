@@ -35,7 +35,7 @@ export function registerUserRuleImport(loader: Pick<UserRuleLoader, 'importScrip
 				const yes: vscode.MessageItem = { title: 'Да' };
 				const no: vscode.MessageItem = { title: 'Нет' };
 				const cancel: vscode.MessageItem = { title: 'Отмена', isCloseAffordance: true };
-				const question = inactive ? 'Заменить неактивное правило API 2 скриптом API 3?' : 'Вы уверены, что хотите перезаписать правило?';
+				const question = inactive ? 'Заменить неактивную копию актуальным скриптом API 3 с тем же ID?' : 'Вы уверены, что хотите перезаписать правило?';
 				const selected = await vscode.window.showWarningMessage(question, {
 					modal: true, detail: `«${title}» (${ruleId})\nУстановленная версия: ${previousVersion}\nВыбранная версия: ${version}`
 						+ (inactive ? '\nПрежняя копия останется на диске. Совместимые настройки сохранятся.' : ''),

@@ -6,9 +6,9 @@
 const manifest = {
 	apiVersion: 3,
 	id: 'block-blank-lines',
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeBslLayout', 'checkCancellation'],
+	version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.bodies', 'checkCancellation'],
 	title: 'Пустые строки в блочных конструкциях',
 	description: 'Проверяет пустые строки по краям каждой ветви отдельно. Максимальный размер компактного тела настраивается.',
 	area: 'bsl',
@@ -36,7 +36,7 @@ const documentation = `Правило проверяет процедуры, ф�
 //#endregion
 
 //#region Изменения
-const changes = '1.1.0 — правило проверяет края тела по готовым данным API 3.';
+const changes = '1.1.1 — правило использует bsl.bodies API 3.';
 //#endregion
 
 //#region Параметры
@@ -63,16 +63,16 @@ const options = {
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeBslLayout({ section: 'bodySpacing' });
+	const result = await context.bsl.bodies({ filter: { hasSpacing: true } });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
 	const { maxCompactLines } = context.settings.options;
 	/** @type {BlockIssue[]} */
 	const issues = [];
-	for (const body of result.records) {
+	for (const { body, spacing } of result.records) {
 		checkCancellation();
-		checkBody(body, result.uri, maxCompactLines, issues);
+		if (spacing) { checkBody(body, spacing, result.uri, maxCompactLines, issues); }
 	}
 	return issues.sort((a, b) => {
 		const first = a.location.range.start;
@@ -82,20 +82,22 @@ async function check(context) {
 }
 
 /**
- * @param {import('../docs/code-style-authoring/code-style').BslBodySpacing} body
+ * @param {import('../docs/code-style-authoring/code-style').BslBody} body
+ * @param {import('../docs/code-style-authoring/code-style').BslBodySpacing} spacing
  * @param {string} uri
  * @param {number} maxCompactLines
  * @param {BlockIssue[]} issues
  */
-function checkBody(body, uri, maxCompactLines, issues) {
-	const { kind, keywordText, keywordRange, headerEndRange, boundaryText, boundaryRange, nonBlankLines: count } = body;
+function checkBody(body, spacing, uri, maxCompactLines, issues) {
+	const { kind, headerStart, headerEnd, boundary } = body;
+	const { nonBlankLines: count } = spacing;
 	/**
 	 * @param {import('../docs/code-style-authoring/code-style').RangeDto} range
 	 * @param {'empty-body' | 'after-header' | 'before-boundary'} side
 	 * @param {string} message
 	 */
 	function report(range, side, message) {
-		const { line, character } = keywordRange.start;
+		const { line, character } = headerStart.range.start;
 		issues.push({
 			message: `${message}: непустых строк в теле — ${count}, порог — ${maxCompactLines}.`,
 			location: { uri, range },
@@ -104,16 +106,16 @@ function checkBody(body, uri, maxCompactLines, issues) {
 	}
 
 	if (count === 0) {
-		report(headerEndRange, 'empty-body', `В пустом теле «${keywordText}» не должно быть пустых строк`);
+		report(headerEnd.range, 'empty-body', `В пустом теле «${headerStart.text}» не должно быть пустых строк`);
 		return;
 	}
 	const needsBlank = count > maxCompactLines;
 	const requirement = needsBlank ? 'нужна пустая строка' : 'лишние пустые строки';
-	if (body.blankAfterHeader !== needsBlank) {
-		report(headerEndRange, 'after-header', `После заголовка «${keywordText}» ${requirement}`);
+	if (spacing.blankAfterHeader !== needsBlank) {
+		report(headerEnd.range, 'after-header', `После заголовка «${headerStart.text}» ${requirement}`);
 	}
-	if (body.blankBeforeBoundary !== needsBlank) {
-		report(boundaryRange, 'before-boundary', `Перед «${boundaryText}» ${requirement}`);
+	if (spacing.blankBeforeBoundary !== needsBlank) {
+		report(boundary.range, 'before-boundary', `Перед «${boundary.text}» ${requirement}`);
 	}
 }
 //#endregion

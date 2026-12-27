@@ -91,12 +91,12 @@ function findFilters(fact,condition) {
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition<Options>} */
 module.exports = {
-	apiVersion:3, id:'prefer-platform-methods', version:'1.1.0', minPlatformToolsVersion:'0.9.40-rev23', execution:'worker',
+	apiVersion:3, id:'prefer-platform-methods', version:'1.1.1', minPlatformToolsVersion:'0.9.40-rev19', execution:'worker',
 	area:'bsl', category:'style', sourceKinds:['bsl'], defaultEnabled:true, defaultSeverity:'information', showSuccessBadge:false,
 	title:'Использование штатных методов платформы',
 	description:'Рекомендует четыре штатных метода 1С вместо ручных блоков, если локальный анализ подтвердил эквивалентность.',
-	changes:'1.1.0 — переход на API 3.',
-	requires:['analyzeBslFlow','checkCancellation'],
+	changes:'1.1.1 — правило использует bsl.flow API 3.',
+	requires:['bsl.flow','checkCancellation'],
 	options:{
 		checkFillPropertyValues:{type:'boolean',default:true,title:'Копирование одноимённых свойств'},
 		checkUnloadColumn:{type:'boolean',default:true,title:'Выгрузка значений колонки в массив'},
@@ -122,7 +122,7 @@ module.exports = {
 		if (unload) { operationKinds.push('call'); }
 		if (find) { operationKinds.push('if'); }
 		ctx.checkCancellation();
-		const reply = await ctx.analyzeBslFlow({section:'localPatterns',kinds,filter:{operationKinds,
+		const reply = await ctx.bsl.flow({section:'localPatterns',filter:{kinds,operationKinds,
 			...(!fill && !set && {methodNames:['Добавить','Add']})}});
 		ctx.checkCancellation();
 		if (reply.status === 'skipped') { return {status:'skipped'}; }

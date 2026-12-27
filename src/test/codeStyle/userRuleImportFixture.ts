@@ -1,3 +1,4 @@
+import * as savedRule from '../../features/codeStyle/core/ruleCatalog/savedRule';
 import * as path from 'node:path';
 import * as nodeModule from 'node:module';
 import * as util from 'node:util';
@@ -23,6 +24,7 @@ type RuleContracts = Omit<typeof contracts, 'RULE_CONTEXT_METHODS'> & { RULE_CON
 export function loadRuleValidator(ruleContracts: RuleContracts, ruleVersions: typeof versions) {
 	return loadSubject<typeof validator>('core/ruleCatalog/validateRule.ts', {
 		'../../contracts/diagnostics':diagnostics, '../../contracts/rule':ruleContracts, '../../contracts/targets':targets,
+		'./savedRule': savedRule,
 		'./ruleVersions':ruleVersions,
 	});
 }

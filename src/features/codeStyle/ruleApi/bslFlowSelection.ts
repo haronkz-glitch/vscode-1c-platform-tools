@@ -1,5 +1,6 @@
-import type { BslFlowSelection, LocalObjectKind, LocalOperationKind, LocalPatternKind } from '../contracts/bslFlow';
-import { flowObject as object, flowNames as names, normalizeBslCallsSelection } from './bslCallsSelection';
+import type { BslFlowSelection, BslMemberAccessesSelection, LocalObjectKind, LocalOperationKind, LocalPatternKind } from '../contracts/bslFlow';
+import type { BslFlowCallsSelection } from '../contracts/bslCalls';
+import { names, object } from './bslSelection';
 
 const bad = (): never => { throw new TypeError('Недопустимый отбор сведений о потоке BSL.'); };
 function choices<T extends string>(input: unknown, valid: readonly T[]): T[] {
@@ -8,47 +9,60 @@ function choices<T extends string>(input: unknown, valid: readonly T[]): T[] {
 }
 function integer(v: unknown, min:number) { return typeof v === 'number' && Number.isSafeInteger(v) && v >= min ? v : bad(); }
 function flag(x:Record<string, unknown>, key:string) { if (Object.hasOwn(x,key) && x[key] !== true) { bad(); } return x[key] === true; }
-export function normalizeBslFlowSelection(input:unknown): BslFlowSelection {
-	const section = (input as {section?: unknown} | null)?.section;
-	if (section === 'localPatterns') {
-		const x = object(input, ['section', 'kinds', 'filter']);
-		const kinds = choices<LocalPatternKind>(x.kinds, ['assignmentRun', 'foreach', 'if']);
-		if (!Object.hasOwn(x, 'filter')) { return { section, kinds }; }
-		const f = object(x.filter, ['receiverKinds', 'methodNames', 'operationKinds']);
-		const methodNames = 'methodNames' in f ? names(f.methodNames).map(name => name.toLowerCase()) : undefined;
-		if (methodNames?.some(name => !/^[_\p{L}][\p{L}\p{M}\p{N}_]*$/u.test(name))) { return bad(); }
-		return { section, kinds, filter: {
-			...('receiverKinds' in f && { receiverKinds: choices<LocalObjectKind>(f.receiverKinds, ['array', 'structure', 'valueTable', 'valueTableRow', 'map']) }),
-			...(methodNames && { methodNames }),
-			...('operationKinds' in f && { operationKinds: choices<LocalOperationKind>(f.operationKinds, ['assign', 'call', 'if']) }),
-		} };
-	}
-	if (section === 'controlFlow') {
-		const x = object(input,['section','kinds','topLevel']);
-		const kinds = names(x.kinds,['if','for','while','try']) as ('if'|'for'|'while'|'try')[];
-		return { section,kinds,...(flag(x,'topLevel') && {topLevel:true}) };
-	}
-	if (section === 'branchTails' || section === 'memberAccesses') {
-		const x = object(input, ['section']);
-		if (!Object.hasOwn(x, 'section')) { return bad(); }
+export function normalizeBslFlowSelection(input: unknown): BslFlowSelection {
+	const x = object(input, ['section', 'filter', 'rowSourceMethodNames']);
+	const { section } = x;
+	if ('rowSourceMethodNames' in x && section !== 'mutations') { return bad(); }
+	if (section === 'branchTails') {
+		if ('filter' in x) { return bad(); }
 		return { section };
 	}
 	if (section === 'mutations') {
-		const x = object(input,['section','methodNames','methodCalledNames','rowSourceMethodNames']);
-		return {section, methodNames:names(x.methodNames), ...(Object.hasOwn(x,'methodCalledNames') && {methodCalledNames:names(x.methodCalledNames)}),
-			...(Object.hasOwn(x,'rowSourceMethodNames') && {rowSourceMethodNames:names(x.rowSourceMethodNames)})};
+		const f = 'filter' in x && object(x.filter, ['methodNames', 'methodCalledNames'], true);
+		return { section, ...(f && { filter: {
+			...('methodNames' in f && { methodNames: names(f.methodNames) }),
+			...('methodCalledNames' in f && { methodCalledNames: names(f.methodCalledNames) }),
+		} }), ...('rowSourceMethodNames' in x && { rowSourceMethodNames: names(x.rowSourceMethodNames) }) };
 	}
-	if (section !== 'calls') { return bad(); }
-	const x = object(input,['section','calls','assignmentRun','excludeLoops','excludeProtectedTryBody']);
-	const calls = normalizeBslCallsSelection(x.calls);
-	if (calls.resolve !== 'direct') { return bad(); }
+	if (section === 'controlFlow') {
+		if (!('filter' in x)) { return { section }; }
+		const f = object(x.filter, ['kinds', 'topLevel'], true);
+		return { section, filter: {
+			...('kinds' in f && { kinds: names(f.kinds, ['if','for','while','try']) as ('if'|'for'|'while'|'try')[] }),
+			...(flag(f, 'topLevel') && { topLevel: true }),
+		} };
+	}
+	if (section !== 'localPatterns') { return bad(); }
+	if (!('filter' in x)) { return { section }; }
+	const f = object(x.filter, ['kinds', 'receiverKinds', 'methodNames', 'operationKinds'], true);
+	const methodNames = 'methodNames' in f ? names(f.methodNames).map(name => name.toLowerCase()) : undefined;
+	if (methodNames?.some(name => !/^[_\p{L}][\p{L}\p{M}\p{N}_]*$/u.test(name))) { return bad(); }
+	return { section, filter: {
+		...('kinds' in f && { kinds: choices<LocalPatternKind>(f.kinds, ['assignmentRun', 'foreach', 'if']) }),
+		...('receiverKinds' in f && { receiverKinds: choices<LocalObjectKind>(f.receiverKinds, ['array', 'structure', 'valueTable', 'valueTableRow', 'map']) }),
+		...(methodNames && { methodNames }),
+		...('operationKinds' in f && { operationKinds: choices<LocalOperationKind>(f.operationKinds, ['assign', 'call', 'if']) }),
+	} };
+}
+
+export function normalizeBslMemberAccessesSelection(input: unknown = {}): BslMemberAccessesSelection {
+	const x = object(input, ['filter']);
+	if (!('filter' in x)) { return {}; }
+	const f = object(x.filter, ['access', 'names'], true);
+	return { filter: {
+		...('access' in f && { access: names(f.access, ['read', 'write']) as ('read' | 'write')[] }),
+		...('names' in f && { names: names(f.names).map(name => name.toLowerCase()) }),
+	} };
+}
+
+export function normalizeCallsFlow(input: unknown, argumentIndexes: BslFlowCallsSelection['argumentIndexes']) {
+	const x = object(input, ['assignmentRun','excludeLoops','excludeProtectedTryBody']);
 	const flags = {...(flag(x,'excludeLoops') && {excludeLoops:true as const}),...(flag(x,'excludeProtectedTryBody') && {excludeProtectedTryBody:true as const})};
-	if (!Object.hasOwn(x,'assignmentRun')) { return {section,calls,...flags}; }
+	if (!Object.hasOwn(x,'assignmentRun')) { return flags; }
 	const a = object(x.assignmentRun,['minLength','literalStringArgumentIndex','referenceArgumentIndex','minDistinctLiteralValues']);
-	const { argumentIndexes } = calls;
-	function arg(k:string) { const index = integer(a[k],0); return argumentIndexes?.includes(index) ? index : bad(); }
+	function arg(k:string) { const index = integer(a[k],0); return argumentIndexes === 'all' || argumentIndexes?.includes(index) ? index : bad(); }
 	if ('minDistinctLiteralValues' in a && !('literalStringArgumentIndex' in a)) { return bad(); }
-	return {section,calls,...flags,assignmentRun:{minLength:integer(a.minLength,1),
+	return {...flags,assignmentRun:{minLength:integer(a.minLength,1),
 		...('literalStringArgumentIndex' in a && {literalStringArgumentIndex:arg('literalStringArgumentIndex')}),
 		...('referenceArgumentIndex' in a && {referenceArgumentIndex:arg('referenceArgumentIndex')}),
 		...('minDistinctLiteralValues' in a && {minDistinctLiteralValues:integer(a.minDistinctLiteralValues,1)})}};

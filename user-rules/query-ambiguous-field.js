@@ -6,9 +6,9 @@
 const manifest = {
 	apiVersion: 3,
 	id: 'query-ambiguous-field',
-	version: '1.3.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeQuerySemantics', 'checkCancellation'],
+	version: '1.3.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['sdbl.packages', 'checkCancellation'],
 	title: 'Неоднозначное поле в запросе',
 	description: 'Выявляет доказанную неоднозначность обращения к полю статического запроса 1С, указывает причину и возможное устранение.',
 	area: 'queries',
@@ -34,7 +34,7 @@ const documentation = `В статических запросах сохранё
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.3.0. Используется выборка проблем имён API 3 с координатами в модуле BSL.';
+const changes = '1.3.1 — правило использует sdbl.packages API 3.';
 //#endregion
 
 //#region Сообщения
@@ -114,7 +114,7 @@ function messageFor(problem) {
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeQuerySemantics({ facts: ['nameProblems'] });
+	const result = await context.sdbl.packages({ include: { semantics: { facts: ['nameProblems'] } } });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
@@ -122,7 +122,7 @@ async function check(context) {
 	const seen = new Set();
 	const issues = [];
 	let incomplete = false;
-	for (const { nameProblems } of result.packages) {
+	for (const { semantics: { nameProblems } } of result.packages) {
 		checkCancellation();
 		for (const problem of nameProblems) {
 			checkCancellation();

@@ -1,7 +1,7 @@
 let checks = 0;
 
 module.exports = {
-	apiVersion: 3, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev23',
+	apiVersion: 3, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev19',
 	requires: ['read'],
 	documentation: 'Возвращает важность и номер вызова для каждого модуля.', changes: 'Первый выпуск',
 	id: 'test-imported-script',

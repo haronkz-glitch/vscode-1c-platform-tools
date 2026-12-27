@@ -5,9 +5,9 @@
 const manifest = {
 	apiVersion: 3,
 	id: 'sample-long-comment',
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeBslLayout', 'checkCancellation'],
+	version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.tokens', 'checkCancellation'],
 	title: 'Длинный комментарий',
 	description: 'Отмечает комментарии BSL длиннее заданного предела.',
 	area: 'bsl',
@@ -29,7 +29,7 @@ const documentation = `В сохранённом модуле BSL проверя
 //#endregion
 
 //#region Изменения
-const changes = '1.1.0 — шаблон получает длины и диапазоны комментариев через API 3.';
+const changes = '1.1.1 — шаблон получает токены комментариев через bsl.tokens API 3.';
 //#endregion
 
 //#region Параметры
@@ -47,19 +47,20 @@ const options = {
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeBslLayout({ section: 'comments' });
+	const result = await context.bsl.tokens({ filter: { kinds: ['comment'] } });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
 	const { maxLength } = context.settings.options;
-	const { uri, records } = result;
+	const { uri, tokens } = result;
 	const issues = [];
-	for (const { length, range } of records) {
+	for (const token of tokens) {
 		checkCancellation();
+		const length = token.text.length;
 		if (length > maxLength) {
 			issues.push({
 				message: `Длина комментария ${length} превышает предел ${maxLength}.`,
-				location: { uri, range },
+				location: { uri, range: token.range },
 			});
 		}
 	}

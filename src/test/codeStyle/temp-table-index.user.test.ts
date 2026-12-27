@@ -1,4 +1,5 @@
-import { projectQuerySemantics } from '../../features/codeStyle/ruleApi/queryResults';
+import { queryPackages } from './queryNameFixture';
+import type { QueryPackagesSelection } from '../../features/codeStyle/contracts/query';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -14,9 +15,11 @@ import { validateRule } from '../../features/codeStyle/core/ruleCatalog/validate
 import { ruleCancellation } from './ruleCancellation';
 
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(): Promise<ReturnType<typeof projectQuerySemantics>>;
+	sdbl: {
+		packages(options: QueryPackagesSelection): Promise<ReturnType<typeof queryPackages>>;
+		unwrapGroups(expression: QueryExpression): QueryExpression;
+	};
 	settings: Pick<RuleContext['settings'], 'options'>;
-	unwrapQueryGroups(expression: QueryExpression): QueryExpression;
 };
 
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
@@ -46,14 +49,16 @@ function contextFor(text: string, minRows?: number, cancellation = token) {
 	const methods = ruleCancellation(cancellation);
 	const context: Context = {
 		...methods,
-		unwrapQueryGroups: expression => unwrapGroups(expression, methods.checkCancellation),
 		settings: { options: minRows === undefined ? defaults : { minRowsForIndex: minRows } },
-		async analyzeQuerySemantics(...args) {
-			assert.deepEqual(args, []);
-			count++;
-			const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
-			analysis = await analyzeQuerySemantics(syntax, token);
-			return projectQuerySemantics(analysis, () => {});
+		sdbl: {
+			unwrapGroups: expression => unwrapGroups(expression, methods.checkCancellation),
+			async packages(options) {
+				assert.deepEqual(options, { include: { semantics: { facts: [] } } });
+				count++;
+				const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+				analysis = await analyzeQuerySemantics(syntax, token);
+				return queryPackages(analysis, options);
+			},
 		},
 	};
 	return { context, get analysis() { return analysis; }, get count() { return count; } };
@@ -113,7 +118,7 @@ suite('Пользовательское правило «Корректное и
 	test('Поставка: ID, классификация, единственный параметр и ссылки на стандарты', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.2.0', '0.9.40-rev23', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+			['1.2.1', '0.9.40-rev19', ['sdbl.packages', 'sdbl.unwrapGroups', 'checkCancellation']]);
 		assert.match(rule.documentation, /minRowsForIndex/u);
 		assert.deepEqual({ apiVersion: rule.apiVersion, id: rule.id, title: rule.title, area: rule.area, sourceKinds: rule.sourceKinds,
 			category: rule.category, defaultSeverity: rule.defaultSeverity, defaultEnabled: rule.defaultEnabled }, {
@@ -443,7 +448,7 @@ suite('Пользовательское правило «Корректное и
 	test('Ошибка или отмена анализа сохраняются', async () => {
 		const context = contextFor('').context;
 		for (const error of [new Error('Ошибка анализа'), Object.assign(new Error('Отмена'), { code: 'cancelled' })]) {
-			await assert.rejects(rule.check({ ...context, analyzeQuerySemantics: async () => { throw error; } }), actual => actual === error);
+			await assert.rejects(rule.check({ ...context, sdbl: { ...context.sdbl, packages: async () => { throw error; } } }), actual => actual === error);
 		}
 	});
 

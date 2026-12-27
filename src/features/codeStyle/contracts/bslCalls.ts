@@ -1,3 +1,5 @@
+import type { BslToken } from './bslLayout';
+import type { FlowCall, FlowProviderExport } from './bslFlow';
 import type { BslExportContext } from './bslExports';
 import type { IssueLocation, RangeDto } from './diagnostics';
 
@@ -17,13 +19,14 @@ export type BslCallTransfer = 'client-to-server-context' | 'client-to-server-no-
 export type BslCallKind = 'formMethod' | 'commonModule' | 'other' | 'unknown';
 export type BslLoopKind = 'for' | 'while';
 
-export interface BslCallSyntaxSelection {
-	readonly resolve: 'syntax';
-	readonly filter: { readonly calleeNames: readonly string[] };
+export interface BslCallSitesSelection {
+	readonly resolve?: never;
+	readonly filter?: { readonly calleeNames: readonly string[] };
 }
 
 export interface BslCallSyntax {
 	readonly kind: 'global' | 'qualified' | 'constructor';
+	readonly callee: BslToken;
 	readonly calleeName: string;
 	readonly receiverName?: string;
 	readonly location: IssueLocation;
@@ -35,7 +38,7 @@ export interface BslCallSyntax {
 	readonly possibleSides: readonly ('client' | 'server')[];
 }
 
-export type BslCallSyntaxResult =
+export type BslCallSitesResult =
 	| { readonly status: 'ready'; readonly records: readonly BslCallSyntax[] }
 	| Extract<BslCallsResult, { status: 'skipped' }>;
 
@@ -49,13 +52,49 @@ export interface BslCallFilter {
 	readonly calleeKinds?: readonly BslCallKind[];
 }
 export interface BslAvailabilityGuard { readonly symbol: string; readonly negated: boolean }
-export interface BslCallsSelection {
+type ArgumentIndexes = readonly number[] | 'all';
+export interface BslLocalCallsSelection {
+	readonly resolve: 'none';
+	readonly argumentIndexes?: ArgumentIndexes;
+	readonly filter?: BslCallFilter & { readonly transfers?: never; readonly calleeKinds?: never };
+	readonly includeSimpleConditionalExports?: never;
+	readonly providerExports?: never;
+	readonly flow?: never;
+}
+interface DirectCalls {
+	readonly resolve: 'direct';
 	readonly includeSimpleConditionalExports?: true;
-	readonly resolve: 'none' | 'direct';
 	readonly filter?: BslCallFilter;
-	readonly argumentIndexes?: readonly number[];
 	readonly providerExports?: readonly { readonly receiverName: string; readonly methodNames: readonly string[] }[];
 }
+export interface BslDirectCallsSelection extends DirectCalls {
+	readonly argumentIndexes?: ArgumentIndexes;
+	readonly flow?: never;
+}
+interface FlowOptions {
+	readonly excludeLoops?: true;
+	readonly excludeProtectedTryBody?: true;
+}
+export type BslFlowCallsSelection = DirectCalls & (
+	| { readonly argumentIndexes?: ArgumentIndexes; readonly flow: FlowOptions & {
+		readonly assignmentRun?: { readonly minLength: number; readonly referenceArgumentIndex?: never;
+			readonly literalStringArgumentIndex?: never; readonly minDistinctLiteralValues?: never };
+	} }
+	| { readonly argumentIndexes: ArgumentIndexes; readonly flow: FlowOptions & {
+		readonly assignmentRun: { readonly minLength: number; readonly referenceArgumentIndex: number;
+			readonly literalStringArgumentIndex?: never; readonly minDistinctLiteralValues?: never };
+	} }
+	| { readonly argumentIndexes: ArgumentIndexes; readonly flow: FlowOptions & {
+		readonly assignmentRun: { readonly minLength: number; readonly referenceArgumentIndex?: number;
+			readonly literalStringArgumentIndex: number; readonly minDistinctLiteralValues?: number };
+	} }
+);
+export type BslCallsSelection = BslLocalCallsSelection | BslDirectCallsSelection | BslFlowCallsSelection;
+export type BslFlowCallsResult =
+	| { readonly status: 'ready'; readonly uri: string; readonly sourceVersion: string;
+		readonly complete: boolean; readonly records: readonly FlowCall[];
+		readonly providers: readonly { readonly name: string; readonly exports: readonly FlowProviderExport[] }[] }
+	| Extract<BslCallsResult, { status: 'skipped' }>;
 export interface BslExportFact {
 	readonly availabilityGuard?: BslAvailabilityGuard;
 	readonly name: string;
@@ -68,6 +107,7 @@ export interface BslCallFact {
 	readonly key: string;
 	readonly callerMethod: string;
 	readonly callerSide: BslCallSide;
+	readonly callee: BslToken;
 	readonly calleeName: string;
 	readonly receiverName?: string;
 	readonly calleeKind: BslCallKind;

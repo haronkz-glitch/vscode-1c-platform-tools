@@ -1088,11 +1088,11 @@ suite('Code Style: динамическое управление правила�
 		data.send = message => { controls.push(message.type); send(message); };
 		const add = async (ruleId: string, readFlags = false) => {
 			const definition = rule(ruleId, {
-				requires: readFlags ? ['readCommonModuleFlags'] : [],
+				requires: readFlags ? ['bsl.readCommonModuleFlags'] : [],
 				check: () => assert.fail('Ожидалось назначение вычислителю')
 			});
 			const script = `module.exports = { ...${JSON.stringify(definition)}, async check(ctx) {
-				${readFlags ? 'await ctx.readCommonModuleFlags();' : ''} return [];
+				${readFlags ? 'await ctx.bsl.readCommonModuleFlags();' : ''} return [];
 			} };`;
 			service.addUserRule(definition, { kind: 'module', path: await a.write(ruleId + '.cjs', script),
 				fingerprint: createHash('sha256').update(script).digest('hex') });
@@ -1118,9 +1118,9 @@ suite('Code Style: динамическое управление правила�
 			await openFixture(true);
 			const ruleId = 'dirty-xml';
 			const definition = rule(ruleId, {
-				requires: ['readCommonModuleFlags'], check: () => assert.fail('Ожидалось назначение вычислителю') });
+				requires: ['bsl.readCommonModuleFlags'], check: () => assert.fail('Ожидалось назначение вычислителю') });
 			const script = `module.exports = { ...${JSON.stringify(definition)},
-				async check(ctx) { await ctx.readCommonModuleFlags(); return []; } };`;
+				async check(ctx) { await ctx.bsl.readCommonModuleFlags(); return []; } };`;
 			service.addUserRule(definition, { kind: 'module', path: await a.write(ruleId + '.cjs', script),
 				fingerprint: createHash('sha256').update(script).digest('hex') });
 			await projects.ready;
@@ -1174,7 +1174,7 @@ suite('Code Style: динамическое управление правила�
 		const other = projectSource.fileUri(await a.write('Location.txt'));
 		let mode: 'first' | 'moved' | 'empty' | 'malformed' | 'skipped' = 'first';
 		service.addUserRules([rule(id, { check: async ctx => {
-			if (mode === 'skipped') { await ctx.analyzeQuerySyntax(); return { status: 'skipped' }; }
+			if (mode === 'skipped') { await ctx.sdbl.packages(); return { status: 'skipped' }; }
 			if (mode === 'empty') { return []; }
 			return [finding(mode === 'first' ? other : ctx.target.uri, mode === 'malformed' ? '' : mode)];
 		} }), rule('neighbor', { check: ctx => [finding(ctx.target.uri, 'Соседнее')] })]);

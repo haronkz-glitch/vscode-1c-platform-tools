@@ -22,10 +22,10 @@ export interface QueryPackage extends Located {
 	readonly instructions: readonly QueryInstruction[];
 }
 
-export type QueryInstruction = QuerySelect | (Located & {
+export type QueryInstruction = { readonly instructionIndex: number } & (QuerySelect | (Located & {
 	readonly kind: 'destroy';
 	readonly name: QueryIdentifier;
-});
+}));
 
 export interface QuerySelect extends Located {
 	readonly kind: 'select';
@@ -135,11 +135,11 @@ export interface QueryParameter extends Located {
 	readonly name: QueryIdentifier;
 }
 
-interface QueryLexeme extends Located {
+export interface QueryLexeme extends Located {
 	readonly lexeme: string;
 }
 
-type QueryLiteralExpression = QueryLexeme & { readonly kind: 'literal' } & (
+export type QueryLiteralExpression = QueryLexeme & { readonly kind: 'literal' } & (
 	| { readonly literalKind: 'number' | 'date' | 'null' | 'undefined' }
 	| { readonly literalKind: 'string'; readonly value: string }
 	| { readonly literalKind: 'boolean'; readonly value: boolean }
@@ -148,7 +148,7 @@ type QueryLiteralExpression = QueryLexeme & { readonly kind: 'literal' } & (
 	| { readonly literalKind: 'predefined-value'; readonly name: QueryName }
 );
 
-interface QueryType extends Located {
+export interface QueryType extends Located {
 	readonly name: QueryName;
 	readonly typeKind: 'boolean' | 'date' | 'number' | 'string' | 'reference';
 	readonly length?: QueryLexeme;

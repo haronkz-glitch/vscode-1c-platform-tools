@@ -129,7 +129,7 @@ EndProcedure`, false);
 				{status:'skipped', reason:'incomplete'}, 'rhs=' + rhs);
 		}
 		const ix = flowIndex(analysis.model, buildStatementLayout(analysis.model, check), check, () => scopes);
-		const records = controlFlow(ix, {section:'controlFlow', kinds:['if']}, true, check);
+		const records = controlFlow(ix, {section:'controlFlow', filter:{kinds:['if']}}, true, check);
 		assert.deepEqual(records.map(f => [f.methodName, f.tail.kind === 'sole-value-return' && f.tail.valueKind]),
 			[['Good','parameter']]);
 	});

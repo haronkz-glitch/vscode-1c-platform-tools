@@ -2,10 +2,6 @@ import type { RangeDto } from './diagnostics';
 
 export type MethodRegion = 'public' | 'internal' | 'private' | 'other';
 export interface MethodDeclarationFact {
-	readonly name: string;
-	readonly range: RangeDto;
-	readonly kind: 'procedure' | 'function';
-	readonly exported: boolean;
 	readonly region: MethodRegion;
 	readonly conditional: boolean;
 	readonly hasAnnotations: boolean;
@@ -36,23 +32,14 @@ export interface VariableAssignmentNameFact {
 	readonly nameWords?: readonly string[] | null;
 }
 
-export type BslMethodNamesSelection = {
-	readonly section: 'methods';
-	readonly kinds?: readonly ('procedure' | 'function')[];
-	readonly regions?: readonly MethodRegion[];
-	readonly exported?: boolean;
-};
-export type BslVariableNamesSelection = {
-	readonly section: 'variables';
-	readonly names: boolean;
-	readonly rhs: boolean;
-};
-export type BslNamesSelection = BslMethodNamesSelection | BslVariableNamesSelection;
-export type BslNamesResult =
-	| { readonly status: 'ready'; readonly section: 'methods'; readonly records: readonly MethodDeclarationFact[] }
-	| { readonly status: 'ready'; readonly section: 'variables'; readonly declarations: readonly VariableDeclarationFact[];
+export interface BslVariablesSelection {
+	readonly names?: boolean;
+	readonly rhs?: boolean;
+}
+export type BslVariablesResult =
+	| { readonly status: 'ready'; readonly declarations: readonly VariableDeclarationFact[];
 		readonly assignments: readonly VariableAssignmentNameFact[] }
-	| { readonly status: 'skipped'; readonly section: 'methods' | 'variables'; readonly reason: string };
+	| { readonly status: 'skipped'; readonly reason: string };
 
 export interface WordFacts {
 	readonly word: string;

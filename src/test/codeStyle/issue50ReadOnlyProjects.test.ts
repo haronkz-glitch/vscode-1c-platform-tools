@@ -49,16 +49,16 @@ suite('Code Style #50: чтение реальных выгрузок', () => {
 					const meta = new MetadataSourceProvider(context);
 					const bsl = new BslSourceProvider(meta, new QueryMetadataSource(meta.reads, meta));
 					const totals = { targets: 0, packages: 0, skippedPackages: 0, accesses: 0, knownAccesses: 0, compositeAccesses: 0, findings: 0 };
-					const consumer = rule('read-only-issue50', { requires: ['analyzeQuerySemantics'],
-						async check({ analyzeQuerySemantics }) {
-							const result = await analyzeQuerySemantics({ metadata: true });
+					const consumer = rule('read-only-issue50', { requires: ['sdbl.packages'],
+						async check({ sdbl }) {
+							const result = await sdbl.packages({ include: { semantics: { metadata: true } } });
 							if (result.status === 'skipped') { return { status: 'skipped' }; }
 							totals.packages += result.packages.length;
 							totals.skippedPackages += result.skippedPackages.length;
 							for (const pkg of result.packages) {
-								totals.accesses += pkg.memberAccesses.length;
-								totals.knownAccesses += pkg.memberAccesses.filter(access => access.coverage.presenceComplete).length;
-								totals.compositeAccesses += pkg.memberAccesses.filter(access => access.potentialType.composite).length;
+								totals.accesses += pkg.semantics.memberAccesses.length;
+								totals.knownAccesses += pkg.semantics.memberAccesses.filter(access => access.coverage.presenceComplete).length;
+								totals.compositeAccesses += pkg.semantics.memberAccesses.filter(access => access.potentialType.composite).length;
 							}
 							return [];
 						},

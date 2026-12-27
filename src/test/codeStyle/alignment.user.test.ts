@@ -8,7 +8,7 @@ import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { ruleCancellation } from './ruleCancellation';
 
 type CheckContext = Pick<RuleContext, 'checkCancellation'> & {
-	analyzeBslLayout: ReturnType<typeof layoutFixture>;
+	bsl: Pick<ReturnType<typeof layoutFixture>, 'alignment'>;
 	readonly target: Pick<RuleContext['target'], 'uri'>;
 	readonly settings: Pick<RuleContext['settings'], 'options'>;
 	readonly cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
@@ -33,7 +33,7 @@ function contextFor(lines: readonly string[], options: Partial<Record<keyof type
 		target: { uri },
 		settings: { options: { ...defaultOptions, ...options } },
 		...ruleCancellation(cancellation),
-		analyzeBslLayout: layoutFixture(snapshot, 'alignment'),
+		bsl: layoutFixture(snapshot),
 	};
 }
 
@@ -84,9 +84,9 @@ suite('Code Style: пользовательское правило alignment', (
 		assert.equal(execution, 'worker');
 		assert.equal(rule, script);
 		assert.equal(rule.apiVersion, 3);
-		assert.equal(rule.version, '1.1.0');
-		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev23');
-		assert.deepEqual(rule.requires, ['analyzeBslLayout', 'checkCancellation']);
+		assert.equal(rule.version, '1.1.1');
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev19');
+		assert.deepEqual(rule.requires, ['bsl.alignment', 'checkCancellation']);
 		assert.ok(!('rule' in script));
 		for (const key of Object.keys(optionTitles)) { assert.ok(rule.documentation.includes(key)); }
 		assert.deepEqual(
@@ -188,10 +188,10 @@ suite('Code Style: пользовательское правило alignment', (
 		const after = ['O.A\t\t\t= 3;', 'O.LongName\t= 4;'];
 		const adjacent = [...before, ...after];
 		const context = contextFor(adjacent);
-		const facts = await context.analyzeBslLayout();
-		assert.ok(facts.status === 'ready' && facts.section === 'alignment');
+		const facts = await context.bsl.alignment();
+		assert.ok(facts.status === 'ready');
 		const records = facts.records.map((point, i) => i < 2 ? point : { ...point, ordinal: point.ordinal + 1 });
-		await assertIssues(adjacent, [[0, 3, '=', 1]], { ...context, analyzeBslLayout: async () => ({ ...facts, records }) });
+		await assertIssues(adjacent, [[0, 3, '=', 1]], { ...context, bsl: { alignment: async () => ({ ...facts, records }) } });
 		await assertIssues([...before, '', ...after], [[0, 3, '=', 1]]);
 		await assertIssues([...before, ...after.map(line => '\t' + line)], [[0, 3, '=', 1]]);
 		await assertIssues(['If Ready Then', ...before, 'Else', ...after, 'EndIf;'], [[1, 3, '=', 1]]);
@@ -221,7 +221,7 @@ suite('Code Style: пользовательское правило alignment', (
 		}
 		await assertIssues(mixedLines, [], {
 			...contextFor(mixedLines, { alignAssignments: false, alignQueryParameters: false, alignStructureInsertions: false }),
-			analyzeBslLayout: async () => assert.fail('При выключенных направлениях анализатор не вызывается'),
+			bsl: { alignment: async () => assert.fail('При выключенных направлениях анализатор не вызывается') },
 		});
 	});
 
@@ -230,10 +230,10 @@ suite('Code Style: пользовательское правило alignment', (
 		let calls = 0;
 		const countingContext = {
 			...context,
-			analyzeBslLayout: async () => {
+			bsl: { alignment: async () => {
 				calls++;
-				return context.analyzeBslLayout();
-			},
+				return context.bsl.alignment();
+			} },
 		};
 		await assertIssues(mixedLines, mixedIssues, countingContext);
 		assert.equal(calls, 1);
@@ -247,11 +247,11 @@ suite('Code Style: пользовательское правило alignment', (
 		await assert.rejects(script.check({
 			...countingContext,
 			...ruleCancellation(cancellation),
-			analyzeBslLayout: async () => {
-				const analysis = await countingContext.analyzeBslLayout();
+			bsl: { alignment: async () => {
+				const analysis = await countingContext.bsl.alignment();
 				cancellation.isCancellationRequested = true;
 				return analysis;
-			},
+			} },
 		}), cancelled);
 		assert.equal(calls, 2);
 

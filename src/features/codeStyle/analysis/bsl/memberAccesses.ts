@@ -1,19 +1,13 @@
-import type { BslMemberAccess } from '../../contracts/bslFlow';
+import { appendGroup } from './orderedGroups';
+import { receiverAlternative, type ObjectValue } from './receiverAlternative';
+import type { BslMemberAccess, BslReceiverAlternative } from '../../contracts/bslFlow';
 import type { RangeDto, UncheckedReason } from '../../contracts/diagnostics';
 import type { MetadataApi, MetadataResolvedMemberResult } from '../../contracts/metadata';
-import type { MetadataObjectIdentity } from '../../contracts/targets';
 import type { MetadataIncomplete, MetadataValueType } from '../metadata/valueTypes';
 import type { BslBodyKind, BslModel, BslModuleInfo, BslToken } from './types';
 
 type Manager = { kind: string; ref: Set<string>; object: Set<string> };
 type ObjectName = { kind: string; name: string };
-type ObjectValue = ObjectName & {
-	mode: 'ref' | 'object' | 'section' | 'row';
-	section?: string;
-	object?: MetadataObjectIdentity;
-	type?: MetadataValueType;
-	rowType?: MetadataValueType;
-};
 type Variant = ObjectValue | (ObjectName & { mode: 'manager'; methods: Manager }) |
 	{ mode: 'literal'; literal: string } | { mode: 'structure'; fields: Environment } |
 	{ mode: 'unknown'; reasons?: readonly MetadataIncomplete[] };
@@ -49,6 +43,7 @@ for (const [kind, en, ru, searches, create] of managerKinds) {
 }
 const word = (token: BslToken) => token?.kind === 'word' && /^[\p{L}_]/u.test(token.text);
 const keyOf = (token: BslToken) => token?.text.toLowerCase();
+const validMemberName = (name: string) => /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name);
 const filled = new Set(['значениезаполнено', 'valueisfilled']);
 const each = new Set(['каждого', 'each']);
 const earlyLoopExit = new Set(['прервать', 'break', 'продолжить', 'continue', 'перейти', 'goto']);
@@ -205,10 +200,23 @@ function positionRange(first: BslToken, last: BslToken) {
 
 export type MemberAccessIndex = ReturnType<typeof memberAccessIndex>;
 
+export interface MemberPosition {
+	readonly position: number;
+	readonly start: number;
+	readonly receiverEnd: number;
+	readonly range: RangeDto;
+	readonly name: string;
+	readonly access: BslMemberAccess['access'];
+	readonly alternatives: readonly BslReceiverAlternative[];
+	record?: BslMemberAccess;
+}
+
 export async function memberAccesses(index: MemberAccessIndex, module: BslModuleInfo, metadata: Readonly<MetadataApi>,
 	checkCancellation: () => void) {
 	const { model: { codeTokens: tokens }, groups, close, writes, exits } = index;
-	const records: BslMemberAccess[] = [];
+	const positions: MemberPosition[] = [];
+	const byName = new Map<string, MemberPosition[]>();
+	const byAccess = new Map<BslMemberAccess['access'], MemberPosition[]>();
 	const unchecked = new Map<string, UncheckedReason>();
 	function unavailable(reason: MetadataIncomplete | undefined, fallback: string) {
 		const code = reason?.key.split(':', 1)[0] ?? 'metadata-member-unknown';
@@ -242,23 +250,28 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 		return values.length ? values : undefined;
 	}
 
-	async function resolvedType(value: ObjectValue) {
-		if (value.type) { return value.type; }
-		if (value.mode !== 'ref' && value.mode !== 'object') { return undefined; }
+	async function resolvedType(value: ObjectValue): Promise<{
+		type?: MetadataValueType; missing?: MetadataIncomplete;
+	}> {
+		if (value.type) { return { type: value.type }; }
+		if (value.mode !== 'ref' && value.mode !== 'object') { return {}; }
 		const result = await metadata.resolveType({
 			object: value.object ?? { kind: value.kind, name: value.name },
 			representation: value.mode === 'ref' ? 'reference' : 'object',
 		});
-		if (result.status === 'ready' && result.complete) { return result.type; }
-		unavailable(result.status === 'ready' ? result.incomplete : undefined,
-			result.status === 'skipped' ? result.reason : 'Объект, обозначенный типом, не подтверждён.');
-		return undefined;
+		checkCancellation();
+		if (result.status === 'ready' && result.complete) { return { type: result.type }; }
+		const reason = result.status === 'skipped' ? result.reason : 'Объект, обозначенный типом, не подтверждён.';
+		const missing = result.status === 'ready' ? result.incomplete : undefined;
+		unavailable(missing, reason);
+		return { type: result.status === 'ready' ? result.type : undefined,
+			missing: missing ?? { key: 'metadata-member-unknown', reason } };
 	}
 
 	async function metadataMember(value: ObjectValue, name: string) {
-		if (!/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name)) { return undefined; }
-		const type = await resolvedType(value);
-		if (!type) { return undefined; }
+		if (!validMemberName(name)) { return undefined; }
+		const { type, missing } = await resolvedType(value);
+		if (!type || missing) { return undefined; }
 		return acceptMemberResult(await metadata.resolveMember(type, name));
 	}
 
@@ -272,18 +285,6 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 		return result.member.present[0]?.member;
 	}
 
-	function report(start: number, end: number, range: RangeDto, name: string, access: BslMemberAccess['access']) {
-		let receiver = tokens[start].text;
-		for (let index = start + 1; index < end; index++) {
-			checkCancellation();
-			const previous = tokens[index - 1].range.end;
-			const position = tokens[index].range.start;
-			if (previous.line !== position.line || previous.character !== position.character) { receiver += ' '; }
-			receiver += tokens[index].text;
-		}
-		records.push({ range, name, receiverText: receiver, access });
-	}
-
 	async function initial(token: BslToken, environment: Environment): Promise<Values> {
 		const name = keyOf(token);
 		if (environment.has(name)) { return environment.get(name); }
@@ -295,7 +296,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 
 	async function member(values: Variant[], name: string) {
 		function knownMembers() {
-			if (!metadata.resolveMembers || !/^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(name)) { return undefined; }
+			if (!metadata.resolveMembers || !validMemberName(name)) { return undefined; }
 			const items = [];
 			for (const value of values) {
 				if ((value.mode !== 'ref' && value.mode !== 'object' && value.mode !== 'row') || !value.type) { return undefined; }
@@ -304,20 +305,30 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 			return metadata.resolveMembers(items);
 		}
 		const pending = knownMembers();
-		async function resolveVariant(value: Variant, index: number): Promise<{ referenceAttribute?: boolean; next?: Values }> {
-			if (value.mode === 'structure') { return { next: value.fields.get(name) }; }
-			if (value.mode === 'unknown') {
-				for (const reason of value.reasons ?? []) { unavailable(reason, 'Состав типа не подтверждён.'); }
-				return {};
+		async function resolveVariant(value: Variant, index: number): Promise<{ alternative: BslReceiverAlternative; next?: Values }> {
+			const { mode } = value;
+			if (mode === 'structure') {
+				return { alternative: { mode, state: value.fields.has(name) ? 'present' : 'unknown' }, next: value.fields.get(name) };
 			}
-			if (value.mode !== 'ref' && value.mode !== 'object' && value.mode !== 'row') { return {}; }
-			const member = pending ? acceptMemberResult(await pending[index]) : await metadataMember(value, name);
-			return member ? { referenceAttribute: value.mode === 'ref' && member.kind !== 'table',
-				next: await fieldValues(member.type, member.rowType) } : {};
+			if (mode === 'unknown') {
+				for (const reason of value.reasons ?? []) { unavailable(reason, 'Состав типа не подтверждён.'); }
+				return { alternative: { mode, state: 'unknown', ...(value.reasons?.length && { reasons: value.reasons }) } };
+			}
+			if (mode === 'literal') { return { alternative: { mode, state: 'not-applicable' } }; }
+			if (mode === 'manager') {
+				return { alternative: { mode, state: 'not-applicable', object: { kind: value.kind, name: value.name } } };
+			}
+			if (mode === 'section' || !validMemberName(name)) {
+				return { alternative: receiverAlternative(value, value.type) };
+			}
+			const { type, missing } = pending ? { type: value.type, missing: undefined } : await resolvedType(value);
+			const result = pending ? await pending[index] : type && !missing ? await metadata.resolveMember(type, name) : undefined;
+			const member = result && acceptMemberResult(result);
+			return { alternative: receiverAlternative(value, type, result, missing),
+				next: member && await fieldValues(member.type, member.rowType) };
 		}
 		const results = await Promise.all(values.map(resolveVariant));
-		return { confirmed: results.length > 0 && results.every(entry => entry.referenceAttribute),
-			next: merge(results.map(entry => entry.next)) };
+		return { alternatives: results.map(entry => entry.alternative), next: merge(results.map(entry => entry.next)) };
 	}
 
 	function rows(values: Values): Values {
@@ -374,8 +385,8 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 		if (method === 'получитьобъект' || method === 'getobject') {
 			if (value.mode === 'unknown') { return [value]; }
 			if (value.mode !== 'ref') { return undefined; }
-			const type = await resolvedType(value);
-			const alternative = type?.alternatives[0];
+			const { type, missing } = await resolvedType(value);
+			const alternative = !missing && type?.alternatives[0];
 			if (!alternative || !type) { return undefined; }
 			const result = await metadata.resolveType(type, { alternative: alternative.key, representation: 'object' });
 			return result.status === 'ready' ? fieldValues(result.type) : undefined;
@@ -459,9 +470,14 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 				break;
 			}
 			if (!values) { continue; }
-			const access = await member(values, memberName.toLowerCase());
-			if (access.confirmed) { report(start, receiverEnd, range, memberName, write && index === end ? 'write' : 'read'); }
-			values = access.next;
+			const key = memberName.toLowerCase();
+			const { alternatives, next } = await member(values, key);
+			const access = write && index === end ? 'write' : 'read';
+			const position: MemberPosition = { position: positions.length, start, receiverEnd, range, name: memberName, access, alternatives };
+			positions.push(position);
+			appendGroup(byName, key, position);
+			appendGroup(byAccess, access, position);
+			values = next;
 		}
 		return { values, end: index };
 	}
@@ -648,5 +664,5 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 
 	await scan(0, tokens.length, new Map(moduleEnvironment));
 	checkCancellation();
-	return { records, incomplete: [...unchecked.values()] };
+	return { model: index.model, positions, byName, byAccess, incomplete: [...unchecked.values()] };
 }

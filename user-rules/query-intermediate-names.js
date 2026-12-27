@@ -5,9 +5,9 @@
 const manifest = {
 	apiVersion: 3,
 	id: 'query-intermediate-names',
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeQuerySyntax', 'checkCancellation'],
+	version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['sdbl.packages', 'checkCancellation'],
 	execution: 'worker',
 	title: 'Наименование временных таблиц и вложенных запросов',
 	description: 'Проверяет согласованное соглашение проекта ВТ_/ВЗ_ в именах объявлений промежуточных выборок.',
@@ -32,7 +32,7 @@ const documentation = `Соглашение проекта (не требова�
 Проверка использует синтаксис статических запросов без чтения метаданных.
 Настройки независимы. Если обе выключены, правило пропускает анализ модуля.
 Автоматического переименования нет.`;
-const changes = 'Версия 1.1.0. Имена временных таблиц и псевдонимы подзапросов поступают из общего анализа API 3.';
+const changes = '1.1.1 — правило использует sdbl.packages API 3.';
 
 /** @typedef {import('../docs/code-style-authoring/code-style').QueryIdentifier} Identifier */
 /** @typedef {import('../docs/code-style-authoring/code-style').RuleIssue} Issue */
@@ -46,7 +46,7 @@ async function check(context) {
 	cancel();
 	const { checkTempTables, checkSubqueryAliases } = context.settings.options;
 	if (!checkTempTables && !checkSubqueryAliases) { return []; }
-	const result = await context.analyzeQuerySyntax();
+	const result = await context.sdbl.packages({ include: { summary: true } });
 	cancel();
 	if (result.status === 'skipped' || !result.packages.length && result.skippedPackages.length) { return { status: 'skipped' }; }
 	const { uri } = result;
@@ -66,7 +66,7 @@ async function check(context) {
 			location: { uri, range: name.range },
 		});
 	}
-	for (const { tempTableNames, subqueryAliases } of result.packages) {
+	for (const { summary: { tempTableNames, subqueryAliases } } of result.packages) {
 		cancel();
 		if (checkTempTables) {
 			for (const name of tempTableNames) { inspect(name, 'ВТ_', 'Имя временной таблицы'); }

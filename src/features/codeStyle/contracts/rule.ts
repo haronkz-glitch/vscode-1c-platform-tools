@@ -1,13 +1,18 @@
 import type { BslExportsResult, BslExportsSelection } from './bslExports';
-import type { BslFlowResult, BslFlowSelection, BslMemberAccessesResult } from './bslFlow';
-import type { BslCallsResult, BslCallsSelection, BslCallSyntaxResult, BslCallSyntaxSelection, BslModuleInfo, CommonModuleFlags } from './bslCalls';
-import type { BslLayoutResult, BslLayoutSelection } from './bslLayout';
-import type { BslNamesSelection, BslNamesResult, WordsAnalysisResult } from './bslNames';
+import type { BslFlowResult, BslFlowSelection, BslMemberAccessesResult, BslMemberAccessesSelection } from './bslFlow';
+import type {
+	BslCallsResult, BslCallsSelection, BslCallSitesResult, BslCallSitesSelection, BslLocalCallsSelection,
+	BslDirectCallsSelection, BslFlowCallsResult, BslFlowCallsSelection, BslModuleInfo, CommonModuleFlags,
+} from './bslCalls';
+import type {
+	BslAlignmentResult, BslBlocksResult, BslBodiesResult, BslBodiesSelection, BslStatementsResult,
+	BslToken, BslTokensResult, BslTokensSelection,
+} from './bslLayout';
+import type { BslVariablesSelection, BslVariablesResult, WordsAnalysisResult } from './bslNames';
 import type { FormSelection, FormAnalysisResult } from './form';
 import type * as vscode from 'vscode';
-import type {
-	QueryExpression, QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact, QuerySyntaxResult,
-} from './query';
+import type { SdblApi } from './query';
+export type { SdblApi } from './query';
 import type { ConfigurationProperties, DependencySnapshot, ProjectRef, SourceKind, TargetDescriptor, TargetSnapshot } from './targets';
 import type { MetadataApi } from './metadata';
 import type { Issue, RuleArea, RuleCategory, RuleCheckResult, Severity } from './diagnostics';
@@ -32,6 +37,27 @@ export interface EffectiveRuleSettings {
 	readonly revision: string;
 }
 
+export interface BslApi {
+	tokens(options?: BslTokensSelection): Promise<BslTokensResult>;
+	bodies(options?: BslBodiesSelection): Promise<BslBodiesResult>;
+	variables(options?: BslVariablesSelection): Promise<BslVariablesResult>;
+	statements(): Promise<BslStatementsResult>;
+	blocks(): Promise<BslBlocksResult>;
+	alignment(): Promise<BslAlignmentResult>;
+	callSites(options?: BslCallSitesSelection): Promise<BslCallSitesResult>;
+	calls(selection: BslLocalCallsSelection | BslDirectCallsSelection): Promise<BslCallsResult>;
+	calls(selection: BslFlowCallsSelection): Promise<BslFlowCallsResult>;
+	calls(selection: BslCallsSelection): Promise<BslCallsResult | BslFlowCallsResult>;
+	memberAccesses(options?: BslMemberAccessesSelection): Promise<BslMemberAccessesResult>;
+	exports(selection: BslExportsSelection): Promise<BslExportsResult>;
+	flow<S extends BslFlowSelection['section']>(selection: Extract<BslFlowSelection, { section: S }> & { readonly section: S }): Promise<BslFlowResult<S>>;
+	flow(selection: BslFlowSelection): Promise<BslFlowResult>;
+	moduleInfo(): BslModuleInfo;
+	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
+	createBranchTracker(all: number, resolveFlag: (lowerName: string) => readonly [yes: number, no: number] | undefined):
+		(directive: BslToken) => number;
+}
+
 export interface RuleContext {
 	readonly project: ProjectRef;
 	readonly target: TargetDescriptor;
@@ -42,23 +68,10 @@ export interface RuleContext {
 	checkCancellation(): void;
 	read(): Promise<TargetSnapshot>;
 	analyzeForm(selection?: FormSelection): Promise<FormAnalysisResult>;
-	analyzeBslExports(selection: BslExportsSelection): Promise<BslExportsResult>;
-	analyzeBslFlow(selection: { readonly section: 'memberAccesses' }): Promise<BslMemberAccessesResult>;
-	analyzeBslFlow(selection: BslFlowSelection): Promise<BslFlowResult>;
-	analyzeBslCalls(selection: BslCallSyntaxSelection): Promise<BslCallSyntaxResult>;
-	analyzeBslCalls(selection: BslCallsSelection): Promise<BslCallsResult>;
-	analyzeBslLayout<S extends BslLayoutSelection['section']>(selection: { readonly section: S }): Promise<BslLayoutResult<S>>;
-	analyzeBslLayout(selection: BslLayoutSelection): Promise<BslLayoutResult>;
-	analyzeBslNames(selection: BslNamesSelection): Promise<BslNamesResult>;
 	analyzeWords(words: readonly string[]): Promise<WordsAnalysisResult>;
-	moduleInfo(): BslModuleInfo;
-	readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
-	analyzeQuerySyntax(): Promise<QuerySyntaxResult>;
-	analyzeQuerySemantics(): Promise<QuerySemanticAnalysisResult>;
-	analyzeQuerySemantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
-	analyzeQuerySemantics<F extends QuerySemanticFact>(options: { readonly facts: readonly F[] }): Promise<QueryFactsAnalysisResult<F>>;
-	unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
-	readonly metadata: Readonly<MetadataApi>;
+	readonly bsl: Readonly<BslApi>;
+	readonly sdbl: Readonly<SdblApi>;
+	readonly metadata: Readonly<Required<MetadataApi>>;
 	readConfiguration(): Promise<ConfigurationProperties>;
 	/** Only existing files belonging to the same project may be requested. */
 	readRelated(uri: string): Promise<DependencySnapshot>;
@@ -72,10 +85,13 @@ export interface RuleReference {
 }
 export type RuleInput = 'target' | 'configuration';
 export const RULE_CONTEXT_METHODS = [
-	'read', 'readConfiguration', 'readRelated', 'analyzeForm', 'analyzeBslCalls', 'analyzeBslExports', 'analyzeBslNames', 'analyzeBslLayout', 'analyzeBslFlow', 'analyzeWords', 'analyzeQuerySyntax', 'analyzeQuerySemantics',
+	'read', 'readConfiguration', 'readRelated', 'analyzeForm', 'analyzeWords', 'sdbl.packages', 'sdbl.unwrapGroups',
 	'metadata.list', 'metadata.properties', 'metadata.storageStructure', 'metadata.relations', 'metadata.owner', 'metadata.members', 'metadata.resolveType', 'metadata.resolveMember', 'metadata.resolveMembers',
-	'metadata.roleRights', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'unwrapQueryGroups',
-] as const satisfies readonly (Exclude<keyof RuleContext, 'metadata'> | `metadata.${keyof MetadataApi}`)[];
+	'metadata.roleRights', 'checkCancellation',
+	'bsl.tokens', 'bsl.bodies', 'bsl.variables', 'bsl.statements', 'bsl.blocks', 'bsl.alignment',
+	'bsl.callSites', 'bsl.calls', 'bsl.exports', 'bsl.flow', 'bsl.memberAccesses', 'bsl.moduleInfo', 'bsl.readCommonModuleFlags', 'bsl.createBranchTracker',
+] as const satisfies readonly (Exclude<keyof RuleContext, 'metadata' | 'bsl' | 'sdbl'>
+	| `bsl.${keyof BslApi}` | `sdbl.${keyof SdblApi}` | `metadata.${keyof MetadataApi}`)[];
 export type RuleContextMethod = typeof RULE_CONTEXT_METHODS[number];
 export interface RuleDefinition {
 	readonly apiVersion: 3;

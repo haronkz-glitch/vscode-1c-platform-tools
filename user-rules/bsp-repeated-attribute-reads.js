@@ -33,23 +33,30 @@ function options(c,single,batch) {
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion:3, id:"bsp-repeated-attribute-reads", version:'1.1.0', minPlatformToolsVersion:'0.9.40-rev23',
+	apiVersion:3, id:"bsp-repeated-attribute-reads", version:'1.1.1', minPlatformToolsVersion:'0.9.40-rev19',
 	execution:'worker', defaultEnabled:true, showSuccessBadge:false, area:'bsl',
 	title:"Повторное чтение реквизитов одной ссылки через БСП",
 	description:"Проверяет соседние чтения разных реквизитов одной доказанной ссылки при совместимом контракте БСП.",
-	changes:'1.1.0 — переход на API 3.',
-	category:'performance',defaultSeverity:'warning',sourceKinds:['bsl','form'],requires:['analyzeBslFlow','checkCancellation'],
+	changes:'1.1.1 — правило использует bsl.calls API 3.',
+	category:'performance',defaultSeverity:'warning',sourceKinds:['bsl','form'],requires:['bsl.calls','checkCancellation'],
 	references:[{title:'Стандарт 1С №496',url:'https://its.1c.ru/db/content/v8std/src/300/300/i8100496.htm',points:['1']}],
 	documentation:'Проверяются самостоятельные последовательные присваивания в доказанном серверном контексте вне циклов и защищённых тел Попытка. Сигнатуры обеих функций берутся из конфигурации. Права и язык должны совпасть; строка с именем предопределённого элемента не считается ссылкой. Автоматической замены нет.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} ctx */
 	async check(ctx) {
 		ctx.checkCancellation();
-		const r=await ctx.analyzeBslFlow({section:'calls',excludeLoops:true,excludeProtectedTryBody:true,
-			assignmentRun:{minLength:2,literalStringArgumentIndex:1,minDistinctLiteralValues:2,referenceArgumentIndex:0},
-			calls:{resolve:'direct',includeSimpleConditionalExports:true,argumentIndexes:[0,1,2,3],
-				filter:{callerSides:['server'],transfers:['same-side'],calleeKinds:['commonModule'],calleeNames:pairs.map(p=>p.single),receiverNames:pairs.map(p=>p.module)},
-				providerExports:pairs.map(p=>({receiverName:p.module,methodNames:[p.single,p.batch]}))}});
-		if(r.status!=='ready'||r.section!=='calls'){return [];}
+		const r = await ctx.bsl.calls({
+			resolve: 'direct', includeSimpleConditionalExports: true, argumentIndexes: [0, 1, 2, 3],
+			filter: {
+				callerSides: ['server'], transfers: ['same-side'], calleeKinds: ['commonModule'],
+				calleeNames: pairs.map(p => p.single), receiverNames: pairs.map(p => p.module),
+			},
+			providerExports: pairs.map(p => ({ receiverName: p.module, methodNames: [p.single, p.batch] })),
+			flow: {
+				excludeLoops: true, excludeProtectedTryBody: true,
+				assignmentRun: { minLength: 2, literalStringArgumentIndex: 1, minDistinctLiteralValues: 2, referenceArgumentIndex: 0 },
+			},
+		});
+		if (r.status !== 'ready') { return []; }
 		/** @type {Map<string,{name:string;pair:typeof pairs[number];single:Exp;batch:Exp}>} */const providers=new Map();
 		for(const p of r.providers){
 			ctx.checkCancellation();const key=p.name.toLowerCase(),pair=pairs.find(x=>x.module.toLowerCase()===key);if(!pair){continue;}

@@ -743,8 +743,8 @@ test('ID-039-06-0002: standalone author template uses each project’s UTF-16 li
 	const { rule, execution } = exportedRule(require(file));
 	t.after(() => { delete require.cache[moduleId]; });
 	assert.equal(execution, 'worker');
-	assert.deepEqual([rule.id, rule.defaultEnabled, rule.defaultSeverity, rule.requires],
-		['sample-long-comment', false, 'hint', ['analyzeBslLayout', 'checkCancellation']]);
+	assert.deepEqual([rule.id, rule.defaultEnabled, rule.defaultSeverity, rule.requires, rule.minPlatformToolsVersion],
+		['sample-long-comment', false, 'hint', ['bsl.tokens', 'checkCancellation'], '0.9.40-rev19']);
 	const limit = rule.options?.maxLength;
 	assert.deepEqual([limit?.type, limit?.default, limit?.min, limit?.integer], ['number', 80, 1, true]);
 	const text = 'Текст = "// это строковый литерал";\n//😀\n//😀а\n//😀аб';
@@ -1069,18 +1069,8 @@ test('a rule observes synchronous cancellation and one-shot events while its nei
 	const file = path.join(dir, 'cancel-probe.cjs');
 	await fs.writeFile(file, `const probe = require(${JSON.stringify(fixture)});
 module.exports = {...probe, id: 'cancel-probe', requires: ${JSON.stringify(RULE_CONTEXT_METHODS)}, async check(ctx) {
-	const assert = require('node:assert/strict');
-	assert.ok(Object.isFrozen(ctx.metadata));
-	const methods = Object.keys(ctx).filter(key => typeof ctx[key] === 'function');
-	const { supportsRoleRightsObjectKinds, ...metadataMethods } = ctx.metadata;
-	assert.equal(supportsRoleRightsObjectKinds, true);
-	for (const [key, method] of Object.entries(metadataMethods)) {
-		assert.equal(typeof method, 'function');
-		methods.push('metadata.' + key);
-	}
-	assert.deepEqual(methods.sort(), [...module.exports.requires].sort());
+	require(${JSON.stringify(bslProbe)}).assertContext(ctx, module.exports.requires);
 	const { checkCancellation } = ctx;
-	checkCancellation();
 	const state = new Int32Array((await ctx.read()).dto.signal);
 	let notified;
 	const event = new Promise(resolve => { notified = resolve; });
@@ -1238,9 +1228,9 @@ test('#79: по одному ответу на пакет, поздний отв
 test('#92 A3: SELECT sends two known root types directly to Data in one request', { timeout: 15_000 }, async t => {
 	const root = await tempDir(t);
 	const file = path.join(root, 'names.cjs');
-	await fs.writeFile(file, `module.exports = { ...require(${JSON.stringify(fixture)}), requires: ['analyzeQuerySemantics'], async check(ctx) {
-		const result = await ctx.analyzeQuerySemantics({ facts: ['nameProblems'] });
-		const problems = result.packages[0].nameProblems;
+	await fs.writeFile(file, `module.exports = { ...require(${JSON.stringify(fixture)}), requires: ['sdbl.packages'], async check(ctx) {
+		const result = await ctx.sdbl.packages({ include: { semantics: { facts: ['nameProblems'] } } });
+		const problems = result.packages[0].semantics.nameProblems;
 		return { issues: problems.map(problem => ({ anchor: problem.displayName, message: problem.displayName,
 			location: { uri: ctx.target.uri, range: problem.range } })) };
 	} };`);
@@ -1907,25 +1897,26 @@ test('Task 104: public naming API empty requests, strict arguments and shared fi
 	const pool=open(t,1);
 	await pool.start();
 	const folder=await tempDir(t);
-	const create=async (id:string, body:string) => {
+	const create=async (id:string, body:string, requires = ['bsl.bodies', 'bsl.variables', 'analyzeWords']) => {
 		const script=path.join(folder,id+'.cjs');
 		await fs.writeFile(script,
 			`const assert=require('node:assert/strict'); module.exports={...require(${JSON.stringify(fixture)}), id:'${id}',
-			requires:['analyzeBslNames','analyzeWords'], async check(ctx){${body}; return [];}};`);
+			requires:${JSON.stringify(requires)}, async check(ctx){${body}; return [];}};`);
 		return {...ref,id,path:script,fingerprint:fingerprint(script)};
 	};
 	const empty=await create('naming-empty',`
-		assert.deepEqual(await ctx.analyzeBslNames({section:'methods',kinds:[]}),{status:'ready',section:'methods',records:[]});
-		assert.deepEqual(await ctx.analyzeBslNames({section:'variables',names:false,rhs:false}),
-			{status:'ready',section:'variables',declarations:[],assignments:[]});
+		assert.deepEqual(await ctx.bsl.bodies({filter:{kinds:[]},include:{naming:true}}),
+			{status:'ready',uri:ctx.target.uri,sourceVersion:ctx.sourceVersion,records:[],namingStatus:{status:'ready'}});
+		assert.deepEqual(await ctx.bsl.variables({names:false,rhs:false}),
+			{status:'ready',declarations:[],assignments:[]});
 		assert.deepEqual(await ctx.analyzeWords([]),{status:'ready',records:[]});`);
 	completed(await pool.execute({...task,rules:[empty]},never,()=>never,unexpectedSource),[[]]);
 	for(const [index,body] of [
-		"await ctx.analyzeBslNames({section:'unknown'})",
-		"await ctx.analyzeBslNames({section:'variables',names:true})",
-		"await ctx.analyzeBslNames({section:'methods',regions:['bad']})",
-		"await ctx.analyzeBslNames({section:'methods',kinds:[,]})",
-		"await ctx.analyzeBslNames({section:'methods',extra:true})",
+		"await ctx.bsl.variables({section:'variables'})",
+		"await ctx.bsl.variables({names:true,rhs:1})",
+		"await ctx.bsl.bodies({filter:{regions:['bad']}})",
+		"await ctx.bsl.bodies({filter:{kinds:[,]}})",
+		"await ctx.bsl.bodies({include:{naming:true,extra:true}})",
 		"await ctx.analyzeWords([,])",
 		"await ctx.analyzeWords([42])",
 	].entries()){
@@ -1936,23 +1927,25 @@ test('Task 104: public naming API empty requests, strict arguments and shared fi
 		assert.deepEqual(pair.usedInputs,[]);
 	}
 	const filtered=await create('naming-filtered',`
-		const a=await ctx.analyzeBslNames({section:'methods',regions:['private']});
-		const b=await ctx.analyzeBslNames({section:'methods',kinds:['procedure','procedure'],exported:false});
+		const a=await ctx.bsl.bodies({filter:{regions:['private']},include:{naming:true}});
+		const b=await ctx.bsl.bodies({filter:{kinds:['procedure','procedure'],exported:false},include:{naming:true}});
 		assert.equal(a.status,'ready'); assert.equal(a.records.length,1);
 		assert.strictEqual(a.records[0],b.records[0]); assert.ok(Object.isFrozen(a.records)); assert.ok(Object.isFrozen(a.records[0]));
-		assert.equal(a.records[0].firstWord,'Загрузка');
-		const v=await ctx.analyzeBslNames({section:'variables',names:true,rhs:true});
-		const onlyNames=await ctx.analyzeBslNames({section:'variables',names:true,rhs:false});
-		const onlyRhs=await ctx.analyzeBslNames({section:'variables',names:false,rhs:true});
+		assert.equal(a.records[0].naming.firstWord,'Загрузка');
+		const v=await ctx.bsl.variables();
+		const onlyNames=await ctx.bsl.variables({rhs:false});
+		const onlyRhs=await ctx.bsl.variables({names:false});
 		assert.ok(v.assignments.length); assert.equal(onlyNames.assignments[0].rhsForm,undefined);
 		assert.equal(onlyNames.assignments[0].nameWords,undefined); assert.deepEqual(onlyRhs.declarations,[]);
 		assert.deepEqual(v.assignments[0].rhsForm,{kind:'constructor',name:'Массив'});
-		assert.strictEqual((await ctx.analyzeBslNames({section:'variables',names:true,rhs:true})).assignments,v.assignments);
+		assert.strictEqual((await ctx.bsl.variables({names:true,rhs:true})).assignments,v.assignments);
 		const words=await ctx.analyzeWords(['Загрузка','загрузка','English']);
 		assert.equal(words.records[0].partsOfSpeech[0],'NOUN');
 		assert.equal(words.records[1].word,'загрузка'); assert.equal(words.records[2].status,'unknown');
 	`);
-	const neighbor=await create('naming-consumer',`const result=await ctx.analyzeBslLayout({section:'comments'}); assert.equal(result.status,'ready');`);
+	const neighbor=await create('naming-consumer',`
+		const result=await ctx.bsl.tokens({filter:{kinds:['comment']}});
+		assert.equal(result.status,'ready');`, ['bsl.tokens']);
 	const text='#Region Private\nProcedure ЗагрузкаОстатков()\nПерем Выборка;\nВыборка = Новый Массив;\nEndProcedure\n#EndRegion';
 	let reads=0;
 	const result=await pool.execute({...task,rules:[filtered,neighbor]},never,()=>never,async (_,req)=>{

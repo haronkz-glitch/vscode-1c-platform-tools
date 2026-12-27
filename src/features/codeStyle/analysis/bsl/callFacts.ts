@@ -13,7 +13,7 @@ export type CallExpression = { type: 'unknown' } | { type: 'value'; name: string
 	| { type: 'path'; root: string; steps: readonly ({ field: string } | { index: true })[] };
 export interface CallSite {
 	key: string; method: string; side: Side; callee: string; receiver?: string; shadowed: boolean; computed: boolean;
-	calleeRange: RangeDto; argumentCount: number; receiverShadowed: boolean;
+	calleeToken: BslToken; calleeRange: RangeDto; argumentCount: number; receiverShadowed: boolean;
 	loop?: BslCallFact['loop']; guardSide?: 'client' | 'server' | 'unknown';
 	availabilityPath?: 'server' | 'non-mobile' | 'other';
 	/** Legacy argument projection keeps its prior scope; these are not neutral direct call sites. */
@@ -29,6 +29,9 @@ export interface CallFacts {
 
 const lower = (t: BslToken) => t.text.toLowerCase();
 const identifier = (t?: BslToken) => !!t && t.kind === 'word' && !t.keyword && /^[\p{L}_]/u.test(t.text);
+export const excludedCallWord = (word: string) =>
+	/^(?:возврат|return|новый|new|не|not|и|and|или|or|иначе|else|вызватьисключение|raise|ждать|await)$/iu.test(word);
+export const excludedNeutralWord = (word: string) => /^(?:из|по|in|to|выполнить|execute)$/iu.test(word);
 const newWord = (t?: BslToken) => !!t && /^(?:новый|new)$/iu.test(t.text);
 const unknown: CallExpression = { type: 'unknown' };
 const noNames = new Set<string>();
@@ -339,7 +342,7 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 				}
 			}
 			if (!identifier(t) || ts[i + 1]?.text !== '(' || newWord(prev) ||
-				/^(?:возврат|return|новый|new|не|not|и|and|или|or|иначе|else|вызватьисключение|raise|ждать|await)$/iu.test(t.text)) { continue; }
+				excludedCallWord(t.text)) { continue; }
 			const open = i + 1, close = pairs.get(open);
 			if (close === undefined || close >= end) { complete = false; continue; }
 			const dotted = prev?.text === '.', receiver = dotted && identifier(ts[i - 2]) ? ts[i - 2] : undefined;
@@ -383,8 +386,8 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 				: ix.guardActive[i] === 2 ? 'server' : 'unknown';
 			// A parenthesized collection/bound expression and dynamic execution are not calls
 			// to a BSL method. Still retain nested real calls and the existing argument projection.
-			const neutralExcluded = !dotted && /^(?:из|по|in|to|выполнить|execute)$/iu.test(t.text);
-			calls.push({ key: 'call:' + anchor.line + ':' + anchor.character, method: method.name, side: mode, callee: t.text,
+			const neutralExcluded = !dotted && excludedNeutralWord(t.text);
+			calls.push({ key: 'call:' + anchor.line + ':' + anchor.character, method: method.name, side: mode, callee: t.text, calleeToken: t,
 				receiver: receiver?.text, computed, shadowed, args, ...(platform && { platform }), calleeRange: t.range,
 				argumentCount: close === open + 1 ? 0 : index, receiverShadowed: strictShadow, guardSide, loop: loops.at(-1),
 				...(neutralExcluded && { neutralExcluded: true as const }),

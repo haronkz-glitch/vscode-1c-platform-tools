@@ -17,9 +17,9 @@ const fieldName = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion: 3, id: 'bsp-single-read-in-loop', version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	execution: 'worker', requires: ['analyzeBslCalls', 'checkCancellation'],
+	apiVersion: 3, id: 'bsp-single-read-in-loop', version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	execution: 'worker', requires: ['bsl.calls', 'checkCancellation'],
 	title: 'Поштучное чтение данных БСП в цикле',
 	description: 'Ищет серверный цикл с поштучным чтением реквизита или контактной информации, когда в конфигурации есть совместимый пакетный интерфейс.',
 	area: 'bsl', category: 'performance', sourceKinds: ['bsl', 'form'],
@@ -30,11 +30,11 @@ module.exports = {
 		+ 'права и язык; не меняйте порядок чтения, если внутри цикла данные перезаписываются. Для контактной информации результат — таблица: '
 		+ 'проверьте вид, тип, дату и формат представления. Если обе функции доступны только вне мобильного автономного сервера, '
 		+ 'рекомендация содержит это условие и требует совпадения доказанной доступности в месте вызова. Автозамены и гарантии числа запросов нет.',
-	changes: '1.1.0 — переход на API 3.',
+	changes: '1.1.1 — правило использует bsl.calls API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} ctx */
 	async check(ctx) {
 		ctx.checkCancellation();
-		const result = await ctx.analyzeBslCalls({ resolve: 'direct', includeSimpleConditionalExports: true, filter: {
+		const result = await ctx.bsl.calls({ resolve: 'direct', includeSimpleConditionalExports: true, filter: {
 			callerSides: ['server'], loopKinds: ['for', 'while'], transfers: ['same-side'],
 			calleeKinds: ['commonModule'], receiverNames, calleeNames,
 		}, argumentIndexes: [0, 1], providerExports });

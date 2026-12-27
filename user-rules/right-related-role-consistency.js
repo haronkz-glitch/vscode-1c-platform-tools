@@ -7,7 +7,7 @@ const manifest = {
 	apiVersion: 3,
 	id: 'right-related-role-consistency',
 	version: '1.2.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	requires: ['metadata.list', 'metadata.roleRights', 'checkCancellation'],
 	title: 'Согласованность прав связанных ролей',
 	description: 'Проверяет, что старшая роль включает все права ближайшей младшей роли на объекты верхнего уровня.',
@@ -36,7 +36,7 @@ const documentation = `Правило сравнивает роли одного
 Правило не сравнивает условия ограничений и права отдельных полей. Замечание указывает
 на файл прав старшей роли. Проверьте назначение обеих ролей перед изменением прав.
 
-Требуется 1С Platform Tools 0.9.40-rev23 или новее. Для перехода с API 2 повторно загрузите скрипт с тем же ID.`;
+Требуется сборка 1С Platform Tools с API 3. Для перехода с API 2 повторно загрузите скрипт с тем же ID.`;
 //#endregion
 
 //#region Изменения

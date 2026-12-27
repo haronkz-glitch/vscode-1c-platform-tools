@@ -1,11 +1,22 @@
-import type { MethodDeclarationFact, MethodRegion, BslMethodNamesSelection } from '../../contracts/bslNames';
+import type { MethodDeclarationFact, MethodRegion } from '../../contracts/bslNames';
 import type { BslAnalysisResult, BslBody, BslToken } from './types';
 import { firstIdentifierWord } from './identifierWords';
 
-export type MethodSelection = Omit<BslMethodNamesSelection, 'section'>;
+export interface MethodSelection {
+	readonly kinds?: readonly MethodBody['kind'][];
+	readonly regions?: readonly MethodRegion[];
+	readonly exported?: boolean;
+}
+interface MethodFact extends MethodDeclarationFact {
+	readonly bodyId: number;
+	readonly kind: MethodBody['kind'];
+	readonly name: string;
+	readonly range: BslToken['range'];
+	readonly exported: boolean;
+}
 export type MethodFactsResult =
-	| { readonly status: 'ready'; readonly records: readonly MethodDeclarationFact[] }
-	| { readonly status: 'skipped'; readonly reason: string };
+	| { readonly status: 'ready'; readonly records: readonly MethodFact[] }
+	| Extract<BslAnalysisResult, { status: 'skipped' }>;
 
 const standardRegions = new Map<string, MethodRegion>([
 	['программныйинтерфейс', 'public'], ['public', 'public'], ['interface', 'public'],
@@ -19,17 +30,17 @@ export function collectMethodFacts(analysis: BslAnalysisResult, selection: Metho
 	if (analysis.status === 'skipped') { return analysis; }
 	if (selection.kinds?.length === 0 || selection.regions?.length === 0) { return { status: 'ready', records: [] }; }
 
-	const headers = new Map<BslToken, MethodBody>();
-	for (const body of analysis.model.bodies) {
+	const headers = new Map<BslToken, { body: MethodBody; bodyId: number }>();
+	for (const [bodyId, body] of analysis.model.bodies.entries()) {
 		checkCancellation();
 		if (body.parentIndex === null && (body.kind === 'procedure' || body.kind === 'function')) {
-			headers.set(body.headerStart, body);
+			headers.set(body.headerStart, { body, bodyId });
 		}
 	}
 
 	const regions: MethodRegion[] = [];
 	const localNames = new Set<string>();
-	const facts: Omit<MethodDeclarationFact, 'hasLocalNameLiteral'>[] = [];
+	const facts: Omit<MethodFact, 'hasLocalNameLiteral'>[] = [];
 	let conditionalDepth = 0;
 	let annotations = false;
 	let currentMethod: MethodBody | undefined;
@@ -45,8 +56,9 @@ export function collectMethodFacts(analysis: BslAnalysisResult, selection: Metho
 			continue;
 		}
 
-		const method = headers.get(token);
-		if (method) {
+		const header = headers.get(token);
+		if (header) {
+			const { body: method, bodyId } = header;
 			currentMethod = method;
 			const exported = method.headerEnd.keyword === 'export';
 			const region = regions.at(-1) ?? 'other';
@@ -54,6 +66,7 @@ export function collectMethodFacts(analysis: BslAnalysisResult, selection: Metho
 				&& (!selection.regions || selection.regions.includes(region))
 				&& (selection.exported === undefined || selection.exported === exported)) {
 				facts.push({
+					bodyId,
 					name: method.name.text,
 					range: method.name.range,
 					kind: method.kind,

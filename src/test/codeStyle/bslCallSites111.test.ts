@@ -15,12 +15,12 @@ suite('Code Style: нейтральные места вызовов BSL (#111)',
 			'Procedure Message()', 'EndProcedure');
 		assert.equal(result.status, 'ready');
 		const index = callSyntax(result.model, { kind: 'form' }, () => {});
-		const [constructor] = index.get('usermessage')!;
+		const [constructor] = index.byName.get('usermessage')!;
 		assert.deepEqual([constructor.index, constructor.kind, constructor.caller, constructor.possibleSides],
 			[1, 'constructor', undefined, ['server']]);
-		assert.deepEqual(index.get('method')?.map(site => [site.kind, site.receiverName]),
+		assert.deepEqual(index.byName.get('method')?.map(site => [site.kind, site.receiverName]),
 			[['qualified', undefined], ['qualified', 'Lib']]);
-		const calls = index.get('message')!;
+		const calls = index.byName.get('message')!;
 		assert.deepEqual(calls.map(site => [site.location.range.start.line, site.branchContexts, site.possibleSides]), [
 			[5, ['managedClient', 'server'], ['client']], [7, ['externalConnection'], []],
 			[9, ['managedClient', 'ordinaryClient', 'server'], ['client']],

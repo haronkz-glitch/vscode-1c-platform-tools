@@ -6,9 +6,9 @@
 const manifest = {
 	apiVersion: 3,
 	id: 'virtual-table-filters',
-	version: '1.3.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation'],
+	version: '1.3.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['sdbl.packages', 'sdbl.unwrapGroups', 'checkCancellation'],
 	title: 'Перенос условий отбора в параметры виртуальных таблиц',
 	description: 'Находит условия ГДЕ и ПО, которые можно передать в параметры виртуальных таблиц регистров с сохранением результата запроса.',
 	area: 'queries',
@@ -55,13 +55,13 @@ const documentation = `В статических запросах сохранё
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.3.0. Условия соединений и отборы виртуальных таблиц поступают из выборки API 3.';
+const changes = '1.3.1 — правило использует sdbl.packages, sdbl.unwrapGroups API 3.';
 //#endregion
 
 //#region Модель запроса
 /**
  * @typedef {import('../docs/code-style-authoring/code-style').RuleContext} Context
- * @typedef {Context['unwrapQueryGroups']} Unwrap
+ * @typedef {Context['sdbl']['unwrapGroups']} Unwrap
  * @typedef {import('../docs/code-style-authoring/code-style').QueryExpression} Expression
  * @typedef {import('../docs/code-style-authoring/code-style').QueryScope} Scope
  * @typedef {import('../docs/code-style-authoring/code-style').QuerySourceAccess} Access
@@ -494,15 +494,15 @@ function filterEntries(conditions, checkCancellation) {
 }
 
 /**
- * @param {import('../docs/code-style-authoring/code-style').QuerySemanticPackage} queryPackage
+ * @param {import('../docs/code-style-authoring/code-style').QueryPackageFacts} queryPackage
  * @param {string} uri
  * @param {Context} context
  * @param {ScopeIndex['incomplete']} incomplete
  */
-function checkPackage(queryPackage, uri, { checkCancellation, unwrapQueryGroups }, incomplete) {
+function checkPackage(queryPackage, uri, { checkCancellation, sdbl: { unwrapGroups } }, incomplete) {
 	const scopes = new Map(queryPackage.scopes.map(scope => [scope.branch, scope]));
 	const tempTables = new Set(queryPackage.tempTables.filter(state => state.columns.complete).map(state => state.id));
-	const scopeIndex = { scopes, tempTables, unwrap: unwrapQueryGroups, incomplete };
+	const scopeIndex = { scopes, tempTables, unwrap: unwrapGroups, incomplete };
 	const issues = [];
 	for (const scope of queryPackage.scopes) {
 		checkCancellation();
@@ -544,11 +544,11 @@ function checkPackage(queryPackage, uri, { checkCancellation, unwrapQueryGroups 
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeQuerySemantics({ facts: ['conditions'] });
+	const result = await context.sdbl.packages({ include: { semantics: { facts: ['conditions'] } } });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 	let incomplete = false;
-	const issues = result.packages.flatMap(queryPackage => checkPackage(queryPackage, result.uri, context, () => { incomplete = true; }));
+	const issues = result.packages.flatMap(queryPackage => checkPackage(queryPackage.semantics, result.uri, context, () => { incomplete = true; }));
 	issues.sort((a, b) => compareRanges(a.location.range, b.location.range));
 	return incomplete ? { issues, unchecked: [{ code: 'query-conditions-incomplete', reason: 'Схема виртуальной таблицы или тип поля условия не подтверждены.' }] } : issues;
 }

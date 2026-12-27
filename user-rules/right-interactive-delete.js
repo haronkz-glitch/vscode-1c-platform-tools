@@ -7,7 +7,7 @@ const manifest = {
 	apiVersion: 3,
 	id: 'right-interactive-delete',
 	version: '1.2.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	requires: ['metadata.roleRights', 'checkCancellation'],
 	title: 'Интерактивное удаление',
 	description: 'Выявляет право интерактивного удаления, выданное ролью явно или по умолчанию.',
@@ -37,7 +37,7 @@ const documentation = `Правило проверяет право «Интер
 Если точные координаты неизвестны, переход открывает начало файла прав (0:0).
 Правило не изменяет права автоматически.
 
-Требуется 1С Platform Tools 0.9.40-rev23 или новее. Для перехода с API 2 повторно загрузите скрипт с тем же ID.`;
+Требуется сборка 1С Platform Tools с API 3. Для перехода с API 2 повторно загрузите скрипт с тем же ID.`;
 //#endregion
 
 //#region Изменения

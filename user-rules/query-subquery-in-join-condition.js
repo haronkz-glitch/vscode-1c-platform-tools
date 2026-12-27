@@ -5,9 +5,9 @@
 const manifest = {
 	apiVersion: 3,
 	id: 'query-subquery-in-join-condition',
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeQuerySyntax', 'checkCancellation'],
+	version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['sdbl.packages', 'checkCancellation'],
 	execution: 'worker',
 	title: 'Вложенный запрос в условии соединения',
 	description: 'Находит вложенные запросы в условии ПО соединения таблиц согласно стандарту №656.',
@@ -31,7 +31,7 @@ const documentation = `Проверяет вложенный SELECT непоср
 сохранив фильтры, кратность, корреляцию и смысл внешнего соединения.
 Проверка использует синтаксис запроса без чтения метаданных.
 Автоисправление не предусмотрено. Эффект зависит от плана СУБД.`;
-const changes = 'Версия 1.1.0. Диапазоны подзапросов в условиях соединений поступают из общего анализа API 3.';
+const changes = '1.1.1 — правило использует sdbl.packages API 3.';
 
 /** @typedef {import('../docs/code-style-authoring/code-style').RangeDto} Range */
 
@@ -42,12 +42,12 @@ const changes = 'Версия 1.1.0. Диапазоны подзапросов �
 async function check(context) {
 	const cancel = context.checkCancellation;
 	cancel();
-	const result = await context.analyzeQuerySyntax();
+	const result = await context.sdbl.packages({ include: { summary: true } });
 	cancel();
 	if (result.status === 'skipped' || !result.packages.length && result.skippedPackages.length) { return { status: 'skipped' }; }
 	/** @type {Map<string, Range>} */
 	const ranges = new Map();
-	for (const { joinConditionSubqueries } of result.packages) {
+	for (const { summary: { joinConditionSubqueries } } of result.packages) {
 		cancel();
 		for (const range of joinConditionSubqueries) {
 			cancel();

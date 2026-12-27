@@ -12,7 +12,7 @@ type CheckContext = {
 	readonly settings: Pick<RuleContext['settings'], 'options'>;
 	readonly cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
 	readonly read: RuleContext['read'];
-	readonly analyzeBslLayout: ReturnType<typeof layoutFixture>;
+	readonly bsl: Pick<ReturnType<typeof layoutFixture>, 'bodies'>;
 	readonly checkCancellation: RuleContext['checkCancellation'];
 };
 
@@ -31,7 +31,7 @@ function contextFor(text = '', maxCompactLines = defaultMaxCompactLines) {
 		settings: Object.freeze({ options: Object.freeze({ maxCompactLines }) }),
 		...ruleCancellation(cancellation),
 		read: async () => snapshot,
-		analyzeBslLayout: layoutFixture(snapshot, 'bodySpacing'),
+		bsl: layoutFixture(snapshot),
 	});
 }
 
@@ -91,8 +91,8 @@ const endProcedure = 'КонецПроцедуры';
 suite('Code Style: пользовательское правило block-blank-lines', () => {
 	test('CommonJS-модуль экспортирует одно правило API 3', async () => {
 		assert.equal(exportedRule(rule).execution, 'worker');
-		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [3, '1.1.0', '0.9.40-rev23']);
-		assert.deepEqual(rule.requires, ['analyzeBslLayout', 'checkCancellation']);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [3, '1.1.1', '0.9.40-rev19']);
+		assert.deepEqual(rule.requires, ['bsl.bodies', 'checkCancellation']);
 		assert.deepEqual(rule.prefetch, ['target']);
 		assert.match(rule.documentation, /maxCompactLines/u);
 		assert.deepEqual([rule.id, rule.title, rule.area, rule.category, rule.defaultEnabled, rule.defaultSeverity, rule.sourceKinds],
@@ -243,7 +243,7 @@ suite('Code Style: пользовательское правило block-blank-l
 
 	test('Ошибка общего анализатора передаётся движку', async () => {
 		const failure = new Error('Снимок недоступен');
-		await assert.rejects(rule.check({ ...contextFor(), analyzeBslLayout: async () => { throw failure; } }), failure);
+		await assert.rejects(rule.check({ ...contextFor(), bsl: { bodies: async () => { throw failure; } } }), failure);
 	});
 
 	test('Отмена до анализа исключает его вызов, отмена при анализе исключает результат', async () => {
@@ -253,9 +253,9 @@ suite('Code Style: пользовательское правило block-blank-l
 		const analyze = async () => {
 			calls++;
 			cancellation.isCancellationRequested = true;
-			return context.analyzeBslLayout();
+			return context.bsl.bodies();
 		};
-		const check = () => rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBslLayout: analyze });
+		const check = () => rule.check({ ...context, ...ruleCancellation(cancellation), bsl: { bodies: analyze } });
 		await assert.rejects(check(), /Операция отменена/u);
 		assert.equal(calls, 0);
 		cancellation.isCancellationRequested = false;

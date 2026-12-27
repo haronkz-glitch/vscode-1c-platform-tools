@@ -81,9 +81,9 @@ function settingsFor(rules: readonly RuleDefinition[]) {
 
 // Keep the rules using worker-only APIs in the measured BSL batch.
 const workerOnlyBsl = new Map<string, RuleDefinition['requires'][number]>([
-	['variable-parameter-naming', 'analyzeBslNames'],
-	['procedure-name-action', 'analyzeBslNames'],
-	['complex-block-comments', 'analyzeBslLayout'],
+	['variable-parameter-naming', 'bsl.variables'],
+	['procedure-name-action', 'bsl.bodies'],
+	['complex-block-comments', 'bsl.blocks'],
 ]);
 const completedEmptyBsl = ['bsp-single-read-in-loop', 'bsp-repeated-attribute-reads', 'object-mutation-after-write', 'tail-if-early-return'];
 function assertPairIds(pairs: readonly EnginePair[], selected: readonly RuleDefinition[]) {

@@ -35,9 +35,9 @@ suite('Code Style: пользовательское правило bsp-predefine
 		assert.deepEqual(
 			[rule.apiVersion, rule.version, rule.minPlatformToolsVersion, rule.id, rule.area, rule.category, rule.sourceKinds,
 				rule.defaultEnabled, rule.defaultSeverity, execution, rule.options],
-			[3, '1.2.0', '0.9.40-rev23', 'bsp-predefined-values', 'bsl', 'style', ['bsl'], true, 'warning', 'worker', undefined],
+			[3, '1.2.1', '0.9.40-rev19', 'bsp-predefined-values', 'bsl', 'style', ['bsl'], true, 'warning', 'worker', undefined],
 		);
-		assert.deepEqual(rule.requires, ['analyzeBslCalls', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags']);
+		assert.deepEqual(rule.requires, ['bsl.callSites', 'checkCancellation', 'bsl.moduleInfo', 'bsl.readCommonModuleFlags']);
 	});
 
 	for (const [spelling, first, second, header, returnWord, end] of [
@@ -107,24 +107,25 @@ suite('Code Style: пользовательское правило bsp-predefine
 	test('Пропускает чтение в неклиентской ветви, повторно использует свойства и передаёт ошибку и отмену', async () => {
 		const fixture = { name: 'Общий', format: 'edt', flags: clientFlags } as const;
 		const lines = ['#If ExternalConnection Or MobileAppServer Then', lookup, '#EndIf'];
+		const excluded = contextFor(lines, fixture);
 		await assertIssues(lines, [], {
-			...contextFor(lines, fixture), readCommonModuleFlags: async () => assert.fail('Ветвь исключает клиент'),
+			...excluded, bsl: { ...excluded.bsl, readCommonModuleFlags: async () => assert.fail('Ветвь исключает клиент') },
 		});
 		const calls = [lookup, lookup];
 		const ready = contextFor(calls, fixture);
 		let reads = 0;
 		await assertIssues(calls, [0, 1], {
-			...ready, readCommonModuleFlags: async () => { reads++; return ready.readCommonModuleFlags(); },
+			...ready, bsl: { ...ready.bsl, readCommonModuleFlags: async () => { reads++; return ready.bsl.readCommonModuleFlags(); } },
 		});
 		assert.equal(reads, 1);
 		const error = new Error('Ошибка чтения MDO');
 		await assert.rejects(async () => rule.check({
-			...ready, readCommonModuleFlags: async () => { throw error; },
+			...ready, bsl: { ...ready.bsl, readCommonModuleFlags: async () => { throw error; } },
 		}), error);
 		const cancellation = { ...token, isCancellationRequested: false };
 		await assert.rejects(async () => rule.check({
 			...ready, ...ruleCancellation(cancellation),
-			readCommonModuleFlags: async () => { cancellation.isCancellationRequested = true; return undefined; },
+			bsl: { ...ready.bsl, readCommonModuleFlags: async () => { cancellation.isCancellationRequested = true; return undefined; } },
 		}), { code: 'cancelled' });
 	});
 
@@ -148,12 +149,12 @@ suite('Code Style: пользовательское правило bsp-predefine
 		const context = contextFor(['&AtClient', 'Procedure Text()', lookup, '    S = "Незавершённая строка', 'EndProcedure'],
 			{ relative: formModule });
 		let analyses = 0;
-		assert.deepEqual(await rule.check({ ...context, analyzeBslCalls: observeSyntax(context, () => { analyses++; }) }),
+		assert.deepEqual(await rule.check({ ...context, bsl: { ...context.bsl, callSites: observeSyntax(context, () => { analyses++; }) } }),
 			{ status: 'skipped' });
 		assert.equal(analyses, 1);
 
 		const ready = contextFor(['&AtClient', 'Procedure Text()', lookup, 'EndProcedure'], { relative: formModule });
 		const cancellation = { ...token, isCancellationRequested: false };
-		await assert.rejects(async () => rule.check({ ...ready, ...ruleCancellation(cancellation), analyzeBslCalls: observeSyntax(ready, () => { cancellation.isCancellationRequested = true; }) }), /отменена/iu);
+		await assert.rejects(async () => rule.check({ ...ready, ...ruleCancellation(cancellation), bsl: { ...ready.bsl, callSites: observeSyntax(ready, () => { cancellation.isCancellationRequested = true; }) } }), /отменена/iu);
 	});
 });

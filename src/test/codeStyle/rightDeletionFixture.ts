@@ -6,7 +6,7 @@ import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 
 export function assertDeletionManifest(script: RuleDefinition, file: string) {
 	assert.equal(exportedRule(script, file).execution, 'worker', script.id);
-	assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.2.0', '0.9.40-rev23'], script.id);
+	assert.deepEqual([script.version, script.minPlatformToolsVersion], ['1.2.0', '0.9.40-rev19'], script.id);
 	assert.deepEqual(script.requires, ['metadata.roleRights', 'checkCancellation'], script.id);
 	assert.deepEqual([script.area, script.category, script.defaultSeverity, script.defaultEnabled, script.sourceKinds],
 		['rights', 'security', 'error', true, ['metadata']], script.id);

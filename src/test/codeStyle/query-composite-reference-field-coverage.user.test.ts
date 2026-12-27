@@ -1,4 +1,6 @@
-import { projectQuerySemantics } from '../../features/codeStyle/ruleApi/queryResults';
+import * as savedRule from '../../features/codeStyle/core/ruleCatalog/savedRule';
+import { queryPackages } from './queryNameFixture';
+import type { QueryPackagesSelection } from '../../features/codeStyle/contracts/query';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -14,17 +16,19 @@ import { ruleCancellation } from './ruleCancellation';
 
 const id = 'query-composite-reference-field-coverage';
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { facts: ['memberAccesses'] }): Promise<ReturnType<typeof projectQuerySemantics>>;
+	sdbl: {
+		packages(options: QueryPackagesSelection): Promise<ReturnType<typeof queryPackages>>;
+	};
 };
 type Rule = Omit<ruleContract.RuleDefinition, 'check'> & { check(context: Context): ReturnType<ruleContract.RuleDefinition['check']> };
 const ruleFile = path.resolve(__dirname, '../../..', 'user-rules', id + '.js');
 const subject = () => createRequire(__filename)(ruleFile) as Rule;
 
 function contextFor(result: QueryMetadataAnalysisResult, cancellation = token): Context {
-	return { ...ruleCancellation(cancellation), analyzeQuerySemantics: async options => {
-		assert.deepEqual(options, { facts: ['memberAccesses'] });
-		return projectQuerySemantics(result, () => {});
-	} };
+	return { ...ruleCancellation(cancellation), sdbl: { packages: async options => {
+		assert.deepEqual(options, { include: { semantics: { facts: ['memberAccesses'] } } });
+		return queryPackages(result, options);
+	} } };
 }
 
 const source = `ИЗ ${items} КАК Н`;
@@ -36,19 +40,20 @@ const select = (field: string, where = '') => `ВЫБРАТЬ ${value}.${field} 
 const none = /^$/u;
 
 suite('Code Style #50: разыменование полей составного типа', () => {
-	test('ID-050-04-0001: узкий вызов требует rev23 и отклоняется на rev22', async () => {
+	test('ID-050-04-0001: узкий вызов требует rev19 и отклоняется на rev18', async () => {
 		const script = subject();
 		assert.deepEqual([script.id, script.apiVersion, script.version, script.minPlatformToolsVersion, script.area, script.category,
 			script.defaultEnabled, script.defaultSeverity, script.sourceKinds, script.options],
-		[id, 3, '1.2.0', '0.9.40-rev23', 'queries', 'reliability', true, 'warning', ['bsl'], undefined]);
-		assert.ok(script.requires.includes('analyzeQuerySemantics') && script.requires.includes('checkCancellation'));
+		[id, 3, '1.2.1', '0.9.40-rev19', 'queries', 'reliability', true, 'warning', ['bsl'], undefined]);
+		assert.ok(script.requires.includes('sdbl.packages') && script.requires.includes('checkCancellation'));
 		assert.equal(script.fix, undefined);
 		assert.doesNotThrow(() => ruleValidation.validateRule(script));
 		const old = await loadSubject<typeof ruleValidation>('core/ruleCatalog/validateRule.ts', {
 			'../../contracts/rule': ruleContract, '../../contracts/targets': targetsContract, '../../contracts/diagnostics': diagnosticsContract,
-			'./ruleVersions': { ...versions, PLATFORM_TOOLS_VERSION: '0.9.40-rev22' },
+			'./savedRule': savedRule,
+			'./ruleVersions': { ...versions, PLATFORM_TOOLS_VERSION: '0.9.40-rev18' },
 		});
-		assert.throws(() => old.validateRule(script), /minPlatformToolsVersion.*rev23/u);
+		assert.throws(() => old.validateRule(script), /minPlatformToolsVersion.*rev19/u);
 	});
 
 	const cases = [

@@ -1,5 +1,7 @@
 import type { BslCallSyntax } from '../../contracts/bslCalls';
 import type { BslExportContext } from '../../contracts/bslExports';
+import { excludedCallWord, excludedNeutralWord } from './callFacts';
+import { appendGroup } from './orderedGroups';
 import { isNameToken } from './assignmentScopes';
 import { createBranchTracker } from './branchTracker';
 import { bslContextMasks } from './prospectiveCallScope';
@@ -65,6 +67,7 @@ export function callSyntax(model: BslModel, module: BslModuleInfo, check: () => 
 		}
 	});
 
+	const ordered: BslCallSyntax[] = [];
 	const byName = new Map<string, BslCallSyntax[]>();
 	let branch = all, possible = both, declaredSides = defaults;
 	let method: Method | undefined, caller: BslCallSyntax['caller'];
@@ -98,17 +101,19 @@ export function callSyntax(model: BslModel, module: BslModuleInfo, check: () => 
 		const constructor = previous?.kind === 'word' && /^(?:новый|new)$/iu.test(previous.text);
 		if (!constructor && tokens[index + 1]?.text !== '(' || !isNameToken(token)) { continue; }
 		const qualified = previous?.text === '.';
+		if (!qualified && !constructor && (excludedCallWord(token.text) || excludedNeutralWord(token.text))) { continue; }
 		const receiver = qualified && isNameToken(tokens[index - 2]) && tokens[index - 3]?.text !== '.' ? tokens[index - 2] : undefined;
 		const name = token.text.toLowerCase();
-		let calls = byName.get(name);
-		if (!calls) { calls = []; byName.set(name, calls); }
-		calls.push({
+		const site: BslCallSyntax = {
+			callee: token,
 			index, kind: constructor ? 'constructor' : qualified ? 'qualified' : 'global',
 			calleeName: token.text, ...(receiver && { receiverName: receiver.text }), location: { uri, range: token.range },
 			...(caller && { caller }), hasLocalDeclaration: local.has(name),
 			branchContexts: contexts[branch], ...(methodAnnotation !== undefined && { annotationContexts: contexts[methodAnnotation] }),
 			possibleSides: sides[declaredSides & possible],
-		});
+		};
+		ordered.push(site);
+		appendGroup(byName, name, site);
 	}
-	return byName;
+	return { ordered, byName };
 }

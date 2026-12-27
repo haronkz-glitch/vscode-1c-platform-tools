@@ -1,16 +1,27 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import type { BslLayoutSelection } from '../../features/codeStyle/contracts/bslLayout';
+import type { BslBodiesSelection, BslTokensSelection } from '../../features/codeStyle/contracts/bslLayout';
 import { targetBslLayout } from '../../features/codeStyle/ruleApi/targetBslLayout';
+import { targetNamingAnalysis } from '../../features/codeStyle/ruleApi/targetNamingAnalysis';
 
-export function layoutFixture(snapshot: Parameters<typeof analyzeBsl>[0], section?: BslLayoutSelection['section']) {
+export function layoutFixture(snapshot: Parameters<typeof analyzeBsl>[0]) {
 	let parsed: ReturnType<typeof analyzeBsl> | undefined;
-	const layout = targetBslLayout(() => {});
-	return (selection?: BslLayoutSelection) => {
-		if (section && selection) { assert.equal(selection.section, section); }
-		const requested = selection?.section ?? section;
-		assert.ok(requested);
-		return layout({ section: requested }, async () => parsed ??= analyzeBsl(snapshot, { isCancellationRequested: false }),
-			async () => assert.fail('Unexpected query analysis'));
+	const analysis = () => parsed ??= analyzeBsl(snapshot, { isCancellationRequested: false });
+	const check = () => {};
+	const layout = targetBslLayout(check);
+	const { methods } = targetNamingAnalysis(check, () => assert.fail('Unexpected variable scopes'));
+	return {
+		async alignment() {
+			const result = analysis();
+			return result.status === 'ready' ? layout.alignment(result.model) : result;
+		},
+		async bodies(selection: BslBodiesSelection = {}) {
+			const result = analysis();
+			return result.status === 'ready' ? layout.bodies(result, selection, methods, check) : result;
+		},
+		async tokens(selection: BslTokensSelection = {}) {
+			const result = analysis();
+			return result.status === 'ready' ? layout.tokens(result.model, selection, check) : result;
+		},
 	};
 }

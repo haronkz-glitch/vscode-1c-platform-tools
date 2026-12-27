@@ -12,7 +12,7 @@ const scope = { publicInterface: false, internalInterface: false, privateMethods
 const content = { purpose: false, minimumPurposeLength: false, parameters: false, returnValue: false, aggregateFields: false, formatting: false };
 type Options = Partial<Record<keyof typeof scope | keyof typeof content, boolean> & { maxShortProcedureLines: number }>;
 type Context = Pick<RuleContext, 'checkCancellation'> & {
-	analyzeBslLayout: ReturnType<typeof layoutFixture>;
+	bsl: Pick<ReturnType<typeof layoutFixture>, 'bodies'>;
 	target: Pick<RuleContext['target'], 'uri'>;
 	settings: Pick<RuleContext['settings'], 'options'>;
 	cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
@@ -27,7 +27,7 @@ function contextFor(text: string, options: Options = {}): Context {
 	const cancellation = { isCancellationRequested: false };
 	return {
 		target: { uri }, settings: { options: { ...defaults, ...options } }, ...ruleCancellation(cancellation),
-		analyzeBslLayout: layoutFixture(snapshot, 'methods'),
+		bsl: layoutFixture(snapshot),
 	};
 }
 
@@ -67,10 +67,10 @@ suite('Пользовательское правило «Описание про
 		assert.equal(validated.execution, 'worker');
 		assert.equal(validated.rule, rule);
 		assert.equal(rule.apiVersion, 3);
-		assert.equal(rule.version, '1.2.0');
+		assert.equal(rule.version, '1.2.1');
 		assert.equal(rule.options?.aggregateFields.title, 'Описание свойств структур и колонок таблиц значений');
-		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev23');
-		assert.deepEqual(rule.requires, ['analyzeBslLayout', 'checkCancellation']);
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev19');
+		assert.deepEqual(rule.requires, ['bsl.bodies', 'checkCancellation']);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultEnabled, rule.defaultSeverity],
 			['method-description', 'bsl', 'style', ['bsl'], true, 'warning']);
 		assert.deepEqual(rule.references?.map(({ url, points }) => [url, points]), [
@@ -106,7 +106,7 @@ suite('Пользовательское правило «Описание про
 		}
 		assert.deepEqual(await rule.check({
 			...contextFor(text, scope),
-			analyzeBslLayout: async () => assert.fail('Если все области выключены, анализатор не вызывается'),
+			bsl: { bodies: async () => assert.fail('Если все области выключены, анализатор не вызывается') },
 		}), []);
 	});
 
@@ -326,14 +326,14 @@ suite('Пользовательское правило «Описание про
 		let calls = 0;
 		const analyze = async () => {
 			calls++;
-			const result = await context.analyzeBslLayout();
+			const result = await context.bsl.bodies();
 			cancellation.isCancellationRequested = true;
 			return result;
 		};
-		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBslLayout: analyze }), cancelled);
+		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), bsl: { bodies: analyze } }), cancelled);
 		assert.equal(calls, 0);
 		cancellation.isCancellationRequested = false;
-		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBslLayout: analyze }), cancelled);
+		await assert.rejects(rule.check({ ...context, ...ruleCancellation(cancellation), bsl: { bodies: analyze } }), cancelled);
 		assert.equal(calls, 1);
 
 		let checks = 0;

@@ -21,7 +21,7 @@ const scripts = ids.map(id => vscode.Uri.file(fixturePath('..','..','..','user-r
 /** Actual loader and worker admission. At the current version simulate only absence of capabilities. */
 function runtime(old: boolean) {
 	return userRuleImportFixture(old ? {
-		...contracts, RULE_CONTEXT_METHODS:contracts.RULE_CONTEXT_METHODS.filter(n => !['analyzeWords','analyzeBslNames'].includes(n)),
+		...contracts, RULE_CONTEXT_METHODS:contracts.RULE_CONTEXT_METHODS.filter(n => !['analyzeWords','bsl.bodies','bsl.variables'].includes(n)),
 	} : contracts, versions, builtin.registerRules, __filename);
 }
 
@@ -48,9 +48,9 @@ suite('Task 104: независимый импорт и защита основ�
 					for(const i of order) {
 						const id = ids[i], source = scripts[i];
 						if (old) {
-							await assert.rejects(loader.importScript(source), /requires.*analyzeBslNames/u);
+							await assert.rejects(loader.importScript(source), /requires.*bsl\.(bodies|variables)/u);
 							assert.throws(()=>worker.load({kind:'module',id,path:source.fsPath,
-								fingerprint:modules.fingerprint(source.fsPath),definitionRevision:1}), /requires.*analyzeBslNames/u);
+								fingerprint:modules.fingerprint(source.fsPath),definitionRevision:1}), /requires.*bsl\.(bodies|variables)/u);
 							assert.deepEqual(await storage.list(),[]);
 							assert.deepEqual(ids.map(n=>registry.get(n)),[undefined,undefined]);
 							continue;
@@ -96,7 +96,7 @@ suite('Task 104: независимый импорт и защита основ�
 		try {
 			const definitions = scripts.map(source => modules.exportedRule(require(source.fsPath)).rule);
 			const neighbor = rule('host-naming-probe', { async check(ctx) {
-				assert.deepEqual(await ctx.analyzeBslNames({section:'methods'}),{status:'skipped',section:'methods',reason:'worker-required'});
+				assert.deepEqual(await ctx.bsl.bodies({include:{naming:true}}),{status:'skipped',reason:'worker-required'});
 				assert.deepEqual(await ctx.analyzeWords(['Загрузка']),{status:'skipped',reason:'worker-required'});
 				return [];
 			} });

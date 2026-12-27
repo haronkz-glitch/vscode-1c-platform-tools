@@ -69,6 +69,11 @@ function candidate(out: CommentRun[], run: Run | undefined, placement: CommentRu
 	if (run) { out.push({ ...run, placement }); }
 }
 
+export function methodKey(body: BslBody): string {
+	const { line, character } = body.headerStart.range.start;
+	return 'method:' + line + ':' + character;
+}
+
 /** A lexical segment belongs to exactly one immediate body. Uncertain boundaries invalidate its whole method. */
 export function buildStatementLayout(model: BslModel, check: () => void) {
 	check();
@@ -82,8 +87,7 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 	for (const body of bodies) { check(); opens.set(body.headerStart, body); }
 
 	function scanMethod(method: BslBody): boolean {
-		const { line,character } = method.headerStart.range.start;
-		const methodKey = 'method:'+line+':'+character;
+		const key = methodKey(method);
 		const end = comments.index.get(method.boundary)!;
 		const stack: BodyFacts[] = [{ body: method, ordinaryCount: 0, ordinal: 0, hasDirectConditionalBoundary: false }];
 		// Only the first physical line can have a query explanation. If its comment is inside
@@ -104,7 +108,7 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 					&& ts[last - 1]?.text !== '.') { return false; }
 				if (!isVar(ts[first])) {
 					const frame = stack[stack.length - 1];
-					statements.push({ segment, from:first, end:last+1, bodyId:bodyIds.get(frame.body)!, ordinal:frame.ordinal++, methodKey, first: ts[first], last: ts[last + Number(semicolon)], leading: label ?? ts[first], inlineScope });
+					statements.push({ segment, from:first, end:last+1, bodyId:bodyIds.get(frame.body)!, ordinal:frame.ordinal++, methodKey: key, first: ts[first], last: ts[last + Number(semicolon)], leading: label ?? ts[first], inlineScope });
 					stack[stack.length - 1].ordinaryCount++;
 				}
 			}
@@ -130,17 +134,17 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 				}
 			} else if (t.kind === 'preprocessor' || t.kind === 'annotation') {
 				if (first >= 0) { return false; }
-				if (t.kind === 'preprocessor' && isConditional(t)) { current.hasDirectConditionalBoundary = true; unsafe.add(methodKey); segment++; }
+				if (t.kind === 'preprocessor' && isConditional(t)) { current.hasDirectConditionalBoundary = true; unsafe.add(key); segment++; }
 				label = undefined;
 			} else if (t.kind === 'symbol' && t.text === ';') {
 				if (!finish(i - 1, true)) { return false; }
 			} else if (first < 0 && t.text === '~') {
 				if (ts[i + 1]?.kind !== 'word' || ts[i + 2]?.text !== ':') { return false; }
-				unsafe.add(methodKey); jumps.add(methodKey); i += 2;
+				unsafe.add(key); jumps.add(key); i += 2;
 				// A leading label on the same line may carry a before comment for its own command.
 				label = ts[i + 1]?.range.start.line === t.range.start.line ? t : undefined;
 			} else {
-				if (first < 0 && /^(?:goto|перейти)$/iu.test(t.text)) { unsafe.add(methodKey); jumps.add(methodKey); }
+				if (first < 0 && /^(?:goto|перейти)$/iu.test(t.text)) { unsafe.add(key); jumps.add(key); }
 				if (first < 0) { first = i; inlineAfter = comments.inline.get(t.range.start.line)?.after; }
 				else if (!pairs.length && ambiguousStart(ts, first, i)) { return false; }
 				const pair = pairs.at(-1);
@@ -162,7 +166,7 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 				if (comma && pair) { pair.argument = i + 1; }
 			}
 		}
-		if (stack.length === 0) { valid.add(methodKey); }
+		if (stack.length === 0) { valid.add(key); }
 		return stack.length === 0;
 	}
 

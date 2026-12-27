@@ -1,24 +1,18 @@
-import type { BslCallFact, BslCallsSelection, BslExportFact } from './bslCalls';
+import type { BslCallFact, BslExportFact } from './bslCalls';
+import type { MetadataIncomplete, MetadataMemberResolution, MetadataMemberState, MetadataValueType } from './metadata';
 import type { IssueLocation, RangeDto, UncheckedReason } from './diagnostics';
 
 export type BslFlowSelection =
     | BslLocalPatternsSelection
-    | {readonly section:'calls'; readonly calls:BslCallsSelection;
-       readonly excludeLoops?:true;
-       readonly excludeProtectedTryBody?:true;
-       readonly assignmentRun?: {
-         readonly minLength:number;
-         readonly literalStringArgumentIndex?:number;
-         readonly minDistinctLiteralValues?:number;
-         readonly referenceArgumentIndex?:number;
-       }}
-    | {readonly section:'mutations'; readonly methodNames:readonly string[];
-       readonly methodCalledNames?:readonly string[];
-       readonly rowSourceMethodNames?:readonly string[]}
-    | {readonly section:'memberAccesses'}
+    | {readonly section:'mutations'; readonly filter?: {
+        readonly methodNames?:readonly string[];
+        readonly methodCalledNames?:readonly string[];
+      }; readonly rowSourceMethodNames?:readonly string[]}
     | {readonly section:'branchTails'}
-    | {readonly section:'controlFlow'; readonly kinds:readonly ('if'|'for'|'while'|'try')[];
-       readonly topLevel?:true};
+    | {readonly section:'controlFlow'; readonly filter?: {
+        readonly kinds?:readonly ('if'|'for'|'while'|'try')[];
+        readonly topLevel?:true;
+      }};
 export type BslFlowSkipped<S extends BslFlowSelection['section'] = BslFlowSelection['section']> = {
     readonly status:'skipped'; readonly section:S;
     readonly reason:'not-applicable'|'incomplete'|'ambiguous-structure'|'unsupported-preprocessor'|'worker-required'};
@@ -32,7 +26,7 @@ export interface FlowCall extends BslCallFact {
   };
   readonly flowArguments?: readonly {
     readonly index:number;
-    readonly literal?: {kind:'string';value:string}|{kind:'boolean';value:boolean}|{kind:'undefined'};
+    readonly literal?: {readonly kind:'string';readonly value:string}|{readonly kind:'boolean';readonly value:boolean}|{readonly kind:'undefined'};
     readonly referenceIdentity?: {
       readonly key:string; readonly bindingName?:string;
       readonly proof:'known-reference'; readonly runStartOrdinal:number;
@@ -41,7 +35,7 @@ export interface FlowCall extends BslCallFact {
 }
 export interface FlowProviderExport extends BslExportFact {
   readonly parameters?: readonly {readonly index:number; readonly byValue:boolean;
-    readonly defaultValue?: {kind:'string';value:string}|{kind:'boolean';value:boolean}|{kind:'undefined'}|{kind:'unknown'}}[];
+    readonly defaultValue?: {readonly kind:'string';readonly value:string}|{readonly kind:'boolean';readonly value:boolean}|{readonly kind:'undefined'}|{readonly kind:'unknown'}}[];
 }
 
 export interface BslMutationFact {
@@ -87,8 +81,8 @@ export type LocalScalarKind = 'boolean'|'number'|'string'|'date'|'undefined';
 export type LocalOperationKind = 'assign'|'call'|'if';
 export type BslLocalPatternsSelection = {
   readonly section:'localPatterns';
-  readonly kinds: readonly LocalPatternKind[];
   readonly filter?: {
+    readonly kinds?: readonly LocalPatternKind[];
     readonly receiverKinds?: readonly LocalObjectKind[];
     readonly methodNames?: readonly string[];
     readonly operationKinds?: readonly LocalOperationKind[];
@@ -151,18 +145,47 @@ export type BslLocalPatternFact =
           readonly onlyCountRead?:true}[]})
   | (LocalPatternBase & {readonly kind:'if';readonly operation:BslSimpleIf});
 
+export interface BslMemberAccessesSelection {
+	readonly filter?: { readonly access?: readonly ('read' | 'write')[]; readonly names?: readonly string[] };
+	readonly section?: never;
+	readonly select?: never;
+}
+
+export interface BslReceiverAlternative {
+	readonly mode: 'ref' | 'object' | 'row' | 'section' | 'manager' | 'structure' | 'literal' | 'unknown';
+	readonly object?: {
+		readonly kind: string;
+		readonly name: string;
+		readonly sourceKey?: string;
+		readonly targetKey?: string;
+		readonly view?: 'local';
+		readonly section?: string;
+	};
+	readonly state: MetadataMemberState;
+	readonly receiverType?: MetadataValueType;
+	readonly resolution?: MetadataMemberResolution;
+	readonly reasons?: readonly MetadataIncomplete[];
+}
+
 export interface BslMemberAccess {
+	readonly access: 'read' | 'write';
 	readonly range: RangeDto;
+	readonly receiverRange: RangeDto;
 	readonly receiverText: string;
 	readonly name: string;
-	readonly access: 'read' | 'write';
+	readonly alternatives: readonly BslReceiverAlternative[];
 }
 
 type FlowReady<S extends string, T> = { readonly status:'ready'; readonly section:S; readonly uri:string; readonly sourceVersion:string; readonly records: readonly T[] };
-type MemberAccessesReady = FlowReady<'memberAccesses', BslMemberAccess> & { readonly incomplete: readonly UncheckedReason[] };
-export type BslMemberAccessesResult = BslFlowSkipped<'memberAccesses'> | MemberAccessesReady;
-export type BslFlowResult = BslFlowSkipped | MemberAccessesReady
-	| (FlowReady<'calls', FlowCall> & {readonly complete:boolean; readonly providers: readonly {readonly name:string;readonly exports: readonly FlowProviderExport[]}[]})
-	| FlowReady<'mutations', BslMutationFact> | FlowReady<'controlFlow', BslControlFlowFact>
-	| FlowReady<'branchTails', BslBranchTailFact>
-	| (FlowReady<'localPatterns', BslLocalPatternFact> & {readonly localNames:readonly string[]});
+export type BslMemberAccessesResult =
+	| Omit<BslFlowSkipped, 'section'>
+	| { readonly status: 'ready'; readonly uri: string; readonly sourceVersion: string;
+		readonly records: readonly BslMemberAccess[]; readonly incomplete: readonly UncheckedReason[] };
+
+type FlowResults = {
+	mutations: FlowReady<'mutations', BslMutationFact>;
+	controlFlow: FlowReady<'controlFlow', BslControlFlowFact>;
+	branchTails: FlowReady<'branchTails', BslBranchTailFact>;
+	localPatterns: FlowReady<'localPatterns', BslLocalPatternFact> & { readonly localNames: readonly string[] };
+};
+export type BslFlowResult<S extends keyof FlowResults = keyof FlowResults> = BslFlowSkipped<S> | FlowResults[S];

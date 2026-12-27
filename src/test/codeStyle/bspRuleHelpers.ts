@@ -2,9 +2,8 @@ import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { callSyntax } from '../../features/codeStyle/analysis/bsl/callSyntax';
-import { normalizeBslCallsSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
+import { normalizeBslCallSitesSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
 import { projectCallSyntax } from '../../features/codeStyle/ruleApi/targetBslCalls';
-import type { BslCallSyntaxSelection } from '../../features/codeStyle/contracts/bslCalls';
 import { createModuleInfo } from '../../features/codeStyle/analysis/bsl/moduleInfo';
 import { projectKeyOf, sourceKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import type { RuleContext } from '../../features/codeStyle/contracts/rule';
@@ -21,15 +20,15 @@ export interface ModuleFixture {
 	extension?: boolean;
 	external?: 'processor' | 'report';
 	relative?: string;
-	flags?: Awaited<ReturnType<RuleContext['readCommonModuleFlags']>>;
+	flags?: Awaited<ReturnType<RuleContext['bsl']['readCommonModuleFlags']>>;
 }
 
-export function observeSyntax(ctx: RuleContext, after: () => void): RuleContext['analyzeBslCalls'] {
-	return (async (selection: BslCallSyntaxSelection) => {
-		const result = await ctx.analyzeBslCalls(selection);
+export function observeSyntax(ctx: RuleContext, after: () => void): RuleContext['bsl']['callSites'] {
+	return async selection => {
+		const result = await ctx.bsl.callSites(selection);
 		after();
 		return result;
-	}) as RuleContext['analyzeBslCalls'];
+	};
 }
 
 export function bspContext(...args: Parameters<typeof bspFixture>) {
@@ -69,18 +68,20 @@ export function bspFixture(lines: readonly string[], fixture: ModuleFixture = {}
 	const context: RuleContext = {
 		...unusedContextMethods,
 		...ruleCancellation(token),
-		project, target, moduleInfo,
-		readCommonModuleFlags: async () => name ? flags : undefined,
+		project, target,
 		sourceVersion: snapshot.version,
 		settings: { ...effective, options },
 		read: async () => snapshot,
-		analyzeBslCalls: (async (selection: BslCallSyntaxSelection) => {
-			const normalized = normalizeBslCallsSelection(selection);
-			assert.equal(normalized.resolve, 'syntax');
-			const bsl = getAnalysis();
-			if (bsl.status !== 'ready') { return bsl; }
-			return projectCallSyntax(normalized, callSyntax(bsl.model, moduleInfo(), context.checkCancellation), context.checkCancellation);
-		}) as RuleContext['analyzeBslCalls'],
+		bsl: {
+			...unusedContextMethods.bsl, moduleInfo,
+			readCommonModuleFlags: async () => name ? flags : undefined,
+			callSites: async selection => {
+				const normalized = normalizeBslCallSitesSelection(selection);
+				const bsl = getAnalysis();
+				if (bsl.status !== 'ready') { return bsl; }
+				return projectCallSyntax(normalized, callSyntax(bsl.model, moduleInfo(), context.checkCancellation), context.checkCancellation);
+			},
+		},
 		readConfiguration: async () => assert.fail('Не требуется чтение конфигурации'),
 	};
 	return { context, getAnalysis };

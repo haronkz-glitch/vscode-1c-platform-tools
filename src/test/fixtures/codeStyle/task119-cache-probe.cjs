@@ -1,11 +1,11 @@
 module.exports = {
-	apiVersion:3, id:'task119-cache-probe', version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev23',
+	apiVersion:3, id:'task119-cache-probe', version:'1.0.0', minPlatformToolsVersion:'0.9.40-rev19',
 	title:'Task 119 cache probe', description:'Compute export cache', documentation:'Cache probe', changes:'Test only',
 	execution:'worker',area:'bsl',category:'style',defaultEnabled:true,defaultSeverity:'warning',sourceKinds:['bsl'],
-	requires:['analyzeBslExports'],
+	requires:['bsl.exports'],
 	async check(ctx) {
 		const site={key:'future',position:{line:1,character:0}};
-		const result=await ctx.analyzeBslExports({requests:['Ping','Second'].map(methodName=>({
+		const result=await ctx.bsl.exports({requests:['Ping','Second'].map(methodName=>({
 			kind:'export',receiverName:'Tool',methodName,sites:[site],
 		}))});
 		return [{

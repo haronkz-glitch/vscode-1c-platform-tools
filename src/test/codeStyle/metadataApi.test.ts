@@ -63,10 +63,12 @@ suite('Code Style: metadata API', () => {
 		assert.equal(api.resolveMembers!([b, a]), undefined);
 		assert.equal(reads.size, 1);
 		const cached = await first;
-		const results = api.resolveMembers!([a, b, c, b])!;
-		assert.deepEqual(calls, ['readMetadataMembers', 'readKnownBatch']);
-		assert.deepEqual(await within(results[0]), cached);
-		gate.resolve();
+		const results = api.resolveMembers([a, b, c, b]);
+		try {
+			assert.ok(results && Object.isFrozen(results));
+			assert.deepEqual(calls, ['readMetadataMembers', 'readKnownBatch']);
+			assert.deepEqual(await within(results[0]), cached);
+		} finally { gate.resolve(); }
 		const actual = await Promise.all(results);
 		assert.deepEqual(actual[1], actual[3]);
 		assert.deepEqual(await Promise.all(api.resolveMembers!([a, b, c, b])!), actual);
@@ -146,7 +148,9 @@ suite('Code Style: metadata API', () => {
 				const result = await metadata.resolveType({ typeSets: ['cfg:DefinedType.Test'] });
 				assert.ok(result.status === 'ready');
 				assert.equal((await metadata.resolveType(result.type)).status, 'ready');
-				assert.equal((await metadata.resolveType({ ...result.type })).status, 'skipped');
+				const rejected = await metadata.resolveType({ ...result.type });
+				assert.equal(rejected.status, 'skipped');
+				assert.ok(Object.isFrozen(rejected));
 				if (id === 'b') { cancelled.cancel(); }
 				return [];
 			} }));

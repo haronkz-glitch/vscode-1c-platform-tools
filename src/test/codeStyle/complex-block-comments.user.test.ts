@@ -3,7 +3,8 @@ import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { layoutFixture } from './layoutFixture';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
-import type { BslLayoutSelection } from '../../features/codeStyle/contracts/bslLayout';
+import { normalizeQueryPackagesSelection } from '../../features/codeStyle/ruleApi/querySelection';
+import { targetQueryResults } from '../../features/codeStyle/ruleApi/queryResults';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { targetBslLayout } from '../../features/codeStyle/ruleApi/targetBslLayout';
 import { queryLiteral, rangeText } from './queryNameFixture';
@@ -16,7 +17,7 @@ const rule = loadRule('complex-block-comments');
 
 const defaults = { checkBlocks: true, checkQueries: true, minBlockStatements: 6, minQuerySources: 5, maxWrapperStatements: 3 };
 type Options = Partial<typeof defaults>;
-type Section = BslLayoutSelection['section'];
+type Section = 'blocks' | 'queries';
 const wrap = (body: string) => 'Процедура Тест()\n' + body + '\nКонецПроцедуры';
 const commands = (count: number) => 'Work(); '.repeat(count).trimEnd();
 const block = (body: string, inline = '') => `Если Готов Тогда${inline}\n${body}\nКонецЕсли;`;
@@ -35,13 +36,21 @@ async function run(body: string, options: Options = {}, skip: readonly Section[]
 	const layout = targetBslLayout(cancel);
 	let parsed: ReturnType<typeof analyzeBsl> | undefined;
 	const bsl = async () => parsed ??= analyzeBsl({ uri, version: 'fixture', text }, token);
-	const queries = async () => analyzeQueries(await bsl(), token);
+	const skipped = { status: 'skipped', reason: 'incomplete' };
 	const result = await rule.check({ settings: { options: { ...defaults, ...options } }, checkCancellation: cancel,
-		analyzeBslLayout: (selection: BslLayoutSelection) => {
-			calls.push(selection.section);
-			return skip.includes(selection.section) ? { section: selection.section, status: 'skipped', reason: 'incomplete' }
-				: layout(selection, bsl, queries);
-		},
+		bsl: { async blocks() {
+			calls.push('blocks');
+			if (skip.includes('blocks')) { return skipped; }
+			const analysis = await bsl();
+			return analysis.status === 'ready' ? layout.blocks(analysis.model) : analysis;
+		} },
+		sdbl: { async packages(options: unknown) {
+			calls.push('queries');
+			if (skip.includes('queries')) { return skipped; }
+			const analysis = await bsl();
+			return analysis.status === 'ready' ? targetQueryResults(cancel)(await analyzeQueries(analysis, token),
+				normalizeQueryPackagesSelection(options), layout.indexFor(analysis.model)) : analysis;
+		} },
 	} as unknown as RuleContext);
 	return { text, result, calls };
 }
@@ -213,6 +222,7 @@ suite('Task109: пользовательские пояснения к блок�
 
 	test('Секции и skipped: нет анализа при двух выключенных, частичный ready не теряется', async () => {
 		assert.deepEqual((await run('', { checkBlocks: false, checkQueries: false })).calls, []);
+		assert.deepEqual((await run('')).calls, ['blocks', 'queries']);
 		assert.deepEqual((await run('', { checkBlocks: false })).calls, ['queries']);
 		assert.deepEqual((await run('', { checkQueries: false })).calls, ['blocks']);
 		assert.deepEqual((await run('', {}, ['blocks', 'queries'])).result, { status: 'skipped' });
@@ -229,7 +239,7 @@ suite('Task109: пользовательские пояснения к блок�
 			const snapshot = { uri, text: wrap(src), version: '1' };
 			const result = await loadRule('block-blank-lines').check({
 				settings: { options: { maxCompactLines: 3 } }, checkCancellation: cancel,
-				analyzeBslLayout: layoutFixture(snapshot, 'bodySpacing'),
+				bsl: layoutFixture(snapshot),
 			} as unknown as RuleContext);
 			assert.deepEqual(result, []);
 		}

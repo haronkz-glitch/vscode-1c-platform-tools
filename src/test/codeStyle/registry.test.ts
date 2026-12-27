@@ -16,7 +16,8 @@ suite('Code Style: реестры', () => {
 	test('ID-039-01-0001: один плоский экспорт, Markdown и независимая рекомендация о платформе', () => {
 		const registry = new RuleRegistry();
 		const documentation = '  # Описание\n\n**Параметр**\n', changes = '\n* Первый выпуск\n';
-		const first = rule('first', { documentation, changes, platformVersion: '8.3.20–8.5' });
+		const first = rule('first', { documentation, changes, platformVersion: '8.3.20–8.5',
+			requires: ['bsl.bodies', 'bsl.callSites', 'bsl.calls', 'sdbl.packages', 'metadata.resolveMembers'] });
 		const second = rule('second', { execution: 'worker', platformVersion: '99.1+',
 			options: { flag: { type: 'boolean', default: false } } });
 		assert.deepStrictEqual(exportedRule(first), { rule: first, execution: 'worker' });
@@ -40,8 +41,12 @@ suite('Code Style: реестры', () => {
 			apiVersion: [undefined, 1, 2, '3'], version: [undefined, 1, '1.0.0-rev1', '0.01.0', '1.2', '1.2.3.4', '0.0.9007199254740992'],
 			minPlatformToolsVersion: [undefined, 1, '0.0.0-rev0', '9007199254740991.0.0'],
 			requires: [undefined, {}, Array(1), ['read', 'read'], ['Read'], ['target'], [''], ['constructor'],
-				['metadata'], ['metadata.other'], ['metadata.list.call'], ['metadata.__proto__'],
-				['analyzeBsl'], ['createBranchTracker'], ['analyzeQueries'], ['readRoleRights'], ['readMetadataProperties'], ['readMetadataRelations'], ['toString'], ['__proto__'], [Symbol('read')], ['missingA', 'missingB']],
+				['bsl'], ['sdbl'], ['metadata'], ['metadata.supportsRoleRightsObjectKinds'],
+				['metadata.other'], ['metadata.list.call'], ['metadata.__proto__'],
+				['analyzeBslLayout'], ['analyzeBslNames'], ['analyzeBslFlow'], ['analyzeBslCalls'], ['analyzeBslExports'],
+				['moduleInfo'], ['readCommonModuleFlags'], ['analyzeQuerySyntax'], ['analyzeQuerySemantics'], ['unwrapQueryGroups'],
+				['analyzeBsl'], ['createBranchTracker'], ['analyzeQueries'], ['readRoleRights'], ['readMetadataProperties'],
+				['readMetadataRelations'], ['toString'], ['__proto__'], [Symbol('read')], ['missingA', 'missingB']],
 			platformVersion: [null, 5, '  '], documentation: [undefined, 1, ' \n'], changes: [undefined, false, '\t'],
 			execution: ['host', 'builtin', null],
 		})) {
@@ -81,13 +86,30 @@ suite('Code Style: реестры', () => {
 		registerRules(registry);
 		assert.equal(builtinRules.length, 6);
 		const directory = fixturePath('../../../user-rules');
-		const scripts = readdirSync(directory).filter(file => file.endsWith('.js')).map(file => {
+		const releases: Record<string, string[]> = {};
+		const scripts = readdirSync(directory).filter(file => file.endsWith('.js')).sort().map(file => {
 			const { rule } = exportedRule(createRequire(__filename)(fixturePath('../../../user-rules', file)));
 			assert.equal(rule.id + '.js', file);
-			assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev23', file);
+			assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev19', file);
+			assert.ok(rule.changes.startsWith(rule.version + ' '), file);
+			const migrated = rule.requires.some(method => method.startsWith('bsl.') || method.startsWith('sdbl.'));
+			assert.equal(migrated, rule.version.endsWith('.1'), file);
+			(releases[rule.version] ??= []).push(rule.id);
 			return rule;
 		});
 		assert.equal(scripts.length, 30);
+		assert.deepStrictEqual(releases, {
+			'1.1.1': ['alignment', 'block-blank-lines', 'bsp-repeated-attribute-reads', 'bsp-single-read-in-loop',
+				'common-branch-tail', 'complex-block-comments', 'form-server-call-in-loop', 'object-mutation-after-write',
+				'prefer-platform-methods', 'procedure-name-action', 'query-intermediate-names', 'query-subquery-in-join-condition',
+				'tail-if-early-return', 'variable-parameter-naming'],
+			'1.2.1': ['bsp-predefined-values', 'method-description', 'query-composite-reference-field-coverage', 'temp-table-index'],
+			'1.3.1': ['query-ambiguous-field', 'read-attributes-by-reference', 'virtual-table-filters'],
+			'2.1.1': ['bsp-reuse'],
+			'1.1.0': ['form-data-by-value-to-server', 'form-dynamic-list-ref', 'register-key-dimension-index'],
+			'1.2.0': ['right-delete', 'right-interactive-delete', 'right-predefined-data-deletion', 'right-related-role-consistency'],
+			'1.3.0': ['right-subordinate-register-update'],
+		});
 		registry.addUserRules(scripts);
 		for (const definition of registry.list()) {
 			assert.equal(definition.apiVersion, 3, definition.id);

@@ -4,8 +4,8 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
 	apiVersion: 3,
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
+	version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	execution: 'worker',
 	id: 'procedure-name-action',
 	title: 'Имя вспомогательной процедуры должно обозначать действие',
@@ -16,30 +16,31 @@ module.exports = {
 	defaultEnabled: true,
 	defaultSeverity: 'warning',
 	showSuccessBadge: false,
-	requires: ['moduleInfo', 'analyzeBslNames', 'analyzeWords', 'checkCancellation'],
+	requires: ['bsl.moduleInfo', 'bsl.bodies', 'analyzeWords', 'checkCancellation'],
 	references: [
 		{ title: 'Стандарт 1С №647 «Имена процедур и функций»', url: 'https://its.1c.ru/db/content/v8std/src/400/100/i8100647.htm', points: ['5'] },
 	],
 	documentation: 'Проверяет неэкспортные процедуры в служебной области общего модуля. Условные объявления, аннотации и возможные строковые привязки исключены. Словарь должен подтвердить единственную часть речи — существительное без специальных прочтений. Неизвестные и неоднозначные слова, функции и нестандартные имена пропускаются. Автоматически имена не меняются.',
-	changes: '1.1.0 — переход на API 3.',
+	changes: '1.1.1 — правило использует bsl.moduleInfo, bsl.bodies API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} context */
 	async check(context) {
 		context.checkCancellation();
-		if (context.moduleInfo().kind !== 'common') { return []; }
-		const result = await context.analyzeBslNames({
-			section: 'methods', kinds: ['procedure'], regions: ['private'], exported: false,
+		if (context.bsl.moduleInfo().kind !== 'common') { return []; }
+		const result = await context.bsl.bodies({
+			filter: { kinds: ['procedure'], regions: ['private'], exported: false },
+			include: { naming: true },
 		});
 		context.checkCancellation();
 		if (result.status === 'skipped') { return { status: 'skipped' }; }
-		if (result.section !== 'methods') { throw new Error('Не получены факты имён методов.'); }
 		const candidates = [];
 		const words = new Set();
-		for (const fact of result.records) {
+		for (const { body, naming } of result.records) {
 			context.checkCancellation();
-			if (fact.kind === 'procedure' && fact.region === 'private' && !fact.exported &&
-				!fact.conditional && !fact.hasAnnotations && !fact.hasLocalNameLiteral && fact.firstWord !== null) {
-				candidates.push({ fact, word: fact.firstWord.toLowerCase() });
-				words.add(fact.firstWord.toLowerCase());
+			if (body.kind === 'procedure' && naming && !naming.conditional && !naming.hasAnnotations &&
+				!naming.hasLocalNameLiteral && naming.firstWord !== null) {
+				const word = naming.firstWord.toLowerCase();
+				candidates.push({ name: body.name, firstWord: naming.firstWord, word });
+				words.add(word);
 			}
 		}
 		if (!words.size) { return []; }
@@ -56,12 +57,12 @@ module.exports = {
 			}
 		}
 		const issues = [];
-		for (const { fact, word } of candidates) {
+		for (const { name, firstWord, word } of candidates) {
 			context.checkCancellation();
 			if (nouns.has(word)) {
 				issues.push({
-					location: { uri: context.target.uri, range: fact.range },
-					message: `Имя вспомогательной процедуры «${fact.name}» начинается с существительного «${fact.firstWord}». По стандарту 1С №647 (п. 5) обычно следует называть процедуру действием — глаголом в неопределённой форме.`,
+					location: { uri: result.uri, range: name.range },
+					message: `Имя вспомогательной процедуры «${name.text}» начинается с существительного «${firstWord}». По стандарту 1С №647 (п. 5) обычно следует называть процедуру действием — глаголом в неопределённой форме.`,
 				});
 			}
 		}

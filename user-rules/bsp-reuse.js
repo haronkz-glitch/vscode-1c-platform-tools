@@ -5,9 +5,9 @@
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
 	apiVersion: 3,
-	version: '2.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	requires: ['analyzeBslCalls', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'analyzeBslFlow', 'analyzeBslExports'],
+	version: '2.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.callSites', 'checkCancellation', 'bsl.moduleInfo', 'bsl.readCommonModuleFlags', 'bsl.flow', 'bsl.exports'],
 	execution: 'worker',
 	showSuccessBadge: false,
 	id: 'bsp-reuse',
@@ -51,14 +51,14 @@ const documentation = `Девять независимых галочек вкл
 вызова. Нет БСП, сигнатуры, локального доказательства или доступа — нет замечания. Для сообщений
 сохраняйте поля, момент вывода, статус и Отказ. Для коллекций вручную сверяйте поведение, если
 поставщик изменил реализацию одноимённого метода. Это совет по читаемости, не гарантия ускорения.
-Требуется 1С Platform Tools 0.9.40-rev23 или новее. Для перехода с API 2 повторно импортируйте
+Требуется сборка 1С Platform Tools с API 3. Для перехода с API 2 повторно импортируйте
 bsp-reuse.js и подтвердите замену. Совместимые настройки того же ID сохранятся.
 Если вы ещё используете прежнее правило с другим ID bsp-user-messages, удалите его и настройте
 bsp-reuse отдельно.`;
 //#endregion
 
 //#region Изменения
-const changes = '2.1.0 — проверки сообщений получают общие позиции вызовов через API 3.';
+const changes = '2.1.1 — правило использует bsl.callSites, bsl.moduleInfo, bsl.readCommonModuleFlags, bsl.flow, bsl.exports API 3.';
 //#endregion
 
 //#region Параметры
@@ -108,7 +108,7 @@ const bspImplementations = new Map([
 //#region Замечания
 /** @param {Context} context @param {readonly CallSite[]} records */
 async function messageCandidates(context, records) {
-	const module = context.moduleInfo();
+	const module = context.bsl.moduleInfo();
 	const excludedBody = module.kind === 'common' && module.isBase ? bspImplementations.get(module.name.toLowerCase()) : undefined;
 	/** @type {MessageCandidate[]} */ const found = [];
 	for (const { caller, index, kind, calleeName, receiverName, hasLocalDeclaration, possibleSides, location } of records) {
@@ -132,7 +132,7 @@ async function messageCandidates(context, records) {
 	// cached caller flags to establish actual side availability at each position.
 	if (found.length && module.kind === 'common') {
 		context.checkCancellation();
-		const flags = await context.readCommonModuleFlags();
+		const flags = await context.bsl.readCommonModuleFlags();
 		context.checkCancellation();
 		const clientPossible = flags?.clientManagedApplication !== false || flags.clientOrdinaryApplication !== false;
 		const serverPossible = flags?.server !== false;
@@ -246,7 +246,7 @@ async function patternCandidates(context,settings) {
 	if (merge) { methodNames.push('Вставить','Insert'); }
 	if (settings.checkStructureProperty) { kinds.push('if'); methodNames.push('Свойство','Property'); }
 	context.checkCancellation();
-	const reply = await context.analyzeBslFlow({section:'localPatterns',kinds,filter:{receiverKinds,methodNames}});
+	const reply = await context.bsl.flow({section:'localPatterns',filter:{kinds,receiverKinds,methodNames}});
 	context.checkCancellation();
 	if (reply.status === 'skipped') { return; }
 	/** @type {PatternCandidate[]} */ const found = [];
@@ -305,7 +305,7 @@ async function check(context) {
 		if (enabled.checkGlobalMessage) { calleeNames.push('Сообщить', 'Message'); }
 		if (enabled.checkUserMessageConstructor) { calleeNames.push('СообщениеПользователю', 'UserMessage'); }
 		if (enabled.checkDeprecatedBspCall) { calleeNames.push(messageMethod); }
-		const result = await context.analyzeBslCalls({ resolve: 'syntax', filter: { calleeNames } });
+		const result = await context.bsl.callSites({ filter: { calleeNames } });
 		context.checkCancellation();
 		if (result.status === 'skipped') { return {status:'skipped'}; }
 		messages = await messageCandidates(context, result.records);
@@ -330,7 +330,7 @@ async function check(context) {
 		context.checkCancellation();
 		requests.push({kind:'export',receiverName:sharedModule,methodName:pattern.name,sites:positioned(pattern)});
 	}
-	const result = await context.analyzeBslExports({requests});
+	const result = await context.bsl.exports({requests});
 	context.checkCancellation();
 	if (result.status === 'skipped') { return {status:'skipped'}; }
 	/** @type {Map<string,ExportLookup>} */ const providers = new Map();

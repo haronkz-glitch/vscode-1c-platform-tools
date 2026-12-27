@@ -8,7 +8,7 @@ import { token } from './helpers';
 import { ruleCancellation } from './ruleCancellation';
 
 const rule = load('prefer-platform-methods');
-const local:BslLocalPatternsSelection = {section:'localPatterns',kinds:['assignmentRun','foreach','if']};
+const local:BslLocalPatternsSelection = {section:'localPatterns',filter:{kinds:['assignmentRun','foreach','if']}};
 type Ready = Extract<BslFlowResult,{section:'localPatterns';status:'ready'}>;
 type Loop = Extract<BslLocalPatternFact,{kind:'foreach'}>;
 const caller = {name:'Caller',flags};
@@ -27,7 +27,7 @@ const find = 'D=New Array;\n'+loop('If I.N = 10 Then\nD.Add(I);\nEndIf;')+'\nZ=D
 const form = {relative:'CommonForms/Probe/Ext/Form/Module.bsl'};
 
 async function ready(context:RuleContext, choose=local):Promise<Ready> {
-	const result = await context.analyzeBslFlow(choose);
+	const result = await context.bsl.flow(choose);
 	assert.ok(result.status === 'ready' && result.section === 'localPatterns',JSON.stringify(result));
 	return result;
 }
@@ -114,14 +114,14 @@ suite('Task 119: локальные факты и политика платфо�
 
 	test('P3: пустая или нерелевантная проекция не строит лишних фактов',async()=>{
 		const inputs=task119Context(method(query+unload));
-		assert.deepEqual((await ready(inputs.context,{...local,kinds:[]})).records,[]);
-		assert.deepEqual((await ready(inputs.context,{...local,kinds:['foreach'],filter:{methodNames:['Unknown']}})).records,[]);
+		assert.deepEqual((await ready(inputs.context,{...local,filter:{kinds:[]}})).records,[]);
+		assert.deepEqual((await ready(inputs.context,{...local,filter:{kinds:['foreach'],methodNames:['Unknown']}})).records,[]);
 		assert.deepEqual([inputs.counts.names,inputs.counts.query],[0,0]);
 		assert.equal(onlyLoop(await ready(inputs.context)).operations[0].kind,'call');
 		assert.deepEqual(inputs.counts,{names:1,query:1,properties:0,index:0,form:0});
 		for (const [body,select] of [
-			[loop('X=I.N;'),{...local,kinds:['foreach'],filter:{operationKinds:['assign']}}],
-			['D=New Structure;\n'+loop('D.Insert("N",I.N);'),{...local,kinds:['foreach'],filter:{methodNames:['Insert']}}],
+			[loop('X=I.N;'),{...local,filter:{kinds:['foreach'],operationKinds:['assign']}}],
+			['D=New Structure;\n'+loop('D.Insert("N",I.N);'),{...local,filter:{kinds:['foreach'],methodNames:['Insert']}}],
 		] as const) {
 			const irrelevant=task119Context(method(query+body));
 			const result=await ready(irrelevant.context,select);
@@ -139,7 +139,7 @@ suite('Task 119: локальные факты и политика платфо�
 	const run = async (reply:Ready, options:Record<string,boolean>={}, called=true) => {
 		const selections:BslLocalPatternsSelection[]=[];
 		const result = await rule.check({settings:{options},checkCancellation:()=>{},
-			analyzeBslFlow:async(selection:BslLocalPatternsSelection)=>{selections.push(selection); return reply;}} as RuleContext);
+			bsl:{flow:async(selection:BslLocalPatternsSelection)=>{selections.push(selection); return reply;}}} as unknown as RuleContext);
 		assert.ok(Array.isArray(result));
 		assert.equal(selections.length,called?1:0);
 		if (called) { assert.equal(selections[0].section,'localPatterns'); }

@@ -46,7 +46,7 @@ suite('Code Style #115 B: имена объявлений ВТ и ВЗ', () => {
 		await assert.rejects(async () => rule.check({
 			settings: { options: { [temp]: false, [alias]: false } },
 			checkCancellation() { throw cancelled; },
-			analyzeQuerySyntax: async () => assert.fail('API вызван при отключённых опциях'),
+			sdbl: { packages: async () => assert.fail('API вызван при отключённых опциях') },
 		}), e => e === cancelled);
 	});
 
@@ -74,7 +74,7 @@ suite('Code Style #115 B: имена объявлений ВТ и ВЗ', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.apiVersion,rule.version,rule.minPlatformToolsVersion,rule.requires,rule.execution,
 			rule.sourceKinds,rule.area,rule.category,rule.defaultSeverity,rule.defaultEnabled,rule.showSuccessBadge],
-		[3,'1.1.0','0.9.40-rev23',['analyzeQuerySyntax','checkCancellation'],'worker',['bsl'],'queries','style','warning',true,false]);
+		[3,'1.1.1','0.9.40-rev19',['sdbl.packages','checkCancellation'],'worker',['bsl'],'queries','style','warning',true,false]);
 		assert.deepEqual(Object.entries(rule.options ?? {}).map(([k,v]) => [k,v.type,v.default]).sort(),
 			[[alias,'boolean',true],[temp,'boolean',true]].sort());
 		assert.ok(rule.documentation && rule.changes);

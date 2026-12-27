@@ -1075,10 +1075,10 @@ suite('Code Style: Planner', () => {
 			if (!jar) { this.skip(); }
 			this.timeout(60_000);
 			addBsp();
-			const probe = rule('probe', { requires: ['readCommonModuleFlags'] });
+			const probe = rule('probe', { requires: ['bsl.readCommonModuleFlags'] });
 			addScript(await e.write('probe.cjs', `module.exports = { ...${JSON.stringify(probe)},
 				async check(ctx) {
-					const flags = await ctx.readCommonModuleFlags();
+					const flags = await ctx.bsl.readCommonModuleFlags();
 					return [{ message: JSON.stringify(flags ?? null), location: { uri: ctx.target.uri, range: ${JSON.stringify(e.issue().location.range)} } }];
 				}
 			};`));

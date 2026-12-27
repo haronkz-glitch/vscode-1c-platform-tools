@@ -1,11 +1,11 @@
 import type { BslCommentRow, BslMethodLayout } from '../../contracts/bslLayout';
 import type { BslModel, BslToken } from './types';
 
-export function commentPositions(model: BslModel, check: () => void) {
+export function commentPositions(tokens: readonly BslToken[], check: () => void) {
 	const comments = new Map<number, BslToken>();
-	for (const token of model.tokens) {
+	for (const token of tokens) {
 		check();
-		if (token.kind === 'comment') { comments.set(token.range.start.line, token); }
+		comments.set(token.range.start.line, token);
 	}
 	return comments;
 }
@@ -45,11 +45,11 @@ function updateRegions(token: BslToken, regions: string[]) {
 	}
 }
 
-export function methodLayout(model: BslModel, comments: Comments, check: () => void): BslMethodLayout[] {
+export function methodLayout(model: BslModel, comments: Comments, check: () => void) {
 	const { codeTokens: tokens, bodies, nonBlankPrefix } = model;
-	const regions: string[] = [], records: BslMethodLayout[] = [];
+	const regions: string[] = [], records = new Map<number, BslMethodLayout>();
 	let index = 0;
-	for (const body of bodies) {
+	for (const [bodyId, body] of bodies.entries()) {
 		check();
 		if (!('name' in body)) { continue; }
 		while (tokens[index] !== body.headerStart) {
@@ -75,8 +75,7 @@ export function methodLayout(model: BslModel, comments: Comments, check: () => v
 		const nonBlankLines = start === end
 			? Number(body.inlineStart || body.inlineEnd)
 			: nonBlankPrefix[end] - nonBlankPrefix[start + 1] + Number(body.inlineStart) + Number(body.inlineEnd);
-		records.push({
-			kind: body.kind, name: body.name.text, nameRange: body.name.range, exported: body.headerEnd.keyword === 'export',
+		records.set(bodyId, {
 			regions: [...regions], parameters, nonBlankLines, ...(comment && { comment }),
 		});
 	}

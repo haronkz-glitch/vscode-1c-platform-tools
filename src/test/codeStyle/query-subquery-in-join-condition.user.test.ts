@@ -78,7 +78,7 @@ suite('Code Style #115 A: вложенный запрос в условии со
 		validateRule(rule);
 		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion, rule.requires, rule.execution,
 			rule.sourceKinds, rule.area, rule.category, rule.defaultSeverity, rule.defaultEnabled, rule.showSuccessBadge],
-		[3, '1.1.0', '0.9.40-rev23', ['analyzeQuerySyntax','checkCancellation'], 'worker',
+		[3, '1.1.1', '0.9.40-rev19', ['sdbl.packages','checkCancellation'], 'worker',
 			['bsl'], 'queries', 'performance', 'warning', true, false]);
 		assert.ok(rule.references?.some(r => r.url.includes('i8100656') && r.points?.length === 0));
 		assert.ok(rule.documentation && rule.changes && rule.title && rule.description);

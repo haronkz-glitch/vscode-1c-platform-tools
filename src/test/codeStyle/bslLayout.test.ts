@@ -27,27 +27,27 @@ suite('Code Style: подтверждённая разметка BSL внутр�
 			'#EndRegion', 'Procedure Next() X = 1; EndProcedure', '#EndRegion',
 		].join('\n') };
 		const project = layoutFixture(snapshot);
-		const spacing = await project({ section: 'bodySpacing' });
-		assert.ok(spacing.status === 'ready' && spacing.section === 'bodySpacing');
-		assert.deepEqual(spacing.records.map(r => [r.kind, r.boundaryText, r.nonBlankLines, r.blankAfterHeader, r.blankBeforeBoundary]),
+		const spacing = await project.bodies({ filter: { hasSpacing: true } });
+		assert.ok(spacing.status === 'ready');
+		assert.deepEqual(spacing.records.map(r => [r.body.kind, r.body.boundary.text, r.spacing?.nonBlankLines, r.spacing?.blankAfterHeader, r.spacing?.blankBeforeBoundary]),
 			[['procedure', 'EndProcedure', 3, false, false], ['try', 'Except', 0, true, true]]);
-		assert.deepEqual(spacing.records[1].boundaryRange, range(8, 0, 6));
-		const methods = await project({ section: 'methods' });
-		assert.ok(methods.status === 'ready' && methods.section === 'methods');
-		assert.deepEqual(methods.records.map(r => [r.name, r.regions, r.parameters, r.exported, r.nonBlankLines]),
+		assert.deepEqual(spacing.records[1].body.boundary.range, range(8, 0, 6));
+		const methods = await project.bodies({ filter: { kinds: ['procedure', 'function'] }, include: { layout: true } });
+		assert.ok(methods.status === 'ready');
+		assert.deepEqual(methods.records.map(r => ['name' in r.body && r.body.name.text, r.layout?.regions, r.layout?.parameters, r.exported, r.layout?.nonBlankLines]),
 			[['Test', ['Outer', ''], ['A', 'B'], true, 3], ['Next', ['Outer'], [], false, 1]]);
-		assert.deepEqual(methods.records[0].comment, { rows: [{ text: 'Docs', indent: 2, range: range(3, 4, 8) }], misplaced: false });
-		const comments = await project({ section: 'comments' });
-		assert.ok(comments.status === 'ready' && comments.section === 'comments');
-		assert.deepEqual(comments.records, [{ range: range(2, 10, 14), length: 4 }, { range: range(3, 0, 8), length: 8 }]);
+		assert.deepEqual(methods.records[0].layout?.comment, { rows: [{ text: 'Docs', indent: 2, range: range(3, 4, 8) }], misplaced: false });
+		const comments = await project.tokens({ filter: { kinds: ['comment'] } });
+		assert.ok(comments.status === 'ready');
+		assert.deepEqual(comments.tokens.map(t => ({ range: t.range, length: t.text.length })), [{ range: range(2, 10, 14), length: 4 }, { range: range(3, 0, 8), length: 8 }]);
 	});
 
 	test('#124: промежутки и номера до выбора групп выравнивания', async () => {
 		const result = await layoutFixture({ uri: 'file:///Module.bsl', version: 'v', text: [
 			'\tO.A \t= F(', '    1);', 'Work();', 'O.B=2;', 'O.C=3; O.D=4;', 'O.Insert(Key, 3);',
 			'Q.SetParameter("A",\tValue);', 'Q.Insert("B", 7);',
-		].join('\n') }, 'alignment')();
-		assert.ok(result.status === 'ready' && result.section === 'alignment');
+		].join('\n') }).alignment();
+		assert.ok(result.status === 'ready');
 		assert.deepEqual(result.records.map(r => [r.ordinal, r.receiver, r.kind, r.endLine]), [
 			[0, 'o', 'assignment', 1], [2, 'o', 'assignment', 3], [4, 'q', 'setParameter', 6], [5, 'q', 'insert', 7],
 		]);
@@ -57,8 +57,8 @@ suite('Code Style: подтверждённая разметка BSL внутр�
 
 	type Point = [ordinal: number, line: number, text?: string, endLine?: number];
 	async function assertPoints(lines: string[], expected: Point[]) {
-		const result = await layoutFixture({ uri: 'file:///Module.bsl', version: '1', text: lines.join('\n') }, 'alignment')();
-		assert.ok(result.status === 'ready' && result.section === 'alignment');
+		const result = await layoutFixture({ uri: 'file:///Module.bsl', version: '1', text: lines.join('\n') }).alignment();
+		assert.ok(result.status === 'ready');
 		assert.deepEqual(result.records.map(r => [r.ordinal, r.pointRange, r.endLine]),
 			expected.map(([ordinal, line, text = '=', endLine = line]) => {
 				const start = lines[line].indexOf(text);
@@ -148,15 +148,15 @@ suite('Code Style: подтверждённая разметка BSL внутр�
 	type Spacing = [header: number, endToken: string, end: number, boundary: string, count: number, after: boolean, before: boolean];
 	async function assertSpacing(lines: string[], expected: Spacing[], eol = '\n') {
 		const text = lines.join(eol);
-		const result = await layoutFixture({ uri: 'file:///Module.bsl', version: '1', text }, 'bodySpacing')();
-		assert.ok(result.status === 'ready' && result.section === 'bodySpacing');
+		const result = await layoutFixture({ uri: 'file:///Module.bsl', version: '1', text }).bodies({ filter: { hasSpacing: true } });
+		assert.ok(result.status === 'ready');
 		function tokenAt(line: number, token: string) {
 			const character = lines[line].lastIndexOf(token);
 			assert.ok(character >= 0, token);
 			return range(line, character, character + token.length);
 		}
-		assert.deepEqual(result.records.map(r => [r.headerEndRange, r.boundaryRange, r.boundaryText,
-			r.nonBlankLines, r.blankAfterHeader, r.blankBeforeBoundary]),
+		assert.deepEqual(result.records.map(r => [r.body.headerEnd.range, r.body.boundary.range, r.body.boundary.text,
+			r.spacing?.nonBlankLines, r.spacing?.blankAfterHeader, r.spacing?.blankBeforeBoundary]),
 			expected.map(([header, token, end, boundary, count, after, before]) =>
 				[tokenAt(header, token), tokenAt(end, boundary), boundary, count, after, before]), text);
 	}

@@ -132,10 +132,10 @@ function indexPatterns(ix: FlowIndex, check: () => void) {
 		return matches;
 	}
 
-	function* select({ kinds, filter }: BslLocalPatternsSelection, checkRule: () => void) {
+	function* select({ filter }: BslLocalPatternsSelection, checkRule: () => void) {
 		for (const candidate of candidates) {
 			checkRule();
-			if (!kinds.includes(candidate.kind)) { continue; }
+			if (filter?.kinds && !filter.kinds.includes(candidate.kind)) { continue; }
 			if (candidate.kind === 'assignmentRun' && filter?.operationKinds && !filter.operationKinds.includes('assign')) { continue; }
 			candidate.matches ??= recognize(candidate);
 			yield* candidate.matches;

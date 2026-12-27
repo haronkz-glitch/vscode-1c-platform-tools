@@ -4,20 +4,20 @@ let assignment;
 
 module.exports = async function (context) {
 	if (context.settings.options.plainOnly) {
-		const plain = await context.analyzeQuerySemantics();
+		const plain = await context.sdbl.packages({ include: { semantics: { facts: [] } } });
 		assert.equal(plain.status, 'ready');
 		assert.equal(plain.metadataMode, undefined);
 		assert.equal(plain.nameResolutionVersion, undefined);
 		return [];
 	}
 	if (context.settings.options.metadata) { return enhanced(context); }
-	const result = await context.analyzeQuerySemantics();
-	assert.strictEqual(await context.analyzeQuerySemantics(), result);
+	const result = await context.sdbl.packages({ include: { semantics: { facts: [] } } });
+	assert.strictEqual(await context.sdbl.packages({ include: { semantics: { facts: [] } } }), result);
 	assert.equal(result.status, 'ready');
 	assert.equal(result.skippedPackages.length, 0);
 	assert.equal(result.packages.length, 1);
-	const pkg = result.packages[0];
-	const syntax = await context.analyzeQuerySyntax();
+	const pkg = result.packages[0].semantics;
+	const syntax = await context.sdbl.packages({ include: { summary: true } });
 	assert.equal(Object.hasOwn(result, 'model'), false);
 	assert.equal(Object.hasOwn(pkg, 'package'), false);
 	const [, addScope, readScope] = pkg.scopes;
@@ -34,7 +34,7 @@ module.exports = async function (context) {
 	assert.deepEqual(after.columns.names.map(name => name.text), ['Код']);
 	assert.equal(after.indexes.length, 1);
 	assert.equal(after.indexes[0].fields[0].segments[0].text, 'Код');
-	assert.deepEqual(after.name.range, syntax.packages[0].tempTableNames[0].range);
+	assert.deepEqual(after.name.range, syntax.packages[0].summary.tempTableNames[0].range);
 	const lines = context.settings.options.expectedText.split('\n');
 	const { start, end } = after.name.range;
 	assert.equal(lines[start.line].slice(start.character, end.character), 'ВТ');
@@ -68,11 +68,11 @@ module.exports = async function (context) {
 };
 
 async function enhanced(context) {
-	const plain = () => context.analyzeQuerySemantics();
-	const metadata = () => context.analyzeQuerySemantics({ metadata: true });
+	const plain = () => context.sdbl.packages({ include: { semantics: { facts: [] } } });
+	const metadata = () => context.sdbl.packages({ include: { semantics: { metadata: true } } });
 	const metadataFirst = context.settings.options.metadataFirst;
 	const initial = metadataFirst ? await metadata() : undefined;
-	const syntax = await context.analyzeQuerySyntax();
+	const syntax = await context.sdbl.packages({ include: { summary: true } });
 	const first = initial ?? await plain();
 	const legacy = await plain();
 	const result = await metadata();
@@ -86,11 +86,11 @@ async function enhanced(context) {
 	assert.strictEqual(await metadata(), result);
 	assert.strictEqual(result.packages[0].range, syntax.packages[0].range);
 	assert.strictEqual(legacy.packages[0].range, syntax.packages[0].range);
-	assert.strictEqual(legacy.packages[0].scopes[0].branch, result.packages[0].scopes[0].branch);
+	assert.strictEqual(legacy.packages[0].semantics.scopes[0].branch, result.packages[0].semantics.scopes[0].branch);
 	assert.notStrictEqual(legacy.packages, result.packages);
 	assert.equal(syntax.skippedPackages.length, 0);
 	assert.equal(result.packages.length, 1);
-	const [pkg] = result.packages;
+	const pkg = result.packages[0].semantics;
 	const { phase } = context.settings.options;
 	if (phase === 'first') {
 		assignment = { syntax, result };

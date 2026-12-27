@@ -4,9 +4,9 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 3, id: 'complex-block-comments', version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev23',
-	execution: 'worker', requires: ['analyzeBslLayout', 'checkCancellation'],
+	apiVersion: 3, id: 'complex-block-comments', version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	execution: 'worker', requires: ['bsl.blocks', 'sdbl.packages', 'checkCancellation'],
 	title: 'Комментарии к сложным блокам и запросам',
 	description: 'Проверяет, что у большого управляющего блока или многотабличного запроса есть короткое пояснение.',
 	area: 'bsl', category: 'style', sourceKinds: ['bsl'],
@@ -34,7 +34,7 @@ const documentation = `В сохранённых процедурах и фун�
 
 Достаточно 1–3 соседних строк // с непустым текстом хотя бы в одной строке. Смысл текста не оценивается.
 Если пояснение занимает больше трёх строк, правило отмечает само пояснение вместо заголовка.`;
-const changes = '1.1.0 — переход на API 3.';
+const changes = '1.1.1 — правило использует bsl.blocks, sdbl.packages API 3.';
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleOptions} */
 const options = {
@@ -46,7 +46,9 @@ const options = {
 };
 
 /** @typedef {import('../docs/code-style-authoring/code-style').BslLayoutBlock} Block */
-/** @typedef {import('../docs/code-style-authoring/code-style').BslLayoutQuery} Query */
+/** @typedef {import('../docs/code-style-authoring/code-style').QueryLayout} Layout */
+/** @typedef {import('../docs/code-style-authoring/code-style').QuerySummary} Summary */
+/** @typedef {{ readonly layout: Layout, readonly summary: Summary }} Query */
 /** @typedef {import('../docs/code-style-authoring/code-style').CommentRun} Run */
 /** @typedef {import('../docs/code-style-authoring/code-style').RangeDto} Range */
 /** @typedef {import('../docs/code-style-authoring/code-style').RuleIssue & { anchor: string }} Issue */
@@ -164,26 +166,26 @@ function checkQueries(records, uri, minimum, issues, long, cancel) {
 	const byStatement = new Map();
 	for (const record of records) {
 		cancel();
-		if (record.sourceCount < minimum) { continue; }
-		const key = rangeKey(record.statementRange);
+		if (record.summary.sourceCount < minimum) { continue; }
+		const key = rangeKey(record.layout.statementRange);
 		let group = byStatement.get(key);
 		if (!group) {
 			group = { query: record, candidates: [] };
 			byStatement.set(key, group);
-		} else if (record.sourceCount > group.query.sourceCount) {
+		} else if (record.summary.sourceCount > group.query.summary.sourceCount) {
 			group.query = record;
 		}
 		// The maximum controls the message, but a comment may belong to any qualifying package.
-		for (const run of record.comments) { cancel(); group.candidates.push(run); }
+		for (const run of record.layout.comments) { cancel(); group.candidates.push(run); }
 	}
 	for (const { query, candidates } of byStatement.values()) {
 		cancel();
 		const run = choose(candidates.sort((a, b) => priority[a.placement] - priority[b.placement]), cancel);
 		if (!run) {
-			issues.push(missing(uri, 'query', query.statementAnchor, `В запросе источников данных: ${query.sourceCount} (порог ${minimum}). ` +
+			issues.push(missing(uri, 'query', query.layout.statementAnchor, `В запросе источников данных: ${query.summary.sourceCount} (порог ${minimum}). ` +
 				'Добавьте короткое пояснение к заданию текста запроса.'));
 		} else if (run.lineCount > maxLines) {
-			recordLong(long, uri, run, `запрос: источников данных ${query.sourceCount}, порог ${minimum}`);
+			recordLong(long, uri, run, `запрос: источников данных ${query.summary.sourceCount}, порог ${minimum}`);
 		}
 	}
 }
@@ -202,7 +204,7 @@ async function check(context) {
 	let ready = false;
 	if (settings.checkBlocks) {
 		cancel();
-		const result = await context.analyzeBslLayout({ section: 'blocks' });
+		const result = await context.bsl.blocks();
 		cancel();
 		if (result.status === 'ready') {
 			ready = true;
@@ -211,11 +213,13 @@ async function check(context) {
 	}
 	if (settings.checkQueries) {
 		cancel();
-		const result = await context.analyzeBslLayout({ section: 'queries' });
+		const result = await context.sdbl.packages({
+			include: { layout: true, summary: true }, filter: { hasLayout: true },
+		});
 		cancel();
 		if (result.status === 'ready') {
 			ready = true;
-			checkQueries(result.records, result.uri, settings.minQuerySources, issues, long, cancel);
+			checkQueries(result.packages, result.uri, settings.minQuerySources, issues, long, cancel);
 		}
 	}
 	if (!ready) { return { status: 'skipped' }; }

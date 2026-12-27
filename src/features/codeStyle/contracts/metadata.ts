@@ -2,6 +2,11 @@ import type {
 	MetadataIncomplete, MetadataMember, MetadataMemberResolution, MetadataResult, MetadataSelectedMember,
 	MetadataTypeDescription, MetadataTypedAlternative, MetadataValueType,
 } from '../analysis/metadata/valueTypes';
+export type {
+	MetadataAlternativeKind, MetadataDeclarationKind, MetadataDeclaredType, MetadataIncomplete, MetadataMember,
+	MetadataMemberAlternative, MetadataMemberKind, MetadataMemberResolution, MetadataMemberState,
+	MetadataTypeAlternative, MetadataTypeDeclaration, MetadataTypeDescription, MetadataTypeQualifiers, MetadataValueType,
+} from '../analysis/metadata/valueTypes';
 import type { RoleRightsReadResult } from '../core/metadata/roleRights';
 import type { MetadataObjectIdentity, MetadataObjectRef, MetadataProperties, MetadataProvenance } from './targets';
 
@@ -73,7 +78,7 @@ export interface MetadataApi {
 	resolveType(description: MetadataTypeDescription | MetadataTypeAddress | MetadataValueType): Promise<MetadataResolvedTypeResult>;
 	resolveType(type: MetadataValueType, selection: MetadataAlternativeSelection): Promise<MetadataResolvedTypeResult>;
 	resolveMember(type: MetadataValueType, name: string): Promise<MetadataResolvedMemberResult>;
-	/** Для уже известных вариантов. При undefined весь список нужно обработать через resolveMember. */
+	/** При undefined пакет не начат. Вызывающий код сам решает, запрашивать ли поля отдельно. */
 	resolveMembers?(items: readonly { readonly type: MetadataValueType; readonly name: string }[]):
 		readonly Promise<MetadataResolvedMemberResult>[] | undefined;
 	properties(object: MetadataObjectRef, selection?: MetadataPropertiesSelection): Promise<MetadataPropertiesReadResult>;
