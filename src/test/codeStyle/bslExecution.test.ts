@@ -1,5 +1,10 @@
 import * as hostCache from '../../features/codeStyle/cache/hostCache';
 import { callbackEngine } from './callbackEngine';
+import * as exportsSelection from '../../features/codeStyle/ruleApi/bslExportsSelection';
+import * as exportsApi from '../../features/codeStyle/ruleApi/targetBslExports';
+import * as prospectiveScope from '../../features/codeStyle/analysis/bsl/prospectiveCallScope';
+import * as providerMethodCache from '../../features/codeStyle/analysis/bsl/providerMethodCache';
+import * as localValueFacts from '../../features/codeStyle/analysis/bsl/localValueFacts';
 import * as flowSelection from '../../features/codeStyle/ruleApi/bslFlowSelection';
 import * as flowApi from '../../features/codeStyle/ruleApi/targetBslFlow';
 import * as flowIndexApi from '../../features/codeStyle/analysis/bsl/flowIndex';
@@ -149,8 +154,11 @@ suite('Code Style: общий контекст BSL', () => {
 		targetRunner = await loadSubject<typeof runner>('execution/targetRunner.ts', {
 			'../analysis/bsl/callFacts': { ...callFacts,
 				callFacts: (...args: Parameters<typeof callFacts.callFacts>) => { callBuilds++; return callFacts.callFacts(...args); },
-				commonMethodIndex: (...args: Parameters<typeof callFacts.commonMethodIndex>) => { exportBuilds++; return callFacts.commonMethodIndex(...args); },
+				commonMethodSnapshot: (...args: Parameters<typeof callFacts.commonMethodSnapshot>) => { exportBuilds++; return callFacts.commonMethodSnapshot(...args); },
 			}, '../analysis/forms/callArguments': callArguments,
+			'../ruleApi/bslExportsSelection': exportsSelection, '../ruleApi/targetBslExports': exportsApi,
+			'../analysis/bsl/prospectiveCallScope': prospectiveScope, '../analysis/bsl/providerMethodCache': providerMethodCache,
+			'../analysis/bsl/localValueFacts': localValueFacts,
 			'../analysis/bsl/assignmentFacts': assignmentFacts,
 			'../ruleApi/bslFlowSelection': flowSelection, '../ruleApi/targetBslFlow': flowApi, '../analysis/bsl/flowIndex': flowIndexApi,
 			'../ruleApi/targetBslCalls': callsApi, '../ruleApi/bslCallsSelection': callsSelection,
