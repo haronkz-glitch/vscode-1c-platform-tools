@@ -23,8 +23,10 @@ export function prospectiveCallScope(flow: FlowIndex, check: () => void, caller:
 		check();
 		if (t.kind === 'preprocessor') { mask = track(t); }
 		masks[i] = mask;
-		if (t.kind === 'word' && /^(?:выполнить|execute|вычислить|eval)$/iu.test(t.text) &&
-			ts[i+1]?.text === '(' && ts[i-1]?.text !== '.') { dynamic.add(flow.owners[flow.bodyByToken[i]]); }
+		if (t.kind === 'word' && ts[i-1]?.text !== '.' && (/^(?:выполнить|execute)$/iu.test(t.text) ||
+			ts[i+1]?.text === '(' && /^(?:вычислить|eval)$/iu.test(t.text))) {
+			dynamic.add(flow.owners[flow.bodyByToken[i]]);
+		}
 		if (!flow.owners[flow.bodyByToken[i]] && identifier(t) && ts[i+1]?.text === '=' &&
 			(statementBoundary(ts[i-1]) || ts[i-1]?.keyword === 'endfunction' || ts[i-1]?.keyword === 'endprocedure' ||
 				ts[i-1]?.text === ':' && identifier(ts[i-2]) && ts[i-3]?.text === '~')) { writes.add(t.text.toLowerCase()); }
@@ -58,4 +60,3 @@ export function prospectiveCallScope(flow: FlowIndex, check: () => void, caller:
 			mask:masks[i], method:scope?.method};
 	};
 }
-

@@ -407,10 +407,15 @@ export function flowBindings(model: import('./types').BslModel, check:()=>void) 
 	const scopes = new Map<string,NamingScope>();
 	let root: NamingScope | undefined;
 	scanAssignments({status:'ready',model},check,{names:false,rhs:false},undefined,(s,m) => { scopes.set(s.key,s); root = m; });
-	return (scopeKey:string | undefined, token:Pick<BslToken, 'text'>): 'local'|'module'|'parameter'|'none'|'unknown' => {
+	const resolve = (scopeKey:string | undefined, token:Pick<BslToken, 'text'>): 'local'|'module'|'parameter'|'none'|'unknown' => {
 		const scope = scopeKey === undefined ? root : scopes.get(scopeKey);
 		if (!scope || !root) { return 'unknown'; }
 		const {kind} = binding({scope, token},root);
 		return kind === 'local-variable' ? 'local' : kind === 'module-variable' ? 'module' : kind;
 	};
+	const plainMethod = (key: string) => {
+		const scope = scopes.get(key);
+		return !!scope && scope.baseDepth === 0 && !scope.intercepted;
+	};
+	return { binding: resolve, plainMethod };
 }

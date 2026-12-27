@@ -204,22 +204,12 @@ export function createLocalValueFacts(ix: FlowIndex, implicitLocal: boolean, che
 	const { ts, pos, byBody, branches } = ix, syntax = localSyntax(ix, check);
 	const methods = new Map<string, ReturnType<typeof buildMethod>>();
 	let queryAliases: Promise<ReturnType<typeof querySchemas>> | undefined;
-	// A conditional surrounding the method is not represented as an ordinary body entry.
-	const covered = new Set<number>(); let conditionalDepth = 0;
-	for (const [at, token] of ts.entries()) {
-		check();
-		if (token.kind === 'preprocessor') {
-			const directive = /^#\s*(\p{L}+)/u.exec(token.text.toLowerCase())?.[1];
-			if (directive === 'if' || directive === 'если') { conditionalDepth++; }
-			else if (directive === 'endif' || directive === 'конецесли') { conditionalDepth--; }
-		} else if (conditionalDepth && (token.keyword === 'procedure' || token.keyword === 'function')) { covered.add(at); }
-	}
 
 	function buildMethod(method: Method) {
 		const key = methodKey(method), positions = new Map<string, number[]>(), paths = new Map<number, Observation>();
 		const countReads = new Set<number>();
 		const header = pos.get(method.headerStart)!;
-		let unsafe = covered.has(header) || ts[header - 1]?.keyword === 'async';
+		let unsafe = !ix.plainMethod(key) || ts[header - 1]?.keyword === 'async';
 		for (let i = pos.get(method.headerEnd)! + 1; i < pos.get(method.boundary)!; i++) {
 			check(); const token = ts[i];
 			if (token.kind === 'preprocessor' || token.kind === 'annotation') { unsafe = true; }

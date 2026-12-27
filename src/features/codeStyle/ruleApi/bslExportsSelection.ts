@@ -1,11 +1,11 @@
 import type { BslExportsSelection, BslExportSite } from '../contracts/bslExports';
+import { objectMap } from '../analysis/forms/selection';
 
 type Request = BslExportsSelection['requests'][number];
 const fail = (): never => { throw new TypeError('Некорректная выборка analyzeBslExports.'); };
 function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
-	if (value === null || typeof value !== 'object' || Array.isArray(value) ||
-		Object.keys(value).some(key => !keys.includes(key))) { fail(); }
-	return value as Record<string, unknown>;
+	if (!objectMap(value) || Reflect.ownKeys(value).some(key => typeof key !== 'string' || !keys.includes(key))) { return fail(); }
+	return value;
 }
 function name(value: unknown): string {
 	return typeof value === 'string' && /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u.test(value) ? value : fail();

@@ -110,7 +110,8 @@ export async function projectBslExports(selection: BslExportsSelection, scope: R
 		check();
 		const defs = provider?.index?.methods.get(methodName.toLowerCase());
 		const def = defs?.length === 1 ? defs[0] : undefined;
-		const state: BslExportState = !provider?.index?.complete || defs && (!def || def.conditional || def.asynchronous || !def.signature) ? 'unknown' :
+		const state: BslExportState = !provider?.index?.complete || defs && (!def || def.conditional || def.asynchronous ||
+			def.prospectiveSide === 'unknown' || !def.signature) ? 'unknown' :
 			def?.exported ? 'present' : 'missing';
 		const declaration = state === 'present' && def?.signature ? {
 			name:def.name, ...def.signature, parameters:def.parameters?.(),

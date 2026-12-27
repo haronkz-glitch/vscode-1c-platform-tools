@@ -153,9 +153,21 @@ async function messageCandidates(context, settings, model) {
 		if (settings.checkGlobalMessage) { localNames.add(name); }
 	}
 	/** @type {MessageCandidate[]} */ const found = [];
+	const client = 1, server = 2, both = client | server;
+	const trackBranch = context.createBranchTracker(both, name => {
+		if (/^(?:тонкийклиент|thinclient|вебклиент|webclient|мобильныйклиент|mobileclient|мобильноеприложениеклиент|mobileappclient)$/u.test(name)) {
+			return [client, both];
+		}
+		if (/^(?:мобильноеприложениесервер|mobileappserver|мобильныйавтономныйсервер|mobilestandaloneserver)$/u.test(name)) {
+			return [server, both];
+		}
+		if (/^(?:внешнеесоединение|externalconnection)$/u.test(name)) { return [0, both]; }
+	});
+	let branch = both;
 	let routine;
 	for (const [index,token] of tokens.entries()) {
 		context.checkCancellation();
+		if (token.kind === 'preprocessor') { branch = trackBranch(token); continue; }
 		if (routines.has(token)) { routine = routines.get(token); continue; }
 		if (token === routine?.boundary) { routine = undefined; continue; }
 		if (routine?.excluded) { continue; }
@@ -163,11 +175,15 @@ async function messageCandidates(context, settings, model) {
 		if (!replacement) { continue; }
 		const name = token.text.toLowerCase(), originalName = name === 'сообщитьпользователю' ? sharedModule :
 			name === 'сообщить' || name === 'message' ? token.text : undefined;
-		found.push({ key:'message:'+index, location:{uri,range:token.range}, replacement, originalName, receivers:routine?.receivers ?? defaults });
+		const receivers = (routine?.receivers ?? defaults).filter(name => branch & (name === clientModule ? client : server));
+		if (receivers.length) {
+			found.push({ key:'message:'+index, location:{uri,range:token.range}, replacement, originalName, receivers });
+		}
 	}
 	// Only message candidates need this early narrowing. The SDK consumes the same
 	// cached caller flags to establish actual side availability at each position.
 	if (found.length && module.kind === 'common') {
+		context.checkCancellation();
 		const flags = await context.readCommonModuleFlags();
 		context.checkCancellation();
 		const clientPossible = flags?.clientManagedApplication !== false || flags.clientOrdinaryApplication !== false;
@@ -305,7 +321,8 @@ const arities = /** @type {const} */ ({
 function compatible(record,name) {
 	const signature = arities[/** @type {keyof typeof arities} */(name)], d = record?.declaration;
 	if (!signature || record?.state !== 'present' || !d || d.kind !== signature[0] ||
-		d.requiredParameterCount !== signature[1] || d.parameterCount !== signature[2] || d.parameters?.length !== signature[2]) { return false; }
+		d.requiredParameterCount !== signature[1] || d.parameterCount !== signature[2] || d.parameters?.length !== signature[2] ||
+		d.parameters.some((parameter, index) => index < signature[1] && parameter.defaultValue !== undefined)) { return false; }
 	if (name === messageMethod) {
 		const [, key, field, path, refusal] = d.parameters;
 		return key.defaultValue?.kind === 'undefined' && field.defaultValue?.kind === 'string' && field.defaultValue.value === '' &&
