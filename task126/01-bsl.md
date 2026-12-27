@@ -33,6 +33,10 @@ readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
 
 Сохранить границы `buildStatementLayout`. В выдачу входят обычные операторы методов, включая `Возврат` и последний оператор перед `Иначе` без разделителя. Заголовки, конструкции управления, объявления `Перем` и инициализация модуля вне методов не входят. У пустого корректного метода `valid:true`, у отброшенного из-за неоднозначной границы — `false`. `jumps` отмечает метки и переходы, `unsafe` дополнительно учитывает условные директивы. При `valid:false` флаги `unsafe` и `jumps` могут описывать только просмотренное начало. Не применять отсев Flow по `unsafe` или `jumps`. Использовать существующий общий индекс с `blocks`, `queries` и Flow, не запускать сами эти выборки.
 
+### Отмена чтения и общий индекс
+
+В `ruleApi/targetBslLayout.ts` слоты `prepared`, `blocks` и `queries` сейчас удерживают в том числе отклонённые обещания. Вынести предикат `retryCancelled` из `targetRunner.ts` в `core/sourceError.ts` и использовать в обоих местах. При первой установке каждого обещания добавить обработчик отказа. Если причина — `SourceDataError` с `code:'cancelled'` и слот всё ещё содержит именно это обещание, очистить только этот слот. Исходный отказ передать потребителю. Повтор возможен при следующем запросе. Не сбрасывать успешную подготовку, готовые секции, индекс или результаты других ошибок. Отмена всей цели по-прежнему прекращает работу.
+
 ### Как совместить выборки
 
 `layout({section:'methods'})` даёт исходные области и комментарий. `names({section:'methods'})` даёт классификацию области и лексику имени. Сопоставлять `nameRange` и `range` с `bodies[i].name.range` по координатам в одном снимке. Блок `layout({section:'blocks'})` может объединять несколько тел. Для `names({section:'variables',names,rhs})` сохранить отдельные `declarations` и `assignments`.
@@ -45,7 +49,7 @@ readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
 
 В `contracts/bslCalls.ts`, `ruleApi/bslCallsSelection.ts`, `ruleApi/targetBslCalls.ts` и `execution/targetRunner.ts` разделить два множества. Сохранить приоритеты #124 у `unsupportedSource` вне BSL и форм, `worker-required` и `not-applicable` для неприменимого варианта.
 
-**`bsl.callSites(options?: BslCallSitesSelection): Promise<BslCallSitesResult>`.** Цель `bsl`, включая модуль формы. Для цели `form` — `not-applicable`. Вместо `BslCallSyntaxSelection` оставить в новом типе единственное поле `readonly filter?: {readonly calleeNames: readonly string[]}`. Результат `BslCallSyntaxResult` назвать `BslCallSitesResult`, сохранить все поля `BslCallSyntax`. Вынести `normalizeBslCallSitesSelection`.
+**`bsl.callSites(options?: BslCallSitesSelection): Promise<BslCallSitesResult>`.** Цель `bsl`, включая модуль формы. Для цели `form` — `not-applicable`. Вместо `BslCallSyntaxSelection` в новом типе разрешить только `readonly filter?: {readonly calleeNames: readonly string[]}`. Добавить `readonly resolve?:never` для отказа и при передаче прежнего запроса через переменную. Проверку фактического присутствия снятого ключа, даже со значением `undefined`, выполняет нормализатор. Результат `BslCallSyntaxResult` назвать `BslCallSitesResult`, сохранить все поля `BslCallSyntax`. Вынести `normalizeBslCallSitesSelection`.
 
 | Запрос | Результат |
 | --- | --- |
@@ -62,6 +66,18 @@ readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
 
 - `BslLocalCallsSelection` с `resolve:'none'` — без разрешения маршрута. Допустимы `argumentIndexes` и `filter` по `callerMethods`, `calleeNames`, `receiverNames`, `callerSides`, `loopKinds`. Исключить через `?:never` поля `transfers` и `calleeKinds` в фильтре, `providerExports` и `includeSimpleConditionalExports` в запросе.
 - `BslDirectCallsSelection` с `resolve:'direct'` — прежние поля целиком, включая четыре перечисленных дополнения. Сохранить адресное разрешение и зависимости. В `bsl.flow({section:'calls',calls:…})` разрешён только этот тип. У `analyzeForm` секция `callArguments` сохраняет свой `FormCallFilter`.
+
+В `BslFlowSelection` и SDK для `section:'calls'` сохранить `calls.resolve:'direct'`, флаги исключений и `assignmentRun.minLength` при наличии `assignmentRun`. Типизировать разрешённые сочетания полей тремя ветвями, исключив недопустимые поля через `?:never`.
+
+| `assignmentRun` | `calls.argumentIndexes` |
+| --- | --- |
+| Нет или только `minLength` | Необязателен |
+| Есть `referenceArgumentIndex` без `literalStringArgumentIndex` и `minDistinctLiteralValues` | Обязателен |
+| Есть `literalStringArgumentIndex`, дополнительно возможны `referenceArgumentIndex` и `minDistinctLiteralValues` | Обязателен |
+
+В `ruleApi/bslFlowSelection.ts` оставить проверку числовых границ и вхождения каждой запрошенной позиции в `calls.argumentIndexes` до чтений.
+
+В `execution/targetRunner.ts` для `bsl.flow` секции `calls` на цели `form` при `emptyFlow(s)` вернуть `ready` с `uri:targetUri` и `sourceVersion` самой формы, `records:[]`, `providers:[]` и `complete:true`. Это пустой отбор до обращения к модулю. Если модуль анализировался для этой выборки, брать оба значения из `ix.model` в `ruleApi/flowCalls.ts`, в том числе при нуле найденных вызовов. Связывать версию формы с URI её модуля нельзя.
 
 Для `calls` сохранить `normalizeBslCallsSelection` с двумя ветвями и отказом при `resolve:'syntax'`. Пустой список в фильтре даёт пустые результаты, `argumentIndexes:[]` оставляет вызовы с `arguments:[]`, при отсутствии `argumentIndexes` поле `arguments` опускается. `bsl.exports({requests})` оставляет контракт `BslExportsSelection → Promise<BslExportsResult>`. Для проверки видимости или экспорта в заданной позиции использовать `sites[].position` и собственный `sites[].key`. Пустые `requests` не требуют чтения.
 
