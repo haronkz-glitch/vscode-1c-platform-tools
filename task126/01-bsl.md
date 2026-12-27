@@ -1,51 +1,76 @@
-# BSL. Общая структура и выборки для собственных проверок
+# BSL. Операции `ctx.bsl`
 
 [Оглавление](00-index.md) · [SDBL](02-sdbl.md) · [Проверки](04-verification.md)
 
-Пути продукта ниже приведены от `src/features/codeStyle/`. Все контракты относятся к API 3. Сохранить быстрые выборки и скрипты #124. Автор новой проверки выбирает объём данных. Если достаточно сведений о методах или вызовах, получать всю модель в скрипте не требуется.
+## ID-126-01-0001. Модель модуля, разметка и имена
 
-## ID-126-01-0001. Доступ к разобранному модулю
-
-Добавить в `contracts/rule.ts`, `RULE_CONTEXT_METHODS` и автономный `docs/code-style-authoring/code-style.d.ts` два метода.
+В `BslApi` объявить следующие операции, подключить в `execution/targetRunner.ts` и SDK по [00](00-index.md).
 
 ```ts
-analyzeBsl(): Promise<BslAnalysisResult>;
+model(): Promise<BslModelResult>;
 createBranchTracker(
     all: number,
     resolveFlag: (lowerName: string) => readonly [yes: number, no: number] | undefined
 ): (directive: BslToken) => number;
+moduleInfo(): BslModuleInfo;
+readCommonModuleFlags(): Promise<CommonModuleFlags | undefined>;
 ```
 
-Переиспользовать `analysis/bsl/types.ts` со всеми полями `BslAnalysisResult`, `BslModel`, `BslToken`, `BslKeyword`, `BslBodyKind`, `BslBody`. Не дублировать эти типы внутри продукта. Во внешних декларациях описать весь доступный граф readonly, без импортов из проекта. Для `ready` выдавать `model` с `uri`, `sourceVersion`, `text`, `lines`, `nonBlankPrefix`, `tokens`, `codeTokens` и `bodies`. Для `skipped` сохранить исходную причину `incomplete`, `ambiguous-structure` или `unsupported-preprocessor`.
+В `contracts/bslLayout.ts` определить `BslModelResult`. Ветвь `ready` содержит `status`, `uri`, `sourceVersion`, `text`, `lines`, `nonBlankPrefix`, `tokens`, `codeTokens` и `bodies` из `BslModel`. Использовать `BslToken`, `BslKeyword`, `BslBodyKind`, `BslBody` из `analysis/bsl/types.ts` и действующего контракта разметки. Ветвь `skipped` сохраняет причину `incomplete`, `ambiguous-structure` или `unsupported-preprocessor`.
 
-В `execution/targetRunner.ts` пропустить запрос каждой проверки через `trackAnalysis` и `assertActive` до и после ожидания. Для неподходящего источника — `unsupportedSource`. При `args.length !== 0` отклонить Promise с `TypeError` до `getBslAnalysis()`. Вернуть существующий результат `getBslAnalysis()`. Повторные запросы и вызовы из Layout, Flow, Names, Calls и запросов SDBL должны использовать тот же снимок. Сохранить учёт `target` у каждого потребителя, повтор после отменённого чтения, один успешный разбор и отсутствие изменений в IPC. Структура сама по себе не требует `flowIndex`, поиска вызовов, SDBL или метаданных.
+Для `model()` при лишних аргументах отклонить обещание с `TypeError` до чтения. Использовать `trackAnalysis` и `assertActive` до и после ожидания, `unsupportedSource` вне `bsl`. Формировать ответ из `getBslAnalysis()`, общего с выборками и SDBL. Учитывать `target` у каждого потребителя. Сохранить повтор после отменённого чтения. Сам запрос не строит индекс операторов, Flow, места вызовов или SDBL, не запрашивает метаданные. `moduleInfo` и `readCommonModuleFlags` сохраняют действующую реализацию и область действия.
 
 Следовать [#11, правила тел и границ](../task11/02-bsl-analysis.md). Выдавать все распознанные тела в исходном порядке, включая пустые, однострочные и смешанные. Сохранить `parentIndex`, `constructIndex`, `inlineStart`, `inlineEnd`. Имя метода, начало и конец заголовка, граница тела должны ссылаться на те же токены, что элементы общей модели. Отбор `bodySpacing` для пустых строк оставить прежним.
 
 **Пример независимого правила.** Для `Если А Тогда Действие(); Иначе Б(); КонецЕсли;` в методе найти тело `kind === 'else' && inlineStart` и выделить `headerStart.range` слова `Иначе`. Для варианта с `Б();` на следующей строке и для пустого `Иначе` этот критерий ложен, сами ветви доступны.
 
-## ID-126-01-0002. Директивы и вызовы без списка имён
+### Границы обычных операторов
+
+Добавить `bsl.layout({section:'statements'})` в `contracts/bslLayout.ts` и `ruleApi/targetBslLayout.ts`, включая `normalizeBslLayoutSelection` и ветвь `collect`. В `BslLayoutResult<'statements'>` дополнить обычный `ready` полем `methods` только для этой секции. Один раз по запросу получить из `indexFor(model)` и сохранить в `lightweight` замороженные данные.
+
+- `records: readonly BslStatement[]` в порядке `index.statements`. Из каждой записи явно взять только `from`, `end`, `bodyId`, `ordinal`, `segment` (числа) и `methodKey` (строка). Поля readonly. `codeTokens.slice(from, end)` даёт оператор без завершающей точки с запятой. `bodyId` — индекс непосредственного тела в `bodies`. `ordinal` идёт от нуля внутри тела с пропусками на дочерние конструкции. `segment` идёт от нуля внутри метода и меняется на условной директиве.
+- `methods: readonly BslStatementMethod[]` в порядке `bodies`, только процедуры и функции. Поля readonly — `bodyId: number` для самого метода, `methodKey: string` по существующей `methodKey(body)` из `flowIndex.ts`, `valid`, `unsafe`, `jumps` — результаты `has(methodKey)` у одноимённых наборов индекса. Вынести функцию ключа в `statementLayout.ts` и использовать в обоих местах. Для остальных внутренних потребителей сохранить её реэкспорт из `flowIndex.ts`. Ключи относятся к одному снимку.
+
+Сохранить границы `buildStatementLayout`. В выдачу входят обычные операторы методов, включая `Возврат` и последний оператор перед `Иначе` без разделителя. Заголовки, конструкции управления, объявления `Перем` и инициализация модуля вне методов не входят. У пустого корректного метода `valid:true`, у отброшенного из-за неоднозначной границы — `false`. `jumps` отмечает метки и переходы, `unsafe` дополнительно учитывает условные директивы. При `valid:false` флаги `unsafe` и `jumps` могут описывать только просмотренное начало. Не применять отсев Flow по `unsafe` или `jumps`. Использовать существующий общий индекс с `blocks`, `queries` и Flow, не запускать сами эти выборки.
+
+### Как совместить выборки
+
+`layout({section:'methods'})` даёт исходные области и комментарий. `names({section:'methods'})` даёт классификацию области и лексику имени. Сопоставлять `nameRange` и `range` с `bodies[i].name.range` по координатам в одном снимке. Блок `layout({section:'blocks'})` может объединять несколько тел. Для `names({section:'variables',names,rhs})` сохранить отдельные `declarations` и `assignments`.
+
+В `contracts/bslNames.ts`, `contracts/bslFlow.ts` и `BslApi` дать такой же вывод результата по литералу `section`, как у `layout`. Для каждого литерала сузить и `ready`, и `skipped.section`. Для `memberAccesses` дополнительно учитывать `select` по п. 0003. После точных перегрузок сохранить общую для переменной-объединения. В `FlowCall` и связанных объявлениях сделать вложенные `kind` и `value` у `literal` и `defaultValue` readonly, как в возвращаемых объектах. Отборы остальных секций #124 не меняются.
+
+## ID-126-01-0002. Директивы и вызовы
 
 Подключить существующую фабрику из `analysis/bsl/branchTracker.ts`. Сохранить [#39, контракт масок](../task39/04-bsl.md). Биты и интерпретацию имён задаёт скрипт. Общей остаётся лексика директивы, у каждого вызова фабрики собственные стек и активная маска. Пропускать через обработчик все токены `preprocessor` по порядку, включая переходы между ветвями. Возврат `undefined` у обработчика флага оставляет обе возможности. Это оценка возможных контекстов, без обещания точного результата компиляции.
 
-В `contracts/bslCalls.ts` для `BslCallSyntaxSelection` изменить только обязательность `filter`. Синхронизировать `ruleApi/bslCallsSelection.ts`, `targetBslCalls.ts`, `targetRunner.ts` и декларации.
+В `contracts/bslCalls.ts`, `ruleApi/bslCallsSelection.ts`, `ruleApi/targetBslCalls.ts` и `execution/targetRunner.ts` разделить два множества. Сохранить приоритеты #124 у `unsupportedSource` вне BSL и форм, `worker-required` и `not-applicable` для неприменимого варианта.
 
-| `analyzeBslCalls` с `resolve: 'syntax'` | Результат |
+**`bsl.callSites(options?: BslCallSitesSelection): Promise<BslCallSitesResult>`.** Цель `bsl`, включая модуль формы. Для цели `form` — `not-applicable`. Вместо `BslCallSyntaxSelection` оставить в новом типе единственное поле `readonly filter?: {readonly calleeNames: readonly string[]}`. Результат `BslCallSyntaxResult` назвать `BslCallSitesResult`, сохранить все поля `BslCallSyntax`. Вынести `normalizeBslCallSitesSelection`.
+
+| Запрос | Результат |
 | --- | --- |
-| поле `filter` отсутствует | Все распознанные `global`, `qualified` и `constructor` в порядке исходника, включая места вне методов и `Новый Имя` без скобок |
-| `filter: {calleeNames: ['X', 'x']}` | Прежний нечувствительный к регистру отбор, без дубликатов из-за повторённого имени |
-| `filter: {calleeNames: []}` | Прежний пустой ответ до чтения модуля |
-| `filter: {}`, явно переданный `undefined`, посторонние поля, неверные типы | Ошибка аргументов до чтения |
+| Без параметра либо `{}` | Все распознанные `global`, `qualified`, `constructor`, включая код вне методов и `Новый Имя` без скобок |
+| `{filter:{calleeNames:['X','x']}}` | Отбор без учёта регистра и повторов |
+| `{filter:{calleeNames:[]}}` | Пустые `records` до чтения модуля |
+| `filter:{}`, `filter:undefined`, `resolve`, лишние ключи, лишние аргументы, неверные типы | `TypeError` до чтения |
 
-Использовать один индекс `callSyntax`. Для полной выборки взять ссылки из его групп, упорядочить отдельный список по `index` без нового индекса. Принимать ровно то, что уже распознаёт `callSyntax`. Не менять узкую выборку, не сканировать токены второй раз, не сортировать группы на месте. `index` — позиция в `model.codeTokens`. Сохранить `worker-required` и `not-applicable`, прежние отборы `none/direct`, запрет `syntax` во вложенных запросах Flow и формы. Для разрешения синтаксических мест не читать модули поставщиков и метаданные.
+Отсутствующий параметр и `callSites(undefined)` равнозначны. В `projectCallSyntax` использовать один индекс `callSyntax`. Для полной выдачи собрать ссылки из всех групп в отдельный список и отсортировать по `index`, не изменяя исходные группы. Для узкой брать только нужные группы. `index` — позиция в `codeTokens`. Не сканировать повторно токены, не читать поставщиков или метаданные.
 
 **Пример независимого правила.** Пройти `codeTokens` один раз, сопоставляя `index` синтаксической позиции и текущую маску. Для демонстрации двух взаимоисключающих сред установить `all = 3`, `вебклиент → [1, 2]` и `тонкийклиент → [2, 1]`. Одинаковый `Новый МойКласс` внутри двух отдельных `#Если` даст маски 1 и 2. Правило для веб-клиента выбирает только первое место. Массивы `branchContexts` и `possibleSides` остаются полезными для штатных проверок БСП и не ограничивают такую интерпретацию.
 
+**`bsl.calls(selection: BslCallsSelection): Promise<BslCallsResult>`.** Вызовы внутри методов. Для модуля формы запрашивать от цели `form`, на самой цели `bsl` такого модуля результат `not-applicable`. Сохранить `projectBslCalls`, `complete`, сведения об аргументах и циклах. Разделить `BslCallsSelection` на объединение.
+
+- `BslLocalCallsSelection` с `resolve:'none'` — без разрешения маршрута. Допустимы `argumentIndexes` и `filter` по `callerMethods`, `calleeNames`, `receiverNames`, `callerSides`, `loopKinds`. Исключить через `?:never` поля `transfers` и `calleeKinds` в фильтре, `providerExports` и `includeSimpleConditionalExports` в запросе.
+- `BslDirectCallsSelection` с `resolve:'direct'` — прежние поля целиком, включая четыре перечисленных дополнения. Сохранить адресное разрешение и зависимости. В `bsl.flow({section:'calls',calls:…})` разрешён только этот тип. У `analyzeForm` секция `callArguments` сохраняет свой `FormCallFilter`.
+
+Для `calls` сохранить `normalizeBslCallsSelection` с двумя ветвями и отказом при `resolve:'syntax'`. Пустой список в фильтре даёт пустые результаты, `argumentIndexes:[]` оставляет вызовы с `arguments:[]`, при отсутствии `argumentIndexes` поле `arguments` опускается. `bsl.exports({requests})` оставляет контракт `BslExportsSelection → Promise<BslExportsResult>`. Для проверки видимости или экспорта в заданной позиции использовать `sites[].position` и собственный `sites[].key`. Пустые `requests` не требуют чтения.
+
 ## ID-126-01-0003. Обращения к полям до применения критерия #25
 
-У `analyzeBslFlow({ section: 'memberAccesses' })` оставить подтверждённые обращения по ссылке с прежней полнотой, позициями и различием чтения и записи. Ввести точную дополнительную выборку `{ section: 'memberAccesses', select: 'alternatives' }`. Новое значение отличать по полю `select` в готовом результате. Добавить отдельную перегрузку до узкой, обновить объединения входа и результата в `contracts/bslFlow.ts`, типы `RuleContext`, авторский SDK, `ruleApi/bslFlowSelection.ts`, `ruleApi/targetBslFlow.ts` и `execution/targetRunner.ts`. Не принимать иные значения и лишние ключи. Сохранить условия применимости и `skipped`.
+У `bsl.flow({section:'memberAccesses', select})` обязателен выбор. В `contracts/bslFlow.ts`, `ruleApi/bslFlowSelection.ts`, `ruleApi/targetBslFlow.ts`, `execution/targetRunner.ts` и SDK добавить два варианта входа и соответствующие перегрузки. В `ready` вернуть то же значение `select`. Отсутствие выбора, иные значения и лишние ключи дают `TypeError` до чтения. Условия применимости и `skipped` прежние.
 
-`BslMemberAccess`, `FlowReady`, `BslFlowSkipped` и типы метаданных использовать из действующих контрактов. Включить `BslMemberAlternativesReady` в `BslFlowResult`. Для выбора с `select` в перегрузке возвращать `Promise<BslMemberAlternativesResult>`, без него — прежний `Promise<BslMemberAccessesResult>`.
+- `'referenceAttributes'` → `Promise<BslMemberAccessesResult>`. В `MemberAccessesReady` добавить `readonly select:'referenceAttributes'`. Сохранить подтверждённые обращения по ссылке с прежней полнотой, позициями и различием чтения и записи.
+- `'alternatives'` → `Promise<BslMemberAlternativesResult>`. Включить `BslMemberAlternativesReady` в `BslFlowResult`. Типы `BslMemberAccess`, `FlowReady`, `BslFlowSkipped` и метаданных оставить существующими.
 
 ```ts
 export interface BslReceiverAlternative {
