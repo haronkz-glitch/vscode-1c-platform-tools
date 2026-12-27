@@ -56,6 +56,8 @@ async function bundle(dir, mode, laneBench = false) {
 	const out = path.join(dir, 'out');
 	const assets = path.join(out, 'codeStyle/sdbl');
 	fs.mkdirSync(assets, { recursive: true });
+	fs.cpSync(path.join(path.dirname(require.resolve('az/package.json')), 'dicts'),
+		path.join(out, 'codeStyle/morphology/dicts'), { recursive: true });
 	for (const file of [require.resolve('web-tree-sitter/web-tree-sitter.wasm'),
 		path.join(root, 'src/features/codeStyle/analysis/sdbl/grammar/tree-sitter-sdbl.wasm')]) {
 		assert(WebAssembly.validate(fs.readFileSync(file)), file);
@@ -93,6 +95,11 @@ async function bundle(dir, mode, laneBench = false) {
 async function main({ config, mode, dir, worktree, workers, javaLanes }) {
 	assert.equal(process.cwd(), root, 'Run from the checkout root');
 	const cfg = JSON.parse(read(config));
+	const baseline = cfg.suite === 'bsl125' && require('../../../../docs/code-style-issue-126-measurements.json');
+	if (baseline) {
+		assert(['simple', 'pair'].includes(mode) && !javaLanes && !cfg.exports74 && workers === 4);
+		assert(mode !== 'pair' || cfg.hot === true, 'Set hot: true to capture both passes');
+	}
 	if (javaLanes) { assert(!cfg.hot && !cfg.exports74, 'A6 requires a cold configuration, without hot or exports74'); }
 	assert(mode !== 'pair' || !cfg.exports74, 'Pair uses independent checksums');
 	assert(mode !== 'compare' || cfg.hot === true, 'Compare requires a full warm-up');
@@ -106,10 +113,11 @@ async function main({ config, mode, dir, worktree, workers, javaLanes }) {
 	}
 	assert(/^[a-z0-9_-]+$/i.test(cfg.id ?? ''), 'Use an anonymous corpus id');
 	const real = path.join(fs.realpathSync(path.dirname(dir)), path.basename(dir));
-	assert(outside(root, real) && outside(cfg.project, real) && !fs.existsSync(dir), 'Expected a new directory outside checkout and project');
+	const allowed = baseline ? !outside(root, real) && !outside(path.join(root, 'build'), real) : outside(root, real);
+	assert(allowed && outside(cfg.project, real) && !fs.existsSync(dir), 'Expected a new output directory outside the corpus');
 	assert.equal(analysisFingerprint(), worktree, 'Analysis source fingerprint differs');
 	const rules = fs.readdirSync(cfg.rules).filter(f => f.endsWith('.js')).sort();
-	assert.equal(rules.length, 15);
+	assert.equal(rules.length, baseline ? 30 : 15);
 	const hashes = rules.map(file => sha(fs.readFileSync(path.join(cfg.rules, file))));
 	assert(fs.statSync(cfg.code).isFile(), 'VS Code executable required');
 	const java = execFileSync(cfg.java, ['--version'], { encoding: 'utf8' }).split(/\r?\n/)[0];
@@ -118,13 +126,19 @@ async function main({ config, mode, dir, worktree, workers, javaLanes }) {
 	const meta = {
 		format: mode === 'simple' ? 1 : 2, mode, hot: mode !== 'pair' && !!cfg.hot, corpus: cfg.id, revision: git('rev-parse', 'HEAD'),
 		...(mode === 'pair' && { productRevision: git('log', '-1', '--format=%H', '--', ...inputs) }),
-		worktreeSha256: worktree, ...(javaLanes && { javaLanes, jarSha256: sha(fs.readFileSync(cfg.jar)) }),
+		worktreeSha256: worktree, ...(javaLanes && { javaLanes }),
+		...((javaLanes || baseline) && { jarSha256: sha(fs.readFileSync(cfg.jar)) }),
 		bench: sha(JSON.stringify(fs.readdirSync(__dirname).filter(f => f.endsWith('.cjs') || f.endsWith('.ps1')).sort()
 			.map(f => [f, sha(fs.readFileSync(path.join(__dirname, f)))]))),
 		rulesSha256: sha(JSON.stringify(hashes)), date: new Date().toISOString(),
 		environment: { platform: os.platform(), release: os.release(), cpu: os.cpus()[0].model, threads: os.cpus().length, availableThreads: os.availableParallelism(),
 			ram: os.totalmem(), java, sparrow, node: process.version, esbuild: require('esbuild').version }
 	};
+	if (baseline) {
+		assert.equal(meta.jarSha256, baseline.jarSha256);
+		assert.equal(meta.rulesSha256, baseline.profiles.find(p => p.task === 126).rulesSha256);
+		Object.assign(meta, { suite: cfg.suite, heapFlags: baseline.heapFlags, sampleMs: baseline.sampleMs });
+	}
 	fs.mkdirSync(dir);
 	const { worker, host, dispatcher } = await bundle(dir, mode, !!javaLanes);
 	if (mode !== 'simple' || javaLanes) { meta.bundleSha256 = sha(JSON.stringify([worker, host, dispatcher].map(file => sha(read(file))))); }
@@ -144,11 +158,13 @@ async function main({ config, mode, dir, worktree, workers, javaLanes }) {
 	const sampling = javaLanes && require('./laneProbe.cjs').startSampling(dir);
 	try { await runTests({ vscodeExecutablePath: cfg.code, extensionDevelopmentPath: dir, extensionTestsPath: host,
 		launchArgs: [cfg.project, '--disable-workspace-trust', '--disable-updates', '--skip-welcome', '--disable-extensions',
+			...(baseline ? ['--js-flags=' + meta.heapFlags] : []),
 			'--extensions-dir=' + path.join(dir, 'extensions'), '--user-data-dir=' + profile],
 		extensionTestsEnv: { ...(javaLanes && { PROFILE_JAVA_LANES: String(javaLanes) }), PROFILE_DIR: dir, PROFILE_CONFIG: JSON.stringify({ cfg, rules, meta, worker, dispatcher, root, workers }) } }); } finally { if (sampling) { await sampling(); } }
 	assert.equal(git('rev-parse', 'HEAD'), meta.revision, 'HEAD changed during measurement');
 	assert.equal(analysisFingerprint(), worktree, 'Analysis sources changed during measurement');
 	if (mode === 'pair') { require('./pairReport.cjs').report(dir); }
+	else if (baseline) { assert(fs.existsSync(path.join(dir, 'profile.json')), 'Missing measured passes'); }
 	else {
 		if (javaLanes) { require('./laneProbe.cjs').attachStats(dir, javaLanes); }
 		summarize(dir);

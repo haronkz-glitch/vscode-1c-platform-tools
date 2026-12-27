@@ -38,6 +38,10 @@ module.exports = {
 		before('} catch (error) {\n\t\t\tfor (const pending', "P.resume(transport, 'batchDelivered');");
 	},
 	'core/requests/metadataMemberTransport': ({ replace }) => {
+		replace('return source(id, request);', `const transport = source(id, request);
+			const value = await transport;
+			P.resume(transport, request.kind);
+			return value;`);
 		for (const args of ['full ? { ...request, knownNames: true } : request', '{ ...request, ...delta }']) {
 			replace('const result = await send(' + args + ');',
 				'const transport = send(' + args + "); const result = await transport; P.resume(transport, 'members');");
@@ -76,6 +80,13 @@ module.exports = {
 		before('const child = spawn(runtime.java', "const profileSpawn = P.time();");
 		before("let stdout = '', stderr = '';", "P.javaProcess('oneShotSpawn', child, profileSpawn);");
 		before('sub?.dispose();', "P.javaProcess('oneShotClose', child, code);");
+	},
+	'sources/metadata/readLanes': ({ before }) => {
+		before('this.waiting.push(job);', 'job.queuedAt = P.time();');
+		before('let singleton: Result | undefined;', `for (const item of group.length ? group : [job]) {
+			P.span('queue.java.' + item.kind, item.queuedAt);
+		}
+		if (group.length) P.dataStep('schemaBatch', group.length);`);
 	},
 	'../metadata/mdSparrowResident': ({ before, replace }) => {
 		before('this.queue.push(job);', 'P.javaEnqueue(job, this, this.queue.at(-1) ?? this.current);');

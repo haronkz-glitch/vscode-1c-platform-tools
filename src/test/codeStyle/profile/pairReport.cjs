@@ -6,7 +6,7 @@ const { createHash } = require('node:crypto');
 const { gzipSync, gunzipSync } = require('node:zlib');
 const assert = require('node:assert/strict');
 const { correlate, dispatchAnalysis } = require('./dispatchAnalysis.cjs');
-const { merge, sum, overlap } = require('./intervals.cjs');
+const { merge, sum, overlap, stats } = require('./intervals.cjs');
 const { cpuSummary, intersect } = require('./comparison.cjs');
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -26,14 +26,14 @@ function stateCoverage(life, states) {
 	return result;
 }
 
-function cpuProfile(raw, start, end) {
+function cpuProfile(raw, start, end, dataOpen) {
 	const { profile, pair } = raw;
 	const clock = pair.v8Clock;
 	if (!clock || !profile.samples?.length) { return { clock, coverageMs: null, weights: null, functions: null }; }
 	const table = new Map(profile.nodes.map(node => [node.id, node.callFrame]));
 	const parents = new Map();
 	for (const node of profile.nodes) { for (const child of node.children ?? []) { parents.set(child, node.id); } }
-	const weights = {}, functions = new Map(), stackWeights = {};
+	const weights = {}, functions = new Map(), stackWeights = {}, idle = [];
 	const ruleWindows = raw.spans.filter(([name]) => name.startsWith('rule.')).sort((a, b) => a[1] - b[1]);
 	let index = 0;
 	let at = profile.startTime / 1000 + clock.offsetMs;
@@ -64,6 +64,7 @@ function cpuProfile(raw, start, end) {
 			/metadata|dataWorker/.test(file) ? 'metadata' : name === '<unmapped>' && rule ? 'rule.' + rule :
 			/node_modules|node:/.test(file) ? 'library' : 'other';
 		weights[category] = (weights[category] ?? 0) + duration;
+		if (category === 'idle' && dataOpen) { idle.push([Math.max(start, from), Math.min(end, at)]); }
 		const key = [category, file, name, frame.sourceLine ?? frame.lineNumber + 1].join(':');
 		const current = functions.get(key) ?? { category, file, function: name, line: frame.sourceLine ?? null,
 			generatedLine: frame.lineNumber + 1, generatedFile: frame.url, rule: category.startsWith('rule.') ? rule : undefined,
@@ -72,12 +73,13 @@ function cpuProfile(raw, start, end) {
 		functions.set(key, current);
 	}
 	return { clock, coverageMs, weights, stackWeights,
+		idleWithDataOpenMs: dataOpen && overlap(merge(idle), merge(dataOpen)),
 		functions: [...functions.values()].sort((a, b) => b.weightMs - a.weightMs).slice(0, 35) };
 }
 
 function analyze(pass, rawThreads, parameters) {
 	const start = Number(pass.start) / 1e6, end = Number(pass.end) / 1e6;
-	const events = [], rows = [], threads = {}, counters = {};
+	const events = [], rows = [], threads = {}, counters = {}, queues = {};
 	const inPhase = at => at >= start && at <= end;
 	for (const [id, raw] of rawThreads) {
 		const lifeStart = Math.max(start, raw.pair.born);
@@ -93,12 +95,15 @@ function analyze(pass, rawThreads, parameters) {
 			[[task.execute, task.executionExit]] : []);
 		const waiting = [...local.requests.values()].flatMap(request => (request.request?.send ?? null) !== null && request.settle >= request.request.send ?
 			[[request.request.send, request.settle]] : []);
+		const dataOpen = id > 0 ? [...local.requests.values()].flatMap(request =>
+			request.request?.sendDetail === 'data' && request.settle >= request.request.send ? [[request.request.send, request.settle]] : []) : undefined;
 		const accepted = [...local.operations.values()].flatMap(op =>
 			(op.acceptStart ?? null) !== null && op.acceptEnd >= op.acceptStart ? [[op.acceptStart, op.acceptEnd]] : []);
 		const dataRequests = [...local.requests.values()].flatMap(request =>
 			(request.sourceCall ?? null) !== null && request.sourceOutcome >= request.sourceCall ? [[request.sourceCall, request.sourceOutcome]] : []);
 		for (const [name, a, b] of raw.spans) {
 			if (inPhase(a) && inPhase(b) && b >= a) {
+				if (name.startsWith('queue.java.')) { (queues[name] ??= []).push([a, b]); }
 				const aggregate = counters[name] ??= { executions: 0, wallSumMs: 0 };
 				aggregate.executions++;
 				aggregate.wallSumMs += b - a;
@@ -114,7 +119,7 @@ function analyze(pass, rawThreads, parameters) {
 				userMs: undefined, systemMs: undefined,
 				insideSamples: cpuInside(raw.threadCpu?.samples ?? [], lifeStart, end)
 			},
-			...cpuProfile(raw, lifeStart, end),
+			...cpuProfile(raw, lifeStart, end, dataOpen),
 			gcObserved: gc ? sum(intersect(ranges, merge(gc))) : null,
 			stateMs: stateCoverage(ranges[0], [['gc', gc ?? []], ['acceptance', accepted], ['servicingSource', dataRequests],
 				['requestOpen', waiting], ['executionOutsideOpenRequest', executing]])
@@ -132,6 +137,7 @@ function analyze(pass, rawThreads, parameters) {
 	const dispatch = dispatchAnalysis(phaseEvents, { start, end, window: parameters.window }, rawThreads.get(0)?.pair.timeline);
 	const linked = correlate(phaseEvents.filter(([, at]) => at <= end));
 	const known = new Set([-2, -1, 0, ...live.keys()]);
+	if (dispatch.route.resultData?.includes('Worker→Store')) { known.add(-3); }
 	for (const [name, , , id] of phaseEvents) { if (name === 'life.registered') { known.add(id); } }
 	const missingThreads = [...known].filter(id => !rawThreads.has(id));
 	const exits = phaseEvents.filter(([name]) => name === 'life.exit' || name === 'life.disconnected');
@@ -140,8 +146,9 @@ function analyze(pass, rawThreads, parameters) {
 	const tailStart = (last ?? null) === null ? null : start + last;
 	const causal = dependencies(linked, rows, start, end);
 	for (const example of causal.stages.resultDelivery?.examples ?? []) {
-		const host = rawThreads.get(0);
-		if (host) { example.hostSamples = cpuProfile(host, start + example.fromMs, start + example.toMs); }
+		const receiver = dispatch.route.resultData === 'Worker→Store' ? -3 : 0;
+		const thread = rawThreads.get(receiver);
+		if (thread) { example[receiver ? 'storeSamples' : 'hostSamples'] = cpuProfile(thread, start + example.fromMs, start + example.toMs); }
 	}
 	for (const name of ['readQueryTable', 'readQueryType', 'readMetadataMembers', 'readRoleRights']) {
 		for (const example of causal.stages['dataSource.' + name]?.examples ?? []) {
@@ -158,7 +165,8 @@ function analyze(pass, rawThreads, parameters) {
 	const windowStates = Object.entries(dispatch.window.states);
 	const fullWithReadyAndBusy = windowStates.filter(([state]) => state.startsWith('4/0/12/true/true/'))
 		.reduce((total, [, ms]) => total + ms, 0);
-	return { ...pass, missingThreads, exits, threads, dispatch, causal, spans: counters, routeVerified, maxBatch, maxCacheSize, fullWithReadyAndBusy,
+	const laneQueue = Object.fromEntries(Object.entries(queues).map(([name, spans]) => [name, stats(spans)]));
+	return { ...pass, missingThreads, exits, threads, dispatch, causal, laneQueue, spans: counters, routeVerified, maxBatch, maxCacheSize, fullWithReadyAndBusy,
 		segments: { startupMs: startup - start, mainMs: (tailStart ?? null) === null ? null : tailStart - startup,
 			tailMs: (tailStart ?? null) === null ? null : end - tailStart } };
 }
@@ -265,7 +273,7 @@ function dependencies({ operations, tasks, requests }, rows, start, end) {
 				const task = blocker.task;
 				sample.boundariesMs = Object.fromEntries(Object.entries({
 					prepare: blocker.prepareStart, ready: blocker.ready, execute: task?.execute, executionEnd: task?.executionEnd,
-					resultSent: task?.result?.sent, hostCallback: task?.result?.callback, acceptStart: blocker.acceptStart,
+					resultSent: task?.result?.sent, resultCallback: task?.result?.callback, acceptStart: blocker.acceptStart,
 					acceptEnd: blocker.acceptEnd, releaseSignal: blocker.releaseSignal,
 					release: blocker.release, nextAdmit: operations.get(sample.id).admit
 				}).filter(([, at]) => (at ?? null) !== null).map(([label, at]) => [label, at - start]));
