@@ -2,7 +2,7 @@
 
 ## Комплект автора API 3
 
-Руководство и SDK относятся к рабочей сборке `0.9.40-rev23` с API 3.
+Руководство и SDK относятся к рабочей сборке `0.9.40-rev24` с API 3.
 
 Скопируйте в одну папку [template.js](./code-style-authoring/template.js) и [code-style.d.ts](./code-style-authoring/code-style.d.ts) одного выпуска. Откройте JS в VS Code. Комментарий `// @ts-check` включает проверку кода, а декларации дают подсказки по методам, моделям и значениям параметров. Области `//#region` можно свернуть. Для проверки из командной строки при установленном TypeScript выполните в этой папке `tsc --allowJs --checkJs --noEmit --strict --target ES2022 template.js`.
 
