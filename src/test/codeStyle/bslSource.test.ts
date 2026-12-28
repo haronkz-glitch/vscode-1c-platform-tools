@@ -7,7 +7,7 @@ import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { keyOfPath, stableHash, stableHashParts, targetCompare, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bsl/bslSource';
-import { ensureOwnedUri, fileUri, PreparedProjectSources, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
+import { fileUri, PreparedProjectSources, sourceRoots } from '../../features/codeStyle/sources/project/projectSource';
 import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { environment, type Environment, token } from './helpers';
 suite('Code Style: BSL-источники', () => {
@@ -320,7 +320,7 @@ suite('Code Style: BSL-источники', () => {
 		assert.strictEqual(inventory.complete, true);
 		assert.deepStrictEqual(inventory.targets, []);
 		assert.deepStrictEqual(inventory.errors, []);
-		await assert.rejects(ensureOwnedUri(e.project, fileUri(hiddenFile)), /Путь вне разрешённой области источника/);
+		assert.throws(() => new TargetInputs(e.project, e.target, () => 0).resolve(fileUri(hiddenFile)), /Путь вне разрешённой области источника/);
 	});
 	test('Ошибка чтения каталога и отмена помечают обход неполным', async () => {
 		const blocked = path.dirname(await e.write('Blocked/Module.bsl'));

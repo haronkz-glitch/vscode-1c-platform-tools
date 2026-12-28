@@ -172,26 +172,23 @@ export class PreparedProjectSources {
 
 	ownedUris() {
 		let roots: Promise<TrustedRoots> | undefined;
-		const check = async (uri: string, expected: string | undefined, saved: boolean) => {
-			const file = filePath(uri, saved);
+		const saved = async (uri: string, expected?: string) => {
+			const file = filePath(uri, true);
 			const candidate = file ? this.resolve(file) : undefined;
 			const source = candidate?.source;
 			if (!candidate || !source || (expected !== undefined && expected !== source.key)) {
 				throw new Error('URI не относится к ожидаемому источнику проекта.');
 			}
-			const key = saved && fileUri(candidate.key);
-			if (key) { assertSavedCanonical(key); }
+			const key = fileUri(candidate.key);
+			assertSavedCanonical(key);
 			try {
 				roots ??= this.trustedRoots().catch(unconfirmedPath);
 				return await candidate.verifyFile(source, await roots);
 			} finally {
-				if (key) { assertSavedCanonical(key); }
+				assertSavedCanonical(key);
 			}
 		};
-		return {
-			ensure: (uri: string, expected?: string) => check(uri, expected, false),
-			saved: (uri: string, expected?: string) => check(uri, expected, true),
-		};
+		return { saved };
 	}
 
 	async trustedRoots(): Promise<TrustedRoots> {
@@ -310,9 +307,6 @@ function unconfirmedPath(error: unknown): never {
 	throw new Error('Не подтверждён физический путь зависимости.');
 }
 
-export function ensureOwnedUri(project: ProjectRef, uri: string, expectedSourceKey?: string): Promise<string> {
-	return prepareProjectSources(project).ownedUris().ensure(uri, expectedSourceKey);
-}
 export function sameFile(left: string, right: string): boolean { return keyOfPath(left) === keyOfPath(right); }
 
 export function repositoryOwner<T extends { key: string }>(repositories: Iterable<T>, fileKey: string): T | undefined {

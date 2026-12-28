@@ -41,7 +41,6 @@ suite('Code Style: проверка несохранённых документ�
 		const original = paths.trustedRoots.bind(paths);
 		try {
 			await assert.rejects(paths.ownedUris().saved(raw), { code: 'dirtySource' });
-			assert.ok(await paths.ownedUris().ensure(raw));
 			for (const missing of [false, true]) {
 				if (missing) { await fs.unlink(uri.fsPath); }
 				dirty = false;

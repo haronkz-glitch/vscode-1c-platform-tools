@@ -20,7 +20,8 @@ import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSourc
 import { bslStandardAttributes } from '../../features/codeStyle/sources/metadata/bslStandardAttributes';
 import { projectMembers } from '../../features/codeStyle/sources/metadata/composition/metadataMemberProjection';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
-import { ensureOwnedUri, fileUri } from '../../features/codeStyle/sources/project/projectSource';
+import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
+import { fileUri } from '../../features/codeStyle/sources/project/projectSource';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
@@ -145,8 +146,10 @@ suite('Code Style #51: выборка реквизитов', () => {
 			const engine = callbackEngine();
 			const check = async (expected?: string) => {
 				const target = { ...e.target };
+				const inputs = new TargetInputs(e.project, target, () => 0);
+				const version = (uri: string) => persistedVersion(inputs.resolve(uri, target.sourceKey).uri);
 				const read = (member: boolean) => metadata.queryMetadata.read(e.project, target, ['Catalog', 'Номенклатура'],
-					uri => ensureOwnedUri(e.project, uri), token, {}, member);
+					version, token, {}, member);
 				const table = await read(false);
 				assert.ok(table);
 				assert.deepEqual(table, await read(true));
@@ -154,7 +157,7 @@ suite('Code Style #51: выборка реквизитов', () => {
 				assert.deepEqual(composition?.types, expected ? [expected] : undefined);
 				const field = table.fields.find(item => item.name === 'Сосед1')!;
 				assert.ok(field);
-				const type = await metadata.queryMetadata.fieldType(e.project, target, table, field, uri => ensureOwnedUri(e.project, uri), token, {});
+				const type = await metadata.queryMetadata.fieldType(e.project, target, table, field, version, token, {});
 				assert.ok(type.status === 'ready');
 				assert.equal(type.complete, !!expected);
 				if (expected) { assert.deepEqual(type.type.alternatives.map(item => item.name), [expected]); }

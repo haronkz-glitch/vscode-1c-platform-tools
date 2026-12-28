@@ -16,7 +16,7 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as versions from '../../features/codeStyle/core/sourceVersion';
 import fs from 'node:fs/promises';
-import { ensureOwnedUri, sourceRoots, sourceForFile, fileUri, filePath } from '../../features/codeStyle/sources/project/projectSource';
+import { sourceRoots, sourceForFile, fileUri, filePath } from '../../features/codeStyle/sources/project/projectSource';
 import { targetKeyOf } from '../../features/codeStyle/core/identity';
 import { environment, token, type Environment } from './helpers';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -59,22 +59,20 @@ suite('Code Style: проекты', () => {
 		try {
 			const batch = paths.ownedUris();
 			assert.deepStrictEqual([calls.roots(), calls.real(e.root), calls.stats(e.root).length], [0, 0, 0]);
-			const first = await Promise.all([batch.ensure(uris[0]), batch.saved(uris[1], e.target.sourceKey)]);
+			const first = await Promise.all([batch.saved(uris[0]), batch.saved(uris[1], e.target.sourceKey)]);
 			assert.deepStrictEqual([...first, await batch.saved(uris[2])], expected);
 			assert.deepStrictEqual([calls.roots(), calls.real(e.root), calls.real(e.dir)], [1, 1, 1]);
 			assert.deepStrictEqual(files.map(calls.real), [1, 1, 1]);
 			assert.deepStrictEqual(files.map(calls.stat), [1, 1, 1]);
-			await assert.rejects(batch.ensure(uris[0], 'other'));
-			await assert.rejects(batch.ensure(fileUri(e.dir)), /обычный файл/);
-			assert.strictEqual(await ensureOwnedUri(e.project, uris[0]), expected[0]);
-			assert.strictEqual(calls.roots(), 2);
+			await assert.rejects(batch.saved(uris[0], 'other'));
+			await assert.rejects(batch.saved(fileUri(e.dir)), /обычный файл/);
 			assert.strictEqual(paths.excludedDirectory(path.dirname(files[2])), false);
 			const config = mock.method(vscode.workspace, 'getConfiguration', () => ({
 				get: (key: string, fallback: unknown) => key === 'artifacts.exclude' ? ['New'] : fallback,
 			} as vscode.WorkspaceConfiguration));
 			try {
 				await assert.rejects(paths.ownedUris().saved(uris[2]), /разрешённ/);
-				assert.strictEqual(calls.roots(), 3);
+				assert.strictEqual(calls.roots(), 2);
 			} finally { config.mock.restore(); }
 		} finally { calls.restore(); }
 	});
@@ -122,7 +120,7 @@ suite('Code Style: проекты', () => {
 		await fs.writeFile(file, '');
 		const project = { ...e.project, excludedRoots: [nested] };
 		assert.strictEqual(sourceForFile(project, file), undefined);
-		await assert.rejects(() => ensureOwnedUri(project, fileUri(file)));
+		assert.throws(() => projectSource.prepareProjectSources(project).resolve(file).admit());
 		assert.ok(sourceForFile(project, path.join(e.dir, 'CommonModules/Test/Ext/Module.bsl')));
 	});
 	test('0020: Идентичность источников и формат EDT', () => {
@@ -139,13 +137,14 @@ suite('Code Style: проекты', () => {
 	});
 	test('0021: Запрет выхода за границы проекта', async () => {
 		assert.strictEqual(filePath('untitled:test'), undefined);
-		await assert.rejects(() => ensureOwnedUri(e.project, 'https://example.com/test'));
-		await assert.rejects(() => ensureOwnedUri(e.project, fileUri(e.dir + '-neighbor/Module.bsl')));
+		const inputs = new TargetInputs(e.project, e.target, () => 0);
+		assert.throws(() => inputs.resolve('https://example.com/test'));
+		assert.throws(() => inputs.resolve(fileUri(e.dir + '-neighbor/Module.bsl')));
 		const outside = path.join(e.root, 'outside');
 		await fs.mkdir(outside);
 		await fs.writeFile(path.join(outside, 'Module.bsl'), '');
-		await assert.rejects(ensureOwnedUri(e.project, fileUri(path.resolve(e.dir, '../outside/Module.bsl'))),
-			/URI не относится к ожидаемому источнику проекта/);
+		assert.throws(() => inputs.resolve(fileUri(path.resolve(e.dir, '../outside/Module.bsl'))),
+			/Путь вне разрешённой области источника/);
 		const link = path.join(e.dir, 'link');
 		try {
 			await fs.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
@@ -156,7 +155,7 @@ suite('Code Style: проекты', () => {
 			}
 			throw error;
 		}
-		await assert.rejects(() => ensureOwnedUri(e.project, fileUri(path.join(link, 'Module.bsl'))));
+		await assert.rejects(() => projectSource.prepareProjectSources(e.project).ownedUris().saved(fileUri(path.join(link, 'Module.bsl'))));
 	});
 	test('0022: EDT проверяет BSL только внутри src', async () => {
 		const configuration = { ...e.project.layout.configuration!, dir: e.dir, format: 'edt' as const };
@@ -168,7 +167,7 @@ suite('Code Style: проекты', () => {
 		assert.deepStrictEqual(full.targets.map(target => target.uri), [moduleUri]);
 		const partial = await provider.enumerate(project, { files: [scriptUri] }, token);
 		assert.deepStrictEqual(partial.targets, []);
-		await assert.rejects(() => ensureOwnedUri(project, scriptUri));
+		assert.throws(() => new TargetInputs(project, e.target, () => 0).resolve(scriptUri));
 	});
 	test('ID-020-08-0014 ID-020-08-0016 ID-020-08-0017: дополнительные выгрузки принадлежат родителю до появления packagedef', async () => {
 		const f = await task20Project();
