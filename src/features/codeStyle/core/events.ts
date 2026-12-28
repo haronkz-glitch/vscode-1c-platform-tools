@@ -249,6 +249,13 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (this.disposed || uri.scheme !== 'file') { return; }
 		const changed = canonicalFileUri(uri.toString());
 		this.deleting.delete(changed);
+		// A create below a previously removed directory reopens that directory even if no separate directory create arrived.
+		if (created && this.existence.size) {
+			for (let dir = path.dirname(uri.fsPath), parent = ''; dir !== parent; parent = dir, dir = path.dirname(dir)) {
+				const ancestor = canonicalFileUri(vscode.Uri.file(dir).toString());
+				if (this.existence.get(ancestor) === false) { this.existence.set(ancestor, true); }
+			}
+		}
 		for (const [root, survivors] of this.deleting) {
 			if (sameOrUnder(uri.fsPath, vscode.Uri.parse(root).fsPath)) { survivors.add(uri.fsPath); }
 		}
@@ -611,8 +618,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 				}
 				return removed || scheduled.size ? pairs : undefined;
 			});
+			// A retained input received a version even when there was no result pair to reschedule.
+			if (affected || found.uris.size) { this.existence.set(id, live.length > 0); }
 			if (!affected) { return; }
-			this.existence.set(id, live.length > 0);
 			const covered = new Set<string>();
 			for (const [entry, keys] of scheduled) {
 				if (sameOrUnder(entry.project.root, uri.fsPath) && !live.some(file => sameOrUnder(file, entry.project.root))) { this.scheduler.cancelProject(entry.project.key); }

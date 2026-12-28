@@ -1296,6 +1296,21 @@ suite('Code Style: события', () => {
 		deleted.fire(directory);
 		await settle();
 		assert.strictEqual(e.store.fileGeneration(e.target.uri), generation + 1);
+
+		// A retained reader without a result still consumes the removal, without scheduling a pair.
+		const related = vscode.Uri.file(await e.write('Notes/input.json')), parent = vscode.Uri.joinPath(related, '..');
+		const release = e.store.retainInput(e.project.key, identity.canonicalFileUri(related.toString()));
+		try {
+			deleted.fire(parent); await settle();
+			const removed = e.store.fileGeneration(related.toString());
+			assert.equal(removed, 1);
+			deleted.fire(parent); await settle();
+			assert.equal(e.store.fileGeneration(related.toString()), removed);
+			created.fire(related); await settle();
+			const recreated = e.store.fileGeneration(related.toString());
+			deleted.fire(parent); await settle();
+			assert.equal(e.store.fileGeneration(related.toString()), recreated + 1);
+		} finally { release(); }
 	});
 	test('0058: та же версия после ошибки чтения повторно назначает зависимую пару', async () => {
 		const uri = vscode.Uri.file(await e.write('settings.json', '{}'));
