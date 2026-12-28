@@ -498,7 +498,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (this.existence.get(id) === false) { return; }
 			this.existence.set(id, false);
 			if (kind === 'bsl' && source) { this.scheduler.revokeBsl?.(targetKeyOf(source, kind, uri.fsPath), 'staleSource'); }
-			this.versions.set(id, { version: null, sequence: ++this.sequence });
+			const sequence = ++this.sequence;
+			this.versions.set(id, { version: null, sequence });
 			this.reads.delete(id);
 			for (const work of this.fileWork) { if (work.uri === id) { this.fileWork.delete(work); } }
 			let current: InventorySlice | undefined;
@@ -506,11 +507,12 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (known && (data || kind && !role && (descriptor || this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false))) {
 				this.store.bumpInventory(known.project.key);
 			}
-			let outdated = false;
+			let proof: { key: string; generation: number; revision: number } | undefined;
 			if (known?.kinds.length && data && change && this.refine) {
 				const key = known.project.key;
 				const generation = this.store.sourceScope.snapshot(key).generation(data.key);
 				const revision = this.store.inventoryRevision(key);
+				proof = { key, generation, revision };
 				let needed = false;
 				try { needed = await this.store.needsInventory(change); }
 				catch (error) { log.warn('Store: не удалось уточнить зависимости удаления: ' + String(error)); }
@@ -523,11 +525,12 @@ export class CodeStyleEvents implements vscode.Disposable {
 					finally { finish(); this.fileWork.delete(work); }
 				}
 				if (this.disposed || this.existence.get(id) !== false || this.reads.has(id)) { return; }
-				outdated = this.projects.owner(uri.fsPath) !== known || this.store.sourceScope.snapshot(key).generation(data.key) !== generation;
-				if (outdated || revision !== this.store.inventoryRevision(key)) { current = undefined; }
 			}
 			const linkedForm = await this.formForModule(known, source, uri.fsPath);
-			if (this.disposed || this.existence.get(id) !== false) { return; }
+			if (this.disposed || this.existence.get(id) !== false || this.versions.get(id)?.sequence !== sequence || this.reads.has(id)) { return; }
+			const outdated = !!(proof && data && (this.projects.owner(uri.fsPath) !== known ||
+				this.store.sourceScope.snapshot(proof.key).generation(data.key) !== proof.generation));
+			if (outdated || proof && this.store.inventoryRevision(proof.key) !== proof.revision) { current = undefined; }
 			let affected = this.store.applyFileChange(() => {
 				if (known && kind && source && !outdated) {
 					this.invalidateFileCoverage(known, source, kind, role ?? id, role ? 'changed' : 'deleted');
