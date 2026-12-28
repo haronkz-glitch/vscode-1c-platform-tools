@@ -507,12 +507,11 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (known && (data || kind && !role && (descriptor || this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false))) {
 				this.store.bumpInventory(known.project.key);
 			}
-			let proof: { key: string; generation: number; revision: number } | undefined;
+			const generation = data && change ? this.store.sourceScope.snapshot(data.projectKey).generation(data.key) : undefined;
+			let revision: number | undefined;
 			if (known?.kinds.length && data && change && this.refine) {
 				const key = known.project.key;
-				const generation = this.store.sourceScope.snapshot(key).generation(data.key);
-				const revision = this.store.inventoryRevision(key);
-				proof = { key, generation, revision };
+				revision = this.store.inventoryRevision(key);
 				let needed = false;
 				try { needed = await this.store.needsInventory(change); }
 				catch (error) { log.warn('Store: не удалось уточнить зависимости удаления: ' + String(error)); }
@@ -528,9 +527,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 			}
 			const linkedForm = await this.formForModule(known, source, uri.fsPath);
 			if (this.disposed || this.existence.get(id) !== false || this.versions.get(id)?.sequence !== sequence || this.reads.has(id)) { return; }
-			const outdated = !!(proof && data && (this.projects.owner(uri.fsPath) !== known ||
-				this.store.sourceScope.snapshot(proof.key).generation(data.key) !== proof.generation));
-			if (outdated || proof && this.store.inventoryRevision(proof.key) !== proof.revision) { current = undefined; }
+			const outdated = !!(data && change && (this.projects.owner(uri.fsPath) !== known ||
+				this.store.sourceScope.snapshot(data.projectKey).generation(data.key) !== generation));
+			if (outdated || data && revision !== undefined && this.store.inventoryRevision(data.projectKey) !== revision) { current = undefined; }
 			let affected = this.store.applyFileChange(() => {
 				if (known && kind && source && !outdated) {
 					this.invalidateFileCoverage(known, source, kind, role ?? id, role ? 'changed' : 'deleted');

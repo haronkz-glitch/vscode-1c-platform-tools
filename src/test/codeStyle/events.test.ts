@@ -331,6 +331,19 @@ suite('Code Style: события', () => {
 		});
 	}
 
+	test('#129: смена поколения при удалении без уточнения сохраняет цель нового поколения', async () => {
+		const { project, source, uri } = await hiddenInput();
+		const observed = mock.method(e.store, 'invalidateDescriptor');
+		try {
+			const removal = events['deleted'](uri);
+			try {
+				e.store.applySourceScope(project.key, new Set([source.key]));
+			} finally { await removal; }
+			assert.deepEqual(observed.mock.calls.map(({ arguments: [id, change, mode] }) =>
+				[id, change.uncertain, change.current, mode]), [[identity.canonicalFileUri(uri.toString()), true, undefined, 'dependencies']]);
+		} finally { observed.mock.restore(); }
+	});
+
 	for (const operation of ['create', 'save', 'delete']) {
 		test('Дескриптор другого вида сохраняет читателя только при подтверждённой полноте, ' + operation, async () => {
 			const { project, ticket } = await hiddenInput();
