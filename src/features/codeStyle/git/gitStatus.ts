@@ -74,7 +74,7 @@ async function readRepository(projectRoot: string, signal: AbortSignal): Promise
 async function workingFileExists(file: string): Promise<boolean> {
 	try {
 		const stat = await fs.lstat(file);
-		return stat.isFile() || stat.isSymbolicLink();
+		return stat.isFile();
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
 		if (code === 'ENOENT' || code === 'ENOTDIR') { return false; }

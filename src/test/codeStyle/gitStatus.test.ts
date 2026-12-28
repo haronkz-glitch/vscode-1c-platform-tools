@@ -221,7 +221,7 @@ suite('Code Style: Git status', function () {
 				}
 				started.resolve();
 				if (fail) { throw Object.assign(new Error('denied'), { code: 'EACCES' }); }
-				return { isFile: () => false, isSymbolicLink: () => true };
+				return { isFile: () => true };
 			} },
 		});
 		const managed = new subject.GitStatusProvider(), repo = repository(tmp);
