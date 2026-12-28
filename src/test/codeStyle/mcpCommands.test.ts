@@ -226,38 +226,46 @@ suite('Code Style MCP: команды и канал', () => {
 		assert.equal(reads, 0);
 	});
 
-	test('#51: MCP возвращает замечание и непроверенную пару, включая вторую страницу', async () => {
+	test('#51/#127: курсор разделяет найденные ID, отсутствующие ID и причины с учётом пар без замечаний', async () => {
 		const e = await environment();
 		try {
 			const projectKey = selected = e.project.key;
-			const reason = { code: 'role-rights-source-unverified', reason: 'Не подтверждена полнота.', propertyKeys: ['catalog.goods:read'] };
-			assert.ok(await e.store.commit(await e.ticket(), [e.issue()], undefined, undefined, [reason]));
+			const reason = { code: 'partial', reason: 'Не подтверждена полнота.', propertyKeys: ['catalog.goods:read'] };
+			const extra = { code: 'unavailable', reason: 'Нет входа' };
+			assert.ok(await e.store.commit(await e.ticket(), [e.issue()], undefined, undefined, [reason, extra]));
+			assert.ok(await e.store.commit(await e.ticket(1, 'test-b'), [], undefined, undefined, [extra]));
 			const state = e.store.query({ projectKey });
 			read = { status: 'ready', snapshot: {
 				project: e.project, revision: 'unchecked-v1', checkMode: 'all', targets: new Map(), sourceKeys: [e.target.sourceKey],
-				rules: [{ ...rule('test-a'), origin: 'builtin' }], issues: state.issues, unchecked: state.pairStates,
-				settings: { projectKey, enabled: true, scanOnSave: true, maxConcurrency: 1, rules: { 'test-a': effective },
+				rules: ['test-a', 'test-b'].map(id => ({ ...rule(id), origin: 'builtin' })), issues: state.issues, unchecked: state.pairStates,
+				settings: { projectKey, enabled: true, scanOnSave: true, maxConcurrency: 1, rules: { 'test-a': effective, 'test-b': effective },
 					categories: { style: true, metadata: true, performance: true, security: true, reliability: true, compatibility: true } },
 			} };
-			const page = async (cursor?: string) => {
-				const response = await invoke('getIssues', { params: { action: 'listIssues', limit: 1, ...(cursor && { cursor }) } });
-				assert.equal(response.success, true);
-				const { incomplete, result } = response.data as { incomplete: boolean;
-					result: { items: unknown[]; unchecked: unknown[]; uncheckedTotal: number; nextCursor?: string } };
-				assert.equal(incomplete, true);
-				assert.equal(result.uncheckedTotal, 1);
-				return result;
-			};
-			const first = await page();
-			assert.equal(first.items.length, 1);
-			assert.deepEqual(first.unchecked, []);
-			assert.ok(first.nextCursor);
-			const second = await page(first.nextCursor);
-			assert.deepEqual(second.items, []);
-			assert.deepEqual(second.unchecked, [{
-				ruleId: 'test-a', sourceKey: e.target.sourceKey, targetKey: e.target.targetKey, ...reason,
-			}]);
-			assert.equal(second.nextCursor, undefined);
+			const identity = { targetKey: e.target.targetKey, sourceKey: e.target.sourceKey };
+			const reasons = [{ ruleId: 'test-a', ...identity, ...reason }, { ruleId: 'test-a', ...identity, ...extra },
+				{ ruleId: 'test-b', ...identity, ...extra }];
+			for (const details of [false, true]) {
+				const params = details ? { action: 'getIssueDetails', issueIds: ['one', 'absent'] } : { action: 'listIssues' };
+				const expected = details ? ['one', 'absent', ...reasons.slice(0, 2)] : ['one', ...reasons];
+				let cursor: string | undefined;
+				for (const [i, wanted] of expected.entries()) {
+					const response = await invoke('getIssues', { params: { ...params, limit: 1, ...(cursor && { cursor }) } });
+					assert.equal(response.success, true, JSON.stringify(response.data));
+					const { incomplete, result } = response.data as { incomplete: boolean; result: {
+						items: { issueId: string }[]; notFoundIds?: string[]; unchecked: unknown[]; uncheckedTotal: number; nextCursor?: string } };
+					assert.equal(incomplete, true);
+					assert.equal(result.uncheckedTotal, details ? 2 : 3);
+					assert.deepEqual([...result.items.map(x => x.issueId), ...(result.notFoundIds ?? []), ...result.unchecked], [wanted]);
+					cursor = result.nextCursor;
+					assert.equal(!!cursor, i + 1 < expected.length);
+				}
+			}
+			const { snapshot } = read;
+			read = { status: 'ready', snapshot: { ...snapshot, issues: [], unchecked: [{...identity, ruleId: 'test-b',
+				unchecked: [{ code: 'large', reason: 'x'.repeat(95_000) }] }] } };
+			const oversized = await invoke('getIssues', { params: { action: 'listIssues', limit: 1 } });
+			assert.equal(oversized.success, false);
+			assert.equal((oversized.data as { error: { code: string } }).error.code, 'uncheckedTooLarge');
 		} finally { await e.cleanup(); }
 	});
 

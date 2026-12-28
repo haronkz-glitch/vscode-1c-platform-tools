@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { mock } from 'node:test';
@@ -453,7 +454,12 @@ suite('Code Style: отображение результатов', () => {
 		const env = await environment();
 		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
 			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
-		const config = { 'components.path.metadataJar': jar, 'components.path.java': process.env.MD_SPARROW_JAVA ?? 'java' };
+		const config = {
+			'components.path.metadataJar': jar,
+			'components.path.java': process.env.MD_SPARROW_JAVA ?? 'java',
+			// В фикстуре Tasks содержит метаданные, а в рабочем каталоге проекта он исключён.
+			'artifacts.exclude': [],
+		};
 		const original = vscode.workspace.getConfiguration;
 		const settings = mock.method(vscode.workspace, 'getConfiguration', (...args: Parameters<typeof original>) => {
 			const actual = original(...args);
@@ -568,22 +574,26 @@ suite('Code Style: отображение результатов', () => {
 				assert.equal((await preview()).diagnostics?.version, undefined);
 			} finally { failingStat.mock.restore(); }
 			await fs.writeFile(file, xml.replace(initial, qualified).replace('Основание', 'Внешнее'));
-			// Штатный ключ уже снят, а содержимое успело измениться до возврата DTO.
+			// Меняем файл при чтении ключа палитрой, а не при фоновом чтении того же пути наблюдателем.
+			const paletteRead = new AsyncLocalStorage<boolean>();
 			let changedDuringRead = false;
 			const racingStat = mock.method(fs, 'stat', async (...args: Parameters<typeof originalStat>) => {
 				const revision = await originalStat(...args);
-				if (!changedDuringRead && keyOfPath(String(args[0])) === keyOfPath(file) && args[1]?.bigint) {
+				if (paletteRead.getStore() && !changedDuringRead && keyOfPath(String(args[0])) === keyOfPath(file) && args[1]?.bigint) {
 					changedDuringRead = true;
 					await fs.writeFile(file, xml.replace(initial, qualified));
 				}
 				return revision;
 			});
 			try {
-				const racing = await select(item);
+				const racing = await paletteRead.run(true, () => select(item));
 				assert.ok(changedDuringRead);
 				assert.equal(racing.diagnostics?.version, undefined);
 				assert.deepEqual(racing.diagnostics?.fields, {});
-			} finally { racingStat.mock.restore(); }
+			} finally {
+				racingStat.mock.restore();
+				paletteRead.disable();
+			}
 			assert.equal((await select(item)).diagnostics?.version, await persistedVersion(owner.presentationTarget.uri));
 			const typeId = '<v8:TypeId>92fb25e9-5b34-4411-b876-cd83fa55a6e0</v8:TypeId>';
 			await fs.writeFile(file, xml.replace(initial, initial + typeId + qualified));

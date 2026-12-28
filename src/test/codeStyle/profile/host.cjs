@@ -78,7 +78,7 @@ async function verifyScan(service, project, scan, id) {
 	};
 }
 
-async function referencePass(service, project, firstCommit, id) {
+async function referencePass(service, project, firstCommit, id, beforeTree) {
 	const delay = require('node:perf_hooks').monitorEventLoopDelay({ resolution: 20 });
 	const previous = await cpuByRole(service.pool);
 	let peakRss = process.memoryUsage.rss();
@@ -106,6 +106,7 @@ async function referencePass(service, project, firstCommit, id) {
 	}
 	const elapsedMs = Number(end - start) / 1e6;
 	const first = firstCommit();
+	if (beforeTree) { await beforeTree(id); }
 	console.log('Profile:', id, elapsedMs, 'ms, errors', scan.errors.length);
 	return { id, start: String(start), end: String(end), elapsedMs, peakRss, hostProcessCpuMs, cpuMs,
 		firstMs: first && first >= start && first <= end ? Number(first - start) / 1e6 : null,
@@ -233,14 +234,27 @@ exports.run = async () => {
 			assert.deepEqual(meta.parameters, baseline.parameters);
 			assert.deepEqual(meta.environment, baseline.environment);
 			const passes = [];
+			const captureStore = meta.store127Diagnostic && (async phase => {
+				const data = await require('./store127Probe.cjs').sample(phase);
+				fs.writeFileSync(path.join(dir, phase + '-store127.json'), JSON.stringify(data));
+			});
+			if (captureStore) { await pool.start(); await pool.storeClient.ready(); await captureStore('empty'); }
 			const target = { root: project.root, key: project.key, sources: selected.map(s => s.key).sort() };
 			await probe?.start(service, vscode, workers);
 			for (const id of cfg.hot ? ['cold', 'hot'] : ['cold']) {
 				first = undefined;
-				const pass = await referencePass(service, target, () => first, id);
+				const pass = await referencePass(service, target, () => first, id, captureStore);
 				fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify(pass));
 				passes.push(pass);
 				assert.equal(pass.result.errors, 0);
+			}
+			if (captureStore) {
+				const series = await require('./store127Probe.cjs').pageSeries(service, target);
+				fs.writeFileSync(path.join(dir, 'pages-store127.json'), JSON.stringify(series));
+				const mix=await require('./store127Mix.cjs').sessions(require('./store127Probe.cjs').contact);
+				fs.writeFileSync(path.join(dir, 'mix-store127.json'), JSON.stringify(mix));
+				const cross=await require('./store127Cross.cjs').sessions(service,target,pool.storeClient,require('./store127Probe.cjs').contact);
+				fs.writeFileSync(path.join(dir, 'cross-store127.json'), JSON.stringify(cross));
 			}
 			const diagnostics = await probe?.stop();
 			meta.corpusAfterSha256 = fingerprint();

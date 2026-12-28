@@ -1,3 +1,7 @@
+import * as issueRows from '../../features/codeStyle/core/store/issueRows';
+import * as pairRows from '../../features/codeStyle/core/store/pairRows';
+import * as scanHistory from '../../features/codeStyle/core/store/scanHistory';
+import * as storeReader from '../../features/codeStyle/core/store/storeReader';
 import * as inputObservations from '../../features/codeStyle/core/store/inputObservations';
 import * as proofInputs from '../../features/codeStyle/sources/freshness/inputs';
 import * as reuseEnvironment from '../../features/codeStyle/core/store/reuseEnvironment';
@@ -222,7 +226,7 @@ suite('Code Style: нагрузка индекса', () => {
 		this.timeout(120_000);
 		const e = await environment();
 		let measured = false, pairVisits = 0, mapVisits = 0, issueReads = 0;
-		const touched = new Set<diagnostics.Issue>();
+		const touched = new Set<issueRows.IssueRow>();
 		let pairMap: object;
 		// Count actual lookups and yielded entries in Store AND index, including iterations in queries.
 		class MeasuredMap<K, V> extends Map<K, V> {
@@ -251,7 +255,7 @@ suite('Code Style: нагрузка индекса', () => {
 			}
 		}
 		const globals = { Map: MeasuredMap };
-		const handler: ProxyHandler<diagnostics.Issue> = { get(target, key, receiver) {
+		const handler: ProxyHandler<issueRows.IssueRow> = { get(target, key, receiver) {
 			if (measured) { issueReads++; touched.add(target); }
 			return Reflect.get(target, key, receiver);
 		} };
@@ -261,7 +265,7 @@ suite('Code Style: нагрузка индекса', () => {
 				'../../contracts/diagnostics': diagnostics, '../identity': identity,
 			}, globals);
 			class MeasuredIndex extends index.IssueIndex {
-				override add(id: string, ownedIssues: diagnostics.Issue[], changes: BucketChanges, uris: ReadonlyMap<string, string>) {
+				override add(id: string, ownedIssues: issueRows.IssueRow[], changes: BucketChanges, uris: ReadonlyMap<string, string>) {
 					// Store has defensively copied these objects. Observe the same references in both indexes.
 					for (let i = 0; i < ownedIssues.length; i++) { ownedIssues[i] = new Proxy(ownedIssues[i], handler); }
 					super.add(id, ownedIssues, changes, uris);
@@ -272,12 +276,12 @@ suite('Code Style: нагрузка индекса', () => {
 				'../gitCoverage': gitCoverage, '../../sources/project/sourcePaths': projects };
 			const inputIndex = await loadSubject('core/store/inputIndex.ts', { '../sourceVersion': sourceVersion }, globals);
 			const freshness = await loadSubject('core/store/freshness.ts', { ...shared, './inventoryInputs': inventoryInputs, './inputIndex': inputIndex, './reuseEnvironment': reuseEnvironment }, globals);
-			const owner = await loadSubject('core/store/results.ts', { ...shared, './issueIndex': { IssueIndex: MeasuredIndex },
+			const owner = await loadSubject('core/store/results.ts', { ...shared, './issueRows':issueRows,'./pairRows':pairRows,'./scanHistory':scanHistory,'./issueIndex': { IssueIndex: MeasuredIndex },
 				'./scanSummary': scanSummary, '../gitCoverage': gitCoverage, './resultCoverage': resultCoverage }, globals);
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {
 				vscode, 'node:util': util, '../../../shared/projectLayout': layout, '../sources/project/sourcePaths': projects, './store/signal': storeSignal,
 				'./identity': identity, './sourceVersion': sourceVersion, './gitCoverage': gitCoverage, './checkScope': checkScope,
-				'./store/freshness': freshness, './store/results': owner, './store/contracts': contracts,
+				'./store/storeReader':storeReader,'./store/freshness': freshness, './store/results': owner, './store/contracts': contracts,
 				'./store/pairReuse': pairReuse,
 				'./store/metadataVerification': metadataVerification,
 				'./store/bslBatch': bslBatch, './store/inputObservations': inputObservations,

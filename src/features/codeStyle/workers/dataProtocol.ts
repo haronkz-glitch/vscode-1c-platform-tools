@@ -31,7 +31,7 @@ export type Receipt = { operationId: number; targetKey: string; runId: string; p
 export type Payload = { type: 'payload'; operationId: number; task: ExecuteTarget; indices: number[] };
 export type Direct = (DispatchedAssignment & { type: 'refresh' }) |
 	(DispatchedAssignment & { type: 'sourceRequest'; requestId: number; ruleId: string; request: SourceRequest }) |
-	(DispatchedAssignment & { type: 'endReads'; storeGeneration?: number; pairs: Usage[] });
+	(DispatchedAssignment & { type: 'endReads'; runId: string; storeGeneration?: number; pairs: Usage[] });
 export type Slice = { version: string; complete: boolean; lists: Map<string, ListProjection | undefined>;
 	names: Map<string, readonly string[]>; keys: Map<string, readonly string[]> };
 export type Command =

@@ -5,6 +5,7 @@ import type { Basis } from './contracts';
 type Version = string | null;
 type Counts = Map<Version, number>;
 interface Expectations {
+	revision:number;
 	readonly all: Counts;
 	readonly groups: Map<Version, Set<string>>;
 	readonly skips: Map<Version, Set<string>>;
@@ -69,6 +70,7 @@ function references(basis?: Basis): Map<string, Version[]> {
 export class InputIndex {
 	readonly byUri = new Map<string, Set<string>>();
 	readonly skippedByUri = new Map<string, Set<string>>();
+	private serial=0;
 	private readonly versions = new Map<string, Map<string, Expectations>>();
 	private readonly observations = new Map<string, Set<string>>();
 	private readonly skippedObservations = new Map<string, Set<string>>();
@@ -123,7 +125,8 @@ export class InputIndex {
 			let files = this.versions.get(project);
 			if (!files) { this.versions.set(project, files = new Map()); }
 			let file = files.get(uri);
-			if (!file) { files.set(uri, file = { all: new Map(), groups: new Map(), skips: new Map() }); }
+			if (!file) { files.set(uri, file = { revision:0, all: new Map(), groups: new Map(), skips: new Map() }); }
+			file.revision=++this.serial;
 			if (prior?.[0] !== live?.[0]) {
 				const groups = skip ? file.skips : file.groups;
 				if (prior && prior[0] !== '') { link(groups, prior[0], id, false); }
@@ -167,11 +170,11 @@ export class InputIndex {
 		}
 	}
 
-	async changedVersionUris(key: string, current: () => boolean): Promise<string[]> {
+	async changedVersionUris(key:string,current:()=>boolean,read:<T>(fn:()=>T)=>T=fn=>fn()): Promise<string[]> {
 		// A save may remove and reinsert the URI while a stat of this or another file is pending.
-		const files = Array.from(this.versions.get(key) ?? [], ([uri, file]) => ({
-			uri, file, expected: file.all.size === 1 ? file.all.keys().next().value : undefined,
-		}));
+		const files=read(()=>Array.from(this.versions.get(key)??[],([uri,file])=>({
+			uri,revision:file.revision,expected:file.all.size===1?file.all.keys().next().value:undefined,
+		})));
 		const changed: typeof files = [];
 		for (const input of files) {
 			if (!current()) { return []; }
@@ -181,9 +184,7 @@ export class InputIndex {
 			changed.push(input);
 		}
 		if (!current()) { return []; }
-		const live = this.versions.get(key);
-		return changed.filter(({ uri, file, expected }) => live?.get(uri) === file &&
-			(file.all.size > 1 || (expected !== undefined && file.all.has(expected)))).map(input => input.uri);
+		return read(()=>changed.filter(({uri,revision})=>this.versions.get(key)?.get(uri)?.revision===revision).map(input=>input.uri));
 	}
 
 	clear(): void {

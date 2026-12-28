@@ -5,6 +5,9 @@ import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
+import { observePageCosts, pageCost, pageCosts, pageCounters } from './mcpPageCounters';
 import { createRequire } from 'node:module';
 import { mock } from 'node:test';
 import { CodeStyleService } from '../../features/codeStyle/service';
@@ -49,6 +52,7 @@ import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/t
 import { deferred, effective, environment, finishCleanups, rule, token, readClientFlags, within } from './helpers';
 import { changeTestFolders, globalSettings, setTestFolders } from './workspaceFixture';
 import { withWorkspaceImport } from './workspaceImportFixture';
+import { verifyStoreProfiles } from './storeProfiles127';
 import { queryLiteral, rangeText } from './queryNameFixture';
 import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 import { fixtureGitProvider, git, initGit, task20Project } from './task20Fixtures';
@@ -418,11 +422,16 @@ suite('Code Style: интеграция в рабочей области VS Code
 		let service: CodeStyleService | undefined;
 		let loader: UserRuleLoader | undefined;
 		let tree: IssuesTreeProvider | undefined;
+		const counts = pageCounters();
+		const previousCounts = getEnvironmentData('code-style-page-counts');
 		try {
 			await cfg.update(key, false, vscode.ConfigurationTarget.Global);
 			await fs.writeFile(file.fsPath, program, { flag: 'wx' });
 			await listCandidates();
-			const current = service = new CodeStyleService(context, undefined, true);
+			setEnvironmentData('code-style-page-counts', counts.buffer);
+			const measuredPool = new WorkerPool(path.join(__dirname, 'mcpPageStore.node.js'), undefined, undefined,
+				vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'dispatcher.js').fsPath);
+			const current = service = new CodeStyleService(context, measuredPool, true);
 			await current['events']['projects'].ready;
 			current['events'].knownProject(projectKey)?.watchers?.dispose();
 			await observeBsl(current, file, true);
@@ -459,7 +468,18 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.ok(nextCursor);
 			assert.equal((await page(nextCursor, 'full')).error?.code, 'cursorMismatch');
 			assert.equal((await page('malformed')).error?.code, 'invalidCursor');
+			const fullBefore = Atomics.load(counts, pageCost.controlIssue);
+			const pairBefore = Atomics.load(counts, pageCost.controlPair);
 			assert.equal((await issues()).length, 2);
+			assert.ok(Atomics.load(counts, pageCost.controlIssue) >= fullBefore + 2, 'Счётчик видит выдачу полных замечаний');
+			assert.ok(Atomics.load(counts, pageCost.controlPair) > pairBefore, 'Счётчик видит выдачу полных пар');
+			assert.deepEqual(pageCosts(counts), { page: 1, coverage: 1, revision: 1, other: 0, fullIssue: 0, fullPair: 0,
+				issueOrder: 1, pairOrder: 1, messages: 1 });
+			const continuation = await page(nextCursor);
+			assert.equal(continuation.success, true);
+			assert.equal((continuation.data as { items: unknown[] }).items.length, 1);
+			assert.deepEqual(pageCosts(counts), { page: 2, coverage: 2, revision: 2, other: 0, fullIssue: 0, fullPair: 0,
+				issueOrder: 1, pairOrder: 1, messages: 2 }, 'Продолжение не разворачивает и не перебирает весь набор');
 			await waitForDiagnostics(2);
 			const panel = tree = new IssuesTreeProvider(current, context.extensionUri, 'severity');
 			await waitForTree(panel, () => panel.total, total => total > 0 && total === initial.issues);
@@ -503,6 +523,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
 			assert.equal((await page()).error?.code, 'resultsUnavailable');
 		} finally {
+			setEnvironmentData('code-style-page-counts', previousCounts);
 			tree?.dispose();
 			await loader?.dispose();
 			await service?.dispose();
@@ -733,10 +754,27 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const { write: set, restore } = globalSettings(['codeStyle.projectRules', 'codeStyle.scanOnSave']);
 		const failures: unknown[] = [];
 		const context = contextFor(a.root);
-		let added = false, workspaceProjects: vscode.Disposable | undefined, service: CodeStyleService | undefined;
+		let workspaceProjects: vscode.Disposable | undefined, service: CodeStyleService | undefined;
 		const id = 'layout-refresh-r87';
-		const ready = async (key: string) => {
-			const result = await service!.readIssueSnapshot(key);
+		// Mocha's outer timeout does not cancel promises; reserve time for dispose and folder cleanup.
+		const deadline = Date.now() + 35_000;
+		const invalidated: string[][] = [];
+		const wait = async <T>(step: string, operation: Promise<T>): Promise<T> => {
+			let timer: NodeJS.Timeout | undefined;
+			try {
+				return await Promise.race([operation, new Promise<never>((_, reject) => {
+					timer = setTimeout(() => {
+						const states = [a, b].map(({ project: { key } }) => ({
+							key, refreshing: service?.['events'].isRefreshing(key), reading: service?.['events'].isReadingFile(key),
+							working: service?.['scheduler'].hasWork(key), scope: service?.['events'].knownProject(key)?.paths.roots.map(source => source.root),
+						}));
+						reject(new Error(step + ': ' + JSON.stringify({ invalidated, states })));
+					}, Math.max(1, deadline - Date.now()));
+				})]);
+			} finally { clearTimeout(timer); }
+		};
+		const ready = async (key: string, step = key) => {
+			const result = await wait('Готовность ' + step, service!.readIssueSnapshot(key));
 			assert.equal(result.status, 'ready', JSON.stringify(result));
 			return result;
 		};
@@ -752,22 +790,23 @@ suite('Code Style: интеграция в рабочей области VS Code
 			}
 			await fs.mkdir(path.dirname(module.fsPath), { recursive: true });
 			await fs.writeFile(module.fsPath, '// Additional configuration\n');
-			await setTestFolders(index, 0, ...folders);
-			added = true;
+			await wait('Добавление папок', setTestFolders(index, 0, ...folders));
 			registerProjectLayoutWatch(context);
 			workspaceProjects = initWorkspaceProjects(context);
-			await refreshProjects();
+			await wait('Первичное обнаружение проектов', refreshProjects());
 			service = new CodeStyleService(context);
 			const definition = rule(id);
 			service.addUserRule(definition, await bindRule(definition,
 				findingBody("require('node:path').basename(require('node:url').fileURLToPath(ctx.target.uri))")));
 			const disabled = Object.fromEntries(service.listRules().filter(rule => rule.id !== id).map(rule => [rule.id, { enabled: false }]));
 			await set('codeStyle.projectRules', { [a.project.key]: disabled, [b.project.key]: disabled });
-			await service['events']['projects'].ready;
-			for (const fixture of [a, b]) { await observeBsl(service, vscode.Uri.parse(fixture.target.uri), true); }
+			await wait('Инициализация событий', service['events']['projects'].ready ?? Promise.resolve());
+			for (const fixture of [a, b]) {
+				await wait('Наблюдение BSL ' + fixture.root, observeBsl(service, vscode.Uri.parse(fixture.target.uri), true));
+			}
 			await set('codeStyle.scanOnSave', true);
 			for (const fixture of [a, b]) {
-				const result = await service.scanProject(fixture.root);
+				const result: ScanResult = await wait('Первичная проверка ' + fixture.root, service.scanProject(fixture.root));
 				assert.equal(result.status, 'completed', JSON.stringify({ errors: result.errors, pairs: result.pairs }));
 			}
 			const unaffected = await ready(b.project.key);
@@ -779,37 +818,45 @@ suite('Code Style: интеграция в рабочей области VS Code
 			};
 			const steps = [
 				{ first: marker.fsPath, change: () => fs.copyFile(path.join(a.dir, 'Configuration.xml'), marker.fsPath), file: module },
-				{ first: extra.fsPath, change: () => apply(edit => edit.renameFile(extra, renamed)), file: vscode.Uri.joinPath(renamed, relative) },
+				{ first: extra.fsPath, movedTo: renamed.fsPath, change: () => apply(edit => edit.renameFile(extra, renamed)), file: vscode.Uri.joinPath(renamed, relative) },
 				{ first: renamed.fsPath, change: () => apply(edit => edit.deleteFile(renamed, { recursive: true })), file: undefined },
 			];
-			for (const { first, change, file } of steps) {
-				const before = await ready(a.project.key);
+			for (const { first, movedTo, change, file } of steps) {
+				invalidated.length = 0;
+				const before = await ready(a.project.key, 'до изменения ' + first);
 				const signaled = deferred<{
 					affected: Promise<boolean>;
 					other: Promise<boolean>;
 					next: ReturnType<typeof ready>;
 				}>();
 				const signal = onDidInvalidateProjectLayout(paths => {
-					if (!paths?.some(changed => projectKeyOf(changed) === projectKeyOf(first))) { return; }
+					// A native watcher can invalidate a removed directory through its contained marker,
+					// before the VS Code rename/delete event for the directory itself.
+					invalidated.push(paths ? [...paths] : []);
+					if (!paths?.some(changed => sameOrUnder(changed, first) ||
+						(movedTo !== undefined && sameOrUnder(changed, movedTo)))) { return; }
 					signal.dispose();
 					const stillCurrent = (key: string, revision: string) =>
 						service!.readIssueSnapshot(key, revision).then(result => result.status === 'ready');
-					signaled.resolve({
+					const reads = {
 						affected: stillCurrent(a.project.key, before.snapshot.revision),
-						other: stillCurrent(b.project.key, unaffected.snapshot.revision), next: ready(a.project.key),
-					});
+						other: stillCurrent(b.project.key, unaffected.snapshot.revision), next: ready(a.project.key, 'после изменения ' + first),
+					};
+					// These three reads start together. Attach failure handlers before waiting for the edit to finish.
+					for (const result of Object.values(reads)) { void result.catch(() => {}); }
+					signaled.resolve(reads);
 				});
 				try {
-					await change();
-					const { affected, other, next } = await signaled.promise;
-					assert.equal(await affected, false, first);
-					assert.equal(await other, true, first);
+					await wait('Изменение ' + first, change());
+					const { affected, other, next } = await wait('Событие раскладки ' + first, signaled.promise);
+					assert.equal(await wait('Отзыв курсора A ' + first, affected), false, first);
+					assert.equal(await wait('Курсор B ' + first, other), true, first);
 					const result = await next;
 					assert.notEqual(result.snapshot.revision, before.snapshot.revision);
-					const issues: readonly Issue[] = (await service!.getIssues({ projectKey: a.project.key })).issues;
+					const issues: readonly Issue[] = (await wait('Замечания A ' + first, service!.getIssues({ projectKey: a.project.key }))).issues;
 					assert.deepEqual(expected(issues.map(issue => vscode.Uri.parse(issue.location.uri).fsPath)),
 						expected([vscode.Uri.parse(a.target.uri).fsPath, ...(file ? [file.fsPath] : [])]));
-					assert.equal((await ready(b.project.key)).snapshot.revision, unaffected.snapshot.revision);
+					assert.equal((await ready(b.project.key, 'неизменённый B ' + first)).snapshot.revision, unaffected.snapshot.revision);
 				} finally { signal.dispose(); }
 			}
 		} catch (error) { failures.push(error); }
@@ -819,7 +866,13 @@ suite('Code Style: интеграция в рабочей области VS Code
 				() => workspaceProjects?.dispose(),
 				...context.subscriptions.map(subscription => () => subscription.dispose()),
 				restore,
-				() => added ? setTestFolders(index, folders.length) : undefined,
+				async () => {
+					// The folder event itself may have timed out after the operation was applied.
+					const keys = new Set(folders.map(({ uri }) => projectKeyOf(uri.fsPath)));
+					const current = vscode.workspace.workspaceFolders ?? [];
+					const indices = current.flatMap((folder, position) => keys.has(projectKeyOf(folder.uri.fsPath)) ? [position] : []);
+					await finishCleanups([], indices.reverse().map(position => () => changeTestFolders(position, 1, [], within)));
+				},
 				() => a.cleanup(),
 				() => b.cleanup(),
 			]);
@@ -1083,10 +1136,26 @@ suite('Code Style: интеграция в рабочей области VS Code
 				const page = (cursor?: string) => service!.dispatch('listIssues', {
 					action: 'listIssues', detail: 'full', filters: { ruleIds: ids }, limit: 1, ...(cursor && { cursor }),
 				}, root);
-				const first = await page();
-				assert.equal(first.success, true, JSON.stringify(first.error));
-				const { nextCursor } = first.data as { nextCursor: string };
-				assert.ok(nextCursor);
+				const counts = pageCounters();
+				const phase = new AsyncLocalStorage<boolean>();
+				const restoreCounts = observePageCosts(counts, () => phase.getStore() === true);
+				let nextCursor: string;
+				try {
+					const control = await service.getIssues({ projectKey: key }, { includeScans: false });
+					assert.equal(control.issues.length, 2);
+					assert.ok(counts[pageCost.controlIssue] >= 2);
+					assert.ok(control.pairStates.length > 0 && counts[pageCost.controlPair] >= control.pairStates.length);
+					const first = await phase.run(true, () => page());
+					assert.equal(first.success, true, JSON.stringify(first.error));
+					nextCursor = (first.data as { nextCursor: string }).nextCursor;
+					assert.ok(nextCursor);
+					const second = await phase.run(true, () => page(nextCursor));
+					assert.equal(second.success, true);
+					assert.equal((second.data as { items: unknown[] }).items.length, 1);
+					// Local readiness does a final isCurrent check after each projection.
+					assert.deepEqual(pageCosts(counts), { page: 2, coverage: 4, revision: 4, other: 0, fullIssue: 0, fullPair: 0,
+						issueOrder: 1, pairOrder: 1, messages: 2 });
+				} finally { restoreCounts(); }
 				tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
 				const panel = () => tree!.getChildren().flatMap(group => tree!.getChildren(group))
 					.flatMap(rule => tree!.getChildren(rule)).flatMap(file => childrenOfKind(tree!, 'issue', file)).map(node => node.issue);
@@ -1576,6 +1645,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 	if (encodingWorkspace && vscode.workspace.workspaceFile?.fsPath === vscode.Uri.file(encodingWorkspace).fsPath) {
 		test('Fallback Worker использует кодировку папки исходного BSL-файла', verifyFolderEncodings);
 	}
+
+	test('#127: независимое правило API 3 и постраничный клиент Store', () => verifyStoreProfiles(folderUri('standalone')));
 
 	test('#126: два независимых скрипта BSL и SDBL в одном проходе Worker', async () => {
 		const folder = folderUri('standalone');

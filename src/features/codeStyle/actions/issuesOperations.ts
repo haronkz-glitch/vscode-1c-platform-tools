@@ -1,20 +1,16 @@
-import * as path from 'node:path';
-import { sameOrUnder } from '../../../shared/projectLayout';
 import { createCache } from '../cache/cache';
-import { keyOfPath } from '../core/identity';
-import type { IssueReadSnapshot } from '../core/resultsReadiness';
-import { compareText, stableHash } from '../core/stableIdentity';
+import { rowPairKey, visibleIssueRows, visibleUncheckedPairs } from '../core/issueReadState';
+import { checkedFile, issueFilterFields, prepareOrder, reasonAt, type PageOrder, type PageRow, type PageScope } from './issuePageOrder';
+import type { IssueReadSnapshot, ReadyIssueState } from '../core/resultsReadiness';
+import { stableHash } from '../core/stableIdentity';
 import type { CheckMode, RuleDescriptor } from '../core/types';
 import type { CodeStyleError, TargetDescriptor } from '../contracts/targets';
 import type { Issue, IssueLocation } from '../contracts/diagnostics';
-import { filePath } from '../sources/project/sourcePaths';
 import { createIssueCursor } from './issueCursor';
 import { actionData, boundedIssueCauses, ISSUE_DATA_LIMIT } from './issuesResponse';
 import type { ActionContext, ActionResult, JsonObject } from './types';
 
-export const issueFilterFields = {
-	area: 'area', category: 'category', severity: 'severity', ruleIds: 'ruleId', sourceKeys: 'sourceKey',
-} as const;
+export { issueFilterFields };
 export type IssueFilterKey = keyof typeof issueFilterFields;
 type IssueFilters = Partial<Record<IssueFilterKey, readonly string[]>>;
 export type IssueRequest = { readonly limit: number; readonly cursor?: string } & (
@@ -43,17 +39,6 @@ function technicalReason({ code, message, projectKey, sourceKey, targetKey, rule
 	};
 }
 
-function checkedFile(uri: string, { root, excludedRoots }: IssueReadSnapshot['project']) {
-	const absolute = filePath(uri);
-	const relative = absolute && path.isAbsolute(absolute) ? path.relative(root, absolute) : undefined;
-	// The store already verified physical ownership when it accepted the result.
-	if (!absolute || !relative || !sameOrUnder(absolute, root) ||
-		excludedRoots.some(excluded => sameOrUnder(absolute, excluded))) {
-		throw new Error('Локация нарушения находится вне области проекта.');
-	}
-	return { absolute, relative: relative.split(path.sep).join('/') };
-}
-
 function locationDto({ range }: IssueLocation, file: string): JsonObject {
 	const { start, end } = range;
 	return {
@@ -65,9 +50,9 @@ function locationDto({ range }: IssueLocation, file: string): JsonObject {
 	};
 }
 
-function metadataDto(target: TargetDescriptor | undefined, issue: Issue): JsonObject | undefined {
-	if (!target || target.targetKey !== issue.targetKey || target.projectKey !== issue.projectKey ||
-		target.sourceKey !== issue.sourceKey || target.sourceKind !== issue.sourceKind) { return undefined; }
+function metadataDto(target: TargetDescriptor | undefined, issue: PageRow): JsonObject | undefined {
+	if (!target || target.targetKey !== issue.field('targetKey') || target.projectKey !== issue.field('projectKey') ||
+		target.sourceKey !== issue.field('sourceKey') || target.sourceKind !== issue.field('sourceKind')) { return undefined; }
 	const { objectType, objectBelonging, name } = target;
 	if (objectType === undefined && objectBelonging === undefined && name === undefined) { return undefined; }
 	return {
@@ -76,13 +61,16 @@ function metadataDto(target: TargetDescriptor | undefined, issue: Issue): JsonOb
 	};
 }
 
-function itemDto(issue: Issue, file: string, snapshot: IssueReadSnapshot,
+function itemDto(issue: PageRow, files: ReadonlyMap<string, string>, getTarget: (row: PageRow) => TargetDescriptor | undefined,
 	relatedFiles?: { getOrCompute(uri: string): string }): JsonObject {
-	const { id: issueId, ruleId, sourceKey, message, location } = issue;
-	const brief = { issueId, ruleId, sourceKey, message, ...locationDto(location, file) };
+	const location = issue.field('location'), file = files.get(location.uri)!;
+	const brief = { issueId: issue.field('id'), ruleId: issue.field('ruleId'), sourceKey: issue.field('sourceKey'),
+		message: issue.field('message'), ...locationDto(location, file) };
 	if (!relatedFiles) { return brief; }
-	const { targetKey, sourceKind, anchor, relatedLocations, profileId, profileLabel, propertyDifferences, propertyFindings, fix } = issue;
-	const metadata = metadataDto(snapshot.targets.get(targetKey), issue);
+	const targetKey = issue.field('targetKey'), sourceKind = issue.field('sourceKind'), anchor = issue.field('anchor');
+	const relatedLocations = issue.field('relatedLocations'), profileId = issue.field('profileId'), profileLabel = issue.field('profileLabel');
+	const propertyDifferences = issue.field('propertyDifferences'), propertyFindings = issue.field('propertyFindings'), fix = issue.field('fix');
+	const metadata = metadataDto(getTarget(issue), issue);
 	return {
 		...brief, targetKey, sourceKind,
 		...(anchor !== undefined && { anchor }), ...(profileId !== undefined && { profileId }),
@@ -97,8 +85,8 @@ function itemDto(issue: Issue, file: string, snapshot: IssueReadSnapshot,
 	};
 }
 
-function ruleDto(issue: Issue, { title, description, references }: RuleDescriptor, full: boolean): JsonObject {
-	const { area, category, severity } = issue;
+function ruleDto(issue: PageRow, { title, description, references }: RuleDescriptor, full: boolean): JsonObject {
+	const area = issue.field('area'), category = issue.field('category'), severity = issue.field('severity');
 	return {
 		title, area, category, severity,
 		...(full && { description, ...(references !== undefined && {
@@ -107,52 +95,48 @@ function ruleDto(issue: Issue, { title, description, references }: RuleDescripto
 	};
 }
 
-type LocatedIssue = { readonly issue: Issue; readonly file: string; readonly fileKey: string };
-
-function compareIssue(left: LocatedIssue, right: LocatedIssue): number {
-	const a = left.issue;
-	const b = right.issue;
-	return compareText(a.sourceKey, b.sourceKey) || compareText(left.fileKey, right.fileKey) ||
-		a.location.range.start.line - b.location.range.start.line ||
-		a.location.range.start.character - b.location.range.start.character ||
-		compareText(a.ruleId, b.ruleId) || compareText(a.id, b.id);
+function pageSize(action: IssueRequest['action'], result: JsonObject, incomplete: boolean): number {
+	return JSON.stringify(actionData(action, incomplete, result)).length;
 }
 
-function pageSize(action: IssueRequest['action'], result: JsonObject): number {
-	return JSON.stringify(actionData(action, false, result)).length;
-}
-
-function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: readonly LocatedIssue[],
-	descriptors: ReadonlyMap<string, RuleDescriptor>, missing: readonly string[], unchecked: readonly JsonObject[], offset: number,
-	cursorAt: (position: number) => string): ActionResult {
+function buildPage(snapshot: PageScope, request: IssueRequest, order: PageOrder,
+	descriptors: ReadonlyMap<string, RuleDescriptor>, getTarget: (row: PageRow, ownerRule: string) => TargetDescriptor | undefined,
+	offset: number, cursorAt: (position: number) => string): ActionResult {
 	const { action, detail, limit } = request;
 	const { checkMode, project: { key: projectKey } } = snapshot;
-	const total = issues.length;
+	const { rows, missing, uncheckedTotal } = order;
+	const resolveTarget = (row: PageRow) => getTarget(row, order.targetRuleIds.get(row.field('targetKey'))!);
+	const total = rows.length;
 	const issuePositionCount = total + missing.length;
-	const positionCount = issuePositionCount + unchecked.length;
+	const positionCount = issuePositionCount + uncheckedTotal;
+	if (offset > 0 && offset >= positionCount) {
+		return failure(projectKey, checkMode, 'invalidCursor', 'Позиция курсора недопустима. Начните новую выдачу без cursor.');
+	}
 	const details = action === 'getIssueDetails';
 	const full = detail === 'full';
 	const relatedFiles = full ? createCache((uri: string) => checkedFile(uri, snapshot.project).relative) : undefined;
 	const base = {
 		status: 'ready', projectKey, checkMode, total, items: [], rules: {}, hasMore: false, ...(details && { notFoundIds: [] }),
-		...(unchecked.length && { unchecked: [], uncheckedTotal: unchecked.length }),
+		...(uncheckedTotal && { unchecked: [], uncheckedTotal }),
 	};
-	const sizes = [pageSize(action, base)];
+	const sizes = [pageSize(action, base, uncheckedTotal > 0)];
 	const items: JsonObject[] = [];
 	const notFoundIds: string[] = [];
+	const unchecked: JsonObject[] = [];
 	const rules = new Map<string, { dto: JsonObject; index: number }>();
 	const end = offset + Math.min(limit, positionCount - offset);
 	for (let position = offset; position < end; position++) {
 		let size = sizes[sizes.length - 1];
 		if (position < total) {
-			const { issue, file } = issues[position];
-			const dto = itemDto(issue, file, snapshot, relatedFiles);
+			const issue = rows[position];
+			const ruleId = issue.field('ruleId');
+			const dto = itemDto(issue, order.files, resolveTarget, relatedFiles);
 			size += JSON.stringify(dto).length + (items.length ? 1 : 0);
-			if (!rules.has(issue.ruleId)) {
-				const rule = ruleDto(issue, descriptors.get(issue.ruleId)!, full);
-				size += JSON.stringify(issue.ruleId).length + 1 + JSON.stringify(rule).length + (rules.size ? 1 : 0);
+			if (!rules.has(ruleId)) {
+				const rule = ruleDto(issue, descriptors.get(ruleId)!, full);
+				size += JSON.stringify(ruleId).length + 1 + JSON.stringify(rule).length + (rules.size ? 1 : 0);
 				if (size > ISSUE_DATA_LIMIT) { break; }
-				rules.set(issue.ruleId, { dto: rule, index: position });
+				rules.set(ruleId, { dto: rule, index: position });
 			}
 			if (size > ISSUE_DATA_LIMIT) { break; }
 			items.push(dto);
@@ -162,8 +146,10 @@ function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: r
 			if (size > ISSUE_DATA_LIMIT) { break; }
 			notFoundIds.push(id);
 		} else {
-			size += JSON.stringify(unchecked[position - issuePositionCount]).length + (position > issuePositionCount ? 1 : 0);
+			const reason = reasonAt(order, position - issuePositionCount);
+			size += JSON.stringify(reason).length + (unchecked.length ? 1 : 0);
 			if (size > ISSUE_DATA_LIMIT) { break; }
+			unchecked.push(reason);
 		}
 		sizes.push(size);
 	}
@@ -181,7 +167,7 @@ function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: r
 		if (offset >= issuePositionCount) {
 			return failure(projectKey, checkMode, 'uncheckedTooLarge', 'Описание непроверенности не помещается в ответ.');
 		}
-		const issueId = issues[offset]?.issue.id;
+		const issueId = rows[offset]?.field('id');
 		return issueId === undefined
 			? failure(projectKey, checkMode, 'issueTooLarge',
 				`Отсутствующий идентификатор длиной ${missing[offset - total].length} не помещается в ответ.`)
@@ -195,61 +181,63 @@ function buildPage(snapshot: IssueReadSnapshot, request: IssueRequest, issues: r
 		hasMore: nextCursor !== undefined,
 		...(nextCursor !== undefined && { nextCursor }),
 		...(details && { notFoundIds: notFoundIds.slice(0, count - itemCount) }),
-		...(unchecked.length && { unchecked: unchecked.slice(Math.max(0, offset - issuePositionCount), Math.max(0, offset + count - issuePositionCount)) }),
+		...(uncheckedTotal && { unchecked: unchecked.slice(0, Math.max(0, offset + count - Math.max(offset, issuePositionCount))) }),
 	};
-	if (pageSize(action, result) > ISSUE_DATA_LIMIT) {
+	if (pageSize(action, result, uncheckedTotal > 0) > ISSUE_DATA_LIMIT) {
 		throw new Error('Порция результатов не помещается в допустимый размер ответа.');
 	}
-	return { success: true, incomplete: unchecked.length > 0, data: result };
+	return { success: true, incomplete: uncheckedTotal > 0, data: result };
 }
 
-export function readyPage(snapshot: IssueReadSnapshot, request: IssueRequest, offset: number,
-	cursorAt: (position: number) => string): ActionResult {
-	const { project, settings, rules, checkMode } = snapshot;
-	const descriptors = new Map(rules.map(rule => [rule.id, rule]));
-	const sourceKeys = new Set(snapshot.sourceKeys);
+type StoredOrder = ReturnType<typeof prepareOrder>['value'];
+
+function projectPage(scope: PageScope, request: IssueRequest, offset: number, cursorAt: (position: number) => string,
+	select: (descriptors: ReadonlySet<string>) => StoredOrder, getTarget: (row: PageRow, ownerRule: string) => TargetDescriptor | undefined): ActionResult {
+	const descriptors = new Map(scope.rules.map(rule => [rule.id, rule]));
 	const filters = request.action === 'listIssues' ? request.filters : {};
-	const unknownRule = filters.ruleIds?.find(id => !descriptors.has(id) || !Object.hasOwn(settings.rules, id));
+	const unknownRule = filters.ruleIds?.find(id => !descriptors.has(id) || !Object.hasOwn(scope.settings.rules, id));
 	if (unknownRule !== undefined) {
-		return failure(project.key, checkMode, 'unknownRule', `Неизвестное правило Code Style: ${unknownRule}`);
+		return failure(scope.project.key, scope.checkMode, 'unknownRule', `Неизвестное правило Code Style: ${unknownRule}`);
 	}
-	const unknownSource = filters.sourceKeys?.find(id => !sourceKeys.has(id));
+	const unknownSource = filters.sourceKeys?.find(id => !scope.sourceKeys.includes(id));
 	if (unknownSource !== undefined) {
-		return failure(project.key, checkMode, 'unknownSource', `Неизвестный источник Code Style: ${unknownSource}`);
+		return failure(scope.project.key, scope.checkMode, 'unknownSource', `Неизвестный источник Code Style: ${unknownSource}`);
 	}
-	const conditions = (Object.entries(filters) as [IssueFilterKey, readonly string[]][])
-		.map(([key, values]) => [issueFilterFields[key], new Set(values)] as const);
-	const missing = request.action === 'getIssueDetails' ? new Set(request.issueIds) : undefined;
-	const selected: LocatedIssue[] = [];
-	for (const issue of snapshot.issues) {
-		const { ruleId } = issue;
-		const effective = Object.hasOwn(settings.rules, ruleId) ? settings.rules[ruleId] : undefined;
-		if (issue.projectKey !== project.key || !sourceKeys.has(issue.sourceKey) || !effective?.enabled ||
-			!descriptors.has(ruleId) || issue.area !== effective.area || issue.category !== effective.category ||
-			issue.severity !== effective.severity) {
-			return failure(project.key, checkMode, 'resultsUnavailable',
-				'Результат проверки расходится с применёнными настройками проекта.', { issueId: issue.id });
+	const order = select(new Set(descriptors.keys()));
+	if ('issueId' in order) {
+		return failure(scope.project.key, scope.checkMode, 'resultsUnavailable',
+			'Результат проверки расходится с применёнными настройками проекта.', { issueId: order.issueId });
+	}
+	return buildPage(scope, request, order, descriptors, getTarget, offset, cursorAt);
+}
+
+/** Used by both the local service and the Store Worker. No snapshot or row crosses this boundary. */
+export function readReadyPage(state: ReadyIssueState, page: PageQuery, cursors: ReturnType<typeof createIssueCursor>): ActionResult {
+	return state.project('mcp.page', (view, scope) => {
+		const key = scope.project.key;
+		if (stableHash(key) !== page.project || scope.settings.projectKey !== key) {
+			return failure(key, scope.checkMode, 'resultsUnavailable', 'Получены результаты другого проекта.');
 		}
-		if ((missing && !missing.delete(issue.id)) || conditions.some(([key, ids]) => !ids.has(issue[key]))) { continue; }
-		const previous = selected.at(-1);
-		if (previous && previous.issue.location.uri === issue.location.uri) {
-			selected.push({ issue, file: previous.file, fileKey: previous.fileKey });
-		} else {
-			const { absolute, relative } = checkedFile(issue.location.uri, project);
-			selected.push({ issue, file: relative, fileKey: keyOfPath(absolute) });
+		try {
+			return projectPage(scope, page.request, page.marker?.position ?? 0,
+				position => cursors.encode(page.project, page.fingerprint, state.revision, position),
+				ids => view.memo<StoredOrder>('mcp:' + scope.revision + ':' + page.fingerprint, () =>
+					prepareOrder(scope, page.request, ids, visibleIssueRows(view, scope), visibleUncheckedPairs(view, scope))),
+				(row, ownerRule) => view.getTarget({ ...rowPairKey(row), ruleId: ownerRule }));
+		} catch (error) {
+			return failure(key, scope.checkMode, 'resultsUnavailable', error instanceof Error ? error.message : String(error));
 		}
-	}
-	const requestedPairs = missing && new Set(selected.map(({ issue }) => JSON.stringify([issue.ruleId, issue.targetKey])));
-	const unchecked = (snapshot.unchecked ?? []).filter(pair =>
-		(!requestedPairs || requestedPairs.has(JSON.stringify([pair.ruleId, pair.targetKey]))) && conditions.every(([key, ids]) => {
-		const value = key === 'ruleId' || key === 'sourceKey' ? pair[key] : settings.rules[pair.ruleId]?.[key];
-		return value !== undefined && ids.has(value);
-	})).flatMap(({ ruleId, sourceKey, targetKey, unchecked }) => unchecked?.map(({ code, reason, propertyKeys }): JsonObject =>
-		({ ruleId, sourceKey, targetKey, code, reason, ...(propertyKeys && { propertyKeys: [...propertyKeys] }) })) ?? []);
-	if (offset > 0 && offset >= selected.length + (missing?.size ?? 0) + unchecked.length) {
-		return failure(project.key, checkMode, 'invalidCursor', 'Позиция курсора недопустима. Начните новую выдачу без cursor.');
-	}
-	return buildPage(snapshot, request, selected.sort(compareIssue), descriptors, [...(missing ?? [])], unchecked, offset, cursorAt);
+	});
+}
+
+/** Compatibility for callers supplying an explicit snapshot rather than a Store. */
+function readyPage(snapshot: IssueReadSnapshot, request: IssueRequest, offset: number,
+	cursorAt: (position: number) => string): ActionResult {
+	return projectPage(snapshot, request, offset, cursorAt, ids => prepareOrder(snapshot, request, ids,
+		snapshot.issues.map(issue => ({ field: <K extends keyof Issue>(k: K) => issue[k] })),
+		(snapshot.unchecked ?? []).map(pair => ({ field: <K extends keyof typeof pair>(k: K) => pair[k],
+			uncheckedCount: () => pair.unchecked?.length ?? 0, uncheckedAt: (i: number) => pair.unchecked?.[i] }))).value,
+		row => snapshot.targets.get(row.field('targetKey')));
 }
 
 export function createIssueReader(key?: Uint8Array) {

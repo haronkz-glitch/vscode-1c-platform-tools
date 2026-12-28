@@ -4,7 +4,8 @@ import type { CodeStyleEvents } from './events';
 import { gitCoverage } from './gitCoverage';
 import { stableHash } from './identity';
 import type { IssueStore } from './issueStore';
-import type { IssueReadState } from './resultsReadiness';
+import type { IssueReadScope, IssueReadState, ReadyIssueState } from './resultsReadiness';
+import type { ReadView } from './store/readView';
 import type { RuleRegistry } from './ruleCatalog/ruleRegistry';
 import type { ScanScheduler } from './scheduler';
 import type { SettingsProvider } from './settings';
@@ -19,8 +20,7 @@ interface IssueReadContext {
 	readonly rules: RuleRegistry;
 	readonly scheduler: ScanScheduler;
 	readonly settings: SettingsProvider;
-	readonly store: Pick<IssueStore, 'sourceScope' | 'checkScope' | 'projectGeneration' | 'resultRevision' | 'coverageErrors' | 'getIssues' |
-			'getTarget' | 'getPairStates'>;
+	readonly store: Pick<IssueStore, 'sourceScope' | 'checkScope' | 'projectGeneration' | 'resultRevision' | 'coverageErrors' | 'executeRead'>;
 	listRules(): readonly RuleDescriptor[];
 	isUpdatingRule(id: string): boolean;
 }
@@ -127,28 +127,52 @@ export function inspect(key: string, store: IssueReadContext['store'], withCurso
 	}
 
 	const revision = cursorRevision ?? calculateRevision();
-	return { status: 'ready', revision, checkMode, snapshot: () => {
-		const issues: Issue[] = [];
+	const scope: IssueReadScope = { revision, checkMode, project, settings: applied, empty,
+		enabledSources: new Set(sources.map(root => root.key)), sourceKeys: known.paths.roots.map(root => root.key),
+		rules: facts?.descriptors ?? local!.listRules(),
+		allowsTarget: checkMode === 'changes' ? target => !!check.changed?.allows(target) : undefined };
+	const read: ReadyIssueState['project'] = (operation, projection) =>
+		store.executeRead({ filter: { projectKey: key }, projection: operation }, view => projection(view, scope));
+	return { status: 'ready', revision, checkMode, project: read, snapshot: () => read('mcp.snapshot', (view, current) => {
 		const targets = new Map<string, TargetDescriptor>();
-		if (!empty) {
-			const activeSources = new Set(sources.map(root => root.key));
-			for (const issue of store.getIssues({ projectKey: key, status: 'current' })) {
-				if (!applied.rules[issue.ruleId]?.enabled || !activeSources.has(issue.sourceKey)) { continue; }
-				if (!targets.has(issue.targetKey)) {
-					const target = store.getTarget(issue);
-					if (!target || (checkMode === 'changes' && !check.changed?.allows(target))) { continue; }
-					targets.set(issue.targetKey, target);
-				}
-				issues.push(issue);
-			}
-		}
-		const unchecked = empty ? [] : store.getPairStates({ projectKey: key, status: 'current' }).filter(pair => {
-			if (!pair.unchecked?.length || !applied.rules[pair.ruleId]?.enabled || !source.enabled(pair.sourceKey)) { return false; }
-			if (checkMode !== 'changes') { return true; }
-			const target = store.getTarget(pair);
-			return !!target && !!check.changed?.allows(target);
-		});
+		const issues = Array.from(visibleIssueRows(view, current, targets), row => row.full());
+		const unchecked = Array.from(visibleUncheckedPairs(view, current), row => row.full());
 		return { revision, project: structuredClone(project), checkMode, settings: applied, issues, targets, unchecked,
-			sourceKeys: known.paths.roots.map(root => root.key), rules: facts?.descriptors ?? local!.listRules() };
-	} };
+			sourceKeys: scope.sourceKeys, rules: scope.rules };
+	}) };
+}
+
+type PairKey = Pick<Issue, 'projectKey' | 'ruleId' | 'targetKey'>;
+export function rowPairKey(row: { field<K extends keyof PairKey>(key: K): PairKey[K] }): PairKey {
+	return { projectKey: row.field('projectKey'), ruleId: row.field('ruleId'), targetKey: row.field('targetKey') };
+}
+
+/** Only explicitly requested full snapshots retain target DTOs. A page order just tracks membership. */
+export function* visibleIssueRows(view: ReadView, scope: IssueReadScope, targets?: Map<string, TargetDescriptor>) {
+	if (scope.empty) { return; }
+	const admitted = new Set<string>();
+	for (const row of view.issueRows({ projectKey: scope.project.key, status: 'current' })) {
+		if (!scope.settings.rules[row.field('ruleId')]?.enabled || !scope.enabledSources.has(row.field('sourceKey'))) { continue; }
+		const key = row.field('targetKey');
+		if (!admitted.has(key)) {
+			const target = view.getTarget(rowPairKey(row));
+			if (!target || scope.allowsTarget && !scope.allowsTarget(target)) { continue; }
+			admitted.add(key);
+			targets?.set(key, target);
+		}
+		yield row;
+	}
+}
+
+export function* visibleUncheckedPairs(view: ReadView, scope: IssueReadScope) {
+	if (scope.empty) { return; }
+	for (const row of view.pairRows({ projectKey: scope.project.key, status: 'current' })) {
+		if (!row.uncheckedCount() || !scope.settings.rules[row.field('ruleId')]?.enabled ||
+			!scope.enabledSources.has(row.field('sourceKey'))) { continue; }
+		if (scope.allowsTarget) {
+			const target = row.target();
+			if (!target || !scope.allowsTarget(target)) { continue; }
+		}
+		yield row;
+	}
 }

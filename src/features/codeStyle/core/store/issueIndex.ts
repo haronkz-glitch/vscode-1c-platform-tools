@@ -1,3 +1,4 @@
+import type { IssueRow } from './issueRows';
 import { compareText } from '../identity';
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type Issue } from '../../contracts/diagnostics';
 import type {
@@ -13,7 +14,7 @@ type FilePair = Pick<Issue, 'projectKey' | 'ruleId' | 'targetKey'> & { readonly 
 
 interface Partition {
 	key: IssueBucketKey;
-	issues: Issue[];
+	issues: IssueRow[];
 }
 interface FileBucket {
 	projectKey: string;
@@ -38,7 +39,7 @@ export class IssueIndex {
 	};
 	private total = 0;
 
-	add(pairId: string, issues: readonly Issue[], changes: BucketChanges, uris: ReadonlyMap<string, string>): void {
+	add(pairId: string, issues: readonly IssueRow[], changes: BucketChanges, uris: ReadonlyMap<string, string>): void {
 		if (!issues.length) { this.remove(pairId, changes); return; }
 		const previous = this.byPair.get(pairId);
 		const partitions = new Map<string, Partition>();
@@ -46,8 +47,8 @@ export class IssueIndex {
 		let partition: Partition | undefined;
 		let id = '';
 		for (const issue of issues) {
-			const { projectKey, ruleId, area, category, severity } = issue;
-			const uri = uris.get(issue.location.uri)!;
+			const { projectKey, ruleId, area, category, severity } = issue.header;
+			const uri = uris.get(issue.point[0])!;
 			if (!partition || partition.key.projectKey !== projectKey || partition.key.ruleId !== ruleId ||
 				partition.key.uri !== uri || partition.key.area !== area || partition.key.category !== category ||
 				partition.key.severity !== severity) {
@@ -184,23 +185,23 @@ export class IssueIndex {
 		if (!file) { return; }
 		for (const { issues } of file.partitions) {
 			// Each partition is populated by one pair and contains at least one issue.
-			const { projectKey, ruleId, targetKey, location } = issues[0];
-			yield { projectKey, ruleId, targetKey, locationUri: location.uri };
+			const { projectKey, ruleId, targetKey } = issues[0].header;
+			yield { projectKey, ruleId, targetKey, locationUri: issues[0].point[0] };
 		}
 	}
 
 	/** Only IssueStore receives these references and copies them before returning them to callers. */
-	issues(key: IssueTreeFileKey): Issue[] {
+	issues(key: IssueTreeFileKey): IssueRow[] {
 		const file = this.fileBucket(key);
 		if (!file) { return []; }
-		const issues: Issue[] = [];
+		const issues: IssueRow[] = [];
 		for (const partition of file.partitions) {
 			for (const issue of partition.issues) { issues.push(issue); }
 		}
 		return issues.sort((a, b) => {
-			const x = a.location.range, y = b.location.range;
-			return x.start.line - y.start.line || x.start.character - y.start.character ||
-				x.end.line - y.end.line || x.end.character - y.end.character || compareText(a.id, b.id);
+			const x = a.point, y = b.point;
+			return x[1] - y[1] || x[2] - y[2] ||
+				x[3] - y[3] || x[4] - y[4] || compareText(a.id, b.id);
 		});
 	}
 

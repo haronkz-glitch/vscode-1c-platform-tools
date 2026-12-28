@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
+import type { ReadView } from '../../features/codeStyle/core/store/readView';
 import { inspectIssueResults } from '../../features/codeStyle/core/issueReadState';
 import {
 	ISSUE_READ_TIMEOUT_MS, ResultsReadiness, type IssueReadSnapshot, type IssueReadState,
@@ -9,7 +10,7 @@ const pending = (revision = 'a'): IssueReadState => ({
 	status: 'pending', revision, code: 'working', message: 'Проверка выполняется',
 });
 const ready = (revision = 'a'): IssueReadState => ({
-	status: 'ready', revision, checkMode: 'all', snapshot: () => ({ revision } as IssueReadSnapshot),
+	status: 'ready', revision, checkMode: 'all', project: () => assert.fail('Неожиданный запрос строк'), snapshot: () => ({ revision } as IssueReadSnapshot),
 });
 const failed: IssueReadState = { status: 'error', code: 'checkFailed', message: 'Проверка отменена' };
 
@@ -46,9 +47,11 @@ suite('Code Style MCP: ожидание готовности', () => {
 					checks.push(targetKey);
 					return targetKey === 'ok';
 				} } }),
-				coverageErrors: () => [], getTarget: (row: typeof rows[number]) => row.targetKey === 'missing' ? undefined : row,
-				getPairStates: () => [],
-				getIssues: () => [...rows, { ...rows[2], sourceKey: 'other' }, { ...rows[2], ruleId: 'off' }],
+				coverageErrors: () => [], executeRead: (_query: unknown, projection: (view: ReadView) => unknown) =>
+					projection({ getTarget: (row: typeof rows[number]) => row.targetKey === 'missing' ? undefined : row,
+						pairRows: () => [], issueRows: () => [...rows, { ...rows[2], sourceKey: 'other' }, { ...rows[2], ruleId: 'off' }]
+							.map(row => ({ field: (k: keyof typeof row) => row[k], full: () => row })),
+					} as unknown as ReadView),
 			},
 		} as unknown as Parameters<typeof inspectIssueResults>[1];
 		const inspect = (cursor = false) => inspectIssueResults('project', context, cursor);

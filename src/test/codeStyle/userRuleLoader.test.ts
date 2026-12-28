@@ -25,6 +25,8 @@ import { projectKeyOf } from '../../features/codeStyle/core/identity';
 import { loadSubject } from './loadSubject';
 
 const nativeRequire = createRequire(__filename);
+const futureMinimum = `${Number(PLATFORM_TOOLS_VERSION.split('.')[0]) + 1}.0.0`;
+const futureMinimumError = new RegExp(`minPlatformToolsVersion.*${futureMinimum.replaceAll('.', '\\.')}`);
 const script = (id = 'test-script', title = 'Тест загрузчика') =>
 	`module.exports = { ...${JSON.stringify(rule(id, { title }))},
 		origin: 'builtin', check() { throw new Error('Проверка вызвана при импорте'); } };`;
@@ -241,7 +243,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.equal(service['rules'].get(neighbor)?.minPlatformToolsVersion, '0.9.40-rev19');
 		assert.equal(nativeRequire.cache[nativeRequire.resolve(old)], undefined);
 		const refuse = async () => assert.fail('Не запрашивать замену для несовместимого кандидата');
-		await assert.rejects(loader.importScript(await write(legacy), refuse), /minPlatformToolsVersion.*rev23/);
+		await assert.rejects(loader.importScript(await write(legacy.replace('0.9.40-rev23', futureMinimum)), refuse), futureMinimumError);
 		await assert.rejects(loader.importScript(await write(legacy.replace('rev23', 'rev19')), refuse), /requires.*analyzeBslLayout/);
 		const active = await environment();
 		const events = service['events'], projects = events.projectsForRuleUpdate;
@@ -317,7 +319,7 @@ suite('Code Style: загрузчик пользовательских скри�
 		const cases: [string, string, RegExp][] = [
 			['mixed', "r.requires.push('bsl.bodies');", /requires.*analyzeBslLayout/],
 			['unknown', "r.requires.push('readRoleRights');", /requires.*readRoleRights/],
-			['future', "r.minPlatformToolsVersion = '0.9.40-rev24';", /minPlatformToolsVersion.*rev24/],
+			['future', `r.minPlatformToolsVersion = '${futureMinimum}';`, futureMinimumError],
 			['duplicate', "r.requires.push('analyzeBslLayout');", /requires.*повторяется/],
 			['sparse', 'r.requires.length++;', /requires\[1\]/],
 			['element', `Object.defineProperty(r.requires, '0', {get() { ${trap} return 'analyzeBslLayout'; }});`, /requires\[0\]/],

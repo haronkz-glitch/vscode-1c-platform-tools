@@ -262,27 +262,43 @@ suite('Code Style: URI-контекст хранилища', () => {
 		const canonicalizations = () => parse.mock.calls.filter(call => call.arguments[1] === true && observed.has(call.arguments[0]))
 			.map(call => call.arguments[0]);
 		try {
+			let previousContext: unknown;
 			for (const count of [1, 1_000]) {
 				const ticket = await e.ticket(count);
 				const issues = Array.from({ length: count }, (_, i) => ({ ...template, id: String(i), location, relatedLocations }));
 				parse.mock.resetCalls();
 				const [result] = await e.store.commitTarget([{ ticket, status: 'completed', issues }]);
 				assert.ok(result.applied);
-				assert.deepEqual(canonicalizations(), [primary, related]);
+				// New addresses require one canonicalization; equal owned address tables require none.
+				assert.deepEqual(canonicalizations(), count === 1 ? [primary, related] : []);
 				const context = e.store['freshness']['bases'].values().next().value!.uris;
+				if (previousContext) { assert.strictEqual(context, previousContext); }
+				previousContext = context;
 				assert.deepEqual([context.keys.size, context.indexed.size, context.presentation.size], [3, 3, 2]);
 				parse.mock.resetCalls();
 				assert.equal(e.store.getIssues({ uri: primary }).length, count);
 				assert.equal(e.store.getPairStates({ uri: related }).length, 1);
 				assert.deepEqual(canonicalizations(), [primary, related]);
+				const byRelated={projectKey:e.project.key,uri:related,status:'current'} as const;
+				const states=e.store.read({kind:'pairs',filter:byRelated,fields:['ruleId'],include:{target:true}});
+				assert.deepEqual(states.rows.map(r=>[r.ruleId,r.target.uri]),[[ticket.ruleId,ticket.target.uri]]);
+				assert.equal(e.store.read({kind:'issues',filter:byRelated,at:states.stamp}).total,0);
+				assert.equal(e.store.read({kind:'pairs',filter:{...byRelated,projectKey:'other-project'}}).total,0);
 				parse.mock.resetCalls();
 				const query = e.store.query({ uri: primary });
 				assert.equal(query.issues.length, count);
 				assert.equal(query.pairStates.length, 1);
 				assert.deepEqual(canonicalizations(), [primary]);
 			}
+			const changed = fileUri(await e.write('Другое место.bsl'));
+			observed.add(changed);
 			parse.mock.resetCalls();
-			assert.ok(await e.store.commit(await e.ticket(1_001), []));
+			assert.ok(await e.store.commit(await e.ticket(1_001), [{ ...template, location: { ...location, uri: changed }, relatedLocations }]));
+			assert.deepEqual(canonicalizations(), [changed, related]);
+			assert.equal(e.store.tracksUri(primary), false);
+			assert.equal(e.store.getIssues({ uri: changed }).length, 1);
+			parse.mock.resetCalls();
+			assert.ok(await e.store.commit(await e.ticket(1_002), []));
 			assert.deepEqual(canonicalizations(), []);
 			assert.equal(e.store.tracksUri(primary), false);
 			assert.equal(e.store.tracksUri(related), false);

@@ -247,7 +247,12 @@ suite('Code Style: индекс текущих замечаний', () => {
 		assert.deepEqual(order(), ['test-a', 'test-b']);
 		assert.ok(await store.commit(await ticket(2, old), [issue]));
 		assert.deepEqual(order(), ['test-b', 'test-a']);
+		const initial=store.read({kind:'pairs',filter:{projectKey:project.key,ruleId:'test-a'},fields:['ruleId'],include:{dependencies:true}});
+		assert.deepEqual(initial.rows.map(row=>[row.ruleId,row.confirmed,row.dependencies.map(d=>d.uri)]),[['test-a',true,[old]]]);
 		assert.ok(await store.commit(await ticket(3, next), [issue]));
+		assert.throws(()=>store.read({kind:'pairs',filter:{projectKey:project.key},at:initial.stamp}),/устарела/);
+		const changedInputs=store.read({kind:'pairs',filter:{projectKey:project.key,ruleId:'test-a'},fields:['ruleId'],include:{dependencies:true}});
+		assert.deepEqual(changedInputs.rows[0].dependencies.map(d=>d.uri),[next]);
 		assert.deepEqual(store.invalidateUri(old), []);
 		assert.deepEqual(store.getPairStates({ uri: next }).map(row => row.ruleId), ['test-a']);
 		const changed = { ...project, layout: { ...project.layout, configuration: { ...project.layout.configuration!, name: 'Новое имя' } } };

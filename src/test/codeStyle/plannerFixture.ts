@@ -10,6 +10,7 @@ import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWor
 import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
 import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
 import * as assignmentLifecycle from '../../features/codeStyle/workers/assignmentLifecycle';
+import * as storeProtocol from '../../features/codeStyle/workers/storeProtocol';
 import * as workQueue from '../../features/codeStyle/core/scanWorkQueue';
 import * as projects from '../../features/codeStyle/sources/project/projectSource';
 import { logger } from '../../shared/logger';
@@ -22,6 +23,7 @@ export function plannerFixture(projectByExplicitRoot: typeof projects.projectByE
 		'./bslProducer': bslProducer,
 		'./settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation,
 		'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
+		'../workers/storeProtocol': storeProtocol,
 		'./sourceVersion': sourceVersion,
 		'../../../shared/logger': { logger }, './identity': identity,
 		'../sources/freshness/inputs': inputs, '../execution/engine': { createConfigurationCache },

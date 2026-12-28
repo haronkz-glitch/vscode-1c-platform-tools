@@ -1,3 +1,4 @@
+import type { CompactIssue } from '../requests/targetData';
 import type { InputProof } from '../../sources/freshness/inputs';
 import type * as vscode from 'vscode';
 import type { Dependency, ListProjection } from '../../contracts/inputs';
@@ -41,7 +42,12 @@ export interface AffectedPair {
 	readonly targetUri: string;
 	readonly sourceKind: SourceKind;
 }
+export interface PackedIssues {
+	readonly rows: readonly CompactIssue[];
+	readonly common: Omit<Issue, keyof CompactIssue>;
+}
 export interface CommitEntry extends PropertyCoverage {
+	readonly packedIssues?:PackedIssues;
 	readonly retryInputs?: readonly RetryInput[];
 	readonly ticket: CommitTicket;
 	readonly status: PairStatus;
@@ -70,7 +76,7 @@ export interface CoverageRoute {
 export const pairKey = (projectKey: string, ruleId: string, targetKey: string): string =>
 	JSON.stringify([projectKey, ruleId, targetKey]);
 
-export type BasisTicket = Omit<CommitTicket, 'inputProof' | 'projections' | 'cancellation' | 'runId' | 'sequence' | 'project'> & { project: ProjectRef };
+export type BasisTicket = Omit<CommitTicket, 'inputProof' | 'projections' | 'cancellation' | 'runId' | 'sequence' | 'project'> & { readonly project: ProjectRef };
 
 export interface PairUris {
 	readonly target: string;

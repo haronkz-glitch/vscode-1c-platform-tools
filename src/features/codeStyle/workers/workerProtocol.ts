@@ -1,7 +1,7 @@
 import { normalizeFormSelection, selectionNeedsRead } from '../analysis/forms/selection';
 import { isAbsolute } from 'node:path';
 import { completeIssue, validIssueLocation } from '../execution/completeIssue';
-import { validUnchecked } from '../execution/normalizeIssues';
+import { validKeys, validUnchecked } from '../execution/normalizeIssues';
 import { validRoleRightsSelection } from '../core/metadata/roleRights';
 import { metadataIdentifier } from '../core/metadata/metadataPropertySelection';
 import {
@@ -85,12 +85,16 @@ export function validResultPairs(task: ExpectedTarget, msg: Extract<WorkerMessag
 	ids: RuleMap): boolean {
 	return msg.projectKey === task.project.key && msg.targetKey === task.target.targetKey &&
 		msg.sourceKey === task.target.sourceKey && Array.isArray(msg.pairs) && msg.pairs.length === ids.size &&
-		new Set(msg.pairs.map(pair => pair.ruleId)).size === ids.size && msg.pairs.every(pair => {
+		new Set(msg.pairs.map(pair => pair?.ruleId)).size === ids.size && msg.pairs.every((pair: WorkerPair<CompactIssue>) => {
+			if (!pair || typeof pair !== 'object') { return false; }
 			const rule = ids.get(pair.ruleId);
 			return rule && rule.definitionRevision === pair.definitionRevision && rule.settings.revision === pair.settingsRevision &&
 				pair.sourceVersion === task.sourceVersion && Array.isArray(pair.issues) && validUnchecked(pair.unchecked) &&
 				(pair.unchecked === undefined || pair.status === 'completed') &&
-				Array.isArray(pair.usedInputs) && Array.isArray(pair.usedRelatedUris) &&
+				validKeys(pair.checkedPropertyKeys) && validKeys(pair.unverifiedPropertyKeys) &&
+				!pair.unverifiedPropertyKeys?.some(k => pair.checkedPropertyKeys?.includes(k)) &&
+				Array.isArray(pair.usedInputs) && pair.usedInputs.every((k: unknown) => k === 'target' || k === 'configuration') &&
+				Array.isArray(pair.usedRelatedUris) && pair.usedRelatedUris.every((k: unknown) => typeof k === 'string') &&
 				(pair.usedRoleUris === undefined || Array.isArray(pair.usedRoleUris) && pair.usedRoleUris.every((uri: unknown) => typeof uri === 'string')) &&
 				(pair.usedCommonModuleFlags === undefined || pair.usedCommonModuleFlags === true) &&
 				[pair.usedQueryReads, pair.usedMetadataReads].every(keys => keys === undefined || Array.isArray(keys) &&
@@ -99,7 +103,18 @@ export function validResultPairs(task: ExpectedTarget, msg: Extract<WorkerMessag
 		});
 }
 
-function validCompactIssue(issue: CompactIssue): boolean {
+const compactKeys = new Set(['id','ruleId','message','location','anchor','profileId','profileLabel','relatedLocations','fix','propertyFindings','propertyDifferences']);
+export function validCompactIssue(issue: CompactIssue): boolean {
+	if (!issue || typeof issue!=='object') {return false;}
+	if(Object.keys(issue).some(key=>!compactKeys.has(key)) ||
+		[issue.anchor,issue.profileId,issue.profileLabel].some(v=>v!==undefined && typeof v!=='string')){return false;}
+	const {fix,propertyFindings,propertyDifferences}=issue;
+	if (fix!==undefined && (!fix || typeof fix.kind!=='string' || (fix.description!==undefined && typeof fix.description!=='string'))){return false;}
+	const finding=(x:NonNullable<CompactIssue['propertyFindings']>[number])=>!!x && typeof x.propertyKey==='string' && typeof x.message==='string';
+	const scalar=(v:unknown)=>typeof v==='string'||typeof v==='boolean';
+	if(propertyFindings!==undefined && (!Array.isArray(propertyFindings)||!propertyFindings.every(finding)) ||
+		propertyDifferences!==undefined && (!Array.isArray(propertyDifferences)||!propertyDifferences.every(d=>finding(d)&&scalar(d.actual)&&scalar(d.expected)))){return false;}
+
 	const related = issue?.relatedLocations;
 	if (related !== undefined) {
 		if (!Array.isArray(related)) { return false; }

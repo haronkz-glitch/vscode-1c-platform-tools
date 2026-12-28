@@ -1,3 +1,4 @@
+import type { ReadView } from './store/readView';
 import { performance } from 'node:perf_hooks';
 import type { CheckMode, PairState, ProjectSettings, RuleDescriptor } from './types';
 import type { CodeStyleError, ProjectRef, TargetDescriptor } from '../contracts/targets';
@@ -23,11 +24,17 @@ interface IssueReadFailure {
 	readonly errors?: readonly CodeStyleError[];
 }
 
-export type IssueReadResult = IssueReadFailure | {
+export type IssueReadScope = Omit<IssueReadSnapshot, 'issues' | 'unchecked' | 'targets'> & {
+	readonly empty: boolean;
+	readonly enabledSources: ReadonlySet<string>;
+	readonly allowsTarget?: (target: TargetDescriptor) => boolean;
+};
+
+export type IssueReadResult<T = IssueReadSnapshot> = IssueReadFailure | {
 	readonly status: 'ready';
-	readonly snapshot: IssueReadSnapshot;
+	readonly snapshot: T;
 	readonly isCurrent?: () => boolean;
-	readonly retry?: () => Promise<IssueReadResult>;
+	readonly retry?: () => Promise<IssueReadResult<T>>;
 };
 
 export type IssueReadMarker = IssueReadFailure | {
@@ -36,12 +43,15 @@ export type IssueReadMarker = IssueReadFailure | {
 	readonly isCurrent?: () => boolean;
 };
 
-export type IssueReadState = (IssueReadFailure & { readonly revision?: string }) | {
+export type IssueReadState = (IssueReadFailure & { readonly revision?: string }) | ReadyIssueState;
+
+export interface ReadyIssueState {
 	readonly status: 'ready';
 	readonly checkMode: CheckMode;
 	readonly revision: string;
 	readonly snapshot: () => IssueReadSnapshot;
-};
+	project<T>(operation: 'mcp.page' | 'mcp.snapshot', read: (view: ReadView, scope: IssueReadScope) => T): T;
+}
 
 const POLL_INTERVAL_MS = 50;
 export const ISSUE_READ_TIMEOUT_MS = 60_000;
@@ -55,8 +65,13 @@ export class ResultsReadiness {
 		private readonly now = () => performance.now()) {}
 
 	read(inspect: () => IssueReadState, expectedRevision?: string, projectKey?: string): Promise<IssueReadResult> {
+		return this.project(inspect, expectedRevision, projectKey, state => state.snapshot());
+	}
+
+	project<T>(inspect: () => IssueReadState, expectedRevision: string | undefined, projectKey: string | undefined,
+		select: (state: ReadyIssueState) => T): Promise<IssueReadResult<T>> {
 		const deadline = this.now() + this.timeoutMs;
-		const read = async (retry: boolean): Promise<IssueReadResult> => {
+		const read = async (retry: boolean): Promise<IssueReadResult<T>> => {
 			while (!this.disposed) {
 				const state = inspect();
 				const { checkMode, revision } = state;
@@ -70,7 +85,7 @@ export class ResultsReadiness {
 						return { status: 'error', checkMode, code: 'resultsUnavailable',
 							message: 'Не удалось зафиксировать актуальные результаты Code Style за отведённое время.' };
 					}
-					return { status: 'ready', snapshot: state.snapshot(), retry: () => read(true),
+					return { status: 'ready', snapshot: select(state), retry: () => read(true),
 						isCurrent: () => {
 							if (this.disposed) { return false; }
 							const live = inspect();

@@ -36,15 +36,28 @@ export function readProjectSnapshot(project: ProjectRef): ProjectRef {
 	return protectedProjects.has(project) ? project : structuredClone(project);
 }
 
-function snapshot(facts: BasisTicket, previous?: BasisTicket): BasisTicket {
+// Reuse only within one validation group. Its resolver is not captured by the values.
+type GroupParts = {projects: [ProjectRef,ProjectRef][]; targets:TargetDescriptor[];
+	dependencies:BasisTicket['dependencies'][]; projections:(readonly ListProjection[])[]; uris:PairUris[]};
+const groupParts = new WeakMap<(uri:string)=>string,GroupParts>();
+const noDeps:BasisTicket['dependencies']=Object.freeze([]);
+function partsFor(key:(uri:string)=>string):GroupParts{
+	let parts=groupParts.get(key);if(!parts){parts={projects:[],targets:[],dependencies:[],projections:[],uris:[]};groupParts.set(key,parts);}return parts;
+}
+function ownEqual<T>(items:T[],input:T,previous?:T):T {
+	if(previous && isDeepStrictEqual(previous,input)){return previous;}
+	const hit=items.find(v=>isDeepStrictEqual(v,input));if(hit){return hit;}
+	const owned=structuredClone(input);items.push(owned);return owned;
+}
+function snapshot(facts: BasisTicket, parts:GroupParts,previous?: BasisTicket): BasisTicket {
 	const { project, target, dependencies } = facts;
-	return { ...facts,
-		project: previous && isDeepStrictEqual(project, previous.project) ? previous.project : readProjectSnapshot(project),
-		target: previous && isDeepStrictEqual(target, previous.target) ? previous.target :
-			{ ...target, ...(target.metadata && { metadata: { ...target.metadata } }) },
-		dependencies: previous && isDeepStrictEqual(previous.dependencies, dependencies) ?
-			previous.dependencies : dependencies.map(dep => dep.usages ? { ...dep, usages: structuredClone(dep.usages) } : { ...dep }),
-	};
+	let owned=project;
+	if(!protectedProjects.has(project)){
+		const hit=parts.projects.find(([src])=>src===project);
+		if(hit){owned=hit[1];}else{owned=readProjectSnapshot(project);parts.projects.push([project,owned]);}
+	}
+	return { ...facts, project:owned,target:ownEqual(parts.targets,target,previous?.target),
+		dependencies:dependencies.length?ownEqual(parts.dependencies,dependencies,previous?.dependencies):noDeps };
 }
 
 function basis(ticket: CommitTicket, locations: ReadonlyMap<string, boolean>, keyFor: (uri: string) => string,
@@ -55,13 +68,15 @@ function basis(ticket: CommitTicket, locations: ReadonlyMap<string, boolean>, ke
 	const facts = { environmentStamp: ticket.environmentStamp, metadataRead: ticket.metadataRead, projectKey, project, ruleId, ruleDefinitionRevision, area, category, severity, target,
 		settingsRevision, settingsGeneration, sourceVersion, sourceGeneration, sourceScopeGeneration,
 		projectGeneration, inventoryGeneration, dependencies };
-	const equal = previous && isDeepStrictEqual(previous.ticket, facts);
-	const stored = equal ? previous.ticket : snapshot(facts, previous?.ticket);
-	const uris = equal && previous.uris.locations === locations ? previous.uris : prepareUris(stored, locations, keyFor);
-	if (equal && previous.projections?.length === ticket.projections?.length &&
-		!ticket.projections?.some((projection, i) => previous.projections?.[i] !== projection) &&
+	const parts=partsFor(keyFor);
+	const equal = previous && previous.ticket.project===project && isDeepStrictEqual(previous.ticket, facts);
+	const stored = equal ? previous.ticket : snapshot(facts,parts,previous?.ticket);
+	let uris = previous && isDeepStrictEqual(previous.uris.locations,locations) && previous.ticket.target.uri===stored.target.uri && isDeepStrictEqual(previous.ticket.dependencies,stored.dependencies) ? previous.uris:undefined;
+	if(!uris){const candidate=prepareUris(stored,locations,keyFor);uris=parts.uris.find(u=>isDeepStrictEqual(u,candidate));if(!uris){parts.uris.push(uris=candidate);}}
+	const projections=ticket.projections && ownEqual(parts.projections,ticket.projections,previous?.projections);
+	if (equal && previous.projections===projections &&
 		previous.uris === uris && !previous.hidden && !previous.stale && previous.observed && previous.confirmed === confirmed) { return previous; }
-	return { ticket: stored, projections: ticket.projections?.slice(), uris, lastSequence: sequence, stale: false, observed: true, confirmed, order: 0 };
+	return { ticket: stored, projections, uris, lastSequence: sequence, stale: false, observed: true, confirmed, order: 0 };
 }
 
 function prepareUris(ticket: BasisTicket, locations: ReadonlyMap<string, boolean>, keyFor: (uri: string) => string): PairUris {
@@ -80,6 +95,12 @@ function prepareUris(ticket: BasisTicket, locations: ReadonlyMap<string, boolean
 
 const gitBranches = (scope: Omit<CheckScope, 'revision'>, enabled: (key: string) => boolean) => scope.git?.repositories
 	.filter(repo => repo.sourceKeys.some(enabled)).map(gitBranch) ?? scope.branchKey;
+/** Preserve lazy history columns when changing only a header. Overwrites retain their original JSON key position. */
+function scanWith(scan:ScanResult,changes:Partial<ScanResult>):ScanResult {
+	return Object.defineProperties({}, {
+		...Object.getOwnPropertyDescriptors(scan), ...Object.getOwnPropertyDescriptors(changes),
+	}) as ScanResult;
+}
 const empty = new Map<string, boolean>();
 
 export class Freshness {
@@ -131,11 +152,11 @@ export class Freshness {
 		return { previous, changed, modeChanged, branchChanged, isEnabled };
 	}
 
-	currentScan(scan: ScanResult, registryRevision?: () => number): ScanResult {
+	currentScan(scan: ScanResult, registryRevision?: () => number, deferRows=false): ScanResult {
 		const scope = this.checkScope(scan.projectKey);
 		if (scan.checkScopeRevision !== undefined && scan.checkScopeRevision !== scope.revision) {
-			return { ...scan, status: 'stale', complete: false, inventoryCurrent: false, inventorySources: [],
-				inventoryTargetCount: undefined, actualTargets: [], pairs: [], issues: 0, errors: [] };
+			return scanWith(scan,{status: 'stale', complete: false, inventoryCurrent: false, inventorySources: [],
+				inventoryTargetCount: undefined, actualTargets: [], pairs: [], issues: 0, errors: []});
 		}
 		if (scan.status === 'queued' || scan.status === 'running') { return scan; }
 		const snapshot = this.sources.snapshot(scan.projectKey);
@@ -144,7 +165,7 @@ export class Freshness {
 			? gitCoverage(scope, sourceKey => snapshot.enabled(sourceKey), scan.requested, undefined, failures).errors : [];
 		if (scan.errors.some(isGitError) || (gitErrors.length && scan.status !== 'cancelled' && scan.status !== 'stale')) {
 			const errors = [...scan.errors.filter(error => !isGitError(error)), ...gitErrors];
-			scan = { ...scan, errors, complete: scan.complete && !gitErrors.length };
+			scan=scanWith(scan,{errors,complete:scan.complete && !gitErrors.length});
 		}
 		const registryChanged = registryRevision && scan.registryRevision !== registryRevision();
 		const selectionChanged = scan.sourceScopeRevision !== undefined && scan.sourceScopeRevision !== snapshot.revision;
@@ -154,13 +175,16 @@ export class Freshness {
 		if (!registryChanged && inventorySources?.length === scan.inventorySources?.length &&
 			(scan.requested.sourceKeys || scan.requested.mode === 'partial')) { return scan; }
 		const current = (id: string) => !registryChanged || this.definitionCurrent(id, scan.ruleDefinitionRevisions?.[id]);
-		const pairs = scan.pairs.filter(pair => current(pair.ruleId) && currentSource(pair.sourceKey));
+		let visible:ScanResult['pairs']|undefined;
+		const pairs=()=>visible??=scan.pairs.filter(pair => current(pair.ruleId) && currentSource(pair.sourceKey));
+		if(!deferRows){pairs();}
 		const errors = scan.errors.filter(error => currentSource(error.sourceKey) &&
 			(error.ruleId ? current(error.ruleId) : !error.sourceKind || !scan.selectedRules ||
 				scan.selectedRules.some(rule => current(rule.id) && rule.sourceKinds.includes(error.sourceKind!))));
-		return { ...scan, inventorySources, inventoryCurrent: false, actualTargets: [...new Set(pairs.map(pair => pair.targetKey))].sort(compareText),
-			pairs, issues: pairs.reduce((total, pair) => total + pair.issues, 0),
-			errors, complete: false, status: scan.status === 'cancelled' || (scan.status === 'error' && errors.length) ? scan.status : 'stale' };
+		return scanWith(scan,{inventorySources,inventoryCurrent:false,
+			get actualTargets(){return [...new Set(pairs().map(pair=>pair.targetKey))].sort(compareText);},
+			get pairs(){return pairs();},get issues(){return pairs().reduce((total,pair)=>total+pair.issues,0);},
+			errors, complete: false, status: scan.status === 'cancelled' || (scan.status === 'error' && errors.length) ? scan.status : 'stale' });
 	}
 	exportFacts() {
 		const { generation, preservedTargetGeneration, projectEpoch, inventoryEpoch, settings, settingsEpoch,
@@ -360,7 +384,7 @@ export class Freshness {
 				(previousSkip !== undefined && !isDeepStrictEqual(previousSkip.ticket.dependencies, ticket.dependencies)) };
 	}
 
-	apply({ id, previous, previousSkip, next, skip, sequence, project }: ReturnType<Freshness['prepare']>): void {
+	apply({ id, previous, previousSkip, next, skip, sequence }: ReturnType<Freshness['prepare']>): void {
 		if (previousSkip !== skip) {
 			this.inputs.update(id, true, previousSkip, skip);
 			if (previousSkip && (!skip || routeKey(previousSkip.ticket) !== routeKey(skip.ticket))) {
@@ -374,7 +398,7 @@ export class Freshness {
 		if (skip) { skip.lastSequence = sequence; skip.order = ++this.order; }
 		if (next) {
 			// Equal results still belong to the newly accepted scan's immutable project snapshot.
-			if (project && next.ticket.project !== project) { next.ticket.project = project; }
+			// Snapshot was assigned during preparation; never mutate another holder’s ticket.
 			if (next !== previous) {
 				this.inputs.update(id, false, previous, next);
 				this.bases.set(id, next);

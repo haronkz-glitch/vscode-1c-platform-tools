@@ -315,10 +315,21 @@ suite('Code Style MCP: операции чтения', () => {
 		assert.deepEqual(ready(await f.send(details, { issueIds: [...params.issueIds].reverse() })), selected);
 		assert.deepEqual(ready(await f.send(details, { issueIds: ['other-mode', '  id'] })).notFoundIds, ['  id', 'other-mode']);
 
+		// Equal sort keys retain both positions, but a requested ID is consumed only once.
+		const duplicate = fixture(['first', 'second'].map(message => issue('same', 'constructor', { message })));
+		const one = ready(await duplicate.send(list, { limit: 1 }));
+		assert.deepEqual(one.items.map(row => row.message), ['first']);
+		assert.ok(one.nextCursor);
+		const two = ready(await duplicate.send(list, { limit: 1, cursor: one.nextCursor }));
+		assert.deepEqual(two.items.map(row => row.message), ['second']);
+		assert.equal(two.hasMore, false);
+		assert.deepEqual(ready(await duplicate.send(details, { issueIds: ['same'] })).items.map(row => row.message), ['first']);
+
 		f.replace([{ ...detailed, message: 'Перепроверено' }]);
 		assert.deepEqual(ready(await f.send(details, params)).items, [{ ...fullMeta, message: 'Перепроверено' }]);
 		f.replace([{ ...detailed, severity: 'information' }]);
 		assert.equal((await f.send(list)).error?.code, 'resultsUnavailable');
+		assert.equal((await f.send(list, { filters: { ruleIds: ['constructor'] } })).error?.code, 'resultsUnavailable');
 	});
 
 	test('ID-023-04-0004: общая пагинация, уникальные отсутствующие ID и точный размер compact data', async () => {

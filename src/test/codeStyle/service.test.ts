@@ -257,6 +257,7 @@ suite('Code Style: сервис', () => {
 			assert.deepStrictEqual((await Promise.all(pending)).map(item => item.status), ['cancelled', 'cancelled', 'cancelled']);
 			assert.strictEqual(states.length, before);
 			assert.deepStrictEqual((await service.getScanState()).scans, []);
+			assert.deepStrictEqual(await service.getIssues({}, { includeScans: false }), { issues: [], pairStates: [] });
 		} finally {
 			service.dispose();
 			finish.resolve();

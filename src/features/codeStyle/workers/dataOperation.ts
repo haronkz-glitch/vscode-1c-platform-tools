@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { CancellationToken, Disposable } from 'vscode';
 import type { ProjectRef, TargetDescriptor } from '../contracts/targets';
 import type { Dependency, ListProjection } from '../contracts/inputs';
-import type { WorkerPair } from '../core/requests/targetData';
+import type { CompactIssue, WorkerPair } from '../core/requests/targetData';
 import type { TargetInputs } from '../sources/freshness/inputs';
 import { SourceDataError } from '../core/sourceError';
 import { assignmentFlags } from './assignmentLifecycle';
@@ -10,7 +10,7 @@ import type { DataClient } from './dataClient';
 import type { Assignment } from './workerProtocol';
 import { allowed, usage, OPEN, REVOKED, UPDATING, type Operation, type Prepared, type Receipt, type Ref } from './dataProtocol';
 
-export function collectDataInputs(pair: WorkerPair, receipt: Receipt | undefined, admitted: boolean,
+export function collectDataInputs(pair: WorkerPair<CompactIssue>, receipt: Receipt | undefined, admitted: boolean,
 	prefetched: readonly string[] | undefined, projections: ListProjection[], dependencies: Dependency[],
 	confirm: (dep: Dependency) => void) {
 	const proof = receipt?.proofs.find(item => item.usage.ruleId === pair.ruleId);
