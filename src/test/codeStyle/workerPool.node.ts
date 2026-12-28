@@ -340,6 +340,34 @@ test('#129: выборочный факт и его компенсация пр�
 		assert.equal(delivered, false);
 	} finally { worker.off('message', beforeDelivery); release?.(); }
 	assert.deepEqual(await replay, originalPage, 'The same cursor remains valid after a version-neutral hold');
+	// Directory watcher admission has no single owner for a common parent. Scope R already has a fixed page.
+	const parent = path.resolve('removed-projects');
+	const child = (name: string) => {
+		const root = path.join(parent, name);
+		return { ...task.project, root, key: projectKeyOf(root) };
+	};
+	const [p, q, late] = ['P', 'Q', 'late'].map(child);
+	t.mock.method(sourcePlatform, 'directories', () => new Set<string>()); // VS Code layout exclusions for this fixture.
+	store.project(p); store.project(q);
+	const inputs = [p, q].map(project => canonicalFileUri(pathToFileURL(path.join(project.root, 'Module.bsl')).href));
+	const releaseP = store.retainInput(p.key, inputs[0]);
+	const finish = store.hold(new Set(), parent, true);
+	const selected = store.prepareSelection({ kind: 'directory', file: parent });
+	try {
+		const resolving = selected.resolve();
+		releaseP();
+		store.retainInput(q.key, inputs[1])(); // First seen and released between the Host and Store snapshots.
+		store.project(late);
+		for (const scope of [p, q, late]) { assert.equal(Atomics.load(store['clocks'].get(scope.key)!, 1), 1); }
+		assert.deepEqual(await store.read(next), originalPage);
+		await resolving;
+		const found = selected.result();
+		assert.deepEqual(found.uris, new Set(inputs));
+		assert.deepEqual(found.projects, new Set([p.key, q.key]));
+		store.removeDirectory(pathToFileURL(parent).href, found);
+		assert.deepEqual(inputs.map(uri => store.fileGeneration(uri)), [1, 1]);
+	} finally { selected.dispose(); finish(); releaseP(); }
+	assert.deepEqual(await store.read(next), originalPage, 'The real P/Q batch does not invalidate a fixed R cursor.');
 	const states: boolean[] = [], sub = store.onAvailability(value => states.push(value));
 	try {
 		rejectNext = 2;
