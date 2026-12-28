@@ -56,15 +56,15 @@ async function churnHistory(store,root,source,collect){
 		const changed=i===99||i===100;
 		const row={...scan,runId:'history-'+i,status:'completed',complete:true,pairs:changed?[{...pairs[0],issues:77},...pairs.slice(1)]:pairs};
 		assert(store.recordScan(row));
-		if(![1,2,99,100,101,199,200].includes(i))continue;
+		if(![1,2,99,100,101,199,200].includes(i)){ continue; }
 		assert(table.has(scan.runId)&&table.size===Math.min(100,i+1));
 		const owners=new Set(), sequences=new Set();for(const entry of table.values()){
 			const list=entry.blocks??entry.pairs;sequences.add(list);
-			if(entry.blocks)for(const block of entry.blocks)owners.add(block);else for(const item of entry.pairs)owners.add(item);
+			if(entry.blocks){ for(const block of entry.blocks){ owners.add(block); } }else { for(const item of entry.pairs){ owners.add(item); } }
 		}
 		const previous=table.get('history-'+(i-1));
-		if(i===99)assert.equal((previous.view?previous.view():previous).pairs[0].issues,pairs[0].issues);
-		if(i===101)assert.equal((previous.view?previous.view():previous).pairs[0].issues,77);
+		if(i===99){ assert.equal((previous.view?previous.view():previous).pairs[0].issues,pairs[0].issues); }
+		if(i===101){ assert.equal((previous.view?previous.view():previous).pairs[0].issues,77); }
 		const physical={owners:owners.size,sequences:sequences.size};owners.clear();sequences.clear();
 		samples.push({finals:i,headers:table.size,...physical,memory:await collect()});
 	}
@@ -77,7 +77,7 @@ async function sessions(contact){
 		const thread=new Worker(worker,{workerData:{role:'store',storeGeneration:1,cursorKey:randomBytes(32)}});
 		try{
 			const ready=new Promise((resolve,reject)=>{thread.on('error',reject);thread.on('exit',code=>reject(new Error('Store exited: '+code)));thread.on('message',m=>{
-				if(m.type==='response'&&m.id===1){if(m.error)reject(new Error(m.error));else resolve();}
+				if(m.type==='response'&&m.id===1){if(m.error){ reject(new Error(m.error)); }else { resolve(); }}
 			});});
 			thread.postMessage({type:'fact',key:'',storeGeneration:1,method:'registry',args:[1,new Map(ids.map(id=>[id,1]))]});
 			thread.postMessage({type:'read',id:1,key:'',storeGeneration:1,method:'getIssues',args:[{status:'current'}]});

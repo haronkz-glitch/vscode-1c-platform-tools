@@ -9,9 +9,9 @@ const base=1_500_000_000,instanceId=base+999;
 const point={start:{line:0,character:0},end:{line:0,character:1}};
 
 function ack(id,slot){
-	const w=workerData?.store127Times;if(!w)return;
+	const w=workerData?.store127Times;if(!w){ return; }
 	const t=new BigInt64Array(w),op=Number(Atomics.load(t,8));
-	if(id===op+(slot===7?1:0))Atomics.store(t,slot,process.hrtime.bigint());
+	if(id===op+(slot===7?1:0)){ Atomics.store(t,slot,process.hrtime.bigint()); }
 }
 function plan(store,canonical,rule,op){
 	const root=path.resolve(process.env.PROFILE_DIR,'fixture-project-b'),key=root.toLowerCase(),runId='profile-b-'+op;
@@ -64,7 +64,7 @@ async function sessions(service,a,client,contact){
 				const id=++client.serial,wait=next(store,m=>m.type==='response'&&m.id===id);
 				post({...msg,id,key:bKey});const reply=await wait;assert.equal(reply.error,undefined);return reply.value;
 			};
-			if(compact)await query({type:'openRun',open});
+			if(compact){ await query({type:'openRun',open}); }
 			const admitted=next(dispatcher,m=>m.type==='admit'&&m.operationId===op);
 			const request=operationId=>dispatch({type:'request',kind:'bsl',limit:1,operationId});
 			request(op);await admitted;
@@ -81,14 +81,14 @@ async function sessions(service,a,client,contact){
 			const req={action:'listIssues',limit:10,detail:'brief',filters};
 			if(mode!=='idle'){
 				page=service.dispatch(req.action,req,a.root,'codeStyle_getIssues');
-				const deadline=Date.now()+30000;while(!Atomics.load(slots,0)&&Date.now()<deadline)await delay(1);
+				const deadline=Date.now()+30000;while(!Atomics.load(slots,0)&&Date.now()<deadline){ await delay(1); }
 				assert.equal(Atomics.load(slots,0),1,'No real Store MCP page observed');
 			}
 			const pair={ruleId,definitionRevision:rule.definitionRevision,settingsRevision:'r1',status:'completed',sourceVersion:'1',
 				usedInputs:[],usedRelatedUris:[],issues:[{id:'profile-b',ruleId,message:mode,location:{uri:task.targetUri,range:point}}]};
 			const usage=Object.fromEntries(['ruleId','definitionRevision','settingsRevision','status','usedInputs','usedRoleUris','usedQueryReads','usedMetadataReads','usedCommonModuleFlags'].map(k=>[k,pair[k]]));
 			Atomics.store(times,0,process.hrtime.bigint());
-			if(mode==='cancel-page')Atomics.store(flags,0,1);
+			if(mode==='cancel-page'){ Atomics.store(flags,0,1); }
 			compute.postMessage({type:'result',...scope,...assignment,sourceKey:task.target.sourceKey,dataReads:true,hostReads:0,pairs:[pair]});
 			data.postMessage({type:'receipt',storeGeneration:generation,receipt:{operationId:op,targetKey:task.target.targetKey,runId:task.runId,assignment,
 				proofs:[{usage,dependencies:[],projections:[],retryInputs:[]}]}});
@@ -110,15 +110,15 @@ async function sessions(service,a,client,contact){
 			const visible=await query({type:'read',method:'getIssues',args:[{projectKey:bKey,status:'current'}]});
 			if(mode==='cancel-page'){assert(!visible.some(x=>x.message===mode),'Cancelled B reached Store');}
 			else{assert.deepEqual(visible.map(x=>x.message),[mode]);previous=mode;}
-			if(mode==='cancel-page')assert.deepEqual(visible.map(x=>x.message),[previous]);
-			if(compact)post({type:'closeRun',runId:task.runId});
+			if(mode==='cancel-page'){ assert.deepEqual(visible.map(x=>x.message),[previous]); }
+			if(compact){ post({type:'closeRun',runId:task.runId}); }
 			dispatch({type:'release',operationId:op+1});output.push(report);
 		}
 		return output;
 	}finally{
 		Atomics.store(slots,0,2);Atomics.notify(slots,0);
-		if(bKey)await contact({kind:'clearB',target:store.threadId,phase:'clear-b',key:bKey});
-		for(const p of ports)p.close();await dispatcher.terminate();
+		if(bKey){ await contact({kind:'clearB',target:store.threadId,phase:'clear-b',key:bKey}); }
+		for(const p of ports){ p.close(); }await dispatcher.terminate();
 	}
 }
 module.exports={ack,plan,sessions};
