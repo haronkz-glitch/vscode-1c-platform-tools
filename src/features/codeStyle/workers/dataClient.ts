@@ -8,12 +8,13 @@ import { excludedDirectories, filePath } from '../sources/project/projectSource'
 import { canonicalFileUri } from '../core/identity';
 import { checkCancellation, SourceDataError, sourceError } from '../core/sourceError';
 import type { ProjectRef, SourceRef } from '../contracts/targets';
+import { unpackInventorySlice } from './inventorySlice';
 import type { InventorySlice } from '../contracts/inputs';
 import type { SourceInventory, SourceProvider, SourceSelection } from '../contracts/sourceProvider';
 import type { IssueStore } from '../core/issueStore';
 import type { DispatchClient } from './dispatchClient';
 import type { WorkerIdentity } from './workerProtocol';
-import type { Command, Control, ProjectScope, Reply, Response, Slice } from './dataProtocol';
+import type { Command, Control, ProjectScope, Reply, Response, Slice, SliceLookup } from './dataProtocol';
 import type { DataOperation } from './dataOperation';
 
 type Token = vscode.CancellationToken;
@@ -285,11 +286,10 @@ export class DataClient implements SourceProvider {
 		return result;
 	}
 
-	async slice(project: ProjectRef, source: SourceRef, revision: number, token: Token, version?: string, kinds?: readonly string[]): Promise<InventorySlice> {
+	async slice(project: ProjectRef, source: SourceRef, revision: number, token: Token, version: string | undefined, kinds: readonly string[], lookup?: SliceLookup): Promise<InventorySlice> {
 		this.project(project);
-		const data = await this.call<Slice>({ type: 'slice', key: project.key, sourceKey: source.key, revision, version, kinds }, token);
-		return { version: data.version, complete: data.complete, list: kind => data.lists.get(kind),
-			lookup: (name, key) => (name ? data.names.get(name) : key ? data.keys.get(key) : undefined) ?? [] };
+		const data = await this.call<Slice>({ type: 'slice', key: project.key, sourceKey: source.key, revision, version, kinds, lookup }, token);
+		return unpackInventorySlice(data);
 	}
 
 	async read(): Promise<never> { throw new Error('Чтение метаданных требует контекста задания.'); }

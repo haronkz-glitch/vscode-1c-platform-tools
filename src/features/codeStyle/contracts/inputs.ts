@@ -44,5 +44,6 @@ export interface InventorySlice {
 	readonly version: string;
 	readonly complete: boolean;
 	list(kind: string): ListProjection | undefined;
+	coversLookup?(name?: string, key?: string): boolean;
 	lookup(name?: string, key?: string): readonly string[];
 }

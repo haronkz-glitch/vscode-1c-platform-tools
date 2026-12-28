@@ -4,7 +4,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type { MessagePort } from 'node:worker_threads';
 import type { CommitTicket, CommitEntry } from '../core/store/contracts';
 import type { VerifiedInputs } from '../sources/freshness/inputs';
-import type { Allowed, Receipt, ErrorInfo } from './dataProtocol';
+import type { DescriptorDto } from './inventorySlice';
+import type { Allowed, Receipt, ErrorInfo, Slice } from './dataProtocol';
 import type { DispatchedAssignment } from './dispatcherProtocol';
 import type { ExpectedTarget, WorkerMessage } from './workerProtocol';
 
@@ -48,6 +49,12 @@ export type HostFact = {
 	ruleId: string; requestId: number; kind: string; ok: boolean; inputs?: VerifiedInputs;
 	related?: ReturnType<import('../execution/targetSources').TargetSources['hostReads']>;
 };
+
+export type DescriptorMode = 'file' | 'remove' | 'dependencies';
+export type InventoryFact =
+	| { method: 'invalidateDescriptor'; args: [uri: string, change: DescriptorDto, mode?: DescriptorMode] }
+	| { method: 'confirm'; args: [root: string, current: Slice] };
+export type InventoryFallback = Extract<InventoryFact, { method: 'invalidateDescriptor' }> | { method: 'invalidateUri'; args: [root: string] };
 
 export class StoreLink {
 	private connection?: InstallStore;

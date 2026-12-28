@@ -12,6 +12,7 @@ import { ChangedTargets } from '../core/checkScope';
 import { sourcePlatform } from '../core/sourcePlatform';
 import type { AffectedPair } from '../core/store/contracts';
 import { prepareAcceptance, type Pending } from './storeAcceptance';
+import { unpackDescriptor, unpackInventorySlice } from './inventorySlice';
 import { isStoreRead, isStoreUpdate, readScope, viewScope } from './storeProtocol';
 import type { Assigned, HostFact, Packet, ReceiptMessage, FailedReceipt, Register, StorePeer, StoreRead } from './storeProtocol';
 
@@ -319,9 +320,12 @@ export function serveStore() {
 							break;
 						}
 						case 'barrier': break;
+						case 'invalidateDescriptor':
+							affected(store.invalidateDescriptor(args[0], unpackDescriptor(args[1]), args[2]));
+							break;
 						case 'confirm': {
 							const confirm = store.rootConfirmation(args[0], key);
-							affected(confirm ? confirm(args[1]) : store.invalidateUri(args[0]));
+							affected(confirm ? confirm(unpackInventorySlice(args[1])) : store.invalidateUri(args[0]));
 							break;
 						}
 						case 'registry': [registry, revisions, metadata = new Set()] = args; break;

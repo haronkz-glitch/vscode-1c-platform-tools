@@ -1,4 +1,5 @@
 import { FormSourceProvider } from '../sources/forms/formSource';
+import { packInventorySlice } from './inventorySlice';
 import { StoreLink } from './storeProtocol';
 import { BslMetadata } from '../sources/bsl/bslMetadata';
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
@@ -15,7 +16,7 @@ import { MetadataSourceProvider } from '../sources/metadata/metadataProvider';
 import type { ProjectRef } from '../contracts/targets';
 import { WorkerRules } from './workerRules';
 import { DataSession, failure } from './dataSession';
-import type { Command, Control, Direct, DispatcherData, Operation, ProjectContext, Reply, Response, Slice } from './dataProtocol';
+import type { Command, Control, Direct, DispatcherData, Operation, ProjectContext, Reply, Response } from './dataProtocol';
 import type { HostMessage, WorkerIdentity } from './workerProtocol';
 
 export function serveData() {
@@ -195,19 +196,7 @@ export function serveData() {
 				const project = projects.get(msg.key) ?? stale();
 				const source = sourceInputs(project).paths.roots.find(s => s.key === msg.sourceKey) ?? stale();
 				const slice = await provider.inventory.slice(project, source, msg.revision, token, msg.version);
-				const result: Slice = { version: slice.version, complete: slice.complete, lists: new Map(), names: new Map(), keys: new Map() };
-				if (msg.kinds) {
-					for (const kind of msg.kinds) { result.lists.set(kind, slice.list(kind)); }
-					return result;
-				}
-				const index = await provider.inventory.get(project, source, msg.version, msg.revision, token);
-				for (const [key, item] of index.byKey) {
-					const { kind, fullName } = item.object;
-					if (!result.lists.has(kind)) { result.lists.set(kind, slice.list(kind)); }
-					result.keys.set(key, slice.lookup(undefined, key));
-					result.names.set(fullName.toLowerCase(), slice.lookup(fullName.toLowerCase()));
-				}
-				return result;
+				return packInventorySlice(slice, msg.kinds, msg.lookup);
 			}
 			case 'prepare': return open(msg.operation).prepare(msg, rules, payload => dispatcher.postMessage(payload));
 		}

@@ -3,7 +3,7 @@ import type { MessagePort } from 'node:worker_threads';
 import type { SourceInventory, SourceSelection } from '../contracts/sourceProvider';
 import type { ProjectRef, TargetDescriptor } from '../contracts/targets';
 import type { ExecuteTarget, SourceRequest, WorkerPair } from '../core/requests/targetData';
-import type { Dependency, ListProjection } from '../contracts/inputs';
+import type { Dependency, InventoryChange, ListProjection } from '../contracts/inputs';
 import type { RetryInput } from '../core/store/contracts';
 import type { RuntimeDescription } from '../sources/metadata/dataReads';
 import type { Assignment, WorkerIdentity } from './workerProtocol';
@@ -32,11 +32,12 @@ export type Payload = { type: 'payload'; operationId: number; task: ExecuteTarge
 export type Direct = (DispatchedAssignment & { type: 'refresh' }) |
 	(DispatchedAssignment & { type: 'sourceRequest'; requestId: number; ruleId: string; request: SourceRequest }) |
 	(DispatchedAssignment & { type: 'endReads'; runId: string; storeGeneration?: number; pairs: Usage[] });
+export type SliceLookup = Pick<InventoryChange, 'name' | 'key'>;
 export type Slice = { version: string; complete: boolean; lists: Map<string, ListProjection | undefined>;
 	names: Map<string, readonly string[]>; keys: Map<string, readonly string[]> };
 export type Command =
 	| { type: 'enumerate'; key: string; sourceKind?: 'metadata' | 'form'; selection: Omit<SourceSelection, 'resolved' | 'allowsTarget'>; changes?: SourceSelection['changes'] }
-	| { type: 'slice'; key: string; sourceKey: string; revision: number; version?: string; kinds?: readonly string[] }
+	| { type: 'slice'; key: string; sourceKey: string; revision: number; version?: string; kinds: readonly string[]; lookup?: SliceLookup }
 	| { type: 'prepare'; operation: Operation; refs: Ref[] }
 	| { type: 'stop'; mode: 'drain' | 'now' };
 export type Response = SourceInventory | Slice | Prepared | undefined;

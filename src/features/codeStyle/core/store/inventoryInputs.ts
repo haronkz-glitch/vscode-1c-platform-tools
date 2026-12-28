@@ -48,7 +48,8 @@ export function affectedBy(change: InventoryChange) {
 					return !projection || !compare!(projection);
 				}
 				case 'lookup': return (usage.name === name || usage.key === key) &&
-					(!usage.complete || !isDeepStrictEqual(usage.candidates, current.lookup(usage.name, usage.key)));
+					(!usage.complete || current.coversLookup?.(usage.name, usage.key) === false ||
+					 !isDeepStrictEqual(usage.candidates, current.lookup(usage.name, usage.key)));
 				default: return false;
 			}
 		});

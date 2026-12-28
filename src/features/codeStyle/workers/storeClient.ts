@@ -12,8 +12,9 @@ import type { RuleRegistry } from '../core/ruleCatalog/ruleRegistry';
 import type { DispatchClient } from './dispatchClient';
 import type { StoreAnswer, StoreQuery } from '../core/store/readView';
 import type { ScanPatch } from './storeRuns';
+import { descriptorFields, packDescriptor, packInventorySlice } from './inventorySlice';
 import { viewScope } from './storeProtocol';
-import type { HostFact, OpenRun, InstallStore, Register, StorePeer, StoreRead, StoreUpdate } from './storeProtocol';
+import type { HostFact, InventoryFact, InventoryFallback, OpenRun, InstallStore, Register, StorePeer, StoreRead, StoreUpdate } from './storeProtocol';
 
 type Waiter = { resolve(value: unknown): void; reject(error: Error): void };
 type Connect = (install: InstallStore) => void;
@@ -221,11 +222,42 @@ export class StoreClient {
 			}
 		};
 	}
-	fact(key: string, method: StoreUpdate | 'barrier' | 'confirm' | 'registry' | 'scope' | 'directories' | 'begin' | 'end' | 'layout' | 'confirmFinal', ...args: unknown[]) {
+	private reserveFact(key: string) {
 		this.epoch++;
 		const clock = this.clock(key);
-		const revision = Atomics.add(clock, 0, 1) + 1;
-		this.post({ type: 'fact', method, key, args, clock, revision });
+		return { type: 'fact' as const, key, clock, revision: Atomics.add(clock, 0, 1) + 1, storeGeneration: this.storeGeneration };
+	}
+	fact(key: string, method: Exclude<StoreUpdate, 'invalidateDescriptor'> | 'barrier' | 'registry' | 'scope' | 'directories' | 'begin' | 'end' | 'layout' | 'confirmFinal', ...args: unknown[]) {
+		const envelope = this.reserveFact(key);
+		this.worker?.postMessage({ ...envelope, method, args });
+	}
+	private inventoryFact(key: string, uri: string, dependenciesOnly: boolean, method: InventoryFact['method'],
+		pack: () => InventoryFact, fallback: InventoryFallback) {
+		let fact: InventoryFact | InventoryFallback;
+		let reason = '';
+		const errorName = (error: unknown) => error instanceof Error ? error.name : 'unknown';
+		try { fact = pack(); }
+		catch (error) { reason = 'pack/' + errorName(error); fact = fallback; }
+
+		this.facts.bumpFile(uri, dependenciesOnly);
+		const worker = this.worker, envelope = this.reserveFact(key);
+		const report = (outcome: string) => console.warn(`[code-style] Store inventory transport: ${method}, generation=${envelope.storeGeneration}, revision=${envelope.revision}, ${reason}: ${outcome}`);
+		// No old port while starting/recovering: initial importFacts carries the Host generations.
+		if (!worker) { if (reason) { report('no Store'); } return; }
+		try { worker.postMessage({ ...envelope, ...fact }); }
+		catch (error) {
+			const cloneRejected = error instanceof DOMException && error.name === 'DataCloneError';
+			reason += (reason ? '; ' : '') + 'post/' + errorName(error);
+			if (cloneRejected && fact !== fallback && worker === this.worker && envelope.storeGeneration === this.storeGeneration) {
+				// postMessage did not enqueue the fact. Replace the payload, not the reservation.
+				try { worker.postMessage({ ...envelope, ...fallback }); report('fallback'); return; }
+				catch (failure) { reason += '; fallback/' + errorName(failure); }
+			}
+			this.lost(envelope.storeGeneration);
+			report('Store lost');
+			return;
+		}
+		if (reason) { report('fallback'); }
 	}
 	registry() {
 		this.fact('', 'registry', this.rules.registryRevision, new Map(this.rules.list().map(rule => [rule.id, this.rules.revisionOf(rule.id)])),
@@ -501,7 +533,7 @@ export class StoreClient {
 		return this.facts.setDirtyFile(uri, dirty);
 	}
 	setDirtyKind(...args: Parameters<IssueStore['setDirtyKind']>) {
-		this.fact(args[1].projectKey, 'setDirtyKind', ...args);
+		this.fact(args[1].projectKey, 'setDirtyKind', args[0], descriptorFields(args[1]), args[2]);
 		return this.facts.setDirtyKind(...args);
 	}
 	invalidateUri(uri: string, dependenciesOnly = false): AffectedPair[] {
@@ -509,9 +541,10 @@ export class StoreClient {
 		this.fact(this.owner(uri), 'invalidateUri', uri, dependenciesOnly);
 		return [];
 	}
-	invalidateDescriptor(...args: Parameters<IssueStore['invalidateDescriptor']>): AffectedPair[] {
-		this.facts.bumpFile(canonicalFileUri(args[0]), args[2] === 'dependencies');
-		this.fact(args[1].projectKey, 'invalidateDescriptor', ...args);
+	invalidateDescriptor(...[uri, change, mode]: Parameters<IssueStore['invalidateDescriptor']>): AffectedPair[] {
+		this.inventoryFact(change.projectKey, canonicalFileUri(uri), mode === 'dependencies', 'invalidateDescriptor',
+			() => ({ method: 'invalidateDescriptor', args: [uri, packDescriptor(change), mode] }),
+			{ method: 'invalidateDescriptor', args: [uri, { ...descriptorFields(change), uncertain: true }, mode] });
 		return [];
 	}
 	removeUri(uri: string): AffectedPair[] {
@@ -548,14 +581,14 @@ export class StoreClient {
 	knownSourceVersion(uri: string) { return this.observed.get(canonicalFileUri(uri))?.version; }
 	private readonly observed = new Map<string, { projects: string[]; version?: string }>();
 	needsInventory(change: Parameters<IssueStore['needsInventory']>[0]) {
-		return this.request<boolean>({ type: 'needsInventory', change });
+		return change.current ? Promise.resolve(false) : this.request<boolean>({ type: 'needsInventory', change: descriptorFields(change) });
 	}
 	async rootConfirmation(root: string, key: string) {
 		const kinds = await this.request<string[] | undefined>({ type: 'confirmation', root, key });
 		if (!kinds) { return; }
 		const confirm = (slice: import('../contracts/inputs').InventorySlice): AffectedPair[] => {
-			this.facts.bumpFile(root);
-			this.fact(key, 'confirm', root, slice);
+			this.inventoryFact(key, root, false, 'confirm', () => ({ method: 'confirm', args: [root, packInventorySlice(slice, kinds)] }),
+				{ method: 'invalidateUri', args: [root] });
 			return [];
 		};
 		confirm.kinds = kinds;

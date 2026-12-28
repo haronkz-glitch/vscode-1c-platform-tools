@@ -1,3 +1,4 @@
+import type { SliceLookup } from '../workers/dataProtocol';
 import { lstat } from 'node:fs/promises';
 import { formAt, contentName } from '../sources/forms/formPaths';
 import type { InventoryChange, InventorySlice } from '../contracts/inputs';
@@ -53,7 +54,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		private readonly scheduler: ScanScheduler,
 		onSettingsChanged: (event: SettingsChangedEvent) => void,
 		private readonly modes?: CheckModeProjects,
-		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version?: string, kinds?: readonly string[]) => Promise<InventorySlice>,
+		private readonly refine?: (project: ProjectRef, source: SourceRef, revision: number, version: string | undefined, kinds: readonly string[], lookup?: SliceLookup) => Promise<InventorySlice>,
 		private readonly readInputChanged?: (file: string, structural: boolean) => void,
 		sourceWatchChanged?: (projectKey: string, watching: boolean) => void,
 		private readonly editorChanged?: (uri: string, dirty: boolean) => void,
@@ -325,8 +326,10 @@ export class CodeStyleEvents implements vscode.Disposable {
 		const read = { created: firstCreate || previous?.created === true, wasDeleted, inventoryBumped,
 			written: written || previous?.written === true };
 		this.reads.set(id, read);
+		let readingSource = true;
 		try {
 			const [version, linkedForm] = await Promise.all([fileFingerprint(uri.fsPath), this.formForModule(known, owner, uri.fsPath)]);
+			readingSource = false;
 			if (this.disposed || this.reads.get(id) !== read) { return; }
 			let active = stillActive();
 			if (!active && !data && !this.store.tracksUri(id)) { return; }
@@ -346,21 +349,33 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (change && (!known?.kinds.length || !this.refine && (addedDescriptor || !recorded))) { change = { ...change, uncertain: true }; }
 			if (data && known?.kinds.length && root && this.refine) {
 				const revision = this.store.inventoryRevision(known.project.key);
-				if (!reverted && !created && root === id && active) {
-					confirm = await this.store.rootConfirmation(root, known.project.key);
+				let kinds: readonly string[] | undefined, lookup: SliceLookup | undefined;
+				try {
+					if (!reverted && !created && root === id && active) {
+						confirm = await this.store.rootConfirmation(root, known.project.key);
+					}
+					if (confirm) { kinds = confirm.kinds; }
+					else if (change && await this.store.needsInventory(change)) {
+						kinds = [change.kind];
+						lookup = { name: change.name, key: change.key };
+					}
+				} catch (error) {
+					// Store could not establish its readers. Continue with one conservative file fact.
+					if (change) { change = { ...change, uncertain: true }; }
+					log.warn('Store: не удалось уточнить зависимости изменения: ' + String(error));
 				}
-				if (confirm || change && await this.store.needsInventory(change)) {
+				if (kinds) {
 					try {
-						slice = await this.refine(known.project, data, revision, root === id ? version : undefined, confirm?.kinds);
+						slice = await this.refine(known.project, data, revision, root === id ? version : undefined, kinds, lookup);
 						if (await fileFingerprint(uri.fsPath) !== version || revision !== this.store.inventoryRevision(known.project.key) ||
 							this.projects.owner(uri.fsPath) !== known ||
 							this.store.sourceScope.snapshot(data.projectKey).generation(data.key) !== generation ||
 							(root === id && slice.version !== version)) { slice = undefined; }
 					} catch { slice = undefined; }
-					if (this.disposed || this.reads.get(id) !== read) { return; }
-					active = stillActive();
 					if (change) { change = { ...change, current: slice, uncertain: !slice?.complete }; }
 				}
+				if (this.disposed || this.reads.get(id) !== read) { return; }
+				active = stillActive();
 			}
 			const sequence = ++this.sequence;
 			this.versions.set(id, { version, sequence });
@@ -419,6 +434,11 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (!known || !this.modes?.signal(known.project.key, id, schedule, uri.fsPath)) { schedule(); }
 		} catch (error) {
 			if (this.disposed || this.reads.get(id) !== read) { return; }
+			if (!readingSource) {
+				// File events are fire-and-forget. Report a processing failure without replaying its facts.
+				log.error('Не удалось обработать изменение Code Style: ' + String(error));
+				return;
+			}
 			if (read.created && known && this.modes?.isChanges(known.project.key) &&
 				error instanceof SourceDataError && error.code === 'unsupportedSource') {
 				await this.changedDirectory(uri, known);
@@ -428,7 +448,9 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (!active && !data && !this.store.tracksUri(id)) { return; }
 			this.versions.delete(id);
 			if (data && !read.inventoryBumped) { this.store.bumpInventory(data.projectKey); }
-			if (change) { change = { ...change, uncertain: true }; }
+			slice = undefined;
+			confirm = undefined;
+			if (change) { change = { ...change, current: undefined, uncertain: true }; }
 			const message = error instanceof Error ? error.message : String(error);
 			const failure = { code: 'sourceReadFailed', message, path: uri.fsPath };
 			this.store.applyFileChange(() => {
@@ -485,16 +507,21 @@ export class CodeStyleEvents implements vscode.Disposable {
 				this.store.bumpInventory(known.project.key);
 			}
 			let outdated = false;
-			if (known?.kinds.length && data && change && this.refine && await this.store.needsInventory(change)) {
+			if (known?.kinds.length && data && change && this.refine) {
 				const key = known.project.key;
 				const generation = this.store.sourceScope.snapshot(key).generation(data.key);
 				const revision = this.store.inventoryRevision(key);
-				const work = { uri: id, path: uri.fsPath, projects: new Set([key]), layout: false, unresolved: false };
-				this.fileWork.add(work);
-				const finish = this.store.beginSourceRead(change.root);
-				try { current = await this.refine(known.project, data, revision); }
-				catch { current = undefined; }
-				finally { finish(); this.fileWork.delete(work); }
+				let needed = false;
+				try { needed = await this.store.needsInventory(change); }
+				catch (error) { log.warn('Store: не удалось уточнить зависимости удаления: ' + String(error)); }
+				if (needed) {
+					const work = { uri: id, path: uri.fsPath, projects: new Set([key]), layout: false, unresolved: false };
+					this.fileWork.add(work);
+					const finish = this.store.beginSourceRead(change.root);
+					try { current = await this.refine(known.project, data, revision, undefined, [change.kind], { name: change.name, key: change.key }); }
+					catch { current = undefined; }
+					finally { finish(); this.fileWork.delete(work); }
+				}
 				if (this.disposed || this.existence.get(id) !== false || this.reads.has(id)) { return; }
 				outdated = this.projects.owner(uri.fsPath) !== known || this.store.sourceScope.snapshot(key).generation(data.key) !== generation;
 				if (outdated || revision !== this.store.inventoryRevision(key)) { current = undefined; }
