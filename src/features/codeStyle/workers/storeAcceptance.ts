@@ -4,16 +4,17 @@ import { errorStatus, sourceError, SourceDataError } from '../core/sourceError';
 import { isDeepStrictEqual } from 'node:util';
 import { FlagToken } from '../core/flagToken';
 import { canonicalFileUri, compareText } from '../core/identity';
-import { IssueStore } from '../core/issueStore';
-import type { CommitEntry, CommitResult } from '../core/store/contracts';
+import type { CommitEntry } from '../core/store/contracts';
+import type { ProjectRef } from '../contracts/targets';
 import type { ListProjection, Dependency } from '../contracts/inputs';
 import { recordInputs } from '../sources/freshness/inputs';
 import { collectDataInputs } from './dataOperation';
 import { allowed, type Receipt } from './dataProtocol';
-import { restoreResult, validBslRead, validResultPairs } from './workerProtocol';
+import { validCompactIssue, validBslRead, validResultPairs } from './workerProtocol';
 import type { Register, Assigned, Packet, HostFact, FailedReceipt } from './storeProtocol';
 
 export interface Pending {
+	readonly runId: string;
 	plan?: Register;
 	assigned?: Assigned;
 	packet?: Packet;
@@ -22,21 +23,23 @@ export interface Pending {
 	reads: Map<number, HostFact>;
 	timer?: NodeJS.Timeout;
 	committing?: boolean;
+	entries?: CommitEntry[];
 }
 
 function requireFact(ok: unknown): asserts ok {
 	if (!ok) { throw new Error('Не подтверждены входы назначения Code Style.'); }
 }
 
-export function accept(store: IssueStore, pending: Pending): Promise<CommitResult[]> {
+export function prepareAcceptance(pending: Pending, project: ProjectRef): CommitEntry[] {
 	const { assigned, packet, receipt, reads } = pending;
-	const { task, tickets, flags, inputs, prefetched, local, operationId } = pending.plan!;
-	const { project, target, runId } = task;
+	const { task: wire, tickets, flags, inputs, prefetched, local, operationId } = pending.plan!;
+	const task = { ...wire, project };
+	const { target, runId } = task;
 	const files = new Map(inputs.files);
 	const pairs = [...local];
 	const metadataReaders = new Map<string, boolean>();
 	if (task.rules.length) {
-		requireFact(assigned && packet);
+		requireFact(assigned && packet && Number.isSafeInteger(packet.hostReads) && packet.hostReads === reads.size);
 		const { generation, workerInstanceId, taskId } = assigned;
 		const same = (item: Pick<Assigned, 'taskId' | 'generation' | 'workerInstanceId'>) =>
 			item.taskId === taskId && item.generation === generation && item.workerInstanceId === workerInstanceId;
@@ -61,7 +64,7 @@ export function accept(store: IssueStore, pending: Pending): Promise<CommitResul
 		}
 		let decoded = false;
 		for (const read of reads.values()) {
-			requireFact(same(read) && ids.has(read.ruleId));
+			requireFact(same(read) && read.runId === runId && Number.isSafeInteger(read.requestId) && read.requestId > 0 && ids.has(read.ruleId));
 			if (read.kind === 'decodeBslTarget') {
 				requireFact(!decoded && packet.bslRead?.state === (read.ok ? 'read' : 'failed'));
 				decoded = true;
@@ -69,8 +72,10 @@ export function accept(store: IssueStore, pending: Pending): Promise<CommitResul
 			for (const [uri, file] of read.inputs?.files ?? []) { files.set(uri, file); }
 		}
 		const preparedOnData = target.sourceKind === 'metadata' || target.sourceKind === 'form';
-		const result = restoreResult(task, packet, ids);
-		for (const pair of result.pairs) {
+		for (const pair of packet.pairs) {
+			requireFact(pair.issues.every(row => row.ruleId === pair.ruleId && validCompactIssue(row)));
+		}
+		for (const pair of packet.pairs) {
 			const projections: ListProjection[] = [], dependencies: Dependency[] = [];
 			const { ruleId, status, sourceVersion, issues, checkedPropertyKeys, unchecked, unverifiedPropertyKeys, error } = pair;
 			metadataReaders.set(ruleId, preparedOnData || !!(pair.usedCommonModuleFlags ||
@@ -120,7 +125,11 @@ export function accept(store: IssueStore, pending: Pending): Promise<CommitResul
 						}
 					}
 				}
-				pairs.push({ ruleId, status, issues, sourceVersion, dependencies, projections: projections.length ? projections : undefined,
+				const { area, category, severity } = ids.get(ruleId)!.settings;
+				pairs.push({ ruleId, status, issues: [], packedIssues: { rows: issues,
+					common: { area, category, severity, projectKey: project.key, sourceKey: target.sourceKey,
+						targetKey: target.targetKey, sourceKind: target.sourceKind, sourceVersion } },
+					sourceVersion, dependencies, projections: projections.length ? projections : undefined,
 					checkedPropertyKeys, unchecked, unverifiedPropertyKeys, error, retryInputs });
 			} catch (reason) {
 				const { code, message } = sourceError(reason);
@@ -130,7 +139,7 @@ export function accept(store: IssueStore, pending: Pending): Promise<CommitResul
 		}
 	}
 	const entries: CommitEntry[] = tickets.map(({ index, ...ticket }) => {
-		requireFact(ticket.projectKey === project.key && ticket.runId === runId && ticket.target.targetKey === target.targetKey);
+		requireFact(ticket.projectKey === project.key && ticket.runId === runId);
 		const pair = pairs.find(item => item.ruleId === ticket.ruleId);
 		const cancellation = new FlagToken(new Int32Array(flags), index);
 		requireFact(pair || cancellation.isCancellationRequested);
@@ -140,5 +149,5 @@ export function accept(store: IssueStore, pending: Pending): Promise<CommitResul
 			ticket: { ...ticket, target, project, inputProof, cancellation, sourceVersion, metadataRead: metadataReaders.get(ticket.ruleId),
 				dependencies: pair?.dependencies ?? [], projections: pair?.projections } };
 	});
-	return target.sourceKind === 'bsl' ? store.commitTarget(entries) : store.commitMetadata(entries);
+	return entries;
 }

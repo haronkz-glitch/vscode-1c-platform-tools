@@ -144,7 +144,7 @@ export function serveData() {
 					} catch (error) {
 						const cause = failure(error, 'workerFailed');
 						if (msg.storeGeneration !== undefined) {
-							store.send({ type: 'failedReceipt', ...identity, taskId, operationId, storeGeneration: msg.storeGeneration, error: cause });
+							store.send({ type: 'failedReceipt', runId: msg.runId, ...identity, taskId, operationId, storeGeneration: msg.storeGeneration, error: cause });
 						} else { post({ type: 'failed', operationId, error: cause }); }
 					} finally {
 						readers.delete(operationId);

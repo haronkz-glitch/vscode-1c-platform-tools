@@ -138,16 +138,17 @@ function completeFor(scan: ScanResult, selection: Selection, states: States, rev
 const order = (scan: ScanResult) => Number(scan.runId.split('-').at(-1)) || 0;
 const live = (scan: ScanResult) => scan.status === 'queued' || scan.status === 'running';
 
-export function copyScan(scan: ScanResult): ScanResult {
-	const header = JSON.parse(JSON.stringify({ ...scan, actualTargets: [], pairs: [] })) as ScanResult;
-	const pairs = scan.pairs.map(pair => {
+export function copyScanPair(pair: ScanResult['pairs'][number]): ScanResult['pairs'][number] {
 		const { error, ...fields } = pair;
 		// Keep JSON semantics for optional or nested fields if PairResult grows.
 		if (error === undefined && pair.sourceKey !== undefined && Object.values(fields).every(value =>
 			typeof value === 'string' || (Number.isFinite(value) && !Object.is(value, -0)))) { return fields; }
 		return JSON.parse(JSON.stringify(pair)) as typeof pair;
-	});
-	return { ...header, actualTargets: scan.actualTargets.slice(), pairs };
+
+}
+export function copyScan(scan: ScanResult): ScanResult {
+	const header = JSON.parse(JSON.stringify({ ...scan, actualTargets: [], pairs: [] })) as ScanResult;
+	return { ...header, actualTargets: scan.actualTargets.slice(), pairs: scan.pairs.map(copyScanPair) };
 }
 
 export function selectScans(history:Iterable<ScanResult>,states:readonly SelectionState[],filter:IssueFilter,uri:string|undefined,revisions:ScanContext){

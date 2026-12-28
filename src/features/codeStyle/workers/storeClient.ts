@@ -10,10 +10,13 @@ import { canonicalFileUri, originalBslUris } from '../core/identity';
 import { sourcePlatform } from '../core/sourcePlatform';
 import type { RuleRegistry } from '../core/ruleCatalog/ruleRegistry';
 import type { DispatchClient } from './dispatchClient';
-import type { HostFact, InstallStore, Register, StorePeer, StoreRead, StoreUpdate } from './storeProtocol';
+import type { StoreAnswer, StoreQuery } from '../core/store/readView';
+import type { ScanPatch } from './storeRuns';
+import type { HostFact, OpenRun, InstallStore, Register, StorePeer, StoreRead, StoreUpdate } from './storeProtocol';
 
 type Waiter = { resolve(value: unknown): void; reject(error: Error): void };
 type Connect = (install: InstallStore) => void;
+const retryRead = new Error('Store ожидает актуальные версии.');
 const unavailable = () => new Error('Хранилище Code Style недоступно.');
 
 export class StoreClient {
@@ -40,6 +43,9 @@ export class StoreClient {
 	private readonly directories = new Map<string, ReadonlySet<string>>();
 	private readonly activeRoots = new Map<number, string>();
 	private readonly closingRuns = new Map<string, number>();
+	private readonly runs = new Map<string, { key: string; generation: number; finalId?: number; requested?: ScanResult['requested'];
+		command?: Promise<unknown> }>();
+	private registration = 0;
 	private epoch = 0;
 	private readonly requests = new Map<number, Waiter>();
 	private readonly pending = new Map<number, Waiter>();
@@ -133,7 +139,8 @@ export class StoreClient {
 						if (msg.workerInstanceId && !msg.error) { this.recovered?.(msg.workerInstanceId); }
 						const wait = waits.get(id);
 						waits.delete(id);
-						if (msg.error) { wait?.reject(new Error(msg.error)); }
+						if (msg.retryRead) { wait?.reject(retryRead); }
+						else if (msg.error) { wait?.reject(new Error(msg.error)); }
 						else { wait?.resolve(msg.value); }
 						break;
 					}
@@ -161,6 +168,7 @@ export class StoreClient {
 		this.start = undefined;
 		this.awaiting.clear();
 		this.observed.clear();
+		this.runs.clear();
 		const worker = this.worker;
 		this.worker = undefined;
 		this.dispatcher.send({ type: 'storeLost', storeGeneration: this.storeGeneration });
@@ -171,7 +179,7 @@ export class StoreClient {
 		}
 		void worker?.terminate();
 	}
-	dispose() { this.disposed = true; this.close(); this.facts.dispose(); }
+	dispose() { this.disposed = true; this.close(); this.closingRuns.clear(); this.facts.dispose(); }
 	private post(message: object) { this.worker?.postMessage({ ...message, storeGeneration: this.storeGeneration }); }
 	private clock(key: string) {
 		let clock = this.clocks.get(key);
@@ -203,7 +211,7 @@ export class StoreClient {
 			}
 		};
 	}
-	fact(key: string, method: StoreUpdate | 'barrier' | 'confirm' | 'registry' | 'scope' | 'directories' | 'begin' | 'end' | 'layout', ...args: unknown[]) {
+	fact(key: string, method: StoreUpdate | 'barrier' | 'confirm' | 'registry' | 'scope' | 'directories' | 'begin' | 'end' | 'layout' | 'confirmFinal', ...args: unknown[]) {
 		this.epoch++;
 		const clock = this.clock(key);
 		const revision = Atomics.add(clock, 0, 1) + 1;
@@ -230,54 +238,126 @@ export class StoreClient {
 			this.post({ ...command, id, deadline: performance.now() + timeout });
 		});
 	}
-	async read<K extends StoreRead>(key: string, method: K, ...args: Parameters<IssueStore[K]>): Promise<Awaited<ReturnType<IssueStore[K]>>> {
+	private async requestRead<K extends StoreRead>(key: string, method: K, ...args: Parameters<IssueStore[K]>): Promise<Awaited<ReturnType<IssueStore[K]>>> {
 		await this.ready();
 		const generation = this.storeGeneration;
 		const deadline = performance.now() + 60000;
 		while (generation === this.storeGeneration && performance.now() < deadline) {
 			const stamp = this.version(key);
-			const value = await this.request<Awaited<ReturnType<IssueStore[K]>>>({ type: 'read', key, method,
-				args: method === 'changedVersionUris' ? [] : args, wait: true }, deadline - performance.now());
-			if (stamp === this.version(key)) { return value; }
+			try {
+				const value = await this.request<Awaited<ReturnType<IssueStore[K]>>>({ type: 'read', key, method,
+					args: method === 'changedVersionUris' ? [] : args, wait: true }, deadline - performance.now());
+				if (stamp === this.version(key)) { return value; }
+			} catch (error) { if (error !== retryRead) { throw error; } }
 		}
 		throw unavailable();
 	}
+	async read<Q extends StoreQuery>(query: Q): Promise<StoreAnswer<Q>> {
+		await this.ready();
+		const fixed = query.at ?? ('page' in query ? query.page?.after?.stamp : undefined);
+		const key = (fixed ? fixed.projectKey : query.filter?.projectKey) ?? '';
+		const generation = this.storeGeneration, deadline = performance.now() + 60000;
+		while (this.storeGeneration === generation && performance.now() < deadline) {
+			const version = this.version(key);
+			try {
+				const result = await this.request<StoreAnswer<Q>>({ type: 'view', key, query }, deadline - performance.now());
+				if (generation !== this.storeGeneration) { break; }
+				if (version === this.version(key)) { return result; }
+			} catch (error) { if (error !== retryRead) { throw error; } }
+			if (fixed) { throw new Error('Метка чтения Store устарела.'); }
+		}
+		throw unavailable();
+	}
+	metadataSlice(filter: Parameters<IssueStore['metadataSlice']>[0]) { return this.requestRead(filter.projectKey ?? '', 'metadataSlice', filter); }
+	resultRevisionFor(key: string) { return this.requestRead(key, 'resultRevision', key); }
+
 	inspect(key: string, facts: import('../core/issueReadState').ReadFacts, revision?: string, page?: import('../actions/issuesOperations').PageQuery, timeout?: number) {
 		return this.request<import('../core/resultsReadiness').IssueReadMarker & {
 			revision?: string; answer?: import('../actions/types').ActionResult;
 		}>({ type: 'inspect', key, facts, revision, page }, timeout);
 	}
-	planSettingsRoutes(...args: Parameters<IssueStore['planSettingsRoutes']>) { return this.read(args[0], 'planSettingsRoutes', ...args); }
-	selectMissingBatch(...args: Parameters<IssueStore['selectMissingBatch']>) { return this.read(args[0], 'selectMissingBatch', ...args); }
-	shouldKeepWatch(key: string) { return this.read(key, 'shouldKeepWatch', key); }
+	private planCommand<K extends 'planSettingsRoutes' | 'selectMissingBatch'>(method: K, key: string, runId: string,
+		payload: Parameters<IssueStore[K]>[2]): Promise<ReturnType<IssueStore[K]>> {
+		const run = this.runs.get(runId);
+		if (!run || run.key !== key || run.finalId !== undefined) { return Promise.reject(unavailable()); }
+		// One ordered mutating command per plan. Retry only the read-only proof, never the command.
+		const next = (run.command ?? Promise.resolve()).then(async () => {
+			if (run !== this.runs.get(runId)) { throw unavailable(); }
+			const before = this.version(key), deadline = performance.now() + 60000;
+			const result = await this.request<ReturnType<IssueStore[K]>>({ type: 'planCommand', method, key, runId, payload });
+			let checked = before;
+			while (checked !== this.version(key)) {
+				if (run !== this.runs.get(runId) || performance.now() >= deadline) { throw unavailable(); }
+				checked = this.version(key);
+				if (!await this.request<boolean>({ type: 'read', method: 'reusePlanCurrent', key, args: [key, runId], wait: true },
+					deadline - performance.now())) { throw new Error('План настроек Store устарел.'); }
+			}
+			if (run !== this.runs.get(runId)) { throw unavailable(); }
+			return result;
+		}).catch(error => { if (this.runs.get(runId) === run) { this.abandonRun(runId); } throw error; });
+		run.command = next;
+		void next.then(() => { if (run.command === next) { delete run.command; } }, () => {});
+		return next;
+	}
+	planSettingsRoutes(...args: Parameters<IssueStore['planSettingsRoutes']>) { return this.planCommand('planSettingsRoutes', ...args); }
+	selectMissingBatch(...args: Parameters<IssueStore['selectMissingBatch']>) { return this.planCommand('selectMissingBatch', ...args); }
+	shouldKeepWatch(key: string) { return this.requestRead(key, 'shouldKeepWatch', key); }
 	invalidateReuseInputs(...args: Parameters<IssueStore['invalidateReuseInputs']>) {
 		this.facts.environment.change(...args);
 		this.fact(args[0], 'invalidateReuseInputs', ...args);
 	}
 	forgetReusedTarget(...args: Parameters<IssueStore['forgetReusedTarget']>) { this.fact(args[0], 'forgetReusedTarget', ...args); }
 	releaseReuse(runId: string) { if (this.available) { this.post({ type: 'releaseReuse', runId }); } }
-	async fence(input: import('../core/store/scanLedger').ScanFence, sequence: number) {
-		const key = input.scan.projectKey, generation = this.storeGeneration;
-		const version = this.version(key);
-		const { scan, revision, reuse } = await this.request<{ scan: ScanResult; revision: number; reuse: boolean }>({ type: 'fence', key, input });
-		if (generation !== this.storeGeneration) { throw unavailable(); }
-		if (version === this.version(key)) { return scan; }
-		// An unrelated notification can race the reply without changing the applied result.
-		const unchanged = !reuse && await this.read(key, 'resultRevision', key) === revision ||
-			await this.read(key, 'scanPairsCurrent', key, sequence,
-				scan.pairs.map(({ targetKey, ruleId, status }) => ({ targetKey, ruleId, status })), input.scan.runId);
-		if (generation !== this.storeGeneration) { throw unavailable(); }
-		const inventoryCurrent = scan.requested.mode === 'partial' || scan.inventoryEpoch === this.inventoryRevision(key);
-		return unchanged && inventoryCurrent ? this.currentScan(scan) :
-			{ ...scan, status: 'stale' as const, complete: false, inventoryCurrent: false };
+	async openRun(open: OpenRun, generation: number) {
+		const { runId, projectKey: key } = open;
+		if (!this.available || generation !== this.storeGeneration || this.runs.has(runId)) { throw unavailable(); }
+		const run = { generation, key };
+		this.runs.set(runId, run);
+		if (!this.closingRuns.get(runId)) { this.closingRuns.set(runId, generation); }
+		try {
+			await this.request({ type: 'openRun', key, open });
+			if (this.runs.get(runId) !== run) { throw unavailable(); }
+		} catch (error) { if (this.runs.get(runId) === run) { this.abandonRun(runId); } throw error; }
 	}
-	register(plan: Register) {
+	abandonRun(runId: string) {
+		const run = this.runs.get(runId);
+		this.runs.delete(runId);
+		if (run && this.storeGeneration === run.generation) { this.post({ type: 'closeRun', runId }); }
+	}
+	discardRun(runId: string) { this.abandonRun(runId); this.closingRuns.delete(runId); }
+	endPlanning(runId: string) {
+		if (this.runs.get(runId)?.finalId === undefined) { this.abandonRun(runId); }
+	}
+	async fence(input: import('../core/store/scanLedger').ScanFence, sequence: number) {
+		const { projectKey: key, runId } = input.scan, run = this.runs.get(runId);
+		if (!run || run.key !== key || run.finalId !== undefined) { throw unavailable(); }
+		let version = this.version(key);
+		const deadline = performance.now() + 60000;
+		const { scan, finalId } = await this.request<{ scan: ScanResult; finalId: number }>({ type: 'fence', key, runId, sequence, input });
+		if (this.runs.get(runId) !== run) { throw unavailable(); }
+		run.finalId = finalId;
+		run.requested = scan.requested;
+		let changed = false;
+		while (version !== this.version(key)) {
+			changed = true;
+			version = this.version(key);
+			if (performance.now() >= deadline) { throw unavailable(); }
+			const unchanged = await this.request<boolean>({ type: 'verifyFence', runId, finalId, key }, deadline - performance.now());
+			if (this.runs.get(runId) !== run) { throw unavailable(); }
+			if (!unchanged || (scan.requested.mode !== 'partial' && scan.inventoryEpoch !== this.inventoryRevision(key))) {
+				return { ...scan, status: 'stale' as const, complete: false, inventoryCurrent: false };
+			}
+		}
+		return changed ? this.currentScan(scan) : scan;
+	}
+	register(plan: Omit<Register, 'registration'>) {
 		const { operationId } = plan;
-		if (!this.available || plan.storeGeneration !== this.storeGeneration) { return Promise.reject(unavailable()); }
+		const run = this.runs.get(plan.task.runId);
+		if (!this.available || !run || run.generation !== plan.storeGeneration || this.pending.has(operationId)) { throw unavailable(); }
 		return new Promise<void>((resolve, reject) => {
 			this.pending.set(operationId, { resolve: () => resolve(), reject });
-			this.post(plan);
-			this.dispatcher.transfer(operationId);
+			try { this.post({ ...plan, registration: ++this.registration }); this.dispatcher.transfer(operationId); }
+			catch (error) { this.pending.delete(operationId); reject(error); }
 		});
 	}
 	hostFact(message: HostFact) {
@@ -290,16 +370,22 @@ export class StoreClient {
 	}
 	recordScan(scan: ScanResult, projectGeneration = this.facts.projectGeneration(scan.projectKey)) {
 		if (this.facts.projectGeneration(scan.projectKey) !== projectGeneration ||
-			scan.checkScopeRevision !== undefined && this.facts.checkScope(scan.projectKey).revision !== scan.checkScopeRevision) { return false; }
+			scan.checkScopeRevision !== undefined && this.facts.checkScope(scan.projectKey).revision !== scan.checkScopeRevision) {
+			this.abandonRun(scan.runId); this.closingRuns.delete(scan.runId); return false;
+		}
 		if (scan.status === 'queued' || scan.status === 'running') {
 			if (!this.closingRuns.has(scan.runId)) { this.closingRuns.set(scan.runId, this.storeGeneration); }
 		} else {
 			const generation = this.closingRuns.get(scan.runId);
 			this.closingRuns.delete(scan.runId);
-			if (generation !== undefined && generation !== this.storeGeneration) { return false; }
+			if (generation && generation !== this.storeGeneration) { return false; }
 			if (scan.pairs.some(pair => pair.status === 'completed')) { this.recovering = false; }
 		}
-		this.fact(scan.projectKey, 'recordScan', scan, projectGeneration);
+		const run = this.runs.get(scan.runId);
+		if (run?.finalId !== undefined && scan.status !== 'running' && scan.status !== 'queued') {
+			this.fact(scan.projectKey, 'confirmFinal', scan.runId, run.finalId, this.patch(scan, run.requested));
+			this.runs.delete(scan.runId);
+		} else { this.fact(scan.projectKey, 'recordScan', scan, projectGeneration); }
 		return true;
 	}
 
@@ -315,7 +401,23 @@ export class StoreClient {
 	watchMetadataTargets(...args: Parameters<Freshness['watchMetadataTargets']>) { return this.facts.watchMetadataTargets(...args); }
 	ticket(...args: Parameters<Freshness['ticket']>) { return this.facts.ticket(...args); }
 	publishInputChanges(publish: Freshness['publish']) { this.facts.publish = publish; }
-	currentScan(scan: ScanResult) { return this.facts.currentScan(scan, () => this.rules.registryRevision); }
+	private patch(scan: ScanResult, requested?: ScanResult['requested']): ScanPatch {
+		const { status, complete } = scan;
+		return { status, complete, ...('inventoryCurrent' in scan && { inventoryCurrent: scan.inventoryCurrent }),
+			...('inventoryTargetCount' in scan && { inventoryTargetCount: scan.inventoryTargetCount }),
+			...(scan.requested !== requested && { requested: scan.requested }) };
+	}
+	currentScan(scan: ScanResult) {
+		const result = this.facts.currentScan(scan, () => this.rules.registryRevision);
+		const run = this.runs.get(scan.runId);
+		if (run?.finalId !== undefined && result !== scan) {
+			// Replay exactly this transform at its position among FIFO Host facts, not at a later read.
+			this.post({ type: 'transformFinal', key: run.key, runId: scan.runId, finalId: run.finalId,
+				patch: this.patch(scan, run.requested) });
+			run.requested = scan.requested;
+		}
+		return result;
+	}
 	applyCheckScope(key: string, next: Parameters<IssueStore['applyCheckScope']>[1]) {
 		const { changed } = this.facts.applyScope(key, next);
 		if (changed) { this.facts.bumpProject(key); this.facts.bumpInventory(key); }
@@ -413,7 +515,7 @@ export class StoreClient {
 		this.fact(project.key, 'invalidateMetadataFile', project, file);
 	}
 	changedVersionUris(key: string, current: () => boolean) {
-		return this.read(key, 'changedVersionUris', key, current).then(uris => current() ? uris : []);
+		return this.requestRead(key, 'changedVersionUris', key, current).then(uris => current() ? uris : []);
 	}
 	tracksUri(uri: string) { return this.facts.tracksUri(uri) || this.observed.has(canonicalFileUri(uri)); }
 	trackedProjects(uri: string) { return [...new Set([...this.facts.trackedProjects(uri), ...this.observed.get(canonicalFileUri(uri))?.projects ?? []])]; }
@@ -438,16 +540,16 @@ export class StoreClient {
 	invalidateSourceCoverage(...args: Parameters<IssueStore['invalidateSourceCoverage']>) { this.fact(args[0], 'invalidateSourceCoverage', ...args); }
 	invalidateFileCoverage(...args: Parameters<IssueStore['invalidateFileCoverage']>) { this.fact(args[0], 'invalidateFileCoverage', ...args); }
 	invalidateBslRetryInput(...args: Parameters<IssueStore['invalidateBslRetryInput']>) { this.fact(args[0].projectKey, 'invalidateBslRetryInput', ...args); }
-	getIssueTreeSummary(...args: Parameters<IssueStore['getIssueTreeSummary']>) { return this.read('', 'getIssueTreeSummary', ...args); }
+	getIssueTreeSummary(...args: Parameters<IssueStore['getIssueTreeSummary']>) { return this.requestRead('', 'getIssueTreeSummary', ...args); }
 	getIssueTreeFiles({ grouping, groupKey, ruleId }: import('../core/types').IssueTreeBranch, context?: boolean) {
-		return this.read('', 'getIssueTreeFiles', { grouping, groupKey, ruleId }, context);
+		return this.requestRead('', 'getIssueTreeFiles', { grouping, groupKey, ruleId }, context);
 	}
-	getIssueTreeFile(...args: Parameters<IssueStore['getIssueTreeFile']>) { return this.read(args[0]?.projectKey ?? '', 'getIssueTreeFile', ...args); }
+	getIssueTreeFile(...args: Parameters<IssueStore['getIssueTreeFile']>) { return this.requestRead(args[0]?.projectKey ?? '', 'getIssueTreeFile', ...args); }
 	getIssueTreeIssues({ projectKey, uri, grouping, groupKey, ruleId }: import('../core/types').IssueTreeFileKey) {
-		return this.read(projectKey, 'getIssueTreeIssues', { projectKey, uri, grouping, groupKey, ruleId });
+		return this.requestRead(projectKey, 'getIssueTreeIssues', { projectKey, uri, grouping, groupKey, ruleId });
 	}
-	getIssues(...args: Parameters<IssueStore['getIssues']>) { return this.read(args[0]?.projectKey ?? (args[0]?.uri ? this.owner(args[0].uri) : ''), 'getIssues', ...args); }
-	getPairStates(...args: Parameters<IssueStore['getPairStates']>) { return this.read(args[0]?.projectKey ?? '', 'getPairStates', ...args); }
-	getTarget(...args: Parameters<IssueStore['getTarget']>) { return this.read(args[0]?.projectKey ?? '', 'getTarget', ...args); }
-	query(...args: Parameters<IssueStore['query']>) { return this.read(args[0]?.projectKey ?? '', 'query', ...args); }
+	getIssues(...args: Parameters<IssueStore['getIssues']>) { return this.requestRead(args[0]?.projectKey ?? '', 'getIssues', ...args); }
+	getPairStates(...args: Parameters<IssueStore['getPairStates']>) { return this.requestRead(args[0]?.projectKey ?? '', 'getPairStates', ...args); }
+	getTarget(...args: Parameters<IssueStore['getTarget']>) { return this.requestRead(args[0]?.projectKey ?? '', 'getTarget', ...args); }
+	query(...args: Parameters<IssueStore['query']>) { return this.requestRead(args[0]?.projectKey ?? '', 'query', ...args); }
 }

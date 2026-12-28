@@ -98,7 +98,7 @@ export function serveWorker(execute: Execute, invalidate: (id: string, revision:
 			current = undefined;
 			for (const { id, revision } of invalidations.splice(0)) { invalidate(id, revision); }
 			if (dataRules.size) {
-				dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'endReads', storeGeneration: msg.storeGeneration,
+				dataPort.postMessage({ ...assignment, operationId: msg.operationId!, type: 'endReads', runId: task.runId, storeGeneration: msg.storeGeneration,
 					pairs: result.pairs.map(usage) } satisfies Direct);
 			}
 			const packet = { ...assignment, type: 'result' as const, ...(dataRules.size ? { dataReads: true as const } : {}), projectKey: task.project.key, sourceKey: task.target.sourceKey,

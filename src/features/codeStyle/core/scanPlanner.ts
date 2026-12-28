@@ -1,4 +1,5 @@
 import { applyCoverage, collect, scanOutcome, type ScanFence } from './store/scanLedger';
+import { packTickets } from '../workers/storeProtocol';
 import type { StoreClient } from '../workers/storeClient';
 import { SettingsScanWork, settingsRuleEvidence } from './settingsScanWork';
 import { settingsObservation } from './settingsObservation';
@@ -95,7 +96,10 @@ export class ScanPlanner {
 		cancellationForRule: (ruleId: string) => vscode.CancellationToken = () => token,
 		onStart?: () => void, savedBsl?: SavedBslFiles, settingsReconcile = false): Promise<ScanResult> {
 		try { return await this.runScan(requested, runId, sequence, token, cancellationForRule, onStart, savedBsl, settingsReconcile); }
-		finally { if (settingsReconcile) { this.store.releaseReuse(runId); } }
+		finally {
+			if (this.pool?.storeClient) { this.pool.storeClient.endPlanning(runId); }
+			else if (settingsReconcile) { this.store.releaseReuse(runId); }
+		}
 	}
 
 	private async runScan(requested: ScanScope, runId: string, sequence: number, token: vscode.CancellationToken,
@@ -168,7 +172,7 @@ export class ScanPlanner {
 		}
 		const inventoryEpoch = this.store.inventoryRevision(key);
 		const projectEpoch = this.store.projectGeneration(key);
-		const observedAt = 'resultRevision' in this.store ? this.store.resultRevision(key) : await this.store.read(key, 'resultRevision', key);
+		const observedAt = 'resultRevision' in this.store ? this.store.resultRevision(key) : await this.store.resultRevisionFor(key);
 
 		let resolvedProject: Awaited<ReturnType<typeof projectByExplicitRoot>>;
 		try { resolvedProject = await projectByExplicitRoot(scope.projectRoot); }
@@ -232,6 +236,11 @@ export class ScanPlanner {
 				selectedRules };
 		}
 		const rulesForTarget = prepareRuleSelection(scope, selected);
+		const ticketProject = IssueStore.projectSnapshot(project);
+		if (remote) {
+			await remote.openRun({ project: ticketProject, runId, projectKey: key, projectGeneration: projectEpoch, sequence,
+				checkScopeRevision, sourceScopeRevision: snapshot.revision }, storeGeneration!);
+		}
 		const reuse = settingsReconcile ? new SettingsScanWork(this.store, key, runId,
 			settingsObservation(project, this.watching(key)), rulesForTarget) : undefined;
 		if (reuse) {
@@ -290,8 +299,6 @@ export class ScanPlanner {
 					dependencies: [], issues: [], error: { ...technical, ruleId: rule.id } }));
 			}
 		};
-		// Сохранённые результаты не должны удерживать ключ временных кэшей сканирования.
-		const ticketProject = IssueStore.projectSnapshot(project);
 		const checkTarget = async (provider: SourceProvider, target: TargetDescriptor,
 			targetToken: vscode.CancellationToken, operationId?: number, describedBsl = false): Promise<readonly CommitResult[]> => {
 			if (!current(target.sourceKey)) { return []; }
@@ -313,11 +320,10 @@ export class ScanPlanner {
 					}));
 				}
 				let transferred = false;
-				const serialize = (indexFor: (id: string) => number) => [...tickets.values()].map(({ inputProof, cancellation, ...ticket }) =>
-					({ ...ticket, index: indexFor(ticket.ruleId) }));
+				const serialize = (indexFor: (id: string) => number) => packTickets(tickets.values(), ticketProject, target, indexFor);
 				const register: WorkerExecution['register'] = remote && ((operation, local) => {
 					transferred = true;
-					operation.plan = { storeGeneration: storeGeneration!, tickets: serialize(id => operation.index(id) ?? 0), local };
+					operation.plan = { storeGeneration: storeGeneration!, tickets: serialize(id => operation.index(id) ?? 0), local: local.map(({ target: _target, ...pair }) => pair) };
 				});
 				const executed = await executeTarget(provider, target, rules, targetToken, inputs, register, operationId, describedBsl);
 				if (transferred) { return []; }
@@ -334,8 +340,8 @@ export class ScanPlanner {
 					refresh();
 					try {
 						await remote.register({ type: 'register', operationId, storeGeneration: storeGeneration!,
-							task: { project, target, runId, sourceVersion: '', targetUri: inputs.targetUri, rules: [] },
-							local: [...executed], tickets: serialize(id => rules.findIndex(rule => rule.id === id) + 1),
+							task: { target, runId, sourceVersion: '', targetUri: inputs.targetUri, rules: [] },
+							local: executed.map(({ target: _target, ...pair }) => pair), tickets: serialize(id => rules.findIndex(rule => rule.id === id) + 1),
 							flags: flags.buffer, prefetched: [], inputs: { targetUri: inputs.targetUri, configuration: inputs.configuration,
 								ready: inputs.ready, files: new Map([...inputs.files].map(([uri, { generation, value }]) => [uri, { generation, value }])) } });
 						return [];
@@ -884,7 +890,7 @@ export class ScanPlanner {
 					for (const [targetKey, fallback] of saves) { fallback(finished.pairs.filter(pair => pair.targetKey === targetKey)); }
 					return addCoveredCount(finished);
 				}
-			} catch (error) { log.error(String(error)); }
+			} catch (error) { remote.abandonRun(runId); log.error(String(error)); }
 			return { ...scan, status: 'error', complete: false, inventoryCurrent: false, issues: 0, actualTargets: [],
 					errors: [...errors, { code: 'workerFailed', projectKey: key, message: 'Хранилище Code Style недоступно.' }] };
 		}

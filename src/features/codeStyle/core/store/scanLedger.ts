@@ -1,4 +1,5 @@
-import { IssueStore, type CommitResult } from '../issueStore';
+import type { IssueStore } from '../issueStore';
+import { pairKey, type CommitResult } from './contracts';
 import { canonicalFileUri, compareText } from '../identity';
 import { fileUri } from '../../sources/project/sourcePaths';
 import type { CodeStyleError, SourceKind, TargetDescriptor } from '../../contracts/targets';
@@ -48,12 +49,12 @@ export interface Totals {
 	issues: number;
 }
 
-export function collect(store: Pick<IssueStore, 'currentBslResult'>, target: TargetDescriptor, results: readonly CommitResult[],
+export function collect(store: Pick<IssueStore, 'currentBslResult'>, target: LedgerTarget, results: readonly CommitResult[],
 	applicable: Set<string>, rejected: Map<string, Set<string>>, totals: Totals, sequence: number, batched: boolean) {
 	const { pairs, errors, checkedTargets } = totals;
 	const key = target.projectKey;
 	for (const result of results) {
-		const id = IssueStore.pairId(key, result.ruleId, target.targetKey);
+		const id = pairKey(key, result.ruleId, target.targetKey);
 		const { applied, ...pair } = batched ? store.currentBslResult(id, sequence, result) : result;
 		pairs.push({ ...pair, sourceKey: target.sourceKey });
 		if (target.sourceKind === 'bsl' || pair.status !== 'skipped') { applicable.add(id); }
@@ -132,7 +133,8 @@ export function applyCoverage(store: Pick<IssueStore, 'applyCoverageInventory' |
 	}
 }
 
-export type ScanLedger = Map<string, { target: TargetDescriptor; results: CommitResult[]; sequence: number }>;
+type LedgerTarget = Pick<TargetDescriptor, 'projectKey' | 'sourceKey' | 'sourceKind' | 'targetKey' | 'uri'>;
+export type ScanLedger = Map<string, { target: LedgerTarget; results: CommitResult[]; sequence: number }>;
 export interface ScanFence {
 	scan: Omit<ScanResult, 'issues' | 'actualTargets' | 'status' | 'complete'>;
 	outcome: Omit<Parameters<typeof scanOutcome>[2], 'checkedTargets'>;

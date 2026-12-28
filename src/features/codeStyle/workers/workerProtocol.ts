@@ -99,7 +99,18 @@ export function validResultPairs(task: ExpectedTarget, msg: Extract<WorkerMessag
 		});
 }
 
-function validCompactIssue(issue: CompactIssue): boolean {
+export function validCompactIssue(issue: CompactIssue): boolean {
+	if (!issue || typeof issue!=='object') {return false;}
+	const names=['id','ruleId','message','location','anchor','profileId','profileLabel','relatedLocations','fix','propertyFindings','propertyDifferences'];
+	if(Object.keys(issue).some(key=>!names.includes(key)) ||
+		[issue.anchor,issue.profileId,issue.profileLabel].some(v=>v!==undefined && typeof v!=='string')){return false;}
+	const {fix,propertyFindings,propertyDifferences}=issue;
+	if (fix!==undefined && (!fix || typeof fix.kind!=='string' || (fix.description!==undefined && typeof fix.description!=='string'))){return false;}
+	const finding=(x:NonNullable<CompactIssue['propertyFindings']>[number])=>!!x && typeof x.propertyKey==='string' && typeof x.message==='string';
+	const scalar=(v:unknown)=>typeof v==='string'||typeof v==='boolean';
+	if(propertyFindings!==undefined && (!Array.isArray(propertyFindings)||!propertyFindings.every(finding)) ||
+		propertyDifferences!==undefined && (!Array.isArray(propertyDifferences)||!propertyDifferences.every(d=>finding(d)&&scalar(d.actual)&&scalar(d.expected)))){return false;}
+
 	const related = issue?.relatedLocations;
 	if (related !== undefined) {
 		if (!Array.isArray(related)) { return false; }

@@ -41,7 +41,9 @@ export interface AffectedPair {
 	readonly targetUri: string;
 	readonly sourceKind: SourceKind;
 }
+export interface PackedIssues {readonly rows:readonly import('../requests/targetData').CompactIssue[];readonly common:Omit<Issue,keyof import('../requests/targetData').CompactIssue>}
 export interface CommitEntry extends PropertyCoverage {
+	readonly packedIssues?:PackedIssues;
 	readonly retryInputs?: readonly RetryInput[];
 	readonly ticket: CommitTicket;
 	readonly status: PairStatus;

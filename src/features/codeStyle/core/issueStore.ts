@@ -80,7 +80,7 @@ export class IssueStore implements vscode.Disposable {
 		this.reader=new StoreReader(this.results);
 		this.reuse = new PairReuse(fresh, this.results, changes => {
 			if (!changes.projects.size) { return; }
-			for (const key of changes.projects) { this.coverage.touch(key); this.notify(this.readiness, key); }
+			for (const key of changes.projects) { this.coverage.touch(key); this.noteReadiness(key); }
 			this.publish('settings', changes);
 		});
 	}
@@ -94,7 +94,8 @@ export class IssueStore implements vscode.Disposable {
 	collectReused(key: string, runId: string, applicable: Set<string>, rejected: Map<string, Set<string>>, totals: Totals) {
 		return this.reuse.collect(key, runId, applicable, rejected, totals);
 	}
-	shouldKeepWatch(key: string) {
+	shouldKeepWatch(key:string){return this.executeRead({filter:{projectKey:key},projection:'watch'},()=>this.watchProof(key));}
+	private watchProof(key: string) {
 		if (this.coverage.hasFull(key)) { return true; }
 		for (const all of [this.freshness.entries(), this.freshness.skips()]) {
 			for (const [, b] of all) {
@@ -116,7 +117,7 @@ export class IssueStore implements vscode.Disposable {
 		}
 		// Empty inventories have no pairs to revoke: their route still depends on the source environment.
 		for (const project of key ? [key] : this.coverage.projectKeys()) {
-			const before = this.resultRevision(project);
+			const before = this.coverage.revision(project);
 			this.coverage.blockUnits(project, u => {
 				if (reason === 'metadataEnvironment' && u.kind !== 'metadata' && u.kind !== 'form' || reason === 'encoding' && u.kind !== 'bsl') { return false; }
 				const source = u.sourceKey.slice(u.sourceKey.lastIndexOf('|') + 1);
@@ -166,7 +167,7 @@ export class IssueStore implements vscode.Disposable {
 	bumpInventory(key: string) { this.freshness.bumpInventory(key);this.observeControl(key); }
 	ruleGeneration(key: string, id: string) { return this.freshness.ruleGeneration(key, id); }
 	checkScope(key: string) { return this.freshness.checkScope(key); }
-	changedVersionUris(key: string, current: () => boolean) { return this.freshness.inputs.changedVersionUris(key, current); }
+	changedVersionUris(key: string, current: () => boolean) { return this.freshness.inputs.changedVersionUris(key,current,read=>this.executeRead({filter:{projectKey:key},projection:'inputVersions'},()=>read())); }
 	retainInput(projectKey: string, uri: string) { return this.freshness.retainInput(projectKey, uri); }
 	isDirtyFile(uri: string) { return this.freshness.isDirtyFile(uri); }
 	setDirtyFile(uri: string, dirty: boolean) { return this.freshness.setDirtyFile(uri, dirty); }
@@ -205,8 +206,9 @@ export class IssueStore implements vscode.Disposable {
 		try { emitter.fire(event); } catch { /* Subscriber failures cannot roll back commits. */ }
 	}
 
+	private noteReadiness(key:string){this.observeControl(key);this.notify(this.readiness,key);}
 	private coverageChanged(key: string, before: number): void {
-		if (before !== this.resultRevision(key)) { this.observeControl(key); this.notify(this.readiness, key); }
+		if (before !== this.coverage.revision(key)) { this.noteReadiness(key); }
 	}
 
 	applySourceScope(projectKey: string, disabled: ReadonlySet<string> | undefined, knownKeys?: readonly string[]) {
@@ -218,20 +220,23 @@ export class IssueStore implements vscode.Disposable {
 			const change = this.clearSources(projectKey, disabled ? delta.disabled : undefined);
 			sources.notify(projectKey);
 			if (change.rules.size) { this.publish('settings', change); }
-			else { this.notify(this.readiness, projectKey); }
+			else { this.noteReadiness(projectKey); }
 		}
 		return delta;
 	}
 
-	resultRevision(key: string): number { return this.coverage.revision(key); }
+	resultRevision(key: string): number { return this.executeRead({filter:{projectKey:key},projection:'resultRevision'},()=>this.coverage.revision(key)); }
 	confirmCoverageResolution(key: string, generation: number, sequence: number, error?: CodeStyleError): void {
 		if (!this.disposed && this.projectGeneration(key) === generation) {
-			const before = this.resultRevision(key);
+			const before = this.coverage.revision(key);
 			this.coverage.confirmResolution(key, sequence, error);
 			this.coverageChanged(key, before);
 		}
 	}
 	coverageErrors(project: ProjectRef, enabledSources: readonly SourceRef[], selectedRules: readonly Pick<RuleDefinition, 'id' | 'sourceKinds'>[]): readonly CodeStyleError[] {
+		return this.executeRead({filter:{projectKey:project.key},projection:'coverageErrors'},()=>this.readCoverageErrors(project,enabledSources,selectedRules));
+	}
+	private readCoverageErrors(project:ProjectRef,enabledSources:readonly SourceRef[],selectedRules:readonly Pick<RuleDefinition,'id'|'sourceKinds'>[]){
 		const failedResolution = this.coverage.resolutionError(project.key);
 		if (failedResolution) { return [{ ...failedResolution }]; }
 		const changed = this.checkScope(project.key).changed;
@@ -260,7 +265,7 @@ export class IssueStore implements vscode.Disposable {
 		uri = canonicalFileUri(uri);
 		if (change === 'deleted') {
 			this.coverage.forgetFiles(projectKey, sourceKey, kind, uri);
-			this.notify(this.readiness, projectKey);
+			this.noteReadiness(projectKey);
 			return;
 		}
 		const scope = this.checkScope(projectKey);
@@ -269,12 +274,12 @@ export class IssueStore implements vscode.Disposable {
 		if (scope.mode === 'changes' && (!source || !scope.changed!.allowsFile(source, kind, file))) { return; }
 		const gap = error ?? this.fileGap(projectKey, sourceKey, kind, uri, change === 'dirty');
 		for (const rule of ruleIds) { this.coverage.blockFile(projectKey, sourceKey, kind, rule, uri, gap); }
-		this.notify(this.readiness, projectKey);
+		this.noteReadiness(projectKey);
 	}
 	invalidateSourceCoverage(key: string, sourceKeys: readonly string[], kinds?: readonly SourceKind[], error?: CodeStyleError,
 		rules?: readonly RuleDefinition[]): void {
 		if (!this.disposed && sourceKeys.length) {
-			const before = this.resultRevision(key);
+			const before = this.coverage.revision(key);
 			this.coverage.blockSources(key, sourceKeys, kinds, error, rules);
 			this.coverageChanged(key, before);
 		}
@@ -293,7 +298,7 @@ export class IssueStore implements vscode.Disposable {
 			!this.freshness.revisionCurrent(projectKey, ruleId, route.ruleRevision) ||
 			!this.sourceScope.snapshot(projectKey).current(sourceKey, route.sourceGeneration)) { return; }
 		if (uri) { uri = canonicalFileUri(uri); }
-		const before = this.resultRevision(projectKey);
+		const before = this.coverage.revision(projectKey);
 		const file = uri && filePath(uri);
 		if (file) {
 			const targetKey = targetKeyOfPathKey({ key: sourceKey }, kind, keyOfPath(file));
@@ -383,7 +388,7 @@ export class IssueStore implements vscode.Disposable {
 
 	private applyOne(entry: CommitEntry, keyFor: (uri: string) => string): boolean {
 		const plan = this.prepare(entry, keyFor);
-		const before = this.resultRevision(plan.projectKey);
+		const before = this.coverage.revision(plan.projectKey);
 		const changes = new Changes();
 		this.applyEntry(plan, changes);
 		if (changes.rules.size && (entry.status === 'completed' || plan.inputs.previous || plan.kind === 'metadata' || plan.kind === 'form')) {
@@ -406,7 +411,7 @@ export class IssueStore implements vscode.Disposable {
 
 		const uri = canonicalFileUri(target.uri);
 		const versions = new Map([[uri, observedVersion]]);
-		const before = this.resultRevision(projectKey);
+		const before = this.coverage.revision(projectKey);
 		const changes = new Changes();
 		for (const skip of [false, true]) {
 			for (const [id, basis] of this.freshness.outdated(projectKey, sequence, versions, skip)) {
@@ -425,13 +430,14 @@ export class IssueStore implements vscode.Disposable {
 	}
 
 	scanPairsCurrent(key: string, sequence: number, pairs: Pick<ScanResult['pairs'][number], 'targetKey' | 'ruleId' | 'status'>[], runId?: string) {
+		return this.executeRead({filter:{projectKey:key},projection:'scanPairsCurrent'},()=>{
 		if (runId && !this.reuse.routesCurrent(key, runId)) { return false; }
 		return pairs.every(({ targetKey, ruleId, status }) => {
 			if (status !== 'completed' && status !== 'skipped') { return true; }
 			const basis = this.freshness.get(pairKey(key, ruleId, targetKey), status === 'skipped');
 			return (basis?.lastSequence === sequence && basis.confirmed && !basis.stale && !basis.hidden) ||
 				this.reuse.pairCurrent(runId, pairKey(key, ruleId, targetKey));
-		});
+		});});
 	}
 
 	/** A later BSL observation may have revoked an already accepted reader in this scan. */
@@ -500,14 +506,14 @@ export class IssueStore implements vscode.Disposable {
 		return { entries, current, versions, retry };
 	}
 
-	async commitTarget(entries: readonly CommitEntry[]): Promise<CommitResult[]> {
+	async commitTarget(entries: readonly CommitEntry[],beforeApply?:()=>void): Promise<CommitResult[]> {
 		if (!entries.length) { return []; }
 		const keyFor = bslBatchUriResolver();
 		validateBslBatch(entries, keyFor);
-		return this.commitGroup(entries, keyFor, true);
+		return this.commitGroup(entries, keyFor, true,beforeApply);
 	}
 
-	async commitMetadata(entries: readonly CommitEntry[]): Promise<CommitResult[]> {
+	async commitMetadata(entries: readonly CommitEntry[],beforeApply?:()=>void): Promise<CommitResult[]> {
 		const results: CommitResult[] = [];
 		while (results.length < entries.length) {
 			const start = results.length;
@@ -521,7 +527,7 @@ export class IssueStore implements vscode.Disposable {
 				rules.add(ticket.ruleId);
 				end++;
 			}
-			results.push(...this.commitGroup(entries.slice(start, end), bslBatchUriResolver(), false));
+			results.push(...this.commitGroup(entries.slice(start, end), bslBatchUriResolver(), false,beforeApply));
 		}
 		return results;
 	}
@@ -542,7 +548,7 @@ export class IssueStore implements vscode.Disposable {
 		return selected;
 	}
 
-	private commitGroup(batch: readonly CommitEntry[], keyFor: (uri: string) => string, bsl: boolean): CommitResult[] {
+	private commitGroup(batch: readonly CommitEntry[], keyFor: (uri: string) => string, bsl: boolean,beforeApply?:()=>void): CommitResult[] {
 		const first = batch[0].ticket;
 		const { entries, current, versions, retry } = this.assessInputs(batch, keyFor);
 		const outdated = this.outdated(first, versions, false);
@@ -559,10 +565,11 @@ export class IssueStore implements vscode.Disposable {
 				status = ticket.cancellation.isCancellationRequested || status === 'cancelled' ? 'cancelled' : 'stale';
 			}
 			return { ruleId: ticket.ruleId, targetKey: ticket.target.targetKey, applied, status,
-				issues: applied && status === 'completed' ? entry.issues.length : 0, error: applied || status === 'cancelled' ? error : undefined,
+				issues: applied && status === 'completed' ? (entry.packedIssues?.rows.length??entry.issues.length) : 0, error: applied || status === 'cancelled' ? error : undefined,
 				...(applied && status === 'completed' && entry.unchecked && { unchecked: copyUnchecked(entry.unchecked) }) };
 		});
-		const before = this.resultRevision(first.projectKey);
+		beforeApply?.();
+		const before = this.coverage.revision(first.projectKey);
 		const changes = new Changes();
 		const invalidated = bsl ? changes : new Changes();
 		for (const [id, basis] of outdatedSkips) {
@@ -671,7 +678,7 @@ export class IssueStore implements vscode.Disposable {
 			changes.rules.clear();
 			for (const id of rules) { changes.rules.add(id); }
 			this.publish('settings', changes);
-		} else { this.notify(this.readiness, projectKey); }
+		} else { this.noteReadiness(projectKey); }
 		return changed;
 	}
 
@@ -679,7 +686,7 @@ export class IssueStore implements vscode.Disposable {
 		if (this.disposed) { return; }
 		const targets = this.freshness.metadataFiles(project, file);
 		const changes = new Changes();
-		const before = this.resultRevision(project.key);
+		const before = this.coverage.revision(project.key);
 		for (const uri of targets) {
 			this.freshness.bumpFile(uri);
 			for (const skip of [false, true]) {
@@ -847,7 +854,7 @@ export class IssueStore implements vscode.Disposable {
 		const changes = this.clearSources(projectKey, sourceKeys);
 		this.freshness.sources.notify(projectKey);
 		if (changes.rules.size) { this.publish('settings', changes); }
-		else { this.notify(this.readiness, projectKey); }
+		else { this.noteReadiness(projectKey); }
 	}
 
 	removeRule(ruleId: string, removed: boolean): void {

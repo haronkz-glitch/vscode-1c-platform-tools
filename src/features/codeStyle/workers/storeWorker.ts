@@ -1,17 +1,19 @@
 import { layoutOwnership } from '../core/store/layoutOwnership';
+import { PackedScan } from '../core/store/scanHistory';
 import { finishScan } from '../core/store/scanLedger';
 import { inspect } from '../core/issueReadState';
 import { createIssueCursor } from '../actions/issueCursor';
-import { readyPage } from '../actions/issuesOperations';
+import { StoreRun, type ScanPatch } from './storeRuns';
+import { readReadyPage } from '../actions/issuesOperations';
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads';
 import { IssueStore } from '../core/issueStore';
 import { originalBslUris } from '../core/identity';
 import { ChangedTargets } from '../core/checkScope';
 import { sourcePlatform } from '../core/sourcePlatform';
-import type { AffectedPair, CommitResult } from '../core/store/contracts';
-import type { TargetDescriptor } from '../contracts/targets';
-import { accept, type Pending } from './storeAcceptance';
-import type { Assigned, HostFact, Packet, ReceiptMessage, FailedReceipt, Register, StorePeer, StoreRead, StoreUpdate } from './storeProtocol';
+import type { AffectedPair } from '../core/store/contracts';
+import { prepareAcceptance, type Pending } from './storeAcceptance';
+import { isStoreRead, isStoreUpdate } from './storeProtocol';
+import type { Assigned, HostFact, Packet, ReceiptMessage, FailedReceipt, Register, StorePeer, StoreRead } from './storeProtocol';
 
 export function serveStore() {
 	const host = parentPort!;
@@ -25,9 +27,10 @@ export function serveStore() {
 	const directories = new Map<string, ReadonlySet<string>>();
 	sourcePlatform.directories = project => directories.get(project.key) ?? new Set();
 	const pending = new Map<number, Pending>();
-	const completed = new Set<number>();
+	const runs = new Map<string, StoreRun>();
+	let lastRegistration = 0, lastOpen = 0;
+	const opening = new Map<string, number>();
 	const closed = new Set<number>();
-	const drains = new Map<string, Map<string, { target: TargetDescriptor; results: CommitResult[]; sequence: number }>>();
 	let dispatcher: MessagePort | undefined;
 	const barriers = new Map<string, { clock: Int32Array; applied: number }>();
 	const current = (key: string) => {
@@ -55,57 +58,101 @@ export function serveStore() {
 	function terminal(operationId: number, error?: unknown) {
 		const work = pending.get(operationId);
 		if (!work) { return; }
-		if (!work.plan) { pending.delete(operationId); return; }
 		clearTimeout(work.timer);
 		pending.delete(operationId);
-		completed.add(operationId);
-		if (completed.size > 4096) { completed.delete(completed.values().next().value!); }
+		if (!work.plan) { return; }
+		runs.get(work.runId)?.completed.add(operationId);
 		dispatcher?.postMessage({ type: 'terminal', operationId, storeGeneration });
 		post({ type: 'settled', operationId, workerInstanceId: work.packet?.workerInstanceId, error: error && String(error) });
 	}
+	function closeRun(runId: string) {
+		opening.delete(runId);
+		for (const [id, work] of pending) { if (work.runId === runId) { terminal(id, 'Контекст Store закрыт.'); } }
+		runs.delete(runId);
+		store.releaseReuse(runId);
+	}
+	const retryAcceptance = Symbol('Store admission changed');
 	function tryCommit(operationId: number, work: Pending) {
 		const { plan, assigned, packet, receipt, reads } = work;
-		if (work.committing || !plan || !current(plan.task.project.key) || !current('')) { return; }
+		const run = runs.get(work.runId);
+		if (work.committing || !plan || !run || !current(run.identity.projectKey) || !current('')) { return; }
 		if (plan.task.rules.length) {
 			if (!packet && assigned && closed.has(assigned.workerInstanceId)) { terminal(operationId, 'Worker завершился.'); return; }
 			if (!assigned || !packet || packet.dataReads && !receipt && !work.failed || packet.hostReads > reads.size) { return; }
 		}
 		try {
-			const { runId, target } = plan.task;
+			const { target } = plan.task;
 			work.committing = true;
-			void accept(store, work).then(results => {
-				let ledger = drains.get(runId);
-				if (!ledger) { drains.set(runId, ledger = new Map()); }
-				ledger.set(target.targetKey, { target, results, sequence: plan.tickets[0].sequence });
+			const entries = work.entries ??= prepareAcceptance(work, run.identity.project);
+			const cancelled = entries.map(entry => entry.ticket.cancellation.isCancellationRequested);
+			const beforeApply = () => {
+				if (!current(run.identity.projectKey) || !current('') || entries.some((e, i) =>
+					e.ticket.cancellation.isCancellationRequested !== cancelled[i])) { throw retryAcceptance; }
+			};
+			const committed = target.sourceKind === 'bsl' ? store.commitTarget(entries, beforeApply) : store.commitMetadata(entries, beforeApply);
+			void committed.then(results => {
+				if (pending.get(operationId) !== work) { return; }
+				const { targetKey, projectKey, sourceKey, sourceKind, uri } = target;
+				run.ledger.set(targetKey, { target: { targetKey, projectKey, sourceKey, sourceKind, uri }, results, sequence: run.identity.sequence });
 				publishObservations();
 				terminal(operationId);
-			}, error => terminal(operationId, error));
+			}, error => {
+				if (pending.get(operationId) !== work) { return; }
+				if (error !== retryAcceptance) { terminal(operationId, error); return; }
+				work.committing = false;
+				tryCommit(operationId, work);
+			});
 		} catch (error) { terminal(operationId, error); }
 	}
 	function receive(message: Register | Assigned | Packet | ReceiptMessage | FailedReceipt | HostFact, peer?: StorePeer) {
 		if (message.storeGeneration !== storeGeneration) { return; }
 		const id = message.type === 'receipt' ? message.receipt.operationId : message.operationId;
-		if (completed.has(id)) { return; }
+		if (!Number.isSafeInteger(id) || !id) { return; }
+		if (message.type === 'register' || message.type === 'hostFact' ? peer !== undefined :
+			message.type === 'assigned' ? peer !== 'dispatcher' : message.type === 'result' ? message.workerInstanceId !== peer : peer !== 'data') { return; }
+		const runId = message.type === 'receipt' ? message.receipt.runId : message.type === 'register' ? message.task.runId : message.runId;
 		let work = pending.get(id);
+		const run = runs.get(runId);
+		if (message.type === 'register') {
+			if (!Number.isSafeInteger(message.registration) || message.registration <= lastRegistration) { return; }
+			lastRegistration = message.registration;
+			if (!run) {
+				dispatcher?.postMessage({ type: 'terminal', operationId: id, storeGeneration });
+				post({ type: 'settled', operationId: id, error: 'Контекст Store закрыт.' }); return;
+			}
+		}
+		if (work && work.runId !== runId) {
+			if (work.plan) { terminal(id, 'Не подтверждены входы назначения Store.'); return; }
+			if (message.type !== 'register') { return; }
+			// The authoritative registration may arrive after a foreign packet. Do not strand its Dispatcher slot.
+			clearTimeout(work.timer); pending.delete(id); work = undefined;
+		}
+		if (!run || run.completed.has(id)) { return; }
 		if (!work) {
 			if (pending.size >= 12) {
 				if (message.type !== 'register') { return; }
-				const unknown = [...pending].find(([, item]) => !item.plan && !item.assigned);
+				const unknown = [...pending].find(([, item]) => !item.plan);
 				if (unknown) { clearTimeout(unknown[1].timer); pending.delete(unknown[0]); }
-				else { throw new Error('Переполнение очереди приёмки Store.'); }
+				else {
+					run.completed.add(id);
+					dispatcher?.postMessage({ type: 'terminal', operationId: id, storeGeneration });
+					post({ type: 'settled', operationId: id, error: 'Переполнение очереди приёмки Store.' }); return;
+				}
 			}
-			pending.set(id, work = { reads: new Map() });
+			pending.set(id, work = { reads: new Map(), runId });
 		}
 		switch (message.type) {
 			case 'register':
-				work.plan ??= message;
+				if (work.plan) { return; }
+				work.plan = message;
+				try { run.validate(message); } catch (error) { terminal(id, error); return; }
 				if (!work.packet) { clearTimeout(work.timer); work.timer = undefined; }
 				break;
 			case 'assigned': if (peer === 'dispatcher') { work.assigned ??= message; } break;
 			case 'result': if (message.workerInstanceId === peer) { work.packet ??= message; } break;
 			case 'failedReceipt': if (peer === 'data') { work.failed ??= message; } break;
 			case 'receipt': if (peer === 'data') { work.receipt ??= message.receipt; } break;
-			case 'hostFact': work.reads.set(message.requestId, message); break;
+			case 'hostFact': if (!work.reads.has(message.requestId)) { work.reads.set(message.requestId, message); } break;
 		}
 		if (!work.timer && (work.packet || !work.plan)) {
 			work.timer = setTimeout(() => terminal(id, 'Не подтверждены входы Store.'), 10000);
@@ -134,9 +181,14 @@ export function serveStore() {
 		const { id, type, key } = msg;
 		try {
 			let value: unknown;
+			// Admission order belongs to the port, not to the order independent project barriers resume.
+			if (type === 'openRun') {
+				if (!Number.isSafeInteger(id) || id <= lastOpen || opening.has(msg.open.runId)) { throw new Error('Повтор открытия Store.'); }
+				lastOpen = id; opening.set(msg.open.runId, id);
+			}
 			const synchronized = () => current('') && (key ? current(key) : [...barriers.keys()].every(current));
 			const deadline = msg.deadline ?? performance.now() + 60000;
-			while ((type === 'fence' || type === 'inspect' || type === 'read' && msg.wait) && !synchronized()) {
+			while ((['fence', 'verifyFence', 'inspect', 'view', 'planCommand', 'openRun'].includes(type) || type === 'read' && msg.wait) && !synchronized()) {
 				if (performance.now() >= deadline) { break; }
 				await new Promise<void>(resolve => {
 					const resume = () => { clearTimeout(timer); delayed.delete(wake); resolve(); };
@@ -146,16 +198,42 @@ export function serveStore() {
 				});
 			}
 			if (performance.now() >= deadline) {
-				if (type === 'fence') { drains.delete(msg.input.scan.runId); }
+				if (type === 'fence' || type === 'planCommand') { closeRun(msg.runId); }
 				throw new Error('Истекло время ожидания Store.');
 			}
 			switch (type) {
 				case 'connect': connect(msg.peer, msg.port); return;
+				case 'openRun': {
+					const run = runs.get(msg.open.runId);
+					if (opening.get(msg.open.runId) !== id || run && !run.same(msg.open)) { throw new Error('Повтор чужого контекста Store.'); }
+					opening.delete(msg.open.runId);
+					if (!run) { runs.set(msg.open.runId, new StoreRun(msg.open, store)); }
+					break;
+				}
+				case 'closeRun': closeRun(msg.runId); return;
+				case 'transformFinal': {
+					const run = runs.get(msg.runId), final = run?.final;
+					if (run?.identity.projectKey === key && final && final.id === msg.finalId) {
+						const before = final.scan.with(msg.patch), view = before.view(), next = store.currentScan(view);
+						final.scan = next === view ? before : PackedScan.from(next, before);
+					}
+					return;
+				}
+				case 'view': value = store.read(msg.query); break;
+				case 'planCommand': {
+					const run = runs.get(msg.runId);
+					if (!run || run.final || run.identity.projectKey !== key) { throw new Error('Закрытый план Store.'); }
+					if (msg.method !== 'planSettingsRoutes' && msg.method !== 'selectMissingBatch') { throw new Error('Неизвестная команда плана.'); }
+					value = msg.method === 'planSettingsRoutes' ? store.planSettingsRoutes(key, msg.runId, msg.payload) :
+						store.selectMissingBatch(key, msg.runId, msg.payload);
+					break;
+				}
 				case 'releaseReuse': store.releaseReuse(msg.runId); return;
 				case 'initial':
 					for (const [key, dirs] of msg.directories) { directories.set(key, dirs); }
 					for (const [key, clock] of msg.clocks ?? []) { barriers.set(key, { clock, applied: msg.applied?.get(key) ?? 0 }); }
 					store.importFacts(msg.facts);
+					store.observeControl('');
 					for (const [id, root] of msg.activeRoots ?? []) { releases.set(id, store.beginSourceRead(root)); }
 					post({ type: 'ready' });
 					return;
@@ -166,9 +244,20 @@ export function serveStore() {
 				case 'confirmation': value = store.rootConfirmation(msg.root, key)?.kinds; break;
 				case 'fence': {
 					const { runId } = msg.input.scan;
-					const scan = finishScan(store, drains.get(runId) ?? new Map(), msg.input);
-					value = { scan, revision: store.resultRevision(key), reuse: store.hasReuse(runId) };
-					drains.delete(runId);
+					const run = runs.get(runId);
+					if (!run || run.identity.projectKey !== key || run.identity.sequence !== msg.sequence || run.final ||
+						[...pending.values()].some(p => p.runId === runId && p.plan)) { throw new Error('Незавершённый или закрытый запуск Store.'); }
+					const scan = finishScan(store, run.ledger, msg.input);
+					run.ledger.clear();
+					run.final = { id, scan: PackedScan.from(scan), revision: store.resultRevision(key) };
+					value = { scan, finalId: id };
+					break;
+				}
+				case 'verifyFence': {
+					const run = runs.get(msg.runId), final = run?.final;
+					if (!run || !final || final.id !== msg.finalId || run.identity.projectKey !== key) { throw new Error('Чужой итог Store.'); }
+					value = !store.hasReuse(msg.runId) && store.resultRevision(key) === final.revision ||
+						store.scanPairsCurrent(key, run.identity.sequence, [...final.scan.view().pairs], msg.runId);
 					break;
 				}
 				case 'inspect': {
@@ -180,14 +269,12 @@ export function serveStore() {
 						break;
 					}
 					const page = msg.page;
-					const snapshot = page && state.snapshot();
-					value = page ? { status: 'ready', revision: state.revision, snapshot: { revision: state.revision, checkMode: state.checkMode }, answer: readyPage(snapshot,
-						page.request, page.marker?.position ?? 0, position =>
-							cursor.encode(page.project, page.fingerprint, state.revision, position)) } :
+					value = page ? { status: 'ready', revision: state.revision, snapshot: { revision: state.revision, checkMode: state.checkMode }, answer: readReadyPage(state, page, cursor) } :
 						{ status: 'ready', revision: state.revision, snapshot: { revision: state.revision, checkMode: state.checkMode } };
 					break;
 				}
 				case 'read': {
+					if (!isStoreRead(msg.method)) { throw new Error('Недопустимая операция чтения Store.'); }
 					const method: StoreRead = msg.method;
 					const scope = key ?? msg.args[0]?.projectKey;
 					if (!current('') || (scope ? !current(scope) : [...barriers.keys()].some(key => !current(key)))) {
@@ -200,6 +287,14 @@ export function serveStore() {
 				case 'fact': {
 					const { method, args } = msg;
 					switch (method) {
+						case 'confirmFinal': {
+							const [runId, finalId, patch] = args as [string, number, ScanPatch];
+							const run = runs.get(runId), final = run?.final;
+							if (!run || !final || final.id !== finalId || run.identity.projectKey !== key) { break; }
+							const next = final.scan.with(patch).view();
+							store.recordScan(next, run.identity.projectGeneration); closeRun(runId);
+							break;
+						}
 						case 'barrier': break;
 						case 'confirm': {
 							const confirm = store.rootConfirmation(args[0], key);
@@ -213,20 +308,32 @@ export function serveStore() {
 						case 'begin': releases.set(args[0], store.beginSourceRead(args[1])); break;
 						case 'end': releases.get(args[0])?.(); releases.delete(args[0]); break;
 						default: {
-							const result = Reflect.apply(store[method as StoreUpdate], store, args);
+							if (!isStoreUpdate(method)) { throw new Error('Недопустимый факт Store.'); }
+							const result = Reflect.apply(store[method] as (...a: unknown[]) => unknown, store, args);
 							if (Array.isArray(result) && result[0]?.targetKey) { affected(result); }
 						}
 					}
 					publishObservations();
+					if (method === 'removeProject' || method === 'scope' || method === 'layout') {
+						for (const [id, run] of runs) {
+							if (run.identity.projectKey === key && run.identity.projectGeneration !== store.projectGeneration(key)) { closeRun(id); }
+						}
+					}
+					store.observeControl(key);
 					if (msg.clock) { barriers.set(key, { clock: msg.clock, applied: msg.revision }); }
 					for (const [op, work] of pending) { tryCommit(op, work); }
 					for (const wake of delayed) { wake(); }
 					return;
 				}
 			}
+			if ((type === 'view' || type === 'inspect' || type === 'read') && !synchronized()) {
+				// The caller also compares its starting stamp, and retries only a pure first read.
+				post({ type: 'response', id, retryRead: true }); return;
+			}
 			publishObservations();
 			post({ type: 'response', id, value });
 		} catch (error) {
+			if (type === 'openRun' && opening.get(msg.open.runId) === id) { opening.delete(msg.open.runId); }
 			if (id === undefined) { throw error; }
 			post({ type: 'response', id, error: String(error) });
 		}

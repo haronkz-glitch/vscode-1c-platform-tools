@@ -173,7 +173,7 @@ export class Results {
 			const logical = previous.status !== status || !isDeepStrictEqual(previous.error, error);
 			return { previous, data: logical ? { ...previous, status, error } : previous, locations: previous.basis.uris.locations, logical };
 		}
-		const { issues, logical } = ownIssues(previous?.issues, entry.issues);
+		const { issues, logical } = ownIssues(previous?.issues, entry.issues,entry.packedIssues);
 		const uncheckedIssues = previous && unchecked?.length ? retain(previous, issues, unchecked) : undefined;
 		const locations = previous && previous.issues === issues && previous.uncheckedIssues === uncheckedIssues ?
 			previous.basis.uris.locations : locationsOf(issues, uncheckedIssues);
@@ -363,7 +363,7 @@ export class Results {
 		const uri = filterUriKey(filter);
 		const all={...filter,status:'all'} as const;
 		const scopedStates=full?this.pairStatesForFilter(all,uri):[];
-		const selection=full?scopedStates:this.pairRows(all,uri).map(row=>row.pick(['projectKey','targetKey','ruleId','sourceKey','uri']));
+		const selection=full?scopedStates:!filter.targetKey&&!uri?[]:this.pairRows(all,uri).map(row=>row.pick(['projectKey','targetKey','ruleId','sourceKey','uri']));
 		const scans = [...this.scans.values()].filter(s=>!filter.projectKey||filter.projectKey===s.projectKey).map(s=>this.context.currentScan(s));
 		const failures = new Map<string, CodeStyleError>();
 		const gitErrors = new Map<string, { errors: CodeStyleError[]; keys: Set<string> }>();

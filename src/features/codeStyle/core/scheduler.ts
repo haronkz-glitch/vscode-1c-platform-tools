@@ -91,7 +91,7 @@ export class ScanScheduler implements vscode.Disposable {
 	constructor(
 		private readonly planner: ScanPlanner,
 		private readonly registry: RuleRegistry,
-		private readonly store: Pick<IssueStore, 'checkScope' | 'recordScan' | 'inventoryRevision' | 'ruleGeneration' | 'projectGeneration' | 'currentScan'>,
+		private readonly store: Pick<IssueStore, 'checkScope' | 'recordScan' | 'inventoryRevision' | 'ruleGeneration' | 'projectGeneration' | 'currentScan'> & { abandonRun?(runId: string): void; discardRun?(runId: string): void },
 		private readonly waitForBackground?: (scope: ScanScope) => Promise<boolean> | undefined,
 	) {}
 	hasWork(key: string): boolean {
@@ -109,7 +109,7 @@ export class ScanScheduler implements vscode.Disposable {
 			complete: status === 'noApplicableRules', status, issues: 0, errors: [] };
 	}
 	private publish(result: ScanResult, projectGeneration?: number): void {
-		if (this.disposed || !this.store.recordScan(result, projectGeneration)) { return; }
+		if (this.disposed || !this.store.recordScan(result, projectGeneration)) { this.store.discardRun?.(result.runId); return; }
 		try { this.changed.fire(result); }
 		catch (error) { log.warn('Подписчик сканирования: ' + String(error)); }
 	}
@@ -203,6 +203,7 @@ export class ScanScheduler implements vscode.Disposable {
 				}, () => this.publish(this.shortResult(job.scope, 'running', job.runId), job.projectGeneration), job.savedBsl, job.settingsIntent !== undefined));
 			}
 		} catch (error) {
+			this.store.abandonRun?.(job.runId);
 			log.error('Планирование: ' + (error instanceof Error ? error.stack ?? error.message : error));
 			terminal = { ...this.shortResult(job.scope, 'error', job.runId),
 				errors: [{ code: 'scanFailed', message: String(error) }] };
@@ -227,6 +228,7 @@ export class ScanScheduler implements vscode.Disposable {
 		}
 		if (token.isCancellationRequested) { terminal = { ...terminal, status: 'cancelled', complete: false }; }
 		if (this.store.projectGeneration(terminal.projectKey) !== job.projectGeneration) {
+			this.store.discardRun?.(job.runId);
 			const cancelled = this.shortResult(job.scope, 'cancelled', job.runId);
 			if (!this.disposed && cancelled.checkScopeRevision === job.checkScopeRevision) {
 				// Finish observers of a removed project without restoring its Store record.

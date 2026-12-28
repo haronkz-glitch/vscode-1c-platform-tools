@@ -250,7 +250,7 @@ export class WorkerPool {
 					response = { ...assignment, type: 'sourceResponse', ok: false, error: { code, message: e instanceof Error ? e.message : String(e) } };
 				}
 				if (!this.sources.has(operationId) || Atomics.load(flags, 0)) { return; }
-				store.hostFact({ ...assignment, type: 'hostFact', storeGeneration, ruleId, kind: request.kind, ok: response.ok,
+				store.hostFact({ ...assignment, type: 'hostFact', runId: task.runId, storeGeneration, ruleId, kind: request.kind, ok: response.ok,
 					related: decode ? undefined : data.hostReads?.(ruleId), inputs: decode ? undefined : data.inputFacts() });
 				worker.postMessage(response);
 			}).catch(error => store.reject(operationId, String(error)));
@@ -258,7 +258,12 @@ export class WorkerPool {
 		try {
 			void this.start().catch(error => this.disable(error));
 			data.assertCurrent();
-			const done = store.register({ ...plan!, type: 'register', operationId, task, flags: flags.buffer,
+			const { project, ...wire } = task;
+			if (project.key !== task.target.projectKey || data.project.key !== project.key ||
+				data.context.target.targetKey !== wire.target.targetKey || data.context.target.sourceKey !== wire.target.sourceKey ||
+				data.context.target.uri !== wire.target.uri || data.context.target.sourceKind !== wire.target.sourceKind ||
+				data.context.target.sourceVersion !== wire.target.sourceVersion) { throw failed('Чужая цель Store.'); }
+			const done = store.register({ ...plan!, type: 'register', operationId, task: wire, flags: flags.buffer,
 				inputs: data.inputFacts(), prefetched: [...data.prefetchKeys(), ...Object.keys(prepared?.prefetched ?? {})] });
 			const common = { operationId, storeGeneration, flags: flags.buffer, measure: !!this.observe };
 			if (task.target.sourceKind === 'metadata' || task.target.sourceKind === 'form') {
