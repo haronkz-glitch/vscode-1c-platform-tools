@@ -488,9 +488,15 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	send({ type: 'initial', directories: [], facts: local['freshness'].exportFacts() });
 	await receive(msg => msg.type === 'ready');
 	const clock = new Int32Array(new SharedArrayBuffer(12));
-	const fact = (method: StoreUpdate, ...args: unknown[]) =>
+	const clockR = new Int32Array(new SharedArrayBuffer(12));
+	const globalClock = new Int32Array(new SharedArrayBuffer(12));
+	send({ type: 'clock', key: 'R', clock: clockR });
+	const fact = (method: StoreUpdate | 'confirmFinal', ...args: unknown[]) =>
 		send({ type: 'fact', key, method, args, clock, revision: Atomics.add(clock, 0, 1) + 1 });
-	send({ type: 'fact', key: '', method: 'registry', args: [1, new Map([ref, neighbor].map(rule => [rule.id, rule.definitionRevision]))] });
+	const globalFact = (revision: number, rules: Map<string, number>) =>
+		send({ type: 'fact', key: '', method: 'registry', args: [revision, rules],
+			clock: globalClock, revision: Atomics.add(globalClock, 0, 1) + 1 });
+	globalFact(1, new Map([ref, neighbor].map(rule => [rule.id, rule.definitionRevision])));
 	fact('setRuleRevisions', key, revisions);
 	await openRun();
 	let posted = 0;
@@ -570,7 +576,9 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	await compute.pass(old.packet);
 	const oldRead = nextRequest();
 	send({ type: 'read', id: oldRead, key, method: 'getIssues', args: [{ projectKey: key, status: 'current' }] });
-	await read('getIssues', 'another-project');
+	const independent = await read('getIssues', 'R');
+	assert.equal(independent.error, undefined);
+	assert.deepEqual(independent.value, []);
 	const premature = inStorage.find(msg => msg.type === 'response' && msg.id === oldRead);
 	assert.ok(!premature || premature.error || Array.isArray(premature.value) && !premature.value.length);
 	assert.ok(!inStorage.some(msg => msg.type === 'settled' && msg.operationId === 2));
@@ -696,7 +704,7 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	assert.deepEqual(inStorage.filter(msg => msg.type === 'settled').map(msg => msg.operationId), terminals);
 	// One URI can belong to two projects. An unscoped read must wait for B even while a scoped A read succeeds.
 	const projectB = { ...task.project, key: 'other-project' }, runB = 'other-run';
-	const otherClock = new Int32Array(new SharedArrayBuffer(8));
+	const otherClock = new Int32Array(new SharedArrayBuffer(12));
 	local.setRuleRevisions(projectB.key, revisions);
 	const otherFact = (method: StoreUpdate, ...args: unknown[]) => send({ type: 'fact', key: projectB.key, method, args,
 		clock: otherClock, revision: Atomics.add(otherClock, 0, 1) + 1 });
@@ -772,13 +780,13 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	assert.equal(draft.error, undefined);
 	const { scan, finalId } = draft.value as { scan: ScanResult; finalId: number };
 	assert.ok(scan.pairs.some(p => p.ruleId === neighbor.id));
-	send({ type: 'fact', key: '', method: 'registry', args: [2, new Map([[ref.id, ref.definitionRevision]])] });
+	globalFact(2, new Map([[ref.id, ref.definitionRevision]]));
 	send({ type: 'transformFinal', key, runId: task.runId, finalId, patch: { status: scan.status, complete: scan.complete } });
 	const selected = scan.pairs.filter(p => p.ruleId === ref.id);
 	const end = { status: 'cancelled', complete: false, inventoryCurrent: false, inventoryTargetCount: 9,
 		requested: { ...requested, mode: 'partial', files: [uri] } } as const;
-	send({ type: 'fact', key, method: 'confirmFinal', args: [task.runId, finalId, end] });
-	send({ type: 'fact', key, method: 'confirmFinal', args: [task.runId, finalId, { ...end, inventoryTargetCount: 999 }] });
+	fact('confirmFinal', task.runId, finalId, end);
+	fact('confirmFinal', task.runId, finalId, { ...end, inventoryTargetCount: 999 });
 	const id = nextRequest(); send({ type: 'view', id, key, query: { kind: 'scans', filter: { projectKey: key } } });
 	const answer = await receive(msg => msg.type === 'response' && msg.id === id);
 	assert.equal(answer.error, undefined);
@@ -898,8 +906,11 @@ test('#125: Store однократно публикует актуальную �
 	const revisions = { [rule.id]: rule.settings.revision };
 	local.setRuleRevisions(key, revisions);
 	send({ type: 'initial', directories: [], facts: local['freshness'].exportFacts() });
-	send({ type: 'fact', key: '', method: 'registry', args: [1, new Map([[rule.id, rule.definitionRevision]])] });
-	send({ type: 'fact', key, method: 'setRuleRevisions', args: [key, revisions] });
+	const globalClock = new Int32Array(new SharedArrayBuffer(12));
+	const clock = new Int32Array(new SharedArrayBuffer(12));
+	send({ type: 'fact', key: '', method: 'registry', args: [1, new Map([[rule.id, rule.definitionRevision]])],
+		clock: globalClock, revision: Atomics.add(globalClock, 0, 1) + 1 });
+	send({ type: 'fact', key, method: 'setRuleRevisions', args: [key, revisions], clock, revision: Atomics.add(clock, 0, 1) + 1 });
 	const compute = wire(identity.workerInstanceId), receiptPort = wire('data'), dispatcher = wire('dispatcher');
 	const forwarded = new MessageChannel();
 	t.after(() => forwarded.port1.close());
