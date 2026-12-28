@@ -52,7 +52,7 @@ async function sessions(service,a,client,contact){
 	const d=peer('profile127Dispatcher');dispatch({type:'installStore',port:d},[d]);ports.pop();
 	const data=peer('profile127Data'),compute=peer(instanceId),slot=new MessageChannel();ports.push(slot.port1);
 	dispatch({type:'worker',identity:{generation:1,workerInstanceId:instanceId},port:slot.port2},[slot.port2]);
-	const ruleId=service.listRules()[0].id,rule={id:ruleId,definitionRevision:service.rules.revisionOf(ruleId)};
+	const ruleId=service.listRules().find(r=>r.sourceKinds.includes('bsl')).id,rule={id:ruleId,definitionRevision:service.rules.revisionOf(ruleId)};
 	assert(Number.isSafeInteger(rule.definitionRevision));
 	let bKey,previous;const output=[];
 	try{

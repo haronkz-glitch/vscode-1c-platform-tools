@@ -53,6 +53,7 @@ function resultPort(id){return cross?.op===id?extraDispatcher:undefined;}
 function mark(index){if(cross)Atomics.store(cross.times,index,process.hrtime.bigint());}
 function afterControl(id){if(cross && id===pageId){mark(3);pageId=undefined;}}
 function wire(type,id,m,pending){
+	if(pending>(stage.counts.peakPending??0)){stage.counts.peakPending=pending;checkpoint('windowHighWater',{pending});}
 	if(cross?.op===id && (type==='result'||type==='receipt'))mark(4);
 	if(type==='register') {
 		tick('registrations');tick('registerProjectBodies',+!!m.task?.project+(m.tickets??[]).filter(t=>!!t.project).length);
@@ -122,7 +123,7 @@ function contents(store,dir,phase) {
 
 async function collect(){
 	const session=new Session();session.connect();
-	try{await new Promise((resolve,reject)=>session.post('HeapProfiler.collectGarbage',e=>e?reject(e):resolve()));}
+	try{for(let i=0;i<2;i++){await new Promise(resolve=>setImmediate(resolve));await new Promise((resolve,reject)=>session.post('HeapProfiler.collectGarbage',e=>e?reject(e):resolve()));}}
 	finally{session.disconnect();}
 	const memory=memoryNow();
 	return {...memory,total:memory.heapUsed+memory.external};
@@ -200,7 +201,7 @@ async function pageSeries(service,project){
 			const {ms,data}=await readPage({...request,...(cursor&&{cursor})});assert(data.hasMore && data.nextCursor);
 			const next=await counters('snapshot'),delta={};
 			for(const [k,v] of Object.entries(next)){delta[k]=k.startsWith('cache')?v:v-prior[k];}
-			assert(data.items.length>0 && data.items.length<=10);pages.push({ms,returned:data.items.length,...delta});
+			assert(data.items.length>0 && data.items.length<=10);pages.push({ms,returned:data.items.length,jsonChars:JSON.stringify(data).length,...delta});
 			if(next.reads>0){assert.equal(delta.pageReads,1);}
 			if(next.reads>0&&i>0){assert.equal(delta.rebuilds,0);assert.equal(delta.indexedIssues,0);assert.equal(delta.indexedPairs,0);}
 			if(i===0){firstCursor=data.nextCursor;}if(i===1){secondDigest=digest(data);}

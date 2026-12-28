@@ -78,7 +78,7 @@ async function verifyScan(service, project, scan, id) {
 	};
 }
 
-async function referencePass(service, project, firstCommit, id) {
+async function referencePass(service, project, firstCommit, id, beforeTree) {
 	const delay = require('node:perf_hooks').monitorEventLoopDelay({ resolution: 20 });
 	const previous = await cpuByRole(service.pool);
 	let peakRss = process.memoryUsage.rss();
@@ -106,6 +106,7 @@ async function referencePass(service, project, firstCommit, id) {
 	}
 	const elapsedMs = Number(end - start) / 1e6;
 	const first = firstCommit();
+	if (beforeTree) { await beforeTree(id); }
 	console.log('Profile:', id, elapsedMs, 'ms, errors', scan.errors.length);
 	return { id, start: String(start), end: String(end), elapsedMs, peakRss, hostProcessCpuMs, cpuMs,
 		firstMs: first && first >= start && first <= end ? Number(first - start) / 1e6 : null,
@@ -242,8 +243,7 @@ exports.run = async () => {
 			await probe?.start(service, vscode, workers);
 			for (const id of cfg.hot ? ['cold', 'hot'] : ['cold']) {
 				first = undefined;
-				const pass = await referencePass(service, target, () => first, id);
-				if (captureStore) { await captureStore(id); }
+				const pass = await referencePass(service, target, () => first, id, captureStore);
 				fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify(pass));
 				passes.push(pass);
 				assert.equal(pass.result.errors, 0);
