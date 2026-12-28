@@ -225,7 +225,26 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 		} };
 		return { registration, assigned, packet, receipt };
 	}
-	const settled = (operationId: number) => receive(msg => msg.type === 'settled' && msg.operationId === operationId);
+	// Host's settled response is on a different port; it cannot prove receipt of Dispatcher terminal.
+	const settled = async (operationId: number) => {
+		const result = await receive(msg => msg.type === 'settled' && msg.operationId === operationId);
+		if (!terminals.includes(operationId)) {
+			await new Promise<void>((resolve, reject) => {
+				const cleanup = () => {
+					dispatcher.port.off('message', message);
+					t.signal.removeEventListener('abort', cancelled);
+				};
+				const message = (msg: { type: string; operationId?: number }) => {
+					if (msg.type === 'terminal' && msg.operationId === operationId) { cleanup(); resolve(); }
+				};
+				const cancelled = () => { cleanup(); reject(t.signal.reason); };
+				dispatcher.port.on('message', message);
+				t.signal.addEventListener('abort', cancelled, { once: true });
+				if (t.signal.aborted) { cancelled(); }
+			});
+		}
+		return result;
+	};
 	const visible = async () => (await read()).value as readonly { message: string }[];
 	const first = operation(1, '10');
 	await compute.pass(first.packet);
@@ -323,8 +342,6 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	send({ ...hole.registration, registration: ++posted });
 	await data.pass(hole.receipt);
 	assert.equal((await settled(-7)).error, undefined);
-	// Dispatcher messages use another port; await its FIFO barrier before asserting the counts.
-	await dispatcher.pass(hole.assigned);
 	assert.deepEqual(terminals.filter(id => id < 10_000), [1, 2, 3, 4, -33, -7]);
 	assert.equal(terminals.length, fillers + 6);
 	send({ type: 'closeRun', runId: replacementRun });
@@ -366,6 +383,10 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 		assert.deepEqual(states.filter(state => state.targetKey === target.targetKey)
 			.map(state => [state.ruleId, state.status]).sort(), [[neighbor.id, 'completed'], [ref.id, 'error']]);
 	}
+	// The next real terminal is a FIFO proof for the dispatcher port after the closed run replay.
+	assert.deepEqual(terminals.filter(id => id < 10_000), [1, 2, 3, 4, -33, -7, 5, 6]);
+	assert.equal(terminals.length, fillers + 8);
+	assert.deepEqual(inStorage.filter(msg => msg.type === 'settled').map(msg => msg.operationId), terminals);
 	// One URI can belong to two projects. An unscoped read must wait for B even while a scoped A read succeeds.
 	const projectB = { ...task.project, key: 'other-project' }, runB = 'other-run';
 	const otherClock = new Int32Array(new SharedArrayBuffer(8));
@@ -551,7 +572,26 @@ test('#125: Store однократно публикует актуальную �
 	const nextHostMessage = () => once(worker, 'message', { signal: t.signal }).then(([message]) => message as WorkerMessage);
 	const nextDataMessage = () => once(data.port1, 'message', { signal: t.signal }).then(([message]) => message as Direct);
 	const nextResult = () => once(forwarded.port1, 'message', { signal: t.signal }).then(([message]) => message as Packet);
-	const settled = (operationId: number) => receive(msg => msg.type === 'settled' && msg.operationId === operationId);
+	// Host's settled response is on a different port; it cannot prove receipt of Dispatcher terminal.
+	const settled = async (operationId: number) => {
+		const result = await receive(msg => msg.type === 'settled' && msg.operationId === operationId);
+		if (!terminals.includes(operationId)) {
+			await new Promise<void>((resolve, reject) => {
+				const cleanup = () => {
+					dispatcher.port.off('message', message);
+					t.signal.removeEventListener('abort', cancelled);
+				};
+				const message = (msg: { type: string; operationId?: number }) => {
+					if (msg.type === 'terminal' && msg.operationId === operationId) { cleanup(); resolve(); }
+				};
+				const cancelled = () => { cleanup(); reject(t.signal.reason); };
+				dispatcher.port.on('message', message);
+				t.signal.addEventListener('abort', cancelled, { once: true });
+				if (t.signal.aborted) { cancelled(); }
+			});
+		}
+		return result;
+	};
 	const visible = async () => (await read()).value as readonly { message: string }[];
 	const commits = () => inStorage.flatMap(msg => msg.change?.reason === 'commit' ? [msg.change] : []);
 	assert.equal((await nextHostMessage()).type, 'ready');
