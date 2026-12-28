@@ -4,11 +4,12 @@ import type { CodeStyleError, SourceKind } from '../../contracts/targets';
 import type { IssueFilter, IssueQueryResult, PairState, RuleSummary, ScanResult } from '../types';
 
 type States = IssueQueryResult['pairStates'];
+type SelectionState=Pick<PairState,'projectKey'|'targetKey'|'ruleId'|'sourceKey'|'uri'>;
 interface ScanContext {
 	inventory(projectKey: string): number;
 	registryCurrent(scan: ScanResult): boolean;
 	ruleCurrent(scan: ScanResult, ruleId: string): boolean;
-	sourceKind(pair: PairState): SourceKind | undefined;
+	sourceKind(pair: SelectionState): SourceKind | undefined;
 	currentSkip(projectKey: string, ruleId: string, targetKey: string): boolean;
 	gitErrorMatches?(error: CodeStyleError, scan: ScanResult): boolean;
 	coversGitSource?(scan: ScanResult, sourceKey: string): boolean;
@@ -149,8 +150,7 @@ export function copyScan(scan: ScanResult): ScanResult {
 	return { ...header, actualTargets: scan.actualTargets.slice(), pairs };
 }
 
-export function summarizeScans(history: Iterable<ScanResult>, states: States, filter: IssueFilter, uri: string | undefined, revisions: ScanContext):
-	Pick<IssueQueryResult, 'scans' | 'errors' | 'complete'> {
+export function selectScans(history:Iterable<ScanResult>,states:readonly SelectionState[],filter:IssueFilter,uri:string|undefined,revisions:ScanContext){
 	const byTarget = Boolean(filter.targetKey || uri);
 	const directKinds = new Map<string, SourceKind | undefined>();
 	const targetSources = new Map<string, Set<string>>();
@@ -180,6 +180,11 @@ export function summarizeScans(history: Iterable<ScanResult>, states: States, fi
 		if (!covering.has(scan.projectKey) && covers(scan, selection)) { covering.set(scan.projectKey, scan); }
 	}
 	const scans = recent.filter((scan) => live(scan) || scan === latest.get(scan.projectKey) || scan === covering.get(scan.projectKey));
+	return {selection,scans,latest,covering};
+}
+export function summarizeScans(history: Iterable<ScanResult>, states: States, filter: IssueFilter, uri: string | undefined, revisions: ScanContext, copy = true):
+	Pick<IssueQueryResult, 'scans' | 'errors' | 'complete'> {
+	const {selection,scans,latest,covering}=selectScans(history,states,filter,uri,revisions);
 	const seenGit = new Set<string>();
 	const errors = [...states.flatMap((state) => state.error ? [state.error] : []),
 		...scans.flatMap((scan) => scan.errors.filter((error) => matchesError(error, scan, selection, revisions)))]
@@ -197,5 +202,5 @@ export function summarizeScans(history: Iterable<ScanResult>, states: States, fi
 			const scan = covering.get(key);
 			return scan !== undefined && completeFor(scan, selection, states, revisions);
 		});
-	return { scans: scans.map(copyScan), errors, complete };
+	return { scans: copy?scans.map(copyScan):scans, errors, complete };
 }

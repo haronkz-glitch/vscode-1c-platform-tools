@@ -5,6 +5,7 @@ import type { Basis } from './contracts';
 type Version = string | null;
 type Counts = Map<Version, number>;
 interface Expectations {
+	revision:number;
 	readonly all: Counts;
 	readonly groups: Map<Version, Set<string>>;
 	readonly skips: Map<Version, Set<string>>;
@@ -123,7 +124,8 @@ export class InputIndex {
 			let files = this.versions.get(project);
 			if (!files) { this.versions.set(project, files = new Map()); }
 			let file = files.get(uri);
-			if (!file) { files.set(uri, file = { all: new Map(), groups: new Map(), skips: new Map() }); }
+			if (!file) { files.set(uri, file = { revision:0, all: new Map(), groups: new Map(), skips: new Map() }); }
+			file.revision++;
 			if (prior?.[0] !== live?.[0]) {
 				const groups = skip ? file.skips : file.groups;
 				if (prior && prior[0] !== '') { link(groups, prior[0], id, false); }
@@ -170,7 +172,7 @@ export class InputIndex {
 	async changedVersionUris(key: string, current: () => boolean): Promise<string[]> {
 		// A save may remove and reinsert the URI while a stat of this or another file is pending.
 		const files = Array.from(this.versions.get(key) ?? [], ([uri, file]) => ({
-			uri, file, expected: file.all.size === 1 ? file.all.keys().next().value : undefined,
+			uri, file, revision:file.revision, expected: file.all.size === 1 ? file.all.keys().next().value : undefined,
 		}));
 		const changed: typeof files = [];
 		for (const input of files) {
@@ -182,7 +184,7 @@ export class InputIndex {
 		}
 		if (!current()) { return []; }
 		const live = this.versions.get(key);
-		return changed.filter(({ uri, file, expected }) => live?.get(uri) === file &&
+		return changed.filter(({ uri, file, revision, expected }) => live?.get(uri) === file && file.revision===revision &&
 			(file.all.size > 1 || (expected !== undefined && file.all.has(expected)))).map(input => input.uri);
 	}
 

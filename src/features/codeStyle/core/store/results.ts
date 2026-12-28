@@ -1,9 +1,12 @@
+import { PairReader, pairTarget } from './pairRows';
+import { ScanHistory } from './scanHistory';
+import { ownIssues, type IssueRow } from './issueRows';
 import { filePath } from '../../sources/project/sourcePaths';
 import { isDeepStrictEqual } from 'node:util';
 import { sameOrUnder } from '../../../../shared/projectLayout';
 import { canonicalFileUri, compareText, keyOfPath } from '../identity';
 import { IssueIndex, type BucketChanges } from './issueIndex';
-import { copyScan, summarizeScans } from './scanSummary';
+import { selectScans, summarizeScans } from './scanSummary';
 import { gitCoverage, gitErrorKey, isGitError } from '../gitCoverage';
 import type { SourceSnapshot } from '../sourceScope';
 import type { CheckScope } from '../checkScope';
@@ -35,23 +38,12 @@ export function copyUnchecked(value: PropertyCoverage['unchecked']): PropertyCov
 
 const filterUriKey = (filter: IssueFilter): string | undefined => filter.uri ? canonicalFileUri(filter.uri) : undefined;
 
-const copyIssue = (issue: Issue): Issue => ({
-	...issue,
-	propertyFindings: issue.propertyFindings?.map(finding => ({ ...finding })),
-	propertyDifferences: issue.propertyDifferences?.map(difference => ({ ...difference })),
-	location: { uri: issue.location.uri, range: { start: { ...issue.location.range.start }, end: { ...issue.location.range.end } } },
-	relatedLocations: issue.relatedLocations?.map((related) => ({
-		uri: related.uri, range: { start: { ...related.range.start }, end: { ...related.range.end } },
-	})),
-	fix: issue.fix ? { ...issue.fix } : undefined,
-});
-
-const copyIssues = (issues: readonly Issue[]): Issue[] => issues.map(copyIssue);
+const copyIssues = (rows: readonly IssueRow[]) => rows.map(row => row.full());
 
 interface StoredPair extends PropertyCoverage {
 	readonly basis: Basis;
-	readonly issues: readonly Issue[];
-	readonly uncheckedIssues?: readonly Issue[];
+	readonly issues: readonly IssueRow[];
+	readonly uncheckedIssues?: readonly IssueRow[];
 	readonly status: PairStatus;
 	readonly error?: CodeStyleError;
 }
@@ -83,15 +75,17 @@ export class Changes {
 
 const inactive = (pair: StoredPair) => pair.basis.stale || !!pair.basis.hidden;
 const visible = (pair?: StoredPair) => pair?.status === 'completed' && !inactive(pair);
-const empty: readonly Issue[] = [];
+const empty: readonly IssueRow[] = [];
 
-function locationsOf(issues: readonly Issue[], retained?: readonly Issue[]) {
+const noLocations:ReadonlyMap<string,boolean>=new Map();
+function locationsOf(issues: readonly IssueRow[], retained?: readonly IssueRow[]) {
+	if(!issues.length && !retained?.length){return noLocations;}
 	const locations = new Map<string, boolean>();
 	for (const list of [issues, retained ?? empty]) {
 		for (const issue of list) {
-			if (locations.get(issue.location.uri) === false) { locations.delete(issue.location.uri); }
-			locations.set(issue.location.uri, true);
-			for (const { uri } of issue.relatedLocations ?? []) {
+			if (locations.get(issue.point[0]) === false) { locations.delete(issue.point[0]); }
+			locations.set(issue.point[0], true);
+			for (const uri of issue.relatedUris) {
 				if (!locations.has(uri)) { locations.set(uri, false); }
 			}
 		}
@@ -99,69 +93,24 @@ function locationsOf(issues: readonly Issue[], retained?: readonly Issue[]) {
 	return locations;
 }
 
-function retain(previous: StoredPair, issues: readonly Issue[], unchecked: NonNullable<PropertyCoverage['unchecked']>) {
+function retain(previous: StoredPair, issues: readonly IssueRow[], unchecked: NonNullable<PropertyCoverage['unchecked']>) {
 	const confirmed = new Set(issues.map(issue => issue.id));
 	const all = unchecked.some(reason => reason.propertyKeys === undefined);
 	const keys = new Set(unchecked.flatMap(reason => reason.propertyKeys ?? []));
 	const kept = [...previous.issues, ...(previous.uncheckedIssues ?? [])].filter(issue => !confirmed.has(issue.id) &&
-		(all || (issue.anchor !== undefined && keys.has(issue.anchor)) ||
-			issue.propertyFindings?.some(finding => keys.has(finding.propertyKey)) ||
-			issue.propertyDifferences?.some(finding => keys.has(finding.propertyKey))));
+		(all || (issue.value('anchor') !== undefined && keys.has(issue.value('anchor')!)) ||
+			issue.value('propertyFindings')?.some(finding => keys.has(finding.propertyKey)) ||
+			issue.value('propertyDifferences')?.some(finding => keys.has(finding.propertyKey))));
 	if (!kept.length) { return undefined; }
 	return previous.uncheckedIssues?.length === kept.length && kept.every((item, i) => previous.uncheckedIssues![i] === item)
 		? previous.uncheckedIssues : kept;
 }
 
-const optional = ['propertyFindings', 'propertyDifferences', 'relatedLocations', 'fix'] as const;
-
-// Compare the shape actually returned by copyIssues, including the order of position keys.
-function sameShape(stored: unknown, incoming: unknown, issue = false): boolean {
-	if (Object.is(stored, incoming)) { return true; }
-	if (!stored || !incoming || typeof stored !== 'object' || typeof incoming !== 'object' ||
-		Array.isArray(stored) !== Array.isArray(incoming)) { return false; }
-	const left = Object.keys(stored), right = Object.keys(incoming);
-	if (issue) {
-		for (const key of optional) { if (!Object.hasOwn(incoming, key)) { right.push(key); } }
-	}
-	if (left.length !== right.length) { return false; }
-	return left.every((key, i) => {
-		if (key !== right[i]) { return false; }
-		if (issue && key === 'location') { return sameLocation((stored as Issue).location, (incoming as Issue).location); }
-		if (issue && key === 'relatedLocations') {
-			const old = (stored as Issue).relatedLocations, next = (incoming as Issue).relatedLocations;
-			return old === next || (!!old && old.length === next?.length && old.every((location, j) => sameLocation(location, next[j])));
-		}
-		return sameShape((stored as Record<string, unknown>)[key], (incoming as Record<string, unknown>)[key]);
-	});
-}
-
-function sameLocation(a: Issue['location'], b: Issue['location']): boolean {
-	return a.uri === b.uri && sameShape(a.range.start, b.range.start) && sameShape(a.range.end, b.range.end);
-}
-
-function sameMeaning(stored: Issue, incoming: Issue): boolean {
-	const { propertyFindings, propertyDifferences, relatedLocations, fix } = incoming;
-	return isDeepStrictEqual(stored, { ...incoming, propertyFindings, propertyDifferences, relatedLocations, fix });
-}
-
-function ownIssues(previous: readonly Issue[] | undefined, incoming: readonly Issue[]) {
-	let changed: Issue[] | undefined;
-	let logical = previous?.length !== incoming.length;
-	for (let i = 0; i < incoming.length; i++) {
-		const old = previous?.[i], issue = incoming[i];
-		if (old && sameShape(old, issue, true)) { changed?.push(old); continue; }
-		changed ??= previous?.slice(0, i) ?? [];
-		changed.push(copyIssue(issue));
-		logical ||= !old || !sameMeaning(old, issue);
-	}
-	return { issues: changed ?? (logical ? previous?.slice(0, incoming.length) ?? empty : previous!), logical };
-}
-
 function byLocation(pair?: StoredPair) {
-	const result = new Map<string, Issue[]>();
+	const result = new Map<string, IssueRow[]>();
 	if (pair && visible(pair)) {
 		for (const issue of pair.issues) {
-			const uri = pair.basis.uris.keys.get(issue.location.uri)!;
+			const uri = pair.basis.uris.keys.get(issue.point[0])!;
 			const issues = result.get(uri);
 			if (issues) { issues.push(issue); }
 			else { result.set(uri, [issue]); }
@@ -170,14 +119,14 @@ function byLocation(pair?: StoredPair) {
 	return result;
 }
 
-function sameHint(a: Issue, b: Issue) {
+function sameHint(a: IssueRow, b: IssueRow) {
 	// A new ID can reorder equal positions, including contributions from other targets.
-	return a === b || (a.id === b.id && a.message === b.message && a.severity === b.severity && a.ruleId === b.ruleId &&
-		isDeepStrictEqual(a.location, b.location));
+	return a === b || (a.id === b.id && a.message === b.message && a.header.severity === b.header.severity && a.header.ruleId === b.header.ruleId &&
+		a.point[0]===b.point[0] && a.point[1]===b.point[1] && a.point[2]===b.point[2] && a.point[3]===b.point[3] && a.point[4]===b.point[4]);
 }
 
-function sameDiagnostic(a: Issue, b: Issue) {
-	return a === b || (sameHint(a, b) && isDeepStrictEqual(a.relatedLocations ?? empty, b.relatedLocations ?? empty));
+function sameDiagnostic(a: IssueRow, b: IssueRow) {
+	return a === b || (sameHint(a, b) && isDeepStrictEqual(a.value('relatedLocations') ?? empty, b.value('relatedLocations') ?? empty));
 }
 
 function updateAddresses(changes: Changes, previous?: StoredPair, next?: StoredPair) {
@@ -185,13 +134,14 @@ function updateAddresses(changes: Changes, previous?: StoredPair, next?: StoredP
 	for (const uri of new Set([...before.keys(), ...after.keys()])) {
 		const left = before.get(uri) ?? empty, right = after.get(uri) ?? empty;
 		if (left.length !== right.length || left.some((a, i) => !sameDiagnostic(a, right[i]))) { changes.problems.add(uri); }
-		const oldHints = left.filter(issue => issue.sourceKind === 'bsl');
-		const hints = right.filter(issue => issue.sourceKind === 'bsl');
+		const oldHints = left.filter(issue => issue.header.sourceKind === 'bsl');
+		const hints = right.filter(issue => issue.header.sourceKind === 'bsl');
 		if (oldHints.length !== hints.length || oldHints.some((a, i) => !sameHint(a, hints[i]))) { changes.editor.add(uri); }
 	}
 }
 
 interface ReadContext {
+	changed(key:string):void;
 	readProjectSnapshot(project: ProjectRef): ProjectRef;
 	currentScan(scan: ScanResult): ScanResult;
 	scopes(): Iterable<[string, CheckScope]>;
@@ -208,7 +158,7 @@ export class Results {
 	private readonly issueIndex = new IssueIndex();
 	private readonly pairs = new Map<string, StoredPair>();
 	private readonly primary = new Map<string, Set<string>>();
-	private readonly scans = new Map<string, ScanResult>();
+	private readonly scans = new ScanHistory();
 	readonly coverage = new ResultCoverage();
 
 	constructor(private readonly context: ReadContext) {}
@@ -268,8 +218,8 @@ export class Results {
 		if (before !== after || (after && previous?.issues !== next?.issues)) {
 			updateAddresses(changes, previous, next);
 			const oldUris = before ? previous!.basis.uris : undefined, newUris = after ? next!.basis.uris : undefined;
-			const oldKeys = new Set(before ? previous!.issues.map(issue => oldUris!.keys.get(issue.location.uri)!) : []);
-			const keys = new Set(after ? next!.issues.map(issue => newUris!.keys.get(issue.location.uri)!) : []);
+			const oldKeys = new Set(before ? previous!.issues.map(issue => oldUris!.keys.get(issue.point[0])!) : []);
+			const keys = new Set(after ? next!.issues.map(issue => newUris!.keys.get(issue.point[0])!) : []);
 			for (const uri of oldKeys) {
 				if (keys.has(uri)) { continue; }
 				const ids = this.primary.get(uri)!;
@@ -323,22 +273,9 @@ export class Results {
 	}
 
 	clearScans(key: string, stale = false): void {
-		for (const [id, scan] of this.scans) {
-			if (scan.projectKey !== key) { continue; }
-			if (stale) { this.scans.set(id, { ...scan, inventoryCurrent: false, complete: false, status: 'stale' }); }
-			else { this.scans.delete(id); }
-		}
+		this.scans.clear(key,stale);this.context.changed(key);
 	}
-
-	recordScan(scan: ScanResult): boolean {
-		this.scans.set(scan.runId, copyScan(scan));
-		if (this.scans.size > 100) {
-			for (const [id, item] of this.scans) {
-				if (item.status !== 'queued' && item.status !== 'running') { this.scans.delete(id); break; }
-			}
-		}
-		return true;
-	}
+	recordScan(scan:ScanResult):boolean{for(const key of this.scans.record(scan)){this.context.changed(key);}return true;}
 	private *pairsForUriKey(uri?: string, current = false): Iterable<StoredPair> {
 		if (!uri) { yield* this.pairs.values(); return; }
 		const ids = current ? this.primary.get(uri) ?? [] : Array.from(this.context.forUri(uri), ([id]) => id);
@@ -382,10 +319,10 @@ export class Results {
 	}
 	getIssueTreeIssues(key: IssueTreeFileKey): Issue[] { return copyIssues(this.issueIndex.issues(key)); }
 	getIssues(filter: IssueFilter = {}): readonly Issue[] {
-		return this.issuesForFilter(filter, filterUriKey(filter));
+		return copyIssues(this.issueRows(filter));
 	}
-	private issuesForFilter(filter: IssueFilter, uri: string | undefined): readonly Issue[] {
-		const found: Issue[] = [];
+	issueRows(filter: IssueFilter = {}, uri = filterUriKey(filter)): readonly IssueRow[] {
+		const found: IssueRow[] = [];
 		for (const pair of this.pairsForUriKey(uri, filter.status === 'current')) {
 			if (filter.status === 'current' && pair.status !== 'completed') { continue; }
 			if (filter.status !== 'all' && filter.status !== 'stale' && inactive(pair)) { continue; }
@@ -393,48 +330,41 @@ export class Results {
 			const current = filter.status !== 'stale' || inactive(pair) ? pair.issues : [];
 			const retained = filter.status === 'all' || filter.status === 'stale' ? pair.uncheckedIssues : undefined;
 			for (const issue of retained?.length ? [...current, ...retained] : current) {
-				if ((uri && pair.basis.uris.keys.get(issue.location.uri) !== uri) ||
-					(filter.area && issue.area !== filter.area) ||
-					(filter.category && issue.category !== filter.category) ||
-					(filter.severity && issue.severity !== filter.severity)) { continue; }
+				if ((uri && pair.basis.uris.keys.get(issue.point[0]) !== uri) ||
+					(filter.area && issue.header.area !== filter.area) ||
+					(filter.category && issue.header.category !== filter.category) ||
+					(filter.severity && issue.header.severity !== filter.severity)) { continue; }
 				found.push(issue);
 			}
 		}
-		found.sort((a, b) => compareText(a.projectKey, b.projectKey) ||
-			compareText(a.location.uri, b.location.uri) ||
-			a.location.range.start.line - b.location.range.start.line ||
-			a.location.range.start.character - b.location.range.start.character ||
-			compareText(a.ruleId, b.ruleId) || compareText(a.id, b.id));
-		return copyIssues(found);
+		found.sort((a, b) => compareText(a.header.projectKey, b.header.projectKey) ||
+			compareText(a.point[0], b.point[0]) || a.point[1] - b.point[1] || a.point[2] - b.point[2] ||
+			compareText(a.header.ruleId, b.header.ruleId) || compareText(a.id, b.id));
+		return found;
 	}
 	getTarget(pair: Pick<PairState, 'projectKey' | 'ruleId' | 'targetKey'>): TargetDescriptor | undefined {
 		const target = this.pairs.get(pairKey(pair.projectKey, pair.ruleId, pair.targetKey))?.basis.ticket.target;
-		return target && { ...target, metadata: target.metadata && { ...target.metadata } };
+		return target && pairTarget(target);
 	}
 	getPairStates(filter: IssueFilter = {}): readonly PairState[] {
 		return this.pairStatesForFilter(filter, filterUriKey(filter));
 	}
-	private pairStatesForFilter(filter: IssueFilter, uri: string | undefined): readonly PairState[] {
+	pairRows(filter: IssueFilter = {}, uri=filterUriKey(filter)): readonly PairReader[] {
 		return [...this.pairsForUriKey(uri)].filter((pair) =>
 			matchesTicket(pair.basis.ticket, filter) && matchesStatus(filter.status, inactive(pair))
-		).map((pair) => ({
-			projectKey: pair.basis.ticket.projectKey, ruleId: pair.basis.ticket.ruleId,
-			targetKey: pair.basis.ticket.target.targetKey, sourceKey: pair.basis.ticket.target.sourceKey,
-			area: pair.basis.ticket.area, category: pair.basis.ticket.category, severity: pair.basis.ticket.severity,
-			status: pair.status, stale: inactive(pair),
-			uri: pair.basis.uris.target,
-			sourceVersion: pair.basis.ticket.sourceVersion,
-			checkedPropertyKeys: pair.status === 'completed' && !inactive(pair) && pair.checkedPropertyKeys ? [...pair.checkedPropertyKeys] : undefined,
-			unverifiedPropertyKeys: pair.status === 'completed' && !inactive(pair) && pair.unverifiedPropertyKeys ? [...pair.unverifiedPropertyKeys] : undefined,
-			...(pair.status === 'completed' && !inactive(pair) && pair.unchecked && { unchecked: copyUnchecked(pair.unchecked) }),
-			error: pair.error ? { ...pair.error } : undefined,
-		})).sort((a, b) => compareText(a.projectKey, b.projectKey) ||
-			compareText(a.targetKey, b.targetKey) || compareText(a.ruleId, b.ruleId));
+		).sort((a,b)=>compareText(a.basis.ticket.projectKey,b.basis.ticket.projectKey)||
+			compareText(a.basis.ticket.target.targetKey,b.basis.ticket.target.targetKey)||compareText(a.basis.ticket.ruleId,b.basis.ticket.ruleId))
+			.map(pair=>new PairReader(pair));
 	}
-	query(filter: IssueFilter = {}): IssueQueryResult {
+	private pairStatesForFilter(filter:IssueFilter,uri:string|undefined){return this.pairRows(filter,uri).map(row=>row.full());}
+	scansForFilter(filter:IssueFilter={}){return this.collectionSummary(filter,false).scans;}
+	query(filter:IssueFilter={}){return this.collectionSummary(filter,true);}
+	private collectionSummary(filter:IssueFilter,full:boolean):IssueQueryResult {
 		const uri = filterUriKey(filter);
-		const scopedStates = this.pairStatesForFilter({ ...filter, status: 'all' }, uri);
-		const scans = Array.from(this.scans.values(), scan => this.context.currentScan(scan));
+		const all={...filter,status:'all'} as const;
+		const scopedStates=full?this.pairStatesForFilter(all,uri):[];
+		const selection=full?scopedStates:this.pairRows(all,uri).map(row=>row.pick(['projectKey','targetKey','ruleId','sourceKey','uri']));
+		const scans = [...this.scans.values()].filter(s=>!filter.projectKey||filter.projectKey===s.projectKey).map(s=>this.context.currentScan(s));
 		const failures = new Map<string, CodeStyleError>();
 		const gitErrors = new Map<string, { errors: CodeStyleError[]; keys: Set<string> }>();
 		for (const [key, scope] of this.context.scopes()) {
@@ -450,7 +380,7 @@ export class Results {
 		let uriOwner: string | undefined;
 		if (uri && failures.size) {
 			const file = filePath(uri)!;
-			const projects = new Set([...Array.from(this.context.scopes(), ([key]) => key), ...scopedStates.map(pair => pair.projectKey),
+			const projects = new Set([...Array.from(this.context.scopes(), ([key]) => key), ...selection.map(pair => pair.projectKey),
 				...scans.map(scan => scan.projectKey)]);
 			for (const key of projects) {
 				if ((!uriOwner || key.length > uriOwner.length) && sameOrUnder(file, key)) { uriOwner = key; }
@@ -459,7 +389,7 @@ export class Results {
 		const includesScope = (key: string) => (!filter.projectKey || filter.projectKey === key) &&
 			(!selector || selector.startsWith(key + '|')) && (!uri || uriOwner === key);
 		const history = failures.size ? scans.filter(scan => !failures.has(scan.projectKey) || includesScope(scan.projectKey)) : scans;
-		const summary = summarizeScans(history, scopedStates, filter, uri, {
+		const context:Parameters<typeof selectScans>[4] = {
 			inventory: (key) => this.context.inventoryRevision(key),
 			sourceKind: pair => this.pairs.get(pairKey(pair.projectKey, pair.ruleId, pair.targetKey))?.basis.ticket.target.sourceKind,
 			currentSkip: (projectKey, ruleId, targetKey) => this.context.currentSkip(pairKey(projectKey, ruleId, targetKey)),
@@ -469,7 +399,9 @@ export class Results {
 				this.context.snapshot(scan.projectKey).enabled(sourceKey) &&
 				(this.context.checkScope(scan.projectKey).git?.sources.some(source => source.sourceKey === sourceKey) ?? false),
 			ruleCurrent: (scan, id) => this.context.ruleCurrent(scan, id),
-		});
+		};
+		if(!full){return {issues:[],pairStates:[],errors:[],complete:false,scans:selectScans(history,selection,filter,uri,context).scans};}
+		const summary=summarizeScans(history,scopedStates,filter,uri,context);
 		const errors = summary.errors.map(error => ({ ...error }));
 		const seenGit = new Set(errors.filter(isGitError).map(gitErrorKey));
 		for (const current of gitErrors.values()) {
@@ -489,7 +421,7 @@ export class Results {
 			![...this.context.scopes()].some(([key, scope]) => scope.gitPending &&
 				(!filter.projectKey || filter.projectKey === key) && (!selector || selector.startsWith(key + '|')) &&
 				(!uri || sameOrUnder(filePath(uri)!, key))),
-			issues: this.issuesForFilter(filter, uri), pairStates };
+			issues: full?copyIssues(this.issueRows(filter, uri)):[], pairStates };
 	}
 
 
@@ -498,6 +430,6 @@ export class Results {
 		this.pairs.clear();
 		this.primary.clear();
 		this.coverage.clear();
-		this.scans.clear();
+		this.scans.dispose();
 	}
 }

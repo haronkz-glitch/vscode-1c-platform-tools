@@ -99,6 +99,12 @@ export class PairReuse {
 			this.results.coverage.stamp(key, route.sourceKey, route.kind, route.ruleId) === stamp &&
 			this.fresh.ruleGeneration(key, route.ruleId) === epoch && this.fresh.projectGeneration(key) === project);
 	}
+	currentPlan(key:string,runId:string):boolean{
+		const plan=this.plans.get(runId);
+		if(!plan || plan.key!==key || !this.routesCurrent(key,runId)){return false;}
+		for(const [id,hold] of plan.pairs){if(!this.current(id,hold)){return false;}}
+		return true;
+	}
 	pairCurrent(runId: string | undefined, id: string): boolean {
 		const h = runId && this.plans.get(runId)?.pairs.get(id);
 		return !!h && this.current(id, h);

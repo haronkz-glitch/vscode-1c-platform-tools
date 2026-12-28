@@ -1,3 +1,5 @@
+import { StoreReader } from './store/storeReader';
+import type { ReadScope, ReadView, StoreQuery } from './store/readView';
 import { Signal } from './store/signal';
 import type * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
@@ -39,6 +41,7 @@ function affectedPair({ projectKey, ruleId, target }: Pick<CommitTicket, 'projec
 export class IssueStore implements vscode.Disposable {
 	private readonly freshness: Freshness;
 	private readonly results: Results;
+	private readonly reader:StoreReader;
 	private readonly reuse: PairReuse;
 	private readonly emitter = new Signal<StoreChange>();
 	private readonly dependencyChanged = new Signal<readonly AffectedPair[]>();
@@ -61,6 +64,7 @@ export class IssueStore implements vscode.Disposable {
 		const { sources } = fresh;
 		this.sourceScope = { snapshot: sources.snapshot.bind(sources), watch: sources.watch.bind(sources) };
 		this.results = new Results({
+			changed:key=>this.observeControl(key),
 			readProjectSnapshot,
 			currentScan: scan => this.currentScan(scan),
 			scopes: () => fresh.scopes(),
@@ -73,6 +77,7 @@ export class IssueStore implements vscode.Disposable {
 			ruleCurrent: (scan, id) => scan.ruleEpochs?.[id] === fresh.ruleGeneration(scan.projectKey, id) &&
 				fresh.revisionCurrent(scan.projectKey, id, scan.ruleRevisions?.[id]),
 		});
+		this.reader=new StoreReader(this.results);
 		this.reuse = new PairReuse(fresh, this.results, changes => {
 			if (!changes.projects.size) { return; }
 			for (const key of changes.projects) { this.coverage.touch(key); this.notify(this.readiness, key); }
@@ -84,6 +89,7 @@ export class IssueStore implements vscode.Disposable {
 	selectMissingBatch(key: string, runId: string, batch: readonly ReuseTarget[]) { return this.reuse.batch(key, runId, batch); }
 	forgetReusedTarget(key: string, runId: string, targetKey: string) { this.reuse.forgetTarget(key, runId, targetKey); }
 	releaseReuse(runId: string) { this.reuse.release(runId); }
+	reusePlanCurrent(key:string,runId:string){return this.reuse.currentPlan(key,runId);}
 	hasReuse(runId: string) { return this.reuse.has(runId); }
 	collectReused(key: string, runId: string, applicable: Set<string>, rejected: Map<string, Set<string>>, totals: Totals) {
 		return this.reuse.collect(key, runId, applicable, rejected, totals);
@@ -126,19 +132,27 @@ export class IssueStore implements vscode.Disposable {
 	static projectSnapshot(project: ProjectRef): ProjectRef {
 		return registerProjectSnapshot(freezeSnapshot(structuredClone(project)));
 	}
-	getIssueTreeSummary(grouping: IssueGrouping) { return this.results.getIssueTreeSummary(grouping); }
-	getIssueTreeFiles(branch: IssueTreeBranch, withContext?: boolean) { return this.results.getIssueTreeFiles(branch, withContext); }
-	getIssueTreeFile(key: IssueTreeFileKey, withContext?: boolean) { return this.results.getIssueTreeFile(key, withContext); }
-	getIssueTreeIssues(key: IssueTreeFileKey) { return this.results.getIssueTreeIssues(key); }
-	metadataSlice(filter: IssueFilter) {
-		const pairStates = this.getPairStates(filter).filter(pair => pair.uri === filter.uri);
-		const target = pairStates.length ? this.getTarget(pairStates[0]) : undefined;
-		return { pairStates, target, issues: target ? this.getIssues(filter) : [] };
+	observeControl(key:string){this.reader.change(key);}
+	executeRead<Q extends ReadScope,T>(q:Q,projection:(view:ReadView,q:Q)=>T):T{
+		if(this.disposed){throw new Error('Хранилище Store закрыто.');}
+		return this.reader.executeRead(q,projection);
 	}
-	getIssues(filter?: IssueFilter) { return this.results.getIssues(filter); }
-	getTarget(pair: Pick<PairState, 'projectKey' | 'ruleId' | 'targetKey'>) { return this.results.getTarget(pair); }
-	getPairStates(filter?: IssueFilter) { return this.results.getPairStates(filter); }
-	query(filter?: IssueFilter) { return this.results.query(filter); }
+	read<const Q extends StoreQuery>(q:Q){if(this.disposed){throw new Error('Хранилище Store закрыто.');}return this.reader.read(q);}
+	getIssueTreeSummary(grouping: IssueGrouping) { return this.executeRead({},v=>v.treeSummary(grouping)); }
+	getIssueTreeFiles(branch: IssueTreeBranch, withContext?: boolean) { return this.executeRead({},v=>v.treeFiles(branch,withContext)); }
+	getIssueTreeFile(key: IssueTreeFileKey, withContext?: boolean) { return this.executeRead({filter:{projectKey:key.projectKey}},v=>v.treeFile(key,withContext)); }
+	getIssueTreeIssues(key: IssueTreeFileKey) { return this.executeRead({filter:{projectKey:key.projectKey}},v=>v.treeIssues(key)); }
+	metadataSlice(filter: IssueFilter) {
+		return this.executeRead({filter},view=>{
+			const pairStates=view.pairRows(filter).filter(row=>row.field('uri')===filter.uri).map(row=>row.full());
+			const target=pairStates.length?view.getTarget(pairStates[0]):undefined;
+			return {pairStates,target,issues:target?view.issueRows(filter).map(row=>row.full()):[]};
+		});
+	}
+	getIssues(filter?: IssueFilter) {return this.read({kind:'issues',filter}).rows;}
+	getTarget(pair:Pick<PairState,'projectKey'|'ruleId'|'targetKey'>) {return this.executeRead({filter:{projectKey:pair.projectKey}},v=>v.getTarget(pair));}
+	getPairStates(filter?:IssueFilter){return this.read({kind:'pairs',filter}).rows;}
+	query(filter?:IssueFilter){return this.read({kind:'result',filter}).value;}
 
 	setRevisionResolver(resolve: (projectKey: string, ruleId: string) => string | undefined,
 		revisionsFor?: (projectKey: string) => RuleRevisionReader): void {
@@ -149,7 +163,7 @@ export class IssueStore implements vscode.Disposable {
 	fileGeneration(uri: string) { return this.freshness.fileGeneration(uri); }
 	projectGeneration(key: string) { return this.freshness.projectGeneration(key); }
 	inventoryRevision(key: string) { return this.freshness.inventoryRevision(key); }
-	bumpInventory(key: string) { this.freshness.bumpInventory(key); }
+	bumpInventory(key: string) { this.freshness.bumpInventory(key);this.observeControl(key); }
 	ruleGeneration(key: string, id: string) { return this.freshness.ruleGeneration(key, id); }
 	checkScope(key: string) { return this.freshness.checkScope(key); }
 	changedVersionUris(key: string, current: () => boolean) { return this.freshness.inputs.changedVersionUris(key, current); }
@@ -166,6 +180,7 @@ export class IssueStore implements vscode.Disposable {
 
 	private publish(reason: StoreChange['reason'], changes: Changes): void {
 		if (this.disposed) { return; }
+		for(const project of changes.projects){this.observeControl(project);}
 		const event = { reason, issueBuckets: changes.orderedBuckets(), uris: [...changes.uris],
 			projectKeys: [...changes.projects], ruleIds: [...changes.rules] };
 		if (changes.problems.size) { this.notify(this.problems, [...changes.problems]); }
@@ -191,7 +206,7 @@ export class IssueStore implements vscode.Disposable {
 	}
 
 	private coverageChanged(key: string, before: number): void {
-		if (before !== this.resultRevision(key)) { this.notify(this.readiness, key); }
+		if (before !== this.resultRevision(key)) { this.observeControl(key); this.notify(this.readiness, key); }
 	}
 
 	applySourceScope(projectKey: string, disabled: ReadonlySet<string> | undefined, knownKeys?: readonly string[]) {
@@ -357,6 +372,7 @@ export class IssueStore implements vscode.Disposable {
 		const { inputs, result, uri, gap, status, projectKey, sourceKey, kind, ruleId } = plan;
 		const changed = this.results.apply(inputs.id, result, inputs.next, changes);
 		this.freshness.apply(inputs);
+		this.observeControl(projectKey);
 		if (status !== 'cancelled') {
 			this.coverage.applyPair(projectKey, sourceKey, kind, ruleId, uri, inputs.sequence,
 				changed || (status === 'skipped' && inputs.skipChanged), gap);
@@ -745,7 +761,7 @@ export class IssueStore implements vscode.Disposable {
 					const replacement = replacements?.get(pair);
 					if (replacement) {
 						this.freshness.replace(id, skip, pair, replacement);
-						if (!skip) { this.results.replaceBasis(id, replacement); }
+						if (!skip) { this.results.replaceBasis(id, replacement);this.observeControl(replacement.ticket.projectKey); }
 						continue;
 					}
 					if (replacements?.size) { this.freshness.supersede(id, pair, skip, uri); }
@@ -896,6 +912,7 @@ export class IssueStore implements vscode.Disposable {
 		if (this.disposed) { return; }
 		this.disposed = true;
 		this.reuse.dispose();
+		this.reader.clear();
 		this.results.dispose();
 		this.freshness.dispose();
 		this.emitter.dispose();

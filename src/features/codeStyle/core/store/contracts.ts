@@ -70,7 +70,7 @@ export interface CoverageRoute {
 export const pairKey = (projectKey: string, ruleId: string, targetKey: string): string =>
 	JSON.stringify([projectKey, ruleId, targetKey]);
 
-export type BasisTicket = Omit<CommitTicket, 'inputProof' | 'projections' | 'cancellation' | 'runId' | 'sequence' | 'project'> & { project: ProjectRef };
+export type BasisTicket = Omit<CommitTicket, 'inputProof' | 'projections' | 'cancellation' | 'runId' | 'sequence' | 'project'> & { readonly project: ProjectRef };
 
 export interface PairUris {
 	readonly target: string;
