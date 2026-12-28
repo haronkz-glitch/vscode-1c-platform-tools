@@ -175,7 +175,12 @@ suite('Code Style: db-object-ref-non-ref-type', () => {
 		const publisher = new CodeStyleProblemsPublisher(testEnv.store);
 		const workspace = vscode.workspace as { getConfiguration: typeof vscode.workspace.getConfiguration };
 		const previous = workspace.getConfiguration;
-		const overrides: Record<string, unknown> = { 'codeStyle.rules': { [rule.id]: { severity: 'error' } } };
+		const overrides: Record<string, unknown> = {
+			'codeStyle.enabled': true,
+			'codeStyle.categories': { performance: true },
+			'codeStyle.projectRules': {},
+			'codeStyle.rules': { [rule.id]: { severity: 'error' } },
+		};
 		workspace.getConfiguration = (section, scope) => {
 			const original = previous(section, scope);
 			return section === '1c-platform-tools'
@@ -211,7 +216,8 @@ suite('Code Style: db-object-ref-non-ref-type', () => {
 			};
 			const owner = target(file);
 			const { current, pairs } = await run(owner);
-			assert.equal(reads, 1);
+			assert.equal(reads, 1, JSON.stringify({ pairs, enabled: current.enabled, categories: current.categories,
+				rules: [current.rules[anyRef.id], current.rules[rule.id]] }));
 			assert.deepEqual(pairs.map(pair => [pair.ruleId, pair.status]), [[anyRef.id, 'completed'], [rule.id, 'completed']]);
 			const collision = pairs.flatMap(pair => pair.issues).filter(issue => issue.anchor === 'attributes["основание"].type');
 			assert.equal(collision.length, 2);

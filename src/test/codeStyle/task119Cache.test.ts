@@ -10,9 +10,10 @@ import type { CommonModuleFlags } from '../../features/codeStyle/analysis/bsl/ty
 import { descriptor, flags, clientFlags } from './task119Fixtures';
 import { effective } from './helpers';
 
-const once = (source:string, needle:string, inject:string) => {
-	assert.equal(source.split(needle).length,2,needle);
-	return source.replace(needle,needle+inject);
+const once = (source:string, needle:string | RegExp, inject:string) => {
+	const pattern = typeof needle === 'string' ? needle : new RegExp(needle.source, 'g');
+	assert.equal(source.split(pattern).length,2,String(needle));
+	return source.replace(pattern, match => match+inject);
 };
 
 suite('Task 119: физический Compute cache B5',()=>{
@@ -25,9 +26,9 @@ suite('Task 119: физический Compute cache B5',()=>{
 		// The cancelled attempt flips the actual task cancellation flag inside index construction.
 		const testSource=once(once(once(once(source,'function analyzeBsl(source, cancellation) {',
 			'Atomics.add(probeCounts,source.uri.endsWith("/Tool/Ext/Module.bsl")?0:3,1);'),
-			'function commonMethodSnapshot(analysis, check) {',
+			/function commonMethodSnapshot\(analysis, check\d*\) \{/,
 			'if(analysis.model?.uri.endsWith("/Tool/Ext/Module.bsl")){Atomics.add(probeCounts,1,1); if(Atomics.exchange(probeCounts,2,0)) Atomics.store(activeFlags(),0,1);}'),
-			'function indexModel(model, check) {','if(!model.uri.endsWith("/Tool/Ext/Module.bsl")) Atomics.add(probeCounts,4,1);'),
+			/function indexModel\(model, check\d*\) \{/,'if(!model.uri.endsWith("/Tool/Ext/Module.bsl")) Atomics.add(probeCounts,4,1);'),
 			'function methodScope(m, ix, signatureOnly = false) {','if(m.name.text==="Run") Atomics.add(probeCounts,5,1);');
 		const counts=new Int32Array(new SharedArrayBuffer(24));
 		const identity={generation:1,workerInstanceId:1};
