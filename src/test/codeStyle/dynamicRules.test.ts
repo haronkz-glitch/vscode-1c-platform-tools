@@ -41,6 +41,7 @@ import type { RuleCheckResult } from '../../features/codeStyle/contracts/diagnos
 import { ActionRegistry } from '../../features/codeStyle/actions/registry';
 import { ActionDispatcher } from '../../features/codeStyle/actions/dispatcher';
 import { registerActions } from '../../features/codeStyle/actions/registerActions';
+import * as issueCursor from '../../features/codeStyle/actions/issueCursor';
 import * as issuesOperations from '../../features/codeStyle/actions/issuesOperations';
 import { SourceRegistry } from '../../features/codeStyle/sources/sourceRegistry';
 import { BslSourceProvider, fileFingerprint } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -176,7 +177,7 @@ suite('Code Style: динамическое управление правила�
 		});
 		({ CodeStyleService: Service } = await loadSubject<{ CodeStyleService: typeof CodeStyleService }>('service.ts', {
 			'node:crypto': { randomBytes, randomUUID }, './core/identity': identity,
-			'./workers/storeClient': { StoreClient }, './actions/issuesOperations': issuesOperations,
+			'./workers/storeClient': { StoreClient }, './actions/issuesOperations': issuesOperations, './actions/issueCursor': issueCursor,
 			'./core/settingsSelection': settingsSelection, './core/issueReadState': issueReadState, './core/resultsReadiness': resultsReadiness,
 			'./core/checkModeProjects': { CheckModeProjects }, './git/gitStatus': { GitStatusProvider },
 			'./workers/workerPool': { WorkerPool },
@@ -284,7 +285,8 @@ suite('Code Style: динамическое управление правила�
 	});
 
 	test('066 R4: обе операции MCP продолжают только актуальные страницы с контекстом цели', async () => {
-		await open(rule(id));
+		const neighbor = 'dynamic-z';
+		await open(rule(id), rule(neighbor));
 		const scan = await service.scanProject(a.root);
 		assert.equal(scan.status, 'completed', JSON.stringify(scan.errors));
 		const key = a.project.key;
@@ -340,18 +342,35 @@ suite('Code Style: динамическое управление правила�
 			issues[0] = { ...issues[0], location: { ...location, range: { ...location.range, start: { character: 0, line: 0 } } } };
 		});
 		assert.deepEqual(Object.keys(store.getIssues()[0].location.range.start), ['character', 'line']);
-		const saved = store['results']['pairs'].values().next().value!.issues;
+		const recordId = IssueStore.pairId(key, id, a.target.targetKey);
+		const saved = store['results']['pairs'].get(recordId)!.issues;
 		const set = mock.method(service['publisher']!['collection'], 'set');
 		try {
 			for (const next of [{ name: 'Second' }, { name: 'Second', objectType: 'Catalog' },
 				{ name: 'Second', objectType: 'Catalog', objectBelonging: 'Adopted' }, { name: 'Second' }, undefined]) {
 				await repeat(true, () => { metadata = next; });
-				assert.equal(store['results']['pairs'].values().next().value!.issues, saved);
+				assert.equal(store['results']['pairs'].get(recordId)!.issues, saved);
 				assert.equal(set.mock.callCount(), 0);
 			}
 			await repeat(true, () => { issues[1] = { ...issues[1], message: 'Другой текст' }; });
 			assert.equal(set.mock.callCount(), 1);
 		} finally { set.mock.restore(); }
+
+		// The target in MCP belongs to the first admitted basis even when that issue
+		// was excluded by the request. Selecting only a later rule must not change that context.
+		metadata = { name: 'Principal' };
+		await commit();
+		const second = withFacts({ ...base, sequence: ++sequence, ruleId: neighbor,
+			ruleDefinitionRevision: scan.ruleDefinitionRevisions![neighbor], settingsRevision: scan.ruleRevisions![neighbor],
+			target: { ...base.target, name: 'Secondary' } });
+		assert.ok(await store.commit(second, [a.issue('third', neighbor)]));
+		for (const request of [{ action: 'listIssues', detail: 'full', filters: { ruleIds: [neighbor] } },
+			{ action: 'getIssueDetails', issueIds: ['third'] }]) {
+			const answer = await service.dispatch(request.action, request, a.root, 'codeStyle_getIssues');
+			assert.equal(answer.success, true, JSON.stringify(answer.error));
+			const { items } = answer.data as { items: { issueId: string; metadata?: object }[] };
+			assert.deepEqual(items.map(item => [item.issueId, item.metadata]), [['third', { name: 'Principal' }]]);
+		}
 	});
 
 	test('066 R3/R4: пропуск и изменение покрытия будят читателя без повторной публикации', async () => {

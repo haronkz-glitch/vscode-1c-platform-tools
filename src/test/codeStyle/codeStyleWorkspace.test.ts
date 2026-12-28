@@ -5,6 +5,9 @@ import * as vscode from 'vscode';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
+import { observePageCosts, pageCost, pageCosts, pageCounters } from './mcpPageCounters';
 import { createRequire } from 'node:module';
 import { mock } from 'node:test';
 import { CodeStyleService } from '../../features/codeStyle/service';
@@ -49,6 +52,7 @@ import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/t
 import { deferred, effective, environment, finishCleanups, rule, token, readClientFlags, within } from './helpers';
 import { changeTestFolders, globalSettings, setTestFolders } from './workspaceFixture';
 import { withWorkspaceImport } from './workspaceImportFixture';
+import { verifyStoreProfiles } from './storeProfiles127';
 import { queryLiteral, rangeText } from './queryNameFixture';
 import { observeBsl, saveAndObserveBsl, verifyBslBatchOperations } from './bslBatchOperations';
 import { fixtureGitProvider, git, initGit, task20Project } from './task20Fixtures';
@@ -418,11 +422,16 @@ suite('Code Style: интеграция в рабочей области VS Code
 		let service: CodeStyleService | undefined;
 		let loader: UserRuleLoader | undefined;
 		let tree: IssuesTreeProvider | undefined;
+		const counts = pageCounters();
+		const previousCounts = getEnvironmentData('code-style-page-counts');
 		try {
 			await cfg.update(key, false, vscode.ConfigurationTarget.Global);
 			await fs.writeFile(file.fsPath, program, { flag: 'wx' });
 			await listCandidates();
-			const current = service = new CodeStyleService(context, undefined, true);
+			setEnvironmentData('code-style-page-counts', counts.buffer);
+			const measuredPool = new WorkerPool(path.join(__dirname, 'mcpPageStore.node.js'), undefined, undefined,
+				vscode.Uri.joinPath(context.extensionUri, 'out', 'codeStyle', 'dispatcher.js').fsPath);
+			const current = service = new CodeStyleService(context, measuredPool, true);
 			await current['events']['projects'].ready;
 			current['events'].knownProject(projectKey)?.watchers?.dispose();
 			await observeBsl(current, file, true);
@@ -459,7 +468,18 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.ok(nextCursor);
 			assert.equal((await page(nextCursor, 'full')).error?.code, 'cursorMismatch');
 			assert.equal((await page('malformed')).error?.code, 'invalidCursor');
+			const fullBefore = Atomics.load(counts, pageCost.controlIssue);
+			const pairBefore = Atomics.load(counts, pageCost.controlPair);
 			assert.equal((await issues()).length, 2);
+			assert.ok(Atomics.load(counts, pageCost.controlIssue) >= fullBefore + 2, 'Счётчик видит выдачу полных замечаний');
+			assert.ok(Atomics.load(counts, pageCost.controlPair) > pairBefore, 'Счётчик видит выдачу полных пар');
+			assert.deepEqual(pageCosts(counts), { page: 1, coverage: 1, revision: 1, other: 0, fullIssue: 0, fullPair: 0,
+				issueOrder: 1, pairOrder: 1, messages: 1 });
+			const continuation = await page(nextCursor);
+			assert.equal(continuation.success, true);
+			assert.equal((continuation.data as { items: unknown[] }).items.length, 1);
+			assert.deepEqual(pageCosts(counts), { page: 2, coverage: 2, revision: 2, other: 0, fullIssue: 0, fullPair: 0,
+				issueOrder: 1, pairOrder: 1, messages: 2 }, 'Продолжение не разворачивает и не перебирает весь набор');
 			await waitForDiagnostics(2);
 			const panel = tree = new IssuesTreeProvider(current, context.extensionUri, 'severity');
 			await waitForTree(panel, () => panel.total, total => total > 0 && total === initial.issues);
@@ -503,6 +523,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.equal((await page(nextCursor)).error?.code, 'staleCursor');
 			assert.equal((await page()).error?.code, 'resultsUnavailable');
 		} finally {
+			setEnvironmentData('code-style-page-counts', previousCounts);
 			tree?.dispose();
 			await loader?.dispose();
 			await service?.dispose();
@@ -1083,10 +1104,26 @@ suite('Code Style: интеграция в рабочей области VS Code
 				const page = (cursor?: string) => service!.dispatch('listIssues', {
 					action: 'listIssues', detail: 'full', filters: { ruleIds: ids }, limit: 1, ...(cursor && { cursor }),
 				}, root);
-				const first = await page();
-				assert.equal(first.success, true, JSON.stringify(first.error));
-				const { nextCursor } = first.data as { nextCursor: string };
-				assert.ok(nextCursor);
+				const counts = pageCounters();
+				const phase = new AsyncLocalStorage<boolean>();
+				const restoreCounts = observePageCosts(counts, () => phase.getStore() === true);
+				let nextCursor: string;
+				try {
+					const control = await service.getIssues({ projectKey: key }, { includeScans: false });
+					assert.equal(control.issues.length, 2);
+					assert.ok(counts[pageCost.controlIssue] >= 2);
+					assert.ok(control.pairStates.length > 0 && counts[pageCost.controlPair] >= control.pairStates.length);
+					const first = await phase.run(true, () => page());
+					assert.equal(first.success, true, JSON.stringify(first.error));
+					nextCursor = (first.data as { nextCursor: string }).nextCursor;
+					assert.ok(nextCursor);
+					const second = await phase.run(true, () => page(nextCursor));
+					assert.equal(second.success, true);
+					assert.equal((second.data as { items: unknown[] }).items.length, 1);
+					// Local readiness does a final isCurrent check after each projection.
+					assert.deepEqual(pageCosts(counts), { page: 2, coverage: 4, revision: 4, other: 0, fullIssue: 0, fullPair: 0,
+						issueOrder: 1, pairOrder: 1, messages: 2 });
+				} finally { restoreCounts(); }
 				tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
 				const panel = () => tree!.getChildren().flatMap(group => tree!.getChildren(group))
 					.flatMap(rule => tree!.getChildren(rule)).flatMap(file => childrenOfKind(tree!, 'issue', file)).map(node => node.issue);
@@ -1576,6 +1613,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 	if (encodingWorkspace && vscode.workspace.workspaceFile?.fsPath === vscode.Uri.file(encodingWorkspace).fsPath) {
 		test('Fallback Worker использует кодировку папки исходного BSL-файла', verifyFolderEncodings);
 	}
+
+	test('#127: независимое правило API 3 и постраничный клиент Store', () => verifyStoreProfiles(folderUri('standalone')));
 
 	test('#126: два независимых скрипта BSL и SDBL в одном проходе Worker', async () => {
 		const folder = folderUri('standalone');

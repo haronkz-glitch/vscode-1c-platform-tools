@@ -30,7 +30,7 @@ import { sourceRoots } from '../../features/codeStyle/sources/project/sourcePath
 import type { ExecuteTarget, KnownBatchResult, KnownReadValue, SourceValue, WorkerResult } from '../../features/codeStyle/core/requests/targetData';
 import type { HostMessage, WorkerMessage } from '../../features/codeStyle/workers/workerProtocol';
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
-import type { StoreChange } from '../../features/codeStyle/core/types';
+import type { ScanResult, StoreChange } from '../../features/codeStyle/core/types';
 import type { CommitTicket } from '../../features/codeStyle/core/store/contracts';
 import { RULE_CONTEXT_METHODS } from '../../features/codeStyle/contracts/rule';
 import { PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
@@ -155,18 +155,25 @@ function storeHarness(t: TestContext) {
 		send({ type: 'read', id, key: projectKey, method, args: [{ projectKey, status: 'current' }] });
 		return receive(msg => msg.type === 'response' && msg.id === id);
 	};
-	return { storeGeneration, local, inStorage, receive, send, wire, read, nextRequest };
+	const openRun = async (project = task.project, runId = task.runId, sequence = 1) => {
+		const id = nextRequest(), key = project.key;
+		send({ type: 'openRun', id, key, open: { project, projectKey: key, runId, sequence,
+			projectGeneration: local.projectGeneration(key), checkScopeRevision: local.checkScope(key).revision,
+			sourceScopeRevision: local.sourceScope.snapshot(key).revision } });
+		assert.equal((await receive(msg => msg.type === 'response' && msg.id === id)).error, undefined);
+	};
+	return { storeGeneration, local, inStorage, receive, send, wire, read, nextRequest, openRun };
 }
 
 function storeTicket(ticket: CommitTicket, index: number): Register['tickets'][number] {
 	// eslint-disable-next-line @typescript-eslint/no-unused-vars -- The Store wire ticket omits Host-only fields.
-	const { cancellation, inputProof, ...facts } = ticket;
+	const { cancellation, inputProof, project, target, ...facts } = ticket;
 	return { ...facts, index };
 }
 
 test('#94 A2/A3: Store ждёт факты по разным портам и скрывает устаревший результат до применения ревизии',
 	{ timeout: 15_000 }, async t => {
-	const { storeGeneration, local, inStorage, receive, send, wire, read, nextRequest } = storeHarness(t);
+	const { storeGeneration, local, inStorage, receive, send, wire, read, nextRequest, openRun } = storeHarness(t);
 	const compute = wire(1), data = wire('data'), dispatcher = wire('dispatcher');
 	const terminals: number[] = [];
 	dispatcher.port.on('message', ({ type, operationId }) => { if (type === 'terminal') { terminals.push(operationId); } });
@@ -176,27 +183,30 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	local.setRuleRevisions(key, revisions);
 	send({ type: 'initial', directories: [], facts: local['freshness'].exportFacts() });
 	await receive(msg => msg.type === 'ready');
-	const clock = new Int32Array(new SharedArrayBuffer(4));
+	const clock = new Int32Array(new SharedArrayBuffer(12));
 	const fact = (method: StoreUpdate, ...args: unknown[]) =>
 		send({ type: 'fact', key, method, args, clock, revision: Atomics.load(clock, 0) });
 	send({ type: 'fact', key: '', method: 'registry', args: [1, new Map([ref, neighbor].map(rule => [rule.id, rule.definitionRevision]))] });
 	fact('setRuleRevisions', key, revisions);
+	await openRun();
+	let posted = 0;
 	const assignment = { generation: 1, workerInstanceId: 1 };
-	function operation(operationId: number, sourceVersion: string) {
-		const { project, runId, target, targetUri, rules } = task;
+	function operation(operationId: number, sourceVersion: string, project = task.project, runId = task.runId) {
+		const { targetUri, rules } = task, key = project.key;
+		const target = { ...task.target, projectKey: key };
 		const ticket = local.ticket({
-			project, runId, target, projectKey: key, sequence: operationId, ruleId: ref.id, ruleDefinitionRevision: ref.definitionRevision,
+			project, runId, target, projectKey: key, sequence: 1, ruleId: ref.id, ruleDefinitionRevision: ref.definitionRevision,
 			area: settings.area, category: settings.category, severity: settings.severity,
 			settingsRevision: settings.revision, cancellation: never, sourceVersion, dependencies: [],
 		});
-		const registration: Register = { type: 'register', operationId, storeGeneration,
-			task: { project, runId, target, targetUri, rules, sourceVersion },
-			tickets: [storeTicket(ticket, 1)], local: [], flags: new SharedArrayBuffer(8), prefetched: [],
+		const registration: Register = { type: 'register', registration: ++posted, operationId, storeGeneration,
+			task: { runId, target, targetUri, rules, sourceVersion },
+			tickets: [storeTicket(ticket, 1)], local: [], flags: new SharedArrayBuffer(12), prefetched: [],
 			inputs: { targetUri: canonicalFileUri(targetUri), ready: true, files: new Map([
 				[canonicalFileUri(targetUri), { value: sourceVersion, generation: local.fileGeneration(targetUri) }],
 			]) },
 		};
-		const identity = { ...assignment, taskId: operationId };
+		const identity = { ...assignment, taskId: Math.abs(operationId) };
 		const scope = { operationId, storeGeneration, runId, projectKey: key, targetKey: target.targetKey };
 		const assigned: Assigned = { type: 'assigned', ...identity, ...scope, rules: [allowed(ref)] };
 		const pair: Packet['pairs'][number] = {
@@ -269,13 +279,67 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	assert.deepEqual((await visible()).map(issue => issue.message), ['11']);
 	assert.deepEqual(inStorage.filter(msg => msg.type === 'settled').map(msg => msg.operationId), [1, 2, 3, 4]);
 
+	// A second scan replaces a held basis with identical public issues. No Host input clock has changed.
+	const planRun = 'settings-proof', replacementRun = 'overlap';
+	fact('setRuleRevisions', key, revisions, true, { [ref.id]: { enabled: true, reusable: true, semanticRevision: 'same' } });
+	await openRun(task.project, planRun); await openRun(task.project, replacementRun);
+	const commandId = nextRequest();
+	send({ type: 'planCommand', id: commandId, key, method: 'selectMissingBatch', runId: planRun,
+		payload: [{ target: { ...task.target, sourceVersion: '11' }, ruleIds: [ref.id], observable: true }] });
+	const decision = await receive(m => m.type === 'response' && m.id === commandId);
+	assert.equal(decision.error, undefined);
+	const held = decision.value as { result: string[][]; proof: number };
+	assert.deepEqual(held.result, [[]]);
+	const hostVersion = Atomics.load(clock, 0);
+	const late = operation(-33, '11', task.project, replacementRun);
+	await data.pass(late.receipt);
+	send(late.registration);
+	await compute.pass(late.packet);
+	await dispatcher.pass(late.assigned);
+	assert.equal((await settled(-33)).error, undefined);
+	assert.equal(Atomics.load(clock, 0), hostVersion);
+	assert.notEqual(Atomics.load(clock, 2), held.proof);
+	const verifyId = nextRequest();
+	send({ type: 'verifyPlan', runId: planRun, key, id: verifyId });
+	const checked = await receive(m => m.type === 'response' && m.id === verifyId);
+	assert.deepEqual(checked.value, { valid: false, proof: Atomics.load(clock, 2) });
+	send({ type: 'closeRun', runId: planRun });
+	// Exercise the old 4096-entry eviction, not merely an immediate duplicate. No module or rule is executed.
+	const fillers = 4097;
+	const stopped = new Int32Array(new SharedArrayBuffer(12)); stopped.fill(1);
+	const filler = operation(10_000, '11').registration;
+	const hole = operation(-7, '11');
+	for (let i = 0; i < fillers; i++) {
+		send({ ...filler, operationId: 10_000 + i, registration: ++posted, task: { ...filler.task, rules: [] }, flags: stopped.buffer });
+	}
+	assert.equal((await settled(10_000 + fillers - 1)).error, undefined);
+	await compute.pass(hole.packet);
+	for (const done of [first, late]) {
+		await compute.pass(done.packet); await data.pass(done.receipt); await dispatcher.pass(done.assigned);
+		send({ ...done.registration, registration: ++posted });
+	}
+	await visible();
+	await dispatcher.pass(hole.assigned);
+	send({ ...hole.registration, registration: ++posted });
+	await data.pass(hole.receipt);
+	assert.equal((await settled(-7)).error, undefined);
+	// Dispatcher messages use another port; await its FIFO barrier before asserting the counts.
+	await dispatcher.pass(hole.assigned);
+	assert.deepEqual(terminals.filter(id => id < 10_000), [1, 2, 3, 4, -33, -7]);
+	assert.equal(terminals.length, fillers + 6);
+	send({ type: 'closeRun', runId: replacementRun });
+	send({ ...late.registration, registration: ++posted });
+	await data.pass(late.receipt); await compute.pass(late.packet); await dispatcher.pass(late.assigned);
+	await visible();
+	assert.equal(terminals.length, fillers + 6);
+	assert.deepEqual(inStorage.filter(msg => msg.type === 'settled').map(msg => msg.operationId), terminals);
 	for (const [operationId, sourceKind] of [[5, 'metadata'], [6, 'bsl']] as const) {
 		const mixed = operation(operationId, '11');
 		const target = { ...mixed.registration.task.target, sourceKind, targetKey: sourceKind + '-target' };
 		mixed.registration.task = { ...mixed.registration.task, rules: [ref, neighbor], target };
 		const [ticket] = mixed.registration.tickets;
-		mixed.registration.tickets = [{ ...ticket, target }, { ...ticket, target, index: 2, ruleId: neighbor.id }];
-		mixed.registration.flags = new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT);
+		mixed.registration.tickets = [ticket, { ...ticket, index: 2, ruleId: neighbor.id }];
+		mixed.registration.flags = new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT);
 		const [firstPair] = mixed.packet.pairs;
 		const otherPair = {
 			...firstPair, ruleId: neighbor.id,
@@ -293,7 +357,7 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 			] } });
 		} else {
 			await data.pass({ ...mixed.receipt.receipt.assignment!, operationId, storeGeneration,
-				type: 'failedReceipt', error: dataError } satisfies FailedReceipt);
+				type: 'failedReceipt', runId: task.runId, error: dataError } satisfies FailedReceipt);
 		}
 		assert.equal((await settled(operationId)).error, undefined);
 		const messages = (await visible()).map(issue => issue.message);
@@ -302,6 +366,63 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 		assert.deepEqual(states.filter(state => state.targetKey === target.targetKey)
 			.map(state => [state.ruleId, state.status]).sort(), [[neighbor.id, 'completed'], [ref.id, 'error']]);
 	}
+	// One URI can belong to two projects. An unscoped read must wait for B even while a scoped A read succeeds.
+	const projectB = { ...task.project, key: 'other-project' }, runB = 'other-run';
+	const otherClock = new Int32Array(new SharedArrayBuffer(8));
+	local.setRuleRevisions(projectB.key, revisions);
+	const otherFact = (method: StoreUpdate, ...args: unknown[]) => send({ type: 'fact', key: projectB.key, method, args,
+		clock: otherClock, revision: Atomics.load(otherClock, 0) });
+	otherFact('setRuleRevisions', projectB.key, revisions);
+	await openRun(projectB, runB);
+	const other = operation(7, '11', projectB, runB);
+	send(other.registration); await data.pass(other.receipt); await dispatcher.pass(other.assigned); await compute.pass(other.packet);
+	assert.equal((await settled(7)).error, undefined);
+	const globalIssues = () => {
+		const id = nextRequest(); send({ type: 'read', id, key: '', wait: true, method: 'getIssues', args: [{ uri }] }); return id;
+	};
+	const projects = async (id: number) => {
+		const result = await receive(msg => msg.type === 'response' && msg.id === id);
+		assert.equal(result.error, undefined);
+		return new Set((result.value as { projectKey: string }[]).map(row => row.projectKey));
+	};
+	assert.deepEqual(await projects(globalIssues()), new Set([key, projectB.key]));
+	Atomics.add(otherClock, 0, 1);
+	const waiting = globalIssues();
+	await visible();
+	assert.ok(!inStorage.some(msg => msg.id === waiting && msg.type === 'response'));
+	otherFact('applySourceScope', projectB.key, new Set([task.target.sourceKey]));
+	assert.deepEqual(await projects(waiting), new Set([key]));
+
+	// Host receives one full answer. Ordered transformations and confirmation send only the final id and small headers.
+	const fenceId = nextRequest(), requested = { mode: 'full', projectRoot: task.project.root } as const;
+	send({ type: 'fence', id: fenceId, key, runId: task.runId, sequence: 1, input: {
+		scan: { projectKey: key, runId: task.runId, requested, registryRevision: 1,
+			ruleDefinitionRevisions: { [ref.id]: ref.definitionRevision, [neighbor.id]: neighbor.definitionRevision },
+			checkScopeRevision: 0, sourceScopeRevision: 0, inventoryEpoch: 0,
+			inventorySources: [task.target.sourceKey], inventoryTargetCount: 3, pairs: [], errors: [] },
+		included: new Set([task.target.targetKey, 'metadata-target', 'bsl-target']), retain: new Map(), coverage: [], reconcile: [],
+		outcome: { cancelled: false, enumerateComplete: true, inventoryCurrent: true, missing: 0, unsupported: false, inventoryCount: 3 }
+	} });
+	const draft = await receive(msg => msg.type === 'response' && msg.id === fenceId);
+	assert.equal(draft.error, undefined);
+	const { scan, finalId } = draft.value as { scan: ScanResult; finalId: number };
+	assert.ok(scan.pairs.some(p => p.ruleId === neighbor.id));
+	send({ type: 'fact', key: '', method: 'registry', args: [2, new Map([[ref.id, ref.definitionRevision]])] });
+	send({ type: 'transformFinal', key, runId: task.runId, finalId, patch: { status: scan.status, complete: scan.complete } });
+	const selected = scan.pairs.filter(p => p.ruleId === ref.id);
+	const end = { status: 'cancelled', complete: false, inventoryCurrent: false, inventoryTargetCount: 9,
+		requested: { ...requested, mode: 'partial', files: [uri] } } as const;
+	send({ type: 'fact', key, method: 'confirmFinal', args: [task.runId, finalId, end] });
+	send({ type: 'fact', key, method: 'confirmFinal', args: [task.runId, finalId, { ...end, inventoryTargetCount: 999 }] });
+	const id = nextRequest(); send({ type: 'view', id, key, query: { kind: 'scans', filter: { projectKey: key } } });
+	const answer = await receive(msg => msg.type === 'response' && msg.id === id);
+	assert.equal(answer.error, undefined);
+	const rows = (answer.value as { rows: ScanResult[] }).rows;
+	assert.equal(rows.length, 1);
+	// History has the documented JSON semantics (undefined optional keys are absent).
+	assert.deepEqual(rows[0], JSON.parse(JSON.stringify({ ...scan, ...end, pairs: selected,
+		actualTargets: [...new Set(selected.map(p => p.targetKey))].sort(), issues: selected.reduce((n, p) => n + p.issues, 0),
+		errors: scan.errors.filter(error => !error.ruleId || error.ruleId === ref.id) })));
 	});
 
 for (const { payloadFirst, kind } of [
@@ -401,7 +522,7 @@ for (const { payloadFirst, kind } of [
 }
 
 test('#125: Store однократно публикует актуальную форму при позднем ответе прежнего назначения', { timeout: 10_000 }, async t => {
-	const { storeGeneration, local, inStorage, receive, send, wire, read } = storeHarness(t);
+	const { storeGeneration, local, inStorage, receive, send, wire, read, openRun } = storeHarness(t);
 	const identity = { generation: 1, workerInstanceId: 1 };
 	const data = new MessageChannel();
 	const worker = new Worker(workerEntry, { workerData: { ...identity, dataPort: data.port2 }, transferList: [data.port2] });
@@ -429,20 +550,22 @@ test('#125: Store однократно публикует актуальную �
 	assert.equal((await nextHostMessage()).type, 'ready');
 	worker.postMessage({ type: 'installStore', storeGeneration, port: forwarded.port2 }, [forwarded.port2]);
 	await receive(msg => msg.type === 'connected' && msg.peer === identity.workerInstanceId);
+	await openRun(input.project, input.runId);
 	const inputs = { targetUri: canonicalFileUri(uri), ready: true, files: new Map([
 		[canonicalFileUri(uri), { value: input.sourceVersion, generation: local.fileGeneration(uri) }],
 	]) };
 	async function start(operationId: number) {
 		const assignment = { ...identity, taskId: operationId };
-		const flags = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
+		const flags = new Int32Array(new SharedArrayBuffer(3 * Int32Array.BYTES_PER_ELEMENT));
 		const ticket = local.ticket({
-			project: input.project, runId: input.runId, target, projectKey: key, sequence: operationId,
+			project: input.project, runId: input.runId, target, projectKey: key, sequence: 1,
 			ruleId: rule.id, ruleDefinitionRevision: rule.definitionRevision, area: rule.settings.area, category: rule.settings.category,
 			severity: rule.settings.severity, settingsRevision: rule.settings.revision, cancellation: never,
 			sourceVersion: input.sourceVersion, dependencies: [],
 		});
 		const scope = { operationId, storeGeneration, runId: input.runId, projectKey: key, targetKey: target.targetKey };
-		const registration: Register = { ...scope, type: 'register', task: input, tickets: [storeTicket(ticket, 1)],
+		const registration: Register = { ...scope, type: 'register', registration: operationId, task: { target, runId: input.runId,
+			targetUri: input.targetUri, rules: input.rules, sourceVersion: input.sourceVersion }, tickets: [storeTicket(ticket, 1)],
 			local: [], flags: flags.buffer as SharedArrayBuffer, inputs, prefetched: [] };
 		send(registration);
 		await dispatcher.pass({ ...scope, ...assignment, type: 'assigned', rules: [allowed(rule)] } satisfies Assigned);
@@ -495,7 +618,7 @@ test('#125: Store однократно публикует актуальную �
 	const related = await moduleRead;
 	assert.equal(related.type, 'sourceRequest');
 	assert.deepEqual(related.request, { kind: 'readRelated', uri });
-	send({ ...second.assignment, type: 'hostFact', operationId: 2, requestId: related.requestId, ruleId: rule.id,
+	send({ ...second.assignment, type: 'hostFact', runId: input.runId, operationId: 2, requestId: related.requestId, ruleId: rule.id,
 		kind: related.request.kind, ok: true, inputs, related: { requested: [{ uri, generation: local.fileGeneration(uri) }], missing: [] } });
 	const done = Promise.all([nextResult(), nextDataMessage()]);
 	worker.postMessage({ ...second.assignment, type: 'sourceResponse', requestId: related.requestId,

@@ -275,6 +275,11 @@ suite('Code Style: URI-контекст хранилища', () => {
 				assert.equal(e.store.getIssues({ uri: primary }).length, count);
 				assert.equal(e.store.getPairStates({ uri: related }).length, 1);
 				assert.deepEqual(canonicalizations(), [primary, related]);
+				const byRelated={projectKey:e.project.key,uri:related,status:'current'} as const;
+				const states=e.store.read({kind:'pairs',filter:byRelated,fields:['ruleId'],include:{target:true}});
+				assert.deepEqual(states.rows.map(r=>[r.ruleId,r.target.uri]),[[ticket.ruleId,ticket.target.uri]]);
+				assert.equal(e.store.read({kind:'issues',filter:byRelated,at:states.stamp}).total,0);
+				assert.equal(e.store.read({kind:'pairs',filter:{...byRelated,projectKey:'other-project'}}).total,0);
 				parse.mock.resetCalls();
 				const query = e.store.query({ uri: primary });
 				assert.equal(query.issues.length, count);

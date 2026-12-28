@@ -351,11 +351,22 @@ suite('Code Style: хранилище', () => {
 	test('Непроверенная пара видна отдельно от замечания, полное чтение снимает причину', async () => {
 		const { project, store, target } = e;
 		const issue = e.issue();
-		const previous = { ...e.issue('previous'), anchor: 'unverified' };
+		const previous = { ...e.issue('previous'), anchor: 'unverified',profileId:'q',profileLabel:'',
+			propertyDifferences:[{propertyKey:'unverified',message:'Q',actual:false,expected:''}] };
 		const reason = { code: 'partial-source', reason: 'Источник не подтвердил остаток.', propertyKeys: ['unverified'] };
 		const filter = { projectKey: project.key, targetKey: target.targetKey, ruleId: 'test-a' };
 		assert.ok(await store.commit(await e.ticket(), [issue, previous]));
-		assert.ok(await store.commit(await e.ticket(2), [issue], undefined, undefined, [reason]));
+		const narrow=store.read({kind:'issues',filter,fields:['id','profileId'],page:{limit:1}});
+		assert.equal(narrow.total,2);assert.equal(narrow.rows.length,1);assert.ok(narrow.next);
+		const second=store.read({kind:'issues',filter,fields:['id','profileId'],page:{limit:1,after:narrow.next}});
+		assert.deepEqual([narrow.rows[0].id,second.rows[0].id].sort(),[issue.id,previous.id].sort());
+		assert.equal(second.next,undefined);assert.equal('message' in second.rows[0],false);
+		const leaked=store.executeRead({filter},view=>view.issueRows(filter)[0]);
+		assert.throws(()=>leaked.full(),/закрыто/);
+		assert.ok(await store.commit(await e.ticket(2), [issue], ['verified'], ['unverified'], [reason]));
+		assert.throws(()=>store.read({kind:'issues',filter,at:narrow.stamp}),/устарела/);
+		const stale=store.read({kind:'issues',filter:{...filter,status:'stale'},fields:['id','profileId','profileLabel','propertyDifferences']});
+		assert.deepEqual(stale.rows,[{id:previous.id,profileId:'q',profileLabel:'',propertyDifferences:previous.propertyDifferences}]);
 		const state = store.query({ ...filter, status: 'current' });
 		assert.equal(state.complete, false);
 		assert.deepEqual(state.issues.map(item => item.id), [issue.id]);
@@ -503,13 +514,23 @@ suite('Code Style: хранилище', () => {
 				status: i === 1 ? 'queued' : i === 2 ? 'running' : 'completed',
 				complete: i > 2, actualTargets: [], issues: 0, errors: [], pairs: [] });
 		}
-		assert.strictEqual(store['results']['scans'].size, 100);
-		assert.ok(!store['results']['scans'].has('scan-3'));
+		const retained=[...store['results']['scans'].values()].map(scan=>scan.runId);
+		assert.strictEqual(retained.length,100);
+		assert.ok(!retained.includes('scan-3'));
 		assert.deepStrictEqual(store.query().scans.map(scan => scan.runId), ['scan-101', 'scan-2', 'scan-1']);
+		const filter={projectKey:project.key};
+		const stamp=store.read({kind:'scans',filter,fields:['runId']}).stamp;
+		const other={runId:'foreign-1',projectKey:'other',requested:{mode:'full' as const,projectRoot:'other'},
+			status:'completed' as const,complete:true,actualTargets:[],issues:0,errors:[],pairs:[]};
+		assert.ok(store.recordScan(other)); // Limit reached: eviction is visible to A even though B wrote.
+		assert.throws(()=>store.read({kind:'scans',filter,at:stamp}),/устарела/);
+		const latest=store.read({kind:'scans',filter,fields:['runId']});
+		assert.ok(store.recordScan({...other,issues:1})); // Same B run, no eviction.
+		assert.deepEqual(store.read({kind:'scans',filter,fields:['runId'],at:latest.stamp}).rows,latest.rows);
 		store.invalidateProject(project.key);
 		assert.strictEqual(store.query().scans[0].status, 'stale');
 		store.applyCheckScope(project.key, { mode: 'changes' });
-		assert.deepStrictEqual(store.query().scans, []);
+		assert.deepStrictEqual(store.query({projectKey:project.key}).scans, []);
 	});
 	test('042-09-0003: повторная запись равных замечаний сохраняет новый порядок вложенных ключей', async () => {
 		const issue = e.issue();
