@@ -34,6 +34,7 @@ type ReasonRun = { row: UncheckedRow; start: number };
 export interface PageOrder {
 	rows: readonly PageRow[];
 	files: ReadonlyMap<string, string>;
+	targetRuleIds: ReadonlyMap<string, string>;
 	missing: readonly string[];
 	unchecked: readonly ReasonRun[];
 	uncheckedTotal: number;
@@ -50,15 +51,25 @@ export function prepareOrder(scope: PageScope, request: IssueRequest, descriptor
 	const missing = new Set(request.action === 'getIssueDetails' ? request.issueIds : []);
 	const requestedPairs = request.action === 'getIssueDetails' ? new Set<string>() : undefined;
 	const files = new Map<string, string>();
+	const targetRuleIds = new Map<string, string>();
 	const positions: Placement[] = [];
 	let previous: { uri: string; key: string } | undefined;
-	let fileWeight = 0;
+	let fileWeight = 0, ownerWeight = 0;
 	for (const row of issues) {
 		const ruleId = row.field('ruleId'), source = row.field('sourceKey'), id = row.field('id');
 		const effective = Object.hasOwn(settings.rules, ruleId) ? settings.rules[ruleId] : undefined;
 		if (row.field('projectKey') !== project.key || !sources.has(source) || !effective?.enabled || !descriptors.has(ruleId) ||
 			row.field('area') !== effective.area || row.field('category') !== effective.category || row.field('severity') !== effective.severity) {
 			return { value: { issueId: id }, weight: 64 + id.length * 2 };
+		}
+		// The explicit snapshot historically chooses the first admitted basis of each target,
+		// before the caller's filter. Preserve that choice without holding target DTOs.
+		if (request.detail === 'full') {
+			const targetKey = row.field('targetKey');
+			if (!targetRuleIds.has(targetKey)) {
+				targetRuleIds.set(targetKey, ruleId);
+				ownerWeight += 96 + (targetKey.length + ruleId.length) * 2;
+			}
 		}
 		if (requestedPairs && !missing.delete(id) || conditions.some(([k, ids]) => !ids.has(row.field(k)))) { continue; }
 		const { uri, range: { start } } = row.field('location');
@@ -88,8 +99,8 @@ export function prepareOrder(scope: PageScope, request: IssueRequest, descriptor
 		uncheckedTotal += count;
 	}
 	const absent = [...missing];
-	return { value: { rows: positions.map(p => p.row), files, missing: absent, unchecked, uncheckedTotal },
-		weight: 256 + fileWeight + positions.length * 48 + unchecked.length * 96 +
+	return { value: { rows: positions.map(p => p.row), files, targetRuleIds, missing: absent, unchecked, uncheckedTotal },
+		weight: 256 + fileWeight + ownerWeight + positions.length * 48 + unchecked.length * 96 +
 			absent.reduce((n, id) => n + 32 + id.length * 2, 0) };
 }
 

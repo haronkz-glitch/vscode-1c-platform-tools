@@ -12,6 +12,7 @@ import type { RuleRegistry } from '../core/ruleCatalog/ruleRegistry';
 import type { DispatchClient } from './dispatchClient';
 import type { StoreAnswer, StoreQuery } from '../core/store/readView';
 import type { ScanPatch } from './storeRuns';
+import { viewScope } from './storeProtocol';
 import type { HostFact, OpenRun, InstallStore, Register, StorePeer, StoreRead, StoreUpdate } from './storeProtocol';
 
 type Waiter = { resolve(value: unknown): void; reject(error: Error): void };
@@ -265,7 +266,7 @@ export class StoreClient {
 	async read<Q extends StoreQuery>(query: Q): Promise<StoreAnswer<Q>> {
 		await this.ready();
 		const fixed = query.at ?? ('page' in query ? query.page?.after?.stamp : undefined);
-		const key = (fixed ? fixed.projectKey : query.filter?.projectKey) ?? '';
+		const key = viewScope(query);
 		const generation = this.storeGeneration, deadline = performance.now() + 60000;
 		while (this.storeGeneration === generation && performance.now() < deadline) {
 			const version = this.version(key);
@@ -355,18 +356,20 @@ export class StoreClient {
 		if (this.runs.get(runId) !== run) { throw unavailable(); }
 		let version = this.version(key);
 		const deadline = performance.now() + 60000;
-		const { scan, finalId } = await this.request<{ scan: ScanResult; finalId: number }>({ type: 'fence', key, runId, sequence, input });
+		const { scan, finalId, proof: accepted } = await this.request<{ scan: ScanResult; finalId: number; proof: number }>({ type: 'fence', key, runId, sequence, input });
 		if (this.runs.get(runId) !== run) { throw unavailable(); }
 		run.finalId = finalId;
 		run.requested = scan.requested;
-		let changed = false;
-		while (version !== this.version(key)) {
+		let changed = false, proof = accepted;
+		while (version !== this.version(key) || proof !== Atomics.load(this.clock(key), 2)) {
 			changed = true;
 			version = this.version(key);
 			if (performance.now() >= deadline) { throw unavailable(); }
-			const unchanged = await this.request<boolean>({ type: 'verifyFence', runId, finalId, key }, deadline - performance.now());
+			const verified = await this.request<{ valid: boolean; proof: number }>({ type: 'verifyFence', runId, finalId, key },
+				deadline - performance.now());
+			proof = verified.proof;
 			if (this.runs.get(runId) !== run) { throw unavailable(); }
-			if (!unchanged || (scan.requested.mode !== 'partial' && scan.inventoryEpoch !== this.inventoryRevision(key))) {
+			if (!verified.valid || (scan.requested.mode !== 'partial' && scan.inventoryEpoch !== this.inventoryRevision(key))) {
 				return { ...scan, status: 'stale' as const, complete: false, inventoryCurrent: false };
 			}
 		}

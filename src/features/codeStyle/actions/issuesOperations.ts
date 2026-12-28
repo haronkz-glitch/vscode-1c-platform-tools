@@ -100,11 +100,12 @@ function pageSize(action: IssueRequest['action'], result: JsonObject, incomplete
 }
 
 function buildPage(snapshot: PageScope, request: IssueRequest, order: PageOrder,
-	descriptors: ReadonlyMap<string, RuleDescriptor>, getTarget: (row: PageRow) => TargetDescriptor | undefined,
+	descriptors: ReadonlyMap<string, RuleDescriptor>, getTarget: (row: PageRow, ownerRule: string) => TargetDescriptor | undefined,
 	offset: number, cursorAt: (position: number) => string): ActionResult {
 	const { action, detail, limit } = request;
 	const { checkMode, project: { key: projectKey } } = snapshot;
 	const { rows, missing, uncheckedTotal } = order;
+	const resolveTarget = (row: PageRow) => getTarget(row, order.targetRuleIds.get(row.field('targetKey'))!);
 	const total = rows.length;
 	const issuePositionCount = total + missing.length;
 	const positionCount = issuePositionCount + uncheckedTotal;
@@ -129,7 +130,7 @@ function buildPage(snapshot: PageScope, request: IssueRequest, order: PageOrder,
 		if (position < total) {
 			const issue = rows[position];
 			const ruleId = issue.field('ruleId');
-			const dto = itemDto(issue, order.files, getTarget, relatedFiles);
+			const dto = itemDto(issue, order.files, resolveTarget, relatedFiles);
 			size += JSON.stringify(dto).length + (items.length ? 1 : 0);
 			if (!rules.has(ruleId)) {
 				const rule = ruleDto(issue, descriptors.get(ruleId)!, full);
@@ -191,7 +192,7 @@ function buildPage(snapshot: PageScope, request: IssueRequest, order: PageOrder,
 type StoredOrder = ReturnType<typeof prepareOrder>['value'];
 
 function projectPage(scope: PageScope, request: IssueRequest, offset: number, cursorAt: (position: number) => string,
-	select: (descriptors: ReadonlySet<string>) => StoredOrder, getTarget: (row: PageRow) => TargetDescriptor | undefined): ActionResult {
+	select: (descriptors: ReadonlySet<string>) => StoredOrder, getTarget: (row: PageRow, ownerRule: string) => TargetDescriptor | undefined): ActionResult {
 	const descriptors = new Map(scope.rules.map(rule => [rule.id, rule]));
 	const filters = request.action === 'listIssues' ? request.filters : {};
 	const unknownRule = filters.ruleIds?.find(id => !descriptors.has(id) || !Object.hasOwn(scope.settings.rules, id));
@@ -212,7 +213,7 @@ function projectPage(scope: PageScope, request: IssueRequest, offset: number, cu
 
 /** Used by both the local service and the Store Worker. No snapshot or row crosses this boundary. */
 export function readReadyPage(state: ReadyIssueState, page: PageQuery, cursors: ReturnType<typeof createIssueCursor>): ActionResult {
-	return state.project((view, scope) => {
+	return state.project('mcp.page', (view, scope) => {
 		const key = scope.project.key;
 		if (stableHash(key) !== page.project || scope.settings.projectKey !== key) {
 			return failure(key, scope.checkMode, 'resultsUnavailable', 'Получены результаты другого проекта.');
@@ -222,7 +223,7 @@ export function readReadyPage(state: ReadyIssueState, page: PageQuery, cursors: 
 				position => cursors.encode(page.project, page.fingerprint, state.revision, position),
 				ids => view.memo<StoredOrder>('mcp:' + scope.revision + ':' + page.fingerprint, () =>
 					prepareOrder(scope, page.request, ids, visibleIssueRows(view, scope), visibleUncheckedPairs(view, scope))),
-				row => view.getTarget(rowPairKey(row)));
+				(row, ownerRule) => view.getTarget({ ...rowPairKey(row), ruleId: ownerRule }));
 		} catch (error) {
 			return failure(key, scope.checkMode, 'resultsUnavailable', error instanceof Error ? error.message : String(error));
 		}

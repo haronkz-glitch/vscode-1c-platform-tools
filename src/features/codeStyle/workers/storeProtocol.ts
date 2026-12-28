@@ -1,3 +1,4 @@
+import type { StoreQuery } from '../core/store/readView';
 import type { ProjectRef } from '../contracts/targets';
 import { isDeepStrictEqual } from 'node:util';
 import type { MessagePort } from 'node:worker_threads';
@@ -62,12 +63,25 @@ export class StoreLink {
 }
 
 const readMethods = [
-	'shouldKeepWatch', 'scanPairsCurrent', 'metadataSlice',
+	'shouldKeepWatch', 'metadataSlice',
 	'getIssueTreeSummary', 'getIssueTreeFiles', 'getIssueTreeFile', 'getIssueTreeIssues',
 	'getIssues', 'getPairStates', 'getTarget', 'query',
-	'changedVersionUris', 'resultRevision', 'coverageErrors',
+	'changedVersionUris', 'resultRevision',
 ] as const;
 export type StoreRead = typeof readMethods[number];
+export function viewScope(query: StoreQuery) {
+	const fixed = query.at ?? ('page' in query ? query.page?.after?.stamp : undefined);
+	return (fixed ? fixed.projectKey : query.filter?.projectKey) ?? '';
+}
+/** Scope comes from the actual projection, never an unrelated transport hint. */
+export function readScope(method: StoreRead, args: readonly unknown[], key: string) {
+	switch (method) {
+		case 'changedVersionUris': return key; // This method receives the envelope key as its only argument.
+		case 'shouldKeepWatch': case 'resultRevision': return args[0];
+		case 'getIssueTreeSummary': case 'getIssueTreeFiles': return '';
+		default: return (args[0] as { projectKey?: string } | undefined)?.projectKey ?? '';
+	}
+}
 export const isStoreRead = (method: string): method is StoreRead => (readMethods as readonly string[]).includes(method);
 const updateMethods = [
 	'invalidateReuseInputs', 'forgetReusedTarget', 'applySourceScope', 'setRuleRevisions',

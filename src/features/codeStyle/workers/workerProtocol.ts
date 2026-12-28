@@ -85,15 +85,16 @@ export function validResultPairs(task: ExpectedTarget, msg: Extract<WorkerMessag
 	ids: RuleMap): boolean {
 	return msg.projectKey === task.project.key && msg.targetKey === task.target.targetKey &&
 		msg.sourceKey === task.target.sourceKey && Array.isArray(msg.pairs) && msg.pairs.length === ids.size &&
-		new Set(msg.pairs.map(pair => pair.ruleId)).size === ids.size && msg.pairs.every(pair => {
+		new Set(msg.pairs.map(pair => pair?.ruleId)).size === ids.size && msg.pairs.every((pair: WorkerPair<CompactIssue>) => {
+			if (!pair || typeof pair !== 'object') { return false; }
 			const rule = ids.get(pair.ruleId);
 			return rule && rule.definitionRevision === pair.definitionRevision && rule.settings.revision === pair.settingsRevision &&
 				pair.sourceVersion === task.sourceVersion && Array.isArray(pair.issues) && validUnchecked(pair.unchecked) &&
 				(pair.unchecked === undefined || pair.status === 'completed') &&
 				validKeys(pair.checkedPropertyKeys) && validKeys(pair.unverifiedPropertyKeys) &&
-				!pair.unverifiedPropertyKeys?.some(k=>pair.checkedPropertyKeys?.includes(k)) &&
-				Array.isArray(pair.usedInputs) && pair.usedInputs.every(k=>k==='target' || k==='configuration') &&
-				Array.isArray(pair.usedRelatedUris) && pair.usedRelatedUris.every(k=>typeof k==='string') &&
+				!pair.unverifiedPropertyKeys?.some(k => pair.checkedPropertyKeys?.includes(k)) &&
+				Array.isArray(pair.usedInputs) && pair.usedInputs.every((k: unknown) => k === 'target' || k === 'configuration') &&
+				Array.isArray(pair.usedRelatedUris) && pair.usedRelatedUris.every((k: unknown) => typeof k === 'string') &&
 				(pair.usedRoleUris === undefined || Array.isArray(pair.usedRoleUris) && pair.usedRoleUris.every((uri: unknown) => typeof uri === 'string')) &&
 				(pair.usedCommonModuleFlags === undefined || pair.usedCommonModuleFlags === true) &&
 				[pair.usedQueryReads, pair.usedMetadataReads].every(keys => keys === undefined || Array.isArray(keys) &&

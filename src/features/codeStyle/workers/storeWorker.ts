@@ -12,7 +12,7 @@ import { ChangedTargets } from '../core/checkScope';
 import { sourcePlatform } from '../core/sourcePlatform';
 import type { AffectedPair } from '../core/store/contracts';
 import { prepareAcceptance, type Pending } from './storeAcceptance';
-import { isStoreRead, isStoreUpdate } from './storeProtocol';
+import { isStoreRead, isStoreUpdate, readScope, viewScope } from './storeProtocol';
 import type { Assigned, HostFact, Packet, ReceiptMessage, FailedReceipt, Register, StorePeer, StoreRead } from './storeProtocol';
 
 export function serveStore() {
@@ -75,6 +75,7 @@ export function serveStore() {
 		for (const [id, work] of pending) { if (work.runId === runId) { terminal(id, 'Контекст Store закрыт.'); } }
 		runs.delete(runId);
 		store.releaseReuse(runId);
+		for (const wake of delayed) { wake(); }
 	}
 	const retryAcceptance = Symbol('Store admission changed');
 	function tryCommit(operationId: number, work: Pending) {
@@ -189,6 +190,9 @@ export function serveStore() {
 		const { id, type, key } = msg;
 		try {
 			let value: unknown;
+			if (type === 'view' && viewScope(msg.query) !== key ||
+				type === 'read' && (!isStoreRead(msg.method) || readScope(msg.method, msg.args, key) !== key) ||
+				type === 'openRun' && msg.open.projectKey !== key) { throw new Error('Неверная область запроса Store.'); }
 			// Admission order belongs to the port, not to the order independent project barriers resume.
 			if (type === 'openRun') {
 				if (!Number.isSafeInteger(id) || id <= lastOpen || opening.has(msg.open.runId)) { throw new Error('Повтор открытия Store.'); }
@@ -196,15 +200,18 @@ export function serveStore() {
 			}
 			const synchronized = () => current('') && (key ? current(key) : [...barriers.keys()].every(current));
 			const deadline = msg.deadline ?? performance.now() + 60000;
-			while ((['fence', 'verifyFence', 'inspect', 'view', 'planCommand', 'verifyPlan', 'openRun'].includes(type) || type === 'read' && msg.wait) && !synchronized()) {
+			const live = () => type === 'openRun' ? opening.get(msg.open.runId) === id :
+				!['fence', 'verifyFence', 'verifyPlan', 'planCommand'].includes(type) || runs.has(msg.runId);
+			while ((['fence', 'verifyFence', 'inspect', 'view', 'planCommand', 'verifyPlan', 'openRun'].includes(type) || type === 'read' && msg.wait) && live() && !synchronized()) {
 				if (performance.now() >= deadline) { break; }
 				await new Promise<void>(resolve => {
 					const resume = () => { clearTimeout(timer); delayed.delete(wake); resolve(); };
-					const wake = () => { if (synchronized()) { resume(); } };
+					const wake = () => { if (!live() || synchronized()) { resume(); } };
 					const timer = setTimeout(resume, deadline - performance.now());
 					delayed.add(wake);
 				});
 			}
+			if (!live()) { throw new Error('Контекст Store закрыт.'); }
 			if (performance.now() >= deadline) {
 				if (type === 'fence' || type === 'planCommand') { closeRun(msg.runId); }
 				throw new Error('Истекло время ожидания Store.');
@@ -267,14 +274,15 @@ export function serveStore() {
 					const scan = finishScan(store, run.ledger, msg.input);
 					run.ledger.clear();
 					run.final = { id, scan: PackedScan.from(scan), revision: store.resultRevision(key) };
-					value = { scan, finalId: id };
+					value = { scan, finalId: id, proof: proofClock(key) };
 					break;
 				}
 				case 'verifyFence': {
 					const run = runs.get(msg.runId), final = run?.final;
 					if (!run || !final || final.id !== msg.finalId || run.identity.projectKey !== key) { throw new Error('Чужой итог Store.'); }
-					value = !store.hasReuse(msg.runId) && store.resultRevision(key) === final.revision ||
+					const valid = !store.hasReuse(msg.runId) && store.resultRevision(key) === final.revision ||
 						store.scanPairsCurrent(key, run.identity.sequence, [...final.scan.view().pairs], msg.runId);
+					value = { valid, proof: proofClock(key) };
 					break;
 				}
 				case 'inspect': {

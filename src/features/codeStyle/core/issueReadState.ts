@@ -131,9 +131,9 @@ export function inspect(key: string, store: IssueReadContext['store'], withCurso
 		enabledSources: new Set(sources.map(root => root.key)), sourceKeys: known.paths.roots.map(root => root.key),
 		rules: facts?.descriptors ?? local!.listRules(),
 		allowsTarget: checkMode === 'changes' ? target => !!check.changed?.allows(target) : undefined };
-	const read: ReadyIssueState['project'] = projection =>
-		store.executeRead({ filter: { projectKey: key } }, view => projection(view, scope));
-	return { status: 'ready', revision, checkMode, project: read, snapshot: () => read((view, current) => {
+	const read: ReadyIssueState['project'] = (operation, projection) =>
+		store.executeRead({ filter: { projectKey: key }, projection: operation }, view => projection(view, scope));
+	return { status: 'ready', revision, checkMode, project: read, snapshot: () => read('mcp.snapshot', (view, current) => {
 		const targets = new Map<string, TargetDescriptor>();
 		const issues = Array.from(visibleIssueRows(view, current, targets), row => row.full());
 		const unchecked = Array.from(visibleUncheckedPairs(view, current), row => row.full());

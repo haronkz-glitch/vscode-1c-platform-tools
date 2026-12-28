@@ -50,7 +50,7 @@ export interface ReadyIssueState {
 	readonly checkMode: CheckMode;
 	readonly revision: string;
 	readonly snapshot: () => IssueReadSnapshot;
-	project<T>(read: (view: ReadView, scope: IssueReadScope) => T): T;
+	project<T>(operation: 'mcp.page' | 'mcp.snapshot', read: (view: ReadView, scope: IssueReadScope) => T): T;
 }
 
 const POLL_INTERVAL_MS = 50;
