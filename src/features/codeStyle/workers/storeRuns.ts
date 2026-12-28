@@ -51,14 +51,18 @@ export class StoreRun {
 				!plan.inputs.ready && !task.rules.length && !plan.inputs.targetUri) && !!task.target.targetKey && !!task.target.sourceKey && flags instanceof SharedArrayBuffer &&
 			tickets.length && new Set(tickets.map(t => t.ruleId)).size === tickets.length);
 		const count = new Int32Array(flags).length;
-		const executing = new Set(task.rules.map(r => r.id)), resolved = new Set(local.map(p => p.ruleId)), indices = new Set<number>();
+		const executing = new Map(task.rules.map(r => [r.id, r])), resolved = new Set(local.map(p => p.ruleId)), indices = new Set<number>();
 		check(executing.size === task.rules.length && resolved.size === local.length && !local.some(p => 'packedIssues' in p || 'target' in p));
 		for (const t of tickets) {
+			const rule = executing.get(t.ruleId);
+			check(!rule || t.ruleDefinitionRevision === rule.definitionRevision && t.settingsRevision === rule.settings.revision &&
+				t.area === rule.settings.area && t.category === rule.settings.category && t.severity === rule.settings.severity &&
+				(!t.sourceVersion || t.sourceVersion === task.sourceVersion));
 			check(t.projectKey === projectKey && t.runId === runId && t.sequence === sequence && t.projectGeneration === projectGeneration &&
-				!('project' in t) && !('target' in t) && Number.isSafeInteger(t.index) && t.index >= 0 && t.index < count &&
+				!('project' in t) && !('target' in t) && Number.isSafeInteger(t.index) && t.index >= 0 && t.index < count - 1 &&
 				(!t.index || !indices.has(t.index)) && (!executing.has(t.ruleId) || t.index > 0 && !resolved.has(t.ruleId)));
 			if (t.index) { indices.add(t.index); }
 		}
-		check([...executing, ...resolved].every(id => tickets.some(t => t.ruleId === id)));
+		check([...executing.keys(), ...resolved].every(id => tickets.some(t => t.ruleId === id)));
 	}
 }

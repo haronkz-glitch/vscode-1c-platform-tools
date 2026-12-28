@@ -95,6 +95,12 @@ function prepareUris(ticket: BasisTicket, locations: ReadonlyMap<string, boolean
 
 const gitBranches = (scope: Omit<CheckScope, 'revision'>, enabled: (key: string) => boolean) => scope.git?.repositories
 	.filter(repo => repo.sourceKeys.some(enabled)).map(gitBranch) ?? scope.branchKey;
+/** Preserve lazy history columns when changing only a header. Overwrites retain their original JSON key position. */
+function scanWith(scan:ScanResult,changes:Partial<ScanResult>):ScanResult {
+	return Object.defineProperties({}, {
+		...Object.getOwnPropertyDescriptors(scan), ...Object.getOwnPropertyDescriptors(changes),
+	}) as ScanResult;
+}
 const empty = new Map<string, boolean>();
 
 export class Freshness {
@@ -146,11 +152,11 @@ export class Freshness {
 		return { previous, changed, modeChanged, branchChanged, isEnabled };
 	}
 
-	currentScan(scan: ScanResult, registryRevision?: () => number): ScanResult {
+	currentScan(scan: ScanResult, registryRevision?: () => number, deferRows=false): ScanResult {
 		const scope = this.checkScope(scan.projectKey);
 		if (scan.checkScopeRevision !== undefined && scan.checkScopeRevision !== scope.revision) {
-			return { ...scan, status: 'stale', complete: false, inventoryCurrent: false, inventorySources: [],
-				inventoryTargetCount: undefined, actualTargets: [], pairs: [], issues: 0, errors: [] };
+			return scanWith(scan,{status: 'stale', complete: false, inventoryCurrent: false, inventorySources: [],
+				inventoryTargetCount: undefined, actualTargets: [], pairs: [], issues: 0, errors: []});
 		}
 		if (scan.status === 'queued' || scan.status === 'running') { return scan; }
 		const snapshot = this.sources.snapshot(scan.projectKey);
@@ -159,7 +165,7 @@ export class Freshness {
 			? gitCoverage(scope, sourceKey => snapshot.enabled(sourceKey), scan.requested, undefined, failures).errors : [];
 		if (scan.errors.some(isGitError) || (gitErrors.length && scan.status !== 'cancelled' && scan.status !== 'stale')) {
 			const errors = [...scan.errors.filter(error => !isGitError(error)), ...gitErrors];
-			scan = { ...scan, errors, complete: scan.complete && !gitErrors.length };
+			scan=scanWith(scan,{errors,complete:scan.complete && !gitErrors.length});
 		}
 		const registryChanged = registryRevision && scan.registryRevision !== registryRevision();
 		const selectionChanged = scan.sourceScopeRevision !== undefined && scan.sourceScopeRevision !== snapshot.revision;
@@ -169,13 +175,16 @@ export class Freshness {
 		if (!registryChanged && inventorySources?.length === scan.inventorySources?.length &&
 			(scan.requested.sourceKeys || scan.requested.mode === 'partial')) { return scan; }
 		const current = (id: string) => !registryChanged || this.definitionCurrent(id, scan.ruleDefinitionRevisions?.[id]);
-		const pairs = scan.pairs.filter(pair => current(pair.ruleId) && currentSource(pair.sourceKey));
+		let visible:ScanResult['pairs']|undefined;
+		const pairs=()=>visible??=scan.pairs.filter(pair => current(pair.ruleId) && currentSource(pair.sourceKey));
+		if(!deferRows){pairs();}
 		const errors = scan.errors.filter(error => currentSource(error.sourceKey) &&
 			(error.ruleId ? current(error.ruleId) : !error.sourceKind || !scan.selectedRules ||
 				scan.selectedRules.some(rule => current(rule.id) && rule.sourceKinds.includes(error.sourceKind!))));
-		return { ...scan, inventorySources, inventoryCurrent: false, actualTargets: [...new Set(pairs.map(pair => pair.targetKey))].sort(compareText),
-			pairs, issues: pairs.reduce((total, pair) => total + pair.issues, 0),
-			errors, complete: false, status: scan.status === 'cancelled' || (scan.status === 'error' && errors.length) ? scan.status : 'stale' };
+		return scanWith(scan,{inventorySources,inventoryCurrent:false,
+			get actualTargets(){return [...new Set(pairs().map(pair=>pair.targetKey))].sort(compareText);},
+			get pairs(){return pairs();},get issues(){return pairs().reduce((total,pair)=>total+pair.issues,0);},
+			errors, complete: false, status: scan.status === 'cancelled' || (scan.status === 'error' && errors.length) ? scan.status : 'stale' });
 	}
 	exportFacts() {
 		const { generation, preservedTargetGeneration, projectEpoch, inventoryEpoch, settings, settingsEpoch,

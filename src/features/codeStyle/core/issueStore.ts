@@ -66,7 +66,7 @@ export class IssueStore implements vscode.Disposable {
 		this.results = new Results({
 			changed:key=>this.observeControl(key),
 			readProjectSnapshot,
-			currentScan: scan => this.currentScan(scan),
+			currentScan: scan => fresh.currentScan(scan,this.registryRevision,true),
 			scopes: () => fresh.scopes(),
 			snapshot: key => sources.snapshot(key),
 			inventoryRevision: key => fresh.inventoryRevision(key),
@@ -218,6 +218,7 @@ export class IssueStore implements vscode.Disposable {
 			this.freshness.publish?.({ type: 'remove', key: projectKey, project: false,
 				sources: disabled && [...delta.disabled, ...delta.enabled] });
 			const change = this.clearSources(projectKey, disabled ? delta.disabled : undefined);
+			this.observeControl(projectKey);
 			sources.notify(projectKey);
 			if (change.rules.size) { this.publish('settings', change); }
 			else { this.noteReadiness(projectKey); }
@@ -829,6 +830,7 @@ export class IssueStore implements vscode.Disposable {
 		this.coverage.removeProject(key);
 		this.results.clearScans(key);
 		this.freshness.removeProject(key);
+		this.observeControl(key);
 		this.freshness.sources.notify(key);
 		this.publish('invalidate', invalidated);
 		this.publish('remove', removed);
@@ -852,6 +854,7 @@ export class IssueStore implements vscode.Disposable {
 		this.freshness.sources.invalidate(projectKey, sourceKeys);
 		this.freshness.publish?.({ type: 'remove', key: projectKey, project: false, sources: sourceKeys });
 		const changes = this.clearSources(projectKey, sourceKeys);
+		this.observeControl(projectKey);
 		this.freshness.sources.notify(projectKey);
 		if (changes.rules.size) { this.publish('settings', changes); }
 		else { this.noteReadiness(projectKey); }

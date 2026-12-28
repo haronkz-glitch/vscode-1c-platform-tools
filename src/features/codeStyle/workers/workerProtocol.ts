@@ -1,7 +1,7 @@
 import { normalizeFormSelection, selectionNeedsRead } from '../analysis/forms/selection';
 import { isAbsolute } from 'node:path';
 import { completeIssue, validIssueLocation } from '../execution/completeIssue';
-import { validUnchecked } from '../execution/normalizeIssues';
+import { validKeys, validUnchecked } from '../execution/normalizeIssues';
 import { validRoleRightsSelection } from '../core/metadata/roleRights';
 import { metadataIdentifier } from '../core/metadata/metadataPropertySelection';
 import {
@@ -90,7 +90,10 @@ export function validResultPairs(task: ExpectedTarget, msg: Extract<WorkerMessag
 			return rule && rule.definitionRevision === pair.definitionRevision && rule.settings.revision === pair.settingsRevision &&
 				pair.sourceVersion === task.sourceVersion && Array.isArray(pair.issues) && validUnchecked(pair.unchecked) &&
 				(pair.unchecked === undefined || pair.status === 'completed') &&
-				Array.isArray(pair.usedInputs) && Array.isArray(pair.usedRelatedUris) &&
+				validKeys(pair.checkedPropertyKeys) && validKeys(pair.unverifiedPropertyKeys) &&
+				!pair.unverifiedPropertyKeys?.some(k=>pair.checkedPropertyKeys?.includes(k)) &&
+				Array.isArray(pair.usedInputs) && pair.usedInputs.every(k=>k==='target' || k==='configuration') &&
+				Array.isArray(pair.usedRelatedUris) && pair.usedRelatedUris.every(k=>typeof k==='string') &&
 				(pair.usedRoleUris === undefined || Array.isArray(pair.usedRoleUris) && pair.usedRoleUris.every((uri: unknown) => typeof uri === 'string')) &&
 				(pair.usedCommonModuleFlags === undefined || pair.usedCommonModuleFlags === true) &&
 				[pair.usedQueryReads, pair.usedMetadataReads].every(keys => keys === undefined || Array.isArray(keys) &&
@@ -99,10 +102,10 @@ export function validResultPairs(task: ExpectedTarget, msg: Extract<WorkerMessag
 		});
 }
 
+const compactKeys = new Set(['id','ruleId','message','location','anchor','profileId','profileLabel','relatedLocations','fix','propertyFindings','propertyDifferences']);
 export function validCompactIssue(issue: CompactIssue): boolean {
 	if (!issue || typeof issue!=='object') {return false;}
-	const names=['id','ruleId','message','location','anchor','profileId','profileLabel','relatedLocations','fix','propertyFindings','propertyDifferences'];
-	if(Object.keys(issue).some(key=>!names.includes(key)) ||
+	if(Object.keys(issue).some(key=>!compactKeys.has(key)) ||
 		[issue.anchor,issue.profileId,issue.profileLabel].some(v=>v!==undefined && typeof v!=='string')){return false;}
 	const {fix,propertyFindings,propertyDifferences}=issue;
 	if (fix!==undefined && (!fix || typeof fix.kind!=='string' || (fix.description!==undefined && typeof fix.description!=='string'))){return false;}

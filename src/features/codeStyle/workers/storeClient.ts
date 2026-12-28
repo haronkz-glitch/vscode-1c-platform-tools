@@ -48,7 +48,7 @@ export class StoreClient {
 	private registration = 0;
 	private epoch = 0;
 	private readonly requests = new Map<number, Waiter>();
-	private readonly pending = new Map<number, Waiter>();
+	private readonly pending = new Map<number, Waiter & { registration: number }>();
 	private readonly awaiting = new Set<StorePeer>();
 	private readonly online = new Map<number, () => void>();
 	whenConnected(id: number, ready: () => void) {
@@ -132,6 +132,15 @@ export class StoreClient {
 						for (const pair of msg.pairs) { if (pair.original) { originalBslUris.set(pair, pair.original); } }
 						this.affected.fire(msg.pairs);
 						break;
+					case 'registrationRefused': {
+						const offer = this.pending.get(msg.operationId);
+						if (offer && offer.registration === msg.registration) {
+							this.pending.delete(msg.operationId);
+							this.dispatcher.send({ type: 'release', operationId: msg.operationId });
+							offer.reject(unavailable());
+						}
+						break;
+					}
 					case 'response':
 					case 'settled': {
 						const waits = msg.type === 'response' ? this.requests : this.pending;
@@ -183,7 +192,7 @@ export class StoreClient {
 	private post(message: object) { this.worker?.postMessage({ ...message, storeGeneration: this.storeGeneration }); }
 	private clock(key: string) {
 		let clock = this.clocks.get(key);
-		if (!clock) { this.clocks.set(key, clock = new Int32Array(new SharedArrayBuffer(8))); }
+		if (!clock) { this.clocks.set(key, clock = new Int32Array(new SharedArrayBuffer(12))); }
 		return clock;
 	}
 	version(key: string) { return [this.storeGeneration, this.clock('')[0], key ? this.clock(key)[0] : this.epoch].join(':'); }
@@ -235,7 +244,8 @@ export class StoreClient {
 				resolve: value => { clearTimeout(timer); resolve(value as T); },
 				reject: reason => { clearTimeout(timer); reject(reason); },
 			});
-			this.post({ ...command, id, deadline: performance.now() + timeout });
+			try { this.post({ ...command, id, deadline: performance.now() + timeout }); }
+			catch (error) { clearTimeout(timer); this.requests.delete(id); reject(error); }
 		});
 	}
 	private async requestRead<K extends StoreRead>(key: string, method: K, ...args: Parameters<IssueStore[K]>): Promise<Awaited<ReturnType<IssueStore[K]>>> {
@@ -284,16 +294,18 @@ export class StoreClient {
 		const next = (run.command ?? Promise.resolve()).then(async () => {
 			if (run !== this.runs.get(runId)) { throw unavailable(); }
 			const before = this.version(key), deadline = performance.now() + 60000;
-			const result = await this.request<ReturnType<IssueStore[K]>>({ type: 'planCommand', method, key, runId, payload });
-			let checked = before;
-			while (checked !== this.version(key)) {
+			const reply = await this.request<{ result: ReturnType<IssueStore[K]>; proof: number }>({ type: 'planCommand', method, key, runId, payload });
+			let checked = before, proof = reply.proof;
+			while (checked !== this.version(key) || proof !== Atomics.load(this.clock(key), 2)) {
 				if (run !== this.runs.get(runId) || performance.now() >= deadline) { throw unavailable(); }
 				checked = this.version(key);
-				if (!await this.request<boolean>({ type: 'read', method: 'reusePlanCurrent', key, args: [key, runId], wait: true },
-					deadline - performance.now())) { throw new Error('План настроек Store устарел.'); }
+				const verified = await this.request<{ valid: boolean; proof: number }>({ type: 'verifyPlan', runId, key },
+					deadline - performance.now());
+				if (!verified.valid) { throw new Error('План настроек Store устарел.'); }
+				proof = verified.proof;
 			}
 			if (run !== this.runs.get(runId)) { throw unavailable(); }
-			return result;
+			return reply.result;
 		}).catch(error => { if (this.runs.get(runId) === run) { this.abandonRun(runId); } throw error; });
 		run.command = next;
 		void next.then(() => { if (run.command === next) { delete run.command; } }, () => {});
@@ -306,7 +318,15 @@ export class StoreClient {
 		this.facts.environment.change(...args);
 		this.fact(args[0], 'invalidateReuseInputs', ...args);
 	}
-	forgetReusedTarget(...args: Parameters<IssueStore['forgetReusedTarget']>) { this.fact(args[0], 'forgetReusedTarget', ...args); }
+	forgetReusedTarget(...args: Parameters<IssueStore['forgetReusedTarget']>) {
+		const [key, runId] = args, run = this.runs.get(runId);
+		if (!run || run.key !== key) { return; }
+		const forget = () => { if (run === this.runs.get(runId)) { this.fact(key, 'forgetReusedTarget', ...args); } };
+		if (!run.command) { forget(); return; }
+		const next = run.command.then(forget);
+		run.command = next;
+		void next.then(() => { if (run.command === next) { delete run.command; } }, () => {});
+	}
 	releaseReuse(runId: string) { if (this.available) { this.post({ type: 'releaseReuse', runId }); } }
 	async openRun(open: OpenRun, generation: number) {
 		const { runId, projectKey: key } = open;
@@ -331,6 +351,8 @@ export class StoreClient {
 	async fence(input: import('../core/store/scanLedger').ScanFence, sequence: number) {
 		const { projectKey: key, runId } = input.scan, run = this.runs.get(runId);
 		if (!run || run.key !== key || run.finalId !== undefined) { throw unavailable(); }
+		if (run.command) { await run.command; }
+		if (this.runs.get(runId) !== run) { throw unavailable(); }
 		let version = this.version(key);
 		const deadline = performance.now() + 60000;
 		const { scan, finalId } = await this.request<{ scan: ScanResult; finalId: number }>({ type: 'fence', key, runId, sequence, input });
@@ -354,11 +376,12 @@ export class StoreClient {
 		const { operationId } = plan;
 		const run = this.runs.get(plan.task.runId);
 		if (!this.available || !run || run.generation !== plan.storeGeneration || this.pending.has(operationId)) { throw unavailable(); }
-		return new Promise<void>((resolve, reject) => {
-			this.pending.set(operationId, { resolve: () => resolve(), reject });
-			try { this.post({ ...plan, registration: ++this.registration }); this.dispatcher.transfer(operationId); }
-			catch (error) { this.pending.delete(operationId); reject(error); }
-		});
+		const registration = ++this.registration;
+		const settled = new Promise<void>((resolve, reject) => this.pending.set(operationId, { registration, resolve: () => resolve(), reject }));
+		// A failed transfer must throw before WorkerPool permits execution; Dispatcher still owns the slot.
+		try { this.post({ ...plan, registration }); this.dispatcher.transfer(operationId); }
+		catch (error) { this.pending.delete(operationId); throw error; }
+		return settled;
 	}
 	hostFact(message: HostFact) {
 		if (message.storeGeneration === this.storeGeneration) { this.post(message); }

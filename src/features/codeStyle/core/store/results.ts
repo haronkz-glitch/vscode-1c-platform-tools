@@ -158,6 +158,7 @@ export class Results {
 	private readonly issueIndex = new IssueIndex();
 	private readonly pairs = new Map<string, StoredPair>();
 	private readonly primary = new Map<string, Set<string>>();
+	private readonly targets = new Map<string,Set<string>>();
 	private readonly scans = new ScanHistory();
 	readonly coverage = new ResultCoverage();
 
@@ -206,6 +207,7 @@ export class Results {
 			before?.settingsRevision !== after.settingsRevision || !isDeepStrictEqual(before?.dependencies, after.dependencies);
 		this.update(id, changes, previous, next, context);
 		this.pairs.set(id, next);
+		if(!previous){const key=basis.ticket.target.targetKey;let ids=this.targets.get(key);if(!ids){this.targets.set(key,ids=new Set());}ids.add(id);}
 		if (changed || previous?.issues !== next.issues || previous?.uncheckedIssues !== next.uncheckedIssues) {
 			if (previous) { changes.include(previous.basis); }
 			changes.include(basis);
@@ -268,16 +270,25 @@ export class Results {
 	}
 
 	remove(id: string, changes: Changes): void {
+		const key=this.pairs.get(id)!.basis.ticket.target.targetKey;
 		this.hide(id, changes);
 		this.pairs.delete(id);
+		const ids=this.targets.get(key)!;ids.delete(id);if(!ids.size){this.targets.delete(key);}
 	}
 
 	clearScans(key: string, stale = false): void {
 		this.scans.clear(key,stale);this.context.changed(key);
 	}
 	recordScan(scan:ScanResult):boolean{for(const key of this.scans.record(scan)){this.context.changed(key);}return true;}
-	private *pairsForUriKey(uri?: string, current = false): Iterable<StoredPair> {
-		if (!uri) { yield* this.pairs.values(); return; }
+	private *pairsForUriKey(uri:string|undefined,current=false,filter:IssueFilter={}): Iterable<StoredPair> {
+		if (!uri) {
+			if(filter.targetKey){
+				if(filter.projectKey && filter.ruleId){
+					const p=this.pairs.get(pairKey(filter.projectKey,filter.ruleId,filter.targetKey));if(p){yield p;}
+				}else{for(const id of this.targets.get(filter.targetKey)??[]){yield this.pairs.get(id)!;}}
+			}else{yield* this.pairs.values();}
+			return;
+		}
 		const ids = current ? this.primary.get(uri) ?? [] : Array.from(this.context.forUri(uri), ([id]) => id);
 		for (const id of ids) {
 			const pair = this.pairs.get(id);
@@ -323,7 +334,7 @@ export class Results {
 	}
 	issueRows(filter: IssueFilter = {}, uri = filterUriKey(filter)): readonly IssueRow[] {
 		const found: IssueRow[] = [];
-		for (const pair of this.pairsForUriKey(uri, filter.status === 'current')) {
+		for (const pair of this.pairsForUriKey(uri, filter.status === 'current',filter)) {
 			if (filter.status === 'current' && pair.status !== 'completed') { continue; }
 			if (filter.status !== 'all' && filter.status !== 'stale' && inactive(pair)) { continue; }
 			if (!matchesTicket(pair.basis.ticket, filter)) { continue; }
@@ -350,7 +361,7 @@ export class Results {
 		return this.pairStatesForFilter(filter, filterUriKey(filter));
 	}
 	pairRows(filter: IssueFilter = {}, uri=filterUriKey(filter)): readonly PairReader[] {
-		return [...this.pairsForUriKey(uri)].filter((pair) =>
+		return [...this.pairsForUriKey(uri,false,filter)].filter((pair) =>
 			matchesTicket(pair.basis.ticket, filter) && matchesStatus(filter.status, inactive(pair))
 		).sort((a,b)=>compareText(a.basis.ticket.projectKey,b.basis.ticket.projectKey)||
 			compareText(a.basis.ticket.target.targetKey,b.basis.ticket.target.targetKey)||compareText(a.basis.ticket.ruleId,b.basis.ticket.ruleId))
@@ -427,7 +438,7 @@ export class Results {
 
 	dispose(): void {
 		this.issueIndex.clear();
-		this.pairs.clear();
+		this.pairs.clear();this.targets.clear();
 		this.primary.clear();
 		this.coverage.clear();
 		this.scans.dispose();

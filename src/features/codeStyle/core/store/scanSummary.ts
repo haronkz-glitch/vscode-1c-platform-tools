@@ -139,12 +139,11 @@ const order = (scan: ScanResult) => Number(scan.runId.split('-').at(-1)) || 0;
 const live = (scan: ScanResult) => scan.status === 'queued' || scan.status === 'running';
 
 export function copyScanPair(pair: ScanResult['pairs'][number]): ScanResult['pairs'][number] {
-		const { error, ...fields } = pair;
-		// Keep JSON semantics for optional or nested fields if PairResult grows.
-		if (error === undefined && pair.sourceKey !== undefined && Object.values(fields).every(value =>
-			typeof value === 'string' || (Number.isFinite(value) && !Object.is(value, -0)))) { return fields; }
-		return JSON.parse(JSON.stringify(pair)) as typeof pair;
-
+	const { error, ...fields } = pair;
+	// Keep JSON semantics for optional or nested fields if PairResult grows.
+	if (error === undefined && pair.sourceKey !== undefined && Object.values(fields).every(value =>
+		typeof value === 'string' || (Number.isFinite(value) && !Object.is(value, -0)))) { return fields; }
+	return JSON.parse(JSON.stringify(pair)) as typeof pair;
 }
 export function copyScan(scan: ScanResult): ScanResult {
 	const header = JSON.parse(JSON.stringify({ ...scan, actualTargets: [], pairs: [] })) as ScanResult;

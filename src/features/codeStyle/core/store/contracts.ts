@@ -1,3 +1,4 @@
+import type { CompactIssue } from '../requests/targetData';
 import type { InputProof } from '../../sources/freshness/inputs';
 import type * as vscode from 'vscode';
 import type { Dependency, ListProjection } from '../../contracts/inputs';
@@ -41,7 +42,10 @@ export interface AffectedPair {
 	readonly targetUri: string;
 	readonly sourceKind: SourceKind;
 }
-export interface PackedIssues {readonly rows:readonly import('../requests/targetData').CompactIssue[];readonly common:Omit<Issue,keyof import('../requests/targetData').CompactIssue>}
+export interface PackedIssues {
+	readonly rows: readonly CompactIssue[];
+	readonly common: Omit<Issue, keyof CompactIssue>;
+}
 export interface CommitEntry extends PropertyCoverage {
 	readonly packedIssues?:PackedIssues;
 	readonly retryInputs?: readonly RetryInput[];

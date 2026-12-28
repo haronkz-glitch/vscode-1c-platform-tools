@@ -35,7 +35,7 @@ export function unpackRuleResult(raw: RuleCheckResult): PropertyCoverage & {
 	return { entries, skipped, checked, checkedPropertyKeys, unverifiedPropertyKeys, unchecked: normalizeUnchecked(unchecked) };
 }
 
-function validKeys(keys: unknown): boolean {
+export function validKeys(keys: unknown): boolean {
 	return keys === undefined || Array.isArray(keys) && keys.every(key => typeof key === 'string' && !!key.trim());
 }
 

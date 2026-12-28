@@ -62,7 +62,7 @@ export class StoreLink {
 }
 
 const readMethods = [
-	'reusePlanCurrent', 'shouldKeepWatch', 'scanPairsCurrent', 'metadataSlice',
+	'shouldKeepWatch', 'scanPairsCurrent', 'metadataSlice',
 	'getIssueTreeSummary', 'getIssueTreeFiles', 'getIssueTreeFile', 'getIssueTreeIssues',
 	'getIssues', 'getPairStates', 'getTarget', 'query',
 	'changedVersionUris', 'resultRevision', 'coverageErrors',

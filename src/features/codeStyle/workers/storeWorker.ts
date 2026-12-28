@@ -37,6 +37,11 @@ export function serveStore() {
 		const scope = barriers.get(key);
 		return !scope || scope.applied === Atomics.load(scope.clock, 0) && (scope.clock.length < 2 || !Atomics.load(scope.clock, 1));
 	};
+	// Word 2 is Store-owned. A same-value commit can retire a held basis without a Host fact or public change.
+	const proofClock = (key: string, changed = false) => {
+		const clock = barriers.get(key)?.clock;
+		return clock && clock.length > 2 ? changed ? Atomics.add(clock, 2, 1) + 1 : Atomics.load(clock, 2) : 0;
+	};
 	const affected = (pairs: readonly AffectedPair[]) => {
 		if (pairs.length) { post({ type: 'affected', pairs: pairs.map(pair => ({ ...pair, original: originalBslUris.get(pair) })) }); }
 	};
@@ -86,8 +91,10 @@ export function serveStore() {
 			const entries = work.entries ??= prepareAcceptance(work, run.identity.project);
 			const cancelled = entries.map(entry => entry.ticket.cancellation.isCancellationRequested);
 			const beforeApply = () => {
+				if (pending.get(operationId) !== work || runs.get(work.runId) !== run) { throw new Error('Назначение Store закрыто.'); }
 				if (!current(run.identity.projectKey) || !current('') || entries.some((e, i) =>
 					e.ticket.cancellation.isCancellationRequested !== cancelled[i])) { throw retryAcceptance; }
+				proofClock(run.identity.projectKey, true);
 			};
 			const committed = target.sourceKind === 'bsl' ? store.commitTarget(entries, beforeApply) : store.commitMetadata(entries, beforeApply);
 			void committed.then(results => {
@@ -117,8 +124,9 @@ export function serveStore() {
 			if (!Number.isSafeInteger(message.registration) || message.registration <= lastRegistration) { return; }
 			lastRegistration = message.registration;
 			if (!run) {
-				dispatcher?.postMessage({ type: 'terminal', operationId: id, storeGeneration });
-				post({ type: 'settled', operationId: id, error: 'Контекст Store закрыт.' }); return;
+				// Never claim a closed run's operation. A genuine sender can release its own matching offer;
+				// a replay (even in a new envelope) cannot emit a second Dispatcher terminal or settled.
+				post({ type: 'registrationRefused', operationId: id, registration: message.registration }); return;
 			}
 		}
 		if (work && work.runId !== runId) {
@@ -188,7 +196,7 @@ export function serveStore() {
 			}
 			const synchronized = () => current('') && (key ? current(key) : [...barriers.keys()].every(current));
 			const deadline = msg.deadline ?? performance.now() + 60000;
-			while ((['fence', 'verifyFence', 'inspect', 'view', 'planCommand', 'openRun'].includes(type) || type === 'read' && msg.wait) && !synchronized()) {
+			while ((['fence', 'verifyFence', 'inspect', 'view', 'planCommand', 'verifyPlan', 'openRun'].includes(type) || type === 'read' && msg.wait) && !synchronized()) {
 				if (performance.now() >= deadline) { break; }
 				await new Promise<void>(resolve => {
 					const resume = () => { clearTimeout(timer); delayed.delete(wake); resolve(); };
@@ -224,8 +232,16 @@ export function serveStore() {
 					const run = runs.get(msg.runId);
 					if (!run || run.final || run.identity.projectKey !== key) { throw new Error('Закрытый план Store.'); }
 					if (msg.method !== 'planSettingsRoutes' && msg.method !== 'selectMissingBatch') { throw new Error('Неизвестная команда плана.'); }
-					value = msg.method === 'planSettingsRoutes' ? store.planSettingsRoutes(key, msg.runId, msg.payload) :
+					proofClock(key, true);
+					const result = msg.method === 'planSettingsRoutes' ? store.planSettingsRoutes(key, msg.runId, msg.payload) :
 						store.selectMissingBatch(key, msg.runId, msg.payload);
+					value = { result, proof: proofClock(key) };
+					break;
+				}
+				case 'verifyPlan': {
+					const run = runs.get(msg.runId);
+					value = { valid: !!run && run.identity.projectKey === key && !run.final && store.reusePlanCurrent(key, msg.runId),
+						proof: proofClock(key) };
 					break;
 				}
 				case 'releaseReuse': store.releaseReuse(msg.runId); return;
@@ -247,6 +263,7 @@ export function serveStore() {
 					const run = runs.get(runId);
 					if (!run || run.identity.projectKey !== key || run.identity.sequence !== msg.sequence || run.final ||
 						[...pending.values()].some(p => p.runId === runId && p.plan)) { throw new Error('Незавершённый или закрытый запуск Store.'); }
+					proofClock(key, true);
 					const scan = finishScan(store, run.ledger, msg.input);
 					run.ledger.clear();
 					run.final = { id, scan: PackedScan.from(scan), revision: store.resultRevision(key) };
@@ -325,6 +342,7 @@ export function serveStore() {
 					for (const wake of delayed) { wake(); }
 					return;
 				}
+				default: throw new Error('Неизвестная операция Store.');
 			}
 			if ((type === 'view' || type === 'inspect' || type === 'read') && !synchronized()) {
 				// The caller also compares its starting stamp, and retries only a pure first read.
