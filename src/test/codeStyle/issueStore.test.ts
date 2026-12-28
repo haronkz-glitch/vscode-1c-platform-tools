@@ -339,6 +339,31 @@ suite('Code Style: хранилище', () => {
 		assert.deepStrictEqual(store.getIssues().map(i => i.id), ['a', 'b']);
 	});
 
+	test('#131 A1: активная метацель и сохранённый BSL-вход выбирают владельца, место диагностики не выбирает', async () => {
+		const { store, project, target } = e;
+		const owner = canonicalFileUri(fileUri(await e.write('ExchangePlans/Sync.xml')));
+		const file = await e.write('ExchangePlans/Sync/Ext/Content.xml');
+		const query = { kind: 'metadata' as const, project, file };
+		const selected = () => [...store.selectFiles(query).uris];
+		const active = store.watchMetadataTargets([{ ...target, uri: owner, sourceKind: 'metadata' }]);
+		try { assert.deepStrictEqual(selected(), [owner]); } finally { active.dispose(); }
+		assert.deepStrictEqual(selected(), []); // No retained metadata basis and no remaining Host inventory.
+		const display = e.issue('display', 'test-b');
+		assert.ok(await store.commit(await e.ticket(1, 'test-b'), [{ ...display, location: { ...display.location, uri: owner } }]));
+		assert.deepStrictEqual(selected(), []); // The same XML URI was only a presentation location.
+		const version = await persistedVersion(owner);
+		const reader = async (sequence: number) => withFacts({ ...await e.ticket(sequence),
+			dependencies: [{ uri: owner, version, generation: store.fileGeneration(owner) }] });
+		assert.ok(await store.commit(await reader(1), [e.issue('old')]));
+		const late = await reader(2), owners = store.selectFiles(query);
+		assert.deepStrictEqual([...owners.uris], [owner]);
+		assert.deepStrictEqual(store.invalidateUri(fileUri(file), false, owners).map(pair => pair.ruleId), ['test-a']);
+		const [outdated] = await store.commitTarget([{ ticket: late, status: 'completed', issues: [e.issue('late')] }]);
+		assert.deepStrictEqual([outdated.applied, outdated.status, store.getIssues().map(i => i.id)], [false, 'stale', ['display']]);
+		assert.ok(await store.commit(await reader(3), [e.issue('fresh')]));
+		assert.deepStrictEqual(store.getIssues().map(i => i.id).sort(), ['display', 'fresh']);
+	});
+
 	test('Локальный список не подтверждается при смене ownership', async () => {
 		const { source, root, ticket, projection } = await observed();
 		const object = { kind: 'Catalog', name: 'Cars', fullName: 'Catalog.Cars', displayName: 'Справочник.Cars',

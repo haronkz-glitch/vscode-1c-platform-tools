@@ -23,6 +23,7 @@ export type MoveFolder = (index: number, remove: number, ...folders: {uri: vscod
 type Project = { root: string } | { files: Record<string, string>; moveFolder: MoveFolder };
 type Cleanup = () => unknown;
 type Hooks = {
+	workerEntry?: string;
 	prepare?: (root: string, storage: string) => void | Cleanup | Promise<void | Cleanup>;
 	afterService?: Cleanup;
 	afterSettings?: Cleanup;
@@ -60,7 +61,7 @@ export async function withWorkspaceImport(project: Project, body: (session: Impo
 		const key = projectKeyOf(root), auto = 'codeStyle.scanOnSave';
 		settings = globalSettings([projectRulesKey, auto]);
 		restoreRuntime = await hooks.prepare?.(root, storage);
-		const workers = pool = new WorkerPool(fixturePath('../../../out/codeStyle/worker.js'), 1, undefined, fixturePath('../../../out/codeStyle/dispatcher.js'));
+		const workers = pool = new WorkerPool(hooks.workerEntry ?? fixturePath('../../../out/codeStyle/worker.js'), 1, undefined, fixturePath('../../../out/codeStyle/dispatcher.js'));
 		await settings.write(auto, false);
 		const projects = vscode.workspace.getConfiguration('1c-platform-tools').inspect<Record<string, unknown>>(projectRulesKey)?.globalValue;
 		await settings.write(projectRulesKey, {...members(projects ?? {}), [key]: Object.fromEntries(builtinRules.map(r => [r.id, {enabled: false}]))});

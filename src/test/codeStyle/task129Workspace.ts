@@ -18,7 +18,7 @@ import { withWorkspaceImport, type ImportIssue } from './workspaceImportFixture'
 
 const id = 'inventory-save-probe', ext = 'src/cfe/Overlay';
 const descriptor = ext + '/Documents/Sale.xml', moduleFile = ext + '/Documents/Sale/Ext/ObjectModule.bsl';
-const config = (name: string, extension: boolean) =>
+export const designerConfig = (name: string, extension: boolean) =>
 	'<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.21"><Configuration uuid="00000000-0000-4000-8000-00000000000' +
 	(extension ? '2' : '1') + '"><Properties><Name>' + name + '</Name>' +
 	(extension ? '<ObjectBelonging>Adopted</ObjectBelonging><ConfigurationExtensionPurpose>Customization</ConfigurationExtensionPurpose>' : '') +
@@ -36,20 +36,36 @@ export async function inventorySaveCiOptIn() {
 	return (event.pull_request?.body ?? '').split(/\r?\n/).some(line => line.trim() === '[test:code-style-jar]');
 }
 
-export async function verifyInventorySave(jar?: string, hosted = false) {
-	assert.ok(jar || hosted, 'Set MD_SPARROW_JAR for a local TASK-129 run.');
+export function pinnedWorkspaceJar(jar?: string, hosted = false) {
+	assert.ok(jar || hosted, 'Set MD_SPARROW_JAR for a local real-JAR run.');
 	const jdk = process.env.JAVA_HOME_25_X64;
 	if (hosted) { assert.ok(jdk, 'Missing GitHub-hosted Java 25: JAVA_HOME_25_X64'); }
 	const java = process.env.MD_SPARROW_JAVA ?? (hosted ? path.join(jdk!, 'bin/java') : 'java');
+	return { java, install: async (storage: string) => {
+		if (!jar) {
+			const version = await promisify(execFile)(java, ['-version']);
+			assert.match(version.stderr + version.stdout, /version "25(?:[.+-]|")/);
+			const asset = 'md-sparrow-0.8.0-rev.1-all.jar';
+			jar = path.join(storage, asset);
+			console.info('[code-style JAR] Hosted Linux: verifying pinned MD-Sparrow v0.8.0-rev.1 with Java 25.');
+			await streamDownload('https://github.com/haronkz-glitch/md-sparrow/releases/download/v0.8.0-rev.1/' + asset,
+				jar, { 'User-Agent': 'code-style-acceptance' });
+		}
+		await verifiedJar115(storage, jar);
+	} };
+}
+
+export async function verifyInventorySave(jar?: string, hosted = false) {
+	const { java, install } = pinnedWorkspaceJar(jar, hosted);
 	const adopted = await fs.readFile(fixturePath('codeStyle/task129/Sale.xml'), 'utf8');
 	const marker = '<xr:PropertyState><xr:Property>ManagerModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState>';
 	assert.equal(adopted.split(marker).length, 2);
 	const beforeXml = adopted.replace(marker, '');
 	const files = {
-		packagedef: 'TestPackage\n', 'src/cf/Configuration.xml': config('Base', false),
+		packagedef: 'TestPackage\n', 'src/cf/Configuration.xml': designerConfig('Base', false),
 		'src/cf/Documents/Sale.xml': adopted.replace(/<InternalInfo>[\s\S]*?<\/InternalInfo>/, '')
 			.replace('<ObjectBelonging>Adopted</ObjectBelonging>', '').replace('000000000004', '000000000003'),
-		[ext + '/Configuration.xml']: config('Overlay', true), [descriptor]: beforeXml, [moduleFile]: bsl(0),
+		[ext + '/Configuration.xml']: designerConfig('Overlay', true), [descriptor]: beforeXml, [moduleFile]: bsl(0),
 		'.vscode/settings.json': JSON.stringify({ '1c-platform-tools.components.path.java': java,
 			'1c-platform-tools.components.autoload.java': false, '1c-platform-tools.components.autoload.metadataJar': false }),
 	};
@@ -121,16 +137,7 @@ export async function verifyInventorySave(jar?: string, hosted = false) {
 		} finally { channel.dispose(); }
 	}, {
 		prepare: async (root, storage) => {
-			if (!jar) {
-				const version = await promisify(execFile)(java, ['-version']);
-				assert.match(version.stderr + version.stdout, /version "25(?:[.+-]|")/);
-				const asset = 'md-sparrow-0.8.0-rev.1-all.jar';
-				jar = path.join(storage, asset);
-				console.info('[#129 T6] Hosted Linux: verifying pinned MD-Sparrow v0.8.0-rev.1 with Java 25.');
-				await streamDownload('https://github.com/haronkz-glitch/md-sparrow/releases/download/v0.8.0-rev.1/' + asset,
-					jar, { 'User-Agent': 'task129-acceptance' });
-			}
-			await verifiedJar115(storage, jar);
+			await install(storage);
 			await initGit(root); await git(root, 'add', '.'); await git(root, 'commit', '-m', 'Fixture baseline');
 			await fs.writeFile(path.join(root, moduleFile), bsl(3));
 			await fs.appendFile(path.join(root, descriptor), '\n');

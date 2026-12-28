@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.21">
+	<ExchangePlan uuid="00000000-0000-4000-8000-000000000005">
+		<Properties>
+			<Name>Sync</Name><CodeLength>9</CodeLength><DescriptionLength>25</DescriptionLength>
+			<StandardAttributes><xr:StandardAttribute name="Code"/></StandardAttributes>
+			<DistributedInfoBase>false</DistributedInfoBase>
+		</Properties><ChildObjects/>
+	</ExchangePlan>
+</MetaDataObject>
