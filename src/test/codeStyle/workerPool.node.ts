@@ -611,7 +611,7 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	assert.ok(!premature || premature.error || Array.isArray(premature.value) && !premature.value.length);
 	assert.ok(!inStorage.some(msg => msg.type === 'settled' && msg.operationId === 2));
 	local.invalidateUri(task.targetUri);
-	const invalidation = { type: 'fact', key, method: 'invalidateUri', args: [task.targetUri], clock, revision: Atomics.load(clock, 0),
+	const invalidation = { type: 'fact', key, method: 'invalidateUri', args: [canonicalFileUri(task.targetUri)], clock, revision: Atomics.load(clock, 0),
 		files: [{ uri: canonicalFileUri(task.targetUri), effect: 'file', fileGeneration: 1, targetGeneration: 1 }] };
 	send(invalidation);
 	await settled(2);
@@ -771,7 +771,7 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 		return id;
 	});
 	const stamps = scopes.map(scope => ({ ...scope, revision: Atomics.add(scope.clock, 0, 1) + 1 }));
-	const shared = { type: 'fact', ...stamps[0], stamps, method: 'invalidateUri', args: [uri, true],
+	const shared = { type: 'fact', ...stamps[0], stamps, method: 'invalidateUri', args: [canonicalFileUri(uri), true],
 		files: [{ uri: canonicalFileUri(uri), fileGeneration: 2, targetGeneration: 1, effect: 'dependencies' }] };
 	try {
 		send(shared); send(shared); send(invalidation);
