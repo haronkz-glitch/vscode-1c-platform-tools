@@ -356,11 +356,17 @@ suite('Code Style: хранилище', () => {
 		const reason = { code: 'partial-source', reason: 'Источник не подтвердил остаток.', propertyKeys: ['unverified'] };
 		const filter = { projectKey: project.key, targetKey: target.targetKey, ruleId: 'test-a' };
 		assert.ok(await store.commit(await e.ticket(), [issue, previous]));
-		const narrow=store.read({kind:'issues',filter,fields:['id','profileId'],page:{limit:1}});
-		assert.equal(narrow.total,2);assert.equal(narrow.rows.length,1);assert.ok(narrow.next);
-		const second=store.read({kind:'issues',filter,fields:['id','profileId'],page:{limit:1,after:narrow.next}});
-		assert.deepEqual([narrow.rows[0].id,second.rows[0].id].sort(),[issue.id,previous.id].sort());
-		assert.equal(second.next,undefined);assert.equal('message' in second.rows[0],false);
+		const query = { kind: 'issues', filter, fields: ['id', 'profileId'] } as const;
+		const narrow = store.read({ ...query, page: { limit: 1 } });
+		assert.equal(narrow.total, 2);
+		assert.equal(narrow.rows.length, 1);
+		assert.ok(narrow.next);
+		const page = { limit: 1, after: narrow.next };
+		assert.throws(() => store.read({ ...query, fields: ['id'], page }), /Продолжение не соответствует/);
+		const second = store.read({ ...query, page });
+		assert.deepStrictEqual([narrow.rows[0].id, second.rows[0].id], [issue.id, previous.id].sort());
+		assert.equal(second.next, undefined);
+		assert.equal('message' in second.rows[0], false);
 		const leaked=store.executeRead({filter},view=>view.issueRows(filter)[0]);
 		assert.throws(()=>leaked.full(),/закрыто/);
 		assert.ok(await store.commit(await e.ticket(2), [issue], ['verified'], ['unverified'], [reason]));
@@ -519,6 +525,11 @@ suite('Code Style: хранилище', () => {
 		assert.ok(!retained.includes('scan-3'));
 		assert.deepStrictEqual(store.query().scans.map(scan => scan.runId), ['scan-101', 'scan-2', 'scan-1']);
 		const filter={projectKey:project.key};
+		assert.throws(() => store.read({ kind: ['scans'] as unknown as 'scans', filter }), /Недопустимый запрос Store/);
+		const first = store.read({ kind: 'scans', filter, fields: ['runId'], page: { limit: 1 } });
+		assert.ok(first.next);
+		const rest = store.read({ kind: 'scans', filter, fields: ['runId'], page: { limit: 2, after: first.next } });
+		assert.deepStrictEqual([...first.rows, ...rest.rows], [{ runId: 'scan-101' }, { runId: 'scan-2' }, { runId: 'scan-1' }]);
 		const stamp=store.read({kind:'scans',filter,fields:['runId']}).stamp;
 		const other={runId:'foreign-1',projectKey:'other',requested:{mode:'full' as const,projectRoot:'other'},
 			status:'completed' as const,complete:true,actualTargets:[],issues:0,errors:[],pairs:[]};

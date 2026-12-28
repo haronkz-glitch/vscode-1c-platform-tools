@@ -141,7 +141,7 @@ function stamp(s: ReadStamp) {
 	);
 }
 export function validate(q: StoreQuery): void {
-	check(q && Object.hasOwn({ ...fieldLists, result: true }, q.kind));
+	check(q && typeof q.kind === 'string' && (q.kind === 'result' || Object.hasOwn(fieldLists, q.kind)));
 	const extra =
 		q.kind === 'result'
 			? ['includeScans']

@@ -368,7 +368,8 @@ export class Results {
 			.map(pair=>new PairReader(pair));
 	}
 	private pairStatesForFilter(filter:IssueFilter,uri:string|undefined){return this.pairRows(filter,uri).map(row=>row.full());}
-	scansForFilter(filter:IssueFilter={}){return this.collectionSummary(filter,false).scans;}
+	scansForFilter(filter: IssueFilter = {}) { return this.collectionSummary(filter, false).scans; }
+	scanById(runId: string) { return this.context.currentScan(this.scans.get(runId)); }
 	query(filter:IssueFilter={}){return this.collectionSummary(filter,true);}
 	private collectionSummary(filter:IssueFilter,full:boolean):IssueQueryResult {
 		const uri = filterUriKey(filter);

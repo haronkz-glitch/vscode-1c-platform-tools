@@ -196,8 +196,9 @@ export class StoreReader {
 					const rows = view.pairRows(q.filter);
 					return { value: rows, weight: rows.length * 96 };
 				}
+				// A history view memoizes expanded pairs. Keep only run IDs across pages.
 				const rows = view.scanRows(q.filter);
-				return { value: rows, weight: rows.length * 8 };
+				return { value: q.page ? rows.map((row) => row.field('runId')) : rows, weight: rows.length * 8 };
 			};
 			type Candidates = ReturnType<typeof build>['value'];
 			const list = q.page ? view.memo<Candidates>('selection:' + order, build) : build().value;
@@ -220,7 +221,8 @@ export class StoreReader {
 						...(q.include?.dependencies && row.inputs()),
 					});
 				} else {
-					const row = list[i] as FieldRow<ScanResult>;
+					const item = list[i] as string | FieldRow<ScanResult>;
+					const row = typeof item === 'string' ? new ScanFields(this.data.scanById(item)) : item;
 					rows.push(q.fields ? row.pick(q.fields) : row.full());
 				}
 			}

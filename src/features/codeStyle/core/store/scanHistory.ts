@@ -106,6 +106,7 @@ export class ScanHistory {
 			else { this.entries.delete(id); }
 		}
 	}
+	get(runId: string) { return this.entries.get(runId)!.view(); }
 	*values() { for (const scan of this.entries.values()) { yield scan.view(); } }
 	dispose() { this.entries.clear(); }
 }

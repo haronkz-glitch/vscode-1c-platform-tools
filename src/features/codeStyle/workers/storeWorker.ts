@@ -286,7 +286,6 @@ export function serveStore() {
 					break;
 				}
 				case 'inspect': {
-					if (!current(key) || !current('')) { throw new Error('Store ожидает актуальные версии.'); }
 					const state = inspect(key, store, !!msg.revision, msg.facts);
 					if (state.status !== 'ready' || msg.revision && msg.revision !== state.revision) {
 						value = state.status === 'ready' ? { status: 'error', revision: state.revision, checkMode: state.checkMode,
@@ -299,10 +298,9 @@ export function serveStore() {
 					break;
 				}
 				case 'read': {
-					if (!isStoreRead(msg.method)) { throw new Error('Недопустимая операция чтения Store.'); }
 					const method: StoreRead = msg.method;
-					const scope = key ?? msg.args[0]?.projectKey;
-					if (!current('') || (scope ? !current(scope) : [...barriers.keys()].some(key => !current(key)))) {
+					// Waiting reads already passed the barrier. A concurrent Host change is retried before delivery.
+					if (!msg.wait && !synchronized()) {
 						throw new Error('Store ожидает актуальные версии.');
 					}
 					value = method === 'changedVersionUris' ? await store.changedVersionUris(key, () => current(key)) :
