@@ -57,6 +57,11 @@ export type InventoryFact =
 	| { method: 'confirm'; args: [root: string, current: Slice] };
 export type InventoryFallback = Extract<InventoryFact, { method: 'invalidateDescriptor' }> | { method: 'invalidateUri'; args: [root: string] };
 
+export type FileMutation = InventoryFact
+	| { method: 'invalidateUri'; args: [uri: string, dependenciesOnly?: boolean] }
+	| { method: 'removeUri' | 'removeDirectory'; args: [uri: string] };
+export type ScopedStamp = { key: string; clock: Int32Array; revision: number };
+
 export class StoreLink {
 	private connection?: InstallStore;
 	install(message: InstallStore) {

@@ -23,6 +23,7 @@ import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
 import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
 import * as settingsSelection from '../../features/codeStyle/core/settingsSelection';
+import * as fileSelection from '../../features/codeStyle/core/store/fileSelection';
 import * as layoutOwnership from '../../features/codeStyle/core/store/layoutOwnership';
 import * as sourcePlatform from '../../features/codeStyle/core/sourcePlatform';
 import * as identity from '../../features/codeStyle/core/identity';
@@ -141,7 +142,7 @@ suite('Code Style: динамическое управление правила�
 			return knownB ? [a.project, b.project] : [a.project];
 		};
 		const deps = { vscode: { ...vscode, workspace }, '../../../shared/logger': { logger }, './identity': identity,
-			'./store/layoutOwnership': layoutOwnership, './sourcePlatform': sourcePlatform,
+			'./store/fileSelection': fileSelection, './store/layoutOwnership': layoutOwnership, './sourcePlatform': sourcePlatform,
 			'../sources/project/edtBindings': edtBindings,
 			'../sources/project/metadataFilePaths': metadataFilePaths,
 			'../sources/forms/formPaths': formPaths,

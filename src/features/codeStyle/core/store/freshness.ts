@@ -625,6 +625,7 @@ export class Freshness {
 				}
 			}
 		}
+		if (query.kind === 'directory') { return selector; } // Directory selection already recorded every reader above.
 		// A proven owner may also be read by a different live scope; locations alone do not count.
 		for (const uri of selector.found.uris) {
 			for (const project of this.active.get(uri)?.keys() ?? []) { selector.add(uri, project); }

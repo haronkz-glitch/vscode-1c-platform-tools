@@ -16,7 +16,7 @@ import type { StoreAnswer, StoreQuery } from '../core/store/readView';
 import type { ScanPatch } from './storeRuns';
 import { descriptorFields, packDescriptor, packInventorySlice } from './inventorySlice';
 import { viewScope } from './storeProtocol';
-import type { HostFact, InventoryFact, InventoryFallback, OpenRun, InstallStore, Register, StorePeer, StoreRead, StoreUpdate } from './storeProtocol';
+import type { FileMutation, ScopedStamp, HostFact, InventoryFact, InventoryFallback, OpenRun, InstallStore, Register, StorePeer, StoreRead, StoreUpdate } from './storeProtocol';
 
 type Waiter = { resolve(value: unknown): void; reject(error: Error): void };
 type Connect = (install: InstallStore) => void;
@@ -278,17 +278,17 @@ export class StoreClient {
 		const keys = this.trackedProjects(uri);
 		return keys.length ? keys : [this.owner(uri)];
 	}
-	private reserveFact(key: string) {
+	private reserveFact(key: string): ScopedStamp & { type: 'fact'; storeGeneration: number } {
 		this.epoch++;
 		const clock = this.clock(key);
 		return { type: 'fact' as const, key, clock, revision: Atomics.add(clock, 0, 1) + 1, storeGeneration: this.storeGeneration };
 	}
-	fact(scope: string | readonly string[], method: Exclude<StoreUpdate, 'invalidateDescriptor'> | 'barrier' | 'registry' | 'scope' | 'directories' | 'begin' | 'end' | 'layout' | 'confirmFinal', ...args: unknown[]) {
+	fact(scope: string | readonly string[], method: Exclude<StoreUpdate, FileMutation['method']> | 'barrier' | 'registry' | 'scope' | 'directories' | 'begin' | 'end' | 'layout' | 'confirmFinal', ...args: unknown[]) {
 		const keys = typeof scope === 'string' ? [scope] : scope;
 		const stamps = [...new Set(keys)].map(key => this.reserveFact(key));
 		this.worker?.postMessage({ ...stamps[0], ...(stamps.length > 1 && { stamps }), method, args });
 	}
-	private issueMutation(keys: Iterable<string>, effects: Map<string, FileEffect>, fact: { method: string; args: unknown[] },
+	private issueMutation(keys: Iterable<string>, effects: Map<string, FileEffect>, fact: FileMutation,
 		fallback?: InventoryFallback, reason = '') {
 		if (!effects.size) { return; }
 		const files = this.facts.issueVersions(effects);
@@ -310,7 +310,7 @@ export class StoreClient {
 		if (reason) { console.warn('[code-style] Store inventory transport: ' + fact.method + ', generation=' + envelope.storeGeneration +
 			', revision=' + envelope.revision + ', ' + reason); }
 	}
-	private mutate(key: string, uri: string, effect: FileEffect, fact: { method: string; args: unknown[] },
+	private mutate(key: string, uri: string, effect: FileEffect, fact: FileMutation,
 		owners?: Selection, fallback?: InventoryFallback, reason?: string) {
 		const effects = new Map<string, FileEffect>([...owners?.uris ?? []].map(item => [item, 'owner']));
 		effects.set(uri, effect === 'dependencies' && effects.has(uri) ? 'file' : effect);

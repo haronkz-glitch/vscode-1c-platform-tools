@@ -1,3 +1,4 @@
+import type { FileVersionFact } from '../core/store/fileFacts';
 import { layoutOwnership } from '../core/store/layoutOwnership';
 import { PackedScan } from '../core/store/scanHistory';
 import { finishScan } from '../core/store/scanLedger';
@@ -14,7 +15,7 @@ import type { AffectedPair } from '../core/store/contracts';
 import { prepareAcceptance, type Pending } from './storeAcceptance';
 import { unpackDescriptor, unpackInventorySlice } from './inventorySlice';
 import { isStoreRead, isStoreUpdate, readScope, viewScope } from './storeProtocol';
-import type { Terminal, Assigned, HostFact, Packet, ReceiptMessage, FailedReceipt, Register, StorePeer, StoreRead } from './storeProtocol';
+import type { ScopedStamp, Terminal, Assigned, HostFact, Packet, ReceiptMessage, FailedReceipt, Register, StorePeer, StoreRead } from './storeProtocol';
 
 export function serveStore() {
 	const host = parentPort!;
@@ -319,9 +320,9 @@ export function serveStore() {
 					break;
 				}
 				case 'fact': {
-					const { method, args, files } = msg;
-					type Stamp = { key: string; clock: Int32Array; revision: number };
-					const stamps: Stamp[] = msg.stamps ?? (msg.clock ? [msg] : []);
+					const { method, args } = msg;
+					const files: FileVersionFact[] = msg.files;
+					const stamps: ScopedStamp[] = msg.stamps ?? (msg.clock ? [msg] : []);
 					if (stamps.length) {
 						const prior = stamps.map(s => barriers.get(s.key)?.applied ?? 0);
 						if (prior.every((n, i) => n >= stamps[i].revision)) { return; }
@@ -329,7 +330,14 @@ export function serveStore() {
 							prior.some((n, i) => n + 1 !== stamps[i].revision)) { throw new Error('Нарушен порядок фактов Store.'); }
 					}
 					if (['invalidateDescriptor', 'confirm', 'invalidateUri', 'removeUri', 'removeDirectory'].includes(method)) {
-						if (!Array.isArray(files) || !files.length) { throw new Error('Нет назначенных версий файлов.'); }
+						if (!Array.isArray(files) || !files.length || !stamps.length) { throw new Error('Нет назначенных версий файлов.'); }
+						const mode = method === 'removeUri' || method === 'removeDirectory' ? 'remove' : method === 'invalidateDescriptor' ?
+							args[2] ?? 'file' : method === 'invalidateUri' && args[1] ? 'dependencies' : 'file';
+						if (method === 'removeDirectory' ? files.some(file => file.effect !== 'remove') :
+							!files.some(file => file.uri === args[0]) || files.some(file => file.uri !== args[0] ? file.effect !== 'owner' :
+								file.effect !== mode && !(mode === 'dependencies' && file.effect === 'file'))) {
+							throw new Error('Версии файлов не соответствуют событию Store.');
+						}
 						store.applyVersions(files);
 					}
 					switch (method) {
