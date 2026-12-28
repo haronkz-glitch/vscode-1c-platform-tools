@@ -19,7 +19,11 @@ export function compareLists(slice: InventorySlice) {
 	const current = new Map<string, ListProjection | undefined>();
 	return (previous: ListProjection): ListProjection | undefined => {
 		if (!compared.has(previous)) {
-			if (!current.has(previous.kind)) { current.set(previous.kind, slice.list(previous.kind)); }
+			if (!current.has(previous.kind)) {
+				// Copy the observed projection once. Independent owned readers compare with the same immutable value.
+				const list = slice.list(previous.kind);
+				current.set(previous.kind, list && structuredClone(list));
+			}
 			const next = current.get(previous.kind);
 			const equal = next && isDeepStrictEqual(next, previous);
 			compared.set(previous, equal ? next : undefined);

@@ -386,7 +386,9 @@ export class CodeStyleService implements vscode.Disposable {
 	async getIssues(filter?: IssueFilter, options?: { includeScans: false }): Promise<Pick<IssueQueryResult, 'issues' | 'pairStates'>> {
 		const current: IssueFilter = { ...filter, status: filter?.status ?? 'current' };
 		if (options?.includeScans === false) {
-			return (await this.store.read({kind:'result',filter:current,includeScans:false})).value;
+			return this.store instanceof StoreClient
+				? (await this.store.read({kind:'result',filter:current,includeScans:false})).value
+				: this.store.queryResultsOnly(current);
 		}
 		return this.store.query(current);
 	}

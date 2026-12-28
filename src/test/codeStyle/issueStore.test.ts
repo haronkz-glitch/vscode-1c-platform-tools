@@ -1089,6 +1089,7 @@ suite('Code Style: хранилище', () => {
 			assert.strictEqual(store.fail(ticket, 'error'), false);
 			assert.strictEqual(store.tracksUri(target.uri), false);
 			assert.deepStrictEqual(store.getPairStates(), []);
+			if (removal === 'dispose') { assert.throws(() => store.read({ kind: 'pairs' }), /закрыто/); }
 		});
 	}
 	test('0042: Настройки A → B → A инвалидируют старый ticket только своего правила', async () => {

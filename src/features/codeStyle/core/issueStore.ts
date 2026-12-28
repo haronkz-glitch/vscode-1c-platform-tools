@@ -139,21 +139,23 @@ export class IssueStore implements vscode.Disposable {
 		return this.reader.executeRead(q,projection);
 	}
 	read<const Q extends StoreQuery>(q:Q){if(this.disposed){throw new Error('Хранилище Store закрыто.');}return this.reader.read(q);}
-	getIssueTreeSummary(grouping: IssueGrouping) { return this.executeRead({},v=>v.treeSummary(grouping)); }
-	getIssueTreeFiles(branch: IssueTreeBranch, withContext?: boolean) { return this.executeRead({},v=>v.treeFiles(branch,withContext)); }
-	getIssueTreeFile(key: IssueTreeFileKey, withContext?: boolean) { return this.executeRead({filter:{projectKey:key.projectKey}},v=>v.treeFile(key,withContext)); }
-	getIssueTreeIssues(key: IssueTreeFileKey) { return this.executeRead({filter:{projectKey:key.projectKey}},v=>v.treeIssues(key)); }
+	// Existing UI/service readers expose the cleared view after disposal; the new API rejects further reads.
+	getIssueTreeSummary(grouping: IssueGrouping) { return this.reader.executeRead({},v=>v.treeSummary(grouping)); }
+	getIssueTreeFiles(branch: IssueTreeBranch, withContext?: boolean) { return this.reader.executeRead({},v=>v.treeFiles(branch,withContext)); }
+	getIssueTreeFile(key: IssueTreeFileKey, withContext?: boolean) { return this.reader.executeRead({filter:{projectKey:key.projectKey}},v=>v.treeFile(key,withContext)); }
+	getIssueTreeIssues(key: IssueTreeFileKey) { return this.reader.executeRead({filter:{projectKey:key.projectKey}},v=>v.treeIssues(key)); }
 	metadataSlice(filter: IssueFilter) {
-		return this.executeRead({filter},view=>{
+		return this.reader.executeRead({filter},view=>{
 			const pairStates=view.pairRows(filter).filter(row=>row.field('uri')===filter.uri).map(row=>row.full());
 			const target=pairStates.length?view.getTarget(pairStates[0]):undefined;
 			return {pairStates,target,issues:target?view.issueRows(filter).map(row=>row.full()):[]};
 		});
 	}
-	getIssues(filter?: IssueFilter) {return this.read({kind:'issues',filter}).rows;}
-	getTarget(pair:Pick<PairState,'projectKey'|'ruleId'|'targetKey'>) {return this.executeRead({filter:{projectKey:pair.projectKey}},v=>v.getTarget(pair));}
-	getPairStates(filter?:IssueFilter){return this.read({kind:'pairs',filter}).rows;}
-	query(filter?:IssueFilter){return this.read({kind:'result',filter}).value;}
+	getIssues(filter?: IssueFilter) {return this.reader.read({kind:'issues',filter}).rows;}
+	getTarget(pair:Pick<PairState,'projectKey'|'ruleId'|'targetKey'>) {return this.reader.executeRead({filter:{projectKey:pair.projectKey}},v=>v.getTarget(pair));}
+	getPairStates(filter?:IssueFilter){return this.reader.read({kind:'pairs',filter}).rows;}
+	query(filter?:IssueFilter){return this.reader.read({kind:'result',filter}).value;}
+	queryResultsOnly(filter?: IssueFilter) { return this.reader.read({kind:'result',filter,includeScans:false}).value; }
 
 	setRevisionResolver(resolve: (projectKey: string, ruleId: string) => string | undefined,
 		revisionsFor?: (projectKey: string) => RuleRevisionReader): void {
